@@ -90,7 +90,7 @@ gh workflow run android-play.yml --ref main -f tag=v0.5.17 -f track=production
 ```
 
 - `verify` (no secrets, no checkout) checks the release and its `dist-shell.tar.gz` as the iOS workflow does:
-  published, SHA-256, and the `release.yml@refs/heads/main` build attestation.
+  published, the newest release, SHA-256, and the `release.yml@refs/heads/main` build attestation.
 - `prepare` (no secrets) checks out the attested commit, installs packages, runs `build:web` with the verified
   shell and `cap sync android`, and stages the Android project with the Capacitor modules it builds.
 - `upload` (`environment: android-release`, Java 21, no package install) takes `versionCode` one above every
@@ -99,7 +99,8 @@ gh workflow run android-play.yml --ref main -f tag=v0.5.17 -f track=production
   track's highest and at most 2100000000), writes both into its checkout's `build.gradle` only, builds
   `bundleRelease` with `OVIS_UPLOAD_PROPERTIES` and `OVIS_GOOGLE_SERVICES`, checks that the upload key alone signed
   the bundle and that it carries the verified shell, and releases it on `track` (`internal` or `production`)
-  with `release_notes` (en-US) and `release_notes_ko` (ko-KR) (`scripts/google-play.ts`).
+  with `release_notes` (en-US) and `release_notes_ko` (ko-KR) (`scripts/google-play.ts`). The release is named
+  `versionCode (versionName) tag`, and a tag already released on the track is refused.
 - Committing the release sends it for review. Changes already in review (the last release, say) are withdrawn
   and sent again with it. While Play Console holds changes waiting for a manual **Send for review**, Play
   refuses and the job fails with nothing committed: send those changes or save them for later in Publishing

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { APP_BUNDLE_ID, NOTIFICATIONS_BUNDLE_ID, isEditable, isLive, marketingVersion, nextBuildNumber, otherItems, pickProfile, type Profile, type VersionState, versionRecord, whatsNew } from "./app-store-connect.ts";
+import { APP_BUNDLE_ID, NOTIFICATIONS_BUNDLE_ID, isEditable, isLive, marketingVersion, nextBuildNumber, openSubmission, otherItems, pickProfile, type Profile, type VersionState, versionRecord, whatsNew } from "./app-store-connect.ts";
 import { exportOptions, manualSigning } from "./ios-manual-signing.ts";
 import { root } from "./shell-workflow-rules.ts";
 
@@ -62,6 +62,22 @@ describe("app-store-connect.ts", () => {
     expect(versionRecord([LIVE, draft], "1.0.9")).toBe(draft);
     expect(() => versionRecord([LIVE, state("1.0.9", "WAITING_FOR_REVIEW")], "1.0.9")).toThrow("Version 1.0.9 is WAITING_FOR_REVIEW on App Store Connect, so it takes no new build");
     expect(() => versionRecord([LIVE, state("1.1.0", "PREPARE_FOR_SUBMISSION")], "1.0.9")).toThrow("App Store Connect holds version 1.1.0 (PREPARE_FOR_SUBMISSION), so it cannot add 1.0.9");
+    // Apple adds no version while another is on its way to release: refused before anything is built
+    for (const flying of ["WAITING_FOR_REVIEW", "IN_REVIEW", "PENDING_DEVELOPER_RELEASE", "PROCESSING_FOR_DISTRIBUTION"]) {
+      expect(() => versionRecord([LIVE, state("1.0.9", flying)], marketingVersion("", "1.0.8", [LIVE, state("1.0.9", flying)]))).toThrow(`Version 1.0.9 is ${flying} on App Store Connect, and Apple adds 1.0.10 only once it is released`);
+    }
+    expect(versionRecord([LIVE, state("1.0.7", "REPLACED_WITH_NEW_VERSION")], "1.0.9")).toBeUndefined();
+  });
+
+  test("goes into an open review submission only while it is a draft holding nothing but this version", () => {
+    const draft = (items: (string | undefined)[]) => ({ id: "s1", state: "READY_FOR_REVIEW", items });
+    expect(openSubmission([], "v9", "1.0.9")).toBeUndefined();
+    expect(openSubmission([draft([])], undefined, "1.0.9")?.id).toBe("s1");
+    expect(openSubmission([draft(["v9"])], "v9", "1.0.9")?.id).toBe("s1");
+    expect(() => openSubmission([draft(["v9", undefined])], "v9", "1.0.9")).toThrow("The open review submission s1 on App Store Connect holds 1 item(s) besides version 1.0.9");
+    // a rejected version's submission waits for a person; one in review waits for App Review
+    expect(() => openSubmission([draft([]), { id: "s0", state: "UNRESOLVED_ISSUES", items: [] }], "v9", "1.0.9")).toThrow("App Review left issues on review submission s0: answer them and resubmit, or cancel that submission, in App Store Connect, then re-run");
+    expect(() => openSubmission([{ id: "s0", state: "WAITING_FOR_REVIEW", items: [] }], undefined, "1.0.9")).toThrow("Review submission s0 is WAITING_FOR_REVIEW on App Store Connect: wait for App Review to finish it, then re-run");
   });
 
   test("submits an open review submission only when it holds nothing but this version", () => {

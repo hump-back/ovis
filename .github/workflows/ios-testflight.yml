@@ -149,6 +149,16 @@ jobs:
               process.exit(1);
             }
           ' "$meta" "$RELEASE_TAG"
+          # an older release's store build would go out as an update over the newer one's: only the newest one ships
+          newest=$(gh release list --repo "$GH_REPO" --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName' | bun -e '
+            const key = (tag: string) => tag.slice(1).split(".").map(Number);
+            const tags = (await Bun.stdin.text()).split("\n").filter((tag) => /^v\d+\.\d+\.\d+$/.test(tag));
+            console.log(tags.sort((a, b) => key(a)[0]! - key(b)[0]! || key(a)[1]! - key(b)[1]! || key(a)[2]! - key(b)[2]!).at(-1) ?? "");
+          ')
+          if [ "$newest" != "$RELEASE_TAG" ]; then
+            echo "::error::$RELEASE_TAG is not the newest release ($newest): its store build would replace $newest's. Ship $newest instead." >&2
+            exit 1
+          fi
           ref_json=$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG")
           ref_type=$(bun -e 'console.log(JSON.parse(process.argv[1]).object.type)' "$ref_json")
           ref_sha=$(bun -e 'console.log(JSON.parse(process.argv[1]).object.sha)' "$ref_json")

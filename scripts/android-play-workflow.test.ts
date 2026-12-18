@@ -49,6 +49,25 @@ describe("android-play.yml", () => {
     }
   });
 
+  test("ships only the newest published release, so a retried older one cannot go out over it", async () => {
+    const run = step(verify.steps, "Verify release and download attested shell").run ?? "";
+    const guard = /newest=\$\(gh release list [^|]*\|([\s\S]*?\n\s*fi\n)/.exec(run);
+    expect(guard).not.toBeNull();
+    const pick = async (tags: string[], tag: string) => {
+      const dir = mkdtempSync(join(tmpdir(), "store-newest-release-"));
+      try {
+        return await runScript(`newest=$(printf '%s\\n' $TAGS |${guard![1]}`, dir, { TAGS: tags.join(" "), RELEASE_TAG: tag });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    expect((await pick(["v0.5.9", "v0.5.18", "v0.5.10", "desktop-v9.9.9"], "v0.5.18")).code).toBe(0);
+    const older = await pick(["v0.5.19", "v0.5.18", "v0.4.99"], "v0.5.18");
+    expect(older.code).not.toBe(0);
+    expect(older.output).toContain("v0.5.18 is not the newest release (v0.5.19)");
+    expect((await pick(["v1.0.0", "v0.10.0"], "v0.10.0")).code).not.toBe(0);
+  });
+
   test("takes the same inputs from Actions and from Release, on the internal track unless told otherwise", () => {
     const { workflow_dispatch: dispatch, workflow_call: call } = triggers;
     expect(Object.keys(dispatch.inputs)).toEqual(["tag", "version_code", "version_name", "track", "release_notes", "release_notes_ko"]);
@@ -66,7 +85,7 @@ describe("android-play.yml", () => {
     expect(secrets.run).not.toContain('> "$dir/upload.properties"');
     const version = step(upload.steps, "Pick versionCode and versionName from Google Play");
     expect(version.run).toBe('bun store-tools/scripts/google-play.ts version "$MOBILE_ROOT/android/app/build.gradle"');
-    expect(version.env?.["TRACK"]).toBe("${{ inputs.track }}");
+    expect([version.env?.["TRACK"], version.env?.["RELEASE_TAG"]]).toEqual(["${{ inputs.track }}", "${{ inputs.tag }}"]);
     const build = step(upload.steps, "Build the signed app bundle");
     expect(build.env).toEqual({ OVIS_UPLOAD_PROPERTIES: "${{ runner.temp }}/android-signing/upload.properties", OVIS_GOOGLE_SERVICES: "${{ runner.temp }}/android-signing/google-services.json" });
     expect(build.run).toContain('export JAVA_HOME="$JAVA_HOME_21_X64"');
@@ -74,7 +93,7 @@ describe("android-play.yml", () => {
     const send = step(upload.steps, "Upload to Google Play");
     expect(send.run).toBe('bun store-tools/scripts/google-play.ts upload "$MOBILE_ROOT/android/app/build/outputs/bundle/release/app-release.aab"');
     expect(send.env?.["VERSION_CODE"]).toBe("${{ steps.version.outputs.version_code }}");
-    expect(send.env?.["TRACK"]).toBe("${{ inputs.track }}");
+    expect([send.env?.["TRACK"], send.env?.["RELEASE_TAG"]]).toEqual(["${{ inputs.track }}", "${{ inputs.tag }}"]);
     const cleanup = step(upload.steps, "Clean up signing credentials");
     expect([cleanup.if, cleanup.run]).toEqual(["always()", 'rm -rf "$RUNNER_TEMP/android-signing"']);
   });

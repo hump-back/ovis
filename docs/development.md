@@ -34,7 +34,8 @@ When a job fails:
 - `desktop`: **Re-run failed jobs** on the Release run.
 - `ios-store` or `android-store`: **Re-run failed jobs**, or run the store's workflow by hand with the tag
   ([iOS](../apps/mobile/store/ios.md#from-github-actions-no-mac-required),
-  [Android](../apps/mobile/store/android.md#from-github-actions)).
+  [Android](../apps/mobile/store/android.md#from-github-actions)). Only the newest release ships: once a newer
+  one is out, ship that one instead.
 - No Rust PTY host on the release: run **Actions → Attach the Rust PTY host** with its tag.
 - The hosted shell was not deployed: see [its deploy](#the-hosted-shells-deploy).
 

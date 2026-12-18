@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkVersionCode, commitRefusal, gradleVersionName, javaProperties, MAX_VERSION_CODE, nextVersionCode, playVersions, setGradleVersion, trackRelease } from "./google-play.ts";
+import { checkVersionCode, commitRefusal, gradleVersionName, javaProperties, MAX_VERSION_CODE, nextVersionCode, playVersions, releasedTag, setGradleVersion, trackRelease } from "./google-play.ts";
 import { root } from "./shell-workflow-rules.ts";
 import { nextPatch, StoreApiError } from "./store-api.ts";
 
@@ -11,12 +11,12 @@ describe("google-play.ts", () => {
   test("takes every version code on any track or among the uploaded bundles, and the names release names carry", () => {
     const tracks = [
       { track: "production", releases: [{ name: "13 (1.0.5)", versionCodes: ["13"] }] },
-      { track: "internal", releases: [{ name: "21 (1.0.13)", versionCodes: ["21"] }, { versionCodes: ["20"] }] },
+      { track: "internal", releases: [{ name: "21 (1.0.13)", versionCodes: ["21"] }, { versionCodes: ["20"] }, { name: "19 (1.0.12) v0.5.17", versionCodes: ["19"] }] },
       { track: "beta" },
     ];
     const found = playVersions(tracks, [22]);
-    expect(found.codes.sort((a, b) => a - b)).toEqual([13, 20, 21, 22]);
-    expect(found.names).toEqual(["1.0.5", "1.0.13"]);
+    expect(found.codes.sort((a, b) => a - b)).toEqual([13, 19, 20, 21, 22]);
+    expect(found.names).toEqual(["1.0.5", "1.0.13", "1.0.12"]);
     expect(nextVersionCode(found.codes)).toBe(23);
     expect(nextVersionCode([])).toBe(1);
   });
@@ -78,9 +78,21 @@ describe("google-play.ts", () => {
     expect(() => setGradleVersion(GRADLE.replace(/^\s*versionCode \d+$/m, ""), 42, "1.2.3")).toThrow("0 versionCode lines");
   });
 
-  test("releases one completed version code with English and Korean notes, named as Play Console names it", () => {
-    expect(trackRelease(42, "1.2.3", { en: "Fixes.", ko: "수정." })).toEqual({
-      name: "42 (1.2.3)",
+  test("refuses a release tag already released on the target track, which the release name carries last", () => {
+    const tracks = [
+      { track: "production", releases: [{ name: "22 (1.0.14) v0.5.18", versionCodes: ["22"] }, { name: "21 (1.0.13)" }] },
+      { track: "internal", releases: [{ name: "23 (1.0.15) v0.5.19", versionCodes: ["23"] }] },
+    ];
+    expect(releasedTag(tracks, "production", "v0.5.18")).toBe("22 (1.0.14) v0.5.18");
+    expect(releasedTag(tracks, "production", "v0.5.19")).toBeUndefined();
+    expect(releasedTag(tracks, "internal", "v0.5.19")).toBe("23 (1.0.15) v0.5.19");
+    expect(releasedTag(tracks, "production", "v0.5.1")).toBeUndefined();
+    expect(releasedTag([], "production", "v0.5.18")).toBeUndefined();
+  });
+
+  test("releases one completed version code with English and Korean notes, named as Play Console names it plus the tag", () => {
+    expect(trackRelease(42, "1.2.3", "v0.5.18", { en: "Fixes.", ko: "수정." })).toEqual({
+      name: "42 (1.2.3) v0.5.18",
       versionCodes: ["42"],
       status: "completed",
       releaseNotes: [{ language: "en-US", text: "Fixes." }, { language: "ko-KR", text: "수정." }],

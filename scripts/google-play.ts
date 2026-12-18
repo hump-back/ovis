@@ -1,15 +1,16 @@
 /**
  * Google Play for .github/workflows/android-play.yml (apps/mobile/store/android.md), through the Android Publisher v3
  * API as the service account whose JSON key is at PLAY_SERVICE_ACCOUNT_PATH:
- *   version <build.gradle>    sets defaultConfig's versionCode (VERSION_CODE, else one above every code Play has; above
- *                             TRACK's codes and at most Play's cap either way) and versionName (VERSION_NAME, else the
- *                             file's own, its patch raised past every patch of its X.Y that Play has) in the CI
- *                             checkout's build.gradle only
+ *   version <build.gradle>    refuses RELEASE_TAG when a release on TRACK already carries it, then sets defaultConfig's
+ *                             versionCode (VERSION_CODE, else one above every code Play has; above TRACK's codes and at
+ *                             most Play's cap either way) and versionName (VERSION_NAME, else the file's own, its patch
+ *                             raised past every patch of its X.Y that Play has) in the CI checkout's build.gradle only
  *   upload-properties <upload.properties> <upload.jks>
  *                             writes the upload key's properties for Gradle from ANDROID_UPLOAD_STORE_PASSWORD,
  *                             ANDROID_UPLOAD_KEY_ALIAS and ANDROID_UPLOAD_KEY_PASSWORD
- *   upload <app-release.aab>  uploads the bundle and releases it, completed, on TRACK with RELEASE_NOTES (en-US) and
- *                             RELEASE_NOTES_KO (ko-KR), and commits the edit, which sends it for review
+ *   upload <app-release.aab>  uploads the bundle and releases it, completed, on TRACK, named with RELEASE_TAG, with
+ *                             RELEASE_NOTES (en-US) and RELEASE_NOTES_KO (ko-KR), and commits the edit, which sends it
+ *                             for review
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { nextPatch, requestJson, requiredEnv, signJwt, StoreApiError, writeOutputs } from "./store-api.ts";
@@ -21,7 +22,8 @@ const API = `https://androidpublisher.googleapis.com/androidpublisher/v3/applica
 const UPLOAD = `https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications/${PACKAGE}`;
 const VERSION_CODE = /^(\s*)versionCode \d+$/gm;
 const VERSION_NAME = /^(\s*)versionName "([^"]*)"$/gm;
-const SEMVER = /\b\d+\.\d+\.\d+\b/g;
+/** A version name in a release name, "21 (1.0.13)", and not the release tag after it, "22 (1.0.14) v0.5.18". */
+const SEMVER = /(?<![\w.])\d+\.\d+\.\d+\b/g;
 /** The highest versionCode Google Play takes. */
 export const MAX_VERSION_CODE = 2_100_000_000;
 
@@ -38,6 +40,10 @@ export function playVersions(tracks: PlayTrack[], bundleCodes: number[]): { code
 }
 
 export const nextVersionCode = (codes: number[]): number => Math.max(0, ...codes) + 1;
+
+/** The name of the release on `track` that already carries release tag `tag`, which this workflow puts last in it. */
+export const releasedTag = (tracks: PlayTrack[], track: string, tag: string): string | undefined =>
+  tracks.filter((candidate) => candidate.track === track).flatMap((candidate) => candidate.releases ?? []).find((release) => release.name?.split(" ").at(-1) === tag)?.name;
 
 /** Refuses a versionCode Play would not take, or one that is no update for the devices on `track`. */
 export function checkVersionCode(code: number, codes: number[], tracks: PlayTrack[], track: string): void {
@@ -79,8 +85,8 @@ export function setGradleVersion(gradle: string, code: number, name: string): st
   return gradle.replace(VERSION_CODE, `$1versionCode ${code}`).replace(VERSION_NAME, `$1versionName "${name}"`);
 }
 
-export function trackRelease(code: number, name: string, notes: { en: string; ko: string }): Release {
-  return { name: `${code} (${name})`, versionCodes: [String(code)], status: "completed", releaseNotes: [{ language: "en-US", text: notes.en }, { language: "ko-KR", text: notes.ko }] };
+export function trackRelease(code: number, name: string, tag: string, notes: { en: string; ko: string }): Release {
+  return { name: `${code} (${name}) ${tag}`, versionCodes: [String(code)], status: "completed", releaseNotes: [{ language: "en-US", text: notes.en }, { language: "ko-KR", text: notes.ko }] };
 }
 
 async function accessToken(): Promise<string> {
@@ -120,9 +126,13 @@ async function version(gradlePath: string): Promise<void> {
   const bundles = (await play<{ bundles?: { versionCode: number }[] }>(`/edits/${edit}/bundles`))?.bundles ?? [];
   await play(`/edits/${edit}`, "DELETE");
   const { codes, names } = playVersions(tracks, bundles.map((bundle) => bundle.versionCode));
+  const [track, tag] = [requiredEnv("TRACK"), requiredEnv("RELEASE_TAG")];
+  // a re-run after a commit whose answer was lost would release the same build again
+  const released = releasedTag(tracks, track, tag);
+  if (released) throw new Error(`${tag} is already released on the ${track} track of Google Play, as "${released}": nothing to do`);
   const gradle = readFileSync(gradlePath, "utf8");
   const code = process.env["VERSION_CODE"] ? Number(process.env["VERSION_CODE"]) : nextVersionCode(codes);
-  checkVersionCode(code, codes, tracks, requiredEnv("TRACK"));
+  checkVersionCode(code, codes, tracks, track);
   const name = process.env["VERSION_NAME"] || nextPatch(gradleVersionName(gradle), names);
   writeFileSync(gradlePath, setGradleVersion(gradle, code, name));
   console.log(`versionCode ${code}, versionName ${name} (Play has codes up to ${Math.max(0, ...codes)})`);
@@ -134,7 +144,7 @@ async function upload(aab: string): Promise<void> {
   const name = requiredEnv("VERSION_NAME");
   const track = requiredEnv("TRACK");
   if (!(TRACKS as readonly string[]).includes(track)) throw new Error(`TRACK must be one of ${TRACKS.join(", ")}, not ${track}`);
-  const release = trackRelease(code, name, { en: requiredEnv("RELEASE_NOTES"), ko: requiredEnv("RELEASE_NOTES_KO") });
+  const release = trackRelease(code, name, requiredEnv("RELEASE_TAG"), { en: requiredEnv("RELEASE_NOTES"), ko: requiredEnv("RELEASE_NOTES_KO") });
   const token = await accessToken();
   const play = publisher(token);
   const edit = await newEdit(play);
