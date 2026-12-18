@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { APP_BUNDLE_ID, NOTIFICATIONS_BUNDLE_ID, isEditable, isLive, marketingVersion, nextBuildNumber, otherItems, pickProfile, planSubmission, type Profile, shippedSince, submit, type Submission, type VersionState, versionRecord, whatsNew } from "./app-store-connect.ts";
+import { APP_BUNDLE_ID, NOTIFICATIONS_BUNDLE_ID, isEditable, isLive, marketingVersion, nextBuildNumber, otherItems, pickProfile, planSubmission, type Profile, reviewedBuild, shippedSince, submit, type Submission, type VersionState, versionRecord, whatsNew } from "./app-store-connect.ts";
 import { exportOptions, manualSigning } from "./ios-manual-signing.ts";
 import { root } from "./shell-workflow-rules.ts";
 
@@ -103,6 +103,16 @@ describe("app-store-connect.ts", () => {
     expect(() => pick([draft("mine", ["v9", undefined]), draft("empty", [])])).toThrow("The open review submission mine on App Store Connect holds 1 item(s) besides version 1.0.9");
   });
 
+  test("tells this run's build, a newer one and an older one in review, and never takes an unknown one for older", () => {
+    const reviewing = (buildId?: string, buildNumber?: string): VersionState => ({ ...state("1.0.9", "WAITING_FOR_REVIEW", "v9"), buildId, buildNumber });
+    expect(reviewedBuild(reviewing("b18", "18"), "b18", "18")).toBe("this");
+    expect(reviewedBuild(reviewing(undefined, "18"), "b18", "18")).toBe("this");
+    expect(reviewedBuild(reviewing("b19", "19"), "b18", "18")).toBe("newer");
+    expect(reviewedBuild(reviewing("b17", "17"), "b18", "18")).toBe("older");
+    expect(reviewedBuild(reviewing("b9", "9"), "b18", "18")).toBe("older");
+    expect(reviewedBuild(reviewing(), "b18", "18")).toBe("newer");
+  });
+
   test("replaces this version's review when it holds nothing else, and stops for any other review or a rejection", () => {
     const reviewing = state("1.0.9", "WAITING_FOR_REVIEW", "v9");
     const submission = (id: string, submissionState: string, items: (string | undefined)[]): Submission => ({ id, state: submissionState, items });
@@ -165,7 +175,7 @@ describe("ios-manual-signing.ts", () => {
 });
 
 describe("submit against a stand-in App Store Connect", () => {
-  interface Store { versions: { id: string; versionString: string; appVersionState: string }[]; submissions: Submission[]; onLocalization?: (store: Store) => void }
+  interface Store { versions: { id: string; versionString: string; appVersionState: string; build?: { id: string; version: string } }[]; submissions: Submission[]; onLocalization?: (store: Store) => void }
   const KEY = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
@@ -179,7 +189,12 @@ describe("submit against a stand-in App Store Connect", () => {
       if (method !== "GET") changes.push(`${method} ${path} ${JSON.stringify(body?.data?.attributes ?? {})}`);
       if (path === "/v1/apps") return json({ data: [{ id: "app", type: "apps", attributes: { bundleId: "sh.ovis.app" } }] });
       if (path === "/v1/builds") return json({ data: [{ id: "b18", type: "builds", attributes: { processingState: "VALID", usesNonExemptEncryption: false } }] });
-      if (path === "/v1/apps/app/appStoreVersions") return json({ data: store.versions.map(({ id, ...attributes }) => ({ id, type: "appStoreVersions", attributes })), included: [] });
+      if (path === "/v1/apps/app/appStoreVersions") {
+        return json({
+          data: store.versions.map(({ id, build, ...attributes }) => ({ id, type: "appStoreVersions", attributes, relationships: { build: { data: build ? { id: build.id, type: "builds" } : null } } })),
+          included: store.versions.flatMap(({ build }) => (build ? [{ id: build.id, type: "builds", attributes: { version: build.version, uploadedDate: "2026-12-18T09:00:00Z" } }] : [])),
+        });
+      }
       if (path === "/v1/reviewSubmissions" && method === "GET") return json({ data: store.submissions.filter((candidate) => candidate.state !== "COMPLETE").map(({ id, state }) => ({ id, type: "reviewSubmissions", attributes: { state } })) });
       if (path === "/v1/reviewSubmissions" && method === "POST") {
         store.submissions.push({ id: "new", state: "READY_FOR_REVIEW", items: [] });
@@ -235,7 +250,7 @@ describe("submit against a stand-in App Store Connect", () => {
   }
 
   test("a production release cancels the review of the version it replaces, then submits that version with its build", async () => {
-    const store: Store = { versions: [{ id: "v8", versionString: "1.0.8", appVersionState: "READY_FOR_DISTRIBUTION" }, { id: "v9", versionString: "1.0.9", appVersionState: "WAITING_FOR_REVIEW" }], submissions: [{ id: "s0", state: "WAITING_FOR_REVIEW", items: ["v9"] }] };
+    const store: Store = { versions: [{ id: "v8", versionString: "1.0.8", appVersionState: "READY_FOR_DISTRIBUTION" }, { id: "v9", versionString: "1.0.9", appVersionState: "WAITING_FOR_REVIEW", build: { id: "b17", version: "17" } }], submissions: [{ id: "s0", state: "WAITING_FOR_REVIEW", items: ["v9"] }] };
     const { changes, error } = await run(store, "1.0.9");
     expect(error).toBeUndefined();
     expect(changes).toEqual([
@@ -247,6 +262,15 @@ describe("submit against a stand-in App Store Connect", () => {
       "POST /v1/reviewSubmissionItems {}",
       'PATCH /v1/reviewSubmissions/new {"submitted":true}',
     ]);
+  });
+
+  test("a retry finds its own build in review and changes nothing, and never withdraws a newer build", async () => {
+    const reviewing = (build: { id: string; version: string }): Store => ({ versions: [{ id: "v8", versionString: "1.0.8", appVersionState: "READY_FOR_DISTRIBUTION" }, { id: "v9", versionString: "1.0.9", appVersionState: "WAITING_FOR_REVIEW", build }], submissions: [{ id: "s0", state: "WAITING_FOR_REVIEW", items: ["v9"] }] });
+    const same = await run(reviewing({ id: "b18", version: "18" }), "1.0.9");
+    expect([same.error, same.changes]).toEqual([undefined, []]);
+    const newer = await run(reviewing({ id: "b19", version: "19" }), "1.0.9");
+    expect(newer.error?.message).toContain("Version 1.0.9 is WAITING_FOR_REVIEW with build 19, not older than 18: this run does not replace it");
+    expect(newer.changes).toEqual([]);
   });
 
   test("submits nothing when the draft took another item while the version was being prepared", async () => {

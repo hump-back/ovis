@@ -32,7 +32,7 @@ interface Resource { id: string; type: string; attributes?: Record<string, unkno
 interface Page { data: Resource | Resource[]; included?: Resource[]; links?: { next?: string } }
 
 export interface Profile { name: string; uuid: string; content: string; expires: string; bundleId: string; serials: string[] }
-export interface VersionState { id: string; versionString: string; appStoreState?: string | undefined; appVersionState?: string | undefined; buildUploaded?: string | undefined }
+export interface VersionState { id: string; versionString: string; appStoreState?: string | undefined; appVersionState?: string | undefined; buildId?: string | undefined; buildNumber?: string | undefined; buildUploaded?: string | undefined }
 /** A review submission not yet complete, with each item's App Store version id (undefined for any other kind of item). */
 export interface Submission { id: string; state: string; items: (string | undefined)[] }
 
@@ -105,6 +105,17 @@ export function versionRecord(all: VersionState[], version: string): VersionStat
  */
 export const shippedSince = (all: VersionState[], published: string): VersionState | undefined =>
   all.find((candidate) => (isLive(candidate) || inFlight(candidate)) && Date.parse(candidate.buildUploaded ?? "") > Date.parse(published));
+
+/**
+ * What the build attached to `record`, a version in review, is to this run's build (`buildId`, number `buildNumber`):
+ * this very build, already submitted (a retry after an answer that never came); a newer one, which this run never
+ * replaces; or an older one, which it does. A build it cannot tell is never replaced either.
+ */
+export function reviewedBuild(record: VersionState, buildId: string, buildNumber: string): "this" | "newer" | "older" {
+  if (record.buildId === buildId || (record.buildNumber !== undefined && record.buildNumber === buildNumber)) return "this";
+  if (record.buildNumber === undefined || !/^\d+$/.test(record.buildNumber) || Number(record.buildNumber) > Number(buildNumber)) return "newer";
+  return "older";
+}
 
 /** The items of an open review submission, by App Store version id (undefined for any other kind), that are not `versionId`. */
 export const otherItems = (items: (string | undefined)[], versionId: string | undefined): number => items.filter((id) => id === undefined || id !== versionId).length;
@@ -180,9 +191,12 @@ async function appId(): Promise<string> {
 }
 
 async function versions(app: string): Promise<VersionState[]> {
-  const { data, included } = await list(`/v1/apps/${app}/appStoreVersions?${query({ "filter[platform]": "IOS", "fields[appStoreVersions]": "versionString,appStoreState,appVersionState,build", include: "build", "fields[builds]": "uploadedDate", limit: "200" })}`);
-  const uploaded = (version: Resource): string | undefined => text(included.find((build) => build.type === "builds" && build.id === refs(version, "build")[0]?.id), "uploadedDate");
-  return data.map((version) => ({ id: version.id, versionString: text(version, "versionString") ?? "", appStoreState: text(version, "appStoreState"), appVersionState: text(version, "appVersionState"), buildUploaded: uploaded(version) }));
+  const { data, included } = await list(`/v1/apps/${app}/appStoreVersions?${query({ "filter[platform]": "IOS", "fields[appStoreVersions]": "versionString,appStoreState,appVersionState,build", include: "build", "fields[builds]": "version,uploadedDate", limit: "200" })}`);
+  return data.map((version) => {
+    const buildId = refs(version, "build")[0]?.id;
+    const build = included.find((candidate) => candidate.type === "builds" && candidate.id === buildId);
+    return { id: version.id, versionString: text(version, "versionString") ?? "", appStoreState: text(version, "appStoreState"), appVersionState: text(version, "appVersionState"), buildId, buildNumber: text(build, "version"), buildUploaded: text(build, "uploadedDate") };
+  });
 }
 
 async function profiles(): Promise<Profile[]> {
@@ -295,7 +309,17 @@ export async function submit(): Promise<void> {
   const found = await validBuild(app, version, build, Date.now() + Number(process.env["WAIT_MINUTES"] ?? "60") * 60_000);
   // re-running this job alone skips verify and prepare: a newer release out since then must not be replaced
   await requireNewestRelease(requiredEnv("RELEASE_TAG"));
-  const { record, draft, cancel } = await reviewPlan(app, await versions(app), version);
+  const all = await versions(app);
+  // a retry after Apple took the submission but its answer never came finds this build in review: nothing to do; a
+  // newer build in review is never replaced by this one
+  const reviewing = all.find((candidate) => candidate.versionString === version && inReview(candidate));
+  const reviewed = reviewing && reviewedBuild(reviewing, found.id, build);
+  if (reviewed === "this") {
+    console.log(`${version} (${build}) is already in App Review (${stateOf(reviewing!)}): nothing to do`);
+    return;
+  }
+  if (reviewed === "newer") throw new Error(`Version ${version} is ${stateOf(reviewing!)} with build ${reviewing!.buildNumber ?? "that cannot be told"}, not older than ${build}: this run does not replace it`);
+  const { record, draft, cancel } = await reviewPlan(app, all, version);
   if (cancel && record) await withdraw(cancel, record);
   if (found.attributes?.["usesNonExemptEncryption"] == null) {
     await asc(`/v1/builds/${found.id}`, "PATCH", { data: { type: "builds", id: found.id, attributes: { usesNonExemptEncryption: false } } });
