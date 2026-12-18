@@ -1,5 +1,23 @@
 import { contextBridge, ipcRenderer } from "electron";
 import { linkHold } from "./openLink.ts";
+import { applyMacTitleBar, isMacTitleBarState, type MacTitleBarState } from "./titleBar.ts";
+
+if (process.platform === "darwin") {
+  let latestTitleBar: MacTitleBarState | null = (() => {
+    const initial: unknown = ipcRenderer.sendSync("ovis:titlebar");
+    return isMacTitleBarState(initial) ? initial : null;
+  })();
+  const syncTitleBar = (): void => {
+    if (document.documentElement) applyMacTitleBar(document.documentElement, latestTitleBar);
+  };
+  syncTitleBar();
+  document.addEventListener("readystatechange", syncTitleBar);
+  window.addEventListener("DOMContentLoaded", syncTitleBar, { once: true });
+  ipcRenderer.on("ovis:titlebar", (_event, state: unknown) => {
+    latestTitleBar = isMacTitleBarState(state) ? state : null;
+    syncTitleBar();
+  });
+}
 
 // the update the app has downloaded (main.ts UpdateLine, or null), for the connection screen and the
 // server's pages alike: main answers only those

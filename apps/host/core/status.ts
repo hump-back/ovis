@@ -11,7 +11,7 @@ import { AgentTaskStatus } from "../panes/agent-tasks.ts";
 import { resolveAgentTasks } from "../panes/agent-task-session.ts";
 import { BackgroundWait } from "../panes/background-wait.ts";
 import { CardWaits, changedHands, type Roster } from "../panes/card-waits.ts";
-import { busyPanes, DESKTOP_ACTIVITY_FILE, trackDesktopActivity } from "../services/desktop-activity.ts";
+import { desktopActivityCounts, DESKTOP_ACTIVITY_FILE, trackDesktopActivity } from "../services/desktop-activity.ts";
 import { codexOpenRollout, paneCodexHome } from "../agents/codex/codex.ts";
 import { ClaudeTurnEnds } from "../agents/claude/claude-turn-ends.ts";
 import { CodexTurnEnds } from "../agents/codex/codex-turn-ends.ts";
@@ -756,7 +756,7 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
 
   const desktopActivity = options.desktopActivity === true ? trackDesktopActivity({
     path: join(options.stateDir ?? defaultStateDir(), DESKTOP_ACTIVITY_FILE),
-    working: async () => busyPanes((await clientSnapshot()).panes),
+    counts: async () => desktopActivityCounts((await clientSnapshot()).panes),
   }) : null;
 
   function broadcastAll(message: ServerMessage): void {
