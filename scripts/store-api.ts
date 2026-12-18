@@ -1,7 +1,8 @@
 /**
  * What the store release workflows (.github/workflows/ios-testflight.yml and android-play.yml) share when they call App
  * Store Connect and Google Play: a signed JWT, a JSON request with a deadline whose failure names the endpoint and the
- * status but never a credential, the step outputs GitHub reads, and how an X.Y.Z version moves past a store's.
+ * status but never a credential, the step outputs GitHub reads, how an X.Y.Z version moves past a store's, and the
+ * check that the tag being shipped is still the newest release.
  */
 import { createPrivateKey, sign } from "node:crypto";
 import { appendFileSync } from "node:fs";
@@ -73,4 +74,25 @@ export function nextPatch(version: string, taken: string[]): string {
   const [major, minor, patch] = parts(version);
   const highest = Math.max(-1, ...taken.filter(isVersion).map(parts).filter(([x, y]) => x === major && y === minor).map(([, , z]) => z));
   return `${major}.${minor}.${Math.max(patch, highest + 1)}`;
+}
+
+export interface GitHubRelease { tag_name: string; draft: boolean; prerelease: boolean; published_at: string | null }
+
+/** The newest published vX.Y.Z release among `releases`. */
+export const newestRelease = (releases: GitHubRelease[]): GitHubRelease | undefined =>
+  releases.filter((release) => !release.draft && !release.prerelease && /^v\d+\.\d+\.\d+$/.test(release.tag_name)).sort((a, b) => compareVersions(a.tag_name.slice(1), b.tag_name.slice(1))).at(-1);
+
+/**
+ * Refuses `tag` unless it is still the newest published release of GITHUB_REPOSITORY (an older release's store build
+ * would go out as an update over the newer one's), and returns that release. Run by each job that changes a store, as
+ * re-running a failed job skips the workflow's verify job. The repository is public, so GH_TOKEN needs no permission.
+ */
+export async function requireNewestRelease(tag: string): Promise<GitHubRelease> {
+  const token = process.env["GH_TOKEN"];
+  const releases = await requestJson<GitHubRelease[]>(`https://api.github.com/repos/${requiredEnv("GITHUB_REPOSITORY")}/releases?per_page=100`, {
+    headers: { Accept: "application/vnd.github+json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+  });
+  const newest = newestRelease(releases ?? []);
+  if (!newest || newest.tag_name !== tag) throw new Error(`${tag} is not the newest release (${newest?.tag_name ?? "none"}): its store build would replace that one's. Ship the newest release instead`);
+  return newest;
 }

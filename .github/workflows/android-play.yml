@@ -394,6 +394,8 @@ jobs:
           VERSION_NAME: ${{ inputs.version_name }}
           TRACK: ${{ inputs.track }}
           RELEASE_TAG: ${{ inputs.tag }}
+          # reads the public release list again, as a re-run of this job alone skips verify
+          GH_TOKEN: ${{ github.token }}
         # rewrites defaultConfig's versionCode and versionName in this checkout's build.gradle only
         run: bun store-tools/scripts/google-play.ts version "$MOBILE_ROOT/android/app/build.gradle"
       - name: Build the signed app bundle

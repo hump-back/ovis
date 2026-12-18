@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { APP_BUNDLE_ID, NOTIFICATIONS_BUNDLE_ID, isEditable, isLive, marketingVersion, nextBuildNumber, openSubmission, otherItems, pickProfile, type Profile, type VersionState, versionRecord, whatsNew } from "./app-store-connect.ts";
+import { APP_BUNDLE_ID, NOTIFICATIONS_BUNDLE_ID, isEditable, isLive, marketingVersion, nextBuildNumber, openSubmission, otherItems, pickProfile, type Profile, shippedSince, type VersionState, versionRecord, whatsNew } from "./app-store-connect.ts";
 import { exportOptions, manualSigning } from "./ios-manual-signing.ts";
 import { root } from "./shell-workflow-rules.ts";
 
@@ -67,6 +67,17 @@ describe("app-store-connect.ts", () => {
       expect(() => versionRecord([LIVE, state("1.0.9", flying)], marketingVersion("", "1.0.8", [LIVE, state("1.0.9", flying)]))).toThrow(`Version 1.0.9 is ${flying} on App Store Connect, and Apple adds 1.0.10 only once it is released`);
     }
     expect(versionRecord([LIVE, state("1.0.7", "REPLACED_WITH_NEW_VERSION")], "1.0.9")).toBeUndefined();
+  });
+
+  test("tells a tag that has shipped: a version out or on its way holds a build uploaded after the tag's release", () => {
+    const published = "2026-12-18T10:00:00Z";
+    const built = (versionString: string, appVersionState: string, buildUploaded: string): VersionState => ({ ...state(versionString, appVersionState), buildUploaded });
+    expect(shippedSince([built("1.0.8", "READY_FOR_DISTRIBUTION", "2026-12-17T09:00:00-08:00")], published)).toBeUndefined();
+    expect(shippedSince([built("1.0.9", "READY_FOR_DISTRIBUTION", "2026-12-18T03:30:00-08:00")], published)?.versionString).toBe("1.0.9");
+    expect(shippedSince([built("1.0.9", "WAITING_FOR_REVIEW", "2026-12-18T10:40:00Z")], published)?.versionString).toBe("1.0.9");
+    // a build still being prepared, or one with no version, has not shipped
+    expect(shippedSince([built("1.0.9", "PREPARE_FOR_SUBMISSION", "2026-12-18T10:40:00Z"), state("1.0.8", "READY_FOR_DISTRIBUTION")], published)).toBeUndefined();
+    expect(shippedSince([built("1.0.9", "READY_FOR_DISTRIBUTION", "2026-12-18T10:40:00Z")], "")).toBeUndefined();
   });
 
   test("goes into an open review submission only while it is a draft holding nothing but this version", () => {

@@ -90,7 +90,8 @@ gh workflow run android-play.yml --ref main -f tag=v0.5.17 -f track=production
 ```
 
 - `verify` (no secrets, no checkout) checks the release and its `dist-shell.tar.gz` as the iOS workflow does:
-  published, the newest release, SHA-256, and the `release.yml@refs/heads/main` build attestation.
+  published, the newest release (`upload` asks again, so re-running an older release's failed job is refused
+  too), SHA-256, and the `release.yml@refs/heads/main` build attestation.
 - `prepare` (no secrets) checks out the attested commit, installs packages, runs `build:web` with the verified
   shell and `cap sync android`, and stages the Android project with the Capacitor modules it builds.
 - `upload` (`environment: android-release`, Java 21, no package install) takes `versionCode` one above every

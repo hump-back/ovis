@@ -1,18 +1,20 @@
 /**
  * App Store Connect for .github/workflows/ios-testflight.yml (apps/mobile/store/ios.md), as the API key in ASC_KEY_P8
  * (raw PEM or base64), ASC_KEY_ID and ASC_ISSUER_ID:
- *   prepare  before the archive: picks the version (APP_VERSION if it is above the live one, else PROJECT_VERSION with
- *            its patch raised past every version of its X.Y that can no longer take a build) and the build number
- *            (APP_BUILD, else one above the highest build uploaded), with SUBMIT=true refuses what submit would
- *            refuse (reviewPlan) before anything is built, and writes the active App Store profiles of sh.ovis.app and
- *            sh.ovis.app.notifications that hold the certificate in DIST_CERT_PEM to PROFILE_DIR.
- *   submit   after the upload: waits for the build to be valid, attaches it to the version with RELEASE_NOTES (Korean
- *            localizations: RELEASE_NOTES_KO) and sends that version to App Review, released once approved.
+ *   prepare  before the archive: refuses RELEASE_TAG unless it is the newest release, picks the version (APP_VERSION
+ *            if it is above the live one, else PROJECT_VERSION with its patch raised past every version of its X.Y
+ *            that can no longer take a build) and the build number (APP_BUILD, else one above the highest build
+ *            uploaded), with SUBMIT=true refuses a tag that has shipped (unless APP_VERSION is given) and what submit
+ *            would refuse (reviewPlan) before anything is built, and writes the active App Store profiles of
+ *            sh.ovis.app and sh.ovis.app.notifications that hold the certificate in DIST_CERT_PEM to PROFILE_DIR.
+ *   submit   after the upload: waits for the build to be valid, refuses RELEASE_TAG unless it is still the newest
+ *            release, attaches the build to the version with RELEASE_NOTES (Korean localizations: RELEASE_NOTES_KO)
+ *            and sends that version to App Review, released once approved.
  */
 import { X509Certificate } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { compareVersions, isVersion, nextPatch, requestJson, requiredEnv, signJwt, writeOutputs } from "./store-api.ts";
+import { compareVersions, isVersion, nextPatch, requestJson, requiredEnv, requireNewestRelease, signJwt, writeOutputs } from "./store-api.ts";
 
 export const APP_BUNDLE_ID = "sh.ovis.app";
 export const NOTIFICATIONS_BUNDLE_ID = "sh.ovis.app.notifications";
@@ -27,7 +29,7 @@ interface Resource { id: string; type: string; attributes?: Record<string, unkno
 interface Page { data: Resource | Resource[]; included?: Resource[]; links?: { next?: string } }
 
 export interface Profile { name: string; uuid: string; content: string; expires: string; bundleId: string; serials: string[] }
-export interface VersionState { id: string; versionString: string; appStoreState?: string | undefined; appVersionState?: string | undefined }
+export interface VersionState { id: string; versionString: string; appStoreState?: string | undefined; appVersionState?: string | undefined; buildUploaded?: string | undefined }
 /** A review submission not yet complete, with each item's App Store version id (undefined for any other kind of item). */
 export interface Submission { id: string; state: string; items: (string | undefined)[] }
 
@@ -88,6 +90,13 @@ export function versionRecord(all: VersionState[], version: string): VersionStat
   if (!same && other) throw new Error(`Version ${other.versionString} is ${stateOf(other)} on App Store Connect, and Apple adds ${version} only once it is released: wait for it, then re-run`);
   return same;
 }
+
+/**
+ * A version on the App Store or on its way there whose build was uploaded after `published`, when the tag's release
+ * came out: as only the newest release ships, that build is the tag's, so the tag has shipped.
+ */
+export const shippedSince = (all: VersionState[], published: string): VersionState | undefined =>
+  all.find((candidate) => (isLive(candidate) || inFlight(candidate)) && Date.parse(candidate.buildUploaded ?? "") > Date.parse(published));
 
 /** The items of an open review submission, by App Store version id (undefined for any other kind), that are not `versionId`. */
 export const otherItems = (items: (string | undefined)[], versionId: string | undefined): number => items.filter((id) => id === undefined || id !== versionId).length;
@@ -151,8 +160,9 @@ async function appId(): Promise<string> {
 }
 
 async function versions(app: string): Promise<VersionState[]> {
-  const { data } = await list(`/v1/apps/${app}/appStoreVersions?${query({ "filter[platform]": "IOS", "fields[appStoreVersions]": "versionString,appStoreState,appVersionState", limit: "200" })}`);
-  return data.map((version) => ({ id: version.id, versionString: text(version, "versionString") ?? "", appStoreState: text(version, "appStoreState"), appVersionState: text(version, "appVersionState") }));
+  const { data, included } = await list(`/v1/apps/${app}/appStoreVersions?${query({ "filter[platform]": "IOS", "fields[appStoreVersions]": "versionString,appStoreState,appVersionState,build", include: "build", "fields[builds]": "uploadedDate", limit: "200" })}`);
+  const uploaded = (version: Resource): string | undefined => text(included.find((build) => build.type === "builds" && build.id === refs(version, "build")[0]?.id), "uploadedDate");
+  return data.map((version) => ({ id: version.id, versionString: text(version, "versionString") ?? "", appStoreState: text(version, "appStoreState"), appVersionState: text(version, "appVersionState"), buildUploaded: uploaded(version) }));
 }
 
 async function profiles(): Promise<Profile[]> {
@@ -194,15 +204,23 @@ async function reviewPlan(app: string, all: VersionState[], version: string): Pr
 }
 
 async function prepare(): Promise<void> {
+  const tag = requiredEnv("RELEASE_TAG");
+  const release = await requireNewestRelease(tag);
   const requested = process.env["APP_BUILD"] ?? "";
   const certificates = readFileSync(requiredEnv("DIST_CERT_PEM"), "utf8").match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? [];
   if (certificates.length !== 1) throw new Error(`IOS_DIST_CERT_P12 must hold one distribution certificate, not ${certificates.length}`);
   const serial = new X509Certificate(certificates[0]!).serialNumber;
   const app = await appId();
   const all = await versions(app);
-  const version = marketingVersion(process.env["APP_VERSION"] ?? "", requiredEnv("PROJECT_VERSION"), all);
-  // what submit would refuse fails now, before the archive and the upload
-  if (process.env["SUBMIT"] === "true") await reviewPlan(app, all, version);
+  const explicit = process.env["APP_VERSION"] ?? "";
+  const version = marketingVersion(explicit, requiredEnv("PROJECT_VERSION"), all);
+  if (process.env["SUBMIT"] === "true") {
+    // a fresh run of a tag already out would send the same app to App Review again as the next version
+    const shipped = explicit === "" ? shippedSince(all, release.published_at ?? "") : undefined;
+    if (shipped) throw new Error(`${tag} has shipped: version ${shipped.versionString} (${stateOf(shipped)}) holds a build uploaded after its release came out. Pass a version input to submit it again anyway`);
+    // what submit would refuse fails now, before the archive and the upload
+    await reviewPlan(app, all, version);
+  }
   let build: number;
   if (requested === "") {
     build = nextBuildNumber((await list(`/v1/builds?${query({ "filter[app]": app, "fields[builds]": "version", limit: "200" })}`)).data.map((candidate) => text(candidate, "version") ?? ""));
@@ -239,6 +257,8 @@ async function submit(): Promise<void> {
   const notes = { en: requiredEnv("RELEASE_NOTES"), ko: requiredEnv("RELEASE_NOTES_KO") };
   const app = await appId();
   const found = await validBuild(app, version, build, Date.now() + Number(process.env["WAIT_MINUTES"] ?? "60") * 60_000);
+  // re-running this job alone skips verify and prepare: a newer release out since then must not be replaced
+  await requireNewestRelease(requiredEnv("RELEASE_TAG"));
   const { record, draft } = await reviewPlan(app, await versions(app), version);
   if (found.attributes?.["usesNonExemptEncryption"] == null) {
     await asc(`/v1/builds/${found.id}`, "PATCH", { data: { type: "builds", id: found.id, attributes: { usesNonExemptEncryption: false } } });

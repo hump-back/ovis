@@ -580,6 +580,9 @@ jobs:
           PROJECT_VERSION: ${{ needs.prepare.outputs.version }}
           APP_BUILD: ${{ inputs.build_number }}
           SUBMIT: ${{ inputs.submit_for_review }}
+          # the public release list, read again as a re-run of this job alone skips verify
+          RELEASE_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [ -z "$IOS_ASC_KEY_P8" ] || [ -z "$IOS_ASC_KEY_ID" ] || [ -z "$IOS_ASC_ISSUER_ID" ]; then
@@ -785,6 +788,8 @@ jobs:
           APP_BUILD: ${{ needs.upload.outputs.build_number }}
           RELEASE_NOTES: ${{ inputs.release_notes }}
           RELEASE_NOTES_KO: ${{ inputs.release_notes_ko }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
           WAIT_MINUTES: '60'
         run: bun store-tools/scripts/app-store-connect.ts submit
       - name: Write review summary

@@ -1,10 +1,11 @@
 /**
  * Google Play for .github/workflows/android-play.yml (apps/mobile/store/android.md), through the Android Publisher v3
  * API as the service account whose JSON key is at PLAY_SERVICE_ACCOUNT_PATH:
- *   version <build.gradle>    refuses RELEASE_TAG when a release on TRACK already carries it, then sets defaultConfig's
- *                             versionCode (VERSION_CODE, else one above every code Play has; above TRACK's codes and at
- *                             most Play's cap either way) and versionName (VERSION_NAME, else the file's own, its patch
- *                             raised past every patch of its X.Y that Play has) in the CI checkout's build.gradle only
+ *   version <build.gradle>    refuses RELEASE_TAG unless it is the newest release, or when a release on TRACK already
+ *                             carries it, then sets defaultConfig's versionCode (VERSION_CODE, else one above every code
+ *                             Play has; above TRACK's codes and at most Play's cap either way) and versionName
+ *                             (VERSION_NAME, else the file's own, its patch raised past every patch of its X.Y that Play
+ *                             has) in the CI checkout's build.gradle only
  *   upload-properties <upload.properties> <upload.jks>
  *                             writes the upload key's properties for Gradle from ANDROID_UPLOAD_STORE_PASSWORD,
  *                             ANDROID_UPLOAD_KEY_ALIAS and ANDROID_UPLOAD_KEY_PASSWORD
@@ -13,7 +14,7 @@
  *                             for review
  */
 import { readFileSync, writeFileSync } from "node:fs";
-import { nextPatch, requestJson, requiredEnv, signJwt, StoreApiError, writeOutputs } from "./store-api.ts";
+import { nextPatch, requestJson, requiredEnv, requireNewestRelease, signJwt, StoreApiError, writeOutputs } from "./store-api.ts";
 
 export const PACKAGE = "sh.ovis.app";
 export const TRACKS = ["internal", "production"] as const;
@@ -120,13 +121,14 @@ async function newEdit(play: ReturnType<typeof publisher>): Promise<string> {
 }
 
 async function version(gradlePath: string): Promise<void> {
+  const [track, tag] = [requiredEnv("TRACK"), requiredEnv("RELEASE_TAG")];
+  await requireNewestRelease(tag);
   const play = publisher(await accessToken());
   const edit = await newEdit(play);
   const tracks = (await play<{ tracks?: PlayTrack[] }>(`/edits/${edit}/tracks`))?.tracks ?? [];
   const bundles = (await play<{ bundles?: { versionCode: number }[] }>(`/edits/${edit}/bundles`))?.bundles ?? [];
   await play(`/edits/${edit}`, "DELETE");
   const { codes, names } = playVersions(tracks, bundles.map((bundle) => bundle.versionCode));
-  const [track, tag] = [requiredEnv("TRACK"), requiredEnv("RELEASE_TAG")];
   // a re-run after a commit whose answer was lost would release the same build again
   const released = releasedTag(tracks, track, tag);
   if (released) throw new Error(`${tag} is already released on the ${track} track of Google Play, as "${released}": nothing to do`);

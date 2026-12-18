@@ -85,7 +85,7 @@ describe("android-play.yml", () => {
     expect(secrets.run).not.toContain('> "$dir/upload.properties"');
     const version = step(upload.steps, "Pick versionCode and versionName from Google Play");
     expect(version.run).toBe('bun store-tools/scripts/google-play.ts version "$MOBILE_ROOT/android/app/build.gradle"');
-    expect([version.env?.["TRACK"], version.env?.["RELEASE_TAG"]]).toEqual(["${{ inputs.track }}", "${{ inputs.tag }}"]);
+    expect([version.env?.["TRACK"], version.env?.["RELEASE_TAG"], version.env?.["GH_TOKEN"]]).toEqual(["${{ inputs.track }}", "${{ inputs.tag }}", "${{ github.token }}"]);
     const build = step(upload.steps, "Build the signed app bundle");
     expect(build.env).toEqual({ OVIS_UPLOAD_PROPERTIES: "${{ runner.temp }}/android-signing/upload.properties", OVIS_GOOGLE_SERVICES: "${{ runner.temp }}/android-signing/google-services.json" });
     expect(build.run).toContain('export JAVA_HOME="$JAVA_HOME_21_X64"');

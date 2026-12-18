@@ -97,7 +97,7 @@ describe("ios-testflight.yml", () => {
 
   test("signs by hand with the required distribution certificate and fetched profiles, never automatic signing", () => {
     const prepCreds = upload.steps?.find((step) => step.name === "Prepare signing keychain, build number and App Store profiles");
-    expect(Object.keys(prepCreds?.env ?? {}).sort()).toEqual(["APPLE_TEAM_ID", "APP_BUILD", "APP_VERSION", "IOS_ASC_ISSUER_ID", "IOS_ASC_KEY_ID", "IOS_ASC_KEY_P8", "IOS_DIST_CERT_P12", "IOS_DIST_CERT_P12_PASSWORD", "PROJECT_VERSION", "SUBMIT"]);
+    expect(Object.keys(prepCreds?.env ?? {}).sort()).toEqual(["APPLE_TEAM_ID", "APP_BUILD", "APP_VERSION", "GH_TOKEN", "IOS_ASC_ISSUER_ID", "IOS_ASC_KEY_ID", "IOS_ASC_KEY_P8", "IOS_DIST_CERT_P12", "IOS_DIST_CERT_P12_PASSWORD", "PROJECT_VERSION", "RELEASE_TAG", "SUBMIT"]);
     // the version input overrides; else the project's, its patch raised past App Store Connect's (app-store-connect.ts)
     expect(prepCreds?.env?.["APP_VERSION"]).toBe("${{ inputs.version }}");
     expect(prepCreds?.env?.["PROJECT_VERSION"]).toBe("${{ needs.prepare.outputs.version }}");
@@ -125,6 +125,8 @@ describe("ios-testflight.yml", () => {
     const submitting = submit.steps?.find((step) => step.name === "Wait for the build and submit it for review");
     expect(submitting?.run).toBe("bun store-tools/scripts/app-store-connect.ts submit");
     expect([submitting?.env?.["APP_VERSION"], submitting?.env?.["APP_BUILD"]]).toEqual(["${{ needs.upload.outputs.version }}", "${{ needs.upload.outputs.build_number }}"]);
+    // each job that changes App Store Connect asks again whether its tag is still the newest release: a re-run skips verify
+    for (const env of [prepCreds?.env, submitting?.env]) expect([env?.["RELEASE_TAG"], env?.["GH_TOKEN"]]).toEqual(["${{ inputs.tag }}", "${{ github.token }}"]);
     expect(submitting?.env?.["RELEASE_NOTES_KO"]).toBe("${{ inputs.release_notes_ko }}");
 
     const cleanup = upload.steps?.find((step) => step.name === "Clean up signing credentials");

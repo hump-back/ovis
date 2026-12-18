@@ -54,8 +54,9 @@ gh workflow run ios-testflight.yml --ref main -f tag=v0.5.17 -f submit_for_revie
 ```
 
 - `verify` (no secrets, no checkout) checks that the release is published and is the newest release (an older
-  one would go out as an update over it), downloads `dist-shell.tar.gz`, verifies its SHA-256 and
-  `release.yml@refs/heads/main` build attestation, and outputs the attested commit SHA.
+  one would go out as an update over it; `upload` and `submit` ask again, so re-running an older release's failed
+  job is refused too), downloads `dist-shell.tar.gz`, verifies its SHA-256 and `release.yml@refs/heads/main`
+  build attestation, and outputs the attested commit SHA.
 - `prepare` (no secrets, Xcode 26) checks out that immutable commit SHA, runs `check.sh`, installs packages,
   and packs the verified release shell via `bun run sync`.
 - `upload` (`environment: ios-release`, Xcode 26) takes the tag's `MARKETING_VERSION` with its patch raised past
@@ -73,7 +74,8 @@ gh workflow run ios-testflight.yml --ref main -f tag=v0.5.17 -f submit_for_revie
   or App Review rejected one (answer or cancel it in App Store Connect first), it fails before changing anything.
 - `version` / `build_number`: optional overrides. A `version` must be above the one on the App Store. With
   `submit_for_review`, whatever `submit` would refuse (another version being prepared or on its way to release,
-  a submission in review or rejected) fails `upload` before the archive.
+  a submission in review or rejected) fails `upload` before the archive, and so does a tag that has shipped (a
+  version out or in review holds a build uploaded after its release came out) unless `version` is given.
 - `upload=false`: runs an unsigned archive and bundled-shell verification in `prepare` without touching `ios-release`.
 - When updating Swift packages on a Mac, commit `Package.resolved` so CI locks resolution with
   `-onlyUsePackageVersionsFromResolvedFile`.
