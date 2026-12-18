@@ -277,7 +277,7 @@ Anyone who holds a runner registration token can register a runner under any lab
 
 ### Mac runner
 
-`<runner-name>` (labels `self-hosted, macOS, ARM64, self-hosted-ovis-mac`) is a plain GitHub Actions runner on a self-hosted Mac: a runner directory (`<runner>` below) run by a LaunchAgent of that Mac's user (`<label>`, from the runner's `./svc.sh install`). It runs the same `job-started.sh` with the same refusals, written to the system log (`logger -t ovis-runner-guard`).
+`<runner-name>` (labels `self-hosted, macOS, ARM64, self-hosted-ovis-mac`) is a plain GitHub Actions runner on the test MacBook Air (`ssh eamac`): a runner directory (`<runner>` below) run by a LaunchAgent of that Mac's user (`<label>`, from the runner's `./svc.sh install`). It runs the same `job-started.sh` with the same refusals, written to the system log (`logger -t ovis-runner-guard`).
 
 - The Mac runs two runners side by side, each with its own directory, LaunchAgent, `.env` and hook. Their `.path` puts a `cargo` and `rustup` with the `aarch64-apple-darwin` and `x86_64-apple-darwin` targets first.
 - Install: copy the file to `<runner>/hooks/job-started.sh` (mode 755) and set `ACTIONS_RUNNER_HOOK_JOB_STARTED=<runner>/hooks/job-started.sh` (an absolute path) in the runner's `.env`. The runner reads `.env` at its start (restart the LaunchAgent after changing it: `launchctl kickstart -k gui/$(id -u)/<label>`, while no job runs) and the hook file at every job.
