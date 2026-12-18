@@ -460,6 +460,8 @@ jobs:
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
           TRACK: ${{ inputs.track }}
           RELEASE_TAG: ${{ inputs.tag }}
+          # asks again, right before the commit, whether the tag is still the newest release
+          GH_TOKEN: ${{ github.token }}
           RELEASE_NOTES: ${{ inputs.release_notes }}
           RELEASE_NOTES_KO: ${{ inputs.release_notes_ko }}
         run: bun store-tools/scripts/google-play.ts upload "$MOBILE_ROOT/android/app/build/outputs/bundle/release/app-release.aab"

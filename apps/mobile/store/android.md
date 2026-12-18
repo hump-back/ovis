@@ -102,10 +102,12 @@ gh workflow run android-play.yml --ref main -f tag=v0.5.17 -f track=production
   the bundle and that it carries the verified shell, and releases it on `track` (`internal` or `production`)
   with `release_notes` (en-US) and `release_notes_ko` (ko-KR) (`scripts/google-play.ts`). The release is named
   `versionCode (versionName) tag`, and a tag already released on the track is refused.
-- Committing the release sends it for review. Changes already in review (the last release, say) are withdrawn
-  and sent again with it. While Play Console holds changes waiting for a manual **Send for review**, Play
-  refuses and the job fails with nothing committed: send those changes or save them for later in Publishing
-  overview, then re-run the job.
+- Right before it changes the track, `upload` reads the track again in its own edit and asks again whether the
+  tag is the newest release, so a change made during the build stops it. Committing the release sends it for
+  review. On production, changes already in review (the last release, say) are withdrawn and sent again with
+  it; on `internal`, Play refuses while anything is in review, and the job fails with nothing committed. While
+  Play Console holds changes waiting for a manual **Send for review**, Play refuses as well: send those changes
+  or save them for later in Publishing overview, then re-run the job.
 
 `bundleRelease` refuses a shell that is not a release's (`apps/mobile/bundled-shell/shell-provenance.json`), one whose
 `shell/index.html` misses a file it starts with, and a build that loads the shell from the network

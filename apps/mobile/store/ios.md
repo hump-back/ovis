@@ -69,13 +69,16 @@ gh workflow run ios-testflight.yml --ref main -f tag=v0.5.17 -f submit_for_revie
 - `submit` (`environment: ios-release`, only with `submit_for_review`) waits up to an hour for the build to be
   valid, creates the version or reuses its own record (released once approved), sets What's New in every
   localization (`release_notes`, and `release_notes_ko` for Korean), attaches the build and submits the version
-  for review (`scripts/app-store-connect.ts`). It never renames another version, and never submits an open
-  review submission that holds anything else: it fails and names it instead. While a submission is in review,
-  or App Review rejected one (answer or cancel it in App Store Connect first), it fails before changing anything.
+  for review (`scripts/app-store-connect.ts`). A version still in review is replaced: its review is cancelled
+  (only when that submission holds nothing else) and the same version goes back with the new build. It never
+  renames another version, uses the draft that holds this version or else an empty one, and reads the draft
+  again just before submitting it: anything else in it stops the run, which names it. A rejected submission
+  (answer or cancel it in App Store Connect first) stops it before anything changes.
 - `version` / `build_number`: optional overrides. A `version` must be above the one on the App Store. With
-  `submit_for_review`, whatever `submit` would refuse (another version being prepared or on its way to release,
-  a submission in review or rejected) fails `upload` before the archive, and so does a tag that has shipped (a
-  version out or in review holds a build uploaded after its release came out) unless `version` is given.
+  `submit_for_review`, whatever `submit` would refuse (another version being prepared or approved and on its way
+  to release, a rejected submission) fails `upload` before the archive, and so does a tag that has shipped (a
+  version out or in review holds a build uploaded after its release came out) unless `version` is given. A run
+  without `submit_for_review` never touches a review: it goes past a version in review to the next one.
 - `upload=false`: runs an unsigned archive and bundled-shell verification in `prepare` without touching `ios-release`.
 - When updating Swift packages on a Mac, commit `Package.resolved` so CI locks resolution with
   `-onlyUsePackageVersionsFromResolvedFile`.

@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkVersionCode, commitRefusal, gradleVersionName, javaProperties, MAX_VERSION_CODE, nextVersionCode, playVersions, releasedTag, setGradleVersion, trackRelease } from "./google-play.ts";
+import { checkRelease, checkVersionCode, commitRefusal, gradleVersionName, inReviewBehavior, javaProperties, MAX_VERSION_CODE, nextVersionCode, type PlayTrack, playVersions, releasedTag, setGradleVersion, trackRelease, upload } from "./google-play.ts";
 import { root } from "./shell-workflow-rules.ts";
 import { type GitHubRelease, newestRelease, nextPatch, requireNewestRelease, StoreApiError } from "./store-api.ts";
 
@@ -125,5 +127,76 @@ describe("google-play.ts", () => {
       status: "completed",
       releaseNotes: [{ language: "en-US", text: "Fixes." }, { language: "ko-KR", text: "수정." }],
     });
+  });
+});
+
+describe("upload against a stand-in Google Play", () => {
+  const ACCOUNT = { client_email: "ci@ovis.iam.gserviceaccount.com", private_key: generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString(), token_uri: "https://oauth2.test/token" };
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const PRODUCTION: PlayTrack = { track: "production", releases: [{ name: "23 (1.0.14) v0.5.18", versionCodes: ["23"] }] };
+  interface Play { tracks: PlayTrack[]; newest?: string; commit?: Response }
+
+  /** Uploads build 24 of v0.5.19 to `track` of `play`, and returns Play's calls ("METHOD path?query") and the error. */
+  async function run(play: Play, track: string): Promise<{ calls: string[]; error?: Error }> {
+    const calls: string[] = [];
+    const dir = mkdtempSync(join(tmpdir(), "google-play-upload-"));
+    writeFileSync(join(dir, "account.json"), JSON.stringify(ACCOUNT));
+    writeFileSync(join(dir, "app-release.aab"), "bundle");
+    const env: Record<string, string> = { PLAY_SERVICE_ACCOUNT_PATH: join(dir, "account.json"), VERSION_CODE: "24", VERSION_NAME: "1.0.15", TRACK: track, RELEASE_TAG: "v0.5.19", RELEASE_NOTES: "Fixes.", RELEASE_NOTES_KO: "수정.", GITHUB_REPOSITORY: "ovis-sh/ovis" };
+    const saved = { fetch: globalThis.fetch, env: Object.fromEntries(Object.keys(env).map((name) => [name, process.env[name]])) };
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      const { hostname, pathname, search } = new URL(url);
+      const method = init?.method ?? "GET";
+      if (hostname === "oauth2.test") return json({ access_token: "token" });
+      if (hostname === "api.github.com") return json([{ tag_name: play.newest ?? "v0.5.19", draft: false, prerelease: false, published_at: "2026-12-18T10:00:00Z" }]);
+      const path = pathname.replace(/^.*\/applications\/sh\.ovis\.app/, "");
+      calls.push(`${method} ${path}${search}`);
+      if (path === "/edits" && method === "POST") return json({ id: "e1" });
+      if (path === "/edits/e1/bundles") return json({ versionCode: 24 });
+      if (path === "/edits/e1/tracks" && method === "GET") return json({ tracks: play.tracks });
+      if (path.startsWith("/edits/e1/tracks/")) return json({});
+      if (path === "/edits/e1:commit") return play.commit ?? json({ id: "e1" });
+      if (path === "/edits/e1" && method === "DELETE") return new Response(null, { status: 204 });
+      return json({ error: { message: `no route for ${method} ${path}` } }, 404);
+    }) as typeof globalThis.fetch;
+    Object.assign(process.env, env);
+    try {
+      await upload(join(dir, "app-release.aab"));
+      return { calls };
+    } catch (error) {
+      return { calls, error: error as Error };
+    } finally {
+      globalThis.fetch = saved.fetch;
+      for (const [name, value] of Object.entries(saved.env)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test("a production release replaces what is in review; any other track's never does", async () => {
+    expect([inReviewBehavior("production"), inReviewBehavior("internal")]).toEqual(["CANCEL_IN_REVIEW_AND_SUBMIT", "ERROR_IF_IN_REVIEW"]);
+    const production = await run({ tracks: [PRODUCTION] }, "production");
+    expect(production.error).toBeUndefined();
+    expect(production.calls).toEqual(["POST /edits", "POST /edits/e1/bundles?uploadType=media", "GET /edits/e1/tracks", "PUT /edits/e1/tracks/production", "POST /edits/e1:commit?changesInReviewBehavior=CANCEL_IN_REVIEW_AND_SUBMIT"]);
+    const internal = await run({ tracks: [PRODUCTION], commit: json({ error: { code: 400, status: "FAILED_PRECONDITION", message: "You already have changes in review.", details: [{ reason: "CHANGES_ALREADY_IN_REVIEW" }] } }, 400) }, "internal");
+    expect(internal.calls.at(-2)).toBe("POST /edits/e1:commit?changesInReviewBehavior=ERROR_IF_IN_REVIEW");
+    expect(internal.error?.message).toContain("Google Play has changes in review, which a release on this track does not replace. Nothing was committed");
+    expect(internal.calls.at(-1)).toBe("DELETE /edits/e1");
+  });
+
+  test("checks the track again in its own edit, and the newest release, before it changes the track", async () => {
+    const stale = [
+      { play: { tracks: [{ track: "production", releases: [{ name: "24 (1.0.15) v0.5.19", versionCodes: ["24"] }] }] }, error: "v0.5.19 is already released on the production track" },
+      { play: { tracks: [{ track: "production", releases: [{ name: "25 (1.0.15)", versionCodes: ["25"] }] }] }, error: "versionCode 24 is not above 25, the highest on the production track" },
+      { play: { tracks: [PRODUCTION], newest: "v0.5.20" }, error: "v0.5.19 is not the newest release (v0.5.20)" },
+    ];
+    for (const { play, error } of stale) {
+      const result = await run(play, "production");
+      expect(result.error?.message).toContain(error);
+      expect(result.calls).toEqual(["POST /edits", "POST /edits/e1/bundles?uploadType=media", "GET /edits/e1/tracks", "DELETE /edits/e1"]);
+    }
+    expect(() => checkRelease([PRODUCTION], "production", "v0.5.19", 24, [23])).not.toThrow();
   });
 });

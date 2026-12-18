@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { APP_BUNDLE_ID, NOTIFICATIONS_BUNDLE_ID, isEditable, isLive, marketingVersion, nextBuildNumber, openSubmission, otherItems, pickProfile, type Profile, shippedSince, type VersionState, versionRecord, whatsNew } from "./app-store-connect.ts";
+import { APP_BUNDLE_ID, NOTIFICATIONS_BUNDLE_ID, isEditable, isLive, marketingVersion, nextBuildNumber, otherItems, pickProfile, planSubmission, type Profile, shippedSince, submit, type Submission, type VersionState, versionRecord, whatsNew } from "./app-store-connect.ts";
 import { exportOptions, manualSigning } from "./ios-manual-signing.ts";
 import { root } from "./shell-workflow-rules.ts";
 
@@ -38,11 +39,14 @@ describe("app-store-connect.ts", () => {
     expect(marketingVersion("", "1.0.8", [LIVE, ...OLD])).toBe("1.0.9");
     expect(marketingVersion("", "1.0.12", [LIVE, ...OLD])).toBe("1.0.12");
     expect(marketingVersion("", "1.0.8", [])).toBe("1.0.8");
-    // a version still being prepared takes the build; one in review or waiting for release does not
+    // a version still being prepared takes the build; one waiting for release does not
     expect(marketingVersion("", "1.0.8", [LIVE, state("1.0.9", "PREPARE_FOR_SUBMISSION")])).toBe("1.0.9");
     expect(marketingVersion("", "1.0.8", [LIVE, state("1.0.9", "REJECTED")])).toBe("1.0.9");
+    expect(marketingVersion("", "1.0.8", [LIVE, state("1.0.9", "PENDING_DEVELOPER_RELEASE")], true)).toBe("1.0.10");
+    // one in review takes it only for App Review, whose newer submission replaces that review; TestFlight goes past it
+    expect(marketingVersion("", "1.0.8", [LIVE, state("1.0.9", "WAITING_FOR_REVIEW")], true)).toBe("1.0.9");
+    expect(marketingVersion("", "1.0.8", [LIVE, state("1.0.9", "IN_REVIEW")], true)).toBe("1.0.9");
     expect(marketingVersion("", "1.0.8", [LIVE, state("1.0.9", "WAITING_FOR_REVIEW")])).toBe("1.0.10");
-    expect(marketingVersion("", "1.0.8", [LIVE, state("1.0.9", "PENDING_DEVELOPER_RELEASE")])).toBe("1.0.10");
     // another X.Y moves nothing, and a live version above it stops the run
     expect(marketingVersion("", "1.1.0", [LIVE])).toBe("1.1.0");
     expect(() => marketingVersion("", "1.0.8", [state("1.1.0", "READY_FOR_DISTRIBUTION")])).toThrow("Version 1.0.8 (the project's 1.0.8, raised) is not above 1.1.0, the version on the App Store");
@@ -56,15 +60,18 @@ describe("app-store-connect.ts", () => {
     expect(marketingVersion("1.0.7", "1.0.8", [state("1.0.7", "PREPARE_FOR_SUBMISSION")])).toBe("1.0.7");
   });
 
-  test("ships into the version's own record while it takes a build, never into another version's", () => {
+  test("ships into the version's own record while it takes a build or is in review, never into another version's", () => {
     const draft = state("1.0.9", "PREPARE_FOR_SUBMISSION", "draft");
+    const reviewing = state("1.0.9", "WAITING_FOR_REVIEW", "reviewing");
     expect(versionRecord([LIVE, ...OLD], "1.0.9")).toBeUndefined();
     expect(versionRecord([LIVE, draft], "1.0.9")).toBe(draft);
-    expect(() => versionRecord([LIVE, state("1.0.9", "WAITING_FOR_REVIEW")], "1.0.9")).toThrow("Version 1.0.9 is WAITING_FOR_REVIEW on App Store Connect, so it takes no new build");
+    expect(versionRecord([LIVE, reviewing], "1.0.9")).toBe(reviewing);
+    expect(() => versionRecord([LIVE, state("1.0.9", "PENDING_DEVELOPER_RELEASE")], "1.0.9")).toThrow("Version 1.0.9 is PENDING_DEVELOPER_RELEASE on App Store Connect, so it takes no new build");
     expect(() => versionRecord([LIVE, state("1.1.0", "PREPARE_FOR_SUBMISSION")], "1.0.9")).toThrow("App Store Connect holds version 1.1.0 (PREPARE_FOR_SUBMISSION), so it cannot add 1.0.9");
-    // Apple adds no version while another is on its way to release: refused before anything is built
-    for (const flying of ["WAITING_FOR_REVIEW", "IN_REVIEW", "PENDING_DEVELOPER_RELEASE", "PROCESSING_FOR_DISTRIBUTION"]) {
-      expect(() => versionRecord([LIVE, state("1.0.9", flying)], marketingVersion("", "1.0.8", [LIVE, state("1.0.9", flying)]))).toThrow(`Version 1.0.9 is ${flying} on App Store Connect, and Apple adds 1.0.10 only once it is released`);
+    // a version in review is replaced under its own version only; one approved and on its way is waited for
+    expect(() => versionRecord([LIVE, reviewing], "1.1.0")).toThrow("Version 1.0.9 is WAITING_FOR_REVIEW on App Store Connect: a newer release replaces it under that version only, not as 1.1.0");
+    for (const flying of ["PENDING_DEVELOPER_RELEASE", "PROCESSING_FOR_DISTRIBUTION", "ACCEPTED"]) {
+      expect(() => versionRecord([LIVE, state("1.0.9", flying)], marketingVersion("", "1.0.8", [LIVE, state("1.0.9", flying)], true))).toThrow(`Version 1.0.9 is ${flying} on App Store Connect, and Apple adds 1.0.10 only once it is released`);
     }
     expect(versionRecord([LIVE, state("1.0.7", "REPLACED_WITH_NEW_VERSION")], "1.0.9")).toBeUndefined();
   });
@@ -80,15 +87,31 @@ describe("app-store-connect.ts", () => {
     expect(shippedSince([built("1.0.9", "READY_FOR_DISTRIBUTION", "2026-12-18T10:40:00Z")], "")).toBeUndefined();
   });
 
-  test("goes into an open review submission only while it is a draft holding nothing but this version", () => {
-    const draft = (items: (string | undefined)[]) => ({ id: "s1", state: "READY_FOR_REVIEW", items });
-    expect(openSubmission([], "v9", "1.0.9")).toBeUndefined();
-    expect(openSubmission([draft([])], undefined, "1.0.9")?.id).toBe("s1");
-    expect(openSubmission([draft(["v9"])], "v9", "1.0.9")?.id).toBe("s1");
-    expect(() => openSubmission([draft(["v9", undefined])], "v9", "1.0.9")).toThrow("The open review submission s1 on App Store Connect holds 1 item(s) besides version 1.0.9");
-    // a rejected version's submission waits for a person; one in review waits for App Review
-    expect(() => openSubmission([draft([]), { id: "s0", state: "UNRESOLVED_ISSUES", items: [] }], "v9", "1.0.9")).toThrow("App Review left issues on review submission s0: answer them and resubmit, or cancel that submission, in App Store Connect, then re-run");
-    expect(() => openSubmission([{ id: "s0", state: "WAITING_FOR_REVIEW", items: [] }], undefined, "1.0.9")).toThrow("Review submission s0 is WAITING_FOR_REVIEW on App Store Connect: wait for App Review to finish it, then re-run");
+  test("picks the draft holding this version, else an empty one, in whatever order App Store Connect lists them", () => {
+    const draft = (id: string, items: (string | undefined)[]): Submission => ({ id, state: "READY_FOR_REVIEW", items });
+    const record = state("1.0.9", "PREPARE_FOR_SUBMISSION", "v9");
+    const pick = (submissions: Submission[], version: VersionState | undefined = record) => planSubmission(submissions, version, "1.0.9");
+    expect(pick([])).toEqual({ draft: undefined, cancel: undefined });
+    expect(pick([draft("s1", [])], undefined).draft?.id).toBe("s1");
+    for (const drafts of [[draft("other", ["v8"]), draft("mine", ["v9"])], [draft("mine", ["v9"]), draft("other", ["v8"])], [draft("empty", []), draft("mine", ["v9"])], [draft("mine", ["v9"]), draft("empty", [])]]) {
+      expect(pick(drafts).draft?.id).toBe("mine");
+    }
+    for (const drafts of [[draft("other", ["v8"]), draft("empty", [])], [draft("empty", []), draft("other", [undefined])]]) {
+      expect(pick(drafts).draft?.id).toBe("empty");
+    }
+    expect(() => pick([draft("s1", ["v8"]), draft("s2", [undefined])])).toThrow("The open review submissions s1, s2 on App Store Connect hold other items and none holds version 1.0.9");
+    expect(() => pick([draft("mine", ["v9", undefined]), draft("empty", [])])).toThrow("The open review submission mine on App Store Connect holds 1 item(s) besides version 1.0.9");
+  });
+
+  test("replaces this version's review when it holds nothing else, and stops for any other review or a rejection", () => {
+    const reviewing = state("1.0.9", "WAITING_FOR_REVIEW", "v9");
+    const submission = (id: string, submissionState: string, items: (string | undefined)[]): Submission => ({ id, state: submissionState, items });
+    expect(planSubmission([submission("s0", "WAITING_FOR_REVIEW", ["v9"])], reviewing, "1.0.9")).toEqual({ draft: undefined, cancel: submission("s0", "WAITING_FOR_REVIEW", ["v9"]) });
+    expect(planSubmission([submission("s0", "IN_REVIEW", ["v9"]), submission("d", "READY_FOR_REVIEW", [])], { ...reviewing, appVersionState: "IN_REVIEW" }, "1.0.9").cancel?.id).toBe("s0");
+    expect(() => planSubmission([submission("s0", "WAITING_FOR_REVIEW", ["v9", undefined])], reviewing, "1.0.9")).toThrow("Review submission s0 (WAITING_FOR_REVIEW) holds 1 item(s) besides version 1.0.9, which cancelling it for this release would withdraw");
+    expect(() => planSubmission([submission("s0", "WAITING_FOR_REVIEW", ["v8"])], state("1.0.9", "PREPARE_FOR_SUBMISSION", "v9"), "1.0.9")).toThrow("Review submission s0 is WAITING_FOR_REVIEW on App Store Connect and does not hold version 1.0.9: wait for App Review to finish it");
+    expect(() => planSubmission([], reviewing, "1.0.9")).toThrow("Version 1.0.9 is WAITING_FOR_REVIEW, but no review submission in review holds it");
+    expect(() => planSubmission([submission("d", "READY_FOR_REVIEW", []), submission("s0", "UNRESOLVED_ISSUES", ["v9"])], state("1.0.9", "REJECTED", "v9"), "1.0.9")).toThrow("App Review left issues on review submission s0: answer them and resubmit, or cancel that submission, in App Store Connect, then re-run");
   });
 
   test("submits an open review submission only when it holds nothing but this version", () => {
@@ -138,5 +161,109 @@ describe("ios-manual-signing.ts", () => {
       teamID: "5987KT43TJ",
     });
     expect(entries(profiles!)).toEqual(signing.profiles);
+  });
+});
+
+describe("submit against a stand-in App Store Connect", () => {
+  interface Store { versions: { id: string; versionString: string; appVersionState: string }[]; submissions: Submission[]; onLocalization?: (store: Store) => void }
+  const KEY = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+  /** Runs submit against `store`, and returns every call that changed something, as "METHOD path" plus its attributes. */
+  async function run(store: Store, version: string): Promise<{ changes: string[]; error?: Error }> {
+    const changes: string[] = [];
+    const route = (method: string, path: string, body: { data?: { attributes?: Record<string, unknown>; relationships?: Record<string, { data: { id: string } }> } } | undefined): Response => {
+      const segments = path.split("/").slice(2);
+      const submission = store.submissions.find((candidate) => candidate.id === segments[1]);
+      const record = store.versions.find((candidate) => candidate.id === segments[1]);
+      if (method !== "GET") changes.push(`${method} ${path} ${JSON.stringify(body?.data?.attributes ?? {})}`);
+      if (path === "/v1/apps") return json({ data: [{ id: "app", type: "apps", attributes: { bundleId: "sh.ovis.app" } }] });
+      if (path === "/v1/builds") return json({ data: [{ id: "b18", type: "builds", attributes: { processingState: "VALID", usesNonExemptEncryption: false } }] });
+      if (path === "/v1/apps/app/appStoreVersions") return json({ data: store.versions.map(({ id, ...attributes }) => ({ id, type: "appStoreVersions", attributes })), included: [] });
+      if (path === "/v1/reviewSubmissions" && method === "GET") return json({ data: store.submissions.filter((candidate) => candidate.state !== "COMPLETE").map(({ id, state }) => ({ id, type: "reviewSubmissions", attributes: { state } })) });
+      if (path === "/v1/reviewSubmissions" && method === "POST") {
+        store.submissions.push({ id: "new", state: "READY_FOR_REVIEW", items: [] });
+        return json({ data: { id: "new", type: "reviewSubmissions" } });
+      }
+      if (segments[0] === "reviewSubmissions" && segments[2] === "items") return json({ data: submission!.items.map((id, at) => ({ id: `i${at}`, type: "reviewSubmissionItems", relationships: { appStoreVersion: { data: id ? { id, type: "appStoreVersions" } : null } } })) });
+      if (segments[0] === "reviewSubmissions" && method === "PATCH") {
+        if (body?.data?.attributes?.["canceled"]) {
+          submission!.state = "COMPLETE";
+          for (const id of submission!.items) store.versions.find((candidate) => candidate.id === id)!.appVersionState = "DEVELOPER_REJECTED";
+        }
+        if (body?.data?.attributes?.["submitted"]) submission!.state = "WAITING_FOR_REVIEW";
+        return json({ data: { id: submission!.id, type: "reviewSubmissions" } });
+      }
+      if (segments[0] === "reviewSubmissions") return json({ data: { id: submission!.id, type: "reviewSubmissions", attributes: { state: submission!.state } } });
+      if (path === "/v1/reviewSubmissionItems") {
+        store.submissions.find((candidate) => candidate.id === body!.data!.relationships!["reviewSubmission"]!.data.id)!.items.push(body!.data!.relationships!["appStoreVersion"]!.data.id);
+        return json({ data: { id: "item", type: "reviewSubmissionItems" } });
+      }
+      if (path === "/v1/appStoreVersions" && method === "POST") {
+        store.versions.push({ id: "created", versionString: String(body!.data!.attributes!["versionString"]), appVersionState: "PREPARE_FOR_SUBMISSION" });
+        return json({ data: { id: "created", type: "appStoreVersions" } });
+      }
+      if (segments[0] === "appStoreVersions" && segments[2] === "appStoreVersionLocalizations") return json({ data: [{ id: "en", type: "appStoreVersionLocalizations", attributes: { locale: "en-US" } }] });
+      if (segments[0] === "appStoreVersionLocalizations") {
+        store.onLocalization?.(store);
+        return json({ data: { id: "en", type: "appStoreVersionLocalizations" } });
+      }
+      if (segments[0] === "appStoreVersions" && segments[2] === "relationships") return new Response(null, { status: 204 });
+      if (segments[0] === "appStoreVersions") return json({ data: { id: record!.id, type: "appStoreVersions", attributes: { appVersionState: record!.appVersionState } } });
+      return json({ errors: [{ detail: `no route for ${method} ${path}` }] }, 404);
+    };
+    const env: Record<string, string> = { ASC_KEY_P8: KEY, ASC_KEY_ID: "KEY", ASC_ISSUER_ID: "ISSUER", APP_VERSION: version, APP_BUILD: "18", RELEASE_NOTES: "Fixes.", RELEASE_NOTES_KO: "수정.", RELEASE_TAG: "v0.5.19", GITHUB_REPOSITORY: "ovis-sh/ovis", WAIT_MINUTES: "1" };
+    const saved = { fetch: globalThis.fetch, env: Object.fromEntries(Object.keys(env).map((name) => [name, process.env[name]])) };
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      const { hostname, pathname } = new URL(url);
+      if (hostname === "api.github.com") return json([{ tag_name: "v0.5.19", draft: false, prerelease: false, published_at: "2026-12-18T10:00:00Z" }]);
+      return route(init?.method ?? "GET", pathname, typeof init?.body === "string" ? JSON.parse(init.body) : undefined);
+    }) as typeof globalThis.fetch;
+    Object.assign(process.env, env);
+    try {
+      await submit();
+      return { changes };
+    } catch (error) {
+      return { changes, error: error as Error };
+    } finally {
+      globalThis.fetch = saved.fetch;
+      for (const [name, value] of Object.entries(saved.env)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  }
+
+  test("a production release cancels the review of the version it replaces, then submits that version with its build", async () => {
+    const store: Store = { versions: [{ id: "v8", versionString: "1.0.8", appVersionState: "READY_FOR_DISTRIBUTION" }, { id: "v9", versionString: "1.0.9", appVersionState: "WAITING_FOR_REVIEW" }], submissions: [{ id: "s0", state: "WAITING_FOR_REVIEW", items: ["v9"] }] };
+    const { changes, error } = await run(store, "1.0.9");
+    expect(error).toBeUndefined();
+    expect(changes).toEqual([
+      'PATCH /v1/reviewSubmissions/s0 {"canceled":true}',
+      'PATCH /v1/appStoreVersions/v9 {"releaseType":"AFTER_APPROVAL"}',
+      'PATCH /v1/appStoreVersionLocalizations/en {"whatsNew":"Fixes."}',
+      "PATCH /v1/appStoreVersions/v9/relationships/build {}",
+      "POST /v1/reviewSubmissions {\"platform\":\"IOS\"}",
+      "POST /v1/reviewSubmissionItems {}",
+      'PATCH /v1/reviewSubmissions/new {"submitted":true}',
+    ]);
+  });
+
+  test("submits nothing when the draft took another item while the version was being prepared", async () => {
+    const store: Store = {
+      versions: [{ id: "v8", versionString: "1.0.8", appVersionState: "READY_FOR_DISTRIBUTION" }],
+      submissions: [{ id: "d1", state: "READY_FOR_REVIEW", items: [] }],
+      onLocalization: (changed) => changed.submissions[0]!.items.push(undefined),
+    };
+    const { changes, error } = await run(store, "1.0.9");
+    expect(error?.message).toContain("Review submission d1 changed during this run: it holds 1 item(s) besides version 1.0.9. Nothing was submitted");
+    expect(changes.some((change) => change.includes('"submitted":true'))).toBe(false);
+  });
+
+  test("changes nothing when an open draft holds something else and none holds this version", async () => {
+    const store: Store = { versions: [{ id: "v8", versionString: "1.0.8", appVersionState: "READY_FOR_DISTRIBUTION" }], submissions: [{ id: "d1", state: "READY_FOR_REVIEW", items: [undefined] }, { id: "d2", state: "READY_FOR_REVIEW", items: ["v8"] }] };
+    const { changes, error } = await run(store, "1.0.9");
+    expect(error?.message).toContain("The open review submissions d1, d2 on App Store Connect hold other items and none holds version 1.0.9");
+    expect(changes).toEqual([]);
   });
 });

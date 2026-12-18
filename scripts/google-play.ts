@@ -9,9 +9,10 @@
  *   upload-properties <upload.properties> <upload.jks>
  *                             writes the upload key's properties for Gradle from ANDROID_UPLOAD_STORE_PASSWORD,
  *                             ANDROID_UPLOAD_KEY_ALIAS and ANDROID_UPLOAD_KEY_PASSWORD
- *   upload <app-release.aab>  uploads the bundle and releases it, completed, on TRACK, named with RELEASE_TAG, with
- *                             RELEASE_NOTES (en-US) and RELEASE_NOTES_KO (ko-KR), and commits the edit, which sends it
- *                             for review
+ *   upload <app-release.aab>  uploads the bundle, checks again in that edit what version checked (and that RELEASE_TAG
+ *                             is still the newest release), releases it, completed, on TRACK, named with RELEASE_TAG,
+ *                             with RELEASE_NOTES (en-US) and RELEASE_NOTES_KO (ko-KR), and commits the edit, which sends
+ *                             it for review: on production replacing what is in review, elsewhere never
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { nextPatch, requestJson, requiredEnv, requireNewestRelease, signJwt, StoreApiError, writeOutputs } from "./store-api.ts";
@@ -46,6 +47,20 @@ export const nextVersionCode = (codes: number[]): number => Math.max(0, ...codes
 export const releasedTag = (tracks: PlayTrack[], track: string, tag: string): string | undefined =>
   tracks.filter((candidate) => candidate.track === track).flatMap((candidate) => candidate.releases ?? []).find((release) => release.name?.split(" ").at(-1) === tag)?.name;
 
+/** Refuses a tag already released on `track`, and a versionCode Play would not take or that is no update there. */
+export function checkRelease(tracks: PlayTrack[], track: string, tag: string, code: number, codes: number[]): void {
+  // a re-run after a commit whose answer was lost would release the same build again
+  const released = releasedTag(tracks, track, tag);
+  if (released) throw new Error(`${tag} is already released on the ${track} track of Google Play, as "${released}": nothing to do`);
+  checkVersionCode(code, codes, tracks, track);
+}
+
+/**
+ * What Play does with changes still in review when this edit is committed: a production release replaces them (they are
+ * withdrawn and sent again with it); any other track's release never does, and Play refuses it instead (commitRefusal).
+ */
+export const inReviewBehavior = (track: string): string => (track === "production" ? "CANCEL_IN_REVIEW_AND_SUBMIT" : "ERROR_IF_IN_REVIEW");
+
 /** Refuses a versionCode Play would not take, or one that is no update for the devices on `track`. */
 export function checkVersionCode(code: number, codes: number[], tracks: PlayTrack[], track: string): void {
   if (!Number.isSafeInteger(code) || code < 1 || code > MAX_VERSION_CODE) throw new Error(`versionCode ${code} is not between 1 and ${MAX_VERSION_CODE}, Google Play's cap`);
@@ -68,8 +83,10 @@ export function javaProperties(values: Record<string, string>): string {
 
 /** Why Play refused to commit an edit, said for the owner, or undefined for any other failure. */
 export function commitRefusal(error: unknown): string | undefined {
-  if (!(error instanceof StoreApiError) || error.status !== 400 || !error.body.includes("changesNotSentForReview")) return undefined;
-  return "Google Play will not send this release for review by itself while Play Console holds changes waiting for a manual Send for review. Nothing was committed. In Play Console > Publishing overview, send those changes for review or save them for later, then re-run this job";
+  if (!(error instanceof StoreApiError) || error.status !== 400) return undefined;
+  if (error.body.includes("CHANGES_ALREADY_IN_REVIEW")) return "Google Play has changes in review, which a release on this track does not replace. Nothing was committed. Wait for that review to finish, or release on production, then re-run this job";
+  if (error.body.includes("changesNotSentForReview")) return "Google Play will not send this release for review by itself while Play Console holds changes waiting for a manual Send for review. Nothing was committed. In Play Console > Publishing overview, send those changes for review or save them for later, then re-run this job";
+  return undefined;
 }
 
 const single = (gradle: string, pattern: RegExp, what: string): RegExpExecArray => {
@@ -129,24 +146,21 @@ async function version(gradlePath: string): Promise<void> {
   const bundles = (await play<{ bundles?: { versionCode: number }[] }>(`/edits/${edit}/bundles`))?.bundles ?? [];
   await play(`/edits/${edit}`, "DELETE");
   const { codes, names } = playVersions(tracks, bundles.map((bundle) => bundle.versionCode));
-  // a re-run after a commit whose answer was lost would release the same build again
-  const released = releasedTag(tracks, track, tag);
-  if (released) throw new Error(`${tag} is already released on the ${track} track of Google Play, as "${released}": nothing to do`);
   const gradle = readFileSync(gradlePath, "utf8");
   const code = process.env["VERSION_CODE"] ? Number(process.env["VERSION_CODE"]) : nextVersionCode(codes);
-  checkVersionCode(code, codes, tracks, track);
+  checkRelease(tracks, track, tag, code, codes);
   const name = process.env["VERSION_NAME"] || nextPatch(gradleVersionName(gradle), names);
   writeFileSync(gradlePath, setGradleVersion(gradle, code, name));
   console.log(`versionCode ${code}, versionName ${name} (Play has codes up to ${Math.max(0, ...codes)})`);
   writeOutputs({ version_code: String(code), version_name: name });
 }
 
-async function upload(aab: string): Promise<void> {
+export async function upload(aab: string): Promise<void> {
   const code = Number(requiredEnv("VERSION_CODE"));
   const name = requiredEnv("VERSION_NAME");
-  const track = requiredEnv("TRACK");
+  const [track, tag] = [requiredEnv("TRACK"), requiredEnv("RELEASE_TAG")];
   if (!(TRACKS as readonly string[]).includes(track)) throw new Error(`TRACK must be one of ${TRACKS.join(", ")}, not ${track}`);
-  const release = trackRelease(code, name, requiredEnv("RELEASE_TAG"), { en: requiredEnv("RELEASE_NOTES"), ko: requiredEnv("RELEASE_NOTES_KO") });
+  const release = trackRelease(code, name, tag, { en: requiredEnv("RELEASE_NOTES"), ko: requiredEnv("RELEASE_NOTES_KO") });
   const token = await accessToken();
   const play = publisher(token);
   const edit = await newEdit(play);
@@ -158,11 +172,15 @@ async function upload(aab: string): Promise<void> {
       timeoutMs: 15 * 60_000,
     });
     if (bundle?.versionCode !== code) throw new Error(`Google Play read versionCode ${bundle?.versionCode} from ${aab}, not ${code}`);
+    // the version step's checks were made in an edit since deleted, before the build: make them again in this one, as
+    // the Console or another release may have changed the track meanwhile
+    const tracks = (await play<{ tracks?: PlayTrack[] }>(`/edits/${edit}/tracks`))?.tracks ?? [];
+    checkRelease(tracks, track, tag, code, playVersions(tracks, []).codes);
+    await requireNewestRelease(tag);
     await play(`/edits/${edit}/tracks/${track}`, "PUT", { track, releases: [release] });
     // No changesNotSentForReview: Play sends this edit for review, and refuses (commitRefusal) rather than send along
-    // changes the Console holds for a manual send. Changes still in review, such as the last release, are withdrawn and
-    // sent again with this one (Play's default, named so it cannot change under us).
-    await play(`/edits/${edit}:commit?${new URLSearchParams({ changesInReviewBehavior: "CANCEL_IN_REVIEW_AND_SUBMIT" })}`, "POST");
+    // changes the Console holds for a manual send.
+    await play(`/edits/${edit}:commit?${new URLSearchParams({ changesInReviewBehavior: inReviewBehavior(track) })}`, "POST");
   } catch (error) {
     await play(`/edits/${edit}`, "DELETE").catch(() => undefined);
     const refusal = commitRefusal(error);

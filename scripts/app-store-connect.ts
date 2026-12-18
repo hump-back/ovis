@@ -8,8 +8,9 @@
  *            would refuse (reviewPlan) before anything is built, and writes the active App Store profiles of
  *            sh.ovis.app and sh.ovis.app.notifications that hold the certificate in DIST_CERT_PEM to PROFILE_DIR.
  *   submit   after the upload: waits for the build to be valid, refuses RELEASE_TAG unless it is still the newest
- *            release, attaches the build to the version with RELEASE_NOTES (Korean localizations: RELEASE_NOTES_KO)
- *            and sends that version to App Review, released once approved.
+ *            release, cancels the review of the version it replaces (planSubmission), attaches the build to the
+ *            version with RELEASE_NOTES (Korean localizations: RELEASE_NOTES_KO) and sends that version to App
+ *            Review, released once approved.
  */
 import { X509Certificate } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -23,6 +24,8 @@ const API = "https://api.appstoreconnect.apple.com";
 const EDITABLE = new Set(["PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED", "INVALID_BINARY", "READY_FOR_REVIEW"]);
 /** App Store version states on the way to release: Apple adds no other version until it is out. */
 const IN_FLIGHT = new Set(["WAITING_FOR_REVIEW", "IN_REVIEW", "ACCEPTED", "PENDING_APPLE_RELEASE", "PENDING_DEVELOPER_RELEASE", "PROCESSING_FOR_DISTRIBUTION", "WAITING_FOR_EXPORT_COMPLIANCE"]);
+/** Of those, the states App Review still holds: a newer release's submission takes the version over by cancelling its review. */
+const IN_REVIEW = new Set(["WAITING_FOR_REVIEW", "IN_REVIEW"]);
 
 type Ref = { id: string; type: string };
 interface Resource { id: string; type: string; attributes?: Record<string, unknown>; relationships?: Record<string, { data?: Ref | Ref[] | null }> }
@@ -56,6 +59,7 @@ export function nextBuildNumber(uploaded: string[]): number {
 export const isLive = (version: VersionState): boolean => version.appStoreState === "READY_FOR_SALE" || version.appVersionState === "READY_FOR_DISTRIBUTION";
 export const isEditable = (version: VersionState): boolean => EDITABLE.has(version.appVersionState ?? version.appStoreState ?? "");
 const inFlight = (version: VersionState): boolean => IN_FLIGHT.has(version.appVersionState ?? version.appStoreState ?? "");
+const inReview = (version: VersionState): boolean => IN_REVIEW.has(version.appVersionState ?? version.appStoreState ?? "");
 
 export const whatsNew = (locale: string, notes: { en: string; ko: string }): string => (locale.toLowerCase().startsWith("ko") ? notes.ko : notes.en);
 
@@ -63,11 +67,13 @@ const stateOf = (version: VersionState): string => version.appVersionState ?? ve
 
 /**
  * The version to ship: `requested` when given, else `project` with its patch raised past every version of its X.Y that
- * can no longer take a build (an editable one still can). Either way it must be above every live version, as Apple takes
- * no build of a lower one.
+ * can no longer take a build. An editable one still can, and with `replace` (a submission for App Review) so can one in
+ * review, which the newer release replaces. Either way it must be above every live version, as Apple takes no build of
+ * a lower one.
  */
-export function marketingVersion(requested: string, project: string, all: VersionState[]): string {
-  const version = requested || nextPatch(project, all.filter((candidate) => !isEditable(candidate)).map((candidate) => candidate.versionString));
+export function marketingVersion(requested: string, project: string, all: VersionState[], replace = false): string {
+  const open = (candidate: VersionState): boolean => isEditable(candidate) || (replace && inReview(candidate));
+  const version = requested || nextPatch(project, all.filter((candidate) => !open(candidate)).map((candidate) => candidate.versionString));
   const live = all.filter((candidate) => isLive(candidate) && isVersion(candidate.versionString)).map((candidate) => candidate.versionString).sort(compareVersions).at(-1);
   if (live !== undefined && compareVersions(version, live) <= 0) {
     throw new Error(requested
@@ -78,15 +84,17 @@ export function marketingVersion(requested: string, project: string, all: Versio
 }
 
 /**
- * The App Store version record `version` goes into: its own while it can still take a build, else undefined (create it).
- * Never another version's: Apple adds no version while another is being prepared or is on its way to release, so such a
- * version fails here instead of being renamed or tried.
+ * The App Store version record `version` goes into for App Review: its own while it can still take a build, or while it
+ * is in review (this newer release replaces that submission), else undefined (create it). Never another version's: Apple
+ * adds no version while another is being prepared or is on its way to release, so such a version fails here instead of
+ * being renamed or tried.
  */
 export function versionRecord(all: VersionState[], version: string): VersionState | undefined {
   const same = all.find((candidate) => candidate.versionString === version);
-  if (same && !isEditable(same)) throw new Error(`Version ${version} is ${stateOf(same)} on App Store Connect, so it takes no new build`);
+  if (same && !isEditable(same) && !inReview(same)) throw new Error(`Version ${version} is ${stateOf(same)} on App Store Connect, so it takes no new build`);
   const other = all.find((candidate) => candidate !== same && (isEditable(candidate) || inFlight(candidate)));
   if (!same && other && isEditable(other)) throw new Error(`App Store Connect holds version ${other.versionString} (${stateOf(other)}), so it cannot add ${version}: finish or remove that version there, or pass version ${other.versionString} to ship into it`);
+  if (!same && other && inReview(other)) throw new Error(`Version ${other.versionString} is ${stateOf(other)} on App Store Connect: a newer release replaces it under that version only, not as ${version}. Pass version ${other.versionString}, or wait until it is released`);
   if (!same && other) throw new Error(`Version ${other.versionString} is ${stateOf(other)} on App Store Connect, and Apple adds ${version} only once it is released: wait for it, then re-run`);
   return same;
 }
@@ -102,18 +110,30 @@ export const shippedSince = (all: VersionState[], published: string): VersionSta
 export const otherItems = (items: (string | undefined)[], versionId: string | undefined): number => items.filter((id) => id === undefined || id !== versionId).length;
 
 /**
- * The review submission `version` goes into: the draft (READY_FOR_REVIEW) if it holds nothing but this version, as
- * everything in it is reviewed together, else undefined (create one). A submission in review or rejected
- * (UNRESOLVED_ISSUES) fails, as it holds what App Review has: a person answers it in App Store Connect.
+ * Where `version` (its record, if it has one) goes for App Review, from the review submissions not yet complete, as
+ * everything in one submission is reviewed together:
+ * - cancel: the submission in review that holds this version and nothing else, which this newer release replaces; any
+ *   other submission in review, and a rejected one (UNRESOLVED_ISSUES, which a person answers), fails
+ * - draft: the draft (READY_FOR_REVIEW) holding this version, which must hold nothing else, else an empty draft, else
+ *   undefined (create one) unless drafts holding other items exist, which fails naming them
  */
-export function openSubmission(submissions: Submission[], versionId: string | undefined, version: string): Submission | undefined {
-  const busy = submissions.find((submission) => submission.state !== "READY_FOR_REVIEW");
-  if (busy?.state === "UNRESOLVED_ISSUES") throw new Error(`App Review left issues on review submission ${busy.id}: answer them and resubmit, or cancel that submission, in App Store Connect, then re-run`);
-  if (busy) throw new Error(`Review submission ${busy.id} is ${busy.state} on App Store Connect: wait for App Review to finish it, then re-run`);
-  const draft = submissions[0];
-  const others = otherItems(draft?.items ?? [], versionId);
+export function planSubmission(submissions: Submission[], record: VersionState | undefined, version: string): { draft: Submission | undefined; cancel: Submission | undefined } {
+  let cancel: Submission | undefined;
+  for (const submission of submissions.filter((candidate) => candidate.state !== "READY_FOR_REVIEW")) {
+    if (submission.state === "UNRESOLVED_ISSUES") throw new Error(`App Review left issues on review submission ${submission.id}: answer them and resubmit, or cancel that submission, in App Store Connect, then re-run`);
+    if (!record || !inReview(record) || !submission.items.includes(record.id)) throw new Error(`Review submission ${submission.id} is ${submission.state} on App Store Connect and does not hold version ${version}: wait for App Review to finish it, then re-run`);
+    const others = otherItems(submission.items, record.id);
+    if (others > 0) throw new Error(`Review submission ${submission.id} (${submission.state}) holds ${others} item(s) besides version ${version}, which cancelling it for this release would withdraw: wait for App Review to finish it, then re-run`);
+    cancel = submission;
+  }
+  if (record && inReview(record) && !cancel) throw new Error(`Version ${version} is ${stateOf(record)}, but no review submission in review holds it: cancel its review in App Store Connect, then re-run`);
+  const drafts = submissions.filter((candidate) => candidate.state === "READY_FOR_REVIEW");
+  const mine = record && drafts.find((draft) => draft.items.includes(record.id));
+  const draft = mine ?? drafts.find((candidate) => candidate.items.length === 0);
+  const others = otherItems(draft?.items ?? [], record?.id);
   if (draft && others > 0) throw new Error(`The open review submission ${draft.id} on App Store Connect holds ${others} item(s) besides version ${version}, which App Review would take with it: submit or remove them there, then re-run`);
-  return draft;
+  if (!draft && drafts.length > 0) throw new Error(`The open review submissions ${drafts.map((candidate) => candidate.id).join(", ")} on App Store Connect hold other items and none holds version ${version}: submit or remove them there, then re-run`);
+  return { draft, cancel };
 }
 
 function keyPem(): string {
@@ -187,20 +207,34 @@ async function profiles(): Promise<Profile[]> {
   }));
 }
 
+/** The items of a review submission, by App Store version id (undefined for any other kind of item). */
+async function submissionItems(id: string): Promise<(string | undefined)[]> {
+  const items = await list(`/v1/reviewSubmissions/${id}/items?${query({ include: "appStoreVersion", "fields[reviewSubmissionItems]": "appStoreVersion", "fields[appStoreVersions]": "versionString", limit: "200" })}`);
+  return items.data.map((item) => refs(item, "appStoreVersion")[0]?.id);
+}
+
 /** What submit changes on App Store Connect, read and checked before anything changes there. */
-async function reviewPlan(app: string, all: VersionState[], version: string): Promise<{ record: VersionState | undefined; draft: Submission | undefined }> {
+async function reviewPlan(app: string, all: VersionState[], version: string): Promise<{ record: VersionState | undefined; draft: Submission | undefined; cancel: Submission | undefined }> {
   const record = versionRecord(all, version);
   const states = "READY_FOR_REVIEW,WAITING_FOR_REVIEW,IN_REVIEW,UNRESOLVED_ISSUES";
   const found = await list(`/v1/reviewSubmissions?${query({ "filter[app]": app, "filter[platform]": "IOS", "filter[state]": states, "fields[reviewSubmissions]": "state", limit: "20" })}`);
   const submissions: Submission[] = [];
-  for (const submission of found.data) {
-    const state = text(submission, "state") ?? "";
-    const items = state === "READY_FOR_REVIEW"
-      ? (await list(`/v1/reviewSubmissions/${submission.id}/items?${query({ include: "appStoreVersion", "fields[reviewSubmissionItems]": "appStoreVersion", "fields[appStoreVersions]": "versionString", limit: "200" })}`)).data.map((item) => refs(item, "appStoreVersion")[0]?.id)
-      : [];
-    submissions.push({ id: submission.id, state, items });
+  for (const submission of found.data) submissions.push({ id: submission.id, state: text(submission, "state") ?? "", items: await submissionItems(submission.id) });
+  return { record, ...planSubmission(submissions, record, version) };
+}
+
+/** Cancels `submission`, the review of `record` this newer release replaces, and waits until the version takes a build. */
+async function withdraw(submission: Submission, record: VersionState): Promise<void> {
+  await one(`/v1/reviewSubmissions/${submission.id}`, "PATCH", { data: { type: "reviewSubmissions", id: submission.id, attributes: { canceled: true } } });
+  console.log(`Cancelled review submission ${submission.id} of version ${record.versionString} (${stateOf(record)}): this newer release replaces it`);
+  for (const deadline = Date.now() + 10 * 60_000; ;) {
+    const version = await one(`/v1/appStoreVersions/${record.id}?${query({ "fields[appStoreVersions]": "appStoreState,appVersionState" })}`, "GET", undefined);
+    const state: VersionState = { ...record, appStoreState: text(version, "appStoreState"), appVersionState: text(version, "appVersionState") };
+    const left = text(await one(`/v1/reviewSubmissions/${submission.id}?${query({ "fields[reviewSubmissions]": "state" })}`, "GET", undefined), "state");
+    if (isEditable(state) && !["WAITING_FOR_REVIEW", "IN_REVIEW", "CANCELING"].includes(left ?? "")) return;
+    if (Date.now() > deadline) throw new Error(`Version ${record.versionString} is ${stateOf(state)} and submission ${submission.id} ${left ?? "in an unknown state"} ten minutes after the cancel: re-run this job once App Store Connect shows the version as Developer Rejected`);
+    await Bun.sleep(15_000);
   }
-  return { record, draft: openSubmission(submissions, record?.id, version) };
 }
 
 async function prepare(): Promise<void> {
@@ -213,8 +247,10 @@ async function prepare(): Promise<void> {
   const app = await appId();
   const all = await versions(app);
   const explicit = process.env["APP_VERSION"] ?? "";
-  const version = marketingVersion(explicit, requiredEnv("PROJECT_VERSION"), all);
-  if (process.env["SUBMIT"] === "true") {
+  const submitting = process.env["SUBMIT"] === "true";
+  // a version in review takes this build only when it goes to App Review, which then replaces that review
+  const version = marketingVersion(explicit, requiredEnv("PROJECT_VERSION"), all, submitting);
+  if (submitting) {
     // a fresh run of a tag already out would send the same app to App Review again as the next version
     const shipped = explicit === "" ? shippedSince(all, release.published_at ?? "") : undefined;
     if (shipped) throw new Error(`${tag} has shipped: version ${shipped.versionString} (${stateOf(shipped)}) holds a build uploaded after its release came out. Pass a version input to submit it again anyway`);
@@ -251,7 +287,7 @@ async function validBuild(app: string, version: string, build: string, deadline:
   throw new Error(`Build ${version} (${build}) was not valid in time`);
 }
 
-async function submit(): Promise<void> {
+export async function submit(): Promise<void> {
   const version = requiredEnv("APP_VERSION");
   const build = requiredEnv("APP_BUILD");
   const notes = { en: requiredEnv("RELEASE_NOTES"), ko: requiredEnv("RELEASE_NOTES_KO") };
@@ -259,7 +295,8 @@ async function submit(): Promise<void> {
   const found = await validBuild(app, version, build, Date.now() + Number(process.env["WAIT_MINUTES"] ?? "60") * 60_000);
   // re-running this job alone skips verify and prepare: a newer release out since then must not be replaced
   await requireNewestRelease(requiredEnv("RELEASE_TAG"));
-  const { record, draft } = await reviewPlan(app, await versions(app), version);
+  const { record, draft, cancel } = await reviewPlan(app, await versions(app), version);
+  if (cancel && record) await withdraw(cancel, record);
   if (found.attributes?.["usesNonExemptEncryption"] == null) {
     await asc(`/v1/builds/${found.id}`, "PATCH", { data: { type: "builds", id: found.id, attributes: { usesNonExemptEncryption: false } } });
   }
@@ -275,6 +312,9 @@ async function submit(): Promise<void> {
   if (!draft?.items.includes(versionId)) {
     await one("/v1/reviewSubmissionItems", "POST", { data: { type: "reviewSubmissionItems", relationships: { reviewSubmission: { data: { type: "reviewSubmissions", id: submission.id } }, appStoreVersion: { data: { type: "appStoreVersions", id: versionId } } } } });
   }
+  // App Store Connect can change while this runs: submit only what was checked, this version alone
+  const now = await submissionItems(submission.id);
+  if (!now.includes(versionId) || otherItems(now, versionId) > 0) throw new Error(`Review submission ${submission.id} changed during this run: it holds ${otherItems(now, versionId)} item(s) besides version ${version}${now.includes(versionId) ? "" : ", and not that version"}. Nothing was submitted: remove those items there, then re-run`);
   await one(`/v1/reviewSubmissions/${submission.id}`, "PATCH", { data: { type: "reviewSubmissions", id: submission.id, attributes: { submitted: true } } });
   console.log(`Submitted ${version} (${build}) for App Review (review submission ${submission.id}); it is released once approved`);
 }

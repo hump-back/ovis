@@ -93,7 +93,7 @@ describe("android-play.yml", () => {
     const send = step(upload.steps, "Upload to Google Play");
     expect(send.run).toBe('bun store-tools/scripts/google-play.ts upload "$MOBILE_ROOT/android/app/build/outputs/bundle/release/app-release.aab"');
     expect(send.env?.["VERSION_CODE"]).toBe("${{ steps.version.outputs.version_code }}");
-    expect([send.env?.["TRACK"], send.env?.["RELEASE_TAG"]]).toEqual(["${{ inputs.track }}", "${{ inputs.tag }}"]);
+    expect([send.env?.["TRACK"], send.env?.["RELEASE_TAG"], send.env?.["GH_TOKEN"]]).toEqual(["${{ inputs.track }}", "${{ inputs.tag }}", "${{ github.token }}"]);
     const cleanup = step(upload.steps, "Clean up signing credentials");
     expect([cleanup.if, cleanup.run]).toEqual(["always()", 'rm -rf "$RUNNER_TEMP/android-signing"']);
   });
