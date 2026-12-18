@@ -1,13 +1,13 @@
 /**
  * What the store release workflows (.github/workflows/ios-testflight.yml and android-play.yml) share when they call App
  * Store Connect and Google Play: a signed JWT, a JSON request with a deadline whose failure names the endpoint and the
- * status but never a credential, and the step outputs GitHub reads.
+ * status but never a credential, the step outputs GitHub reads, and how an X.Y.Z version moves past a store's.
  */
 import { createPrivateKey, sign } from "node:crypto";
 import { appendFileSync } from "node:fs";
 
 export class StoreApiError extends Error {
-  constructor(readonly status: number, readonly endpoint: string, body: string) {
+  constructor(readonly status: number, readonly endpoint: string, readonly body: string) {
     super(`${endpoint} returned HTTP ${status}: ${body.slice(0, 2000)}`);
     this.name = "StoreApiError";
   }
@@ -49,4 +49,28 @@ export function requiredEnv(name: string): string {
   const value = process.env[name];
   if (!value) throw new Error(`${name} is not set`);
   return value;
+}
+
+/** X, X.Y or X.Y.Z, as stores take a version; the parts left out are 0. */
+const VERSION = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?$/;
+
+export const isVersion = (text: string): boolean => VERSION.test(text);
+
+function parts(version: string): [number, number, number] {
+  const found = VERSION.exec(version);
+  if (!found) throw new Error(`"${version}" is not an X.Y.Z version`);
+  return [Number(found[1]), Number(found[2] ?? 0), Number(found[3] ?? 0)];
+}
+
+/** Orders versions by number, a missing part as 0: negative when `a` comes first. */
+export function compareVersions(a: string, b: string): number {
+  const [x, y] = [parts(a), parts(b)];
+  return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+}
+
+/** `version` as X.Y.Z, kept if its patch is above every patch of the same X.Y in `taken`, else one above the highest. */
+export function nextPatch(version: string, taken: string[]): string {
+  const [major, minor, patch] = parts(version);
+  const highest = Math.max(-1, ...taken.filter(isVersion).map(parts).filter(([x, y]) => x === major && y === minor).map(([, , z]) => z));
+  return `${major}.${minor}.${Math.max(patch, highest + 1)}`;
 }

@@ -1,8 +1,10 @@
 /**
  * App Store Connect for .github/workflows/ios-testflight.yml (apps/mobile/store/ios.md), as the API key in ASC_KEY_P8
  * (raw PEM or base64), ASC_KEY_ID and ASC_ISSUER_ID:
- *   prepare  before the archive: refuses a version already on the App Store, picks the build number (APP_BUILD, else one
- *            above the highest build uploaded), and writes the active App Store profiles of sh.ovis.app and
+ *   prepare  before the archive: picks the version (APP_VERSION if it is above the live one, else PROJECT_VERSION with
+ *            its patch raised past every version of its X.Y that can no longer take a build) and the build number
+ *            (APP_BUILD, else one above the highest build uploaded), with SUBMIT=true refuses a version App Review
+ *            could not take (versionRecord), and writes the active App Store profiles of sh.ovis.app and
  *            sh.ovis.app.notifications that hold the certificate in DIST_CERT_PEM to PROFILE_DIR.
  *   submit   after the upload: waits for the build to be valid, attaches it to the version with RELEASE_NOTES (Korean
  *            localizations: RELEASE_NOTES_KO) and sends that version to App Review, released once approved.
@@ -10,7 +12,7 @@
 import { X509Certificate } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { requestJson, requiredEnv, signJwt, writeOutputs } from "./store-api.ts";
+import { compareVersions, isVersion, nextPatch, requestJson, requiredEnv, signJwt, writeOutputs } from "./store-api.ts";
 
 export const APP_BUNDLE_ID = "sh.ovis.app";
 export const NOTIFICATIONS_BUNDLE_ID = "sh.ovis.app.notifications";
@@ -49,6 +51,40 @@ export const isLive = (version: VersionState): boolean => version.appStoreState 
 export const isEditable = (version: VersionState): boolean => EDITABLE.has(version.appVersionState ?? version.appStoreState ?? "");
 
 export const whatsNew = (locale: string, notes: { en: string; ko: string }): string => (locale.toLowerCase().startsWith("ko") ? notes.ko : notes.en);
+
+const stateOf = (version: VersionState): string => version.appVersionState ?? version.appStoreState ?? "in an unknown state";
+
+/**
+ * The version to ship: `requested` when given, else `project` with its patch raised past every version of its X.Y that
+ * can no longer take a build (an editable one still can). Either way it must be above every live version, as Apple takes
+ * no build of a lower one.
+ */
+export function marketingVersion(requested: string, project: string, all: VersionState[]): string {
+  const version = requested || nextPatch(project, all.filter((candidate) => !isEditable(candidate)).map((candidate) => candidate.versionString));
+  const live = all.filter((candidate) => isLive(candidate) && isVersion(candidate.versionString)).map((candidate) => candidate.versionString).sort(compareVersions).at(-1);
+  if (live !== undefined && compareVersions(version, live) <= 0) {
+    throw new Error(requested
+      ? `Version ${requested} is not above ${live}, the version on the App Store: pass a higher version input, or none`
+      : `Version ${version} (the project's ${project}, raised) is not above ${live}, the version on the App Store: raise MARKETING_VERSION past it, or pass a version input`);
+  }
+  return version;
+}
+
+/**
+ * The App Store version record `version` goes into: its own while it can still take a build, else undefined (create it).
+ * Never another version's: Apple keeps one editable version at a time, so another editable one fails here instead of
+ * being renamed.
+ */
+export function versionRecord(all: VersionState[], version: string): VersionState | undefined {
+  const same = all.find((candidate) => candidate.versionString === version);
+  if (same && !isEditable(same)) throw new Error(`Version ${version} is ${stateOf(same)} on App Store Connect, so it takes no new build`);
+  const other = all.find((candidate) => candidate !== same && isEditable(candidate));
+  if (!same && other) throw new Error(`App Store Connect holds version ${other.versionString} (${stateOf(other)}), so it cannot add ${version}: finish or remove that version there, or pass version ${other.versionString} to ship into it`);
+  return same;
+}
+
+/** The items of an open review submission, by App Store version id (undefined for any other kind), that are not `versionId`. */
+export const otherItems = (items: (string | undefined)[], versionId: string | undefined): number => items.filter((id) => id === undefined || id !== versionId).length;
 
 function keyPem(): string {
   const raw = requiredEnv("ASC_KEY_P8");
@@ -121,15 +157,15 @@ async function profiles(): Promise<Profile[]> {
 }
 
 async function prepare(): Promise<void> {
-  const version = requiredEnv("APP_VERSION");
   const requested = process.env["APP_BUILD"] ?? "";
   const certificates = readFileSync(requiredEnv("DIST_CERT_PEM"), "utf8").match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? [];
   if (certificates.length !== 1) throw new Error(`IOS_DIST_CERT_P12 must hold one distribution certificate, not ${certificates.length}`);
   const serial = new X509Certificate(certificates[0]!).serialNumber;
   const app = await appId();
-  if ((await versions(app)).some((candidate) => candidate.versionString === version && isLive(candidate))) {
-    throw new Error(`Version ${version} is already on the App Store: pass a higher version input or raise MARKETING_VERSION`);
-  }
+  const all = await versions(app);
+  const version = marketingVersion(process.env["APP_VERSION"] ?? "", requiredEnv("PROJECT_VERSION"), all);
+  // a version App Review could not take fails now, before the archive and the upload
+  if (process.env["SUBMIT"] === "true") versionRecord(all, version);
   let build: number;
   if (requested === "") {
     build = nextBuildNumber((await list(`/v1/builds?${query({ "filter[app]": app, "fields[builds]": "version", limit: "200" })}`)).data.map((candidate) => text(candidate, "version") ?? ""));
@@ -144,7 +180,7 @@ async function prepare(): Promise<void> {
   const picked = [APP_BUNDLE_ID, NOTIFICATIONS_BUNDLE_ID].map((bundleId) => pickProfile(available, bundleId, serial));
   for (const profile of picked) writeFileSync(join(dir, `${profile.uuid}.mobileprovision`), Buffer.from(profile.content, "base64"), { mode: 0o600 });
   console.log(`Build ${version} (${build}); profiles ${picked.map((profile) => `"${profile.name}"`).join(" and ")}`);
-  writeOutputs({ build_number: String(build), app_profile: picked[0]!.name, notifications_profile: picked[1]!.name });
+  writeOutputs({ version, build_number: String(build), app_profile: picked[0]!.name, notifications_profile: picked[1]!.name });
 }
 
 async function validBuild(app: string, version: string, build: string, deadline: number): Promise<Resource> {
@@ -160,35 +196,32 @@ async function validBuild(app: string, version: string, build: string, deadline:
   throw new Error(`Build ${version} (${build}) was not valid in time`);
 }
 
-async function editableVersion(app: string, version: string): Promise<string> {
-  const all = await versions(app);
-  const same = all.find((candidate) => candidate.versionString === version);
-  const attributes = { versionString: version, releaseType: "AFTER_APPROVAL" };
-  if (same && !isEditable(same)) throw new Error(`Version ${version} is ${same.appVersionState ?? same.appStoreState}, so it takes no new build`);
-  const reused = same ?? all.find(isEditable);
-  if (reused) return (await one(`/v1/appStoreVersions/${reused.id}`, "PATCH", { data: { type: "appStoreVersions", id: reused.id, attributes } })).id;
-  return (await one("/v1/appStoreVersions", "POST", { data: { type: "appStoreVersions", attributes: { ...attributes, platform: "IOS" }, relationships: { app: { data: { type: "apps", id: app } } } } })).id;
-}
-
 async function submit(): Promise<void> {
   const version = requiredEnv("APP_VERSION");
   const build = requiredEnv("APP_BUILD");
   const notes = { en: requiredEnv("RELEASE_NOTES"), ko: requiredEnv("RELEASE_NOTES_KO") };
   const app = await appId();
   const found = await validBuild(app, version, build, Date.now() + Number(process.env["WAIT_MINUTES"] ?? "60") * 60_000);
+  // what goes to App Review is checked before anything changes: this version's own record, and an open review
+  // submission (Apple's draft) only if it holds nothing but this version, as everything in it is reviewed together
+  const record = versionRecord(await versions(app), version);
+  const open = (await list(`/v1/reviewSubmissions?${query({ "filter[app]": app, "filter[platform]": "IOS", "filter[state]": "READY_FOR_REVIEW", limit: "1" })}`)).data[0];
+  const held = open ? (await list(`/v1/reviewSubmissions/${open.id}/items?${query({ include: "appStoreVersion", "fields[reviewSubmissionItems]": "appStoreVersion", "fields[appStoreVersions]": "versionString", limit: "200" })}`)).data.map((item) => refs(item, "appStoreVersion")[0]?.id) : [];
+  const others = otherItems(held, record?.id);
+  if (open && others > 0) throw new Error(`The open review submission ${open.id} on App Store Connect holds ${others} item(s) besides version ${version}, which App Review would take with it: submit or remove them there, then re-run`);
   if (found.attributes?.["usesNonExemptEncryption"] == null) {
     await asc(`/v1/builds/${found.id}`, "PATCH", { data: { type: "builds", id: found.id, attributes: { usesNonExemptEncryption: false } } });
   }
-  const versionId = await editableVersion(app, version);
+  const versionId = record
+    ? (await one(`/v1/appStoreVersions/${record.id}`, "PATCH", { data: { type: "appStoreVersions", id: record.id, attributes: { releaseType: "AFTER_APPROVAL" } } })).id
+    : (await one("/v1/appStoreVersions", "POST", { data: { type: "appStoreVersions", attributes: { versionString: version, releaseType: "AFTER_APPROVAL", platform: "IOS" }, relationships: { app: { data: { type: "apps", id: app } } } } })).id;
   const localizations = await list(`/v1/appStoreVersions/${versionId}/appStoreVersionLocalizations?${query({ "fields[appStoreVersionLocalizations]": "locale", limit: "200" })}`);
   for (const localization of localizations.data) {
     await asc(`/v1/appStoreVersionLocalizations/${localization.id}`, "PATCH", { data: { type: "appStoreVersionLocalizations", id: localization.id, attributes: { whatsNew: whatsNew(text(localization, "locale") ?? "", notes) } } });
   }
   await asc(`/v1/appStoreVersions/${versionId}/relationships/build`, "PATCH", { data: { type: "builds", id: found.id } });
-  const open = (await list(`/v1/reviewSubmissions?${query({ "filter[app]": app, "filter[platform]": "IOS", "filter[state]": "READY_FOR_REVIEW", limit: "1" })}`)).data[0];
   const submission = open ?? await one("/v1/reviewSubmissions", "POST", { data: { type: "reviewSubmissions", attributes: { platform: "IOS" }, relationships: { app: { data: { type: "apps", id: app } } } } });
-  const items = await list(`/v1/reviewSubmissions/${submission.id}/items?${query({ "fields[reviewSubmissionItems]": "appStoreVersion", limit: "200" })}`);
-  if (!items.data.some((item) => refs(item, "appStoreVersion").some((ref) => ref.id === versionId))) {
+  if (!held.includes(versionId)) {
     await one("/v1/reviewSubmissionItems", "POST", { data: { type: "reviewSubmissionItems", relationships: { reviewSubmission: { data: { type: "reviewSubmissions", id: submission.id } }, appStoreVersion: { data: { type: "appStoreVersions", id: versionId } } } } });
   }
   await one(`/v1/reviewSubmissions/${submission.id}`, "PATCH", { data: { type: "reviewSubmissions", id: submission.id, attributes: { submitted: true } } });

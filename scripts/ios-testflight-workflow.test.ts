@@ -47,7 +47,7 @@ describe("ios-testflight.yml", () => {
     expect(submit["runs-on"]).toBe("ubuntu-24.04");
     expect(submit.environment).toBe("ios-release");
     expect(submit.permissions).toEqual({});
-    expect(submit.needs).toEqual(["prepare", "upload"]);
+    expect(submit.needs).toBe("upload");
     expect(submit.if).toBe("inputs.submit_for_review");
     expect(submit.steps?.some((step) => /\bbun install\b/.test(step.run ?? ""))).toBe(false);
   });
@@ -97,8 +97,11 @@ describe("ios-testflight.yml", () => {
 
   test("signs by hand with the required distribution certificate and fetched profiles, never automatic signing", () => {
     const prepCreds = upload.steps?.find((step) => step.name === "Prepare signing keychain, build number and App Store profiles");
-    expect(Object.keys(prepCreds?.env ?? {}).sort()).toEqual(["APPLE_TEAM_ID", "APP_BUILD", "APP_VERSION", "IOS_ASC_ISSUER_ID", "IOS_ASC_KEY_ID", "IOS_ASC_KEY_P8", "IOS_DIST_CERT_P12", "IOS_DIST_CERT_P12_PASSWORD"]);
-    expect(prepCreds?.env?.["APP_VERSION"]).toBe("${{ needs.prepare.outputs.version }}");
+    expect(Object.keys(prepCreds?.env ?? {}).sort()).toEqual(["APPLE_TEAM_ID", "APP_BUILD", "APP_VERSION", "IOS_ASC_ISSUER_ID", "IOS_ASC_KEY_ID", "IOS_ASC_KEY_P8", "IOS_DIST_CERT_P12", "IOS_DIST_CERT_P12_PASSWORD", "PROJECT_VERSION", "SUBMIT"]);
+    // the version input overrides; else the project's, its patch raised past App Store Connect's (app-store-connect.ts)
+    expect(prepCreds?.env?.["APP_VERSION"]).toBe("${{ inputs.version }}");
+    expect(prepCreds?.env?.["PROJECT_VERSION"]).toBe("${{ needs.prepare.outputs.version }}");
+    expect(prepCreds?.env?.["SUBMIT"]).toBe("${{ inputs.submit_for_review }}");
     expect(prepCreds?.env?.["APP_BUILD"]).toBe("${{ inputs.build_number }}");
     expect(prepCreds?.run).toContain('if [ -z "$IOS_DIST_CERT_P12" ] || [ -z "$IOS_DIST_CERT_P12_PASSWORD" ]; then');
     expect(prepCreds?.run).toContain("bun store-tools/scripts/app-store-connect.ts prepare");
@@ -112,15 +115,16 @@ describe("ios-testflight.yml", () => {
 
     const archive = upload.steps?.find((step) => step.name === "Archive iOS app and verify archived shell");
     expect(archive?.run).toContain('"OTHER_CODE_SIGN_FLAGS=--keychain $KEYCHAIN"');
-    expect(archive?.env?.["APP_BUILD"]).toBe("${{ steps.asc.outputs.build_number }}");
+    expect([archive?.env?.["APP_VERSION"], archive?.env?.["APP_BUILD"]]).toEqual(["${{ steps.asc.outputs.version }}", "${{ steps.asc.outputs.build_number }}"]);
     const exportStep = upload.steps?.find((step) => step.name === "Upload to TestFlight");
     expect(exportStep?.run).toContain('-exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"');
     expect(exportStep?.run).toContain('-authenticationKeyPath "$KEY_PATH"');
-    expect(upload.outputs).toEqual({ build_number: "${{ steps.asc.outputs.build_number }}" });
+    expect(upload.outputs).toEqual({ version: "${{ steps.asc.outputs.version }}", build_number: "${{ steps.asc.outputs.build_number }}" });
+    expect(JSON.stringify(upload).match(/needs\.prepare\.outputs\.version/g)).toHaveLength(1);
 
     const submitting = submit.steps?.find((step) => step.name === "Wait for the build and submit it for review");
     expect(submitting?.run).toBe("bun store-tools/scripts/app-store-connect.ts submit");
-    expect(submitting?.env?.["APP_BUILD"]).toBe("${{ needs.upload.outputs.build_number }}");
+    expect([submitting?.env?.["APP_VERSION"], submitting?.env?.["APP_BUILD"]]).toEqual(["${{ needs.upload.outputs.version }}", "${{ needs.upload.outputs.build_number }}"]);
     expect(submitting?.env?.["RELEASE_NOTES_KO"]).toBe("${{ inputs.release_notes_ko }}");
 
     const cleanup = upload.steps?.find((step) => step.name === "Clean up signing credentials");

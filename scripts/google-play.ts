@@ -1,14 +1,18 @@
 /**
  * Google Play for .github/workflows/android-play.yml (apps/mobile/store/android.md), through the Android Publisher v3
  * API as the service account whose JSON key is at PLAY_SERVICE_ACCOUNT_PATH:
- *   version <build.gradle>    sets defaultConfig's versionCode (VERSION_CODE, else one above every code Play has) and
- *                             versionName (VERSION_NAME, else the file's own, its patch raised past every name Play has)
- *                             in the CI checkout's build.gradle only
+ *   version <build.gradle>    sets defaultConfig's versionCode (VERSION_CODE, else one above every code Play has; above
+ *                             TRACK's codes and at most Play's cap either way) and versionName (VERSION_NAME, else the
+ *                             file's own, its patch raised past every patch of its X.Y that Play has) in the CI
+ *                             checkout's build.gradle only
+ *   upload-properties <upload.properties> <upload.jks>
+ *                             writes the upload key's properties for Gradle from ANDROID_UPLOAD_STORE_PASSWORD,
+ *                             ANDROID_UPLOAD_KEY_ALIAS and ANDROID_UPLOAD_KEY_PASSWORD
  *   upload <app-release.aab>  uploads the bundle and releases it, completed, on TRACK with RELEASE_NOTES (en-US) and
- *                             RELEASE_NOTES_KO (ko-KR)
+ *                             RELEASE_NOTES_KO (ko-KR), and commits the edit, which sends it for review
  */
 import { readFileSync, writeFileSync } from "node:fs";
-import { requestJson, requiredEnv, signJwt, writeOutputs } from "./store-api.ts";
+import { nextPatch, requestJson, requiredEnv, signJwt, StoreApiError, writeOutputs } from "./store-api.ts";
 
 export const PACKAGE = "sh.ovis.app";
 export const TRACKS = ["internal", "production"] as const;
@@ -18,6 +22,8 @@ const UPLOAD = `https://androidpublisher.googleapis.com/upload/androidpublisher/
 const VERSION_CODE = /^(\s*)versionCode \d+$/gm;
 const VERSION_NAME = /^(\s*)versionName "([^"]*)"$/gm;
 const SEMVER = /\b\d+\.\d+\.\d+\b/g;
+/** The highest versionCode Google Play takes. */
+export const MAX_VERSION_CODE = 2_100_000_000;
 
 export interface PlayTrack { track: string; releases?: { name?: string; versionCodes?: string[] }[] }
 export interface Release { name: string; versionCodes: string[]; status: "completed"; releaseNotes: { language: string; text: string }[] }
@@ -33,12 +39,30 @@ export function playVersions(tracks: PlayTrack[], bundleCodes: number[]): { code
 
 export const nextVersionCode = (codes: number[]): number => Math.max(0, ...codes) + 1;
 
-export function freeVersionName(name: string, taken: string[]): string {
-  const parts = /^(\d+)\.(\d+)\.(\d+)$/.exec(name);
-  if (!parts) throw new Error(`versionName "${name}" is not X.Y.Z`);
-  let patch = Number(parts[3]);
-  while (taken.includes(`${parts[1]}.${parts[2]}.${patch}`)) patch += 1;
-  return `${parts[1]}.${parts[2]}.${patch}`;
+/** Refuses a versionCode Play would not take, or one that is no update for the devices on `track`. */
+export function checkVersionCode(code: number, codes: number[], tracks: PlayTrack[], track: string): void {
+  if (!Number.isSafeInteger(code) || code < 1 || code > MAX_VERSION_CODE) throw new Error(`versionCode ${code} is not between 1 and ${MAX_VERSION_CODE}, Google Play's cap`);
+  if (codes.includes(code)) throw new Error(`versionCode ${code} is already on Google Play: pass a higher version_code, or none`);
+  const onTrack = playVersions(tracks.filter((candidate) => candidate.track === track), []).codes;
+  const highest = Math.max(0, ...onTrack);
+  if (code <= highest) throw new Error(`versionCode ${code} is not above ${highest}, the highest on the ${track} track, so its devices would not update: pass a higher version_code, or none`);
+}
+
+/** java.util.Properties text that Properties.load(InputStream) reads back as exactly `values` (Properties.store's escapes). */
+export function javaProperties(values: Record<string, string>): string {
+  const SPECIAL: Record<string, string> = { "\\": "\\\\", "\t": "\\t", "\n": "\\n", "\r": "\\r", "\f": "\\f", "=": "\\=", ":": "\\:", "#": "\\#", "!": "\\!" };
+  const escape = (text: string, key: boolean): string => text.split("").map((char, at) => {
+    if (char === " ") return key || at === 0 ? "\\ " : " ";
+    const code = char.charCodeAt(0);
+    return SPECIAL[char] ?? (code < 0x20 || code > 0x7e ? `\\u${code.toString(16).toUpperCase().padStart(4, "0")}` : char);
+  }).join("");
+  return Object.entries(values).map(([key, value]) => `${escape(key, true)}=${escape(value, false)}\n`).join("");
+}
+
+/** Why Play refused to commit an edit, said for the owner, or undefined for any other failure. */
+export function commitRefusal(error: unknown): string | undefined {
+  if (!(error instanceof StoreApiError) || error.status !== 400 || !error.body.includes("changesNotSentForReview")) return undefined;
+  return "Google Play will not send this release for review by itself while Play Console holds changes waiting for a manual Send for review. Nothing was committed. In Play Console > Publishing overview, send those changes for review or save them for later, then re-run this job";
 }
 
 const single = (gradle: string, pattern: RegExp, what: string): RegExpExecArray => {
@@ -98,8 +122,8 @@ async function version(gradlePath: string): Promise<void> {
   const { codes, names } = playVersions(tracks, bundles.map((bundle) => bundle.versionCode));
   const gradle = readFileSync(gradlePath, "utf8");
   const code = process.env["VERSION_CODE"] ? Number(process.env["VERSION_CODE"]) : nextVersionCode(codes);
-  if (codes.includes(code)) throw new Error(`versionCode ${code} is already on Google Play: pass a higher version_code, or none`);
-  const name = process.env["VERSION_NAME"] || freeVersionName(gradleVersionName(gradle), names);
+  checkVersionCode(code, codes, tracks, requiredEnv("TRACK"));
+  const name = process.env["VERSION_NAME"] || nextPatch(gradleVersionName(gradle), names);
   writeFileSync(gradlePath, setGradleVersion(gradle, code, name));
   console.log(`versionCode ${code}, versionName ${name} (Play has codes up to ${Math.max(0, ...codes)})`);
   writeOutputs({ version_code: String(code), version_name: name });
@@ -110,25 +134,40 @@ async function upload(aab: string): Promise<void> {
   const name = requiredEnv("VERSION_NAME");
   const track = requiredEnv("TRACK");
   if (!(TRACKS as readonly string[]).includes(track)) throw new Error(`TRACK must be one of ${TRACKS.join(", ")}, not ${track}`);
+  const release = trackRelease(code, name, { en: requiredEnv("RELEASE_NOTES"), ko: requiredEnv("RELEASE_NOTES_KO") });
   const token = await accessToken();
   const play = publisher(token);
   const edit = await newEdit(play);
-  const bundle = await requestJson<{ versionCode?: number }>(`${UPLOAD}/edits/${edit}/bundles?uploadType=media`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/octet-stream" },
-    body: Bun.file(aab),
-    timeoutMs: 15 * 60_000,
-  });
-  if (bundle?.versionCode !== code) throw new Error(`Google Play read versionCode ${bundle?.versionCode} from ${aab}, not ${code}`);
-  const release = trackRelease(code, name, { en: requiredEnv("RELEASE_NOTES"), ko: requiredEnv("RELEASE_NOTES_KO") });
-  await play(`/edits/${edit}/tracks/${track}`, "PUT", { track, releases: [release] });
-  await play(`/edits/${edit}:commit`, "POST");
+  try {
+    const bundle = await requestJson<{ versionCode?: number }>(`${UPLOAD}/edits/${edit}/bundles?uploadType=media`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/octet-stream" },
+      body: Bun.file(aab),
+      timeoutMs: 15 * 60_000,
+    });
+    if (bundle?.versionCode !== code) throw new Error(`Google Play read versionCode ${bundle?.versionCode} from ${aab}, not ${code}`);
+    await play(`/edits/${edit}/tracks/${track}`, "PUT", { track, releases: [release] });
+    // No changesNotSentForReview: Play sends this edit for review, and refuses (commitRefusal) rather than send along
+    // changes the Console holds for a manual send. Changes still in review, such as the last release, are withdrawn and
+    // sent again with this one (Play's default, named so it cannot change under us).
+    await play(`/edits/${edit}:commit?${new URLSearchParams({ changesInReviewBehavior: "CANCEL_IN_REVIEW_AND_SUBMIT" })}`, "POST");
+  } catch (error) {
+    await play(`/edits/${edit}`, "DELETE").catch(() => undefined);
+    const refusal = commitRefusal(error);
+    throw refusal ? new Error(refusal, { cause: error }) : error;
+  }
   console.log(`Released ${release.name} on the ${track} track of ${PACKAGE}`);
 }
 
+function uploadProperties(path: string, keystore: string): void {
+  const values = { storeFile: keystore, storePassword: requiredEnv("ANDROID_UPLOAD_STORE_PASSWORD"), keyAlias: requiredEnv("ANDROID_UPLOAD_KEY_ALIAS"), keyPassword: requiredEnv("ANDROID_UPLOAD_KEY_PASSWORD") };
+  writeFileSync(path, javaProperties(values), { mode: 0o600 });
+}
+
 if (import.meta.main) {
-  const [command, path] = process.argv.slice(2);
+  const [command, path, keystore] = process.argv.slice(2);
   if (command === "version" && path) await version(path);
+  else if (command === "upload-properties" && path && keystore) uploadProperties(path, keystore);
   else if (command === "upload" && path) await upload(path);
-  else throw new Error("Usage: bun scripts/google-play.ts version <build.gradle> | upload <app-release.aab>");
+  else throw new Error("Usage: bun scripts/google-play.ts version <build.gradle> | upload-properties <upload.properties> <upload.jks> | upload <app-release.aab>");
 }

@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { freeVersionName, gradleVersionName, nextVersionCode, playVersions, setGradleVersion, trackRelease } from "./google-play.ts";
+import { checkVersionCode, commitRefusal, gradleVersionName, javaProperties, MAX_VERSION_CODE, nextVersionCode, playVersions, setGradleVersion, trackRelease } from "./google-play.ts";
 import { root } from "./shell-workflow-rules.ts";
+import { nextPatch, StoreApiError } from "./store-api.ts";
 
 const GRADLE = readFileSync(join(root, "apps/mobile/android/app/build.gradle"), "utf8");
 
@@ -20,10 +21,53 @@ describe("google-play.ts", () => {
     expect(nextVersionCode([])).toBe(1);
   });
 
-  test("raises the patch of the tag's versionName only past the names Play already has", () => {
-    expect(freeVersionName("1.0.13", [])).toBe("1.0.13");
-    expect(freeVersionName("1.0.13", ["1.0.13", "1.0.14", "1.0.16"])).toBe("1.0.15");
-    expect(() => freeVersionName("1.0", [])).toThrow("is not X.Y.Z");
+  test("raises the patch of the tag's versionName past the highest patch of its X.Y that Play has, never into a gap", () => {
+    expect(nextPatch("1.0.13", [])).toBe("1.0.13");
+    expect(nextPatch("1.0.13", ["1.0.13", "1.0.14", "1.0.16"])).toBe("1.0.17");
+    expect(nextPatch("1.0.20", ["1.0.13", "1.0.16"])).toBe("1.0.20");
+    expect(nextPatch("1.0.13", ["1.1.0", "2.0.4", "0.9.30"])).toBe("1.0.13");
+    expect(nextPatch("1.0.13", ["1.0", "1.0.12"])).toBe("1.0.13");
+    expect(nextPatch("1.0", ["1.0.3"])).toBe("1.0.4");
+    expect(() => nextPatch("1.0.x", [])).toThrow("is not an X.Y.Z version");
+  });
+
+  test("takes a versionCode only up to Play's cap, unused, and above every code on the target track", () => {
+    const tracks = [
+      { track: "production", releases: [{ name: "13 (1.0.5)", versionCodes: ["13"] }] },
+      { track: "internal", releases: [{ name: "21 (1.0.13)", versionCodes: ["21"] }] },
+    ];
+    const codes = playVersions(tracks, [22]).codes;
+    expect(() => checkVersionCode(23, codes, tracks, "production")).not.toThrow();
+    expect(() => checkVersionCode(MAX_VERSION_CODE, codes, tracks, "production")).not.toThrow();
+    expect(() => checkVersionCode(MAX_VERSION_CODE + 1, codes, tracks, "production")).toThrow("is not between 1 and 2100000000");
+    expect(() => checkVersionCode(0, codes, tracks, "production")).toThrow("is not between 1 and 2100000000");
+    expect(() => checkVersionCode(21, codes, tracks, "production")).toThrow("versionCode 21 is already on Google Play");
+    expect(() => checkVersionCode(12, codes, tracks, "production")).toThrow("versionCode 12 is not above 13, the highest on the production track");
+    expect(() => checkVersionCode(14, codes, tracks, "production")).not.toThrow();
+    expect(() => checkVersionCode(14, codes, tracks, "internal")).toThrow("versionCode 14 is not above 21, the highest on the internal track");
+    expect(() => checkVersionCode(1, [], [], "internal")).not.toThrow();
+  });
+
+  test("writes upload properties that java.util.Properties reads back exactly, leading space and all", () => {
+    const values = { storeFile: "/tmp/a b/upload.jks", storePassword: " p\\a=s:s#!\tword ", keyAlias: "ключ", keyPassword: "x\ny😀" };
+    const text = javaProperties(values);
+    expect(text).toBe("storeFile=/tmp/a b/upload.jks\nstorePassword=\\ p\\\\a\\=s\\:s\\#\\!\\tword \nkeyAlias=\\u043A\\u043B\\u044E\\u0447\nkeyPassword=x\\ny\\uD83D\\uDE00\n");
+    expect(/^[\x20-\x7e\n]*$/.test(text)).toBe(true);
+    // java.util.Properties.load: the value starts after "=" and any whitespace, and a backslash escapes the next character
+    const load = (file: string): Record<string, string> => Object.fromEntries(file.split("\n").filter(Boolean).map((line) => {
+      const [key, raw] = [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1).replace(/^[ \t\f]+/, "")];
+      const value = raw.replace(/\\(u[0-9A-Fa-f]{4}|.)/g, (_, escaped: string) => escaped.length === 5 ? String.fromCharCode(parseInt(escaped.slice(1), 16)) : ({ t: "\t", n: "\n", r: "\r", f: "\f" } as Record<string, string>)[escaped] ?? escaped);
+      return [key, value];
+    }));
+    expect(load(text)).toEqual(values);
+  });
+
+  test("names Play's refusal to send a release for review while the Console holds changes to send by hand", () => {
+    const refused = new StoreApiError(400, "POST /androidpublisher/v3/applications/sh.ovis.app/edits/1:commit", '{"error":{"code":400,"message":"Changes cannot be sent for review automatically. Please set the query parameter changesNotSentForReview to true.","status":"INVALID_ARGUMENT"}}');
+    expect(commitRefusal(refused)).toContain("send those changes for review or save them for later, then re-run this job");
+    expect(commitRefusal(new StoreApiError(400, "POST /edits/1:commit", '{"error":{"message":"APK specifies a version code that has already been used."}}'))).toBeUndefined();
+    expect(commitRefusal(new StoreApiError(500, "POST /edits/1:commit", "changesNotSentForReview"))).toBeUndefined();
+    expect(commitRefusal(new Error("changesNotSentForReview"))).toBeUndefined();
   });
 
   test("rewrites only defaultConfig's versionCode and versionName of the app's build.gradle", () => {

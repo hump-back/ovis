@@ -94,11 +94,16 @@ gh workflow run android-play.yml --ref main -f tag=v0.5.17 -f track=production
 - `prepare` (no secrets) checks out the attested commit, installs packages, runs `build:web` with the verified
   shell and `cap sync android`, and stages the Android project with the Capacitor modules it builds.
 - `upload` (`environment: android-release`, Java 21, no package install) takes `versionCode` one above every
-  code on Google Play and `versionName` from the tag's `build.gradle`, its patch raised past any name Play has
-  (`version_code` and `version_name` override them), writes both into its checkout's `build.gradle` only, builds
+  code on Google Play and `versionName` from the tag's `build.gradle`, its patch raised past the highest patch of
+  the same X.Y that Play has (`version_code` and `version_name` override them; a `version_code` must be above the
+  track's highest and at most 2100000000), writes both into its checkout's `build.gradle` only, builds
   `bundleRelease` with `OVIS_UPLOAD_PROPERTIES` and `OVIS_GOOGLE_SERVICES`, checks that the upload key alone signed
   the bundle and that it carries the verified shell, and releases it on `track` (`internal` or `production`)
   with `release_notes` (en-US) and `release_notes_ko` (ko-KR) (`scripts/google-play.ts`).
+- Committing the release sends it for review. Changes already in review (the last release, say) are withdrawn
+  and sent again with it. While Play Console holds changes waiting for a manual **Send for review**, Play
+  refuses and the job fails with nothing committed: send those changes or save them for later in Publishing
+  overview, then re-run the job.
 
 `bundleRelease` refuses a shell that is not a release's (`apps/mobile/bundled-shell/shell-provenance.json`), one whose
 `shell/index.html` misses a file it starts with, and a build that loads the shell from the network
@@ -317,6 +322,8 @@ phone's loopback. What Play's review needs to hear:
 
 ## 5. Every upload (the owner)
 
-The Release run builds and releases it on the production track ([section 2](#from-github-actions)). By hand:
-raise `versionCode`, build as in [section 2](#2-the-build), and upload `app-release.aab` to the track in Play
-Console (Test and release).
+While the repository variable `STORE_RELEASE_ANDROID` is `on`, the Release run builds and releases it on the
+production track ([section 2](#from-github-actions)). Otherwise, or when that job fails, release it by hand: run
+the workflow with `-f track=production` as in [section 2](#from-github-actions), or raise `versionCode`, build
+as in [section 2](#2-the-build), and upload `app-release.aab` to the production track in Play Console (Test and
+release).

@@ -20,7 +20,7 @@ on:
         required: true
         type: string
       version_code:
-        description: 'versionCode override (positive integer); leave empty for one above every versionCode on Google Play'
+        description: 'versionCode override (positive integer, above the track''s highest); leave empty for one above every versionCode on Google Play'
         required: false
         type: string
         default: ''
@@ -75,8 +75,9 @@ on:
         default: '버그 수정 및 안정성 개선.'
 permissions:
   contents: read
+# one group for the app, whatever the tag: a second run's Play edit would end the open edit of one still uploading
 concurrency:
-  group: android-play-${{ inputs.tag }}
+  group: android-play
   cancel-in-progress: false
 jobs:
   verify:
@@ -370,14 +371,8 @@ jobs:
           umask 077
           mkdir -p "$dir"
           printf '%s' "$ANDROID_UPLOAD_KEYSTORE" | base64 --decode > "$dir/upload.jks"
-          # java.util.Properties reads a backslash as an escape: double each one
-          escape() { printf '%s' "$1" | sed 's/\\/\\\\/g'; }
-          {
-            echo "storeFile=$(escape "$dir/upload.jks")"
-            echo "storePassword=$(escape "$ANDROID_UPLOAD_STORE_PASSWORD")"
-            echo "keyAlias=$(escape "$ANDROID_UPLOAD_KEY_ALIAS")"
-            echo "keyPassword=$(escape "$ANDROID_UPLOAD_KEY_PASSWORD")"
-          } > "$dir/upload.properties"
+          # escaped as java.util.Properties reads them back, so a password keeps a leading space, a backslash or any letter
+          bun store-tools/scripts/google-play.ts upload-properties "$dir/upload.properties" "$dir/upload.jks"
           printf '%s' "$ANDROID_GOOGLE_SERVICES_JSON" > "$dir/google-services.json"
           printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" > "$dir/play-service-account.json"
       - name: Pick versionCode and versionName from Google Play
@@ -387,6 +382,7 @@ jobs:
           PLAY_SERVICE_ACCOUNT_PATH: ${{ runner.temp }}/android-signing/play-service-account.json
           VERSION_CODE: ${{ inputs.version_code }}
           VERSION_NAME: ${{ inputs.version_name }}
+          TRACK: ${{ inputs.track }}
         # rewrites defaultConfig's versionCode and versionName in this checkout's build.gradle only
         run: bun store-tools/scripts/google-play.ts version "$MOBILE_ROOT/android/app/build.gradle"
       - name: Build the signed app bundle

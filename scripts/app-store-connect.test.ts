@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { APP_BUNDLE_ID, NOTIFICATIONS_BUNDLE_ID, isEditable, isLive, nextBuildNumber, pickProfile, type Profile, whatsNew } from "./app-store-connect.ts";
+import { APP_BUNDLE_ID, NOTIFICATIONS_BUNDLE_ID, isEditable, isLive, marketingVersion, nextBuildNumber, otherItems, pickProfile, type Profile, type VersionState, versionRecord, whatsNew } from "./app-store-connect.ts";
 import { exportOptions, manualSigning } from "./ios-manual-signing.ts";
 import { root } from "./shell-workflow-rules.ts";
 
@@ -28,6 +28,49 @@ describe("app-store-connect.ts", () => {
   test("tells a live version, and the versions that can still take a build", () => {
     expect([{ appStoreState: "READY_FOR_SALE" }, { appVersionState: "READY_FOR_DISTRIBUTION" }, { appVersionState: "PREPARE_FOR_SUBMISSION" }].map((state) => isLive({ id: "1", versionString: "1.0.8", ...state }))).toEqual([true, true, false]);
     expect(["PREPARE_FOR_SUBMISSION", "REJECTED", "READY_FOR_REVIEW", "WAITING_FOR_REVIEW", "IN_REVIEW", "READY_FOR_DISTRIBUTION"].map((appVersionState) => isEditable({ id: "1", versionString: "1.0.8", appVersionState }))).toEqual([true, true, true, false, false, false]);
+  });
+
+  const state = (versionString: string, appVersionState: string, id = versionString): VersionState => ({ id, versionString, appVersionState });
+  const LIVE = state("1.0.8", "READY_FOR_DISTRIBUTION");
+  const OLD = [state("1.0.7", "REPLACED_WITH_NEW_VERSION"), state("1.0", "REPLACED_WITH_NEW_VERSION")];
+
+  test("raises the project's version past every version of its X.Y that can no longer take a build", () => {
+    expect(marketingVersion("", "1.0.8", [LIVE, ...OLD])).toBe("1.0.9");
+    expect(marketingVersion("", "1.0.12", [LIVE, ...OLD])).toBe("1.0.12");
+    expect(marketingVersion("", "1.0.8", [])).toBe("1.0.8");
+    // a version still being prepared takes the build; one in review or waiting for release does not
+    expect(marketingVersion("", "1.0.8", [LIVE, state("1.0.9", "PREPARE_FOR_SUBMISSION")])).toBe("1.0.9");
+    expect(marketingVersion("", "1.0.8", [LIVE, state("1.0.9", "REJECTED")])).toBe("1.0.9");
+    expect(marketingVersion("", "1.0.8", [LIVE, state("1.0.9", "WAITING_FOR_REVIEW")])).toBe("1.0.10");
+    expect(marketingVersion("", "1.0.8", [LIVE, state("1.0.9", "PENDING_DEVELOPER_RELEASE")])).toBe("1.0.10");
+    // another X.Y moves nothing, and a live version above it stops the run
+    expect(marketingVersion("", "1.1.0", [LIVE])).toBe("1.1.0");
+    expect(() => marketingVersion("", "1.0.8", [state("1.1.0", "READY_FOR_DISTRIBUTION")])).toThrow("Version 1.0.8 (the project's 1.0.8, raised) is not above 1.1.0, the version on the App Store");
+  });
+
+  test("takes a version input only above the live version", () => {
+    expect(marketingVersion("1.0.10", "1.0.8", [LIVE, ...OLD])).toBe("1.0.10");
+    expect(marketingVersion("1.0.9", "1.0.8", [LIVE, state("1.0.9", "PREPARE_FOR_SUBMISSION")])).toBe("1.0.9");
+    expect(() => marketingVersion("1.0.8", "1.0.8", [LIVE])).toThrow("Version 1.0.8 is not above 1.0.8, the version on the App Store: pass a higher version input, or none");
+    expect(() => marketingVersion("1.0.7", "1.0.8", [LIVE, ...OLD])).toThrow("is not above 1.0.8");
+    expect(marketingVersion("1.0.7", "1.0.8", [state("1.0.7", "PREPARE_FOR_SUBMISSION")])).toBe("1.0.7");
+  });
+
+  test("ships into the version's own record while it takes a build, never into another version's", () => {
+    const draft = state("1.0.9", "PREPARE_FOR_SUBMISSION", "draft");
+    expect(versionRecord([LIVE, ...OLD], "1.0.9")).toBeUndefined();
+    expect(versionRecord([LIVE, draft], "1.0.9")).toBe(draft);
+    expect(() => versionRecord([LIVE, state("1.0.9", "WAITING_FOR_REVIEW")], "1.0.9")).toThrow("Version 1.0.9 is WAITING_FOR_REVIEW on App Store Connect, so it takes no new build");
+    expect(() => versionRecord([LIVE, state("1.1.0", "PREPARE_FOR_SUBMISSION")], "1.0.9")).toThrow("App Store Connect holds version 1.1.0 (PREPARE_FOR_SUBMISSION), so it cannot add 1.0.9");
+  });
+
+  test("submits an open review submission only when it holds nothing but this version", () => {
+    expect(otherItems([], "v9")).toBe(0);
+    expect(otherItems(["v9"], "v9")).toBe(0);
+    expect(otherItems(["v9", undefined], "v9")).toBe(1);
+    expect(otherItems(["v8"], "v9")).toBe(1);
+    // a version not created yet is in no submission, so every item there is another one
+    expect(otherItems(["v8", undefined], undefined)).toBe(2);
   });
 
   test("gives Korean localizations the Korean notes and every other one the English notes", () => {

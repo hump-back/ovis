@@ -57,17 +57,21 @@ gh workflow run ios-testflight.yml --ref main -f tag=v0.5.17 -f submit_for_revie
   verifies its SHA-256 and `release.yml@refs/heads/main` build attestation, and outputs the attested commit SHA.
 - `prepare` (no secrets, Xcode 26) checks out that immutable commit SHA, runs `check.sh`, installs packages,
   and packs the verified release shell via `bun run sync`.
-- `upload` (`environment: ios-release`, Xcode 26) refuses a marketing version already on the App Store, takes
-  the build number one above the highest on App Store Connect, imports the distribution certificate into a
-  temporary keychain, fetches the App Store profiles that hold it, sets manual signing in the Release
-  configurations of App and OvisNotifications in its checkout only (`scripts/ios-manual-signing.ts`), archives,
-  verifies every file and provenance field inside `App.app/bundled-shell`, and uploads to TestFlight.
+- `upload` (`environment: ios-release`, Xcode 26) takes the tag's `MARKETING_VERSION` with its patch raised past
+  every version of the same X.Y on App Store Connect that can no longer take a build (1.0.8 becomes 1.0.9 once
+  1.0.8 is on sale; a 1.0.9 still being prepared is used again), takes the build number one above the highest on
+  App Store Connect, imports the distribution certificate into a temporary keychain, fetches the App Store
+  profiles that hold it, sets manual signing in the Release configurations of App and OvisNotifications in its
+  checkout only (`scripts/ios-manual-signing.ts`), archives, verifies every file and provenance field inside
+  `App.app/bundled-shell`, and uploads to TestFlight.
 - `submit` (`environment: ios-release`, only with `submit_for_review`) waits up to an hour for the build to be
-  valid, creates or reuses the version (released once approved), sets What's New in every localization
-  (`release_notes`, and `release_notes_ko` for Korean), attaches the build and submits the version for review
-  (`scripts/app-store-connect.ts`).
-- `version` / `build_number`: optional overrides. Without `version`, the tag's `MARKETING_VERSION` is used, and
-  a version already on the App Store fails the run: raise `MARKETING_VERSION` for each public release.
+  valid, creates the version or reuses its own record (released once approved), sets What's New in every
+  localization (`release_notes`, and `release_notes_ko` for Korean), attaches the build and submits the version
+  for review (`scripts/app-store-connect.ts`). It never renames another version, and never submits an open
+  review submission that holds anything else: it fails and names it instead.
+- `version` / `build_number`: optional overrides. A `version` must be above the one on the App Store. With
+  `submit_for_review`, a version App Review cannot take (another version still being prepared on App Store
+  Connect, or the same version already in review) fails `upload` before the archive.
 - `upload=false`: runs an unsigned archive and bundled-shell verification in `prepare` without touching `ios-release`.
 - When updating Swift packages on a Mac, commit `Package.resolved` so CI locks resolution with
   `-onlyUsePackageVersionsFromResolvedFile`.
@@ -276,7 +280,9 @@ natively that no website can:
 
 ## 9. Every upload
 
-- Raise `MARKETING_VERSION` for each public release. It is a project build setting, so the app and its
-  extension keep one version; CI picks the build number itself.
-- The Release run uploads and submits it (section 3). By hand: archive and upload as in section 3, try the
+- CI raises the patch of `MARKETING_VERSION` past App Store Connect's and picks the build number itself; raise
+  the major or minor in the project by hand. It is a project build setting, so the app and its extension keep
+  one version.
+- While the repository variable `STORE_RELEASE_IOS` is `on`, the Release run uploads and submits it (section 3).
+  Otherwise: run the workflow with `-f submit_for_review=true`, or archive and upload as in section 3, try the
   build in TestFlight on a phone, then select it on the version page > Add for Review > Submit.

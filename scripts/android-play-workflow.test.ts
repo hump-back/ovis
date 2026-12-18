@@ -22,6 +22,8 @@ const SECRETS = ["ANDROID_GOOGLE_SERVICES_JSON", "ANDROID_UPLOAD_KEYSTORE", "AND
 describe("android-play.yml", () => {
   test("isolates release verification and package installation from the upload key and Play credentials", () => {
     expect(workflow.permissions).toEqual({ contents: "read" });
+    // one group for every tag: a second run's Play edit would end the open edit of one still uploading
+    expect(workflow.concurrency).toEqual({ group: "android-play", "cancel-in-progress": false });
     expect([verify, prepare, upload].map((job) => job["runs-on"])).toEqual(["ubuntu-24.04", "ubuntu-24.04", "ubuntu-24.04"]);
     expect(scriptProblems(workflow)).toEqual([]);
     for (const [name, job] of Object.entries(workflow.jobs)) expect(backgroundProblems(name, job)).toEqual([]);
@@ -59,8 +61,12 @@ describe("android-play.yml", () => {
   test("signs through Gradle with the upload properties, versioned from Play, and uploads with the workflow's own script", () => {
     const tools = upload.steps?.find((candidate) => candidate.with?.["path"] === "store-tools");
     expect(tools?.with as unknown).toEqual({ ref: "${{ github.sha }}", path: "store-tools", "persist-credentials": false, "sparse-checkout": "scripts/google-play.ts\nscripts/store-api.ts\n", "sparse-checkout-cone-mode": false });
+    const secrets = step(upload.steps, "Write the upload key, Firebase config and Play credentials");
+    expect(secrets.run).toContain('bun store-tools/scripts/google-play.ts upload-properties "$dir/upload.properties" "$dir/upload.jks"');
+    expect(secrets.run).not.toContain('> "$dir/upload.properties"');
     const version = step(upload.steps, "Pick versionCode and versionName from Google Play");
     expect(version.run).toBe('bun store-tools/scripts/google-play.ts version "$MOBILE_ROOT/android/app/build.gradle"');
+    expect(version.env?.["TRACK"]).toBe("${{ inputs.track }}");
     const build = step(upload.steps, "Build the signed app bundle");
     expect(build.env).toEqual({ OVIS_UPLOAD_PROPERTIES: "${{ runner.temp }}/android-signing/upload.properties", OVIS_GOOGLE_SERVICES: "${{ runner.temp }}/android-signing/google-services.json" });
     expect(build.run).toContain('export JAVA_HOME="$JAVA_HOME_21_X64"');
