@@ -12,7 +12,7 @@ import { classifyStart, failureWords, portHolder, quitPrompt, refusalWords, requ
 import { accountServiceOf, startLoopbackSignIn, type LoopbackSignIn } from "./accountSignIn.ts";
 import { awakeLabel, badgeText, DESKTOP_ACTIVITY_FILE, holdAwake, readAwakeSettings, readDesktopActivity, waitingLabel, writeAwakeSettings, type AwakeSettings } from "./awake.ts";
 import { macTitleBarState, macTitleBarWindowOptions } from "./titleBar.ts";
-import { MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, readWindowBounds, resolveWindowBounds, WINDOW_BOUNDS_FILE, writeWindowBounds } from "./windowBounds.ts";
+import { MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, readWindowBounds, resolveWindowBounds, WINDOW_BOUNDS_FILE, writeWindowBounds, type WindowBounds } from "./windowBounds.ts";
 import { readUpdateChannel, type UpdateChannel } from "../../../packages/protocol/update.ts";
 import { appUpdateState, channelSwitch, checkFeeds, keepBetaChannel, checkForUpdates, debInstallCommand, downloadsUpdate, nextOffer, NO_OFFER, readUpdateNotices, stillHeld, UPDATE_CHECK_INTERVAL_MS, updateChannel, updateNotice, updatePlan, writeUpdateChannel, writeUpdateNotices, type AppCheck, type AppUpdateState, type CheckOutcome, type FeedSource, type HeldUpdate, type UpdateNotices, type UpdateOffer, type UpdaterEvent } from "./updates.ts";
 import { extractedAppDir, othersRunFrom } from "./appimage.ts";
@@ -152,6 +152,7 @@ let awakeBlocker: number | null = null;
 let awakeWorking = 0;
 let awakeBlocked = 0;
 let saveBoundsTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingBounds: WindowBounds | null = null;
 const linkBrowserPath = join(app.getPath("userData"), "link-browser.json");
 let savedLinkBrowser = readLinkBrowser(linkBrowserPath);
 let browsersFound: Promise<FoundBrowsers> | null = null;
@@ -492,6 +493,7 @@ async function stopForQuit(): Promise<void> {
   quitting = true;
   flushWindowBounds();
   applyBadge(0);
+  awakeBlocked = 0;
   spawning?.kill("SIGTERM");
   await busy;
   const running = server;
@@ -507,21 +509,30 @@ function applyBadge(blocked: number): void {
   }
 }
 
+function captureWindowBounds(): WindowBounds | null {
+  if (!window || window.isDestroyed() || window.isMinimized()) return null;
+  const rect = window.isMaximized() || window.isFullScreen() ? window.getNormalBounds() : window.getBounds();
+  return { x: rect.x, y: rect.y, width: rect.width, height: rect.height, maximized: window.isMaximized() };
+}
+
 function flushWindowBounds(): void {
   if (saveBoundsTimer !== null) {
     clearTimeout(saveBoundsTimer);
     saveBoundsTimer = null;
   }
-  if (!window || window.isDestroyed() || window.isMinimized()) return;
-  const rect = window.isMaximized() || window.isFullScreen() ? window.getNormalBounds() : window.getBounds();
+  const snapshot = captureWindowBounds() ?? pendingBounds;
+  if (snapshot === null) return;
+  pendingBounds = null;
   try {
-    writeWindowBounds(boundsPath, { x: rect.x, y: rect.y, width: rect.width, height: rect.height, maximized: window.isMaximized() });
+    writeWindowBounds(boundsPath, snapshot);
   } catch (error) {
     console.error(`Saving ${boundsPath} failed: ${message(error)}`);
   }
 }
 
 function scheduleSaveWindowBounds(): void {
+  const snapshot = captureWindowBounds();
+  if (snapshot !== null) pendingBounds = snapshot;
   if (saveBoundsTimer !== null) clearTimeout(saveBoundsTimer);
   saveBoundsTimer = setTimeout(flushWindowBounds, 300);
 }
@@ -569,6 +580,7 @@ function createWindow(): void {
   currentWindow.on("unmaximize", flushWindowBounds);
   currentWindow.on("enter-full-screen", () => syncTitleBar(currentWindow));
   currentWindow.on("leave-full-screen", () => syncTitleBar(currentWindow));
+  currentWindow.webContents.on("zoom-changed", () => syncTitleBar(currentWindow));
   currentWindow.on("focus", updateAwake);
   window.on("close", (event) => {
     flushWindowBounds();

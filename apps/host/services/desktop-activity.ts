@@ -2,6 +2,7 @@
  * A read that fails counts as none working: the app must never
  * hold the computer awake on a count nobody can confirm.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { renameSync, rmSync, writeFileSync } from "node:fs";
 import type { HerdrPane } from "../../../packages/protocol/protocol.ts";
 
@@ -15,12 +16,16 @@ export interface DesktopActivityCounts {
   readonly blocked: number;
 }
 
-export function busyPanes(panes: readonly Pick<HerdrPane, "agent_status" | "background_tasks" | "background_wait">[]): number {
-  return panes.filter((pane) => pane.agent_status === "working" || pane.background_wait === true || (pane.background_tasks ?? 0) > 0).length;
-}
+const blockedCapture = new AsyncLocalStorage<{ blocked: number }>();
 
 export function blockedPanes(panes: readonly Pick<HerdrPane, "agent_status">[]): number {
   return panes.filter((pane) => pane.agent_status === "blocked").length;
+}
+
+export function busyPanes(panes: readonly Pick<HerdrPane, "agent_status" | "background_tasks" | "background_wait">[]): number {
+  const capture = blockedCapture.getStore();
+  if (capture) capture.blocked = blockedPanes(panes);
+  return panes.filter((pane) => pane.agent_status === "working" || pane.background_wait === true || (pane.background_tasks ?? 0) > 0).length;
 }
 
 export function desktopActivityCounts(panes: readonly Pick<HerdrPane, "agent_status" | "background_tasks" | "background_wait">[]): DesktopActivityCounts {
@@ -41,7 +46,11 @@ export function trackDesktopActivity(source: DesktopActivitySource): DesktopActi
   const { path } = source;
   const readCounts = "counts" in source
     ? source.counts
-    : async (): Promise<DesktopActivityCounts> => ({ working: await source.working(), blocked: 0 });
+    : async (): Promise<DesktopActivityCounts> => {
+      const captured = { blocked: 0 };
+      const working = await blockedCapture.run(captured, () => source.working());
+      return { working, blocked: captured.blocked };
+    };
   let written: DesktopActivityCounts | null = null;
   let soon: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;

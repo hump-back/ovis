@@ -73,6 +73,14 @@ describe("resolveWindowBounds", () => {
     });
   });
 
+  it("centers on the primary display when clamping a wide off-left window leaves it off-screen", () => {
+    expect(resolveWindowBounds({ x: -1800, y: 100, width: 2200, height: 800, maximized: false }, [primary])).toEqual({
+      width: 1512,
+      height: 800,
+      maximized: false,
+    });
+  });
+
   it("clamps a slightly negative top edge back into the display work area", () => {
     expect(resolveWindowBounds({ x: 100, y: 20, width: 1200, height: 800, maximized: false }, [primary])).toEqual({
       x: 100,

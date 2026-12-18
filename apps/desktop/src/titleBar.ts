@@ -50,7 +50,12 @@ export function isMacTitleBarState(value: unknown): value is MacTitleBarState {
     && typeof record["showControls"] === "boolean";
 }
 
-export function applyMacTitleBar(root: MacTitleBarRoot, state: MacTitleBarState | null): void {
+export function scaledInset(inset: number, zoomFactor = 1): number {
+  const safeZoom = Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1;
+  return Math.ceil(inset / safeZoom);
+}
+
+export function applyMacTitleBar(root: MacTitleBarRoot, state: MacTitleBarState | null, zoomFactor = 1): void {
   if (state === null) {
     root.removeAttribute("data-mac-title-bar");
     root.removeAttribute("data-window-controls");
@@ -60,6 +65,6 @@ export function applyMacTitleBar(root: MacTitleBarRoot, state: MacTitleBarState 
   }
   root.setAttribute("data-mac-title-bar", "");
   root.style.setProperty("--mac-title-bar-h", `${state.height}px`);
-  root.style.setProperty("--mac-title-bar-inset", `${state.inset}px`);
+  root.style.setProperty("--mac-title-bar-inset", `${scaledInset(state.inset, zoomFactor)}px`);
   root.toggleAttribute("data-window-controls", state.showControls);
 }

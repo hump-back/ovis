@@ -82,7 +82,9 @@ export function resolveWindowBounds(saved: WindowBounds | null, workAreas: reado
       const width = clampSize(saved.width, MIN_WINDOW_WIDTH, match.width);
       const height = clampSize(saved.height, MIN_WINDOW_HEIGHT, match.height);
       const y = Math.max(match.y, saved.y);
-      return { x: saved.x, y, width, height, maximized: saved.maximized };
+      if (visibleOn({ x: saved.x, y, width, height }, match)) {
+        return { x: saved.x, y, width, height, maximized: saved.maximized };
+      }
     }
     return {
       width: clampSize(saved.width, MIN_WINDOW_WIDTH, primary?.width),

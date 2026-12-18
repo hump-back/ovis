@@ -67,6 +67,10 @@ describe("applyMacTitleBar", () => {
     expect(styles.get("--mac-title-bar-h")).toBe(`${MAC_TITLE_BAR_HEIGHT}px`);
     expect(styles.get("--mac-title-bar-inset")).toBe(`${MAC_TITLE_BAR_INSET}px`);
 
+    applyMacTitleBar(root, macTitleBarState("darwin", false), 0.5);
+    expect(styles.get("--mac-title-bar-h")).toBe(`${MAC_TITLE_BAR_HEIGHT}px`);
+    expect(styles.get("--mac-title-bar-inset")).toBe(`${MAC_TITLE_BAR_INSET * 2}px`);
+
     applyMacTitleBar(root, macTitleBarState("darwin", true));
     expect(attrs.has("data-mac-title-bar")).toBe(true);
     expect(attrs.has("data-window-controls")).toBe(false);

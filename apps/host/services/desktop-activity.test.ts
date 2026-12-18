@@ -44,4 +44,29 @@ describe("trackDesktopActivity", () => {
     }
     expect(existsSync(path)).toBe(false);
   });
+
+  it("captures blocked counts automatically when called through busyPanes", async () => {
+    const path = join(folder(), "desktop-activity.json");
+    let panes: Array<{ agent_status: "working" | "blocked" | "idle" }> = [
+      { agent_status: "working" },
+      { agent_status: "blocked" },
+      { agent_status: "blocked" },
+    ];
+    const tracker = trackDesktopActivity({
+      path,
+      working: async () => {
+        await Promise.resolve();
+        return busyPanes(panes);
+      },
+    });
+    try {
+      await tracker.refresh();
+      expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ working: 1, blocked: 2 });
+      panes = [{ agent_status: "idle" }];
+      await tracker.refresh();
+      expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ working: 0, blocked: 0 });
+    } finally {
+      tracker.stop();
+    }
+  });
 });
