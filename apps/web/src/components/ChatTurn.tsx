@@ -730,7 +730,6 @@ export const Turn = memo(function Turn({ paneId, agent = null, turn, rowKey, liv
   const partNames = (shown: boolean) => new Map(runs.flatMap((run, index) => drawn(run) === shown ? run.parts.map((part) => [work.at.get(part)!, names[index]!] as const) : []));
   named.current = { runs: partNames(true), dormant: partNames(false) };
   // the words still arriving: a running turn's last part, not one waiting on the user (its words have stopped).
-  // Narration is left alone: Codex commentary, the only kind, is recorded whole
   const streaming = live && !waiting ? turn.parts.at(-1) : undefined;
   const last = segments.at(-1);
   const lastVisible = last?.kind === "work" && !drawn(last) ? segments.at(-2) : last;

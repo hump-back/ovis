@@ -28,9 +28,10 @@ export type WorkSegment = Extract<TurnSegment, { kind: "work" }>;
 
 export function turnSegments(parts: ConversationPart[], agent?: string | null): TurnSegment[] {
   const segments: TurnSegment[] = [];
+  const showProgress = agent === "codex" || agent === "claude" || agent === "qwen";
   parts.forEach((part, index) => {
     const last = segments.at(-1);
-    if (agent === "codex" && isProse(part) && part.phase === "commentary") {
+    if (showProgress && isProse(part) && part.phase === "commentary") {
       if (last?.kind === "commentary") last.parts.push(part);
       else segments.push({ kind: "commentary", start: index, parts: [part] });
     } else if (isAnswer(part)) {

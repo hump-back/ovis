@@ -208,17 +208,17 @@ describe("the folds Settings → Chat starts a turn with", () => {
     });
   });
 
-  it("keeps Codex updates visible between groups of commands while only the latest group runs", () => {
+  it.each(["codex", "claude", "qwen"])("keeps %s updates visible between groups of commands while only the latest group runs", (agent) => {
     const parts = [commentary("Checking **inputs**."), tool("ls"), tool("pwd"), commentary("Testing next."), tool("bun test")];
-    const running = render(parts, { live: true }, "assistant", { agent: "codex" });
+    const running = render(parts, { live: true }, "assistant", { agent });
     expect(titles(running)).toEqual(["Worked", "Working…"]);
     expect(expanded(running)).toEqual([false, true]);
     expect(running).toContain("2 commands");
     expect(running).not.toContain("chat-agent-meta");
-    const folded = render(parts, { live: true }, "assistant", { agent: "codex", foldWork: true });
+    const folded = render(parts, { live: true }, "assistant", { agent, foldWork: true });
     expect(expanded(folded)).toEqual([false, false]);
-    expect(expanded(render(parts, { live: false }, "assistant", { agent: "codex" }))).toEqual([false, false]);
-    const settled = render([...parts, text("Done.")], { live: false }, "assistant", { agent: "codex" });
+    expect(expanded(render(parts, { live: false }, "assistant", { agent }))).toEqual([false, false]);
+    const settled = render([...parts, text("Done.")], { live: false }, "assistant", { agent });
     for (const html of [running, folded, settled]) {
       const order = ["Checking ", "2 commands", "Testing next.", "1 command"].map(word => html.indexOf(word));
       expect(order.every((pos, i) => pos >= 0 && (!i || pos > order[i - 1]!))).toBe(true);
@@ -226,7 +226,19 @@ describe("the folds Settings → Chat starts a turn with", () => {
     }
     expect(titles(settled)).toEqual(["Worked", "Worked for 1m"]);
     expect(expanded(settled)).toEqual([false, false]);
-    expect(titles(render(parts, { live: true }, "assistant", { agent: "claude" }))).toEqual(["Working…"]);
+  });
+
+  it("keeps Muse commentary inside work", () => {
+    const parts = [tool("ls"), commentary("Testing next."), tool("bun test")];
+    expect(titles(render(parts, { live: true }, "assistant", { agent: "muse" }))).toEqual(["Working…"]);
+  });
+
+  it.each(["agy", "opencode", "pi", "hermes"])("keeps %s unphased prose visible between folded tools", (agent) => {
+    const parts = [tool("ls"), text("Testing next."), tool("bun test"), text("Done.")];
+    const html = render(parts, { live: false }, "assistant", { agent, foldWork: true });
+    expect(expanded(html)).toEqual([false, false]);
+    expect(html).toContain("Testing next.");
+    expect(html.indexOf("Testing next.")).toBeLessThan(html.indexOf("Done."));
   });
 
   it("moves the activity indicator below the latest Codex update when no new tool has started", () => {
