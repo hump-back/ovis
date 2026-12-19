@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, writeFile, rm, open, symlink, rename } from "node:fs/pr
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { authorizeDshTranscript, completeDshFrames, isDshProcess, dshConversation as boundConversation, dshToolOutput as boundToolOutput, dshSessionsDirectory, forgetDshProcesses, projectDsh, resolveDshTranscript } from "./dsh.ts";
+import { finishedDsh, retainDsh, authorizeDshTranscript, completeDshFrames, isDshProcess, dshConversation as boundConversation, dshToolOutput as boundToolOutput, dshSessionsDirectory, forgetDshProcesses, projectDsh, resolveDshTranscript } from "./dsh.ts";
 import { ConversationNotStarted, ConversationUnavailable, HistoryChanged } from "../common/conversation-shared.ts";
 import * as processProbe from "../common/process-memory.ts";
 import { processStartTicks } from "../common/process-memory.ts";
@@ -39,6 +39,26 @@ async function fixture(run: (path:string)=>Promise<void>) {
 }
 const linuxTest = process.platform === "linux" ? test : test.skip;
 const DSH_ARGV = ["node", "/usr/lib/node_modules/@deepseek-ai/dsh/lib/bin.js", "--profile", "tui"];
+test("limits source-built DSH to a configured absolute entry and diagnostic flags", () => {
+  const key = "OVIS_DSH_ENTRY";
+  const old = process.env[key];
+  const entry = "/opt/harness/apps/cli/lib/bin.js";
+  const args = [entry, "--profile", "local", "hello"];
+  try {
+    delete process.env[key];
+    expect(isDshProcess(["node", ...args])).toBe(false);
+    process.env[key] = entry;
+    expect(isDshProcess(["node", "--heapsnapshot-near-heap-limit=1", "--report-on-fatalerror", ...args])).toBe(true);
+    expect(isDshProcess(["node", "-e", ...args])).toBe(false);
+    expect(isDshProcess(["node", "/tmp/cli/lib/bin.js", "--profile", "local"])).toBe(false);
+    expect(isDshProcess(["node", entry, "--profile", "web"])).toBe(false);
+    expect(isDshProcess(["node", entry, "--profile", "local", "--dump-config"])).toBe(false);
+  } finally {
+    if (old === undefined) delete process.env[key];
+    else process.env[key] = old;
+  }
+});
+
 describe("native dsh conversation",()=>{
  linuxTest("shows an unwritten new process as empty but does not guess a resumed session",async()=>{
  await expect(resolveDshTranscript({foreground_processes:[{pid:process.pid,argv:DSH_ARGV}]},0n)).rejects.toBeInstanceOf(ConversationNotStarted);
@@ -416,4 +436,19 @@ linuxTest("does not infer an empty chat when the server birth is unknown", async
   const error = await resolveDshTranscript({ foreground_processes: [{ pid: process.pid, argv: DSH_ARGV }] }, null).then(() => null, (caught: unknown) => caught);
   expect(error).toBeInstanceOf(ConversationUnavailable);
   expect(error).not.toBeInstanceOf(ConversationNotStarted);
+});
+
+linuxTest("completed sessions belong to one shell and stop at the exit size or next job", async () => {
+  await fixture(async path => {
+    await writeFile(path, "foo");
+    const shell = { shell_pid: process.pid, foreground_processes: [{ pid: process.pid }] };
+    retainDsh("a", home, process.pid, await binding(path), 42);
+    expect(await finishedDsh("b", home, shell)).toBeNull();
+    expect((await finishedDsh("a", home, shell))?.finalSize).toBe(3);
+    await writeFile(path, "more");
+    expect(await finishedDsh("a", home, shell)).toBeNull();
+    retainDsh("a", home, process.pid, await binding(path), 42);
+    expect(await finishedDsh("a", home, { ...shell, foreground_processes: [{ pid: process.pid + 1 }] })).toBeNull();
+    expect(await finishedDsh("a", home, shell)).toBeNull();
+  });
 });

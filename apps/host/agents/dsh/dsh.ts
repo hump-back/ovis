@@ -22,7 +22,7 @@ const boundProcesses = new Set<string>();
 const serverStartTicks = processStartTicks(process.pid);
 const SERVER_START = serverStartTicks === null ? null : BigInt(serverStartTicks);
 
-export type DshTranscript = { path: string; root: string; identity: string };
+export type DshTranscript = { path: string; root: string; identity: string; finalSize?: number };
 
 /** dsh-home-paths resolves DSH_HOME before ~/.dsh. Relative homes cannot be pinned after chdir. */
 export function dshSessionsDirectory(environ: readonly string[]): string | null {
@@ -69,14 +69,19 @@ const NOT_A_SESSION = new Set(["--dump-config", "--dump-default-config", "--dump
  * (`node …/@deepseek-harness-tui/dsh-tui/lib/…/host-entry.js`). Another program that only
  * mentions dsh, plugin management, a config dump and the web/SDK/ACP service profiles do not match.
  */
-export function isDshProcess(argv: readonly unknown[]): boolean {
+export function isDshProcess(argv: readonly unknown[], configuredOnly = false): boolean {
   if (!argv.every((word) => typeof word === "string")) return false;
   const words = argv as readonly string[];
   // the npm launcher is a node script: herdr reports node in front of it, never the script alone
   if (!NODE.test(words[0] ?? "")) return false;
-  if (DSH_TUI_HOST.test(words[1] ?? "")) return true;
-  if (!DSH_LAUNCHER.test(words[1] ?? "")) return false;
-  const rest = words.slice(2);
+  if (DSH_TUI_HOST.test(words[1] ?? "")) return !configuredOnly;
+  // Only diagnostic switches before an explicitly configured entry or the npm launcher.
+  // Do not skip arbitrary Node options such as -e, --require or --import.
+  let index = 1;
+  while (/^(?:--report-on-fatalerror|--heapsnapshot-near-heap-limit=\d+)$/.test(words[index] ?? "")) index++;
+  const entry = words[index] ?? "";
+  if ((configuredOnly || !DSH_LAUNCHER.test(entry)) && !(isAbsolute(entry) && entry === process.env["OVIS_DSH_ENTRY"])) return false;
+  const rest = words.slice(index + 1);
   if (rest.some((word) => NOT_A_SESSION.has(word))) return false;
   const profile = rest[0] === "--profile" ? rest[1] : rest[0]?.startsWith("--profile=") ? rest[0].slice(10) : rest[0];
   return profile !== undefined && profile !== "plugin" && /^[A-Za-z0-9][\w.-]*$/.test(profile) && !SERVICE_PROFILES.has(profile);
@@ -92,7 +97,39 @@ function explicitResume(argv: readonly unknown[], environ: readonly string[]): b
     || environ.some((word) => /^DSH_TUI_RESUME_SESSION=\S/.test(word));
 }
 
-export function forgetDshProcesses(): void { boundProcesses.clear(); }
+// A one-shot profile drops its lock immediately after writing the answer. Keep the
+// verified inode only for the same terminal, shell lifetime and working directory.
+// Stop following the file at its first post-exit size, even if resumed elsewhere.
+type LastRun = { binding: DshTranscript; shell: string; owner: number; size?: number };
+const lastRuns = new Map<string, LastRun>();
+export function forgetDshProcesses(): void { boundProcesses.clear(); lastRuns.clear(); }
+
+export function forgetDshRun(terminal: string, owner?: number): void {
+  if (!owner || lastRuns.get(terminal)?.owner !== owner) lastRuns.delete(terminal);
+}
+
+export function retainDsh(terminal: string, cwd: string, pid: number | null | undefined, binding: DshTranscript, owner: number): void {
+  const start = pid && processStartTicks(pid);
+  if (!start || !terminal) return;
+  if (lastRuns.size >= 128) lastRuns.delete(lastRuns.keys().next().value!);
+  lastRuns.set(terminal, { owner, shell: JSON.stringify([cwd, pid, start]), binding });
+}
+
+export async function finishedDsh(terminal: string, cwd: string, info?: Processes & { shell_pid?: number | null } | null): Promise<DshTranscript | null> {
+  const last = lastRuns.get(terminal);
+  if (!last) return null;
+  const pid = info?.shell_pid;
+  const front = info?.foreground_processes;
+  if (pid && front?.length === 1 && front[0]?.pid === pid && last.shell === JSON.stringify([cwd, pid, processStartTicks(pid)])) {
+    const file = await lstat(last.binding.path, { bigint: true }).catch(() => null);
+    if (file?.isFile() && lastRuns.get(terminal) === last && last.binding.identity === `${file.dev}:${file.ino}`) {
+      last.size ??= Number(file.size);
+      if (last.size === Number(file.size)) return { ...last.binding, finalSize: last.size };
+    }
+  }
+  if (lastRuns.get(terminal) === last) lastRuns.delete(terminal);
+  return null;
+}
 
 /**
  * The dsh processes below a herdr-core terminal's foreground process, in its job (foreground-job.ts):
@@ -219,7 +256,7 @@ async function readDsh(binding: DshTranscript): Promise<{ text: string; identity
     const identity = await file.stat({ bigint: true });
     if (`${identity.dev}:${identity.ino}` !== binding.identity) return unavailable();
     const s = await file.stat();
-    if (!s.isFile() || (process.getuid !== undefined && s.uid !== process.getuid()) || s.size > TRANSCRIPT_WINDOW_BYTES) return unavailable();
+    if ((binding.finalSize !== undefined && binding.finalSize !== s.size) || !s.isFile() || (process.getuid !== undefined && s.uid !== process.getuid()) || s.size > TRANSCRIPT_WINDOW_BYTES) return unavailable();
     const bytes = Buffer.alloc(s.size);
     let offset = 0;
     while (offset < bytes.length) {
