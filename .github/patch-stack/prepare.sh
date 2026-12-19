@@ -21,7 +21,7 @@ git read-tree --prefix=.github/workflows/ HEAD:.github/workflows
 local_phase=false
 seen=" "
 while read -r id pin; do
-  [[ $id =~ ^([0-9]+|usage-source|hermes-tool|usage-labels|dsh-host)$ ]] || exit 1
+  [[ $id =~ ^([0-9]+|usage-source|hermes-tool|usage-labels|dsh-host|hermes-redraw)$ ]] || exit 1
   [[ $seen != *" $id "* ]] || { echo "::error::Repeated patch $id"; exit 1; }
   seen+="$id "
   if [[ $id =~ ^[0-9]+$ ]]; then

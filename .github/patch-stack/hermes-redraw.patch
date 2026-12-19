@@ -1,0 +1,156 @@
+diff --git a/apps/host/agents/hermes/hermes-input.ts b/apps/host/agents/hermes/hermes-input.ts
+index e94ae4405b38e1b86aa9720ff9c4fea0f95f35e9..504affb6143134cbba0bae1f74651021cb8ddb51 100644
+--- a/apps/host/agents/hermes/hermes-input.ts
++++ b/apps/host/agents/hermes/hermes-input.ts
+@@ -129,16 +129,42 @@ function styledHint(input: InputFrame): boolean {
+   return ownMark && hint;
+ }
+ 
++type InputState = "empty" | "blocked" | "redraw";
++
++// A missing frame alone is not evidence of a redraw. A clipped multiline draft
++// can look just like a prompt. Only accept a cleared screen or the exact hint
++// left on its own by a repaint, and never use that partial view to send.
++function fragment(screen: string, hints: InputFrame[], ansi: boolean): boolean {
++  const visible = screen.split(/\r?\n/).filter(row => plainRow(row).trim());
++  if (!visible.length) return true;
++  return visible.length === 1 && hints.some(hint =>
++    ansi ? visible[0]!.trimEnd() === hint.row.trimEnd() : visible[0]!.trimEnd() === plainRow(hint.row).trimEnd());
++}
++
+ /** The same composer must bracket two colored views of an empty input. Only activity and timers may redraw. */
+-export function hermesInputDraft(before: string, colors: string | null, confirmed: string | null, live: string): boolean {
+-  if (colors === null || confirmed === null) return true;
++export function hermesInputState(before: string, colors: string | null, confirmed: string | null, live: string): InputState {
++  if (colors === null || confirmed === null) return "blocked";
+   const first = frame(colors);
+   const last = frame(confirmed);
+   const start = frame(before);
+   const end = frame(live);
+-  return !first || !last || !start || !end || first.key !== last.key || first.row !== last.row
+-    || start.key !== first.key || end.key !== first.key
+-    || first.history.length !== last.history.length || start.history.length !== end.history.length
+-    || !sameHeight(start, first) || !sameHeight(end, last)
+-    || !styledHint(first) || !styledHint(last);
++  const hints = [first, last].filter((view): view is InputFrame => view !== null);
++  if (hints.some(view => !styledHint(view))) return "blocked";
++  // A mismatched text/paint pair can be a clipped draft, not a transition.
++  if ((start && first && !sameHeight(start, first)) || (end && last && !sameHeight(end, last))) return "blocked";
++  if (first && last && start && end && first.key === last.key && first.row === last.row
++    && start.key === first.key && end.key === first.key
++    && first.history.length === last.history.length && start.history.length === end.history.length) return "empty";
++
++  // A different plain prompt can be text typed between reads. Both must
++  // correspond to a verified placeholder, even when busy switches to idle.
++  if ((!first && !fragment(colors, hints, true)) || (!last && !fragment(confirmed, hints, true))) return "blocked";
++  const matches = (view: InputFrame | null, screen: string) => view
++    ? hints.some(hint => plainRow(hint.row).trimEnd() === plainRow(view.row).trimEnd())
++    : fragment(screen, hints, false);
++  return matches(start, before) && matches(end, live) ? "redraw" : "blocked";
++}
++
++export function hermesInputDraft(before: string, colors: string | null, confirmed: string | null, live: string): boolean {
++  return hermesInputState(before, colors, confirmed, live) !== "empty";
+ }
+diff --git a/apps/host/core/composer.ts b/apps/host/core/composer.ts
+index 13bfdfb01c9b2d1da54d810339a98dda611299a0..8580f8f996ff2ab9c237730ca5543cbb7c796bcd 100644
+--- a/apps/host/core/composer.ts
++++ b/apps/host/core/composer.ts
+@@ -28,7 +28,7 @@ import { processStartedAt } from "../platform/process-start.ts";
+ import { isOmpProcess, ompLoadsIntegration } from "../agents/omp/omp.ts";
+ import { processEnviron } from "../platform/process-env.ts";
+ import { CLAUDE_CLEAR_INPUT_KEYS, claudeBoxRows, claudeClearableDraft, claudeDraftRows, claudeFoldedPasteMatches, claudeInputBoxContent, claudeInputDraft, isClaudeHeld, foldedPlaceholder, claudeInputEmpty, claudeRestoredDraft, claudeRewindOpen, claudeSendAnywayBox, claudeSendAnywayMatches, historyEndShowsLive, sameAnsiBottom, samePlainBottom, viewportShowsLive } from "../agents/claude/claude-input.ts";
+-import { hermesInputDraft } from "../agents/hermes/hermes-input.ts";
++import { hermesInputState } from "../agents/hermes/hermes-input.ts";
+ import { bindCommandProcess, heldCandidate, lastChatSubmitted, noteCommandEvidence, noteSubmitted, prepareCommandSend } from "../panes/command-sends.ts";
+ import { codexQuestionsCollapsed, parseInteractivePrompt } from "../panes/prompt-read.ts";
+ import { agentPickerWaits, registry, SCREEN_READ_AGENTS } from "../dialogs/registry.ts";
+@@ -249,19 +249,24 @@ export const pendingFault = (error: unknown, view: HerdrFailureView | undefined)
+ };
+ 
+ export async function freeHermesInput(paneId: string, identity?: PendingIdentity): Promise<string> {
+-  // Match the ANSI viewport: herdr's detection view may include older scrollback.
+-  const before = (await paneRead({ paneId, source: "visible", format: "text" })).text;
+-  const scrollBefore = await paneScrollInfo(paneId);
+-  const colors = (await paneRead({ paneId, source: "visible", format: "ansi" })).text;
+-  const confirmed = (await paneRead({ paneId, source: "visible", format: "ansi" })).text;
+-  const scrollAfter = await paneScrollInfo(paneId);
+-  const live = (await paneRead({ paneId, source: "visible", format: "text" })).text;
+-  const atBottom = scrollBefore === null && scrollAfter === null
+-    || scrollBefore?.offset_from_bottom === 0 && scrollAfter?.offset_from_bottom === 0;
+-  if (!atBottom || hermesInputDraft(before, colors, confirmed, live)) {
+-    throw new InputDraftError(null, identity, null, HERMES_INPUT_DRAFT_MESSAGE);
++  // Retry only the read-only preflight. Never retry a paste or Enter.
++  for (const delay of [0, 80, 160]) {
++    if (delay) await Bun.sleep(delay);
++    // Match the ANSI viewport: herdr's detection view may include older scrollback.
++    const before = (await paneRead({ paneId, source: "visible", format: "text" })).text;
++    const scrollBefore = await paneScrollInfo(paneId);
++    const colors = (await paneRead({ paneId, source: "visible", format: "ansi" })).text;
++    const confirmed = (await paneRead({ paneId, source: "visible", format: "ansi" })).text;
++    const scrollAfter = await paneScrollInfo(paneId);
++    const live = (await paneRead({ paneId, source: "visible", format: "text" })).text;
++    const atBottom = scrollBefore === null && scrollAfter === null
++      || scrollBefore?.offset_from_bottom === 0 && scrollAfter?.offset_from_bottom === 0;
++    if (!atBottom) break;
++    const state = hermesInputState(before, colors, confirmed, live);
++    if (state === "empty") return live;
++    if (state !== "redraw") break;
+   }
+-  return live;
++  throw new InputDraftError(null, identity, null, HERMES_INPUT_DRAFT_MESSAGE);
+ }
+ 
+ /**
+diff --git a/apps/host/core/hermes-input.test.ts b/apps/host/core/hermes-input.test.ts
+index a1947c1192f11bb0aa853c5b21572c524c0bf194..b4318fbce95ece3ef4bcb1e18750c21ea903aa26 100644
+--- a/apps/host/core/hermes-input.test.ts
++++ b/apps/host/core/hermes-input.test.ts
+@@ -224,3 +224,47 @@ it("does not take a background color for an italic working hint", async () => {
+   const plain = stripVTControlCharacters(colors);
+   await expect(read(plain, colors, plain)).rejects.toMatchObject({ code: "input_draft" });
+ });
++
++function sequence(...screens: string[]) {
++  spyOn(herdr, "paneScrollInfo").mockResolvedValue(null);
++  return spyOn(herdr, "paneRead").mockImplementation(async ({ format }) => {
++    const next = screens.shift();
++    if (next === undefined) throw new Error("unexpected extra read");
++    return { text: format === "ansi" ? next : stripVTControlCharacters(next) } as Awaited<ReturnType<typeof herdr.paneRead>>;
++  });
++}
++
++const busyPaint = modern100.busy.join("\n");
++const idlePaint = modern100.idle.join("\n");
++const stable = Array<string>(4).fill(idlePaint);
++const changed = [busyPaint, busyPaint, idlePaint, idlePaint];
++
++it("rechecks a busy-to-idle repaint and returns the new verified screen", async () => {
++  const reads = sequence(...changed, ...stable);
++  expect(await freeHermesInput("p")).toBe(stripVTControlCharacters(idlePaint));
++  expect(reads).toHaveBeenCalledTimes(8);
++});
++
++it("allows a cleared frame and a temporarily missing border to settle", async () => {
++  const reads = sequence("", "", "", "", idlePaint, idlePaint, modern100.idle.at(-3)!, idlePaint, ...stable);
++  expect(await freeHermesInput("p")).toBe(stripVTControlCharacters(idlePaint));
++  expect(reads).toHaveBeenCalledTimes(12);
++});
++
++it("stops after two rechecks even if the screen later clears", async () => {
++  const reads = sequence(...changed, ...changed, ...changed, ...stable);
++  await expect(freeHermesInput("p")).rejects.toMatchObject({ code: "input_draft" });
++  expect(reads).toHaveBeenCalledTimes(12);
++});
++
++it.each([modern100["busy-draft"], classic49["busy-attachment"], resized.suppressed].map(rows => rows.join("\n")))("never polls past a draft, attachment or clipped input %#", async screen => {
++  const reads = sequence(screen, screen, screen, screen, ...stable);
++  await expect(freeHermesInput("p")).rejects.toMatchObject({ code: "input_draft" });
++  expect(reads).toHaveBeenCalledTimes(4);
++});
++
++it("stops when a draft appears during recovery", async () => {
++  const reads = sequence(...changed, idlePaint, idlePaint, idlePaint, modern100["idle-draft"].join("\n"), ...stable);
++  await expect(freeHermesInput("p")).rejects.toMatchObject({ code: "input_draft" });
++  expect(reads).toHaveBeenCalledTimes(8);
++});
