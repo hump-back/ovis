@@ -1,7 +1,8 @@
 # Bun 1.5 trial (branch `trial/bun-1.5`, not for main)
 
-State on 2026-12-19, Bun 1.5.0 (released 2026-12-18). The branch sits on the runner image's second-Bun
-step (#7070) and moves every pin to 1.5.0 as step 2 of the README's "Bun bump" would.
+State on 2026-12-19, Bun 1.5.0 (released 2026-12-18). The branch sits on main after the move to Bun 1.4.5
+(#7070, #7071, #7074) and moves every pin from 1.4.5 to 1.5.0, as step 2 of the runner README's "Bun bump" would.
+The test results below were taken on the branch before it was rebuilt on that main (same pins, 1.4.4 → 1.5.0).
 
 ## What the branch changes
 
