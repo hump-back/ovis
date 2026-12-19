@@ -56,6 +56,7 @@ export const USAGE_ZH: Record<string, string> = {
   "{d}d {h}h": "{d} 天 {h} 小时",
   "No limits reported": "未报告限额",
   "Sign-in expired. Open {name} to renew it.": "登录已过期。请打开 {name} 续期。",
+  "Claude usage access needs renewal. Check Claude CLI on this device.": "需要更新 Claude 用量读取权限。请检查对应设备上的 Claude CLI。",
   "Sign-in expired.": "登录已过期。",
   "Sign in again to {name}": "重新登录 {name}",
   "{name} asked to slow down. These are the last numbers.": "{name} 要求降低请求频率。显示的是上次读取的数值。",

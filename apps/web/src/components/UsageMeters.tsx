@@ -32,6 +32,7 @@ function shownPercent(window: UsageWindow | null, count: UsageCount, now: number
 function problemText(t: Translate, usage: ProviderUsage, offered: boolean): string | null {
   const name = PROVIDER_NAME[usage.id];
   if (usage.recorded && (usage.problem === "failed" || usage.problem === "rate_limited")) return null;
+  if (usage.id === "claude" && usage.problem === "expired" && !isHubAccount(usage)) return t("Claude usage access needs renewal. Check Claude CLI on this device.");
   return usage.problem === "expired" ? offered ? t("Sign-in expired.") : t("Sign-in expired. Open {name} to renew it.", { name })
     : usage.problem === "rate_limited" ? t("{name} asked to slow down. These are the last numbers.", { name })
     : usage.problem === "failed" ? failureText(t, usage, name)

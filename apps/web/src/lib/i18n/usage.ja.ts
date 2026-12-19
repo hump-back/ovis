@@ -56,6 +56,7 @@ export const USAGE_JA: Record<string, string> = {
   "{d}d {h}h": "{d}日 {h}時間",
   "No limits reported": "上限の報告なし",
   "Sign-in expired. Open {name} to renew it.": "サインインの有効期限が切れました。{name} を開いて更新してください。",
+  "Claude usage access needs renewal. Check Claude CLI on this device.": "Claude の使用量の読み取り権限を更新してください。対象の端末で Claude CLI を確認してください。",
   "Sign-in expired.": "サインインの有効期限が切れました。",
   "Sign in again to {name}": "{name} にもう一度サインイン",
   "{name} asked to slow down. These are the last numbers.": "{name} からリクエストの制限を受けました。最後に取得した値です。",

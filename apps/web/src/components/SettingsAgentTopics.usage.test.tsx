@@ -10,7 +10,7 @@ import { UsagePage } from "./SettingsAgentTopics.tsx";
 
 const HOUR = 3600_000;
 
-test("Settings → Usage says an account's sign-in expired, and dashes a limit that started over since it was read", async () => {
+test("Settings → Usage reports a Claude usage access problem, and dashes a limit that started over since it was read", async () => {
   const now = Date.now();
   const expired: ProviderUsage = {
     id: "claude", key: "claude:a", account: "me@example.com", plan: "max", problem: "expired", checked_at: new Date(now - 30 * HOUR).toISOString(),
@@ -38,7 +38,7 @@ test("Settings → Usage says an account's sign-in expired, and dashes a limit t
     await page.render(<SettingsProvider><UsagePage watching={false} /></SettingsProvider>);
     await act(async () => { await answer; });
     const account = page.one(".usage-settings-account");
-    expect(account.querySelector(".usage-note.is-problem")?.textContent).toBe("Sign-in expired. Open Claude to renew it.");
+    expect(account.querySelector(".usage-note.is-problem")?.textContent).toBe("Claude usage access needs renewal. Check Claude CLI on this device.");
     const [session, opus] = [...account.querySelectorAll<HTMLElement>(".usage-row")];
     expect(session!.classList.contains("is-over")).toBe(true);
     expect(session!.querySelector(".usage-row-value")?.textContent).toBe("—");

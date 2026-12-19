@@ -56,6 +56,7 @@ export const USAGE_KO: Record<string, string> = {
   "{d}d {h}h": "{d}일 {h}시간",
   "No limits reported": "보고된 한도 없음",
   "Sign-in expired. Open {name} to renew it.": "로그인이 만료되었습니다. 갱신하려면 {name}에서 다시 로그인하세요.",
+  "Claude usage access needs renewal. Check Claude CLI on this device.": "Claude 사용량 조회 권한을 갱신해야 합니다. 해당 기기의 Claude CLI를 확인하세요.",
   "Sign-in expired.": "로그인이 만료되었습니다.",
   "Sign in again to {name}": "{name}에 다시 로그인",
   "{name} asked to slow down. These are the last numbers.": "{name}에서 요청 속도 제한을 걸었습니다. 마지막으로 읽은 값입니다.",
