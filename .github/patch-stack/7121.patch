@@ -1,0 +1,56 @@
+diff --git a/apps/web/src/components/Sidebar.appLayout.test.tsx b/apps/web/src/components/Sidebar.appLayout.test.tsx
+index 3209b86c7bc34e3703b473a7e26ec34dbd92430b..53eb5520f9edf3fc1623dc9b790f3ca74b7c4da3 100644
+--- a/apps/web/src/components/Sidebar.appLayout.test.tsx
++++ b/apps/web/src/components/Sidebar.appLayout.test.tsx
+@@ -74,6 +74,18 @@ describe("the sidebar on a PC the Herdr app lays out", () => {
+         createElement(AppLayoutContext.Provider, { value: offer }, createElement(ReorderContext.Provider, { value: coordinator }, tree)))));
+     return coordinator;
+   }
++  it("keeps the selected working pane visible over completed siblings, preserving attention states", async () => {
++    const base = roster([workspace("lab")]);
++    const first = base.panes[0]!;
++    for (const other of ["done", "blocked", "failed"] as const) {
++      await draw({ ...base, panes: [
++        { ...first, agent: "hermes", agent_status: "working", focused: true },
++        { ...first, pane_id: "lab:other", terminal_id: "lab:second", agent: "claude", agent_status: other },
++      ] }, APP_CORE, true);
++      expect(row("lab").querySelector(".sidebar-status")?.getAttribute("data-status")).toBe(other === "done" ? "working" : other);
++    }
++  });
++
+   const menuButtons = () => [...document.querySelectorAll<HTMLButtonElement>(".row-menu button[data-item]")];
+   const menuItem = (id: string) => {
+     const item = menuButtons().find((button) => button.getAttribute("data-item") === id);
+diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+index 83a7c4e5eb8370c53658723d1607b8c8dfb14008..0f44771d884e998aca7e0e282010186b1b4071d1 100644
+--- a/apps/web/src/components/Sidebar.tsx
++++ b/apps/web/src/components/Sidebar.tsx
+@@ -886,6 +886,11 @@ export const Sidebar = memo(function Sidebar({ snapshot: rawSnapshot, online, se
+         >{face}<span className="workspace-toggle-fold absolute inset-0 hidden items-center justify-center group-hover/wh:flex group-focus-visible/wt:flex [@media(hover:none)]:flex [@media(pointer:coarse)]:start-[calc(var(--touch-target)-var(--side-box))]" aria-hidden="true">{collapsed ? <Folder /> : <FolderOpen />}</span></button> : face}
+         <RosterPanes machineId={machineId} panes={statusPanes}>{(live) => {
+           const pane = store.pane(machineId, initialPane);
++          const groupStatus = online ? rollupStatus(live.map((candidate) => sidebarStatus(machineId, candidate))) : undefined;
++          // A sibling's unread completion must not mask work in the pane named on this row.
++          // Keep blocked and failed alerts, as well as normal rollups for other rows.
++          const rowStatus = groupStatus === "done" && sidebarStatus(machineId, pane) === "working"
++            ? "working" : groupStatus;
+           // Two lines lead with the workspace's name, as herdr's sidebar does, and say under it what the pane it opens is on;
+           // a shell's "~" (its home folder) names nothing, nor does the pane id a pane without a title falls back to
+           const rawPaneTitle = displayPaneTitle(pane);
+@@ -972,7 +977,7 @@ export const Sidebar = memo(function Sidebar({ snapshot: rawSnapshot, online, se
+           </span>}
+           <span className={PANE_META_CLASS}>
+             <span className="visually-hidden">{markName(pane)}</span>
+-            {online && pane.restore_error ? <RestoreErrorBadge reason={pane.restore_error} /> : <StatusBadge compact status={online ? rollupStatus(live.map((candidate) => sidebarStatus(machineId, candidate))) : undefined} />}
++            {online && pane.restore_error ? <RestoreErrorBadge reason={pane.restore_error} /> : <StatusBadge compact status={rowStatus} />}
+           </span>
+         </div>;
+         }}</RosterPanes>
+diff --git a/changelog.d/sidebar-working-pane.md b/changelog.d/sidebar-working-pane.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..20b503ade6a815d01acd157660f586564e654c70
+--- /dev/null
++++ b/changelog.d/sidebar-working-pane.md
+@@ -0,0 +1,2 @@
++### Fixed
++- A working pane stays visible in the workspace row when a sibling finishes.

@@ -1,5 +1,5 @@
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index 38e5218..3770b97 100644
+index 38e521859c2271e026b9e626d019cf2e57f44280..3770b97d2b523e21027b8a997c256d1abb2c5f60 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
 @@ -86,6 +86,7 @@ import { lastPrompts, useChatPrompt } from "./useChatPrompt.ts";
@@ -44,7 +44,7 @@ index 38e5218..3770b97 100644
      rows={listRows}
 diff --git a/apps/web/src/components/useHermesReplyWait.test.tsx b/apps/web/src/components/useHermesReplyWait.test.tsx
 new file mode 100644
-index 0000000..9281f03
+index 0000000000000000000000000000000000000000..9281f0379a8b1da07360f1f3e94b70510bdfd03c
 --- /dev/null
 +++ b/apps/web/src/components/useHermesReplyWait.test.tsx
 @@ -0,0 +1,59 @@
@@ -109,7 +109,7 @@ index 0000000..9281f03
 +});
 diff --git a/apps/web/src/components/useHermesReplyWait.ts b/apps/web/src/components/useHermesReplyWait.ts
 new file mode 100644
-index 0000000..0002b3f
+index 0000000000000000000000000000000000000000..3d24425c7f01815661e870ef23bd714f65e0b867
 --- /dev/null
 +++ b/apps/web/src/components/useHermesReplyWait.ts
 @@ -0,0 +1,48 @@
@@ -137,7 +137,7 @@ index 0000000..0002b3f
 +
 +  useLayoutEffect(() => {
 +    const latest = sends.findLast((send) => send.unanswered !== true);
-+    const fresh = latest !== undefined && latest.unanswered !== true && latest.id > seen.current;
++    const fresh = latest !== undefined && latest.id > seen.current;
 +    if (fresh) seen.current = latest.id;
 +    let next = fresh ? { scope, send: latest, recorded: null } : wait;
 +    if (next !== null) {
@@ -162,7 +162,7 @@ index 0000000..0002b3f
 +  return enabled && wait?.scope === scope;
 +}
 diff --git a/apps/web/src/lib/i18n/chat.ja.ts b/apps/web/src/lib/i18n/chat.ja.ts
-index 9577417..ac38a8b 100644
+index 95774178f0405668600d8002c13e3d2c2d36fd1b..ac38a8b344756e2e9197d1ed6715caaf2aec03bc 100644
 --- a/apps/web/src/lib/i18n/chat.ja.ts
 +++ b/apps/web/src/lib/i18n/chat.ja.ts
 @@ -60,6 +60,7 @@ export const CHAT_JA: Record<string, string> = {
@@ -174,7 +174,7 @@ index 9577417..ac38a8b 100644
    "Worked": "作業完了",
    "Copy as markdown": "Markdown としてコピー",
 diff --git a/apps/web/src/lib/i18n/chat.ko.ts b/apps/web/src/lib/i18n/chat.ko.ts
-index fba0c51..ad725ae 100644
+index fba0c51f00e6ee6d724447e7b1903679072c69dc..ad725aec8d209ab80c961d369d4d640f3b676997 100644
 --- a/apps/web/src/lib/i18n/chat.ko.ts
 +++ b/apps/web/src/lib/i18n/chat.ko.ts
 @@ -60,6 +60,7 @@ export const CHAT_KO: Record<string, string> = {
@@ -186,7 +186,7 @@ index fba0c51..ad725ae 100644
    "Worked": "작업함",
    "Copy as markdown": "마크다운으로 복사",
 diff --git a/apps/web/src/lib/i18n/chat.zh.ts b/apps/web/src/lib/i18n/chat.zh.ts
-index 742451d..58f22a9 100644
+index 742451df19396b255b4b43809a4acf89899e6bb1..58f22a91385bbbbe09b70344841e5283d4fbb1d5 100644
 --- a/apps/web/src/lib/i18n/chat.zh.ts
 +++ b/apps/web/src/lib/i18n/chat.zh.ts
 @@ -60,6 +60,7 @@ export const CHAT_ZH: Record<string, string> = {
@@ -198,7 +198,7 @@ index 742451d..58f22a9 100644
    "Worked": "已工作",
    "Copy as markdown": "复制为 Markdown",
 diff --git a/apps/web/src/lib/sentWaiting.ts b/apps/web/src/lib/sentWaiting.ts
-index af57918..f4b0d33 100644
+index af57918ae5d44a17afdfd30c426e819659be92e0..f4b0d3310af1ab45ea8826060af2ac420f6b6c3e 100644
 --- a/apps/web/src/lib/sentWaiting.ts
 +++ b/apps/web/src/lib/sentWaiting.ts
 @@ -340,7 +340,7 @@ export function settleWaitingSends(key: string, turns: readonly Turn[], now = Da
@@ -226,3 +226,11 @@ index af57918..f4b0d33 100644
  }
  
  export function forgetWaitingSends(key: string): void {
+diff --git a/changelog.d/hermes-reply-wait.md b/changelog.d/hermes-reply-wait.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..56966f8c7d4f03093d33d83a4593e306c120cdb5
+--- /dev/null
++++ b/changelog.d/hermes-reply-wait.md
+@@ -0,0 +1,2 @@
++### Fixed
++- Hermes Chat shows a pending reply while a sent message becomes a recorded turn.

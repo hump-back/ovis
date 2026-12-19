@@ -1,190 +1,7 @@
-diff --git a/apps/host/services/usage/usage-antigravity.ts b/apps/host/services/usage/usage-antigravity.ts
-index 3da6d11..91fb6b9 100644
---- a/apps/host/services/usage/usage-antigravity.ts
-+++ b/apps/host/services/usage/usage-antigravity.ts
-@@ -71,16 +71,45 @@ const antigravityRuns = new WeakMap<UsageContext, Promise<string | null>>();
- const antigravityMisses = new WeakMap<UsageContext, number>();
- const ANTIGRAVITY_MISSES_KEPT = 3;
- 
-+// Keep each CLI profile's in-flight read and failure history separate. Only
-+// recognize the explicit local wrapper, never paths supplied by a client.
-+const proContexts = new WeakMap<UsageContext, UsageContext>();
-+function proContext(ctx: UsageContext): UsageContext {
-+  const existing = proContexts.get(ctx);
-+  if (existing) return existing;
-+  const pro: UsageContext = {
-+    ...ctx,
-+    home: join(ctx.home, ".agy-homes", "pro"),
-+    env: { ...ctx.env, ANTIGRAVITY_APP_DATA_DIR: undefined },
-+    run: (args, timeout, signal) => ctx.run(["agy-pro", ...args.slice(1)], timeout, signal),
-+  };
-+  proContexts.set(ctx, pro);
-+  return pro;
-+}
-+
- export const antigravity: UsageProvider = {
-   id: "antigravity",
-   // the CLI holds its sign-in: one place stands for it where the CLI keeps its data (only that the folder exists is
-   // looked at), named by no account, its token a constant and never a credential. One set to a Gemini API key never
-   // asks (UsageService.collect)
-   async signIns(ctx) {
--    try { statSync(ctx.env["ANTIGRAVITY_APP_DATA_DIR"] || join(ctx.home, ".gemini", "antigravity-cli")); } catch { return []; }
--    return [{ source: "cli", token: "agy-cli", expiresAt: null }];
-+    const exists = (path: string) => {
-+      try { return statSync(path).isDirectory(); } catch { return false; }
-+    };
-+    const custom = ctx.env["ANTIGRAVITY_APP_DATA_DIR"];
-+    const pro = !custom && ctx.platform === "linux" && exists(join(ctx.home, ".agy-homes", "pro", ".gemini", "antigravity-cli"))
-+      && ctx.has("agy-pro") && !(await antigravityUsesApiKey(proContext(ctx)));
-+    const found = [];
-+    if (exists(custom || join(ctx.home, ".gemini", "antigravity-cli"))) {
-+      found.push({ source: "cli", token: "agy-cli", expiresAt: null,
-+        ...(pro ? { account: { id: "cli", label: "agy", localOnly: true as const } } : {}) });
-+    }
-+    if (pro) found.push({ source: "cli-pro", token: "agy-cli-pro", expiresAt: null,
-+      account: { id: "cli-pro", label: "agy-pro", localOnly: true as const } });
-+    return found;
-   },
--  async read(ctx) {
-+  async read(parent, signIn) {
-+    const ctx = signIn.token === "agy-cli-pro" ? proContext(parent) : parent;
-     let run = antigravityRuns.get(ctx);
-     if (!run) {
-       run = runAntigravityUsage(ctx);
-@@ -106,6 +135,7 @@ export const antigravity: UsageProvider = {
-     return { plan: null, windows };
-   },
-   forget(ctx) {
-+    proContexts.delete(ctx);
-     antigravityMisses.delete(ctx);
-   },
- };
-diff --git a/apps/host/services/usage/usage-system.ts b/apps/host/services/usage/usage-system.ts
-index b3789bf..a336180 100644
---- a/apps/host/services/usage/usage-system.ts
-+++ b/apps/host/services/usage/usage-system.ts
-@@ -144,8 +144,8 @@ export function systemUsageContext(): UsageContext {
-     fetch: (url, init) => fetch(url, init),
-     keychain: readKeychain,
-     async run(argv, timeoutMs = COMMAND_TIMEOUT_MS, signal) {
--      if (argv[0] !== "agy") return runCommand(argv, timeoutMs);
--      const executable = await detector.executable("agy", agyDirs, platform);
-+      if (argv[0] !== "agy" && argv[0] !== "agy-pro") return runCommand(argv, timeoutMs);
-+      const executable = await detector.executable(argv[0], agyDirs, platform);
-       if (executable === null || !isAbsolute(executable) || signal?.aborted) return null;
-       const path = detector.commandPath(executable).split(delimiter).filter(isAbsolute).join(delimiter);
-       const { stdout, exitCode, timedOut } = await captureAgentCommand(executable, argv.slice(1), { timeoutMs, path, signal, stdoutBytes: MAX_READ_BYTES + 1 });
-diff --git a/apps/host/services/usage/usage.test.ts b/apps/host/services/usage/usage.test.ts
-index c29897e..500c436 100644
---- a/apps/host/services/usage/usage.test.ts
-+++ b/apps/host/services/usage/usage.test.ts
-@@ -293,9 +293,9 @@ describe("providers", () => {
-     utimesSync(path, new Date(NOW), new Date(NOW));
-     replies.set(CLAUDE_USAGE, { status: 403, body: { error: { message: "Request not allowed" } } });
-     const refused = await new UsageService(context(), only("claude")).report();
--    // only the matched work account takes its local status line; personal stays expired
-+    // only the matched work account takes its local status line; the personal quota request failed
-     expect(refused.providers.map((usage) => [usage.key, usage.problem, usage.windows[0]?.used_percent])).toEqual([
--      ["claude:personal", "expired", undefined],
-+      ["claude:personal", "failed", undefined],
-       ["claude:work", null, 17],
-     ]);
-     expect(requests.map((request) => (request.init.headers as Record<string, string>)["authorization"])).toEqual(["Bearer personal", "Bearer work"]);
-@@ -627,31 +627,32 @@ describe("providers", () => {
-     write(join(home, ".claude.json"), { oauthAccount: { accountUuid: "a" } });
-     replies.set(CLAUDE_USAGE, { status: 403, body: { error: { message: "Request not allowed" } } });
-     const read = async () => (await new UsageService(context(), only("claude")).report()).providers[0];
--    expect(await read()).toMatchObject({ problem: "expired", statusline_offer: true });
-+    expect(await read()).toMatchObject({ problem: "failed", statusline_offer: true });
-     replies.set(CLAUDE_USAGE, { status: 401, body: {} });
-+    expect(await read()).toMatchObject({ problem: "expired" });
-     expect(await read()).not.toHaveProperty("statusline_offer");
-     replies.set(CLAUDE_USAGE, { status: 403, body: { error: { message: "Request not allowed" } } });
-     installStatusline({ home });
-     expect(await read()).not.toHaveProperty("statusline_offer");
--    expect((await read())?.problem).toBe("expired");
-+    expect((await read())?.problem).toBe("failed");
-   });
- 
-   it("offers the status line only for the sign-in whose config directory the switch changes", async () => {
-     write(join(home, ".claude-work", ".credentials.json"), { claudeAiOauth: { accessToken: "work", expiresAt: NOW + HOUR } });
-     replies.set(CLAUDE_USAGE, { status: 403, body: { error: { message: "Request not allowed" } } });
-     const [elsewhere] = (await new UsageService(context(), only("claude")).report()).providers;
--    expect(elsewhere).toMatchObject({ problem: "expired" });
-+    expect(elsewhere).toMatchObject({ problem: "failed" });
-     expect(elsewhere).not.toHaveProperty("statusline_offer");
-     const configured = { ...context(), env: { ...context().env, CLAUDE_CONFIG_DIR: join(home, ".claude-work") } };
-     const [switched] = (await new UsageService(configured, only("claude")).report()).providers;
--    expect(switched).toMatchObject({ problem: "expired", statusline_offer: true });
-+    expect(switched).toMatchObject({ problem: "failed", statusline_offer: true });
-   });
- 
-   it("takes a CLAUDE_CONFIG_DIR named default as a path, not as the default ~/.claude", async () => {
-     write(join(home, ".claude", ".credentials.json"), { claudeAiOauth: { accessToken: "k", expiresAt: NOW + HOUR } });
-     replies.set(CLAUDE_USAGE, { status: 403, body: { error: { message: "Request not allowed" } } });
-     const [usage] = (await new UsageService({ ...context(), env: { ...context().env, CLAUDE_CONFIG_DIR: "default" } }, only("claude")).report()).providers;
--    expect(usage).toMatchObject({ problem: "expired" });
-+    expect(usage).toMatchObject({ problem: "failed" });
-     expect(usage).not.toHaveProperty("statusline_offer");
-   });
- 
-@@ -660,7 +661,7 @@ describe("providers", () => {
-     replies.set(CLAUDE_USAGE, { status: 403, body: { error: { message: "Request not allowed" } } });
-     for (const spelled of [join(home, ".claude"), `${join(home, ".claude")}/`]) {
-       const [usage] = (await new UsageService({ ...context(), env: { ...context().env, CLAUDE_CONFIG_DIR: spelled } }, only("claude")).report()).providers;
--      expect(usage).toMatchObject({ problem: "expired", statusline_offer: true });
-+      expect(usage).toMatchObject({ problem: "failed", statusline_offer: true });
-     }
-   });
- 
-@@ -700,7 +701,7 @@ describe("providers", () => {
-     Object.defineProperty(process, "platform", { value: "win32" });
-     try {
-       const [usage] = (await new UsageService(context(), only("claude")).report()).providers;
--      expect(usage).toMatchObject({ problem: "expired" });
-+      expect(usage).toMatchObject({ problem: "failed" });
-       expect(usage).not.toHaveProperty("statusline_offer");
-     } finally {
-       Object.defineProperty(process, "platform", platform);
-@@ -719,7 +720,7 @@ describe("providers", () => {
-     expect((await service.report()).providers[0]).toMatchObject({ problem: null, windows: [{ used_percent: 42 }] });
-     now += 6 * 60_000;
-     replies.set(CLAUDE_USAGE, { status: 403, body: { error: { message: "Request not allowed" } } });
--    expect((await service.report()).providers[0]).toMatchObject({ problem: "expired", checked_at: new Date(NOW).toISOString(), windows: [{ used_percent: 42 }] });
-+    expect((await service.report()).providers[0]).toMatchObject({ problem: "failed", checked_at: new Date(NOW).toISOString(), windows: [{ used_percent: 42 }] });
-     expect(requests).toHaveLength(2);
-   });
- 
-@@ -1154,6 +1155,16 @@ describe("providers", () => {
-   const AGY_VERSION = ["agy", "--version"];
-   const AGY_USAGE_SUBCOMMAND = ["agy", "usage", "--json"];
-   const AGY_USAGE = ["agy", "--print", "/usage", "--output-format", "json", "--print-timeout", "20s"];
-+
-+  it("keeps the default and secondary Antigravity usage readings independent", async () => {
-+    write(join(home, ".gemini", "antigravity-cli", "settings.json"), {});
-+    write(join(home, ".agy-homes", "pro", ".gemini", "antigravity-cli", "settings.json"), {});
-+    commands.set(AGY_USAGE.join(" "), agyUsage([{ id: "gemini-weekly", remaining_fraction: 0.75 }]));
-+    commands.set(["agy-pro", ...AGY_USAGE.slice(1)].join(" "), agyUsage([{ id: "gemini-weekly", remaining_fraction: 0.25 }]));
-+    const { providers } = await new UsageService(context(), only("antigravity")).report();
-+    expect(providers.map(p => [p.account, p.windows[0]?.used_percent])).toEqual([["agy", 25], ["agy-pro", 75]]);
-+    expect(new Set(providers.map(p => p.key)).size).toBe(2);
-+  });
-   const agyData = () => mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
-   const agyUsage = (buckets: object[]) => JSON.stringify({ status: "SUCCESS", command: { data: { groups: [{ buckets }] } } });
- 
 diff --git a/apps/host/services/usage/usage.ts b/apps/host/services/usage/usage.ts
-index 1ee43e4..9a53f6d 100644
+index a8d2b59346f7e9dcccd40b40383bf3dd15787602..9a53f6d652f623b626c05632c80881c4bad70ff3 100644
 --- a/apps/host/services/usage/usage.ts
 +++ b/apps/host/services/usage/usage.ts
-@@ -512,7 +512,7 @@ export class UsageService {
-       if (fallback) return fromLocal(fallback);
-       if (error instanceof UsageHttpError && (error.status === 401 || error.status === 403)) {
-         // a 403 for a token that has not expired is a refusal, not an expiry: the status line can stand in
--        return keep("expired", signIn.plan ?? null, RETRY_MS, refused ? offer() : {});
-+        return keep(refused && provider.id === "claude" ? "failed" : "expired", signIn.plan ?? null, RETRY_MS, refused ? offer() : {});
-       }
-       if (error instanceof UsageHttpError && error.status === 429) return keep("rate_limited", signIn.plan ?? null, Math.min(wait, FRESH_MS), offer());
-       const failure = failureOf(error);
 @@ -740,7 +740,7 @@ export async function handleUsageRequest(
      : { report: await service.report(refresh), removedReadable: true };
    peer?.onReport?.(fetched.report);
@@ -204,7 +21,7 @@ index 1ee43e4..9a53f6d 100644
        refresh,
        includeWindowPcs: false,
 diff --git a/apps/web/src/components/AgentsSettings.tsx b/apps/web/src/components/AgentsSettings.tsx
-index d58a761..b4bc1b0 100644
+index d58a7610b5fdc341e7d5016f2c219ba691d4ade5..b4bc1b0183b3bc46111b5284e883e437f7894b0a 100644
 --- a/apps/web/src/components/AgentsSettings.tsx
 +++ b/apps/web/src/components/AgentsSettings.tsx
 @@ -442,7 +442,7 @@ export function PlanLimits({ watching, machines = [] }: { watching: boolean; mac
@@ -217,7 +34,7 @@ index d58a761..b4bc1b0 100644
                <option value="">{t("This PC")}</option>
                {remoteMachines.map((machine) => (
 diff --git a/apps/web/src/components/SettingsAgentTopics.usage.test.tsx b/apps/web/src/components/SettingsAgentTopics.usage.test.tsx
-index a7f6662..d17243f 100644
+index a7f6662d32b0cb86a357d785ed8aab4f1b89e18a..d17243fe01ae13cf43b871a688a7367343bd46a5 100644
 --- a/apps/web/src/components/SettingsAgentTopics.usage.test.tsx
 +++ b/apps/web/src/components/SettingsAgentTopics.usage.test.tsx
 @@ -10,7 +10,7 @@ import { UsagePage } from "./SettingsAgentTopics.tsx";
@@ -239,19 +56,10 @@ index a7f6662..d17243f 100644
      expect(session!.classList.contains("is-over")).toBe(true);
      expect(session!.querySelector(".usage-row-value")?.textContent).toBe("—");
 diff --git a/apps/web/src/components/UsageMeters.tsx b/apps/web/src/components/UsageMeters.tsx
-index b8d1e96..4d32196 100644
+index db703fa0667e2bf61d5ce8b6a62c583072b2f1de..3b8becb6c578973a656ddfbfabe4dd27280e5bef 100644
 --- a/apps/web/src/components/UsageMeters.tsx
 +++ b/apps/web/src/components/UsageMeters.tsx
-@@ -6,7 +6,7 @@ import { useT, type Translate } from "../lib/i18n.ts";
- import { useSettings } from "../lib/settings.ts";
- import type { UsageCount, UsageGlance, UsageSort } from "../lib/settings-model.ts";
- import { usePhoneSheetBack } from "../lib/sheetHistory.ts";
--import { canSignInAgain, creditsText, formatPercent, formatResetAt, formatResetIn, glanceWindow, HIGH_PERCENT, isHubAccount, meterPercent, meterText, PROVIDER_MARK, PROVIDER_NAME, recordedNote, startedOver, usageName, usageSourceNote, useStatuslineSwitch, useUsage, visibleUsageAccounts, windowLabel, type ShownUsage } from "../lib/usage.ts";
-+import { canSignInAgain, creditsText, formatPercent, formatResetAt, formatResetIn, glanceWindow, HIGH_PERCENT, isHubAccount, meterPercent, meterText, PROVIDER_MARK, PROVIDER_NAME, recordedNote, startedOver, usageName, usageSourceNote, useStatuslineSwitch, useUsageMachines, useUsage, visibleUsageAccounts, windowLabel, type ShownUsage } from "../lib/usage.ts";
- import { AgentMark } from "./AgentMark.tsx";
- import { UiPopover, UiPopoverContent, UiPopoverTrigger } from "./ui/Popover.tsx";
- import { UsageSignInAgain } from "./UsageLocalLogin.tsx";
-@@ -32,6 +32,7 @@ function shownPercent(window: UsageWindow | null, count: UsageCount, now: number
+@@ -34,6 +34,7 @@ function shownPercent(window: UsageWindow | null, count: UsageCount, now: number
  function problemText(t: Translate, usage: ProviderUsage, offered: boolean): string | null {
    const name = PROVIDER_NAME[usage.id];
    if (usage.recorded && (usage.problem === "failed" || usage.problem === "rate_limited")) return null;
@@ -259,54 +67,16 @@ index b8d1e96..4d32196 100644
    return usage.problem === "expired" ? offered ? t("Sign-in expired.") : t("Sign-in expired. Open {name} to renew it.", { name })
      : usage.problem === "rate_limited" ? t("{name} asked to slow down. These are the last numbers.", { name })
      : usage.problem === "failed" ? failureText(t, usage, name)
-@@ -214,6 +215,7 @@ function Provider({ usage, now, count, onLocalLogin, onFollow, watching, remoteO
- export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a sign-in tab; a watching device has none */ readonly onLocalLogin?: ((paneId: string) => void) | undefined; readonly watching?: boolean | undefined }) {
-   const t = useT();
-   const { settings, update } = useSettings();
-+  const machines = useUsageMachines();
-   const { report, loading, refresh, sourceStatus } = useUsage(settings.showUsage, settings.usageSource);
-   const remoteSource = sourceStatus?.kind === "remote";
-   const sourceNote = sourceStatus ? usageSourceNote(sourceStatus) : null;
-@@ -224,7 +226,10 @@ export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a si
-     ? visibleUsageAccounts(report.providers, remoteSource ? [] : settings.usageOrder, remoteSource ? [] : settings.usageHidden, settings.usageSort, settings.usageGlance, now)
-     : { groups: [], accounts: [] };
-   const showGroups = groups.some((group) => group.accounts.length > 1);
--  const drawn = settings.showUsage && shown.length > 0;
-+  const remotes = machines.filter((m) => m.id !== "local");
-+  const localName = machines.find((m) => m.id === "local")?.name || t("This PC");
-+  const selectable = remotes.length > 0 || !!settings.usageSource;
-+  const drawn = settings.showUsage && (shown.length > 0 || selectable);
-   usePhoneSheetBack(() => setOpen(false), open && drawn);
-   const rootRef = useRef<HTMLDivElement>(null);
-   const stripRef = useRef<HTMLButtonElement>(null);
-@@ -289,6 +294,7 @@ export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a si
-           aria-label={`${t("Subscription usage")}: ${summary}`}
-           title={summary}
-         >
-+          {!shown.length && <span className="text-xs">{t("Subscription usage")}</span>}
-           {chips.map((usage) => <Chip key={usage.key} usage={usage} count={count} glance={settings.usageGlance} now={now} />)}
-           {folded > 0 && <span className="usage-more mb-[var(--space-half)] font-mono text-2xs tabular-nums leading-none text-text-dim whitespace-nowrap">+{folded}</span>}
-         </UiPopoverTrigger>
-@@ -309,6 +315,17 @@ export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a si
-               <RefreshCw aria-hidden="true" className={loading ? "is-spinning animate-[boot-spin_0.8s_steps(8)_infinite] motion-reduce:animate-none" : undefined} />
-             </button>
-           </header>
-+          {selectable && <label className="flex items-center justify-between gap-2 text-xs">
-+            <span className="shrink-0">{t("Read usage from")}</span>
-+            <select className="min-w-0 max-w-[65%] rounded-md border border-border bg-bg px-2 py-1 text-sm text-text"
-+              value={settings.usageSource} disabled={watching}
-+              onChange={(event) => update({ usageSource: event.currentTarget.value })}>
-+              <option value="">{localName}</option>
-+              {remotes.map((m) => <option key={m.id} value={m.id}>{m.name}{m.state === "connected" ? "" : " · " + t("Offline")}</option>)}
-+              {settings.usageSource && !remotes.some((m) => m.id === settings.usageSource) &&
-+                <option value={settings.usageSource}>{t("Offline")}</option>}
-+            </select>
-+          </label>}
-           {sourceNote && <p className="usage-note usage-source-note m-0 text-text-dim text-xs" role="status">{sourceNote}</p>}
-           {showGroups && (
-             <div className="usage-sort-bar grid grid-cols-3 gap-[2px] p-[2px] rounded-md border border-border bg-bg" role="group" aria-label={t("Sort accounts")}>
+@@ -53,6 +54,7 @@ function failureText(t: Translate, usage: ProviderUsage, name: string): string {
+ }
+ 
+ function isError(usage: ProviderUsage): boolean {
++  if (usage.id === "claude" && usage.problem === "expired" && !isHubAccount(usage)) return t("Claude usage access needs renewal. Check Claude CLI on this device.");
+   return usage.problem === "expired" || usage.problem === "failed";
+ }
+ 
 diff --git a/apps/web/src/lib/i18n/setup.ja.ts b/apps/web/src/lib/i18n/setup.ja.ts
-index e42e01e..0678b78 100644
+index e42e01e23a10653e04726c422536b33ab08cc08e..0678b78fff3bcafce81279b3d8182f2aed1f7d3f 100644
 --- a/apps/web/src/lib/i18n/setup.ja.ts
 +++ b/apps/web/src/lib/i18n/setup.ja.ts
 @@ -81,5 +81,5 @@ export const SETUP_JA: Record<string, string> = {
@@ -317,7 +87,7 @@ index e42e01e..0678b78 100644
 +  "Show another connected PC's plan limits here so every PC displays the same usage.": "選択した PC のアカウントの使用量だけを表示します。",
  };
 diff --git a/apps/web/src/lib/i18n/setup.ko.ts b/apps/web/src/lib/i18n/setup.ko.ts
-index a0c2e76..4cdc3da 100644
+index a0c2e76f3ecfe208ed6121b89c69045bc872c6b4..4cdc3da38bc61573c86d51681744d96e6fbdd781 100644
 --- a/apps/web/src/lib/i18n/setup.ko.ts
 +++ b/apps/web/src/lib/i18n/setup.ko.ts
 @@ -81,5 +81,5 @@ export const SETUP_KO: Record<string, string> = {
@@ -328,7 +98,7 @@ index a0c2e76..4cdc3da 100644
 +  "Show another connected PC's plan limits here so every PC displays the same usage.": "선택한 PC에 연결된 계정의 사용량만 표시합니다.",
  };
 diff --git a/apps/web/src/lib/i18n/setup.zh.ts b/apps/web/src/lib/i18n/setup.zh.ts
-index d2faca2..b17de5d 100644
+index d2faca2db75b5fd3b75d25c21c8b785d99a9fc92..b17de5db5d88324bd8e9c0520700c92486610bb8 100644
 --- a/apps/web/src/lib/i18n/setup.zh.ts
 +++ b/apps/web/src/lib/i18n/setup.zh.ts
 @@ -81,5 +81,5 @@ export const SETUP_ZH: Record<string, string> = {
@@ -339,7 +109,7 @@ index d2faca2..b17de5d 100644
 +  "Show another connected PC's plan limits here so every PC displays the same usage.": "仅显示所选 PC 上的账号用量。",
  };
 diff --git a/apps/web/src/lib/i18n/usage.ja.ts b/apps/web/src/lib/i18n/usage.ja.ts
-index 10c9b2b..3827e80 100644
+index 10c9b2bd3ced762b5444b3651c16f8a351b135c8..3827e804f10a06096bcbba49312c47f6301de54d 100644
 --- a/apps/web/src/lib/i18n/usage.ja.ts
 +++ b/apps/web/src/lib/i18n/usage.ja.ts
 @@ -56,6 +56,7 @@ export const USAGE_JA: Record<string, string> = {
@@ -364,7 +134,7 @@ index 10c9b2b..3827e80 100644
 +  "Could not read usage from {pc}.": "{pc} の使用量を読み取れませんでした。",
  };
 diff --git a/apps/web/src/lib/i18n/usage.ko.ts b/apps/web/src/lib/i18n/usage.ko.ts
-index c04c1b4..36e6699 100644
+index c04c1b44e536c1a15fd04db7ddf3b65cb7d64005..36e66998833451c35f5c6d0cb6745637b5b1475a 100644
 --- a/apps/web/src/lib/i18n/usage.ko.ts
 +++ b/apps/web/src/lib/i18n/usage.ko.ts
 @@ -56,6 +56,7 @@ export const USAGE_KO: Record<string, string> = {
@@ -389,7 +159,7 @@ index c04c1b4..36e6699 100644
 +  "Could not read usage from {pc}.": "{pc}의 사용량을 읽지 못했습니다.",
  };
 diff --git a/apps/web/src/lib/i18n/usage.zh.ts b/apps/web/src/lib/i18n/usage.zh.ts
-index 54e583d..d6b4cde 100644
+index 54e583df0cad5ac9645f5e7296a89a055d1fed57..d6b4cde03856edb3385a4485ab54fc2d20b5b97c 100644
 --- a/apps/web/src/lib/i18n/usage.zh.ts
 +++ b/apps/web/src/lib/i18n/usage.zh.ts
 @@ -56,6 +56,7 @@ export const USAGE_ZH: Record<string, string> = {
@@ -414,11 +184,11 @@ index 54e583d..d6b4cde 100644
 +  "Could not read usage from {pc}.": "无法从 {pc} 读取用量。",
  };
 diff --git a/apps/web/src/lib/usage.hook.test.ts b/apps/web/src/lib/usage.hook.test.ts
-index c1cb238..2af9c27 100644
+index d986e522b71592452ee8d7c1f967f902610b2746..612ef92b413cb44485c9dc3bdce82c4decd0df5e 100644
 --- a/apps/web/src/lib/usage.hook.test.ts
 +++ b/apps/web/src/lib/usage.hook.test.ts
-@@ -288,7 +288,7 @@ describe("useUsage remote source PC", () => {
-     jest.restoreAllMocks();
+@@ -304,7 +304,7 @@ describe("useUsage remote source PC", () => {
+     expect(hook?.report).not.toBeNull();
    });
  
 -  it("reads from the selected source PC without writing to or overriding from localStorage, and falls back to local when offline/disabled/unsupported", async () => {
@@ -426,7 +196,7 @@ index c1cb238..2af9c27 100644
      const now = Date.now();
      // Pre-seed localStorage with a newer local reading to verify remote source is never overridden by localStorage
      page.window.localStorage.setItem("ovis.usage.readings", JSON.stringify({
-@@ -304,6 +304,7 @@ describe("useUsage remote source PC", () => {
+@@ -320,6 +320,7 @@ describe("useUsage remote source PC", () => {
        const url = new URL(rawUrl, "http://localhost");
        asked.push(url.pathname);
        if (url.pathname === "/api/machines/home-server/usage/shared") {
@@ -434,7 +204,7 @@ index c1cb238..2af9c27 100644
          if (remoteMode === "disabled") {
            return Response.json({ error: { code: "usage_disabled", message: "Plan limits are turned off on this PC." } }, { status: 403 });
          }
-@@ -363,7 +364,7 @@ describe("useUsage remote source PC", () => {
+@@ -379,7 +380,7 @@ describe("useUsage remote source PC", () => {
      done = nextFetch();
      await act(async () => { hook?.refresh(); await done; });
      expect(hook?.sourceStatus).toEqual({ kind: "fallback", machineId: "home-server", name: "Home Server", reason: "disabled" });
@@ -443,7 +213,7 @@ index c1cb238..2af9c27 100644
  
      // Target PC is on an older Ovis (404) -> falls back to local with reason "unsupported"
      remoteMode = "unsupported";
-@@ -376,9 +377,8 @@ describe("useUsage remote source PC", () => {
+@@ -392,9 +393,8 @@ describe("useUsage remote source PC", () => {
      done = nextFetch();
      await act(async () => {
        setUsageMachines([{ id: "home-server", name: "Home Server", state: "offline" }]);
@@ -455,18 +225,9 @@ index c1cb238..2af9c27 100644
  
      // Target PC comes back online -> automatically recovers to remote source
 diff --git a/apps/web/src/lib/usage.ts b/apps/web/src/lib/usage.ts
-index 45a5171..35dfa9f 100644
+index ce6beb27f7e3dc7c5e60244e75c89c0dc4b30176..d9e6c6c8b3204c82510422d34d14d1ac4b27981e 100644
 --- a/apps/web/src/lib/usage.ts
 +++ b/apps/web/src/lib/usage.ts
-@@ -465,7 +465,7 @@ function useUsagePc(): UsagePc | null {
-   return useSyncExternalStore((listener) => { pcListeners.add(listener); return () => pcListeners.delete(listener); }, () => usagePc);
- }
- 
--function useUsageMachines(): readonly UsageMachine[] {
-+export function useUsageMachines(): readonly UsageMachine[] {
-   return useSyncExternalStore((listener) => { machinesListeners.add(listener); return () => machinesListeners.delete(listener); }, () => usageMachines);
- }
- 
 @@ -482,10 +482,10 @@ export function usageSourceNote(status: UsageSourceStatus): string | null {
    if (status.kind === "local") return null;
    if (status.kind === "remote") return t("Reading from {pc}", { pc: status.name });
@@ -506,25 +267,23 @@ index 45a5171..35dfa9f 100644
          }
          return;
        }
-@@ -813,13 +802,13 @@ export function useUsage(enabled: boolean, source = "") {
-     return active.name === liveName ? active : { ...active, name: liveName };
-   }, [held, emptyStatus, machines]);
-   const report = useMemo(() => {
--    if (held === null) { lastReport.current = null; return null; }
+@@ -818,12 +807,12 @@ export function useUsage(enabled: boolean, source = "") {
+       lastReport.current = null;
+       return null;
+     }
 -    const normalized = sharedReport(held.data.report, held.data, held.status.kind === "remote" ? null : pc);
-+    if (held === null || (held.status.kind === "remote" ? held.status.machineId !== sourceId : sourceId !== "")) { lastReport.current = null; return null; }
 +    const normalized = sharedReport(held.data.report, held.data, held.status.kind === "remote" || machines.length > 0 ? null : pc);
      const next = agedReport({ ...held.data, report: normalized }, silence.since);
      if (lastReport.current !== null && sameShownReport(lastReport.current, next)) return lastReport.current;
      lastReport.current = next;
      return next;
--  }, [held, silence.since, pc, storageVersion]);
+-  }, [held, silence.since, pc, storageVersion, sourceId]);
 +  }, [held, silence.since, pc, storageVersion, machines, sourceId]);
    return { report, loading, refresh, sourceStatus };
  }
  
 diff --git a/packages/sdk/host-settings.ts b/packages/sdk/host-settings.ts
-index 23c3274..cf288b4 100644
+index 23c32741695596cc20d1ab1ca2e60c71f6734afd..cf288b4f743f13cbefeeece680070acec9a48f55 100644
 --- a/packages/sdk/host-settings.ts
 +++ b/packages/sdk/host-settings.ts
 @@ -58,11 +58,11 @@ export function createSettingsRequests(http: HostHttp) {

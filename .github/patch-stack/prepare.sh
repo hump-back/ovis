@@ -15,8 +15,19 @@ git read-tree "$base"
 # Keep CI under fork control and avoid importing new upstream workflows.
 git ls-files -z -- .github/workflows | git update-index -z --force-remove --stdin
 git read-tree --prefix=.github/workflows/ HEAD:.github/workflows
+# A public patch may be skipped after merging. Keep all local deltas last.
+local_phase=false
+seen=" "
 while read -r id pin; do
-  [[ $id =~ ^([0-9]+|hermes-wait|usage-source|hermes-tool|usage-labels|sidebar-menu)$ ]] || exit 1
+  [[ $id =~ ^([0-9]+|usage-source|hermes-tool|usage-labels)$ ]] || exit 1
+  [[ $seen != *" $id "* ]] || { echo "::error::Repeated patch $id"; exit 1; }
+  seen+="$id "
+  if [[ $id =~ ^[0-9]+$ ]]; then
+    [[ $local_phase == false && $pin =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid pin or order for #$id"; exit 1; }
+  else
+    [[ $pin == local ]] || exit 1
+    local_phase=true
+  fi
   patch="$stack/$id.patch"
   test -s "$patch"
   if [[ $pin != local ]]; then
