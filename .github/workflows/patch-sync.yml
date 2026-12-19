@@ -1,0 +1,77 @@
+name: Verify Ovis patches
+on:
+  schedule:
+    - cron: '23 19 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ovis-patch-sync
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'hump-back/ovis' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      tree: ${{ steps.prepare.outputs.tree }}
+      base: ${{ steps.prepare.outputs.base }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/patch-stack/prepare.sh
+      - name: Check out candidate
+        run: |
+          git read-tree --reset -u "${{ steps.prepare.outputs.tree }}"
+          echo "BUN_VERSION=$(node -p 'require("./package.json").packageManager.split("@")[1]')" >> "$GITHUB_ENV"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Install locked dependencies and verify
+        run: |
+          git show HEAD:.github/patch-stack/check.sh > "$RUNNER_TEMP/check.sh"
+          bun install --frozen-lockfile
+          bash "$RUNNER_TEMP/check.sh"
+  publish:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Reconstruct the verified tree on a clean runner
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/patch-stack/prepare.sh
+      - name: Advance the verified branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TREE: ${{ needs.verify.outputs.tree }}
+          BASE: ${{ needs.verify.outputs.base }}
+        run: |
+          set -euo pipefail
+          test "$TREE" = "${{ steps.prepare.outputs.tree }}"
+          test "$BASE" = "${{ steps.prepare.outputs.base }}"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          branch=refs/heads/patched/verified
+          prev=$GITHUB_SHA
+          existing=$(git ls-remote origin "$branch")
+          if [[ -n "$existing" ]]; then
+            git fetch --no-tags --depth=1 origin "$branch"
+            prev=$(git rev-parse FETCH_HEAD)
+          fi
+          if test "$(git rev-parse "$prev^{tree}")" = "$TREE"; then
+            echo "Verified branch already current" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          next=$(git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit-tree "$TREE" -p "$prev" -m "Verified ovis-sh/ovis $BASE" -m "Patch series $GITHUB_SHA")
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin "$next:$branch"
+          echo "Published $next to patched/verified" >> "$GITHUB_STEP_SUMMARY"

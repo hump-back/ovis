@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Run from the fork's main checkout. Build the Git tree without executing candidate code.
+set -euo pipefail
+stack=.github/patch-stack
+upstream=ovis-sh/ovis
+git fetch --quiet --no-tags --depth=1 "https://github.com/$upstream.git" refs/heads/main
+base=$(git rev-parse 'FETCH_HEAD^{commit}')
+echo "Upstream main $base"
+echo "### Upstream \`$base\`" >>"$GITHUB_STEP_SUMMARY"
+temp=$(mktemp -d)
+trap 'rm -rf "$temp"' EXIT
+export GIT_INDEX_FILE="$temp/index"
+git read-tree "$base"
+# Keep CI under fork control and avoid importing new upstream workflows.
+git ls-files -z -- .github/workflows | git update-index -z --force-remove --stdin
+git read-tree --prefix=.github/workflows/ HEAD:.github/workflows
+while read -r id pin; do
+  [[ $id =~ ^([0-9]+|hermes-wait)$ ]] || exit 1
+  patch="$stack/$id.patch"
+  test -s "$patch"
+  if [[ $pin != local ]]; then
+    metadata=$(gh api "repos/$upstream/pulls/$id")
+    if [[ $(jq -r .merged <<<"$metadata") == true ]]; then
+      merge=$(jq -er .merge_commit_sha <<<"$metadata")
+      included=$(gh api "repos/$upstream/compare/$merge...$base" --jq .status)
+      [[ $included == ahead || $included == identical ]] || { echo "::error::Merge for #$id missing from main"; exit 1; }
+      echo "- #$id merged upstream" | tee -a "$GITHUB_STEP_SUMMARY"
+      continue
+    fi
+    [[ $(jq -er .head.sha <<<"$metadata") == "$pin" ]] || {
+      echo "::error::PR #$id changed. Review and refresh the saved patch and pin."
+      exit 1
+    }
+  fi
+  if git apply --cached --reverse --check "$patch" 2>/dev/null; then
+    echo "- $id already present" | tee -a "$GITHUB_STEP_SUMMARY"
+  else
+    git apply --cached --whitespace=error "$patch" || { echo "::error::Cannot apply $id"; exit 1; }
+    echo "- $id applied ($pin)" | tee -a "$GITHUB_STEP_SUMMARY"
+  fi
+done < "$stack/series"
+tree=$(git write-tree)
+test "$(git rev-parse "$tree:.github/workflows")" = "$(git rev-parse HEAD:.github/workflows)"
+echo "tree=$tree" >>"$GITHUB_OUTPUT"
+echo "base=$base" >>"$GITHUB_OUTPUT"
+echo "Candidate $tree"

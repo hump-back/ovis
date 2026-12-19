@@ -1,0 +1,113 @@
+diff --git a/apps/web/src/components/ChatFallback.tsx b/apps/web/src/components/ChatFallback.tsx
+index 433b445..ba8a821 100644
+--- a/apps/web/src/components/ChatFallback.tsx
++++ b/apps/web/src/components/ChatFallback.tsx
+@@ -74,9 +74,10 @@ function UnavailableReason({ agent, reason, onOpenTerminal }: { agent: string; r
+   const name = listed === agent ? agentDisplayLabel(agent) : listed;
+   const words = (() => {
+     switch (reason) {
+-      case "not_found": return agent === "codex"
+-        ? t("Recent messages from Terminal. Check Terminal before sending.")
+-        : t("{agent} has not recorded a conversation Ovis can find for this pane yet. Before the first message this is normal; if it stays, use the terminal.", { agent: name });
++      case "not_found":
++        if (agent === "codex") return t("Recent messages from Terminal. Check Terminal before sending.");
++        if (agent === "opencode") return t("Ovis couldn't identify the OpenCode session for this pane. If a conversation is open, check the OpenCode TUI integration.");
++        return t("{agent} has not recorded a conversation Ovis can find for this pane yet. Before the first message this is normal; if it stays, use the terminal.", { agent: name });
+       case "no_reader": return t("Ovis can't read {agent} conversations yet. Use the terminal to work with it.", { agent: name });
+       case "unreadable": return t("Ovis couldn't find or read the file {agent} keeps this conversation in. Use the terminal.", { agent: name });
+       case "no_integration": return t("{agent} chat needs herdr's {agent} integration, which is not installed on this PC. Settings → Agents shows the command that installs it; then start {agent} again in this pane.", { agent: name });
+diff --git a/apps/web/src/components/ChatView.scrollback.test.ts b/apps/web/src/components/ChatView.scrollback.test.ts
+index b8f7deb..ff1335c 100644
+--- a/apps/web/src/components/ChatView.scrollback.test.ts
++++ b/apps/web/src/components/ChatView.scrollback.test.ts
+@@ -1,5 +1,5 @@
+ import { describe, expect, it } from "bun:test";
+-import { createElement } from "react";
++import { createElement, type ComponentProps } from "react";
+ import { renderToStaticMarkup } from "react-dom/server";
+ import type { CommandOutcome } from "../../../../packages/protocol/protocol.ts";
+ import { SettingsProvider } from "../lib/settings.ts";
+@@ -13,12 +13,12 @@ const outcome: CommandOutcome = {
+   created_at: "2026-11-01T00:00:00Z", updated_at: "2026-11-01T00:00:00Z",
+ };
+ 
+-function render(scrollback: string, outcomes: CommandOutcome[] = []) {
++function render(scrollback: string, outcomes: CommandOutcome[] = [], options: Pick<ComponentProps<typeof ChatFallback>, "agent" | "unavailable" | "onOpenTerminal"> = { agent: null }, language = "en") {
+   const languages = Object.getOwnPropertyDescriptor(navigator, "languages");
+-  Object.defineProperty(navigator, "languages", { configurable: true, value: ["en"] });
++  Object.defineProperty(navigator, "languages", { configurable: true, value: [language] });
+   try {
+     return renderToStaticMarkup(createElement(SettingsProvider, { children: createElement(ChatFallback, {
+-      paneId: "w1:p1", agent: null, visible: true, messages: toTranscriptMessages(scrollback), scrollback,
++      paneId: "w1:p1", ...options, visible: true, messages: toTranscriptMessages(scrollback), scrollback,
+       outcomes, restored: null, actions: null, skills: null,
+     }) }));
+   } finally {
+@@ -111,6 +111,23 @@ describe("terminal scrollback snapshot", () => {
+   });
+ });
+ 
++describe("unavailable chat guidance", () => {
++  it("shows OpenCode integration guidance without assuming there are no messages", () => {
++    const props = { agent: "opencode", unavailable: "not_found", onOpenTerminal: () => {} } as const;
++    const html = render("", [], props);
++    expect(html).toContain("identify the OpenCode session for this pane");
++    expect(html).toContain("check the OpenCode TUI integration");
++    expect(html).toContain("Open Terminal");
++    expect(html).not.toContain("Before the first message");
++    expect(render("", [], props, "ko")).toContain("OpenCode TUI 연동이 등록되어 있는지 확인하세요.");
++  });
++
++  it("keeps distinct guidance for a known missing integration and for other agents", () => {
++    expect(render("", [], { agent: "opencode", unavailable: "no_integration" })).toContain("integration, which is not installed on this PC");
++    expect(render("", [], { agent: "hermes", unavailable: "not_found" })).toContain("Before the first message this is normal");
++  });
++});
++
+ describe("sameJson and sameChatState", () => {
+   it("checks own properties so an own __proto__ field cannot match an inherited prototype", () => {
+     const withProto = JSON.parse('{"kind":"text","text":"hi","__proto__":{}}');
+diff --git a/apps/web/src/lib/i18n/chat.ja.ts b/apps/web/src/lib/i18n/chat.ja.ts
+index 9577417..ca0d555 100644
+--- a/apps/web/src/lib/i18n/chat.ja.ts
++++ b/apps/web/src/lib/i18n/chat.ja.ts
+@@ -30,6 +30,7 @@ export const CHAT_JA: Record<string, string> = {
+   "No saved messages yet.": "保存済みのメッセージはまだありません。",
+   "Recent messages from Terminal. Check Terminal before sending.": "ターミナルの最近のメッセージです。送信前にターミナルを確認してください。",
+   "No recent Codex messages are visible.": "ターミナルに最近の Codex メッセージが見つかりません。",
++  "Ovis couldn't identify the OpenCode session for this pane. If a conversation is open, check the OpenCode TUI integration.": "Ovis はこのペインの OpenCode セッションを特定できませんでした。すでに会話を開いている場合は、OpenCode TUI の連携設定を確認してください。",
+   "{agent} has not recorded a conversation Ovis can find for this pane yet. Before the first message this is normal; if it stays, use the terminal.": "{agent} はこのペインで Ovis が見つけられる会話をまだ記録していません。最初のメッセージの前なら正常です。続く場合はターミナルを使ってください。",
+   "Ovis can't read {agent} conversations yet. Use the terminal to work with it.": "Ovis はまだ {agent} の会話を読み取れません。ターミナルで操作してください。",
+   "Ovis couldn't find or read the file {agent} keeps this conversation in. Use the terminal.": "{agent} がこの会話を保存しているファイルを Ovis が見つけられないか、読み取れませんでした。ターミナルを使ってください。",
+diff --git a/apps/web/src/lib/i18n/chat.ko.ts b/apps/web/src/lib/i18n/chat.ko.ts
+index fba0c51..0090fd6 100644
+--- a/apps/web/src/lib/i18n/chat.ko.ts
++++ b/apps/web/src/lib/i18n/chat.ko.ts
+@@ -30,6 +30,7 @@ export const CHAT_KO: Record<string, string> = {
+   "No saved messages yet.": "아직 저장된 메시지가 없습니다.",
+   "Recent messages from Terminal. Check Terminal before sending.": "터미널의 최근 메시지입니다. 보내기 전에 터미널을 확인하세요.",
+   "No recent Codex messages are visible.": "터미널에 최근 Codex 메시지가 보이지 않습니다.",
++  "Ovis couldn't identify the OpenCode session for this pane. If a conversation is open, check the OpenCode TUI integration.": "Ovis가 이 패널의 OpenCode 세션을 확인하지 못했습니다. 이미 대화가 열려 있다면 OpenCode TUI 연동이 등록되어 있는지 확인하세요.",
+   "{agent} has not recorded a conversation Ovis can find for this pane yet. Before the first message this is normal; if it stays, use the terminal.": "{agent}이(가) 이 창에서 Ovis가 찾을 수 있는 대화를 아직 기록하지 않았습니다. 첫 메시지 전에는 정상입니다. 계속 이렇다면 터미널을 쓰세요.",
+   "Ovis can't read {agent} conversations yet. Use the terminal to work with it.": "Ovis는 아직 {agent} 대화를 읽지 못합니다. 터미널에서 작업하세요.",
+   "Ovis couldn't find or read the file {agent} keeps this conversation in. Use the terminal.": "Ovis가 {agent}이(가) 이 대화를 담아 두는 파일을 찾거나 읽지 못했습니다. 터미널을 쓰세요.",
+diff --git a/apps/web/src/lib/i18n/chat.zh.ts b/apps/web/src/lib/i18n/chat.zh.ts
+index 742451d..322128d 100644
+--- a/apps/web/src/lib/i18n/chat.zh.ts
++++ b/apps/web/src/lib/i18n/chat.zh.ts
+@@ -30,6 +30,7 @@ export const CHAT_ZH: Record<string, string> = {
+   "No saved messages yet.": "暂无已保存的消息。",
+   "Recent messages from Terminal. Check Terminal before sending.": "终端中的最近消息。发送前请检查终端。",
+   "No recent Codex messages are visible.": "终端中没有可见的近期 Codex 消息。",
++  "Ovis couldn't identify the OpenCode session for this pane. If a conversation is open, check the OpenCode TUI integration.": "Ovis 无法识别此窗格的 OpenCode 会话。如果已经打开了对话，请检查 OpenCode TUI 集成是否已配置。",
+   "{agent} has not recorded a conversation Ovis can find for this pane yet. Before the first message this is normal; if it stays, use the terminal.": "{agent} 尚未记录 Ovis 能为此窗格找到的对话。在第一条消息之前这是正常的；如果一直如此，请使用终端。",
+   "Ovis can't read {agent} conversations yet. Use the terminal to work with it.": "Ovis 暂时无法读取 {agent} 的对话。请在终端中使用它。",
+   "Ovis couldn't find or read the file {agent} keeps this conversation in. Use the terminal.": "Ovis 找不到或无法读取 {agent} 保存此对话的文件。请使用终端。",
+diff --git a/changelog.d/opencode-chat-session-guidance.md b/changelog.d/opencode-chat-session-guidance.md
+new file mode 100644
+index 0000000..86be535
+--- /dev/null
++++ b/changelog.d/opencode-chat-session-guidance.md
+@@ -0,0 +1,2 @@
++### Fixed
++- When Chat cannot identify an OpenCode session, explain how to check its TUI integration.

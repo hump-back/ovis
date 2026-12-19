@@ -1,0 +1,112 @@
+diff --git a/apps/host/core/composer.ts b/apps/host/core/composer.ts
+index 81bb7d1..13bfdfb 100644
+--- a/apps/host/core/composer.ts
++++ b/apps/host/core/composer.ts
+@@ -249,12 +249,13 @@ export const pendingFault = (error: unknown, view: HerdrFailureView | undefined)
+ };
+ 
+ export async function freeHermesInput(paneId: string, identity?: PendingIdentity): Promise<string> {
+-  const before = (await paneRead({ paneId, source: "detection", format: "text" })).text;
++  // Match the ANSI viewport: herdr's detection view may include older scrollback.
++  const before = (await paneRead({ paneId, source: "visible", format: "text" })).text;
+   const scrollBefore = await paneScrollInfo(paneId);
+   const colors = (await paneRead({ paneId, source: "visible", format: "ansi" })).text;
+   const confirmed = (await paneRead({ paneId, source: "visible", format: "ansi" })).text;
+   const scrollAfter = await paneScrollInfo(paneId);
+-  const live = (await paneRead({ paneId, source: "detection", format: "text" })).text;
++  const live = (await paneRead({ paneId, source: "visible", format: "text" })).text;
+   const atBottom = scrollBefore === null && scrollAfter === null
+     || scrollBefore?.offset_from_bottom === 0 && scrollAfter?.offset_from_bottom === 0;
+   if (!atBottom || hermesInputDraft(before, colors, confirmed, live)) {
+diff --git a/apps/host/core/hermes-input.test.ts b/apps/host/core/hermes-input.test.ts
+index b487c5e..a1947c1 100644
+--- a/apps/host/core/hermes-input.test.ts
++++ b/apps/host/core/hermes-input.test.ts
+@@ -28,11 +28,12 @@ function working(prompt: string, input: string, frame: string): string {
+ 
+ function read(before: string, colors: string, live: string, offset: number | null = null, confirmed = colors) {
+   spyOn(herdr, "paneScrollInfo").mockResolvedValue(offset === null ? null : { offset_from_bottom: offset, max_offset_from_bottom: 20, viewport_rows: 6 });
+-  let detection = before;
+-  let visible = colors;
+-  spyOn(herdr, "paneRead").mockImplementation(async ({ source }) => {
+-    const text = source === "visible" ? visible : detection;
+-    if (source === "visible") { detection = live; visible = confirmed; }
++  let plain = before;
++  let paint = colors;
++  spyOn(herdr, "paneRead").mockImplementation(async ({ source, format }) => {
++    expect(source).toBe("visible");
++    const text = format === "ansi" ? paint : plain;
++    if (format === "ansi") { plain = live; paint = confirmed; }
+     return { text } as Awaited<ReturnType<typeof herdr.paneRead>>;
+   });
+   return freeHermesInput("p");
+diff --git a/apps/host/core/pending-agent-only.test.ts b/apps/host/core/pending-agent-only.test.ts
+index 025b7a3..8cf12e7 100644
+--- a/apps/host/core/pending-agent-only.test.ts
++++ b/apps/host/core/pending-agent-only.test.ts
+@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
+ import { join } from "node:path";
+ import { stripVTControlCharacters } from "node:util";
+ import modernHermes from "../fixtures/hermes-input/modern-100.json";
++import { hermesLauncherArgv } from "../fixtures/hermes-installed-launcher.ts";
+ import * as herdr from "../herdr/client.ts";
+ import * as processStart from "../platform/process-start.ts";
+ import * as agentProcesses from "../agents/common/agent-processes.ts";
+@@ -258,6 +259,28 @@ it.each([
+   if (!key) expect(d.result("submit-result", 1)).toMatchObject({ ok: true, pending: { state: "queued" } });
+ });
+ 
++it.each([
++  { argv: hermesLauncherArgv, accepted: true },
++  { argv: ["python3", "-I", "-c", "print('unrelated process')"], accepted: false },
++])("checks the installed Hermes launcher before an agent-only Chat send ($accepted)", async ({ argv, accepted }) => {
++  const d = delivery({ pid: 41001, name: "hermes", argv: [...argv] }, "idle", undefined, "hermes");
++  const paint = modernHermes.idle.join("\n");
++  const visible = stripVTControlCharacters(paint);
++  spyOn(herdr, "paneScrollInfo").mockResolvedValue(null);
++  spyOn(herdr, "paneRead").mockImplementation(async ({ source, format }) => ({
++    text: source === "detection" ? `older scrollback\n${visible}` : format === "ansi" ? paint : visible,
++  }) as Awaited<ReturnType<typeof herdr.paneRead>>);
++  await d.submit(1, "immediate", "hello Hermes", { payload: "hello Hermes" });
++  if (accepted) {
++    expect(d.result("submit-result", 1)).toMatchObject({ ok: true });
++    expect(d.submitted).toEqual(["hello Hermes"]);
++  } else {
++    expect(d.result("submit-result", 1)).toMatchObject({ ok: false, code: "agent_not_ready" });
++    expect(d.submitted).toEqual([]);
++    expect(d.writes).toEqual([]);
++  }
++});
++
+ function openCodeDelivery(currentLifetime?: () => string | undefined) {
+   const d = delivery({ pid: 41001, name: "opencode", argv: ["opencode", "--standalone"] }, "working", undefined, "opencode", currentLifetime);
+   const show = (value: string | null, source = "herdr:opencode") =>
+diff --git a/apps/host/core/pending.ts b/apps/host/core/pending.ts
+index ddb1f57..9ae4d82 100644
+--- a/apps/host/core/pending.ts
++++ b/apps/host/core/pending.ts
+@@ -20,6 +20,7 @@ import { agySelection } from "../panes/agy-selection.ts";
+ import { agyVisit } from "../agents/agy/agy-store.ts";
+ import { AGENT_PICKER_MESSAGE, CLAUDE_DIALOG_POLL_MS, CLAUDE_DIALOG_WAIT_MS, claudeDialogClosed, type createSubmitText, maskedPrompt, modelSwitchText, OMP_REPORT_POLL_MS, OMP_STARTUP_MS, ompStartingUntil, pendingFault, pendingIdentity, pendingText } from "./composer.ts";
+ import { type Client, connectionOf, send } from "./connections.ts";
++import { isHermesInstalledLauncher } from "../../../packages/hc/agent-identity.ts";
+ import { sessionBinding } from "../../../packages/protocol/live-session.ts";
+ import { queuePane } from "./native-queue.ts";
+ import { ATTACH_HELD_MESSAGE } from "./terminal-process.ts";
+@@ -128,6 +129,7 @@ const GRANT_LOST = { code: "pending_lease_lost", message: "The sender no longer
+ function runsAgentProgram(entry: { name?: string | null; argv0?: string | null; argv?: readonly string[] | null }, agent: string | null): boolean {
+   if (agent === null) return false;
+   if (agentProcesses([entry], agent).length > 0) return true;
++  if (agent === "hermes" && isHermesInstalledLauncher(entry.argv ?? [])) return true;
+   if (isShellAgentKind(agent) && SHELL_AGENTS[agent]!(entry.argv ?? [])) return true;
+   // Claude's native build titles itself `Claude`, or by its version on macOS (claude-sessions.ts)
+   if (agent === "claude") return isClaudeProcess({ name: entry.name ?? undefined, argv0: entry.argv0 ?? undefined, argv: entry.argv ?? undefined });
+diff --git a/changelog.d/hermes-installed-chat-send.md b/changelog.d/hermes-installed-chat-send.md
+new file mode 100644
+index 0000000..b0068d3
+--- /dev/null
++++ b/changelog.d/hermes-installed-chat-send.md
+@@ -0,0 +1,3 @@
++### Fixed
++- Let Chat send to the installed Hermes launcher and compare the same visible input in plain text
++  and ANSI when checking for a terminal draft.
