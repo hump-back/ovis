@@ -13,3 +13,9 @@ Only a passing locked install, regression suites, typecheck and build can advanc
 The usage-source patch keeps device readings separate, distinguishes Claude quota refusals from expiry, and recognizes a Linux agy-pro wrapper with a separate ~/.agy-homes/pro home. The selector lists machines connected to the Ovis host. No provider credentials are included.
 
 The Hermes tool patch provides a 30-second display fallback from the latest tool call in an open chat. It never sends input or changes agent controls.
+
+The usage-labels patch reads Antigravity CLI 1.6.1+ login status for account labels.
+Optional host-only tier overrides live in `$OVIS_STATE_DIR/antigravity-plans.json`
+(default `~/.config/ovis`, file mode 0600). Map lowercase emails to confirmed tiers,
+for example `{"user@example.com":"pro"}`. Update manually on subscription changes.
+Keep real account data out of the repository.
