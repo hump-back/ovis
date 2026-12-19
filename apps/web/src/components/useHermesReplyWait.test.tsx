@@ -65,8 +65,9 @@ test("Hermes tool progress bridges a missing status edge and clears on answer, e
   const now = Date.now();
   const tool: ConversationTurn = { role: "assistant", ts: new Date(now - 14_000).toISOString(),
     parts: [{kind: "tool", name: "terminal", summary: "check", input: "", output: "ok"}] };
-  expect(hermesToolDeadline(tool, now)).toBe(now + 16_000);
-  expect(hermesToolDeadline(tool, now + 16_000)).toBe(0);
+  expect(hermesToolDeadline(tool, now)).toBe(now + 76_000);
+  expect(hermesToolDeadline(tool, now + 35_000)).toBe(now + 76_000);
+  expect(hermesToolDeadline(tool, now + 76_000)).toBe(0);
   expect(hermesToolDeadline(tool, now - 15_000)).toBe(0);
   expect(hermesToolDeadline(user, now)).toBe(0);
   function Chat({ tail }: { tail: ConversationTurn }) {

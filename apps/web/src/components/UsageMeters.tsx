@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { RefreshCw } from "lucide-react";
+import { UiMenu, UiMenuContent, UiMenuRadioGroup, UiMenuRadioItem, UiMenuTrigger } from "./ui/Menu.tsx";
+import { Check, ChevronDown, Monitor, Server, RefreshCw } from "lucide-react";
 
 import type { ProviderUsage, UsageCredits, UsageWindow } from "../../../../packages/protocol/protocol.ts";
 import { useT, type Translate } from "../lib/i18n.ts";
@@ -229,6 +230,14 @@ export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a si
   const remotes = machines.filter((m) => m.id !== "local");
   const localName = machines.find((m) => m.id === "local")?.name || t("This PC");
   const selectable = remotes.length > 0 || !!settings.usageSource;
+  const sources = [
+    { id: "", label: localName },
+    ...remotes.map(m => ({ id: m.id, label: m.name + (m.state === "connected" ? "" : " · " + t("Offline")) })),
+  ];
+  const selected = sources.find(source => source.id === settings.usageSource);
+  if (!selected) sources.push({ id: settings.usageSource, label: t("Offline") });
+  const sourceName = selected?.label ?? t("Offline");
+  const SourceIcon = settings.usageSource ? Server : Monitor;
   const drawn = settings.showUsage && (shown.length > 0 || selectable);
   usePhoneSheetBack(() => setOpen(false), open && drawn);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -310,14 +319,26 @@ export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a si
         >
           <header className="usage-popover-head flex gap-2 items-center justify-between text-text-dim text-2xs font-semibold tracking-[var(--tracking-caps)] uppercase">
             <span>{t("Subscription usage")}</span>
-            {selectable && <select aria-label={t("Read usage from")} className="min-w-0 flex-1 max-w-[60%] font-normal normal-case tracking-normal rounded-md border border-border bg-bg px-2 py-1 text-sm text-text"
-              value={settings.usageSource} disabled={watching}
-              onChange={(event) => update({ usageSource: event.currentTarget.value })}>
-              <option value="">{localName}</option>
-              {remotes.map((m) => <option key={m.id} value={m.id}>{m.name}{m.state === "connected" ? "" : " · " + t("Offline")}</option>)}
-              {settings.usageSource && !remotes.some((m) => m.id === settings.usageSource) &&
-                <option value={settings.usageSource}>{t("Offline")}</option>}
-            </select>}
+            {selectable && <UiMenu>
+              <UiMenuTrigger disabled={watching} aria-label={t("Read usage from") + " · " + sourceName} title={sourceName}
+                className="usage-source-trigger flex items-center gap-2 min-w-0 flex-1 max-w-[60%] px-2.5 py-1.5 min-h-8 rounded-lg border border-border bg-bg text-sm font-medium text-text tracking-normal normal-case cursor-pointer hover:bg-hover data-[popup-open]:bg-hover focus-visible:outline-2 focus-visible:outline-offset-1 disabled:opacity-60 [@media(pointer:coarse)]:min-h-10">
+                <SourceIcon size={15} aria-hidden="true" className="shrink-0 text-text-dim" />
+                <span className="truncate flex-1 text-left">{sourceName}</span>
+                <ChevronDown size={14} aria-hidden="true" className="shrink-0 text-text-dim" />
+              </UiMenuTrigger>
+              <UiMenuContent overModal side="bottom" align="start" sideOffset={4} aria-label={t("Read usage from")}
+                className="w-[max(180px,var(--anchor-width))] max-w-[calc(100vw-24px)] [scrollbar-width:thin]">
+                <UiMenuRadioGroup value={settings.usageSource} onValueChange={(id) => update({ usageSource: id })}>
+                  {sources.map(({ id, label }) => (
+                    <UiMenuRadioItem closeOnClick key={id} value={id} className="w-full aria-checked:bg-hover [@media(pointer:coarse)]:min-h-11">
+                      {id ? <Server aria-hidden="true" /> : <Monitor aria-hidden="true" />}
+                      <span className="flex-1 truncate" title={label}>{label}</span>
+                      {settings.usageSource === id && <Check aria-hidden="true" />}
+                    </UiMenuRadioItem>
+                  ))}
+                </UiMenuRadioGroup>
+              </UiMenuContent>
+            </UiMenu>}
             {/* busy, not disabled: a disabled button drops focus, and Escape with it */}
             <button type="button" className="icon-button" aria-label={t("Refresh")} title={t("Refresh")} aria-busy={loading} onClick={() => { if (!loading) refresh(); }}>
               <RefreshCw aria-hidden="true" className={loading ? "is-spinning animate-[boot-spin_0.8s_steps(8)_infinite] motion-reduce:animate-none" : undefined} />

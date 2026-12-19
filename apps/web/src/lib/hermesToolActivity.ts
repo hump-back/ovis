@@ -6,7 +6,7 @@ import type { ConversationTurn } from "../../../../packages/protocol/protocol.ts
 export function hermesToolDeadline(tail: ConversationTurn | undefined, now: number): number {
   if (tail?.role !== "assistant" || tail.parts.at(-1)?.kind !== "tool") return 0;
   const at = Date.parse(tail.end_ts ?? tail.ts ?? "");
-  return at <= now && now < at + 30_000 ? at + 30_000 : 0;
+  return at <= now && now < at + 90_000 ? at + 90_000 : 0;
 }
 
 const listeners = new Set<() => void>();
@@ -33,17 +33,24 @@ export function hasHermesTool(panes: ReadonlySet<string>, machine: string, pane:
 export function useHermesToolActivity(machine: string, pane: string, tail: ConversationTurn | undefined) {
   const [, tick] = useState(0);
   const deadline = hermesToolDeadline(tail, Date.now());
+  useHermesBadge(machine, pane, deadline > 0);
   useEffect(() => {
     if (!deadline) return;
+    const timer = window.setTimeout(() => tick(n => n + 1), Math.max(0, deadline - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [deadline]);
+  return deadline > 0;
+}
+
+export function useHermesBadge(machine: string, pane: string, active: boolean) {
+  useEffect(() => {
+    if (!active) return;
     const owner = Symbol();
     owners.set(owner, key(machine, pane));
     publish();
-    const timer = window.setTimeout(() => tick(n => n + 1), Math.max(0, deadline - Date.now()));
     return () => {
-      window.clearTimeout(timer);
       owners.delete(owner);
       publish();
     };
-  }, [machine, pane, deadline]);
-  return deadline > 0;
+  }, [machine, pane, active]);
 }

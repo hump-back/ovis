@@ -1,4 +1,4 @@
-import { useHermesToolActivity } from "../lib/hermesToolActivity.ts";
+import { useHermesBadge, useHermesToolActivity } from "../lib/hermesToolActivity.ts";
 import { layoutScroll } from "../lib/layoutScroll.ts";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -911,6 +911,7 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
     enabled: agent === "hermes" && connected && !ended && !blocked && prompt === null && !backgroundWait && activity === "idle",
     sends: sentWaiting, matches: settledSends, tail: state.turns.at(-1),
   });
+  useHermesBadge(machineId, paneId, showHermesWait && !agentSessionLastSeen);
   const waitWords = useAnnouncedText(!loaded && error === null ? t("Loading conversation…") : waiting ? t("Waiting for the PC…") : null);
   const retryRead = useCallback(() => {
     readPending.end(); setReadPendingWaits(true); setFailures(0); conversationRefresh.refresh();
