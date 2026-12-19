@@ -108,8 +108,8 @@ export const USAGE_KO: Record<string, string> = {
   "Reset since last read": "마지막 확인 뒤 초기화됨",
   "This PC's sign-in expired. Showing limits from the hub.": "이 PC의 로그인은 만료되었습니다. 허브에서 읽은 한도를 표시합니다.",
   "Reading from {pc}": "{pc}에서 읽는 중",
-  "{pc} is offline. Showing this PC.": "{pc}이(가) 오프라인이라 이 PC의 사용량을 표시합니다.",
-  "Plan limits are off on {pc}. Showing this PC.": "{pc}에서 요금제 한도가 꺼져 있어 이 PC의 사용량을 표시합니다.",
-  "Update Ovis on {pc} to read its usage. Showing this PC.": "{pc}의 Ovis를 업데이트해야 사용량을 읽을 수 있어 이 PC의 사용량을 표시합니다.",
-  "Could not read usage from {pc}. Showing this PC.": "{pc}에서 사용량을 읽지 못해 이 PC의 사용량을 표시합니다.",
+  "{pc} is offline.": "{pc}이(가) 오프라인입니다.",
+  "Plan limits are off on {pc}.": "{pc}의 사용량 공유가 꺼져 있습니다.",
+  "Update Ovis on {pc} to read its usage.": "사용량을 보려면 {pc}의 Ovis를 업데이트하세요.",
+  "Could not read usage from {pc}.": "{pc}의 사용량을 읽지 못했습니다.",
 };

@@ -6,7 +6,7 @@ import { useT, type Translate } from "../lib/i18n.ts";
 import { useSettings } from "../lib/settings.ts";
 import type { UsageCount, UsageGlance, UsageSort } from "../lib/settings-model.ts";
 import { usePhoneSheetBack } from "../lib/sheetHistory.ts";
-import { canSignInAgain, creditsText, formatPercent, formatResetAt, formatResetIn, glanceWindow, HIGH_PERCENT, isHubAccount, meterPercent, meterText, PROVIDER_MARK, PROVIDER_NAME, recordedNote, startedOver, usageName, usageSourceNote, useStatuslineSwitch, useUsage, visibleUsageAccounts, windowLabel, type ShownUsage } from "../lib/usage.ts";
+import { canSignInAgain, creditsText, formatPercent, formatResetAt, formatResetIn, glanceWindow, HIGH_PERCENT, isHubAccount, meterPercent, meterText, PROVIDER_MARK, PROVIDER_NAME, recordedNote, startedOver, usageName, usageSourceNote, useStatuslineSwitch, useUsageMachines, useUsage, visibleUsageAccounts, windowLabel, type ShownUsage } from "../lib/usage.ts";
 import { AgentMark } from "./AgentMark.tsx";
 import { UiPopover, UiPopoverContent, UiPopoverTrigger } from "./ui/Popover.tsx";
 import { UsageSignInAgain } from "./UsageLocalLogin.tsx";
@@ -214,6 +214,7 @@ function Provider({ usage, now, count, onLocalLogin, onFollow, watching, remoteO
 export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a sign-in tab; a watching device has none */ readonly onLocalLogin?: ((paneId: string) => void) | undefined; readonly watching?: boolean | undefined }) {
   const t = useT();
   const { settings, update } = useSettings();
+  const machines = useUsageMachines();
   const { report, loading, refresh, sourceStatus } = useUsage(settings.showUsage, settings.usageSource);
   const remoteSource = sourceStatus?.kind === "remote";
   const sourceNote = sourceStatus ? usageSourceNote(sourceStatus) : null;
@@ -224,7 +225,10 @@ export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a si
     ? visibleUsageAccounts(report.providers, remoteSource ? [] : settings.usageOrder, remoteSource ? [] : settings.usageHidden, settings.usageSort, settings.usageGlance, now)
     : { groups: [], accounts: [] };
   const showGroups = groups.some((group) => group.accounts.length > 1);
-  const drawn = settings.showUsage && shown.length > 0;
+  const remotes = machines.filter((m) => m.id !== "local");
+  const localName = machines.find((m) => m.id === "local")?.name || t("This PC");
+  const selectable = remotes.length > 0 || !!settings.usageSource;
+  const drawn = settings.showUsage && (shown.length > 0 || selectable);
   usePhoneSheetBack(() => setOpen(false), open && drawn);
   const rootRef = useRef<HTMLDivElement>(null);
   const stripRef = useRef<HTMLButtonElement>(null);
@@ -289,6 +293,7 @@ export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a si
           aria-label={`${t("Subscription usage")}: ${summary}`}
           title={summary}
         >
+          {!shown.length && <span className="text-xs">{t("Subscription usage")}</span>}
           {chips.map((usage) => <Chip key={usage.key} usage={usage} count={count} glance={settings.usageGlance} now={now} />)}
           {folded > 0 && <span className="usage-more mb-[var(--space-half)] font-mono text-2xs tabular-nums leading-none text-text-dim whitespace-nowrap">+{folded}</span>}
         </UiPopoverTrigger>
@@ -309,6 +314,17 @@ export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a si
               <RefreshCw aria-hidden="true" className={loading ? "is-spinning animate-[boot-spin_0.8s_steps(8)_infinite] motion-reduce:animate-none" : undefined} />
             </button>
           </header>
+          {selectable && <label className="flex items-center justify-between gap-2 text-xs">
+            <span className="shrink-0">{t("Read usage from")}</span>
+            <select className="min-w-0 max-w-[65%] rounded-md border border-border bg-bg px-2 py-1 text-sm text-text"
+              value={settings.usageSource} disabled={watching}
+              onChange={(event) => update({ usageSource: event.currentTarget.value })}>
+              <option value="">{localName}</option>
+              {remotes.map((m) => <option key={m.id} value={m.id}>{m.name}{m.state === "connected" ? "" : " · " + t("Offline")}</option>)}
+              {settings.usageSource && !remotes.some((m) => m.id === settings.usageSource) &&
+                <option value={settings.usageSource}>{t("Offline")}</option>}
+            </select>
+          </label>}
           {sourceNote && <p className="usage-note usage-source-note m-0 text-text-dim text-xs" role="status">{sourceNote}</p>}
           {showGroups && (
             <div className="usage-sort-bar grid grid-cols-3 gap-[2px] p-[2px] rounded-md border border-border bg-bg" role="group" aria-label={t("Sort accounts")}>

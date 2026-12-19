@@ -58,11 +58,11 @@ export function createSettingsRequests(http: HostHttp) {
   }
 
   function fetchUsage(refresh = false): Promise<UsageReport> {
-    return getJson<UsageReport>(`/api/usage?${USAGE_PROVIDERS_QUERY}${refresh ? "&refresh=1" : ""}`);
+    return getJson<UsageReport>(`/api/usage?${USAGE_PROVIDERS_QUERY}&source=device${refresh ? "&refresh=1" : ""}`);
   }
 
   function fetchSharedUsage(machineId: string, refresh = false): Promise<UsageReport> {
-    return getJson<UsageReport>(`${machinePath(machineId, "usage/shared")}?${USAGE_PROVIDERS_QUERY}${refresh ? "&refresh=1" : ""}`, { cache: "no-store" });
+    return getJson<UsageReport>(`${machinePath(machineId, "usage/shared")}?${USAGE_PROVIDERS_QUERY}&source=device${refresh ? "&refresh=1" : ""}`, { cache: "no-store" });
   }
 
   async function removeUsageAccount(account: string): Promise<void> {

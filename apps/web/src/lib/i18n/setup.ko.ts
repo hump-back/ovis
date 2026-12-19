@@ -81,5 +81,5 @@ export const SETUP_KO: Record<string, string> = {
   "Removed: Ovis installs none until you install them again.": "제거됨: 다시 설치할 때까지 Ovis가 설치하지 않습니다.",
   "Update to {version}": "{version} 버전으로 업데이트",
   "Read usage from": "사용량 출처 PC",
-  "Show another connected PC's plan limits here so every PC displays the same usage. Falls back to this PC while offline.": "연결된 다른 PC의 요금제 한도를 여기에 표시해 어느 PC에서나 같은 사용량을 봅니다. 오프라인이면 이 PC의 사용량으로 돌아갑니다.",
+  "Show another connected PC's plan limits here so every PC displays the same usage.": "선택한 PC에 연결된 계정의 사용량만 표시합니다.",
 };

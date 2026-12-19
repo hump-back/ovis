@@ -71,16 +71,45 @@ const antigravityRuns = new WeakMap<UsageContext, Promise<string | null>>();
 const antigravityMisses = new WeakMap<UsageContext, number>();
 const ANTIGRAVITY_MISSES_KEPT = 3;
 
+// Keep each CLI profile's in-flight read and failure history separate. Only
+// recognize the explicit local wrapper, never paths supplied by a client.
+const proContexts = new WeakMap<UsageContext, UsageContext>();
+function proContext(ctx: UsageContext): UsageContext {
+  const existing = proContexts.get(ctx);
+  if (existing) return existing;
+  const pro: UsageContext = {
+    ...ctx,
+    home: join(ctx.home, ".agy-homes", "pro"),
+    env: { ...ctx.env, ANTIGRAVITY_APP_DATA_DIR: undefined },
+    run: (args, timeout, signal) => ctx.run(["agy-pro", ...args.slice(1)], timeout, signal),
+  };
+  proContexts.set(ctx, pro);
+  return pro;
+}
+
 export const antigravity: UsageProvider = {
   id: "antigravity",
   // the CLI holds its sign-in: one place stands for it where the CLI keeps its data (only that the folder exists is
   // looked at), named by no account, its token a constant and never a credential. One set to a Gemini API key never
   // asks (UsageService.collect)
   async signIns(ctx) {
-    try { statSync(ctx.env["ANTIGRAVITY_APP_DATA_DIR"] || join(ctx.home, ".gemini", "antigravity-cli")); } catch { return []; }
-    return [{ source: "cli", token: "agy-cli", expiresAt: null }];
+    const exists = (path: string) => {
+      try { return statSync(path).isDirectory(); } catch { return false; }
+    };
+    const custom = ctx.env["ANTIGRAVITY_APP_DATA_DIR"];
+    const pro = !custom && ctx.platform === "linux" && exists(join(ctx.home, ".agy-homes", "pro", ".gemini", "antigravity-cli"))
+      && ctx.has("agy-pro") && !(await antigravityUsesApiKey(proContext(ctx)));
+    const found = [];
+    if (exists(custom || join(ctx.home, ".gemini", "antigravity-cli"))) {
+      found.push({ source: "cli", token: "agy-cli", expiresAt: null,
+        ...(pro ? { account: { id: "cli", label: "agy", localOnly: true as const } } : {}) });
+    }
+    if (pro) found.push({ source: "cli-pro", token: "agy-cli-pro", expiresAt: null,
+      account: { id: "cli-pro", label: "agy-pro", localOnly: true as const } });
+    return found;
   },
-  async read(ctx) {
+  async read(parent, signIn) {
+    const ctx = signIn.token === "agy-cli-pro" ? proContext(parent) : parent;
     let run = antigravityRuns.get(ctx);
     if (!run) {
       run = runAntigravityUsage(ctx);
@@ -106,6 +135,7 @@ export const antigravity: UsageProvider = {
     return { plan: null, windows };
   },
   forget(ctx) {
+    proContexts.delete(ctx);
     antigravityMisses.delete(ctx);
   },
 };

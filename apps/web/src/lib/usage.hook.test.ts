@@ -288,7 +288,7 @@ describe("useUsage remote source PC", () => {
     jest.restoreAllMocks();
   });
 
-  it("reads from the selected source PC without writing to or overriding from localStorage, and falls back to local when offline/disabled/unsupported", async () => {
+  it("reads from the selected source PC without writing to or overriding from localStorage, and isolates offline/disabled/unsupported sources", async () => {
     const now = Date.now();
     // Pre-seed localStorage with a newer local reading to verify remote source is never overridden by localStorage
     page.window.localStorage.setItem("ovis.usage.readings", JSON.stringify({
@@ -304,6 +304,7 @@ describe("useUsage remote source PC", () => {
       const url = new URL(rawUrl, "http://localhost");
       asked.push(url.pathname);
       if (url.pathname === "/api/machines/home-server/usage/shared") {
+        if (remoteMode !== "ok") queueMicrotask(() => resolved?.());
         if (remoteMode === "disabled") {
           return Response.json({ error: { code: "usage_disabled", message: "Plan limits are turned off on this PC." } }, { status: 403 });
         }
@@ -363,7 +364,7 @@ describe("useUsage remote source PC", () => {
     done = nextFetch();
     await act(async () => { hook?.refresh(); await done; });
     expect(hook?.sourceStatus).toEqual({ kind: "fallback", machineId: "home-server", name: "Home Server", reason: "disabled" });
-    expect(hook?.report?.providers[0]?.windows[0]?.used_percent).toBe(12);
+    expect(hook?.report).toBeNull();
 
     // Target PC is on an older Ovis (404) -> falls back to local with reason "unsupported"
     remoteMode = "unsupported";
@@ -376,9 +377,8 @@ describe("useUsage remote source PC", () => {
     done = nextFetch();
     await act(async () => {
       setUsageMachines([{ id: "home-server", name: "Home Server", state: "offline" }]);
-      await done;
     });
-    expect(asked.slice(countBeforeOffline)).toEqual(["/api/usage"]);
+    expect(asked.slice(countBeforeOffline)).toEqual([]);
     expect(hook?.sourceStatus).toEqual({ kind: "fallback", machineId: "home-server", name: "Home Server", reason: "offline" });
 
     // Target PC comes back online -> automatically recovers to remote source

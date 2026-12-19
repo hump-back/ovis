@@ -442,7 +442,7 @@ export function PlanLimits({ watching, machines = [] }: { watching: boolean; mac
       </SettingsRow>
       {settings.showUsage && <>
         {(remoteMachines.length > 0 || settings.usageSource !== "") && (
-          <SettingsRow icon={Monitor} label={t("Read usage from")} description={t("Show another connected PC's plan limits here so every PC displays the same usage. Falls back to this PC while offline.")} htmlFor="settings-usage-source" wide reset={["usageSource"]}>
+          <SettingsRow icon={Monitor} label={t("Read usage from")} description={t("Show another connected PC's plan limits here so every PC displays the same usage.")} htmlFor="settings-usage-source" wide reset={["usageSource"]}>
             <SettingsSelect id="settings-usage-source" value={settings.usageSource} disabled={watching} onChange={(event) => update({ usageSource: event.target.value })}>
               <option value="">{t("This PC")}</option>
               {remoteMachines.map((machine) => (

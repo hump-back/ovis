@@ -512,7 +512,7 @@ export class UsageService {
       if (fallback) return fromLocal(fallback);
       if (error instanceof UsageHttpError && (error.status === 401 || error.status === 403)) {
         // a 403 for a token that has not expired is a refusal, not an expiry: the status line can stand in
-        return keep("expired", signIn.plan ?? null, RETRY_MS, refused ? offer() : {});
+        return keep(refused && provider.id === "claude" ? "failed" : "expired", signIn.plan ?? null, RETRY_MS, refused ? offer() : {});
       }
       if (error instanceof UsageHttpError && error.status === 429) return keep("rate_limited", signIn.plan ?? null, Math.min(wait, FRESH_MS), offer());
       const failure = failureOf(error);
@@ -740,7 +740,7 @@ export async function handleUsageRequest(
     : { report: await service.report(refresh), removedReadable: true };
   peer?.onReport?.(fetched.report);
   const enabledNow = peer?.isEnabled ? peer.isEnabled() : true;
-  const merged = peer?.peerSync && fetched.removedReadable && enabledNow
+  const merged = url.searchParams.get("source") !== "device" && peer?.peerSync && fetched.removedReadable && enabledNow
     ? await peer.peerSync.merge(fetched.report, {
       refresh,
       includeWindowPcs: peer.includeWindowPcs,
@@ -796,7 +796,7 @@ export async function handleSharedUsageRequest(
     return jsonResponse({ error: { code: "usage_unavailable", message: "Plan limits could not be read reliably on this PC." } }, 503, { "cache-control": "no-store" });
   }
   options.onReport?.(fetched.report);
-  const merged = options.peerSync
+  const merged = url.searchParams.get("source") !== "device" && options.peerSync
     ? await options.peerSync.merge(fetched.report, {
       refresh,
       includeWindowPcs: false,

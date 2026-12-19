@@ -81,5 +81,5 @@ export const SETUP_JA: Record<string, string> = {
   "Removed: Ovis installs none until you install them again.": "削除済み: もう一度インストールするまで Ovis はインストールしません。",
   "Update to {version}": "{version} に更新",
   "Read usage from": "使用量の取得元 PC",
-  "Show another connected PC's plan limits here so every PC displays the same usage. Falls back to this PC while offline.": "接続中の別 PC のプラン上限をここに表示し、どの PC でも同じ使用量を見られるようにします。オフライン時はこの PC にフォールバックします。",
+  "Show another connected PC's plan limits here so every PC displays the same usage.": "選択した PC のアカウントの使用量だけを表示します。",
 };

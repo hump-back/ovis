@@ -465,7 +465,7 @@ function useUsagePc(): UsagePc | null {
   return useSyncExternalStore((listener) => { pcListeners.add(listener); return () => pcListeners.delete(listener); }, () => usagePc);
 }
 
-function useUsageMachines(): readonly UsageMachine[] {
+export function useUsageMachines(): readonly UsageMachine[] {
   return useSyncExternalStore((listener) => { machinesListeners.add(listener); return () => machinesListeners.delete(listener); }, () => usageMachines);
 }
 
@@ -482,10 +482,10 @@ export function usageSourceNote(status: UsageSourceStatus): string | null {
   if (status.kind === "local") return null;
   if (status.kind === "remote") return t("Reading from {pc}", { pc: status.name });
   switch (status.reason) {
-    case "offline": return t("{pc} is offline. Showing this PC.", { pc: status.name });
-    case "disabled": return t("Plan limits are off on {pc}. Showing this PC.", { pc: status.name });
-    case "unsupported": return t("Update Ovis on {pc} to read its usage. Showing this PC.", { pc: status.name });
-    case "unreachable": return t("Could not read usage from {pc}. Showing this PC.", { pc: status.name });
+    case "offline": return t("{pc} is offline.", { pc: status.name });
+    case "disabled": return t("Plan limits are off on {pc}.", { pc: status.name });
+    case "unsupported": return t("Update Ovis on {pc} to read its usage.", { pc: status.name });
+    case "unreachable": return t("Could not read usage from {pc}.", { pc: status.name });
   }
 }
 
@@ -751,20 +751,9 @@ export function useUsage(enabled: boolean, source = "") {
           }
         }
         const fallbackStatus: UsageSourceStatus = { kind: "fallback", machineId: sourceId, name: sourceName, reason: fallbackReason };
-        try {
-          const localNext = await fetchUsage(refresh);
-          if (current === generation.current) {
-            const heardAt = deviceTime();
-            setHeld((previous) => ({ data: heldReport(previous && previous.status.kind !== "remote" ? previous.data : null, localNext, heardAt), status: fallbackStatus }));
-            setEmptyStatus(fallbackStatus);
-            setSilence({ since: 0, at: heardAt, from: heardAt });
-          }
-        } catch {
-          if (current === generation.current) {
-            // Never label a previously held remote report as local fallback when the local read also fails.
-            setHeld((previous) => previous && previous.status.kind !== "remote" ? { ...previous, status: fallbackStatus } : null);
-            setEmptyStatus(fallbackStatus);
-          }
+        if (current === generation.current) {
+          setHeld(null);
+          setEmptyStatus(fallbackStatus);
         }
         return;
       }
@@ -813,13 +802,13 @@ export function useUsage(enabled: boolean, source = "") {
     return active.name === liveName ? active : { ...active, name: liveName };
   }, [held, emptyStatus, machines]);
   const report = useMemo(() => {
-    if (held === null) { lastReport.current = null; return null; }
-    const normalized = sharedReport(held.data.report, held.data, held.status.kind === "remote" ? null : pc);
+    if (held === null || (held.status.kind === "remote" ? held.status.machineId !== sourceId : sourceId !== "")) { lastReport.current = null; return null; }
+    const normalized = sharedReport(held.data.report, held.data, held.status.kind === "remote" || machines.length > 0 ? null : pc);
     const next = agedReport({ ...held.data, report: normalized }, silence.since);
     if (lastReport.current !== null && sameShownReport(lastReport.current, next)) return lastReport.current;
     lastReport.current = next;
     return next;
-  }, [held, silence.since, pc, storageVersion]);
+  }, [held, silence.since, pc, storageVersion, machines, sourceId]);
   return { report, loading, refresh, sourceStatus };
 }
 

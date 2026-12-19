@@ -81,5 +81,5 @@ export const SETUP_ZH: Record<string, string> = {
   "Removed: Ovis installs none until you install them again.": "已移除：在你重新安装前，Ovis 不会安装。",
   "Update to {version}": "更新到 {version}",
   "Read usage from": "用量来源 PC",
-  "Show another connected PC's plan limits here so every PC displays the same usage. Falls back to this PC while offline.": "在此显示另一台已连接 PC 的套餐限额，使每台 PC 显示相同的用量。离线时回退到此 PC。",
+  "Show another connected PC's plan limits here so every PC displays the same usage.": "仅显示所选 PC 上的账号用量。",
 };
