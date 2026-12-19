@@ -512,7 +512,7 @@ export class UsageService {
       if (fallback) return fromLocal(fallback);
       if (error instanceof UsageHttpError && (error.status === 401 || error.status === 403)) {
         // a 403 for a token that has not expired is a refusal, not an expiry: the status line can stand in
-        return keep("expired", signIn.plan ?? null, RETRY_MS, refused ? offer() : {});
+        return keep(refused && provider.id === "claude" ? "failed" : "expired", signIn.plan ?? null, RETRY_MS, refused ? offer() : {});
       }
       if (error instanceof UsageHttpError && error.status === 429) return keep("rate_limited", signIn.plan ?? null, Math.min(wait, FRESH_MS), offer());
       const failure = failureOf(error);

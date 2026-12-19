@@ -293,9 +293,9 @@ describe("providers", () => {
     utimesSync(path, new Date(NOW), new Date(NOW));
     replies.set(CLAUDE_USAGE, { status: 403, body: { error: { message: "Request not allowed" } } });
     const refused = await new UsageService(context(), only("claude")).report();
-    // only the matched work account takes its local status line; personal stays expired
+    // only the matched work account takes its local status line; the personal quota request failed
     expect(refused.providers.map((usage) => [usage.key, usage.problem, usage.windows[0]?.used_percent])).toEqual([
-      ["claude:personal", "expired", undefined],
+      ["claude:personal", "failed", undefined],
       ["claude:work", null, 17],
     ]);
     expect(requests.map((request) => (request.init.headers as Record<string, string>)["authorization"])).toEqual(["Bearer personal", "Bearer work"]);
@@ -627,31 +627,32 @@ describe("providers", () => {
     write(join(home, ".claude.json"), { oauthAccount: { accountUuid: "a" } });
     replies.set(CLAUDE_USAGE, { status: 403, body: { error: { message: "Request not allowed" } } });
     const read = async () => (await new UsageService(context(), only("claude")).report()).providers[0];
-    expect(await read()).toMatchObject({ problem: "expired", statusline_offer: true });
+    expect(await read()).toMatchObject({ problem: "failed", statusline_offer: true });
     replies.set(CLAUDE_USAGE, { status: 401, body: {} });
+    expect(await read()).toMatchObject({ problem: "expired" });
     expect(await read()).not.toHaveProperty("statusline_offer");
     replies.set(CLAUDE_USAGE, { status: 403, body: { error: { message: "Request not allowed" } } });
     installStatusline({ home });
     expect(await read()).not.toHaveProperty("statusline_offer");
-    expect((await read())?.problem).toBe("expired");
+    expect((await read())?.problem).toBe("failed");
   });
 
   it("offers the status line only for the sign-in whose config directory the switch changes", async () => {
     write(join(home, ".claude-work", ".credentials.json"), { claudeAiOauth: { accessToken: "work", expiresAt: NOW + HOUR } });
     replies.set(CLAUDE_USAGE, { status: 403, body: { error: { message: "Request not allowed" } } });
     const [elsewhere] = (await new UsageService(context(), only("claude")).report()).providers;
-    expect(elsewhere).toMatchObject({ problem: "expired" });
+    expect(elsewhere).toMatchObject({ problem: "failed" });
     expect(elsewhere).not.toHaveProperty("statusline_offer");
     const configured = { ...context(), env: { ...context().env, CLAUDE_CONFIG_DIR: join(home, ".claude-work") } };
     const [switched] = (await new UsageService(configured, only("claude")).report()).providers;
-    expect(switched).toMatchObject({ problem: "expired", statusline_offer: true });
+    expect(switched).toMatchObject({ problem: "failed", statusline_offer: true });
   });
 
   it("takes a CLAUDE_CONFIG_DIR named default as a path, not as the default ~/.claude", async () => {
     write(join(home, ".claude", ".credentials.json"), { claudeAiOauth: { accessToken: "k", expiresAt: NOW + HOUR } });
     replies.set(CLAUDE_USAGE, { status: 403, body: { error: { message: "Request not allowed" } } });
     const [usage] = (await new UsageService({ ...context(), env: { ...context().env, CLAUDE_CONFIG_DIR: "default" } }, only("claude")).report()).providers;
-    expect(usage).toMatchObject({ problem: "expired" });
+    expect(usage).toMatchObject({ problem: "failed" });
     expect(usage).not.toHaveProperty("statusline_offer");
   });
 
@@ -660,7 +661,7 @@ describe("providers", () => {
     replies.set(CLAUDE_USAGE, { status: 403, body: { error: { message: "Request not allowed" } } });
     for (const spelled of [join(home, ".claude"), `${join(home, ".claude")}/`]) {
       const [usage] = (await new UsageService({ ...context(), env: { ...context().env, CLAUDE_CONFIG_DIR: spelled } }, only("claude")).report()).providers;
-      expect(usage).toMatchObject({ problem: "expired", statusline_offer: true });
+      expect(usage).toMatchObject({ problem: "failed", statusline_offer: true });
     }
   });
 
@@ -700,7 +701,7 @@ describe("providers", () => {
     Object.defineProperty(process, "platform", { value: "win32" });
     try {
       const [usage] = (await new UsageService(context(), only("claude")).report()).providers;
-      expect(usage).toMatchObject({ problem: "expired" });
+      expect(usage).toMatchObject({ problem: "failed" });
       expect(usage).not.toHaveProperty("statusline_offer");
     } finally {
       Object.defineProperty(process, "platform", platform);
@@ -719,7 +720,7 @@ describe("providers", () => {
     expect((await service.report()).providers[0]).toMatchObject({ problem: null, windows: [{ used_percent: 42 }] });
     now += 6 * 60_000;
     replies.set(CLAUDE_USAGE, { status: 403, body: { error: { message: "Request not allowed" } } });
-    expect((await service.report()).providers[0]).toMatchObject({ problem: "expired", checked_at: new Date(NOW).toISOString(), windows: [{ used_percent: 42 }] });
+    expect((await service.report()).providers[0]).toMatchObject({ problem: "failed", checked_at: new Date(NOW).toISOString(), windows: [{ used_percent: 42 }] });
     expect(requests).toHaveLength(2);
   });
 
