@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { meetsMinVersion, parseVersion } from "../../../../packages/protocol/agent-catalog.ts";
 import { antigravityAuthMode } from "../../panes/agent-catalog-detect.ts";
 import type { UsageWindow } from "../../../../packages/protocol/protocol.ts";
-import { type UsageContext, type UsageProvider, UsageFailed, record, text, number, percent, parseJson, isoTime } from "./usage-read.ts";
+import { type UsageContext, type UsageProvider, UsageFailed, record, text, number, percent, parseJson, readText, isoTime } from "./usage-read.ts";
 
 // ---- Antigravity (Google's Gemini and third-party model quota): its own CLI's `/usage` ----
 // Antigravity's terms let other software run its unmodified CLI, not use its sign-in outside it
@@ -49,7 +49,7 @@ const ANTIGRAVITY_USAGE_MIN_VERSION = "1.5.22";
 const ANTIGRAVITY_VERSION_TIMEOUT_MS = 2_000;
 const ANTIGRAVITY_USAGE_TIMEOUT_MS = 23_000;
 
-async function runAntigravityUsage(ctx: UsageContext): Promise<string | null> {
+async function runAntigravityUsage(ctx: UsageContext) {
   const reported = await ctx.run(["agy", "--version"], ANTIGRAVITY_VERSION_TIMEOUT_MS);
   // switched to a Gemini API key while the version was read: no quota to ask for
   if (await antigravityUsesApiKey(ctx)) return null;
@@ -58,11 +58,16 @@ async function runAntigravityUsage(ctx: UsageContext): Promise<string | null> {
   const argv = version !== null && meetsMinVersion(version, ANTIGRAVITY_USAGE_MIN_VERSION)
     ? ["agy", "usage", "--json"]
     : ["agy", "--print", "/usage", "--output-format", "json", "--print-timeout", "20s"];
-  return ctx.run(argv, ANTIGRAVITY_USAGE_TIMEOUT_MS);
+  const raw = await ctx.run(argv, ANTIGRAVITY_USAGE_TIMEOUT_MS);
+  // Older clients may treat an unknown login flag as interactive login.
+  if (!raw || !version || !meetsMinVersion(version, "1.6.1") || await antigravityUsesApiKey(ctx)) return { raw, email: null };
+  const status = await ctx.run(["agy", "login", "--status"], 2000).catch(() => null);
+  const email = /^Signed in as ([^\s@]+@[^\s@]+) \(Google OAuth\)\.$/.exec(status?.trim() ?? "")?.[1];
+  return { raw, email: email && email.length <= 254 ? email : null };
 }
 
 /** The usage read in flight for a context, including the version check, is shared between reports. */
-const antigravityRuns = new WeakMap<UsageContext, Promise<string | null>>();
+const antigravityRuns = new WeakMap<UsageContext, ReturnType<typeof runAntigravityUsage>>();
 /**
  * Per context, the `/usage` runs in a row that gave no answer since the last that gave numbers; absent until one does,
  * and again after a signed-out answer, a lookup anew (UsageService.invalidate) or too many such runs. Only while it is
@@ -116,7 +121,8 @@ export const antigravity: UsageProvider = {
       antigravityRuns.set(ctx, run);
       run.then(() => antigravityRuns.delete(ctx), () => antigravityRuns.delete(ctx));
     }
-    const parsed = parseJson(await run);
+    const result = await run;
+    const parsed = parseJson(result?.raw ?? null);
     // a mode switched to a Gemini API key meanwhile: whatever the run gave is no longer its
     if (await antigravityUsesApiKey(ctx)) return null;
     // no JSON answer (a CLI that is gone, timed out, signed out with an error exit, or failed): where it gave numbers
@@ -132,7 +138,13 @@ export const antigravity: UsageProvider = {
     const windows = cli["status"] === "SUCCESS" ? antigravityWindows(record(record(cli["command"])["data"])["groups"]) : [];
     if (windows.length === 0) { antigravityMisses.delete(ctx); return null; }
     antigravityMisses.set(ctx, 0);
-    return { plan: null, windows };
+    const email = result?.email;
+    if (!email) return { plan: null, windows };
+    // Quota groups do not identify a subscription. Only use host-confirmed email mappings.
+    const dir = parent.env["OVIS_STATE_DIR"] || join(parent.home, ".config", "ovis");
+    const tier = record(parseJson(readText(join(dir, "antigravity-plans.json"))))[email.toLowerCase()];
+    const plan = typeof tier === "string" && ["ultra", "pro", "plus", "free", "enterprise"].includes(tier) ? tier : null;
+    return { plan, windows, account: { id: signIn.account?.id ?? "cli", label: email, localOnly: true as const } };
   },
   forget(ctx) {
     proContexts.delete(ctx);

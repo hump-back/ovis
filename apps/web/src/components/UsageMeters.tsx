@@ -93,17 +93,17 @@ function Chip({ usage, count, glance, now }: { usage: ShownUsage; count: UsageCo
 
 function rowClasses(compact: boolean, stale: boolean, high: boolean, over: boolean) {
   const row = compact
-    ? "grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-2 gap-y-1 text-xs"
+    ? "grid grid-cols-[minmax(0,1fr)_minmax(0,auto)_auto] items-baseline gap-x-2 gap-y-1 text-xs"
     : "grid grid-cols-[minmax(0,1fr)_auto_auto] [@media(max-width:480px)]:grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-2 gap-y-1 text-xs";
   const label = compact
     ? `col-start-1 row-start-1 min-w-0 [overflow-wrap:break-word] ${stale ? "text-text-dim" : "text-text"}`
     : `min-w-0 [overflow-wrap:break-word] [@media(max-width:480px)]:col-start-1 [@media(max-width:480px)]:row-start-1 ${stale ? "text-text-dim" : "text-text"}`;
   const reset = compact
-    ? "col-span-full order-2 justify-self-start text-text-dim text-2xs leading-[var(--lh-tight)] whitespace-normal [overflow-wrap:break-word]"
+    ? "col-start-2 row-start-1 min-w-0 text-right text-text-dim text-2xs leading-[var(--lh-tight)] whitespace-normal [overflow-wrap:break-word]"
     : "text-text-dim whitespace-nowrap [@media(max-width:480px)]:col-span-full [@media(max-width:480px)]:order-2 [@media(max-width:480px)]:justify-self-start [@media(max-width:480px)]:text-2xs [@media(max-width:480px)]:leading-[var(--lh-tight)] [@media(max-width:480px)]:whitespace-normal [@media(max-width:480px)]:[overflow-wrap:break-word]";
   const valueColor = stale || over ? "text-text-dim" : high ? "text-status-blocked" : "text-text-strong";
   const value = compact
-    ? `col-start-2 row-start-1 min-w-0 justify-self-end text-right font-ui tabular-nums whitespace-nowrap ${valueColor}`
+    ? `col-start-3 row-start-1 min-w-0 justify-self-end text-right font-ui tabular-nums whitespace-nowrap ${valueColor}`
     : `col-start-3 min-w-[var(--usage-value-min)] text-right font-ui tabular-nums whitespace-nowrap [@media(max-width:480px)]:col-start-2 [@media(max-width:480px)]:row-start-1 [@media(max-width:480px)]:min-w-0 [@media(max-width:480px)]:justify-self-end ${valueColor}`;
   const bar = compact
     ? `relative col-span-full order-1 h-1 overflow-hidden rounded-pill bg-border-strong${stale ? " opacity-55" : ""}`
@@ -218,7 +218,7 @@ export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a si
   const machines = useUsageMachines();
   const { report, loading, refresh, sourceStatus } = useUsage(settings.showUsage, settings.usageSource);
   const remoteSource = sourceStatus?.kind === "remote";
-  const sourceNote = sourceStatus ? usageSourceNote(sourceStatus) : null;
+  const sourceNote = sourceStatus && !remoteSource ? usageSourceNote(sourceStatus) : null;
   const [open, setOpen] = useState(false);
   const [following, setFollowing] = useState<Extract<UsageLoginRequest, { provider: "claude" | "codex" }> | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -306,26 +306,23 @@ export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a si
           aria-label={t("Subscription usage")}
           initialFocus={false}
           finalFocus={stripRef}
-          className="usage-popover flex flex-col gap-2 w-[min(calc(var(--sidebar-w)-var(--space-6)),calc(100vw-var(--space-6)))] max-h-[min(calc(var(--app-height,100dvh)-160px),var(--available-height))] overflow-y-auto overscroll-contain pt-2 px-3 pb-3 [background:var(--bg-panel)]"
+          className="usage-popover flex flex-col gap-2 w-[min(416px,calc(100vw-24px))] [scrollbar-width:thin] [&::-webkit-scrollbar]:w-[5px] [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-border-strong max-h-[min(calc(var(--app-height,100dvh)-160px),var(--available-height))] overflow-y-auto overscroll-contain pt-2 px-3 pb-3 [background:var(--bg-panel)]"
         >
-          <header className="usage-popover-head flex items-center justify-between text-text-dim text-2xs font-semibold tracking-[var(--tracking-caps)] uppercase">
+          <header className="usage-popover-head flex gap-2 items-center justify-between text-text-dim text-2xs font-semibold tracking-[var(--tracking-caps)] uppercase">
             <span>{t("Subscription usage")}</span>
-            {/* busy, not disabled: a disabled button drops focus, and Escape with it */}
-            <button type="button" className="icon-button" aria-label={t("Refresh")} title={t("Refresh")} aria-busy={loading} onClick={() => { if (!loading) refresh(); }}>
-              <RefreshCw aria-hidden="true" className={loading ? "is-spinning animate-[boot-spin_0.8s_steps(8)_infinite] motion-reduce:animate-none" : undefined} />
-            </button>
-          </header>
-          {selectable && <label className="flex items-center justify-between gap-2 text-xs">
-            <span className="shrink-0">{t("Read usage from")}</span>
-            <select className="min-w-0 max-w-[65%] rounded-md border border-border bg-bg px-2 py-1 text-sm text-text"
+            {selectable && <select aria-label={t("Read usage from")} className="min-w-0 flex-1 max-w-[60%] font-normal normal-case tracking-normal rounded-md border border-border bg-bg px-2 py-1 text-sm text-text"
               value={settings.usageSource} disabled={watching}
               onChange={(event) => update({ usageSource: event.currentTarget.value })}>
               <option value="">{localName}</option>
               {remotes.map((m) => <option key={m.id} value={m.id}>{m.name}{m.state === "connected" ? "" : " · " + t("Offline")}</option>)}
               {settings.usageSource && !remotes.some((m) => m.id === settings.usageSource) &&
                 <option value={settings.usageSource}>{t("Offline")}</option>}
-            </select>
-          </label>}
+            </select>}
+            {/* busy, not disabled: a disabled button drops focus, and Escape with it */}
+            <button type="button" className="icon-button" aria-label={t("Refresh")} title={t("Refresh")} aria-busy={loading} onClick={() => { if (!loading) refresh(); }}>
+              <RefreshCw aria-hidden="true" className={loading ? "is-spinning animate-[boot-spin_0.8s_steps(8)_infinite] motion-reduce:animate-none" : undefined} />
+            </button>
+          </header>
           {sourceNote && <p className="usage-note usage-source-note m-0 text-text-dim text-xs" role="status">{sourceNote}</p>}
           {showGroups && (
             <div className="usage-sort-bar grid grid-cols-3 gap-[2px] p-[2px] rounded-md border border-border bg-bg" role="group" aria-label={t("Sort accounts")}>

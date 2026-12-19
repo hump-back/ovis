@@ -1165,6 +1165,17 @@ describe("providers", () => {
     expect(providers.map(p => [p.account, p.windows[0]?.used_percent])).toEqual([["agy", 25], ["agy-pro", 75]]);
     expect(new Set(providers.map(p => p.key)).size).toBe(2);
   });
+  it("matches a confirmed Antigravity tier by signed-in email, never by wrapper name", async () => {
+    agyData();
+    write(join(home, ".config", "ovis", "antigravity-plans.json"), { "test@example.com": "ultra" });
+    commands.set(AGY_VERSION.join(" "), "1.6.1");
+    commands.set(AGY_USAGE_SUBCOMMAND.join(" "), agyUsage([{ id: "gemini-weekly", remaining_fraction: 0.25 }]));
+    for (const [email, plan] of [["Test@example.com", "ultra"], ["next@example.com", null]] as const) {
+      commands.set("agy login --status", `Signed in as ${email} (Google OAuth).`);
+      const { providers } = await new UsageService(context(), only("antigravity")).report();
+      expect(providers[0]).toMatchObject({ account: email, plan });
+    }
+  });
   const agyData = () => mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
   const agyUsage = (buckets: object[]) => JSON.stringify({ status: "SUCCESS", command: { data: { groups: [{ buckets }] } } });
 
