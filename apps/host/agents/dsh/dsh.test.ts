@@ -452,3 +452,17 @@ linuxTest("completed sessions belong to one shell and stop at the exit size or n
     expect(await finishedDsh("a", home, shell)).toBeNull();
   });
 });
+
+test("DSH work rows keep descriptions or targets without losing raw arguments", () => {
+  for (const [name, raw, summary] of [
+    ["bash", JSON.stringify({ description: "Inspect logs", command: "ls" }), "Inspect logs"],
+    ["bash", '{"command":"pwd"}', "pwd"],
+    ["read", '{"file_path":"a.ts"}', "a.ts"],
+    ["write", '{"file_path":"b.ts","content":"not shown"}', "b.ts"],
+    ["apply_patch", JSON.stringify({input:"*** Begin Patch\n*** Update File: a.ts\n@@\n+test\n*** Add File: b.ts\n*** End Patch"}), "a.ts · b.ts"],
+    ["bash", "{", "bash"],
+  ] as const) {
+    const projected = projectDsh(log(event("tool/call", { callId: "test", name, arguments: raw }, 0)), "inode", id);
+    expect(projected.turns[0]!.parts[0]).toMatchObject({ name, summary, input: raw, state: "pending" });
+  }
+});

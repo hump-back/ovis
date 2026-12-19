@@ -7,6 +7,7 @@ import { ConversationNotStarted, ConversationUnavailable, paginateTurns, TRANSCR
 import { jobProcessesBelow } from "../../platform/foreground-job.ts";
 import { ompProcessMemory, processStartTicks } from "../common/process-memory.ts";
 import { processAlive } from "../../platform/process-start.ts";
+import { toolSummary } from "../common/transcript-records.ts";
 import { trimOutput } from "../common/tool-output.ts";
 
 type Processes = { foreground_processes?: { pid?: number; argv?: unknown }[] };
@@ -287,6 +288,22 @@ async function readDsh(binding: DshTranscript): Promise<{ text: string; identity
 
 type Row = { type: string; seq?: number; time?: number; [key: string]: any };
 type Tool = Extract<ConversationPart, { kind: "tool" }>;
+function dshSummary(name: string, raw: string): string {
+  try {
+    const args = JSON.parse(raw);
+    if (!args || typeof args !== "object" || Array.isArray(args)) return name;
+    const description = typeof args.description === "string" ? args.description.trim() : "";
+    if (description) return description.replace(/\s+/g, " ").slice(0, 120);
+    if (name === "apply_patch" && typeof args.input === "string") {
+      const files = [...args.input.matchAll(/^\*\*\* (?:Update|Add|Delete) File: (.+)$/gm)].map(match => match[1]);
+      if (files.length) return files.join(" · ").slice(0, 120);
+    }
+    return toolSummary(name, args).replace(/\s+/g, " ").trim() || name;
+  } catch {
+    return name;
+  }
+}
+
 export function projectDsh(text: string, identity: string, expectedSession?: string) {
   let rows: Row[];
   try { rows = text.trimEnd().split("\n").map((line) => JSON.parse(line)); } catch { return unavailable(); }
@@ -332,7 +349,7 @@ export function projectDsh(text: string, identity: string, expectedSession?: str
       ensureAssistant(row).parts.push(...blocks(data.message.content));
     } else if (row.type === "tool/call") {
       if (typeof data?.callId !== "string" || typeof data.name !== "string" || typeof data.arguments !== "string" || tools.has(data.callId)) return unavailable();
-      const tool: Tool = { kind: "tool", name: data.name, summary: data.name, input: data.arguments, output: "", call_id: data.callId, state: "pending" };
+      const tool: Tool = { kind: "tool", name: data.name, summary: dshSummary(data.name, data.arguments), input: data.arguments, output: "", call_id: data.callId, state: "pending" };
       tools.set(data.callId, tool); ensureAssistant(row).parts.push(tool);
     } else if (row.type === "tool/result") {
       const message = data?.message;
