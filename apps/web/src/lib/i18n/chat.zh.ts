@@ -60,6 +60,7 @@ export const CHAT_ZH: Record<string, string> = {
   "Arguments omitted (too large)": "参数过大，已省略",
   "thinking": "思考",
   "Working…": "工作中…",
+  "Waiting for a response…": "正在等待回复…",
   "Waiting for background tasks…": "正在等待后台任务…",
   "Worked": "已工作",
   "Copy as markdown": "复制为 Markdown",
