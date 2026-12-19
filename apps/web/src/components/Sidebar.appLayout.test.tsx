@@ -74,6 +74,18 @@ describe("the sidebar on a PC the Herdr app lays out", () => {
         createElement(AppLayoutContext.Provider, { value: offer }, createElement(ReorderContext.Provider, { value: coordinator }, tree)))));
     return coordinator;
   }
+  it("keeps the selected working pane visible over completed siblings, preserving attention states", async () => {
+    const base = roster([workspace("lab")]);
+    const first = base.panes[0]!;
+    for (const other of ["done", "blocked", "failed"] as const) {
+      await draw({ ...base, panes: [
+        { ...first, agent: "hermes", agent_status: "working", focused: true },
+        { ...first, pane_id: "lab:other", terminal_id: "lab:second", agent: "claude", agent_status: other },
+      ] }, APP_CORE, true);
+      expect(row("lab").querySelector(".sidebar-status")?.getAttribute("data-status")).toBe(other === "done" ? "working" : other);
+    }
+  });
+
   const menuButtons = () => [...document.querySelectorAll<HTMLButtonElement>(".row-menu button[data-item]")];
   const menuItem = (id: string) => {
     const item = menuButtons().find((button) => button.getAttribute("data-item") === id);
