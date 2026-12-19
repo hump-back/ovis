@@ -12,3 +12,4 @@ usage-source local
 usage-labels local
 dsh-host local
 hermes-redraw local
+dsh-summary local

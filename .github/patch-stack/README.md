@@ -6,7 +6,7 @@ The fork's main branch holds the reviewed series and CI. The [workflow](https://
 
 Each run starts from upstream source and retains the fork's workflow definitions. It applies the saved diffs in series order. PRs merged into upstream main and changes already present are skipped. Closed but unmerged PRs stay in the series. The numbered patches include #7120–#7124. Their reviewed changes are applied before the fork-only differences. A merged PR is skipped only after its merge commit is confirmed in the fetched main. If main moves during a run, rerun against the new base.
 
-Keep the five local patches relative to the tree **after** all numbered patches. Do not restore the old combined sidebar-menu or hermes-wait patches. When refreshing, compare the final candidate with the previous verified tree to check that local features survive. A conflict stops publication.
+Keep the six local patches relative to the tree **after** all numbered patches. Do not restore the old combined sidebar-menu or hermes-wait patches. When refreshing, compare the final candidate with the previous verified tree to check that local features survive. A conflict stops publication.
 
 For changed PR heads, review the new diff against its merge base, refresh the numbered patch and head SHA in series together, then dispatch again. Resolve conflicts in the saved patches against the new base in order. Review test paths in check.sh when upstream moves suites.
 
@@ -46,3 +46,6 @@ Install dsh/herdr-dsh as an executable at a stable private path. Run python3 -B 
 
 ### Hermes input redraws
 The hermes-redraw patch rechecks the visible composer after 80 ms and 160 ms only for transient frames. It never repeats a write. A draft, attachment, scroll offset or unverified final screen blocks sending. Keep the Hermes input suite in check.sh.
+
+### DSH work rows
+The dsh-summary patch renders the description from the call, falling back to command or file targets. DSH tests cover malformed arguments and patch targets.
