@@ -129,16 +129,42 @@ function styledHint(input: InputFrame): boolean {
   return ownMark && hint;
 }
 
+type InputState = "empty" | "blocked" | "redraw";
+
+// A missing frame alone is not evidence of a redraw. A clipped multiline draft
+// can look just like a prompt. Only accept a cleared screen or the exact hint
+// left on its own by a repaint, and never use that partial view to send.
+function fragment(screen: string, hints: InputFrame[], ansi: boolean): boolean {
+  const visible = screen.split(/\r?\n/).filter(row => plainRow(row).trim());
+  if (!visible.length) return true;
+  return visible.length === 1 && hints.some(hint =>
+    ansi ? visible[0]!.trimEnd() === hint.row.trimEnd() : visible[0]!.trimEnd() === plainRow(hint.row).trimEnd());
+}
+
 /** The same composer must bracket two colored views of an empty input. Only activity and timers may redraw. */
-export function hermesInputDraft(before: string, colors: string | null, confirmed: string | null, live: string): boolean {
-  if (colors === null || confirmed === null) return true;
+export function hermesInputState(before: string, colors: string | null, confirmed: string | null, live: string): InputState {
+  if (colors === null || confirmed === null) return "blocked";
   const first = frame(colors);
   const last = frame(confirmed);
   const start = frame(before);
   const end = frame(live);
-  return !first || !last || !start || !end || first.key !== last.key || first.row !== last.row
-    || start.key !== first.key || end.key !== first.key
-    || first.history.length !== last.history.length || start.history.length !== end.history.length
-    || !sameHeight(start, first) || !sameHeight(end, last)
-    || !styledHint(first) || !styledHint(last);
+  const hints = [first, last].filter((view): view is InputFrame => view !== null);
+  if (hints.some(view => !styledHint(view))) return "blocked";
+  // A mismatched text/paint pair can be a clipped draft, not a transition.
+  if ((start && first && !sameHeight(start, first)) || (end && last && !sameHeight(end, last))) return "blocked";
+  if (first && last && start && end && first.key === last.key && first.row === last.row
+    && start.key === first.key && end.key === first.key
+    && first.history.length === last.history.length && start.history.length === end.history.length) return "empty";
+
+  // A different plain prompt can be text typed between reads. Both must
+  // correspond to a verified placeholder, even when busy switches to idle.
+  if ((!first && !fragment(colors, hints, true)) || (!last && !fragment(confirmed, hints, true))) return "blocked";
+  const matches = (view: InputFrame | null, screen: string) => view
+    ? hints.some(hint => plainRow(hint.row).trimEnd() === plainRow(view.row).trimEnd())
+    : fragment(screen, hints, false);
+  return matches(start, before) && matches(end, live) ? "redraw" : "blocked";
+}
+
+export function hermesInputDraft(before: string, colors: string | null, confirmed: string | null, live: string): boolean {
+  return hermesInputState(before, colors, confirmed, live) !== "empty";
 }

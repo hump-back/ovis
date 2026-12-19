@@ -224,3 +224,47 @@ it("does not take a background color for an italic working hint", async () => {
   const plain = stripVTControlCharacters(colors);
   await expect(read(plain, colors, plain)).rejects.toMatchObject({ code: "input_draft" });
 });
+
+function sequence(...screens: string[]) {
+  spyOn(herdr, "paneScrollInfo").mockResolvedValue(null);
+  return spyOn(herdr, "paneRead").mockImplementation(async ({ format }) => {
+    const next = screens.shift();
+    if (next === undefined) throw new Error("unexpected extra read");
+    return { text: format === "ansi" ? next : stripVTControlCharacters(next) } as Awaited<ReturnType<typeof herdr.paneRead>>;
+  });
+}
+
+const busyPaint = modern100.busy.join("\n");
+const idlePaint = modern100.idle.join("\n");
+const stable = Array<string>(4).fill(idlePaint);
+const changed = [busyPaint, busyPaint, idlePaint, idlePaint];
+
+it("rechecks a busy-to-idle repaint and returns the new verified screen", async () => {
+  const reads = sequence(...changed, ...stable);
+  expect(await freeHermesInput("p")).toBe(stripVTControlCharacters(idlePaint));
+  expect(reads).toHaveBeenCalledTimes(8);
+});
+
+it("allows a cleared frame and a temporarily missing border to settle", async () => {
+  const reads = sequence("", "", "", "", idlePaint, idlePaint, modern100.idle.at(-3)!, idlePaint, ...stable);
+  expect(await freeHermesInput("p")).toBe(stripVTControlCharacters(idlePaint));
+  expect(reads).toHaveBeenCalledTimes(12);
+});
+
+it("stops after two rechecks even if the screen later clears", async () => {
+  const reads = sequence(...changed, ...changed, ...changed, ...stable);
+  await expect(freeHermesInput("p")).rejects.toMatchObject({ code: "input_draft" });
+  expect(reads).toHaveBeenCalledTimes(12);
+});
+
+it.each([modern100["busy-draft"], classic49["busy-attachment"], resized.suppressed].map(rows => rows.join("\n")))("never polls past a draft, attachment or clipped input %#", async screen => {
+  const reads = sequence(screen, screen, screen, screen, ...stable);
+  await expect(freeHermesInput("p")).rejects.toMatchObject({ code: "input_draft" });
+  expect(reads).toHaveBeenCalledTimes(4);
+});
+
+it("stops when a draft appears during recovery", async () => {
+  const reads = sequence(...changed, idlePaint, idlePaint, idlePaint, modern100["idle-draft"].join("\n"), ...stable);
+  await expect(freeHermesInput("p")).rejects.toMatchObject({ code: "input_draft" });
+  expect(reads).toHaveBeenCalledTimes(8);
+});

@@ -28,7 +28,7 @@ import { processStartedAt } from "../platform/process-start.ts";
 import { isOmpProcess, ompLoadsIntegration } from "../agents/omp/omp.ts";
 import { processEnviron } from "../platform/process-env.ts";
 import { CLAUDE_CLEAR_INPUT_KEYS, claudeBoxRows, claudeClearableDraft, claudeDraftRows, claudeFoldedPasteMatches, claudeInputBoxContent, claudeInputDraft, isClaudeHeld, foldedPlaceholder, claudeInputEmpty, claudeRestoredDraft, claudeRewindOpen, claudeSendAnywayBox, claudeSendAnywayMatches, historyEndShowsLive, sameAnsiBottom, samePlainBottom, viewportShowsLive } from "../agents/claude/claude-input.ts";
-import { hermesInputDraft } from "../agents/hermes/hermes-input.ts";
+import { hermesInputState } from "../agents/hermes/hermes-input.ts";
 import { bindCommandProcess, heldCandidate, lastChatSubmitted, noteCommandEvidence, noteSubmitted, prepareCommandSend } from "../panes/command-sends.ts";
 import { codexQuestionsCollapsed, parseInteractivePrompt } from "../panes/prompt-read.ts";
 import { agentPickerWaits, registry, SCREEN_READ_AGENTS } from "../dialogs/registry.ts";
@@ -249,19 +249,24 @@ export const pendingFault = (error: unknown, view: HerdrFailureView | undefined)
 };
 
 export async function freeHermesInput(paneId: string, identity?: PendingIdentity): Promise<string> {
-  // Match the ANSI viewport: herdr's detection view may include older scrollback.
-  const before = (await paneRead({ paneId, source: "visible", format: "text" })).text;
-  const scrollBefore = await paneScrollInfo(paneId);
-  const colors = (await paneRead({ paneId, source: "visible", format: "ansi" })).text;
-  const confirmed = (await paneRead({ paneId, source: "visible", format: "ansi" })).text;
-  const scrollAfter = await paneScrollInfo(paneId);
-  const live = (await paneRead({ paneId, source: "visible", format: "text" })).text;
-  const atBottom = scrollBefore === null && scrollAfter === null
-    || scrollBefore?.offset_from_bottom === 0 && scrollAfter?.offset_from_bottom === 0;
-  if (!atBottom || hermesInputDraft(before, colors, confirmed, live)) {
-    throw new InputDraftError(null, identity, null, HERMES_INPUT_DRAFT_MESSAGE);
+  // Retry only the read-only preflight. Never retry a paste or Enter.
+  for (const delay of [0, 80, 160]) {
+    if (delay) await Bun.sleep(delay);
+    // Match the ANSI viewport: herdr's detection view may include older scrollback.
+    const before = (await paneRead({ paneId, source: "visible", format: "text" })).text;
+    const scrollBefore = await paneScrollInfo(paneId);
+    const colors = (await paneRead({ paneId, source: "visible", format: "ansi" })).text;
+    const confirmed = (await paneRead({ paneId, source: "visible", format: "ansi" })).text;
+    const scrollAfter = await paneScrollInfo(paneId);
+    const live = (await paneRead({ paneId, source: "visible", format: "text" })).text;
+    const atBottom = scrollBefore === null && scrollAfter === null
+      || scrollBefore?.offset_from_bottom === 0 && scrollAfter?.offset_from_bottom === 0;
+    if (!atBottom) break;
+    const state = hermesInputState(before, colors, confirmed, live);
+    if (state === "empty") return live;
+    if (state !== "redraw") break;
   }
-  return live;
+  throw new InputDraftError(null, identity, null, HERMES_INPUT_DRAFT_MESSAGE);
 }
 
 /**
