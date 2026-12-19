@@ -22,7 +22,7 @@ export function useHermesReplyWait({ scope, enabled, sends, matches, tail }: {
 
   useLayoutEffect(() => {
     const latest = sends.findLast((send) => send.unanswered !== true);
-    const fresh = latest !== undefined && latest.unanswered !== true && latest.id > seen.current;
+    const fresh = latest !== undefined && latest.id > seen.current;
     if (fresh) seen.current = latest.id;
     let next = fresh ? { scope, send: latest, recorded: null } : wait;
     if (next !== null) {

@@ -58,12 +58,13 @@ async function runAntigravityUsage(ctx: UsageContext) {
   const argv = version !== null && meetsMinVersion(version, ANTIGRAVITY_USAGE_MIN_VERSION)
     ? ["agy", "usage", "--json"]
     : ["agy", "--print", "/usage", "--output-format", "json", "--print-timeout", "20s"];
-  const raw = await ctx.run(argv, ANTIGRAVITY_USAGE_TIMEOUT_MS);
-  // Older clients may treat an unknown login flag as interactive login.
-  if (!raw || !version || !meetsMinVersion(version, "1.6.1") || await antigravityUsesApiKey(ctx)) return { raw, email: null };
-  const status = await ctx.run(["agy", "login", "--status"], 2000).catch(() => null);
-  const email = /^Signed in as ([^\s@]+@[^\s@]+) \(Google OAuth\)\.$/.exec(status?.trim() ?? "")?.[1];
-  return { raw, email: email && email.length <= 254 ? email : null };
+  const parsed = parseJson(await ctx.run(argv, ANTIGRAVITY_USAGE_TIMEOUT_MS));
+  // Only ask a CLI known to support non-interactive status, after a successful quota read.
+  if (record(parsed)["status"] !== "SUCCESS" || version === null || !meetsMinVersion(version, "1.6.1")
+    || await antigravityUsesApiKey(ctx)) return { parsed, email: null };
+  const status = await ctx.run(["agy", "login", "--status"], 2_000).catch(() => null);
+  const email = /^Signed in as ([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+) \(Google OAuth\)\.$/.exec(status?.trim() ?? "")?.[1];
+  return { parsed, email: email && email.length <= 254 ? email : null };
 }
 
 /** The usage read in flight for a context, including the version check, is shared between reports. */
@@ -122,7 +123,7 @@ export const antigravity: UsageProvider = {
       run.then(() => antigravityRuns.delete(ctx), () => antigravityRuns.delete(ctx));
     }
     const result = await run;
-    const parsed = parseJson(result?.raw ?? null);
+    const parsed = result?.parsed ?? null;
     // a mode switched to a Gemini API key meanwhile: whatever the run gave is no longer its
     if (await antigravityUsesApiKey(ctx)) return null;
     // no JSON answer (a CLI that is gone, timed out, signed out with an error exit, or failed): where it gave numbers

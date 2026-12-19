@@ -1156,6 +1156,20 @@ describe("providers", () => {
   const AGY_USAGE_SUBCOMMAND = ["agy", "usage", "--json"];
   const AGY_USAGE = ["agy", "--print", "/usage", "--output-format", "json", "--print-timeout", "20s"];
 
+  it("uses only the Antigravity CLI status email as a label and keeps the same local key", async () => {
+    agyData();
+    commands.set(AGY_VERSION.join(" "), "1.6.1");
+    commands.set(AGY_USAGE_SUBCOMMAND.join(" "), agyUsage([{ id: "gemini-weekly", remaining_fraction: 0.25 }]));
+    const read = async () => (await new UsageService(context(), only("antigravity")).report()).providers[0];
+    const unnamed = await read();
+    expect(unnamed).toMatchObject({ account: null, windows: [{ used_percent: 75 }] });
+    commands.set("agy login --status", "Signed in as Name+work@example.com (Google OAuth).");
+    expect(await read()).toMatchObject({ key: unnamed!.key, account: "Name+work@example.com", plan: null });
+    commands.set("agy login --status", "unexpected output with name@example.com");
+    expect(await read()).toEqual(unnamed);
+    expect(requests).toEqual([]);
+  });
+
   it("keeps the default and secondary Antigravity usage readings independent", async () => {
     write(join(home, ".gemini", "antigravity-cli", "settings.json"), {});
     write(join(home, ".agy-homes", "pro", ".gemini", "antigravity-cli", "settings.json"), {});

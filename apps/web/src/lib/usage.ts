@@ -802,7 +802,11 @@ export function useUsage(enabled: boolean, source = "") {
     return active.name === liveName ? active : { ...active, name: liveName };
   }, [held, emptyStatus, machines]);
   const report = useMemo(() => {
-    if (held === null || (held.status.kind === "remote" ? held.status.machineId !== sourceId : sourceId !== "")) { lastReport.current = null; return null; }
+    // The picker changes immediately. Never put the last PC's numbers under the new name.
+    if (held === null || (held.status.kind === "local" ? "" : held.status.machineId) !== sourceId) {
+      lastReport.current = null;
+      return null;
+    }
     const normalized = sharedReport(held.data.report, held.data, held.status.kind === "remote" || machines.length > 0 ? null : pc);
     const next = agedReport({ ...held.data, report: normalized }, silence.since);
     if (lastReport.current !== null && sameShownReport(lastReport.current, next)) return lastReport.current;

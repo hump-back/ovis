@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { UiMenu, UiMenuContent, UiMenuRadioGroup, UiMenuRadioItem, UiMenuTrigger } from "./ui/Menu.tsx";
+import { LOCAL_MACHINE } from "../../../../packages/protocol/machines.ts";
 import { Check, ChevronDown, Monitor, Server, RefreshCw } from "lucide-react";
 
 import type { ProviderUsage, UsageCredits, UsageWindow } from "../../../../packages/protocol/protocol.ts";
@@ -9,6 +9,7 @@ import type { UsageCount, UsageGlance, UsageSort } from "../lib/settings-model.t
 import { usePhoneSheetBack } from "../lib/sheetHistory.ts";
 import { canSignInAgain, creditsText, formatPercent, formatResetAt, formatResetIn, glanceWindow, HIGH_PERCENT, isHubAccount, meterPercent, meterText, PROVIDER_MARK, PROVIDER_NAME, recordedNote, startedOver, usageName, usageSourceNote, useStatuslineSwitch, useUsageMachines, useUsage, visibleUsageAccounts, windowLabel, type ShownUsage } from "../lib/usage.ts";
 import { AgentMark } from "./AgentMark.tsx";
+import { UiMenu, UiMenuContent, UiMenuRadioGroup, UiMenuRadioItem, UiMenuTrigger } from "./ui/Menu.tsx";
 import { UiPopover, UiPopoverContent, UiPopoverTrigger } from "./ui/Popover.tsx";
 import { UsageSignInAgain } from "./UsageLocalLogin.tsx";
 import { UsageSignInDialog } from "./UsageSignInDialog.tsx";
@@ -219,7 +220,7 @@ export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a si
   const machines = useUsageMachines();
   const { report, loading, refresh, sourceStatus } = useUsage(settings.showUsage, settings.usageSource);
   const remoteSource = sourceStatus?.kind === "remote";
-  const sourceNote = sourceStatus && !remoteSource ? usageSourceNote(sourceStatus) : null;
+  const sourceNote = sourceStatus.kind === "fallback" && sourceStatus.machineId === settings.usageSource ? usageSourceNote(sourceStatus) : null;
   const [open, setOpen] = useState(false);
   const [following, setFollowing] = useState<Extract<UsageLoginRequest, { provider: "claude" | "codex" }> | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -227,17 +228,18 @@ export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a si
     ? visibleUsageAccounts(report.providers, remoteSource ? [] : settings.usageOrder, remoteSource ? [] : settings.usageHidden, settings.usageSort, settings.usageGlance, now)
     : { groups: [], accounts: [] };
   const showGroups = groups.some((group) => group.accounts.length > 1);
-  const remotes = machines.filter((m) => m.id !== "local");
-  const localName = machines.find((m) => m.id === "local")?.name || t("This PC");
-  const selectable = remotes.length > 0 || !!settings.usageSource;
+  const sourceId = settings.usageSource === LOCAL_MACHINE ? "" : settings.usageSource;
+  const remotes = machines.filter((m) => m.id !== LOCAL_MACHINE);
+  const localName = machines.find((m) => m.id === LOCAL_MACHINE)?.name || t("This PC");
+  const selectable = remotes.length > 0 || sourceId !== "";
   const sources = [
     { id: "", label: localName },
-    ...remotes.map(m => ({ id: m.id, label: m.name + (m.state === "connected" ? "" : " · " + t("Offline")) })),
+    ...remotes.map((m) => ({ id: m.id, label: m.name + (m.state === "connected" ? "" : " · " + t("Offline")) })),
   ];
-  const selected = sources.find(source => source.id === settings.usageSource);
-  if (!selected) sources.push({ id: settings.usageSource, label: t("Offline") });
-  const sourceName = selected?.label ?? t("Offline");
-  const SourceIcon = settings.usageSource ? Server : Monitor;
+  const selected = sources.find((source) => source.id === sourceId);
+  const sourceName = selected?.label ?? `${sourceId} · ${t("Offline")}`;
+  if (!selected) sources.push({ id: sourceId, label: sourceName });
+  const SourceIcon = sourceId ? Server : Monitor;
   const drawn = settings.showUsage && (shown.length > 0 || selectable);
   usePhoneSheetBack(() => setOpen(false), open && drawn);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -328,12 +330,12 @@ export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a si
               </UiMenuTrigger>
               <UiMenuContent overModal side="bottom" align="start" sideOffset={4} aria-label={t("Read usage from")}
                 className="w-[max(180px,var(--anchor-width))] max-w-[calc(100vw-24px)] [scrollbar-width:thin]">
-                <UiMenuRadioGroup value={settings.usageSource} onValueChange={(id) => update({ usageSource: id })}>
+                <UiMenuRadioGroup value={sourceId} onValueChange={(id) => update({ usageSource: id })}>
                   {sources.map(({ id, label }) => (
                     <UiMenuRadioItem closeOnClick key={id} value={id} className="w-full aria-checked:bg-hover [@media(pointer:coarse)]:min-h-11">
                       {id ? <Server aria-hidden="true" /> : <Monitor aria-hidden="true" />}
                       <span className="flex-1 truncate" title={label}>{label}</span>
-                      {settings.usageSource === id && <Check aria-hidden="true" />}
+                      {sourceId === id && <Check aria-hidden="true" />}
                     </UiMenuRadioItem>
                   ))}
                 </UiMenuRadioGroup>

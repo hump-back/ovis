@@ -288,6 +288,22 @@ describe("useUsage remote source PC", () => {
     jest.restoreAllMocks();
   });
 
+  it("clears the previous PC's readings while the newly selected PC is loading", async () => {
+    const pending = Promise.withResolvers<Response>();
+    const report = { server_time: new Date().toISOString(), providers: [] };
+    const request = async () => Response.json(report);
+    const fetcher = spyOn(globalThis, "fetch").mockImplementation(Object.assign(request, { preconnect: globalThis.fetch.preconnect }));
+    function Probe({ source }: { source: string }) { hook = useUsage(true, source); return null; }
+    await page.render(createElement(Probe, { source: "" }));
+    expect(hook?.report).not.toBeNull();
+    fetcher.mockImplementation(Object.assign(() => pending.promise, { preconnect: globalThis.fetch.preconnect }));
+    await page.render(createElement(Probe, { source: "home-server" }));
+    expect(hook?.report).toBeNull();
+    await act(async () => { pending.resolve(Response.json(report)); });
+    expect(hook?.sourceStatus.kind).toBe("remote");
+    expect(hook?.report).not.toBeNull();
+  });
+
   it("reads from the selected source PC without writing to or overriding from localStorage, and isolates offline/disabled/unsupported sources", async () => {
     const now = Date.now();
     // Pre-seed localStorage with a newer local reading to verify remote source is never overridden by localStorage
