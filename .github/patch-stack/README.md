@@ -9,3 +9,5 @@ Each run starts from upstream source and retains the fork's workflow definitions
 For changed PR heads, review the new diff against its merge base, refresh the numbered patch and head SHA in series together, then dispatch again. Resolve conflicts in the saved patches against the new base in order. Review test paths in check.sh when upstream moves suites.
 
 Only a passing locked install, regression suites, typecheck and build can advance patched/verified. A separate runner reconstructs the tree and checks both hashes before publishing a fast-forward snapshot. A moving base or failed check leaves the previous snapshot intact. Inspect Actions for failures and schedule status. No deployment, agent access or PR branch updates occur.
+
+The usage-source patch keeps device readings separate, distinguishes Claude quota refusals from expiry, and recognizes a Linux agy-pro wrapper with a separate ~/.agy-homes/pro home. The selector lists machines connected to the Ovis host. No provider credentials are included.
