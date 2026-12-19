@@ -1,13 +1,15 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { RefreshCw } from "lucide-react";
+import { LOCAL_MACHINE } from "../../../../packages/protocol/machines.ts";
+import { Check, ChevronDown, Monitor, Server, RefreshCw } from "lucide-react";
 
 import type { ProviderUsage, UsageCredits, UsageWindow } from "../../../../packages/protocol/protocol.ts";
 import { useT, type Translate } from "../lib/i18n.ts";
 import { useSettings } from "../lib/settings.ts";
 import type { UsageCount, UsageGlance, UsageSort } from "../lib/settings-model.ts";
 import { usePhoneSheetBack } from "../lib/sheetHistory.ts";
-import { canSignInAgain, creditsText, formatPercent, formatResetAt, formatResetIn, glanceWindow, HIGH_PERCENT, isHubAccount, meterPercent, meterText, PROVIDER_MARK, PROVIDER_NAME, recordedNote, startedOver, usageName, usageSourceNote, useStatuslineSwitch, useUsage, visibleUsageAccounts, windowLabel, type ShownUsage } from "../lib/usage.ts";
+import { canSignInAgain, creditsText, formatPercent, formatResetAt, formatResetIn, glanceWindow, HIGH_PERCENT, isHubAccount, meterPercent, meterText, PROVIDER_MARK, PROVIDER_NAME, recordedNote, startedOver, usageName, usageSourceNote, useStatuslineSwitch, useUsageMachines, useUsage, visibleUsageAccounts, windowLabel, type ShownUsage } from "../lib/usage.ts";
 import { AgentMark } from "./AgentMark.tsx";
+import { UiMenu, UiMenuContent, UiMenuRadioGroup, UiMenuRadioItem, UiMenuTrigger } from "./ui/Menu.tsx";
 import { UiPopover, UiPopoverContent, UiPopoverTrigger } from "./ui/Popover.tsx";
 import { UsageSignInAgain } from "./UsageLocalLogin.tsx";
 import { UsageSignInDialog } from "./UsageSignInDialog.tsx";
@@ -92,17 +94,17 @@ function Chip({ usage, count, glance, now }: { usage: ShownUsage; count: UsageCo
 
 function rowClasses(compact: boolean, stale: boolean, high: boolean, over: boolean) {
   const row = compact
-    ? "grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-2 gap-y-1 text-xs"
+    ? "grid grid-cols-[minmax(0,1fr)_minmax(0,auto)_auto] items-baseline gap-x-2 gap-y-1 text-xs"
     : "grid grid-cols-[minmax(0,1fr)_auto_auto] [@media(max-width:480px)]:grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-2 gap-y-1 text-xs";
   const label = compact
     ? `col-start-1 row-start-1 min-w-0 [overflow-wrap:break-word] ${stale ? "text-text-dim" : "text-text"}`
     : `min-w-0 [overflow-wrap:break-word] [@media(max-width:480px)]:col-start-1 [@media(max-width:480px)]:row-start-1 ${stale ? "text-text-dim" : "text-text"}`;
   const reset = compact
-    ? "col-span-full order-2 justify-self-start text-text-dim text-2xs leading-[var(--lh-tight)] whitespace-normal [overflow-wrap:break-word]"
+    ? "col-start-2 row-start-1 min-w-0 text-right text-text-dim text-2xs leading-[var(--lh-tight)] whitespace-normal [overflow-wrap:break-word]"
     : "text-text-dim whitespace-nowrap [@media(max-width:480px)]:col-span-full [@media(max-width:480px)]:order-2 [@media(max-width:480px)]:justify-self-start [@media(max-width:480px)]:text-2xs [@media(max-width:480px)]:leading-[var(--lh-tight)] [@media(max-width:480px)]:whitespace-normal [@media(max-width:480px)]:[overflow-wrap:break-word]";
   const valueColor = stale || over ? "text-text-dim" : high ? "text-status-blocked" : "text-text-strong";
   const value = compact
-    ? `col-start-2 row-start-1 min-w-0 justify-self-end text-right font-ui tabular-nums whitespace-nowrap ${valueColor}`
+    ? `col-start-3 row-start-1 min-w-0 justify-self-end text-right font-ui tabular-nums whitespace-nowrap ${valueColor}`
     : `col-start-3 min-w-[var(--usage-value-min)] text-right font-ui tabular-nums whitespace-nowrap [@media(max-width:480px)]:col-start-2 [@media(max-width:480px)]:row-start-1 [@media(max-width:480px)]:min-w-0 [@media(max-width:480px)]:justify-self-end ${valueColor}`;
   const bar = compact
     ? `relative col-span-full order-1 h-1 overflow-hidden rounded-pill bg-border-strong${stale ? " opacity-55" : ""}`
@@ -214,9 +216,10 @@ function Provider({ usage, now, count, onLocalLogin, onFollow, watching, remoteO
 export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a sign-in tab; a watching device has none */ readonly onLocalLogin?: ((paneId: string) => void) | undefined; readonly watching?: boolean | undefined }) {
   const t = useT();
   const { settings, update } = useSettings();
+  const machines = useUsageMachines();
   const { report, loading, refresh, sourceStatus } = useUsage(settings.showUsage, settings.usageSource);
   const remoteSource = sourceStatus?.kind === "remote";
-  const sourceNote = sourceStatus ? usageSourceNote(sourceStatus) : null;
+  const sourceNote = sourceStatus.kind === "fallback" && sourceStatus.machineId === settings.usageSource ? usageSourceNote(sourceStatus) : null;
   const [open, setOpen] = useState(false);
   const [following, setFollowing] = useState<Extract<UsageLoginRequest, { provider: "claude" | "codex" }> | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -224,7 +227,19 @@ export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a si
     ? visibleUsageAccounts(report.providers, remoteSource ? [] : settings.usageOrder, remoteSource ? [] : settings.usageHidden, settings.usageSort, settings.usageGlance, now)
     : { groups: [], accounts: [] };
   const showGroups = groups.some((group) => group.accounts.length > 1);
-  const drawn = settings.showUsage && shown.length > 0;
+  const sourceId = settings.usageSource === LOCAL_MACHINE ? "" : settings.usageSource;
+  const remotes = machines.filter((m) => m.id !== LOCAL_MACHINE);
+  const localName = machines.find((m) => m.id === LOCAL_MACHINE)?.name || t("This PC");
+  const selectable = remotes.length > 0 || sourceId !== "";
+  const sources = [
+    { id: "", label: localName },
+    ...remotes.map((m) => ({ id: m.id, label: m.name + (m.state === "connected" ? "" : " · " + t("Offline")) })),
+  ];
+  const selected = sources.find((source) => source.id === sourceId);
+  const sourceName = selected?.label ?? `${sourceId} · ${t("Offline")}`;
+  if (!selected) sources.push({ id: sourceId, label: sourceName });
+  const SourceIcon = sourceId ? Server : Monitor;
+  const drawn = settings.showUsage && (shown.length > 0 || selectable);
   usePhoneSheetBack(() => setOpen(false), open && drawn);
   const rootRef = useRef<HTMLDivElement>(null);
   const stripRef = useRef<HTMLButtonElement>(null);
@@ -289,6 +304,7 @@ export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a si
           aria-label={`${t("Subscription usage")}: ${summary}`}
           title={summary}
         >
+          {!shown.length && <span className="text-xs">{t("Subscription usage")}</span>}
           {chips.map((usage) => <Chip key={usage.key} usage={usage} count={count} glance={settings.usageGlance} now={now} />)}
           {folded > 0 && <span className="usage-more mb-[var(--space-half)] font-mono text-2xs tabular-nums leading-none text-text-dim whitespace-nowrap">+{folded}</span>}
         </UiPopoverTrigger>
@@ -300,10 +316,30 @@ export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a si
           aria-label={t("Subscription usage")}
           initialFocus={false}
           finalFocus={stripRef}
-          className="usage-popover flex flex-col gap-2 w-[min(calc(var(--sidebar-w)-var(--space-6)),calc(100vw-var(--space-6)))] max-h-[min(calc(var(--app-height,100dvh)-160px),var(--available-height))] overflow-y-auto overscroll-contain pt-2 px-3 pb-3 [background:var(--bg-panel)]"
+          className="usage-popover flex flex-col gap-2 w-[min(416px,calc(100vw-24px))] [scrollbar-width:thin] [&::-webkit-scrollbar]:w-[5px] [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-border-strong max-h-[min(calc(var(--app-height,100dvh)-160px),var(--available-height))] overflow-y-auto overscroll-contain pt-2 px-3 pb-3 [background:var(--bg-panel)]"
         >
-          <header className="usage-popover-head flex items-center justify-between text-text-dim text-2xs font-semibold tracking-[var(--tracking-caps)] uppercase">
+          <header className="usage-popover-head flex gap-2 items-center justify-between text-text-dim text-2xs font-semibold tracking-[var(--tracking-caps)] uppercase">
             <span>{t("Subscription usage")}</span>
+            {selectable && <UiMenu>
+              <UiMenuTrigger disabled={watching} aria-label={t("Read usage from") + " · " + sourceName} title={sourceName}
+                className="usage-source-trigger flex items-center gap-2 min-w-0 flex-1 max-w-[60%] px-2.5 py-1.5 min-h-8 rounded-lg border border-border bg-bg text-sm font-medium text-text tracking-normal normal-case cursor-pointer hover:bg-hover data-[popup-open]:bg-hover focus-visible:outline-2 focus-visible:outline-offset-1 disabled:opacity-60 [@media(pointer:coarse)]:min-h-10">
+                <SourceIcon size={15} aria-hidden="true" className="shrink-0 text-text-dim" />
+                <span className="truncate flex-1 text-left">{sourceName}</span>
+                <ChevronDown size={14} aria-hidden="true" className="shrink-0 text-text-dim" />
+              </UiMenuTrigger>
+              <UiMenuContent overModal side="bottom" align="start" sideOffset={4} aria-label={t("Read usage from")}
+                className="w-[max(180px,var(--anchor-width))] max-w-[calc(100vw-24px)] [scrollbar-width:thin]">
+                <UiMenuRadioGroup value={sourceId} onValueChange={(id) => update({ usageSource: id })}>
+                  {sources.map(({ id, label }) => (
+                    <UiMenuRadioItem closeOnClick key={id} value={id} className="w-full aria-checked:bg-hover [@media(pointer:coarse)]:min-h-11">
+                      {id ? <Server aria-hidden="true" /> : <Monitor aria-hidden="true" />}
+                      <span className="flex-1 truncate" title={label}>{label}</span>
+                      {sourceId === id && <Check aria-hidden="true" />}
+                    </UiMenuRadioItem>
+                  ))}
+                </UiMenuRadioGroup>
+              </UiMenuContent>
+            </UiMenu>}
             {/* busy, not disabled: a disabled button drops focus, and Escape with it */}
             <button type="button" className="icon-button" aria-label={t("Refresh")} title={t("Refresh")} aria-busy={loading} onClick={() => { if (!loading) refresh(); }}>
               <RefreshCw aria-hidden="true" className={loading ? "is-spinning animate-[boot-spin_0.8s_steps(8)_infinite] motion-reduce:animate-none" : undefined} />
