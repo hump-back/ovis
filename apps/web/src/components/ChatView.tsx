@@ -1,3 +1,4 @@
+import { useHermesToolActivity } from "../lib/hermesToolActivity.ts";
 import { layoutScroll } from "../lib/layoutScroll.ts";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -230,12 +231,18 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
   // Native Grok/Agy events can arrive while Herdr still reports ready/done. This is display
   // feedback only: sending, queuing and stopping retain the server's input authority.
   const [answerWait, setAnswerWait] = useState<{ pane: string; page: ConversationTurn[] } | null>(null);
+  const [prompt, setPrompt] = useState<InteractivePrompt | null>(null);
   const pageEnd = state.turns.at(-1);
+  const hermesTool = useHermesToolActivity(machineId, paneId,
+    agent === "hermes" && connected && !ended && !backgroundWait && !agentSessionLastSeen && !prompt
+      && (agentStatus === "idle" || agentStatus === "done" || agentStatus === "unknown")
+      && state.source === "conversation" && state.conversationSource === "hermes-transcript" && state.activity === undefined
+      ? pageEnd : undefined);
   const awaitingAnswer = answerWait !== null && answerWait.pane === paneId && (agentStatus === "idle" || agentStatus === "done")
     && (answerWait.page === state.turns || (pageEnd?.role === "assistant" && !endedOnAnswer(pageEnd)));
   // A settled turn can leave a background tool in the transcript without a final answer (Antigravity).
   const settledBackgroundWait = backgroundWait && paneStatus({ agent_status: agentStatus, background_wait: true }) === "waiting" && state.activity !== "thinking";
-  const shownStatus = settledBackgroundWait ? "idle" : awaitingAnswer ? "working" : agentStatus;
+  const shownStatus = settledBackgroundWait ? "idle" : awaitingAnswer || hermesTool ? "working" : agentStatus;
   const activity = settledBackgroundWait ? "idle" : state.activity ?? (shownStatus === "working" ? "working" : "idle");
   const workStatus = state.activity !== undefined && agentStatus !== "blocked" ? activity === "idle" ? "idle" : "working" : shownStatus;
   const workStatusRef = useRef<AgentStatus | undefined>(workStatus);
@@ -267,7 +274,6 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
   }, [machineId, paneId, finishEpoch, finishId]);
   const [readPresentation, setReadPresentation] = useState<string>();
   const [endPresentation, setEndPresentation] = useState<{ state: ChatState; key: string | undefined } | null>(null);
-  const [prompt, setPrompt] = useState<InteractivePrompt | null>(null);
   const [answeredPrompt, setAnsweredPrompt] = useState<string | null>(null);
   const sessionRef = useRef(agentSession);
   sessionRef.current = agentSession;

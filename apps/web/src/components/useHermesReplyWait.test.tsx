@@ -57,3 +57,32 @@ test("switching pane scope clears the old wait and never reopens it", async () =
     expect(await draw([send])).toBe("clear");
   } finally { await page.close(); }
 });
+
+import { hasHermesTool, hermesToolDeadline, useHermesToolActivity, useHermesToolPanes } from "../lib/hermesToolActivity.ts";
+
+test("Hermes tool progress bridges a missing status edge and clears on answer, expiry or unmount", async () => {
+  const page = openPage();
+  const now = Date.now();
+  const tool: ConversationTurn = { role: "assistant", ts: new Date(now - 14_000).toISOString(),
+    parts: [{kind: "tool", name: "terminal", summary: "check", input: "", output: "ok"}] };
+  expect(hermesToolDeadline(tool, now)).toBe(now + 16_000);
+  expect(hermesToolDeadline(tool, now + 16_000)).toBe(0);
+  expect(hermesToolDeadline(tool, now - 15_000)).toBe(0);
+  expect(hermesToolDeadline(user, now)).toBe(0);
+  function Chat({ tail }: { tail: ConversationTurn }) {
+    return <p>{useHermesToolActivity("lab", "p", tail) ? "working" : "rest"}</p>;
+  }
+  function Badge() {
+    const panes = useHermesToolPanes();
+    return <div>{String(hasHermesTool(panes, "lab", "p"))}/{String(hasHermesTool(panes, "mac", "p"))}</div>;
+  }
+  try {
+    await page.render(<><Badge/><Chat tail={tool}/></>);
+    expect(page.container.textContent).toBe("true/falseworking");
+    await page.render(<><Badge/><Chat tail={reply}/></>);
+    expect(page.container.textContent).toBe("false/falserest");
+    await page.render(<><Badge/><Chat tail={tool}/></>);
+    await page.render(<><Badge/></>);
+    expect(page.container.textContent).toBe("false/false");
+  } finally { await page.close(); }
+});

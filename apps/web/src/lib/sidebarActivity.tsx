@@ -1,3 +1,4 @@
+import { hasHermesTool, useHermesToolPanes } from "./hermesToolActivity.ts";
 import { type ReactNode, createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { Machine } from "../../../../packages/protocol/machines.ts";
 import type { AgentStatus, HerdrPane } from "../../../../packages/protocol/protocol.ts";
@@ -366,12 +367,15 @@ export function useSidebarActivityState(machines: readonly Machine[], selectedMa
     if (!sameSeen(seenRef.current, next)) setSeen(next);
   }, [machines, selectedMachineId, presentedPaneId, panePresence, pageVisible]);
 
+  const hermesTools = useHermesToolPanes();
   const status = useMemo<SidebarActivity["status"]>(() => (machineId, pane) => {
     const epoch = epochsByMachine.get(machineId);
     const kept = seen.get(machineId);
     const shown = shownStatus(pane, epoch && kept?.epoch === epoch ? kept.record : null);
+    if (!pane.turn_failed && !pane.background_wait && (shown === "idle" || shown === "done" || shown === "unknown")
+      && hasHermesTool(hermesTools, machineId, pane.pane_id)) return "working";
     return shown === "idle" && hold.held.get(machineId)?.has(pane.pane_id) ? "working" : shown;
-  }, [epochsByMachine, seen, hold.held]);
+  }, [epochsByMachine, seen, hold.held, hermesTools]);
   return useMemo<SidebarActivity>(() => ({
     seqs: (machineId) => hold.seqs.get(machineId) ?? NO_SEQS, status,
     changedAt: (machineId, pane) => {
