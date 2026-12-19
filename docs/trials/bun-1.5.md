@@ -26,7 +26,7 @@ The test results below were taken on the branch before it was rebuilt on that ma
 
 | Test | What 1.5.0 does |
 |---|---|
-| `apps/host/services/files/file-view.test.ts` "answers 200, HEAD and closed, open and suffix ranges with exact bytes" | Linux fast path. A 206 whose body is `Bun.file("/proc/self/fd/N").slice(...)` comes with no `content-length` (null, 10 expected), and descriptor 12 is still open when the test checks they are all closed. |
+| `apps/host/services/files/file-view.test.ts` "answers 200, HEAD and closed, open and suffix ranges with exact bytes" | **Fixed on this branch.** Bun 1.5 sends a streamed response's header block before the first chunk (oven-sh/bun#46528, the fix of #48449), so it sends every stream body chunked and drops the `content-length` we set. 1.4 kept it for a body that came in one chunk. Page media (`pageMediaResponse`) streamed even a 2-byte range, the first thing a browser asks for before it plays a video. `pageMediaReply` now reads a range of one chunk (256 KiB or less) first and sends it with its length, as the file viewer's file task already did; longer ranges stream chunked as on 1.4. The descriptor "left open" was the test stopping at that assertion before it read the body, not a leak. Passes on 1.4 and 1.5.0 (file-view 83, file-routes 10, page-media contract 6). |
 | `packages/protocol/terminal-zstd.test.ts` "decodes each frame ... refers back across frames" | Decoding is byte for byte. The Rust zstd compresses this stream about 1% worse: 163,584 bytes against the 161,867 bound (8x). |
 
 ### Test runner behaviour (bun:test changes)

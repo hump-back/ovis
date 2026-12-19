@@ -5,7 +5,7 @@ import { delimiter, join, win32 } from "node:path";
 
 import * as fileView from "./file-view.ts";
 import { crossSiteFileRead, fileInfo, fileResponse, locateFile, locateFileInFolder, pageMediaSource, resolveFilePath } from "./file-view.ts";
-import { forgetPageMedia, PAGE_MEDIA_LIFETIME_MS, PAGE_MEDIA_PER_RENDER, pageFileHooks, pageMediaResponse, STREAM_CHUNK_BYTES, watchPageMedia } from "./file-page.ts";
+import { forgetPageMedia, PAGE_MEDIA_LIFETIME_MS, PAGE_MEDIA_PER_RENDER, pageFileHooks, pageMediaReply, pageMediaResponse, STREAM_CHUNK_BYTES, watchPageMedia } from "./file-page.ts";
 import { setFilePoolOptions } from "../../platform/file-pool.ts";
 import { runFileTask } from "./file-tasks.ts";
 import { clearFileCache, filesNamed } from "./files.ts";
@@ -981,8 +981,9 @@ describe("page files read through the descriptor that was validated", () => {
       for (let index = 0; index < BIG; index += 1) bytes[index] = index % 251;
       writeFileSync(join(sub, "clip.mp4"), bytes);
       const [token] = drawn(await render(page, owner("phone"))).tokens;
-      const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (request) => {
-        const response = pageMediaResponse(token!, null, request);
+      const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (request) => {
+        // as the route sends it (handleFileRequest)
+        const response = await pageMediaReply(token!, null, request);
         if (response === null) return new Response(null, { status: 404 });
         if (cancelled === undefined || response.body === null) return response;
         const inner = response.body.getReader();
@@ -1010,7 +1011,7 @@ describe("page files read through the descriptor that was validated", () => {
       try {
         const full = await fetch(url);
         expect(full.status).toBe(200);
-        // Bun sends a body of more than one chunk as chunked, whatever length it was given; HEAD and a one-chunk range keep it
+        // Bun sends a stream body chunked, whatever length it was given: HEAD and a range of one chunk, read first (pageMediaReply), keep it
         expect(full.headers.get("accept-ranges")).toBe("bytes");
         expect(full.headers.get("content-type")).toBe("video/mp4");
         expect(full.headers.get("content-security-policy")).toBe("sandbox; default-src 'none'");

@@ -142,6 +142,27 @@ export function pageMediaResponse(token: string, client: string | null, request:
 }
 
 /**
+ * `pageMediaResponse` as the route sends it. Bun sends a stream body chunked, whatever
+ * content-length it was given; up to 1.4 it kept the length of a body that came in one chunk, but
+ * 1.5 sends the header block before the first chunk is read. So a range of one chunk
+ * (`STREAM_CHUNK_BYTES` or less), such as the two bytes a browser asks for before it plays a
+ * video, is read here and sent with its length, as the file viewer's (`fileTask` "open") is; one
+ * whose read fails is answered like an address that never existed. A longer one streams.
+ */
+export async function pageMediaReply(token: string, client: string | null, request: Request | null = null, now = Date.now()): Promise<Response | null> {
+  const response = pageMediaResponse(token, client, request, now);
+  if (response === null || response.body === null) return response;
+  if (!(Number(response.headers.get("content-length")) <= STREAM_CHUNK_BYTES)) return response;
+  let bytes: ArrayBuffer;
+  try {
+    bytes = await response.arrayBuffer();
+  } catch {
+    return null;
+  }
+  return new Response(bytes, { status: response.status, headers: response.headers });
+}
+
+/**
  * The one range a `Range` header asks for, inclusive, within `size` bytes (RFC 9110 section 14):
  * null for the whole file, which is the answer to no header, to one that comes with `If-Range`
  * (this answer names no validator it could match), and to one this server does not serve (another

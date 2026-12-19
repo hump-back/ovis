@@ -12,7 +12,7 @@ import { claudePaneSession } from "../agents/claude/transcript-claude.ts";
 import { MAX_TEXT_SAVE_BODY_BYTES, readCappedText, saveEditableText, TextEditRefused, type TextTaskResult } from "../services/files/file-edit.ts";
 import { fileTask } from "../platform/file-pool.ts";
 import { crossSiteFileRead, type FileSafetyScope, PAGE_MEDIA_PATH, pageMediaSource, serveVerifiedRoute } from "../services/files/file-view.ts";
-import { pageMediaResponse, watchPageMedia } from "../services/files/file-page.ts";
+import { pageMediaReply, watchPageMedia } from "../services/files/file-page.ts";
 import { paneGet } from "../herdr/client.ts";
 import { badRequest, isJsonObject, jsonResponse, setRequestRoute } from "../platform/http.ts";
 import { errorResponse } from "../herdr/worded-errors.ts";
@@ -60,7 +60,7 @@ export async function handleFileRequest(request: Request, url: URL, pathname: st
   if (pathname.startsWith(PAGE_MEDIA_PATH)) {
     setRequestRoute("/api/fs/page-media/:media_id");
     if (request.method !== "GET" && request.method !== "HEAD") return badRequest("method_not_allowed", "use GET");
-    const media = pageMediaResponse(pathname.slice(PAGE_MEDIA_PATH.length), client, request);
+    const media = await pageMediaReply(pathname.slice(PAGE_MEDIA_PATH.length), client, request);
     return media ?? jsonResponse({ error: { code: "not_found", message: "no such page media" } }, 404);
   }
   return null;
