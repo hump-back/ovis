@@ -16,6 +16,7 @@ import { bindFile, ConversationReadPending, ConversationUnavailable, openBound, 
 import { isContextClear } from "../agents/common/transcript-records.ts";
 import { omoAnswerEntry, type OmoAskState, omoAskUpdates } from "../agents/common/omo-ask.ts";
 import type { TranscriptEntry } from "../agents/claude/claude-transcript.ts";
+import { followQwenRewind } from "../agents/qwen/qwen.ts";
 import { claudeForks, followClaudeBranch } from "./transcript-turns.ts";
 import { transcriptRevisions, uncheckedGrowths, clearScans, remember } from "./transcript-state.ts";
 
@@ -591,7 +592,7 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
   const previousScanned = previous?.scanned;
   let scan = fresh ? undefined : previous;
   if (!scan || scan.id !== stream.id || scan.source !== source || scan.scanned > stream.length || (yield* bytesBeforeSteps(stream, scan.scanned)) !== scan.tail) {
-    scan = { id: stream.id, source, scanned: 0, floor: 0, tail: "", settings: {}, ...(source === "claude-transcript" ? { branch: { last: null, ends: new Map(), answers: [], forks: [] }, claude: { model: [], effort: [] }, pictures: noPictures(0, stream) } : {}), ...(source === "kimi-transcript" ? { undo: { anchors: [], undone: [] } } : {}), ...(source === "omo-transcript" ? { omoAsks: { open: new Map<string, OmoAskState>(), events: [] } } : {}) };
+    scan = { id: stream.id, source, scanned: 0, floor: 0, tail: "", settings: {}, ...(source === "claude-transcript" ? { branch: { last: null, ends: new Map(), answers: [], forks: [] }, claude: { model: [], effort: [] }, pictures: noPictures(0, stream) } : {}), ...(source === "kimi-transcript" ? { undo: { anchors: [], undone: [] } } : {}), ...(source === "qwen-transcript" ? { qwenRewinds: { ends: new Map(), hidden: [], models: [] } } : {}), ...(source === "omo-transcript" ? { omoAsks: { open: new Map<string, OmoAskState>(), events: [] } } : {}) };
   } else if (apart) scan = structuredClone(scan);
   const branch = scan.branch;
   let position = scan.scanned;
@@ -651,6 +652,7 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
           if (entry !== undefined && scan.pictures) notePicture(scan.pictures, branch.ends, known, entry, line, base + offset, base + newline);
         }
       }
+      if (!skipping && scan.qwenRewinds) followQwenRewind(scan.qwenRewinds, line, base + offset, base + newline + 1);
       if (!skipping && scan.undo) followKimiUndo(scan.undo, line, base + offset, base + newline + 1);
       if (!skipping && scan.omoAsks) {
         const mayOpen = line.includes("ask_user_question") || line.includes("request_user_input") || line.includes("ask-user:");
@@ -716,7 +718,7 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
     followKimiUndo(final, carry, stream.length - carry.length, stream.length);
     undone = final.undone;
   }
-  const forks = branch ? claudeForks(branch) : undone;
+  const forks = branch ? claudeForks(branch) : scan.qwenRewinds?.hidden ?? undone;
   const hidden = forks.filter(([, end]) => end > stream.floor);
   if (hidden.length > 0) {
     stream.hidden = hidden;

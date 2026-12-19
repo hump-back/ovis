@@ -176,6 +176,7 @@ const drivers = {
   kiro: { prompt: ownDialogs("kiro", recordedApproval("kiro")), page: pageReaders.kiro },
   "prime-agent": { models: cliProbe("prime-agent"), stream: streamReaders.pi },
   kimi: { stream: streamReaders.kimi },
+  qwen: { stream: streamReaders.qwen },
   gemini: { launch: { shell: true, windows: true, process: isGeminiProcess }, stream: streamReaders.gemini },
   muse: { stream: streamReaders.muse },
 } satisfies Registry;

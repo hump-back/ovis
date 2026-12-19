@@ -212,6 +212,7 @@ The chat view reads the agent's own session files wherever it knows where they a
 | **Devin CLI** | Native session when herdr or the live process names it (`devin --resume <id>`); otherwise terminal text | — use Terminal |
 | **Grok** | Native update log on Linux and macOS; Windows uses Terminal | — use Terminal |
 | **Hermes** | Native SQLite session store | — use Terminal |
+| **Qwen Code** | **Linux.** Saved prompts, replies, tool calls, results, file edits and the last recorded model when the pane matches its Qwen session file. Otherwise, terminal text | — use Terminal |
 | **Muse Code** | **Linux untested with real Muse.** Native session log on macOS and Linux; Windows uses Terminal | — use Terminal |
 | **Antigravity (agy)** | **Experimental; macOS untested.** Native ledger; Windows uses terminal text | — use Terminal |
 | **Letta Code** | **Experimental; Linux and macOS.** Read-only native transcript, once herdr's Letta integration is installed (`herdr integration install letta`). See [Letta Code](#letta-code) below | ✓ the `/model` list and the reasoning level it then shows |

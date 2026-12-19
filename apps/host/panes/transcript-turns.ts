@@ -5,6 +5,7 @@ import { claudeImages, isClaudeStopEntry, isCommandEntry, senpiPrompt, withoutPi
 import { copilotPromptOpens, copilotRootRecord } from "../agents/copilot/copilot.ts";
 import { musePrompt } from "../agents/muse/muse.ts";
 import { lettaPrompt } from "../agents/letta/letta.ts";
+import { qwenPrompt } from "../agents/qwen/qwen.ts";
 import { kimiPrompt } from "../agents/kimi/kimi.ts";
 import { cleanGeminiPrompt } from "../agents/gemini/transcript.ts";
 
@@ -95,6 +96,7 @@ const TURN_MARK: Record<StreamSource, Buffer> = {
   "omo-transcript": Buffer.from('"user"'),
   "gjc-transcript": Buffer.from('"user"'),
   "gemini-transcript": Buffer.from('"type":"user"'),
+  "qwen-transcript": Buffer.from('"user"'),
   "pi-transcript": Buffer.from('"user"'),
   "cmd-transcript": Buffer.from('"user"'),
 };
@@ -116,6 +118,7 @@ export function opensTurn(source: StreamSource, line: string, blobs: string | nu
   if (source === "muse-transcript") return musePrompt(entry as Record<string, unknown>) !== null;
   if (source === "letta-transcript") return lettaPrompt(entry as Record<string, unknown>) !== null;
   if (source === "kimi-transcript") return kimiPrompt(entry) !== null;
+  if (source === "qwen-transcript") return qwenPrompt(entry) !== null;
   if (source === "gemini-transcript") {
     const raw = entry as { type?: unknown; content?: unknown; displayContent?: unknown };
     if (raw.type !== "user") return false;

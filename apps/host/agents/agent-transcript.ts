@@ -12,6 +12,7 @@ import { devinConversation } from "./devin/devin.ts";
 import { dshConversation, type DshTranscript } from "./dsh/dsh.ts";
 import { parseGrokTranscript, GrokUnavailable } from "./grok/grok.ts";
 import { hermesConversationPage } from "./hermes/hermes.ts";
+import { parseQwenTranscript } from "./qwen/qwen.ts";
 import { parseKimiTranscript } from "./kimi/kimi.ts";
 import { kiroConversation, type KiroTranscript } from "./kiro/kiro.ts";
 import { LettaUnavailable, parseLettaTranscript } from "./letta/letta.ts";
@@ -69,6 +70,7 @@ export const streamReaders = {
   agy: { parse: (text, { path }) => parseAgyTranscript(text, path) },
   gemini: { parse: (text, { path }) => parseGeminiTranscript(text, path) },
   kimi: { parse: text => parseKimiTranscript(text) },
+  qwen: { parse: text => parseQwenTranscript(text) },
   grok: { parse(text, { path }) {
     try { return parseGrokTranscript(text, path); } catch (error) {
       if (error instanceof GrokUnavailable) throw new ConversationUnavailable("transcript_missing");
