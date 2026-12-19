@@ -2,6 +2,7 @@
 set -euo pipefail
 export HERDR_TEST_MODE=unit
 tests=(
+  apps/host/agents/dsh/dsh.test.ts
   scripts/changelog-fold.test.ts
   apps/host/core/{agent-input-send,hermes-input,pending-agent-only}.test.ts
   apps/host/routes/pane-routes.test.ts

@@ -3,6 +3,8 @@
 set -euo pipefail
 stack=.github/patch-stack
 python3 -B "$stack/hermes/test_bridge.py"
+bash -n "$stack/dsh/herdr-dsh"
+python3 -B "$stack/dsh/test_install.py"
 upstream=ovis-sh/ovis
 git fetch --quiet --no-tags --depth=1 "https://github.com/$upstream.git" refs/heads/main
 base=$(git rev-parse 'FETCH_HEAD^{commit}')
@@ -19,7 +21,7 @@ git read-tree --prefix=.github/workflows/ HEAD:.github/workflows
 local_phase=false
 seen=" "
 while read -r id pin; do
-  [[ $id =~ ^([0-9]+|usage-source|hermes-tool|usage-labels)$ ]] || exit 1
+  [[ $id =~ ^([0-9]+|usage-source|hermes-tool|usage-labels|dsh-host)$ ]] || exit 1
   [[ $seen != *" $id "* ]] || { echo "::error::Repeated patch $id"; exit 1; }
   seen+="$id "
   if [[ $id =~ ^[0-9]+$ ]]; then

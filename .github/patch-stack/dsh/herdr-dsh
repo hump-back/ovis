@@ -1,0 +1,18 @@
+#!/bin/bash
+# Herdr's self-reported agent protocol for one foreground headless invocation.
+# Fail open to the original executable outside Herdr or for a nested job.
+set -u
+if [[ ${HERDR_ENV:-} != 1 || -z ${HERDR_PANE_ID:-} ]]; then exec "$@"; fi
+pane=$HERDR_PANE_ID
+own_job() {
+  /usr/bin/timeout 2 herdr pane process-info --pane "$pane" 2>/dev/null |
+    /usr/bin/jq -e --argjson pid "$$" --argjson parent "$PPID" '
+      .result.process_info | .shell_pid == $parent and
+      any(.foreground_processes[]?; .pid == $pid)' >/dev/null 2>&1
+}
+report() {
+  /usr/bin/timeout 2 herdr pane report-agent "$pane" --source ovis:dsh --agent dsh --state "$1" </dev/null >/dev/null 2>&1
+}
+if ! own_job || ! report working; then exec "$@"; fi
+trap 'own_job && report idle || :' EXIT
+"$@"

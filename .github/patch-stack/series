@@ -10,3 +10,4 @@
 hermes-tool local
 usage-source local
 usage-labels local
+dsh-host local
