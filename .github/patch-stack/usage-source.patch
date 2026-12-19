@@ -56,7 +56,7 @@ index a7f6662d32b0cb86a357d785ed8aab4f1b89e18a..d17243fe01ae13cf43b871a688a73673
      expect(session!.classList.contains("is-over")).toBe(true);
      expect(session!.querySelector(".usage-row-value")?.textContent).toBe("—");
 diff --git a/apps/web/src/components/UsageMeters.tsx b/apps/web/src/components/UsageMeters.tsx
-index db703fa0667e2bf61d5ce8b6a62c583072b2f1de..3b8becb6c578973a656ddfbfabe4dd27280e5bef 100644
+index db703fa0667e2bf61d5ce8b6a62c583072b2f1de..7e79d4f42dc0413e5d39e2822bb39535a68f90d3 100644
 --- a/apps/web/src/components/UsageMeters.tsx
 +++ b/apps/web/src/components/UsageMeters.tsx
 @@ -34,6 +34,7 @@ function shownPercent(window: UsageWindow | null, count: UsageCount, now: number
@@ -67,14 +67,6 @@ index db703fa0667e2bf61d5ce8b6a62c583072b2f1de..3b8becb6c578973a656ddfbfabe4dd27
    return usage.problem === "expired" ? offered ? t("Sign-in expired.") : t("Sign-in expired. Open {name} to renew it.", { name })
      : usage.problem === "rate_limited" ? t("{name} asked to slow down. These are the last numbers.", { name })
      : usage.problem === "failed" ? failureText(t, usage, name)
-@@ -53,6 +54,7 @@ function failureText(t: Translate, usage: ProviderUsage, name: string): string {
- }
- 
- function isError(usage: ProviderUsage): boolean {
-+  if (usage.id === "claude" && usage.problem === "expired" && !isHubAccount(usage)) return t("Claude usage access needs renewal. Check Claude CLI on this device.");
-   return usage.problem === "expired" || usage.problem === "failed";
- }
- 
 diff --git a/apps/web/src/lib/i18n/setup.ja.ts b/apps/web/src/lib/i18n/setup.ja.ts
 index e42e01e23a10653e04726c422536b33ab08cc08e..0678b78fff3bcafce81279b3d8182f2aed1f7d3f 100644
 --- a/apps/web/src/lib/i18n/setup.ja.ts
