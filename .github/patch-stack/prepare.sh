@@ -15,7 +15,7 @@ git read-tree "$base"
 git ls-files -z -- .github/workflows | git update-index -z --force-remove --stdin
 git read-tree --prefix=.github/workflows/ HEAD:.github/workflows
 while read -r id pin; do
-  [[ $id =~ ^([0-9]+|hermes-wait|usage-source)$ ]] || exit 1
+  [[ $id =~ ^([0-9]+|hermes-wait|usage-source|hermes-tool)$ ]] || exit 1
   patch="$stack/$id.patch"
   test -s "$patch"
   if [[ $pin != local ]]; then

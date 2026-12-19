@@ -12,6 +12,7 @@ tests=(
 for file in "${tests[@]}"; do test -s "$file" || { echo "Missing regression suite $file"; exit 1; }; done
 bun test "${tests[@]}"
 bun test apps/host/services/usage/usage.test.ts apps/web/src/lib/usage.hook.test.ts apps/web/src/components/SettingsAgentTopics.usage.test.tsx
+bun test apps/web/src/lib/sidebarActivity.hook.test.ts
 bun run typecheck
 bun run build
 test -s dist/index.html
