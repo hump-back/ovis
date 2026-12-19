@@ -1,0 +1,8 @@
+[Unit]
+Description=Restore the verified Herdr Hermes status extension
+ConditionPathExists=%h/.hermes/plugins/herdr-agent-state/__init__.py
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB %h/.local/share/ovis-patched/hermes-status/install.py
+NoNewPrivileges=yes

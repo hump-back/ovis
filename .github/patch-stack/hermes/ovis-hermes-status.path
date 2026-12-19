@@ -1,0 +1,8 @@
+[Unit]
+Description=Check the Hermes status extension after integration updates
+
+[Path]
+PathChanged=%h/.hermes/plugins/herdr-agent-state/__init__.py
+
+[Install]
+WantedBy=default.target

@@ -2,6 +2,7 @@
 # Run from the fork's main checkout. Build the Git tree without executing candidate code.
 set -euo pipefail
 stack=.github/patch-stack
+python3 -B "$stack/hermes/test_bridge.py"
 upstream=ovis-sh/ovis
 git fetch --quiet --no-tags --depth=1 "https://github.com/$upstream.git" refs/heads/main
 base=$(git rev-parse 'FETCH_HEAD^{commit}')

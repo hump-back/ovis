@@ -19,3 +19,21 @@ Optional host-only tier overrides live in `$OVIS_STATE_DIR/antigravity-plans.jso
 (default `~/.config/ovis`, file mode 0600). Map lowercase emails to confirmed tiers,
 for example `{"user@example.com":"pro"}`. Update manually on subscription changes.
 Keep real account data out of the repository.
+
+### Hermes CLI status on Linux
+
+The separate host plugin is maintained in `hermes/` on the fork's main branch.
+It mirrors Hermes CLI program status (OSC 7501) to the title markers recognized by Herdr 0.9.5.
+It preserves the original sequence and session reporting. It never forwards prompt text into titles.
+The CLI must load the plugin with display.program_status enabled in a Herdr terminal.
+Already running CLIs keep their loaded version until they are closed normally.
+
+Run `python3 -B test_bridge.py` from this folder's hermes subdirectory before staging a change.
+The daily verification runs the same checks. The verified Ovis web tree does not include host plugins.
+For a host install, save the unmodified integration outside the plugins directory, put bridge.py
+and install.py in ~/.local/share/ovis-patched/hermes-status, and install the supplied user units
+in ~/.config/systemd/user. Run install.py and verify with --check. Enable the path unit to
+restore the extension after a stock integration reinstall. It only recognizes the tested v5 hash.
+On an unknown file, inspect the user service log and retest with the new integration before repinning.
+Do not restart existing agents. To roll back, disable and stop the path unit before restoring
+the original file. Code changes from the fork require verification on the target before rollout.
