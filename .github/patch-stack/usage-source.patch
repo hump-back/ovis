@@ -216,8 +216,30 @@ index d58a761..b4bc1b0 100644
              <SettingsSelect id="settings-usage-source" value={settings.usageSource} disabled={watching} onChange={(event) => update({ usageSource: event.target.value })}>
                <option value="">{t("This PC")}</option>
                {remoteMachines.map((machine) => (
+diff --git a/apps/web/src/components/SettingsAgentTopics.usage.test.tsx b/apps/web/src/components/SettingsAgentTopics.usage.test.tsx
+index a7f6662..d17243f 100644
+--- a/apps/web/src/components/SettingsAgentTopics.usage.test.tsx
++++ b/apps/web/src/components/SettingsAgentTopics.usage.test.tsx
+@@ -10,7 +10,7 @@ import { UsagePage } from "./SettingsAgentTopics.tsx";
+ 
+ const HOUR = 3600_000;
+ 
+-test("Settings → Usage says an account's sign-in expired, and dashes a limit that started over since it was read", async () => {
++test("Settings → Usage reports a Claude usage access problem, and dashes a limit that started over since it was read", async () => {
+   const now = Date.now();
+   const expired: ProviderUsage = {
+     id: "claude", key: "claude:a", account: "me@example.com", plan: "max", problem: "expired", checked_at: new Date(now - 30 * HOUR).toISOString(),
+@@ -38,7 +38,7 @@ test("Settings → Usage says an account's sign-in expired, and dashes a limit t
+     await page.render(<SettingsProvider><UsagePage watching={false} /></SettingsProvider>);
+     await act(async () => { await answer; });
+     const account = page.one(".usage-settings-account");
+-    expect(account.querySelector(".usage-note.is-problem")?.textContent).toBe("Sign-in expired. Open Claude to renew it.");
++    expect(account.querySelector(".usage-note.is-problem")?.textContent).toBe("Claude usage access needs renewal. Check Claude CLI on this device.");
+     const [session, opus] = [...account.querySelectorAll<HTMLElement>(".usage-row")];
+     expect(session!.classList.contains("is-over")).toBe(true);
+     expect(session!.querySelector(".usage-row-value")?.textContent).toBe("—");
 diff --git a/apps/web/src/components/UsageMeters.tsx b/apps/web/src/components/UsageMeters.tsx
-index b8d1e96..5164d6f 100644
+index b8d1e96..4d32196 100644
 --- a/apps/web/src/components/UsageMeters.tsx
 +++ b/apps/web/src/components/UsageMeters.tsx
 @@ -6,7 +6,7 @@ import { useT, type Translate } from "../lib/i18n.ts";
@@ -229,7 +251,15 @@ index b8d1e96..5164d6f 100644
  import { AgentMark } from "./AgentMark.tsx";
  import { UiPopover, UiPopoverContent, UiPopoverTrigger } from "./ui/Popover.tsx";
  import { UsageSignInAgain } from "./UsageLocalLogin.tsx";
-@@ -214,6 +214,7 @@ function Provider({ usage, now, count, onLocalLogin, onFollow, watching, remoteO
+@@ -32,6 +32,7 @@ function shownPercent(window: UsageWindow | null, count: UsageCount, now: number
+ function problemText(t: Translate, usage: ProviderUsage, offered: boolean): string | null {
+   const name = PROVIDER_NAME[usage.id];
+   if (usage.recorded && (usage.problem === "failed" || usage.problem === "rate_limited")) return null;
++  if (usage.id === "claude" && usage.problem === "expired" && !isHubAccount(usage)) return t("Claude usage access needs renewal. Check Claude CLI on this device.");
+   return usage.problem === "expired" ? offered ? t("Sign-in expired.") : t("Sign-in expired. Open {name} to renew it.", { name })
+     : usage.problem === "rate_limited" ? t("{name} asked to slow down. These are the last numbers.", { name })
+     : usage.problem === "failed" ? failureText(t, usage, name)
+@@ -214,6 +215,7 @@ function Provider({ usage, now, count, onLocalLogin, onFollow, watching, remoteO
  export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a sign-in tab; a watching device has none */ readonly onLocalLogin?: ((paneId: string) => void) | undefined; readonly watching?: boolean | undefined }) {
    const t = useT();
    const { settings, update } = useSettings();
@@ -237,7 +267,7 @@ index b8d1e96..5164d6f 100644
    const { report, loading, refresh, sourceStatus } = useUsage(settings.showUsage, settings.usageSource);
    const remoteSource = sourceStatus?.kind === "remote";
    const sourceNote = sourceStatus ? usageSourceNote(sourceStatus) : null;
-@@ -224,7 +225,10 @@ export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a si
+@@ -224,7 +226,10 @@ export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a si
      ? visibleUsageAccounts(report.providers, remoteSource ? [] : settings.usageOrder, remoteSource ? [] : settings.usageHidden, settings.usageSort, settings.usageGlance, now)
      : { groups: [], accounts: [] };
    const showGroups = groups.some((group) => group.accounts.length > 1);
@@ -249,7 +279,7 @@ index b8d1e96..5164d6f 100644
    usePhoneSheetBack(() => setOpen(false), open && drawn);
    const rootRef = useRef<HTMLDivElement>(null);
    const stripRef = useRef<HTMLButtonElement>(null);
-@@ -289,6 +293,7 @@ export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a si
+@@ -289,6 +294,7 @@ export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a si
            aria-label={`${t("Subscription usage")}: ${summary}`}
            title={summary}
          >
@@ -257,7 +287,7 @@ index b8d1e96..5164d6f 100644
            {chips.map((usage) => <Chip key={usage.key} usage={usage} count={count} glance={settings.usageGlance} now={now} />)}
            {folded > 0 && <span className="usage-more mb-[var(--space-half)] font-mono text-2xs tabular-nums leading-none text-text-dim whitespace-nowrap">+{folded}</span>}
          </UiPopoverTrigger>
-@@ -309,6 +314,17 @@ export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a si
+@@ -309,6 +315,17 @@ export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a si
                <RefreshCw aria-hidden="true" className={loading ? "is-spinning animate-[boot-spin_0.8s_steps(8)_infinite] motion-reduce:animate-none" : undefined} />
              </button>
            </header>
@@ -309,10 +339,18 @@ index d2faca2..b17de5d 100644
 +  "Show another connected PC's plan limits here so every PC displays the same usage.": "仅显示所选 PC 上的账号用量。",
  };
 diff --git a/apps/web/src/lib/i18n/usage.ja.ts b/apps/web/src/lib/i18n/usage.ja.ts
-index 10c9b2b..bf70524 100644
+index 10c9b2b..3827e80 100644
 --- a/apps/web/src/lib/i18n/usage.ja.ts
 +++ b/apps/web/src/lib/i18n/usage.ja.ts
-@@ -108,8 +108,8 @@ export const USAGE_JA: Record<string, string> = {
+@@ -56,6 +56,7 @@ export const USAGE_JA: Record<string, string> = {
+   "{d}d {h}h": "{d}日 {h}時間",
+   "No limits reported": "上限の報告なし",
+   "Sign-in expired. Open {name} to renew it.": "サインインの有効期限が切れました。{name} を開いて更新してください。",
++  "Claude usage access needs renewal. Check Claude CLI on this device.": "Claude の使用量の読み取り権限を更新してください。対象の端末で Claude CLI を確認してください。",
+   "Sign-in expired.": "サインインの有効期限が切れました。",
+   "Sign in again to {name}": "{name} にもう一度サインイン",
+   "{name} asked to slow down. These are the last numbers.": "{name} からリクエストの制限を受けました。最後に取得した値です。",
+@@ -108,8 +109,8 @@ export const USAGE_JA: Record<string, string> = {
    "Reset since last read": "前回の読み取り後にリセット済み",
    "This PC's sign-in expired. Showing limits from the hub.": "この PC のログインは期限切れです。ハブから読み取った制限を表示しています。",
    "Reading from {pc}": "{pc} から読み取り中",
@@ -326,10 +364,18 @@ index 10c9b2b..bf70524 100644
 +  "Could not read usage from {pc}.": "{pc} の使用量を読み取れませんでした。",
  };
 diff --git a/apps/web/src/lib/i18n/usage.ko.ts b/apps/web/src/lib/i18n/usage.ko.ts
-index c04c1b4..967fe9f 100644
+index c04c1b4..36e6699 100644
 --- a/apps/web/src/lib/i18n/usage.ko.ts
 +++ b/apps/web/src/lib/i18n/usage.ko.ts
-@@ -108,8 +108,8 @@ export const USAGE_KO: Record<string, string> = {
+@@ -56,6 +56,7 @@ export const USAGE_KO: Record<string, string> = {
+   "{d}d {h}h": "{d}일 {h}시간",
+   "No limits reported": "보고된 한도 없음",
+   "Sign-in expired. Open {name} to renew it.": "로그인이 만료되었습니다. 갱신하려면 {name}에서 다시 로그인하세요.",
++  "Claude usage access needs renewal. Check Claude CLI on this device.": "Claude 사용량 조회 권한을 갱신해야 합니다. 해당 기기의 Claude CLI를 확인하세요.",
+   "Sign-in expired.": "로그인이 만료되었습니다.",
+   "Sign in again to {name}": "{name}에 다시 로그인",
+   "{name} asked to slow down. These are the last numbers.": "{name}에서 요청 속도 제한을 걸었습니다. 마지막으로 읽은 값입니다.",
+@@ -108,8 +109,8 @@ export const USAGE_KO: Record<string, string> = {
    "Reset since last read": "마지막 확인 뒤 초기화됨",
    "This PC's sign-in expired. Showing limits from the hub.": "이 PC의 로그인은 만료되었습니다. 허브에서 읽은 한도를 표시합니다.",
    "Reading from {pc}": "{pc}에서 읽는 중",
@@ -343,10 +389,18 @@ index c04c1b4..967fe9f 100644
 +  "Could not read usage from {pc}.": "{pc}의 사용량을 읽지 못했습니다.",
  };
 diff --git a/apps/web/src/lib/i18n/usage.zh.ts b/apps/web/src/lib/i18n/usage.zh.ts
-index 54e583d..94e7225 100644
+index 54e583d..d6b4cde 100644
 --- a/apps/web/src/lib/i18n/usage.zh.ts
 +++ b/apps/web/src/lib/i18n/usage.zh.ts
-@@ -108,8 +108,8 @@ export const USAGE_ZH: Record<string, string> = {
+@@ -56,6 +56,7 @@ export const USAGE_ZH: Record<string, string> = {
+   "{d}d {h}h": "{d} 天 {h} 小时",
+   "No limits reported": "未报告限额",
+   "Sign-in expired. Open {name} to renew it.": "登录已过期。请打开 {name} 续期。",
++  "Claude usage access needs renewal. Check Claude CLI on this device.": "需要更新 Claude 用量读取权限。请检查对应设备上的 Claude CLI。",
+   "Sign-in expired.": "登录已过期。",
+   "Sign in again to {name}": "重新登录 {name}",
+   "{name} asked to slow down. These are the last numbers.": "{name} 要求降低请求频率。显示的是上次读取的数值。",
+@@ -108,8 +109,8 @@ export const USAGE_ZH: Record<string, string> = {
    "Reset since last read": "上次读取后已重置",
    "This PC's sign-in expired. Showing limits from the hub.": "这台电脑的登录已过期。正在显示从中心读取的限额。",
    "Reading from {pc}": "正在从 {pc} 读取",
