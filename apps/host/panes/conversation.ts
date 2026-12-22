@@ -56,6 +56,7 @@ import { AGY_CATALOG_BYTES, agyDatabasePath, agyToolOutput } from "../agents/agy
 import { agyFreshSession, sameAgyStore } from "../agents/agy/agy-store.ts";
 import { agyShownStore } from "../agents/agy/agy-windows-reading.ts";
 import { museToolOutput } from "../agents/muse/muse.ts";
+import { qwenToolOutput } from "../agents/qwen/qwen.ts";
 import { geminiToolOutput } from "../agents/gemini/index.ts";
 import { kimiToolOutput } from "../agents/kimi/kimi.ts";
 import { windowsTableWatermark } from "../platform/windows-processes.ts";
@@ -77,7 +78,7 @@ import { userHome } from "../../../packages/protocol/user-home.ts";
 import { codexOutputText } from "../agents/codex/codex-transcript-parser.ts";
 import { writtenSessions, copilotBindings, PANE_READS_MAX, rememberPaneRead, rememberPaneSession, rememberClaudePreviewTarget, rememberCodexPreviewTarget, rememberPaneDevin, noteBinding, rebound, forgets, forgottenSince } from "./transcript-state.ts";
 import { withKnownClaudePane } from "../agents/claude/transcript-claude.ts";
-import { copilotHistoryIdentity, RevisionUnchecked, pageFile, readSettled, transcriptStream, readStream, windowStart, readAuthorized } from "./transcript-stream.ts";
+import { copilotHistoryIdentity, RevisionUnchecked, applyHistoryBoundary, pageFile, readSettled, transcriptStream, readStream, windowStart, readAuthorized } from "./transcript-stream.ts";
 import { copilotTranscriptPath, type ResolvedTranscript, type NativeTranscript, resolveTranscript, paneTranscript } from "./transcript-paths.ts";
 import { IMAGE_SEARCH_WINDOW, linesWithSteps, NOT_A_RECORD, UNREAD, recordShapeSteps, scanStringSteps } from "./transcript-images.ts";
 import { transcriptPage, agyTranscriptPage } from "./transcript-pages.ts";
@@ -401,6 +402,11 @@ async function readPaneConversation(paneId: string, codexHome?: string, page: Co
       }
       history = transcript.source === "copilot-transcript" ? copilotHistoryIdentity(transcript.path) : null;
       prefix = history !== null && transcript.source === "copilot-transcript" ? copilotPrefix(paneId, `${transcript.binding}\0${history}`, transcript.path) : null;
+      if (transcript.source === "qwen-transcript" && transcript.qwen) {
+        const opened = fstatSync(pageFile!.fd, { bigint: true });
+        if (opened.dev !== transcript.qwen.file.dev || opened.ino !== transcript.qwen.file.ino) throw new ConversationReadPending();
+        return transcriptPage("qwen-transcript", transcript.path, page);
+      }
       return transcriptPage(transcript.source, transcript.path, prefix === null ? page : copilotPage(page, prefix), transcript.codexHome ?? codexHome, transcript.piAgentDir, transcript.piSelection);
     });
     if (settled === null) throw new ConversationUnavailable("no_session_id");
@@ -504,11 +510,14 @@ async function readPaneConversation(paneId: string, codexHome?: string, page: Co
       if (fresh.piSelection?.generation !== transcript.piSelection?.generation
         || fresh.piSelection?.leaf !== transcript.piSelection?.leaf) throw new PiBranchMoved();
     }
+    if (transcript.source === "qwen-transcript" && fresh.source === "qwen-transcript" && transcript.qwen?.owner !== fresh.qwen?.owner) {
+      throw new ConversationUnavailable("no_session_id");
+    }
     if (transcript.source === "kimi-transcript" && fresh.source === "kimi-transcript" && transcript.kimiOwner !== fresh.kimiOwner) {
       throw new ConversationUnavailable("no_session_id");
     }
   }
-  const identity = resolved.source === "agy-transcript" || resolved.source === "copilot-transcript" || resolved.source === "kimi-transcript" ? resolved.path
+  const identity = resolved.source === "agy-transcript" || resolved.source === "copilot-transcript" || resolved.source === "kimi-transcript" || resolved.source === "qwen-transcript" ? resolved.path
     : resolved.source === "claude-transcript" ? nodePath.basename(resolved.path, ".jsonl")
     : resolved.source === "pi-transcript" || resolved.source === "cmd-transcript" || resolved.source === "omp-transcript" ? realpathSync(resolved.path) : null;
   const status = snapshot.panes.find((pane) => pane.pane_id === paneId)?.agent_status;
@@ -644,6 +653,11 @@ export async function toolOutput(paneId: string, ref: string, codexHome?: string
   if (resolved.source === "hermes-transcript") return hermesToolOutput(resolved.sessionId, resolved.path, ref, TOOL_OUTPUT_MAX);
   const transcript = resolved;
   const lookup = (): string | null => {
+    if (transcript.source === "qwen-transcript") {
+      if (!transcript.qwen || !pageFile) return null;
+      const opened = fstatSync(pageFile.fd, { bigint: true });
+      if (opened.dev !== transcript.qwen.file.dev || opened.ino !== transcript.qwen.file.ino) return null;
+    }
     let nativeRef = ref;
     if (transcript.source === "copilot-transcript") {
       let history: string;
@@ -657,18 +671,19 @@ export async function toolOutput(paneId: string, ref: string, codexHome?: string
       : transcriptToolOutput(transcript.source, transcript.path, nativeRef, transcript.codexHome ?? codexHome, transcript.piSelection?.leaf);
   };
   let output: string | null;
-  if (resolved.source === "copilot-transcript" || resolved.source === "omo-transcript") {
+  if (resolved.source === "copilot-transcript" || resolved.source === "omo-transcript" || resolved.source === "qwen-transcript") {
     let settled: { value: string | null } | null;
     try { settled = await readSettled({ path: resolved.path, checkWindow: false, live }, lookup); }
     catch (error) { if (error instanceof ConversationUnavailable || error instanceof ConversationReadPending) return null; throw error; }
     // a pane bound to another transcript while this settled (another OmO session) has not this output:
     // one seen bound elsewhere is refused at once, any other resolved again.
     if (settled === null || rebound(paneId, transcript)) return null;
-    if (transcript.source === "omo-transcript") {
+    if (transcript.source === "omo-transcript" || transcript.source === "qwen-transcript") {
       let fresh: NativeTranscript;
       try { fresh = await paneTranscript(paneId, codexHome, undefined, undefined, opencodeDb, hermesHome, grokHome, museData); }
       catch (error) { if (error instanceof ConversationUnavailable) return null; throw error; }
       if (fresh.source !== transcript.source || fresh.path !== transcript.path || rebound(paneId, transcript)) return null;
+      if (transcript.source === "qwen-transcript" && fresh.source === "qwen-transcript" && fresh.qwen?.owner !== transcript.qwen?.owner) return null;
     }
     output = settled.value;
   } else if (resolved.source === "pi-transcript" || resolved.source === "cmd-transcript" || resolved.source === "codex-transcript") {
@@ -720,6 +735,17 @@ export function transcriptToolOutput(source: Exclude<StreamSource, "agy-transcri
     return output !== null && output.length > TOOL_OUTPUT_MAX ? `${output.slice(0, TOOL_OUTPUT_MAX)}\n… trimmed` : output;
   }
   if (source === "pi-transcript" || source === "cmd-transcript") return piToolOutput(path, ref, piLeaf);
+  if (source === "qwen-transcript") {
+    const match = /^qwen:([a-zA-Z0-9_-]{1,96}):(\d+)$/u.exec(ref);
+    if (!match) return null;
+    const stream = transcriptStream(source, path, statSync(path), codexHome ?? defaultCodexHome());
+    applyHistoryBoundary(path, stream, source);
+    for (const [start, end] of finish(linesWithSteps(stream, match[1]!, stream.floor, stream.length))) {
+      const output = qwenToolOutput(readStream(stream, start, end).toString("utf8"), match[1]!, Number(match[2]));
+      if (output !== null) return output;
+    }
+    return null;
+  }
   if (source === "kimi-transcript") return readAuthorized(path, () => kimiToolOutput(path, ref, TOOL_OUTPUT_MAX));
   if (source === "omo-transcript") {
     try {

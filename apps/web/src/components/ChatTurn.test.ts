@@ -208,7 +208,7 @@ describe("the folds Settings → Chat starts a turn with", () => {
     });
   });
 
-  const agents = ["codex", "claude", "copilot", "muse", "another-agent"];
+  const agents = ["codex", "claude", "copilot", "muse", "qwen", "another-agent"];
   it.each(agents)("shows %s updates between command groups during and after a turn", (agent) => {
     const parts = [commentary("Checking **inputs**."), tool("ls"), tool("pwd"), commentary("Testing next."), tool("bun test")];
     const running = render(parts, { live: true }, "assistant", { agent });

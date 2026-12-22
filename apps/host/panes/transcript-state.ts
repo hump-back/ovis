@@ -1,4 +1,5 @@
 import { remember } from "../platform/remember.ts";
+import type { QwenRewinds } from "../agents/qwen/qwen.ts";
 import type { ConversationMetadata, ConversationTurn } from "../../../packages/protocol/protocol.ts";
 import { awaitingClaudeReply, awaitingCodexReply } from "../../../packages/protocol/conversation.ts";
 import { forgetAllCodexState, forgetCodexStateFor, rolloutThread } from "../agents/codex/codex.ts";
@@ -34,7 +35,7 @@ export const copilotBindings = new Map<string, { identity: string; prefix: strin
 export const transcriptRevisions = new Map<string, TranscriptRevision>();
 
 export const uncheckedGrowths = new Map<string, true>();
-export const clearScans = new Map<string, { id: string; source: RecognizedConversation["source"]; scanned: number; floor: number; tail: string; settings: Partial<Record<SettingType, { offset: number; end: number; line: string }>>; branch?: ClaudeBranch; claude?: ClaudeSettings; pictures?: PictureIndex; undo?: KimiUndo; omoAsks?: OmoAskIndex }>();
+export const clearScans = new Map<string, { id: string; source: RecognizedConversation["source"]; scanned: number; floor: number; tail: string; settings: Partial<Record<SettingType, { offset: number; end: number; line: string }>>; branch?: ClaudeBranch; claude?: ClaudeSettings; pictures?: PictureIndex; undo?: KimiUndo; qwenRewinds?: QwenRewinds; omoAsks?: OmoAskIndex }>();
 export const liveScans = new Map<string, LiveScan>();
 export const settledTurns = new Map<string, SettledTurns>();
 

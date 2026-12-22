@@ -195,6 +195,7 @@ const drivers = {
     page: pageReaders.kiro,
   },
   kimi: { stream: streamReaders.kimi },
+  qwen: { stream: streamReaders.qwen },
   gemini: { launch: { shell: true, windows: true, process: isGeminiProcess }, stream: streamReaders.gemini },
   muse: { stream: streamReaders.muse },
 } satisfies Registry;

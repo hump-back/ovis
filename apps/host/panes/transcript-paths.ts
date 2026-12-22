@@ -34,6 +34,7 @@ import { sameAgyStore, type AgyStore } from "../agents/agy/agy-store.ts";
 import { agyShownStore, type AgyReading } from "../agents/agy/agy-windows-reading.ts";
 import { MuseLogUnreadable, resolveMuseSession } from "../agents/muse/muse-store.ts";
 import { programName } from "../../../packages/hc/agent-identity.ts";
+import { qwenTranscriptForProcess, type QwenBinding } from "../agents/qwen/qwen.ts";
 import { kimiTranscriptForPane } from "../agents/kimi/kimi.ts";
 import { copilotApiTranscript, copilotExplicitResume, copilotHandoffSession, copilotTerminalOwner, copilotTranscriptFile, copilotUnwrittenSession, readCopilotProcessSession } from "../agents/copilot/copilot-store.ts";
 import { collapseCopilotLauncher, copilotSelectionUnchanged, readCopilotForeground } from "../agents/copilot/copilot-foreground.ts";
@@ -102,6 +103,23 @@ export function agentProcesses<T extends { argv?: readonly string[] | null; argv
       || ["node", "bun"].includes(runtime) && NPM_ENTRIES[agent]?.test(argv[1] ?? "") === true;
   });
   return [...native, ...interpreted.filter((entry) => !native.includes(entry))];
+}
+
+// Qwen can relaunch itself under Node with --expose-gc. The CLI child owns
+// the session. Only accept the package entry in script position, never an argument.
+export function qwenForeground(processes: NonNullable<ProcessInfo["foreground_processes"]>) {
+  const launchers = agentProcesses(processes, "qwen");
+  const entries = processes.filter(({ argv }) => {
+    if (!argv || programName(argv[0] ?? "") !== "node") return false;
+    const script = argv[argv[1] === "--expose-gc" ? 2 : 1];
+    return script !== undefined && script.startsWith("/") && script.endsWith("/node_modules/@qwen-code/qwen-code/cli.js");
+  });
+  if (launchers.length > 1 || entries.length > 1) return null;
+  const owner = entries[0] ?? launchers[0];
+  if (typeof owner?.pid !== "number") return null;
+  const parent = entries.length ? launchers[0] : undefined;
+  if (parent && (typeof parent.pid !== "number" || parent.pid <= 0)) return null;
+  return { pid: owner.pid, cwd: owner.cwd, parentPid: parent?.pid };
 }
 
 const JOB_DEPTH = 6;
@@ -561,7 +579,7 @@ export type ResolvedTranscript =
     claudeFile?: string;
     /** the config dir its process proved to run in; absent where the server's stands in for it */
     claudeStore?: string;
-    codexFile?: string; kimiOwner?: string } & (
+    codexFile?: string; qwen?: QwenBinding; kimiOwner?: string } & (
     | { source: Exclude<StreamSource, "copilot-transcript" | "grok-transcript"> }
     | { source: "grok-transcript"; grokDatabase?: string }
     | ({ source: "copilot-transcript" } & CopilotTranscriptBinding)
@@ -694,6 +712,14 @@ export async function resolveTranscript(pane: HerdrPane, cwd: string, codexHome?
       if (!found) throw new ConversationUnavailable("no_session_path");
       if ("unwritten" in found) throw new ConversationNotStarted(found.unwritten.id, "gemini-transcript", found.unwritten.path);
       return { source: "gemini-transcript", path: found.path };
+    }
+    if (agent === "qwen" && pane.agent === "qwen") {
+      const info = known === undefined ? await paneProcessInfo(paneId).catch(() => undefined) : known;
+      if (info?.other_machine) throw new ConversationUnavailable("no_session_path");
+      const owner = qwenForeground(info?.foreground_processes ?? []);
+      const found = owner ? qwenTranscriptForProcess(owner.pid, owner.cwd || sessionCwd, owner.parentPid) : null;
+      if (found === null) throw new ConversationUnavailable("no_session_path");
+      return { source: "qwen-transcript", path: found.path, qwen: found };
     }
     if (agent === "pi") {
       const found = await piTranscriptPath(paneId, undefined, {

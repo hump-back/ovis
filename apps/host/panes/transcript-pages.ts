@@ -514,7 +514,11 @@ function transcriptPageRead(source: StreamSource, path: string, page: Conversati
   const turns = parsed.some((turn, index) => turn.parts[0]?.kind === "goal_wait" && (page.before !== undefined || index < parsed.length - 1))
     ? parsed.filter((turn, index) => turn.parts[0]?.kind !== "goal_wait" || (page.before === undefined && index === parsed.length - 1))
     : parsed;
-  const metadata = live?.metadata ?? parseConversationMetadata(`${head}\n${text}`, source, undefined, piAgentDir);
+  let metadata = live?.metadata ?? parseConversationMetadata(`${head}\n${text}`, source, undefined, piAgentDir);
+  if (source === "qwen-transcript" && page.before === undefined) {
+    const model = clearScans.get(path)?.qwenRewinds?.models.at(-1)?.model;
+    if (model !== undefined) metadata = { ...metadata, model };
+  }
   // Record the stat from BEFORE the read: an append during parsing must cause
   // another read on the next poll, not permanently cache a torn tail.
   cache.delete(key);
