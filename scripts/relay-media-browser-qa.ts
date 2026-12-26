@@ -5,7 +5,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFile
 import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright-core";
 import { startBunRelay } from "../apps/relay/bun.ts";
-import { fileInfo, fileResponse, pagePolicy } from "../apps/host/services/files/file-view.ts";
+import { fileInfo, fileResponse } from "../apps/host/services/files/file-view.ts";
 import { herdrRpc, sessionSnapshot, workspaceClose } from "../apps/host/herdr/client.ts";
 import { opencodeImage } from "../apps/host/agents/opencode/opencode.ts";
 import { decodeOffer, encodeOffer } from "../packages/mux/relay-offer.ts";
@@ -13,11 +13,13 @@ import { relayResourcePath } from "../packages/mux/relay-mux.ts";
 import { host as webHost } from "../apps/web/src/lib/host.ts";
 import { userMessageImages } from "../apps/web/src/lib/chatImages.ts";
 import { readerHref } from "../apps/web/src/lib/fileReader.ts";
+import { FIRST_LOAD_TIMEOUT_MS, gotoFirstLoad } from "./browser-page.ts";
 import { withLiveBrowser } from "./live-browser-harness.ts";
 import { loadPagesSite, pagesResponse } from "./pages-static.ts";
 import { relayBrowserSocket, relayServerTree } from "./relay-browser-bridge.ts";
 import type { RelayServerTree } from "./relay-browser-bridge.ts";
 import { startRelayMediaOpenCode } from "./relay-media-opencode.ts";
+import { shellPolicies } from "./shell-build.ts";
 
 export async function relayMediaQa(tree: RelayServerTree): Promise<void> {
   const { createServer, RelayService } = tree;
@@ -220,15 +222,18 @@ export async function relayMediaQa(tree: RelayServerTree): Promise<void> {
       await bounded(Promise.all([...closed, ctx.close()]), "context close");
       contexts.splice(contexts.indexOf(ctx), 1);
     }
-    async function navigate(page: Page, url: string): Promise<void> {
-      const navigated = page.waitForEvent("framenavigated", { predicate: (frame) => frame === page.mainFrame() });
-      await Promise.all([navigated, page.goto(url)]);
+    async function navigate(page: Page, url: string, firstLoad = false): Promise<void> {
+      const navigated = page.waitForEvent("framenavigated", {
+        predicate: (frame) => frame === page.mainFrame(),
+        ...(firstLoad ? { timeout: FIRST_LOAD_TIMEOUT_MS } : {}),
+      });
+      await Promise.all([navigated, firstLoad ? gotoFirstLoad(page, url) : page.goto(url)]);
     }
     async function pair(ctx: BrowserContext, p: typeof pcs[number]): Promise<Page> {
       const page = await mediaPage(ctx);
       const offer = decodeOffer(p.service.offer().url);
       assert.ok(offer);
-      await navigate(page, encodeOffer({ ...offer, name: p.name }, origin));
+      await navigate(page, encodeOffer({ ...offer, name: p.name }, origin), true);
       const paired = page.waitForEvent("framenavigated", { predicate: (frame) => frame === page.mainFrame() && !frame.url().includes("#offer=") });
       await Promise.all([paired, page.getByRole("button", { name: "Pair", exact: true }).click({ force: true })]);
       await page.locator(".app").waitFor();
@@ -595,7 +600,9 @@ export async function relayMediaQa(tree: RelayServerTree): Promise<void> {
         // later (its Suspense fallback throttle), on a timer a paused clock never runs: this page needs no frozen time
         await page.clock.resume();
         await navigate(page, `${origin}/s/${first.id}/?${new URLSearchParams({ pane: first.pane, file: join(first.dir, "page.html") })}`);
-        const copy = page.getByRole("button", { name: "Copy link", exact: true });
+        // the file is a tab beside its pane, whose actions are in the menu of its bar
+        await page.locator(".file-viewer-pane").getByRole("button", { name: "More", exact: true }).click();
+        const copy = page.getByRole("menuitem", { name: "Copy link", exact: true });
         await copy.waitFor();
         const copied = page.evaluate(async () => {
           const copied = () => (window as Window & { copiedLink?: string }).copiedLink;
@@ -677,7 +684,7 @@ export async function relayMediaQa(tree: RelayServerTree): Promise<void> {
       }
       workerMode = "current";
       const policy = await fetch(`${origin}/s/${first.id}/~render`);
-      assert.equal(policy.headers.get("content-security-policy"), pagePolicy(null));
+      assert.equal(policy.headers.get("content-security-policy"), shellPolicies().render);
       keep("video", log.filter((line) => line.startsWith("video")).join("\n"));
       keep("isolation", log.filter((line) => /isolation|mutation/.test(line)).join("\n"));
       keep("two-PC", JSON.stringify({ log, requests }, null, 2));

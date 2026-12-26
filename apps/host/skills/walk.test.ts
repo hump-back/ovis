@@ -5,9 +5,8 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { paneCommands } from "../panes/command-catalog.ts";
 import { userHome } from "../../../packages/protocol/user-home.ts";
-import { ancestorsToRepoRoot, createWalkBudget, customCommands, customCommandSteps, readFrontmatter, walkSkills, walkSkillSteps } from "./walk.ts";
+import { ancestorsToRepoRoot, bodyWithoutFrontmatter, createWalkBudget, customCommands, customCommandSteps, readFrontmatter, walkSkills, walkSkillSteps } from "./walk.ts";
 import { source as claude } from "./claude.ts";
-import { source as devin } from "./devin.ts";
 import type { WalkRules } from "./walk.ts";
 
 const roots: string[] = [];
@@ -64,41 +63,17 @@ describe("shared skill walk", () => {
     }
   }
 
-  it("charges a skill directory once when sibling aliases cannot change its rows", () => {
-    const root = temp();
-    const directory = join(root, "original");
-    put(join(directory, "SKILL.md"), "---\nname: declared\ndescription: Present\n---\n");
-    symlinkSync(directory, join(root, "first"), "dir");
-    symlinkSync(directory, join(root, "second"), "dir");
-    const budget = { folders: 32, entries: 32, reads: 8 };
-    const rows = walkSkills(root, { ...recursive, ignoreFiles: false, uniqueFolders: true, budget });
-    expect(rows.map(({ name }) => name)).toEqual(["declared"]);
-    expect(budget.reads).toBe(7);
-  });
-
-  it("preserves directory fallback names for nameless skill aliases", () => {
-    const root = temp();
-    const directory = join(root, "original");
-    put(join(directory, "SKILL.md"), "---\ndescription: Present\n---\n");
-    symlinkSync(directory, join(root, "first"), "dir");
-    symlinkSync(directory, join(root, "second"), "dir");
-    const rows = walkSkills(root, { ...recursive, ignoreFiles: false, uniqueFolders: true });
-    expect(rows.map(({ name }) => name).sort()).toEqual(["first", "original", "second"]);
-  });
-
   for (const kind of ["skills", "commands", "one-level"] as const) {
     it(`bounds entry work in ${kind} even when linked folders repeat`, () => {
       const root = temp();
       lattice(root);
       if (kind === "one-level") for (let entry = 0; entry < 200; entry++) put(join(root, `plain-${entry}`));
       const budget = { folders: 4096, entries: 128, reads: 1024 };
-      const stats = spyOn(fs, "statSync");
-      try {
-        if (kind === "commands") customCommands(root, "skill", budget);
-        else walkSkills(root, { ...recursive, depth: kind === "one-level" ? "one" : "recursive", ignoreFiles: false, budget });
-        expect(stats.mock.calls.length).toBeLessThanOrEqual(128 + 1024 - budget.reads);
-        expect(budget.entries).toBeLessThan(128);
-      } finally { stats.mockRestore(); }
+      using stats = spyOn(fs, "statSync");
+      if (kind === "commands") customCommands(root, "skill", budget);
+      else walkSkills(root, { ...recursive, depth: kind === "one-level" ? "one" : "recursive", ignoreFiles: false, budget });
+      expect(stats.mock.calls.length).toBeLessThanOrEqual(128 + 1024 - budget.reads);
+      expect(budget.entries).toBeLessThan(128);
     });
   }
 
@@ -107,36 +82,30 @@ describe("shared skill walk", () => {
       const root = temp();
       lattice(root);
       const budget = { folders: 4096, entries: 32768, reads: 16 };
-      const opens = spyOn(fs, "openSync");
-      try {
-        if (kind === "commands") customCommands(root, "skill", budget);
-        else walkSkills(root, { ...recursive, looseMarkdown: "nested", requireDescription: false, ignoreFiles: false, budget });
-        expect(opens.mock.calls.length).toBeGreaterThan(0);
-        expect(opens.mock.calls.length).toBeLessThanOrEqual(16);
-      } finally { opens.mockRestore(); }
+      using opens = spyOn(fs, "openSync");
+      if (kind === "commands") customCommands(root, "skill", budget);
+      else walkSkills(root, { ...recursive, looseMarkdown: "nested", requireDescription: false, ignoreFiles: false, budget });
+      expect(opens.mock.calls.length).toBeGreaterThan(0);
+      expect(opens.mock.calls.length).toBeLessThanOrEqual(16);
     });
   }
 
-  for (const [agent, source] of [["claude", claude], ["devin", devin]] as const) {
-    it(`shares the read allowance across ${agent} discovery roots`, () => {
-      const home = temp();
-      const project = join(home, "repo");
-      put(join(project, ".git"), "");
-      lattice(join(home, ".claude", "commands"));
-      lattice(join(project, ".claude", "commands"));
-      lattice(join(home, ".claude", "skills"));
-      lattice(join(project, ".claude", "skills"));
-      for (const base of [home, project]) {
-        put(join(base, ".claude", "skills", "7", "SKILL.md"), "---\ndescription: Leaf\n---\nBody\n");
-      }
-      const opens = spyOn(fs, "openSync");
-      try {
-        source.discover({ home, cwd: project, repoRoot: project, env: null, roots: {} });
-        expect(opens.mock.calls.length).toBeGreaterThan(0);
-        expect(opens.mock.calls.length).toBeLessThanOrEqual(createWalkBudget().reads);
-      } finally { opens.mockRestore(); }
-    });
-  }
+  it("shares the read allowance across claude discovery roots", () => {
+    const home = temp();
+    const project = join(home, "repo");
+    put(join(project, ".git"), "");
+    lattice(join(home, ".claude", "commands"));
+    lattice(join(project, ".claude", "commands"));
+    lattice(join(home, ".claude", "skills"));
+    lattice(join(project, ".claude", "skills"));
+    for (const base of [home, project]) {
+      put(join(base, ".claude", "skills", "7", "SKILL.md"), "---\ndescription: Leaf\n---\nBody\n");
+    }
+    using opens = spyOn(fs, "openSync");
+    claude.discover({ home, cwd: project, repoRoot: project, env: null, roots: {} });
+    expect(opens.mock.calls.length).toBeGreaterThan(0);
+    expect(opens.mock.calls.length).toBeLessThanOrEqual(createWalkBudget().reads);
+  });
 
   for (const count of [300, 1500]) {
     for (const requireDescription of [true, false]) {
@@ -150,28 +119,24 @@ describe("shared skill walk", () => {
     }
   }
 
-  for (const [agent, source] of [["claude", claude], ["devin", devin]] as const) {
-    for (const count of [513, 1024, 4097]) {
-      it(`retains an ordered command prefix for ${agent} with ${count} files`, () => {
-        const home = temp();
-        const project = join(home, "repo");
-        const commands = join(project, ".claude", "commands");
-        put(join(project, ".git"));
-        for (let index = 0; index < count; index++) {
-          const hidden = index === 1 || index === 4095;
-          put(join(commands, `task-${String(index).padStart(4, "0")}.md`),
-            `---\nuser-invocable: ${!hidden}\ntriggers: [${hidden ? "model" : "user"}]\n---\nBody\n`);
-        }
-        const expected = fs.readdirSync(commands).slice(0, createWalkBudget().reads)
-          .filter((name) => name !== "task-0001.md" && name !== "task-4095.md").map((name) => name.slice(0, -3));
-        const opens = spyOn(fs, "openSync");
-        try {
-          const rows = source.discover({ home, cwd: project, repoRoot: project, env: null, roots: {} });
-          expect(rows.filter(({ source }) => source !== "builtin").map(({ name }) => name)).toEqual(expected);
-          expect(opens.mock.calls.length).toBeLessThanOrEqual(createWalkBudget().reads);
-        } finally { opens.mockRestore(); }
-      });
-    }
+  for (const count of [513, 1024, 4097]) {
+    it(`retains an ordered command prefix for claude with ${count} files`, () => {
+      const home = temp();
+      const project = join(home, "repo");
+      const commands = join(project, ".claude", "commands");
+      put(join(project, ".git"));
+      for (let index = 0; index < count; index++) {
+        const hidden = index === 1 || index === 4095;
+        put(join(commands, `task-${String(index).padStart(4, "0")}.md`),
+          `---\nuser-invocable: ${!hidden}\n---\nBody\n`);
+      }
+      const expected = fs.readdirSync(commands).slice(0, createWalkBudget().reads)
+        .filter((name) => name !== "task-0001.md" && name !== "task-4095.md").map((name) => name.slice(0, -3));
+      using opens = spyOn(fs, "openSync");
+      const rows = claude.discover({ home, cwd: project, repoRoot: project, env: null, roots: {} });
+      expect(rows.filter(({ source }) => source !== "builtin").map(({ name }) => name)).toEqual(expected);
+      expect(opens.mock.calls.length).toBeLessThanOrEqual(createWalkBudget().reads);
+    });
   }
 
   it("keeps one-level names, whole descriptions, and body fallbacks", () => {
@@ -227,6 +192,24 @@ describe("shared skill walk", () => {
     expect(readFrontmatter(join(root, "absent.md"))).toBeNull();
   });
 
+  it("splits BOM-prefixed CRLF frontmatter once and preserves the raw body", () => {
+    const root = temp();
+    const path = join(root, "SKILL.md");
+    const markdown = "\uFEFF---\r\nname: crlf\r\ndescription: Present\r\n---\r\nBody\r\nsecond line\r\n";
+    put(path, markdown);
+    expect(readFrontmatter(path)).toEqual({ name: "crlf", description: "Present" });
+    expect(bodyWithoutFrontmatter(markdown)).toBe("Body\r\nsecond line\r\n");
+  });
+
+  it("does not treat an unclosed BOM-prefixed CRLF header as frontmatter", () => {
+    const root = temp();
+    const path = join(root, "SKILL.md");
+    const markdown = "\uFEFF---\r\nname: unfinished\r\ndescription: Present\r\n";
+    put(path, markdown);
+    expect(readFrontmatter(path)).toBeNull();
+    expect(bodyWithoutFrontmatter(markdown)).toBe(markdown);
+  });
+
   it("reads a bounded prefix of regular files only, so a huge or device skill cannot stall discovery", () => {
     const root = temp();
     put(join(root, "huge", "SKILL.md"), `---\ndescription: huge\n${"x: y\n".repeat(100_000)}---\nbody`);
@@ -243,7 +226,7 @@ describe("shared skill walk", () => {
 
   it("leaves empty homes at builtins and unimplemented sources empty", () => {
     const home = temp();
-    for (const agent of ["omo", "claude", "codex", "pi", "omp", "grok", "agy", "devin", "hermes"]) {
+    for (const agent of ["omo", "claude", "codex", "pi", "omp", "grok", "agy", "hermes"]) {
       expect(paneCommands(agent, home, home).every(({ source }) => source === "builtin")).toBeTrue();
     }
     const opencode = paneCommands("opencode", home, home);

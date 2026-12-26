@@ -1,0 +1,27 @@
+{
+ "question": {
+  "text": "Project trust",
+  "about": "/tmp/nxa/home/g-pi-trust-1798044270860\n\nSaved decision: none\nCurrent session: trusted",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Trust",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Trust parent folder (/tmp/nxa/home)",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "Do not trust",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

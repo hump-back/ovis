@@ -8,9 +8,9 @@ import type { PiAskUserForm } from "../agents/pi/pi-ask-bridge.ts";
 import type { NativeSteps } from "./step-navigate.ts";
 import type { RecordRequest } from "./record.ts";
 
-/** Strips ANSI sequences and splits a terminal screen into lines. */
+/** Strips terminal escapes (Bun.stripANSI) and splits a terminal screen into lines. */
 export function plainLines(screen: string, trimEnd = false): string[] {
-  const lines = screen.replace(ANSI_RE, "").split(/\r?\n/);
+  const lines = Bun.stripANSI(screen).split(/\r?\n/);
   return trimEnd ? lines.map((line) => line.trimEnd()) : lines;
 }
 
@@ -61,6 +61,11 @@ export interface DialogReader {
   interaction?(parsed: ParsedPrompt): InteractionPlan;
 }
 
+/**
+ * One CSI sequence (colours, cursor moves). Strip with Bun.stripANSI, which also takes OSC links, DCS and
+ * the two-byte escapes; this is for code that reads the SGR codes or maps offsets between a colored line
+ * and the same line without its CSI sequences (piActiveTab's markers).
+ */
 export const ANSI_RE = /\u001b\[[0-?]*[ -/]*[@-~]/g;
 
 export const SELECTED_RE = /^[❯›>]\s*/;
@@ -82,14 +87,11 @@ export const KEY = {
   left: "left",
   backtab: "shift+tab",
   backspace: "backspace",
-  // opens Codex's queue on its first question, and closes it back to the main prompt
-  // (herdr's own alt+arrow bindings apply to the keyboard, not to keys sent to the pane)
+  // Opens OmO's pending form. Codex displays its own queue shortcuts.
   openQueue: "alt+up",
-  closeQueue: "alt+down",
 } as const;
 
 type Responder =
-  | "copilot-question"
   | "codex-question"
   | "codex-async-question"
   | "codex-queued-question"
@@ -102,14 +104,13 @@ type Responder =
   | "claude-approval"
   | "claude-plan"
   | "claude-confirm"
+  | "claude-auto-check"
   | "claude-held"
   | "claude-goal"
   | "claude-scrolled"
   | "claude-model"
   | "claude-effort"
   | "codex-model"
-  | "letta-model"
-  | "letta-effort"
   | "omo-question"
   | "omo-review"
   | "omo-typing"
@@ -131,10 +132,8 @@ type Responder =
   | "agy-question"
   | "agy-approval"
   | "agy-trust"
-  | "devin-trust"
   | "hermes-approval"
   | "dsh-question"
-  | "kiro-approval"
   | "hermes-help"
   | "hermes-status"
   | "hermes-version"
@@ -147,14 +146,13 @@ type Responder =
   | "opencode-permission"
   | "opencode-v1-question"
   | "fallback-menu"
-  | "fallback-gjc-menu"
-  | "fallback-keys"
-  | "cmd-question";
+  | "fallback-keys";
 
 export type ParsedPrompt = InteractivePrompt & {
   resultText?: string;
   catalogChanged?: true;
   responder: Responder;
+  codexCloseKey?: string | null;
   omoQuestion?: { call: string; index: number } | undefined;
   /**
    * An OmO question its call asks alone, and does not wait on: the key OmO files its answer under and its options' labels
@@ -199,12 +197,6 @@ export type ParsedPrompt = InteractivePrompt & {
   ompFormPositionUnverified?: true;
   /** The uniquely matched radio group in the bound omp form call, stable as the box scrolls. */
   ompFormRadioGroup?: number;
-  /** gjc's selector: its title's rows as drawn, top to bottom, which the card splits into a question and a body (apps/host/panes/gjc-ask.ts) */
-  gjcTitleRows?: string[];
-  /** gjc's selector: the width of its outer border rule, when framed, for width-consistent soft-wrap checks (apps/host/panes/gjc-ask.ts) */
-  gjcTitleWidth?: number;
-  /** gjc: the pane's one open ask call and question index this card was bound to (apps/host/panes/gjc-ask.ts), rechecked before committing keys */
-  gjcCall?: string;
   claudeUltracode?: boolean | null;
   /**
    * the shell command of an approval dialog the approval hub binds a held request to (apps/host/approvals/hub.ts): Claude's
@@ -223,12 +215,10 @@ export type ParsedPrompt = InteractivePrompt & {
   approvalHeldOnly?: true;
   /** the pending request in the agent's own record whose command the card shows (dialogs/record.ts), checked again before each key */
   record?: RecordRequest;
-  copilotAsk?: RecordRequest;
+  /** a generic card's rows as its id covers them, each with its number on the screen: which of them changed is what a refusal's log line names */
+  idRows?: readonly (readonly [row: number, text: string])[];
   /** A Codex request bound to this card. A paged question can only be answered on the same live selection, never by keys. */
   servedAsk?: { key: string; pageSelection?: string | undefined };
-  lettaSearch?: string;
-  lettaTab?: string;
-  lettaTabs?: string[];
   menuLabels: string[];
   selectedIndex: number;
   checkedOptionIndices: number[];
@@ -296,7 +286,7 @@ export type NumberedRow = MenuRow & { number: number };
 export const parsedByPublicPrompt = new WeakMap<InteractivePrompt, ParsedPrompt>();
 
 export function cleanLine(rawLine: string): string {
-  let line = rawLine.replace(ANSI_RE, "").trim();
+  let line = Bun.stripANSI(rawLine).trim();
   if (line.startsWith("│")) line = line.slice(1).trimStart();
   if (line.endsWith("│")) line = line.slice(0, -1).trimEnd();
   return line.trim();
@@ -335,7 +325,7 @@ export function nearestQuestion(lines: string[], beforeIndex: number): string | 
 export function parseNumberedRows(lines: string[], start: number, end: number): NumberedRow[] {
   const rows: NumberedRow[] = [];
   for (let index = start; index < end; index += 1) {
-    const match = lines[index]!.replace(ANSI_RE, "").trim().match(NUMBERED_OPTION_RE);
+    const match = Bun.stripANSI(lines[index]!).trim().match(NUMBERED_OPTION_RE);
     if (!match) continue;
     let label = match[3]!.trim();
     // Claude Code 2.1.296 ticks a row with ✔, older ones with ✓
@@ -364,7 +354,7 @@ export function parseNumberedRows(lines: string[], start: number, end: number): 
  */
 export function menuRows(lines: string[], start: number, end: number): NumberedRow[] {
   const rows = parseNumberedRows(lines, start, end);
-  const column = (row: NumberedRow): number => lines[row.lineIndex]!.replace(ANSI_RE, "").search(/\d/);
+  const column = (row: NumberedRow): number => Bun.stripANSI(lines[row.lineIndex]!).search(/\d/);
   const anchor = [...rows].reverse().find((row) => row.selected) ?? rows.at(-1);
   const menu = anchor === undefined ? rows : rows.filter((row) => column(row) === column(anchor));
   return menu.slice(Math.max(0, menu.map((row) => row.number).lastIndexOf(1)));
@@ -378,6 +368,11 @@ export type CardWords = string | CardText;
 
 export function own(key: CardTextKey, vars?: CardText["vars"]): CardText {
   return vars === undefined ? { key } : { key, vars };
+}
+
+/** The rows under a review of the answers. Its own two words are known, so the card says them in the person's language. */
+export function reviewOptions(rows: readonly NumberedRow[]): PromptDraft["options"] {
+  return rows.map(({ label }) => ({ label: label === "Submit answers" || label === "Cancel" ? own(label) : label, description: null }));
 }
 
 export function englishOf(words: CardWords): string {
@@ -639,7 +634,7 @@ export function piModelRows(lines: string[], startIndex: number, minRows = 2): {
   // rules the tail out: pi separates what it means as its own line with a blank.
   const block: string[] = [];
   for (let index = start; index < lines.length; index += 1) {
-    const raw = lines[index]!.replace(ANSI_RE, "");
+    const raw = Bun.stripANSI(lines[index]!);
     const line = cleanLine(raw);
     const previous = block.at(-1);
     if (previous !== undefined && cleanLine(previous) && !PI_MODEL_PROVIDER_RE.test(cleanLine(previous))

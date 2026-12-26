@@ -1,7 +1,7 @@
 /**
  * The libghostty-vt module as the core sees it (ghostty-vt.wasm beside this file, MIT; built by
  * scripts/ghostty-vt/build.sh with the Kitty graphics protocol turned on). A loader instantiates the module and hands
- * it over as a GhosttyModule: the browser's is apps/web/src/lib/ghostty/vt.ts. Every enum value and struct field the
+ * it over as a GhosttyModule: the browser's is packages/terminal/ghostty/vt.ts. Every enum value and struct field the
  * core uses is read from ghostty_type_json() by name (ENGINE_ENUMS, ENGINE_FIELDS), and so is the bit layout of a raw
  * cell. The module calls back into an engine made with `events` through a small helper module, as Bun has no
  * WebAssembly.Function.
@@ -40,8 +40,6 @@ export interface GhosttyExports {
   ghostty_grid_ref_style(ref: number, outStyle: number): number;
   ghostty_grid_ref_hyperlink_uri(ref: number, buf: number, bufLen: number, outLen: number): number;
   ghostty_row_get(row: bigint, key: number, out: number): number;
-  ghostty_terminal_select_word(terminal: number, options: number, outSelection: number): number;
-  ghostty_terminal_select_line(terminal: number, options: number, outSelection: number): number;
   ghostty_terminal_selection_format_alloc(terminal: number, allocator: number, options: number, outPtr: number, outLen: number): number;
   ghostty_render_state_new(allocator: number, slot: number): number;
   ghostty_render_state_free(state: number): void;
@@ -63,30 +61,6 @@ export interface GhosttyExports {
   ghostty_render_state_image_iterator_free(iterator: number): void;
   ghostty_kitty_graphics_image(graphics: number, id: number): number;
   ghostty_kitty_graphics_image_get(image: number, key: number, out: number): number;
-  ghostty_key_event_new(allocator: number, outEvent: number): number;
-  ghostty_key_event_free(event: number): void;
-  ghostty_key_event_set_action(event: number, action: number): void;
-  ghostty_key_event_set_key(event: number, key: number): void;
-  ghostty_key_event_set_mods(event: number, mods: number): void;
-  ghostty_key_event_set_utf8(event: number, ptr: number, len: number): void;
-  ghostty_key_event_set_unshifted_codepoint(event: number, codepoint: number): void;
-  ghostty_key_encoder_new(allocator: number, outEncoder: number): number;
-  ghostty_key_encoder_free(encoder: number): void;
-  ghostty_key_encoder_setopt_from_terminal(encoder: number, terminal: number): void;
-  ghostty_key_encoder_encode(encoder: number, event: number, out: number, outCap: number, outLen: number): number;
-  ghostty_mouse_event_new(allocator: number, outEvent: number): number;
-  ghostty_mouse_event_free(event: number): void;
-  ghostty_mouse_event_set_action(event: number, action: number): void;
-  ghostty_mouse_event_set_button(event: number, button: number): void;
-  ghostty_mouse_event_clear_button(event: number): void;
-  ghostty_mouse_event_set_mods(event: number, mods: number): void;
-  ghostty_mouse_event_set_position(event: number, position: number): void;
-  ghostty_mouse_encoder_new(allocator: number, outEncoder: number): number;
-  ghostty_mouse_encoder_free(encoder: number): void;
-  ghostty_mouse_encoder_setopt(encoder: number, option: number, value: number): void;
-  ghostty_mouse_encoder_setopt_from_terminal(encoder: number, terminal: number): void;
-  ghostty_mouse_encoder_encode(encoder: number, event: number, out: number, outCap: number, outLen: number): number;
-  ghostty_paste_encode(data: number, dataLen: number, bracketed: number, out: number, outCap: number, outLen: number): number;
   ghostty_search_new(allocator: number, outSearch: number, terminal: number): number;
   ghostty_search_free(search: number): void;
   ghostty_search_set(search: number, option: number, value: number): number;
@@ -101,7 +75,7 @@ export const ENGINE_FUNCTIONS: Record<Exclude<keyof GhosttyExports, "memory" | "
   ghostty_terminal_resize: true, ghostty_terminal_set: true, ghostty_terminal_get: true, ghostty_terminal_vt_write: true,
   ghostty_terminal_scroll_viewport: true, ghostty_terminal_grid_ref: true, ghostty_terminal_point_from_grid_ref: true,
   ghostty_grid_ref_row: true, ghostty_grid_ref_cell: true, ghostty_grid_ref_graphemes: true, ghostty_grid_ref_style: true, ghostty_grid_ref_hyperlink_uri: true, ghostty_row_get: true,
-  ghostty_terminal_select_word: true, ghostty_terminal_select_line: true, ghostty_terminal_selection_format_alloc: true,
+  ghostty_terminal_selection_format_alloc: true,
   ghostty_render_state_new: true, ghostty_render_state_free: true,
   ghostty_render_state_update: true, ghostty_render_state_get: true, ghostty_render_state_clean: true,
   ghostty_render_state_row_iterator_new: true, ghostty_render_state_row_iterator_next: true, ghostty_render_state_row_iterator_next_dirty: true,
@@ -110,28 +84,20 @@ export const ENGINE_FUNCTIONS: Record<Exclude<keyof GhosttyExports, "memory" | "
   ghostty_render_state_image_iterator_new: true, ghostty_render_state_image_iterator_next: true,
   ghostty_render_state_image_get: true, ghostty_render_state_image_iterator_free: true, ghostty_kitty_graphics_image: true,
   ghostty_kitty_graphics_image_get: true,
-  ghostty_key_event_new: true, ghostty_key_event_free: true, ghostty_key_event_set_action: true, ghostty_key_event_set_key: true,
-  ghostty_key_event_set_mods: true, ghostty_key_event_set_utf8: true, ghostty_key_event_set_unshifted_codepoint: true,
-  ghostty_key_encoder_new: true, ghostty_key_encoder_free: true, ghostty_key_encoder_setopt_from_terminal: true,
-  ghostty_key_encoder_encode: true, ghostty_mouse_event_new: true, ghostty_mouse_event_free: true, ghostty_mouse_event_set_action: true,
-  ghostty_mouse_event_set_button: true, ghostty_mouse_event_clear_button: true, ghostty_mouse_event_set_mods: true,
-  ghostty_mouse_event_set_position: true, ghostty_mouse_encoder_new: true, ghostty_mouse_encoder_free: true,
-  ghostty_mouse_encoder_setopt: true, ghostty_mouse_encoder_setopt_from_terminal: true, ghostty_mouse_encoder_encode: true,
-  ghostty_paste_encode: true, ghostty_search_new: true, ghostty_search_free: true, ghostty_search_set: true, ghostty_search_run: true,
+  ghostty_search_new: true, ghostty_search_free: true, ghostty_search_set: true, ghostty_search_run: true,
   ghostty_search_get: true,
 };
 
 /** the enum values the core uses, by type and name in ghostty_type_json() */
 export const ENGINE_ENUMS = {
   GhosttyResult: ["OUT_OF_SPACE", "NO_VALUE"],
-  GhosttyTerminalOption: ["USERDATA", "WRITE_PTY", "BELL", "SIZE", "COLOR_FOREGROUND", "COLOR_BACKGROUND", "COLOR_CURSOR", "COLOR_PALETTE",
-    "KITTY_IMAGE_STORAGE_LIMIT", "CLIPBOARD_WRITE", "SCROLLBACK_MAX_BYTES", "SCROLLBACK_MAX_LINES", "MODE_DEFAULT", "MODE", "RENDER_HOLD"],
+  GhosttyTerminalOption: ["USERDATA", "WRITE_PTY", "SIZE", "COLOR_FOREGROUND", "COLOR_BACKGROUND", "COLOR_CURSOR", "COLOR_PALETTE",
+    "KITTY_IMAGE_STORAGE_LIMIT", "SCROLLBACK_MAX_BYTES", "SCROLLBACK_MAX_LINES", "MODE_DEFAULT", "MODE", "RENDER_HOLD"],
   GhosttyTerminalData: ["COLS", "ROWS", "CURSOR_X", "CURSOR_Y", "ACTIVE_SCREEN", "SCREEN_GENERATION", "KITTY_KEYBOARD_FLAGS", "SCROLLBAR", "SCROLLBACK_ROWS", "KITTY_GRAPHICS", "MODE", "COLOR_PALETTE"],
   GhosttyTerminalScreen: ["ALTERNATE"],
   GhosttyTerminalScrollViewportTag: ["BOTTOM", "DELTA"],
   GhosttyRenderStateData: ["DIRTY", "ROW_ITERATOR", "CURSOR_VISUAL_STYLE", "CURSOR_VISIBLE", "CURSOR_VIEWPORT_HAS_VALUE",
     "CURSOR_VIEWPORT_X", "CURSOR_VIEWPORT_Y", "CURSOR", "IMAGE_ITERATOR", "IMAGE_PLACEMENTS_GENERATION"],
-  GhosttyRenderStateCursorVisualStyle: ["BAR", "BLOCK", "UNDERLINE", "BLOCK_HOLLOW"],
   GhosttyRenderStateRowData: ["CELLS", "CELLS_RAW", "VIEWPORT_Y"],
   GhosttyRenderStateRowCellsData: ["STYLE", "BG_COLOR", "FG_COLOR", "GRAPHEMES_UTF8"],
   GhosttyRenderStateImageData: ["IMAGE_ID", "IMAGE_GENERATION", "LAYER", "Z", "VIEWPORT_COL", "VIEWPORT_ROW", "CELL_OFFSET_X",
@@ -141,16 +107,11 @@ export const ENGINE_ENUMS = {
   GhosttyCellWide: ["NARROW", "WIDE", "SPACER_TAIL", "SPACER_HEAD"],
   GhosttyCellContentTag: ["CODEPOINT", "CODEPOINT_GRAPHEME", "BG_COLOR_PALETTE", "BG_COLOR_RGB"],
   GhosttyStyleColorTag: ["PALETTE", "RGB"],
-  GhosttyKeyAction: ["PRESS", "REPEAT", "RELEASE"],
-  GhosttyMouseAction: ["PRESS", "RELEASE", "MOTION"],
-  GhosttyMouseButton: ["LEFT", "MIDDLE", "RIGHT", "FOUR", "FIVE", "SIX", "SEVEN"],
-  GhosttyMouseEncoderOption: ["SIZE"],
-  GhosttyClipboardLocation: ["STANDARD", "SELECTION", "PRIMARY"],
   GhosttyPointTag: ["SCREEN"],
   GhosttyRowData: ["WRAP_CONTINUATION"],
-  GhosttyFormatterFormat: ["PLAIN"],
-  GhosttySearchOption: ["NEEDLE", "SELECT_NEXT", "SELECT_PREV"],
-  GhosttySearchData: ["MATCHES", "SELECTED_MATCH"],
+  GhosttyFormatterFormat: ["PLAIN", "VT"],
+  GhosttySearchOption: ["NEEDLE"],
+  GhosttySearchData: ["MATCHES"],
 } as const;
 
 /** the struct fields the core reads or writes, by type and name in ghostty_type_json() */
@@ -164,20 +125,13 @@ export const ENGINE_FIELDS = {
   GhosttyTerminalModeConfig: ["mode", "value"],
   GhosttyTerminalScrollViewport: ["tag", "value"],
   GhosttyTerminalScrollbar: ["total", "offset"],
-  GhosttyRenderStateCursor: ["size", "viewport_has_value", "viewport_x", "viewport_y", "wide_tail", "visible", "blinking", "visual_style"],
+  GhosttyRenderStateCursor: ["size", "viewport_has_value", "viewport_x", "viewport_y", "visible", "blinking", "visual_style"],
   GhosttySizeReportSize: ["rows", "columns", "cell_width", "cell_height"],
-  GhosttyClipboardWrite: ["location", "contents", "contents_len"],
-  GhosttyClipboardContent: ["mime", "data"],
-  GhosttyMouseEncoderSize: ["size", "screen_width", "screen_height", "cell_width", "cell_height", "padding_top", "padding_bottom",
-    "padding_right", "padding_left"],
-  GhosttyMousePosition: ["x", "y"],
   GhosttyPoint: ["tag", "value"],
   GhosttyPointCoordinate: ["x", "y"],
   GhosttyGridRef: ["node", "x"],
   GhosttySelection: ["start", "end", "rectangle"],
   GhosttySelectionBuffer: ["ptr", "cap", "len"],
-  GhosttyTerminalSelectWordOptions: ["size", "ref", "boundary_codepoints", "boundary_codepoints_len"],
-  GhosttyTerminalSelectLineOptions: ["size", "ref", "whitespace", "whitespace_len", "semantic_prompt_boundary"],
   GhosttyTerminalSelectionFormatOptions: ["size", "emit", "unwrap", "trim", "selection"],
 } as const;
 
@@ -227,20 +181,18 @@ function resolve<T extends Record<string, readonly string[]>>(table: T, read: (t
 interface CallbackTarget {
   reply(ptr: number, len: number): void;
   size(out: number): boolean;
-  bell(): void;
   hold(held: boolean): void;
-  clipboardWrite(request: number): void;
 }
 
-/** the table slots of the helper's five forwarders, one per callback the terminal takes */
-interface CallbackSlots { reply: number; size: number; bell: number; hold: number; clipboardWrite: number }
+/** the table slots of the helper's three forwarders, one per callback the terminal takes */
+interface CallbackSlots { reply: number; size: number; hold: number }
 
 /**
- * A wasm module of five functions, each forwarding its i32 arguments to the JS import of the same name: the
+ * A wasm module of three functions, each forwarding its i32 arguments to the JS import of the same name: the
  * engine's function table can hold only wasm functions, and Bun has no WebAssembly.Function to make one.
  * Each entry is [name, argument count, returns an i32].
  */
-const CALLBACK_SIGNATURES = [["reply", 4, false], ["size", 3, true], ["bell", 2, false], ["hold", 3, false], ["clipboardWrite", 3, false]] as const;
+const CALLBACK_SIGNATURES = [["reply", 4, false], ["size", 3, true], ["hold", 3, false]] as const;
 
 function callbackModuleBytes(): Uint8Array<ArrayBuffer> {
   const I32 = 0x7f, FUNC = 0x60, CALL = 0x10, LOCAL_GET = 0x20, END = 0x0b;
@@ -276,12 +228,10 @@ export class GhosttyModule {
   readonly fields: Resolved<typeof ENGINE_FIELDS>;
   /** each ENGINE_FIELDS struct's size in bytes */
   readonly sizes: { readonly [K in keyof typeof ENGINE_FIELDS]: number };
-  /** GhosttyKey values by name */
-  readonly keys: Readonly<Record<string, number>>;
   readonly bit: Record<"codepoint" | "content_tag" | "wide" | "style_id" | "hyperlink" | "bg_index" | "bg_r" | "bg_g" | "bg_b", Bits>;
   /** the trap that broke this module for good (an engine made with `events` records it), and the engine whose call it was */
   trap: WebAssembly.RuntimeError | null = null; trappedBy: GhosttyEngine | null = null;
-  /** told in the call that trapped, so the owner (the tui per pane, the browser's pool) stops handing the module out */
+  /** told in the call that trapped, so the owner (the browser's pool) stops handing the module out */
   onTrap: ((trap: WebAssembly.RuntimeError) => void) | null = null;
   private slots: CallbackSlots | null = null;
   private readonly targets = new Map<number, CallbackTarget>();
@@ -298,9 +248,6 @@ export class GhosttyModule {
       if (size === undefined) throw new Error(`ghostty-vt: no size of ${type} in ghostty_type_json`);
       return [type, size];
     })) as GhosttyModule["sizes"];
-    const keys = layout.types["GhosttyKey"]?.values;
-    if (!keys) throw new Error("ghostty-vt: no GhosttyKey in ghostty_type_json");
-    this.keys = keys;
     const cell = layout.types["GhosttyCell"]?.bits;
     if (!cell) throw new Error("ghostty-vt: no GhosttyCell layout in ghostty_type_json");
     const pick = (name: string): Bits => {
@@ -328,15 +275,13 @@ export class GhosttyModule {
         js: {
           reply: (_terminal: number, userdata: number, ptr: number, len: number) => forward(userdata)?.reply(ptr, len),
           size: (_terminal: number, userdata: number, out: number) => (forward(userdata)?.size(out) ? 1 : 0),
-          bell: (_terminal: number, userdata: number) => forward(userdata)?.bell(),
           hold: (_terminal: number, userdata: number, held: number) => forward(userdata)?.hold(held !== 0),
-          clipboardWrite: (_terminal: number, userdata: number, request: number) => forward(userdata)?.clipboardWrite(request),
         },
       });
       const table = this.exports.__indirect_function_table;
       const base = table.grow(CALLBACK_SIGNATURES.length);
       CALLBACK_SIGNATURES.forEach(([fn], index) => table.set(base + index, helper.exports[fn] as Parameters<WebAssembly.Table["set"]>[1]));
-      this.slots = { reply: base, size: base + 1, bell: base + 2, hold: base + 3, clipboardWrite: base + 4 };
+      this.slots = { reply: base, size: base + 1, hold: base + 2 };
     }
     const userdata = this.nextUserdata++;
     this.targets.set(userdata, target);

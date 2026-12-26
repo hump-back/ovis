@@ -177,7 +177,6 @@ export interface ChatViewScope {
   setRevealTick: Setter<number>;
   setScreenRead: Setter<boolean>;
   setSentOver: Setter<{ turn: ConversationTurn; page: ConversationTurn[] } | null>;
-  setStale: Setter<boolean>;
   setState: Setter<ChatState>;
   settledSends: RefObject<ReturnType<typeof settleWaitingSends> | undefined>;
   setTranscriptBytes: Setter<number | null>;
@@ -188,11 +187,12 @@ export interface ChatViewScope {
   shownTurns: ConversationTurn[];
   slots: RefObject<ChatRowSlots>;
   slotsHistory: RefObject<string | null>;
-  stale: boolean;
   state: ChatState;
   stickToBottom: RefObject<boolean>;
   stopRestore: RefObject<(() => void) | null>;
   strokeHold: RefObject<"touch" | "scroll" | null>;
+  /** an upward input whose scroll can still come: a move up heard now is the reader's */
+  upwardScroll: RefObject<boolean>;
   timeline: RefObject<LegendListRef | null>;
   timelineRows: ChatRow[];
   timelineScope: string;

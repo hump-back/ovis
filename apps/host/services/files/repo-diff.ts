@@ -20,6 +20,7 @@
  * terminal the same browser can already type `git diff` into.
  */
 
+import { remember } from "../../platform/remember.ts";
 import { closeSync, constants, lstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { lstat, open, readlink, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
@@ -28,7 +29,8 @@ import type { RepoBranchComparison, RepoDiffFile, RepoDiffFileList, RepoDiffFile
 import { gitEnvironment as buildGitEnvironment } from "../../../../packages/hc/worktrees.ts";
 import { jsonResponse } from "../../platform/http.ts";
 import { errorResponse } from "../../herdr/worded-errors.ts";
-import { fastGitInfo, gitIndexStamp, gitRefsStamp, lruPut, type FastGitInfo } from "./git-fast.ts";
+import { folderToTrust, NOT_TRUSTED } from "./git-refusal.ts";
+import { fastGitInfo, gitIndexStamp, gitRefsStamp, type FastGitInfo } from "./git-fast.ts";
 
 export const REPO_DIFF_MAX_FILES = 2_000;
 export const REPO_DIFF_MAX_LIST_BYTES = 2 * 1024 * 1024;
@@ -563,7 +565,7 @@ export async function repoDiffFiles(cwd: string, params: URLSearchParams, option
     const cacheKey = JSON.stringify(["staged", repository.root, repository.head, indexStamp, context.maxFiles, context.maxListBytes]);
     const cached = diffFilesCache.get(cacheKey);
     if (cached !== undefined && now < cached.expiresAt) {
-      lruPut(diffFilesCache, cacheKey, cached, REPO_DIFF_CACHE_MAX);
+      remember(diffFilesCache, cacheKey, cached, REPO_DIFF_CACHE_MAX);
       return cached.result;
     }
     const comparison = await comparisonOf(context, repository, params, "files");
@@ -575,7 +577,7 @@ export async function repoDiffFiles(cwd: string, params: URLSearchParams, option
       limits: { max_files: context.maxFiles, max_list_bytes: context.maxListBytes },
     };
     if (gitIndexStamp(fast.gitDir) === indexStamp) {
-      lruPut(diffFilesCache, cacheKey, {
+      remember(diffFilesCache, cacheKey, {
         result, expiresAt: Date.now() + STAGED_DIFF_TTL_MS, cachedAt: Date.now(),
         indexStamp, rootDirStamp: "", rootDirMtimeMs: null, refsStamp: null, fileStats: null,
       }, REPO_DIFF_CACHE_MAX);
@@ -594,7 +596,7 @@ export async function repoDiffFiles(cwd: string, params: URLSearchParams, option
       const cacheKey = JSON.stringify([scope, repository.root, repository.head, baseParam ?? "", context.maxFiles, context.maxListBytes]);
       const cached = refsStamp !== null ? diffFilesCache.get(cacheKey) : undefined;
       if (cached !== undefined && now < cached.expiresAt && worktreeCacheValid(repository.root, cached, indexStamp, rootDir, refsStamp)) {
-        lruPut(diffFilesCache, cacheKey, cached, REPO_DIFF_CACHE_MAX);
+        remember(diffFilesCache, cacheKey, cached, REPO_DIFF_CACHE_MAX);
         return cached.result;
       }
       const comparison = await comparisonOf(context, repository, params, "files");
@@ -612,7 +614,7 @@ export async function repoDiffFiles(cwd: string, params: URLSearchParams, option
         const afterRefs = scope === "branch" ? gitRefsStamp(fast.gitDir, fast.commonDir) : "";
         if (fileStats !== null && afterIndex === indexStamp && afterDir.token === rootDir.token && afterRefs === refsStamp) {
           const cachedAt = Date.now();
-          lruPut(diffFilesCache, cacheKey, {
+          remember(diffFilesCache, cacheKey, {
             result, expiresAt: cachedAt + WORKTREE_DIFF_TTL_MS, cachedAt,
             indexStamp, rootDirStamp: rootDir.token, rootDirMtimeMs: rootDir.mtimeMs, refsStamp, fileStats,
           }, REPO_DIFF_CACHE_MAX);
@@ -627,7 +629,7 @@ export async function repoDiffFiles(cwd: string, params: URLSearchParams, option
     const cacheKey = JSON.stringify(["commit", repository.root, comparison.base, comparison.head, context.maxFiles, context.maxListBytes]);
     const cached = diffFilesCache.get(cacheKey);
     if (cached !== undefined && now < cached.expiresAt) {
-      lruPut(diffFilesCache, cacheKey, cached, REPO_DIFF_CACHE_MAX);
+      remember(diffFilesCache, cacheKey, cached, REPO_DIFF_CACHE_MAX);
       return { ...cached.result, repository };
     }
     const listing = await changedFiles(context, repository.root, comparison, [], context.maxFiles);
@@ -637,7 +639,7 @@ export async function repoDiffFiles(cwd: string, params: URLSearchParams, option
       truncated: !listing.complete || listing.total > context.maxFiles,
       limits: { max_files: context.maxFiles, max_list_bytes: context.maxListBytes },
     };
-    lruPut(diffFilesCache, cacheKey, {
+    remember(diffFilesCache, cacheKey, {
       result, expiresAt: Date.now() + COMMIT_DIFF_TTL_MS, cachedAt: Date.now(),
       indexStamp: "", rootDirStamp: "", rootDirMtimeMs: null, refsStamp: null, fileStats: null,
     }, REPO_DIFF_CACHE_MAX);
@@ -782,7 +784,7 @@ export async function repoDiffRefs(cwd: string, options: RepoDiffOptions = {}): 
   if (cacheKey !== null) {
     const cached = diffRefsCache.get(cacheKey);
     if (cached !== undefined && now < cached.expiresAt) {
-      lruPut(diffRefsCache, cacheKey, cached, REPO_DIFF_CACHE_MAX);
+      remember(diffRefsCache, cacheKey, cached, REPO_DIFF_CACHE_MAX);
       return cached.result;
     }
   }
@@ -802,9 +804,15 @@ export async function repoDiffRefs(cwd: string, options: RepoDiffOptions = {}): 
     limits: { max_refs: context.maxRefs, max_list_bytes: context.maxListBytes },
   };
   if (cacheKey !== null && fast !== null && gitRefsStamp(fast.gitDir, fast.commonDir) === refsStamp) {
-    lruPut(diffRefsCache, cacheKey, { result, expiresAt: Date.now() + REFS_CACHE_TTL_MS }, REPO_DIFF_CACHE_MAX);
+    remember(diffRefsCache, cacheKey, { result, expiresAt: Date.now() + REFS_CACHE_TTL_MS }, REPO_DIFF_CACHE_MAX);
   }
   return result;
+}
+
+/** `error` as the person is told it: git's words are dropped by `runGit`, so a repository git does not trust is asked for here. A 400 is about the request alone. */
+export async function repoRefusal(error: unknown, cwd: string): Promise<unknown> {
+  if (!(error instanceof RepoDiffError) || error.status === 400 || error.code === "git_unavailable" || error.code === "git_timeout") return error;
+  return await folderToTrust(cwd) === null ? error : new RepoDiffError(NOT_TRUSTED.code, NOT_TRUSTED.message, NOT_TRUSTED.status);
 }
 
 /** The HTTP answer of any of the routes, with every refusal in the `{ error: { code, message } }` envelope. */
@@ -812,7 +820,8 @@ export async function repoDiffResponse(kind: "files" | "file" | "refs", cwd: str
   try {
     const body = kind === "files" ? await repoDiffFiles(cwd, params, options) : kind === "file" ? await repoDiffFile(cwd, params, options) : await repoDiffRefs(cwd, options);
     return jsonResponse(body, 200, { "cache-control": "private, no-store" });
-  } catch (error) {
+  } catch (caught) {
+    const error = await repoRefusal(caught, cwd);
     if (error instanceof RepoDiffError) return jsonResponse({ error: { code: error.code, message: error.message } }, error.status);
     return errorResponse(error);
   }

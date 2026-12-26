@@ -148,6 +148,18 @@ describe("bun scripts/build-server.ts", () => {
     expect(readFileSync(key, "utf8")).toBe(pem);
   });
 
+  it("manifest refuses a server without the program that opens a PC from any network", () => {
+    const dir = releaseDir();
+    for (const platform of SERVER_PLATFORMS) if (platform !== "darwin-arm64") writeFileSync(join(dir, releaseFile(platform)), "…/$bunfs/root/ovis-tunnel-1a2b3c.gz…");
+    const result = cli(["manifest", dir]);
+    expect(result.code).toBe(1);
+    expect(result.err).toContain(`No ovis-tunnel in ${releaseFile("darwin-arm64")}:`);
+    // Windows has none
+    writeFileSync(join(dir, releaseFile("darwin-arm64")), "…/$bunfs/root/ovis-tunnel-1a2b3c.gz…");
+    writeFileSync(join(dir, releaseFile("windows-x64")), "without");
+    expect(cli(["manifest", dir]).err).not.toContain("ovis-tunnel");
+  });
+
   it("sign refuses a key whose public half is not the one committed, unless a test names the key it expects", () => {
     const dir = releaseDir();
     writeManifest(dir, { version: "1.2.3", sources });
@@ -342,11 +354,11 @@ describe("the Rust PTY hosts in the signed manifest", () => {
 });
 
 describe("the git trees a checkout's release binary is tied to", () => {
-  it("bind both host workspaces, hc, the old entries, the skills and shared in this folder, even in a nested checkout", () => {
+  it("bind both host workspaces, hc, the old entries, the skills, the new Ovis and shared in this folder, even in a nested checkout", () => {
     const repo = mkdtempSync(join(tmpdir(), "ovis-source-trees-"));
     dirs.push(repo);
     const plugin = join(repo, "plugin");
-    const server = ["apps/cli", "packages/hc", "apps/host", "server", "skills"];
+    const server = ["apps/cli", "packages/hc", "apps/host", "next", "server", "skills"];
     const packages = ["packages/protocol", "packages/crypto", "packages/mux", "packages/ghostty-wasm"];
     for (const prefix of ["", "plugin/"]) for (const folder of [...server, ...packages]) {
       const dir = prefix + folder, text = dir;

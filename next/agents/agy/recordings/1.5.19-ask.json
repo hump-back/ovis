@@ -1,0 +1,23 @@
+{
+ "question": {
+  "text": "Where would you like to deploy?",
+  "about": null,
+  "many": false,
+  "write": true,
+  "prose": true,
+  "options": [
+   {
+    "id": "1",
+    "label": "(Recommended) Staging",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Production",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

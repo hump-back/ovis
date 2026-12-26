@@ -14,6 +14,8 @@ import type { ApprovalDecision, ApprovalRequest, ApprovalSource } from "./hub.ts
 
 /** The Codex versions measured with a TUI on its own server: its description's `tested.sdk` (shared/agents/codex.json). */
 const MEASURED = terminalWire("codex")!.tested.sdk!;
+/** The same range in words, for a person. */
+export const CODEX_SERVER_RANGE = `${MEASURED.from} or later, below ${MEASURED.below}`;
 
 /**
  * Whether `version` is one measured, read as the server's `initialize` names it (its first dotted number): a suffix such
@@ -42,8 +44,6 @@ export const COMMAND_MS = 5_000;
 export const SOCKET_LOOK_MS = 50;
 /** How many ended turns of a pane's own thread are remembered, for a turn/start answered after its turn was over. */
 export const COMPLETED_KEPT = 32;
-/** The most pages of `model/list` read (0.171.0 answers its whole list in one). */
-export const MODEL_PAGES = 8;
 export const SOCKET_NAME = "codex.sock";
 export const LAUNCH_PREFIX = "ovis-codex-";
 /** A path a `unix://` address and a `ws+unix://` URL both take as it is, and under the shortest limit on one. */
@@ -166,20 +166,23 @@ export function codexCard(method: string, params: unknown, changes?: ReadonlyMap
   }
 }
 
-/** What Codex takes as the answer to `method` for a card's decision, as its TUI answers: No stops the turn (cancel). */
+/**
+ * What Codex takes as the answer to `method` for a card's decision, as its TUI answers: No stops the turn (cancel), and
+ * the files of a change can be allowed for the session. Any other request is allowed this once, whatever Yes it was.
+ */
 export function codexAnswer(method: string, params: unknown, decision: ApprovalDecision): Json | null {
   const input = isObject(params) ? params : {};
   switch (method) {
     case "item/commandExecution/requestApproval":
     case "item/fileChange/requestApproval": {
-      if (decision === "allow") return { decision: "accept" };
+      if (decision !== "deny") return { decision: decision === "allow-session" && method === "item/fileChange/requestApproval" ? "acceptForSession" : "accept" };
       const offered = Array.isArray(input["availableDecisions"]) ? input["availableDecisions"] : null;
       return { decision: offered === null || offered.includes("cancel") || !offered.includes("decline") ? "cancel" : "decline" };
     }
     case "item/permissions/requestApproval": {
       const asked = isObject(input["permissions"]) ? input["permissions"] : {};
       const granted = Object.fromEntries(Object.entries(asked).filter(([, value]) => value !== null));
-      return { permissions: decision === "allow" ? granted : {}, scope: "turn" };
+      return { permissions: decision === "deny" ? {} : granted, scope: "turn" };
     }
     default:
       return null;
@@ -188,10 +191,13 @@ export function codexAnswer(method: string, params: unknown, decision: ApprovalD
 
 /**
  * Yes allows once (for a grant, `Yes, grant these permissions for this turn`, the answer codexAnswer sends), No stops
- * the turn; any other option (don't ask again, a grant for the session or with strict auto review) goes to the TUI's
- * dialog as its keys. The labels are Codex 0.171.0's.
+ * the turn, and an edit's `don't ask again for these files` allows them for the session: its dialog does not show the
+ * change, so no key could go to it for the request the card showed (hub.ts `showsOnly`). Any other option (don't ask
+ * again for a command, a grant for the session or with strict auto review) goes to the TUI's dialog as its keys. The
+ * labels are Codex 0.171.0's.
  */
 export function codexDecision(label: string): ApprovalDecision | null {
+  if (/^Yes, and don't ask again for these files\b/.test(label)) return "allow-session";
   return /^Yes, proceed\b/.test(label) || /^Yes, grant these permissions for this turn\b/.test(label) ? "allow" : /^No\b/.test(label) ? "deny" : null;
 }
 
@@ -261,7 +267,8 @@ export function launcherScript(dir: string, server: readonly string[], tui: read
     `dir=${shellCommandLine("posix", dir, [])}`,
     `socket="$dir/${SOCKET_NAME}"`,
     "server= viewer=",
-    'stop() { if [ -n "$viewer" ]; then kill "$viewer" 2>/dev/null; viewer=; fi; if [ -n "$server" ]; then kill "$server" 2>/dev/null; server=; fi; rm -rf "$dir"; }',
+    // a viewer told to stop still writes its last choice in the folder, and rm then finds it not empty: again until it is gone
+    'stop() { if [ -n "$viewer" ]; then kill "$viewer" 2>/dev/null; viewer=; fi; if [ -n "$server" ]; then kill "$server" 2>/dev/null; server=; fi; tries=0; until rm -rf "$dir" 2>/dev/null || [ "$tries" -ge 40 ]; do sleep 0.05; tries=$((tries + 1)); done; }',
     "trap stop EXIT",
     "trap 'stop; exit 129' HUP",
     "trap 'stop; exit 143' TERM",

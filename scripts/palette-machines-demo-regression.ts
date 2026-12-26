@@ -13,7 +13,7 @@ const patch = `(() => {
   const json = (value) => new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
   const roster = (original) => ["local", "remote", "offline"].map((id) => {
     const machine = structuredClone(original.find((item) => item.id === "local"));
-    machine.id = id; machine.kind = id === "local" ? "local" : "ssh";
+    machine.id = id; machine.kind = id === "local" ? "local" : "address";
     machine.name = id === "local" ? "Laptop" : id === "remote" ? "Build PC" : "Old PC";
     machine.state = id === "offline" || (id === "remote" && offline) ? "disconnected" : "connected";
     if (id === "remote") machine.snapshot.panes.find((pane) => pane.pane_id === ${JSON.stringify(panes.api)}).label = "Remote migration";
@@ -187,7 +187,7 @@ await withDemoBrowser({ tempPrefix: "herdr-palette-machines-", prefix: "/", afte
     assert.equal(await palette.locator('.palette-section[data-section="recent"] .palette-pane[data-machine="remote"]').count(), 1, "legacy remote history appears in the global Recent section");
     assert.equal(await palette.locator('.palette-pane[data-machine="offline"]').count(), 0);
     assert.equal(await palette.locator('.palette-pane[aria-current="true"]').count(), 1, "same remote pane ID is not selected");
-    assert.equal(await palette.locator('.palette-section[data-machine="remote"] .palette-section-machine').first().textContent(), "Build PC");
+    assert.match(await palette.locator('.palette-section[data-machine="remote"]').first().getAttribute("aria-label") ?? "", /^Build PC › /u, "the group of a remote workspace names its PC");
     await search.fill("remote-branch");
     await rows.first().waitFor();
     assert.deepEqual(await rows.evaluateAll((entries) => [...new Set(entries.map((entry) => entry.getAttribute("data-machine")))]), ["remote"]);

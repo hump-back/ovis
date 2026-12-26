@@ -23,7 +23,6 @@ import { installStatusline, removeStatusline, StatuslineInstallError, statusline
 import type { ProviderUsage, UsageCredits, UsageFailure, UsageProblem, UsageProviderId, UsageReport, UsageResets, UsageWindow } from "../../../../packages/protocol/protocol.ts";
 import { knownUsageProviders } from "../../../../packages/protocol/usage.ts";
 import { jsonResponse } from "../../platform/http.ts";
-import { kimiUsage } from "./usage-kimi.ts";
 import { recordedUsages, type RecordedReading, type RecordedSource, type RecordedUsage } from "./usage-recorded.ts";
 import { FRESH_MS, keychainOrFile, type UsageContext, type Account, type SignIn, type Found, type CredentialHome, type Reading, type UsageProvider, UsageFailed, UsageHttpError, readText } from "./usage-read.ts";
 import { claude, claudeAccount, claudeHome, claudeSignIn } from "./usage-claude.ts";
@@ -31,9 +30,8 @@ import { codex, codexSignIn } from "./usage-codex.ts";
 import { cursor } from "./usage-cursor.ts";
 import { copilot } from "./usage-copilot.ts";
 import { grok } from "./usage-grok.ts";
-import { antigravity, antigravityUsesApiKey } from "./usage-antigravity.ts";
+import { antigravity } from "./usage-antigravity.ts";
 import { opencode } from "./usage-opencode.ts";
-import { devin } from "./usage-devin.ts";
 import { systemUsageContext } from "./usage-system.ts";
 
 export const MIN_REFRESH_MS = 30_000;
@@ -49,7 +47,7 @@ export function failureOf(error: unknown): UsageFailure | null {
 const extras = (from: { resets?: UsageResets | null; credits?: UsageCredits | null }): { resets?: UsageResets; credits?: UsageCredits } =>
   ({ ...(from.resets ? { resets: from.resets } : {}), ...(from.credits ? { credits: from.credits } : {}) });
 
-export const USAGE_PROVIDERS: readonly UsageProvider[] = [claude, codex, cursor, copilot, grok, antigravity, opencode, devin, kimiUsage];
+export const USAGE_PROVIDERS: readonly UsageProvider[] = [claude, codex, cursor, copilot, grok, antigravity, opencode];
 
 interface Entry {
   usage: ProviderUsage | null;
@@ -149,7 +147,7 @@ export class UsageService {
 
   /**
    * Synchronous snapshot of readings already held in memory, without discovering credentials or
-   * contacting any provider. Used by peer sync when a cold collection exceeds its fast-reply budget.
+   * contacting any provider.
    */
   cachedReport(): UsageReport {
     const now = this.ctx.now();
@@ -191,10 +189,7 @@ export class UsageService {
 
   private async collect(refresh: boolean): Promise<UsageReport> {
     const now = this.ctx.now();
-    // The configured mode must win over a fresh or hidden OAuth reading, not only over discovery.
-    const apiKey = this.providers.some((provider) => provider.id === "antigravity") && await antigravityUsesApiKey(this.ctx);
-    if (apiKey) this.invalidate("antigravity");
-    const providers = apiKey ? this.providers.filter((provider) => provider.id !== "antigravity") : this.providers;
+    const providers = this.providers;
     const skipped = expandSkipped(this.skipped());
     const exempt = new Set(this.legacyExempt());
     // an account shown again is looked up and read anew now, its provider's last search no longer standing for it;
@@ -224,7 +219,7 @@ export class UsageService {
         const entry = this.entries.get(source);
         return entry?.usage ? [entry] : [];
       });
-      return entries.length > 0 && entries.every((entry) => this.isSkippedEntry(entry.usage, entry.legacyKey, skipped, exempt))
+      return provider !== antigravity && entries.length > 0 && entries.every((entry) => this.isSkippedEntry(entry.usage, entry.legacyKey, skipped, exempt))
         ? entries.map((entry) => entry.usage!)
         : this.collectProvider(provider, now, refresh);
     }));
@@ -289,11 +284,16 @@ export class UsageService {
     const search = this.searches.get(provider.id);
     const forced = refresh && search !== undefined && now - search.readAt >= MIN_REFRESH_MS;
     const usages = (sources: readonly string[]) => sources.map((source) => this.entries.get(source)?.usage ?? null).filter((usage): usage is ProviderUsage => usage !== null);
-    if (search && now < search.nextAt && !forced) return usages(search.sources);
-
-    let found: Found[];
+    // A profile switched to API-key mode must disappear even while its OAuth reading is fresh or hidden.
+    const checkProfiles = provider === antigravity;
+    let found: Found[] = [];
     let searched = true;
-    try { found = await provider.signIns(this.ctx); } catch { found = []; searched = false; }
+    if (checkProfiles || !search || now >= search.nextAt || forced) {
+      try { found = await provider.signIns(this.ctx); } catch { searched = false; }
+    }
+    const sameSources = !checkProfiles || (found.length === search?.sources.length
+      && found.every((signIn, index) => search.sources[index] === `${provider.id}|${signIn.source}`));
+    if (search && now < search.nextAt && !forced && sameSources) return usages(search.sources);
     const tokens = new Set<string>();
     found = found.filter((signIn) => "locked" in signIn || (!tokens.has(signIn.token) && Boolean(tokens.add(signIn.token))));
     // a hidden account its sign-in names keeps its last reading wherever it is found now, so its credentials are not used (#3333)
@@ -354,7 +354,7 @@ export class UsageService {
         const sameAccount = sameAccountTag(provider.id, as.account, "locked" in signIn ? null : signIn.chatgptAccount ?? null);
         return [source, { usage: { id: provider.id, key: as.key, account: as.account, plan: "locked" in signIn ? null : signIn.plan ?? null, windows: [], problem: null, checked_at: null }, readAt: now, nextAt: now, holder: holderOf(signIn), askedAt: null, ...(as.legacyKey ? { legacyKey: as.legacyKey } : {}), ...(sameAccount ? { sameAccount } : {}) }];
       }
-      // Drop prior identity and numbers when the credential holder changed (e.g. a different token in an unnamed home like Kimi),
+      // Drop prior identity and numbers when the credential holder changed (e.g. a different token in an unnamed home),
       // while preserving prior identity, reading, and holder across a temporarily locked keychain.
       const reuseEntry = !hidden && (sameHolder || lockedSamePlace);
       const next = await this.read(provider, signIn, reuseEntry ? entry.usage : null, reuseEntry ? entry.askedAt : null, now, forced, lockedSamePlace ? entry.holder : undefined, lockedSamePlace ? entry.sameAccount : undefined);
@@ -371,7 +371,7 @@ export class UsageService {
         if (!source.startsWith(`${provider.id}|`) || read.some(([found]) => found === source)) continue;
         const key = entry.usage?.key;
         const entrySkipped = this.isSkippedEntry(entry.usage, entry.legacyKey, this.lastSkipped, this.lastExempt);
-        if (key !== undefined && entrySkipped && !named.has(key) && entry.gone !== true) {
+        if (!checkProfiles && key !== undefined && entrySkipped && !named.has(key) && entry.gone !== true) {
           named.add(key);
           entry.gone = true;
           continue;
@@ -505,14 +505,19 @@ export class UsageService {
         id: provider.id, ...identity(reading.account), plan: reading.plan ?? signIn.plan ?? null, windows, ...extras(reading), problem: null, checked_at: new Date(now).toISOString(),
       }, wait);
     } catch (error) {
+      const settledAt = this.ctx.now();
       const wait = Math.max(RETRY_MS, error instanceof UsageHttpError ? error.retryAfterMs ?? FRESH_MS : 0);
-      if (error instanceof UsageHttpError && error.status === 429) this.backoffs.set(backoff, now + wait);
-      const refused = error instanceof UsageHttpError && error.status === 403 && (signIn.expiresAt === null || signIn.expiresAt > now);
-      if (refused && fallback) this.refusals.set(backoff, now + STALE_MS);
+      if (error instanceof UsageHttpError && error.status === 429) this.backoffs.set(backoff, settledAt + wait);
+      const refused = error instanceof UsageHttpError && error.status === 403 && (signIn.expiresAt === null || signIn.expiresAt > settledAt);
+      if (refused && fallback) this.refusals.set(backoff, settledAt + STALE_MS);
       if (fallback) return fromLocal(fallback);
       if (error instanceof UsageHttpError && (error.status === 401 || error.status === 403)) {
         // a 403 for a token that has not expired is a refusal, not an expiry: the status line can stand in
-        return keep(refused && provider.id === "claude" ? "failed" : "expired", signIn.plan ?? null, RETRY_MS, refused ? offer() : {});
+        if (refused && provider.id === "claude") {
+          const retryWait = signIn.expiresAt === null ? RETRY_MS : Math.min(RETRY_MS, Math.max(0, signIn.expiresAt - now));
+          return keep("failed", signIn.plan ?? null, retryWait, offer());
+        }
+        return keep("expired", signIn.plan ?? null, RETRY_MS, refused ? offer() : {});
       }
       if (error instanceof UsageHttpError && error.status === 429) return keep("rate_limited", signIn.plan ?? null, Math.min(wait, FRESH_MS), offer());
       const failure = failureOf(error);
@@ -540,8 +545,7 @@ function standingIn(own: ProviderUsage, record: RecordedUsage): ProviderUsage {
 function holderOf(found: Found): string {
   if (found.account && !found.account.localOnly) return `account:${found.account.id}`;
   if ("locked" in found) return "locked";
-  const credential = found.devinServer ? JSON.stringify([found.devinServer, found.token]) : found.token;
-  return `token:${createHash("sha256").update(credential).digest("hex")}`;
+  return `token:${createHash("sha256").update(found.token).digest("hex")}`;
 }
 
 /** The key an account is listed by: its id, or, for a sign-in that names none (or is local-only), where it was found, hashed. */
@@ -552,7 +556,7 @@ function accountKey(id: UsageProviderId, account: Account | null | undefined, so
 /**
  * Opaque identity hash shared by rows that meter the same quota pool across sources (e.g. a local
  * CLI sign-in and a connected hub credential). Codex requires both a normalized email and a ChatGPT
- * workspace id (`chatgpt_account_id`) so two workspaces under one email never merge; Claude matches
+ * workspace id (`chatgpt_account_id`) so two workspaces under one email never merge; Claude and Antigravity match
  * on a normalized email. Returns null when no verified cross-source identity is available.
  */
 export function sameAccountTag(id: UsageProviderId, email: string | null | undefined, workspace: string | null | undefined = null): string | null {
@@ -563,8 +567,8 @@ export function sameAccountTag(id: UsageProviderId, email: string | null | undef
     if (!normalizedWorkspace) return null;
     return createHash("sha256").update(`codex\0${normalizedEmail}\0${normalizedWorkspace}`).digest("hex").slice(0, 16);
   }
-  if (id === "claude") {
-    return createHash("sha256").update(`claude\0${normalizedEmail}`).digest("hex").slice(0, 16);
+  if (id === "claude" || id === "antigravity") {
+    return createHash("sha256").update(`${id}\0${normalizedEmail}`).digest("hex").slice(0, 16);
   }
   return null;
 }
@@ -708,47 +712,21 @@ export async function homeSignIn(ctx: UsageContext, provider: "claude" | "codex"
   };
 }
 
-export interface UsageRequestPeerOptions {
-  readonly peerSync?: {
-    merge(
-      report: UsageReport,
-      options?: {
-        readonly refresh?: boolean;
-        readonly includeWindowPcs?: boolean | undefined;
-        readonly isEnabled?: (() => boolean) | undefined;
-        readonly excludedKeys?: (() => ReadonlySet<string> | null) | undefined;
-      },
-    ): Promise<UsageReport>;
-  } | undefined;
-  readonly includeWindowPcs?: boolean;
-  readonly isEnabled?: () => boolean;
-  readonly excludedKeys?: () => ReadonlySet<string> | null;
+export interface UsageRequestOptions {
   readonly onReport?: (report: UsageReport) => void;
 }
 
 export async function handleUsageRequest(
   request: Request,
   url: URL,
-  service: Pick<UsageService, "report"> & { reportWithStatus?(refresh?: boolean): Promise<{ readonly report: UsageReport; readonly removedReadable: boolean }> },
-  peer?: UsageRequestPeerOptions,
+  service: Pick<UsageService, "report">,
+  options?: UsageRequestOptions,
 ): Promise<Response> {
   if (request.method !== "GET") return jsonResponse({ error: { code: "method_not_allowed", message: "Use GET /api/usage" } }, 405, { allow: "GET" });
   const known = knownUsageProviders(url.searchParams);
-  const refresh = url.searchParams.get("refresh") === "1";
-  const fetched = service.reportWithStatus
-    ? await service.reportWithStatus(refresh)
-    : { report: await service.report(refresh), removedReadable: true };
-  peer?.onReport?.(fetched.report);
-  const enabledNow = peer?.isEnabled ? peer.isEnabled() : true;
-  const merged = url.searchParams.get("source") !== "device" && peer?.peerSync && fetched.removedReadable && enabledNow
-    ? await peer.peerSync.merge(fetched.report, {
-      refresh,
-      includeWindowPcs: peer.includeWindowPcs,
-      isEnabled: peer.isEnabled,
-      excludedKeys: peer.excludedKeys,
-    })
-    : fetched.report;
-  const { providers, removed, ...report } = merged;
+  const fetched = await service.report(url.searchParams.get("refresh") === "1");
+  options?.onReport?.(fetched);
+  const { providers, removed, ...report } = fetched;
   const visibleRemoved = removed?.filter(({ id }) => known.has(id));
   return jsonResponse({
     ...report,
@@ -757,7 +735,7 @@ export async function handleUsageRequest(
   } satisfies UsageReport, 200, { "cache-control": "no-store" });
 }
 
-export interface SharedUsageRequestOptions extends UsageRequestPeerOptions {
+export interface SharedUsageRequestOptions extends UsageRequestOptions {
   readonly isEnabled: () => boolean;
   readonly excludedKeys: () => ReadonlySet<string> | null;
   readonly order?: () => readonly string[];
@@ -796,25 +774,10 @@ export async function handleSharedUsageRequest(
     return jsonResponse({ error: { code: "usage_unavailable", message: "Plan limits could not be read reliably on this PC." } }, 503, { "cache-control": "no-store" });
   }
   options.onReport?.(fetched.report);
-  const merged = url.searchParams.get("source") !== "device" && options.peerSync
-    ? await options.peerSync.merge(fetched.report, {
-      refresh,
-      includeWindowPcs: false,
-      isEnabled: options.isEnabled,
-      excludedKeys: options.excludedKeys,
-    })
-    : fetched.report;
-  if (!options.isEnabled()) {
-    return jsonResponse({ error: { code: "usage_disabled", message: "Plan limits are turned off on this PC." } }, 403, { "cache-control": "no-store" });
-  }
-  const excludedFinal = options.excludedKeys();
-  if (excludedFinal === null) {
-    return jsonResponse({ error: { code: "usage_unavailable", message: "Plan limits could not be read reliably on this PC." } }, 503, { "cache-control": "no-store" });
-  }
   const order = options.order?.() ?? [];
   const rank = new Map(order.map((key, index) => [key, index]));
-  const providers = merged.providers
-    .filter((account) => known.has(account.id) && !excludedFinal.has(account.key))
+  const providers = fetched.report.providers
+    .filter((account) => known.has(account.id) && !excludedAfter.has(account.key))
     .map(({ statusline_offer: _offer, ...account }): ProviderUsage => account)
     .sort((a, b) => {
       const left = rank.get(a.key);
@@ -824,7 +787,7 @@ export async function handleSharedUsageRequest(
       return 0;
     });
   return jsonResponse({
-    ...(merged.server_time !== undefined ? { server_time: merged.server_time } : {}),
+    ...(fetched.report.server_time !== undefined ? { server_time: fetched.report.server_time } : {}),
     providers,
   } satisfies UsageReport, 200, { "cache-control": "no-store" });
 }

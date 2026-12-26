@@ -1,23 +1,21 @@
-import { Database } from "bun:sqlite";
+import { holdingCore, PAINTS } from "./holding-core.fake.ts";
 import { afterEach, describe, expect, it, jest, setSystemTime, spyOn } from "bun:test";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { WINDOWS_CTRL_ENTER } from "../../../packages/protocol/herdr-input.ts";
-import type { HerdrPane } from "../../../packages/protocol/protocol.ts";
+import type { AgentStatus, HerdrPane } from "../../../packages/protocol/protocol.ts";
 import { foregroundChoice, forgetAbsentClaudePanes } from "../agents/claude/claude-selection.ts";
 import * as claudeSessions from "../agents/claude/claude-sessions.ts";
 import * as transcriptClaude from "../agents/claude/transcript-claude.ts";
+import { claudeShowing } from "../agents/claude/claude-box.fake.ts";
 import * as transcriptPaths from "../panes/transcript-paths.ts";
-import { CopilotActivity } from "../panes/copilot-activity.ts";
-import * as copilot from "../agents/copilot/copilot-foreground.ts";
 import * as documents from "../platform/state-document.ts";
+import type { SubscribeHandlers } from "../herdr/channel.ts";
 import * as herdr from "../herdr/client.ts";
-import * as gjc from "../agents/gjc/gjc-status.ts";
 import * as omo from "../agents/omo/omo.ts";
 import * as records from "../agents/common/omo-records.ts";
 import * as service from "../agents/opencode/opencode-service.ts";
 import * as agyStore from "../agents/agy/agy-store.ts";
-import { BackgroundWait, WAIT_LIMIT_MS } from "../panes/background-wait.ts";
+import { WAIT_LIMIT_MS } from "../panes/background-wait.ts";
 import * as grokStore from "../agents/grok/grok-store.ts";
 import * as processStart from "../platform/process-start.ts";
 import { closeOpenCodeNative, openCodeNativeState, openCodePaneService, PANE_VERIFIED_MS, trackVerifiedOpenCodePanes } from "../panes/opencode-native.ts";
@@ -85,6 +83,123 @@ it("does not leave the first client showing work that ends before the collector 
     collector.stop();
     snapshot.mockRestore();
   }
+});
+
+/** The hub on the real collector, in the gap a pane opened beside the agent's leaves: the old status stream is closed and the new one has not started. */
+async function inAGap(agent: string, before: AgentStatus) {
+  const transcript = join(root, "no-tasks.jsonl");
+  writeFileSync(transcript, line({ type: "user", origin: { kind: "human" }, timestamp: new Date(at).toISOString(), message: { role: "user", content: "go" } }));
+  const h = hub(transcript, undefined, undefined, () => "same");
+  const row = (id: string, status: AgentStatus, focused = false) => ({ pane_id: `${id}:p1`, terminal_id: `t${id}`, workspace_id: id, tab_id: `${id}:t1`, agent: null, agent_status: status, focused, revision: 0 });
+  const session = agent === "claude" ? { agent_session: claude.agent_session } : {};
+  /** `other`: what is not as it was in the agent's pane */
+  const says = (status: AgentStatus, front: "agent" | "other", other: object = {}) => h.herdrSays({ ...row("w1", status, front === "agent"), agent, ...session, ...other }, row("w2", "idle", front === "other"));
+  h.herdrSays({ ...row("w1", before), agent, ...session });
+  const waits: (() => void)[] = [];
+  /** what the collector still has to do: a roster to read, or one or a wait's end it has only just been given */
+  let busy = 0;
+  const given = () => { busy += 1; setTimeout(() => { busy -= 1; }, 0); };
+  let lifecycle: SubscribeHandlers | null = null;
+  let status: SubscribeHandlers | null = null;
+  let held: Promise<void> | null = null;
+  const until = async (done: () => boolean, what: string) => {
+    const deadline = Date.now() + 4000;
+    while (!done()) { if (Date.now() > deadline) throw new Error(`${what}: told ${h.last().status ?? "nothing"}`); await Bun.sleep(1); }
+  };
+  const calm = () => until(() => busy === 0, "the collector is not done");
+  const settle = async () => { for (await calm(); waits.length > 0; await calm()) for (const run of waits.splice(0)) { given(); run(); } };
+  const collector = originalCollector(handlers as never, {
+    snapshot: async () => {
+      busy += 1;
+      try { return await collectorSnapshot(); } finally { busy -= 1; await held; given(); }
+    },
+    subscribe: (subscriptions, callbacks) => {
+      if (subscriptions[0]?.type === "pane.agent_status_changed") status = callbacks; else lifecycle = callbacks;
+      return { close() {} };
+    },
+    clock: { now: Date.now, after: (_ms, run) => { waits.push(run); return () => { if (waits.includes(run)) waits.splice(waits.indexOf(run), 1); }; }, every: () => () => {} },
+  });
+  const tells = (stream: () => SubscribeHandlers | null, event: string, data: Record<string, unknown>) => { stream()!.onEvent({ event, data: { type: event, ...data } } as never); };
+  const event = (to: AgentStatus) => tells(() => status, "pane.agent_status_changed", { pane_id: "w1:p1", agent_status: to, agent });
+  await calm();
+  lifecycle!.onStarted?.(); status!.onStarted?.();
+  await collector.ready;
+  event(before);
+  says(before, "other");
+  tells(() => lifecycle, "pane_created", { pane: row("w2", "idle") });
+  await settle();
+  h.alerts.length = 0;
+  return {
+    h, says, event, calm, settle, stop: () => collector.stop(),
+    start: () => status!.onStarted?.(),
+    hold: () => { const gate = Promise.withResolvers<void>(); held = gate.promise; return () => { held = null; given(); gate.resolve(); }; },
+    focus: (on: "agent" | "other") => tells(() => lifecycle, "pane_focused", { pane_id: on === "agent" ? "w1:p1" : "w2:p1" }),
+    /** `told` can wait for a look at Codex's own files */
+    shows: async (expected: { told: AgentStatus; listed: AgentStatus; finishes: number }) => {
+      await until(() => h.last().status === expected.told, `not told as ${expected.told}`);
+      expect({ told: h.last().status, listed: (await h.status.clientSnapshot()).panes[0]?.agent_status, finishes: h.alerts.filter((alert) => alert === "done").length }).toEqual(expected);
+    },
+  };
+}
+
+describe("a change in a gap, and the pane at the front", () => {
+  const agents = [["codex", "unknown", "unknown"], ["claude", "done", "idle"]] as const;
+  for (const [agent, unseen, seen] of agents) {
+    // nothing read says which was first, and a missed finish costs more than a spare alert
+    it.each(["before the snapshot is asked for", "while the snapshot is on its way", "while its replay waits"] as const)(`${agent}: a finish is told when the person came to it %s`, async (when) => {
+      const gap = await inAGap(agent, "working");
+      try {
+        gap.says(unseen, "other");
+        const come = () => { gap.says(seen, "agent"); gap.focus("agent"); };
+        if (when === "before the snapshot is asked for") come();
+        const answer = gap.hold();
+        gap.start();
+        await gap.calm();
+        if (when === "while the snapshot is on its way") come();
+        answer();
+        await gap.calm();
+        if (when === "while its replay waits") come();
+        await gap.settle();
+        await gap.shows({ told: "done", listed: "done", finishes: 1 });
+      } finally { gap.stop(); }
+    });
+
+    it.each([["the same agent", {}], ["the agent that took the pane over", { agent_session: { ...claude.agent_session, agent, value: "another conversation" } }]] as const)(`${agent}: a finish is told when the person came first and went on to a phone, which moves no focus (%s)`, async (_who, other) => {
+      const gap = await inAGap(agent, "working");
+      try {
+        gap.says("working", "agent"); gap.focus("agent");
+        gap.says(seen, "agent", other);
+        gap.start();
+        await gap.settle();
+        await gap.shows({ told: "done", listed: "done", finishes: 1 });
+      } finally { gap.stop(); }
+    });
+
+    it.each(["working", "blocked"] as const)(`${agent}: a pane at rest that came to the front is told as %s when that began in the gap`, async (now) => {
+      const gap = await inAGap(agent, seen);
+      try {
+        gap.focus("agent");
+        gap.says(now, "agent");
+        gap.start();
+        await gap.settle();
+        expect(gap.h.last().status).toBe(now);
+        expect(gap.h.alerts).toContain(now);
+      } finally { gap.stop(); }
+    });
+  }
+
+  // the gap loses herdr's `idle`, and the same is read where a later turn ended unheard: one spare alert, not a lost one
+  it.each(["no page open", "a page reading the roster"] as const)("claude: a finish told before the gap keeps its alert when the person came to it in the gap (%s)", async (page) => {
+    const gap = await inAGap("claude", "done");
+    try {
+      gap.says("idle", "agent"); gap.focus("agent");
+      if (page !== "no page open") await gap.h.status.clientSnapshot();
+      gap.start();
+      await gap.settle();
+      expect(gap.h.alerts).toEqual([]);
+      expect((await gap.h.status.clientSnapshot()).panes[0]?.agent_status).toBe("idle");
+    } finally { gap.stop(); }
+  });
 });
 
 function startupReads(identity?: () => string) {
@@ -288,31 +403,29 @@ it("never persists an old reply when it first observes a replacement herdr", asy
   h.herdrSays(pane);
   handlers.onStatus(pane.pane_id, "working", "aider");
   const release = await h.heldSnapshot();
-  const writes = spyOn(documents, "writeStateDocument");
-  try {
-    identity = "new";
-    h.herdrSays({ ...pane, agent_status: "working" });
-    await release();
-    const saved = writes.mock.calls.filter(([file]) => file.endsWith("completions.json")).map(([, text]) => JSON.parse(text));
-    expect(saved.filter(state => state.herdr === "new").flatMap(state => state.finished)).toEqual([]);
-  } finally { writes.mockRestore(); }
+  using writes = spyOn(documents, "writeStateDocument");
+  identity = "new";
+  h.herdrSays({ ...pane, agent_status: "working" });
+  await release();
+  const saved = writes.mock.calls.filter(([file]) => file.endsWith("completions.json")).map(([, text]) => JSON.parse(text));
+  expect(saved.filter(state => state.herdr === "new").flatMap(state => state.finished)).toEqual([]);
 });
 
-it("does not carry a Copilot stop or queued input into a replacement herdr", async () => {
+it("does not carry a Claude stop or queued input into a replacement herdr", async () => {
   let identity = "old";
   const h = hub(undefined, undefined, undefined, () => identity);
-  const pane = { ...claude, agent: "copilot", agent_session: null, agent_status: "working" };
-  const path = join(root, "copilot-replacement.jsonl");
-  writeFileSync(path, "{}\n");
-  h.herdrSays(pane);
-  handlers.onStatus(pane.pane_id, "working", "copilot");
-  h.status.hookTurn(pane.pane_id, "copilot", { turn: "began", prompt: null });
-  h.status.hookTurn(pane.pane_id, "copilot", { turn: "ended", prompt: null, transcript: path });
-  expect(h.status.queueHeld(pane.pane_id, true)).toBe(true);
-  h.pending.enqueue("owner", pane.pane_id, 1, "old input", null, { agent: "copilot", terminalId: "test", session: null });
+  h.herdrSays(claude);
+  handlers.onBaseline([claude]);
+  await h.snapshot();
+  h.herdrSays({ ...claude, agent_status: "working" });
+  handlers.onStatus(claude.pane_id, "working", "claude");
+  h.status.hookTurn(claude.pane_id, "claude", { turn: "began", prompt: null });
+  h.status.hookTurn(claude.pane_id, "claude", { turn: "ended", prompt: null });
+  expect(h.status.queueHeld(claude.pane_id, true)).toBe(true);
+  h.pending.enqueue("owner", claude.pane_id, 1, "old input", null, { agent: "claude", terminalId: "test", session: null });
   identity = "new";
   const shown = await h.status.clientSnapshot();
-  expect({ status: shown.panes[0]?.agent_status, held: h.status.queueHeld(pane.pane_id, true), queued: h.pending.list("owner", pane.pane_id).length })
+  expect({ status: shown.panes[0]?.agent_status, held: h.status.queueHeld(claude.pane_id, true), queued: h.pending.list("owner", claude.pane_id).length })
     .toEqual({ status: "working", held: false, queued: 0 });
 });
 
@@ -425,77 +538,6 @@ it("startup snapshot does not wait again when the herdr identity changes", async
     reconnect.resolve();
     await reconnect.read;
     source.mockRestore();
-  }
-});
-
-it.skipIf(process.platform !== "linux")("exposes a Copilot badge change without announcing a Chat session change", async () => {
-  jest.useFakeTimers();
-  const h = hub(undefined, undefined, undefined, () => "copilot-herdr");
-  const pane: HerdrPane = { pane_id: "w1:p1", workspace_id: "w1", tab_id: "w1:t1", terminal_id: "copilot-term", agent: "copilot", agent_status: "idle", focused: false, revision: 1 };
-  const info = spyOn(herdr, "paneProcessInfo").mockResolvedValue({
-    pane_id: pane.pane_id, shell_pid: 41000,
-    foreground_processes: [{ pid: 41001, name: "copilot", argv: ["/usr/bin/copilot", "--ui-server"] }],
-  });
-  const foreground = spyOn(copilot, "readCopilotForeground").mockResolvedValue({ state: "selected", sessionId: "copilot-session", binding: "fixture", processing: true });
-  const settled = Promise.withResolvers<void>();
-  const tick = CopilotActivity.prototype.tick;
-  const sampled = spyOn(CopilotActivity.prototype, "tick").mockImplementation(function (this: CopilotActivity, ...args: Parameters<typeof tick>) {
-    return tick.apply(this, args).then(settled.resolve, settled.reject);
-  });
-  try {
-    handlers.herdrLive?.onChange("copilot-herdr");
-    h.herdrSays(pane);
-    await h.snapshot();
-    const before = h.sessionChanges();
-    jest.advanceTimersByTime(3000);
-    await settled.promise;
-    expect((await h.snapshot()).panes[0]?.copilot_processing).toBe(true);
-    expect(h.sessionChanges()).toBe(before);
-  } finally {
-    sampled.mockRestore();
-    foreground.mockRestore();
-    info.mockRestore();
-    jest.useRealTimers();
-  }
-});
-
-it.skipIf(process.platform !== "linux")("drops a cached Copilot idle sample when Herdr reports new work", async () => {
-  jest.useFakeTimers();
-  const h = hub(undefined, undefined, undefined, () => "copilot-herdr");
-  const pane: HerdrPane = { pane_id: "w1:p1", workspace_id: "w1", tab_id: "w1:t1", terminal_id: "copilot-term", agent: "copilot", agent_status: "idle", focused: false, revision: 1 };
-  const info = spyOn(herdr, "paneProcessInfo").mockResolvedValue({
-    pane_id: pane.pane_id, shell_pid: 41000,
-    foreground_processes: [{ pid: 41001, name: "copilot", argv: ["/usr/bin/copilot", "--ui-server"] }],
-  });
-  const foreground = spyOn(copilot, "readCopilotForeground").mockResolvedValue({ state: "selected", sessionId: "copilot-session", binding: "fixture", processing: false });
-  let settled = Promise.withResolvers<void>();
-  const tick = CopilotActivity.prototype.tick;
-  const sampled = spyOn(CopilotActivity.prototype, "tick").mockImplementation(function (this: CopilotActivity, ...args: Parameters<typeof tick>) {
-    return tick.apply(this, args).then(settled.resolve, settled.reject);
-  });
-  try {
-    handlers.herdrLive?.onChange("copilot-herdr");
-    h.herdrSays(pane);
-    await h.snapshot();
-    jest.advanceTimersByTime(3000);
-    await settled.promise;
-    expect((await h.snapshot()).panes[0]?.copilot_processing).toBe(false);
-
-    h.herdrSays({ ...pane, agent_status: "working" });
-    handlers.onStatus(pane.pane_id, "working", "copilot");
-    const snapshot = await h.snapshot();
-    expect(snapshot.panes[0]?.agent_status).toBe("working");
-    expect(snapshot.panes[0]?.copilot_processing).toBeUndefined();
-
-    settled = Promise.withResolvers<void>();
-    jest.advanceTimersByTime(3000);
-    await settled.promise;
-    expect((await h.snapshot()).panes[0]?.copilot_processing).toBe(false);
-  } finally {
-    sampled.mockRestore();
-    foreground.mockRestore();
-    info.mockRestore();
-    jest.useRealTimers();
   }
 });
 
@@ -667,14 +709,11 @@ const realStoppedAgentJob = transcriptPaths.stoppedAgentJob;
 let procs = 0;
 
 describe("native OpenCode ownership without a status event", () => {
-  it.each([
-    { label: "herdr's label changes", left: { agent: null, agent_status: "idle" } },
-    { label: "herdr's label stays", left: { agent: "opencode", agent_status: "unknown" } },
-  ] as const)("releases a verified pane whose agent left with no event, once its verification is due again ($label)", async ({ left }) => {
+  function trackedOpenCode(terminal_id: string) {
     jest.useFakeTimers();
     const h = hub();
     closeOpenCodeNative();
-    const pane: HerdrPane = { ...claude, ...opencode("ses_parent"), agent_status: "unknown", focused: false, revision: 0, terminal_id: "native-silent" };
+    const pane: HerdrPane = { ...claude, ...opencode("ses_parent"), agent_status: "unknown", focused: false, revision: 0, terminal_id };
     const lookup = spyOn(service, "openCodeService").mockResolvedValue({
       version: "2.0.32", config: { baseUrl: "http://127.0.0.1:1", port: 1, pid: process.pid, password: "fixture" },
     });
@@ -694,13 +733,39 @@ describe("native OpenCode ownership without a status event", () => {
       subscribe: (_subs, callbacks) => { queueMicrotask(() => callbacks.onStarted?.()); return { close() {} }; },
     });
     const untrack = trackVerifiedOpenCodePanes(collector.trackPane, collector.refresh);
-    let info: { mockRestore(): void } | undefined;
-    try {
+    async function verify() {
       await collector.ready;
       reconciled = Promise.withResolvers<void>();
       expect(await openCodePaneService(pane)).not.toBeNull();
       await reconciled.promise;
       expect(openCodeNativeState()).toEqual({ stream: true, panes: [pane.pane_id] });
+    }
+    async function recheck() {
+      reconciled = Promise.withResolvers<void>();
+      jest.advanceTimersByTime(PANE_VERIFIED_MS);
+      await reconciled.promise;
+    }
+    function cleanup(...spies: ({ mockRestore(): void } | undefined)[]) {
+      untrack();
+      collector.stop();
+      closeOpenCodeNative();
+      jest.useRealTimers();
+      for (const spy of spies) spy?.mockRestore();
+      events.mockRestore();
+      session.mockRestore();
+      lookup.mockRestore();
+    }
+    return { h, pane, verify, recheck, cleanup, closed: () => closed };
+  }
+
+  it.each([
+    { label: "herdr's label changes", left: { agent: null, agent_status: "idle" } },
+    { label: "herdr's label stays", left: { agent: "opencode", agent_status: "unknown" } },
+  ] as const)("releases a verified pane whose agent left with no event, once its verification is due again ($label)", async ({ left }) => {
+    const { h, pane, verify, recheck, cleanup, closed } = trackedOpenCode("native-silent");
+    let info: { mockRestore(): void } | undefined;
+    try {
+      await verify();
       // When OpenCode leaves and herdr's snapshot says so (the shell idle in front), but no status event
       // or lifecycle frame tells the collector (seen from herdr 0.9.3 on a loaded host).
       // herdr 0.9.3 can also keep the label, while its own process read finds the shell alone in front.
@@ -708,106 +773,36 @@ describe("native OpenCode ownership without a status event", () => {
       info = spyOn(herdr, "paneProcessInfo").mockResolvedValue({
         pane_id: pane.pane_id, shell_pid: 41000, foreground_processes: [{ pid: 41000, name: "bash", argv: ["/bin/bash", "--noprofile", "--norc"] }],
       });
-      reconciled = Promise.withResolvers<void>();
-      jest.advanceTimersByTime(PANE_VERIFIED_MS);
-      await reconciled.promise;
+      await recheck();
       expect(openCodeNativeState()).toEqual({ stream: false, panes: [] });
-      expect(closed).toBe(true);
-    } finally {
-      untrack();
-      collector.stop();
-      closeOpenCodeNative();
-      jest.useRealTimers();
-      info?.mockRestore();
-      events.mockRestore();
-      session.mockRestore();
-      lookup.mockRestore();
-    }
+      expect(closed()).toBe(true);
+    } finally { cleanup(info); }
   });
 
   it("keeps a verified pane whose OpenCode the shell stopped (Ctrl+Z), herdr's label staying with the shell alone in front", async () => {
-    jest.useFakeTimers();
-    const h = hub();
-    closeOpenCodeNative();
-    const pane: HerdrPane = { ...claude, ...opencode("ses_parent"), agent_status: "unknown", focused: false, revision: 0, terminal_id: "native-stopped" };
-    const lookup = spyOn(service, "openCodeService").mockResolvedValue({
-      version: "2.0.32", config: { baseUrl: "http://127.0.0.1:1", port: 1, pid: process.pid, password: "fixture" },
-    });
-    const session = spyOn(service, "openCodeHasSession").mockResolvedValue(true);
-    let closed = false;
-    const events = spyOn(service, "subscribeOpenCodeEvents").mockImplementation(() => ({ close() { closed = true; } }));
-    h.herdrSays(pane);
-    let reconciled = Promise.withResolvers<void>();
-    const collector = originalCollector({
-      onBaseline: handlers.onBaseline,
-      onReconciled: (panes) => { handlers.onReconciled(panes); reconciled.resolve(); },
-      onStatus: handlers.onStatus,
-      onPaneEnded: handlers.onPaneEnded,
-      onStructureChange() {},
-    }, {
-      snapshot: collectorSnapshot,
-      subscribe: (_subs, callbacks) => { queueMicrotask(() => callbacks.onStarted?.()); return { close() {} }; },
-    });
-    const untrack = trackVerifiedOpenCodePanes(collector.trackPane, collector.refresh);
+    const { h, pane, verify, recheck, cleanup, closed } = trackedOpenCode("native-stopped");
     let info: { mockRestore(): void } | undefined;
     const stopped = spyOn(transcriptPaths, "stoppedAgentJob").mockImplementation(async (shellPid, agent) => shellPid === 41000 && agent === "opencode");
     try {
-      await collector.ready;
-      reconciled = Promise.withResolvers<void>();
-      expect(await openCodePaneService(pane)).not.toBeNull();
-      await reconciled.promise;
+      await verify();
       // When the user stops OpenCode with Ctrl+Z: herdr 0.9.5 keeps calling the pane OpenCode and names the
       // shell alone in front, as right after an exit (live-checked), while OpenCode is the shell's stopped job.
       h.herdrSays(pane);
       info = spyOn(herdr, "paneProcessInfo").mockResolvedValue({
         pane_id: pane.pane_id, shell_pid: 41000, foreground_process_group_id: 41000, foreground_processes: [{ pid: 41000, name: "bash", argv: ["/bin/bash"] }],
       });
-      reconciled = Promise.withResolvers<void>();
-      jest.advanceTimersByTime(PANE_VERIFIED_MS);
-      await reconciled.promise;
+      await recheck();
       expect(openCodeNativeState()).toEqual({ stream: true, panes: [pane.pane_id] });
-      expect(closed).toBe(false);
-    } finally {
-      untrack();
-      collector.stop();
-      closeOpenCodeNative();
-      jest.useRealTimers();
-      stopped.mockRestore();
-      info?.mockRestore();
-      events.mockRestore();
-      session.mockRestore();
-      lookup.mockRestore();
-    }
+      expect(closed()).toBe(false);
+    } finally { cleanup(stopped, info); }
   });
 
   it.each([
     { case: "the user resumes it with fg while its job is looked for", fg: true, kept: true },
     { case: "another OpenCode stopped in the same shell is all that is left", fg: false, kept: false },
   ])("decides a verified pane with the shell alone in front by its own OpenCode when $case", async ({ fg, kept }) => {
-    jest.useFakeTimers();
-    const h = hub();
-    closeOpenCodeNative();
-    const pane: HerdrPane = { ...claude, ...opencode("ses_parent"), agent_status: "unknown", focused: false, revision: 0, terminal_id: "native-front" };
-    const lookup = spyOn(service, "openCodeService").mockResolvedValue({
-      version: "2.0.32", config: { baseUrl: "http://127.0.0.1:1", port: 1, pid: process.pid, password: "fixture" },
-    });
-    const session = spyOn(service, "openCodeHasSession").mockResolvedValue(true);
+    const { h, pane, verify, recheck, cleanup, closed } = trackedOpenCode("native-front");
     const roots = spyOn(transcriptPaths, "paneProcessRoots").mockResolvedValue({ omo: null, environ: null, pid: 41002, cwd: null });
-    let closed = false;
-    const events = spyOn(service, "subscribeOpenCodeEvents").mockImplementation(() => ({ close() { closed = true; } }));
-    h.herdrSays(pane);
-    let reconciled = Promise.withResolvers<void>();
-    const collector = originalCollector({
-      onBaseline: handlers.onBaseline,
-      onReconciled: (panes) => { handlers.onReconciled(panes); reconciled.resolve(); },
-      onStatus: handlers.onStatus,
-      onPaneEnded: handlers.onPaneEnded,
-      onStructureChange() {},
-    }, {
-      snapshot: collectorSnapshot,
-      subscribe: (_subs, callbacks) => { queueMicrotask(() => callbacks.onStarted?.()); return { close() {} }; },
-    });
-    const untrack = trackVerifiedOpenCodePanes(collector.trackPane, collector.refresh);
     const proc = join(root, `proc-${procs++}`);
     for (const [pid, children] of [[41000, [41001]], [41001, []]] as const) {
       mkdirSync(join(proc, String(pid), "task", String(pid)), { recursive: true });
@@ -824,29 +819,13 @@ describe("native OpenCode ownership without a status event", () => {
     const inFront = { pane_id: pane.pane_id, shell_pid: 41000, foreground_process_group_id: 41002, foreground_processes: [{ pid: 41002, name: "opencode", argv: ["/usr/bin/opencode"] }] };
     let info: { mockRestore(): void } | undefined;
     try {
-      await collector.ready;
-      reconciled = Promise.withResolvers<void>();
-      expect(await openCodePaneService(pane)).not.toBeNull();
-      await reconciled.promise;
+      await verify();
       h.herdrSays(pane);
       info = spyOn(herdr, "paneProcessInfo").mockImplementation(async () => resumed ? inFront : shellAlone);
-      reconciled = Promise.withResolvers<void>();
-      jest.advanceTimersByTime(PANE_VERIFIED_MS);
-      await reconciled.promise;
+      await recheck();
       expect(openCodeNativeState()).toEqual(kept ? { stream: true, panes: [pane.pane_id] } : { stream: false, panes: [] });
-      expect(closed).toBe(!kept);
-    } finally {
-      untrack();
-      collector.stop();
-      closeOpenCodeNative();
-      jest.useRealTimers();
-      stopped.mockRestore();
-      info?.mockRestore();
-      events.mockRestore();
-      roots.mockRestore();
-      session.mockRestore();
-      lookup.mockRestore();
-    }
+      expect(closed()).toBe(!kept);
+    } finally { cleanup(stopped, info, roots); }
   });
 
   it("ends a verified pane gone from herdr's snapshot while each read outlasts the recheck", async () => {
@@ -957,42 +936,38 @@ describe("native OpenCode verification in flight", () => {
 });
 
 describe("pane end during native transcript replay", () => {
-  for (const agent of ["omo", "gjc"] as const) {
-    it(`drops a suspended ${agent} replay when the collector reports pane end`, async () => {
-      const h = hub();
-      const pane: HerdrPane = { ...claude, agent, agent_status: "idle", agent_session: null, focused: false, revision: 0, terminal_id: "test" };
-      const path = join(root, `${agent}-ended.jsonl`);
-      writeFileSync(path, line({ type: "message", message: { role: "user" } })
-        + line({ type: "message", message: { role: "toolResult", content: [{ type: "text", text: "x".repeat(2 * 1024 * 1024) }] } }));
-      const started = Promise.withResolvers<void>();
-      const read = records.readOmoLinesCooperatively;
-      let reduced = 0;
-      const reader = spyOn(records, "readOmoLinesCooperatively").mockImplementation((fd, from, size, each, current) =>
-        read(fd, from, size, (entry) => { each(entry); reduced++; started.resolve(); }, current));
-      const discovery = agent === "omo"
-        ? spyOn(omo, "omoPanes").mockResolvedValue(new Map([[pane.pane_id, { path, startedAt: null }]]))
-        : spyOn(gjc, "gjcPanes").mockResolvedValue(new Map([[pane.pane_id, { path, startedAt: null }]]));
-      const tracker = h.status[agent];
-      const replay = tracker.refresh([pane]);
-      try {
-        await started.promise;
-        expect(reader).toHaveBeenCalled();
-        expect(reduced).toBe(1);
-        expect(h.last().status).toBeUndefined();
-        handlers.onPaneEnded(pane.pane_id);
-        await replay;
-        expect(h.last().status).toBeUndefined();
-        expect(h.alerts).toEqual([]);
-        expect(tracker.runs(pane.pane_id)).toBe(false);
-        expect(reduced).toBe(1);
-      } finally {
-        tracker.stop();
-        await replay;
-        reader.mockRestore();
-        discovery.mockRestore();
-      }
-    }, 5000);
-  }
+  it("drops a suspended OmO replay when the collector reports pane end", async () => {
+    const h = hub();
+    const pane: HerdrPane = { ...claude, agent: "omo", agent_status: "idle", agent_session: null, focused: false, revision: 0, terminal_id: "test" };
+    const path = join(root, "omo-ended.jsonl");
+    writeFileSync(path, line({ type: "message", message: { role: "user" } })
+      + line({ type: "message", message: { role: "toolResult", content: [{ type: "text", text: "x".repeat(2 * 1024 * 1024) }] } }));
+    const started = Promise.withResolvers<void>();
+    const read = records.readOmoLinesCooperatively;
+    let reduced = 0;
+    const reader = spyOn(records, "readOmoLinesCooperatively").mockImplementation((fd, from, size, each, current) =>
+      read(fd, from, size, (entry) => { each(entry); reduced++; started.resolve(); }, current));
+    const discovery = spyOn(omo, "omoPanes").mockResolvedValue(new Map([[pane.pane_id, { path, startedAt: null }]]));
+    const tracker = h.status.omo;
+    const replay = tracker.refresh([pane]);
+    try {
+      await started.promise;
+      expect(reader).toHaveBeenCalled();
+      expect(reduced).toBe(1);
+      expect(h.last().status).toBeUndefined();
+      handlers.onPaneEnded(pane.pane_id);
+      await replay;
+      expect(h.last().status).toBeUndefined();
+      expect(h.alerts).toEqual([]);
+      expect(tracker.runs(pane.pane_id)).toBe(false);
+      expect(reduced).toBe(1);
+    } finally {
+      tracker.stop();
+      await replay;
+      reader.mockRestore();
+      discovery.mockRestore();
+    }
+  }, 5000);
 });
 
 describe("the status hub's OpenCode subagents", () => {
@@ -1083,17 +1058,15 @@ describe("the status hub's agy tasks", () => {
     writeFileSync(path, line({ step_index: 1, type: "GENERIC", status: "RUNNING", created_at: new Date(at - 3_600_000).toISOString(),
       content: "Tool is running as a background task with task id: s1/task-2" }));
     const h = hub();
-    const store = spyOn(agyStore, "resolveAgyStore").mockResolvedValue({ root, session: "s1", path, pid: 1, started: "x" });
-    const bound = spyOn(processStart, "processStartUpperBoundAsync").mockResolvedValue(null);
-    try {
-      const pane = { pane_id: "w1:p1", workspace_id: "w1", tab_id: "w1:t1", agent: "agy", agent_status: "idle" };
-      h.herdrSays(pane);
-      handlers.onBaseline([pane]);
-      await h.snapshot();
-      await h.status.taskAgents.refresh([pane as HerdrPane]);
-      const result = (await h.snapshot()).panes[0]!;
-      expect([result.background_tasks, result.background_wait === true, h.alerts.includes("working")]).toEqual([1, false, false]);
-    } finally { store.mockRestore(); bound.mockRestore(); }
+    using _store = spyOn(agyStore, "resolveAgyStore").mockResolvedValue({ root, session: "s1", path, pid: 1, started: "x" });
+    using _bound = spyOn(processStart, "processStartUpperBoundAsync").mockResolvedValue(null);
+    const pane = { pane_id: "w1:p1", workspace_id: "w1", tab_id: "w1:t1", agent: "agy", agent_status: "idle" };
+    h.herdrSays(pane);
+    handlers.onBaseline([pane]);
+    await h.snapshot();
+    await h.status.taskAgents.refresh([pane as HerdrPane]);
+    const result = (await h.snapshot()).panes[0]!;
+    expect([result.background_tasks, result.background_wait === true, h.alerts.includes("working")]).toEqual([1, false, false]);
   });
 
   it("seeds an already resting pane without inventing a rest on a delayed first scan", async () => {
@@ -1101,19 +1074,17 @@ describe("the status hub's agy tasks", () => {
     writeFileSync(path, line({ timestamp: (at - 720_000) / 1000, params: { update: { sessionUpdate: "background_tasks",
       tasks: [{ task_id: "server", status: "running", started_at: new Date(at - 720_000).toISOString() }] } } }));
     const h = hub();
-    const store = spyOn(grokStore, "resolveGrokSession").mockResolvedValue(null);
-    const bound = spyOn(processStart, "processStartLowerBound").mockReturnValue(at - 750_000);
-    try {
-      const pane = { pane_id: "w1:p1", workspace_id: "w1", tab_id: "w1:t1", agent: "grok", agent_status: "idle",
-        agent_session: { agent: "grok", kind: "id", source: "herdr:grok", value: "s1" } };
-      h.herdrSays(pane);
-      handlers.onBaseline([pane]);
-      await h.snapshot();
-      store.mockResolvedValue({ path, pid: 1 });
-      await h.status.taskAgents.track(pane as HerdrPane);
-      const result = (await h.snapshot()).panes[0]!;
-      expect([result.background_tasks, result.background_wait === true]).toEqual([1, false]);
-    } finally { store.mockRestore(); bound.mockRestore(); }
+    using store = spyOn(grokStore, "resolveGrokSession").mockResolvedValue(null);
+    using _bound = spyOn(processStart, "processStartLowerBound").mockReturnValue(at - 750_000);
+    const pane = { pane_id: "w1:p1", workspace_id: "w1", tab_id: "w1:t1", agent: "grok", agent_status: "idle",
+      agent_session: { agent: "grok", kind: "id", source: "herdr:grok", value: "s1" } };
+    h.herdrSays(pane);
+    handlers.onBaseline([pane]);
+    await h.snapshot();
+    store.mockResolvedValue({ path, pid: 1 });
+    await h.status.taskAgents.track(pane as HerdrPane);
+    const result = (await h.snapshot()).panes[0]!;
+    expect([result.background_tasks, result.background_wait === true]).toEqual([1, false]);
   });
 
   it("holds an unseen turn that replaces a task without increasing the running count", async () => {
@@ -1215,14 +1186,29 @@ describe("the status hub's agy tasks", () => {
   });
 });
 
+const ts = (ms: number) => new Date(at + ms).toISOString();
+type Fixture = Awaited<ReturnType<typeof workingClaude>>;
+const queue = (h: Pick<Fixture, "pending" | "pane">) =>
+  h.pending.enqueue("owner", h.pane.pane_id, 1, "queued", null, { agent: "claude", terminalId: "test", session: h.pane.agent_session.value });
+const fires = (path: string, written = at + 4000) =>
+  appendFileSync(path, line({ type: "system", subtype: "scheduled_task_fire", taskKind: "loop", taskId: "591b6f5a", timestamp: new Date(written).toISOString() }));
+const turnEnds = (h: Pick<Fixture, "path">) =>
+  appendFileSync(h.path, line({ type: "system", subtype: "turn_duration", timestamp: new Date(at + 6000).toISOString() }));
+
+async function restingClaude(drain?: (paneId: string) => void) {
+  const h = await workingClaude(undefined, drain);
+  h.rest();
+  h.poll();
+  return h;
+}
+
 describe("Claude rest evidence regressions (#2072)", () => {
   it("keeps a new terminal turn working before the next transcript entry", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
+    const h = await restingClaude();
     handlers.onStatus(h.pane.pane_id, "idle", "claude");
     handlers.onStatus(h.pane.pane_id, "working", "claude");
     h.poll();
-    h.pending.enqueue("owner", h.pane.pane_id, 1, "queued", null, { agent: "claude", terminalId: "test", session: h.pane.agent_session.value });
+    queue(h);
     expect(h.last()).toEqual({ status: "working", tasks: 1, bg: false });
     expect(h.pending.current(h.pane.pane_id)).toBe("working");
     expect(h.pending.next(h.pane.pane_id)).toBeNull();
@@ -1258,8 +1244,7 @@ describe("Claude rest evidence regressions (#2072)", () => {
   });
 
   it("keeps working when an oversized next user record is skipped", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
+    const h = await restingClaude();
     appendFileSync(h.path, line({ type: "user", message: { role: "user", content: "x".repeat(9 * 1024 * 1024) } }));
     h.poll();
     expect(h.last().status).toBe("working");
@@ -1267,20 +1252,18 @@ describe("Claude rest evidence regressions (#2072)", () => {
   });
 
   it("keeps working when a /loop wakeup fires before its turn writes anything else", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
+    const h = await restingClaude();
     expect(h.last().status).toBe("done");
-    appendFileSync(h.path, line({ type: "system", subtype: "scheduled_task_fire", taskKind: "loop", taskId: "591b6f5a", timestamp: new Date(at + 4000).toISOString() }));
+    fires(h.path);
     h.poll();
-    h.pending.enqueue("owner", h.pane.pane_id, 1, "queued", null, { agent: "claude", terminalId: "test", session: h.pane.agent_session.value });
+    queue(h);
     expect(h.last().status).toBe("working");
     expect(h.pending.current(h.pane.pane_id)).toBe("working");
     expect(h.pending.next(h.pane.pane_id)).toBeNull();
   });
 
   it("retains raw working evidence across collector snapshot replay", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
+    const h = await restingClaude();
     const snapshot = await collectorSnapshot();
     const pane = snapshot.panes[0];
     if (pane === undefined) throw new Error("Missing fixture pane");
@@ -1292,8 +1275,7 @@ describe("Claude rest evidence regressions (#2072)", () => {
   });
 
   it("announces a child ending when a snapshot reads it first", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
+    const h = await restingClaude();
     appendFileSync(h.child, line({ type: "assistant", isSidechain: true, timestamp: new Date(at + 500).toISOString(), message: { role: "assistant", stop_reason: "end_turn", content: [] } }));
     const snapshot = await h.snapshot();
     expect(h.last()).toEqual({ status: "done", tasks: 0, bg: true });
@@ -1303,8 +1285,7 @@ describe("Claude rest evidence regressions (#2072)", () => {
   });
 
   it("invalidates old rest when a chat send succeeds before transcript logging", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
+    const h = await restingClaude();
     noteSubmitted(h.pane.pane_id, "next");
     const snapshot = await h.snapshot();
     expect(h.last()).toEqual({ status: "working", tasks: 1, bg: false });
@@ -1314,13 +1295,6 @@ describe("Claude rest evidence regressions (#2072)", () => {
 });
 
 describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)", () => {
-  type Fixture = Awaited<ReturnType<typeof workingClaude>>;
-  const queue = (h: Pick<Fixture, "pending" | "pane">) =>
-    h.pending.enqueue("owner", h.pane.pane_id, 1, "queued", null, { agent: "claude", terminalId: "test", session: h.pane.agent_session.value });
-  const fires = (path: string, written = at + 4000) =>
-    appendFileSync(path, line({ type: "system", subtype: "scheduled_task_fire", taskKind: "loop", taskId: "591b6f5a", timestamp: new Date(written).toISOString() }));
-  const turnEnds = (h: Pick<Fixture, "path">) =>
-    appendFileSync(h.path, line({ type: "system", subtype: "turn_duration", timestamp: new Date(at + 6000).toISOString() }));
   /** The prompt of the turn a wakeup resumed, with the keys Claude Code 2.1.318 writes on it right after the fire. */
   const resumes = (path: string) =>
     appendFileSync(path, line({ type: "user", isMeta: true, isSidechain: false, permissionMode: "auto", promptSource: "system", queuePriority: "later", turnOrigin: "scheduled", wakeupSource: "loop_wakeup", scheduledTaskId: "591b6f5a", timestamp: new Date(at + 4100).toISOString(), message: { role: "user", content: "check the deploy" } }));
@@ -1335,9 +1309,20 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
     appendFileSync(path, line({ type: "queue-operation", operation: "dequeue", timestamp: new Date(at + 4040).toISOString() })
       + line({ type: "user", isSidechain: false, origin: { kind: "task-notification" }, permissionMode: "auto", turnOrigin: "task_notification", timestamp: new Date(at + 4040).toISOString(), message: { role: "user", content: NOTICE } }));
   const notices = (path: string) => { taskEnds(path); noticeTurn(path); };
+  function expectHeld(h: Pick<Fixture, "pending" | "status">, id: string) {
+    expect(h.status.queueHeld(id, false)).toBe(true);
+    expect(h.pending.next(id)).toBeNull();
+  }
+
+  function expectReleasedAtTurnEnd(h: Pick<Fixture, "poll" | "status" | "path" | "pane" | "pending">) {
+    turnEnds(h);
+    h.poll();
+    expect(h.status.queueHeld(h.pane.pane_id, false)).toBe(false);
+    expect(h.pending.next(h.pane.pane_id)).not.toBeNull();
+  }
+
   const rested = async (drained: string[] = []): Promise<Fixture> => {
-    const h = await workingClaude(undefined, (paneId) => { drained.push(paneId); });
-    h.rest(); h.poll();
+    const h = await restingClaude((paneId) => { drained.push(paneId); });
     handlers.onStatus(h.pane.pane_id, "idle", "claude");
     h.herdrSays(h.pane);
     return h;
@@ -1347,13 +1332,15 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
     handlers.onStatus(h.pane.pane_id, status, "claude");
   };
 
-  it("holds the queue from the fire to the resumed turn's rest, whatever herdr reads meanwhile", async () => {
+  it.each(["loop fire", "task notice"] as const)("holds the queue from a %s until the resumed turn rests, whatever herdr reads meanwhile", async (source) => {
     const h = await rested();
     const id = h.pane.pane_id;
     queue(h);
     expect(h.pending.next(id)).not.toBeNull();
     const shown = h.last().status;
-    fires(h.path); h.poll();
+    if (source === "loop fire") fires(h.path);
+    else notices(h.path);
+    h.poll();
     expect(h.last().status).toBe(shown);
     expect(h.pending.current(id)).toBe("working");
     expect(h.pending.next(id)).toBeNull();
@@ -1388,7 +1375,7 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
     fires(h.path); resumes(h.path); h.poll();
     queue(h);
     expect(h.pending.next(id)).toBeNull();
-    const between = spyOn(h.status.gjc, "poll").mockImplementationOnce(async () => { turnEnds(h); });
+    const between = spyOn(h.status.letta, "poll").mockImplementationOnce(async () => { turnEnds(h); });
     const told = drained.length;
     try { handlers.onStatus(id, "idle", "claude"); } finally { between.mockRestore(); }
     expect(h.status.queueHeld(id, false)).toBe(false);
@@ -1402,18 +1389,20 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
     const id = h.pane.pane_id;
     queue(h);
     expect(h.pending.next(id)).not.toBeNull();
-    const between = spyOn(h.status.gjc, "poll").mockImplementationOnce(async () => { fires(h.path); });
+    const between = spyOn(h.status.letta, "poll").mockImplementationOnce(async () => { fires(h.path); });
     try { handlers.onStatus(id, "idle", "claude"); } finally { between.mockRestore(); }
     expect(h.status.queueHeld(id, false)).toBe(true);
     expect(h.pending.current(id)).toBe("working");
     expect(h.pending.next(id)).toBeNull();
   });
 
-  it("keeps the queue held when herdr tells the resumed turn and then reads the pane at rest with no rest written, until the hold's time is up", async () => {
+  it.each(["loop fire", "task notice"] as const)("releases the queue once after a minute when a %s starts a turn that writes no rest", async (source) => {
     const drained: string[] = [];
     const h = await rested(drained);
     const id = h.pane.pane_id;
-    fires(h.path); resumes(h.path); h.poll();
+    if (source === "loop fire") { fires(h.path); resumes(h.path); }
+    else notices(h.path);
+    h.poll();
     queue(h);
     expect(h.pending.next(id)).toBeNull();
     says(h, "working");
@@ -1474,11 +1463,8 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
     expect(h.last().status).toBe("working");
     expect(h.pending.next(id)).toBeNull();
     says(h, "idle");
-    expect(h.status.queueHeld(id, false)).toBe(true);
-    expect(h.pending.next(id)).toBeNull();
-    turnEnds(h); h.poll();
-    expect(h.status.queueHeld(id, false)).toBe(false);
-    expect(h.pending.next(id)).not.toBeNull();
+    expectHeld(h, id);
+    expectReleasedAtTurnEnd(h);
   });
 
   it("holds the queue when herdr took its working word back before the fire was written", async () => {
@@ -1488,8 +1474,7 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
     handlers.onStatus(id, "idle", "claude");
     fires(h.path); h.poll();
     queue(h);
-    expect(h.status.queueHeld(id, false)).toBe(true);
-    expect(h.pending.next(id)).toBeNull();
+    expectHeld(h, id);
   });
 
   it("keeps the queue held through herdr's late words for the turn before the fire, and through its words for the wakeup's own turn", async () => {
@@ -1507,11 +1492,8 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
     says(h, "working");
     expect(h.pending.next(id)).toBeNull();
     says(h, "idle");
-    expect(h.status.queueHeld(id, false)).toBe(true);
-    expect(h.pending.next(id)).toBeNull();
-    turnEnds(h); h.poll();
-    expect(h.status.queueHeld(id, false)).toBe(false);
-    expect(h.pending.next(id)).not.toBeNull();
+    expectHeld(h, id);
+    expectReleasedAtTurnEnd(h);
   });
 
   it.each(["a poll before herdr's late words", "no poll before them"] as const)("keeps the queue held through herdr's late words when the turn before the fire stopped on a permission prompt herdr told in time (%s)", async (order) => {
@@ -1529,9 +1511,7 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
     says(h, "idle");
     expect(h.status.queueHeld(id, true)).toBe(true);
     expect(h.pending.next(id)).toBeNull();
-    turnEnds(h); h.poll();
-    expect(h.status.queueHeld(id, false)).toBe(false);
-    expect(h.pending.next(id)).not.toBeNull();
+    expectReleasedAtTurnEnd(h);
   });
 
   it("keeps the queue held when herdr's late working for the turn before the fire is heard twice: in a snapshot, then in its event", async () => {
@@ -1550,9 +1530,7 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
     handlers.onStatus(id, "idle", "claude");
     expect(h.pending.next(id)).toBeNull();
     expect(h.status.queueHeld(id, false)).toBe(true);
-    turnEnds(h); h.poll();
-    expect(h.status.queueHeld(id, false)).toBe(false);
-    expect(h.pending.next(id)).not.toBeNull();
+    expectReleasedAtTurnEnd(h);
   });
 
   it("keeps the queue held through herdr's late words though a snapshot looked the pane's session up again since its rest word", async () => {
@@ -1571,9 +1549,7 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
       handlers.onStatus(id, "idle", "claude");
       expect(h.pending.next(id)).toBeNull();
       expect(h.status.queueHeld(id, false)).toBe(true);
-      turnEnds(h); h.poll();
-      expect(h.status.queueHeld(id, false)).toBe(false);
-      expect(h.pending.next(id)).not.toBeNull();
+      expectReleasedAtTurnEnd(h);
     } finally { setSystemTime(); }
   });
 
@@ -1604,11 +1580,8 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
     if (heard === "before the fire was written") { fires(h.path); h.poll(); }
     h.herdrSays(h.pane);
     handlers.onStatus(id, "idle", "claude");
-    expect(h.status.queueHeld(id, false)).toBe(true);
-    expect(h.pending.next(id)).toBeNull();
-    turnEnds(h); h.poll();
-    expect(h.status.queueHeld(id, false)).toBe(false);
-    expect(h.pending.next(id)).not.toBeNull();
+    expectHeld(h, id);
+    expectReleasedAtTurnEnd(h);
   });
 
   it("holds on the first wakeup after a server start as on any other: to its turn's rest or its time, though herdr tells that turn", async () => {
@@ -1621,8 +1594,7 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
     says(h, "working");
     expect(h.pending.next(id)).toBeNull();
     says(h, "idle");
-    expect(h.status.queueHeld(id, false)).toBe(true);
-    expect(h.pending.next(id)).toBeNull();
+    expectHeld(h, id);
     const from = Date.now();
     try {
       const told = drained.length;
@@ -1635,11 +1607,8 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
       expect(h.status.queueHeld(id, false)).toBe(true);
       says(h, "working");
       says(h, "idle");
-      expect(h.status.queueHeld(id, false)).toBe(true);
-      expect(h.pending.next(id)).toBeNull();
-      turnEnds(h); h.poll();
-      expect(h.status.queueHeld(id, false)).toBe(false);
-      expect(h.pending.next(id)).not.toBeNull();
+      expectHeld(h, id);
+      expectReleasedAtTurnEnd(h);
     } finally { setSystemTime(); }
   });
 
@@ -1653,11 +1622,8 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
     expect(h.pending.next(id)).toBeNull();
     turnEnds(h); resumes(h.path); h.poll();
     says(h, "idle");
-    expect(h.status.queueHeld(id, false)).toBe(true);
-    expect(h.pending.next(id)).toBeNull();
-    turnEnds(h); h.poll();
-    expect(h.status.queueHeld(id, false)).toBe(false);
-    expect(h.pending.next(id)).not.toBeNull();
+    expectHeld(h, id);
+    expectReleasedAtTurnEnd(h);
   });
 
   it("holds the queue on the second loop's turn when herdr's working for the first, heard before that one's rest, still waited for a turn", async () => {
@@ -1667,19 +1633,15 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
     h.rest(); fires(h.path); fires(h.path); resumes(h.path);
     h.herdrSays(h.pane);
     handlers.onStatus(id, "idle", "claude");
-    expect(h.status.queueHeld(id, false)).toBe(true);
-    expect(h.pending.next(id)).toBeNull();
+    expectHeld(h, id);
     h.herdrSays({ ...h.pane, agent_status: "working" });
     handlers.onStatus(id, "working", "claude");
     expect(h.pending.next(id)).toBeNull();
     turnEnds(h); resumes(h.path); h.poll();
     h.herdrSays(h.pane);
     handlers.onStatus(id, "idle", "claude");
-    expect(h.status.queueHeld(id, false)).toBe(true);
-    expect(h.pending.next(id)).toBeNull();
-    turnEnds(h); h.poll();
-    expect(h.status.queueHeld(id, false)).toBe(false);
-    expect(h.pending.next(id)).not.toBeNull();
+    expectHeld(h, id);
+    expectReleasedAtTurnEnd(h);
   });
 
   it("holds the queue from the snapshot a send reads the pane with, before the timer's poll", async () => {
@@ -1793,8 +1755,7 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
     try {
       setSystemTime(from + 29_000);
       h.poll();
-      expect(h.status.queueHeld(id, false)).toBe(true);
-      expect(h.pending.next(id)).toBeNull();
+      expectHeld(h, id);
       const told = drained.length;
       setSystemTime(from + 31_000);
       expect(h.status.queueHeld(id, false)).toBe(false);
@@ -1883,27 +1844,6 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
   });
 
   describe("a turn resumed on a background task's notice", () => {
-    it("holds the queue from the prompt of the notice's turn to that turn's rest, whatever herdr reads meanwhile", async () => {
-      const h = await rested();
-      const id = h.pane.pane_id;
-      queue(h);
-      expect(h.pending.next(id)).not.toBeNull();
-      const shown = h.last().status;
-      notices(h.path); h.poll();
-      expect(h.last().status).toBe(shown);
-      expect(h.pending.current(id)).toBe("working");
-      expect(h.pending.next(id)).toBeNull();
-      expect(h.status.queueHeld(id, false)).toBe(true);
-      expect((await h.snapshot()).panes[0]?.agent_status).toBe(shown);
-      handlers.onStatus(id, "idle", "claude");
-      expect(h.pending.next(id)).toBeNull();
-      expect(h.status.queueHeld(id, false)).toBe(true);
-      turnEnds(h); h.poll();
-      expect(h.pending.current(id)).toBe(shown);
-      expect(h.pending.next(id)).not.toBeNull();
-      expect(h.status.queueHeld(id, false)).toBe(false);
-    });
-
     it("keeps the queue held through herdr's idle word for the turn the notice came during, when the notice's turn began at that turn's rest", async () => {
       const h = await workingClaude();
       const id = h.pane.pane_id;
@@ -1917,39 +1857,7 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
       expect(h.status.queueHeld(id, false)).toBe(true);
       expect(h.pending.current(id)).toBe("working");
       expect(h.pending.next(id)).toBeNull();
-      turnEnds(h); h.poll();
-      expect(h.status.queueHeld(id, false)).toBe(false);
-      expect(h.pending.next(id)).not.toBeNull();
-    });
-
-    it("lets the queue go, and tells it so, a minute after the prompt of a notice's turn that was interrupted and wrote no rest", async () => {
-      const drained: string[] = [];
-      const h = await rested(drained);
-      const id = h.pane.pane_id;
-      notices(h.path); h.poll();
-      queue(h);
-      expect(h.pending.next(id)).toBeNull();
-      says(h, "working");
-      expect(h.last().status).toBe("working");
-      const from = Date.now();
-      try {
-        setSystemTime(from + 10_000);
-        says(h, "idle");
-        expect(h.last().status).not.toBe("working");
-        expect(h.status.queueHeld(id, false)).toBe(true);
-        expect(h.pending.current(id)).toBe("working");
-        expect(h.pending.next(id)).toBeNull();
-        setSystemTime(from + 59_000);
-        h.poll();
-        expect(h.pending.next(id)).toBeNull();
-        const told = drained.length;
-        setSystemTime(from + 61_000);
-        h.poll();
-        expect(drained.slice(told)).toEqual([id]);
-        expect(h.status.queueHeld(id, false)).toBe(false);
-        expect(h.pending.current(id)).not.toBe("working");
-        expect(h.pending.next(id)).not.toBeNull();
-      } finally { setSystemTime(); }
+      expectReleasedAtTurnEnd(h);
     });
 
     it("shows a notice's turn begun under a background subagent's spinner at work, and at rest on that subagent again, as before", async () => {
@@ -1978,8 +1886,9 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
     const spies: { mockRestore(): void }[] = [];
     afterEach(() => { for (const spy of spies.splice(0)) spy.mockRestore(); });
 
-    async function delivering(keys: "a stand-in" | "herdr's own client" = "a stand-in", windows = false) {
+    async function delivering(keys: "a stand-in" | "herdr's own client" | "a served herdr-core" = "a stand-in", windows = false) {
       const writes: string[] = [];
+      let screen = "";
       const on: { read?: () => void; paste?: () => void; connect?: () => void; held?: (fresh: boolean) => boolean } = {};
       const asked: boolean[] = [];
       const steps: ("screen" | "processes" | "hold as last read" | "hold read now" | "paste" | "keys")[] = [];
@@ -1998,9 +1907,9 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
       });
       h = await workingClaude(delivery.pending as never, delivery.drainPending);
       spies.push(
-        spyOn(herdr, "paneRead").mockImplementation(async () => { steps.push("screen"); on.read?.(); return { text: "" } as never; }),
-        spyOn(herdr, "paneSendText").mockImplementation(async (_paneId, text) => { steps.push("paste"); writes.push(`paste ${text}`); on.paste?.(); }),
+        spyOn(herdr, "paneRead").mockImplementation(async () => { steps.push("screen"); on.read?.(); return { text: screen } as never; }),
       );
+      if (keys !== "a served herdr-core") spies.push(spyOn(herdr, "paneSendText").mockImplementation(async (_paneId, text) => { steps.push("paste"); writes.push(`paste ${text}`); screen = claudeShowing(text); on.paste?.(); }));
       if (keys === "a stand-in") {
         spies.push(spyOn(herdr, "paneSendKeys").mockImplementation(async (_paneId, sent, _socket, guard) => {
           steps.push("keys");
@@ -2008,7 +1917,7 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
           if (guard && !guard()) throw new herdr.HerdrError("cancelled", "herdr pane.send_keys was not sent: the sender may no longer send");
           writes.push(`keys ${sent.join(",")}`);
         }));
-      } else {
+      } else if (keys === "herdr's own client") {
         const socket = join(root, `keys${++sockets}.sock`);
         const before = process.env["HERDR_SOCKET"];
         process.env["HERDR_SOCKET"] = socket;
@@ -2044,7 +1953,7 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
         for (let seen: unknown = null; seen !== lane;) { seen = lane; await lane.catch(() => undefined); await new Promise((resolve) => setTimeout(resolve, 0)); }
       };
       const waiting = () => delivery.pending.list(client, h.pane.pane_id).map((message) => message.state);
-      return { h, delivery, writes, client, submit, flush, on, asked, steps, waiting, results: () => frames.filter((frame) => frame.type === "submit-result") };
+      return { h, delivery, writes, client, submit, flush, on, asked, steps, waiting, cleared: () => { screen = ""; }, shows: (text: string) => { screen = claudeShowing(`\u001b[200~${text}\u001b[201~`); }, results: () => frames.filter((frame) => frame.type === "submit-result") };
     }
     const wakes = (h: Pick<Fixture, "path" | "herdrSays" | "pane">, told: boolean) => {
       fires(h.path);
@@ -2057,13 +1966,6 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
       if (told) says(h, "idle"); else h.poll();
     };
     const HERDR: { told: boolean; herdr: string }[] = [{ told: false, herdr: "herdr not telling the resumed turn yet" }, { told: true, herdr: "herdr telling the resumed turn at once" }];
-    const firesAfterTheHoldCheck = (d: Awaited<ReturnType<typeof delivering>>) => {
-      const fired = { yet: false };
-      d.asked.length = 0;
-      d.on.read = () => { if (d.asked.length > 0 && !fired.yet) { fired.yet = true; fires(d.h.path); } };
-      return fired;
-    };
-
     it.each(["claude", "codex"] as const)("sends queued input for %s on herdr readiness, not on the failure notice", async (agent) => {
       const { h, writes, submit, flush, waiting } = await delivering();
       const id = h.pane.pane_id;
@@ -2088,16 +1990,18 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
       expect(waiting()).toEqual([]);
     });
 
-    it("keeps a message sent as the wakeup fires waiting, and types it at the resumed turn's rest", async () => {
-      const { h, delivery, writes, client, submit, flush } = await delivering();
-      fires(h.path);
+    it.each(["loop fire", "task notice"])("defers a send at a %s until the resumed turn ends", async (source) => {
+      const { h, writes, submit, flush, waiting } = await delivering();
+      if (source === "loop fire") fires(h.path);
+      else notices(h.path);
       await submit(11, "wait");
       await flush();
       expect(writes).toEqual([]);
-      expect(delivery.pending.list(client, h.pane.pane_id).map((message) => message.state)).toEqual(["queued"]);
+      expect(waiting()).toEqual(["queued"]);
       turnEnds(h); h.poll();
       await flush();
       expect(writes).toEqual(["paste \u001b[200~wait\u001b[201~", "keys Enter"]);
+      expect(waiting()).toEqual([]);
     });
 
     it("refuses the automatic send of a queued message while the fire holds, though the queue was told the pane rests", async () => {
@@ -2110,62 +2014,26 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
       expect(delivery.pending.list(client, h.pane.pane_id)[0]?.state).toBe("queued");
     });
 
-    it("pastes nothing when the wakeup fires after the delivery's hold check, while it reads Claude's input box", async () => {
-      const d = await delivering();
-      const { h, writes, submit, flush, waiting } = d;
-      const id = h.pane.pane_id;
-      h.next();
-      h.herdrSays({ ...h.pane, agent_status: "working" });
-      handlers.onStatus(id, "working", "claude");
-      await submit(13, "later");
-      expect(waiting()).toEqual(["queued"]);
-      const fired = firesAfterTheHoldCheck(d);
-      turnEnds(h);
-      h.herdrSays(h.pane);
-      handlers.onStatus(id, "idle", "claude");
-      await flush();
-      expect(fired.yet).toBe(true);
-      expect(writes).toEqual([]);
-      expect(waiting()).toEqual(["queued"]);
-      turnEnds(h); h.poll();
-      await flush();
-      expect(writes).toEqual(["paste \u001b[200~later\u001b[201~", "keys Enter"]);
-      expect(waiting()).toEqual([]);
-    });
-
-    it("queues a message typed at once when the wakeup fires after its hold check, before its paste", async () => {
-      const d = await delivering();
-      const { h, writes, submit, flush, waiting, results } = d;
-      const fired = firesAfterTheHoldCheck(d);
-      await submit(15, "soon");
-      await flush();
-      expect(fired.yet).toBe(true);
-      expect(writes).toEqual([]);
-      expect(results()).toMatchObject([{ id: 15, ok: true, pending: { state: "queued" } }]);
-      expect(results()[0]?.typed_now).toBeUndefined();
-      expect(waiting()).toEqual(["queued"]);
-      turnEnds(h); h.poll();
-      await flush();
-      expect(writes).toEqual(["paste \u001b[200~soon\u001b[201~", "keys Enter"]);
-      expect(waiting()).toEqual([]);
-    });
-
     const BEFORE_PASTE = {
       "queued behind a turn": ["its read of Claude's input box", "its check for a masked prompt, the last read before the paste"],
       "typed at once": ["its look at the pane", "its read of Claude's input box", "its check for a masked prompt, the last read before the paste"],
     } as const;
     type Sent = keyof typeof BEFORE_PASTE;
-    const sends = async (d: Awaited<ReturnType<typeof delivering>>, sent: Sent, id: number, text: string, ready: () => void) => {
-      const { h, submit } = d;
-      if (sent === "typed at once") { ready(); await submit(id, text); return; }
-      h.next();
-      h.herdrSays({ ...h.pane, agent_status: "working" });
-      handlers.onStatus(h.pane.pane_id, "working", "claude");
-      await submit(id, text);
+    type Delivery = Awaited<ReturnType<typeof delivering>>;
+    // Install the race only once the queued message is waiting, before the turn ends.
+    const sends = async (d: Delivery, sent: Sent, id: number, text: string, ready: () => void, only = false) => {
+      if (sent === "typed at once") {
+        ready();
+        await d.submit(id, text, only);
+        return;
+      }
+      d.h.next();
+      says(d.h, "working");
+      await d.submit(id, text, only);
+      expect(d.waiting()).toEqual(["queued"]);
       ready();
-      turnEnds(h);
-      h.herdrSays(h.pane);
-      handlers.onStatus(h.pane.pane_id, "idle", "claude");
+      turnEnds(d.h);
+      says(d.h, "idle");
     };
 
     it.each((Object.keys(BEFORE_PASTE) as Sent[]).flatMap((sent) => BEFORE_PASTE[sent].flatMap((during, at) => HERDR.map((word) => ({ sent, during, read: at + 1, ...word })))))(
@@ -2182,7 +2050,10 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
         expect(fired.yet).toBe(true);
         expect(writes).toEqual([]);
         expect(waiting()).toEqual(["queued"]);
-        if (sent === "typed at once") expect(results()).toMatchObject([{ id: 22, ok: true, pending: { state: "queued" } }]);
+        if (sent === "typed at once") {
+          expect(results()).toMatchObject([{ id: 22, ok: true, pending: { state: "queued" } }]);
+          expect(results()[0]?.typed_now).toBeUndefined();
+        }
         rests(h, told);
         await flush();
         expect(writes).toEqual(["paste \u001b[200~early\u001b[201~", "keys Enter"]);
@@ -2218,43 +2089,35 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
       expect(asked).toEqual([false, true]);
     });
 
-    it.each(HERDR)("sends no Enter, nor a Ctrl+Enter, for a message typed at once when the wakeup fires as it is pasted ($herdr), and leaves the queue free", async ({ told }) => {
-      const d = await delivering();
-      const { h, writes, submit, flush, waiting, results } = d;
-      d.on.paste = () => { delete d.on.paste; wakes(h, told); };
-      await submit(14, "now");
-      await flush();
-      expect(writes).toEqual(["paste \u001b[200~now\u001b[201~"]);
-      expect(results()).toMatchObject([{ id: 14, ok: false, code: "submit_changed" }]);
-      expect(waiting()).toEqual([]);
-      rests(h, told);
-      await submit(16, "after");
-      await flush();
-      expect(writes.slice(1)).toEqual(["paste \u001b[200~after\u001b[201~", "keys Enter"]);
-    });
-
-    it("still commits a message typed at once into a turn herdr tells as it is pasted: only the queue's hold stops its Enter", async () => {
-      const d = await delivering();
-      const { h, writes, submit, flush, results } = d;
-      d.on.paste = () => { delete d.on.paste; h.next(); h.herdrSays({ ...h.pane, agent_status: "working" }); };
+    // Claude Code reads the console's key record of Ctrl+Enter as a line break, and leaves the message in its box
+    it.each([false, true])("steers with the Ctrl+Enter that Claude reads if it starts working during the paste (Windows %p)", async (windows) => {
+      const { h, writes, steps, submit, flush, results, on } = await delivering("a stand-in", windows);
+      on.paste = () => { delete on.paste; h.next(); h.herdrSays({ ...h.pane, agent_status: "working" }); };
       await submit(17, "steer");
       await flush();
-      expect(writes).toEqual(["paste \u001b[200~steer\u001b[201~", "keys ctrl+enter"]);
+      expect(writes).toEqual(["paste \u001b[200~steer\u001b[201~", windows ? "paste \u001b[13;5u" : "keys ctrl+enter"]);
+      if (windows) expect(steps).not.toContain("keys");
       expect(results()).toMatchObject([{ id: 17, ok: true }]);
     });
 
-    it("steers Claude on a native Windows pane with the key record of a real Ctrl+Enter as text: herdr types its name there as a plain CR", async () => {
-      const d = await delivering("a stand-in", true);
-      const { h, writes, steps, submit, flush, results } = d;
-      d.on.paste = () => { delete d.on.paste; h.next(); h.herdrSays({ ...h.pane, agent_status: "working" }); };
-      await submit(17, "steer");
+    it.each([
+      ["kitty's mode", PAINTS.kitty, '"\\u001b[13;5u" on the paste'],
+      // no code of its own there: hc's named key as before, which it holds for 3 s
+      ["no mode", PAINTS.legacy, "ctrl+enter by name on a changed box"],
+      ["Windows, no mode asked", PAINTS.conpty, "ctrl+enter by name on a changed box"],
+      ["Windows, kitty's mode asked", PAINTS.conptyKitty, '"\\u001b[13;5u" on the paste'],
+    ])("steers Claude on herdr-core with Ctrl+Enter in the bytes of its terminal's mode (%s)", async (_, paint, reached) => {
+      let pasted = () => {};
+      using core = holdingCore(join(root, "steer"), { paint, pasted: () => { pasted(); } });
+      const { h, submit, flush, results, shows } = await delivering("a served herdr-core");
+      pasted = () => { shows("steer"); h.next(); h.herdrSays({ ...h.pane, agent_status: "working" }); };
+      await submit(19, "steer");
       await flush();
-      expect(writes).toEqual(["paste \u001b[200~steer\u001b[201~", `paste ${WINDOWS_CTRL_ENTER}`]);
-      expect(steps).not.toContain("keys");
-      expect(results()).toMatchObject([{ id: 17, ok: true }]);
+      expect(core.input).toEqual([reached]);
+      expect(results()).toMatchObject([{ id: 19, ok: true }]);
     });
 
-    it("commits a queued message on a native Windows pane with Enter, as anywhere: only a steer needs the key record", async () => {
+    it("commits a queued message on a native Windows pane with Enter, as anywhere: only a steer needs bytes of its own", async () => {
       const d = await delivering("a stand-in", true);
       const { writes, submit, flush, results } = d;
       await submit(18, "queued");
@@ -2263,91 +2126,77 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
       expect(results()).toMatchObject([{ id: 18, ok: true }]);
     });
 
-    it.each(HERDR)("leaves a paste uncommitted when the wakeup fires between a queued message's paste and its Enter ($herdr)", async ({ told }) => {
-      const d = await delivering();
-      const { h, writes, submit, flush, waiting } = d;
-      const id = h.pane.pane_id;
-      h.next();
-      h.herdrSays({ ...h.pane, agent_status: "working" });
-      handlers.onStatus(id, "working", "claude");
-      await submit(18, "pasted");
-      d.on.paste = () => { delete d.on.paste; wakes(h, told); };
-      turnEnds(h);
-      h.herdrSays(h.pane);
-      handlers.onStatus(id, "idle", "claude");
-      await flush();
-      expect(writes).toEqual(["paste \u001b[200~pasted\u001b[201~"]);
-      expect(waiting()).toEqual(["uncertain"]);
-      rests(h, told);
-      await flush();
-      expect(writes).toEqual(["paste \u001b[200~pasted\u001b[201~"]);
-    });
+    const sendModes: Sent[] = ["queued behind a turn", "typed at once"];
+    const afterPaste = [
+      { during: "paste", read: 0 },
+      { during: "last pane read", read: 1 },
+      { during: "masked prompt check", read: 2 },
+    ];
+    it.each(sendModes.flatMap(sent => afterPaste.flatMap(step => HERDR.map(word => ({ sent, ...step, ...word })))))(
+      "withholds Enter for a message $sent when a loop fires during $during ($herdr)", async ({ sent, read, told }) => {
+        const d = await delivering();
+        let fired = false;
+        const wake = () => { fired = true; wakes(d.h, told); };
+        await sends(d, sent, 20, "late", () => {
+          d.on.paste = () => {
+            delete d.on.paste;
+            if (!read) return wake();
+            let reads = 0;
+            d.on.read = () => { if (++reads === read) wake(); };
+          };
+        });
+        await d.flush();
+        expect(fired).toBe(true);
+        expect(d.writes).toEqual(["paste \u001b[200~late\u001b[201~"]);
+        if (sent === "typed at once") {
+          expect(d.results()).toMatchObject([{ id: 20, ok: false, code: "submit_changed" }]);
+          expect(d.waiting()).toEqual([]);
+        } else expect(d.waiting()).toEqual(["uncertain"]);
+        if (read === 0) {
+          rests(d.h, told);
+          d.cleared();
+          if (sent === "typed at once") await d.submit(21, "after");
+          await d.flush();
+          expect(d.writes.slice(1)).toEqual(sent === "typed at once" ? ["paste \u001b[200~after\u001b[201~", "keys Enter"] : []);
+        }
+      });
 
-    it.each(([
-      { sent: "queued behind a turn", during: "its last look at the pane", read: 1 },
-      { sent: "queued behind a turn", during: "its check for a masked prompt, the last read before the Enter", read: 2 },
-      { sent: "typed at once", during: "its last look at the pane", read: 1 },
-      { sent: "typed at once", during: "its check for a masked prompt, the last read before the Enter", read: 2 },
-    ] as const).flatMap((each) => HERDR.map((word) => ({ ...each, ...word }))))("sends no Enter for a message $sent when the wakeup fires after its paste, during $during ($herdr)", async ({ sent, read, told }) => {
-      const d = await delivering();
-      const { h, writes, submit, flush, waiting, results } = d;
-      const id = h.pane.pane_id;
-      const fired = { yet: false };
-      let reads = 0;
-      d.on.paste = () => { delete d.on.paste; d.on.read = () => { if (++reads === read) { fired.yet = true; wakes(h, told); } }; };
-      if (sent === "typed at once") await submit(20, "late");
-      else {
-        h.next();
-        h.herdrSays({ ...h.pane, agent_status: "working" });
-        handlers.onStatus(id, "working", "claude");
-        await submit(20, "late");
-        turnEnds(h);
-        h.herdrSays(h.pane);
-        handlers.onStatus(id, "idle", "claude");
-      }
-      await flush();
-      expect(fired.yet).toBe(true);
-      expect(writes).toEqual(["paste \u001b[200~late\u001b[201~"]);
+    /** The real socket opens after the last screen check. A resumed turn can still block Enter here. */
+    async function wakeDuringConnect(sent: Sent, only: boolean, wake: (h: Delivery["h"]) => void) {
+      const d = await delivering("herdr's own client");
+      const { h, on, steps, writes, results, waiting, delivery, client } = d;
+      let fired = false;
+      await sends(d, sent, 24, "last", () => {
+        on.paste = () => {
+          delete on.paste;
+          on.connect = () => { delete on.connect; fired = true; wake(h); };
+        };
+      }, only);
+      await d.flush();
+      expect(fired).toBe(true);
+      expect(steps.filter(step => step !== "processes" && step !== "screen").slice(-3)).toEqual(["hold read now", "keys", "hold read now"]);
+      expect(steps.slice(steps.lastIndexOf("keys") + 1)).toContain("screen");
+      expect(writes).toEqual(["paste \u001b[200~last\u001b[201~"]);
+      const code = only ? "pasted_not_sent" : "submit_changed";
       if (sent === "typed at once") {
-        expect(results()).toMatchObject([{ id: 20, ok: false, code: "submit_changed" }]);
+        expect(results()).toMatchObject([{ id: 24, ok: false, code }]);
         expect(waiting()).toEqual([]);
-      } else expect(waiting()).toEqual(["uncertain"]);
-    });
+      } else {
+        expect(waiting()).toEqual(["uncertain"]);
+        expect(delivery.pending.list(client, h.pane.pane_id)[0]?.error?.code).toBe(code);
+      }
+      return d;
+    }
 
-    it.each((["queued behind a turn", "typed at once"] as const).flatMap((sent) => HERDR.flatMap((word) => ([
-      { sent, ...word, only: false, whose: "a message", left: "submit_changed" },
-      { sent, ...word, only: true, whose: "a message for an agent alone", left: "pasted_not_sent" },
-    ] as const))))(
-      "sends no Enter for $whose $sent when the wakeup fires while its Enter's connection to herdr is being made ($herdr)", async ({ sent, told, only, left }) => {
-        const d = await delivering("herdr's own client");
-        const { h, delivery, writes, client, submit, flush, waiting, results, steps } = d;
-        const fired = { yet: false };
-        d.on.paste = () => { delete d.on.paste; d.on.connect = () => { delete d.on.connect; fired.yet = true; wakes(h, told); }; };
-        if (sent === "typed at once") await submit(24, "last", only);
-        else {
-          h.next();
-          says(h, "working");
-          await submit(24, "last", only);
-          turnEnds(h);
-          says(h, "idle");
-        }
-        await flush();
-        expect(fired.yet).toBe(true);
-        expect(steps.filter(step => step !== "processes" && step !== "screen").slice(-3)).toEqual(["hold read now", "keys", "hold read now"]);
-        expect(steps.slice(steps.lastIndexOf("keys") + 1)).toContain("screen");
-        expect(writes).toEqual(["paste \u001b[200~last\u001b[201~"]);
+    it.each(sendModes.flatMap(sent => HERDR.flatMap(word => [false, true].map(only => ({ sent, ...word, only })))))(
+      "withholds Enter while connecting for a message $sent ($herdr, agent only $only)", async ({ sent, told, only }) => {
+        const d = await wakeDuringConnect(sent, only, h => wakes(h, told));
         if (sent === "typed at once") {
-          expect(results()).toMatchObject([{ id: 24, ok: false, code: left }]);
-          expect(waiting()).toEqual([]);
-        } else {
-          expect(waiting()).toEqual(["uncertain"]);
-          expect(delivery.pending.list(client, h.pane.pane_id)[0]?.error?.code).toBe(left);
-        }
-        if (sent === "typed at once") {
-          rests(h, told);
-          await submit(25, "next", only);
-          await flush();
-          expect(writes.slice(1)).toEqual(["paste \u001b[200~next\u001b[201~", "keys Enter"]);
+          rests(d.h, told);
+          d.cleared();
+          await d.submit(25, "next", only);
+          await d.flush();
+          expect(d.writes.slice(1)).toEqual(["paste \u001b[200~next\u001b[201~", "keys Enter"]);
         }
       });
 
@@ -2420,19 +2269,6 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
     });
 
     describe("for a turn resumed on a background task's notice", () => {
-      it("keeps a message sent as the notice's turn begins waiting, and types it at that turn's rest", async () => {
-        const { h, writes, submit, flush, waiting } = await delivering();
-        notices(h.path);
-        await submit(31, "wait");
-        await flush();
-        expect(writes).toEqual([]);
-        expect(waiting()).toEqual(["queued"]);
-        turnEnds(h); h.poll();
-        await flush();
-        expect(writes).toEqual(["paste \u001b[200~wait\u001b[201~", "keys Enter"]);
-        expect(waiting()).toEqual([]);
-      });
-
       it("types nothing into a notice's turn begun at the rest of the turn a message waited behind, and sends it at the notice's turn's rest", async () => {
         const d = await delivering();
         const { h, writes, submit, flush, waiting } = d;
@@ -2507,76 +2343,41 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
         } finally { setSystemTime(); }
       });
 
-      it("leaves a paste uncommitted when the notice's turn begins between a queued message's paste and its Enter", async () => {
+      it.each(["before", "after"])("withholds Enter when a task ends %s the prior turn rests and its notice arrives mid-paste", async (timing) => {
         const d = await delivering();
-        const { h, writes, submit, flush, waiting } = d;
-        const id = h.pane.pane_id;
-        h.next();
-        says(h, "working");
-        await submit(34, "pasted");
-        d.on.paste = () => { delete d.on.paste; notices(h.path); };
-        turnEnds(h);
-        h.herdrSays(h.pane);
-        handlers.onStatus(id, "idle", "claude");
-        await flush();
-        expect(writes).toEqual(["paste \u001b[200~pasted\u001b[201~"]);
-        expect(waiting()).toEqual(["uncertain"]);
-        turnEnds(h); h.poll();
-        await flush();
-        expect(writes).toEqual(["paste \u001b[200~pasted\u001b[201~"]);
+        await sends(d, "queued behind a turn", 34, "pasted", () => {
+          // A task can finish in the previous turn, with its notice written only after the signal to drain.
+          if (timing === "before") taskEnds(d.h.path);
+          d.on.paste = () => {
+            delete d.on.paste;
+            if (timing === "before") noticeTurn(d.h.path);
+            else notices(d.h.path);
+          };
+        });
+        await d.flush();
+        expect(d.writes).toEqual(["paste \u001b[200~pasted\u001b[201~"]);
+        expect(d.waiting()).toEqual(["uncertain"]);
+        turnEnds(d.h); d.h.poll();
+        await d.flush();
+        expect(d.writes).toEqual(["paste \u001b[200~pasted\u001b[201~"]);
       });
 
-      it("leaves a paste uncommitted when herdr's idle word for the turn a message waited behind is heard before the prompt of the notice's turn begun at that rest is written", async () => {
-        const d = await delivering();
-        const { h, writes, submit, flush, waiting } = d;
-        const id = h.pane.pane_id;
-        h.next();
-        says(h, "working");
-        await submit(36, "at the rest");
-        taskEnds(h.path);
-        // That turn rests and the notice's turn begins at once, but herdr's idle word is heard before Claude has written
-        // that turn's prompt: the check before the paste has no prompt to read, and the prompt is in the file for the
-        // read before the Enter (written here during the paste). A known bound: nothing holds between that rest and
-        // the prompt's line, which reaches the file up to a few tenths of a second after that rest.
-        d.on.paste = () => { delete d.on.paste; noticeTurn(h.path); };
-        turnEnds(h);
-        h.herdrSays(h.pane);
-        handlers.onStatus(id, "idle", "claude");
-        await flush();
-        expect(writes).toEqual(["paste \u001b[200~at the rest\u001b[201~"]);
-        expect(waiting()).toEqual(["uncertain"]);
-        turnEnds(h); h.poll();
-        await flush();
-        expect(writes).toEqual(["paste \u001b[200~at the rest\u001b[201~"]);
-      });
-
-      it("sends no Enter for a message typed at once when the notice's turn begins while its Enter's connection to herdr is being made", async () => {
-        const d = await delivering("herdr's own client");
-        const { h, writes, submit, flush, waiting, results, steps } = d;
-        const begun = { yet: false };
-        d.on.paste = () => { delete d.on.paste; d.on.connect = () => { delete d.on.connect; begun.yet = true; notices(h.path); }; };
-        await submit(35, "last");
-        await flush();
-        expect(begun.yet).toBe(true);
-        expect(steps.filter(step => step !== "processes" && step !== "screen").slice(-3)).toEqual(["hold read now", "keys", "hold read now"]);
-        expect(steps.slice(steps.lastIndexOf("keys") + 1)).toContain("screen");
-        expect(writes).toEqual(["paste \u001b[200~last\u001b[201~"]);
-        expect(results()).toMatchObject([{ id: 35, ok: false, code: "submit_changed" }]);
-        expect(waiting()).toEqual([]);
+      it("withholds Enter when a notice arrives while connecting", async () => {
+        await wakeDuringConnect("typed at once", false, h => notices(h.path));
       });
     });
   });
 });
 
 describe("Claude turn starts the transcript does not show yet (#2072)", () => {
-  const queue = (h: Awaited<ReturnType<typeof workingClaude>>) =>
-    h.pending.enqueue("owner", h.pane.pane_id, 1, "queued", null, { agent: "claude", terminalId: "test", session: h.pane.agent_session.value });
-  const turnEnds = (h: Awaited<ReturnType<typeof workingClaude>>) =>
-    appendFileSync(h.path, line({ type: "system", subtype: "turn_duration", timestamp: new Date(at + 6000).toISOString() }));
+  function expectWorkingQueue(h: Fixture) {
+    queue(h);
+    expect(h.last().status).toBe("working");
+    expect(h.pending.next(h.pane.pane_id)).toBeNull();
+  }
 
   it("closes the queue for a next turn herdr tells while the subagents' spinner never left working", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
+    const h = await restingClaude();
     expect(h.last().status).toBe("done");
     handlers.onStatus(h.pane.pane_id, "working", "claude");
     h.poll();
@@ -2603,8 +2404,7 @@ describe("Claude turn starts the transcript does not show yet (#2072)", () => {
   });
 
   it("reaches rest when a chat send returns after the turn it started has ended and been read", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
+    const h = await restingClaude();
     h.next(); turnEnds(h); h.poll();
     noteSubmitted(h.pane.pane_id, "short question", undefined, at + 4000);
     h.poll();
@@ -2613,29 +2413,22 @@ describe("Claude turn starts the transcript does not show yet (#2072)", () => {
   });
 
   it("keeps working for a turn after one the same signal source already waited for", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
+    const h = await restingClaude();
     handlers.onStatus(h.pane.pane_id, "working", "claude");
     h.next(); turnEnds(h);
     handlers.onStatus(h.pane.pane_id, "working", "claude");
-    queue(h);
-    expect(h.last().status).toBe("working");
-    expect(h.pending.next(h.pane.pane_id)).toBeNull();
+    expectWorkingQueue(h);
   });
 
   it("keeps working when the chat sends a prompt after a terminal turn it did not start", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
+    const h = await restingClaude();
     h.next(); turnEnds(h);
     noteSubmitted(h.pane.pane_id, "new prompt", undefined, at + 5500);
-    queue(h);
-    expect(h.last().status).toBe("working");
-    expect(h.pending.next(h.pane.pane_id)).toBeNull();
+    expectWorkingQueue(h);
   });
 
   it("reaches rest when herdr's working event for a turn already read at rest comes after an idle one", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
+    const h = await restingClaude();
     handlers.onStatus(h.pane.pane_id, "idle", "claude");
     h.next(); turnEnds(h); h.poll();
     handlers.onStatus(h.pane.pane_id, "working", "claude");
@@ -2655,8 +2448,7 @@ describe("Claude turn starts the transcript does not show yet (#2072)", () => {
   });
 
   it("shows a signal whose turn is never written at rest once it waited, and holds the queue until herdr says the pane does no work", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
+    const h = await restingClaude();
     handlers.onStatus(h.pane.pane_id, "working", "claude");
     queue(h);
     expect(h.last().status).toBe("working");
@@ -2672,8 +2464,7 @@ describe("Claude turn starts the transcript does not show yet (#2072)", () => {
   });
 
   it("holds the queue on a signal that waited in vain until a rest is written past it", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
+    const h = await restingClaude();
     handlers.onStatus(h.pane.pane_id, "idle", "claude");
     handlers.onStatus(h.pane.pane_id, "working", "claude");
     queue(h);
@@ -2690,23 +2481,12 @@ describe("Claude turn starts the transcript does not show yet (#2072)", () => {
   });
 
   it("keeps working when herdr tells the next turn after a terminal turn that ended unseen", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
+    const h = await restingClaude();
     h.next(); turnEnds(h);
     handlers.onStatus(h.pane.pane_id, "working", "claude");
     queue(h);
     expect(h.last().status).toBe("working");
     expect((await h.snapshot()).panes[0]?.agent_status).toBe("working");
-    expect(h.pending.next(h.pane.pane_id)).toBeNull();
-  });
-
-  it("takes a person's prompt that quotes a local command's output for a turn", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
-    appendFileSync(h.path, line({ type: "user", origin: { kind: "human" }, permissionMode: "default", timestamp: new Date(at + 5000).toISOString(), message: { role: "user", content: "<local-command-stdout>example</local-command-stdout> Explain this format." } }));
-    h.poll();
-    queue(h);
-    expect(h.last().status).toBe("working");
     expect(h.pending.next(h.pane.pane_id)).toBeNull();
   });
 
@@ -2724,52 +2504,43 @@ describe("Claude turn starts the transcript does not show yet (#2072)", () => {
     expect(h.pending.current(pane.pane_id)).toBe("done");
   });
 
-  it("closes the queue when a task notification Claude marks as its own (isMeta) begins a turn", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
-    appendFileSync(h.path, line({ type: "user", isMeta: true, userType: "external", timestamp: new Date(at + 4000).toISOString(), message: { role: "user", content: "<task-notification><task-id>other</task-id><status>completed</status></task-notification>" } }));
+  it.each([
+    ["a person quoting local command output", line({ type: "user", origin: { kind: "human" }, permissionMode: "default", timestamp: new Date(at + 5000).toISOString(), message: { role: "user", content: "<local-command-stdout>example</local-command-stdout> Explain this format." } })],
+    ["a completed task's own notification", line({ type: "user", isMeta: true, userType: "external", timestamp: new Date(at + 4000).toISOString(), message: { role: "user", content: "<task-notification><task-id>other</task-id><status>completed</status></task-notification>" } })],
+    ["a skill invocation before the first answer", line({ type: "user", timestamp: ts(5000), message: { role: "user", content: "<command-message>review-pr</command-message>\n<command-name>/review-pr</command-name>\n<command-args>12</command-args>" } })
+      + line({ type: "user", isMeta: true, timestamp: ts(5000), message: { role: "user", content: [{ type: "text", text: "Review the PR.\n\nARGUMENTS: 12" }] } })
+      + line({ type: "attachment", timestamp: ts(5001), attachment: { type: "environment" } })],
+  ] as const)("holds the queue for a turn begun by %s", async (_, records) => {
+    const h = await restingClaude();
+    appendFileSync(h.path, records);
     h.poll();
-    queue(h);
-    expect(h.last().status).toBe("working");
-    expect(h.pending.next(h.pane.pane_id)).toBeNull();
+    expectWorkingQueue(h);
   });
 
-  it("closes the queue when a skill begins a turn, before Claude's first answer", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
-    const ts = (ms: number) => new Date(at + ms).toISOString();
-    appendFileSync(h.path, line({ type: "user", timestamp: ts(5000), message: { role: "user", content: "<command-message>review-pr</command-message>\n<command-name>/review-pr</command-name>\n<command-args>12</command-args>" } })
-      + line({ type: "user", isMeta: true, timestamp: ts(5000), message: { role: "user", content: [{ type: "text", text: "Review the PR.\n\nARGUMENTS: 12" }] } })
-      + line({ type: "attachment", timestamp: ts(5001), attachment: { type: "environment" } }));
-    h.poll();
-    queue(h);
-    expect(h.last().status).toBe("working");
-    expect(h.pending.next(h.pane.pane_id)).toBeNull();
-  });
+  const compactOutput = (content: string) =>
+    line({ type: "user", isMeta: true, timestamp: ts(9001), message: { role: "user", content: "<local-command-caveat>Caveat</local-command-caveat>" } })
+    + line({ type: "user", timestamp: ts(9001), message: { role: "user", content } })
+    + line({ type: "user", timestamp: ts(9002), message: { role: "user", content: "<local-command-stdout>Compacted</local-command-stdout>" } });
+
+  const bashOutput = line({ type: "user", timestamp: ts(6000), message: { role: "user", content: "<bash-input>ls</bash-input>" } })
+    + line({ type: "user", timestamp: ts(6001), message: { role: "user", content: "<bash-stdout>README.md</bash-stdout><bash-stderr></bash-stderr>" } });
 
   it("keeps the rest through bash-mode records written with no model turn after them", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
-    const ts = (ms: number) => new Date(at + ms).toISOString();
-    appendFileSync(h.path, line({ type: "user", timestamp: ts(6000), message: { role: "user", content: "<bash-input>ls</bash-input>" } })
-      + line({ type: "user", timestamp: ts(6001), message: { role: "user", content: "<bash-stdout>README.md</bash-stdout><bash-stderr></bash-stderr>" } }));
+    const h = await restingClaude();
+    appendFileSync(h.path, bashOutput);
     h.poll();
     expect(h.last()).toEqual({ status: "done", tasks: 1, bg: true });
     expect(h.pending.current(h.pane.pane_id)).toBe("done");
   });
 
   it("shows /compact at work while it runs, and at rest again once its output is written", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
-    const ts = (ms: number) => new Date(at + ms).toISOString();
+    const h = await restingClaude();
     appendFileSync(h.path, line({ type: "user", timestamp: ts(6000), message: { role: "user", content: "/compact" } }));
     h.poll();
     expect(h.last().status).toBe("working");
     appendFileSync(h.path, line({ type: "system", subtype: "compact_boundary", timestamp: ts(9000), content: "Conversation compacted" })
       + line({ type: "user", isCompactSummary: true, isVisibleInTranscriptOnly: true, timestamp: ts(9000), message: { role: "user", content: "This session is being continued from a previous conversation." } })
-      + line({ type: "user", isMeta: true, timestamp: ts(9001), message: { role: "user", content: "<local-command-caveat>Caveat</local-command-caveat>" } })
-      + line({ type: "user", timestamp: ts(9001), message: { role: "user", content: "<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args></command-args>" } })
-      + line({ type: "user", timestamp: ts(9002), message: { role: "user", content: "<local-command-stdout>Compacted</local-command-stdout>" } }));
+      + compactOutput("<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args></command-args>"));
     h.poll();
     expect(h.last()).toEqual({ status: "done", tasks: 1, bg: true });
     expect(h.pending.current(h.pane.pane_id)).toBe("done");
@@ -2777,58 +2548,40 @@ describe("Claude turn starts the transcript does not show yet (#2072)", () => {
 
   it("keeps working when a message is taken in, or a skill runs, while /compact runs", async () => {
     for (const between of ["queued", "skill"] as const) {
-      const h = await workingClaude();
-      h.rest(); h.poll();
-      const ts = (ms: number) => new Date(at + ms).toISOString();
+      const h = await restingClaude();
       appendFileSync(h.path, line({ type: "user", timestamp: ts(6000), message: { role: "user", content: "/compact" } })
         + line({ type: "system", subtype: "compact_boundary", timestamp: ts(9000), content: "Conversation compacted" })
         + line({ type: "user", isCompactSummary: true, timestamp: ts(9000), message: { role: "user", content: "This session is being continued from a previous conversation." } })
         + (between === "queued"
           ? line({ type: "attachment", timestamp: ts(9000), attachment: { type: "queued_command", commandMode: "prompt", prompt: "and then?" } })
           : line({ type: "user", timestamp: ts(9000), message: { role: "user", content: "<command-message>review-pr</command-message>\n<command-name>/review-pr</command-name>" } }))
-        + line({ type: "user", isMeta: true, timestamp: ts(9001), message: { role: "user", content: "<local-command-caveat>Caveat</local-command-caveat>" } })
-        + line({ type: "user", timestamp: ts(9001), message: { role: "user", content: "<command-name>/compact</command-name>\n<command-message>compact</command-message>" } })
-        + line({ type: "user", timestamp: ts(9002), message: { role: "user", content: "<local-command-stdout>Compacted</local-command-stdout>" } }));
+        + compactOutput("<command-name>/compact</command-name>\n<command-message>compact</command-message>"));
       h.poll();
-      queue(h);
-      expect(h.last().status).toBe("working");
-      expect(h.pending.next(h.pane.pane_id)).toBeNull();
+      expectWorkingQueue(h);
     }
   });
 
   it("keeps a person's prompt sent while /compact runs, though it quotes /compact's echo", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
-    const ts = (ms: number) => new Date(at + ms).toISOString();
+    const h = await restingClaude();
     appendFileSync(h.path, line({ type: "user", timestamp: ts(6000), message: { role: "user", content: "/compact" } })
       + line({ type: "user", origin: { kind: "human" }, permissionMode: "default", timestamp: ts(7000), message: { role: "user", content: "<command-name>/compact</command-name> what does this tag do?" } })
-      + line({ type: "user", isMeta: true, timestamp: ts(9001), message: { role: "user", content: "<local-command-caveat>Caveat</local-command-caveat>" } })
-      + line({ type: "user", timestamp: ts(9001), message: { role: "user", content: "<command-name>/compact</command-name>" } })
-      + line({ type: "user", timestamp: ts(9002), message: { role: "user", content: "<local-command-stdout>Compacted</local-command-stdout>" } }));
+      + compactOutput("<command-name>/compact</command-name>"));
     h.poll();
-    queue(h);
-    expect(h.last().status).toBe("working");
-    expect(h.pending.next(h.pane.pane_id)).toBeNull();
+    expectWorkingQueue(h);
   });
 
   it("returns /compact with arguments to rest once its output is written", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
-    const ts = (ms: number) => new Date(at + ms).toISOString();
+    const h = await restingClaude();
     appendFileSync(h.path, line({ type: "user", timestamp: ts(6000), message: { role: "user", content: "/compact focus on the <command-name>/model</command-name> parser\nand tests" } })
-      + line({ type: "user", isMeta: true, timestamp: ts(9001), message: { role: "user", content: "<local-command-caveat>Caveat</local-command-caveat>" } })
-      + line({ type: "user", timestamp: ts(9001), message: { role: "user", content: "<command-name>/compact</command-name>\n<command-args>focus on the parser</command-args>" } })
-      + line({ type: "user", timestamp: ts(9002), message: { role: "user", content: "<local-command-stdout>Compacted</local-command-stdout>" } }));
+      + compactOutput("<command-name>/compact</command-name>\n<command-args>focus on the parser</command-args>"));
     h.poll();
     expect(h.last()).toEqual({ status: "done", tasks: 1, bg: true });
   });
 
   it("lets go of a bash-mode line the chat sent once its records are written, however late", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
+    const h = await restingClaude();
     noteSubmitted(h.pane.pane_id, "!sleep 10", undefined, at + 5500);
     queue(h);
-    const ts = (ms: number) => new Date(at + ms).toISOString();
     setSystemTime(Date.now() + 6000);
     try {
       h.poll();
@@ -2843,23 +2596,17 @@ describe("Claude turn starts the transcript does not show yet (#2072)", () => {
 
   it("closes the queue for a bash-mode line the chat sends until Claude takes it in", async () => {
     for (const shape of ["model turn", "no turn"] as const) {
-      const h = await workingClaude();
-      h.rest(); h.poll();
+      const h = await restingClaude();
       noteSubmitted(h.pane.pane_id, "!ls", undefined, at + 5500);
-      queue(h);
-      expect(h.last().status).toBe("working");
-      expect(h.pending.next(h.pane.pane_id)).toBeNull();
-      const ts = (ms: number) => new Date(at + ms).toISOString();
-      const bash = line({ type: "user", timestamp: ts(6000), message: { role: "user", content: "<bash-input>ls</bash-input>" } })
-        + line({ type: "user", timestamp: ts(6001), message: { role: "user", content: "<bash-stdout>README.md</bash-stdout><bash-stderr></bash-stderr>" } });
+      expectWorkingQueue(h);
       // Claude Code 2.1.311 answers it in a model turn; versions before it may write the records alone
       if (shape === "model turn") {
-        appendFileSync(h.path, line({ type: "api-request", timestamp: ts(6002) }) + bash);
+        appendFileSync(h.path, line({ type: "api-request", timestamp: ts(6002) }) + bashOutput);
         h.poll();
         expect(h.last().status).toBe("working");
         appendFileSync(h.path, line({ type: "assistant", timestamp: ts(7000), message: { role: "assistant", stop_reason: "end_turn", content: [] } })
           + line({ type: "system", subtype: "turn_duration", timestamp: ts(7001) }));
-      } else appendFileSync(h.path, bash);
+      } else appendFileSync(h.path, bashOutput);
       h.poll();
       expect(h.last().status).toBe("done");
       expect(h.pending.next(h.pane.pane_id)).not.toBeNull();
@@ -2867,9 +2614,7 @@ describe("Claude turn starts the transcript does not show yet (#2072)", () => {
   });
 
   it("keeps the rest through a compaction Claude Code runs while idle", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
-    const ts = (ms: number) => new Date(at + ms).toISOString();
+    const h = await restingClaude();
     appendFileSync(h.path, line({ type: "system", subtype: "compact_boundary", timestamp: ts(6000), content: "Conversation compacted" })
       + line({ type: "user", isCompactSummary: true, isVisibleInTranscriptOnly: true, timestamp: ts(6000), message: { role: "user", content: "This session is being continued from a previous conversation." } })
       + line({ type: "system", subtype: "informational", timestamp: ts(6001), content: "Compacted while idle" }));
@@ -2878,10 +2623,8 @@ describe("Claude turn starts the transcript does not show yet (#2072)", () => {
   });
 
   it("keeps the rest through a slash command, which runs no turn", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
+    const h = await restingClaude();
     noteSubmitted(h.pane.pane_id, "/model sonnet");
-    const ts = (ms: number) => new Date(at + ms).toISOString();
     appendFileSync(h.path, line({ type: "user", isMeta: true, timestamp: ts(6000), message: { role: "user", content: "<local-command-caveat>Caveat: The messages below were generated by the user while running local commands.</local-command-caveat>" } })
       + line({ type: "user", timestamp: ts(6001), message: { role: "user", content: "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>sonnet</command-args>" } })
       + line({ type: "user", timestamp: ts(6002), message: { role: "user", content: "<local-command-stdout>Set model to sonnet</local-command-stdout>" } })
@@ -2894,8 +2637,7 @@ describe("Claude turn starts the transcript does not show yet (#2072)", () => {
   });
 
   it("leaves a pane herdr reads idle idle when the chat sends it a prompt", async () => {
-    const h = await workingClaude();
-    h.rest(); h.poll();
+    const h = await restingClaude();
     handlers.onStatus(h.pane.pane_id, "idle", "claude");
     const alerts = h.alerts.length;
     noteSubmitted(h.pane.pane_id, "hello");
@@ -2931,8 +2673,6 @@ describe("Claude turn starts the transcript does not show yet (#2072)", () => {
 describe("the status hub's Claude turn at rest under its background subagent", () => {
   const RESTING = "22222222-2222-4222-8222-222222222222";
   const path = join(root, `${RESTING}.jsonl`);
-  const line = (value: unknown) => `${JSON.stringify(value)}\n`;
-  const ts = (ms: number) => new Date(at + ms).toISOString();
   mkdirSync(join(root, RESTING, "subagents"), { recursive: true });
   writeFileSync(path, line({ type: "user", origin: { kind: "human" }, timestamp: ts(-1000), permissionMode: "default", message: { role: "user", content: "go" } }));
   writeFileSync(join(root, RESTING, "subagents", "agent-b1.meta.json"), JSON.stringify({ agentType: "general-purpose", description: "essays", toolUseId: "toolu_b1", requestShape: "background" }));
@@ -2960,202 +2700,126 @@ describe("the status hub's Claude turn at rest under its background subagent", (
   });
 });
 
-describe("the status hub's GJC turn at rest under its background job", () => {
-  const ts = (ms: number) => new Date(at + ms).toISOString();
-  const pane: HerdrPane = { ...claude, agent: "gjc", agent_status: "working", agent_session: null, focused: false, revision: 0, terminal_id: "gjc-bg" };
+describe("the status hub's OmO turn at rest under its background task", () => {
+  const session = "abcdef12-3456-4789-8abc-def012345678";
   const prompt = (ms: number) => line({ type: "message", timestamp: ts(ms), message: { role: "user" } });
   const answer = (ms: number) => line({ type: "message", timestamp: ts(ms), message: { role: "assistant", stopReason: "stop" } });
-  const started = (ms: number) => line({ type: "message", timestamp: ts(ms), message: { role: "toolResult", toolName: "task", toolCallId: "t",
-    content: [{ type: "text", text: "Started 1 background task job using executor.\n- `0-Cleanup` (job `0-Cleanup`)" }],
-    details: { async: { state: "running", jobId: "0-Cleanup", type: "task" } } } });
-  const delivered = (ms: number) => line({ type: "custom_message", customType: "async-result", display: true, timestamp: ts(ms), details: { jobs: [{ jobId: "0-Cleanup", type: "task" }] } });
-  let transcripts = 0;
+  const woken = (ms: number) => line({ type: "custom_message", customType: "omo-senpi:wake", display: true, timestamp: ts(ms) });
+  let projects = 0;
   let discovery: { mockRestore(): void } | undefined;
   afterEach(() => { discovery?.mockRestore(); discovery = undefined; setSystemTime(); });
-  /** GJC found in the hub's pane, its transcript holding `records` */
-  async function gjcPane(records: string, h = hub()) {
-    const path = join(root, `gjc-background-${++transcripts}.jsonl`);
+  /** OmO found in the hub's pane, its session file holding `records` */
+  async function omoPane(records: string, h = hub()) {
+    const cwd = join(root, `omo-background-${++projects}`);
+    const tasks = join(cwd, ".omo", "senpi-task", "tasks");
+    mkdirSync(tasks, { recursive: true });
+    const path = join(cwd, `2026-11-15T00-00-00_${session}.jsonl`);
     writeFileSync(path, records);
-    let running: { path: string | null; startedAt: number | null } | null = { path, startedAt: null };
-    discovery = spyOn(gjc, "gjcPanes").mockImplementation(async () => new Map(running ? [[pane.pane_id, running]] : []));
+    const pane: HerdrPane = { ...claude, agent: "omo", agent_status: "working", agent_session: null, cwd, focused: false, revision: 0, terminal_id: "omo-bg" };
+    discovery = spyOn(omo, "omoPanes").mockResolvedValue(new Map([[pane.pane_id, { path, startedAt: null }]]));
     h.herdrSays(pane);
-    await h.status.gjc.refresh([pane]);
-    return { ...h,
+    await h.status.omo.refresh([pane]);
+    return { ...h, pane,
       append: (...records: string[]) => appendFileSync(path, records.join("")),
-      /** the gjc process discovery finds in the pane from now on (its start, and its transcript: this one unless said), or none */
-      runs: (process: { path?: string | null; startedAt: number | null } | null) => { running = process && { path, ...process }; },
+      /** the record OmO keeps of the background task its session started */
+      task: (status: "running" | "completed") => writeFileSync(join(tasks, "st_1.json"), JSON.stringify({ status, parent_session_id: session })),
     };
   }
-  /** a GJC pane whose turn started a background job and came to rest */
+  /** an OmO pane whose turn started a background task and came to rest */
   async function waiting(h = hub()) {
-    const g = await gjcPane(prompt(0), h);
+    const g = await omoPane(prompt(0), h);
     expect(g.last().status).toBe("working");
-    g.append(started(100), answer(200));
-    await g.status.gjc.poll();
+    g.task("running");
+    g.append(answer(200));
+    await g.status.omo.poll();
     return g;
   }
 
-  it("shows a wait herdr reports now over GJC's tracked working status in a passive read, pane and agent row (A3-1)", async () => {
-    // Given GJC's own record says its turn is working.
-    const g = await gjcPane(prompt(0));
+  it("shows a wait herdr reports now over OmO's tracked working status in a passive read, pane and agent row (A3-1)", async () => {
+    // Given OmO's own record says its turn is working.
+    const g = await omoPane(prompt(0));
+    const { pane } = g;
     expect(g.last().status).toBe("working");
     // When herdr now reports the pane waiting on an approval, before any event or refresh tells the tracker.
     const blocked = { ...pane, agent_status: "blocked" as const, revision: 1 };
     g.herdrSays(blocked);
-    g.herdrAgents({ pane_id: pane.pane_id, workspace_id: pane.workspace_id, tab_id: pane.tab_id, agent: "gjc", agent_status: "blocked" });
+    g.herdrAgents({ pane_id: pane.pane_id, workspace_id: pane.workspace_id, tab_id: pane.tab_id, agent: "omo", agent_status: "blocked" });
     // Then a passive read shows the wait in both arrays.
     const read = await g.status.passiveSnapshot();
     expect(read.panes.find((row) => row.pane_id === pane.pane_id)?.agent_status).toBe("blocked");
     expect(read.agents.find((row) => row.pane_id === pane.pane_id)?.agent_status).toBe("blocked");
   });
 
-  it("ends the wait when gjc leaves the pane, herdr telling it before discovery does", async () => {
-    // Given a GJC pane at rest on a job.
-    const h = await waiting();
-    expect(h.last()).toEqual({ status: "done", tasks: 1, bg: true });
-    // When gjc exits: herdr says the shell is back, and only then does discovery stop finding gjc.
-    const shell = { ...pane, agent: null, agent_status: "unknown" };
-    h.herdrSays(shell);
-    handlers.onStatus(pane.pane_id, "unknown", null);
-    h.runs(null);
-    await h.status.gjc.refresh([shell]);
-    // Then nothing holds the pane, in frames or in the snapshot.
-    expect(h.last().bg).toBe(false);
-    expect((await h.snapshot()).panes[0]?.background_wait).toBeUndefined();
+  it("does not label a replacement as OmO on a passive read before discovery catches up", async () => {
+    const g = await omoPane(prompt(0));
+    await g.snapshot();
+    const replacement = { ...g.pane, agent: "codex", agent_status: "idle" };
+    g.herdrSays(replacement);
+    g.herdrAgents(replacement);
+    const read = await g.status.passiveSnapshot();
+    for (const row of [read.panes[0], read.agents[0]]) expect(row).toMatchObject({ agent: "codex", agent_status: "idle" });
+    expect(g.status.omo.tracks(g.pane.pane_id)).toBe(true);
   });
 
-  /** a GJC pane at rest on a job, whose process's start periodic discovery has read twice: the same process holds its wait */
-  async function waitingOnProcess() {
-    const h = await waiting();
-    const from = Date.now();
-    h.runs({ startedAt: at - 60_000 });
-    setSystemTime(from + 6_000);
-    await h.status.gjc.refresh([pane]);
-    setSystemTime(from + 12_000);
-    await h.status.gjc.refresh([pane]);
-    expect((await h.status.clientSnapshot()).panes[0]).toMatchObject({ background_tasks: 1, background_wait: true });
-    return { ...h, from };
-  }
-
-  it("ends the wait when gjc exits and a new gjc starts in the pane before discovery looks again", async () => {
-    // Given a GJC pane at rest on a job.
-    const h = await waitingOnProcess();
-    // When gjc exits and a fresh gjc, with no transcript record yet, starts there before the next discovery:
-    // herdr's words for both come while the old one is still tracked.
-    handlers.onStatus(pane.pane_id, "unknown", null);
-    handlers.onStatus(pane.pane_id, "idle", "gjc");
-    h.runs({ path: null, startedAt: h.from + 14_000 });
-    setSystemTime(h.from + 18_000);
-    await h.status.gjc.refresh([pane]);
-    // Then nothing holds the new gjc, and none of the old one's work is counted.
-    expect(h.last().bg).toBe(false);
-    const after = (await h.status.clientSnapshot()).panes[0];
-    expect(after?.background_wait).toBeUndefined();
-    expect(after?.background_tasks ?? 0).toBe(0);
-  });
-
-  it("keeps the wait OmO holds in a pane it took from GJC when GJC's discovery then drops the pane", async () => {
-    // Given GJC tracked in a pane, at rest on nothing.
-    const h = await gjcPane(prompt(0) + answer(100));
-    const proj = join(root, "omo-takeover");
-    mkdirSync(join(proj, ".omo", "senpi-task", "tasks"), { recursive: true });
-    const taken: HerdrPane = { ...pane, agent_status: "idle", cwd: proj };
-    h.herdrSays(taken);
-    // When OmO's own discovery finds native OmO there, and its turn ends while a task it started runs.
-    const session = "abcdef12-3456-4789-8abc-def012345678";
-    const omoPath = join(root, `2026-11-15T00-00-00_${session}.jsonl`);
-    writeFileSync(omoPath, prompt(1000));
-    const omoFound = spyOn(omo, "omoPanes").mockResolvedValue(new Map([[pane.pane_id, { path: omoPath, startedAt: null }]]));
+  it("keeps a historical OmO failure discovered before the first roster without alerting or lending it to another program", async () => {
+    const h = hub();
+    const notify = spyOn(h.status.push, "onFailed").mockResolvedValue(undefined);
+    const failed = line({ type: "message", timestamp: ts(100), message: { role: "assistant", stopReason: "error" } });
     try {
-      await h.status.omo.refresh([taken]);
-      expect(h.last().status).toBe("working");
-      writeFileSync(join(proj, ".omo", "senpi-task", "tasks", "st_1.json"), JSON.stringify({ status: "running", parent_session_id: session }));
-      appendFileSync(omoPath, answer(2000));
-      await h.status.omo.poll();
-      expect(h.last()).toEqual({ status: "done", tasks: 1, bg: true });
-      const told = h.alerts.length;
-      // And GJC's next discovery (a snapshot reads OmO first, then GJC on the panes OmO named) no longer finds GJC there.
-      await h.status.clientSnapshot();
-      expect(h.status.gjc.runs(pane.pane_id)).toBe(false);
-      // Then OmO's wait stands, and no finish is alerted while its task runs.
-      expect(h.last().bg).toBe(true);
-      expect(h.alerts.slice(told)).not.toContain("done");
-      await h.status.omo.poll();
-      expect((await h.status.clientSnapshot()).panes[0]?.background_wait).toBe(true);
-    } finally {
-      omoFound.mockRestore();
-    }
+      const g = await omoPane(prompt(0) + failed, h);
+      expect(g.lastFailed()).toBe(true);
+      g.herdrSays({ ...g.pane, agent: "codex", agent_status: "idle" });
+      expect((await g.status.passiveSnapshot()).panes[0]?.turn_failed).toBeUndefined();
+      g.herdrSays(g.pane);
+      expect((await g.snapshot()).panes[0]?.turn_failed).toBe(true);
+      expect((await g.status.passiveSnapshot()).panes[0]?.turn_failed).toBe(true);
+      expect(notify).not.toHaveBeenCalled();
+    } finally { notify.mockRestore(); }
   });
 
-  it("ends the wait when a new gjc started in the pane resumes the same session", async () => {
-    // Given a GJC pane at rest on a job.
-    const h = await waitingOnProcess();
-    // When gjc exits and a fresh gjc resumes that session before the next discovery.
-    h.runs({ startedAt: h.from + 14_000 });
-    setSystemTime(h.from + 18_000);
-    await h.status.gjc.refresh([pane]);
-    // Then the old process's job holds nothing: no wait, not even its grace.
-    expect(h.last().bg).toBe(false);
-    const after = (await h.status.clientSnapshot()).panes[0];
-    expect(after?.background_wait).toBeUndefined();
-    expect(after?.background_tasks ?? 0).toBe(0);
-  });
-
-  it("ends the wait when the same gjc switches to another session whose transcript is not read yet", async () => {
-    // Given a GJC pane at rest on a job.
-    const h = await waitingOnProcess();
-    // When the same gjc process moves to a new session (/new, /resume), whose transcript cannot be read yet.
-    h.runs({ path: join(root, "gjc-background-unwritten.jsonl"), startedAt: at - 60_000 });
-    setSystemTime(h.from + 18_000);
-    await h.status.gjc.refresh([pane]);
-    // Then the old session's job holds nothing in the pane.
-    const after = (await h.status.clientSnapshot()).panes[0];
-    expect(after?.background_wait).toBeUndefined();
-    expect(after?.background_tasks ?? 0).toBe(0);
-  });
-
-  it("keeps the wait through herdr's word while the transcript's last record is half written", async () => {
-    // Given a GJC pane at rest on a job, whose transcript's next record is only partly written.
+  it("keeps the wait through herdr's word while the session file's last record is half written", async () => {
+    // Given an OmO pane at rest on a task, whose session file's next record is only partly written.
     const h = await waiting();
     const record = JSON.stringify({ type: "custom", customType: "note" });
     h.append(record.slice(0, 10));
-    await h.status.gjc.poll();
-    // When herdr reports the provider child at work and at rest meanwhile, and the record is then complete.
-    handlers.onStatus(pane.pane_id, "working", "gjc");
-    handlers.onStatus(pane.pane_id, "idle", "gjc");
+    await h.status.omo.poll();
+    // When herdr reports the Claude child at work and at rest meanwhile, and the record is then complete.
+    handlers.onStatus(h.pane.pane_id, "working", "claude");
+    handlers.onStatus(h.pane.pane_id, "idle", "claude");
     h.append(`${record.slice(10)}\n`);
-    await h.status.gjc.poll();
-    // Then the pane still waits on its job: BG, alerted as working, not a finish.
+    await h.status.omo.poll();
+    // Then the pane still waits on its task: BG, alerted as working, not a finish.
     expect(h.last()).toMatchObject({ status: "done", bg: true });
     expect(h.alerts.at(-1)).toBe("working");
     expect((await h.snapshot()).panes[0]).toMatchObject({ background_tasks: 1, background_wait: true });
   });
 
-  it("reads BG, not DONE, while a job the turn started runs, and alerts the finish once its delivery is answered", async () => {
-    // Given a GJC pane whose turn starts a background subagent and ends.
+  it("reads BG, not DONE, while a task the turn started runs, and alerts the finish once its wake is answered", async () => {
+    // Given an OmO pane whose turn starts a background task and ends.
     const h = await waiting();
-    // Then the pane waits on its job: BG, alerted as working, in frames and in the snapshot.
+    // Then the pane waits on its task: BG, alerted as working, in frames and in the snapshot.
     expect(h.last()).toEqual({ status: "done", tasks: 1, bg: true });
     expect(h.alerts.at(-1)).toBe("working");
     expect((await h.snapshot()).panes[0]).toMatchObject({ background_tasks: 1, background_wait: true });
-    // When herdr reports its provider child at work and at rest meanwhile.
-    handlers.onStatus(pane.pane_id, "working", "gjc");
-    handlers.onStatus(pane.pane_id, "idle", "gjc");
-    // Then the wait is still the transcript's.
+    // When herdr reports its Claude child at work and at rest meanwhile.
+    handlers.onStatus(h.pane.pane_id, "working", "claude");
+    handlers.onStatus(h.pane.pane_id, "idle", "claude");
+    // Then the wait is still OmO's own.
     expect((await h.snapshot()).panes[0]).toMatchObject({ background_tasks: 1, background_wait: true });
-    // When the job's delivery wakes the session and its answer ends the turn.
-    h.append(delivered(5000));
-    await h.status.gjc.poll();
+    // When the task's end wakes the session and its answer ends the turn.
+    h.task("completed");
+    h.append(woken(5000));
+    await h.status.omo.poll();
     expect(h.last()).toEqual({ status: "working", tasks: 0, bg: false });
     h.append(answer(6000));
-    await h.status.gjc.poll();
+    await h.status.omo.poll();
     // Then that rest is the finish.
     expect(h.last()).toEqual({ status: "done", tasks: 0, bg: false });
     expect(h.alerts.at(-1)).toBe("done");
   });
 
-  it("keeps waiting on its job when the Claude session herdr named in the pane before ends there", async () => {
-    // Given a pane herdr named Claude, whose session the hub looked up, that GJC then took, at rest on a job.
+  it("keeps waiting on its task when the Claude session herdr named in the pane before ends there", async () => {
+    // Given a pane herdr named Claude, whose session the hub looked up, that OmO then took, at rest on a task.
     const h = hub();
     h.herdrSays(claude);
     await h.snapshot();
@@ -3163,147 +2827,49 @@ describe("the status hub's GJC turn at rest under its background job", () => {
     expect(g.last()).toEqual({ status: "done", tasks: 1, bg: true });
     // When a snapshot ends that Claude session's lifetime in the pane, with no Claude work counted there.
     await g.snapshot();
-    // Then the GJC wait stands, told as before.
+    // Then the OmO wait stands, told as before.
     expect((await g.snapshot()).panes[0]).toMatchObject({ background_tasks: 1, background_wait: true });
     expect(g.last()).toEqual({ status: "done", tasks: 1, bg: true });
   });
 
-  it("holds nothing on what a Claude turn left running in the pane before GJC took it", async () => {
+  it("holds nothing on what a Claude turn left running in the pane before OmO took it", async () => {
     // Given a Claude pane at rest on its background subagent.
     const h = await workingClaude();
     h.rest();
     h.poll();
     expect(h.last()).toEqual({ status: "done", tasks: 1, bg: true });
-    // When GJC is found in the pane, at rest with no job.
-    const g = await gjcPane(prompt(0) + answer(100), h);
+    // When OmO is found in the pane, at rest with no task.
+    const g = await omoPane(prompt(0) + answer(100), h);
     // Then nothing holds the pane.
     expect((await g.status.clientSnapshot()).panes[0]?.background_wait).toBeUndefined();
   });
 
-  it("keeps the wait of the agent that took the pane when a snapshot read begun while herdr named gjc there is answered late", async () => {
-    // Given a GJC pane, and a snapshot read begun while herdr names gjc there.
-    const h = hub();
-    const taken = opencode("ses_parent");
-    const named = { ...opencode(null), agent: "gjc" };
-    const path = join(root, `gjc-background-${++transcripts}.jsonl`);
-    writeFileSync(path, prompt(0) + answer(100));
-    discovery = spyOn(gjc, "gjcPanes").mockResolvedValue(new Map([[named.pane_id, { path, startedAt: null }]]));
-    h.herdrSays(named);
-    handlers.onBaseline([named]);
-    await h.snapshot();
-    const late = await h.heldSnapshot();
-    // When gjc exits, OpenCode starts there and its turn ends while its subagent runs.
-    handlers.onStatus(named.pane_id, "unknown", null);
-    h.herdrSays(taken);
-    handlers.onStatus(named.pane_id, "working", "opencode");
-    handlers.onStatus(named.pane_id, "idle", "opencode");
-    await h.settle();
-    expect(h.last()).toEqual({ status: "done", tasks: 1, bg: true });
-    const told = h.alerts.length;
-    // And the read begun under gjc is answered now, GJC's discovery finding gjc on it.
-    await late();
-    // Then OpenCode's wait stands, and no finish is alerted while its subagent runs, nor after the next read.
-    expect(h.last()).toEqual({ status: "done", tasks: 1, bg: true });
-    discovery.mockRestore();
-    discovery = spyOn(gjc, "gjcPanes").mockResolvedValue(new Map());
-    expect((await h.snapshot()).panes[0]?.background_wait).toBe(true);
-    expect(h.alerts.slice(told)).not.toContain("done");
-  });
-
-  it("alerts the finish of the agent that took the pane when its subagent ends while a late read named gjc there", async () => {
-    // Given a pane gjc left whose OpenCode turn rests on its subagent, and a read begun while herdr named gjc answered late.
-    const h = hub();
-    const taken = opencode("ses_parent");
-    const named = { ...opencode(null), agent: "gjc" };
-    const path = join(root, `gjc-background-${++transcripts}.jsonl`);
-    writeFileSync(path, prompt(0) + answer(100));
-    discovery = spyOn(gjc, "gjcPanes").mockResolvedValue(new Map([[named.pane_id, { path, startedAt: null }]]));
-    h.herdrSays(named);
-    handlers.onBaseline([named]);
-    await h.snapshot();
-    const late = await h.heldSnapshot();
-    handlers.onStatus(named.pane_id, "unknown", null);
-    h.herdrSays(taken);
-    handlers.onStatus(named.pane_id, "working", "opencode");
-    handlers.onStatus(named.pane_id, "idle", "opencode");
-    await h.settle();
-    await late();
-    expect(h.last()).toEqual({ status: "done", tasks: 1, bg: true });
-    // When OpenCode's subagent ends before GJC's next discovery, which then finds no gjc there.
-    const db = new Database(join(root, "opencode.db"));
-    db.query("INSERT INTO session_message VALUES ('msg_child_done', 'ses_child', 'assistant', 2, ?, ?, ?)").run(at + 2000, at + 2000, JSON.stringify({ time: { created: at + 2000, completed: at + 2000 }, finish: "stop" }));
-    const tick = BackgroundWait.prototype.tick;
-    const ranOut = Promise.withResolvers<void>();
-    const timer = spyOn(BackgroundWait.prototype, "tick").mockImplementation(function (this: BackgroundWait) {
-      const out = tick.call(this);
-      if (out.includes(named.pane_id)) ranOut.resolve();
-      return out;
-    });
-    try {
-      await h.status.opencodeAgents.poll();
-      discovery.mockRestore();
-      discovery = spyOn(gjc, "gjcPanes").mockResolvedValue(new Map());
-      await h.status.gjc.refresh([taken as HerdrPane]);
-      setSystemTime(Date.now() + 90_000);
-      await ranOut.promise;
-      // Then the wait ends, and its finish is alerted.
-      expect(h.last()).toMatchObject({ tasks: 0, bg: false });
-      expect(h.alerts.at(-1)).not.toBe("working");
-    } finally {
-      timer.mockRestore();
-      db.query("DELETE FROM session_message WHERE id = 'msg_child_done'").run();
-      db.close();
-    }
-  });
-
-  it("reads DONE and alerts the finish once a job gjc wrote no end for has held the rest as long as a wait is held", async () => {
-    // Given a GJC pane at rest on a job whose end never comes (paused, or a result gjc never wrote).
-    const h = await waiting();
-    expect(h.last()).toEqual({ status: "done", tasks: 1, bg: true });
-    const tick = BackgroundWait.prototype.tick;
-    const ranOut = Promise.withResolvers<void>();
-    const timer = spyOn(BackgroundWait.prototype, "tick").mockImplementation(function (this: BackgroundWait) {
-      const out = tick.call(this);
-      if (out.includes(pane.pane_id)) ranOut.resolve();
-      return out;
-    });
-    try {
-      // When the hub's wait timer finds the limit past.
-      setSystemTime(Date.now() + WAIT_LIMIT_MS);
-      await ranOut.promise;
-      // Then the rest is the finish.
-      expect(h.last()).toMatchObject({ status: "done", bg: false });
-      expect(h.alerts.at(-1)).toBe("done");
-    } finally {
-      timer.mockRestore();
-    }
-  });
-
-  it("reads BG for a whole turn read by one poll that left a job running, though the rest before it is older than a wait is held", async () => {
-    // Given a GJC pane whose last turn came to rest, read at its rest, longer ago than a wait is held.
-    const h = await gjcPane(prompt(0));
+  it("reads BG for a whole turn read by one poll that left a task running, though the rest before it is older than a capped wait is held", async () => {
+    // Given an OmO pane whose last turn came to rest, read at its rest, longer ago than a capped wait is held.
+    const h = await omoPane(prompt(0));
     h.append(answer(100));
-    await h.status.gjc.poll();
+    await h.status.omo.poll();
     expect(h.last()).toEqual({ status: "done", tasks: 0, bg: false });
     setSystemTime(Date.now() + WAIT_LIMIT_MS);
-    // When a next turn's prompt, its job's start and its answer are all read by one poll.
-    h.append(prompt(5000), started(5100), answer(5200));
-    await h.status.gjc.poll();
-    // Then the pane waits on that job, alerted as working.
+    // When a next turn's prompt and its answer are read by one poll, the task it started running.
+    h.task("running");
+    h.append(prompt(5000), answer(5200));
+    await h.status.omo.poll();
+    // Then the pane waits on that task, alerted as working.
     expect(h.last()).toEqual({ status: "done", tasks: 1, bg: true });
     expect(h.alerts.at(-1)).toBe("working");
-    // And the finish is alerted once the job's delivery is answered.
-    h.append(delivered(9000));
-    await h.status.gjc.poll();
+    // And the finish is alerted once the task's wake is answered.
+    h.task("completed");
+    h.append(woken(9000));
+    await h.status.omo.poll();
     h.append(answer(9100));
-    await h.status.gjc.poll();
+    await h.status.omo.poll();
     expect(h.last()).toEqual({ status: "done", tasks: 0, bg: false });
     expect(h.alerts.at(-1)).toBe("done");
   });
 });
 
 describe("the status hub's Claude turn at rest when its last background task ends (#3348)", () => {
-  const ts = (ms: number) => new Date(at + ms).toISOString();
   let fixtures = 0;
   afterEach(() => { setSystemTime(); });
 
@@ -3536,7 +3102,6 @@ describe("a Claude turn at rest while its teammate works, with no turn_duration 
   const READY = { attached: true, origin: true, sameAttachment: true, samePty: true, sameClaim: true, claimed: true, member: true, ready: true, held: false, currentHeld: false, mirror: false, cols: 80 };
   const spies: { mockRestore(): void }[] = [];
   afterEach(() => { for (const spy of spies.splice(0)) spy.mockRestore(); });
-  const ts = (ms: number) => new Date(at + ms).toISOString();
   let fixtures = 0;
   const answers = (path: string, ms: number) =>
     appendFileSync(path, line({ type: "assistant", isSidechain: false, timestamp: ts(ms), message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "started" }] } }));
@@ -3639,13 +3204,14 @@ describe("a Claude turn at rest while its teammate works, with no turn_duration 
     expect(h.waiting()).toEqual([]);
   });
 
-  it("sends no Enter when a teammate's message begins a turn after the reads before the Enter, and leaves the paste uncommitted", async () => {
+  it.each(["before", "after"])("withholds Enter for a new teammate message %s the watcher polls and leaves the paste uncertain", async (when) => {
     const h = await teammateAtWork();
     await h.submit(1, "pasted");
     await h.flush();
     h.on.keys = () => {
       delete h.on.keys;
       appendFileSync(h.path, line({ type: "user", isSidechain: false, turnPosition: { promptIndex: 1, turnIndex: 2 }, timestamp: ts(400), message: { role: "user", content: "Another Claude session sent a message: done" } }));
+      if (when === "after") h.poll();
     };
     answers(h.path, 200);
     hooksRan(h.path, 300);
@@ -3654,25 +3220,6 @@ describe("a Claude turn at rest while its teammate works, with no turn_duration 
     expect(h.writes).toEqual(["paste \u001b[200~pasted\u001b[201~"]);
     expect(h.waiting()).toEqual(["uncertain"]);
   });
-
-
-  it("sends no Enter when the watcher's poll has read a turn begun after the reads before the Enter", async () => {
-    const h = await teammateAtWork();
-    await h.submit(1, "pasted");
-    await h.flush();
-    h.on.keys = () => {
-      delete h.on.keys;
-      appendFileSync(h.path, line({ type: "user", isSidechain: false, turnPosition: { promptIndex: 1, turnIndex: 2 }, timestamp: ts(400), message: { role: "user", content: "Another Claude session sent a message: done" } }));
-      h.poll();
-    };
-    answers(h.path, 200);
-    hooksRan(h.path, 300);
-    h.poll();
-    await h.flush();
-    expect(h.writes).toEqual(["paste \u001b[200~pasted\u001b[201~"]);
-    expect(h.waiting()).toEqual(["uncertain"]);
-  });
-
 
   it("keeps the transcript's rest a newer read took when an older read that saw herdr at rest comes back after it", async () => {
     const h = await teammateAtWork();

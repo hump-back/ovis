@@ -5,10 +5,9 @@ import { join } from "node:path";
 import { corePids, isolatedHcEnv, stopTestCores } from "../../../scripts/test-hc.ts";
 import { workspaceCreate } from "../herdr/client.ts";
 import { resetPtyHostForTests, rustSidecar } from "../pty/host.ts";
-import { atLeast } from "../services/access/portal.ts";
 import { coreDestination } from "../services/machines/runtime-move-service.ts";
 import { hcVersion } from "./discovery.ts";
-import { hcEnv, type RuntimeAgents, startRuntime } from "./runtime.ts";
+import { hcEnv, type RuntimeAgents, openingEnv, startRuntime } from "./runtime.ts";
 import { coreEndpoint } from "./core-lock.ts";
 import { coreSocket } from "../../../packages/hc/core-socket.ts";
 
@@ -19,8 +18,7 @@ const reservedCore = (): string => coreEndpoint(coreSocket({ env: hcEnv() ?? pro
 const noAgents: RuntimeAgents = { adapter: { opencodeTitled: () => [], opencodeRoots: () => [] }, resumeReports: () => null };
 
 /**
- * Terminals Ovis starts on a real hc whose core an agent's shell started first (herdr-core#86): before hc 0.1.23
- * that core has the agent's environment, colour off and none of the tokens the user's profile exports.
+ * A terminal on a core started by an agent's shell still gets the user's login environment (herdr-core#86).
  */
 const bin = process.env["OVIS_TEST_HC_BIN"];
 const TEST_MS = 60_000;
@@ -39,7 +37,7 @@ describe.skipIf(!bin || process.platform === "win32")("terminals Ovis starts on 
     version = read;
     for (const sub of ["state", "config", "run", "home", "ovis-state"]) mkdirSync(join(root, sub), { mode: 0o700 });
     writeFileSync(join(root, "home", ".profile"), "export GH_TOKEN=from-profile\n");
-    env = isolatedHcEnv(root, { PATH: "/usr/bin:/bin", SHELL: "/bin/sh" });
+    env = isolatedHcEnv(root, { PATH: "/usr/bin:/bin", SHELL: "/bin/sh", OVIS_TERMINAL_COMMAND_DIR: join(root, "cli") });
     const agent = { ...env, TERM: "dumb", COLORTERM: "", NO_COLOR: "1" };
     // as an agent starts it: `hc run` in its shell, which starts the core and a terminal (and so its holder)
     const started = Bun.spawn([bin!, "run", "--bg", "--json"], { env: agent, stdout: "ignore", stderr: "pipe" });
@@ -79,12 +77,10 @@ describe.skipIf(!bin || process.platform === "win32")("terminals Ovis starts on 
     return Object.fromEntries(readFileSync(out, "utf8").split("\n").filter((line) => line.includes("=")).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
   }
 
-  // hc before 0.1.23 hands every terminal the agent's NO_COLOR, which Ovis sets empty; 0.1.23 starts the core from the
-  // login's environment (its CHANGELOG, herdr-core#86), so there is none to turn back, and an empty one would turn colour off
+  // The shipped core starts from the login environment. Even an empty NO_COLOR would disable colour.
   const colour = (env: Record<string, string>) => {
-    const loginCore = atLeast(version, "0.1.23");
-    expect(env).toMatchObject({ GH_TOKEN: "from-profile", TERM: "xterm-256color", COLORTERM: "truecolor", ...(loginCore ? {} : { NO_COLOR: "" }) });
-    if (loginCore) expect(env["NO_COLOR"]).toBeUndefined();
+    expect(env).toMatchObject({ GH_TOKEN: "from-profile", TERM: "xterm-256color", COLORTERM: "truecolor" });
+    expect(env["NO_COLOR"]).toBeUndefined();
   };
 
   it("gives the move's panes the user's login environment in colour", async () => {
@@ -101,7 +97,11 @@ describe.skipIf(!bin || process.platform === "win32")("terminals Ovis starts on 
     if (!adapter) throw new Error("runtime did not start");
     try {
       const made = await workspaceCreate({ cwd: join(root, "home"), label: "served" }, adapter.socketPath);
-      colour(await paneEnv(made.root_pane.pane_id));
+      const given = await paneEnv(made.root_pane.pane_id);
+      colour(given);
+      expect(given["OVIS_CLI"]).toBe(join(root, "cli", "ovis"));
+      // what the new screens open is given the same (next.ts)
+      expect(given).toMatchObject(await openingEnv());
     } finally { await adapter.stop(); }
   }, TEST_MS);
 });

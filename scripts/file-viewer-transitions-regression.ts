@@ -4,11 +4,14 @@
  */
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import type { Request } from "playwright-core";
+import type { Locator, Request } from "playwright-core";
 import { pageFileHooks, pageMediaResponse, PAGE_MEDIA_LIFETIME_MS, forgetPageMedia } from "../apps/host/services/files/file-page.ts";
+import { appContext } from "./app-context.ts";
+import { FIRST_LOAD_TIMEOUT_MS, gotoFirstLoad, waitForFirstLoad } from "./browser-page.ts";
 import { sheetRisen } from "./settings-page.ts";
 import { drawsNoDroplet } from "./draws-no-droplet.ts";
 import { sheetsSettled } from "./sheets-settled.ts";
+import { BROWSER_PANELS_PATH, type BrowserPanelList } from "../packages/protocol/browser-panel.ts";
 import type { Machine } from "../packages/protocol/protocol.ts";
 import { routeDrained } from "./drained-route.ts";
 import { machineEventTold } from "./machine-event-wait.ts";
@@ -19,17 +22,32 @@ import type { FileViewerPanel } from "./file-viewer-panel-regression.ts";
 
 export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerReader, b: FileViewerPanel) {
   const { withoutWorker, root, longPreviewHeadings, markdownPath, openSettingsByKeys, reportUrl, activateInTranscript,
-    openFiles, reportArrivals } = m;
-  const { origin, context, pane, page, frozen, contentsLink, errors, browser } = a;
+    reportArrivals } = m;
+  const { origin, context, pane, page, stepStart, frozen, contentsLink, errors, browser } = a;
   const { virtualRows } = b;
+  /** The report is a panel the server keeps for the pane's tab, and shows in every page opened after: its tab lets go of it. */
+  const letReportGo = async (): Promise<void> => {
+    const { panels } = await (await fetch(`${origin}${BROWSER_PANELS_PATH}`)).json() as BrowserPanelList;
+    for (const panel of panels) await fetch(`${origin}${BROWSER_PANELS_PATH}/${panel.id}`, { method: "DELETE" });
+  };
+  // a load gives the page a new clock and a new thread: the first step starts with the page
+  let checkedUntil = { at: 0, held: 0, worked: 0 };
+  const noLongTask = async (name: string): Promise<void> => {
+    await page.evaluate(() => new Promise<void>((resolve) => { requestAnimationFrame(() => setTimeout(resolve, 0)); }));
+    const now = await stepStart();
+    const longTasks = await frozen(checkedUntil);
+    checkedUntil = now;
+    assert.deepEqual(longTasks, [], `${name}: no task held the page for two seconds`);
+  };
   if (m.units.standalone) for (const width of [1280, 601, 600, 390]) {
-    const readerContext = await withoutWorker(await browser.newContext({ viewport: { width, height: 800 } }));
+    const readerContext = await withoutWorker(await appContext(browser, { viewport: { width, height: 800 }, serviceWorkers: "allow" }));
     await drawsNoDroplet(readerContext);
     try {
       const readerPage = await readerContext.newPage();
-      await readerPage.goto(`${origin}/?read=${encodeURIComponent(join(root, "long.md"))}`);
       const readerBody = readerPage.locator(".file-reader-body");
-      await readerBody.locator(".file-viewer-markdown p").first().waitFor();
+      await gotoFirstLoad(readerPage, `${origin}/?read=${encodeURIComponent(join(root, "long.md"))}`, {
+        waitFor: readerBody.locator(".file-viewer-markdown p").first(),
+      });
       const readerPreview = readerBody.locator('.file-viewer-markdown[data-drawn="complete"]');
       // A loaded runner can take longer to draw this large file; the signal ends the wait early (#4185).
       await readerPreview.waitFor({ timeout: 30_000 });
@@ -83,11 +101,12 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
   assert.ok(local?.snapshot);
   const remote: Machine = { ...local, id: "remote-fixture", name: "Remote fixture", snapshot: { ...local.snapshot, panes: [], workspaces: [], tabs: [], layouts: [], agents: [] } };
   if (m.units.standalone) for (const target of ["remote-fixture", "local", "missing-fixture"]) {
-    const ownerContext = await withoutWorker(await browser.newContext());
+    const ownerContext = await withoutWorker(await appContext(browser, { serviceWorkers: "allow" }));
     await drawsNoDroplet(ownerContext);
     const fileRequests: string[] = [];
     await ownerContext.addInitScript(({ stored, pane }) => {
       localStorage.setItem("ovis:settings", JSON.stringify({ language: "en" }));
+      localStorage.setItem("ovis:file-open", JSON.stringify("popup"));
       sessionStorage.setItem("ovis:selection", JSON.stringify({ machine_id: stored, pane_id: pane }));
     }, { stored: target === "local" ? "remote-fixture" : "local", pane });
     const unrouteOwner = await routeDrained(ownerContext, "**/api/**", async (route) => {
@@ -106,15 +125,20 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
       await route.continue();
     });
     const ownerPage = await ownerContext.newPage();
-    ownerPage.setDefaultTimeout(10_000);
-    await ownerPage.goto(`${origin}/?machine=${target}&file=${encodeURIComponent(markdownPath)}`);
+    // each load starts the whole app, which took a starved runner past 10 s; the document's text ends the wait early
+    ownerPage.setDefaultTimeout(30_000);
+    await gotoFirstLoad(ownerPage, `${origin}/?machine=${target}&file=${encodeURIComponent(markdownPath)}`, {
+      waitFor: target === "missing-fixture"
+        ? ownerPage.getByText("That link's PC is not set up here", { exact: true })
+        : ownerPage.locator(".file-viewer-markdown").getByRole("heading", { name: "Markdown preview", exact: true }),
+    });
     if (target === "missing-fixture") {
-      await ownerPage.getByText("That link's PC is not set up here", { exact: true }).waitFor();
       assert.equal(await ownerPage.locator(".file-viewer").count(), 0);
       assert.equal(fileRequests.length, 0, "an unknown PC never reads the local file");
       const readerPage = await ownerContext.newPage();
-      await readerPage.goto(`${origin}/?read=${encodeURIComponent(markdownPath)}&machine=${target}`);
-      await readerPage.locator(".file-reader .file-viewer-note[role=alert]").waitFor();
+      await gotoFirstLoad(readerPage, `${origin}/?read=${encodeURIComponent(markdownPath)}&machine=${target}`, {
+        waitFor: ".file-reader .file-viewer-note[role=alert]",
+      });
       assert.deepEqual(await readerPage.locator(".file-reader .file-viewer-note").allTextContents(), ["That PC is not reachable right now."]);
       assert.equal(fileRequests.some((path) => path.startsWith("/api/fs/")), false, "the reader never reads the local file for another PC");
       const rawLink = await readerPage.getByRole("link", { name: "Open raw file", exact: true }).getAttribute("href");
@@ -124,7 +148,6 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
       assert.equal(rawUrl.searchParams.get("path"), markdownPath, "recovery keeps the requested file");
       await readerPage.close();
     } else {
-      await ownerPage.locator(".file-viewer-markdown").getByRole("heading", { name: "Markdown preview", exact: true }).waitFor();
       const prefix = target === "local" ? "/api/fs/" : "/api/machines/remote-fixture/fs/";
       assert.ok(fileRequests.length >= 2 && fileRequests.every((path) => path.startsWith(prefix)), fileRequests.join(", "));
       await ownerPage.waitForFunction((path) => new URLSearchParams(location.search).get("file") === path, markdownPath);
@@ -133,8 +156,9 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
       assert.equal(new URL(link, origin).searchParams.get("machine") ?? "local", target);
       fileRequests.length = 0;
       const readerPage = await ownerContext.newPage();
-      await readerPage.goto(new URL(link, origin).href);
-      await readerPage.locator(".file-reader .file-viewer-markdown").getByRole("heading", { name: "Markdown preview", exact: true }).waitFor();
+      await gotoFirstLoad(readerPage, new URL(link, origin).href, {
+        waitFor: readerPage.locator(".file-reader .file-viewer-markdown").getByRole("heading", { name: "Markdown preview", exact: true }),
+      });
       assert.ok(fileRequests.length >= 2 && fileRequests.every((path) => path.startsWith(prefix)), fileRequests.join(", "));
       await readerPage.close();
       await ownerPage.reload();
@@ -154,13 +178,14 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
     await page.locator(".markdown-code .hl-note", { hasText: "Too long to highlight" }).waitFor();
     assert.equal(await page.locator(".markdown-code").nth(1).locator("code span:not(.hl-line)").count(), 0, "the slow block is plain");
     await page.locator(".markdown-code").first().locator(".hl-keyword", { hasText: "const" }).waitFor();
+    await noLongTask("initial chat load");
     console.log("PASS A chat code block too slow to highlight stays plain, the others are colored");
     const many = page.locator(".markdown-code").nth(2);
     await many.getByRole("button", { name: "Show all 30000 lines", exact: true }).click();
     await many.getByRole("button", { name: "Show less", exact: true }).waitFor();
     assert.equal(await many.locator(".hl-line").count(), 0, "no element per line");
     assert.equal((await many.locator(".hl-code").innerText()).split("\n").length, 30_000);
-    assert.deepEqual(await frozen(), [], "no task held the page for two seconds");
+    await noLongTask("30,000-line code block");
     console.log("PASS A chat code block of 30 000 lines opens as one text, and the page never freezes");
 
     await page.getByRole("button", { name: "slow preview", exact: true }).click();
@@ -173,7 +198,7 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
     assert.equal(await slow.locator(".hl-note").count(), 0, "the note is not repeated under the code");
     await slow.locator(".file-viewer-text .hl-line").first().waitFor();
     assert.equal(await slow.locator(".file-viewer-text code span:not(.hl-line)").count(), 0, "the source is plain");
-    assert.deepEqual(await frozen(), [], "no task held the page for two seconds");
+    await noLongTask("slow Markdown preview");
     console.log("PASS A Markdown file the highlighter is slow on previews, its source stays plain, and the page never freezes");
     await page.getByRole("button", { name: "Close file", exact: true }).click();
     await page.locator(".file-viewer").waitFor({ state: "hidden" });
@@ -190,6 +215,7 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
     // accessible name in the document: the check itself must not monopolize the page.
     const longHeader = long.locator(".file-viewer-header");
     await longHeader.getByRole("button", { name: "Show source", exact: true }).waitFor();
+    await noLongTask("long Markdown preview");
     console.log("PASS A Markdown file past the load limit previews its first 256 KB and says it is cut");
     await longHeader.getByRole("button", { name: "Close file", exact: true }).click();
     await page.locator(".file-viewer").waitFor({ state: "hidden" });
@@ -200,6 +226,7 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
     await page.waitForFunction(() => (document.querySelector("diffs-container")?.shadowRoot?.querySelectorAll("[data-line]").length ?? 0) > 0);
     assert.equal(await manyLines.locator(".file-viewer-text").count(), 0, "no element per line");
     assert.ok((await virtualRows()) < 500, "a bounded window of rows");
+    await noLongTask("200,000-line source");
     await page.getByRole("button", { name: "Close file", exact: true }).click();
     await page.locator(".file-viewer").waitFor({ state: "hidden" });
     await page.getByRole("button", { name: "long list", exact: true }).click();
@@ -207,7 +234,7 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
     await page.waitForFunction(() => (document.querySelector(".file-viewer-notice")?.getAttribute("title") ?? "").includes("Too long to preview"), undefined, { timeout: 15_000 });
     await page.waitForFunction(() => (document.querySelector("diffs-container")?.shadowRoot?.querySelectorAll("[data-line]").length ?? 0) > 0);
     assert.equal(await longList.locator(".file-viewer-markdown").count(), 0, "the Preview is not drawn");
-    assert.deepEqual(await frozen(), [], "no task held the page for two seconds");
+    await noLongTask("long Markdown list");
     console.log("PASS A file of too many lines shows its first 200 000 as rows, a Markdown file of too many elements as its source, and the page never freezes");
     await page.getByRole("button", { name: "Close file", exact: true }).click();
     await page.locator(".file-viewer").waitFor({ state: "hidden" });
@@ -274,10 +301,10 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
       await sheetsSettled(page);
       await contents.getByRole("button", { name: "Run scripts", exact: true }).click();
       await frame.getByText("contents ran", { exact: true }).waitFor();
-      // the sheet is still rising when the page shows: a click aimed into the frame meanwhile lands beside the anchor
-      await sheetsSettled(page);
       const opened = await page.evaluate(() => history.length);
-      await frame.locator("#toc").click();
+      // the frame's own navigation is under test: a pointer's click into a frame this new is now and then lost, on a
+      // still sheet and in a page without Ovis too, and then no entry is made
+      await frame.locator("#toc").dispatchEvent("click");
       await page.waitForFunction((length) => history.length === length + 1, opened);
       if (close === "scrim") await page.locator(".file-viewer-scrim").evaluate((scrim) => scrim.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
       else await contents.getByRole("button", { name: "Close file", exact: true }).click();
@@ -409,6 +436,7 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
       delete pageFileHooks.opened;
       delete pageFileHooks.closed;
     }
+    await noLongTask("closing");
     const imagePage = await context.newPage();
     imagePage.setDefaultTimeout(10_000);
     const imageErrors: string[] = [];
@@ -419,8 +447,8 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
       }).observe(document, { childList: true, subtree: true });
     });
     const brokenImage = imagePage.getByRole("button", { name: "Chat broken inline", exact: true }).and(imagePage.locator(".markdown-file"));
-    const brokenFallback = brokenImage.waitFor({ state: "attached", timeout: 10_000 });
-    await imagePage.goto(`${origin}/?pane=${encodeURIComponent(pane)}&view=chat`);
+    const brokenFallback = waitForFirstLoad(brokenImage, { state: "attached" });
+    await gotoFirstLoad(imagePage, `${origin}/?pane=${encodeURIComponent(pane)}&view=chat`);
     await brokenFallback;
     // Every picture of the chat drawn before a press on it or beside it: a picture whose size is not yet known holds a
     // slot of its own shape, and drawn under a press it moves what lies under the pointer between the press's down and
@@ -484,8 +512,7 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
         throw new Error(`${what}: ${error instanceof Error ? error.message : String(error)}; report page: ${JSON.stringify({ state, frames: reportPage.frames().map((frame) => frame.url()), navigations: reportNavigations.slice(-30) })}`, { cause: error });
       });
     };
-    await reportPage.goto(`${origin}/?pane=${encodeURIComponent(pane)}&view=chat`);
-    await reportPage.locator(".conn-live").waitFor();
+    await gotoFirstLoad(reportPage, `${origin}/?pane=${encodeURIComponent(pane)}&view=chat`, { waitFor: ".conn-live" });
     const webReportLink = reportPage.getByRole("link", { name: "web report", exact: true });
     const conversationUrl = reportPage.url();
     for (const close of ["button", "back"] as const) {
@@ -539,55 +566,50 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
     }
     await reportPage.setViewportSize({ width: 1280, height: 800 });
     await webReportLink.click();
-    await reportPage.locator(".web-panel").waitFor();
+    const reportBeside = reportPage.locator(".doc-panel:not(.is-hidden) .web-panel");
+    await reportBeside.waitFor();
+    assert.equal(await reportPage.getByRole("dialog").count(), 0, "a wide window shows the report beside the pane");
+    assert.equal(await reportPage.evaluate(() => history.state?.["ovis:web-panel"]), undefined, "with no history entry");
     await openSettingsByKeys(reportPage);
-    const settingsOverDocked = reportPage.getByRole("dialog", { name: "Settings", exact: true });
-    await settingsOverDocked.waitFor();
+    const settingsOverReport = reportPage.getByRole("dialog", { name: "Settings", exact: true });
+    await settingsOverReport.waitFor();
     await reportPage.setViewportSize({ width: 900, height: 800 });
-    await reportPage.locator(".web-panel-popup").waitFor();
+    await reportBeside.waitFor({ state: "detached" });
     assert.equal(await reportPage.evaluate(() => !!document.activeElement?.closest(".settings-dialog")), true, "shrinking under Settings keeps focus in Settings");
     await reportPage.keyboard.press("Escape");
-    await settingsOverDocked.waitFor({ state: "detached" });
-    assert.equal(await reportPage.locator(".web-panel-popup").count(), 1, "Escape closes Settings only after shrinking");
-    assert.equal(await reportPage.evaluate(() => !!document.activeElement?.closest(".web-panel-popup")), true, "focus returns to the report");
-    await reportPage.getByRole("button", { name: "Close page", exact: true }).click();
-    await reportPage.locator(".web-panel-popup").waitFor({ state: "detached" });
+    await settingsOverReport.waitFor({ state: "detached" });
+    assert.equal(await reportPage.locator(".web-panel-popup").count(), 0, "a window too narrow for the panel turns it into no popup");
     await reportPage.setViewportSize({ width: 1280, height: 800 });
-    await webReportLink.click();
-    await reportPage.locator(".web-panel").waitFor();
-    await reportPage.keyboard.press("ControlOrMeta+Shift+K");
-    const reportPalette = reportPage.getByRole("dialog", { name: "Command palette", exact: true });
-    const reportPaletteSearch = reportPalette.getByRole("searchbox", { name: "Search panes and actions", exact: true });
-    await reportPaletteSearch.waitFor();
-    await reportPage.setViewportSize({ width: 900, height: 800 });
-    await reportPage.locator(".web-panel-popup").waitFor();
-    assert.equal(await reportPaletteSearch.evaluate((input) => input === document.activeElement), true, "shrinking under the palette keeps its focus");
-    await reportPage.keyboard.press("Tab");
-    assert.equal(await reportPage.evaluate(() => !!document.activeElement?.closest(".command-palette")), true, "Tab stays in the palette");
-    await reportPage.keyboard.press("Escape");
-    await reportPalette.waitFor({ state: "hidden" });
-    assert.equal(await reportPage.locator(".web-panel-popup").count(), 1, "Escape closes only the palette after shrinking");
-    await reportPage.waitForFunction(() => !!document.activeElement?.closest(".web-panel-popup"));
-    await reportPage.getByRole("button", { name: "Close page", exact: true }).click();
-    await reportPage.locator(".web-panel-popup").waitFor({ state: "detached" });
+    await reportBeside.waitFor();
+    await letReportGo();
     await reportPage.close();
   }
-  type Screen = "none" | "web" | "file" | "file popup" | "web+file" | "previous";
-  type Moves = { open: Screen; forward?: Screen; backs: Screen[]; forwards?: Screen[] };
-  const transitions: Array<Moves & { name: string; fileOpen?: "popup"; steps: Array<"web" | "file" | "dock" | "diff" | "narrow" | "wide">; base: Moves | null; why?: string }> = [
-    { name: "web → file", steps: ["web", "file"], open: "file", backs: ["none", "previous"], base: { open: "file", backs: ["none", "previous"] } },
-    { name: "file → web", steps: ["file", "web"], open: "web", backs: ["none", "previous"], base: { open: "web", backs: ["previous"] }, why: "the report takes over the file's entry instead of waiting on a Back that dropped it" },
-    { name: "file → web → file", steps: ["file", "web", "file"], open: "file", backs: ["none", "previous"], base: { open: "file", backs: ["none", "previous"] } },
-    { name: "docked web (from the narrow popup) → file", steps: ["narrow", "web", "wide", "file"], open: "file", backs: ["none", "previous"], base: null, why: "narrow windows had no report before" },
-    { name: "web → narrow → wide → file", steps: ["web", "narrow", "wide", "file"], open: "file", backs: ["none", "previous"], base: { open: "file", backs: ["none", "previous"] } },
-    { name: "file popup → dock", fileOpen: "popup", steps: ["file", "dock"], open: "file", backs: ["none", "previous"], base: { open: "file", backs: ["none", "previous"] } },
-    { name: "file popup → dock → web → file popup → dock", fileOpen: "popup", steps: ["file", "dock", "web", "file", "dock"], open: "file", backs: ["none", "previous"], base: { open: "file", backs: ["none", "previous"] } },
-    { name: "file popup → dock → web → file popup → narrow → wide → dock", fileOpen: "popup", steps: ["file", "dock", "web", "file", "narrow", "wide", "dock"], open: "file", backs: ["none", "previous"], base: { open: "file", backs: ["none", "previous"] } },
-    { name: "file popup → dock → web → file popup → dock, Forward", fileOpen: "popup", steps: ["file", "dock", "web", "file", "dock"], open: "file", forward: "file", backs: ["none", "previous"], base: { open: "file", forward: "file", backs: ["none", "previous"] } },
-    { name: "file popup → dock → web → file popup → dock, Back → Forward", fileOpen: "popup", steps: ["file", "dock", "web", "file", "dock"], open: "file", backs: ["none"], forwards: ["file"], base: { open: "file", backs: ["none"], forwards: ["file"] } },
-    { name: "file → web → Browse files → Changes → diff → Open file", steps: ["file", "web", "diff"], open: "file", backs: ["none", "previous"], base: { open: "file", backs: ["none", "previous"] } },
-    { name: "docked web (from the narrow popup) → file popup", fileOpen: "popup", steps: ["narrow", "web", "wide", "file"], open: "web+file", backs: ["web", "none", "previous"], base: null, why: "narrow windows had no report before" },
-    { name: "docked web (from the narrow popup) → file popup → dock", fileOpen: "popup", steps: ["narrow", "web", "wide", "file", "dock"], open: "file", backs: ["none", "previous"], base: null, why: "narrow windows had no report before" },
+  /** what stands over the app; what stands beside the pane is `tabs` */
+  type Screen = "none" | "web" | "file" | "previous";
+  interface Transition {
+    readonly name: string;
+    readonly fileOpen?: "popup";
+    readonly steps: readonly ("web" | "file" | "beside" | "narrow" | "wide")[];
+    readonly open: Screen;
+    readonly tabs?: readonly string[];
+    readonly forward?: Screen;
+    readonly backs: readonly Screen[];
+    readonly forwards?: readonly Screen[];
+  }
+  const REPORT = reportUrl.replace("http://", "");
+  const transitions: readonly Transition[] = [
+    { name: "web → file", steps: ["web", "file"], open: "none", tabs: [REPORT, "notes.txt"], backs: ["previous"] },
+    { name: "file → web → file", steps: ["file", "web", "file"], open: "none", tabs: ["notes.txt", REPORT], backs: ["previous"] },
+    { name: "file → narrow → wide", steps: ["file", "narrow", "wide"], open: "none", tabs: ["notes.txt"], backs: ["previous"] },
+    { name: "file → narrow → file popup → wide", steps: ["file", "narrow", "file", "wide"], open: "file", tabs: ["notes.txt"], backs: ["none", "previous"] },
+    { name: "file → narrow → file popup → wide, Back → Forward", steps: ["file", "narrow", "file", "wide"], open: "file", tabs: ["notes.txt"], backs: ["none"], forwards: ["file"] },
+    { name: "narrow web popup → wide", steps: ["narrow", "web", "wide"], open: "web", backs: ["none", "previous"] },
+    { name: "narrow web popup → wide, Back → Forward", steps: ["narrow", "web", "wide"], open: "web", backs: ["none"], forwards: ["web"] },
+    { name: "file popup", fileOpen: "popup", steps: ["file"], open: "file", backs: ["none", "previous"] },
+    { name: "file popup → beside", fileOpen: "popup", steps: ["file", "beside"], open: "none", tabs: ["notes.txt"], backs: ["previous"] },
+    { name: "file popup → beside, Forward", fileOpen: "popup", steps: ["file", "beside"], open: "none", tabs: ["notes.txt"], forward: "file", backs: ["none", "previous"] },
+    { name: "file popup → narrow → wide → beside", fileOpen: "popup", steps: ["file", "narrow", "wide", "beside"], open: "none", tabs: ["notes.txt"], backs: ["previous"] },
+    { name: "file popup → beside → web → file popup → beside", fileOpen: "popup", steps: ["file", "beside", "web", "file", "beside"], open: "none", tabs: ["notes.txt", REPORT], backs: ["previous"] },
   ];
   if (m.units.transitions) for (const row of transitions) {
     const page = await context.newPage();
@@ -609,19 +631,22 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
     await page.addInitScript((fileOpen) => {
       if (window.top !== window) return;
       const settings = JSON.parse(localStorage.getItem("ovis:settings") ?? "{}") as Record<string, unknown>;
-      localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", chatFontSize: 17, chatFontFamily: "Georgia", webLinks: "panel", ...settings, fileOpen }));
-    }, row.fileOpen ?? "panel");
+      localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", chatFontSize: 17, chatFontFamily: "Georgia", webLinks: "panel", ...settings }));
+      localStorage.setItem("ovis:file-open", JSON.stringify(fileOpen));
+      // the rows share one browser's storage: none starts with what the one before it left beside the pane
+      for (const key of Object.keys(localStorage)) if (key.startsWith("ovis:pane-docs:")) localStorage.removeItem(key);
+    }, row.fileOpen ?? "split");
     try {
       await page.setViewportSize({ width: 1280, height: 800 });
       await page.goto(reportUrl);
-      await page.goto(`${origin}/?pane=${encodeURIComponent(pane)}&view=chat`);
-      await page.locator(".conn-live").waitFor();
+      await gotoFirstLoad(page, `${origin}/?pane=${encodeURIComponent(pane)}&view=chat`, { waitFor: ".conn-live", timeoutMs: FIRST_LOAD_TIMEOUT_MS });
+      const beside = page.locator(".doc-panel:not(.is-hidden)");
       const screen = async (): Promise<Screen> => {
         if (page.url().startsWith(reportUrl)) return "previous";
-        const web = await page.locator(".web-panel, .web-panel-popup").count() > 0;
-        const docked = await page.locator("aside.file-panel").count() > 0;
-        const popup = await page.locator(".modal.file-viewer").count() > 0;
-        return web && (docked || popup) ? "web+file" : web ? "web" : docked ? "file" : popup ? "file popup" : "none";
+        const web = await page.locator(".web-panel-popup").count() > 0;
+        const file = await page.locator(".modal.file-viewer:not(.web-panel-popup)").count() > 0;
+        assert.ok(!web || !file, `${row.name}: one popup is up at a time`);
+        return web ? "web" : file ? "file" : "none";
       };
       const reaches = async (expected: Screen, label: string): Promise<void> => {
         const until = Date.now() + 5_000;
@@ -632,33 +657,27 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
       };
       for (const step of row.steps) {
         // each step's trace starts before its action: a panel that comes and goes at once is still in it
-        const panelText = (panel: string) => () => page.locator(panel).getByText("File preview history regression", { exact: true }).waitFor();
+        const text = (within: Locator) => () => within.getByText("File preview history regression", { exact: true }).waitFor();
+        const popup = page.getByRole("dialog", { name: "notes.txt", exact: true });
+        const wide = page.viewportSize()!.width >= 980;
         if (step === "narrow" || step === "wide") {
           await stepWait(`${row.name}: ${step}`, () => page.setViewportSize({ width: step === "narrow" ? 900 : 1280, height: 800 }),
-            async () => { if (await screen() === "web") await page.locator(step === "narrow" ? ".web-panel-popup" : ".web-panel").waitFor(); });
+            () => page.waitForFunction((width) => innerWidth === width, step === "narrow" ? 900 : 1280));
         } else if (step === "web") {
           await stepWait(`${row.name}: ${step}`, () => activateInTranscript(page, page.getByRole("link", { name: "web report", exact: true })),
-            () => page.locator(".web-panel, .web-panel-popup").first().waitFor());
-        } else if (step === "diff") {
-          await stepWait(`${row.name}: ${step}`, async () => {
-            await openFiles(page);
-            const files = page.locator(".files-dialog");
-            await files.getByRole("button", { name: "Changes", exact: true }).click();
-            await files.locator(".repo-change").filter({ hasText: "notes.txt" }).click();
-            await page.locator(".repo-diff-viewer").getByRole("button", { name: "Open file", exact: true }).click();
-          }, panelText("aside.file-panel"));
-        } else if (step === "dock") {
-          await stepWait(`${row.name}: ${step}`,
-            () => page.getByRole("dialog", { name: "notes.txt", exact: true }).getByRole("button", { name: "Show beside the pane", exact: true }).click(), panelText("aside.file-panel"));
+            () => (wide ? beside.locator(".web-panel") : page.locator(".web-panel-popup")).waitFor());
+        } else if (step === "beside") {
+          await stepWait(`${row.name}: ${step}`, () => popup.getByRole("button", { name: "Show beside the pane", exact: true }).click(), text(beside));
         } else {
           await stepWait(`${row.name}: ${step}`, () => activateInTranscript(page, page.getByRole("button", { name: "notes", exact: true })),
-            panelText(row.fileOpen === "popup" ? ".modal.file-viewer" : "aside.file-panel"));
+            text(wide && row.fileOpen === undefined ? beside : popup));
         }
       }
       await reaches(row.open, "open panel");
+      assert.deepEqual(await beside.getByRole("tab").allTextContents(), row.tabs ?? [], `${row.name}: what stands beside the pane`);
       assert.equal(await page.evaluate(() => {
         const state = history.state ?? {};
-        return Object.hasOwn(state, "ovis:file-preview") && (Object.hasOwn(state, "ovis:web-panel") || Object.hasOwn(state, "ovis:web-panel-docked"));
+        return Object.hasOwn(state, "ovis:file-preview") && Object.hasOwn(state, "ovis:web-panel");
       }), false, `${row.name}: one panel owns the entry`);
       if (row.forward !== undefined) {
         await page.goForward();
@@ -677,11 +696,11 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
         await page.goForward();
         await reaches(expected, `Forward ${forward + 1} after the Backs`);
       }
-      const moves = ({ open, forward, backs, forwards }: Moves): string =>
-        `open ${open}${forward === undefined ? "" : `, Forward ${forward}`}, Back ${backs.join(" → ")}${forwards === undefined ? "" : `, Forward ${forwards.join(" → ")}`}`;
-      if (row.base !== null && row.why === undefined) assert.deepEqual(moves(row), moves(row.base), `${row.name} matches 6c78047f`);
-      console.log(`PASS transition ${row.name}: ${moves(row)}${row.base === null ? "" : `; 6c78047f: ${moves(row.base)}`}${row.why === undefined ? "" : ` (${row.why})`}`);
-    } finally { await page.close(); }
+      console.log(`PASS transition ${row.name}: over the app ${row.open}, beside the pane ${row.tabs?.join(", ") ?? "nothing"}${row.forward === undefined ? "" : `, Forward ${row.forward}`}, Back ${row.backs.join(" → ")}${row.forwards === undefined ? "" : `, Forward ${row.forwards.join(" → ")}`}`);
+    } finally {
+      await page.close();
+      await letReportGo();
+    }
   }
   assert.deepEqual(reportErrors, []);
   if (m.units.secondVisit) console.log("PASS App mobile chat report link opens in-app; Close skips frame history and Back returns to the conversation");

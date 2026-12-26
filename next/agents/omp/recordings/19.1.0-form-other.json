@@ -1,0 +1,28 @@
+{
+ "question": {
+  "text": "Q2 · Targets",
+  "about": null,
+  "prose": true,
+  "many": true,
+  "write": true,
+  "options": [
+   {
+    "id": "1",
+    "label": "Desktop",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Phone",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "Tablet",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

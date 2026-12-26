@@ -2,25 +2,15 @@ import { useEffect, useRef, useState } from "react";
 
 import type { EditableText } from "../../../../packages/protocol/files.ts";
 import { ApiError } from "@ovis/sdk/host";
+import { draftKey, draftOf, keepDraft } from "../lib/fileDrafts.ts";
 import { useT } from "../lib/i18n.ts";
 import { useMachineApi, useMachineId } from "../lib/machineContext.tsx";
+import { languageForPath } from "../lib/highlight.ts";
+import { tally, usageCounters } from "../lib/usageCounters.ts";
+import { EditorColours, useEditorColours } from "./EditorColours.tsx";
 
-const drafts = new Map<string, { file: EditableText; draft: string }>();
-const draftKey = (machineId: string, path: string): string => `${machineId}\u0000${path}`;
-
-/** A reload or a closed tab would lose every draft kept: while one is, the browser asks first. */
-const askBeforeUnload = (event: BeforeUnloadEvent): void => event.preventDefault();
-function keepDraft(key: string, kept: { file: EditableText; draft: string } | null): void {
-  const had = drafts.size > 0;
-  if (kept === null) drafts.delete(key);
-  else drafts.set(key, kept);
-  if (!had && drafts.size > 0) window.addEventListener("beforeunload", askBeforeUnload);
-  if (had && drafts.size === 0) window.removeEventListener("beforeunload", askBeforeUnload);
-}
-
-export function hasDraft(machineId: string, path: string): boolean {
-  return drafts.has(draftKey(machineId, path));
-}
+// the text box and the colours drawn over it: whatever sets the size or the place of a character is here, for both
+const TYPE_CLS = "file-editor-type p-[var(--space-3)] font-mono text-[length:calc(var(--fs-xs)*var(--file-source-scale,1))] pointer-coarse:text-[length:max(var(--fs-input),calc(var(--fs-xs)*var(--file-source-scale,1)))] leading-[var(--lh-base)] whitespace-pre";
 
 type EditorState =
   | { kind: "opening" }
@@ -35,14 +25,17 @@ export interface TextFileEditorProps {
   paneId: string;
   name: string;
   docked?: boolean;
+  /** The person asked for it from a menu that is gone: the text takes the keyboard once it is there, unless something else has it. */
+  takesKeyboard?: boolean;
   onDone: (saved: boolean) => void;
   onChanged: (changed: boolean) => void;
 }
 
-export function TextFileEditor({ path, paneId, name, docked = false, onDone, onChanged }: TextFileEditorProps) {
+export function TextFileEditor({ path, paneId, name, docked = false, takesKeyboard = false, onDone, onChanged }: TextFileEditorProps) {
   const t = useT();
   const { fetchEditableText, saveEditableText } = useMachineApi();
-  const key = draftKey(useMachineId(), path);
+  const machineId = useMachineId();
+  const key = draftKey(machineId, path);
   const [file, setFile] = useState<EditableText | null>(null);
   const [draft, setDraft] = useState("");
   const [state, setState] = useState<EditorState>({ kind: "opening" });
@@ -50,7 +43,7 @@ export function TextFileEditor({ path, paneId, name, docked = false, onDone, onC
 
   useEffect(() => {
     let live = true;
-    const kept = opens === 0 ? drafts.get(key) : undefined;
+    const kept = opens === 0 ? draftOf(key) : undefined;
     if (kept !== undefined) {
       setFile(kept.file);
       setDraft(kept.draft);
@@ -76,6 +69,15 @@ export function TextFileEditor({ path, paneId, name, docked = false, onDone, onC
     if (file === null) return;
     keepDraft(key, changed ? { file, draft } : null);
   }, [key, file, draft, changed]);
+  const text = useRef<HTMLTextAreaElement>(null);
+  const colours = useEditorColours(draft, file === null ? null : languageForPath(path));
+  const opened = file !== null;
+  useEffect(() => {
+    const now = document.activeElement;
+    if (!opened || !takesKeyboard || window.matchMedia("(pointer: coarse)").matches || (now !== null && now !== document.body && now.closest(".file-viewer-more-menu") === null)) return;
+    text.current?.focus({ preventScroll: true });
+    text.current?.setSelectionRange(0, 0);
+  }, [opened, takesKeyboard]);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -91,10 +93,11 @@ export function TextFileEditor({ path, paneId, name, docked = false, onDone, onC
     if (file === null) return;
     setState({ kind: "saving" });
     try {
-      const submitted = drafts.get(key);
+      const submitted = draftOf(key);
       await saveEditableText({ pane_id: paneId, path: file.path, revision: file.revision, text: draft });
+      tally(() => usageCounters.paneUse("file_save", machineId));
       if (mounted.current) finish(true);
-      else if (submitted !== undefined && drafts.get(key) === submitted) keepDraft(key, null);
+      else if (submitted !== undefined && draftOf(key) === submitted) keepDraft(key, null);
     } catch (reason) {
       if (!mounted.current) return;
       const code = reason instanceof ApiError ? reason.code : null;
@@ -117,6 +120,7 @@ export function TextFileEditor({ path, paneId, name, docked = false, onDone, onC
   };
 
   const barClass = "file-editor-bar flex-none flex flex-wrap items-center justify-end gap-[var(--space-2)]";
+  const alertBarClass = `${barClass} file-editor-alert rounded-md px-[var(--space-3)] py-[var(--space-2)] bg-notice-tint border-b border-border-hairline text-notice`;
   const statusClass = "file-editor-status flex-[1_1_12rem] min-w-0 text-text-dim text-sm";
   const alertStatusClass = "file-editor-status flex-[1_1_12rem] min-w-0 text-notice font-medium text-sm [@media(max-width:600px)]:basis-full";
   const cancel = <button type="button" className="btn btn-ghost" onClick={() => finish(false)}>{t("Cancel")}</button>;
@@ -141,13 +145,13 @@ export function TextFileEditor({ path, paneId, name, docked = false, onDone, onC
           <span className={statusClass} role="status">{t("Saving…")}</span>
         </div>;
       case "conflict":
-        return <div className={`${barClass} file-editor-alert`} role="alert">
+        return <div className={alertBarClass} role="alert">
           <span className={alertStatusClass}>{t("This file changed since you opened it, so your changes were not saved. Copy them before you reload it.")}</span>
           {cancel}
           <button type="button" className="btn" onClick={() => setOpens((count) => count + 1)}>{t("Reload file")}</button>
         </div>;
       case "refused":
-        return <div className={`${barClass} file-editor-alert`} role="alert">
+        return <div className={alertBarClass} role="alert">
           <span className={alertStatusClass}>{refusal(state.code)}</span>
           {cancel}
           {state.opened && <button type="button" className="btn" onClick={() => setState({ kind: "editing" })}>{t("Keep editing")}</button>}
@@ -159,8 +163,11 @@ export function TextFileEditor({ path, paneId, name, docked = false, onDone, onC
     ? "file-editor flex-auto self-stretch min-w-0 min-h-[min(60dvh,28rem)] flex flex-col gap-[var(--space-2)] px-[var(--space-3)]"
     : "file-editor flex-auto self-stretch min-w-0 min-h-[min(60dvh,28rem)] flex flex-col gap-[var(--space-2)]"}>
     {bar}
-    {file !== null && <textarea className="file-editor-text flex-auto min-h-0 w-full m-0 p-[var(--space-3)] border border-border rounded-md bg-input text-text font-mono text-[length:calc(var(--fs-xs)*var(--file-source-scale,1))] pointer-coarse:text-[length:max(var(--fs-input),calc(var(--fs-xs)*var(--file-source-scale,1)))] leading-[var(--lh-base)] whitespace-pre resize-none" value={draft} onChange={(event) => setDraft(event.target.value)}
-      readOnly={state.kind === "saving" || state.kind === "confirming"} aria-label={t("Text of {name}", { name })}
-      spellCheck={false} autoCapitalize="off" autoCorrect="off" />}
+    {file !== null && <div className="file-editor-field relative flex-auto min-h-0 flex flex-col rounded-md bg-input">
+      <textarea ref={text} className={`file-editor-text ${TYPE_CLS} flex-auto min-h-0 w-full m-0 border border-border-hairline rounded-md bg-transparent text-text resize-none`} value={draft} onChange={(event) => setDraft(event.target.value)}
+        readOnly={state.kind === "saving" || state.kind === "confirming"} aria-label={t("Text of {name}", { name })} data-coloured={colours === null ? undefined : ""}
+        spellCheck={false} autoCapitalize="off" autoCorrect="off" />
+      {colours !== null && <EditorColours className={TYPE_CLS} text={draft} colours={colours} field={text} />}
+    </div>}
   </div>;
 }

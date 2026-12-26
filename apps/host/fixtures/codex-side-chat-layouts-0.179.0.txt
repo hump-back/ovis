@@ -1,0 +1,535 @@
+## herdr-core, 50 columns: side, nothing said
+ Side chat  ×                               +  ›
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+› Ask a follow-up question
+
+  stub default · 01a29f92-3b2c-75a0-955c-
+  ad5789301a95 · Context 100% left · Agent
+  ← for agents · ? for shortcuts
+## herdr-core, 50 columns: side at work
+ Please wo… ×                               +  ›
+
+› Please work on 4
+
+
+• Step 1: I read the next file and compare it with
+  the last one.
+    ▸ Ran sleep 0.1; echo step 1 part 1
+
+• Step 2: I read the next file and compare it with
+  the last one.
+    ▸ Ran 2 commands
+
+
+
+
+• Working (3s • esc to interrupt)
+
+
+› Ask a follow-up question
+
+  stub default · 01a29f92-3b2c-75a0-955c-
+  ad5789301a95 · Context 100% left · Agent
+  ← for agents · ? for shortcuts              ⚠ 1
+## herdr-core, 50 columns: main
+                                               ‹
+
+  >_ OpenAI Codex (v0.179.0)
+     /work/project
+
+
+› Say hello
+
+
+• All 0 steps are done. The plan for Say number 4
+  goes over the northern bridge first, then along
+  the harbour, and ends at the old railway
+  station.
+
+  Worked for 1s • 06:04
+
+
+
+› Ask Codex to do anything
+
+  stub default · 01a29f92-1246-79d2-81e7-
+  5863164067fe · Context 100% left · Main
+  [default]
+  ← for agents · ^/ for side             ⚠ 1 · f2
+## herdr-core, 50 columns: side
+ Please wo… ×                               +  ›
+
+› Please work on 4
+
+
+▸ Worked for 8s • 06:05
+
+• All 4 steps are done. The plan for Please number
+  24 goes over the northern bridge first, then
+  along the harbour, and ends at the old railway
+  station.
+
+
+
+
+
+
+
+
+› Ask a follow-up question
+
+  stub default · 01a29f92-3b2c-75a0-955c-
+  ad5789301a95 · Context 100% left · Agent
+  ← for agents · ? for shortcuts              ⚠ 1
+## herdr-core, 50 columns: asked to archive
+ Please wo… ×                               +  ›
+
+› Please work on 4
+
+
+▸ Worked for 8s • 06:05
+
+•                                               er
+    Archive this session?
+    This will remove it from Side chats.
+
+
+  › 1. No, don't archive
+    2. Yes, archive
+
+    enter select · esc back
+
+
+
+
+› Ask a follow-up question
+
+  stub default · 01a29f92-3b2c-75a0-955c-
+  ad5789301a95 · Context 100% left · Agent
+## Herdr 1, 80 columns: side, nothing said
+ Side chat          ×                                                     +  ›
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+› Ask a follow-up question
+────────────────────────────────────────────────────────────────────────────────
+  stub default · 01a29f92-3b2c-75a0-955c-ad5789301a95 · Context 100% left ·
+  Agent
+  ← for agents · Side from main thread · ^/ to switch · ^c to archive
+## Herdr 1, 80 columns: side at work
+ Please work on 4   ×                                                     +  ›
+
+› Please work on 4
+
+
+• Step 1: I read the next file and compare it with the last one.
+    ▸ Ran sleep 0.4; echo step 1 part 1
+
+• Step 2: I read the next file and compare it with the last one.
+    ▸ 2 tool calls · Running sleep 0.2; echo step 2 part 2
+
+
+
+
+
+• Working (2s • esc to interrupt) · 2 background terminals running · /ps to vie…
+
+────────────────────────────────────────────────────────────────────────────────
+› Ask a follow-up question
+────────────────────────────────────────────────────────────────────────────────
+  stub default · 01a29f92-3b2c-75a0-955c-ad5789301a95 · Context 100% left ·
+  Agent
+  ← for agents · Side from main thread · ^/ to switch · ^c to archive  ⚠ 1 · f2
+## Herdr 1, 80 columns: main
+                                                                             ‹
+
+  >_ OpenAI Codex (v0.179.0)
+     /work/project
+
+
+› Say hello
+
+
+• All 0 steps are done. The plan for Say number 4 goes over the northern bridge
+  first, then along the harbour, and ends at the old railway station.
+
+  Worked for 1s • 21:05
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+────────────────────────────────────────────────────────────────────────────────
+  stub default · 01a29f92-1246-79d2-81e7-5863164067fe · Context 100% left · Main
+  [default]
+  ← for agents · ? for shortcuts · ^/ for side         ⚠ 1 warning · f2 to view
+## Herdr 1, 80 columns: side
+ Please work on 4   ×                                                     +  ›
+
+› Please work on 4
+
+
+▸ Worked for 7s • 21:05
+
+• All 4 steps are done. The plan for Please number 24 goes over the northern
+  bridge first, then along the harbour, and ends at the old railway station.
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+› Ask a follow-up question
+────────────────────────────────────────────────────────────────────────────────
+  stub default · 01a29f92-3b2c-75a0-955c-ad5789301a95 · Context 100% left ·
+  Agent
+  ← for agents · Side from main thread · ^/ to switch · ^c to archive  ⚠ 1 · f2
+## Herdr 1, 80 columns: asked to archive
+ Please work on 4   ×                                                     +  ›
+
+› Please work on 4
+
+
+▸ Worked for 7s • 21:05
+
+• Al
+  br  Archive this session?
+      This will remove it from Side chats.
+
+
+    › 1. No, don't archive  Return to the current session
+      2. Yes, archive       Archive this session now
+
+      enter select · esc back
+
+
+────────────────────────────────────────────────────────────────────────────────
+› Ask a follow-up question
+────────────────────────────────────────────────────────────────────────────────
+  stub default · 01a29f92-3b2c-75a0-955c-ad5789301a95 · Context 100% left ·
+  Agent
+## herdr-core, 90 columns: side, nothing said
+ Side chat            ×                                                             +  ›
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+› Ask a follow-up question
+
+  stub default · 01a29f92-3b2c-75a0-955c-ad5789301a95 · Context 100% left · Agent
+  ← for agents · ? for shortcuts · Side from main thread · ^/ to switch · ^c to archive
+## herdr-core, 90 columns: side at work
+ Please work on 4     ×                                                             +  ›
+
+› Please work on 4
+
+
+• Step 1: I read the next file and compare it with the last one.
+    ▸ Ran sleep 0.3; echo step 1 part 1
+
+• Step 2: I read the next file and compare it with the last one.
+    ▸ Ran 2 commands
+
+
+
+
+
+
+
+• Working (3s • esc to interrupt)
+
+
+› Ask a follow-up question
+
+  stub default · 01a29f92-3b2c-75a0-955c-ad5789301a95 · Context 100% left · Agent
+  ← for agents · Side from main thread · ^/ to switch · ^c to archive            ⚠ 1 · f2
+## herdr-core, 90 columns: main
+                                                                                       ‹
+
+  >_ OpenAI Codex (v0.179.0)
+     /work/project
+
+
+› Say hello
+
+
+• All 0 steps are done. The plan for Say number 4 goes over the northern bridge first,
+  then along the harbour, and ends at the old railway station.
+
+  Worked for <1s • 06:04
+
+
+
+
+
+
+
+› Ask Codex to do anything
+
+  stub default · 01a29f92-1246-79d2-81e7-5863164067fe · Context 100% left · Main [default]
+  ← for agents · ? for shortcuts · ^/ for side                   ⚠ 1 warning · f2 to view
+## herdr-core, 90 columns: side
+ Please work on 4     ×                                                             +  ›
+
+› Please work on 4
+
+
+▸ Worked for 8s • 06:05
+
+• All 4 steps are done. The plan for Please number 24 goes over the northern bridge first,
+  then along the harbour, and ends at the old railway station.
+
+
+
+
+
+
+
+
+
+
+
+› Ask a follow-up question
+
+  stub default · 01a29f92-3b2c-75a0-955c-ad5789301a95 · Context 100% left · Agent
+  ← for agents · Side from main thread · ^/ to switch · ^c to archive            ⚠ 1 · f2
+## herdr-core, 90 columns: asked to archive
+ Please work on 4     ×                                                             +  ›
+
+› Please work on 4
+
+
+▸ Worked for 8s • 06:05
+
+• All 4 s                                                                        ge first,
+  then al  Archive this session?
+           This will remove it from Side chats.
+
+
+         › 1. No, don't archive  Return to the current session
+           2. Yes, archive       Archive this session now
+
+           enter select · esc back
+
+
+
+
+
+› Ask a follow-up question
+
+  stub default · 01a29f92-3b2c-75a0-955c-ad5789301a95 · Context 100% left · Agent
+## herdr-core, 160 columns: side at work
+                                                                                                          │ Please wor… ×                                 +  ›
+  >_ OpenAI Codex (v0.179.0)                                                                              │
+     /work/project                                                                                        │› Please work on 4
+                                                                                                          │
+                                                                                                          │
+› Say hello                                                                                               │• Step 1: I read the next file and compare it with
+                                                                                                          │  the last one.
+                                                                                                          │    ▸ Ran sleep 0.4; echo step 1 part 1
+• All 0 steps are done. The plan for Say number 4 goes over the northern bridge first, then along the     │
+  harbour, and ends at the old railway station.                                                           │• Step 2: I read the next file and compare it with
+                                                                                                          │  the last one.
+  Worked for 1s • 06:04                                                                                   │    ▸ 2 tool calls · Ran sleep 0.1; echo step 2 part
+                                                                                                          │
+                                                                                                          │
+                                                                                                          │
+                                                                                                          │
+                                                                                                          │• Working (3s • esc to interrupt) · 1 background ter…
+                                                                                                          │
+                                                                                                          │
+                                                                                                          │› Ask a follow-up question
+›                                                                                                         │
+                                                                                                          │  stub default · 01a29f92-3b2c-75a0-955c-ad5789301a95
+  stub default · 01a29f92-1246-79d2-81e7-5863164067fe · Context 100% left                                 │  · Context 100% left · Agent
+                                                                                                          │  ← for agents · ? for shortcuts                 ⚠ 1
+## herdr-core, 160 columns: asked to archive
+                                                                                                          │ Please wor… ×                                 +  ›
+  >_ OpenAI Codex (v0.179.0)                                                                              │
+     /work/project                                                                                        │› Please work on 4
+                                                                                                          │
+                                                                                                          │
+› Say hello                                                                                               │▸ Worked for 7s • 06:05
+                                                                                                          │
+                                                                                                                    teps are done. The plan for Please number 24
+• All 0 steps are done. The plan for Say num  Archive this session?                                                 er the northern bridge first, then along the
+  harbour, and ends at the old railway stati  This will remove it from Side chats.                                  , and ends at the old railway station.
+
+  Worked for 1s • 06:04
+                                            › 1. No, don't archive  Return to the current session
+                                              2. Yes, archive       Archive this session now
+
+                                              enter select · esc back
+                                                                                                          │
+                                                                                                          │
+                                                                                                          │
+                                                                                                          │
+›                                                                                                         │› Ask a follow-up question
+                                                                                                          │
+  stub default · 01a29f92-1246-79d2-81e7-5863164067fe · Context 100% left                                 │  stub default · 01a29f92-3b2c-75a0-955c-ad5789301a95
+                                                                                                          │  · Context 100% left · Agent
+## herdr-core, 110 columns, --no-alt-screen: side, nothing said
+
+
+› Ask a follow-up question
+
+  stub default · 01a29f92-3b2c-75a0-955c-ad5789301a95 · Context 100% left · Agent
+  ← for agents · ? for shortcuts · Side 1/1 from main · ^/ to cycle · ^c to stop & leave
+## herdr-core, 110 columns, --no-alt-screen: side at work
+
+
+› Please work on 4
+
+
+• Step 1: I read the next file and compare it with the last one.
+
+• Ran sleep 0.4; echo step 1 part 1
+  └ step 1 part 1
+
+• Step 2: I read the next file and compare it with the last one.
+
+• Started sleep 0.5; echo step 2 part 1
+
+• Running sleep 0.5; echo step 2 part 2
+
+• Working (3s • esc to interrupt) · 2 background terminals running · /ps to view · /stop to close
+
+
+› Ask a follow-up question
+
+  stub default · 01a29f92-3b2c-75a0-955c-ad5789301a95 · Context 100% left · Agent
+  ← for agents · Side 1/1 from main · ^/ to cycle · ^c to stop & leave               ⚠ 1 warning · f2 to view
+## herdr-core, 110 columns, --no-alt-screen: main
+
+
+  >_ OpenAI Codex (v0.179.0)
+     /work/project
+
+  Tip: When voice is available, use /voice settings to choose which voice Codex uses in voice mode.
+
+
+› Say hello
+
+
+• All 0 steps are done. The plan for Say number 4 goes over the northern bridge first, then along the harbour,
+  and ends at the old railway station.
+
+  Worked for 1s • 06:04
+
+
+› Ask Codex to do anything
+
+  stub default · 01a29f92-1246-79d2-81e7-5863164067fe · Context 100% left · Main [default]
+  ← for agents · ? for shortcuts · ^/ for side                                       ⚠ 1 warning · f2 to view
+## herdr-core, 110 columns, --no-alt-screen: side
+
+• Step 3: I read the next file and compare it with the last one.
+
+• Ran sleep 0.3; echo step 3 part 1
+  └ step 3 part 1
+
+• Step 4: I read the next file and compare it with the last one.
+
+• Ran sleep 0.1; echo step 4 part 1
+  └ step 4 part 1
+
+• Ran sleep 0.2; echo step 4 part 2
+  └ step 4 part 2
+
+• All 4 steps are done. The plan for Please number 24 goes over the northern bridge first, then along the
+  harbour, and ends at the old railway station.
+
+  Worked for 7s • 06:05
+
+
+› Ask a follow-up question
+
+  stub default · 01a29f92-3b2c-75a0-955c-ad5789301a95 · Context 100% left · Agent
+  ← for agents · Side 1/1 from main · ^/ to cycle · ^c to stop & leave               ⚠ 1 warning · f2 to view
+## herdr-core, 110 columns, --no-alt-screen: main, the side chat left
+
+
+  >_ OpenAI Codex (v0.179.0)
+     /work/project
+
+  Tip: When voice is available, use /voice settings to choose which voice Codex uses in voice mode.
+
+
+› Say hello
+
+
+• All 0 steps are done. The plan for Say number 4 goes over the northern bridge first, then along the harbour,
+  and ends at the old railway station.
+
+  Worked for 1s • 06:04
+
+
+› Ask Codex to do anything
+
+  stub default · 01a29f92-1246-79d2-81e7-5863164067fe · Context 100% left
+  ← for agents · ? for shortcuts · ^/ for side                                       ⚠ 1 warning · f2 to view
+## herdr-core, 200 columns, --no-alt-screen: side, the main one done
+
+
+› SENDA say hi
+
+
+• All 0 steps are done. The plan for SENDA number 10 goes over the northern bridge first, then along the harbour, and ends at the old railway station.
+
+  Worked for <1s • 06:10
+
+
+› Ask a follow-up question
+
+  stub default · 01a29f92-3b2c-75a0-955c-ad5789301a95 · Context 100% left · Agent
+  ← for agents · ? for shortcuts · Side 1/1 from main · main finished · ^/ to cycle · ^c to stop & leave                                                                       ⚠ 1 warning · f2 to view

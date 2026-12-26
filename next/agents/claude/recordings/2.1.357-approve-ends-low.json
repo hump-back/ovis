@@ -1,0 +1,24 @@
+{
+ "question": {
+  "text": "Do you want to proceed?",
+  "about": "\"${D:?}/${f:?}.jsonl\" or use a literal\npath)",
+  "cut": true,
+  "left": 108,
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "No",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

@@ -1,0 +1,33 @@
+{
+ "question": {
+  "text": "Which day?",
+  "about": null,
+  "many": false,
+  "write": true,
+  "prose": true,
+  "options": [
+   {
+    "id": "1",
+    "label": "Monday",
+    "detail": "First"
+   },
+   {
+    "id": "2",
+    "label": "Tuesday",
+    "detail": "Second"
+   },
+   {
+    "id": "3",
+    "label": "Wednesday",
+    "detail": "Third"
+   },
+   {
+    "id": "4",
+    "label": "Thursday",
+    "detail": "Fourth"
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

@@ -1,13 +1,14 @@
-import { statSync } from "node:fs";
-import { join } from "node:path";
+import { realpathSync, statSync } from "node:fs";
+import { basename, join } from "node:path";
 import { meetsMinVersion, parseVersion } from "../../../../packages/protocol/agent-catalog.ts";
 import { antigravityAuthMode } from "../../panes/agent-catalog-detect.ts";
 import type { UsageWindow } from "../../../../packages/protocol/protocol.ts";
-import { type UsageContext, type UsageProvider, UsageFailed, record, text, number, percent, parseJson, readText, isoTime } from "./usage-read.ts";
+import { type UsageContext, type UsageProvider, UsageFailed, siblingDirs, record, text, number, percent, parseJson, readText, isoTime } from "./usage-read.ts";
 
 // ---- Antigravity (Google's Gemini and third-party model quota): its own CLI's `/usage` ----
 // Antigravity's terms let other software run its unmodified CLI, not use its sign-in outside it
 // (https://antigravity.google/docs/faq): its token file and keyring item are never read, nor its quota service asked.
+// The account's email is what the same CLI prints for `agy login --status`.
 
 const ANTIGRAVITY_BUCKETS: Record<string, { kind: UsageWindow["kind"]; scope: string | null }> = {
   "gemini-5h": { kind: "session", scope: null },
@@ -41,13 +42,17 @@ function antigravityWindows(groups: unknown): UsageWindow[] {
   return windows;
 }
 
-export async function antigravityUsesApiKey(ctx: UsageContext): Promise<boolean> {
+async function antigravityUsesApiKey(ctx: UsageContext): Promise<boolean> {
   return await antigravityAuthMode(ctx.home, ctx.env["ANTIGRAVITY_APP_DATA_DIR"]) === "gemini-api-key";
 }
 
 const ANTIGRAVITY_USAGE_MIN_VERSION = "1.5.22";
 const ANTIGRAVITY_VERSION_TIMEOUT_MS = 2_000;
 const ANTIGRAVITY_USAGE_TIMEOUT_MS = 23_000;
+const ANTIGRAVITY_STATUS_MIN_VERSION = "1.6.1";
+const ANTIGRAVITY_STATUS_TIMEOUT_MS = 2_000;
+const ANTIGRAVITY_SIGNED_IN = /^Signed in as ([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+) \(Google OAuth\)\.$/;
+const EMAIL_MAX_LENGTH = 254;
 
 async function runAntigravityUsage(ctx: UsageContext) {
   const reported = await ctx.run(["agy", "--version"], ANTIGRAVITY_VERSION_TIMEOUT_MS);
@@ -60,11 +65,11 @@ async function runAntigravityUsage(ctx: UsageContext) {
     : ["agy", "--print", "/usage", "--output-format", "json", "--print-timeout", "20s"];
   const parsed = parseJson(await ctx.run(argv, ANTIGRAVITY_USAGE_TIMEOUT_MS));
   // Only ask a CLI known to support non-interactive status, after a successful quota read.
-  if (record(parsed)["status"] !== "SUCCESS" || version === null || !meetsMinVersion(version, "1.6.1")
+  if (record(parsed)["status"] !== "SUCCESS" || version === null || !meetsMinVersion(version, ANTIGRAVITY_STATUS_MIN_VERSION)
     || await antigravityUsesApiKey(ctx)) return { parsed, email: null };
-  const status = await ctx.run(["agy", "login", "--status"], 2_000).catch(() => null);
-  const email = /^Signed in as ([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+) \(Google OAuth\)\.$/.exec(status?.trim() ?? "")?.[1];
-  return { parsed, email: email && email.length <= 254 ? email : null };
+  const status = await ctx.run(["agy", "login", "--status"], ANTIGRAVITY_STATUS_TIMEOUT_MS).catch(() => null);
+  const email = ANTIGRAVITY_SIGNED_IN.exec(status?.trim() ?? "")?.[1];
+  return { parsed, email: email && email.length <= EMAIL_MAX_LENGTH ? email : null };
 }
 
 /** The usage read in flight for a context, including the version check, is shared between reports. */
@@ -77,45 +82,63 @@ const antigravityRuns = new WeakMap<UsageContext, ReturnType<typeof runAntigravi
 const antigravityMisses = new WeakMap<UsageContext, number>();
 const ANTIGRAVITY_MISSES_KEPT = 3;
 
-// Keep each CLI profile's in-flight read and failure history separate. Only
-// recognize the explicit local wrapper, never paths supplied by a client.
-const proContexts = new WeakMap<UsageContext, UsageContext>();
-function proContext(ctx: UsageContext): UsageContext {
-  const existing = proContexts.get(ctx);
+const profileContexts = new WeakMap<UsageContext, Map<string, UsageContext>>();
+
+function profileContext(parent: UsageContext, home: string): UsageContext {
+  let profiles = profileContexts.get(parent);
+  if (!profiles) profileContexts.set(parent, profiles = new Map());
+  const existing = profiles.get(home);
   if (existing) return existing;
-  const pro: UsageContext = {
-    ...ctx,
-    home: join(ctx.home, ".agy-homes", "pro"),
-    env: { ...ctx.env, ANTIGRAVITY_APP_DATA_DIR: undefined },
-    run: (args, timeout, signal) => ctx.run(["agy-pro", ...args.slice(1)], timeout, signal),
+  const env = {
+    HOME: home,
+    ...(parent.platform === "win32" ? { USERPROFILE: home } : {}),
+    ANTIGRAVITY_APP_DATA_DIR: join(home, ".gemini", "antigravity-cli"),
+    XDG_CONFIG_HOME: join(home, ".config"),
+    XDG_CACHE_HOME: join(home, ".cache"),
+    XDG_DATA_HOME: join(home, ".local", "share"),
+    XDG_STATE_HOME: join(home, ".local", "state"),
   };
-  proContexts.set(ctx, pro);
-  return pro;
+  const profile: UsageContext = {
+    ...parent,
+    home,
+    env: { ...parent.env, ...env },
+    run: (argv, timeoutMs, signal) => parent.run(argv, timeoutMs, signal, env),
+  };
+  profiles.set(home, profile);
+  return profile;
 }
 
 export const antigravity: UsageProvider = {
   id: "antigravity",
-  // the CLI holds its sign-in: one place stands for it where the CLI keeps its data (only that the folder exists is
-  // looked at), named by no account, its token a constant and never a credential. One set to a Gemini API key never
-  // asks (UsageService.collect)
   async signIns(ctx) {
-    const exists = (path: string) => {
-      try { return statSync(path).isDirectory(); } catch { return false; }
-    };
-    const custom = ctx.env["ANTIGRAVITY_APP_DATA_DIR"];
-    const pro = !custom && ctx.platform === "linux" && exists(join(ctx.home, ".agy-homes", "pro", ".gemini", "antigravity-cli"))
-      && ctx.has("agy-pro") && !(await antigravityUsesApiKey(proContext(ctx)));
-    const found = [];
-    if (exists(custom || join(ctx.home, ".gemini", "antigravity-cli"))) {
-      found.push({ source: "cli", token: "agy-cli", expiresAt: null,
-        ...(pro ? { account: { id: "cli", label: "agy", localOnly: true as const } } : {}) });
+    const homes = siblingDirs(join(ctx.home, ".agy-homes"), "");
+    const profiles = [ctx, ...homes.map((home) => profileContext(ctx, home))];
+    const seen = new Set<string>();
+    const signIns = await Promise.all(profiles.map(async (profile) => {
+      const dataDir = profile.env["ANTIGRAVITY_APP_DATA_DIR"] || join(profile.home, ".gemini", "antigravity-cli");
+      try {
+        const directory = realpathSync(dataDir);
+        if (!statSync(directory).isDirectory() || seen.has(directory)) return null;
+        seen.add(directory);
+      } catch { return null; }
+      if (await antigravityUsesApiKey(profile)) {
+        antigravityMisses.delete(profile);
+        return null;
+      }
+      const alternate = profile !== ctx;
+      const source = alternate ? `cli-profile:${basename(profile.home)}` : "cli";
+      // Synthetic holder for a CLI-owned sign-in. The account label comes from login --status.
+      return { source, token: `agy-${source}`, expiresAt: null, ...(alternate ? { antigravityHome: profile.home } : {}) };
+    }));
+    const cached = profileContexts.get(ctx);
+    if (cached) {
+      const present = new Set(homes);
+      for (const home of cached.keys()) if (!present.has(home)) cached.delete(home);
     }
-    if (pro) found.push({ source: "cli-pro", token: "agy-cli-pro", expiresAt: null,
-      account: { id: "cli-pro", label: "agy-pro", localOnly: true as const } });
-    return found;
+    return signIns.filter((signIn) => signIn !== null);
   },
   async read(parent, signIn) {
-    const ctx = signIn.token === "agy-cli-pro" ? proContext(parent) : parent;
+    const ctx = signIn.antigravityHome === undefined ? parent : profileContext(parent, signIn.antigravityHome);
     let run = antigravityRuns.get(ctx);
     if (!run) {
       run = runAntigravityUsage(ctx);
@@ -141,14 +164,14 @@ export const antigravity: UsageProvider = {
     antigravityMisses.set(ctx, 0);
     const email = result?.email;
     if (!email) return { plan: null, windows };
-    // Quota groups do not identify a subscription. Only use host-confirmed email mappings.
+    // Quota buckets do not identify a subscription. Use the host's confirmed email mapping.
     const dir = parent.env["OVIS_STATE_DIR"] || join(parent.home, ".config", "ovis");
     const tier = record(parseJson(readText(join(dir, "antigravity-plans.json"))))[email.toLowerCase()];
     const plan = typeof tier === "string" && ["ultra", "pro", "plus", "free", "enterprise"].includes(tier) ? tier : null;
-    return { plan, windows, account: { id: signIn.account?.id ?? "cli", label: email, localOnly: true as const } };
+    return { plan, windows, account: { id: "cli", label: email, localOnly: true } };
   },
   forget(ctx) {
-    proContexts.delete(ctx);
     antigravityMisses.delete(ctx);
+    for (const profile of profileContexts.get(ctx)?.values() ?? []) antigravityMisses.delete(profile);
   },
 };

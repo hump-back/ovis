@@ -73,10 +73,10 @@ const USED_SUMS = [["1.5 MB", "300 KB"], ["40 MB", "2 MB"], ["3.2 GB", "120 MB"]
 it("draws a table for this PC, whatever its herdr does, and each connected PC that has used the relay, and asks neither a PC that is away nor an hc machine", async () => {
   const pcs = pcsAnswer({ "/api/relay/usage": USED, "/api/machines/studio/relay/usage": OLDER, "/api/machines/laptop/relay/usage": NEVER, "/api/machines/older/relay/usage": 405 });
   expect(await pcs.drawn([
-    pc({ id: "laptop", name: "laptop", kind: "ssh" }),
+    pc({ id: "laptop", name: "laptop", kind: "address" }),
     pc({ id: "studio", name: "studio", kind: "relay" }),
     pc({ state: "error", error: "herdr is not running" }),
-    pc({ id: "older", name: "older", kind: "ssh" }),
+    pc({ id: "older", name: "older", kind: "address" }),
     pc({ id: "away", name: "away", kind: "relay", state: "disconnected" }),
     pc({ id: "core-2", name: "core-2", kind: "hc" }),
   ])).toEqual([
@@ -94,6 +94,6 @@ it("asks no PC under a search that does not name the group, and draws it under o
 
 it("draws nothing while no PC has used the relay", async () => {
   const pcs = pcsAnswer({ "/api/relay/usage": NEVER });
-  expect(await pcs.drawn([pc(), pc({ id: "older", name: "older", kind: "ssh" })])).toEqual([]);
+  expect(await pcs.drawn([pc(), pc({ id: "older", name: "older", kind: "address" })])).toEqual([]);
   expect([page.container.querySelectorAll("table").length, pcs.reads()]).toEqual([0, ["/api/machines/older/relay/usage", "/api/relay/usage"]]);
 });

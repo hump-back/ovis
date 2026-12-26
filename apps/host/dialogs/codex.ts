@@ -15,6 +15,25 @@ export const CODEX_CONTINUE_HINT_RE = /press\s+enter\s+to\s+continue|^\s*enter\s
 // prompt: collapsed ("? 2 questions · 8s" / "alt+↑ to answer") or open on one question
 export const CODEX_QUEUE_HEADER_RE = /^(?:•\s*)?Queued follow-up inputs$/;
 
+const ARROW_KEYS: Readonly<Record<string, string>> = { "↑": "up", "↓": "down", "←": "left", "→": "right" };
+
+/**
+ * The key a hint of Codex's queue names, or null for one Ovis does not press: Codex can bind any key there, and what
+ * stands in the hint is the terminal's text. Taken: Alt with a letter or digit, and an arrow with Ctrl, Shift or Alt.
+ * Never a key alone, Ctrl with a letter, Enter, Esc, or the two keys of a sequence (`^x ↑`).
+ * Codex writes ctrl, shift, alt in that order (its key_hint.rs, 0.156 to 0.179): `ctrl+shift+→`, Linux `^shift+→` since
+ * 0.167, and on a Mac `⌃⇧→`, before that `ctrl+shift+→` and `⌥+↑`.
+ */
+export function codexQueueKey(hint: string): string | null {
+  const parts = /^(ctrl\+|⌃|\^)?(shift\+|⇧)?(alt\+|⌥\+?)?([a-z0-9↑↓←→])$/u.exec(hint);
+  if (!parts) return null;
+  const [, ctrl, shift, alt, key] = parts;
+  const arrow = ARROW_KEYS[key!];
+  if (arrow === undefined) return alt && !ctrl && !shift ? `alt+${key}` : null;
+  const held = [ctrl && "ctrl", alt && "alt", shift && "shift"].filter(Boolean);
+  return held.length > 0 ? [...held, arrow].join("+") : null;
+}
+
 const CODEX_QUEUE_POSITION_RE = /^(\d+) of (\d+)$/;
 
 // request_user_input's hint over several questions: `←/→ to navigate questions` (Codex 0.156 to 0.166)
@@ -167,13 +186,31 @@ export function parseCodexNotes(screen: string, answer?: string): ParsedPrompt |
 }
 
 /**
+ * what a person (or Ovis) typed into a queued question's field, read off its rows: the first row from
+ * `skip` letters on (its number or inset), then each row under it at the field's column (`indent`), a blank row a blank
+ * line; blank rows at its end are the panel's. Null where a row stands elsewhere, or reads as a menu's row (a number and
+ * a dot, or the cursor): no guess whether a row Codex wrapped was typed as one line, or is the menu's own, so an answer
+ * it wrapped never reads as itself, and is refused, not sent.
+ */
+export const CODEX_MENU_ROW_LIKE = /^\s*(?:›\s*)?\d+\.\s/u;
+
+function typedRows([first]: [string], below: readonly string[], indent: string, skip = indent.length): string | null {
+  const rest = below.map((line) => line.trimEnd());
+  while (rest.length > 0 && rest.at(-1) === "") rest.pop();
+  if (!rest.every((line) => line === "" || line.startsWith(indent))) return null;
+  const lines = rest.map((line) => line.slice(indent.length));
+  if (lines.some((line) => CODEX_MENU_ROW_LIKE.test(line))) return null;
+  return [first.slice(skip), ...lines].join("\n");
+}
+
+/**
  * A question from Codex's queue, open: under the queue header, an optional "1 of 2", the
  * question (wrapped over as many lines as the pane needs), then its options and a last
  * row that takes a typed answer ("Other", or what was typed there). A free-form question
  * has no options, only that answer line ("Type your answer").
  */
-function parseCodexAsyncQuestion(screen: string, answer?: string): ParsedPrompt | null {
-  const lines = plainLines(screen);
+/** where an open queued question stands on `lines`: its hint row, its header's, the first row under it, its menu rows */
+function asyncLayout(lines: string[], answer?: string) {
   const hintIndex = findLastIndex(lines, (line, index) => CODEX_ASYNC_ASK_HINT_RE.test(wrapped(lines, index))
     && (answer === undefined || /^(?:enter|return)\s+submit\b/i.test(cleanLine(line))));
   if (hintIndex < 0) return null;
@@ -181,7 +218,33 @@ function parseCodexAsyncQuestion(screen: string, answer?: string): ParsedPrompt 
     && !/^(?:\S+ (?:skip|main prompt|prev question|next question|queued messages)|option \d+\/\d+)(?:\s|$)/i.test(line))) return null;
   const header = findLastIndex(lines.slice(Math.max(0, hintIndex - 48), hintIndex), (line) => CODEX_QUEUE_HEADER_RE.test(cleanLine(line)));
   const top = header < 0 ? Math.max(0, hintIndex - 48) : Math.max(0, hintIndex - 48) + header + 1;
-  const rows = menuRows(lines, top, hintIndex);
+  return { hintIndex, header, top, rows: menuRows(lines, top, hintIndex) };
+}
+
+/**
+ * the column an open queued question's field begins in, as drawn (the last row's text after its
+ * number; a free-form question's, the question's own column): null where it cannot be told.
+ */
+export function codexAsyncFieldColumn(screen: string): number | null {
+  const lines = plainLines(screen);
+  const layout = asyncLayout(lines);
+  if (layout === null) return null;
+  const last = layout.rows.at(-1);
+  if (last !== undefined) {
+    // selected or not, the row's number ends at the same column (the cursor stands in spaces otherwise)
+    const number = /^(\s*(?:› *)?\d+\. )/u.exec(lines[last.lineIndex] ?? "");
+    return number ? Bun.stringWidth(number[1]!) : null;
+  }
+  if (layout.header < 0) return null;
+  const question = lines.slice(layout.top, layout.hintIndex).find((line) => line.trim() !== "");
+  return question === undefined ? null : Bun.stringWidth(/^[ \t]*/u.exec(question)![0]);
+}
+
+function parseCodexAsyncQuestion(screen: string, answer?: string): ParsedPrompt | null {
+  const lines = plainLines(screen);
+  const layout = asyncLayout(lines, answer);
+  if (layout === null) return null;
+  const { hintIndex, header, top, rows } = layout;
   const text = (from: number, to: number) => lines.slice(from, to).map(cleanLine).filter((line) => line && !isDivider(line));
   let position: RegExpMatchArray | null = null;
   const questionLines = (to: number): string[] => {
@@ -198,23 +261,31 @@ function parseCodexAsyncQuestion(screen: string, answer?: string): ParsedPrompt 
     if (header < 0) return null;
     const answerLine = findLastIndex(lines.slice(0, hintIndex), (line) => Boolean(cleanLine(line)) && !isDivider(line));
     if (answerLine < top) return null;
+    // an answer of several lines takes as many rows, its last on the answer line
+    const answerStart = answer === undefined ? answerLine : answerLine - (answer.split("\n").length - 1);
     if (answer !== undefined) {
       // The free-form input and the question start in the same column. Remove
       // that inset, not spaces a person may have typed into the field.
-      const firstQuestionRow = lines.slice(top, answerLine).find((line) => line.trim() !== "");
+      const firstQuestionRow = lines.slice(top, answerStart).find((line) => line.trim() !== "");
       const inset = firstQuestionRow?.match(/^[ \t]*/u)?.[0];
-      if (inset === undefined || answer === "Type your answer" || lines[answerLine]?.trimEnd() !== inset + answer) return null;
+      const first = lines[answerStart]?.trimEnd() ?? "";
+      // a rule around the field may be Codex's own or a line typed of the same letters: either way the rows it stands
+      // between cannot be told to be all of the answer
+      if (inset === undefined || answer === "Type your answer" || answerStart <= top || !first.startsWith(inset)
+        || lines.slice(top, hintIndex).some((line) => isDivider(line))
+        || typedRows([first], lines.slice(answerStart + 1, answerLine + 1), inset) !== answer) return null;
     }
-    question = normalizeText(questionLines(answerLine).join(" ")) || null;
+    question = normalizeText(questionLines(answerStart).join(" ")) || null;
     options = [];
     menuLabels = [];
     selectedIndex = 0;
   } else {
     if (!sequentialRows(rows) || rows.length < 2 || rows.filter((row) => row.selected).length !== 1) return null;
     const lastRow = rows.at(-1)!;
-    if (answer !== undefined && (!lastRow.selected || answer === "Other" || answer === "Other (write an answer)"
-      || lines[lastRow.lineIndex]?.trimEnd().replace(/^\s*› *\d+\. /u, "") !== answer
-      || text(lastRow.lineIndex + 1, hintIndex).length !== 0)) return null;
+    // an answer of several lines goes on under its first, each line at the column its first begins in
+    const typedFirst = /^(\s*› *\d+\. )(.*)$/u.exec(lines[lastRow.lineIndex]?.trimEnd() ?? "");
+    if (answer !== undefined && (!lastRow.selected || answer === "Other" || answer === "Other (write an answer)" || !typedFirst
+      || typedRows([typedFirst[0]], lines.slice(lastRow.lineIndex + 1, hintIndex), " ".repeat(typedFirst[1]!.length), typedFirst[1]!.length) !== answer)) return null;
     // an old layout without the header must still end in its "Other" row, until an answer is typed there
     if (header < 0 && answer === undefined && !/^Other\b/i.test(rows.at(-1)!.label)) return null;
     // a wrapped option continues on the lines under it: these rows carry no descriptions
@@ -226,18 +297,29 @@ function parseCodexAsyncQuestion(screen: string, answer?: string): ParsedPrompt 
   }
   if (!question) return null;
   const at = position as RegExpMatchArray | null;
+  // The key back to the main prompt, from the panel's own last rows: an open question stands where the main prompt was,
+  // so nothing is drawn below its hints, which a narrow pane wraps between two of them, up to one a row. A hint of two
+  // keys, one cut short, or text under them (a reply that shows such a panel has the main prompt there) gives none.
+  const footer = text(hintIndex, lines.length).join(" ");
+  const back = /\bskip\s+(?:option \d+\/\d+\s+)?(\S+) main prompt(?:\s+\S+(?: \S+)? (?:next question|queued messages))?$/.exec(footer);
   return finishPrompt("codex", {
     kind: "question", title: at ? own("Question {n} of {total}", { n: at[1]!, total: at[2]! }) : own("Question"), question, body: null,
     // Codex keeps working while it asks: the card answers it, never a message typed in the chat
     options, multi_select: false, custom_option_index: options.length, queued: "open",
   }, {
     responder: "codex-async-question", menuLabels, selectedIndex,
+    codexCloseKey: back ? codexQueueKey(back[1]!) : null,
     customMenuIndex: menuLabels.length === 0 ? 0 : menuLabels.length - 1,
   });
 }
 
 export function codexAsyncAnswerMatches(screen: string, expected: ParsedPrompt, answer: string): boolean {
-  return parseCodexAsyncQuestion(screen, answer)?.id === expected.id;
+  return codexAsyncAnswered(screen, answer)?.id === expected.id;
+}
+
+/** the queued question on `screen` read with `answer` in its field (its rows are no part of the question) */
+export function codexAsyncAnswered(screen: string, answer: string): ParsedPrompt | null {
+  return parseCodexAsyncQuestion(screen, answer);
 }
 
 /** The dialogs of an approval Codex asks a client on its app server (apps/host/approvals/codex.ts holds them), by kind. */
@@ -448,6 +530,23 @@ const CODEX_TRANSCRIPT_LABEL_COLUMNS = 15;
 
 export const CODEX_OWN_SCREEN_MESSAGE = "Codex has one of its own screens open in the terminal; close it there, then send";
 
+/**
+ * `Archive this session?`, which ctrl+c asks in a side chat (0.179.0): a list that floats over the conversation, whose
+ * rows may go on to its left and right, with the side chat's empty box still drawn below it. Codex takes the box's hints
+ * away meanwhile. A list that an answer quotes has them under it, or a box with a text in it or of the main chat.
+ */
+function archiveListOpen(rows: string[]): boolean {
+  const place = (row: string, text: string) => { const at = row.indexOf(text); return at < 0 ? -1 : Bun.stringWidth(row.slice(0, at)); };
+  const title = findLastIndex(rows, (row) => row.includes("Archive this session?"));
+  if (title < 0) return false;
+  const left = place(rows[title]!, "Archive this session?"), list = rows.slice(title + 1, title + 12);
+  const foot = list.findIndex((row) => place(row, "enter select · esc back") === left);
+  const boxes = foot < 0 ? [] : rows.slice(title + foot + 2).filter((row) => /(?:^|│)[›»!] ?\S/.test(row));
+  if (boxes.length > 0 && !boxes.some((row) => row.includes("› Ask a follow-up question"))) return false;
+  return foot > 0 && list.slice(0, foot).some((row) => ["› 1. ", "› 2. ", "» 1. ", "» 2. "].some((cursor) => place(row, cursor) === left - 2))
+    && !/← for agents|\? for shortcuts|\? \/ esc close|esc to interrupt|(?:\^|ctrl\+)\/ (?:for|to) /.test(rows.filter((row) => row.trim()).at(-1) ?? "");
+}
+
 /** rows at the end of the screen a footer is looked for in: two rows of keys (/resume), or one a narrow pane wrapped */
 const CODEX_FOOTER_ROWS = 3;
 
@@ -473,6 +572,7 @@ const CODEX_FOOTER_ROWS = 3;
 export function codexOwnScreenOpen(screen: string): boolean {
   if (codexPagedQuestionOpen(screen)) return true;
   const rows = plainLines(screen, true);
+  if (archiveListOpen(rows)) return true;
   const filled = rows.map((row, at) => ({ text: row.trim(), at })).filter(({ text }) => text !== "");
   if (filled.length === 0) return false;
   const end = filled.at(-1)!;
@@ -501,6 +601,42 @@ export function codexOwnScreenOpen(screen: string): boolean {
     }
   }
   return false;
+}
+
+/**
+ * A list's row under the cursor: where the box has its mark, or (a question's) indented and apart from the last message.
+ * The box draws a text that starts with a number the same way; a row right under its first one is a text that quotes a list.
+ */
+const codexListRow = (row: string, at: number, rows: string[]): boolean => /^\s*[›»]\s+\d+\./.test(row) && (at === 0 || rows.slice(0, at).includes(""));
+/** A footer that says what Enter or Esc does, however it words that: no row under the box does while it holds a text. */
+const CODEX_ANSWER_KEY_RE = /(?:^|[\s|·(])(?:enter|return|esc(?:ape)?|[⏎↵⎋])\s+\S/i;
+/** But for the status line: it begins with its model, and the conversation's title at its end, which goes on in the row below, may say anything. */
+const codexStatusLine = (row = ""): boolean => / ·(?: |$)/.test(row) && !CODEX_FOOTER_STARTS_RE.test(row.trim());
+
+/**
+ * Whether Codex's own input box is what the live screen ends with: the last row it marks `›` (`»` at Ultra effort), with
+ * nothing below it but rows Codex indents (the draft's next lines, its suggestions, its status line
+ * and hints) and, on Herdr 1 for Windows, the rule it draws both over the box and under it. A program Codex opened in the
+ * same terminal, as the editor of Ctrl+G, draws its own rows from the first column: vim's `~` and message line, nano's
+ * keys. Many draw a `!` there: a box marked so, for a shell command, is Codex's only with its "Shell mode" below (0.179.0
+ * leaves that out in a side conversation, and while its last row says something else for a moment).
+ * What looks like a list or a question is one, unless it holds the very text the caller waits for (`holds`).
+ */
+export function codexBoxShown(screen: string, holds: () => boolean = () => false): boolean {
+  if (codexOwnScreenOpen(screen)) return false;
+  const rows = plainLines(screen.trimEnd(), true);
+  const marked = findLastIndex(rows, (row) => /^[›»!](?:\s|$)/.test(row));
+  if (marked < 0) return false;
+  const under = rows.slice(marked + 1);
+  if (rows.slice(marked).some(codexListRow)) {
+    const edge = findLastIndex(under, (row) => row === "" || /^─{10,}$/.test(row));
+    // the rows under it, or the last one where nothing sets them apart
+    const foot = under.slice(edge < 0 ? -1 : edge + 1);
+    if ((!codexStatusLine(foot[0]) && foot.some((row) => CODEX_ANSWER_KEY_RE.test(row))) || !holds()) return false;
+  }
+  if (rows[marked]!.startsWith("!") && !under.some((row) => /^ {2,}(?:\S.* )?Shell mode(?: ·|$)/.test(row))) return false;
+  const over = rows[marked - 1] ?? "", frame = /^─{10,}$/.test(over) ? over : null;
+  return under.every((row) => row === "" || /^ {2}/.test(row) || row === frame);
 }
 
 function parseCodexModel(screen: string): ParsedPrompt | null {

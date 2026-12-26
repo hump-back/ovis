@@ -6,10 +6,11 @@ import { join } from "node:path";
 import type { Browser } from "playwright-core";
 import { type TelemetryActive, type TelemetryCounts, type TelemetryChange, type TelemetryEvent, type TelemetrySettings, type TelemetryStatus } from "../packages/protocol/telemetry.ts";
 import { NOTICE_VERSION } from "../packages/protocol/telemetry-notice.ts";
+import type { TelemetrySettingsUse } from "../packages/protocol/telemetry-settings.ts";
 import { createServer } from "../apps/host/index.ts";
 import { Telemetry } from "../apps/host/services/telemetry.ts";
 import { UsageService } from "../apps/host/services/usage/usage.ts";
-import { waitUntil, withBrowserPage } from "./browser-page.ts";
+import { FIRST_LOAD_TIMEOUT_MS, gotoFirstLoad, waitUntil, withBrowserPage } from "./browser-page.ts";
 import { withLiveBrowser } from "./live-browser-harness.ts";
 import { openSettingsPage, themeSide } from "./settings-page.ts";
 import { ensureBuiltClient, runClientDir } from "./built-client.ts";
@@ -29,7 +30,6 @@ function fixtureSettings() {
     terminalInputMode: "line",
     terminalFontSize: 17,
     chatFontSize: 19,
-    voiceLanguage: "en-GB",
     terminalFontFamily: "Fixture Terminal Font Canary",
     chatFontFamily: "Fixture Chat Font Canary",
     quickReplies: ["Fixture quick reply canary"],
@@ -110,8 +110,8 @@ export async function checkTelemetrySettings(browser: Browser): Promise<void> {
       const [acknowledgement] = await Promise.all([
         page.waitForRequest((request) => request.method() === "POST"
           && new URL(request.url()).pathname === "/api/telemetry"
-          && (request.postDataJSON() as TelemetryChange).notice_seen === true, { timeout: 15_000 }),
-        page.goto(origin).then(() => notice.waitFor({ state: "visible" })),
+          && (request.postDataJSON() as TelemetryChange).notice_seen === true, { timeout: FIRST_LOAD_TIMEOUT_MS }),
+        gotoFirstLoad(page, origin, { waitFor: notice, state: "visible" }),
       ]);
       assert.ok((await notice.locator(".update-notice-text").innerText()).trim().length > 0, "the notice says something, whatever its wording");
       await waitUntil(async () => (await statusAt(origin)).notice_seen, "the visible notice is reacknowledged");
@@ -122,6 +122,14 @@ export async function checkTelemetrySettings(browser: Browser): Promise<void> {
         const settings = (await statusAt(origin)).next?.settings;
         return settings?.palette === "catppuccin" && settings.terminalFontSize === 17;
       }, "the server receives the full initial settings snapshot");
+      await waitUntil(async () => (await statusAt(origin)).settings_use?.computer?.states.quickReplies === "new", "the page tells which settings are changed once it was open for a moment");
+      // the server is in this process and may know of a request before the browser has told of it
+      await waitUntil(() => changes.some((change) => change.settings_reading !== undefined), "the reading is among what the browser sent");
+      const told = (await statusAt(origin)).settings_use!;
+      assert.equal(told.phone, null, "nothing is said of a phone that was never used");
+      assert.deepEqual([told.computer?.values.chatFontSize, told.computer?.values.terminalFontSize, told.computer?.values.language], ["larger", "larger", "en"], "a size is told as a range and a language by its code");
+      assert.ok(["quickReplies", "terminalFontFamily", "usageHidden"].every((name) => told.computer?.before.some((known) => known === name)), "what was changed before counting began is told as such");
+      assert.ok(changes.findIndex((change) => change.settings_reading !== undefined) > changes.findIndex((change) => change.notice_seen === true), "no reading leaves the browser before the notice is acknowledged");
 
       await page.keyboard.press("ControlOrMeta+Shift+Comma");
       const dialog = page.locator(".settings-dialog");
@@ -138,7 +146,6 @@ export async function checkTelemetrySettings(browser: Browser): Promise<void> {
       assert.equal(event.settings?.terminalInputMode, "line", "the preview shows the selected input-mode enum");
       assert.equal(event.settings?.terminalFontSize, 17, "the preview shows the selected numeric font size");
       assert.equal(event.settings?.chatFontSize, 19);
-      assert.equal(event.settings?.voiceLanguage, "en-GB");
       assert.equal(event.settings?.terminalFontCustom, true);
       assert.equal(event.settings?.chatFontCustom, true);
       assert.equal(event.settings?.quickRepliesCustom, true);
@@ -147,7 +154,7 @@ export async function checkTelemetrySettings(browser: Browser): Promise<void> {
       for (const marker of privateMarkers) {
         assert.equal(previewText.includes(marker), false, `the preview omits private fixture value ${marker}`);
       }
-      assert.equal(await previews.count(), 3, "the About preview shows the install/update event, the active message and today's counts");
+      assert.equal(await previews.count(), 4, "the About preview shows the install/update event, the active message, today's counts and the settings message");
       const activePreview = previews.nth(1);
       await activePreview.waitFor({ state: "visible" });
       const active = JSON.parse(await activePreview.innerText()) as TelemetryActive;
@@ -156,7 +163,10 @@ export async function checkTelemetrySettings(browser: Browser): Promise<void> {
       const counts = JSON.parse(await previews.nth(2).innerText()) as TelemetryCounts;
       assert.equal(counts.event, "counts", "the third preview is the day's counts message");
       assert.deepEqual([counts.day, counts.install_id], [active.day, active.install_id], "the counts preview is today's, for this install");
-      assert.deepEqual(Object.keys(counts).sort(), ["day", "event", "install_id", "narrow", "version", "wide"], "the counts message carries no country, agent kinds or other field");
+      assert.deepEqual(Object.keys(counts).sort(), ["day", "event", "host", "install_id", "narrow", "next_narrow", "next_wide", "version", "wide"], "the counts message carries no country, agent kinds or other field");
+      const used = JSON.parse(await previews.nth(3).innerText()) as TelemetrySettingsUse;
+      assert.deepEqual([used.event, used.day, used.install_id], ["settings", active.day, active.install_id], "the fourth preview is the settings message, for this install");
+      assert.deepEqual(Object.keys(used).sort(), ["computer", "day", "event", "install_id", "phone", "version"], "the settings message carries no country, device key or other field");
 
       await openSettingsPage(page, "Appearance");
       const palette = themeSide(page, "dark");
@@ -202,8 +212,8 @@ export async function checkTelemetrySettings(browser: Browser): Promise<void> {
       await page.reload();
       await statusRead;
       await page.locator(".conn-live").waitFor();
-      await page.waitForTimeout(500); // fixed wait: an opted-out install may send no settings snapshot
-      assert.equal(changes.slice(beforeReload).some((change) => change.settings !== undefined), false, "an opted-out install sends no settings snapshot to its server");
+      await page.waitForTimeout(3_500); // fixed wait: an opted-out install may send no settings snapshot, nor, 3 s after it opened, a reading
+      assert.equal(changes.slice(beforeReload).some((change) => change.settings !== undefined || change.settings_reading !== undefined), false, "an opted-out install sends no settings snapshot to its server");
       console.log("PASS telemetry settings: current notice reacknowledged, snapshot first with the acknowledgement, safe preview and snapshot update, opt-out stops pending delivery and later snapshots");
     });
   } finally {

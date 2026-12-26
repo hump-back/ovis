@@ -2,14 +2,10 @@ import { describe, expect, it } from "bun:test";
 import { KEY_HEADER } from "../../../../packages/protocol/browser-control.ts";
 import { pcPanels, type BrowserPanel } from "../../../../packages/protocol/browser-panel.ts";
 import type { Machine } from "../../../../packages/protocol/machines.ts";
-import { withTempDir } from "../../../../packages/protocol/fs-test-helpers.ts";
-import type { CompletionTracker } from "../../panes/completion.ts";
-import { bounded } from "../../relay/test-helpers.ts";
 import { handleMachineRequest } from "../../routes/machine-api.ts";
 import { withTestServer } from "../../server-test-helpers.ts";
-import type { PushService } from "../notify/push-payload.ts";
 import { MACHINE_PROXY_PATH } from "./machine-routing.ts";
-import { MachineManager } from "./machines.ts";
+import type { MachineManager } from "./machines.ts";
 import { pcPanelRefusal, pcPanelRequest } from "./pc-browser-panels.ts";
 import { expectPcPanelsThroughHub, hubEvent, withFakeRoster } from "./pc-browser-panels.test-helpers.ts";
 
@@ -41,11 +37,11 @@ describe("a paired PC's own panels, as this server passes them on", () => {
     expect(pcPanelRefusal(asked, { kind: "relay" }, true)).toBeNull();
     expect(pcPanelRefusal(asked, { kind: "address" }, true)).toBeNull();
     expect(pcPanelRefusal(asked, { kind: "relay" }, false)?.code).toBe("browser_control_person_only");
-    for (const kind of ["ssh", "hc", "local"] as const) expect(pcPanelRefusal(asked, { kind }, true)?.code).toBe("browser_pc_unsupported");
+    for (const kind of ["hc", "local"] as const) expect(pcPanelRefusal(asked, { kind }, true)?.code).toBe("browser_pc_unsupported");
   });
 
   it("brings that PC's own pages under its machine ID, and leaves out what it keeps for PCs of its own", () => {
-    expect(pcPanels("desk", [panel("bp_aaaaaaaaaaaa", "local"), panel("bp_bbbbbbbbbbbb", "its-ssh-pc"), panel("bp_cccccccccccc", "desk")]))
+    expect(pcPanels("desk", [panel("bp_aaaaaaaaaaaa", "local"), panel("bp_bbbbbbbbbbbb", "its-own-pc"), panel("bp_cccccccccccc", "desk")]))
       .toEqual([panel("bp_aaaaaaaaaaaa", "desk")]);
   });
 
@@ -58,10 +54,10 @@ describe("a paired PC's own panels, as this server passes them on", () => {
       if (url.pathname.endsWith("/control")) return Response.json({ seq: 3, control: null, frame: url.searchParams.get("frame") === "0" ? null : { data: "data:image/jpeg;base64,AA", width: 1, height: 1 } });
       return Response.json({ panel: null });
     } });
-    const kinds: Record<string, Machine["kind"]> = { desk: "relay", door: "address", box: "ssh", core: "hc" };
+    const kinds: Record<string, Machine["kind"]> = { desk: "relay", door: "address", core: "hc" };
     const manager = {
       endpoint: (id: string) => id in kinds ? { url: pc.url.origin, token: "pc-credential" } : undefined,
-      kindOf: (id: string) => kinds[id], list: () => [], trackTerminal: () => () => {}, retryNow: () => {}, ownWindowDrives: () => false,
+      kindOf: (id: string) => kinds[id], list: () => [], trackTerminal: () => () => {}, retryNow: () => {},
     } as unknown as MachineManager;
     // `person`: what browser-routes.ts personCaller found of the caller, as machine-routes.ts hands it on
     const send = async (method: string, path: string, { origin = true, readOnly = false, key = false }: { origin?: boolean; readOnly?: boolean; key?: boolean } = {}) => {
@@ -102,7 +98,6 @@ describe("a paired PC's own panels, as this server passes them on", () => {
       send("POST", `desk/browser-panels/${ID}/display`),
       send("POST", `desk/browser-panels/${ID}/control`),
       send("POST", `desk/browser-panels/${ID}/control/act`),
-      send("GET", "box/browser-panels"),
       send("GET", "core/browser-panels"),
       send("POST", `desk/browser-panels/${ID}/control/input`, { origin: false }),
       send("POST", `desk/browser-panels/${ID}/control/input`, { key: true }),
@@ -110,33 +105,11 @@ describe("a paired PC's own panels, as this server passes them on", () => {
       send("DELETE", `desk/browser-panels/${ID}`, { readOnly: true }),
     ]).then((all) => all.map(({ status, code }) => `${status} ${code}`))).toEqual([
       // display and act are no route of a PC here: a change of this server's own PCs, which the owner makes from its settings
-      "405 method_not_allowed", "403 forbidden", "405 method_not_allowed", "403 forbidden", "501 browser_pc_unsupported", "501 browser_pc_unsupported",
+      "405 method_not_allowed", "403 forbidden", "405 method_not_allowed", "403 forbidden", "501 browser_pc_unsupported",
       "403 browser_control_person_only", "403 browser_control_person_only", "403 read_only", "403 read_only",
     ]);
     expect(asked).toEqual([]);
   });
-});
-
-describe("a paired PC's status socket", () => {
-  it("has the hub's windows read that PC's panels again once the socket is replaced: a change told meanwhile is not lost", () =>
-    withTempDir("pc-panels-observer-", async (dir) => {
-      using pc = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (request, bun) => bun.upgrade(request) ? undefined : new Response(null, { status: 400 }), websocket: { message() {} } });
-      const manager = new MachineManager(dir, {} as PushService, {} as CompletionTracker, async () => { throw new Error("local fixture offline"); });
-      try {
-        type Runtime = { machine: Machine; endpoint?: { url: string; token: string }; generation: number };
-        const internals = manager as unknown as { machines: Map<string, Runtime>; runtime(machine: Machine): Runtime; openObserver(runtime: Runtime, generation: number, replaced?: boolean): void };
-        const runtime = internals.runtime({ id: "desk", kind: "relay", name: "Desk", enabled: true, state: "connected", error: null, snapshot: null, relay: { server_id: "0".repeat(32), relay: "wss://relay.invalid" } });
-        runtime.endpoint = { url: `http://127.0.0.1:${pc.port}`, token: "pc-credential" };
-        internals.machines.set("desk", runtime);
-        const told = Promise.withResolvers<void>();
-        const stop = manager.subscribe((event) => {
-          if (event.type === "machine-message" && event.machine_id === "desk" && event.message.type === "browser-panels") told.resolve();
-        }, { internal: true });
-        internals.openObserver(runtime, runtime.generation, true);
-        await bounded(told.promise, 5_000);
-        stop();
-      } finally { await manager.stop(); }
-    }));
 });
 
 describe("a paired PC's own panels, between two real servers", () => {

@@ -1,13 +1,41 @@
 import { useCallback, useEffect, useState } from "react";
-import type { UpdateChannel } from "../../../../packages/protocol/update.ts";
-import { readAppUpdate, type AppUpdate, type DesktopAppUpdate } from "./desktopUpdate.ts";
+import { readUpdateChannel, type UpdateChannel } from "../../../../packages/protocol/update.ts";
 import { callNative, hasNativeMethod } from "./nativeApp.ts";
 
 type PreviewAction = "state" | "check" | "install" | "channel";
 
-export interface PhoneAppUpdate extends DesktopAppUpdate {
+/** The app's version and its own check, for Settings → About (PreviewUpdater.java state) */
+interface AppUpdate {
+  version: string;
+  phase: "off" | "idle" | "checking" | "latest" | "downloading" | "ready" | "failed";
+  update: string | null;
+  percent: number | null;
+  error: string | null;
+  /** Get beta updates: the channel the app follows, null where it offers no choice */
+  channel: UpdateChannel | null;
+}
+
+const APP_PHASES: ReadonlySet<string> = new Set<AppUpdate["phase"]>(["off", "idle", "checking", "latest", "downloading", "ready", "failed"]);
+
+function readAppUpdate(value: unknown): AppUpdate | null {
+  const state = value as Partial<Record<keyof AppUpdate, unknown>> | null;
+  if (typeof state?.version !== "string" || state.version === "" || typeof state.phase !== "string" || !APP_PHASES.has(state.phase)) return null;
+  const text = (field: unknown) => typeof field === "string" && field !== "" ? field : null;
+  // a download and a held update name their version
+  if ((state.phase === "downloading" || state.phase === "ready") && text(state.update) === null) return null;
+  const percent = typeof state.percent === "number" && Number.isFinite(state.percent) ? Math.min(100, Math.max(0, Math.floor(state.percent))) : null;
+  const channel = typeof state.channel === "string" ? readUpdateChannel(state.channel) : null;
+  return { version: state.version, phase: state.phase as AppUpdate["phase"], update: text(state.update), percent, error: text(state.error), channel };
+}
+
+export interface PhoneAppUpdate {
   /** the app's own name (Ovis Preview, Ovis Nightly) */
   name: string;
+  state: AppUpdate;
+  check(): void;
+  install(): void;
+  /** writes the channel and checks it at once; null where the app has no Get beta updates */
+  setChannel: ((channel: UpdateChannel) => void) | null;
 }
 
 /** An app from before the name was sent is a preview build: it was the only one with a feed */
@@ -54,6 +82,6 @@ export function usePreviewAppUpdate(): PhoneAppUpdate | null {
   // the switch follows the app's answer, so a setting that was not saved leaves it as it was
   const setChannel = useCallback((channel: UpdateChannel) => { void ask("channel", { channel }).catch(() => {}); }, [ask]);
   return native && state && state.phase !== "off"
-    ? { state, name, installing: false, check, install, setChannel: state.channel === null ? null : setChannel }
+    ? { state, name, check, install, setChannel: state.channel === null ? null : setChannel }
     : null;
 }

@@ -5,7 +5,7 @@
  * page GAP_MS after the erase. Every animation frame of the desktop from its return on shows the program's 13 rows;
  * before, it showed the erased screen until the redraw came.
  *
- * The hold that keeps the erased screen back is capped (REDRAW_HOLD_MS in lib/ghostty/terminal.ts): a redraw that comes
+ * The hold that keeps the erased screen back is capped (REDRAW_HOLD_MS in packages/terminal/ghostty/terminal.ts): a redraw that comes
  * later is drawn after the erased screen, by design. So the gap is not left to the program's sleep, which a loaded
  * runner stretched past the cap (an erase at 175 ms, the redraw at 375 ms): the page holds the program's output until
  * the whole redraw has reached it, then hands the parts on with the gap timed on the page's own clock.

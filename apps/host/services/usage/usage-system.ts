@@ -143,12 +143,12 @@ export function systemUsageContext(): UsageContext {
     platform: process.platform,
     fetch: (url, init) => fetch(url, init),
     keychain: readKeychain,
-    async run(argv, timeoutMs = COMMAND_TIMEOUT_MS, signal) {
-      if (argv[0] !== "agy" && argv[0] !== "agy-pro") return runCommand(argv, timeoutMs);
-      const executable = await detector.executable(argv[0], agyDirs, platform);
+    async run(argv, timeoutMs = COMMAND_TIMEOUT_MS, signal, env) {
+      if (argv[0] !== "agy") return runCommand(argv, timeoutMs);
+      const executable = await detector.executable("agy", agyDirs, platform);
       if (executable === null || !isAbsolute(executable) || signal?.aborted) return null;
       const path = detector.commandPath(executable).split(delimiter).filter(isAbsolute).join(delimiter);
-      const { stdout, exitCode, timedOut } = await captureAgentCommand(executable, argv.slice(1), { timeoutMs, path, signal, stdoutBytes: MAX_READ_BYTES + 1 });
+      const { stdout, exitCode, timedOut } = await captureAgentCommand(executable, argv.slice(1), { timeoutMs, path, signal, env, stdoutBytes: MAX_READ_BYTES + 1 });
       return !timedOut && exitCode === 0 && Buffer.byteLength(stdout) <= MAX_READ_BYTES ? stdout.trim() : null;
     },
     has: (command) => Bun.which(command) !== null,

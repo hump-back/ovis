@@ -38,9 +38,9 @@ describe("openExternal", () => {
   });
 });
 
-describe("the desktop app's browser for links", () => {
-  /** Runs `run` in a page the desktop app gave its ovisBrowsers bridge, and gives back what reached it, a new tab's link and window.open. */
-  function inDesktopApp(run: () => void): { bridged: string[]; tabs: unknown[][] } {
+describe("the Mac app's browser for links", () => {
+  /** Runs `run` in a page the Mac app gave its ovisBrowsers bridge, and gives back what reached it, a new tab's link and window.open. */
+  function inMacApp(run: () => void): { bridged: string[]; tabs: unknown[][] } {
     const bridged: string[] = [];
     const tabs: unknown[][] = [];
     const originals = { window: Object.getOwnPropertyDescriptor(globalThis, "window"), document: Object.getOwnPropertyDescriptor(globalThis, "document"), location: Object.getOwnPropertyDescriptor(globalThis, "location") };
@@ -63,7 +63,7 @@ describe("the desktop app's browser for links", () => {
   }
 
   it("hands a web link to the app, and keeps sign-ins, this app's own pages and other schemes on their old path", () => {
-    const { bridged, tabs } = inDesktopApp(() => {
+    const { bridged, tabs } = inMacApp(() => {
       openExternal("https://example.com/", "link");
       openExternal("https://github.com/login/device", "sign-in");
       openExternal("http://127.0.0.1:7317/?pane=t3", "link");
@@ -80,7 +80,7 @@ describe("the desktop app's browser for links", () => {
       return fired.defaultPrevented;
     };
     let seen = 0;
-    const { bridged } = inDesktopApp(() => {
+    const { bridged } = inMacApp(() => {
       expect(click({ kind: "link", href: "https://ovis.sh/", onClick: () => { seen++; } }, { button: 0 })).toBe(true);
       expect(click({ kind: "link", href: "https://ovis.sh/middle" }, { button: 1 })).toBe(false);
       for (const modifier of ["ctrlKey", "metaKey", "altKey", "shiftKey"] as const) expect(click({ kind: "link", href: "https://ovis.sh/modified" }, { button: 0, [modifier]: true })).toBe(false);

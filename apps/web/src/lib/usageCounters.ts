@@ -12,12 +12,14 @@
  * notice is ever told. A pane on another PC is not counted, and neither is a switch the app makes by
  * itself. A window at most SHEET_QUERY wide counts as narrow, any other as wide.
  */
-import { useEffect } from "react";
+import { createContext, useContext, useEffect } from "react";
 import { LOCAL_MACHINE } from "../../../../packages/protocol/machines.ts";
 import { COUNTS_ON } from "../../../../packages/protocol/telemetry-notice.ts";
 import { harnessOf, type TelemetryAction, type TelemetryActionSource, type TelemetryCounter, type TelemetryCountsChange, type TelemetryOpenWay, type TelemetryShown, type TelemetryStatus, type TelemetryViewSource, type TelemetryWidth } from "../../../../packages/protocol/telemetry.ts";
 import type { PaneView } from "./actions.ts";
 import { changeTelemetry, fetchTelemetry, onTelemetryStatus } from "./api.ts";
+import { onFeatureUse } from "./featureUse.ts";
+import { cameFromNext } from "./otherClient.ts";
 import { SHEET_QUERY } from "./sheets.ts";
 
 export const FLUSH_MS = 60_000;
@@ -65,10 +67,10 @@ export function createUsageCounters(options: UsageCountersOptions) {
   const forget = (keys: readonly string[]): void => { for (const key of keys) toldShownByDayAndWidth.delete(key); };
   let cancelTimer: (() => void) | null = null;
   /**
-   * PC opens made before this page heard whether its PC counts (a PC's page counts how it was opened as its app
+   * What was done before this page heard whether its PC counts (a PC's page counts how it was opened as its app
    * starts, before the first answer): told once counting is allowed, dropped when it is not
    */
-  let heldOpens: TelemetryOpenWay[] = [];
+  let held: TelemetryCounter[] = [];
   const add = (name: TelemetryCounter): void => {
     const batch = batchFor(options.narrow() ? "narrow" : "wide");
     batch.add[name] = (batch.add[name] ?? 0) + 1;
@@ -84,16 +86,16 @@ export function createUsageCounters(options: UsageCountersOptions) {
     // off cleared the PC's day, so a control still drawn is told as shown again
     if (status?.counts_generation !== undefined && status.counts_generation !== generation) {
       // an open held from before the off goes with the rest: nothing captured before an off is told after it
-      if (generation !== undefined) { drop(); heldOpens = []; toldShownByDayAndWidth.clear(); renewed = true; }
+      if (generation !== undefined) { drop(); held = []; toldShownByDayAndWidth.clear(); renewed = true; }
       generation = status.counts_generation;
     }
     allowed = countingAllowed(status);
-    const opens = heldOpens;
-    heldOpens = [];
+    const before = held;
+    held = [];
     if (!allowed) drop();
     else {
       if (was !== true || renewed) reshow();
-      if (!refused) for (const way of opens) add(`open_by_${way}`);
+      if (!refused) for (const name of before) add(name);
     }
   };
   const ask = (): void => {
@@ -125,7 +127,8 @@ export function createUsageCounters(options: UsageCountersOptions) {
     batch.keys.push(key);
     schedule();
   };
-  const reshow = (): void => { if (ready()) for (const name of drawn.keys()) markShown(name); };
+  // nothing drawn asks the server nothing: a page may load this module and never count
+  const reshow = (): void => { if (drawn.size > 0 && ready()) for (const name of drawn.keys()) markShown(name); };
 
   function flush(keepalive: boolean): void {
     if (allowed !== true || refused) { drop(); return; }
@@ -177,14 +180,16 @@ export function createUsageCounters(options: UsageCountersOptions) {
     paneUse(name: TelemetryCounter, machineId: string): void {
       if (machineId === LOCAL_MACHINE) this.count(name);
     },
-    /** Count a successful open only on the PC this counter instance sends to; one made before its word is kept (heldOpens). */
-    countOpenWay(way: TelemetryOpenWay, machineId: string): void {
-      if (machineId !== LOCAL_MACHINE) return;
+    /** Counts what is done as the page starts: before the PC's word it is kept (`held`). */
+    countAtStart(name: TelemetryCounter): void {
       tally(() => {
         // no read of its own: the app's (TelemetryNotice, onTelemetryStatus) tells `heard`, with no request added to the PC
-        if (options.on && !refused && allowed === null) { heldOpens.push(way); return; }
-        this.count(`open_by_${way}`);
+        if (options.on && !refused && allowed === null) held.push(name); else this.count(name);
       });
+    },
+    /** Count a successful open only on the PC this counter instance sends to. */
+    countOpenWay(way: TelemetryOpenWay, machineId: string): void {
+      if (machineId === LOCAL_MACHINE) this.countAtStart(`open_by_${way}`);
     },
     flush,
   };
@@ -203,20 +208,32 @@ export const usageCounters: UsageCounters = createUsageCounters({
 
 if (typeof document !== "undefined") {
   onTelemetryStatus(usageCounters.heard);
+  const arrive = (): void => { if (cameFromNext()) usageCounters.countAtStart("to_today"); };
+  arrive();
+  // also where the browser goes back to a page it has kept
+  window.addEventListener("pageshow", arrive);
+  onFeatureUse((name) => tally(() => usageCounters.count(name)));
   // a phone's page is often closed by leaving it: what it used goes as it is hidden; back, what is drawn is told for today
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") usageCounters.flush(true); else usageCounters.reshow(); });
   window.matchMedia?.(SHEET_QUERY).addEventListener?.("change", () => usageCounters.reshow());
   window.addEventListener("pagehide", () => usageCounters.flush(true));
 }
 
+/** The agents whose messages have a counter of their own, by the agent's name. */
+export const AGENT_SEND_COUNTERS: Readonly<Partial<Record<string, TelemetryCounter>>> = { letta: "letta_send", "dsh-tui": "deepseek_send" };
+
+/** False around what is mounted out of sight (a sidebar that is folded away, MachineSidebar.tsx): nothing in it is shown. */
+export const OnScreenContext = createContext(true);
+
 /** `name` is drawn while `drawn`, for a pane of `machineId`: told once a day per width while it stays, only for this PC's own panes */
 export function useShownCount(name: TelemetryShown, drawn: boolean, machineId: string): void {
+  const onScreen = useContext(OnScreenContext);
   useEffect(() => {
-    if (!drawn || machineId !== LOCAL_MACHINE) return undefined;
+    if (!drawn || !onScreen || machineId !== LOCAL_MACHINE) return undefined;
     let undo: (() => void) | undefined;
     tally(() => { undo = usageCounters.draw(name); });
     return () => tally(() => undo?.());
-  }, [name, drawn, machineId]);
+  }, [name, drawn, onScreen, machineId]);
 }
 
 /**

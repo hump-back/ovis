@@ -23,7 +23,7 @@ import { ApiError, routeMissing } from "@ovis/sdk/host";
 import { isBrowserRefusal, pcPanels, type BrowserPanel, type BrowserRefusal } from "../../../../packages/protocol/browser-panel.ts";
 import { host } from "./host.ts";
 
-const OTHER_FAILURES = ["pane_not_found", "machine_not_found", "machine_offline", "owner_only", "read_only"] as const;
+const OTHER_FAILURES = ["pane_not_found", "machine_not_found", "read_only"] as const;
 /**
  * Why a panel is not shown: the server's refusal by its code, `unoffered` for a server without the routes (an
  * older Ovis), `unanswered` for a request that got no answer of these, and `pc_page` for a page a paired PC serves on
@@ -41,7 +41,7 @@ export function panelFailure(error: unknown): PanelFailure {
 /** The page the web panel shows, by its key there (lib/webPanel.ts), as the panel the server keeps for `tabId`. */
 export interface ShownPanel { page: string; machineId: string; panelId: string; tabId: string }
 
-type Requests = Pick<typeof host.browser, "list" | "open" | "display" | "close">;
+type Requests = Pick<typeof host.browser, "list" | "open" | "close">;
 /** what this window asks of a paired PC's own panels: its list, a close, and the control a placed page shows (lib/useBrowserControl.ts) */
 export type PcRequests = Pick<typeof host.browser, "list" | "close" | "controlState" | "input" | "handBack">;
 
@@ -350,11 +350,6 @@ export class BrowserPanelStore {
       this.keeping.set(key, asked);
     }
     return asked;
-  }
-
-  /** Where this window frames the panel's page, as the server says; for a page of an SSH PC it opens the port then. */
-  async display(panelId: string): Promise<string> {
-    return (await this.own.requests.display(panelId)).url;
   }
 
   /**

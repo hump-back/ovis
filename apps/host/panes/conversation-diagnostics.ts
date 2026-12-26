@@ -3,7 +3,7 @@ import { UNAVAILABLE_DIAGNOSTICS, ConversationReadPending, ConversationUnavailab
 
 const REASONS = [
   ...UNAVAILABLE_DIAGNOSTICS, "branch_unreadable", "transcript_missing", "no_session_path",
-  "no_session_id", "no_recognized_transcript", "pane_not_found", "session_not_written", "copilot_resume_unknown",
+  "no_session_id", "no_recognized_transcript", "pane_not_found", "session_not_written",
 ];
 const EXPECTED = new Set(["no_recognized_transcript"]);
 const INTERVAL_MS = 30_000;

@@ -1,10 +1,9 @@
-import { MACHINE_ACTIONS, type MachineState } from "../../../../../packages/protocol/machines.ts";
+import type { MachineState } from "../../../../../packages/protocol/machines.ts";
 import type { PcLink, PcLinks } from "../../../../../packages/protocol/pc-links.ts";
-import { currentLocale, t } from "../i18n.ts";
 
 /**
- * A link as this device reads it. A word a newer PC added (a state, a kind, a failure, a route) reads as not known here
- * instead of dropping that PC's whole answer; so does a link waiting on a person for a reason this device does not know.
+ * A link as this device reads it. A word only another release's PC says (a state, a kind, a route) reads as not known
+ * here instead of dropping that PC's whole answer; so does the state of a link that waits on a person there.
  */
 export type KeptPcLink = Omit<PcLink, "kind" | "state"> & {
   readonly kind: PcLink["kind"] | null;
@@ -25,14 +24,10 @@ function link(x: Record<string, unknown>): KeptPcLink | null {
   const { id, name, server_id, failing_ms } = x;
   if (typeof id !== "string" || typeof name !== "string" || (server_id !== undefined && typeof server_id !== "string") ||
     (failing_ms !== undefined && !(typeof failing_ms === "number" && Number.isFinite(failing_ms) && failing_ms >= 0))) return null;
-  const error_kind = known(x.error_kind, ["refused", "unreachable", "timeout", "unknown-host", "auth"]);
-  const action_required = known(x.action_required, MACHINE_ACTIONS);
   const waits = x.action_required !== undefined && x.action_required !== null;
-  const state = waits && action_required === null ? null : known(x.state, ["connected", "disconnected", "connecting", "reconnecting", "error"]);
-  return { id, name, kind: known(x.kind, ["ssh", "address"]), state,
-    ...(server_id !== undefined && { server_id }), ...(failing_ms !== undefined && { failing_ms }),
-    ...(error_kind !== null && { error_kind }), ...(x.away !== undefined && { away: known(x.away, ["unreachable", "unresponsive"] as const) }),
-    ...(action_required !== null && { action_required }) };
+  const state = waits ? null : known(x.state, ["connected", "disconnected", "connecting", "reconnecting", "error"]);
+  return { id, name, kind: known(x.kind, ["address"]), state,
+    ...(server_id !== undefined && { server_id }), ...(failing_ms !== undefined && { failing_ms }) };
 }
 
 function rows<T>(x: unknown, parse: (row: Record<string, unknown>) => T | null): T[] | null {
@@ -64,31 +59,14 @@ export function pcLinksAnswer(x: unknown): KeptPcLinks | null {
   return links && browsers && devices ? { v: 1, checked_at: x.checked_at, links, browsers, devices } : null;
 }
 
-/** One PC's answer as the map draws it: live, or dimmed with when it was checked, which then makes nothing On. */
-export function pcLinksShown(answer: KeptPcLinks, live: boolean, now: number) {
-  const at = new Date(answer.checked_at);
-  const today = at.toDateString() === new Date(now).toDateString();
-  const when = at.toLocaleString(currentLocale(), { ...(today ? {} : { month: "short", day: "numeric" }), hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-  return { checked_at: answer.checked_at, dimmed: !live, lastChecked: live ? null : t("Last checked {when}", { when }),
-    links: answer.links.map(link => ({ ...link, state: live ? link.state : null, connected: live && link.state === "connected" })),
-    browsers: answer.browsers.map(({ route, ...b }) => ({ ...b, connected: live && b.connected, ...(live && b.connected && route ? { route } : {}),
-      folded: b.last_seen_at !== null && now - Date.parse(b.last_seen_at) > 30 * 86_400_000 })),
-    // a day is no presence: a kept answer's day words a device as a live one's does
-    devices: answer.devices.map(d => ({ account_device_key: d.account_device_key, connected: live && d.connected,
-      ...(live && d.connected && d.route ? { route: d.route } : {}), ...(d.last_used_day === undefined ? {} : { last_used_day: d.last_used_day }) })),
-  };
-}
-
 /** Adds each device's day an answer names to `days`, by pcLinksDeviceKey, keeping the newest. */
-export function keepNewestDays(days: Map<string, string>, devices: readonly { readonly account_device_key: string; readonly last_used_day?: string | undefined }[]): Map<string, string> {
+function keepNewestDays(days: Map<string, string>, devices: readonly { readonly account_device_key: string; readonly last_used_day?: string | undefined }[]): Map<string, string> {
   for (const d of devices) if (d.last_used_day !== undefined && d.last_used_day > (days.get(d.account_device_key) ?? "")) days.set(d.account_device_key, d.last_used_day);
   return days;
 }
 
-/** What the map reads of every On PC's answer (usePcLinks): each PC's, and the account devices any live one has connected. */
+/** What the page reads of every On PC's answer (usePcLinks). */
 export interface PcLinksRead {
-  readonly byPc: ReadonlyMap<string, ReturnType<typeof pcLinksShown>>;
-  readonly connectedDevices: ReadonlySet<string>;
   /** by pcLinksDeviceKey: the newest day any PC's answer, live or kept, says the device was last used */
   readonly deviceDays: ReadonlyMap<string, string>;
 }
@@ -125,23 +103,16 @@ export function prunePcLinks(now: number): void {
 }
 
 /**
- * What every PC's answer, as read now, says (usePcLinks): each PC's as the map draws it, the account devices a live one
- * has connected (this device always), the newest day any answer names for each device, and the PCs a live one reaches
- * over a link that is up. A kept answer is drawn dimmed and dates a device; it makes nothing on and reaches nothing.
+ * What every PC's answer, as read now, says (usePcLinks): the newest day any answer names for each device, and the PCs a
+ * live one reaches over a link that is up. A kept answer dates a device; it reaches nothing.
  */
-export function pcLinksRead(answers: Iterable<{ readonly id: string; readonly answer: KeptPcLinks; readonly live: boolean }>, selfDeviceKey: string | null, now: number) {
-  const byPc = new Map<string, ReturnType<typeof pcLinksShown>>();
-  const connectedDevices = new Set<string>(selfDeviceKey ? [selfDeviceKey] : []);
+export function pcLinksRead(answers: Iterable<{ readonly id: string; readonly answer: KeptPcLinks; readonly live: boolean }>) {
   const deviceDays = new Map<string, string>();
   const reached = new Set<string>();
   for (const { id, answer, live } of answers) {
-    byPc.set(id, pcLinksShown(answer, live, now));
     keepNewestDays(deviceDays, answer.devices);
     if (!live) continue;
-    for (const d of answer.devices) if (d.connected) connectedDevices.add(d.account_device_key);
-    // a browser of that PC that is a device of the account is that device, on while that PC has it connected
-    for (const b of answer.browsers) if (b.connected && b.account_device_key !== undefined) connectedDevices.add(b.account_device_key);
     for (const link of answer.links) if (link.state === "connected" && link.server_id !== undefined && link.server_id !== id) reached.add(link.server_id);
   }
-  return { read: { byPc, connectedDevices, deviceDays } satisfies PcLinksRead, reached };
+  return { read: { deviceDays } satisfies PcLinksRead, reached };
 }

@@ -2,14 +2,15 @@ import { closeSync, fstatSync, readSync } from "node:fs";
 import { join } from "node:path";
 import type { ConversationTurn } from "../../../../packages/protocol/protocol.ts";
 import { openBound } from "../common/conversation-shared.ts";
-import type { codexColumns } from "./codex-display-screen.ts";
+import type { Columns } from "./codex-display-screen.ts";
 import { CODEX_TURN_FOOTER, completedRowsMatch } from "./codex-screen-match.ts";
 import { lastLine, MODEL_ROW } from "./codex-steering.ts";
 import { record, UUID } from "./codex-transcript-parser.ts";
 import { codexOwnScreenOpen } from "../../dialogs/codex.ts";
 import { SOLID_RULE_RE } from "../../dialogs/shared.ts";
 
-export type CodexStatus = { focus: "single"; main: string } | { focus: "main" | "side"; main: string; side: string };
+/** `main` is null for a side chat that has the whole screen: the thread it was opened from is its rollout's to say. */
+export type CodexStatus = { focus: "single"; main: string } | { focus: "main" | "side"; main: string; side: string } | { focus: "side"; main: null; side: string };
 
 /** Codex right-aligns the /goal state and any warnings beside the shortcuts. */
 const GOAL_TIME = /(?:\d+[sm]|\d+h(?: \d+m)?|\d+d \d+h \d+m)/.source;
@@ -23,13 +24,22 @@ const GOAL_STATE = [
   /∞ Persistent(?: \((?:\d+h )?(?:\d+m )?\d+s\))?|∞ Sleeping/.source,
 ].join("|");
 const GOAL_WARNING = /⚠ (?:1 warning|(?:[2-9]|[1-9]\d+) warnings) · f2 to view/.source;
-const SHORTCUTS = new RegExp(
-  /^← for agents(?: · (?:\? for shortcuts|esc to interrupt))?(?: · \^\/ for side)?/.source +
+export const SHORTCUTS = new RegExp(
+  /^← for agents(?: · (?:\? for shortcuts|esc to interrupt))?(?: · (?:\^|ctrl\+)\/ for side)?/.source +
   `(?:\\s+⚠ .*|\\s{2,}(?:${GOAL_STATE})(?: · ${GOAL_WARNING})?)?$`,
 );
 const TOKEN = /^ov#[0-9a-f]{20}$/;
 const POSSIBLE = /ov#|[0-9a-f]{8}-[0-9a-f]{4}-/i;
 const WARNING = /^ {3,}⚠ (?:1 warning|(?:[2-9]|[1-9]\d+) warnings) · f2 to view$/;
+
+/** Codex ends a status line that needs more rows than it has with "…", at times inside the thread ID. The first two
+ * groups of an ID are only the time it was made, so a usable start reaches through the third, which adds random bits. */
+const CUT_ID_LENGTH = 18;
+export function cutThreadId(item: string): string | null {
+  const start = /^(.*?) ?…$/.exec(item)?.[1]?.toLowerCase();
+  return start !== undefined && start.length >= CUT_ID_LENGTH && UUID.test(start + "00000000-0000-0000-0000-000000000000".slice(start.length))
+    ? start : null;
+}
 
 /** Codex reserves the last column. A new row must continue an ID or carry
  * status items, and its first word must not have fit on the preceding row. */
@@ -57,7 +67,9 @@ function statusItem(screen: string, shortcuts: boolean, split: boolean, cols?: n
   if (!POSSIBLE.test(tail.join("").replaceAll(" ", ""))) return undefined;
   const editor = rows[composer]!;
   const draft = !/^[›»] Ask Codex to do anything$/.test(editor) && !(split && /^[›»]$/.test(editor));
-  if (!split && rows.slice(composer).some(row => /│|Side from main thread|Ask a follow-up question|\^\/ for side/.test(row))) return null;
+  // a side chat open behind the main one is named by the hints alone (`^/ for side`), which are read below
+  if (!split && rows.slice(composer).some((row, at, under) => /│|Side from main thread|Ask a follow-up question/.test(row)
+    || at < under.length - 1 && /\/ for side/.test(row))) return null;
   const separator = tail.shift();
   if (separator !== "" && (!separator || !SOLID_RULE_RE.test(separator) || rows[composer - 1] !== separator)) return null;
   if (draft) {
@@ -73,11 +85,16 @@ function statusItem(screen: string, shortcuts: boolean, split: boolean, cols?: n
   if (possible.length !== 1) return null;
   const item = possible[0]!;
   if (draft && (!MODEL_ROW.test(items[0] + " ·") || items[1] !== item || !UUID.test(item))) return null;
+  if (item === items.at(-1) && cutThreadId(item)) return item;
   return UUID.test(item) ? item.toLowerCase() : TOKEN.test(item) ? item : null;
 }
 
 /** Undefined leaves ordinary screen matching available. A contradictory status must veto it. */
-export function codexDisplayStatus(screen: string, columns: ReturnType<typeof codexColumns>, cols?: number): CodexStatus | null | undefined {
+export function codexDisplayStatus(screen: string, columns: Columns | null, cols?: number): CodexStatus | null | undefined {
+  if (columns?.main === null) {
+    const side = statusItem(columns.side, false, true);
+    return side == null ? side : { focus: "side", main: null, side };
+  }
   const main = statusItem(columns?.main ?? screen, columns?.focus !== "side", !!columns, cols);
   if (!columns) return main == null ? main : { focus: "single", main };
   const side = statusItem(columns.side, false, true);
@@ -86,8 +103,13 @@ export function codexDisplayStatus(screen: string, columns: ReturnType<typeof co
   return { focus: columns.focus, main, side };
 }
 
+/** Null, or an error, when the file is there but tells nothing: it may name another provider. */
 function statusSettings(home: string) {
-  const fd = openBound(join(home, "config.toml"));
+  let fd: number;
+  try { fd = openBound(join(home, "config.toml")); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
+  }
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.size > 256 * 1024) return null;
@@ -110,10 +132,14 @@ export function statusConfigured(home: string, args: readonly string[], status: 
     if (!/^\s*tui\.status_line\s*=/.test(option) || override !== undefined) return false;
     override = record(record(Bun.TOML.parse(option)).tui).status_line;
   }
-  const tui = override === undefined ? statusSettings(home) : { status_line: override };
-  if (!tui) return false;
-  if (TOKEN.test(status.main)) return record(tui.status_line_provider).tool === "ovis_statusline";
-  return !tui.status_line_provider && Array.isArray(tui.status_line) && tui.status_line.includes("thread-id");
+  const file = statusSettings(home);
+  if (!file) return false;
+  // Codex merges its overrides key by key: the file's provider still writes the line
+  const tui = override === undefined ? file : { ...file, status_line: override };
+  if (TOKEN.test(status.main === null ? status.side : status.main)) return record(tui.status_line_provider).tool === "ovis_statusline";
+  // Codex 0.171 added the setting; /statusline saves its own line as "default" and an MCP server's as a table.
+  const builtin = tui.status_line_provider === undefined || tui.status_line_provider === "default";
+  return builtin && Array.isArray(tui.status_line) && tui.status_line.includes("thread-id");
 }
 
 /** Only a complete, plain question and answer can contradict a settled page by text.

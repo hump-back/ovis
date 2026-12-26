@@ -1,9 +1,10 @@
-import { Bot, Lock, MessageSquare, MessagesSquare, MousePointer2, Server, Tags } from "lucide-react";
+import { Bot, Lock, MessageSquare, MessagesSquare, MousePointer2, Tags } from "lucide-react";
 
 import { useSettings } from "../lib/settings.ts";
 import { useT } from "../lib/i18n.ts";
 import { SettingsBare, SettingsGroup, SettingsRow, Toggle } from "./SettingsControls.tsx";
 import { AgentGroupNames } from "./AgentGroupNames.tsx";
+import { CollieFace } from "./CollieFace.tsx";
 
 export function ExperimentalPage() {
   const { settings, update } = useSettings();
@@ -19,6 +20,9 @@ export function ExperimentalPage() {
       <SettingsRow label={t("Lock pinned agents")} icon={Lock} description={t("Adds Lock agent to a pinned agent's menu. Ovis then offers no way to close a locked agent's pane, tab or workspace, on any device; herdr itself or a script can still close it.")} reset={["agentLocks"]}>
         <Toggle label={t("Lock pinned agents")} checked={settings.agentLocks} onChange={(agentLocks) => update({ agentLocks })} />
       </SettingsRow>
+      <SettingsRow label={t("Collie")} mark={<CollieFace decorative />} description={t("On this device, adds Call the Collie to a project's menu: one agent of the project that hands the work to other agents and asks you only what you must decide. Its tab stands first and opens in Chat.")} reset={["collie"]}>
+        <Toggle label={t("Collie")} checked={settings.collie} onChange={(collie) => update({ collie })} />
+      </SettingsRow>
         <SettingsRow label={t("Codex panes: let Codex select and scroll")} icon={MousePointer2} reset={["codexDrag"]} description={t("On this device, a drag in a Codex pane goes to Codex, which selects through its whole history and scrolls while the drag is held past the edge. On herdr's TUI, Codex's own copy does not reach this device's clipboard; Shift+drag (Option+drag on a Mac) still selects and copies in Ovis.")}>
           <Toggle label={t("Codex panes: let Codex select and scroll")} checked={settings.codexDrag} onChange={(codexDrag) => update({ codexDrag })} />
         </SettingsRow>
@@ -33,11 +37,6 @@ export function ExperimentalPage() {
       </SettingsRow>
       <SettingsRow label={t("OMP on macOS herdr-core: chat from the session it holds open")} icon={MessageSquare} description={t("On a Mac running herdr-core, the Herdr app's core, an OMP pane's chat is read from the session file its omp has open, so omp -c and resumed sessions show their chat. When off, such a pane shows the terminal instead.")} reset={["ompHeldFiles"]}>
         <Toggle label={t("OMP on macOS herdr-core: chat from the session it holds open")} checked={settings.ompHeldFiles} onChange={(ompHeldFiles) => update({ ompHeldFiles })} />
-      </SettingsRow>
-    </SettingsGroup>
-    <SettingsGroup title={t("PCs")} section="experimental-pcs" heading>
-      <SettingsRow label={t("Start a replaced server again")} icon={Server} description={t("When Ovis is installed on another PC over SSH in place of one started by hand, and that install fails or is cancelled, the old one is started again as it was. When off, it stays stopped.")} reset={["restoreReplacedServer"]}>
-        <Toggle label={t("Start a replaced server again")} checked={settings.restoreReplacedServer} onChange={(restoreReplacedServer) => update({ restoreReplacedServer })} />
       </SettingsRow>
     </SettingsGroup>
     </SettingsBare.Provider>

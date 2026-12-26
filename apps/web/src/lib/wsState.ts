@@ -17,10 +17,18 @@ import type { SubmitResult } from "./ws.ts";
  * each probe that ends in a drop doubles the next one's deadline up to PROBE_TIMEOUT_MAX_MS, so a
  * slow link (a relayed tailnet, a remote PC) is not dropped over and over. A deadline that fires
  * PROBE_OVERDUE_MS late was frozen with the page, not waiting: the probe starts over.
+ *
+ * A page that comes back from a freeze (a locked phone: its timers stood still FROZEN_MIN_MS or longer, and most of the
+ * time it was hidden) likely holds a dead socket, and a person waits for it: each of the two pings gets only
+ * WAKE_PROBE_RTTS of the link's round trips, at least WAKE_PROBE_MIN_MS, as a relay's carrier does (relay/transport.ts).
+ * A hidden tab whose timers run, once a minute at worst, is asked as at any other time.
  */
 export const PROBE_TIMEOUT_MS = 3_000;
 export const PROBE_TIMEOUT_MAX_MS = 12_000;
 export const PROBE_OVERDUE_MS = 2_000;
+const WAKE_PROBE_MIN_MS = 1_000;
+const WAKE_PROBE_RTTS = 4;
+const FROZEN_MIN_MS = 15_000;
 export const IDLE_PROBE_MS = 20_000;
 export const IDLE_CHECK_MS = 5_000;
 
@@ -48,6 +56,7 @@ export class SocketState {
   readonly disconnectHandlers = new Set<() => void>();
   readonly carrierHandlers = new Set<(notice: CarrierNotice) => void>();
   readonly carrierLostHandlers = new Set<() => void>();
+  readonly readinessHandlers = new Set<() => void>();
   readonly beforeReplayHandlers = new Set<() => void>();
   readonly resizeSentHandlers = new Set<(paneId: string, cols: number, rows: number) => void>();
   featuresKnown = false;
@@ -63,6 +72,9 @@ export class SocketState {
   readonly zstdStreams = new Map<string, { stream: string; offset: number; next?: (base64: string, bytes: number) => Uint8Array; retired?: true }>();
   readonly inputReady = new Set<string>();
   readonly leaseChanges = new Map<string, number>();
+  /** per pane, how often this page let its terminal go or lost it, to someone else or to its end: a message that waits for the terminal does not outlive one */
+  readonly inputLosses = new Map<string, number>();
+  private inputWaiters = Promise.withResolvers<void>();
   roleChanges = 0;
   readonly attached = new Map<string, AttachState>();
   readonly announcements = new WeakSet<ServerMessage>();
@@ -119,6 +131,10 @@ export class SocketState {
    */
   probePaused = false;
   readonly probeIds = new Set<number>();
+  /** monotonic timestamp (performance.now) when each ping id left, for smoothed RTT estimation */
+  readonly pingSentAt = new Map<number, number>();
+  /** smoothed round-trip time in milliseconds (EWMA 7/8 + 1/8) from ping/pong samples */
+  srttMs: number | undefined = undefined;
   probeDone: Promise<void> = Promise.resolve();
   markProbeDone: () => void = () => {};
   /** the key clock's tick when this connection's link was last confirmed up; null while it is not (see markTyped) */
@@ -140,10 +156,18 @@ export class SocketState {
   mode: ClientRole = "interact";
   /** the role the PC last had from this connection, sent or acknowledged: a resume sends the role only when it differs */
   hostMode: ClientRole | null = null;
+  /** the pane frames send() kept while the stream read CLOSING (its relay carrier down), for the PC if that stream resumes */
+  readonly unsent: ClientMessage[] = [];
   presence: boolean | null = null;
   stopped = false;
   stoppedHidden = false;
   pageHidden = false;
+  /** when the page was hidden, when its timers last ran, and the longest they stood still since */
+  private hiddenAt = 0;
+  private ranAt = 0;
+  private stoodStill = 0;
+  /** the page was frozen under this socket, and no probe was answered since */
+  thawed = false;
   left = false;
   shownAt = 0;
   features = new Set<ServerFeature>();
@@ -163,6 +187,76 @@ export class SocketState {
   missedSnapshot: number | null = null;
   checkingSnapshot = false;
   probeRefusalRecorded = false;
+
+  noteHidden(): void {
+    if (this.pageHidden) return;
+    this.pageHidden = true;
+    this.hiddenAt = Date.now();
+    this.watchFreeze();
+  }
+
+  /** From now on a gap between two noteRunning() is a freeze of the page: one before a socket opened was not under it. */
+  watchFreeze(): void {
+    this.ranAt = Date.now();
+    this.stoodStill = 0;
+  }
+
+  /** Settles at the next change of what a message waiting for a pane's terminal goes by (wsSubmit.ts, untilInput). */
+  get inputChange(): Promise<void> { return this.inputWaiters.promise; }
+
+  noteInputChange(): void {
+    const { resolve } = this.inputWaiters;
+    this.inputWaiters = Promise.withResolvers<void>();
+    resolve();
+  }
+
+  /** The counts behind HerdrSocket.inputLease. */
+  inputLease(paneId: string): string {
+    return `${this.connectionEpoch}:${this.roleChanges}:${this.leaseChanges.get(paneId) ?? 0}`;
+  }
+
+  changeLease(paneId: string): void {
+    this.leaseChanges.set(paneId, (this.leaseChanges.get(paneId) ?? 0) + 1);
+    this.noteInputChange();
+  }
+
+  /** A page that only watches lets every terminal go, also when it takes them back. */
+  changeRole(mode: ClientRole): void {
+    this.mode = mode;
+    this.roleChanges += 1;
+    if (mode === "observe") for (const paneId of this.attached.keys()) this.loseInput(paneId);
+    this.noteInputChange();
+  }
+
+  loseInput(paneId: string): void {
+    this.inputLosses.set(paneId, (this.inputLosses.get(paneId) ?? 0) + 1);
+    this.noteInputChange();
+  }
+
+  noteRunning(): void {
+    const now = Date.now();
+    this.stoodStill = Math.max(this.stoodStill, now - this.ranAt);
+    this.ranAt = now;
+  }
+
+  /** `mayBeDead`: an open connection that nothing else asks as the page comes back. */
+  noteShown(mayBeDead: boolean): void {
+    if (!this.pageHidden) return;
+    this.noteRunning();
+    this.pageHidden = false;
+    this.shownAt = Date.now();
+    if (mayBeDead && this.stoodStill >= FROZEN_MIN_MS && this.stoodStill * 2 >= this.shownAt - this.hiddenAt) this.thawed = true;
+  }
+
+  noteProbeDrop(): void {
+    // a socket lost to a freeze says nothing of how slow the link is
+    if (!this.thawed) this.probeDrops += 1;
+  }
+
+  probeDeadline(): number {
+    if (this.thawed) return Math.min(PROBE_TIMEOUT_MS, Math.max(WAKE_PROBE_MIN_MS, WAKE_PROBE_RTTS * (this.srttMs ?? 0)));
+    return Math.min(PROBE_TIMEOUT_MAX_MS, PROBE_TIMEOUT_MS * 2 ** this.probeDrops);
+  }
 }
 
 /** What those parts ask of the socket itself: its live getters and the methods that stay on the class (spies bind there). */
@@ -171,8 +265,9 @@ export interface SocketPorts {
   connected(): boolean;
   probing(): boolean;
   rawSend(message: ClientMessage): void;
+  /** a frame that sets what the PC holds for a pane, never input: kept for a resume while the relay carrier is down (HerdrSocket.send) */
+  send(message: ClientMessage): boolean;
   emit(message: ServerMessage): void;
-  changeLease(paneId: string): void;
   inputLease(paneId: string): string;
   accountOpensAll(): boolean;
   endProbe(answered?: boolean): void;

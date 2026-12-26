@@ -4,11 +4,11 @@
  */
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { blockMade } from "../../account/legacy-state.ts";
+import type { AccountRow } from "../../account/account-devices.ts";
 import type { RevokeAllIntent } from "../../account/revoke-all-intent.ts";
 import { isIsoTime } from "../../../../packages/crypto/account-records.ts";
 import type { DeviceKind } from "../../../../packages/protocol/access.ts";
-import { type AccountPairingState, type AccountPairingTurnedAway, type DeviceRole, STREAM_COOKIE_PREFIX } from "../../../../packages/protocol/protocol.ts";
+import { type AccountPairingState, type AccountPairingTurnedAway, type DeviceRemovedEvent, type DeviceRole, STREAM_COOKIE_PREFIX } from "../../../../packages/protocol/protocol.ts";
 import type { MuxClock } from "../../../../packages/mux/relay-mux-engine.ts";
 import { COOKIE_MAX_AGE_SECONDS, parseCookies } from "./auth.ts";
 import { type AccountTombstone, type BeforeMove, type JoinedBy, parseTombstones, type StoredDevice } from "./device-registry.ts";
@@ -24,32 +24,29 @@ export const MONOTONIC: MuxClock = {
   },
 };
 
-/** What a key confirm proves to the admission guard: that code's reserved key, confirmed on this PC's screen or by ovis recover. */
-export interface ConfirmProof { readonly codeId: string; readonly key: string; readonly source: "screen" | "recover"; readonly recoveredOver?: readonly string[] }
-/**
- * Why a key is kept out of a join: this PC cannot trust its account state (`closed`); a row of the key here has a pairing
- * time it cannot trust (`untrusted`); it was revoked here (`revoked`, never for a pairing on this PC); or the account
- * holds the key back (`account_hold`, server/relay/join-verdict.ts).
- */
 export type KeptOut = "closed" | "untrusted" | "account_hold" | "revoked";
 export type KeyRemovedCause = "revoke" | "remove" | "block" | "revoke_all";
 
 /** The marks of a member something other than the device itself vouched for: every other mark is its own word. */
 export const VOUCHED: ReadonlySet<unknown> = new Set<JoinedBy>(["code", "service"]);
 
-/**
- * The three ways relay pairing failures are counted (docs/relay.md, "Who gets in"): codes
- * and comparisons for this PC alone, comparisons asking to join the account, and another PC of the
- * account vouched for, so a flood of one kind cannot pause the others.
- */
-export type PairingPath = "code" | "account" | "vouched";
-/** The relay's paths, and codes typed on the LAN HTTPS listener (server/lan-https.ts), counted apart so LAN guessing cannot pause relay pairing. */
+/** Relay pairing failures are counted per path; LAN HTTPS codes are counted apart so LAN guessing cannot pause relay pairing. */
+export type PairingPath = "code";
 export type PairingFailurePath = PairingPath | "lan";
 
 interface UnconfirmedFirstPair {
   device: StoredDevice;
   expires: number;
   origin: readonly string[];
+}
+
+export interface UnsavedRemoval {
+  readonly gone: readonly StoredDevice[];
+  /** the rows of `gone`, and the account rows that went with them */
+  readonly ids: readonly string[];
+  readonly by: DeviceRemovedEvent["by"];
+  /** the account rows among `ids` that were in the list: gone from the account's own file, and shown until this lands */
+  readonly joined: readonly AccountRow[];
 }
 
 /** The DeviceStore's mutable state, one object the store owns and hands to its collaborators (device-revocations.ts). */
@@ -65,6 +62,8 @@ export interface DeviceStoreState {
   readonly failedDenies: Set<string>;
   /** Rows, keyed or not (cookie rows), whose removal was not written this run: out until their own removal lands (P8). */
   readonly failedRows: Set<string>;
+  /** Removals devices.json did not take, their rows out of `devices` already: over with the next list that lands, which holds none of them. */
+  readonly unsavedRemovals: UnsavedRemoval[];
   /** A deny that could not reach the disk (P8 step 1): only this PC itself gets in until one is written. */
   denyProblem: string | null;
   /** A restored file is not part of this process's view until the next open. */
@@ -94,7 +93,7 @@ export interface DeviceStoreState {
  * `expires`: the wall-clock end of its ten minutes, which its `expires_at` shows; `deadline`: the same end on the
  * store's clock, which only moves forward; `over`: set the first time either says its ten minutes are over (codeOver)
  */
-export interface PendingCode { code: string; id: string; expires: number; deadline: number; over?: true; attempts: number; lanAttempts?: number; remote: boolean; startedBy: string | null; approvedIn?: string; memberRequired: boolean; ownPc?: boolean; open?: boolean; noAccountOnly?: boolean; atPc?: true; holders: Set<string>; waiting?: WaitingRows; named?: { readonly account: string }; issuedUnder?: string; reserved?: Map<string, { readonly key: string; readonly how: "code" | "qr" }>; cancelExpiry?: (() => void) | undefined }
+export interface PendingCode { code: string; id: string; expires: number; deadline: number; over?: true; attempts: number; lanAttempts?: number; remote: boolean; startedBy: string | null; approvedIn?: string; memberRequired: boolean; ownPc?: boolean; open?: boolean; noAccountOnly?: boolean; atPc?: true; holders: Set<string>; waiting?: WaitingRows; named?: { readonly account: string }; issuedUnder?: string; cancelExpiry?: (() => void) | undefined }
 
 /**
  * A browser's stream keys (shared/protocol.ts, "Browser stream keys"): HttpOnly cookies named
@@ -141,7 +140,7 @@ export interface DeviceMatch {
   role: DeviceRole;
   /**
    * Set by the relay session on one request, never kept: the row waited to link when that request began
-   * (server/relay/session.ts), so the request is one of its two calls.
+   * (apps/host/relay/session.ts), so the request is one of its two calls.
    */
   provisional?: true;
 }
@@ -167,8 +166,7 @@ export function readTombstones(path: string): AccountTombstone[] | null {
   try { parsed = JSON.parse(readFileSync(path, "utf8")); } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : null;
   }
-  // a tombstone blocks alone made ("Not me") keeps nobody out any more: it is read as gone
-  return parseTombstones(parsed)?.filter((tombstone) => !blockMade(tombstone.records)) ?? null;
+  return parseTombstones(parsed);
 }
 
 /**
@@ -176,8 +174,6 @@ export function readTombstones(path: string): AccountTombstone[] | null {
  * devices.json, and shown to its own relay session alone (DeviceStore.sessionRow).
  */
 export interface ProvisionalRow {
-  /** a screen or recover confirm of its key (T72): its link admits it with that origin */
-  readonly confirmed?: { readonly proof: ConfirmProof; readonly how: "code" | "qr" };
   readonly id: string;
   readonly label: string;
   readonly kind?: DeviceKind;

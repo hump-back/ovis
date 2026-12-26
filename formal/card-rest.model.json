@@ -1,0 +1,30 @@
+{
+  "target": "apps/host/panes/card-waits.ts",
+  "slow": true,
+  "mutants": [
+    {
+      "name": "an-answered-card-ends-the-wait-at-the-rest-told-over-it",
+      "before": "if (!wait.rests || wait.worked || !isAgentAtRest(wait.status)) return this.end(paneId);",
+      "after": "return this.end(paneId);",
+      "breaks": "endsOnlyWithTheTurn"
+    },
+    {
+      "name": "the-rest-between-two-questions-is-told",
+      "before": "this.end(paneId, wait.rests || undefined)",
+      "after": "this.end(paneId)",
+      "breaks": "endsOnlyWithTheTurn"
+    },
+    {
+      "name": "work-before-the-second-question-counts-after-it",
+      "before": "      wait.worked = false;\n",
+      "after": "",
+      "breaks": "endsOnlyWithTheTurn"
+    },
+    {
+      "name": "an-agent-that-stays-at-rest-waits-for-ever",
+      "before": "began - wait.gone >= RESUME_MS",
+      "after": "wait.worked",
+      "breaks": "aTurnThatIsOverEndsTheTask"
+    }
+  ]
+}

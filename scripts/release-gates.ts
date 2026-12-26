@@ -11,7 +11,7 @@ type Half = { path: string; contains: string };
 export type Gate = { id: string; what: string; when: Half; requires: Half[]; pending?: { issue: number; until: string }; applies?: ArtifactKind[] };
 export const PENDING_GATE_MAX_DAYS = 30;
 
-export const ARTIFACT_KINDS = ["relay", "site", "host", "bridge", "desktop", "mobile"] as const;
+export const ARTIFACT_KINDS = ["relay", "site", "host", "mobile"] as const;
 export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
 const kindList = (value: unknown): value is ArtifactKind[] =>
   Array.isArray(value) && value.length > 0 && value.every((kind) => (ARTIFACT_KINDS as readonly unknown[]).includes(kind)) && new Set(value).size === value.length;

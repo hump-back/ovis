@@ -79,6 +79,9 @@ describe("owner decision #13: a device removed on the PC stays out over Tailscal
     // a different node of the owner gets in as today, but is no own window: it neither reads nor answers the card
     expect(await pc.auth(over("100.64.0.10"))).toMatchObject({ authenticated: true, via: "tailscale" });
     expect((await pc.nodes(over("100.64.0.10"))).status).toBe(403);
+    // the new screens tell of it in the same window alone
+    const told = async (headers: Record<string, string> = {}) => ((await (await fetch(`${pc.base}/v1/notices`, { headers })).json()) as { waits?: unknown }).waits;
+    expect([await told(), await told(over("100.64.0.10"))]).toEqual([{ id: "nPhone1CNTRL", name: "pixel" }, undefined]);
     const fromTablet = await pc.post("/api/devices/tailnet-nodes/answer", { id: "nPhone1CNTRL", decision: "allow" }, over("100.64.0.10"));
     expect([fromTablet.status, ((await fromTablet.json()) as { error: { code: string } }).error.code]).toEqual([403, "local_required"]);
     expect(await pc.auth(over("100.64.0.9"))).toMatchObject({ authenticated: false, reason: "tailnet_blocked" });

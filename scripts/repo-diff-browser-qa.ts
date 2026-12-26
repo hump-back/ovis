@@ -722,6 +722,7 @@ try {
     const answer = await api(request, url);
     if (answer) return answer;
     if (url.pathname === "/favicon.ico") return new Response(null, { status: 204 });
+    if (url.pathname === "/api/telemetry") return Response.json({ enabled: false });
     return new Response(Bun.file(join(output, url.pathname === "/" ? "index.html" : url.pathname.slice(1))), { headers: { "content-security-policy": policy } });
   } });
   const origin = `http://127.0.0.1:${server.port}`;
@@ -774,9 +775,12 @@ try {
     assert.equal(await page.locator(".repo-changes-root").textContent(), repos.main, `${label}: the repository root`);
     await shot(page, `list-${width}-${theme}`);
 
-    // Warm the shared diff component and worker pool outside both timing windows.
-    await openChange(page, "src/small.txt");
+    // Warm the shared diff component and worker pool outside both timing windows; wait for highlighted
+    // tokens so the WASM workers finish initializing before the big-diff scroll loads the renderer CPU.
+    await openChange(page, "src/money.ts");
     await waitRows(page);
+    await page.locator(".repo-diff[data-colored]").waitFor();
+    await page.waitForFunction(() => (document.querySelector(".repo-diff diffs-container")?.shadowRoot?.querySelectorAll("[data-line] span[style*='--herdr-code-token']").length ?? 0) > 0);
     await closeDiff(page);
 
     const before = await page.evaluate(() => ({ length: history.length, index: navigation.currentEntry?.index, hasForward: navigation.canGoForward }));
@@ -1377,7 +1381,11 @@ try {
       return await body.exists() ? new Response(body) : new Response("not found", { status: 404 });
     } });
     const context = await appContext(browser, { viewport: { width: 1440, height: 900 } });
-    await context.addInitScript(() => localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", theme: "dark" })));
+    await context.addInitScript(() => {
+      localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", theme: "dark" }));
+      // Files over the app: it is what lists the changes and draws their diffs here
+      localStorage.setItem("ovis:file-open", JSON.stringify("popup"));
+    });
     const page = await context.newPage();
     page.setDefaultTimeout(20_000);
     const missing: string[] = [];

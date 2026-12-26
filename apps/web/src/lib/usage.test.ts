@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
+import { memoryStorage, withGlobals } from "./test-helpers.ts";
 import type { ProviderUsage, UsageWindow } from "../../../../packages/protocol/protocol.ts";
-import { agedReport, canSignInAgain, composerUsage, creditsText, formatPercent, formatResetIn, glanceWindow, goneBy, groupUsageByProvider, heldReport, isCurrent, isSignIn, mergeDuplicateUsage, meterPercent, meterText, moveInOrder, orderProviders, planForPane, providerForAgent, recordedBy, recordedNote, rememberReadings, sharedReport, statusWindows, tightestWindow, usageName, visibleUsageAccounts, windowLabel, type DeviceTime, type HeldReport } from "./usage.ts";
+import { agedReport, canSignInAgain, composerUsage, creditsText, formatPercent, formatResetIn, glanceWindow, goneBy, groupUsageByProvider, heldReport, isCurrent, isSignIn, mergeDuplicateUsage, meterPercent, meterText, moveInOrder, orderProviders, planForPane, providerForAgent, recordedBy, recordedNote, rememberReadings, sharedReport, splitUsageWindows, statusWindows, tightestWindow, usageName, visibleUsageAccounts, windowLabel, windowSeverity, type DeviceTime, type HeldReport } from "./usage.ts";
 
 const NOW = Date.parse("2026-09-29T12:00:00Z");
 const window = (used_percent: number, kind: UsageWindow["kind"] = "week", scope: string | null = null): UsageWindow => ({ kind, scope, used_percent, resets_at: null, starts_at: null });
@@ -14,8 +15,6 @@ describe("usage meters", () => {
     expect(creditsText({ kind: "spend", currency: "JPY", used: 830, limit: null, used_percent: null })).toBe("¥830 spent");
     expect(creditsText({ kind: "spend", currency: "USD", used: null, limit: null, used_percent: null })).toBe("Unlimited");
     expect(creditsText({ kind: "balance", balance: 1231.84, unlimited: false })).toBe("1,232 credits");
-    expect(creditsText({ kind: "balance", balance: 4.5, unlimited: false, currency: "USD" })).toBe("$4.50");
-    expect(creditsText({ kind: "balance", balance: -0.32, unlimited: false, currency: "USD" })).toBe("-$0.32");
     expect(creditsText({ kind: "balance", balance: null, unlimited: false })).toBe("Available");
     expect(creditsText({ kind: "balance", balance: null, unlimited: true })).toBe("Unlimited");
   });
@@ -30,9 +29,38 @@ describe("usage meters", () => {
     expect(providerForAgent("opencode")).toBe("opencode");
   });
 
+  it("meters the account the pane's Claude is signed in as, never another one", () => {
+    const accounts = [provider("claude", [window(10)], "a@x"), provider("claude", [window(84)], "b@x"), provider("codex", [window(20)], "c@x")];
+    expect(composerUsage(accounts, "claude", [], [], undefined, "manual", "session", NOW, "claude:b@x")?.account).toBe("b@x");
+    expect(composerUsage(accounts, "claude", [], ["claude:b@x"], undefined, "manual", "session", NOW, "claude:b@x")).toBeUndefined();
+    expect(composerUsage(accounts, "claude", [], [], undefined, "manual", "session", NOW, "claude:gone")).toBeUndefined();
+    // the one account listed stays, also when it is listed under a key the pane does not name (CLIProxy, another PC)
+    expect(composerUsage([accounts[0]!, accounts[2]!], "claude", [], [], undefined, "manual", "session", NOW, "claude:gone")?.account).toBe("a@x");
+    expect(composerUsage([accounts[0]!], "claude", [], ["claude:a@x"], undefined, "manual", "session", NOW, "claude:gone")).toBeUndefined();
+    // two Claude accounts and none named: none is guessed; one account, or another provider, still is
+    expect(composerUsage(accounts, "claude", [], [])).toBeUndefined();
+    expect(composerUsage([accounts[0]!, accounts[2]!], "claude", [], [])?.account).toBe("a@x");
+    expect(composerUsage(accounts, "codex", [], [])?.account).toBe("c@x");
+  });
+
+  it("guesses no Claude account while a second one is only hidden, and finds a key All PCs merged away", () => {
+    const two = [provider("claude", [window(10)], "a@x"), provider("claude", [window(84)], "b@x")];
+    expect(composerUsage(two, "claude", [], ["claude:b@x"])).toBeUndefined();
+    const merged = [{ ...two[0]!, sourceKeys: ["claude:a@x", "claude:uuid-remote"] }, two[1]!];
+    expect(composerUsage(merged, "claude", [], [], undefined, "manual", "session", NOW, "claude:uuid-remote")?.account).toBe("a@x");
+  });
+
+  it("finds a merged entry by the key of the source it took the key from", () => {
+    const local = { ...provider("claude", [window(10)], "a@x"), same_account: "tag" };
+    const hub = { ...provider("claude", [window(30)], "a@x"), key: "claude:hub-a", same_account: "tag" };
+    const other = provider("claude", [window(84)], "b@x");
+    expect(composerUsage([local, hub, other], "claude", [], [], undefined, "manual", "session", NOW, "claude:hub-a")?.account).toBe("a@x");
+    expect(composerUsage([local, hub, other], "claude", [], [], undefined, "manual", "session", NOW, "claude:b@x")?.account).toBe("b@x");
+  });
+
   it("looks up a pi-family pane's plan by the provider its conversation runs at", () => {
     const accounts = [provider("claude", [window(40)], "c@x"), provider("codex", [window(20)], "a@x"), provider("codex", [window(80)], "b@x")];
-    for (const agent of ["gjc", "omp", "omo", "pi"]) {
+    for (const agent of ["omp", "omo", "pi"]) {
       expect(planForPane(agent, "anthropic-subscription")).toBe("claude");
       expect(planForPane(agent, "openai-codex")).toBe("codex");
       expect(composerUsage(accounts, agent, [], [], "anthropic-subscription")?.account).toBe("c@x");
@@ -53,7 +81,6 @@ describe("usage meters", () => {
     expect(statusWindows(provider("codex", [window(84)]))).toEqual([window(84)]);
     expect(statusWindows(provider("claude", [window(22, "session", "Opus"), window(84)]))).toEqual([window(84)]);
     expect(statusWindows(provider("cursor", [window(80, "month")]))).toEqual([]);
-    expect(statusWindows(provider("devin", [window(40, "day"), window(84)]))).toEqual([window(40, "day"), window(84)]);
   });
   it("keeps Codex's weekly status chip even when it has a daily window", () => {
     expect(statusWindows(provider("codex", [window(40, "day"), window(84)]))).toEqual([window(84)]);
@@ -108,7 +135,7 @@ describe("usage meters", () => {
     const record = (minutesBefore: number, by: string, stale = false): ProviderUsage => ({ ...provider("claude", [window(40)], `${by}-${minutesBefore}`), checked_at: new Date(PC - minutesBefore * 60_000).toISOString(), recorded: { by: by as "omp", stale, signed_in: false } });
     const own: ProviderUsage = { ...provider("claude", [window(40)], "own"), checked_at: new Date(PC - 180 * 60_000).toISOString() };
     const heardAt: DeviceTime = { wall: NOW, running: 5_000 };
-    const held: HeldReport = { report: { providers: [record(4, "omp"), record(10, "gjc"), record(10, "a-tool-not-known-yet"), record(180, "omp", true), own] }, serverTime: new Date(PC).toISOString(), heardAt };
+    const held: HeldReport = { report: { providers: [record(4, "omp"), record(10, "pi"), record(10, "a-tool-not-known-yet"), record(180, "omp", true), own] }, serverTime: new Date(PC).toISOString(), heardAt };
     const stale = (from: HeldReport, minutes: number) => agedReport(from, minutes * 60_000).providers.map((usage) => usage.recorded?.stale ?? null);
     expect(stale(held, 0)).toEqual([false, false, false, true, null]);
     expect(stale(held, 5)).toEqual([false, false, false, true, null]);
@@ -119,6 +146,22 @@ describe("usage meters", () => {
     const older: HeldReport = { ...held, serverTime: undefined };
     expect(stale(older, 15)).toEqual([false, false, false, true, null]);
     expect(stale(older, 16)).toEqual([true, true, true, true, null]);
+  });
+
+  it("expires an OMP record one millisecond after 15 minutes on the PC and device clocks combined (#3789)", () => {
+    const limit = 15 * 60_000;
+    for (const skew of [-3 * 864e5, 0, 3 * 864e5]) {
+      for (const age of [0, 1, 4 * 60_000, limit - 1, limit, limit + 1, 2 * limit]) {
+        const record: ProviderUsage = {
+          ...provider("codex", []), checked_at: new Date(NOW - age).toISOString(),
+          recorded: { by: "omp", stale: false, signed_in: false },
+        };
+        const held = heldReport(null, { server_time: new Date(NOW).toISOString(), providers: [record] }, { wall: NOW + skew, running: 0 });
+        for (const since of new Set([0, Math.max(0, limit - age), Math.max(0, limit - age + 1), 2 * limit])) {
+          expect(agedReport(held, since).providers.map(isCurrent), `age ${age}, elapsed ${since}, skew ${skew}`).toEqual([age + since <= limit]);
+        }
+      }
+    }
   });
 
   it("takes the time gone by as the longer of the device's two clocks: a sleep stops one, a correction sets the other back", () => {
@@ -154,7 +197,7 @@ describe("usage meters", () => {
 
   const withProblem = (problem: ProviderUsage["problem"], recorded?: ProviderUsage["recorded"]): ProviderUsage => ({ ...provider("claude", [window(40)]), problem, ...(recorded ? { recorded } : {}) });
 
-  it("takes a number as what is used now when the server read it without a problem, a tool still records it, or a peer PC supplied a live reading", () => {
+  it("takes a number as what is used now when the server read it without a problem, a tool still records it, or another PC's live reading stands in", () => {
     expect(isCurrent(withProblem(null))).toBe(true);
     expect(isCurrent(withProblem("expired"))).toBe(false);
     expect(isCurrent({ ...withProblem("expired"), readOn: { pc: "Desk", at: NOW } })).toBe(true);
@@ -233,204 +276,57 @@ describe("usage meters", () => {
     expect(windowLabel(window(1, "month", "Cursor models"))).toBe("Monthly · Cursor models");
   });
 
-  it("merges fresher individual windows across PCs in both parent-timestamp orderings regardless of clock skew", () => {
-    const original = Object.getOwnPropertyDescriptor(globalThis, "window");
-    const records = new Map<string, string>();
-    Object.defineProperty(globalThis, "window", {
-      configurable: true,
-      value: {
-        localStorage: {
-          getItem: (key: string) => records.get(key) ?? null,
-          setItem: (key: string, value: string) => { records.set(key, value); },
-        },
-      },
-    });
-    try {
-      const MINUTE = 60_000;
-      const HOUR = 60 * MINUTE;
-      const desk = { id: "pc-desk", name: "Desk" };
-      const laptop = { id: "pc-laptop", name: "Laptop" };
-      const deskSkew = +HOUR;
-      const laptopSkew = -HOUR;
+  const minute = 60_000, hour = 60 * minute;
+  const iso = (offset: number) => new Date(NOW + offset).toISOString();
+  const desk = { id: "pc-desk", name: "Desk" };
+  const laptop = { id: "pc-laptop", name: "Laptop" };
+  const key = "claude:acct-1";
+  const readings = (check: (storage: Storage) => void) => {
+    const localStorage = memoryStorage();
+    withGlobals({ window: { localStorage } }, () => check(localStorage));
+  };
+  const stored = (storage: Storage) => JSON.parse(storage.getItem("ovis.usage.readings") ?? "{}") as Record<string, { at: number; usage: { windows: UsageWindow[] } }>;
+  const session = (used: number): UsageWindow => ({ ...window(used, "session"), resets_at: iso(2 * hour) });
+  const weekly = (used: number): UsageWindow => ({ ...window(used, "week", "Fable"), resets_at: iso(48 * hour) });
+  const reading = (age: number, windows: UsageWindow[], skew = 0) => heldReport(null, {
+    server_time: iso(skew),
+    providers: [{
+      ...provider("claude", windows, "me@example.com"), key, plan: "max", checked_at: iso(skew - age),
+    }],
+  }, { wall: NOW, running: 0 });
+  const shown = (held: HeldReport, pc: typeof desk) => sharedReport(held.report, held, pc).providers[0]!;
+  const amounts = (windows: readonly UsageWindow[]) => windows.map((w) => [w.kind, w.scope, w.used_percent]);
 
-      // Case 1: Laptop parent is NEWEST (NOW), with stale supplemental session (NOW - 5m) and fresh week/Fable (NOW).
-      // Desk parent is OLDER (NOW - 2m), with fresher session (NOW - 2m) and older week/Fable (NOW - 2m).
-      const deskHeld = heldReport(null, {
-        server_time: new Date(NOW + deskSkew).toISOString(),
-        providers: [{
-          id: "claude",
-          key: "claude:acct-1",
-          account: "me@example.com",
-          plan: "max",
-          problem: null,
-          checked_at: new Date(NOW + deskSkew - 2 * MINUTE).toISOString(),
-          windows: [
-            { kind: "session", scope: null, used_percent: 55, resets_at: new Date(NOW + 2 * HOUR).toISOString(), starts_at: null },
-            { kind: "week", scope: "Fable", used_percent: 40, resets_at: new Date(NOW + 48 * HOUR).toISOString(), starts_at: null },
-          ],
-        }],
-      }, { wall: NOW, running: 0 });
-      const laptopHeld = heldReport(null, {
-        server_time: new Date(NOW + laptopSkew).toISOString(),
-        providers: [{
-          id: "claude",
-          key: "claude:acct-1",
-          account: "me@example.com",
-          plan: "max",
-          problem: null,
-          checked_at: new Date(NOW + laptopSkew).toISOString(),
-          windows: [
-            { kind: "session", scope: null, used_percent: 20, resets_at: new Date(NOW + 2 * HOUR).toISOString(), starts_at: null, checked_at: new Date(NOW + laptopSkew - 5 * MINUTE).toISOString() },
-            { kind: "week", scope: "Fable", used_percent: 80, resets_at: new Date(NOW + 48 * HOUR).toISOString(), starts_at: null },
-          ],
-        }],
-      }, { wall: NOW, running: 0 });
-
-      // Store Desk first, then view Laptop (ownAt > other.at): Laptop keeps week/Fable=80% and upgrades session to Desk's 55% (at NOW-2m on Laptop's clock)
-      rememberReadings(deskHeld, desk, NOW);
-      const onLaptop = sharedReport(laptopHeld.report, laptopHeld, laptop).providers[0]!;
-      expect(onLaptop.windows.map((w) => [w.kind, w.scope, w.used_percent])).toEqual([
-        ["session", null, 55],
-        ["week", "Fable", 80],
-      ]);
-      expect(onLaptop.windows[0]?.checked_at).toBe(new Date(NOW + laptopSkew - 2 * MINUTE).toISOString());
-
-      // Case 2: Store Laptop first (newer parent NOW with stale session NOW-5m), then view Desk (other.at > ownAt):
-      // Desk borrows Laptop's week/Fable=80% AND preserves its own fresher session=55% (at NOW-2m on Desk's clock)
-      records.clear();
-      rememberReadings(laptopHeld, laptop, NOW);
-      const onDesk = sharedReport(deskHeld.report, deskHeld, desk).providers[0]!;
-      expect(onDesk.windows.map((w) => [w.kind, w.scope, w.used_percent])).toEqual([
-        ["session", null, 55],
-        ["week", "Fable", 80],
-      ]);
-      expect(onDesk.windows[0]?.checked_at).toBe(new Date(NOW + deskSkew - 2 * MINUTE).toISOString());
-
-      // Also verify rememberReadings preserves the fresher session=55% even when storing the older Desk snapshot after Laptop
-      rememberReadings(deskHeld, desk, NOW);
-      const stored = JSON.parse(records.get("ovis.usage.readings") ?? "{}") as Record<string, { usage: { windows: UsageWindow[] } }>;
-      expect(stored["claude:acct-1"]?.usage.windows.map((w) => [w.kind, w.scope, w.used_percent])).toEqual([
-        ["session", null, 55],
-        ["week", "Fable", 80],
-      ]);
-    } finally {
-      if (original) Object.defineProperty(globalThis, "window", original);
-      else Reflect.deleteProperty(globalThis, "window");
+  it("keeps the newest account reading by age, even one millisecond apart on skewed PCs (#4997)", () => readings((storage) => {
+    for (const skew of [-hour, 0, hour]) for (const gap of [1, minute + 1]) {
+      storage.clear();
+      const newer = reading(minute, [window(80, "session")], skew);
+      const older = reading(minute + gap, [window(20, "session")], -skew);
+      rememberReadings(newer, desk, NOW);
+      rememberReadings(older, laptop, NOW);
+      expect(stored(storage)[key]?.at).toBe(NOW - minute);
+      expect(shown(older, laptop)).toMatchObject({ windows: [window(80, "session")], readOn: { pc: "Desk", at: NOW - minute } });
+      expect(shown(newer, desk).windows).toEqual([window(80, "session")]);
     }
-  });
+  }));
 
-  it("never caches peer-derived server readings or peer-merged windows in browser storage so server eviction is permanent", () => {
-    const original = Object.getOwnPropertyDescriptor(globalThis, "window");
-    const records = new Map<string, string>();
-    Object.defineProperty(globalThis, "window", {
-      configurable: true,
-      value: {
-        localStorage: {
-          getItem: (key: string) => records.get(key) ?? null,
-          setItem: (key: string, value: string) => { records.set(key, value); },
-        },
-      },
-    });
-    try {
-      const MINUTE = 60_000;
-      const HOUR = 60 * MINUTE;
-      const pcA = { id: "pc-a", name: "PC A" };
-      const pcC = { id: "pc-c", name: "PC C" };
-
-      // Case 1: PC A serves a peer-borrowed reading (85%, read_on: "PC B") -> must NOT be written to localStorage
-      const borrowedFromB = heldReport(null, {
-        server_time: new Date(NOW).toISOString(),
-        providers: [{
-          id: "claude",
-          key: "claude:acct-1",
-          account: "me@example.com",
-          plan: "max",
-          problem: null,
-          read_on: "PC B",
-          checked_at: new Date(NOW - MINUTE).toISOString(),
-          windows: [{ kind: "session", scope: null, used_percent: 85, resets_at: new Date(NOW + 2 * HOUR).toISOString(), starts_at: null }],
-        }],
-      }, { wall: NOW, running: 0 });
-      rememberReadings(borrowedFromB, pcA, NOW);
-      expect(JSON.parse(records.get("ovis.usage.readings") ?? "{}")).toEqual({});
-
-      // After PC A evicts PC B and falls back to its older local reading (15%), neither PC A nor PC C resurrects 85%
-      const localA = heldReport(null, {
-        server_time: new Date(NOW).toISOString(),
-        providers: [{
-          id: "claude",
-          key: "claude:acct-1",
-          account: "me@example.com",
-          plan: "max",
-          problem: null,
-          checked_at: new Date(NOW - 20 * MINUTE).toISOString(),
-          windows: [{ kind: "session", scope: null, used_percent: 15, resets_at: new Date(NOW + 2 * HOUR).toISOString(), starts_at: null }],
-        }],
-      }, { wall: NOW, running: 0 });
-      rememberReadings(localA, pcA, NOW);
-      const localC = heldReport(null, {
-        server_time: new Date(NOW).toISOString(),
-        providers: [{
-          id: "claude",
-          key: "claude:acct-1",
-          account: "me@example.com",
-          plan: "max",
-          problem: null,
-          checked_at: new Date(NOW - 30 * MINUTE).toISOString(),
-          windows: [{ kind: "session", scope: null, used_percent: 10, resets_at: new Date(NOW + 2 * HOUR).toISOString(), starts_at: null }],
-        }],
-      }, { wall: NOW, running: 0 });
-      expect(sharedReport(localA.report, localA, pcA).providers[0]?.windows[0]?.used_percent).toBe(15);
-      expect(sharedReport(localC.report, localC, pcC).providers[0]?.windows[0]?.used_percent).toBe(15);
-
-      // Case 2: PC A serves a locally-parented reading with ONE peer-merged window (`read_on: "PC B"`) ->
-      // only PC A's native window is stored; the peer-derived window is never cached or resurrected
-      records.clear();
-      const hybridA = heldReport(null, {
-        server_time: new Date(NOW).toISOString(),
-        providers: [{
-          id: "claude",
-          key: "claude:acct-1",
-          account: "me@example.com",
-          plan: "max",
-          problem: null,
-          checked_at: new Date(NOW).toISOString(),
-          windows: [
-            { kind: "session", scope: null, used_percent: 60, resets_at: new Date(NOW + 2 * HOUR).toISOString(), starts_at: null, checked_at: new Date(NOW - 2 * MINUTE).toISOString(), read_on: "PC B" },
-            { kind: "week", scope: "Fable", used_percent: 80, resets_at: new Date(NOW + 48 * HOUR).toISOString(), starts_at: null },
-          ],
-        }],
-      }, { wall: NOW, running: 0 });
-      rememberReadings(hybridA, pcA, NOW);
-      const storedHybrid = JSON.parse(records.get("ovis.usage.readings") ?? "{}") as Record<string, { usage: { windows: UsageWindow[] } }>;
-      expect(storedHybrid["claude:acct-1"]?.usage.windows.map((w) => [w.kind, w.scope, w.used_percent])).toEqual([
-        ["week", "Fable", 80],
-      ]);
-      // When PC A evicts PC B and reverts to its local session (20% at NOW-5m), localStorage must NOT reintroduce 60%
-      const revertedA = heldReport(null, {
-        server_time: new Date(NOW).toISOString(),
-        providers: [{
-          id: "claude",
-          key: "claude:acct-1",
-          account: "me@example.com",
-          plan: "max",
-          problem: null,
-          checked_at: new Date(NOW).toISOString(),
-          windows: [
-            { kind: "session", scope: null, used_percent: 20, resets_at: new Date(NOW + 2 * HOUR).toISOString(), starts_at: null, checked_at: new Date(NOW - 5 * MINUTE).toISOString() },
-            { kind: "week", scope: "Fable", used_percent: 80, resets_at: new Date(NOW + 48 * HOUR).toISOString(), starts_at: null },
-          ],
-        }],
-      }, { wall: NOW, running: 0 });
-      expect(sharedReport(revertedA.report, revertedA, pcA).providers[0]?.windows.map((w) => [w.kind, w.used_percent])).toEqual([
-        ["session", 20],
-        ["week", 80],
-      ]);
-    } finally {
-      if (original) Object.defineProperty(globalThis, "window", original);
-      else Reflect.deleteProperty(globalThis, "window");
+  it("merges each window by its own age and translates it to the viewing PC's clock in either order", () => readings((storage) => {
+    const deskHeld = reading(2 * minute, [session(55), weekly(40)], hour);
+    const laptopHeld = reading(0, [{ ...session(20), checked_at: iso(-hour - 5 * minute) }, weekly(80)], -hour);
+    const merged = [["session", null, 55], ["week", "Fable", 80]];
+    for (const [first, source, second, target, skew] of [
+      [deskHeld, desk, laptopHeld, laptop, -hour],
+      [laptopHeld, laptop, deskHeld, desk, hour],
+    ] as const) {
+      storage.clear();
+      rememberReadings(first, source, NOW);
+      const result = shown(second, target);
+      expect(amounts(result.windows)).toEqual(merged);
+      expect(result.windows[0]?.checked_at).toBe(iso(skew - 2 * minute));
+      rememberReadings(second, target, NOW);
+      expect(amounts(stored(storage)[key]!.usage.windows)).toEqual(merged);
     }
-  });
+  }));
 
   it("merges local and hub rows sharing same_account into one display entry, prefers healthy fresher readings, and keeps distinct accounts separate", () => {
     const localCodex: ProviderUsage = {
@@ -506,28 +402,14 @@ describe("usage meters", () => {
     expect(isCurrent(recordedWin!)).toBe(true);
 
     // Equal missing timestamps (-Infinity) still tie-break in favor of the local row so local renewal stays available
-    const neverReadHubFailed: ProviderUsage = {
-      id: "codex", key: "codex:cliproxy:codex-never.json", account: "me@example.com", plan: "pro",
-      windows: [], problem: "failed", checked_at: null, same_account: "tag-codex-1",
-    };
-    const neverReadLocalExpired: ProviderUsage = {
-      id: "codex", key: "codex:user-1__ws-1", account: "me@example.com", plan: "pro",
-      windows: [], problem: "expired", checked_at: null, same_account: "tag-codex-1",
-    };
-    const [tieBroken] = mergeDuplicateUsage([neverReadHubFailed, neverReadLocalExpired]);
+    const neverReadHubFailed: ProviderUsage = { ...hubCodex, key: "codex:cliproxy:codex-never.json", windows: [], problem: "failed", checked_at: null };
+    const [tieBroken] = mergeDuplicateUsage([neverReadHubFailed, expiredLocal]);
     expect(tieBroken?.problem).toBe("expired");
     expect(canSignInAgain(tieBroken!)).toBe(true);
 
     // A hub expiration winning over a non-expired local failure must not offer local renewal using the local key
-    const failedLocalNoNumbers: ProviderUsage = {
-      id: "codex", key: "codex:user-1__ws-1", account: "me@example.com", plan: "pro",
-      windows: [], problem: "failed", checked_at: null, same_account: "tag-codex-1",
-    };
-    const expiredHubNumbers: ProviderUsage = {
-      id: "codex", key: "codex:cliproxy:codex-me.json", account: "me@example.com", plan: "pro",
-      windows: [window(15, "week")], problem: "expired", checked_at: new Date(NOW).toISOString(),
-      same_account: "tag-codex-1",
-    };
+    const failedLocalNoNumbers: ProviderUsage = { ...expiredLocal, problem: "failed" };
+    const expiredHubNumbers: ProviderUsage = { ...hubCodex, problem: "expired" };
     const [hubExpiredWin] = mergeDuplicateUsage([failedLocalNoNumbers, expiredHubNumbers]);
     expect(hubExpiredWin?.key).toBe("codex:user-1__ws-1");
     expect(hubExpiredWin?.problem).toBe("expired");
@@ -614,5 +496,31 @@ describe("usage meters", () => {
     };
     const [fallbackSorted] = groupUsageByProvider([expiredTightest, calmerWeek], "remaining", "session", NOW);
     expect(fallbackSorted!.accounts.map((account) => account.account)).toEqual(["b@example.com", "a@example.com"]);
+  });
+
+  it("computes severity tiers and primary vs secondary window splits", () => {
+    const start = new Date(NOW - 2 * 3_600_000).toISOString();
+    const reset = new Date(NOW + 3 * 3_600_000).toISOString();
+    const w: UsageWindow = { kind: "session", scope: null, used_percent: 70, resets_at: reset, starts_at: start };
+    expect(windowSeverity(w, NOW)).toBe("warn");
+    expect(windowSeverity({ ...w, used_percent: 80 }, NOW)).toBe("high");
+    expect(windowSeverity({ ...w, used_percent: 20 }, NOW)).toBe("ok");
+    expect(windowSeverity({ ...w, resets_at: new Date(NOW - 1_000).toISOString() }, NOW)).toBe("over");
+
+    const split = splitUsageWindows([
+      w,
+      { kind: "week", scope: "Fable", used_percent: 25, resets_at: reset, starts_at: start },
+      { kind: "week", scope: "Sonnet", used_percent: 12, resets_at: reset, starts_at: start },
+      { kind: "week", scope: "Opus", used_percent: 85, resets_at: reset, starts_at: start },
+    ], NOW);
+    expect(split.primary.map((item) => item.scope)).toEqual([null, "Fable", "Opus"]);
+    expect(split.secondary.map((item) => item.scope)).toEqual(["Sonnet"]);
+
+    const scopedOnly = splitUsageWindows([
+      { kind: "month", scope: "Premium", used_percent: 10, resets_at: reset, starts_at: null },
+      { kind: "month", scope: "Chat", used_percent: 0, resets_at: reset, starts_at: null },
+    ], NOW);
+    expect(scopedOnly.primary).toHaveLength(2);
+    expect(scopedOnly.secondary).toHaveLength(0);
   });
 });

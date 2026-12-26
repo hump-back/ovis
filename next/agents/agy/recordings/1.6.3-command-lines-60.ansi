@@ -1,0 +1,66 @@
+[0m[1m[38;2;227;116;0mCommand[0m
+[0m[38;2;218;220;224m────────────────────────────────────────────────────────────[0m
+
+[0m[1m[38;2;60;64;67mRequesting permission for:[0m
+[0m[38;2;60;64;67m   cat > many.txt <<'EOF'[0m
+[0m[38;2;60;64;67m   1[0m
+[0m[38;2;60;64;67m   2[0m
+[0m[38;2;60;64;67m   3[0m
+[0m[38;2;60;64;67m   ⋯ (28 lines hidden)[0m
+
+[0m[1mRun this command?[0m
+[0m[38;2;66;133;244m> 1. Yes, run command[0m
+  2. Yes, and always allow in this conversation for commands
+that start with 'cat > many.txt <<'EOF'
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+...'
+  3. Yes, and always allow for commands that start with 'cat
+> many.txt <<'EOF'
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+...' (Persist to settings.json)
+  4. No, cancel
+
+  [0m[1m[38;2;66;133;244m↑/↓[0m[38;2;95;99;104m Navigate · [0m[1m[38;2;66;133;244mtab[0m[38;2;95;99;104m Amend · [0m[1m[38;2;66;133;244mctrl+g[0m[38;2;95;99;104m edit/expand command[0m
+[0m[38;2;95;99;104mesc to cancel                   [0m[38;2;227;116;0m⚑ 1 needs you[0m[38;2;95;99;104m · alt+[ agents[0m

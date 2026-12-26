@@ -1,6 +1,6 @@
 /** WSL can block procfs memory reads during agent exit. Keep them outside the bridge. */
-import { readFileSync } from "node:fs";
 import { BUN_ENV } from "../../platform/entries.ts";
+import { statOf } from "../../platform/linux-process.ts";
 
 export interface ProcessMemory { argv: string[]; environ: string[] }
 const MAX_OUTPUT = 1024 * 1024;
@@ -8,11 +8,11 @@ const MAX_CACHED = 64;
 /** The most of a process environment the helper reads; Linux allows a few MiB, real ones are KiB. */
 const ENVIRON_MAX = 1024 * 1024;
 /**
- * The variables the agent store and terminal lookups read (omp.ts, gjcTerminal, dsh.ts, kiro.ts; dsh-tui's resume
+ * The variables the agent store and terminal lookups read (omp.ts, ompTerminal, dsh.ts; dsh-tui's resume
  * handoff is a session id, not a secret): the
  * rest of the environment may hold secrets, so nothing else leaves the read.
  */
-const ROUTING = /^(?:HOME|OMP_PROFILE|PI_PROFILE|PI_CONFIG_DIR|PI_CODING_AGENT_DIR|PI_CODING_AGENT_SESSION_DIR|DSH_HOME|DSH_TUI_RESUME_SESSION|KIRO_HOME|XDG_DATA_HOME|XDG_STATE_HOME|TMUX|TMUX_PANE)=/;
+const ROUTING = /^(?:HOME|OMP_PROFILE|PI_PROFILE|PI_CONFIG_DIR|PI_CODING_AGENT_DIR|PI_CODING_AGENT_SESSION_DIR|DSH_HOME|DSH_TUI_RESUME_SESSION|XDG_DATA_HOME|XDG_STATE_HOME|TMUX|TMUX_PANE)=/;
 
 /** An environment read empty is a process gone or not ours to read, not one without the variables. */
 export function ompRoutingEnviron(environ: readonly string[] | null): string[] | null {
@@ -60,11 +60,8 @@ try {
  * lock, so it answers even while cmdline or environ would block. null once the process is gone.
  */
 export function processStartTicks(pid: number): string | null {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
-    return start && /^\d+$/.test(start) ? start : null;
-  } catch { return null; }
+  const start = statOf(pid)?.[19];
+  return start && /^\d+$/.test(start) ? start : null;
 }
 
 /**

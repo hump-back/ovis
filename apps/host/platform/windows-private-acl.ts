@@ -1,7 +1,6 @@
 /**
  * Handle-based Windows owner and DACL verification for private loopback discovery files
- * (such as pi's `<agentDir>/herdr-web-ui-ask/<pid>.sock`). Mirrors the trust rule in
- * `apps/host/services/machines/remote-host.ts`: both the directory and the file must be
+ * (such as pi's `<agentDir>/herdr-web-ui-ask/<pid>.sock`): both the directory and the file must be
  * real non-reparse entries owned by the current user, SYSTEM (`S-1-5-18`), or
  * Administrators (`S-1-5-32-544`), with no allow ACE granting access to any other SID.
  */

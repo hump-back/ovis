@@ -2,13 +2,16 @@
 import { createHash, randomUUID } from "node:crypto";
 import { accessSync, constants, lstatSync, readFileSync, statSync, writeFileSync, type Stats } from "node:fs";
 import { dirname } from "node:path";
-import { countBucket, emptyUsage, harnessOf, TELEMETRY_ANSWER_WAYS, telemetryAgentVersion, TELEMETRY_VERSIONS_MAX, type TelemetryAgentDay, type TelemetryAnswerWay, TELEMETRY_COUNT_MAX, TELEMETRY_COUNTERS, TELEMETRY_SHOWN, telemetryCountsChange, telemetryHarnesses, telemetrySettings, telemetrySurface, telemetryUsage, type InstallMethod, type TelemetryBucket, type TelemetryChange, type TelemetryCounter, type TelemetryHarness, type TelemetrySettings, type TelemetryShown, type TelemetrySurface, type TelemetryUsage, type TelemetryWidthCounts } from "../../../packages/protocol/telemetry.ts";
+import { countBucket, emptyUsage, harnessOf, TELEMETRY_ANSWER_WAYS, telemetryAgentVersion, TELEMETRY_VERSIONS_MAX, type TelemetryAgentDay, type TelemetryAnswerWay, TELEMETRY_COUNT_MAX, TELEMETRY_COUNTERS, TELEMETRY_SHOWN, telemetryCountsChange, telemetryHarnesses, telemetrySettings, telemetrySurface, telemetryUsage, type InstallMethod, type TelemetryBucket, type TelemetryChange, type TelemetryCounter, type TelemetryHarness, type TelemetryIngress, type TelemetrySettings, type TelemetryShown, type TelemetrySurface, type TelemetryUsage, type TelemetryWidthCounts } from "../../../packages/protocol/telemetry.ts";
 import { NOTICE_VERSION } from "../../../packages/protocol/telemetry-notice.ts";
+import { telemetrySettingsReading } from "../../../packages/protocol/telemetry-settings.ts";
 import { isJsonObject } from "../platform/http.ts";
+import { savedLedger, type SettingsLedger } from "./telemetry-settings.ts";
 
 export const TELEMETRY_URL = "https://herdr-web-ui-telemetry.devswha.workers.dev/v1/events";
 export const ACTIVE_URL = "https://herdr-web-ui-telemetry.devswha.workers.dev/v1/active";
 export const COUNTS_URL = "https://herdr-web-ui-telemetry.devswha.workers.dev/v1/counts";
+export const SETTINGS_URL = "https://herdr-web-ui-telemetry.devswha.workers.dev/v1/settings";
 export const FILE = "telemetry.json";
 /** Each off replaces this mark. An on acknowledges the mark it saw without removing it. */
 export const OFF_FILE = "telemetry-off";
@@ -59,7 +62,7 @@ const VISITS_NOTICE_VERSION = 4;
  * apps/web/src/lib/usageCounters.ts), so what was pressed in the day's last minute has arrived when the day is sent
  */
 export const COUNTS_SETTLE_MS = 5 * 60_000;
-const TELEMETRY_CHANGE_KEYS = new Set(["enabled", "notice_seen", "notice_version", "settings", "alert_opened", "counts", "generation"]);
+const TELEMETRY_CHANGE_KEYS = new Set(["enabled", "notice_seen", "notice_version", "settings", "alert_opened", "counts", "settings_reading", "generation"]);
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 /** today's usage (its kinds of screen and ways in as much as its counts) changes on the wire at most this often, and only with a
  * visit: a resend for a new kind of agent in between carries the usage already sent, so no message tells when a count changed */
@@ -102,6 +105,9 @@ export interface ActiveDay {
   /** the day's answers per way, exactly: `usage.answers` sends only their buckets */
   answer_counts: Partial<Record<TelemetryAnswerWay, number>>;
 }
+
+/** Where a visit was made: the kind of screen, the way in, and whether it was the new client (next/) that was opened. */
+export interface TelemetryVisit { surface?: TelemetrySurface | null | undefined; ingress?: TelemetryIngress | null | undefined; next?: boolean }
 
 /** What a visit saw of one pane: its agent, whether an Ovis server started it (launched-agents.ts), and the version its session names. */
 export interface VisitPane {
@@ -204,6 +210,11 @@ interface CountDay {
   version: string;
   narrow: WidthTally | null;
   wide: WidthTally | null;
+  /** what ran without a page; null when nothing did, undefined on a day an app kept that counted no features */
+  host: WidthTally | null | undefined;
+  /** the new client's; null where it was not opened, undefined on a day an app kept that did not count it */
+  next_narrow: WidthTally | null | undefined;
+  next_wide: WidthTally | null | undefined;
   claim?: SendClaim | undefined;
 }
 
@@ -225,13 +236,20 @@ function readCountDays(value: unknown): CountDay[] {
     if (days.some((known) => known.day === item["day"])) continue;
     const narrow = item["narrow"] === null ? null : readTally(item["narrow"]);
     const wide = item["wide"] === null ? null : readTally(item["wide"]);
-    if (narrow === null && wide === null) continue;
-    days.push({ day: item["day"], version: item["version"], narrow, wide, claim: readClaim(item["claim"]) });
+    const [host, next_narrow, next_wide] = ["host", "next_narrow", "next_wide"].map((side) => item[side] === undefined ? undefined : item[side] === null ? null : readTally(item[side]));
+    if (narrow === null && wide === null && !host && !next_narrow && !next_wide) continue;
+    days.push({ day: item["day"], version: item["version"], narrow, wide, host, next_narrow, next_wide, claim: readClaim(item["claim"]) });
   }
   return days.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
 }
 
-/** A width's day as it leaves this PC: each counter used as its bucket, in name order, and the shown controls. */
+function readSettingsUse(value: unknown): Saved["settings_use"] {
+  const ledger = savedLedger(value);
+  const claim = readClaim((value as { claim?: unknown } | null | undefined)?.claim);
+  return ledger && { ...ledger, ...(claim ? { claim } : {}) };
+}
+
+/** A side's day as it leaves this PC: each counter used as its bucket, in name order, and the shown controls. */
 export function widthCounts(tally: WidthTally | null): TelemetryWidthCounts | null {
   if (tally === null) return null;
   const counts: Partial<Record<TelemetryCounter, TelemetryBucket>> = {};
@@ -269,6 +287,8 @@ export interface Saved {
   usage_after_notice: true;
   /** days whose counts were not delivered yet, ascending, no older than COUNTS_LATE_DAYS; counted only after the current notice */
   counts: CountDay[];
+  /** which settings this PC's browsers changed, and what of it was not delivered yet; read only after the current notice. Null while none was told */
+  settings_use: (SettingsLedger & { claim?: SendClaim | undefined }) | null;
 }
 
 export type Env = Record<string, string | undefined>;
@@ -341,6 +361,12 @@ export function telemetryChange(value: unknown): TelemetryChange | null {
           clean.counts = counts;
           break;
         }
+        case "settings_reading": {
+          const reading = telemetrySettingsReading(descriptor.value);
+          if (!reading) return null;
+          clean.settings_reading = reading;
+          break;
+        }
       }
     }
     if (clean.notice_seen === true && clean.notice_version !== NOTICE_VERSION) return null;
@@ -395,7 +421,7 @@ export function keptDiffers(file: string, saved: Saved): boolean {
   try {
     const value = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
     if (value["visits_after_notice"] !== true) return true;
-    return JSON.stringify([value["active"] ?? [], value["counts"] ?? [], value["settings"] ?? null]) !== JSON.stringify([saved.active, saved.counts, saved.settings]);
+    return JSON.stringify([value["active"] ?? [], value["counts"] ?? [], value["settings"] ?? null, value["settings_use"] ?? null]) !== JSON.stringify([saved.active, saved.counts, saved.settings, saved.settings_use]);
   } catch { return false; }
 }
 
@@ -435,6 +461,7 @@ export function readSaved(file: string, offFile: string): Saved | null {
       usage_after_notice: true,
       // counted only once the current notice was shown: a file whose notice is older keeps none
       counts: noticeSeenAt === null || !on ? [] : readCountDays(value["counts"]),
+      settings_use: noticeSeenAt === null || !on ? null : readSettingsUse(value["settings_use"]),
     };
   } catch { return null; }
 }

@@ -11,8 +11,11 @@ import { samePendingIdentity, type PendingIdentity, type ReportRead } from "../p
 type Pin = NonNullable<PendingIdentity["piSession"]>;
 /** The pin one confirmed lookup makes, and the terminal of the herdr record it went by. */
 type Seen = Pin & { readonly terminalId: string; readonly process?: { readonly pid: number; readonly started: number } };
-/** One confirmed lookup: what piTranscriptPath found, the pin it makes when it confirmed one, and every read of herdr's record it made. */
-type Look = { readonly found: Awaited<ReturnType<typeof piTranscriptPath>>; readonly seen: Seen | undefined; readonly reads: readonly ReportRead[] };
+/**
+ * One confirmed lookup: what piTranscriptPath found, the pin it makes when it confirmed one, and every read of herdr's record it made;
+ * `noExtension` when it confirmed none because the pane's one Pi has no pi extension (onNoExtension).
+ */
+type Look = { readonly found: Awaited<ReturnType<typeof piTranscriptPath>>; readonly seen: Seen | undefined; readonly reads: readonly ReportRead[]; readonly noExtension?: boolean };
 
 const piChanged = (check: string) => withCheck(new HerdrError("pending_target_changed", "Pi changed conversations. Review the message before sending it again."), check);
 
@@ -83,9 +86,10 @@ export function snapshotRead(report: AgentSessionInfo | null, asked: number): Re
  */
 async function look(paneId: string, options: PiTranscriptOptions = {}, askedAt = reportClock(), answered?: (read: ReportRead) => void): Promise<Look> {
   const reads: ReportRead[] = [];
-  let terminalId: string | undefined, roundAt = askedAt;
+  let terminalId: string | undefined, roundAt = askedAt, noExtension = false;
   const found = await piTranscriptPath(paneId, undefined, { confirmExtensionSession: true, requireBranch: true, allowFresh: true, ...options,
     onRound: () => { roundAt = reportClock(); },
+    onNoExtension: () => { noExtension = true; },
     onAgent: (agent) => {
       terminalId ??= agent.terminal_id;
       const read = { startedAt: reads.length === 0 ? askedAt : roundAt, endedAt: reportClock(), report: agent.agent_session ?? null };
@@ -98,7 +102,7 @@ async function look(paneId: string, options: PiTranscriptOptions = {}, askedAt =
     const fresh: Seen = { path: found.unwritten.path, named, fileIdentity: null, unwritten, process: { pid, started }, terminalId };
     return { found, seen: reportHolds(fresh, reads) ? undefined : fresh, reads };
   }
-  if (!found || !("path" in found) || found.named === undefined || terminalId === undefined) return { found, seen: undefined, reads };
+  if (!found || !("path" in found) || found.named === undefined || terminalId === undefined) return { found, seen: undefined, reads, noExtension };
   const seen: Seen = { path: found.path, named: found.named, fileIdentity: found.identity, selection: found.selection?.generation,
     ...(found.agentDir !== null ? { agentDir: found.agentDir } : {}), terminalId,
     ...(found.process ? { process: found.process } : {}) };
@@ -116,14 +120,33 @@ export async function piTarget(paneId: string, pinned?: PendingIdentity): Promis
 }
 
 /**
- * The send target of the branch a running Pi's own extension confirmed in its session file, or null: a file not
- * written yet, or one whose branch the extension did not name, is no target. The file goes in as a hash, so its
- * private path stays off the wire, and the branch beside it, as one file holds every branch.
+ * The send target of the branch a running Pi's own extension confirmed in its session file, or null: a branch the
+ * extension did not name is no target. The file goes in as a hash, so its private path stays off the wire, and the branch
+ * beside it, as one file holds every branch.
  */
 export function piBinding(pane: HerdrPane, target: Pin | undefined, lifetime: string | undefined): string | null {
-  if (!target?.selection || !target.fileIdentity || pane.agent !== "pi") return null;
-  const value = new Bun.CryptoHasher("sha256").update(JSON.stringify([target.path, target.fileIdentity])).digest("hex");
-  return sessionBinding({ ...pane, agent_session: { agent: "pi", source: "ovis:pi", kind: "id", value, selection: target.selection } }, lifetime);
+  if (target?.unwritten) return piFirstBinding(pane, target, lifetime);
+  return target?.selection && target.fileIdentity ? bound(pane, [target.path, target.fileIdentity], target.selection, lifetime) : null;
+}
+
+/**
+ * The target that branch had before its first message was written: the one file Pi was about to write, and the generation
+ * its extension keeps from then through that message (PiAskBridgeState.freshGeneration). An extension that names no
+ * generation gives an unused Pi no target.
+ */
+export function piFirstBinding(pane: HerdrPane, target: Pin | undefined, lifetime: string | undefined): string | null {
+  const generation = target?.unwritten ? target.unwritten.generation : target?.selection;
+  return target && generation ? bound(pane, ["unwritten", target.path], generation, lifetime) : null;
+}
+
+/** Whether `binding` names the branch `target` pins, as it is now or as it was before its first message was written. */
+export const piBoundTo = (pane: HerdrPane, target: Pin | undefined, lifetime: string | undefined, binding: string): boolean =>
+  binding === piBinding(pane, target, lifetime) || binding === piFirstBinding(pane, target, lifetime);
+
+function bound(pane: HerdrPane, session: readonly string[], selection: string, lifetime: string | undefined): string | null {
+  if (pane.agent !== "pi") return null;
+  const value = new Bun.CryptoHasher("sha256").update(JSON.stringify(session)).digest("hex");
+  return sessionBinding({ ...pane, agent_session: { agent: "pi", source: "ovis:pi", kind: "id", value, selection } }, lifetime);
 }
 
 /**

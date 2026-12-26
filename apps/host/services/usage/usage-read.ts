@@ -17,12 +17,12 @@ export interface UsageContext {
   platform: NodeJS.Platform;
   fetch(url: string, init: RequestInit): Promise<Response>;
   keychain(service: string, account?: string): Promise<KeychainRead>;
-  run(argv: string[], timeoutMs?: number, signal?: AbortSignal): Promise<string | null>;
+  run(argv: string[], timeoutMs?: number, signal?: AbortSignal, env?: Record<string, string>): Promise<string | null>;
   has(command: string): boolean;
   now(): number;
 }
 
-export interface UsageAccount {
+interface UsageAccount {
   id: string;
   label: string | null;
   /** Previous identifier for matching hidden/removed preferences after an identity becomes issuer-scoped. */
@@ -37,13 +37,13 @@ export interface SignIn {
   token: string;
   expiresAt: number | null;
   plan?: string | null;
-  /** Kimi: the regional API base this credential belongs to */
-  baseUrl?: string;
   chatgptAccount?: string | null;
   fallbacks?: string[];
   account?: Account | null | undefined;
   /** Copilot: found only through the GitHub CLI, never signed in to Copilot in an editor */
   cliOnly?: boolean;
+  /** Antigravity: the alternate HOME for this CLI profile. */
+  antigravityHome?: string;
   /** Copilot: named editor accounts to match when an older CLI cannot identify its token */
   editorAccounts?: string[];
   /**
@@ -51,8 +51,6 @@ export interface SignIn {
    * when it names none, or a console other than opencode.ai, so nothing is asked with its token.
    */
   opencodeOrg?: string | null;
-  /** Devin: the seat-management endpoint the key was issued against, from its credentials.toml. */
-  devinServer?: string;
 }
 
 export type Found = { source: string; home?: CredentialHome } & (SignIn | { locked: true; account?: Account | null });

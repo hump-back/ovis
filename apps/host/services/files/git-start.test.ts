@@ -1,5 +1,10 @@
-import { describe, expect, it } from "bun:test";
-import { normalizeRemoteKey, parseGitTarget } from "./git-start.ts";
+import { afterAll, describe, expect, it } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { testGitEnv } from "../../../../scripts/test-git.ts";
+import { asAnotherAccounts } from "./git-refusal.fixture.ts";
+import { listOpenPullRequests, normalizeRemoteKey, parseGitTarget, type OpenWorkspaceContext } from "./git-start.ts";
 
 describe("parseGitTarget", () => {
   it("parses GitHub shorthand owner/repo", () => {
@@ -61,5 +66,48 @@ describe("parseGitTarget", () => {
     expect(normalizeRemoteKey("git@github.com:Ovis-SH/Ovis.git")).toBe("github.com/ovis-sh/ovis");
     expect(normalizeRemoteKey("https://github.com/ovis-sh/ovis.git")).toBe("github.com/ovis-sh/ovis");
     expect(normalizeRemoteKey("ssh://git@github.com/ovis-sh/ovis")).toBe("github.com/ovis-sh/ovis");
+  });
+});
+
+describe("open pull requests on a PC without gh (#7535)", () => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "ovis-overview-")));
+  afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+  const workspace = (remote?: string): OpenWorkspaceContext => {
+    const cwd = mkdtempSync(join(scratch, "ws-"));
+    const git = (...args: string[]) => { if (Bun.spawnSync(["git", "-C", cwd, ...args], { env: testGitEnv(), stdout: "ignore", stderr: "ignore" }).exitCode !== 0) throw new Error(`git ${args.join(" ")} failed`); };
+    if (remote !== undefined) { git("init", "-q"); git("remote", "add", "origin", remote); }
+    return { workspace_id: cwd, label: "ws", cwd, pane_id: null, is_linked_worktree: false };
+  };
+  const warning = async (...workspaces: OpenWorkspaceContext[]) => (await listOpenPullRequests(workspaces, true, null)).cli_warning?.code ?? null;
+
+  it("asks for gh only when a workspace is a GitHub repository", async () => {
+    const plain = workspace(), gitee = workspace("https://gitee.com/acme/widgets.git");
+    expect(await warning()).toBeNull();
+    expect(await warning(plain, gitee)).toBeNull();
+    expect(await warning(plain, gitee, workspace("git@github.com:acme/widgets.git"))).toBe("gh_missing");
+    // a pull request an agent spoke of is on GitHub whatever its workspace is
+    expect(await warning({ ...plain, session_prs: [{ repo: "acme/widgets", number: 3 }] })).toBe("gh_missing");
+  });
+
+  it("names a repository that git does not trust instead of finding none", async () => {
+    const mine = workspace("https://github.com/acme/widgets.git");
+    const read = await asAnotherAccounts(() => listOpenPullRequests([mine], true, null));
+    expect(read.cli_warning?.code).toBe("repository_not_trusted");
+    expect(read.cli_warning?.message).toContain(mine.cwd);
+  });
+
+  it("names the repository to trust, not the folder in it that the workspace is in", async () => {
+    const mine = workspace("https://github.com/acme/widgets.git");
+    const inside = join(mine.cwd, "it's (deep)/er");
+    mkdirSync(inside, { recursive: true });
+    const read = await asAnotherAccounts(() => listOpenPullRequests([{ ...mine, cwd: inside }], true, null));
+    // trusting the folder inside would leave git refusing it
+    expect(read.cli_warning?.message).toContain(`(${mine.cwd})`);
+  });
+
+  it("says that git is missing where there is none", async () => {
+    const read = Bun.spawnSync([process.execPath, "-e", `const { listOpenPullRequests } = await import(${JSON.stringify(join(import.meta.dir, "git-start.ts"))}); console.log(JSON.stringify((await listOpenPullRequests([${JSON.stringify(workspace())}])).cli_warning));`],
+      { env: { ...process.env, PATH: scratch }, stdout: "pipe", stderr: "pipe" });
+    expect(JSON.parse(read.stdout.toString())).toEqual({ code: "git_unavailable", message: "git is not installed on this PC." });
   });
 });

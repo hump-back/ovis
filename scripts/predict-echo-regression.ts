@@ -1,5 +1,5 @@
 /**
- * Typing drawn ahead of its echo (apps/web/src/lib/terminalInput/predict.ts), on a real herdr-core pane and a real bash,
+ * Typing drawn ahead of its echo (packages/terminal/terminalInput/predict.ts), on a real herdr-core pane and a real bash,
  * the setting at Always. The page holds every message from the PC while a check looks at the frame a key drew, and lets
  * them go after (PE_DEMO_DELAY_MS, unset by default, also delays each message that many ms to show the latency demo).
  * At 1440x900 and 390x844 (the phone draws through the native scroller):

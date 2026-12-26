@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DeviceStore } from "../access/devices.ts";
+import { testGitEnv } from "../../../../scripts/test-git.ts";
+import { asAnotherAccounts } from "./git-refusal.fixture.ts";
 import { createServer } from "../../index.ts";
 import { MACHINE_PROXY_PATH } from "../machines/machine-routing.ts";
 import { PullRequestError, clearPullRequestCache, githubCliStatus, mergePullRequest, pullRequestLog, pullRequestView, setPullRequestCacheTtl, signedInAccounts } from "./pull-request.ts";
@@ -57,6 +59,15 @@ function fakeGh(scenario: Record<string, Answer>): { gh: string[]; calls: () => 
       }
     },
   };
+}
+
+/** A repository with `remote` as its origin, or with none. */
+function repository(remote?: string): string {
+  const dir = mkdtempSync(join(scratch, "repo-"));
+  const git = (...args: string[]) => { if (Bun.spawnSync(["git", "-C", dir, ...args], { env: testGitEnv(), stdout: "ignore", stderr: "ignore" }).exitCode !== 0) throw new Error(`git ${args.join(" ")} failed`); };
+  git("init", "-q");
+  if (remote !== undefined) git("remote", "add", "origin", remote);
+  return dir;
 }
 
 const HEAD = "f91f1ecc94f500a3be476b918d6f1fd6c1d8b276";
@@ -143,11 +154,51 @@ describe("reading a branch's pull request through gh", () => {
       // a Gitea remote: gh's advice names gh auth login, yet gh is signed in (#4028)
       [fakeGh({ "pr view": { code: 1, stderr: "none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use `gh auth login`\n" } }).gh, "no_github_remote", 409],
     ];
+    const github = repository("https://github.com/acme/widgets.git");
     for (const [gh, code, status] of cases) {
-      const error = await pullRequestView(scratch, { gh }).catch((caught: unknown) => caught);
+      const error = await pullRequestView(github, { gh }).catch((caught: unknown) => caught);
       expect(error).toBeInstanceOf(PullRequestError);
       expect([(error as PullRequestError).code, (error as PullRequestError).status]).toEqual([code, status]);
     }
+  });
+});
+
+describe("a folder where installing gh or signing in would show nothing (#7535)", () => {
+  const signedOut = () => fakeGh({ "pr view": { code: 4, stderr: "To get started with GitHub CLI, please run:  gh auth login\n" } }).gh;
+  const missing = () => [join(scratch, "no-such-gh")];
+  const reason = async (cwd: string, gh: string[], options = {}) => {
+    const error = await pullRequestView(cwd, { gh, ...options }).catch((caught: unknown) => caught);
+    return error instanceof PullRequestError ? error.code : error;
+  };
+
+  for (const [name, gh, word] of [["is not installed", missing, "gh_missing"], ["is signed out", signedOut, "gh_signed_out"]] as const) {
+    it(`tells the folder's own reason when gh ${name}`, async () => {
+      const plain = mkdtempSync(join(scratch, "plain-"));
+      expect(await reason(plain, gh())).toBe("not_a_repository");
+      expect(await reason(repository(), gh())).toBe("no_github_remote");
+      expect(await reason(repository("https://gitee.com/acme/widgets.git"), gh())).toBe("no_github_remote");
+      // a drive's letter is no host
+      for (const local of ["/srv/git/widgets.git", "C:/git/widgets.git", "C:\\git\\widgets.git"]) expect([local, await reason(repository(local), gh())]).toEqual([local, "no_github_remote"]);
+      if (word === "gh_missing") expect(await reason(join(scratch, "gone"), gh())).toBe("invalid_cwd");
+    });
+
+    it(`still tells of gh for a repository that may be on GitHub when gh ${name}`, async () => {
+      for (const remote of ["https://github.com/acme/widgets.git", "git@github.com:acme/widgets.git", "ssh://git@ssh.github.com:443/acme/widgets.git", "git@github.corp.example:acme/widgets.git", "https://acme.ghe.com/acme/widgets", "git@work:acme/widgets.git", "git@g:acme/widgets.git", "g:acme/widgets.git", "ssh://g/acme/widgets.git"]) {
+        expect([remote, await reason(repository(remote), gh())]).toEqual([remote, word]);
+      }
+      const github = repository("https://github.com/acme/widgets.git");
+      mkdirSync(join(github, "deep/er"), { recursive: true });
+      expect(await reason(join(github, "deep/er"), gh())).toBe(word);
+      // a pull request named with its repository is read without the folder's
+      expect(await reason(repository("https://gitee.com/acme/widgets.git"), gh(), { prNumber: 12, prRepo: "acme/widgets" })).toBe(word);
+    });
+  }
+
+  it("says that git does not trust another account's repository, with gh and without", async () => {
+    const github = repository("https://github.com/acme/widgets.git");
+    const refusal = fakeGh({ "pr view": { code: 1, stderr: `failed to run git: fatal: detected dubious ownership in repository at '${github}'\n` } }).gh;
+    expect(await reason(github, refusal)).toBe("repository_not_trusted");
+    expect(await asAnotherAccounts(() => reason(github, missing()))).toBe("repository_not_trusted");
   });
 });
 
@@ -163,6 +214,12 @@ describe("a failing check's log", () => {
     expect(shown.at(-1)).toBe("line 199");
     expect(shown[0]).toBe(`line ${200 - PULL_REQUEST_LOG_LINES}`);
     expect(fake.calls()[0]).toEqual(["api", "repos/{owner}/{repo}/actions/jobs/103/logs"]);
+  });
+
+  it("drops a log line's DCS string and link target whole, and its bare control characters", async () => {
+    const fake = fakeGh({ log: { stdout: "\u001bP1$r0m\u001b\\a\u0007b \u001b]8;;https://example.com\u0007text\u001b]8;;\u0007\n" } });
+    const log = await pullRequestLog(scratch, "104", "github.com", { gh: fake.gh });
+    expect(log.text).toBe("ab text");
   });
 
   it("asks an Enterprise pull request's own host, never github.com", async () => {

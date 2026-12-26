@@ -5,17 +5,18 @@ import type { settleWaitingSends, WaitingSend } from "../lib/sentWaiting.ts";
 import { useHermesReplyWait } from "./useHermesReplyWait.ts";
 
 const user: ConversationTurn = { role: "user", ts: null, parts: [{ kind: "text", text: "Question" }] };
+const earlierReply: ConversationTurn = { role: "assistant", ts: null, parts: [{ kind: "text", text: "Earlier" }] };
 const reply: ConversationTurn = { role: "assistant", ts: null, parts: [{ kind: "text", text: "Answer" }] };
 const receipt = (): WaitingSend => ({ id: 1, pane: "pane", text: "Question", at: Date.now(), after: null });
 
 function fixture() {
   const page = openPage();
   const matches: { current: ReturnType<typeof settleWaitingSends> } = { current: undefined };
-  function View(props: { scope: string; enabled: boolean; sends: readonly WaitingSend[]; tail: ConversationTurn | undefined }) {
+  function View(props: { scope: string; enabled: boolean; loaded: boolean; sends: readonly WaitingSend[]; tail: ConversationTurn | undefined }) {
     return <p>{useHermesReplyWait({ ...props, matches }) ? "waiting" : "clear"}</p>;
   }
-  const draw = async (sends: readonly WaitingSend[], tail?: ConversationTurn, enabled = true, scope = "pane") => {
-    await page.render(<View scope={scope} enabled={enabled} sends={sends} tail={tail} />);
+  const draw = async (sends: readonly WaitingSend[], tail?: ConversationTurn, enabled = true, scope = "pane", loaded = true) => {
+    await page.render(<View scope={scope} enabled={enabled} loaded={loaded} sends={sends} tail={tail} />);
     return page.one("p").textContent;
   };
   return { page, draw, matches };
@@ -48,16 +49,6 @@ test("a reply that is already recorded, a stale receipt, and an unanswered bubbl
   } finally { await page.close(); }
 });
 
-test("switching pane scope clears the old wait and never reopens it", async () => {
-  const { page, draw } = fixture();
-  try {
-    const send = receipt();
-    expect(await draw([send])).toBe("waiting");
-    expect(await draw([send], undefined, true, "new pane")).toBe("clear");
-    expect(await draw([send])).toBe("clear");
-  } finally { await page.close(); }
-});
-
 import { hasHermesTool, hermesToolDeadline, useHermesToolActivity, useHermesToolPanes } from "../lib/hermesToolActivity.ts";
 
 test("Hermes tool progress bridges a missing status edge and clears on answer, expiry or unmount", async () => {
@@ -86,4 +77,42 @@ test("Hermes tool progress bridges a missing status edge and clears on answer, e
     await page.render(<><Badge/></>);
     expect(page.container.textContent).toBe("false/false");
   } finally { await page.close(); }
+});
+
+test("switching pane scope clears the old wait and never reopens it, even after remounting", async () => {
+  const { page, draw } = fixture();
+  const send = receipt();
+  try {
+    expect(await draw([send])).toBe("waiting");
+    expect(await draw([send], undefined, true, "new pane")).toBe("clear");
+    expect(await draw([send])).toBe("clear");
+  } finally { await page.close(); }
+  const remounted = fixture();
+  try {
+    expect(await remounted.draw([send])).toBe("clear");
+  } finally { await remounted.page.close(); }
+});
+
+test("an unmatched send survives initial load of an older assistant turn and clears once a new reply arrives", async () => {
+  const { page, draw } = fixture();
+  try {
+    const send = receipt();
+    expect(await draw([send], undefined, true, "pane", false)).toBe("waiting");
+    expect(await draw([send], earlierReply, true, "pane", true)).toBe("waiting");
+    expect(await draw([send], reply, true, "pane", true)).toBe("clear");
+  } finally { await page.close(); }
+});
+
+test("superseded pending receipts on initial render stay dismissed after remounting", async () => {
+  const { page, draw } = fixture();
+  const older = receipt();
+  const newer: WaitingSend = { ...receipt(), id: 2 };
+  try {
+    expect(await draw([older, newer])).toBe("waiting");
+    expect(await draw([older, newer], undefined, false)).toBe("clear");
+  } finally { await page.close(); }
+  const remounted = fixture();
+  try {
+    expect(await remounted.draw([older])).toBe("clear");
+  } finally { await remounted.page.close(); }
 });

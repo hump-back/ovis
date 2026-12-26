@@ -1,0 +1,153 @@
+/** Of a line only its letters and digits: a terminal wraps, marks and colours it, and leaves out what Markdown says with signs, or draws `a^2` as `a²`. */
+const bare = (line: string): string => line.normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, "");
+
+/** A link, or code, in which one is an example and stays as it is. */
+const LINK = /`+[^`]*`+|\[((?:[^[\]]|\[[^[\]]*\])+)\]\(\s*(<[^<>]*>|(?:[^\s()]|\([^\s()]*\))+)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g;
+/** A line as Codex draws it: of a link to a file only its words are there, and of one to a page not its title. One that is nothing but links is any file's name then, and stays. */
+const drawn = (line: string): string => line.length > 5_000 || !bare(line.replace(LINK, (all, words?: string) => words === undefined ? all : "")) ? line : line.replace(LINK, (all, words: string | undefined, to: string) => words === undefined ? all : /^<?[a-z][a-z\d+.-]+:/i.test(to) ? `${words} ${to}` : words);
+
+const times = (lines: readonly string[], line: string): number => lines.filter((other) => other === line).length;
+
+/** So many of its newest lines a record is known by, and so many of the lowest lines on the screen decide between two. */
+const NEWEST = 12, LOWEST = 3;
+/**
+ * A line this long is looked for across rows, by its beginning, as a terminal may cut the rest; a shorter one ("yes") only
+ * as a row of its own.
+ */
+const LONG = 12, HEAD = 40;
+/** A terminal with no more rows than these that have words is low: an answer, how long it took, and what stands around the line for messages. */
+const LOW = 8;
+
+/**
+ * The terminal without the rows that show what was `typed`, as into the line for messages. That is no evidence, whoever typed it:
+ * it is the lowest there is, and any conversation may have words that begin like it. Of a long one only the end may be in sight,
+ * and before it may stand what an editor has selected.
+ */
+export function without(terminal: string, ...typed: readonly string[]): string {
+  let rows = terminal.split("\n");
+  for (const own of new Set(typed.map(bare))) {
+    const all = rows.map(bare);
+    let most = 0, begin = 0, end = 0;
+    for (let to = rows.length; to > 0; to--) {
+      let from = to, left = own;
+      while (from > 0 && left.endsWith(all[from - 1]!)) left = left.slice(0, left.length - all[--from]!.length);
+      if (from > 0 && left.length >= LONG && all[from - 1]!.endsWith(left)) [from, left] = [from - 1, ""];
+      if (own.length - left.length > most) [most, begin, end] = [own.length - left.length, from, to];
+    }
+    if (most >= Math.min(own.length, LONG)) rows = rows.toSpliced(begin, end - begin);
+  }
+  return rows.join("\n");
+}
+
+interface Fits { at: number; ahead: boolean; thin: boolean }
+
+/**
+ * Which of these records a terminal shows, as `fits` says it. Where none does, the one that herdr names is looked at again,
+ * unless another is known: with its links as they are drawn, and by its last line alone. A fork is never named, so neither
+ * counts for a line that another record has too, or has with a link that goes elsewhere. What `fits` found is never put in doubt by either.
+ */
+export function belongs(...[terminal, records, known = -1, just = false, said = "", named = false]: Parameters<typeof fits>): Fits {
+  const found = fits(terminal, records, known, just, said, named), [own, ...others] = records;
+  if (found.at >= 0 || !named || known > 0 || !own) return found;
+  const last = bare(own.at(-1) ?? ""), went = new Set(others.filter((lines) => lines.join("\n") !== own.join("\n")).flat().flatMap((line) => [bare(line), bare(drawn(line))]));
+  const asDrawn = own.map((line) => went.has(bare(line)) || went.has(bare(drawn(line))) ? line : drawn(line));
+  if (asDrawn.some((line, at) => line !== own[at]) && (known === 0 || asDrawn.length > 1)) {
+    const again = fits(terminal, [asDrawn, ...others], known, just, said, named);
+    if (again.at === 0) return again;
+  }
+  // a low terminal has room for nothing but a short last answer: in rows of its own, and below nothing that is not of this conversation
+  const rows = terminal.split("\n").map(bare).filter(Boolean), end = bare(asDrawn.at(-1) ?? "");
+  if (known !== 0 || rows.length > LOW || end.length < LONG || went.has(last) || went.has(end) || bare(said) === last) return found;
+  const from = rows.findIndex((_, at) => rows.slice(at).some((_, more) => rows.slice(at, at + more + 1).join("") === end)), all = own.map(bare);
+  return from >= 0 && rows.slice(0, from).every((row) => all.some((line) => line.includes(row))) ? { at: 0, ahead: false, thin: true } : found;
+}
+
+/**
+ * Which of these records a terminal shows, by the lines each says it would show, oldest first; `at` -1 for none. The lowest
+ * lines decide: those of a conversation that was left stand further up, and one line alone may be anybody's. Where lines
+ * of two records begin alike, a place is only that one's which goes on there as the terminal does. `known` is the one
+ * that agreed last, `just` when that was only a moment ago. `ahead`: it is `known`, though a fork of it has more of what is
+ * there. `thin`: so little speaks for it that the program itself knows better, where it tells. `said` stands in the line for
+ * messages and is no evidence: any conversation may have had the same words. `named`: herdr names the first of
+ * them. That is no word against the known one, as Codex names another only once something is said in it, and a fork never.
+ */
+function fits(terminal: string, records: readonly (readonly string[])[], known = -1, just = false, said = "", named = false): Fits {
+  const rows = terminal.split("\n").map(bare).filter(Boolean), text = rows.join("");
+  let length = 0;
+  const starts = rows.map((row) => (length += row.length) - row.length);
+  /** The place where most of a line stands, the lowest of several, and how much; all of it counts for more than its length. */
+  const place = (line: string): [at: number, much: number] => {
+    if (line.length < LONG) return [starts[rows.lastIndexOf(line)] ?? -1, line.length + LONG];
+    const head = line.slice(0, HEAD);
+    let best = -1, most = 0;
+    for (let at = text.lastIndexOf(head); at >= 0; at = at > 0 ? text.lastIndexOf(head, at - 1) : -1) {
+      let much = head.length;
+      while (much < line.length && text[at + much] === line[much]) much++;
+      if (much === line.length) much += LONG;
+      if (much > most) { best = at; most = much; }
+    }
+    return [best, most];
+  };
+  /**
+   * That of a line which began above the terminal, whose first or second row then goes on in the middle of it: in the first
+   * Codex keeps what was asked. How that row goes on and how the line ends are enough, as a link between may be drawn otherwise.
+   */
+  const rest = (line: string): [at: number, much: number] => {
+    const end = line.length > HEAD ? text.lastIndexOf(line.slice(-HEAD)) : -1, at = starts.slice(0, 2).find((row) => row <= end && line.includes(text.slice(row, row + HEAD)));
+    return at === undefined ? [-1, 0] : [at, end + HEAD - at];
+  };
+  const likely = known < 0 && named ? 0 : known;
+  const top = new Map<number, number>(), unsent = said.split("\n").map(bare);
+  const found = records.map((lines, index) => {
+    const all = lines.map(bare).filter(Boolean).reverse(), newest = [...new Set(all)].slice(0, NEWEST).filter((line) => !unsent.includes(line)), stand = newest.map(place), places = new Map<number, number>();
+    // other lines may end like it, so that counts only for the likely one, and only where all that came later is there
+    const above = index === likely ? stand.findIndex(([at]) => at < 0) : -1;
+    if (above >= 0) stand[above] = rest(newest[above]!);
+    for (const [at, much] of stand) {
+      if (at < 0) continue;
+      places.set(at, Math.max(much, places.get(at) ?? 0));
+      top.set(at, Math.max(much, top.get(at) ?? 0));
+    }
+    // on a small terminal only so many of them have room
+    let room = text.length;
+    const fit = Math.min(rows.length, newest.filter((line) => (room -= line.length) >= 0).length);
+    // where the likely one ends in nothing but lines that are on the screen ("go on", "Done.", "go on", "Done."), each time
+    // they stand there counts: they leave no room for the others
+    const there = new Set([...unsent, ...newest.filter((_, at) => stand[at]![0] >= 0)]), end = index === likely ? all.slice(0, [...all, ""].findIndex((line) => !line || !there.has(line))) : [];
+    const more = end.length === 0 ? 0 : newest.reduce((sum, line) => sum + Math.max(1, Math.min(times(end, line), line.length < LONG ? times(rows, line) : text.split(line).length - 1)) - 1, 0);
+    return { all: newest.length, fit, more, places, ends: stand[0] !== undefined && stand[0][0] >= 0, last: newest[0]?.length ?? 0 };
+  });
+  const lowest = [...top.keys()].sort((a, b) => b - a).slice(0, LOWEST), alone = found.filter(({ places }) => places.has(lowest[0]!)).length === 1;
+  /** Where the newest lines are the same, as of two agents that gave the same long answer: in how many places they stand with those before them. */
+  const older = (index: number, least = 1): number => new Set([...new Set(records[index]!.map(bare))].flatMap((line) => line.length >= least && !unsent.includes(line) ? place(line)[0] : []).filter((at) => at >= 0)).size;
+  let best = -1, most = [0, 0, 0, 0, 0], agrees = false;
+  for (const [index, { all, fit, ends, last, places, more: again }] of found.entries()) {
+    const more = places.has(lowest[0]!) ? again : 0;
+    // a third of those that have room, or of all where that is one. Or the very last one with another, or alone where it is
+    // a long one of the known record: a diagram is drawn as no record has it, and may push the rest away
+    const some = places.size >= (index === known ? 1 : Math.min(all, 2));
+    if (!(some && (places.size + more) * 3 >= (fit + more > 1 ? fit : all)) && !(ends && ((index === known && last >= HEAD) || places.size > 1 || older(index, LONG) > (last < LONG ? 0 : 1)))) continue;
+    const own = [...places].flatMap(([at, much]) => much === top.get(at) ? [at] : []);
+    if (own.length === 0) continue;
+    if (index === known) agrees = true;
+    // then whether all of it is there and it alone has the lowest, as a fork in which the last words were said again. Then how many
+    // there are, then whether it ends there and is known and named, then how few are missing. Of two that say the same it is the
+    // known one, then the likelier, which comes first
+    const here = [lowest.filter((at) => own.includes(at)).length, Number(alone && places.size === all && own.includes(lowest[0]!)), own.length, Number(ends && named && index === 0 && index === known), own.length / all];
+    const differs = here.findIndex((value, at) => value !== most[at]);
+    if (differs < 0 ? older(index) + (index === known ? 0.5 : 0) > older(best) : here[differs]! > most[differs]!) { best = index; most = here; }
+  }
+  const told = (at: number, ahead = false) => ({ at, ahead, thin: at >= 0 && found[at]!.places.size * 3 < found[at]!.all });
+  // what was said just now is on the screen before it is in the pane's own record. One that began as that did, a fork say,
+  // may have the same words ("go on") and be ahead by them: the pane is in that one only if its newest line is there too
+  if (best === known || !just || !agrees || found[best]!.ends) return told(best);
+  const shown = [...found[best]!.places.keys()], shared = shown.filter((at) => found[known]!.places.has(at)).length;
+  return shared * 2 >= shown.length ? { at: known, ahead: shared < shown.length, thin: true } : told(best);
+}
+
+/** Whether `part`, a dialog's own shortened view with its headings and line numbers, is one of `whole`. */
+export function holds(whole: string, part: string): boolean {
+  const all = bare(whole);
+  const lines = part.split("\n").map((line) => bare(line.replace(/^\s*\d+\s/, ""))).filter((line) => line.length > 3);
+  return lines.length > 0 && lines.filter((line) => all.includes(line)).length >= lines.length * 0.8;
+}

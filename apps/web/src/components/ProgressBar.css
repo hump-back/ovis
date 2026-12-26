@@ -1,4 +1,4 @@
-/* Shared with MachineSidebar.tsx, MachineDialog.tsx, and UpdateControls.css (.update-progress). */
+/* Shared with UpdateControls.css (.update-progress). */
 .bridge-progress {
   display: flex;
   flex-direction: column;
@@ -14,22 +14,17 @@
   color: var(--text-strong);
 }
 
-.bridge-progress-detail {
-  margin: 0;
-  color: var(--text-dim);
-  font-variant-numeric: tabular-nums;
-}
-
 .bridge-progress-bar span.is-indeterminate {
+  left: 0;
   width: 35%;
   animation: bridge-progress-slide 1.4s ease-in-out infinite;
 }
 
 @keyframes bridge-progress-slide {
-  from { left: -35%; }
-  to { left: 100%; }
+  from { transform: translateX(-100%); }
+  to { transform: translateX(385%); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .bridge-progress-bar span.is-indeterminate { left: 0; width: 100%; animation: none; opacity: 0.5; }
+  .bridge-progress-bar span.is-indeterminate { left: 0; width: 100%; transform: none; animation: none; opacity: 0.5; }
 }

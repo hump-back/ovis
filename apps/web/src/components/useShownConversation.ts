@@ -16,9 +16,9 @@ export function useShownConversation({
   onMetadataRef, pagePrompts, pagingAway, paneId, peekPaneConversation, prependAnchor, renderedState, restorePages,
   restoring, setAbandoned, setAway, setCancelledAtSend, setError, setErrorStatus, setFailures, setGoingCancel,
   setHistoryId, setLiveStream, setLoaded, setNewMessages, setOlder, setOlderCursor, setOlderState, setOutcomes,
-  setOutcomesRead, setPrompt, setRestored, setScreenRead, setSentOver, setStale, setState, setTranscriptBytes, shownAt,
+  setOutcomesRead, setPrompt, setRestored, setScreenRead, setSentOver, setState, setTranscriptBytes, shownAt,
   shownPane, slots, slotsHistory, stickToBottom, stopRestore, wasConnected, workStatusRef
-}: Pick<ChatViewScope, "agentSession" | "agentStatus" | "burnUnclaimedSyntheticSlot" | "connected" | "enteredMoves" | "firstReplyKey" | "heldFrom" | "history" | "incarnation" | "lastAnswer" | "lastStopped" | "liveStreamRef" | "loadingOlder" | "machineId" | "olderCount" | "olderGeneration" | "onMetadataRef" | "pagePrompts" | "pagingAway" | "paneId" | "peekPaneConversation" | "prependAnchor" | "renderedState" | "restorePages" | "restoring" | "setAbandoned" | "setAway" | "setCancelledAtSend" | "setError" | "setErrorStatus" | "setFailures" | "setGoingCancel" | "setHistoryId" | "setLiveStream" | "setLoaded" | "setNewMessages" | "setOlder" | "setOlderCursor" | "setOlderState" | "setOutcomes" | "setOutcomesRead" | "setPrompt" | "setRestored" | "setScreenRead" | "setSentOver" | "setStale" | "setState" | "setTranscriptBytes" | "shownAt" | "shownPane" | "slots" | "slotsHistory" | "stickToBottom" | "stopRestore" | "wasConnected" | "workStatusRef">): { dropOlder: () => void; showAnswerDetails: ChatViewScope["showAnswerDetails"]; showAnswer: ChatViewScope["showAnswer"] } {
+}: Pick<ChatViewScope, "agentSession" | "agentStatus" | "burnUnclaimedSyntheticSlot" | "connected" | "enteredMoves" | "firstReplyKey" | "heldFrom" | "history" | "incarnation" | "lastAnswer" | "lastStopped" | "liveStreamRef" | "loadingOlder" | "machineId" | "olderCount" | "olderGeneration" | "onMetadataRef" | "pagePrompts" | "pagingAway" | "paneId" | "peekPaneConversation" | "prependAnchor" | "renderedState" | "restorePages" | "restoring" | "setAbandoned" | "setAway" | "setCancelledAtSend" | "setError" | "setErrorStatus" | "setFailures" | "setGoingCancel" | "setHistoryId" | "setLiveStream" | "setLoaded" | "setNewMessages" | "setOlder" | "setOlderCursor" | "setOlderState" | "setOutcomes" | "setOutcomesRead" | "setPrompt" | "setRestored" | "setScreenRead" | "setSentOver" | "setState" | "setTranscriptBytes" | "shownAt" | "shownPane" | "slots" | "slotsHistory" | "stickToBottom" | "stopRestore" | "wasConnected" | "workStatusRef">): { dropOlder: () => void; showAnswerDetails: ChatViewScope["showAnswerDetails"]; showAnswer: ChatViewScope["showAnswer"] } {
   const dropOlder = (): void => {
     firstReplyKey.current = null;
     olderGeneration.current += 1; loadingOlder.current = false;
@@ -38,7 +38,6 @@ export function useShownConversation({
   };
 
   const showAnswer = (conversation: ConversationResponse, next: ChatState, moved: readonly ConversationTurn[] = [], fromCache = false): void => {
-    setStale(false);
     if (next.source === "conversation") {
       const count = olderCount.current + next.turns.length;
       if (slotsHistory.current !== (history.current ?? null) || (lastAnswer.current?.source === "scrollback" && firstReplyKey.current === null)) {

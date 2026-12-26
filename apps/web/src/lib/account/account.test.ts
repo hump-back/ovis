@@ -3,13 +3,14 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEVICE_CODE_TTL_S, FakeAccountService, WEB_REDIRECT } from "../../../../../packages/mux/account-service-fake.ts";
 import { startDeviceSignIn, startLinkPageSignIn } from "../../../../../packages/account/deviceSignIn.ts";
+import { holdingSessionStore } from "./deleteAccount.ts";
 import type { RelayDevice } from "../relay/device.ts";
 import { myPcs, OFFLINE_AFTER_MS } from "./myPcs.ts";
 import { accountNow, AccountService, indexedAccountService } from "../../../../../packages/account/service.ts";
 import { accountProvidersOf, AccountServiceError, AccountServiceUnreachableError, accountServiceOf, pcAccountServiceOf, shellAccountServiceOf, SignedOutError } from "../../../../../packages/account/service-wire.ts";
 import { beginSignIn, finishOwnSignIn, finishSignIn, SignInError, signInReturn } from "../../../../../packages/account/signin.ts";
+import { ended } from "../../next/reaches.ts";
 import { memoryAccountStore, memoryLock, type AccountStore } from "../../../../../packages/account/store.ts";
-import { desktopProviders } from "./desktop.ts";
 
 const SERVICE = "https://account.example";
 const REDIRECT = WEB_REDIRECT;
@@ -106,6 +107,34 @@ describe("signing in", () => {
     await store.set("session", { ...refreshed, refresh_token: session.refresh_token, expires_at: 0 });
     await expect(client.listPcs()).rejects.toBeInstanceOf(SignedOutError);
     expect(await store.get("session")).toBeUndefined();
+    // this device can say so until somebody signs in again
+    const over = { account: session.account, sign_in_id: session.sign_in_id! }, away = new Set<string>();
+    expect(await store.get("ended_signin")).toEqual(over);
+    const told = await ended(store, (id) => away.has(id));
+    expect(told?.removed).toBe(false);
+    // that this device was taken from the account says more, and is another notice
+    await store.set("removed_signin", over);
+    expect(await ended(store, (id) => id === told!.id)).toEqual({ id: `ovis:desktop-sign-in-again:${over.account}:${over.sign_in_id}`, removed: true });
+    await store.set("removed_signin", undefined);
+    away.add(told!.id);
+    expect(await ended(store, (id) => away.has(id))).toBeNull();
+    await signIn(service, store, () => now);
+    expect(await store.get("ended_signin")).toBeUndefined();
+    // an older build beside this one leaves it there. Who then signs out needs no word that it is over
+    await store.set("ended_signin", over);
+    expect(await ended(store, () => false)).toBeNull();
+    await new AccountService({ store, fetch: service.fetch, now: () => now }).signOut();
+    expect([await store.get("session"), await store.get("ended_signin")]).toEqual([undefined, undefined]);
+    // also where the service ended it a moment before, but not of another one
+    for (const [marked, left] of [[over, undefined], [{ ...over, sign_in_id: "another" }, { ...over, sign_in_id: "another" }]] as const) {
+      await store.set("ended_signin", marked);
+      await new AccountService({ store, signIn: session, fetch: service.fetch, now: () => now }).signOut();
+      expect(await store.get("ended_signin")).toEqual(left);
+    }
+    // a sign-in that is called off leaves the word there
+    await store.set("ended_signin", over);
+    await signIn(service, holdingSessionStore(store), () => now);
+    expect([await store.get("session"), await store.get("ended_signin")]).toEqual([undefined, over]);
   });
 });
 
@@ -333,21 +362,22 @@ describe("signing in on a PC's own page, with GitHub's device flow", () => {
     expect(polls).toEqual([]);
   });
 
-  it("waits as long as a 429 asks, then keeps polling", async () => {
+  it("adds five seconds per slow_down and uses a 429 delay for just the next poll", async () => {
     const { fake, options, waits } = setup();
-    let limited = false;
+    let poll = 0;
     const fetch = async (input: Request | string | URL, init?: RequestInit) => {
       const request = input instanceof Request ? input : new Request(input, init);
-      if (!limited && new URL(request.url).pathname === "/v1/token") {
-        limited = true;
-        return Response.json({ error: { code: "rate_limited", message: "" } }, { status: 429, headers: { "retry-after": "30" } });
+      if (new URL(request.url).pathname === "/v1/token") {
+        poll++;
+        if (poll === 1 || poll === 3) return Response.json({ error: { code: "slow_down", message: "" } }, { status: 400 });
+        if (poll === 2) return Response.json({ error: { code: "rate_limited", message: "" } }, { status: 429, headers: { "retry-after": "30" } });
       }
       return fake.fetch(request);
     };
     const started = await startDeviceSignIn({ ...options, fetch });
     fake.approveDevice(started.userCode, "acct_page");
     expect((await started.finish(new AbortController().signal)).account).toBe("acct_page");
-    expect(waits).toEqual([5_000, 30_000]);
+    expect(waits).toEqual([5_000, 10_000, 30_000, 15_000]);
   });
 
   it("ends with denied when GitHub refused, and expired once the code ran out", async () => {
@@ -551,12 +581,6 @@ describe("which account service a page signs in with", () => {
     expect(accountProvidersOf(named("apple, github"))).toEqual(["github", "apple"]);
     expect(accountProvidersOf(named("gitlab"))).toEqual(["github"]);
   });
-  it("offers GitHub alone in the desktop app unless its service names Apple too", () => {
-    const bridge = (providers?: string[]) => ({ service: SERVICE, start: async () => "", open: async () => "", ...(providers ? { providers } : {}) });
-    expect(desktopProviders(bridge())).toEqual(["github"]);
-    expect(desktopProviders(bridge(["apple", "github"]))).toEqual(["github", "apple"]);
-  });
-
 });
 
 describe("the account key", () => {
@@ -625,7 +649,7 @@ describe("My PCs", () => {
     expect(row(generateKeyPair().publicKey, true)?.accountRoute).toBeUndefined();
   });
 
-  // docs/account.md, "Adding a PC over SSH": a listing or an admission alone never shows as added
+  // a listing or an admission alone never shows as added
   it("counts a listed PC as in the account only once it completed its add or came by as the account's PC", () => {
     const row = (fields: { last_seen_at: string | null; completed_at?: string | null; admitted_at?: string | null }) =>
       myPcs([{ server_id: PC_B, label: "nuc", added_at: recent, admitted_at: null, public_key: null, relay: null, ...fields }], [], { now })[0]?.joined === true;
@@ -727,7 +751,7 @@ describe("the account service's clock", () => {
 describe("the shared account client", () => {
   it("takes no spy of its own: a test spies on AccountService.prototype, which reaches it, and leaves nothing behind on it", async () => {
     // a spy on the instance would be restored to an own copy of the method, hiding every later spy on the prototype
-    // in the same test process (#5733, and AccountManage.ui after SettingsDevicesPage.map). Bun 1.4 rejects spying on
+    // in the same test process (#5733, and AccountManage.ui after SettingsDevicesPage.list). Bun 1.4 rejects spying on
     // the non-configurable getter; Bun 1.5 allows it and restores the getter cleanly on mockRestore().
     try {
       const instanceSpy = spyOn(indexedAccountService, "session");

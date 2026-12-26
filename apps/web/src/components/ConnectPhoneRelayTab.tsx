@@ -10,7 +10,8 @@ import { failureText, type RelayState } from "../lib/useRelay.ts";
 import type { AccountMoveAnswer, AccountMoveStatus } from "../../../../packages/protocol/protocol.ts";
 import { PROVIDER_NAMES } from "../lib/account/providerNames.ts";
 import { OtherAccountNotice, type OtherAccount } from "./OtherAccountNotice.tsx";
-import { AddThisPc, type SignedInHere } from "./AddThisPc.tsx";
+import type { SignedInHere } from "../lib/account/addPcWait.ts";
+import { AddThisPc } from "./AddThisPc.tsx";
 import { useSignInAgainHere } from "./useSignInAgainHere.ts";
 import { statusText } from "./RelayPanel.tsx";
 import { RelaySignIn } from "./RelaySignIn.tsx";
@@ -19,6 +20,12 @@ import { type SharedCode, RelayRoute } from "./ConnectPhoneParts.tsx";
 import { AccountQr } from "./ConnectPhoneAccountQr.tsx";
 
 const relayOn = (relay: RelayState): boolean => relay.status !== null && relay.status.blocked === null && relay.status.phase !== "off";
+
+/** The sheet's own title, which holds the focus while the tab has no button to give it to. */
+const sheetTitle = (view: HTMLElement): HTMLElement | null => {
+  const dialog = view.closest('[role="dialog"]');
+  return dialog?.querySelector<HTMLElement>("h2") ?? dialog?.querySelector<HTMLElement>(".modal-title") ?? null;
+};
 
 export interface RelayAccount {
   service: string;
@@ -48,10 +55,10 @@ async function moveByItself(into: string): Promise<AccountMoveAnswer | null> {
  * behind a press for a PC in no account, and for a PC that is in one a QR code that opens this PC's page in the Ovis
  * app, which signs in to that account and joins it there (no code, key or token in it).
  */
-export function RelayTab({ relay, closesGate, signedIn, accountId = null, provider = null, joinBySignIn, account, phone, active = true, onPairingHeld, onRevokedAll, machines = [], onConnectMachine, pcAddFromAccount, onAccountSetup, addsOverSsh = false, pairShared }: {
+export function RelayTab({ relay, closesGate, signedIn, accountId = null, provider = null, joinBySignIn, account, phone, active = true, onPairingHeld, onRevokedAll, machines = [], onConnectMachine, pcAddFromAccount, onAccountSetup, ownWindow = false, pairShared }: {
   pcAddFromAccount?: PcAccountStatus["pcAddFromAccount"]; onAccountSetup?: (() => void) | undefined;
-  /** this PC's own window, signed in to the account this PC is in (ConnectPhoneDialog `addsOverSsh`): the top pairs from here too (AccountQr `pairHere`) */
-  addsOverSsh?: boolean;
+  /** this PC's own window, signed in to the account this PC is in (ConnectPhoneDialog `ownWindow`): the top pairs from here too (AccountQr `pairHere`) */
+  ownWindow?: boolean;
   /** the dialog's one six-digit code, which that top's Pair with a code shares */
   pairShared?: MutableRefObject<SharedCode>;
   relay: RelayState; closesGate: boolean; signedIn: boolean; joinBySignIn: boolean; account: RelayAccount | null; phone: boolean;
@@ -68,7 +75,7 @@ export function RelayTab({ relay, closesGate, signedIn, accountId = null, provid
   const accountAdd = pcAddFromAccount === true && onConnectMachine && !(signedIn && joinBySignIn) ? (
       <div className="connect-found flex flex-col gap-2" data-testid="pc-add-source-bound">
         <p className="settings-hint">{t("This PC is in an account. Add PCs from your account.")}</p>
-        <button type="button" className="btn btn-secondary" onClick={() => { (onAccountSetup ?? account?.onOpen)?.(); }}>{t("Add from account")}</button>
+        <button type="button" className="btn" onClick={() => { (onAccountSetup ?? account?.onOpen)?.(); }}>{t("Add from account")}</button>
       </div>
   ) : null;
   const [switchError, setSwitchError] = useState<string | null>(null);
@@ -187,10 +194,7 @@ export function RelayTab({ relay, closesGate, signedIn, accountId = null, provid
     const view = signInView.current;
     if (!signedIn || signedInProvider === null || view === null || view.closest("[hidden]") !== null) return;
     // the add button comes a moment after the sign-in (it reads the PC first): until then the sheet's own title holds the focus
-    const dialog = view.closest('[role="dialog"]');
-    const next = view.querySelector<HTMLElement>("button:not(:disabled), a[href]")
-      ?? dialog?.querySelector<HTMLElement>("h2") ?? dialog?.querySelector<HTMLElement>(".modal-title");
-    next?.focus();
+    (view.querySelector<HTMLElement>("button:not(:disabled), a[href]") ?? sheetTitle(view))?.focus();
   }, [signedIn, signedInProvider, joinBySignIn]);
   const signInStatus = <p key="sign-in-status" className="visually-hidden" role="status" aria-live="polite">{signedInProvider === null ? null : t("Signed in with {provider}", { provider: PROVIDER_NAMES[signedInProvider] })}</p>;
   const on = relayOn(relay);
@@ -233,7 +237,7 @@ export function RelayTab({ relay, closesGate, signedIn, accountId = null, provid
   const qr = (ownSwitch: boolean) => (
     <AccountQr relay={relay} phone={phone} active={active} signedIn={signedIn} accountId={mine} provider={provider} serverId={machines.find((machine) => machine.kind === "local")?.server_id ?? null}
       pcAccount={pcIn} onPcAccount={setPcAccount} onPcStatus={onPcStatus} onPairingHeld={onPairingHeld} onRevokedAll={onRevokedAll}
-      first={bare} pairHere={addsOverSsh} {...(pairShared === undefined ? {} : { pairShared })} relayControls={ownSwitch ? <>{relaySwitch}{switchFailure}{startFailure}</> : null} />
+      first={bare} pairHere={ownWindow} {...(pairShared === undefined ? {} : { pairShared })} relayControls={ownSwitch ? <>{relaySwitch}{switchFailure}{startFailure}</> : null} />
   );
   // the moving line stands until this tab has read the journal for that move, and then while a move no press began is under way
   const moving = goneMove !== null && (goneLooked !== goneMove || (!pressed && (moveTo !== null || settling !== null)));
@@ -259,6 +263,10 @@ export function RelayTab({ relay, closesGate, signedIn, accountId = null, provid
         )}
         {(otherAccount === null || otherAccount.kind === "sign-in") && (
           <RelaySignIn key={accountId ?? ""} service={account.service} onSignedIn={(session) => {
+            // the focused link or button goes with the next draw. Left to fall to the page, its focus is taken by the
+            // dialog (Base UI's restoreFocus), and again a frame later: over the one the effect above gave by then
+            const view = signInView.current;
+            if (view !== null && view.contains(document.activeElement)) sheetTitle(view)?.focus();
             signedInHere.current = { account: session.account, adds: false };
             setSignedInProvider(session.provider);
             account.onSignedIn(on && pcIn !== null && session.account === pcIn);

@@ -24,7 +24,7 @@ function scratch() {
   return { root, home, state, env, touch };
 }
 
-const core = { bin: "/stand-in/herdr-core", version: "0.1.17" };
+const core = { bin: "/stand-in/herdr-core", version: "0.1.23" };
 
 it("reads the PC's traces from files alone", () => {
   const { home, env, touch, root } = scratch();
@@ -274,7 +274,7 @@ it("takes as the default the runtime OVIS_RUNTIME names, which that server never
     const detected = await choice.detected;
     return runtimeService({ stateDir: state, port: 7, serving: choice.runtime, source: choice.source, detected, env: start, core: () => ({ version: core.version, session: "test", running: false }), restart: () => {}, platform: "linux", managed: true, systemAppDirs: [] }).facts();
   };
-  // the desktop app's herdr-core on a PC where herdr's TUI left a trace
+  // herdr-core named on a PC where herdr's TUI left a trace
   touch(join(home, ".config", "herdr", "config.toml"));
   expect(await facts("herdr-core")).toMatchObject({ serving: "herdr-core", source: "env", default_runtime: "herdr-core" });
   // herdr named on a PC whose facts pick herdr-core
@@ -297,12 +297,6 @@ it("locks the switch when OVIS_RUNTIME decides, the server has no launcher, or h
   expect(runtimeLock({}, "win32", true)).toBeNull();
 });
 
-it("locks the switch in the desktop app, which always serves its own herdr-core, whatever OVIS_RUNTIME it was started with", () => {
-  for (const runtime of [undefined, "herdr", "herdr-core"]) {
-    expect(runtimeLock({ OVIS_DESKTOP_APP: "1", ...(runtime ? { OVIS_RUNTIME: runtime } : {}) }, "linux", true)).toBe("desktop");
-  }
-});
-
 it("switches only to a runtime the PC has, saves it with the one it replaces, and asks for one restart", () => {
   const { home, state, env, touch } = scratch();
   touch(join(home, ".config", "herdr", "config.toml"));
@@ -312,7 +306,11 @@ it("switches only to a runtime the PC has, saves it with the one it replaces, an
   expect(service.facts()).toMatchObject({ serving: "herdr", switch_to: null, locked: null, tui: { installed: true, running: false } });
   expect(service.request("herdr-core")).toMatchObject({ ok: false, status: 409, code: "runtime_unavailable" });
   expect(service.request("tmux")).toMatchObject({ ok: false, status: 400 });
-  coreFacts = { version: "0.1.17", session: "test", running: false };
+  coreFacts = { version: "0.1.22", session: "test", running: true };
+  expect(service.facts().switch_to).toBeNull();
+  expect(service.request("herdr-core")).toMatchObject({ ok: false, status: 409, code: "runtime_unavailable", message: expect.stringContaining("0.1.23") });
+  expect(restarts).toEqual([]);
+  coreFacts = { version: "0.1.23", session: "test", running: false };
   expect(service.facts().switch_to).toBe("herdr-core");
   expect(service.request("herdr")).toMatchObject({ ok: false, code: "runtime_unavailable" });
   expect(readSavedRuntime(state, 7)).toBeNull();
@@ -329,7 +327,7 @@ it("switches only to a runtime the PC has, saves it with the one it replaces, an
 it("refuses a switch, and saves nothing, where something else decides the runtime", () => {
   const { home, state, env, touch } = scratch();
   touch(join(home, ".config", "herdr", "config.toml"));
-  const core = () => ({ version: "0.1.17", session: "test", running: true });
+  const core = () => ({ version: "0.1.23", session: "test", running: true });
   for (const [options, lock] of [[{ env: { ...env, OVIS_RUNTIME: "herdr" }, managed: true }, "env"], [{ env, managed: false }, "unmanaged"]] as const) {
     const service = runtimeService({ stateDir: state, port: 7, serving: "herdr", source: "detected", detected: "herdr", core, restart: () => { throw new Error("no restart"); }, platform: "linux", ...options });
     expect(service.facts()).toMatchObject({ switch_to: null, locked: lock });
@@ -343,7 +341,7 @@ it("saves no switch over a start the launcher has not taken yet, which it may st
   touch(join(home, ".config", "herdr", "config.toml"));
   let accepted = false;
   const restarts: string[] = [];
-  const service = runtimeService({ stateDir: state, port: 7, serving: "herdr", source: "detected", detected: "herdr", env, core: () => ({ version: "0.1.17", session: "test", running: true }), restart: (id) => { restarts.push(id); }, platform: "linux", managed: true, systemAppDirs: [], accepted: () => accepted });
+  const service = runtimeService({ stateDir: state, port: 7, serving: "herdr", source: "detected", detected: "herdr", env, core: () => ({ version: "0.1.23", session: "test", running: true }), restart: (id) => { restarts.push(id); }, platform: "linux", managed: true, systemAppDirs: [], accepted: () => accepted });
   expect(service.request("herdr-core")).toMatchObject({ ok: false, status: 409, code: "runtime_switching" });
   expect(readSavedRuntime(state, 7)).toBeNull();
   expect(restarts).toEqual([]);

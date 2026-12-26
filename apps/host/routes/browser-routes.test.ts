@@ -1,8 +1,9 @@
-import { expect, it } from "bun:test";
+import { expect, it, spyOn } from "bun:test";
 import { join } from "node:path";
+import type { BrowserInput, BrowserWord } from "../../../next/protocol/v1.ts";
 import { HcConnection } from "../../../packages/hc/connection.ts";
 import { FakeHcCore } from "../../../packages/hc/core.fake.ts";
-import { KEY_HEADER, type ControlFrame } from "../../../packages/protocol/browser-control.ts";
+import { KEY_HEADER, type ControlFrame, type ControlState } from "../../../packages/protocol/browser-control.ts";
 import { BROWSER_PANELS_PATH } from "../../../packages/protocol/browser-panel.ts";
 import { withEnv, withTempDir } from "../../../packages/protocol/fs-test-helpers.ts";
 import { createHttpTransport, createNativeClient, type NativeClient } from "../../../packages/sdk/core.ts";
@@ -12,8 +13,7 @@ import { startCoreWire } from "../herdr-core/core-wire.ts";
 import { withTestServer } from "../server-test-helpers.ts";
 import { BrowserControls } from "../services/browser/browser-control.ts";
 import type { ControlledPage } from "../services/browser/headless-page.ts";
-import { fakeWire } from "../services/browser/page-wire.test-helpers.ts";
-import { sshPc } from "../services/browser/ssh-pc.test-helpers.ts";
+import { fakePage } from "../services/browser/page-wire.test-helpers.ts";
 import { handleRequest, type ServerContext } from "./dispatch.ts";
 
 interface Served {
@@ -134,6 +134,19 @@ it("keeps the panel of a tab made a moment ago through the roster reads that cat
     expect(await sdk.browser.list()).toEqual([panel]);
   }));
 
+it("takes a page for the agent's where an SDK caller opened it, and not where a window of Ovis did", () =>
+  served(async ({ origin, token, context, sdk }) => {
+    const panels = context.services.browserPanels!;
+    const window = new Request(`${origin}${BROWSER_PANELS_PATH}`, { ...post({ pane_id: "t1", url: PAGE }), headers: { host: new URL(origin).host, origin, authorization: `Bearer ${token}`, "content-type": "application/json" } });
+    expect((await handleRequest(window, { ...context, requestIP: () => ({ address: "127.0.0.1" }) }))?.status).toBe(200);
+    expect(panels.list()).toHaveLength(1);
+    expect(panels.openedByAgent("t1")).toBeUndefined();
+    const { paneId } = await sdk.browser.open("t1", PAGE, { place: "tab" });
+    expect(paneId).not.toBe("t1");
+    expect(panels.openedByAgent("t1")?.url).toBe(PAGE);
+    expect(panels.openedByAgent(paneId)).toBeUndefined();
+  }));
+
 it("opens a site beside the agent's pane, in a split and in a new tab, each in that pane's own panel", () =>
   served(async ({ sdk }) => {
     const site = "https://example.com/";
@@ -153,31 +166,26 @@ it("opens a site beside the agent's pane, in a split and in a new tab, each in t
     await expect(sdk.browser.open("t1", site, { place: { tabId: "no-such-tab" } })).rejects.toMatchObject({ code: "tab_not_found" });
   }));
 
-/** Who asks where an SSH PC's page is framed. What a case leaves out is the owner's own app, in a window on this PC. */
+/** Who asks where a page is framed. What a case leaves out is the owner's own app, in a window on this PC. */
 interface Asker {
   /** where the request comes from; null for one that came through the relay */
   readonly address?: string | null;
   /** headers in place of the app's own, or on top of them; null takes one away */
   readonly headers?: Readonly<Record<string, string | null>>;
-  readonly query?: string;
   readonly peer?: ServerContext["peer"];
 }
 
-it("forwards an SSH PC's port only for the owner's own app in a window on this PC, and opens none for anyone else", () =>
-  served(({ origin, token, context }) => withTempDir("browser-panels-desk-", async (dir) => {
-    await using desk = sshPc(dir);
-    const panel = await desk.panels.open({ machineId: "desk", paneId: "w1:p1", url: PAGE });
+it("frames a page for a window on this PC or on another device, and for none through the relay, of another origin or that only watches", () =>
+  served(async ({ origin, token, context, sdk }) => {
+    const { panel } = await sdk.browser.open("t1", PAGE);
     const { devices } = context.services;
     const watcher = devices.pair(devices.startPairing().code, "Viewer", "watch");
     if (watcher === null) throw new Error("the watching device did not pair");
-    const display = async ({ address = "127.0.0.1", headers = {}, query = "", peer }: Asker): Promise<string> => {
-      const sent = new Headers({ host: new URL(origin).host, origin, authorization: `Bearer ${token}`, "x-herdr-machine": "1", "x-herdr-update": "1" });
+    const display = async ({ address = "127.0.0.1", headers = {}, peer }: Asker): Promise<string> => {
+      const sent = new Headers({ host: new URL(origin).host, origin, authorization: `Bearer ${token}`, "x-herdr-machine": "1" });
       for (const [name, value] of Object.entries(headers)) if (value === null) sent.delete(name); else sent.set(name, value);
-      const asked: ServerContext = {
-        ...context, requestIP: () => (address === null ? null : { address }), ...(peer === undefined ? {} : { peer }),
-        services: { ...context.services, browserPanels: desk.panels },
-      };
-      const response = await handleRequest(new Request(`${origin}${BROWSER_PANELS_PATH}/${panel.id}/display${query}`, { method: "POST", headers: sent }), asked);
+      const asked: ServerContext = { ...context, requestIP: () => (address === null ? null : { address }), ...(peer === undefined ? {} : { peer }) };
+      const response = await handleRequest(new Request(`${origin}${BROWSER_PANELS_PATH}/${panel.id}/display`, { method: "POST", headers: sent }), asked);
       if (response === undefined) throw new Error("the dispatcher answered nothing");
       const body = await response.json() as { url?: string; error?: { code?: string } };
       return `${response.status} ${body.error?.code ?? body.url}`;
@@ -185,22 +193,13 @@ it("forwards an SSH PC's port only for the owner's own app in a window on this P
     const relayed: ServerContext["peer"] = { kind: "relay", device: { id: "aaaaaaaaaaaaaaaa", label: "Phone", role: "drive" }, sessionId: "s", serverId: "0123456789abcdef0123456789abcdef", key: "" };
 
     expect(await Promise.all([
+      display({}),
       display({ address: "100.64.0.7" }),
-      display({ headers: { "x-forwarded-for": "100.64.0.7" } }),
       display({ address: null, peer: relayed, headers: { authorization: null } }),
-      display({ headers: { "x-herdr-update": null } }),
-      display({ query: "?from=a-link" }),
       display({ headers: { origin: "https://elsewhere.example" } }),
       display({ headers: { authorization: `Device ${watcher.token}` } }),
-    ])).toEqual([
-      "501 browser_viewer_elsewhere", "501 browser_viewer_elsewhere", "501 browser_relay_unsupported",
-      "403 owner_only", "403 owner_only", "403 invalid_origin", "403 read_only",
-    ]);
-    expect(desk.opened).toEqual([]);
-
-    expect(await display({})).toBe("200 http://127.0.0.1:30001/app");
-    expect(desk.opened).toEqual([5173]);
-  })));
+    ])).toEqual([`200 ${PAGE}`, `200 ${PAGE}`, "501 browser_relay_unsupported", "403 invalid_origin", "403 read_only"]);
+  }));
 
 it("has no such routes on a server that manages no PCs", () =>
   served(async ({ sdk, app, ask }) => {
@@ -209,17 +208,14 @@ it("has no such routes on a server that manages no PCs", () =>
     await expect(sdk.browser.open("t1", PAGE)).rejects.toMatchObject({ kind: "not_found", code: "not_found" });
   }, false));
 
+interface Answer { readonly status: number; readonly body: Record<string, unknown> }
+const code = ({ status, body }: Answer): string => `${status} ${(body["error"] as { code?: string } | undefined)?.code ?? "ok"}`;
+
 /** A control's routes, answered by the server's dispatcher over the server's own panels, with pages that only record. */
 it("drives a panel's page for the agent of its tab with the key alone, gives it to the person on their input, and ends it with the panel", () =>
   served(async ({ origin, token, context, sdk }) => {
     const sent: string[] = [];
-    const page = (): ControlledPage => ({
-      targetId: "target-1", wire: fakeWire("target-1").wire, url: () => PAGE, title: () => "App",
-      navigate: async () => undefined, evaluate: async () => ({ url: PAGE, title: "App", text: "", cut: false, elements: [] }),
-      click: async (x, y) => { sent.push(`click ${x},${y}`); }, type: async (text) => { sent.push(`type ${text}`); },
-      press: async (key) => { sent.push(`press ${key}`); }, scroll: async (dx, dy) => { sent.push(`scroll ${dx},${dy}`); },
-      screenshot: async () => "", close: () => { sent.push("closed"); },
-    });
+    const page = (): ControlledPage => fakePage(PAGE, (line) => sent.push(line), { view: async () => undefined, navigate: async () => undefined });
     const { browserPanels, core } = context.services;
     const controls = new BrowserControls({ panels: browserPanels!, machines: () => core.machines!.list(), localSnapshot: core.passiveSnapshot, openPage: async () => page() });
     const asked: ServerContext = { ...context, requestIP: () => ({ address: "127.0.0.1" }), services: { ...context.services, browserControls: controls } };
@@ -235,7 +231,6 @@ it("drives a panel's page for the agent of its tab with the key alone, gives it 
       if (response === undefined) throw new Error("the dispatcher answered nothing");
       return { status: response.status, body: await response.json() as Record<string, unknown> };
     };
-    const code = (answer: { status: number; body: Record<string, unknown> }): string => `${answer.status} ${(answer.body["error"] as { code?: string } | undefined)?.code ?? "ok"}`;
     const { panel } = await sdk.browser.open("t1", PAGE);
     const at = `${BROWSER_PANELS_PATH}/${panel.id}/control`;
 
@@ -290,46 +285,60 @@ it("has an agent's control routes on the server as it is made, refusing what nam
     ]);
   }));
 
+/** Who asks about a control. What a case leaves out is a program on this PC that sends the server's token and nothing else. */
+interface Who {
+  readonly address?: string | null;
+  readonly peer?: ServerContext["peer"];
+  readonly auth?: string | null;
+  /** the request carries the app's own Origin, as a change an Ovis window makes does */
+  readonly window?: boolean;
+  readonly headers?: Readonly<Record<string, string>>;
+}
+const relay: Who = {
+  address: null, auth: null,
+  peer: { kind: "relay", device: { id: "aaaaaaaaaaaaaaaa", label: "Phone", role: "drive" }, sessionId: "s", serverId: "0123456789abcdef0123456789abcdef", key: "" },
+};
+
+/** The person's click in the panel. */
+const click = { method: "POST", body: { input: { kind: "click", x: 1, y: 1 } } };
+
+/** The panel of pane `t1`, whose page only records, and its control's routes as they answer whoever asks. */
+async function controlled({ origin, token, context, sdk }: Served) {
+  const navigated: string[] = [];
+  let frame: ((shown: ControlFrame) => void) | null = null;
+  const page = (): ControlledPage => fakePage(PAGE, () => undefined, { navigate: async (to) => { navigated.push(to); } });
+  const { browserPanels, core } = context.services;
+  const controls = new BrowserControls({ panels: browserPanels!, machines: () => core.machines!.list(), localSnapshot: core.passiveSnapshot,
+    openPage: async ({ onFrame }) => { frame = onFrame; return page(); } });
+  const call = async (path: string, who: Who, init: { method?: string; body?: unknown; key?: string } = {}): Promise<Answer> => {
+    const headers = new Headers({ host: new URL(origin).host, "x-herdr-machine": "1", ...who.headers });
+    if (who.window === true) headers.set("origin", origin);
+    if (who.auth !== null) headers.set("authorization", who.auth ?? `Bearer ${token}`);
+    if (init.key !== undefined) headers.set(KEY_HEADER, init.key);
+    if (init.body !== undefined) headers.set("content-type", "application/json");
+    const asked: ServerContext = {
+      ...context, services: { ...context.services, browserControls: controls },
+      requestIP: () => (who.address === null ? null : { address: who.address ?? "127.0.0.1" }), ...(who.peer === undefined ? {} : { peer: who.peer }),
+    };
+    const response = await handleRequest(new Request(`${origin}${path}`, { method: init.method ?? "GET", headers, ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }) }), asked);
+    if (response === undefined) throw new Error("the dispatcher answered nothing");
+    return { status: response.status, body: await response.json() as Record<string, unknown> };
+  };
+  const { panel } = await sdk.browser.open("t1", PAGE);
+  return { controls, panel, at: `${BROWSER_PANELS_PATH}/${panel.id}/control`, navigated, show: (shown: ControlFrame): void => frame!(shown), call };
+}
+
 it("keeps an agent's control to this PC and its loopback, the page's frames to devices that drive, and the hold to the person", () =>
-  served(async ({ origin, token, context, sdk }) => {
-    const navigated: string[] = [];
-    let frame: ((shown: ControlFrame) => void) | null = null;
-    const page = (): ControlledPage => ({
-      targetId: "target-1", wire: fakeWire("target-1").wire, url: () => PAGE, title: () => "App",
-      navigate: async (to) => { navigated.push(to); }, evaluate: async () => ({ url: PAGE, title: "App", text: "", cut: false, elements: [] }),
-      click: async () => undefined, type: async () => undefined, press: async () => undefined, scroll: async () => undefined,
-      screenshot: async () => "", close: () => undefined,
-    });
-    const { browserPanels, core, devices } = context.services;
-    const controls = new BrowserControls({ panels: browserPanels!, machines: () => core.machines!.list(), localSnapshot: core.passiveSnapshot,
-      openPage: async ({ onFrame }) => { frame = onFrame; return page(); } });
+  served(async (server) => {
+    const { context, sdk } = server;
+    const { controls, panel, at, navigated, show, call } = await controlled(server);
+    const { devices } = context.services;
     const watcher = devices.pair(devices.startPairing().code, "Viewer", "watch");
     if (watcher === null) throw new Error("the watching device did not pair");
-    const relayed: ServerContext["peer"] = { kind: "relay", device: { id: "aaaaaaaaaaaaaaaa", label: "Phone", role: "drive" }, sessionId: "s", serverId: "0123456789abcdef0123456789abcdef", key: "" };
-    interface Who { readonly address?: string | null; readonly peer?: ServerContext["peer"]; readonly auth?: string | null; readonly window?: boolean; readonly forwardedFor?: string }
-    const relay: Who = { address: null, peer: relayed, auth: null };
-    const call = async (path: string, who: Who, init: { method?: string; body?: unknown; key?: string } = {}) => {
-      const headers = new Headers({ host: new URL(origin).host, "x-herdr-machine": "1" });
-      if (who.window === true) headers.set("origin", origin);
-      if (who.auth !== null) headers.set("authorization", who.auth ?? `Bearer ${token}`);
-      if (who.forwardedFor !== undefined) headers.set("x-forwarded-for", who.forwardedFor);
-      if (init.key !== undefined) headers.set(KEY_HEADER, init.key);
-      if (init.body !== undefined) headers.set("content-type", "application/json");
-      const asked: ServerContext = {
-        ...context, services: { ...context.services, browserControls: controls },
-        requestIP: () => (who.address === null ? null : { address: who.address ?? "127.0.0.1" }), ...(who.peer === undefined ? {} : { peer: who.peer }),
-      };
-      const response = await handleRequest(new Request(`${origin}${path}`, { method: init.method ?? "GET", headers, ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }) }), asked);
-      if (response === undefined) throw new Error("the dispatcher answered nothing");
-      return { status: response.status, body: await response.json() as Record<string, unknown> };
-    };
-    const code = (answer: { status: number; body: Record<string, unknown> }): string => `${answer.status} ${(answer.body["error"] as { code?: string } | undefined)?.code ?? "ok"}`;
-    const { panel } = await sdk.browser.open("t1", PAGE);
-    const at = `${BROWSER_PANELS_PATH}/${panel.id}/control`;
     const start = { method: "POST", body: { pane_id: "t1" } };
 
     // H2: the agent's side answers only a caller on this PC
-    expect(await Promise.all([call(at, relay, start), call(at, { address: "100.64.0.7" }, start), call(at, { forwardedFor: "100.64.0.7" }, start)]).then((all) => all.map(code)))
+    expect(await Promise.all([call(at, relay, start), call(at, { address: "100.64.0.7" }, start), call(at, { headers: { "x-forwarded-for": "100.64.0.7" } }, start)]).then((all) => all.map(code)))
       .toEqual(["403 browser_control_elsewhere", "403 browser_control_elsewhere", "403 browser_control_elsewhere"]);
     const started = await call(at, {}, start);
     expect(code(started)).toBe("200 ok");
@@ -347,15 +356,14 @@ it("keeps an agent's control to this PC and its loopback, the page's frames to d
     expect(navigated).toEqual([PAGE, "https://example.com/", "http://localhost:5173/next"]);
 
     // M1: frames to a device that drives, through the relay too; never to one that only watches
-    frame!({ data: `data:image/jpeg;base64,${"A".repeat(120_000)}`, width: 1280, height: 800 });
-    const framed = (answer: { body: Record<string, unknown> }): number | undefined => (answer.body["frame"] as ControlFrame | null)?.data.length;
+    show({ data: `data:image/jpeg;base64,${"A".repeat(120_000)}`, width: 1280, height: 800 });
+    const framed = (answer: Answer): number | undefined => (answer.body["frame"] as ControlFrame | null)?.data.length;
     expect(framed(await call(at, relay))).toBe(120_023);
     expect(framed(await call(at, { auth: `Device ${watcher.token}` }))).toBeUndefined();
     expect((await call(at, { auth: `Device ${watcher.token}` })).body["control"]).toMatchObject({ holder: "agent" });
     expect(framed(await call(`${at}?frame=0`, {}))).toBeUndefined();
 
     // M3: only the person's side takes the page and hands it back
-    const click = { method: "POST", body: { input: { kind: "click", x: 1, y: 1 } } };
     expect(code(await call(`${at}/input`, {}, click))).toBe("403 browser_control_person_only");
     expect(code(await call(`${at}/input`, { window: true }, { ...click, key }))).toBe("403 browser_control_person_only");
     expect(code(await call(`${at}/input`, relay, click))).toBe("200 ok");
@@ -372,4 +380,126 @@ it("keeps an agent's control to this PC and its loopback, the page's frames to d
     expect(surfaced.frame).toBeNull();
     expect(JSON.stringify(surfaced).length).toBeLessThan(2_000);
     controls.stop();
+  }));
+
+/** Who may be an agent. */
+const agents: readonly (readonly [string, Who])[] = [
+  ["a program on this PC", {}],
+  ["a browser on this PC that opens the address itself", { headers: { "sec-fetch-site": "none", "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" } }],
+  // the SDK, the CLI and the MCP server say who they are, and send the app's Origin as a window does
+  ["the SDK", { window: true, headers: { "x-ovis-client": "sdk" } }],
+  ["the SDK through another Ovis", { address: "100.64.0.7", headers: { "x-ovis-client": "sdk" } }],
+];
+/** Who reads for a window of the person's. */
+const windows: readonly (readonly [string, Who])[] = [
+  // a read carries no Origin, and Safari before 16.4 does not say which site it is from: the app's client numbers it
+  ["a window", { headers: { "x-request-id": "0d5e3a52-7c1f-4f0b-9a53-2f1f6f0c9f11" } }],
+  ["a window through the relay", relay],
+  ["a window of another Ovis", { address: "100.64.0.7" }],
+];
+
+it("tells an agent of a page the person holds nothing but that they hold it, and still shows it to their windows", () =>
+  served(async (server) => {
+    const { at, show, call } = await controlled(server);
+    await call(at, {}, { method: "POST", body: { pane_id: "t1" } });
+    show({ data: "data:image/jpeg;base64,AAAA", width: 1280, height: 800 });
+    const told = async (who: Who) => {
+      const { control, frame } = (await call(at, who)).body as unknown as ControlState;
+      return { holder: control?.holder, url: control?.url, title: control?.title, framed: frame !== null };
+    };
+    const page = { url: PAGE, title: "App", framed: true };
+    const nothing = { url: "", title: "", framed: false };
+
+    for (const [name, who] of [...agents, ...windows]) expect([name, await told(who)]).toEqual([name, { holder: "agent", ...page }]);
+    expect(code(await call(`${at}/input`, { window: true }, click))).toBe("200 ok");
+    for (const [name, who] of agents) expect([name, await told(who)]).toEqual([name, { holder: "person", ...nothing }]);
+    for (const [name, who] of windows) expect([name, await told(who)]).toEqual([name, { holder: "person", ...page }]);
+    expect(code(await call(`${at}/hand-back`, { window: true }, { method: "POST" }))).toBe("200 ok");
+    for (const [name, who] of agents) expect([name, await told(who)]).toEqual([name, { holder: "agent", ...page }]);
+  }));
+
+it("lets no agent hand back or close a page the person holds; their window does both", () =>
+  served(async (server) => {
+    const { at, panel, call } = await controlled(server);
+    const close = (id: string, who: Who) => call(`${BROWSER_PANELS_PATH}/${id}`, who, { method: "DELETE" });
+    await call(at, {}, { method: "POST", body: { pane_id: "t1" } });
+    expect(code(await call(`${at}/input`, { window: true }, click))).toBe("200 ok");
+    for (const [name, agent] of agents) {
+      expect([name, code(await call(`${at}/hand-back`, agent, { method: "POST" }))]).toEqual([name, "403 browser_control_person_only"]);
+      expect([name, code(await close(panel.id, agent))]).toEqual([name, "409 browser_control_paused"]);
+    }
+    expect(code(await call(`${at}/hand-back`, { window: true }, { method: "POST" }))).toBe("200 ok");
+    expect(code(await call(`${at}/input`, { window: true }, click))).toBe("200 ok");
+    expect(code(await close(panel.id, { window: true }))).toBe("200 ok");
+    expect(code(await call(at, {}))).toBe("404 browser_panel_closed");
+
+    // a page nobody holds against it is the agent's to close, as before
+    const next = await server.sdk.browser.open("t1", PAGE);
+    await call(`${BROWSER_PANELS_PATH}/${next.panel.id}/control`, {}, { method: "POST", body: { pane_id: "t1" } });
+    expect(code(await close(next.panel.id, {}))).toBe("200 ok");
+  }));
+
+const ROOM = "viewer=v&width=700&height=500&sharpness=2";
+
+it("shows the page beside a pane on a line of its own to a person's window alone, who opens, takes and uses it there; one that only watches hears of it", () =>
+  served(async ({ origin, token, context }) => {
+    const { devices, browserControls, auditLog } = context.services, controls = browserControls!;
+    const sent: string[] = [], logged: [type: string, pane: unknown, failed: boolean, watching: boolean | undefined][] = [];
+    let frame: ((shown: ControlFrame) => void) | null = null;
+    controls["options"].openPage = async ({ onFrame }) => { frame = onFrame; return fakePage(PAGE, (line) => sent.push(line)); };
+    const recorder = spyOn(auditLog, "frames").mockImplementation(() => (message, failed, watching) => { logged.push([message.type, "pane_id" in message ? message.pane_id : null, failed, watching]); });
+    const signed = (role: "drive" | "watch"): string => {
+      const { token } = devices.pair(devices.startPairing().code, role, role)!;
+      // the first device counts from its first request on, and one that was paired before that does not
+      devices.match(token);
+      return `Device ${token}`;
+    };
+    /** The line as somebody has it, null where they are not let in. */
+    const line = async (headers: Record<string, string>, query = ROOM) => {
+      const words: BrowserWord[] = [], pictures: number[] = [], opened = Promise.withResolvers<boolean>();
+      const socket = new WebSocket(`${origin.replace("http", "ws")}/v1/panes/t1/browser?${query}`, { headers } as never);
+      socket.binaryType = "arraybuffer";
+      socket.onopen = () => opened.resolve(true);
+      socket.onerror = () => opened.resolve(false);
+      socket.onmessage = ({ data }) => { if (typeof data === "string") words.push(JSON.parse(data) as BrowserWord); else pictures.push((data as ArrayBuffer).byteLength); };
+      /** waits, for at most 5 s, until it is so */
+      const heard = async (so: () => boolean): Promise<void> => {
+        for (let tries = 0; tries < 500 && !so(); tries++) await Bun.sleep(10);
+      };
+      return await opened.promise ? { words, pictures, heard, says: (word: BrowserInput) => socket.send(JSON.stringify(word)), close: () => socket.close() } : null;
+    };
+    const [phone, viewer] = [signed("drive"), signed("watch")];
+    // whoever is not signed in or of another page, an agent of this PC, a program that says it is one, and a window that does not say with what room
+    for (const [headers, query] of [
+      [{ origin }, ROOM], [{ origin: "https://elsewhere.example", authorization: phone }, ROOM], [{ authorization: `Bearer ${token}` }, ROOM],
+      [{ origin, authorization: `Bearer ${token}`, "x-ovis-client": "sdk" }, ROOM], [{ origin, authorization: phone }, "viewer=v"],
+    ] as const) expect([headers, query, await line(headers, query)]).toEqual([headers, query, null]);
+
+    const mine = (await line({ origin, authorization: phone }))!, watches = (await line({ origin, authorization: viewer }))!;
+    await mine.heard(() => mine.words.length === 1 && watches.words.length === 1);
+    expect([mine.words, watches.words]).toEqual([[{ type: "page", uses: true, page: null }], [{ type: "page", uses: false, page: null }]]);
+    mine.says({ type: "open", url: PAGE });
+    const page = { loading: false, back: false, forward: false, taken: true, driven: false };
+    await mine.heard(() => frame !== null && mine.words.length > 2);
+    expect(mine.words.at(-1)).toEqual({ type: "page", uses: true, page: { ...page, url: PAGE, title: "App" } });
+    frame!({ data: `data:image/jpeg;base64,${Buffer.from("a picture").toString("base64")}`, width: 700, height: 500 });
+    await mine.heard(() => mine.pictures.length === 1);
+    expect(mine.pictures).toEqual([9]);
+    mine.says({ type: "pointer", do: "move", x: 0.5, y: 0.5, buttons: 0 });
+    mine.says({ type: "wheel", x: 0.5, y: 0.5, across: 0, down: 120 });
+    mine.says({ type: "text", text: "hunter2" });
+    // it asks for nothing of its own there: what it says is not done, and goes into the log as that
+    watches.says({ type: "text", text: "not mine" });
+    watches.says({ type: "take" });
+    mine.says({ type: "give" });
+    await mine.heard(() => logged.length === 5);
+    expect(sent.filter((line) => !line.startsWith("view "))).toEqual([`go ${PAGE}`, "scroll 0,120", "type hunter2"]);
+    expect(new Set(sent.filter((line) => line.startsWith("view ")))).toEqual(new Set(["view 700x500@2"]));
+    const told = watches.words.filter((word) => word.type === "page" && word.page?.taken === true);
+    expect([told.at(-1), JSON.stringify(told).includes("localhost"), watches.pictures]).toEqual([{ type: "page", uses: false, page }, false, []]);
+    expect(logged.filter(([, , , watching]) => watching !== true)).toEqual([["browser-open", "t1", false, false], ["browser-input", "t1", false, false], ["browser-give", "t1", false, false]]);
+    expect(logged.filter(([, , , watching]) => watching === true)).toEqual([["browser-input", "t1", false, true], ["browser-take", "t1", false, true]]);
+    recorder.mockRestore();
+    mine.close();
+    watches.close();
   }));

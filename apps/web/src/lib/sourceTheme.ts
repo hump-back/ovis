@@ -1,23 +1,34 @@
-import { registerCustomTheme } from "@pierre/diffs";
-import { createCssVariablesTheme } from "shiki/core";
+import { createCSSVariablesTheme, registerCustomTheme, setCustomExtension } from "@pierre/diffs";
 
 export const SOURCE_THEME = "herdr-source";
-// A TextMate theme for Shiki: Pierre's own createCSSVariablesTheme builds its TextMate rules when the
-// theme resolves, from options alone, so the heading rule below could not ride along.
+// names highlight.ts knows and Pierre does not, or reads as another language (.m as Wolfram, .pl as Prolog)
+for (const [name, language] of [
+  ["m", "objective-c"], ["pl", "perl"], ["csx", "csharp"], ["graphqls", "graphql"], ["mak", "makefile"], ["make", "makefile"], ["gradle", "groovy"], ["sbt", "scala"],
+  ["GNUmakefile", "makefile"], ["gnumakefile", "makefile"], ["Podfile", "ruby"], ["podfile", "ruby"], ["Jenkinsfile", "groovy"], ["jenkinsfile", "groovy"],
+] as const) setCustomExtension(name, language);
+// Shared CSS-variable palette for Pierre's Highlights (WASM) engine, adding Markdown heading and list marker tokens.
 registerCustomTheme(SOURCE_THEME, async () => {
-  const theme = createCssVariablesTheme({
+  const theme = createCSSVariablesTheme({
     name: SOURCE_THEME,
     variablePrefix: "--herdr-code-",
     fontStyle: false,
   });
+  if (!theme.zed) return theme;
   return {
     ...theme,
-    tokenColors: [...(theme.tokenColors ?? []), {
-      scope: ["markup.heading", "punctuation.definition.heading", "punctuation.definition.list.begin.markdown"],
-      settings: { foreground: "var(--herdr-code-token-link)" },
-    }],
+    zed: {
+      ...theme.zed,
+      style: {
+        ...theme.zed.style,
+        syntax: {
+          ...theme.zed.style.syntax,
+          title: "token-link",
+          "punctuation.list_marker": "token-link",
+        },
+      },
+    },
   };
-});
+}, "diffs");
 
 /**
  * The app's tokens for the rows inside the virtualizer's shadow root, where the document's rules do
@@ -64,15 +75,21 @@ export const SCROLL_CONFIG = { overscrollSize: 600, intersectionObserverMargin: 
  * windowed rows) or diff, and ended after the last. Its two
  * result caches (files, diffs) hold 12 entries each, not the package's 100: one colored file can
  * be megabytes of heap, and stepping through a repository's changes keeps the pool alive.
+ * Worker startup compiles the WASM highlighter; the package's 5 s default can trip under heavy CPU load.
  */
-export const POOL_OPTIONS = { workerFactory: (): Worker => new Worker(new URL("@pierre/diffs/worker/worker.js", import.meta.url), { type: "module" }), poolSize: 2, totalASTLRUCacheSize: 12 };
+export const POOL_OPTIONS = { workerFactory: (): Worker => new Worker(new URL("@pierre/diffs/worker/worker.js", import.meta.url), { type: "module" }), poolSize: 2, totalASTLRUCacheSize: 12, workerInitializationTimeout: 15_000 };
 /**
  * tokenizeMaxLineLength 0 draws every row whole: past its limit Pierre cuts a row to a prefix and a
  * "show full line" button, so Find's match (and a copy) past column 1 000 would not be on the page.
  * The pool's value wins over the component's. A colored file or diff is held to
  * VIRTUAL_HIGHLIGHT_CHARS in all, so no line the worker colors is longer than that.
  */
-export const HIGHLIGHTER_OPTIONS = { theme: SOURCE_THEME, preferredHighlighter: "shiki-js" as const, tokenizeMaxLineLength: 0 };
+export const HIGHLIGHTER_OPTIONS = {
+  theme: SOURCE_THEME,
+  preferredHighlighter: "highlights" as const,
+  preferredDiffLib: "@pierre/patches" as const,
+  tokenizeMaxLineLength: 0,
+};
 
 /** A key for the worker's highlight cache: two contents of one name and length must not share one (FNV-1a, 32 bit). */
 export function contentKey(name: string, text: string): string {

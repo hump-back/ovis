@@ -1,0 +1,48 @@
+import { expect, it } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Chats } from "./chats.ts";
+import type { Found, Runtime } from "./runtime.ts";
+import { Turns } from "./turns.ts";
+import { change, conversations, installed } from "./work.ts";
+
+it("offers the conversations of a folder by what they were about, and says which is open", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "work-"))), before = process.env["CLAUDE_CONFIG_DIR"];
+  process.env["CLAUDE_CONFIG_DIR"] = root;
+  try {
+    // Claude keeps both folders' conversations in one place
+    const shop = join(root, "my-shop"), other = join(root, "my_shop"), place = join(root, "projects", shop.replace(/[^A-Za-z0-9]/g, "-"));
+    for (const folder of [shop, other, place]) mkdirSync(folder, { recursive: true });
+    const talk = (name: string, cwd: string, words: string | null, ...more: object[]) => writeFileSync(join(place, `${name}.jsonl`), [
+      { type: "mode" }, ...words ? [{ type: "user", uuid: "1", cwd, message: { content: words } }] : [{ type: "system", uuid: "1", cwd }], ...more,
+    ].map((line) => `${JSON.stringify(line)}\n`).join(""));
+    talk("open", shop, "Fix the\nlogin");
+    // its first lines are another conversation's, which it goes on from
+    talk("named", shop, "Hello", { type: "custom-title", customTitle: "The old name", sessionId: "open" }, { type: "ai-title", aiTitle: "The checkout", sessionId: "named" });
+    // a picture makes one long line of the first message
+    talk("long", shop, `Draw this${" ".repeat(300_000)}\nImage 1: ${shop}/.ovis/0a1b2c3d-a.png\nImage 2: ${shop}/.ovis/1a1b2c3d-b.png`);
+    talk("silent", shop, null);
+    talk("elsewhere", other, "Something else");
+    const none = (): never => { throw new Error("Only looks"); };
+    const pane: Found = { kind: "pane", id: "p1", agent: { id: "claude", name: "Claude Code" }, status: "idle", folder: shop, given: null, titled: null, terminal: "1" };
+    const runtime: Runtime = {
+      kind: "herdr", type: none, open: none, change: none, watched: none, seen: none, screen: none,
+      read: async () => ({ version: "1", workspaces: [], tabs: [], marks: new Map(), panes: [pane] }),
+      state: async () => ({ agent: "claude", status: "idle", mark: "1", since: 1 }),
+      history: async () => "Fix the\nlogin",
+      running: async () => ({ folder: shop, processes: [], session: null }),
+    };
+    const found = (await conversations(runtime, new Chats(runtime), shop)).conversations;
+    expect(found.map(({ agent, resume, title, pane }) => `${agent.id} ${resume}: ${title}, ${pane}`).toSorted()).toEqual(["claude long: Draw this, null", "claude named: The checkout, null", "claude open: Fix the login, p1"]);
+    // the programs of another machine are not in the folders and the records of this PC
+    const made: unknown[] = [], lab: Runtime = { ...runtime, elsewhere: "lab", change: async (wanted) => { made.push(wanted); return null; } }, open = (more: object) => change(lab, { do: "new_workspace", folder: "/on/lab", ...more }, new Turns(), new AbortController().signal);
+    expect([await conversations(lab, new Chats(lab), shop), await installed(lab)]).toEqual([{ conversations: [] }, { agents: [] }]);
+    await expect(open({ start: { agent: "claude" } })).rejects.toThrow("lab");
+    await open({});
+    expect(made).toEqual([{ do: "new_workspace", folder: "/on/lab" }]);
+  } finally {
+    if (before === undefined) delete process.env["CLAUDE_CONFIG_DIR"]; else process.env["CLAUDE_CONFIG_DIR"] = before;
+    rmSync(root, { recursive: true, force: true });
+  }
+});

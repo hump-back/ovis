@@ -1,0 +1,13 @@
+/* the lines of a file, or of what changed in it */
+.part { content-visibility: auto; }
+.lines:not(.wraps) .part { width: max-content; min-width: 100%; }
+.lines .part > div { padding-right: 1rem; padding-left: calc(var(--n) + 2rem); }
+.lines .part > div::before { content: attr(data-n); position: sticky; left: 0; display: inline-block; width: calc(var(--n) + .5rem); margin-left: calc(-2rem - var(--n)); margin-right: 1.5rem; background: var(--panel); color: var(--dim); text-align: right; -webkit-user-select: none; user-select: none; }
+.lines .part > [data-s]::before { content: attr(data-n) " " attr(data-s); width: calc(var(--n) + .5rem + 2ch); margin-right: calc(1.5rem - 2ch); background: none; }
+.lines [data-s="+"] { background: var(--done-soft); }
+.lines [data-s="-"] { background: var(--blocked-soft); }
+.lines mark { border-radius: 2px; background: color-mix(in srgb, var(--done) 28%, transparent); color: inherit; }
+.lines [data-s="-"] mark { background: color-mix(in srgb, var(--blocked) 28%, transparent); }
+/* its number stands before the line and would cover the mark */
+.lines [data-picked], .lines .part > [data-picked]::before { box-shadow: inset 3px 0 0 var(--accent); }
+.wraps .part > div { white-space: pre-wrap; overflow-wrap: anywhere; }

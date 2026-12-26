@@ -14,7 +14,7 @@ import { HerdrError } from "../../herdr/client.ts";
 import { isShellAgentKind } from "../../agents/shell-agents.ts";
 import { sessionInUse } from "../../panes/session-resume.ts";
 import type { MovedTerminal } from "./runtime-move-previous.ts";
-import { readJournal, touched, writeHeldJournal, type JournalKey, type MoveJournal } from "./runtime-move-journal.ts";
+import { readJournal, touched, writeHeldJournal, type MoveJournal } from "./runtime-move-journal.ts";
 import type { MoveSource } from "./runtime-move-run.ts";
 
 /** The terminals of the core at a socket, or null when they could not be listed (none answers, a refusal, a failure). */
@@ -78,7 +78,7 @@ export function copyOnCore(move: string, recorded: string | undefined, agent: st
 /** herdr at one socket: its panes, and a pane's read and an agent's start there, every call naming that socket. */
 export interface HerdrAt {
   panes: () => Promise<readonly PaneInfo[]>;
-  source: Pick<MoveSource, "pane" | "start">;
+  source: Pick<MoveSource, "pane" | "start" | "confirmRestored">;
 }
 
 /** What reopening reads of this server: whose herdr socket it serves, the core's listing, and herdr at a socket. */
@@ -133,14 +133,14 @@ async function freeFor(entry: MoveJournal["ended"][number], panes: readonly Pane
   if (isShellAgentKind(entry.agent)) return false;
   if (entry.session !== null && sessionInUse(entry.agent, entry.session, panes)) return false;
   const now = await herdr.source.pane(entry.pane_id);
-  return now?.agent === null && now.shellInFront === true;
+  return now?.agent === null && now.shellInFront === true && (!entry.terminal || entry.terminal === now.terminal);
 }
 
 /**
  * The interrupted move `expected` (the journal a result was shown from) as it is now, or null when the journal at its name
  * is not that move, before the core was asked or after: the caller settles again rather than show another move's rows.
  */
-export async function interruptedStatus(stateDir: string, port: JournalKey, facts: ReopenFacts, expected: string): Promise<Extract<MoveStatus, { state: "interrupted" }> | null> {
+export async function interruptedStatus(stateDir: string, port: number, facts: ReopenFacts, expected: string): Promise<Extract<MoveStatus, { state: "interrupted" }> | null> {
   const journal = readJournal(stateDir, port);
   if (journal === null || journal.id !== expected || journal.state !== "interrupted") return null;
   const { left, reopen } = await interruptedView(journal, facts.listing, herdrOf(journal, facts));
@@ -162,7 +162,7 @@ export const START_REFUSED: ReadonlySet<string> = new Set(["session_in_use", "re
  * `claimed`, shown as unconfirmed. `changed` when the move is no longer that one or none shown is offered any more, and
  * then nothing is written; `not_owner` when the move came from another herdr socket, or this server does not serve herdr.
  */
-export async function reopenAgents(stateDir: string, port: JournalKey, move: string, shown: readonly string[], facts: ReopenFacts): Promise<"changed" | "not_owner" | MoveReopenResponse> {
+export async function reopenAgents(stateDir: string, port: number, move: string, shown: readonly string[], facts: ReopenFacts): Promise<"changed" | "not_owner" | MoveReopenResponse> {
   const journal = readJournal(stateDir, port);
   if (journal === null || journal.id !== move || journal.state !== "interrupted") return "changed";
   // the socket checked is the one every read and the start go to, for the whole of this reopen
@@ -184,6 +184,10 @@ export async function reopenAgents(stateDir: string, port: JournalKey, move: str
     if (!save()) return done.reopened + done.failed + done.unconfirmed === 0 ? "changed" : done;
     try {
       await herdr.source.start(entry.pane_id, entry.argv);
+      if (entry.session !== null && herdr.source.confirmRestored && !await herdr.source.confirmRestored(entry.pane_id, entry.session, entry.agent)) {
+        done.unconfirmed++;
+        continue;
+      }
       entry.reopen = "started";
       done.reopened++;
     } catch (error) {

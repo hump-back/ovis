@@ -165,3 +165,28 @@ it("never lets a watching device clear another owner's retired endpoint and regi
     expect(await takeover.json()).toMatchObject({ error: { code: "subscription_gone" } });
   } finally { await victim.stop(); await server.stop(); rmSync(root, { recursive: true, force: true }); }
 });
+
+it("keeps a driving pairing's alerts from the watch-only pairing of the same phone app", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ovis-device-one-phone-"));
+  const devices = new DeviceStore(root);
+  const pair = (role: "drive" | "watch") => {
+    const paired = devices.pair(devices.startPairing().code, role, role)!;
+    devices.match(paired.token);
+    return { id: paired.device.id, headers: { ...guard, cookie: `${DEVICE_COOKIE}=${paired.token}` } };
+  };
+  const [drive, watch] = [pair("drive"), pair("watch")];
+  const server = createServer({ port: 0, stateDir: root, token: "test-one-phone", tailscaleOwner: null, machines: false, pushLoopbackHttp: true });
+  const fake = await startFakePushService();
+  try {
+    const at = (name: string) => ({ ...fake.subscription, endpoint: `${new URL(fake.subscription.endpoint).origin}/v1/push/${name}` });
+    const send = async (headers: Record<string, string>, method: string, body: unknown) =>
+      (await fetch(`http://127.0.0.1:${server.port}/api/push/subscribe`, { method, headers, body: JSON.stringify(body) })).status;
+    const stored = () => (JSON.parse(readFileSync(join(root, "push-subscriptions.json"), "utf8")) as { device_id: string; alerts: { done: string } }[])
+      .map(({ device_id, alerts }) => [device_id, alerts.done]);
+    expect(await send(drive.headers, "POST", { subscription: at("drive"), alerts: { input: true, done: "always" } })).toBe(204);
+    expect(await send(watch.headers, "POST", { subscription: at("watch"), alerts: { input: false, done: "off" } })).toBe(204);
+    expect(stored()).toEqual([[drive.id, "always"], [watch.id, "off"]]);
+    expect(await send(watch.headers, "DELETE", { endpoint: at("watch").endpoint })).toBe(204);
+    expect(stored()).toEqual([[drive.id, "always"]]);
+  } finally { await fake.stop(); await server.stop(); rmSync(root, { recursive: true, force: true }); }
+});

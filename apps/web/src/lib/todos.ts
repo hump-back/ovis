@@ -7,7 +7,7 @@ export { parseTodoAnswer, type TodoItem, type TodoStatus } from "../../../../pac
  * list its own way:
  * - Claude Code `TodoWrite`, opencode `todowrite` and Codex `update_plan` send the whole
  *   list every time (`todowrite` is one word, no underscore, and carries `todos: [{ content, status }]`);
- * - omp / omo `todo`, gjc `todo_write` (and omo's `mcp__…__todo` through Claude) send
+ * - omp / omo `todo` (and omo's `mcp__…__todo` through Claude) send
  *   operations (init, append, start, done, drop, block, note) on one list, and answer
  *   each call with the whole list as it now stands.
  * A call reads as a one-line summary, and opened, as the list its answer shows.
@@ -19,7 +19,7 @@ type Kind = "whole" | "codex-plan" | "ops";
 function toolKind(name: string): Kind | null {
   if (name === "TodoWrite" || name === "todowrite") return "whole";
   if (name === "update_plan") return "codex-plan";
-  if (name === "todo" || name === "todo_write" || /^mcp__.+__todo$/.test(name)) return "ops";
+  if (name === "todo" || /^mcp__.+__todo$/.test(name)) return "ops";
   return null;
 }
 

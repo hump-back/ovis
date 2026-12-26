@@ -27,7 +27,7 @@ function request(line: string) {
 
 // A framed peer, not a stub of the adapter: the lock moves while hc is answering attach,
 // after admission and before the client has a channel on which to send the approval.
-function peer(paneId: string, attaching: () => void, record: RecordInput) {
+function peer(paneId: string, attaching: () => void, record: RecordInput, closing: () => void) {
   return new HcConnection(() => {
     const terminal = { address: paneId, state: "live", cols: 80, rows: 24 };
     const exit = Promise.withResolvers<void>();
@@ -35,7 +35,10 @@ function peer(paneId: string, attaching: () => void, record: RecordInput) {
     const readable = new ReadableStream<Uint8Array>({ start(controller) { stream.resolve(controller); } });
     const send = (bytes: Uint8Array) => { void stream.promise.then(controller => controller.enqueue(bytes)); };
     const frames = makeFrameReader(({ channel, kind, payload }) => {
-      if (kind === FRAME_CLOSE) return send(encodeFrame(channel, FRAME_CLOSE, new Uint8Array()));
+      if (kind === FRAME_CLOSE) {
+        closing();
+        return send(encodeFrame(channel, FRAME_CLOSE, new Uint8Array()));
+      }
       const text = new TextDecoder().decode(payload);
       if (channel !== 0) {
         if (kind === FRAME_DATA || kind === FRAME_AUTOMATIC_INPUT) record("hc.input", text);
@@ -61,7 +64,7 @@ function peer(paneId: string, attaching: () => void, record: RecordInput) {
       write(bytes) {
         if (!hello) return frames(bytes);
         hello = false;
-        const result = { generation: 1, framed: true, version: "0.1.14", core: { id: "c1", name: "lab" },
+        const result = { generation: 1, framed: true, version: "0.1.23", core: { id: "c1", name: "lab" },
           methods: ["terminal.get", "terminal.attach", "terminal.keys"], features: [] };
         send(new TextEncoder().encode(`${JSON.stringify({ jsonrpc: "2.0", id: 0, result })}\n`));
       },
@@ -144,7 +147,7 @@ function fixture(dir: string) {
   };
   const writes: string[] = [];
   const record: RecordInput = (method, text) => { writes.push(`${owner}:${method}:${text}`); };
-  const hooks: { read?: () => void; screen?: string; idleScreen?: () => string } = {};
+  const hooks: { pid?: () => number; stalls?: (method: string) => boolean; read?: () => void; screen?: string; idleScreen?: () => string; closing?: () => void } = {};
   const unwritten = (screen: () => string) => {
     release?.();
     release = undefined;
@@ -156,7 +159,7 @@ function fixture(dir: string) {
       case "pane.get": return { pane };
       case "agent.get": return { agent: pane };
       case "pane.process_info": return { process_info: { pane_id: id, shell_pid: process.ppid,
-        foreground_processes: [{ pid: process.pid, name: "agy", argv: ["agy"] }] } };
+        foreground_processes: [{ pid: hooks.pid?.() ?? process.pid, name: "agy", argv: ["agy"] }] } };
       case "pane.read": {
         const text = pane.agent_status === "blocked" ? hooks.screen ?? question : hooks.idleScreen?.() ?? "";
         hooks.read?.();
@@ -171,6 +174,7 @@ function fixture(dir: string) {
       client.data += chunk.toString();
       if (!client.data.includes("\n")) return;
       const { id, method, params } = request(client.data);
+      if (hooks.stalls?.(method)) return;
       const result = lookup(method);
       if (!result) {
         if (!isRecord(params)) throw new TypeError("Missing RPC params");
@@ -184,7 +188,7 @@ function fixture(dir: string) {
     },
   } });
   const withCore = async (answer: () => Promise<number>, attaching = () => move("B")) => {
-    const hc = peer(id, attaching, record);
+    const hc = peer(id, attaching, record, () => hooks.closing?.());
     const adapter = createAnswers(hc, () => 0, () => {}, {}, () => {}, new PanePlaces(null));
     const stop = serveWire(socket, {
       subscribe() { throw new TypeError("Unexpected subscription"); },

@@ -4,6 +4,9 @@ import type { Browser } from "playwright-core";
 import panes from "../apps/web/site/demo/fixtures/panes.json";
 import { appContext } from "./app-context.ts";
 import { withDemoBrowser } from "./demo-browser.ts";
+import { closeDocuments } from "./doc-panel.ts";
+import { assertSearchFocusLine } from "./search-focus-line.ts";
+import { sheetsSettled } from "./sheets-settled.ts";
 
 const EVIDENCE = process.env.UI_EVIDENCE_DIR;
 
@@ -17,18 +20,27 @@ async function run(browser: Browser, origin: string, port: number, width: number
   const context = await appContext(browser, { viewport: { width, height: phone ? 844 : 900 }, ...(phone ? { deviceScaleFactor: 3, isMobile: true, hasTouch: true } : {}), colorScheme: theme });
   await context.addInitScript((settings) => {
     localStorage.setItem("ovis:settings", settings);
-  }, JSON.stringify({ language: "en", theme, webLinks: "panel", fileOpen: "panel" }));
+  }, JSON.stringify({ language: "en", theme, webLinks: "panel" }));
   const page = await context.newPage();
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(`${origin}?pane=${encodeURIComponent(panes.api)}`);
   await page.locator(".conn-live").waitFor();
   const before = page.url();
+  const beside = page.locator(`.doc-panel[data-doc-panel="${panes.api}"]`);
 
   await page.keyboard.press("ControlOrMeta+Shift+K");
   const search = page.getByRole("dialog", { name: "Command palette" }).getByRole("searchbox", { name: "Search panes and actions", exact: true });
   await search.waitFor();
   await search.fill(">open a page");
+  // the field has no padding at its sides: a focus ring drawn inside its edge lies over the first letter
+  const letter = await search.evaluate((input) => {
+    const style = getComputedStyle(input);
+    return { focused: input.matches(":focus-visible"), starts: parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft), ring: style.outlineStyle === "none" ? 0 : Math.max(0, -parseFloat(style.outlineOffset)) };
+  });
+  assert.ok(letter.focused && letter.ring <= letter.starts, `${tag}: the focus ring leaves the first letter typed whole (${JSON.stringify(letter)})`);
+  await assertSearchFocusLine(page, page.locator(".palette-search"), page.getByRole("button", { name: "Close command palette", exact: true }), `palette ${tag}`);
+  await search.focus();
   await page.getByRole("option", { name: "Open a page on this PC…", exact: true }).click();
   assert.equal(await search.inputValue(), "localhost:", `${tag}: the row starts the address and keeps the palette open`);
   await search.pressSequentially(`${port}/#/graph`);
@@ -47,11 +59,17 @@ async function run(browser: Browser, origin: string, port: number, width: number
     await page.waitForFunction(() => window.history.state?.["ovis:web-panel"] !== undefined);
     await page.getByRole("dialog", { name: `127.0.0.1:${port}`, exact: true }).waitFor();
   } else {
-    assert.equal(await page.getByRole("dialog").count(), 0, `${tag}: a wide window docks the page beside the pane`);
+    await beside.locator(".web-panel").waitFor();
+    assert.equal(await page.getByRole("dialog").count(), 0, `${tag}: a wide window shows the page beside the pane`);
   }
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `${tag}: no sideways scroll`);
   if (EVIDENCE) await page.screenshot({ path: join(EVIDENCE, `local-page-panel-${width}-${theme}.png`) });
   if (phone) {
+    // each page opened rises in a popup of its own: a press while it rises can come up beside the button and close nothing
+    const pressClosePage = async (): Promise<void> => {
+      await sheetsSettled(page);
+      await page.getByRole("button", { name: "Close page", exact: true }).click();
+    };
     await page.keyboard.press("ControlOrMeta+Shift+K");
     await search.fill(`localhost:${port}/second`);
     await search.press("Enter");
@@ -71,7 +89,7 @@ async function run(browser: Browser, origin: string, port: number, width: number
       await page.getByRole("dialog", { name: "Command palette" }).waitFor({ state: "detached" });
       await page.waitForFunction((end) => window.history.state?.["ovis:web-panel"]?.url?.endsWith(end) === true && window.history.state?.["ovis:sheet"] === undefined, path);
     }
-    await page.getByRole("button", { name: "Close page", exact: true }).click();
+    await pressClosePage();
     await page.locator(".web-panel-popup").waitFor({ state: "detached" });
     await page.waitForFunction(() => window.history.state?.["ovis:web-panel"] === undefined);
     assert.equal(await page.locator(".web-panel-popup").count(), 0, `${tag}: Close page closes the popup over two pages`);
@@ -79,7 +97,7 @@ async function run(browser: Browser, origin: string, port: number, width: number
 
     const paneEntry = await page.evaluate(() => (window as unknown as { navigation: { currentEntry: { index: number } } }).navigation.currentEntry.index);
     const closePage = async (what: string): Promise<void> => {
-      await page.getByRole("button", { name: "Close page", exact: true }).click();
+      await pressClosePage();
       await page.waitForFunction((index) => (window as unknown as { navigation: { currentEntry: { index: number } } }).navigation.currentEntry.index <= index, paneEntry, { timeout: 5_000 })
         .catch(() => assert.fail(`${tag}: ${what} goes back to the pane's entry`));
       await page.locator(".web-panel-popup").waitFor({ state: "detached" });
@@ -107,57 +125,18 @@ async function run(browser: Browser, origin: string, port: number, width: number
       await page.waitForFunction((end) => window.history.state?.["ovis:web-panel"]?.url?.endsWith(end) === true && window.history.state?.["ovis:sheet"] === undefined, path);
     }
     await page.setViewportSize({ width: 1280, height: 900 });
-    await page.waitForFunction(() => window.history.state?.["ovis:web-panel-docked"] === true);
-    await page.locator(".header-files-button").click();
-    await page.evaluate(() => {
-      const demoFetch = window.fetch;
-      window.fetch = async (input, init) => {
-        const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
-        const asked = url.searchParams.get("path") ?? "";
-        const text = "# README\n\nDocked over the page.\n";
-        if (asked.endsWith("/README.md") && url.pathname.endsWith("/fs/stat")) return Response.json({ path: asked, name: "README.md", kind: "text", mime: "text/markdown", size: text.length, modified: new Date().toISOString() });
-        if (asked.endsWith("/README.md") && url.pathname.endsWith("/fs/file")) return new Response(text, { headers: { "content-type": "text/markdown" } });
-        return demoFetch(input, init);
-      };
-    });
-    await page.locator(".files-dialog-tabs").getByRole("button", { name: "Documents", exact: true }).click();
-    await page.locator(".md-docs .md-docs-item", { hasText: "README.md" }).click();
-    const viewer = page.locator("aside.file-panel .file-viewer-docked");
-    await viewer.waitFor();
-    await page.locator(".web-panel").waitFor({ state: "detached" });
-    await viewer.getByRole("button", { name: "Close" }).click();
-    await page.waitForFunction((index) => (window as unknown as { navigation: { currentEntry: { index: number } } }).navigation.currentEntry.index <= index, paneEntry, { timeout: 5_000 })
-      .catch(() => assert.fail(`${tag}: closing a file docked over two pages goes back to the pane's entry`));
-    await viewer.waitFor({ state: "detached" });
-    assert.equal(await page.locator(".web-panel").count(), 0, `${tag}: no page comes back when the docked file closes`);
-    assert.equal(page.url(), before, `${tag}: closing the docked file goes back to the pane`);
-
-    await page.setViewportSize({ width, height: 844 });
-    for (const path of ["/#/graph", "/second"]) {
-      await page.keyboard.press("ControlOrMeta+Shift+K");
-      await search.fill(`localhost:${port}${path}`);
-      await search.press("Enter");
-      await page.getByRole("dialog", { name: "Command palette" }).waitFor({ state: "detached" });
-      await page.waitForFunction((end) => window.history.state?.["ovis:web-panel"]?.url?.endsWith(end) === true && window.history.state?.["ovis:sheet"] === undefined, path);
-    }
-    await page.setViewportSize({ width: 1280, height: 900 });
-    await page.waitForFunction(() => window.history.state?.["ovis:web-panel-docked"] === true);
-    await page.locator(".header-files-button").click();
-    await page.locator(".files-dialog-tabs").getByRole("button", { name: "Documents", exact: true }).click();
-    await page.locator(".md-docs .md-docs-item", { hasText: "README.md" }).click();
-    await viewer.waitFor();
+    await page.getByRole("dialog", { name: `127.0.0.1:${port}/second`, exact: true }).waitFor();
+    assert.equal(await page.locator(".web-panel-page").getAttribute("src"), `http://127.0.0.1:${port}/second`, `${tag}: a popup stays one in a window made wide`);
+    await closePage("Close page over two pages in a window made wide");
     await page.keyboard.press("ControlOrMeta+Shift+K");
     await search.fill(`localhost:${port}/second`);
     await search.press("Enter");
-    await page.getByRole("dialog", { name: "Command palette" }).waitFor({ state: "detached" });
-    await page.locator(".web-panel").waitFor();
-    await viewer.waitFor({ state: "detached" });
-    await closePage("Close page over a docked file over two pages");
-    assert.equal(await page.locator(".web-panel").count(), 0, `${tag}: no page comes back when the page over the docked file closes`);
+    await beside.locator(".web-panel-page").waitFor();
+    assert.equal(await page.locator(".web-panel-popup").count(), 0, `${tag}: the next page stands beside the pane`);
+    await closeDocuments(beside);
     await page.setViewportSize({ width, height: 844 });
   } else {
-    await page.getByRole("button", { name: "Close page", exact: true }).click();
-    await page.locator(".web-panel").waitFor({ state: "detached" });
+    await closeDocuments(beside);
   }
   assert.equal(await page.locator(".conn-live").count(), 1, `${tag}: the app stays connected`);
 
@@ -177,12 +156,19 @@ async function run(browser: Browser, origin: string, port: number, width: number
 
   await page.keyboard.press("ControlOrMeta+Shift+Comma");
   await page.locator(".settings-dialog").waitFor();
+  // the mouse rests on a row with a description, which opens by itself once the palette is gone from over it
+  const help = page.locator(".settings-help");
+  if (!phone) {
+    await page.locator(".settings-dialog .settings-row").filter({ has: page.locator(".settings-label", { hasText: /^Theme$/ }) }).locator(".settings-label").hover();
+    await help.waitFor();
+  }
   await page.keyboard.press("ControlOrMeta+Shift+K");
   await search.fill(`localhost:${port}`);
   await page.getByText("No matching panes or actions", { exact: true }).waitFor();
   assert.equal(await page.getByRole("option", { name: `Open localhost:${port}`, exact: true }).count(), 0, `${tag}: no page row over Settings`);
   await page.keyboard.press("Escape");
   await page.getByRole("dialog", { name: "Command palette" }).waitFor({ state: "detached" });
+  if (!phone) await help.waitFor();
   await page.keyboard.press("Escape");
   await page.locator(".settings-dialog").waitFor({ state: "detached" });
 

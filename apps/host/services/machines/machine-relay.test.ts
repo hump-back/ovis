@@ -31,13 +31,18 @@ describe("RelayStallClock", () => {
     expect(clock.sample(OUTPUT_HIGH_BYTES + 1, OUTPUT_STALL_MS)).toBe(OUTPUT_STALLED_CLOSE_CODE);
   });
 
-  test("like this PC's rule, one sample below the high-water mark clears the clock", () => {
+  test("every dip below the high-water mark restarts the full stall window (#952)", () => {
     const clock = new RelayStallClock();
-    expect(clock.sample(OUTPUT_HIGH_BYTES, 0)).toBe(0);
-    expect(clock.sample(OUTPUT_HIGH_BYTES - 1, 100)).toBe(0);
-    expect(clock.sample(OUTPUT_HIGH_BYTES, 200)).toBe(0);
-    expect(clock.sample(OUTPUT_HIGH_BYTES, 200 + OUTPUT_STALL_MS - 1)).toBe(0);
-    expect(clock.sample(OUTPUT_HIGH_BYTES, 200 + OUTPUT_STALL_MS)).toBe(OUTPUT_STALLED_CLOSE_CODE);
+    let at = 500;
+    for (const low of [0, OUTPUT_HIGH_BYTES - 1, 1]) {
+      expect(clock.sample(OUTPUT_HIGH_BYTES, at)).toBe(0);
+      expect(clock.sample(OUTPUT_HIGH_BYTES + 1, at + OUTPUT_STALL_MS - 1)).toBe(0);
+      at += OUTPUT_STALL_MS;
+      expect(clock.sample(low, at)).toBe(0);
+    }
+    expect(clock.sample(OUTPUT_HIGH_BYTES, at)).toBe(0);
+    expect(clock.sample(OUTPUT_HIGH_BYTES, at + OUTPUT_STALL_MS - 1)).toBe(0);
+    expect(clock.sample(OUTPUT_HIGH_BYTES, at + OUTPUT_STALL_MS)).toBe(OUTPUT_STALLED_CLOSE_CODE);
   });
 
   test("buffering past the hard budget still closes at once as an overflow", () => {
@@ -270,6 +275,28 @@ describe("MachineRelay snapshot frames", () => {
       await done.promise;
       expect(frames).toEqual([last]);
       expect(closes).toEqual([]);
+    } finally {
+      clearTimeout(deadline);
+      relay.close();
+      await upstream.stop(true);
+    }
+  });
+  test("tells the browser a snapshot without the plan it cannot read, and a tab without a label as unnamed (#6413)", async () => {
+    const pane = { pane_id: "w1:p1", tokens: { eta: "soon" } };
+    const snapshot = { panes: [{ ...pane, plan: { done: {}, total: 2, current: null } }], agents: [], workspaces: [], tabs: [{ tab_id: "t1", number: 1 }] };
+    const upstream = Bun.serve({
+      port: 0, hostname: "127.0.0.1",
+      fetch(request, server) { return server.upgrade(request) ? undefined : new Response("no", { status: 400 }); },
+      websocket: { open(socket) { socket.send(JSON.stringify({ type: "snapshot", snapshot })); }, message() {} },
+    });
+    const manager = { endpoint: () => ({ url: `http://127.0.0.1:${upstream.port}`, token: "test" }), trackTerminal: () => () => {} } as unknown as MachineManager;
+    const relay = new MachineRelay(manager, "pc", true, (read: SessionSnapshot) => read);
+    const told = Promise.withResolvers<string>();
+    const deadline = setTimeout(() => told.reject(new Error("timed out waiting for the relayed snapshot")), 5_000);
+    try {
+      await relay.ready;
+      relay.bind({ getBufferedAmount: () => 0, send: (raw: string) => { told.resolve(raw); return raw.length; }, close: () => {} } as unknown as ServerWebSocket<unknown>);
+      expect(JSON.parse(await told.promise)).toEqual({ type: "snapshot", snapshot: { ...snapshot, panes: [pane], tabs: [{ tab_id: "t1", number: 1, label: "" }] } });
     } finally {
       clearTimeout(deadline);
       relay.close();

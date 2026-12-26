@@ -1,0 +1,22 @@
+{
+ "question": {
+  "text": "Accept this file edit?",
+  "about": "/home/user/projects/my-garden-shop/hello.py  +1 -1\n  1  -  Hello,\n  1  +  Good morning,",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes, accept this change",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "No, reject this change",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

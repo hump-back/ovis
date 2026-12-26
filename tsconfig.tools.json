@@ -9,9 +9,6 @@
     },
     {
       "path": "./apps/cli/tsconfig.json"
-    },
-    {
-      "path": "./apps/tui/tsconfig.json"
     }
   ],
   "include": [
@@ -30,16 +27,13 @@
     "scripts/chat-history-fixture.tsx",
     "scripts/chat-request-details-demo-regression.ts",
     "scripts/check.test.ts",
-    "scripts/ci-runner-route.test.ts",
     "scripts/compressed-assets.test.ts",
     "scripts/core-history-scroll-demo-regression.ts",
-    "scripts/docked-file-link-demo-regression.ts",
     "scripts/droplet-demo-regression.ts",
     "scripts/folder-filter-regression.ts",
     "scripts/font-swap-demo-regression.ts",
     "scripts/generate-protocol-types.ts",
     "scripts/header-lens-switch-regression.ts",
-    "scripts/herdr-profiles-browser-qa.ts",
     "scripts/install-binary.test.ts",
     "scripts/key-bar-customization-demo-regression.ts",
     "scripts/keyboard-viewport-demo-regression.ts",
@@ -58,7 +52,6 @@
     "scripts/phone-glass-header-demo-regression.ts",
     "scripts/phone-safe-area-demo-regression.ts",
     "scripts/phone-setup.contract.test.ts",
-    "scripts/portal-regression.ts",
     "scripts/relay-e2e-regression.ts",
     "scripts/relay-media-browser-qa.ts",
     "scripts/release-guards.test.ts",

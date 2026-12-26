@@ -1,0 +1,36 @@
+{
+ "question": {
+  "text": "Which parts should I build first?",
+  "about": null,
+  "many": true,
+  "write": true,
+  "prose": true,
+  "place": "2/3",
+  "given": {
+   "options": [
+    "2",
+    "3"
+   ],
+   "text": null
+  },
+  "options": [
+   {
+    "id": "1",
+    "label": "Cart",
+    "detail": "Add and take out."
+   },
+   {
+    "id": "2",
+    "label": "Checkout",
+    "detail": "Pay with a card."
+   },
+   {
+    "id": "3",
+    "label": "Search",
+    "detail": "Find by name."
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

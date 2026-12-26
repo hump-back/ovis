@@ -1,8 +1,12 @@
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
+import { memo, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
 
 import { minimapCurrent, minimapFits, minimapPreview, minimapSlots, minimapSlotTarget, minimapStep, minimapTop, minimapTurnRows, minimapTurnSlot, MINIMAP_MIN_TURNS, type MinimapRow } from "../lib/chatMinimap.ts";
 import { useT } from "../lib/i18n.ts";
-import { requestShownFrame } from "../lib/shownFrame.ts";
+import { tally, usageCounters, useShownCount } from "../lib/usageCounters.ts";
+import { useMachineId } from "../lib/machineContext.tsx";
+import { useMediaQuery } from "../lib/useMediaQuery.ts";
+import { PaneShownContext } from "../lib/paneSubmitContext.ts";
+import { requestShownFrame } from "../../../../packages/terminal/shownFrame.ts";
 import { cn } from "./ui/cn.ts";
 
 export interface ChatMinimapProps {
@@ -73,6 +77,10 @@ type RailProps = Omit<ChatMinimapProps, "positions"> & {
 
 const MinimapRail = memo(function MinimapRail({ rows, turnRows, slots, currentSlot, scroller, onJump, onWheel }: RailProps) {
   const t = useT();
+  const machineId = useMachineId();
+  const paneShown = useContext(PaneShownContext);
+  const wide = useMediaQuery("(min-width: 769px)");
+  useShownCount("minimap", paneShown && wide, machineId);
   const count = turnRows.length;
   const [focusIndex, setFocusIndex] = useState<number | null>(null);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
@@ -119,16 +127,16 @@ const MinimapRail = memo(function MinimapRail({ rows, turnRows, slots, currentSl
         aria-current={isCurrent ? "true" : undefined}
         onPointerEnter={(event) => { if (event.pointerType !== "touch") setHoverIndex(index); }}
         onFocus={() => setFocusIndex(index)}
-        onClick={() => onJump(row)}
+        onClick={() => { tally(() => usageCounters.paneUse("minimap_jump", machineId)); onJump(row); }}
       />;
     })}
     {previewSlot !== null && previewTurnIndex !== null && preview && (
       <div
-        className="chat-minimap-preview absolute left-[calc(100%+var(--space-2))] z-[var(--z-popover)] flex flex-col gap-[2px] w-60 max-w-[32vw] px-[var(--space-3)] py-[var(--space-2)] border border-border-strong rounded-lg bg-elevated shadow-pop -translate-y-1/2 pointer-events-none"
+        className="chat-minimap-preview absolute left-[calc(100%+var(--space-2))] z-[var(--z-popover)] flex flex-col gap-[var(--space-half)] w-60 max-w-[32vw] px-[var(--space-3)] py-[var(--space-2)] border [border-width:var(--hairline)] border-border-hairline-active rounded-lg bg-surface-overlay shadow-menu -translate-y-1/2 pointer-events-none"
         style={{ top: `${minimapTop(previewSlot, slots)}%` }}
         aria-hidden="true"
       >
-        <span className="chat-minimap-preview-label text-text-dim text-2xs font-semibold">{t("Turn {n}", { n: previewTurnIndex + 1 })}</span>
+        <span className="chat-minimap-preview-label text-text-dim text-meta font-semibold">{t("Turn {n}", { n: previewTurnIndex + 1 })}</span>
         <span className="chat-minimap-preview-text line-clamp-2 text-text-strong text-xs leading-[var(--lh-base)] [overflow-wrap:anywhere]">{preview}</span>
       </div>
     )}

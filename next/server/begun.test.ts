@@ -1,0 +1,55 @@
+import { afterAll, expect, it } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { agentOf } from "../agents/index.ts";
+import type { Receipt } from "../protocol/v1.ts";
+import { createNext } from "./index.ts";
+import type { Runtime } from "./runtime.ts";
+
+const root = mkdtempSync(join(tmpdir(), "ovis-begun-")), claude = agentOf("claude")!, was = { ...claude };
+// one that is on every PC
+Object.assign(claude, { start: () => ["expr"] });
+afterAll(() => { Object.assign(claude, was); rmSync(root, { recursive: true }); });
+
+/** Starts an agent with `text` where the shell calls itself so, and sends the same message as the page does. */
+async function begin(shell: string, text: string) {
+  const typed: string[] = [], folder = mkdtempSync(join(root, "pc-")), none = (): never => { throw new Error("Nothing else is asked for"); };
+  const runtime = {
+    kind: "herdr", history: none, open: none, watched: none, seen: none, state: async () => ({ agent: null, status: "idle", mark: "1", since: null }),
+    read: async () => ({ version: "1", workspaces: [], tabs: [], marks: new Map(), panes: [{ kind: "pane", id: "p", agent: null, status: "idle", given: null, titled: null, terminal: "1", folder: root }] }),
+    screen: async () => "$", change: async () => "p", running: async () => ({ folder: root, processes: [{ pid: 2 ** 30, argv: [shell] }], session: null }),
+    type: async (_: string, input: Parameters<Runtime["type"]>[1]) => { typed.push("command" in input ? input.command! : JSON.stringify(input)); },
+  } as unknown as Runtime;
+  const next = createNext(runtime, folder), request = crypto.randomUUID();
+  const post = async (path: string, body: object) => await (await next.fetch(new Request(`http://pc/v1/${path}`, { method: "POST", body: JSON.stringify(body) })))!.json();
+  const made = await post("layout", { do: "new_workspace", folder: root, start: { agent: "claude", first: { request, text } } });
+  const receipt = await post("panes/p/message", { request, conversation: null, text, files: [] }) as Receipt, file = join(folder, "next-first", request);
+  return { made, receipt, typed, words: existsSync(file) ? readFileSync(file, "utf8") : null };
+}
+
+it("starts an agent with its first message in every shell that is known to hand it on, and types it nowhere", async () => {
+  // a login shell has a hyphen before its name, as each one on a Mac
+  for (const shell of ["-zsh", "-bash", "/bin/sh", "-fish"]) {
+    const { made, receipt, typed, words } = await begin(shell, "Fix the login\nand its tests");
+    expect([shell, made, receipt.result, typed.length, words]).toEqual([shell, { pane: "p" }, "delivered", 1, "Fix the login\nand its tests"]);
+    expect(typed[0]).toMatch(shell === "-fish" ? /expr \(command cat '[^']+' \| string collect\)$/ : /expr "\$\(command cat '[^']+'\)"$/);
+  }
+  const { receipt, typed, words } = await begin("nu", "Fix the login");
+  expect([receipt, words, typed.length]).toEqual([expect.objectContaining({ result: "refused", why: "failed" }), null, 1]);
+  expect(typed[0]).not.toContain("Fix");
+}, 30_000);
+
+it("lets no agent take the words for an option, a file or a command of its own", async () => {
+  const words = await Promise.all(["--help", "@src/a.ts explain", "logout", "update\n", "/init", "Log out", "계속"].map(async (text) => (await begin("bash", text)).words));
+  expect(words).toEqual([" --help", " @src/a.ts explain", " logout", " update", "/init", "Log out", " 계속"]);
+}, 30_000);
+
+it("takes away what an Ovis left there that ended before it could", () => {
+  const folder = mkdtempSync(join(root, "old-")), place = join(folder, "next-first");
+  mkdirSync(place);
+  for (const name of ["old", "new"]) writeFileSync(join(place, name), "words");
+  utimesSync(join(place, "old"), 1, 1);
+  createNext({ kind: "herdr" } as Runtime, folder);
+  expect(readdirSync(place)).toEqual(["new"]);
+});

@@ -9,12 +9,13 @@
  * The file is the owner's alone (0600 in the 0700 state folder), rotated at FILE_BYTES with FILES kept, and is never
  * sent anywhere. A write that fails never changes an answer: its error is kept beside the file for `ovis audit`.
  */
+import { remember } from "../../platform/remember.ts";
 import { readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import type { Json, Link, Result } from "../../../../packages/fap-link/link.ts";
 import type { ClientMessage } from "../../../../packages/protocol/protocol.ts";
 import { errorCode, JsonlFile, writePrivateFile } from "../../platform/jsonl-file.ts";
 import type { Access } from "./access.ts";
+import { nextAction } from "./next-audit.ts";
 
 export const AUDIT_FILE = "remote-actions.jsonl";
 const ERROR_FILE = "remote-actions.error.json";
@@ -25,12 +26,9 @@ const TYPING_GAP_MS = 60_000;
 const BODY_BYTES = 64 * 1024;
 
 export type AuditWho =
-  | { readonly via: "relay" | "device"; readonly device: string; readonly label: string; readonly pc?: true }
+  | { readonly via: "relay" | "device"; readonly device: string; readonly label: string }
   | { readonly via: "tailscale"; readonly login: string; readonly node?: string }
-  | { readonly via: "portal"; readonly user: string }
   | { readonly via: "token" | "open"; readonly address?: string }
-  /** the connection server of another PC that manages this one (its bridge token or channel) */
-  | { readonly via: "bridge" }
   /** a program on this PC that named itself */
   | { readonly via: "local" };
 
@@ -57,10 +55,6 @@ const named = (value: string | null): string | undefined => value !== null && NA
 export function auditActor(facts: {
   readonly access: Access;
   readonly ownWindow: boolean;
-  /** the request carries another PC's bridge token, or came through its protected channel */
-  readonly bridge: boolean;
-  /** a relay row this PC vouched for as one of the owner's PCs */
-  readonly vouchedPeer: boolean;
   readonly address: string | null;
   readonly node: string | null;
   readonly headers: Headers;
@@ -68,7 +62,6 @@ export function auditActor(facts: {
   const client = named(facts.headers.get("x-ovis-client"));
   const tool = named(facts.headers.get("x-ovis-tool"));
   const labels = { ...(client === undefined ? {} : { client }), ...(tool === undefined ? {} : { tool }) };
-  if (facts.bridge) return { who: { via: "bridge" }, ...labels };
   const { access } = facts;
   if (access.level !== "full") return null;
   if (facts.ownWindow) return client === undefined ? null : { who: { via: "local" }, ...labels };
@@ -77,9 +70,8 @@ export function auditActor(facts: {
     case "relay":
     case "device":
       return access.device === undefined ? { who: { via: "token", ...address }, ...labels }
-        : { who: { via: access.via, device: access.device.id, label: access.device.label, ...(facts.vouchedPeer ? { pc: true as const } : {}) }, ...labels };
+        : { who: { via: access.via, device: access.device.id, label: access.device.label }, ...labels };
     case "tailscale": return { who: { via: "tailscale", login: access.login ?? "", ...(facts.node === null ? {} : { node: facts.node }) }, ...labels };
-    case "portal": return { who: { via: "portal", user: access.portal?.user ?? "" }, ...labels };
     case "local":
     case "token":
     case "open":
@@ -87,6 +79,8 @@ export function auditActor(facts: {
   }
 }
 
+/** A long path without its middle: its end says which file it was. */
+const ends = (path: string, most: number): string => path.length <= most ? path : `${path.slice(0, 255)}…${path.slice(256 - most)}`;
 /** `text` without its control characters, so a value never breaks a line or a terminal that shows it. */
 const printable = (text: string): string => Array.from(text).filter((char) => { const code = char.codePointAt(0)!; return code >= 0x20 && code !== 0x7f; }).join("");
 
@@ -157,7 +151,7 @@ function targetOf(fields: Record<string, unknown>, into: Record<string, string>)
   for (const [field, key] of Object.entries(TARGET_FIELDS)) {
     const value = fields[field];
     if (typeof value === "string" && value.trim() !== "" && into[key] === undefined) {
-      into[key] = printable(value).slice(0, key === "path" || key === "cwd" ? 1024 : 256);
+      into[key] = key === "path" || key === "cwd" ? ends(printable(value), 1024) : printable(value).slice(0, 256);
     }
   }
   // the option an approval chose, by its index or id: never the text typed with it (custom_text, comment)
@@ -175,17 +169,20 @@ function targetOf(fields: Record<string, unknown>, into: Record<string, string>)
 }
 
 /** Requests that change nothing but the asking client's own bookkeeping, or only where a pane's view is scrolled to. */
-const QUIET = new Set(["/api/telemetry", "/api/connection-diagnostics", "/api/seen", "/api/devices/joins/seen", "/api/usage/peer", "/api/usage/statusline", "/api/pane/scroll"]);
+const QUIET = new Set(["/api/telemetry", "/api/connection-diagnostics", "/api/seen", "/api/devices/joins/seen", "/api/usage/statusline", "/api/pane/scroll"]);
 /** Reads of a file's or a change's contents, logged like an action. */
-const READS = new Set(["/api/fs/file", "/api/fs/text", "/api/workspace/diff/file", "/api/workspace/git/show", "/ws", "/ws/fap"]);
+const READS = new Set(["/api/fs/file", "/api/fs/text", "/api/workspace/diff/file", "/api/workspace/git/show", "/ws"]);
 const MUTATING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const BROWSER_PANEL = /^\/api\/browser-panels\/([^/]+)/;
 
+/** What somebody does with the web page beside a pane in the new screens (next/protocol/v1.ts BrowserInput): never where it goes, or what is written there. */
+export interface PageFrame { type: `browser-${"input" | "open" | "take" | "give" | "close"}`; pane_id: string; machine_id?: string }
 /** The frames of a connection that act on a pane; the typing ones are logged once per pause. */
-const TYPING = new Set(["input", "keys", "insert"]);
-const FRAMES = new Set([...TYPING, "submit", "secret", "take-over", "pending-action"]);
+const TYPING = new Set(["input", "keys", "insert", "browser-input"]);
+const PAGES = ["browser-open", "browser-take", "browser-give", "browser-close"];
+const FRAMES = new Set([...TYPING, ...PAGES, "submit", "secret", "take-over", "pending-action"]);
 /** the frames a connection that may only watch (observe mode) is refused at once (core/input.ts) */
-const OBSERVE_REFUSES = new Set([...TYPING, "submit", "secret"]);
+const OBSERVE_REFUSES = new Set([...TYPING, ...PAGES, "submit", "secret"]);
 /** the panes a connection's typing is remembered for, the least recently typed let go first */
 const TYPING_PANES = 256;
 
@@ -244,7 +241,8 @@ function peekBody(body: ReadableStream<Uint8Array>): { readonly text: Promise<st
     try {
       for (;;) {
         const { done, value } = await reader.read();
-        if (done) return Buffer.concat(chunks).toString("utf8");
+        // without the mark that may stand before it, which the route does not mind
+        if (done) return new TextDecoder().decode(Buffer.concat(chunks));
         size += value.byteLength;
         if (size > BODY_BYTES) return null;
         chunks.push(value);
@@ -284,6 +282,8 @@ export class AuditLog {
   /** a write succeeded since the start or since the last failure, so no error file stands */
   private healthy = false;
   private closed = false;
+  /** when each file or change was read last from the new screens */
+  readonly #readAt = new Map<string, number>();
 
   constructor(private readonly stateDir: string, options: { fileBytes?: number; files?: number; now?: () => number } = {}) {
     this.path = join(stateDir, AUDIT_FILE);
@@ -327,27 +327,31 @@ export class AuditLog {
 
   /**
    * The line an admitted HTTP request leaves once answered (`end`), or null when it leaves none: the owner's own, a read
-   * of no file, the client's own bookkeeping. A JSON body's target fields come from a copy read alongside the route, at
-   * most BODY_BYTES of it (peekBody); the answer never waits for the line, and nothing here changes it.
+   * of no file, the client's own bookkeeping. What the new Ovis is asked for is told in its own words (next-audit.ts).
+   * A JSON body's target fields come from a copy read alongside the route, at most BODY_BYTES of it (peekBody); the
+   * answer never waits for the line, and nothing here changes it.
    */
   beginRequest(actor: AuditActor | null, request: Request, url: URL): { end(route: string, status: number): Promise<void> } | null {
-    if (actor === null || QUIET.has(url.pathname)) return null;
-    const { method } = request;
-    if (!MUTATING.has(method) && !READS.has(url.pathname)) return null;
+    const { method } = request, next = nextAction(method, url);
+    if (actor === null || next === null || QUIET.has(url.pathname)) return null;
+    if (!next && !MUTATING.has(method) && !READS.has(url.pathname)) return null;
     const type = request.headers.get("content-type") ?? "";
-    const copy = MUTATING.has(method) && request.body !== null && (type === "" || /json|text\/plain/i.test(type)) ? request.clone().body : null;
+    const copy = MUTATING.has(method) && request.body !== null && (next?.says ?? (type === "" || /json|text\/plain/i.test(type))) ? request.clone().body : null;
     const peek = copy === null ? null : peekBody(copy);
     const line = (route: string, status: number, body: Record<string, unknown> | null) => {
-      const target: Record<string, string> = {};
-      targetOf(Object.fromEntries(url.searchParams), target);
+      const target: Record<string, string> = {}, said = next?.line(body);
+      targetOf(said?.fields ?? Object.fromEntries(url.searchParams), target);
       const panel = BROWSER_PANEL.exec(url.pathname)?.[1];
       if (panel !== undefined) target["browser"] = segment(panel);
-      if (body !== null) targetOf(body, target);
-      this.write({
-        ...actor, what: `${method} ${route === "unmatched" ? printable(url.pathname).slice(0, 256) : route}`,
+      if (body !== null && !said) targetOf(body, target);
+      const entry = {
+        ...actor, what: `${method} ${said?.what ?? (route === "unmatched" ? printable(url.pathname).slice(0, 256) : route)}`,
         ...(Object.keys(target).length === 0 ? {} : { target }),
-        outcome: status < 400 ? "ok" : status < 500 ? "refused" : "failed", status,
-      });
+        outcome: status < 400 ? said?.outcome ?? "ok" : status < 500 ? "refused" : "failed", status,
+      } as const;
+      // the new screens read a change that is open again by themselves, every few seconds
+      if (next && !MUTATING.has(method) && this.#again(`${JSON.stringify(entry)} ${url.search}`)) return;
+      this.write(entry);
     };
     return {
       end: (route, status) => {
@@ -360,6 +364,13 @@ export class AuditLog {
         return peek.text.then((text) => line(route, status, jsonObject(text)));
       },
     };
+  }
+
+  /** Whether the same was read less than a pause ago. */
+  #again(what: string): boolean {
+    const last = this.#readAt.get(what), now = this.now();
+    remember(this.#readAt, what, now, TYPING_PANES);
+    return last !== undefined && now - last < TYPING_GAP_MS;
   }
 
   /**
@@ -379,9 +390,7 @@ export class AuditLog {
         const pane = target["pane"] ?? "";
         const last = typedAt.get(pane);
         const now = this.now();
-        typedAt.delete(pane);
-        typedAt.set(pane, now);
-        if (typedAt.size > TYPING_PANES) typedAt.delete(typedAt.keys().next().value!);
+        remember(typedAt, pane, now, TYPING_PANES);
         if (last !== undefined && now - last < TYPING_GAP_MS) return;
       }
       if (message.type === "submit" && typeof message.text === "string" && message.text.trim().startsWith("/")) {
@@ -396,7 +405,7 @@ export class AuditLog {
   }
 }
 
-type FrameRecorder = (message: ClientMessage, failed: boolean, observing?: boolean) => void;
+export type FrameRecorder = (message: ClientMessage | PageFrame, failed: boolean, observing?: boolean) => void;
 
 const withoutTool = ({ tool: _tool, ...actor }: AuditActor): AuditActor => actor;
 /** The recorder of each terminal connection another party opened, by the data object its upgrade passed. */
@@ -410,63 +419,3 @@ export function auditConnection<D extends object>(data: D, log: AuditLog, actor:
 
 /** What records the frames of the connection whose data this is (core/socket.ts), if another party opened it. */
 export const connectionAudit = (data: object): FrameRecorder | undefined => connectionRecorders.get(data);
-
-/**
- * The agent link's ops that change nothing: every other op, one added upstream later included, is logged. Whether an op
- * may be retried (fap/ops.ts RETRY) says nothing of this: `thread_config_set` is retried like a read, and turns on a
- * thread's auto-approve or takes off its sandbox.
- */
-const FAP_READS: ReadonlySet<string> = new Set(["thread_list", "thread_read", "thread_config_get", "sessions", "harnesses", "models", "fleet", "devices"]);
-
-/**
- * The values a thread's config option is logged with: the options harnesses offer for sandbox, approval and permission
- * modes and reasoning effort, and on/off words. Any other value may be free text a caller sent (a key, a password), and
- * is "[redacted]".
- */
-const CONFIG_VALUES: ReadonlySet<string> = new Set([
-  "read-only", "workspace-write", "danger-full-access", "untrusted", "on-failure", "on-request", "never",
-  "default", "acceptEdits", "plan", "bypassPermissions", "dontAsk", "auto",
-  "none", "minimal", "low", "medium", "high", "xhigh", "max",
-  "on", "off", "enabled", "disabled", "allow", "deny", "ask",
-]);
-const configValue = (value: unknown): string => typeof value === "boolean" || value === null ? String(value)
-  : typeof value === "string" && CONFIG_VALUES.has(value) ? value : "[redacted]";
-
-/** `link` as an agent-link socket of `actor` uses it: each op that changes something is logged by its op and thread. */
-export function auditedLink(link: Link, log: AuditLog, opener: AuditActor): Link {
-  // one link serves every tool of its client: the tool it was opened under names none of the later calls
-  const actor = withoutTool(opener);
-  const record = (op: string, params: Json, outcome: AuditEntry["outcome"]) => {
-    const target: Record<string, string> = {};
-    if (typeof params === "object" && params !== null && !Array.isArray(params)) {
-      const fields = params as Record<string, unknown>;
-      targetOf(fields, target);
-      const harness = typeof fields["harness"] === "string" ? firstWord(fields["harness"]) : undefined;
-      if (harness !== undefined) target["command"] = harness;
-      // a config change names its setting, and its value only where it is a flag or one of the known options
-      const config = fields["config_id"];
-      if (typeof config === "string" && config !== "") {
-        target["config"] = tokenShaped(config) ? "[redacted]" : printable(config).slice(0, 64);
-        if (Object.hasOwn(fields, "value")) target["value"] = configValue(fields["value"]);
-      }
-    }
-    log.write({ ...actor, what: `fap ${op}`, ...(Object.keys(target).length === 0 ? {} : { target }), outcome });
-  };
-  return {
-    hello: () => link.hello(),
-    subscribe: (params) => link.subscribe(params),
-    close: () => link.close(),
-    async call(op: string, params: Json, limits?: Parameters<Link["call"]>[2]): Promise<Result> {
-      if (FAP_READS.has(op)) return link.call(op, params, limits);
-      let result: Result;
-      try {
-        result = await link.call(op, params, limits);
-      } catch (error) {
-        record(op, params, "failed");
-        throw error;
-      }
-      record(op, params, result.kind === "ok" ? "ok" : "failed");
-      return result;
-    },
-  };
-}

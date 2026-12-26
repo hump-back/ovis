@@ -3,8 +3,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HC as DESKTOP_HC, HC_VERSION as DESKTOP_HC_VERSION } from "../../desktop/scripts/runtimes.ts";
-import { HC_RELEASE, installHc, type HcRelease } from "./install.ts";
+import { installHc, type HcRelease } from "./install.ts";
 
 describe.skipIf(process.platform === "win32")("installing herdr-core for the move", () => {
   let root: string;
@@ -72,6 +71,17 @@ describe.skipIf(process.platform === "win32")("installing herdr-core for the mov
     expect(existsSync(bin())).toBe(false);
   });
 
+  it("requires the exact release member and never invokes a tar from PATH", async () => {
+    const tar = join(root, "tar");
+    writeFileSync(tar, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const env = { PATH: root };
+    const nested = await new Bun.Archive({ "other/herdr-core": "wrong" }, { compress: "gzip" }).bytes();
+    await expect(installHc({ home, env, release: release(nested), fetch: serve(nested) })).rejects.toThrow(/unpacking herdr-core/);
+    expect(existsSync(bin())).toBe(false);
+    const installed = await installHc({ home, env, release: release(archive), fetch: serve(archive) });
+    expect(installed.path).toBe(join(bin(), "herdr-core"));
+  });
+
   it("never replaces a herdr-core already in ~/.local/bin, even one that does not answer", async () => {
     mkdirSync(bin(), { recursive: true });
     writeFileSync(join(bin(), "herdr-core"), "mine");
@@ -107,10 +117,4 @@ describe.skipIf(process.platform === "win32")("installing herdr-core for the mov
     await expect(installHc({ home, platform: "linux", arch: "ia32", release: release(archive), fetch: serve(archive) })).rejects.toThrow(/no build/);
     expect(fetched).toEqual([]);
   });
-});
-
-it("pins the same herdr-core as the desktop app carries", () => {
-  expect(HC_RELEASE.version).toBe(DESKTOP_HC_VERSION);
-  const desktop = { "linux-x64": DESKTOP_HC["linux-x64"], "linux-arm64": DESKTOP_HC["linux-arm64"], "darwin-x64": DESKTOP_HC["darwin-x64"], "darwin-arm64": DESKTOP_HC["darwin-arm64"] };
-  expect(HC_RELEASE.targets).toEqual(desktop);
 });

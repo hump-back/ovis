@@ -1,5 +1,5 @@
 /**
- * This PC's relay pass (shared/relay-pass.ts; docs/relay.md, "Relay pass"): what Ovis's own relays
+ * This PC's relay pass (packages/protocol/relay-pass.ts; docs/relay.md, "Relay pass"): what Ovis's own relays
  * may ask of a PC before they let it in. The account service signs one for a PC that proves its relay
  * key and that the account it names lists in its directory. The PC asks for it only for Ovis's
  * relays, keeps it in `relay/pass.json` (readable by your user only) so a restart or an account
@@ -53,15 +53,19 @@ export function retryAfterMs(value: string | null, now = Date.now()): number {
   return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, RETRY_AFTER_CAP_MS) : 0;
 }
 
-/** A pass as kept, with the account service it came from: one from another service (a staging one) is never sent. */
-interface Saved { pass: string; server_id: string; service: string; expires_at: number; refresh_at: number }
+/**
+ * A pass as kept, with the account service it came from: one from another service (a staging one) is never sent.
+ * `account`: the one it was asked for under, which the pass itself does not say; an older Ovis kept none.
+ */
+interface Saved { pass: string; server_id: string; service: string; account?: string; expires_at: number; refresh_at: number }
 
 function readSaved(path: string): Saved | null {
   try {
     const value: unknown = JSON.parse(readFileSync(path, "utf8"));
     if (!isJsonObject(value) || typeof value.pass !== "string" || typeof value.server_id !== "string" || typeof value.service !== "string"
       || typeof value.expires_at !== "number" || typeof value.refresh_at !== "number") return null;
-    return { pass: value.pass, server_id: value.server_id, service: value.service, expires_at: value.expires_at, refresh_at: value.refresh_at };
+    return { pass: value.pass, server_id: value.server_id, service: value.service, ...(typeof value.account === "string" ? { account: value.account } : {}),
+      expires_at: value.expires_at, refresh_at: value.refresh_at };
   } catch { return null; }
 }
 
@@ -95,7 +99,7 @@ export class RelayPassKeeper {
   /**
    * The pass a relay that took it may still hold this PC to: `current`, and after that the same pass until the relay
    * stops honoring it, RELAY_PASS_SKEW_S past its expiry (`current` stops that long before it, so twice that after).
-   * Never sent: read only for what it says of new client sessions (server/relay/link.ts), so a renewal that fails
+   * Never sent: read only for what it says of new client sessions (apps/host/relay/link.ts), so a renewal that fails
    * leaves no last minutes in which the PC forgets a limit the relay still holds. Timed from receipt, as `current` is.
    */
   honored(): string | null { return this.kept(2 * RELAY_PASS_SKEW_S * 1000); }
@@ -118,8 +122,14 @@ export class RelayPassKeeper {
     if (!this.stopped) return;
     this.stopped = false;
     if (this.current() !== null) this.state = "ok";
-    const due = this.current() === null ? 0 : Math.max(0, this.saved!.refresh_at - this.clock.now());
+    const due = this.current() === null || this.isOfAnotherAccount() ? 0 : Math.max(0, this.saved!.refresh_at - this.clock.now());
     this.schedule(due);
+  }
+
+  /** The PC changed accounts and stopped, or had its relay off, before a pass of the new one was kept. */
+  private isOfAnotherAccount(): boolean {
+    const account = this.options.account(), kept = this.saved?.account;
+    return account !== null && kept !== undefined && kept !== account;
   }
 
   stop(): void {
@@ -208,7 +218,7 @@ export class RelayPassKeeper {
       const { challenge_id: challengeId, frame } = await challenge.json() as { challenge_id?: unknown; frame?: unknown };
       const answer = answerServerChallenge(frame, importSecretKey(identity.secret_key), { server_id: identity.server_id, role: "account", connection_id: typeof challengeId === "string" ? challengeId : null });
       if (!answer || typeof challengeId !== "string") return this.failed(null);
-      // the pass forms this PC reads (shared/relay-pass.ts): the service signs v2 only for a PC that names it
+      // the pass forms this PC reads (packages/protocol/relay-pass.ts): the service signs v2 only for a PC that names it
       const response = await post("/v1/pc/relay-pass", { server_id: identity.server_id, challenge_id: challengeId, proof: answer, account, pass_versions: [1, 2] });
       if (this.stopped) return;
       if (response.status === 403 || response.status === 409) {
@@ -223,7 +233,7 @@ export class RelayPassKeeper {
       // a pass asked for under an account this PC left while the request was out is no pass of its own now: the one a
       // move took stays, and a refresh asked meanwhile asks again under the account it is in
       if (this.options.account() !== account) return;
-      if (!this.take(await response.json(), identity, service)) return this.failed(null);
+      if (!this.take(await response.json(), identity, service, account)) return this.failed(null);
     } catch { this.failed(null); }
     finally { if (this.inflight === inflight) this.inflight = undefined; }
   }
@@ -236,11 +246,12 @@ export class RelayPassKeeper {
   adopt(body: unknown): boolean {
     const identity = this.options.identity();
     const service = this.options.service;
-    return !this.stopped && identity !== undefined && typeof service === "string" && this.take(body, identity, service);
+    const account = this.options.account();
+    return !this.stopped && identity !== undefined && account !== null && typeof service === "string" && this.take(body, identity, service, account);
   }
 
   /** Keeps a pass the account service answered with, on disk first, and times the next one by it. */
-  private take(body: unknown, identity: RelayIdentity, service: string): boolean {
+  private take(body: unknown, identity: RelayIdentity, service: string, account: string): boolean {
     if (!isJsonObject(body)) return false;
     const parsed = parseRelayPass(body.pass);
     const expiresIn = body.expires_in;
@@ -252,7 +263,7 @@ export class RelayPassKeeper {
     const refreshIn = Math.min(Math.max(refreshRaw, MIN_REFRESH_S), MAX_REFRESH_S, expiresIn - RELAY_PASS_SKEW_S);
     const now = this.clock.now();
     // timed from receipt, so this PC's own clock needs to be right only to within the relay's skew
-    const saved: Saved = { pass: body.pass as string, server_id: identity.server_id, service,
+    const saved: Saved = { pass: body.pass as string, server_id: identity.server_id, service, account,
       expires_at: now + (expiresIn - RELAY_PASS_SKEW_S) * 1000, refresh_at: now + refreshIn * 1000 };
     this.saved = saved;
     try { writePrivateState(this.path, saved); } catch {}

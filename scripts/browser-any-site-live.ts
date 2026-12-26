@@ -1,8 +1,8 @@
 // An agent opens a real site (https://example.com/ unless B3_SITE names another) through the SDK on a stack of this
 // run's own, beside its pane, in a split and in a new tab, and drives it in the host's agent browser while the app's
 // panels show its frames: the site refuses nothing for being framed, since no window frames it. The person takes the
-// page over in the panel and the agent waits. A cookie set in one control is there in the next one, after the
-// browser closed between them, and not in a fresh profile.
+// page over in the panel and the agent waits, told nothing of where they go in it. A cookie set in one control is there
+// in the next one, after the browser closed between them, and not in a fresh profile.
 //
 //   bun scripts/check.ts run --build bun scripts/browser-any-site-live.ts
 //
@@ -107,7 +107,7 @@ const report = await withBrowser(undefined, (browser) => withScene({ browser, tr
     return `followed ${link.name} to ${url}`;
   });
 
-  await check("the person takes the site over in the panel: the agent waits, the person's keys reach the page, and it is handed back", async () => {
+  await check("the person takes the site over in the panel: their keys reach the page and their window says where it went, the agent hears of it once it is handed back", async () => {
     const box = await frames.first().boundingBox();
     assert.ok(box !== null);
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
@@ -116,12 +116,25 @@ const report = await withBrowser(undefined, (browser) => withScene({ browser, tr
     assert.equal((await sdk.browser.controlState(beside.panel.id)).control?.holder, "person");
     await page.keyboard.press("Tab");
     await page.keyboard.press("Enter");
-    const url = await leaves();
+    // the control's own record, as the app's window reads it
+    const shown = (): Promise<string> => page.evaluate(async (path) => {
+      const response = await fetch(path, { headers: { "x-request-id": crypto.randomUUID() } });
+      return (await response.json() as { control: { url: string } }).control.url;
+    }, `/api/browser-panels/${beside.panel.id}/control?frame=0`);
+    let url = home;
+    for (let tries = 0; tries < 80 && new URL(url).href === home; tries++) {
+      await Bun.sleep(100);
+      url = await shown();
+      const { control } = await sdk.browser.controlState(beside.panel.id);
+      if (control?.holder === "person") assert.equal(control.url, "", "the agent is not told where the person is");
+    }
     assert.notEqual(new URL(url).href, home, "the person's Tab and Enter followed the link");
     // the page goes back to the agent with the button, or on its own once the person left it alone long enough
     if ((await sdk.browser.controlState(beside.panel.id)).control?.holder === "person") await page.getByRole("button", { name: "Let the agent continue" }).click();
     await page.getByText("An agent is using this page").first().waitFor();
-    assert.equal((await sdk.browser.controlState(beside.panel.id)).control?.holder, "agent");
+    const { control } = await sdk.browser.controlState(beside.panel.id);
+    assert.equal(control?.holder, "agent");
+    assert.notEqual(new URL(control.url).href, home, "the agent hears where the page went");
     await first.driver.navigate(SITE);
     return `the person's keys opened ${url}`;
   });

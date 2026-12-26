@@ -1,4 +1,5 @@
 import { createContext } from "react";
+import { isCodeName } from "../../../../packages/protocol/terminal-links.ts";
 
 const LINE_SUFFIX = /(?::(\d+)(?::\d+)?|#L(\d+)(?:-L?\d+)?)$/;
 const NAME = "\\p{L}\\p{N}\\p{M}_";
@@ -16,17 +17,6 @@ const BARE_PATH = new RegExp(`(?:^|[^${NAME}/.@~+-]|\\+(?=~))(${ROOT}?(?:${SEGME
 const SPACED = `${SEGMENT}(?: ${SEGMENT})*`;
 const SPACED_NAME = `[${NAME}@+-](?:[${NAME}@.+-]| (?=[${NAME}@.+-]))*${EXTENSION}`;
 const CODE_PATH = new RegExp(`^(?:${ROOT}(?:${SPACED}\\/)*${SPACED_NAME}|${SEGMENT}\\/(?:${SPACED}\\/)*${SPACED_NAME}|${FILE_NAME})${LINE}$`, "u");
-
-/**
- * A bare dotted name that is code or a host, not a file: what agents write in backticks all the
- * time (`process.env`, `Math.random`, `tool.monitor`). Named one
- * by one, not by the word before the dot: `tool.vue`, `os.conf` and `std.lock` are files, and
- * so is anything else with an extension, as a list of extensions always misses some.
- */
-const CODE_NAME = /^(?:process\.(?:env|argv|cwd|exit|platform|stdout|stderr|stdin)(?:\.\w+)?|Math\.(?:random|floor|ceil|round|max|min|abs|pow|sqrt|trunc|sign)|JSON\.(?:parse|stringify)|console\.(?:log|error|warn|info|debug)|Object\.(?:keys|values|entries|assign|freeze)|Array\.(?:from|isArray)|Promise\.(?:all|race|any|allSettled|resolve|reject)|Number\.(?:isFinite|isInteger|parseInt|parseFloat)|tool\.(?:monitor|read|bash|grep|write|edit)|os\.(?:path|environ|getcwd|getenv)|sys\.(?:argv|path|exit|stdout|stderr)|window\.(?:location|history|open)|document\.(?:body|title|cookie))$/;
-export function isCodeName(name: string): boolean {
-  return !name.includes("/") && CODE_NAME.test(name);
-}
 
 const CJK = "\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}";
 const CJK_CHAR = new RegExp(`[${CJK}]`, "u");

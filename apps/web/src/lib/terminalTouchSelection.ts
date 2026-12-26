@@ -1,13 +1,15 @@
 import { copyText } from "./clipboard.ts";
-import { fitLineHeight } from "./terminalLineHeight.ts";
+import { cancelPulseSelection, pulseSelection } from "./copyPulse.ts";
+import { fitLineHeight } from "../../../../packages/terminal/terminalLineHeight.ts";
 import { pinchFontSize } from "./pinchFontSize.ts";
-import { finalStep, HERDR_MOUSE_SCROLL_LINES, wheelSteps } from "./wheelSteps.ts";
-import { createTouchFling, createVelocityTracker, FLING_SLOP_PX, TOUCH_GLIDE_STEP_INTERVAL_MS } from "./touchFling.ts";
-import { createTouchWheelPacer } from "./touchWheelPacer.ts";
+import { finalStep, HERDR_MOUSE_SCROLL_LINES, wheelSteps } from "../../../../packages/terminal/wheelSteps.ts";
+import { createTouchFling, createVelocityTracker, FLING_SLOP_PX, TOUCH_GLIDE_STEP_INTERVAL_MS } from "../../../../packages/terminal/touchFling.ts";
+import { createTouchWheelPacer } from "../../../../packages/terminal/touchWheelPacer.ts";
 import { terminalTouchSelections, TOUCH_STROKE_CLAIMED } from "./touchClaim.ts";
-import { computeHandleRects, edgeScrollDelta, extendTouchRange, extractNativeSelectText, touchSelectionLength, touchWord, type TouchSelectionRange } from "./touchSelection.ts";
-import { canPanTerminalGrid, oneRowWheel } from "./terminalWheel.ts";
-import { terminalScreen } from "./terminalScreen.ts";
+import { computeHandleRects, edgeScrollDelta, extendTouchRange, extractNativeSelectText, touchSelectionLength, touchWord, type TouchSelectionRange } from "../../../../packages/terminal/touchSelection.ts";
+import { canPanTerminalGrid, oneRowWheel } from "../../../../packages/terminal/terminalWheel.ts";
+import { terminalScreen } from "../../../../packages/terminal/terminalScreen.ts";
+import { codexTranscriptRow } from "../../../../packages/terminal/codexTranscript.ts";
 import { inUse } from "./paneTerminalShared.ts";
 import { copyOnSelect } from "./herdrUi.ts";
 import type { TerminalMount, Cell } from "./terminalMountContext.ts";
@@ -56,6 +58,7 @@ export function createTouchSelection(m: TerminalMount) {
     touchRange = null;
     handleFixedAnchor = null;
     stopEdgeScroll();
+    cancelPulseSelection(host);
     setTouchHandles(null);
   };
   const syncTouchHandles = (): void => {
@@ -136,6 +139,7 @@ export function createTouchSelection(m: TerminalMount) {
     const view = touchView;
     void copyText(text).then((copied) => {
       if (!m.disposed && viewRef.current.changes === view) {
+        if (copied) pulseSelection(host);
         noteClipboard(copied ? "copied to clipboard" : "clipboard write blocked by the browser");
       }
     });
@@ -170,7 +174,7 @@ export function createTouchSelection(m: TerminalMount) {
   const finishPinch = (save: boolean): void => {
     const finished = m.pinch;
     pinchingRef.current = false;
-    if (finished && (!save || finished.size === finished.startSize)) applyLiveFont(finished.startSize);
+    if (finished && (!save || finished.size === finished.startSize)) applyLiveFont(m.settingFontSize());
     m.pinch = null;
     const current = paneRef.current;
     if (m.pinchWatchPending && current && releasedRef.current && watchingRef.current) socket.watch(current, term.cols, term.rows);
@@ -195,8 +199,41 @@ export function createTouchSelection(m: TerminalMount) {
     event.preventDefault();
     event.stopPropagation();
   };
+  // Browsers deliver a touch's subsequent move/end events only to the node it landed on, even
+  // after streaming output redraws and detaches that node from `host` so events stop bubbling.
+  // Follow each touched child node directly and forward only once it is detached from `host`.
+  const isTouchEvent = (event: Event): event is TouchEvent => "touches" in event;
+  const touchedTargets = new Set<EventTarget>();
+  const onDetachedTouchMove = (event: Event): void => {
+    if (isTouchEvent(event) && event.currentTarget instanceof Node && !host.contains(event.currentTarget)) {
+      onTouchMove(event);
+    }
+  };
+  const onDetachedTouchEnd = (event: Event): void => {
+    if (isTouchEvent(event) && event.currentTarget instanceof Node && !host.contains(event.currentTarget)) {
+      onTouchEnd(event);
+    }
+    if (!isTouchEvent(event) || event.touches.length === 0) releaseTouchedTargets();
+  };
+  const followTouchTarget = (target: EventTarget | null): void => {
+    if (!(target instanceof Node) || target === host || touchedTargets.has(target)) return;
+    touchedTargets.add(target);
+    target.addEventListener("touchmove", onDetachedTouchMove, { passive: false });
+    target.addEventListener("touchend", onDetachedTouchEnd, { passive: false });
+    target.addEventListener("touchcancel", onDetachedTouchEnd, { passive: false });
+  };
+  const releaseTouchedTargets = (): void => {
+    for (const target of touchedTargets) {
+      target.removeEventListener("touchmove", onDetachedTouchMove);
+      target.removeEventListener("touchend", onDetachedTouchEnd);
+      target.removeEventListener("touchcancel", onDetachedTouchEnd);
+    }
+    touchedTargets.clear();
+  };
   const onTouchStart = (event: TouchEvent): void => {
     if (chatViewRef.current) return;
+    if (event.touches.length === 1) releaseTouchedTargets();
+    followTouchTarget(event.target);
     // the touch that stops a glide only stops it, as on a native scroll view: no click, focus or mouse report.
     // It is taken at its start, never at its end: Chrome on Android raises the keyboard of a focused field
     // (the terminal's, left focused when Back put the keyboard away) for every touchend a page handles
@@ -397,15 +434,28 @@ export function createTouchSelection(m: TerminalMount) {
     if (pane === null || !socket.canInput(pane)) return;
     const generation = m.outputGeneration;
     const clientX = touchX;
-    // Codex ignores wheels over the pinned first row and the composer. Keep the swipe and its
-    // glide on the second row, inside the transcript even when the keyboard leaves a short grid.
-    const screen = route === "app-wheel" && agentRef.current === "codex" ? target.querySelector(".xterm-screen")?.getBoundingClientRect() : null;
-    const clientY = screen ? screen.top + 1.5 * screen.height / term.rows : touchY;
+    // Codex ignores wheels over its top bar, pinned prompt header and composer. Recompute the
+    // transcript band from the live screen as each queued report emits so wrapped headers,
+    // composer redraws, and scrolled adopted/folded views stay inside the scrollable region;
+    // drop any report when no transcript fits.
+    const codexAppWheel = route === "app-wheel" && agentRef.current === "codex";
+    const resolveClientY = (): number | null => {
+      if (!codexAppWheel) return touchY;
+      const codexRow = codexTranscriptRow(term.rows, terminalScreen(term).active());
+      if (codexRow === null) return null;
+      const screen = target.querySelector(".xterm-screen")?.getBoundingClientRect();
+      return screen && term.rows > 0
+        ? screen.top + (codexRow + 0.5) * screen.height / term.rows
+        : touchY;
+    };
+    if (codexAppWheel && resolveClientY() === null) return;
     touchPacer.push(steps, {
       allowed: () => !m.disposed && paneRef.current === pane && generation === m.outputGeneration
         && !chatViewRef.current && !observeRef.current && !heldRef.current && !releasedRef.current && (!adopted() || interactiveAdopted()) && socket.canInput(pane)
         && mode === touchScrollMode(),
       emit: (sign) => {
+        const clientY = resolveClientY();
+        if (clientY === null) return;
         m.touchWheelDispatching = true;
         try {
           target.dispatchEvent(new WheelEvent("wheel", {
@@ -419,6 +469,7 @@ export function createTouchSelection(m: TerminalMount) {
     if (touchPacer.dropped > 0) host.dataset.touchWheelDropped = String(touchPacer.dropped);
   };
   const onTouchEnd = (event: TouchEvent): void => {
+    if (event.touches.length === 0) releaseTouchedTargets();
     stopSelectionHold();
     if (touchAnchor !== null) {
       claimTerminalTouch(event);
@@ -561,6 +612,7 @@ export function createTouchSelection(m: TerminalMount) {
     host.removeEventListener(TOUCH_STROKE_CLAIMED, onTouchClaimed, { capture: true });
     host.removeEventListener("contextmenu", onTouchContextMenu, { capture: true });
     cancelTouchRef.current();
+    releaseTouchedTargets();
     touchFling.dispose();
     touchPacer.dispose();
     cancelTouchRef.current = () => undefined;

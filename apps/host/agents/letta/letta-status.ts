@@ -3,12 +3,13 @@
  * read from Letta's own local record of the conversation the pane shows.
  *
  * Letta's transcript is written only when a turn ends, so it cannot say a turn runs. Its local
- * backend appends each message to the conversation's `messages.jsonl` as the turn goes, in the
- * shape gjc's transcript has (letta-code 0.34.44): a user prompt, a tool result or an assistant
+ * backend appends each message to the conversation's `messages.jsonl` as the turn goes
+ * (letta-code 0.34.44): a user prompt, a tool result or an assistant
  * message that stopped for a tool means work; one that stopped for good is rest, one that errored
  * or was aborted a rest after a failure. A cloud conversation keeps its messages on the server:
  * its status stays unknown.
  */
+import { isAgentAtRest } from "../../../../packages/protocol/agent-status.ts";
 import type { AgentStatus } from "../../../../packages/protocol/runtime-api.ts";
 import type { HerdrPane } from "../../../../packages/protocol/protocol.ts";
 import { LETTA_ASKING_TITLE, LETTA_BUSY_TITLE, titleStatus } from "../../../../packages/hc/agent-identity.ts";
@@ -19,16 +20,26 @@ import { readOmoLinesCooperatively, type OmoLine } from "../common/omo-records.t
 import { OmoStatus, type OmoFile, type OmoPane, type OmoStatusDeps, type OmoTurn } from "../common/line-status.ts";
 
 /**
- * Letta's local messages share gjc's record shape, so gjc's reducer reads their turns; but no Letta
- * tool is a prompt waiting on the user, whatever its name (gjc's `ask` is). That Letta waits shows
- * only in its title (titleStatus), so no question is ever opened from the file. The caller, which builds both
- * trackers, hands gjc's reducer in: an agent's folder imports no other agent's.
+ * One local message applied to the turn so far. No Letta tool is a prompt waiting on the user, whatever its name:
+ * that Letta waits shows only in its title (titleStatus), so no question is ever opened from the file.
  */
-export function lettaTurnAfter(gjcTurnAfter: TurnAfter): TurnAfter {
-  return (turn, line) => ({ ...gjcTurnAfter(turn, line), asks: [] });
+export function lettaTurnAfter(turn: OmoTurn, line: OmoLine): OmoTurn {
+  const text = "text" in line ? line.text : line.record;
+  if (text === undefined) return turn;
+  let entry: { type?: unknown; timestamp?: unknown; message?: { role?: unknown; stopReason?: unknown } } | null;
+  try { entry = JSON.parse(text); } catch { return turn; }
+  if (typeof entry !== "object" || entry === null || entry.type !== "message") return turn;
+  const parsed = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : NaN;
+  const at = Number.isFinite(parsed) ? parsed : turn.at;
+  const role = entry.message?.role;
+  if (role === "user" || role === "toolResult") return { status: "working", at, asks: [] };
+  if (role !== "assistant") return turn;
+  const stopReason = entry.message?.stopReason;
+  if (stopReason === "toolUse") return { status: "working", at, asks: [] };
+  if (stopReason === "stop" || stopReason === "length") return { status: "idle", at, asks: [] };
+  if (stopReason === "error" || stopReason === "aborted") return { status: "idle", failed: true, at, asks: [] };
+  return turn;
 }
-
-type TurnAfter = (turn: OmoTurn, line: OmoLine) => OmoTurn;
 
 export const LETTA_MESSAGES_BYTES = 4 * 1024 * 1024;
 
@@ -104,24 +115,23 @@ export async function lettaPanes(panes: HerdrPane[], deps: LettaDiscovery = {}):
  * whose messages are on the server, or one not bound): Letta's own title, which carries a spinner
  * while a turn runs.
  */
-export function lettaTitleStatus(snapshot: { panes: HerdrPane[]; agents?: { pane_id: string; agent_status: AgentStatus }[] }, tracks: (paneId: string) => boolean, last: Map<string, AgentStatus>, newest = true): { paneId: string; status: AgentStatus }[] {
+export function lettaTitleStatus(snapshot: { panes: HerdrPane[]; agents?: { pane_id: string; agent_status: AgentStatus }[] }, tracks: (paneId: string) => boolean, last: Map<string, AgentStatus>, current: (id: string) => boolean = () => true): { paneId: string; status: AgentStatus }[] {
   const { panes } = snapshot;
-  if (!newest) {
-    for (const pane of panes) {
-      if (pane.agent !== "letta") continue;
-      if (!tracks(pane.pane_id) && pane.agent_status === "unknown") pane.agent_status = last.get(pane.pane_id) ?? pane.agent_status;
-      else if (tracks(pane.pane_id) && last.get(pane.pane_id) === "blocked") pane.agent_status = "blocked";
-    }
-    syncAgents(snapshot);
-    return [];
-  }
   const changed: { paneId: string; status: AgentStatus }[] = [];
   const titled = new Set<string>();
   for (const pane of panes) {
     if (pane.agent !== "letta") continue;
+    if (!current(pane.pane_id)) {
+      // A later report supersedes only its own pane. Other titles in the
+      // same snapshot still need to be processed.
+      const previous = last.get(pane.pane_id);
+      if (!tracks(pane.pane_id) && pane.agent_status === "unknown") pane.agent_status = previous ?? "unknown";
+      else if (tracks(pane.pane_id) && previous === "blocked") pane.agent_status = "blocked";
+      continue;
+    }
     if (tracks(pane.pane_id)) {
       // the messages file speaks, but shows a call waiting for the user's approval only as a call: the title says it waits
-      if (pane.agent_status === "working" || pane.agent_status === "idle" || pane.agent_status === "done") {
+      if (pane.agent_status === "working" || isAgentAtRest(pane.agent_status)) {
         const said = titleStatus(pane.agent, pane.terminal_title);
         const asking = said === "blocked";
         // approved, the call runs and the title spins: the file may still end at an answer from before the wait
@@ -144,7 +154,7 @@ export function lettaTitleStatus(snapshot: { panes: HerdrPane[]; agents?: { pane
     if (before === undefined ? status === "working" : before !== status) changed.push({ paneId: pane.pane_id, status });
     last.set(pane.pane_id, status);
   }
-  for (const paneId of [...last.keys()]) if (!titled.has(paneId)) last.delete(paneId);
+  for (const paneId of [...last.keys()]) if (current(paneId) && !titled.has(paneId)) last.delete(paneId);
   syncAgents(snapshot);
   return changed;
 }
@@ -165,14 +175,14 @@ export function lettaTitleName(pane: HerdrPane | undefined): string {
   return (pane?.terminal_title ?? "").replace(LETTA_ASKING_TITLE, "").replace(LETTA_BUSY_TITLE, "");
 }
 
-export function createLettaStatus(deps: Omit<OmoStatusDeps, "agent" | "aliases" | "turnAfter" | "ready" | "background" | "staleIsFailure" | "refreshMs" | "refreshKey" | "file">, gjcTurnAfter: TurnAfter): OmoStatus {
+export function createLettaStatus(deps: Omit<OmoStatusDeps, "agent" | "aliases" | "turnAfter" | "ready" | "background" | "staleIsFailure" | "refreshMs" | "refreshKey" | "file">): OmoStatus {
   return new OmoStatus({
     ...deps,
     refreshKey: lettaRefreshKey,
     file: lettaMessagesFile(),
     agent: "letta",
     aliases: [],
-    turnAfter: lettaTurnAfter(gjcTurnAfter),
+    turnAfter: lettaTurnAfter,
     ready: ({ turn, available, complete }) => turn.status !== null && available && complete,
     background: () => new Map(),
     staleIsFailure: true,

@@ -1,0 +1,83 @@
+import { ArrowLeft, ArrowLeftRight, ArrowRight, ArrowRightToLine, Bot, Copy, CopyX, Eraser, ExternalLink, Maximize2, Minimize2, Pencil, SquareTerminal, X } from "lucide-react";
+import { useState } from "react";
+import { panesIn } from "../../protocol/shape.ts";
+import type { Pane, Tab, Workspace } from "../../protocol/v1.ts";
+import { AskedMenu, type Subject, useAsked } from "../asked.tsx";
+import { copyTold } from "../copy.ts";
+import { go } from "../go.ts";
+import type { Choice } from "../more.tsx";
+import type { PcView } from "../pc.ts";
+import { useNarrow } from "../parts.tsx";
+import { linkTo, linkToNew, paneOf, tabsOf } from "../pcs.ts";
+import { Rename } from "../rename.tsx";
+import { Sure } from "../sure.tsx";
+import { screenAt } from "../way.ts";
+import { t } from "../words.ts";
+import { lastOf } from "../workspaces.ts";
+import { words } from "./menu-words.ts";
+import { bringTo, toWorkspace } from "./moves.tsx";
+import { type Layout, nameOfTab, splits } from "./tabs.tsx";
+
+/** The menu of a tab, and that of a pane with what its face has `offered`. */
+export function PaneMenu({ pc, workspace, shown, layout, offered }: { pc: PcView; workspace: Workspace; shown: Pane; layout: Layout; offered: readonly Choice[] }) {
+  const [asked, close] = useAsked("tab", "pane"), [renamed, rename] = useState<Tab | Pane | null>(null), [ending, end] = useState<{ tabs: readonly string[]; stays: Tab } | null>(null);
+  const [, kind, id = ""] = /^([a-z]+):(.*)$/s.exec(asked?.key ?? "") ?? [], tabs = tabsOf(pc, workspace), narrow = useNarrow();
+  const at = tabs.findIndex((one) => kind === "tab" ? one.id === id : panesIn(one.shape).includes(id)), tab = tabs[at], pane = kind === "pane" ? paneOf(pc, id) : undefined;
+
+  const subject = (): Subject | null => {
+    if (!tab || !layout.may) return null;
+    if (kind === "tab") {
+      const several = (label: string, icon: Choice["icon"], those: Tab[]): Choice[] => those.length === 0 ? [] : [{ icon, label, ends: true, act: () => end({ tabs: those.map(({ id }) => id), stays: tab }) }];
+      // where somebody else says which tab a terminal is in, there is no order to change here
+      const moved = tabs.filter(({ fixed }) => !fixed), from = moved.indexOf(tab);
+      const place = (icon: Choice["icon"], label: string, to: number): Choice[] => from < 0 || !moved[to] ? [] : [{ icon, label, act: () => layout.place(id, moved[to > from ? to + 1 : to]?.id ?? null) }];
+      // a phone shows one pane of it at a time, and none of them has a head there
+      const ids = panesIn(tab.shape), panes = narrow ? ids.flatMap((id) => paneOf(pc, id) ?? []) : [], front = narrow ? paneOf(pc, ids.includes(shown.id) ? shown.id : lastOf(pc.address, ids)!) : undefined;
+      return { title: nameOfTab(pc, tab, at), choices: [
+        ...panes.length > 1 ? panes.map((one, at): Choice => ({ icon: SquareTerminal, label: one.title, hint: `${at + 1}/${panes.length}`, href: linkTo(pc, one.id), replace: true })) : [],
+        ...place(ArrowLeft, words.moveLeft, from - 1), ...place(ArrowRight, words.moveRight, from + 1),
+        ...toWorkspace(pc, layout, workspace, tab, nameOfTab(pc, tab, at)),
+        { icon: Bot, label: t.newAgentTab, href: linkToNew(pc, workspace.id) },
+        { icon: Pencil, label: t.renameTab, act: () => rename(tab) },
+        ...front ? [{ icon: Pencil, label: t.renamePane, act: () => rename(front) }] : [],
+        ...front && panes.length > 1 ? [{ icon: X, label: t.closePane, ends: true as const, act: () => layout.close(tab, front.id) }] : [],
+        { icon: X, label: t.closeTab, ends: true, act: () => layout.close(tab) },
+        ...several(words.closeOthers, CopyX, tabs.filter((one) => one !== tab)), ...several(words.closeRight, ArrowRightToLine, tabs.slice(at + 1)),
+      ] };
+    }
+    // the title over a pane is one only for the pane itself
+    const link = asked?.on.closest<HTMLAnchorElement>("a[href]:not(header *)"), whole = tab.alone !== null;
+    return pane ? { title: pane.title, choices: [
+      ...link ? [{ icon: ExternalLink, label: words.openLink, act: () => link.click() }, { icon: Copy, label: words.copyLink, act: () => void copyTold(link.href, "link") }] : [],
+      ...pane.id === shown.id ? offered : [],
+      { icon: Pencil, label: t.renamePane, act: () => rename(pane) },
+      ...pane.named ? [{ icon: Eraser, label: words.clearName, act: () => void layout.change({ do: "name", pane: pane.id, name: "" }) }] : [],
+      ...tab.fixed ? [] : [
+        ...pane.id !== shown.id && panesIn(tab.shape).includes(shown.id) ? [{ icon: ArrowLeftRight, label: words.swap, act: () => void layout.change({ do: "swap", pane: shown.id, with: pane.id }) }] : [],
+        ...splits(pane.id, layout), ...bringTo(pc, layout, workspace, tab, pane),
+      ],
+      ...tab.fixed || panesIn(tab.shape).length < 2 ? [] : [{ icon: whole ? Minimize2 : Maximize2, label: whole ? t.unzoomPane : t.zoomPane, act: () => void zoom(pane.id, !whole) }],
+      { icon: X, label: t.closePane, ends: true, act: () => layout.close(tab, pane.id) },
+    ] } : null;
+  };
+
+  /** One that gets all of the tab is shown then, to somebody who still is where they asked for it. */
+  const zoom = async (id: string, on: boolean): Promise<void> => {
+    const from = screenAt(location.href);
+    if (await layout.change({ do: "alone", pane: id, on }) && on && id !== shown.id && screenAt(location.href) === from) go(linkTo(pc, id), true);
+  };
+  // what is closed is what was asked about, as far as it is still there
+  const going = ending ? tabs.filter(({ id }) => ending.tabs.includes(id)) : [], agents = going.filter(({ shape }) => panesIn(shape).some((id) => paneOf(pc, id)?.agent)).length;
+  const closeAll = async (stays: Tab): Promise<void> => {
+    end(null);
+    if (going.some(({ shape }) => panesIn(shape).includes(shown.id))) go(linkTo(pc, lastOf(pc.address, panesIn(stays.shape))!), true);
+    // where one is not closed the others stay too, and it is said why
+    for (const { id } of going) if (!await layout.change({ do: "close_tab", tab: id })) return;
+  };
+  return <>
+    {asked?.open && <AskedMenu asked={asked} subject={subject()} onClose={close} />}
+    {renamed && <Rename {...renamed.kind === "tab" ? { title: t.renameTab, label: words.tabName, name: renamed.name ?? nameOfTab(pc, renamed, tabs.findIndex(({ id }) => id === renamed.id)) } : { title: t.renamePane, label: words.paneName, name: renamed.title, empty: true }} save={words.save}
+      onName={(name) => void layout.change(renamed.kind === "tab" ? { do: "name_tab", tab: renamed.id, name } : { do: "name", pane: renamed.id, name })} onClose={() => rename(null)} />}
+    {ending && going.length > 0 && tabs.some(({ id }) => id === ending.stays.id) && <Sure title={words.closeTabs(going.length)} text={[words.closesTabs(agents), layout.unsent(going.flatMap(({ shape }) => panesIn(shape)))].filter(Boolean).join(" ")} yes={words.close} act={() => void closeAll(ending.stays)} onClose={() => end(null)} />}
+  </>;
+}

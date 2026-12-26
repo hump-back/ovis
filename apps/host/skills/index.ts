@@ -3,17 +3,11 @@ import { source as omo } from "./omo.ts";
 import { source as claude } from "./claude.ts";
 import { source as codex } from "./codex.ts";
 import { source as pi } from "./pi.ts";
-import { source as cmd } from "./cmd.ts";
 import { source as omp } from "./omp.ts";
-import { source as gjc } from "./gjc.ts";
 import { source as opencode } from "./opencode.ts";
-import { source as devin } from "./devin.ts";
 import { source as grok } from "./grok.ts";
 import { source as hermes } from "./hermes.ts";
 import { source as agy } from "./agy.ts";
-import { source as copilot } from "./copilot.ts";
-import { source as letta } from "./letta.ts";
-import { source as gemini } from "./gemini.ts";
 
 export interface ProcessRoots {
   readonly agentDir?: string | null;
@@ -43,6 +37,8 @@ export interface AgentCommandSource {
   readonly chatPaletteHidden?: readonly string[];
   /** the builtins whose argument Chat picks in the pane's model switch (SlashCommand.picker) */
   readonly pickers?: Readonly<Record<string, NonNullable<SlashCommand["picker"]>>>;
+  /** `<command> <subcommand>`: opens a full-screen view of the agent's own, which only its terminal shows, whatever follows it */
+  readonly views?: readonly string[];
   readonly pin?: string | readonly string[];
   readonly skillsOverrideBuiltins?: boolean;
 }
@@ -54,7 +50,7 @@ const omoFirstByName: AgentCommandSource = {
     return omo.discover(ctx).filter(({ name }) => !names.has(name) && Boolean(names.add(name)));
   },
 };
-const sources = { omo: omoFirstByName, claude, codex, pi, cmd, omp, gjc, opencode, devin, grok, hermes, agy, copilot, letta, gemini };
+const sources = { omo: omoFirstByName, claude, codex, pi, omp, opencode, grok, hermes, agy };
 export type CommandAgent = keyof typeof sources;
 export const AGENT_SOURCES: Record<string, AgentCommandSource> = sources;
 

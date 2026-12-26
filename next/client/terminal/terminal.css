@@ -1,0 +1,16 @@
+/* What packages/terminal/terminal.css asks for by the names of the old client. */
+.terminal {
+  --term-bg: var(--bg); --term-fg: var(--text); --term-cursor: var(--accent);
+  --space-2: .5rem; --space-half: 2px; --hairline: 1px; --radius-pill: 999px; --dur-fast: .12s; --ease-out: cubic-bezier(.2, 0, 0, 1);
+}
+
+/* Room under folded rows: the line one types in stays where it is when a row under it needs a line less (packages/terminal/index.ts follow). */
+.terminal-fold::after { content: ""; display: block; height: calc(2 * var(--fold-line)); }
+
+/* the end of a mark a finger moves: a drop with its point at the letter */
+.mark-end { position: absolute; z-index: 5; display: flex; width: 44px; height: 44px; justify-content: center; transform: translate(-50%, -4px); touch-action: none; }
+.mark-end::before { content: ""; width: 14px; height: 14px; border: 2px solid var(--raised); border-radius: 50% 50% 50% 0; background: var(--accent); box-shadow: var(--shadow-card); transform: rotate(135deg); }
+.mark-end[data-mark="start"]::before { border-radius: 50% 0 50% 50%; transform: rotate(-45deg); }
+
+/* more keys lie on the side that fades */
+.keys-row { -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--before, 0px), #000 calc(100% - var(--after, 0px)), transparent); mask-image: linear-gradient(to right, transparent, #000 var(--before, 0px), #000 calc(100% - var(--after, 0px)), transparent); }

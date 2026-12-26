@@ -26,6 +26,15 @@ export const RELAY_PASS_SKEW_S = 300;
 /** The only audience: Ovis's relays. */
 export const RELAY_PASS_AUDIENCE = "ovis-relay";
 
+// What the relay says of a PC's server proof (packages/crypto/relay-server-proof.ts): here, so that apps/relay/core.ts loads no crypto.
+export const SERVER_PROOF_CLOSE = 4401;
+export const SERVER_PROOF_MS = 10_000;
+export const SERVER_PROOF_REQUIRED = "server proof v1 required; update Ovis on the PC";
+/** The only 4401 reasons that refuse the PC's key itself; a PC stops retrying on these and on no other 4401. */
+export const SERVER_KEY_MISMATCH = "server key does not match server_id";
+export const SERVER_KEY_INVALID = "invalid server key";
+export const PERMANENT_SERVER_PROOF_REFUSALS: readonly string[] = [SERVER_KEY_MISMATCH, SERVER_KEY_INVALID];
+
 export const RELAY_PASS_CLOSE = 4402;
 export const RELAY_PASS_REQUIRED = "relay pass required";
 export const RELAY_PASS_EXPIRED = "relay pass expired";
@@ -33,12 +42,16 @@ export const RELAY_PASS_INVALID = "relay pass invalid";
 /** Close code for a client the PC identified as a device new to it, while its pass allows no new sessions (account limits), and its reason. */
 export const RELAY_NEW_SESSIONS_CLOSE = 4403;
 export const RELAY_NEW_SESSIONS_REFUSED = "no new sessions for this server";
-/** Close code for metered client traffic when a PC exceeded a relay's byte cap; control-channel sockets stay alive. */
-export const RELAY_OVER_CAP_CLOSE = 4430;
-export const RELAY_OVER_CAP_REFUSED = "relay data limit reached";
 /** Reasons of the relay's TRY_AGAIN (1013) closes that turn a client away because the PC's room is full; its other 1013 closes (the PC did not answer in time, or is not connected) say nothing of capacity. */
 export const RELAY_CLIENTS_FULL = "too many clients for this server";
 export const RELAY_PENDING_FULL = "too many clients waiting for this server";
+/** A proven PC took over its own control connection. Other 1008 closes do not imply a takeover. */
+export const RELAY_CONTROL_REPLACED = "replaced by a newer control socket";
+/**
+ * RelayStatus.error while another Ovis keeps taking this PC's place at the relay with the same identity (a copied state
+ * folder or disk). Its error_code stays relay_unreachable; the page says it in the person's language (RelayPanel statusText).
+ */
+export const RELAY_IDENTITY_SHARED = "Another Ovis uses this PC's relay identity, so the two keep disconnecting each other. Reset the relay identity on the copy.";
 
 const PREFIX = "ovp1.";
 const SIGNING_PREFIX = "ovis-relay-pass/1.";

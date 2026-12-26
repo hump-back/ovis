@@ -1,0 +1,28 @@
+{
+ "question": {
+  "text": "Do you want to create new.ts?",
+  "about": "60 export const row59 = 59;\n61 export const row60 = 60;\n62 export const row61 = 61;\n63 export const row62 = 62;\n64 export const row63 = 63;\n65 export const row64 = 64;\n66 export const row65 = 65;\n67 export const row66 = 66;\n68 export const row67 = 67;\n69 export const row68 = 68;\n70 export const row69 = 69;\n71 export const row70 = 70;\n72 export const row71 = 71;\n73 export const row72 = 72;\n74 export const row73 = 73;\n75 export const row74 = 74;\n76 export const row75 = 75;\n77 export const row76 = 76;\n78 export const row77 = 77;\n79 export const row78 = 78;\n80 export const row79 = 79;\n81 export const row80 = 80;\n82 export const row81 = 81;\n83 export const row82 = 82;\n84 export const row83 = 83;\n85 export const row84 = 84;\n86 export const row85 = 85;\n87 export const row86 = 86;\n88 export const row87 = 87;\n89 export const row88 = 88;\n90 export const row89 = 89;",
+  "cut": true,
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session; Yes, and always allow access to /tmp/nxa/home/work for this session (shift+tab)",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "No",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

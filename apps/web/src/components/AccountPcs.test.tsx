@@ -182,7 +182,7 @@ describe("listedPcStateText", () => {
     expect(accountPcStateText(pc({ joined: true }), t as never)).toBe("Checking… · Needs approval");
   });
 
-  // r14b: an SSH add refused for an old sign-in left the PC listed, and this list already said it was in the account
+  // r14b: an add refused for an old sign-in left the PC listed, and this list already said it was in the account
   it("never says in your account for a PC that is only listed or admitted: it has not taken its place there", () => {
     expect(listedPcStateText(pc(), t as never)).toBe("Waiting to be added");
   });

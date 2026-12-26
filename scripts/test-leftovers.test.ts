@@ -208,7 +208,8 @@ describe("a process caught in the middle of its exec", () => {
     const kept = scripted([{ found: [], pending: [childPending] }, { found: [child], pending: [] }, { found: [], pending: [childPending] }]);
     expect(await endLeftovers(1, "t", 100, kept.find)).toEqual({ left: [child], unknown: false });
     const gone = scripted([{ found: [], pending: [childPending] }, { found: [child], pending: [] }, { found: [], pending: [] }]);
-    expect(await endLeftovers(1, "t", 100, gone.find)).toEqual({ left: [], unknown: false });
+    // settledLook sleeps 50 ms on the initial pending entry before the grace loop begins; gone exits on the first grace look
+    expect(await endLeftovers(1, "t", 5_000, gone.find)).toEqual({ left: [], unknown: false });
   });
 
   it("keeps a child it found when the look again cannot list the processes, and says so", async () => {

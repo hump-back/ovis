@@ -1,5 +1,6 @@
 import { isRelayResourceTarget, relayResourcePath, REQUEST_HEADERS, RESPONSE_HEADERS } from "../../../../../packages/mux/relay-mux.ts";
 import type { Transport } from "../transport.ts";
+import { workerAnswers } from "../workerAnswers.ts";
 
 export const RELAY_BLOB_LIMIT = 64 * 1024 * 1024;
 
@@ -66,17 +67,7 @@ export function resourceWorker(serverId: string): Promise<boolean> {
     || new URL(worker.scriptURL).pathname !== `/s/${serverId}/sw.js`) return Promise.resolve(false);
   const known = capabilities.get(worker);
   if (known) return known;
-  const ready = new Promise<boolean>((resolve) => {
-    const channel = new MessageChannel();
-    const finish = (supported: boolean): void => {
-      clearTimeout(timer);
-      channel.port1.close();
-      resolve(supported);
-    };
-    const timer = setTimeout(() => finish(false), 1500);
-    channel.port1.onmessage = (event) => finish(event.data?.type === "ovis-relay-resources-v1");
-    worker.postMessage({ type: "ovis-relay-resources-v1" }, [channel.port2]);
-  });
+  const ready = workerAnswers(worker, "ovis-relay-resources-v1");
   capabilities.set(worker, ready);
   return ready;
 }

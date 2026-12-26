@@ -1,0 +1,47 @@
+{
+ "entries": [
+  {
+   "id": "1964.0",
+   "type": "user",
+   "at": 1798077943857,
+   "text": "Send the report",
+   "files": []
+  },
+  {
+   "id": "3208.0",
+   "type": "text",
+   "at": 1798077943876,
+   "text": "Which page do you like better?\n- The one with big photos\n- The one with the menu first\n\nWhat should the shop be called?",
+   "asks": true
+  },
+  {
+   "id": "5960.0",
+   "type": "user",
+   "at": 1798077947892,
+   "text": "The one with big photos",
+   "files": []
+  },
+  {
+   "id": "7722.0",
+   "type": "user",
+   "at": 1798077947896,
+   "text": "Bakery",
+   "files": []
+  }
+ ],
+ "shown": [
+  "Send the report",
+  "Which page do you like better?",
+  "- The one with big photos",
+  "- The one with the menu first",
+  "What should the shop be called?",
+  "The one with big photos",
+  "Bakery"
+ ],
+ "before": null,
+ "after": "9452",
+ "runs": {
+  "plans": false,
+  "over": false
+ }
+}

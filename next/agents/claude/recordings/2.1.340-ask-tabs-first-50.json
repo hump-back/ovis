@@ -1,0 +1,29 @@
+{
+ "question": {
+  "text": "Which checks should run before the release?",
+  "about": null,
+  "many": true,
+  "write": true,
+  "prose": true,
+  "options": [
+   {
+    "id": "1",
+    "label": "Lint",
+    "detail": "Run the linter"
+   },
+   {
+    "id": "2",
+    "label": "Types",
+    "detail": "Run the typechecker"
+   },
+   {
+    "id": "3",
+    "label": "Unit",
+    "detail": "Run the unit tests"
+   }
+  ],
+  "place": "1/2"
+ },
+ "input": null,
+ "suggestion": null
+}

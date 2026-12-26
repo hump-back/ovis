@@ -2,21 +2,19 @@
  * Signing in from a button outside Settings (the relay tab of Add a connection): the sign-in starts
  * on the Ovis link page (deviceSignIn.ts, startLinkPageSignIn) in a new tab, with its code filled in,
  * and this page waits for it there. The tab is opened blank in the click itself, so no popup blocker
- * takes it, and pointed at the page once the service named it; in the desktop app that blank window
- * hands the page to the system browser (apps/desktop/src/main.ts, guard). A blocked tab leaves the
+ * takes it, and pointed at the page once the service named it. A blocked tab leaves the
  * page and its code to open from here. Unmounting ends a sign-in still waiting, as Settings' does.
  * A sent tab stays open (no opener by design); after cancellation its old code never completes here.
- * The desktop app and the PC's own window sign in their own way instead (`own`): the person picks a provider here, and
- * the sign-in comes back over loopback (desktop.ts, ownWindow.ts), as an app's own sign-in.
+ * The PC's own window signs in its own way instead (`own`): the person picks a provider here, and
+ * the sign-in comes back over loopback (ownWindow.ts), as an app's own sign-in.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { reserveTab } from "../externalLink.ts";
 import { deviceOs, thisDeviceLabel } from "../phone.ts";
 import { holdingSessionStore } from "./deleteAccount.ts";
-import { desktopAccount } from "./desktop.ts";
 import { startDeviceSignIn, startLinkPageSignIn, type DeviceSignIn } from "../../../../../packages/account/deviceSignIn.ts";
-import { ownSignIn as startOwnSignIn, useOwnWindowRedirect } from "./ownWindow.ts";
+import { ownWindowSignIn, useOwnWindowRedirect } from "./ownWindow.ts";
 import { AccountService } from "../../../../../packages/account/service.ts";
 import { offeredProviders, SignedOutError, type OfferedProviders } from "../../../../../packages/account/service-wire.ts";
 import { indexedAccountStore, type AccountProvider, type AccountSession } from "../../../../../packages/account/store.ts";
@@ -50,8 +48,7 @@ export interface LinkPageSignIn {
 export function useLinkPageSignIn(service: string, onSignedIn: (session: AccountSession) => void): LinkPageSignIn {
   const [state, setState] = useState<LinkPageSignInState>({ kind: "idle" });
   const [offer, setOffer] = useState<OfferedProviders | null>(null);
-  const bridge = desktopAccount();
-  const ownRedirect = useOwnWindowRedirect(bridge === null);
+  const ownRedirect = useOwnWindowRedirect(true);
   const running = useRef<AbortController | null>(null);
   const signedIn = useRef(onSignedIn);
   signedIn.current = onSignedIn;
@@ -69,7 +66,7 @@ export function useLinkPageSignIn(service: string, onSignedIn: (session: Account
     setState({ kind: "idle" });
   }, []);
 
-  const ownSignIn = offer !== null && (bridge !== null || Boolean(ownRedirect));
+  const ownSignIn = offer !== null && Boolean(ownRedirect);
   // no link page to pick a provider on: each provider's own device page, one button each (once this window is known
   // not to sign in its own way)
   const deviceOnly = offer !== null && !ownSignIn && ownRedirect !== undefined && offer.page.length === 0 && offer.device.length > 0;
@@ -77,7 +74,7 @@ export function useLinkPageSignIn(service: string, onSignedIn: (session: Account
   const unavailable = offer !== null && !ownSignIn && ownRedirect !== undefined && offer.page.length === 0 && offer.device.length === 0;
   const start = useCallback((provider?: AccountProvider) => {
     if (offer === null) return;
-    if (ownSignIn && provider !== undefined) {
+    if (ownSignIn && ownRedirect && provider !== undefined) {
       running.current?.abort();
       const controller = new AbortController();
       running.current = controller;
@@ -85,7 +82,7 @@ export function useLinkPageSignIn(service: string, onSignedIn: (session: Account
       // held back until it is known not to be cancelled: a sign-in finished after Cancel is never kept
       const store = holdingSessionStore(indexedAccountStore);
       const blocked = (link: string): void => setState({ kind: "redirecting", link });
-      startOwnSignIn(provider, { bridge, service, redirect: ownRedirect ?? null, store, signal: controller.signal, blocked }).then(async (session) => {
+      ownWindowSignIn(provider, { service, redirect: ownRedirect, store, signal: controller.signal, blocked }).then(async (session) => {
         // kept only if not cancelled, decided inside the write itself: a Cancel after it is too late and shows the sign-in
         if (!await AccountService.storeSignIn(indexedAccountStore, session, { wanted: () => !controller.signal.aborted })) {
           await AccountService.revokeSession(session);
@@ -135,7 +132,7 @@ export function useLinkPageSignIn(service: string, onSignedIn: (session: Account
       console.warn("Ovis: the sign-in did not finish", error instanceof Error ? error.name : error);
       setState({ kind: "failed", error });
     }).finally(() => { if (running.current === controller) running.current = null; });
-  }, [service, offer, ownSignIn, deviceOnly, bridge, ownRedirect]);
+  }, [service, offer, ownSignIn, deviceOnly, ownRedirect]);
 
   return { state, ready: offer !== null && ownRedirect !== undefined, own, unavailable, linkPage: offer === null ? [] : offer.page.length > 0 ? offer.page : offer.device, start, cancel };
 }

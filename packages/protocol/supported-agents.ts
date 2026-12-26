@@ -1,9 +1,10 @@
 /**
- * herdr's manifests name more; any of those still runs from a pane's shell.
+ * The agents a picker starts. herdr's manifests name more; any of those still runs from a pane's shell.
+ * Letta Code is the one here without Chat: nothing reads its conversation, so its pane is used in Terminal.
  *
  * Its own file: the browser imports the value, and packages/protocol/protocol.ts reads `process.env` as it loads.
  */
-export const SUPPORTED_AGENT_KINDS: ReadonlySet<string> = new Set(["claude", "codex", "copilot", "omp", "omo", "gjc", "pi", "opencode", "devin", "grok", "hermes", "agy", "letta", "dsh-tui", "cmd", "gemini"]);
+export const SUPPORTED_AGENT_KINDS: ReadonlySet<string> = new Set(["claude", "codex", "omp", "omo", "pi", "opencode", "grok", "hermes", "agy", "letta", "dsh-tui"]);
 
 /**
  * herdr's custom agents that launch an agent Ovis reads under a name of their own: gentle-shell runs pi

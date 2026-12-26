@@ -1,6 +1,6 @@
 /**
  * Cache-Control is decided per file on purpose: Vite fingerprints everything under
- * /assets/, so those are safe to pin for a year, while the service worker, the web
+ * /assets/ and /next/assets/, so those are safe to pin for a year, while the service worker, the web
  * manifest and the index.html shell must revalidate on every load - a cached sw.js
  * or shell pins the installed PWA to a build the user can no longer get rid of.
  */
@@ -8,45 +8,40 @@
 import type { BunFile } from "bun";
 import { existsSync } from "node:fs";
 import { join, normalize, resolve, sep } from "node:path";
-import { accountServiceOrigin, CSP_DIRECTIVES, DEFAULT_ACCOUNT_SERVICE, IMMUTABLE_CACHE, pagePolicy, parseFrameAncestors, REVALIDATE, shellContentSecurityPolicy } from "../../../packages/protocol/web-policy.ts";
+import { accountServiceOrigin, CSP_DIRECTIVES, DEFAULT_ACCOUNT_SERVICE, IMMUTABLE_CACHE, parseFrameAncestors, REVALIDATE, shellContentSecurityPolicy } from "../../../packages/protocol/web-policy.ts";
 import { GLOBAL_RELAY, REGIONAL_RELAYS } from "../../../packages/protocol/relay-regions.ts";
-import { RENDER_HOST_HTML, RENDER_HOST_PATH } from "../../../packages/protocol/render-host.ts";
+import { FIRST, NEW_FIRST } from "../../../next/protocol/first.ts";
 import { ASSETS } from "../platform/entries.ts";
+import { capabilities } from "../runtime/capabilities.ts";
 
 export { accountServiceOrigin, DEFAULT_ACCOUNT_SERVICE, IMMUTABLE_CACHE, parseFrameAncestors, REVALIDATE, shellContentSecurityPolicy };
 
 // A URL's pathname is not a file path: on Windows it is `/C:/...`, and spaces come percent-encoded.
 const DIST_DIR = join(ASSETS, "dist");
 
-const MIME: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
+/** Bun's built-in MIME table serves .md as text/markdown and omits charset on .webmanifest. */
+const MIME_OVERRIDES: Record<string, string> = {
   ".md": "text/plain; charset=utf-8",
   ".webmanifest": "application/manifest+json; charset=utf-8",
-  ".svg": "image/svg+xml",
-  ".png": "image/png",
-  ".ico": "image/x-icon",
-  ".woff": "font/woff",
-  ".woff2": "font/woff2",
-  ".wasm": "application/wasm",
 };
 
 /** Files whose URL never changes but whose contents decide what the app becomes. */
-const REVALIDATED_PATHS = new Set(["/sw.js", "/manifest.webmanifest", "/index.html"]);
+const REVALIDATED_PATHS = new Set(["/sw.js", "/manifest.webmanifest", "/index.html", "/next/index.html"]);
 
 const SHORT_CACHE = "public, max-age=86400";
 
-function contentTypeFor(path: string): string {
+function contentTypeFor(path: string, file: BunFile): string {
   const dot = path.lastIndexOf(".");
-  if (dot === -1) return "application/octet-stream";
-  return MIME[path.slice(dot)] ?? "application/octet-stream";
+  if (dot !== -1) {
+    const override = MIME_OVERRIDES[path.slice(dot)];
+    if (override !== undefined) return override;
+  }
+  return (file.type || "application/octet-stream").replace(";charset=", "; charset=");
 }
 
 function cacheControlFor(pathname: string): string {
   if (REVALIDATED_PATHS.has(pathname)) return REVALIDATE;
-  if (pathname.startsWith("/assets/")) return IMMUTABLE_CACHE;
+  if (pathname.startsWith("/assets/") || pathname.startsWith("/next/assets/")) return IMMUTABLE_CACHE;
   return SHORT_CACHE;
 }
 
@@ -79,7 +74,8 @@ const warnedFrameAncestors = new Set<string>();
 /** The policy for a request from `origin` (requestOrigin): its host's other ports may be framed. */
 export function contentSecurityPolicy(origin?: string, options?: { allowFrameAncestors?: boolean }): string {
   const account = accountServiceOrigin(process.env["OVIS_ACCOUNT_SERVICE_URL"] ?? DEFAULT_ACCOUNT_SERVICE);
-  const relays = account === null ? "" : browserRelays();
+  // Browser-direct multi-PC (OtherPcs) also opens migrated/saved relay pairings when the account service is off.
+  const relays = browserRelays();
   const rawAncestors = options?.allowFrameAncestors === false ? "" : (process.env["OVIS_FRAME_ANCESTORS"] ?? "");
   const key = `${origin ?? ""}\0${account ?? ""}\0${relays}\0${rawAncestors}`;
   const cached = cspCache.get(key);
@@ -98,8 +94,14 @@ export function contentSecurityPolicy(origin?: string, options?: { allowFrameAnc
     console.warn("Ignoring invalid OVIS_FRAME_ANCESTORS; keeping frame-ancestors 'none'. Expected whitespace-separated https:// origins with no wildcards or paths.");
   }
   const policy = CSP_DIRECTIVES.map((directive) => {
-    if (directive === "frame-src 'self'" && frameable) return `frame-src 'self' http://${host}:* https://${host}:*`;
-    if (directive === "connect-src 'self'" && account !== null) return `connect-src 'self' ${account} ${relays}`;
+    if (directive === "frame-src 'self'") {
+      const extras = [frameable ? `http://${host}:* https://${host}:*` : "", account !== null ? "blob:" : ""].filter(Boolean);
+      return extras.length > 0 ? `frame-src 'self' ${extras.join(" ")}` : directive;
+    }
+    if (directive === "connect-src 'self'") {
+      const extras = [account ?? "", relays].filter(Boolean);
+      return extras.length > 0 ? `connect-src 'self' ${extras.join(" ")}` : directive;
+    }
     if (directive === "media-src 'self'" && account !== null) return "media-src 'self' blob:";
     if (directive === "frame-ancestors 'none'" && ancestors.origins.length > 0) return `frame-ancestors 'self' ${ancestors.origins.join(" ")}`;
     return directive;
@@ -168,7 +170,7 @@ const APPLE_TITLE = /(<meta name="apple-mobile-web-app-title" content=")[^"]*(")
 
 /** The shell under another name: an iOS home-screen install takes its label from this meta. */
 export function renameShell(html: string, name: string): string {
-  const content = name.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const content = Bun.escapeHTML(name);
   return html.replace(APPLE_TITLE, (_, start: string, end: string) => `${start}${content}${end}`);
 }
 
@@ -182,10 +184,25 @@ export function accountShell(html: string): string {
   return origin === null ? html : html.replace("</head>", `<meta name="ovis-pc-account-service" content="${origin}" />\n</head>`);
 }
 
-async function body(file: BunFile, kind: "manifest" | "shell" | null, origin?: string): Promise<BunFile | string> {
+/** Whether `/` opens the new screens (next/protocol/first.ts), as this server is told or this build has it. */
+export function newFirst(): boolean {
+  const told = process.env["OVIS_NEW_FIRST"];
+  if (told === "1" || told === "0") return told === "1";
+  // nobody has tried the new terminal on Windows with herdr 1's own attach command yet: this line goes once somebody has
+  if (process.platform === "win32" && capabilities().attach === "pty-cli") return false;
+  return NEW_FIRST;
+}
+
+/** Either page, with the word that this PC opens the new screens first. It stands before the first script, which asks for it. */
+export const firstPage = (html: string): string => newFirst() ? html.replace("</title>", `</title>\n    <meta name="${FIRST}" content="1" />`) : html;
+
+async function body(file: BunFile, kind: "manifest" | "shell" | null, nextPage: string, origin?: string): Promise<BunFile | string> {
   if (kind === "manifest" && origin !== undefined) return manifestBody(await file.text(), origin);
   const name = appName();
-  if (kind === "shell") return accountShell(name ? renameShell(await file.text(), name) : await file.text());
+  if (kind === "shell") {
+    const page = accountShell(name ? renameShell(await file.text(), name) : await file.text());
+    return existsSync(nextPage) ? firstPage(page) : page;
+  }
   if (!name || !kind) return file;
   return renameManifest(await file.text(), name);
 }
@@ -214,12 +231,9 @@ async function isRegularFile(file: BunFile): Promise<boolean> {
 export function staticSite(named = DIST_DIR): (pathname: string, acceptEncoding?: string | null, origin?: string) => Promise<Response> {
   // absolute once, from where the server started: join() drops a leading "./", and a sibling such as dist-old is not inside
   const dist = resolve(named);
+  // the new client (next/client) is built into dist/next, and its page stands for all its screens
+  const nextPath = join(dist, "next", "index.html");
   return async (pathname, acceptEncoding, origin) => {
-    // the desktop app's window draws an agent's page from another PC of the account in this render host, under the page's
-    // own sandboxed policy (always enforced: it is what keeps the page's scripts away from the app), as app.ovis.sh does
-    if (RENDER_HOST_PATH.test(pathname)) {
-      return new Response(RENDER_HOST_HTML, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": REVALIDATE, "content-security-policy": pagePolicy(null) } });
-    }
     const indexPath = join(dist, "index.html");
     if (!existsSync(indexPath)) {
       return new Response(
@@ -239,7 +253,7 @@ export function staticSite(named = DIST_DIR): (pathname: string, acceptEncoding?
         if (hasIdentity) {
           // Only immutable JS/CSS/WebAssembly get build-time sidecars (scripts/compressed-assets.ts).
           // Never compress user/API data, the service worker, or the shell on a request's hot path.
-          const contentType = contentTypeFor(candidate);
+          const contentType = contentTypeFor(candidate, file);
           for (const encoding of encodings(acceptEncoding)) {
             const bodyFile = encoding === "identity" ? file : encoding === "br" ? (hasBr ? brCandidate : null) : (hasGz ? gzCandidate : null);
             if (bodyFile === null) continue;
@@ -248,19 +262,23 @@ export function staticSite(named = DIST_DIR): (pathname: string, acceptEncoding?
           }
           return new Response(null, { status: 406, headers: { vary: "Accept-Encoding", ...cspHeader() } });
         }
-      } else if (await isRegularFile(file)) {
+      } else if (candidate !== nextPath && await isRegularFile(file)) {
         const kind = pathname === "/manifest.webmanifest" ? "manifest" : candidate === indexPath ? "shell" : null;
-        return new Response(await body(file, kind, origin), {
-          headers: { "content-type": contentTypeFor(candidate), "cache-control": cacheControlFor(pathname), ...cspHeader(origin) },
+        return new Response(await body(file, kind, nextPath, origin), {
+          headers: { "content-type": contentTypeFor(candidate, file), "cache-control": cacheControlFor(pathname), ...cspHeader(origin) },
         });
       }
     }
     // a missing file is not a page: the shell under a bundle's URL fails as a script anyway, and a
     // service worker would keep it there. An old tab asks for its own build's chunks after an update.
-    if (pathname.startsWith("/assets/") || pathname.startsWith("/icons/")) {
+    if (pathname.startsWith("/assets/") || pathname.startsWith("/icons/") || pathname.startsWith("/next/assets/")) {
       return new Response(null, { status: 404, headers: { "cache-control": REVALIDATE, ...cspHeader() } });
     }
-    return new Response(await body(Bun.file(indexPath), "shell"), {
+    if (/^\/next(?:\/|$)/.test(pathname) && existsSync(nextPath)) {
+      const name = appName(), page = await Bun.file(nextPath).text();
+      return new Response(firstPage(name ? renameShell(page, name) : page), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": REVALIDATE, ...cspHeader(origin) } });
+    }
+    return new Response(await body(Bun.file(indexPath), "shell", nextPath), {
       // a sign-in's return carries its code in the address (apps/web/src/lib/account/ownWindow.ts): no cache keeps that page, and nothing may frame it
       headers: { "content-type": "text/html; charset=utf-8", "cache-control": pathname === "/callback" ? "no-store" : REVALIDATE, ...cspHeader(origin, { allowFrameAncestors: pathname !== "/callback" }) },
     });

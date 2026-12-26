@@ -7,18 +7,18 @@ import { LANGUAGE_SETTINGS, type LanguageSetting } from "./i18n/language.ts";
 import { AGENT_GROUP_SORTS, type AgentGroupSort } from "../../../../packages/protocol/attention.ts";
 import { sanitizeFontFamily } from "./fontFamily.ts";
 import { sanitizeUiFontSize } from "./typography.ts";
-import { sanitizeKeyBarExtras } from "./keys.ts";
-import { DEFAULT_KEY_BAR_ITEMS, migrateKeyBarItems, sanitizeKeyBarItems } from "./keyBar.ts";
+import { sanitizeKeyBarExtras } from "../../../../packages/terminal/keys.ts";
+import { recordedKeyBar, sanitizeKeyBarItems } from "../../../../packages/terminal/keyBar.ts";
 import { sanitizeAppearance, sanitizeMarkdownStyle } from "./themeBoot.ts";
-import { PREDICTIVE_ECHO_CHOICES, type PredictiveEcho } from "./terminalInput/predict.ts";
-import { RENDERER_CHOICES } from "./ghostty/rendererPick.ts";
+import { PREDICTIVE_ECHO_CHOICES, type PredictiveEcho } from "../../../../packages/terminal/terminalInput/predict.ts";
+import { RENDERER_CHOICES } from "../../../../packages/terminal/ghostty/rendererPick.ts";
 import { sanitizeShortcutOverrides } from "./shortcutBindings.ts";
 import { sanitizeGroupNames, sanitizeGroupOf } from "./namedAgentGroups.ts";
 import { sanitizeTabPins } from "./tabPins.ts";
 import { WEB_LINK_TARGETS } from "./webPanel.ts";
 import { FILE_OPEN_TARGETS } from "./filePresentation.ts";
 import { CLAUDE_EFFORTS, CLAUDE_LAUNCH_MODES, CODEX_EFFORTS, CODEX_LAUNCH_MODES, launchChoiceFault, sanitizeAgentModels, sanitizeAgentPermissions } from "./agentLaunchMode.ts";
-import { CHAT_WIDTHS, DEFAULT_SETTINGS, DIFF_STYLES, isDictationLanguage, TERMINAL_DISPLAY_MODES, VOICE_BUTTONS, VOICE_ENGINES, WORKING_STYLES, type AgentSort, type ChatWidth, type FileFontBase, type Settings, type TerminalDisplayMode, type VoiceButton, type VoiceEngineChoice, type WorkingStyle } from "./settings-model.ts";
+import { CHAT_WIDTHS, DEFAULT_SETTINGS, DIFF_STYLES, TERMINAL_DISPLAY_MODES, WORKING_STYLES, type AgentSort, type ChatWidth, type FileFontBase, type Settings, type TerminalDisplayMode, type WorkingStyle } from "./settings-model.ts";
 
 export const QUICK_REPLIES_MAX = 12;
 export const USAGE_KEYS_MAX = 64;
@@ -34,15 +34,12 @@ function usageKeys(value: unknown): string[] {
 }
 export const QUICK_REPLY_MAX_CHARS = 200;
 
-function voiceButton(value: unknown): VoiceButton {
-  if (value === true) return "on";
-  // a saved switch from before the three places: off was the switch's default, and Auto took its place (#559)
-  if (value === false) return "auto";
-  return VOICE_BUTTONS.includes(value as VoiceButton) ? value as VoiceButton : DEFAULT_SETTINGS.voiceInput;
-}
-
 export const TERMINAL_FONT_MIN = 9;
 export const TERMINAL_FONT_MAX = 22;
+export const TERMINAL_LINE_HEIGHT_MIN = 1.0;
+export const TERMINAL_LINE_HEIGHT_MAX = 1.6;
+export const TERMINAL_LINE_HEIGHT_STEP = 0.05;
+const TERMINAL_LINE_HEIGHT_SCALE = Math.round(1 / TERMINAL_LINE_HEIGHT_STEP);
 export const TERMINAL_WHEEL_SPEED_MIN = 1;
 export const TERMINAL_WHEEL_SPEED_MAX = 10;
 /** the amounts of terminal history Settings offers, in MB: 2 is about 1,800 rows of 120 columns, 50 about 48,000 */
@@ -56,6 +53,11 @@ function clampFont(size: number): number {
   return Math.min(TERMINAL_FONT_MAX, Math.max(TERMINAL_FONT_MIN, Math.round(size)));
 }
 
+export function clampTerminalLineHeight(value: number): number {
+  const clamped = Math.min(TERMINAL_LINE_HEIGHT_MAX, Math.max(TERMINAL_LINE_HEIGHT_MIN, value));
+  return Math.round(clamped * TERMINAL_LINE_HEIGHT_SCALE) / TERMINAL_LINE_HEIGHT_SCALE;
+}
+
 function sanitizeAgentSort(raw: unknown): AgentSort {
   const record = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
   return { by: record["by"] === "name" ? "name" : "order", reverse: record["reverse"] === true };
@@ -66,16 +68,13 @@ export function sanitizeSettings(raw: unknown): Settings {
   const { theme, darkTheme, lightTheme } = sanitizeAppearance(record);
   const density = record["density"];
   const font = record["terminalFontSize"];
+  const lineHeight = record["terminalLineHeight"];
   const chatFont = record["chatFontSize"];
   const keyBarExtras = sanitizeKeyBarExtras(record["keyBarExtras"], DEFAULT_SETTINGS.keyBarExtras);
-  const keyBarFallback = Array.isArray(record["keyBarExtras"])
-    ? migrateKeyBarItems(keyBarExtras)
-    : DEFAULT_KEY_BAR_ITEMS;
   return {
     terminalInputMode: record["terminalInputMode"] === "line" || record["terminalInputMode"] === "direct" ? record["terminalInputMode"] : "auto",
     keyBarExtras,
-    keyBarItems: sanitizeKeyBarItems(record["keyBarItems"], keyBarFallback),
-    keyBarCustomItems: Array.isArray(record["keyBarCustomItems"]) ? sanitizeKeyBarItems(record["keyBarCustomItems"], []) : null,
+    ...recordedKeyBar(record),
     keyBarOwnKeys: sanitizeKeyBarItems(record["keyBarOwnKeys"], []),
     keyBarRevision: sanitizeKeyBarRevision(record["keyBarRevision"]),
     keyBarCustomStyle: record["keyBarCustomStyle"] === "lean" ? "lean" : "full",
@@ -100,7 +99,6 @@ export function sanitizeSettings(raw: unknown): Settings {
     agentLocks: typeof record["agentLocks"] === "boolean" ? record["agentLocks"] : DEFAULT_SETTINGS.agentLocks,
     opencodeParentEnds: typeof record["opencodeParentEnds"] === "boolean" ? record["opencodeParentEnds"] : DEFAULT_SETTINGS.opencodeParentEnds,
     ompHeldFiles: typeof record["ompHeldFiles"] === "boolean" ? record["ompHeldFiles"] : DEFAULT_SETTINGS.ompHeldFiles,
-    restoreReplacedServer: typeof record["restoreReplacedServer"] === "boolean" ? record["restoreReplacedServer"] : DEFAULT_SETTINGS.restoreReplacedServer,
     restoreLostScreen: typeof record["restoreLostScreen"] === "boolean" ? record["restoreLostScreen"] : DEFAULT_SETTINGS.restoreLostScreen,
     lockedAgents: Array.isArray(record["lockedAgents"])
       ? [...new Set(record["lockedAgents"].filter((key): key is string => typeof key === "string" && key.length > 0))].slice(0, MAX_PINS)
@@ -120,6 +118,7 @@ export function sanitizeSettings(raw: unknown): Settings {
     paletteLight: lightTheme,
     paletteDark: darkTheme,
     terminalFontSize: typeof font === "number" && Number.isFinite(font) ? clampFont(font) : DEFAULT_SETTINGS.terminalFontSize,
+    terminalLineHeight: typeof lineHeight === "number" && Number.isFinite(lineHeight) ? clampTerminalLineHeight(lineHeight) : DEFAULT_SETTINGS.terminalLineHeight,
     terminalWheelSpeed: typeof record["terminalWheelSpeed"] === "number" && Number.isFinite(record["terminalWheelSpeed"])
       ? Math.min(TERMINAL_WHEEL_SPEED_MAX, Math.max(TERMINAL_WHEEL_SPEED_MIN, Math.round(record["terminalWheelSpeed"])))
       : DEFAULT_SETTINGS.terminalWheelSpeed,
@@ -162,10 +161,13 @@ export function sanitizeSettings(raw: unknown): Settings {
     composerPasteSend: typeof record["composerPasteSend"] === "boolean" ? record["composerPasteSend"] : DEFAULT_SETTINGS.composerPasteSend,
     composerAttachLongPaste: typeof record["composerAttachLongPaste"] === "boolean" ? record["composerAttachLongPaste"] : DEFAULT_SETTINGS.composerAttachLongPaste,
     composerBtw: typeof record["composerBtw"] === "boolean" ? record["composerBtw"] : DEFAULT_SETTINGS.composerBtw,
+    collie: typeof record["collie"] === "boolean" ? record["collie"] : DEFAULT_SETTINGS.collie,
     suggestionChip: typeof record["suggestionChip"] === "boolean" ? record["suggestionChip"] : DEFAULT_SETTINGS.suggestionChip,
     showThinking: typeof record["showThinking"] === "boolean" ? record["showThinking"] : DEFAULT_SETTINGS.showThinking,
     expandThinking: typeof record["expandThinking"] === "boolean" ? record["expandThinking"] : DEFAULT_SETTINGS.expandThinking,
     foldWork: typeof record["foldWork"] === "boolean" ? record["foldWork"] : DEFAULT_SETTINGS.foldWork,
+    foldUpdates: typeof record["foldUpdates"] === "boolean" ? record["foldUpdates"] : DEFAULT_SETTINGS.foldUpdates,
+    showDelegatedTasks: typeof record["showDelegatedTasks"] === "boolean" ? record["showDelegatedTasks"] : DEFAULT_SETTINGS.showDelegatedTasks,
     keepScreenOn: typeof record["keepScreenOn"] === "boolean" ? record["keepScreenOn"] : DEFAULT_SETTINGS.keepScreenOn,
     language: LANGUAGE_SETTINGS.includes(record["language"] as LanguageSetting) ? record["language"] as LanguageSetting : DEFAULT_SETTINGS.language,
     alertsOn: typeof record["alertsOn"] === "boolean" ? record["alertsOn"] : DEFAULT_SETTINGS.alertsOn,
@@ -181,21 +183,21 @@ export function sanitizeSettings(raw: unknown): Settings {
     usageCount: record["usageCount"] === "used" || record["usageCount"] === "left" ? record["usageCount"] : DEFAULT_SETTINGS.usageCount,
     usageGlance: record["usageGlance"] === "week" || record["usageGlance"] === "session" ? record["usageGlance"] : DEFAULT_SETTINGS.usageGlance,
     usageSort: record["usageSort"] === "manual" || record["usageSort"] === "remaining" || record["usageSort"] === "used" ? record["usageSort"] : DEFAULT_SETTINGS.usageSort,
-    usageSource: typeof record["usageSource"] === "string" && /^[A-Za-z0-9._-]{1,128}$/.test(record["usageSource"]) && record["usageSource"] !== "local" && record["usageSource"] !== "." && record["usageSource"] !== ".." ? record["usageSource"] : DEFAULT_SETTINGS.usageSource,
+    usageSource: record["usageSource"] === "" || record["usageSource"] === "local"
+      ? ""
+      : record["usageSource"] === "*"
+        ? "*"
+        : typeof record["usageSource"] === "string" && /^[A-Za-z0-9._-]{1,128}$/.test(record["usageSource"]) && record["usageSource"] !== "." && record["usageSource"] !== ".."
+          ? record["usageSource"]
+          : DEFAULT_SETTINGS.usageSource,
     defaultView: record["defaultView"] === "chat" || record["defaultView"] === "terminal" || record["defaultView"] === "auto" ? record["defaultView"] : DEFAULT_SETTINGS.defaultView,
     usageOrder: usageKeys(record["usageOrder"]),
     usageHidden: usageKeys(record["usageHidden"]),
-    voiceInput: voiceButton(record["voiceInput"]),
-    voiceLanguage: isDictationLanguage(record["voiceLanguage"]) ? record["voiceLanguage"] : DEFAULT_SETTINGS.voiceLanguage,
-    voiceEngine: VOICE_ENGINES.includes(record["voiceEngine"] as VoiceEngineChoice) ? record["voiceEngine"] as VoiceEngineChoice : DEFAULT_SETTINGS.voiceEngine,
-    voicePolishChat: typeof record["voicePolishChat"] === "boolean" ? record["voicePolishChat"] : DEFAULT_SETTINGS.voicePolishChat,
-    voicePolishTerminal: typeof record["voicePolishTerminal"] === "boolean" ? record["voicePolishTerminal"] : DEFAULT_SETTINGS.voicePolishTerminal,
     wrapCode: typeof record["wrapCode"] === "boolean" ? record["wrapCode"] : DEFAULT_SETTINGS.wrapCode,
     editTextFiles: typeof record["editTextFiles"] === "boolean" ? record["editTextFiles"] : DEFAULT_SETTINGS.editTextFiles,
     reopenFileOnReturn: record["reopenFileOnReturn"] === true,
     diffStyle: DIFF_STYLES.find((style) => style === record["diffStyle"]) ?? DEFAULT_SETTINGS.diffStyle,
     fileOpen: FILE_OPEN_TARGETS.find((target) => target === record["fileOpen"]) ?? DEFAULT_SETTINGS.fileOpen,
-    filesPanel: typeof record["filesPanel"] === "boolean" ? record["filesPanel"] : DEFAULT_SETTINGS.filesPanel,
     webLinks: WEB_LINK_TARGETS.find((target) => target === record["webLinks"]) ?? DEFAULT_SETTINGS.webLinks,
     reuseExternalLinkTab: typeof record["reuseExternalLinkTab"] === "boolean" ? record["reuseExternalLinkTab"] : DEFAULT_SETTINGS.reuseExternalLinkTab,
     claudeLaunchMode: CLAUDE_LAUNCH_MODES.find((mode) => mode === record["claudeLaunchMode"]) ?? DEFAULT_SETTINGS.claudeLaunchMode,

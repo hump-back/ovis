@@ -16,6 +16,7 @@ import { connect, createServer } from "node:net";
 import { availableParallelism } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { finished } from "node:stream/promises";
+import { herdrCliVersion, MIN_HERDR_VERSION, supportedHerdrVersion } from "../apps/host/herdr/version.ts";
 import { actionlintArchive, actionlintSupported, cacheActionlint } from "./actionlint-asset.ts";
 import { procStat, processStart } from "./check/process-start.ts";
 export { processStart };
@@ -64,6 +65,16 @@ export function plan(args: readonly string[]): { fast: boolean; lanes: Lane[]; c
   const full = args.includes("full");
   const lanes = (Object.keys(LANES) as Lane[]).filter((lane) => full || concurrent || args.includes(lane));
   return { fast: (full || args.includes("fast")) && !concurrent, lanes, command: null, build: false, concurrent };
+}
+
+/**
+ * What fast mode adds to `verify:tla --fast`: on a pull request, and for a change to next/ alone (UNIT_SHARD=next) in
+ * the merge queue too, the commit it is compared with (ci.yml's RATCHET_BASE), so only the models that read a changed
+ * file run. One without a commit to compare with fails there: it could leave out a slow model that it needs. Nothing
+ * for any other change in the merge queue, or anywhere else.
+ */
+export function tlaSinceArgs(env: Readonly<Record<string, string | undefined>>): string[] {
+  return env["GITHUB_EVENT_NAME"] === "pull_request" || env["UNIT_SHARD"] === "next" ? ["--since", env["RATCHET_BASE"] ?? ""] : [];
 }
 
 /**
@@ -784,6 +795,11 @@ export async function main(groupSeams: GroupSeams & {
     }
   }
   const bun = process.execPath;
+  // the part of the fast run this is (k/n, one of CI's Fast checks), for the unit files and the models alike; "next", the
+  // one part of a change to next/ alone, has every step, and only the unit files choose by it (scripts/ci-tests.ts)
+  const shard = todo.fast ? process.env["UNIT_SHARD"]?.trim() : undefined;
+  const part = shard === "next" ? undefined : shard;
+  const tlaCommand = [bun, "run", "verify:tla", "--fast", ...tlaSinceArgs(process.env), ...(part ? ["--part", part] : [])];
   const specs: { name: string; command: string[] | null }[] = [];
   if (todo.fast || todo.concurrent) {
     specs.push({ name: "workflow syntax", command: null });
@@ -791,7 +807,7 @@ export async function main(groupSeams: GroupSeams & {
     specs.push({ name: "generated themes are fresh", command: [bun, "run", "generate:themes", "--check"] });
     specs.push({ name: "typecheck", command: [bun, "run", "typecheck"] });
     specs.push({ name: "lint", command: [bun, "run", "lint"] });
-    specs.push({ name: "tla verification", command: [bun, "run", "verify:tla", "--fast"] });
+    specs.push({ name: "tla verification", command: tlaCommand });
     specs.push({ name: "build", command: [bun, "run", "build"] });
     specs.push({ name: "unit tests", command: [bun, "run", "test:unit"] });
   }
@@ -1187,6 +1203,17 @@ export async function main(groupSeams: GroupSeams & {
     return code;
   };
 
+  const checkHerdr = (): string => {
+    const herdr = process.env["OVIS_HERDR_BIN"] || "herdr";
+    if (!Bun.which(herdr)) throw new Error("this needs herdr on PATH (or OVIS_HERDR_BIN)");
+    const probe = spawnSync(herdr, ["--version"], { encoding: "utf8", env: process.env, timeout: 5_000 });
+    const version = probe.status === 0 ? herdrCliVersion(probe.stdout ?? "") : undefined;
+    report.toolchain.herdrVersion = version ? `herdr ${version}` : null;
+    saveReport();
+    if (!supportedHerdrVersion(version)) throw new Error(`This check needs herdr ${MIN_HERDR_VERSION} or newer. Found ${version ?? "no readable version"}. Update herdr or set OVIS_HERDR_BIN.`);
+    return herdr;
+  };
+
   // tests make commits in repositories of their own: an identity for a PC (or a runner) that has none
   const identity = spawnSync("git", ["config", "user.email"], { encoding: "utf8", env: process.env }).stdout?.trim()
     ? {}
@@ -1196,17 +1223,21 @@ export async function main(groupSeams: GroupSeams & {
 
   let code = 0;
   try {
-    // CI's Fast checks in parts (UNIT_SHARD "k/n"): the first part runs every step and its share of the unit files, a
-    // later part only its share of the unit files, so nothing runs twice
-    const laterUnitPart = todo.fast && /^([2-9]|[1-9]\d+)\/\d+$/.test(process.env["UNIT_SHARD"]?.trim() ?? "");
-    if (laterUnitPart) {
-      for (const label of ["workflow syntax", "generated types are fresh", "generated themes are fresh", "typecheck", "lint", "tla verification", "build"]) {
-        skip(label, `UNIT_SHARD ${process.env["UNIT_SHARD"]!.trim()}: the first part runs it`);
+    // Only the first Fast checks shard runs the steps that are not in parts; each runs its part of the models and unit files.
+    if (part && /^([2-9]|[1-9]\d+)\/\d+$/.test(part)) {
+      for (const label of ["workflow syntax", "generated types are fresh", "generated themes are fresh", "typecheck", "lint", "build"]) {
+        skip(label, `UNIT_SHARD ${part}: the first part runs it`);
       }
+      const tla = run("tla verification", tlaCommand, plain);
       code = await run("unit tests", [bun, "run", "test:unit"], plain);
+      const tlaCode = await tla;
+      if (code === 0) code = tlaCode;
     } else if (todo.fast || todo.concurrent) {
-      const actionlintResult = await actionlint(run, plain, (reason) => skip("workflow syntax", reason), (message) => recordIssue("workflow syntax", message, "failure"));
-      code = actionlintResult;
+      if (todo.fast && process.env["GITHUB_EVENT_NAME"] === "pull_request") {
+        try { console.log((await import("./ratchets/net-lines.ts")).lineReport(process.env["RATCHET_BASE"], cwd)); }
+        catch { console.warn("Net lines unavailable for this pull request."); }
+      }
+      code = await actionlint(run, plain, (reason) => skip("workflow syntax", reason), (message) => recordIssue("workflow syntax", message, "failure"));
       for (const [label, command] of [
         ["generated types are fresh", [bun, "run", "generate:types", "--check"]],
         ["generated themes are fresh", [bun, "run", "generate:themes", "--check"]],
@@ -1219,22 +1250,18 @@ export async function main(groupSeams: GroupSeams & {
         // beside build and the unit tests; any error still fails the run once they end
         const typecheck = run("typecheck", [bun, "run", "typecheck"], { ...plain, OVIS_PC_ROW_RULE: "1" });
         const lint = run("lint", [bun, "run", "lint"], plain);
-        const tla = run("tla verification", [bun, "run", "verify:tla", "--fast"], plain);
+        const tla = run("tla verification", tlaCommand, plain);
         code = await build(plain);
+        // the "next" part holds scripts/typecheck.test.ts, which outgrew a runner's memory beside these two
+        // (scripts/ci-test-timings.ts); they end about when the build does
+        if (shard === "next") await Promise.all([typecheck, lint]);
         if (todo.fast && code === 0 && !ending) code = await run("unit tests", [bun, "run", "test:unit"], plain);
         const [typecheckCode, lintCode, tlaCode] = await Promise.all([typecheck, lint, tla]);
         if (code === 0) code = typecheckCode !== 0 ? typecheckCode : lintCode !== 0 ? lintCode : tlaCode;
       }
     }
     if (todo.concurrent && code === 0 && !ending) {
-      const herdr = process.env["OVIS_HERDR_BIN"] || "herdr";
-      if (!Bun.which(herdr)) throw new Error("concurrent mode needs herdr on PATH (or OVIS_HERDR_BIN)");
-      const herdrVersion = spawnSync(herdr, ["--version"], { encoding: "utf8", env: process.env, timeout: 5_000 });
-      const herdrVersionLine = herdrVersion.stdout?.trim().split(/\r?\n/, 1)[0] ?? "";
-      report.toolchain.herdrVersion = herdrVersion.status === 0 && /^herdr\s+v?\d+(?:\.\d+){1,3}(?:[-+][A-Za-z0-9.-]+)?$/i.test(herdrVersionLine)
-        ? herdrVersionLine
-        : null;
-      saveReport();
+      const herdr = checkHerdr();
       const isolation = isolate(process.env);
       isolated = isolation;
       const env: Record<string, string | undefined> = { ...isolation.env, ...identity };
@@ -1295,14 +1322,7 @@ export async function main(groupSeams: GroupSeams & {
       code = unitCode !== 0 ? unitCode : lanesCode;
     }
     if (code === 0 && needsHerdr && !ending && !todo.concurrent) {
-      const herdr = process.env["OVIS_HERDR_BIN"] || "herdr";
-      if (!Bun.which(herdr)) throw new Error("this needs herdr on PATH (or OVIS_HERDR_BIN)");
-      const herdrVersion = spawnSync(herdr, ["--version"], { encoding: "utf8", env: process.env, timeout: 5_000 });
-      const herdrVersionLine = herdrVersion.stdout?.trim().split(/\r?\n/, 1)[0] ?? "";
-      report.toolchain.herdrVersion = herdrVersion.status === 0 && /^herdr\s+v?\d+(?:\.\d+){1,3}(?:[-+][A-Za-z0-9.-]+)?$/i.test(herdrVersionLine)
-        ? herdrVersionLine
-        : null;
-      saveReport();
+      const herdr = checkHerdr();
       const isolation = isolate(process.env);
       isolated = isolation;
       const env: Record<string, string | undefined> = { ...isolation.env, ...identity };

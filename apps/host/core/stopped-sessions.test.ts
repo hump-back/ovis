@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tempFolders } from "../../../packages/protocol/fs-test-helpers.ts";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { HerdrPane } from "../../../packages/protocol/protocol.ts";
 import { folderClaims, OFFER_KEPT_MS, STOPPED_GRACE_MS, STOPPED_SETTLE_MS, StoppedSessions, stoppedSessionsFile, type PaneNow, type StoppedSessionPorts } from "./stopped-sessions.ts";
@@ -10,8 +10,8 @@ const SEEN = 1_000_000;
 const pane = (pane_id: string, agent: string | null, cwd = `/work/${pane_id}`, extra: Partial<HerdrPane> = {}): HerdrPane =>
   ({ pane_id, workspace_id: "w1", tab_id: "t1", terminal_id: `term-${pane_id}`, revision: 1, focused: false, agent_status: "idle", agent, cwd, ...extra }) as HerdrPane;
 
-const dirs: string[] = [];
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+const newDir = tempFolders();
+afterEach(newDir.removeAll);
 
 /** Answers kept between two servers of one runtime: what one restored or set aside, the other offers no more. */
 const sharedClaims = () => {
@@ -22,8 +22,7 @@ const sharedClaims = () => {
 
 /** A runtime the test restarts by naming another lifetime, and the panes it shows meanwhile. */
 function runtime(claims = sharedClaims()) {
-  const dir = mkdtempSync(join(tmpdir(), "ovis-stopped-"));
-  dirs.push(dir);
+  const dir = newDir("ovis-stopped-");
   const state = {
     lifetime: "life-1",
     panes: [] as HerdrPane[],
@@ -60,10 +59,10 @@ function runtime(claims = sharedClaims()) {
   return { state, ports, file, service, restart };
 }
 
-/** A runtime with Claude, Gemini and a plain shell, restarted. */
+/** A runtime with Claude, Cline and a plain shell, restarted. */
 async function restarted() {
   const run = runtime();
-  run.state.panes = [pane("p1", "claude"), pane("p2", "gemini"), pane("p3", null)];
+  run.state.panes = [pane("p1", "claude"), pane("p2", "cline"), pane("p3", null)];
   await run.service().sweep();
   run.state.now += 5_000;
   await run.restart("life-2", [pane("p1", null), pane("p2", null), pane("p3", null)]);
@@ -75,14 +74,30 @@ describe("agents a runtime restart stopped", () => {
     const { service } = await restarted();
     expect(await service().list()).toEqual({ restart: "life-2", sessions: [
       { pane_id: "p1", agent: "claude", cwd: "/work/p1", last_seen_at: SEEN },
-      { pane_id: "p2", agent: "gemini", cwd: "/work/p2", last_seen_at: SEEN },
+      { pane_id: "p2", agent: "cline", cwd: "/work/p2", last_seen_at: SEEN },
     ] });
+  });
+
+  it("tells the new client's list the same without a look, once its runtime had time to resume, and no pane that was answered", async () => {
+    const { ports, state } = runtime(), service = new StoppedSessions(ports), offered = () => service.offers().sessions.map(({ pane_id }) => pane_id);
+    state.panes = [pane("p1", "claude"), pane("p2", "cline")];
+    await service.sweep();
+    Object.assign(state, { lifetime: "life-2", panes: [pane("p1", null), pane("p2", null)] });
+    await service.sweep();
+    expect(offered()).toEqual([]);
+    state.now += STOPPED_SETTLE_MS;
+    expect(offered()).toEqual(["p1", "p2"]);
+    expect(service.offers()).toEqual(await service.list());
+    await service.restore("life-2", ["p1"]);
+    expect(offered()).toEqual(["p2"]);
+    await service.dismiss("life-2", ["p2"]);
+    expect(offered()).toEqual([]);
   });
 
   it("starts every agent fresh in its own pane, a Claude too: never on a conversation it may have left", async () => {
     const { state, service } = await restarted();
     expect(await service().restore("life-2", ["p1", "p2"])).toEqual({ results: [{ pane_id: "p1", outcome: "started" }, { pane_id: "p2", outcome: "started" }] });
-    expect(state.launches).toEqual([{ paneId: "p1", agent: { kind: "claude" } }, { paneId: "p2", agent: { kind: "gemini" } }]);
+    expect(state.launches).toEqual([{ paneId: "p1", agent: { kind: "claude" } }, { paneId: "p2", agent: { kind: "cline" } }]);
     expect((await service().list()).sessions).toEqual([]);
   });
 
@@ -135,7 +150,7 @@ describe("agents a runtime restart stopped", () => {
 
   it("offers again a start refused before anything was typed, never one whose answer was lost or that may have typed", async () => {
     const run = runtime();
-    run.state.panes = [pane("p1", "claude"), pane("p2", "gemini"), pane("p3", "codex")];
+    run.state.panes = [pane("p1", "claude"), pane("p2", "cline"), pane("p3", "codex")];
     await run.service().sweep();
     await run.restart("life-2", [pane("p1", null), pane("p2", null), pane("p3", null)]);
     const restore = run.service();
@@ -243,7 +258,7 @@ describe("offers across restarts and servers", () => {
 
   it("offers nothing until the runtime's own resume had time to fill its panes, then leaves out the ones it filled", async () => {
     const run = runtime();
-    run.state.panes = [pane("p1", "claude"), pane("p2", "gemini")];
+    run.state.panes = [pane("p1", "claude"), pane("p2", "cline")];
     await run.service().sweep();
     run.state.lifetime = "life-2";
     run.state.panes = [pane("p1", null), pane("p2", null)];
@@ -261,7 +276,7 @@ describe("offers across restarts and servers", () => {
     const one = runtime(claims);
     const two = runtime(claims);
     for (const run of [one, two]) {
-      run.state.panes = [pane("p1", "claude"), pane("p2", "gemini")];
+      run.state.panes = [pane("p1", "claude"), pane("p2", "cline")];
       await run.service().sweep();
       await run.restart("life-2", [pane("p1", null), pane("p2", null)]);
     }
@@ -275,8 +290,7 @@ describe("offers across restarts and servers", () => {
 
 describe("the claims every server of a runtime shares", () => {
   it("takes a pane once, and lets go of claims older than an offer is kept", () => {
-    const dir = mkdtempSync(join(tmpdir(), "ovis-claims-"));
-    dirs.push(dir);
+    const dir = newDir("ovis-claims-");
     const claims = folderClaims(() => join(dir, "claims"));
     expect([claims.claim("r1", "p1"), claims.claim("r1", "p1"), claims.answered("r1", "p1")]).toEqual([true, false, true]);
     mkdirSync(join(dir, "claims"), { recursive: true });

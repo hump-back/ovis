@@ -8,8 +8,7 @@
  *
  * The stamp goes only into node_modules beside this file's checkout, and only when that folder exists. The root
  * manifest is installed only in full checkouts (a developer's, CI's, a source install on a user's PC); the desktop
- * app, the server artifact and the remote bundles are compiled and never install it. A failure to write warns and
- * leaves the install alone.
+ * app and the server artifact are compiled and never install it. A failure to write warns and leaves the install alone.
  */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";

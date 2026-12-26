@@ -154,3 +154,33 @@ it("keeps matching pane IDs on different machines separate through a move and ID
     expect(page.one('[data-machine="peer"][data-pane="p1"]').querySelector('[data-status="working"]')).toBeNull();
   } finally { await page.close(); }
 });
+
+it("draws a pane once, under its new workspace, when it moves there with its ID or with a new one", async () => {
+  const page = openPage();
+  let update!: ReturnType<typeof useRosterState>["setMachines"];
+  function Tree() {
+    const { machines, store, setMachines } = useRosterState();
+    update = setMachines;
+    return <RosterContext.Provider value={store}>
+      <AgentSidebar machines={machines} selectedMachineId="local" selectedPaneId="p0" stateWord={(machine) => machine.state} onSelect={() => {}} />
+    </RosterContext.Provider>;
+  }
+  const own = roster(2);
+  const first = own.snapshot!.workspaces[0]!;
+  first.label = "Alpha";
+  own.snapshot!.workspaces.push({ ...first, workspace_id: "w2", number: 2, label: "Beta", focused: false });
+  try {
+    await page.render(<SettingsProvider><Tree /></SettingsProvider>);
+    await act(async () => update([own]));
+    const rows = () => [...page.container.querySelectorAll(".agent-select")].map((row) => [row.closest("[data-pane]")!.getAttribute("data-pane"), row.textContent!.includes("Alpha") ? "Alpha" : row.textContent!.includes("Beta") ? "Beta" : null]).sort(([a], [b]) => a!.localeCompare(b!));
+    expect(rows()).toEqual([["p0", "Alpha"], ["p1", "Alpha"]]);
+    for (const id of ["p1", "p1-moved"]) {
+      const next = structuredClone(own);
+      Object.assign(next.snapshot!.panes[1]!, { workspace_id: "w2", pane_id: id });
+      next.snapshot!.tabs[1]!.workspace_id = "w2";
+      await act(async () => update([next]));
+      expect(rows()).toEqual([["p0", "Alpha"], [id, "Beta"]]);
+      await act(async () => update([own]));
+    }
+  } finally { await page.close(); }
+});

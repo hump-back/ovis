@@ -27,29 +27,31 @@ anywhere.
 ```
 
 - `who`: how the party came in, with what names it.
-  - `relay` or `device`: the paired device's id and label. A relay row this PC vouched for as one of your PCs adds
-    `"pc": true`.
+  - `relay` or `device`: the paired device's id and label.
   - `tailscale`: the login and its tailnet node.
-  - `portal`: the Portal user.
   - `token` and `open`: the address.
-  - `bridge`: the connection server of another PC that manages this one. That PC logs which of its devices asked.
   - `local`: a program on this PC that named itself.
 - `client` and `tool`: the name a program gave itself, such as `mcp:claude-code` (`ovis mcp` with the MCP client's
   name), `ovis-sdk` (`ovis sdk call`) or what an SDK caller set (`createOvisClient({ client })`), and the tool it was
   running. These are labels a program states about itself: they grant nothing, and only a plain name of up to 64
-  characters is kept. A connection's lines (`ws` frames, `fap` ops) name no tool: one connection serves every tool of
+  characters is kept. A connection's lines name no tool: one connection serves every tool of
   its client, so the one it was opened under says nothing of a later frame.
 - `what`: the action.
-  - `<METHOD> <route>`: an HTTP request, by its route. A path no route knows is kept as it was asked.
+  - `<METHOD> <route>`: an HTTP request, by its route. A path no route knows is kept as it was asked. What is done from
+    the new screens (`/next`) goes to `/v1`: `POST /v1/panes/:id/message` is a message to an agent, and
+    `POST /v1/layout split` a change of what is open, whose last word says which one (`close`, `new_tab`,
+    `new_worktree`, `delete_worktree` and the like). `POST /v1/mute on` is an agent nobody wants to hear of any more. `/pc/:id` before it: on another PC, which `target` names.
+    `POST /v1/panes/:id/pieces` is a file attached or pasted there; it comes in pieces, the first of which leaves the line, once more where it was sent again.
+    `POST /v1/panes/:id/later` is a message that is typed only once a usage limit is over, and leaves no line of its own then; with `off` behind it, that was taken back.
+    An answer with `keys` behind it was typed into a dialog that Ovis cannot read; which ones is not said.
+    `(unread)` stands there where the log could not follow the request's body, as one of more than 64 KiB.
   - `ws <frame>`: a terminal connection's frame: `input`, `keys` and `insert` when typing starts, then once more after
-    each pause of a minute, plus `submit`, `secret`, `take-over` and `pending-action`.
-  - `fap <op>`: an agent link op that changes something, such as `thread_create`, `thread_send`,
-    `request_answer` or `thread_config_set`, which names its `config` and a `value`: a flag, or one of the known
-    options for sandbox, approval and permission modes and reasoning effort (such as `auto_approve` `true` or
-    `sandbox_mode` `danger-full-access`). Any other value is `[redacted]`, since it may be free text. Only the reads (`thread_list`,
-    `thread_read`, `thread_config_get`, `sessions`, `harnesses`, `models`, `fleet`, `devices`) are left out, so an
-    op added later is logged. A call that fails is logged as `failed`.
-  - `GET /ws` and `GET /ws/fap`: a connection opened.
+    each pause of a minute, plus `submit`, `secret`, `take-over` and `pending-action`. The new screens have a connection
+    for each terminal, which leaves `ws input` when somebody types or clicks there and `ws take-over` when it takes the
+    terminal from another program, with its pane. They have another one for the web page beside a pane: it leaves
+    `ws browser-input` in the same way, and `ws browser-open`, `ws browser-take`, `ws browser-give` and
+    `ws browser-close` each time, with the pane and without the page's address.
+  - `GET /ws`: a connection opened.
 - `target`: the ids and paths the action named (`pane`, `to_pane`, `tab`, `workspace`, `path`, `cwd`, `pc`, `browser`,
   `thread`, `plugin`, `action`, and `option`: the option an approval chose, by index or id, never text typed with it).
   `command` keeps only the program of a command or an agent's kind (`claude`, `/model`): its name without its folder,
@@ -58,29 +60,32 @@ anywhere.
   mix of letters and digits that is no path) is kept as `[redacted]`, and so is an approval's option id shaped like one.
   A slash command sent in the chat keeps its name only when more follows it (`/model opus` is `/model`); one sent
   alone is `[slash command]`, since a word that is all that was sent may be text typed by mistake.
-- `outcome`: `ok`, `refused` (a 4xx answer) or `failed` (a 5xx answer, or a link call that failed), with the HTTP
+- `outcome`: `ok`, `refused` (a 4xx answer) or `failed` (a 5xx answer, or a connection failure), with the HTTP
   `status`. A frame is `refused` when its connection could only watch as it came, `failed` when its handler failed,
   and otherwise `handled`: the frame's own result (sent to the connection by id) may still be a refusal, such as a pane
-  not attached.
+  not attached. So is what the new screens send to an agent (a message, an answer, a stop, another model, a question
+  beside the conversation) or start again after it stopped: the PC's answer says what became of it.
 
 The log never holds the text typed, pasted or sent to an agent, a secret, a file's or a page's contents, environment
 variables, tokens, or any request field outside the target list above.
 
 ## What is not logged
 
-- **You, at this PC's own screen.** That means its desktop window, a browser on this PC, and a program on it that does
+- **You, at this PC's own screen.** That means a browser on this PC, and a program on it that does
   not name itself. Logging the owner's own typing would only bury the remote actions. Every request from anywhere else
   is logged, whether or not it names itself, and a program on this PC that names itself (as `ovis sdk` and `ovis mcp`
   do) is logged too.
 - Reads that change nothing, such as screens, lists, conversations and status. Reads of a file's or a change's
-  contents (`/api/fs/file`, `/api/fs/text`, a diff of a file, `git show`) are logged. The media a previewed page shows
+  contents (`/api/fs/file`, `/api/fs/text`, `/v1/files`, a diff of a file, `git show`) are logged. The new screens list a
+  folder through `/v1/files` too, so that is logged as well, and they read what is open again every few seconds: that
+  leaves one line until a pause of a minute. The media a previewed page shows
   (`/api/fs/page-media/<id>`, each image or video of a page it renders) is not: the page's own read is.
 - The client's own bookkeeping: telemetry, connection diagnostics, marking something seen, usage synced between your
   PCs, and scrolling a pane's view.
 - A request refused before it reaches its route (no sign-in, a watch device's write, the wrong origin). The per-request
   log `http-requests.jsonl` has those.
-- Frames sent through this PC to another PC's terminal. That PC logs them with `who: bridge`, and this PC logs the
-  connection.
+- Frames sent through this PC to another PC's terminal from today's screens. That PC logs them, with the device this PC
+  is paired there as, and this PC logs the connection. From the new screens both PCs log them.
 
 ## Where it hooks
 
@@ -89,7 +94,7 @@ variables, tokens, or any request field outside the target list above.
   (`apps/host/routes/dispatch.ts`) writes one line after the route answers. Approvals, files, browser control, new
   terminals, tabs and splits, and sends to agents are routes, so they pass here.
 - **Terminal connections:** the upgrade (`apps/host/routes/machine-routes.ts`) hands the connection its recorder, and
-  the frame dispatcher (`apps/host/core/socket.ts`) calls it after each frame's handler.
-- **Agent link:** `/ws/fap` (`apps/host/routes/fap-routes.ts`) wraps its link so each write op is logged.
+  the frame dispatcher (`apps/host/core/socket.ts`) calls it after each frame's handler. Those of the new screens, and
+  their connections for web pages, are heard in `apps/host/routes/next-routes.ts`.
 - **MCP and SDK:** `createHttpTransport({ client })` sends `x-ovis-client` and `x-ovis-tool`. `ovis mcp` sets them from
-  the MCP client's `initialize` and each `tools/call`.
+  the MCP client's `initialize` and each `tools/call`. A client without a name the log can hold is sent as `sdk`.

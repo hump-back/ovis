@@ -169,9 +169,9 @@ async function settledLook(search: Finder, seen: Set<string>, carried: readonly 
 
 /**
  * What is still running of the file run after a grace of `graceMs`, in which a process that is already ending may exit
- * by itself: one the file killed and did not wait for, or a heartbeat loop that ends at its next write once the test's
- * end closed its pipe (apps/host/services/machines/pc-install.ts writes every 2 s). Each is then sent SIGKILL once it
- * is found to be the same process again, and the search is made again for any it started meanwhile, a few times.
+ * by itself: one the file killed and did not wait for, or a loop that ends at its next write once the test's end closed
+ * its pipe. Each is then sent SIGKILL once it is found to be the same process again, and the search is made again for any
+ * it started meanwhile, a few times.
  * Every look is made again while it holds a process it could not tell yet (settledLook). `unknown` when a search could
  * not list the processes: what earlier ones found is still reported.
  */

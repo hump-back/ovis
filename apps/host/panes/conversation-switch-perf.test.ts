@@ -8,8 +8,9 @@ import * as herdr from "../herdr/client.ts";
 import * as filePool from "../platform/file-pool.ts";
 import { claudeProjectDir } from "../agents/claude/claude-store.ts";
 import { paneConversation } from "./conversation.ts";
+import { runFileTask, type FileTask } from "../services/files/file-tasks.ts";
 import { ConversationMonitor } from "./conversation-monitor.ts";
-import { clearCommandsCache, scanPaneCommands, setCommandsCacheTtl } from "./commands.ts";
+import { clearCommandsCache, scanPaneCommands } from "./commands.ts";
 import { forgetPaneTranscriptState, forgetTranscriptState } from "./transcript-state.ts";
 
 const tempRoots: string[] = [];
@@ -22,7 +23,6 @@ function tempDir(prefix: string): string {
 afterEach(() => {
   forgetTranscriptState();
   clearCommandsCache();
-  setCommandsCacheTtl();
   for (const dir of tempRoots.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -224,7 +224,7 @@ describe("ConversationMonitor transcript LRU", () => {
     const events: string[] = [];
     const monitor = new ConversationMonitor(
       (paneId) => events.push(paneId),
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined,
       async (path) => {
         if (path === fastPath) {
           fastStatCalls += 1;
@@ -287,46 +287,79 @@ describe("ConversationMonitor transcript LRU", () => {
   });
 });
 
-describe("scanPaneCommands cache", () => {
-  it("caches command scans across switches and invalidates immediately when a skill is added", async () => {
-    const root = tempDir("ovis-cmd-cache-");
-    const home = join(root, "home");
-    const project = join(root, "project");
-    mkdirSync(join(home, ".claude", "skills"), { recursive: true });
-    mkdirSync(join(project, ".claude", "skills", "alpha"), { recursive: true });
-    writeFileSync(join(project, ".claude", "skills", "alpha", "SKILL.md"), "---\nname: alpha\ndescription: Alpha skill\n---\n");
-
+describe("scanPaneCommands, the lists it keeps", () => {
+  /** Claude's menu in a home of its own; `cost.ms`: how long each scan takes, on a clock that otherwise stands still. */
+  async function menu(run: (f: { skill: (name: string) => void; names: () => Promise<string[]>; scans: () => number; wait: (ms: number) => void; cost: { ms: number; during?: () => void } }) => Promise<void>): Promise<void> {
+    const home = tempDir("ovis-cmd-");
     const prevHome = process.env["HOME"];
     process.env["HOME"] = home;
-    const taskSpy = spyOn(filePool, "fileTask");
+    // whole milliseconds: from a time with a fraction, the sums below round, and a list may seem kept a hair past its time
+    let now = Math.ceil(performance.now());
+    const cost: { ms: number; during?: () => void } = { ms: 5 };
+    using _clock = spyOn(performance, "now").mockImplementation(() => now);
+    using scans = spyOn(filePool, "fileTask").mockImplementation((async (task: FileTask, _signal?: AbortSignal, onRun?: () => void) => {
+      await Promise.resolve();
+      onRun?.();
+      const found = runFileTask(task);
+      cost.during?.();
+      now += cost.ms;
+      return found;
+    }) as unknown as typeof filePool.fileTask);
     try {
-      const first = await scanPaneCommands("claude", project);
-      expect(first.map((c) => c.name)).toContain("alpha");
-      const callsAfterFirst = taskSpy.mock.calls.length;
-      expect(callsAfterFirst).toBe(1);
-
-      // Second call hits the mtime-validated cache with 0 fileTask worker calls (poll until post-scan cache entry lands).
-      const cacheDeadline = Date.now() + 2_000;
-      let hitCount = 0;
-      while (Date.now() < cacheDeadline) {
-        const before = taskSpy.mock.calls.length;
-        const second = await scanPaneCommands("claude", project);
-        expect(second.map((c) => c.name)).toContain("alpha");
-        if (taskSpy.mock.calls.length === before) { hitCount++; break; }
-        await Bun.sleep(5);
-      }
-      expect(hitCount).toBe(1);
-      const callsBeforeBeta = taskSpy.mock.calls.length;
-
-      // Adding a new skill on disk invalidates the cache immediately.
-      mkdirSync(join(project, ".claude", "skills", "beta"), { recursive: true });
-      writeFileSync(join(project, ".claude", "skills", "beta", "SKILL.md"), "---\nname: beta\ndescription: Beta skill\n---\n");
-      const third = await scanPaneCommands("claude", project);
-      expect(third.map((c) => c.name)).toContain("beta");
-      expect(taskSpy.mock.calls.length).toBe(callsBeforeBeta + 1);
+      await run({
+        skill: (name) => {
+          mkdirSync(join(home, ".claude", "skills", name), { recursive: true });
+          writeFileSync(join(home, ".claude", "skills", name, "SKILL.md"), `---\nname: ${name}\ndescription: A skill\n---\n`);
+        },
+        names: async () => (await scanPaneCommands("claude", join(home, "work"))).map((command) => command.name),
+        scans: () => scans.mock.calls.length,
+        wait: (ms) => { now += ms; },
+        cost,
+      });
     } finally {
-      taskSpy.mockRestore();
       if (prevHome === undefined) delete process.env["HOME"]; else process.env["HOME"] = prevHome;
     }
+  }
+
+  it("gives requests that come while a scan runs its one answer", async () => {
+    await menu(async ({ skill, names, scans }) => {
+      skill("alpha");
+      for (const list of await Promise.all([names(), names(), names()])) expect(list).toContain("alpha");
+      expect(scans()).toBe(1);
+    });
+  });
+
+  for (const [ms, kept] of [[5, 100], [100, 2_000], [1_000, 15_000]] as const) {
+    it(`keeps a list ${kept} ms that took ${ms} ms to scan, and one that misses a skill added meanwhile no longer (#6861)`, async () => {
+      await menu(async ({ skill, names, scans, wait, cost }) => {
+        skill("alpha");
+        cost.ms = ms;
+        cost.during = () => { skill("beta"); };
+        expect(await names()).not.toContain("beta");
+        wait(kept - 1);
+        expect(await names()).toContain("alpha");
+        expect(scans()).toBe(1);
+        wait(1);
+        expect(await names()).toContain("beta");
+        expect(scans()).toBe(2);
+      });
+    });
+  }
+
+  it("gives no list read before the agent said its skills changed, one still being read included", async () => {
+    await menu(async ({ skill, names, scans, cost }) => {
+      cost.ms = 1_000;
+      expect(await names()).not.toContain("alpha");
+      skill("alpha");
+      clearCommandsCache();
+      cost.during = () => {
+        delete cost.during;
+        skill("beta");
+        clearCommandsCache();
+      };
+      expect(await names()).toContain("alpha");
+      expect(await names()).toContain("beta");
+      expect(scans()).toBe(3);
+    });
   });
 });

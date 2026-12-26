@@ -1,0 +1,18 @@
+{
+ "question": {
+  "text": "Submit these answers?",
+  "sends": true,
+  "many": false,
+  "write": false,
+  "about": "Pick how the fictional report is built.\n\n✓ Which route should carry the fictional session across\n  a narrow terminal that wraps long lines?\n   Local socket that k…   Remote relay   ✓ Other: MySQL…\n\n○ Targets\n   Desktop   Phone\n\n✓ Region\n   Europe   ✓ United States   Asia Pacific\n\n✓ Project name\n  acme",
+  "options": [
+   {
+    "id": "1",
+    "label": "Submit",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

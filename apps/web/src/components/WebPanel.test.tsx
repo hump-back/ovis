@@ -27,12 +27,13 @@ const frame = () => page.one<HTMLIFrameElement>("iframe.web-panel-page");
 
 it("leaves its frame, its name, Close and Reload to the panel whose tab it is, and keeps its address and its other controls", async () => {
   await inWindow();
-  expect(page.container.querySelector(".file-panel")).not.toBeNull();
+  expect(page.one(".web-panel-popup").getAttribute("role")).toBe("dialog");
+  expect(page.one<HTMLElement>("[data-modal]").dataset["modal"]).toBe("true");
   expect(button("Close page")).not.toBeNull();
   expect(button("Reload page")).not.toBeNull();
 
   await asTab(0);
-  expect(page.container.querySelector(".file-panel")).toBeNull();
+  expect(page.container.querySelector(".web-panel-popup")).toBeNull();
   expect(page.container.querySelector(".web-panel-tab")).not.toBeNull();
   expect(button("Close page")).toBeNull();
   expect(button("Reload page")).toBeNull();
@@ -43,7 +44,7 @@ it("leaves its frame, its name, Close and Reload to the panel whose tab it is, a
   expect(frame().getAttribute("src")).toBe(PAGE);
 });
 
-it("loads the page again, and asks again where it is framed, each time the panel's Reload was pressed", async () => {
+it("loads the page again, and asks the server again, each time the panel's Reload was pressed", async () => {
   await asTab(0);
   const first = frame();
   await asTab(0);

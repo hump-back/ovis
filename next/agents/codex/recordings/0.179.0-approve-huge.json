@@ -1,0 +1,28 @@
+{
+ "question": {
+  "text": "Would you like to run the following command?",
+  "about": "Environment: local\n\nReason: May I create many parts?\n\n$ touch part-0 && \\\n  touch part-1 && \\\n  touch part-2 && \\\n  touch part-3 && \\\n  touch part-4 && \\\n  touch part-5 && \\\n  touch part-6 && \\\n  touch part-7 && \\\n  touch part-8 && \\\n  touch part-9 && \\\n  touch part-10 && \\\n  touch part-11 && \\\n  touch part-12 && \\\n  touch part-13 && \\\n  touch part-14 && \\\n  touch part-15 && \\\n  touch part-16 && \\\n  touch part-17 && \\\n  touch part-18 && \\\n  touch part-19 && \\\n  touch part-20 && \\\n  touch part-21 && \\\n  touch part-22 && \\\n  touch part-23 && \\\n  touch part-24 && \\\n  touch part-25 && \\\n  touch part-26 && \\\n  touch part-27 && \\",
+  "cut": true,
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "detail": null,
+    "label": "Yes, proceed"
+   },
+   {
+    "id": "2",
+    "detail": null,
+    "label": "Yes, and don't ask again for commands that start with `touch part-0`"
+   },
+   {
+    "id": "3",
+    "detail": null,
+    "label": "No, and tell Codex what to do differently"
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

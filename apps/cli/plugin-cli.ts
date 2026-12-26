@@ -1,15 +1,14 @@
 /**
  * The words of the `ovis` command line (docs/guide.md#in-a-terminal): its help, which flags each command takes, and the
  * public names it is typed with, each rewritten to the one every release speaks before anything runs. A release from
- * before `login`, `approve` and `pair --relay` knows them as `link`, `pair --approve` and `link --code`, and a launcher
- * or checkout hands `link` on by that name (apps/cli/plugin-runtime.ts, install.sh's launcher), so those stay the
- * internal names. Nothing here reads a file or the network.
+ * before `login` knows it as `link`, and a launcher or checkout hands `link` on by that name
+ * (apps/cli/plugin-runtime.ts, install.sh's launcher), so that stays the internal name. Nothing here reads a file or
+ * the network.
  */
 
-import { mcpHelp } from "./mcp-server.ts";
-import { sdkHelp } from "./sdk-cmd.ts";
+import { mcpHelp, sdkHelp } from "./sdk-help.ts";
 
-export type Command = "start" | "stop" | "status" | "audit" | "pair" | "link" | "logout" | "phone" | "phone-setup" | "tui" | "sdk" | "mcp" | "skill";
+export type Command = "start" | "stop" | "status" | "audit" | "pair" | "link" | "logout" | "phone" | "phone-setup" | "sdk" | "mcp" | "skill";
 
 export type Parsed =
   | { readonly kind: "help"; readonly text: string }
@@ -19,11 +18,6 @@ export type Parsed =
   | { readonly kind: "unknown"; readonly word: string }
   | { readonly kind: "bad"; readonly text: string };
 
-export interface CliContext {
-  /** the terminal screen runs here (Linux and macOS): tui is shown in the help */
-  readonly tui: boolean;
-}
-
 interface Spec {
   readonly command: Command;
   readonly prefix?: readonly string[];
@@ -31,7 +25,7 @@ interface Spec {
   readonly usage: string;
   readonly flags?: readonly (readonly [string, string])[];
   readonly hidden?: readonly string[];
-  /** its arguments go on as they are, to a parser of its own or to the program it runs (tui) */
+  /** its arguments go on as they are, to a parser of its own */
   readonly passThrough?: true;
   readonly more?: string;
 }
@@ -39,17 +33,14 @@ interface Spec {
 const LOGIN: Spec = {
   command: "link",
   summary: "Add this PC to your Ovis account (also: add)",
-  usage: "ovis login [--no-browser] [--account <id>] [--qr [--print]] [--approve] [--github | --google]",
+  usage: "ovis login [--no-browser] [--account <id>] [--github | --google]",
   flags: [
     ["--no-browser", "Show the address and code to type instead of opening a browser (the default without a desktop)"],
     ["--account <id>", "Your account's id (ovis status on a PC in it, or Manage account): needed outside a terminal"],
-    ["--qr", "After signing in, show a QR code for a device of your account to scan, instead of waiting for Add"],
-    ["--print", "With --qr: write the QR code even where the output is not a terminal"],
-    ["--approve", "After signing in, approve here the device that adds this PC, comparing six digits"],
     ["--github, --google", "Sign in at GitHub's or Google's own device page"],
   ],
-  // `link --code` is `pair --relay`; `--device-auth` is codex's name for --no-browser
-  hidden: ["--github", "--google", "--code", "--device-auth"],
+  // `--device-auth` is codex's name for --no-browser
+  hidden: ["--github", "--google", "--device-auth"],
   more: "Sign in with a code, confirm the account (type yes, or name it with --account), then press Add for this PC in Ovis\non your phone or another device signed in to that account: this PC joins it. The sign-in ends with the command;\nnothing of it is kept on this PC.",
 };
 
@@ -67,13 +58,7 @@ const SPECS: Readonly<Record<string, Spec>> = {
     command: "pair",
     summary: "Pair one device with a one-time code and QR code (no account)",
     usage: "ovis pair [--relay]",
-    flags: [["--relay", "A code and the relay QR code, renewed until Ctrl+C"]],
-    hidden: ["--approve"],
-  },
-  approve: {
-    command: "pair", prefix: ["--approve"],
-    summary: "Approve or decline devices that wait to pair with this PC",
-    usage: "ovis approve",
+    flags: [["--relay", "The relay QR code and link, renewed until Ctrl+C"]],
   },
   phone: {
     command: "phone",
@@ -99,13 +84,6 @@ const SPECS: Readonly<Record<string, Spec>> = {
   start: { command: "start", summary: "Start Ovis on this PC", usage: "ovis start" },
   // --if-down: Ovis for Windows' Start, which leaves alone a server that answers once the stop has its turn
   stop: { command: "stop", summary: "Stop Ovis on this PC", usage: "ovis stop", hidden: ["--if-down"] },
-  tui: {
-    command: "tui", passThrough: true,
-    summary: "Show herdr-core's terminals in this terminal",
-    usage: "ovis tui [--session <name>]",
-    flags: [["--session <name>", "Another herdr-core session"]],
-    more: "Ovis's own screen, with herdr's keys from your herdr config. With no herdr-core running it asks before it\nstarts one.",
-  },
   sdk: {
     command: "sdk", passThrough: true,
     summary: "List, describe, and call Ovis SDK surface tools",
@@ -128,8 +106,8 @@ const SPECS: Readonly<Record<string, Spec>> = {
 };
 
 const GROUPS: readonly (readonly [string, readonly string[]])[] = [
-  ["Connect", ["login", "logout", "pair", "approve", "phone"]],
-  ["Run", ["status", "start", "stop", "audit", "tui"]],
+  ["Connect", ["login", "logout", "pair", "phone"]],
+  ["Run", ["status", "start", "stop", "audit"]],
   ["Tools", ["sdk", "mcp", "skill"]],
 ];
 
@@ -138,16 +116,15 @@ export const GUIDE = "https://github.com/ovis-sh/ovis/blob/main/docs/guide.md";
 /** An Ovis account as every command names it (login, logout, status): its first characters, never the whole id. */
 export const shortAccount = (account: string): string => account.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").slice(0, 12);
 
-export function mainHelp(context: CliContext): string {
+export function mainHelp(): string {
   const lines = [
     "Ovis - herdr in your browser and on your phone",
     "",
     "Usage: ovis <command> [flags]",
-    context.tui ? "       ovis              Open the terminal screen when a core is running; otherwise show status" : "       ovis              Show status",
+    "       ovis              Show status",
   ];
   for (const [title, names] of GROUPS) {
-    const shown = names.filter((name) => name !== "tui" || context.tui);
-    lines.push("", title, ...shown.map((name) => `  ${name.padEnd(9)}  ${SPECS[name]!.summary}`));
+    lines.push("", title, ...names.map((name) => `  ${name.padEnd(9)}  ${SPECS[name]!.summary}`));
   }
   lines.push(
     "",
@@ -176,12 +153,12 @@ function commandHelp(name: string, spec: Spec): string {
 
 const HELP = new Set(["-h", "--help"]);
 
-export function parseCommand(words: readonly string[], context: CliContext): Parsed {
+export function parseCommand(words: readonly string[]): Parsed {
   const [word = "", ...rest] = words;
   if (word === "-V" || word === "--version" || word === "version") return { kind: "version" };
   if (HELP.has(word) || word === "help") {
     const about = rest[0];
-    return { kind: "help", text: about !== undefined && Object.hasOwn(SPECS, about) ? commandHelp(about, SPECS[about]!) : mainHelp(context) };
+    return { kind: "help", text: about !== undefined && Object.hasOwn(SPECS, about) ? commandHelp(about, SPECS[about]!) : mainHelp() };
   }
   if (!Object.hasOwn(SPECS, word)) return { kind: "unknown", word };
   const spec = SPECS[word]!;
@@ -207,10 +184,6 @@ export function parseCommand(words: readonly string[], context: CliContext): Par
   const stray = plain.find((arg) => !known.has(arg));
   if (stray !== undefined) {
     return { kind: "bad", text: `ovis ${word}: ${stray.startsWith("-") ? "unknown flag" : "unexpected argument"} ${stray}\nRun ovis ${word} --help for what it takes.\n` };
-  }
-  if (spec.command === "pair" && rest.includes("--relay")) {
-    if (rest.includes("--approve")) return { kind: "bad", text: `ovis ${word}: --relay and --approve do not go together\n` };
-    return { kind: "run", command: "link", args: ["--code"] };
   }
   return { kind: "run", command: spec.command, args: [...spec.prefix ?? [], ...rest] };
 }

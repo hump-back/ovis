@@ -1,0 +1,23 @@
+{
+ "question": {
+  "text": "Should the nightly backup also copy the uploaded photos to the second disk, so a failed disk loses nothing that users added since the last full copy?",
+  "about": null,
+  "many": false,
+  "write": true,
+  "prose": true,
+  "options": [
+   {
+    "id": "1",
+    "label": "Copy them (Recommended)",
+    "detail": "Adds about ten minutes to each nightly run and uses another 40 GB on the second disk, which still leaves room for a year."
+   },
+   {
+    "id": "2",
+    "label": "Skip them",
+    "detail": "Keeps tonight's run as it is. Photos added since the last full copy are lost if the first disk fails before the weekly copy runs."
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

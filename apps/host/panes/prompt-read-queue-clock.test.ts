@@ -7,6 +7,7 @@ import * as codexQuestionsMod from "../agents/codex/codex-questions.ts";
 import * as herdr from "../herdr/client.ts";
 import { parsedByPublicPrompt } from "../dialogs/shared.ts";
 import { parsePrompt } from "../dialogs/live.ts";
+import { codexQueueColors } from "./prompt.answers.fixture.ts";
 import { queuedQuestionCurrent, readKnownPrompt } from "./prompt-read.ts";
 
 // A Codex at work redraws its clocks as it goes; a check of its queued question must not fail on them
@@ -44,6 +45,46 @@ describe("a queued Codex question checked while Codex is at work", () => {
     shown.at = 0;
     return { queued: parsedByPublicPrompt.get(read.prompt!)!, shown, rollout };
   }
+
+  it("rejects a changed queue binding while the same question remains visible", async () => {
+    const { queued, shown } = await card([collapsed(51)]);
+    shown.list = [collapsed(51).replace("shift+←", "alt+q")];
+    expect(await queuedQuestionCurrent("t9", queued, "collapsed")).toBe(false);
+  });
+
+  it.each(["ctrl+c", "enter", "q", "alt+enter", "alt+q enter", "meta+up", "alt+alt+↑", "alt+unknown"])(
+    "rejects an unsupported or unsafe queue hint (%s)", async hint => {
+      const { queued } = await card([collapsed(51).replace("shift+←", hint)]);
+      expect(await queuedQuestionCurrent("t9", queued, "collapsed")).toBe(false);
+    });
+
+  describe("behind a shortcut the person chose", () => {
+    const mine = (seconds: number) => collapsed(seconds).replace("shift+←", "alt+d");
+    /** the card of `screen`, with `colors` what a styled read of the viewport gives at each round */
+    async function check(colors: string[], scroll: number | null = null): Promise<boolean> {
+      const { queued } = await card([mine(51)]);
+      let round = 0;
+      spyOn(herdr, "paneScrollInfo").mockResolvedValue(scroll === null ? null : { offset_from_bottom: scroll } as Awaited<ReturnType<typeof herdr.paneScrollInfo>>);
+      spyOn(herdr, "paneRead").mockImplementation(async ({ format }) => ({
+        text: format === "ansi" ? colors[Math.min(round++, colors.length - 1)]! : mine(51),
+      }) as Awaited<ReturnType<typeof herdr.paneRead>>);
+      return queuedQuestionCurrent("t9", queued, "collapsed");
+    }
+
+    it("holds only where Codex drew the hint, on herdr and herdr-core", async () => {
+      expect(await check([codexQueueColors(mine(51))])).toBe(true);
+      expect(await check([codexQueueColors(mine(51))], 0)).toBe(true);
+      // the same words in a reply have no style of the queue's
+      expect(await check([mine(51)])).toBe(false);
+      expect(await check([mine(51)], 0)).toBe(false);
+    });
+
+    it("reads again when a clock ticked between the reads, and refuses a viewport that never shows the live screen", async () => {
+      expect(await check([codexQueueColors(mine(52)), codexQueueColors(mine(51))])).toBe(true);
+      expect(await check([codexQueueColors(collapsed(51))])).toBe(false);
+      expect(await check([codexQueueColors(mine(51))], 12)).toBe(false);
+    });
+  });
 
   it("holds across a second of Codex's clocks, collapsed or open", async () => {
     const { queued, shown } = await card([collapsed(51), collapsed(52), collapsed(53), collapsed(54)]);
@@ -90,6 +131,25 @@ describe("a queued Codex question checked while Codex is at work", () => {
     expect(await queuedQuestionCurrent("t9", queued, "collapsed"), "another conversation").toBe(false);
   });
 
+  it("looks again while the pane's conversation is not known for a moment, and gives up when it stays so or is another's (#5524)", async () => {
+    const { queued, shown, rollout } = await card([collapsed(51), collapsed(52), collapsed(53)]);
+    const other = join(root, "codex", "sessions", "rollout-other.jsonl");
+    const check = async (unknown: (lookup: number) => boolean, then = rollout) => {
+      let lookups = 0;
+      shown.at = 0;
+      spyOn(codexMod, "codexTranscriptPath").mockImplementation(async () => unknown(lookups += 1) ? null : { path: then, how: "held" });
+      return [await queuedQuestionCurrent("t9", queued, "collapsed"), lookups];
+    };
+    expect(await check(() => false)).toEqual([true, 4]);
+    expect(await check((lookup) => lookup % 3 !== 0)).toEqual([true, 12]);
+    expect(await check(() => true)).toEqual([false, 3]);
+    expect(await check((lookup) => lookup > 1)).toEqual([false, 4]);
+    expect(await check((lookup) => lookup === 1, other)).toEqual([false, 2]);
+    // the screen is read again as well: a question answered in the terminal meanwhile is not checked on its old rows
+    shown.list = [collapsed(51), collapsed(52).replace(/• Queued[^›]*/, "")];
+    expect(await check((lookup) => lookup === 2)).toEqual([false, 2]);
+  });
+
   it("fails once any of several questions is answered, the middle one too, after a check that held", async () => {
     const three = (seconds: number) => collapsed(seconds, undefined, 3);
     const { queued, shown, rollout } = await card([three(51), three(52), three(53)], ["Which run?", "Which seed?", "Which split?"]);
@@ -117,18 +177,71 @@ describe("a queued Codex question checked while Codex is at work", () => {
     expect(await queuedQuestionCurrent("t9", queued, "collapsed"), "old end changed, then grew").toBe(false);
   });
 
-  it("fails when the rollout moves while its questions are read the last time", async () => {
+  it("holds when Codex appends its own bookkeeping while the questions are read, first or last (a first click not refused)", async () => {
+    for (const at of [1, 2]) {
+      const { queued, rollout } = await card([collapsed(51), collapsed(52), collapsed(53)]);
+      const real = codexQuestionsMod.unansweredCodexQuestions;
+      let calls = 0;
+      spyOn(codexQuestionsMod, "unansweredCodexQuestions").mockImplementation(async (path: string) => {
+        calls += 1;
+        if (calls === at) appendFileSync(rollout, `${JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { total: calls } } })}\n`);
+        return await real(path);
+      });
+      expect(await queuedQuestionCurrent("t9", queued, "collapsed"), `appended during read ${at}`).toBe(true);
+      mock.restore(); rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("fails when the rollout's old end is written over as it grows during the first read", async () => {
+    const { queued, rollout } = await card([collapsed(51), collapsed(52), collapsed(53)]);
+    const real = codexQuestionsMod.unansweredCodexQuestions;
+    let calls = 0;
+    spyOn(codexQuestionsMod, "unansweredCodexQuestions").mockImplementation(async (path: string) => {
+      calls += 1;
+      // the bytes that ended the file are changed, and the file grows past them: no plain append
+      if (calls === 1) writeFileSync(rollout, readFileSync(rollout, "utf8").replace("train now", "TRAIN NOW") + item({ type: "message", role: "assistant", content: [{ type: "output_text", text: "x" }] }));
+      return await real(path);
+    });
+    expect(await queuedQuestionCurrent("t9", queued, "collapsed")).toBe(false);
+  });
+
+  it("fails when the rollout's old end is written over as it grows during the last read", async () => {
+    const { queued, rollout } = await card([collapsed(51), collapsed(52), collapsed(53)]);
+    const real = codexQuestionsMod.unansweredCodexQuestions;
+    let calls = 0;
+    spyOn(codexQuestionsMod, "unansweredCodexQuestions").mockImplementation(async (path: string) => {
+      calls += 1;
+      if (calls === 2) writeFileSync(rollout, readFileSync(rollout, "utf8").replace("train now", "TRAIN NOW") + item({ type: "message", role: "assistant", content: [{ type: "output_text", text: "x" }] }));
+      return await real(path);
+    });
+    expect(await queuedQuestionCurrent("t9", queued, "collapsed")).toBe(false);
+  });
+
+  it("fails when the rollout never stands still while its questions are read the last time", async () => {
     const { queued, rollout } = await card([collapsed(51), collapsed(52), collapsed(53)]);
     const real = codexQuestionsMod.unansweredCodexQuestions;
     let calls = 0;
     spyOn(codexQuestionsMod, "unansweredCodexQuestions").mockImplementation(async (path: string) => {
       const found = await real(path);
       calls += 1;
-      if (calls === 2) appendFileSync(rollout, item({ type: "message", role: "assistant", content: [{ type: "output_text", text: "meanwhile" }] }));
+      if (calls >= 2) appendFileSync(rollout, item({ type: "message", role: "assistant", content: [{ type: "output_text", text: "meanwhile" }] }));
       return found;
     });
     expect(await queuedQuestionCurrent("t9", queued, "collapsed")).toBe(false);
-    expect(calls).toBe(2);
+    // the first read once, the last one three times before it gives up: no answer on a half-read file
+    expect(calls).toBe(4);
+  });
+
+  it("fails when a reply to the question lands while its questions are read the last time", async () => {
+    const { queued, rollout } = await card([collapsed(51), collapsed(52), collapsed(53)]);
+    const real = codexQuestionsMod.unansweredCodexQuestions;
+    let calls = 0;
+    spyOn(codexQuestionsMod, "unansweredCodexQuestions").mockImplementation(async (path: string) => {
+      calls += 1;
+      if (calls === 2) appendFileSync(rollout, reply("call_1"));
+      return await real(path);
+    });
+    expect(await queuedQuestionCurrent("t9", queued, "collapsed")).toBe(false);
   });
 
   it("compares the row under the queue's header as it is when it is no clock, its spaces too", async () => {

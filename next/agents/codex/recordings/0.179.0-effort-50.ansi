@@ -1,0 +1,40 @@
+ 
+  [0m[38;2;99;168;248m>_ [0m[1mOpenAI Codex[0m[2m (v0.179.0)[0m
+     [0m[2m~/c-model50-1798042989306[0m
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+  [0m[1mSelect Reasoning Level for GPT-6.3-Astra[0m
+ 
+ 
+[0m[1m[7m› 1. Low (default)    [0m[7mFast responses with lighter[0m[1m[7m [0m
+[0m[1m[7m                      [0m[7mreasoning[0m[1m[7m                   [0m
+  2. Medium           [0m[2mBalances speed and reasoning[0m
+                      [0m[2mdepth for everyday tasks[0m
+  3. High             [0m[2mGreater reasoning depth for[0m
+                      [0m[2mcomplex problems[0m
+  4. Extra high       [0m[2mExtra high reasoning depth[0m
+                      [0m[2mfor complex problems[0m
+  5. Persistent       [0m[2mKeep working on long-running[0m
+                      [0m[2mtasks[0m
+  6. More reasoning…  [0m[2mMax and Ultra consume usage[0m
+                      [0m[2mlimits faster[0m
+ 
+  [0m[1menter[0m[2m default · [0m[1ms[0m[2m session · [0m[1mesc[0m[2m back            [0m

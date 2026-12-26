@@ -197,8 +197,8 @@ it.skipIf(process.platform !== "darwin")("reads the lock directory's macOS ACL e
 });
 
 it("says which Ovis holds the core and where to open it, or how to go on when its record names none", () => {
-  expect(refusalText({ pid: 7, state: "/s", desktop: true, url: "http://[::1]:7420" }, "/run/hc.sock"))
-    .toBe("Another Ovis already serves this herdr-core (/run/hc.sock): the Ovis app (pid 7, state folder /s), open at http://[::1]:7420. Close it to serve the core from this one, or open that one");
+  expect(refusalText({ pid: 7, state: "/s", url: "http://[::1]:7420" }, "/run/hc.sock"))
+    .toBe("Another Ovis already serves this herdr-core (/run/hc.sock): an Ovis server (pid 7, state folder /s), open at http://[::1]:7420. Close it to serve the core from this one, or open that one");
   expect(refusalText(null, "/run/hc.sock")).toBe("Another Ovis already serves this herdr-core (/run/hc.sock): close it to serve the core from this one, or open that one");
 });
 
@@ -212,26 +212,26 @@ it.skipIf(!posix)("reads the holder's record over the core's socket itself, and 
   const socket = join(dir, "hc.sock");
   expect(await readServer(socket)).toBeNull();
   const core = new FakeHcCore();
-  core.docs.set(SERVER_DOC, { value: { pid: 9, state: "/s", desktop: false, url: null }, version: 1 });
+  core.docs.set(SERVER_DOC, { value: { pid: 9, state: "/s", url: null }, version: 1 });
   const listening = await core.listen(socket);
   cleanups.push(() => listening.close());
-  expect(await readServer(socket)).toEqual({ pid: 9, state: "/s", desktop: false, url: null });
+  expect(await readServer(socket)).toEqual({ pid: 9, state: "/s", url: null });
 });
 
 it("publishes this server's record over one a killed server left, with its URL once it listens, and clears it at the end", async () => {
   const core = new FakeHcCore();
-  core.docs.set(SERVER_DOC, { value: { pid: 1, state: "/old", desktop: false, url: "http://127.0.0.1:1" }, version: 3 });
-  const record = new ServerRecord(line(core), { pid: 2, state: "/s", desktop: false });
+  core.docs.set(SERVER_DOC, { value: { pid: 1, state: "/old", url: "http://127.0.0.1:1" }, version: 3 });
+  const record = new ServerRecord(line(core), { pid: 2, state: "/s" });
   await record.publish(null);
   await record.publish("http://127.0.0.1:7420");
-  expect(parseServer(core.docs.get(SERVER_DOC)?.value)).toEqual({ pid: 2, state: "/s", desktop: false, url: "http://127.0.0.1:7420" });
+  expect(parseServer(core.docs.get(SERVER_DOC)?.value)).toEqual({ pid: 2, state: "/s", url: "http://127.0.0.1:7420" });
   await record.clear();
   expect(core.docs.get(SERVER_DOC)?.value).toBeNull();
 });
 
 it("writes nothing more, and says nothing, once its server began to clear its record (a start refused or stopping)", async () => {
   const core = new FakeHcCore();
-  const record = new ServerRecord(line(core), { pid: 2, state: "/s", desktop: false });
+  const record = new ServerRecord(line(core), { pid: 2, state: "/s" });
   const warned: unknown[] = [];
   const warn = console.warn;
   console.warn = (...args: unknown[]) => { warned.push(args); };
@@ -244,9 +244,9 @@ it("writes nothing more, and says nothing, once its server began to clear its re
 
 it("leaves a later writer's record when it clears its own", async () => {
   const core = new FakeHcCore();
-  const record = new ServerRecord(line(core), { pid: 2, state: "/s", desktop: false });
+  const record = new ServerRecord(line(core), { pid: 2, state: "/s" });
   await record.publish(null);
-  const later = new ServerRecord(line(core), { pid: 3, state: "/t", desktop: false });
+  const later = new ServerRecord(line(core), { pid: 3, state: "/t" });
   await later.publish(null);
   await record.clear();
   expect(parseServer(core.docs.get(SERVER_DOC)?.value)?.pid).toBe(3);

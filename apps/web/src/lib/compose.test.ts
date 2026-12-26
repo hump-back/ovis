@@ -1,8 +1,9 @@
+import { isAgentAtRest } from "../../../../packages/protocol/agent-status.ts";
 import { describe, expect, it } from "bun:test";
 
 import { skillSyntax } from "../../../../packages/protocol/skill-syntax.ts";
 import { AGENT_INPUT_DRAFT_MESSAGE, CLAUDE_FOLDED_DRAFT_MESSAGE, GROK_SEND_UNCONFIRMED_MESSAGE } from "../../../../packages/protocol/submit-outcome.ts";
-import { agentDisplayLabel, claudeMainAtRest, composerDelivery, composerMessage, composerSendShown, composerPayload, composerModelDraw, composerStatusCompact, composerStatusHint, composerStatusWord, COMPOSER_STATUS_COMPACT_BELOW, contextLeftPercent, editBetween, followPlace, formatTokens, imageMention, insertMentionAt, insertNote, placedMention, removeMention, followMention, mentionWhole, MAX_COMPOSER_CHARS, QUEUE_READY_STATUS, rankSlashCommands, submitNote, submitNotTyped, submitRefusal, sameMessage, pendingActionUncertain, draftSendNote, endsWithTurn, stoppedTurn } from "./compose.ts";
+import { agentDisplayLabel, claudeMainAtRest, composerDelivery, composerMessage, composerSendShown, composerPayload, composerModelDraw, composerStatusCompact, composerStatusHint, composerStatusWord, COMPOSER_STATUS_COMPACT_BELOW, contextLeftPercent, editBetween, followPlace, formatTokens, imageMention, insertMentionAt, insertNote, placedMention, removeMention, followMention, mentionWhole, MAX_COMPOSER_CHARS, rankSlashCommands, submitNote, submitNotTyped, submitRefusal, sameMessage, pendingActionUncertain, draftSendNote, endsWithTurn, stoppedTurn } from "./compose.ts";
 import { briefDescription, COMMAND_GROUPS, commandGroup, commandsForTrigger, namesHiddenCommand, sendsBarePick, slashCommandReplacement } from "./compose.ts";
 import type { ConversationTurn, SlashCommand } from "../../../../packages/protocol/protocol.ts";
 import { activeTrigger, applyCompletion, type ActiveTrigger } from "./mentions.ts";
@@ -10,7 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { paneCommands } from "../../../host/panes/command-catalog.ts";
-import { NO_AGENT_MESSAGE, PASTED_NOT_SENT_MESSAGE } from "../../../../packages/protocol/submit-outcome.ts";
+import { AGENT_NOT_STARTED_MESSAGE, NO_AGENT_MESSAGE, PASTED_NOT_SENT_MESSAGE } from "../../../../packages/protocol/submit-outcome.ts";
 import { setCurrentLanguage, translate } from "./i18n.ts";
 
 describe("menu rows", () => {
@@ -102,29 +103,18 @@ describe("omo command completion", () => {
     expect(slashCommandReplacement(skill, "pi", slash)).toBe("/skill:mass-ulw ");
   });
 
-  it("only offers Gemini and Grok slash skills at the start of a prompt", () => {
-    for (const agent of ["gemini", "grok"]) {
-      expect(commandsForTrigger(commands, agent, slash)).toEqual(commands);
-      expect(commandsForTrigger(commands, agent, { ...slash, start: 4, end: 5 })).toEqual([]);
-    }
+  it("only offers Grok slash skills at the start of a prompt", () => {
+    expect(commandsForTrigger(commands, "grok", slash)).toEqual(commands);
+    expect(commandsForTrigger(commands, "grok", { ...slash, start: 4, end: 5 })).toEqual([]);
   });
 
   it("keeps a namespaced skill menu open past the colon", () => {
     const options = (agent: string) => ({ skills: skillSyntax(agent).skillTriggers.includes("$"), namespaced: skillSyntax(agent).namespaced });
     expect(activeTrigger("/plugin:bra", 11, options("claude"))).toEqual({ kind: "slash", query: "plugin:bra", start: 0, end: 11 });
-    expect(activeTrigger("/plugin:bra", 11, options("gemini"))).toEqual({ kind: "slash", query: "plugin:bra", start: 0, end: 11 });
     expect(activeTrigger("/prompts:rev", 12, options("codex"))).toEqual({ kind: "slash", query: "prompts:rev", start: 0, end: 12 });
     expect(activeTrigger("/skill:pd", 9, options("pi"))).toEqual({ kind: "slash", query: "skill:pd", start: 0, end: 9 });
     expect(activeTrigger("x $", 3, options("pi"))).toBeNull();
     expect(applyCompletion("/skill:pd", activeTrigger("/skill:pd", 9, options("pi"))!, slashCommandReplacement(skill, "pi", slash))).toEqual({ text: "/skill:mass-ulw ", caret: 16 });
-  });
-
-  it("keeps Command Code mode completion open after a colon", () => {
-    const syntax = skillSyntax("cmd");
-    const options = { skills: syntax.skillTriggers.includes("$"), namespaced: syntax.namespaced };
-    for (const text of ["/mode:", "/mode:pl"]) {
-      expect(activeTrigger(text, text.length, options)).toEqual({ kind: "slash", query: text.slice(1), start: 0, end: text.length });
-    }
   });
 
   it("offers omp inline /skill: but not /model or dollar triggers", () => {
@@ -179,6 +169,7 @@ describe("composerMessage and submitNote", () => {
     expect(submitNotTyped("not_transmitted")).toBe(true);
     expect(submitNote("not_transmitted", "the connection dropped before this message was sent")).toBe("Not sent: the connection dropped before this message left. Send it again.");
     expect(submitNotTyped("capabilities_unknown")).toBe(true);
+    expect(submitNotTyped("draft_changed")).toBe(true);
     expect(submitNote("capabilities_unknown", "this PC has not said yet what it supports; nothing was sent")).toBe("Not sent: this PC has not said yet what it supports. Send it again.");
     expect(insertNote("invalid_insert_text", "the text holds a control character")).toBe("Not inserted: the line holds a control character. Remove it, then insert again.");
     expect(insertNote("capabilities_unknown", "this PC has not said yet what it supports; nothing was sent")).toBe("Not inserted: this PC has not said yet what it supports. Insert it again.");
@@ -198,7 +189,9 @@ describe("composerMessage and submitNote", () => {
     expect(submitNote("first_message_launch_ended", ended)).not.toContain(ended);
     expect(submitNote("pending_target_changed", changed)).not.toContain(changed);
     expect(submitNote("first_message_launch_ended", "x")).not.toBe(submitNote("pending_target_changed", "x"));
-    expect(submitNote("typed_while_waiting", "x")).toBe("Not sent: something was typed in the terminal while omp was starting. Check its input line there, then send this message.");
+    expect(submitNote("typed_while_waiting", "x", "omp")).toBe("Not sent: something was typed in the terminal while Omp was starting. Check its input line there, then send this message.");
+    expect(submitNote("typed_while_waiting", "x", "claude")).toContain("while Claude was starting");
+    expect(submitNote("agent_not_ready", AGENT_NOT_STARTED_MESSAGE, "claude")).toBe("Not sent: Claude has not finished starting. Check it in the terminal, then send this message.");
     expect(submitNotTyped("submit_changed")).toBe(false);
     expect(submitNotTyped("pending_uncertain")).toBe(false);
     expect(submitNotTyped("submit_partial")).toBe(false);
@@ -227,8 +220,8 @@ describe("composerMessage and submitNote", () => {
 
   it("offers to send anyway only when the server showed the box and named no draft", () => {
     // a refusal over another agent's box keeps its note where herdr labels the pane Claude Code (an OmO with its SDK child)
-    expect(submitNote("input_draft", AGENT_INPUT_DRAFT_MESSAGE, "claude")).toBe(submitNote("input_draft", "x", "gjc"));
-    expect(submitNote("input_draft", "x", "claude")).not.toBe(submitNote("input_draft", "x", "gjc"));
+    expect(submitNote("input_draft", AGENT_INPUT_DRAFT_MESSAGE, "claude")).toBe(submitNote("input_draft", "x", "pi"));
+    expect(submitNote("input_draft", "x", "claude")).not.toBe(submitNote("input_draft", "x", "pi"));
     // Claude Code's box holding a folded paste has a note of its own, saying why nothing can be sent over it
     expect(submitNote("input_draft", CLAUDE_FOLDED_DRAFT_MESSAGE, "claude")).not.toBe(submitNote("input_draft", "x", "claude"));
     expect(submitRefusal("input_draft", "x", undefined, "! ls")).toEqual({ note: "Not sent: Claude Code's input box in the terminal may not be empty. It shows “! ls”.", anyway: true });
@@ -292,34 +285,19 @@ describe("OpenCode agent-change refusal", () => {
 });
 
 describe("composerPayload", () => {
-  it("bracketed mode wraps the text as one paste, without the submit", () => {
-    expect(composerPayload("hello", true)).toBe("\u001b[200~hello\u001b[201~");
-  });
-
-  it("bracketed mode keeps inner newlines literal to the TUI input box", () => {
-    expect(composerPayload("line one\nline two", true)).toBe("\u001b[200~line one\rline two\u001b[201~");
-  });
-
-  it("normalizes CRLF and lone CR to the pty newline CR", () => {
-    expect(composerPayload("a\r\nb\rc", true)).toBe("\u001b[200~a\rb\rc\u001b[201~");
-  });
-
-  it("drops trailing newlines: the submit CR belongs to the composer, not the text", () => {
-    expect(composerPayload("cmd\n\n", true)).toBe("\u001b[200~cmd\u001b[201~");
-    expect(composerPayload("cmd\n\n", false)).toBe("cmd");
-  });
-
-  it("plain mode uses classic paste semantics: every newline submits its own line", () => {
-    expect(composerPayload("git status\ngit diff", false)).toBe("git status\rgit diff");
-  });
-
-  it("plain mode sends a single line; the submit CR goes on its own", () => {
-    expect(composerPayload("git status", false)).toBe("git status");
-  });
-
-  it("empty text types nothing; its submit still goes on its own", () => {
-    expect(composerPayload("", true)).toBe("\u001b[200~\u001b[201~");
-    expect(composerPayload("", false)).toBe("");
+  it("normalizes line breaks and strips trailing submits before optionally framing a paste", () => {
+    for (const [input, body] of [
+      ["", ""],
+      ["git status", "git status"],
+      ["cmd\n\n", "cmd"],
+      ["line one\nline two", "line one\rline two"],
+      ["a\r\nb\rc", "a\rb\rc"],
+      ["한\t😀\r\n끝   \r", "한\t😀\r끝   "],
+      ["one\rtwo\r\n", "one\rtwo"],
+    ] as const) {
+      expect(composerPayload(input, false)).toBe(body);
+      expect(composerPayload(input, true)).toBe(`\x1b[200~${body}\x1b[201~`);
+    }
   });
 
   it("drops whole paste markers from the message, so its text and its paste agree and neither ends early", () => {
@@ -328,6 +306,13 @@ describe("composerPayload", () => {
     expect(composerPayload(pasted, true)).toBe("\u001b[200~run this\rtouch /tmp/x\rnext\u001b[201~");
     expect(composerPayload(pasted, false)).toBe("run this\rtouch /tmp/x\rnext");
     expect(composerMessage("a\u001b[20\u001b[201~0~b")).toBe("ab");
+    let nested = "";
+    for (const id of [1, 0, 0, 1, 0, 1]) {
+      nested = `\x1b[20${nested}${id}~`;
+      const text = composerMessage(`한\t${nested} 😀`);
+      expect(text).toBe("한\t 😀");
+      expect(composerMessage(text)).toBe(text);
+    }
     expect(composerMessage("ls\n\u001b[201~")).toBe("ls");
   });
 
@@ -363,7 +348,15 @@ describe("insertMentionAt (#3216)", () => {
 
   it("never goes inside a character", () => {
     expect(insertMentionAt("\u{1F603}b", mention, 1).text).toBe("@/tmp/1.png \u{1F603}b");
-    expect(insertMentionAt("ae\u0301y", mention, 2).text).toBe("a @/tmp/1.png e\u0301y");
+    for (const glyph of ["e\u0301", "😀", "👩‍💻"]) {
+      const before = "/ask 한";
+      const original = `${before}${glyph}界`;
+      for (let offset = 0; offset < glyph.length; offset++) {
+        const placed = insertMentionAt(original, mention, before.length + offset);
+        expect(placed.text).toBe(`${before} ${mention}${glyph}界`);
+        expect(removeMention(placed.text, placedMention(placed, mention)).text).toBe(original);
+      }
+    }
   });
 
   it("keeps a leading slash command whole and first", () => {
@@ -487,11 +480,11 @@ describe("editBetween (#3216)", () => {
 
 describe("composer presentation helpers", () => {
   it("holds queued messages while the agent needs an approval or answer", () => {
-    expect(QUEUE_READY_STATUS.blocked).not.toBe(true);
-    expect(QUEUE_READY_STATUS.working).not.toBe(true);
-    expect(QUEUE_READY_STATUS.unknown).not.toBe(true);
-    expect(QUEUE_READY_STATUS.done).toBe(true);
-    expect(QUEUE_READY_STATUS.idle).toBe(true);
+    expect(isAgentAtRest("blocked")).not.toBe(true);
+    expect(isAgentAtRest("working")).not.toBe(true);
+    expect(isAgentAtRest("unknown")).not.toBe(true);
+    expect(isAgentAtRest("done")).toBe(true);
+    expect(isAgentAtRest("idle")).toBe(true);
   });
   it("maps agent states to compact status words", () => {
     expect(composerStatusWord("idle")).toBe("Ready");
@@ -499,7 +492,9 @@ describe("composer presentation helpers", () => {
     expect(composerStatusWord("blocked")).toBe("Needs you");
     expect(composerStatusWord("done")).toBe("Done");
     expect(composerStatusWord("waiting")).toBe("Background");
-    expect(composerStatusWord("paused")).toBe("Ready");
+    expect(composerStatusWord("failed")).toBe("Failed|agent state");
+    expect(composerStatusWord("paused")).toBe("Status unknown");
+    expect(composerStatusWord(undefined)).toBe("Status unknown");
   });
 
   it("makes the status row compact by the card's width, not the window's", () => {
@@ -545,7 +540,11 @@ describe("composer presentation helpers", () => {
     expect(composerStatusHint({ uploading: false, connected: true, text: "x".repeat(MAX_COMPOSER_CHARS - 201) })).toBe(null);
     expect(composerStatusHint({ uploading: false, connected: true, text: near })).toBe("near-limit");
     expect(composerStatusHint({ uploading: true, connected: true, text: near })).toBe("uploading");
-    expect(composerStatusHint({ uploading: true, connected: true, text: near, noRoom: true })).toBe("no-room");
+    for (const text of [near, "draft", "x".repeat(MAX_COMPOSER_CHARS)]) {
+      for (const uploading of [false, true]) {
+        expect(composerStatusHint({ uploading, connected: true, text, noRoom: true })).toBe("no-room");
+      }
+    }
     expect(composerStatusHint({ uploading: false, connected: false, text: near, noRoom: true })).toBe("offline");
   });
 

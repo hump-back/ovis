@@ -167,6 +167,9 @@ export const SSE_BUFFER_LIMIT = 1024 * 1024;
 
 const eventStreams = new WeakSet<RequestInit>();
 
+/** `init` as an event stream's request (isEventStream). */
+export function asEventStream(init: RequestInit): RequestInit { eventStreams.add(init); return init; }
+
 /** Whether `init` is an event stream's request: it never counts as a request under way. */
 export function isEventStream(init: RequestInit | undefined): boolean { return init !== undefined && eventStreams.has(init); }
 
@@ -198,9 +201,7 @@ export class RelayEventSource extends EventTarget implements EventSourceLike {
   }
 
   private async read(transport: Transport, url: string): Promise<void> {
-    const init: RequestInit = { signal: this.abort.signal, headers: { accept: "text/event-stream" } };
-    eventStreams.add(init);
-    const response = await transport.fetch(url, init);
+    const response = await transport.fetch(url, asEventStream({ signal: this.abort.signal, headers: { accept: "text/event-stream" } }));
     if (this.readyState === 2) { await response.body?.cancel(); return; }
     if (response.status !== 200 || response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "text/event-stream" || !response.body) {
       await response.body?.cancel();

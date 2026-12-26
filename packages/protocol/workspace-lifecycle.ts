@@ -47,6 +47,8 @@ export interface TabMovedToWorkspace {
 /** POST /api/tab/create: the workspace is required; `label` names the new tab. */
 export interface CreateTabRequest extends CreateWorkspaceRequest {
   workspace_id: string;
+  /** the agent is called as the Collie of the workspace's project: refused while the project has one (409 collie_exists) */
+  collie?: boolean;
 }
 
 /** POST /api/worktree/create: branch is the new checkout's branch (created from base, or HEAD, unless it exists). */
@@ -84,7 +86,7 @@ export interface WorktreeOpened {
   /** create with `agent` only: whether herdr reported it ready in the root pane */
   agent_started?: boolean;
   /** whether the requested first_message was queued or sent */
-  first_message?: { state: string; id?: string; reason?: string };
+  first_message?: WorkspaceCreated["first_message"] | { state: string; id?: string; reason?: string };
   /** The worktree's workspace still exists when its requested agent could not start. */
   error?: { code: string; message: string };
 }

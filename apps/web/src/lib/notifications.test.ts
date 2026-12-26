@@ -1,8 +1,8 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { AgentStatus } from "../../../../packages/protocol/protocol.ts";
 import { paneStorageId } from "../../../../packages/protocol/machines.ts";
 import { alertKindAllowed, parseAlerts } from "../../../../packages/protocol/notify-policy.ts";
-import { alertPcAllowed, alertStatus, alertsAllow, dismissedAlertStatus, dismissPaneNotifications, paneAlertsMuted, shouldNotifyStatus, showPaneEndedNotification, showPaneStatusNotification } from "./notifications.ts";
+import { alertPcAllowed, alertStatus, alertsAllow, closeAlerts, dismissedAlertStatus, dismissPaneNotifications, paneAlertsMuted, shouldNotifyStatus, showPaneEndedNotification, showPaneStatusNotification } from "./notifications.ts";
 
 describe("alertStatus", () => {
   it("takes a pane at rest that waits on its turn's background work for working, and leaves the rest as they are", () => {
@@ -61,8 +61,9 @@ describe("alertsAllow", () => {
 });
 
 describe("alert kinds and PCs", () => {
-  it("wants an error only when asked, and nothing of a PC turned off", () => {
-    expect(alertKindAllowed({ input: true, done: "always" }, "error")).toBe(false);
+  it("wants an error until it is turned off, and nothing of a PC turned off", () => {
+    expect(alertKindAllowed({ input: true, done: "off" }, "error")).toBe(true);
+    expect(alertKindAllowed({ input: true, done: "always", error: false }, "error")).toBe(false);
     expect(alertKindAllowed({ input: false, done: "off", error: true }, "error")).toBe(true);
     expect(alertKindAllowed({ input: true, done: "off" }, "ended")).toBe(false);
     expect(alertPcAllowed({ input: true, done: "long", pcs_off: ["Home PC"] }, "Home PC")).toBe(false);
@@ -201,6 +202,116 @@ describe("tab alerts shown through the worker", () => {
 
     expect(centre.alertIds()).toEqual(["new-input"]);
   });
+
+  for (const kind of ["ended", "input"]) {
+    it(`leaves a new alert (${kind}) that replaced an old one while those that are over are listed`, async () => {
+      const pane = { pane_id: "w1:p1", machine_id: "local" };
+      const tag = "herdr-pane-w1:p1";
+      let first = true;
+      const centre = notificationCentre({ replaceByTag: true, afterList: () => {
+        if (!first) return;
+        first = false;
+        centre.add(tag, { ...pane, alert_id: "new", kind });
+      } });
+      centre.add(tag, { ...pane, alert_id: "old", kind: "input" });
+
+      await closeAlerts((alert) => alert.kind === "input");
+
+      expect(centre.alertIds()).toEqual(["new"]);
+    });
+  }
+
+  describe("in the phone app, which shows the PC's pushes itself", () => {
+    type AppAlert = { id: string; pane_id: string; machine_id: string | null; kind: string | null };
+    let up: AppAlert[];
+    let calls: string[];
+    function phoneApp(methods: string[], afterList?: () => void): void {
+      calls = [];
+      (globalThis as { Capacitor?: unknown }).Capacitor = {
+        isNativePlatform: () => true,
+        PluginHeaders: [{ name: "OvisPush", methods: methods.map((name) => ({ name })) }],
+        nativePromise: async (_plugin: string, method: string, options: { ids?: string[] }) => {
+          calls.push(method);
+          if (method === "listAlerts") { const alerts = [...up]; afterList?.(); return { alerts }; }
+          if (method === "dismiss") up = up.filter(({ id }) => !options.ids!.includes(id));
+          return undefined;
+        },
+      };
+    }
+    beforeEach(() => {
+      up = [
+        { id: "a", pane_id: "w1:p1", machine_id: null, kind: "input" },
+        { id: "b", pane_id: "w1:p1", machine_id: "pc-2", kind: "input" },
+        { id: "c", pane_id: "w1:p2", machine_id: null, kind: "done" },
+        { id: "d", pane_id: "w1:p3", machine_id: null, kind: null },
+      ];
+    });
+    afterEach(() => { delete (globalThis as { Capacitor?: unknown }).Capacitor; });
+    const ids = () => up.map(({ id }) => id);
+
+    it("takes back the pane's answered question and nothing else", async () => {
+      phoneApp(["listAlerts", "dismiss"]);
+      await dismissPaneNotifications("w1:p1", "local", "done");
+      expect(ids()).toEqual(["a", "b", "c", "d"]);
+      expect(calls).toEqual(["listAlerts"]);
+      await dismissPaneNotifications("w1:p1", "local", "blocked");
+      expect(ids()).toEqual(["b", "c", "d"]);
+    });
+
+    it("takes back what is over among all that are up, and leaves one that came meanwhile", async () => {
+      phoneApp(["listAlerts", "dismiss"], () => { up = [...up.slice(1), { id: "new", pane_id: "w1:p1", machine_id: null, kind: "input" }]; });
+      await closeAlerts(({ machineId, paneId }) => machineId === "local" && paneId === "w1:p1");
+      expect(ids()).toEqual(["b", "c", "d", "new"]);
+    });
+
+    it("asks nothing of an app built before it could", async () => {
+      phoneApp(["subscribe"]);
+      await closeAlerts(() => true);
+      await dismissPaneNotifications("w1:p1", "local", "blocked");
+      expect(calls).toEqual([]);
+    });
+  });
+
+  describe("in a browser without the worker, where an old handle closes what its tag shows now", () => {
+    let up: Map<string, string>;
+    function browserWithoutWorker(): void {
+      up = new Map();
+      hiddenTabWithWorker();
+      Object.defineProperty(globalThis, "navigator", { configurable: true, value: { serviceWorker: { getRegistration: async () => undefined } } });
+      class ByTag extends EventTarget {
+        static permission = "granted";
+        readonly data: unknown;
+        private readonly tag: string;
+        constructor(_title: string, options: { tag: string; body: string; data: unknown }) {
+          super();
+          this.data = options.data;
+          this.tag = options.tag;
+          up.set(options.tag, options.body);
+        }
+        close(): void { up.delete(this.tag); }
+      }
+      (globalThis as { Notification?: unknown }).Notification = ByTag;
+    }
+    afterEach(() => closeAlerts(() => true));
+
+    it("closes an alert once: the pane's next one stays", async () => {
+      browserWithoutWorker();
+      await showPaneStatusNotification("w1:p1", "Mac · codex", "blocked");
+      await closeAlerts(({ kind }) => kind === "input");
+      expect(up.size).toBe(0);
+      await showPaneStatusNotification("w1:p1", "Mac · codex", "done");
+      await closeAlerts(({ kind }) => kind === "input");
+      expect([...up.values()]).toEqual(["work finished"]);
+    });
+
+    it("keeps the news that a terminal ended, shown in place of its question", async () => {
+      browserWithoutWorker();
+      await showPaneStatusNotification("w1:p1", "Mac · codex", "blocked");
+      await showPaneEndedNotification("w1:p1", "Mac · codex");
+      await closeAlerts(({ kind }) => kind === "input");
+      expect(up.size).toBe(1);
+    });
+  });
 });
 
 describe("dismissedAlertStatus", () => {
@@ -210,6 +321,9 @@ describe("dismissedAlertStatus", () => {
     expect(dismissedAlertStatus("blocked", "done")).toBe("blocked");
     expect(dismissedAlertStatus("done", "working")).toBe("done");
     expect(dismissedAlertStatus("failed", "working")).toBe("failed");
+    expect(dismissedAlertStatus("failed", "blocked")).toBe("failed");
+    expect(dismissedAlertStatus("failed", "idle")).toBe("failed");
+    expect(dismissedAlertStatus("failed", "failed")).toBeUndefined();
     expect(dismissedAlertStatus("working", "blocked")).toBeUndefined();
     expect(dismissedAlertStatus("working", "done")).toBeUndefined();
     expect(dismissedAlertStatus("blocked", "blocked")).toBeUndefined();

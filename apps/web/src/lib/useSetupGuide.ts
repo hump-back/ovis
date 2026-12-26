@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { fetchDevices, fetchPreferences } from "./api.ts";
+import { guided } from "./newScreens.ts";
+import { leavePageFromSheet } from "./sheetHistory.ts";
 import { onSetupGuideRequest } from "./setupGuide.ts";
 import { autoOpen, otherDevice, GUIDE_STORAGE_KEY, guideStep, readGuide, readSignedIn, REOPENED, saveGuide, FIRST_RUN, type GuideEvent, type GuideState } from "./setupGuideFlow.ts";
 import { SETTINGS_STORAGE_KEY } from "./themeBoot.ts";
-import { setupRowOn, USAGE_ARMED_KEY } from "./firstHints.ts";
+import { tally, usageCounters } from "./usageCounters.ts";
+import { setupRowOn, setupRowState, USAGE_ARMED_KEY } from "./firstHints.ts";
 
 const storage = (): Storage | null => {
   try { return window.localStorage; } catch { return null; }
@@ -58,6 +61,7 @@ export function useSetupGuide({ enabled, workspaces, pairingGate, watching, show
     decided.current = true;
     setSettled(true);
     if (autoOpen({ workspaces, savedSettings, sharedRevision, pairingGate, watching })) { openedHere.current = true; setGuide(FIRST_RUN); }
+    else guided();
   }, [enabled, workspaces, sharedRevision, pairingGate, watching, savedSettings]);
 
   useEffect(() => {
@@ -71,6 +75,7 @@ export function useSetupGuide({ enabled, workspaces, pairingGate, watching, show
       const store = storage();
       if (store !== null && lastWrite.current !== null && store.getItem(GUIDE_STORAGE_KEY) === lastWrite.current) return;
       decided.current = true; setSettled(true); openedHere.current = false; setGuide(null); setPaused(false);
+      guided(undefined, leavePageFromSheet);
     };
     window.addEventListener("storage", onStorage);
     const stop = onSetupGuideRequest(reopen);
@@ -96,7 +101,7 @@ export function useSetupGuide({ enabled, workspaces, pairingGate, watching, show
   const dispatch = useCallback((event: GuideEvent) => setGuide((current) => current === null ? null : guideStep(current, event)), []);
   const guideRef = useRef(guide);
   guideRef.current = guide;
-  const close = useCallback(() => {
+  const shut = useCallback(() => {
     openRef.current = false;
     const begun = guideRef.current?.step === "setup";
     tickets.current += 1;
@@ -105,14 +110,19 @@ export function useSetupGuide({ enabled, workspaces, pairingGate, watching, show
     const store = storage();
     if (store !== null) { saveGuide(store, null); if (begun) setupRowOn(store); }
   }, []);
+  /** A phone's sheet steps back in the history as it closes, and that comes first. */
+  const leave = useCallback((pane?: string | null) => guided(pane, leavePageFromSheet), []);
+  const close = useCallback(() => { shut(); leave(); }, [shut]);
   const resume = useCallback(() => { pausedRef.current = false; setPaused(false); }, []);
   // turned into a watching device (its pairing changed): an open guide goes, without closing it for this browser
-  useEffect(() => { if (watching) { setGuide(null); setPaused(false); } }, [watching]);
-  const finish = useCallback((select: () => void) => {
+  useEffect(() => { if (watching) { if (guideRef.current !== null) guided(undefined, leavePageFromSheet); setGuide(null); setPaused(false); } }, [watching]);
+  const finish = useCallback((select: () => void, pane?: string) => {
     const aside = pausedRef.current;
-    close();
+    tally(() => usageCounters.count("setup_guide_done"));
+    shut();
     if (!aside) select();
-  }, [close]);
+    leave(aside ? null : pane);
+  }, [shut]);
   const ticket = useCallback(() => {
     const mine = ++tickets.current;
     return () => tickets.current === mine && openRef.current;
@@ -141,6 +151,15 @@ export function useSignedInUsage(ready: readonly string[], read: (refresh: boole
   ), [readyKey, enabled]); // eslint-disable-line react-hooks/exhaustive-deps
   return signedIn;
 }
+
+const setupRowShown = (): boolean => { const store = storage(); return store !== null && setupRowState(store) === "on"; };
+const onStorage = (changed: () => void): (() => void) => {
+  window.addEventListener("storage", changed);
+  return () => window.removeEventListener("storage", changed);
+};
+
+/** Whether this browser still shows the setup reminder: read as each render draws it, and again when another tab hides it. */
+export const useSetupRowShown = (): boolean => useSyncExternalStore(onStorage, setupRowShown, () => false);
 
 /**
  * A device paired here other than this browser (otherDevice), read from the server while `enabled`, and again when

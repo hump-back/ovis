@@ -1,82 +1,61 @@
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, rmSync } from "node:fs";
+import { readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DELEGATION_ENDED, type Delegation } from "../../../packages/protocol/delegation.ts";
-import { taskNeedsAttention, type BackgroundTaskStart, type NativeTask, type TaskAssignRequest, type TaskReport, type TaskStart, type WorkerArtifact } from "../../../packages/protocol/native-task.ts";
-import type { FapTaskRef, FapTaskUpdate } from "../services/fap/task-worker.ts";
+import { TASK_REPORT_REFUSALS, taskNeedsAttention, type NativeTask, type TaskAssignRequest, type TaskReport, type TaskStart, type WorkerArtifact } from "../../../packages/protocol/native-task.ts";
 import { readJsonOrUndefined } from "../platform/fs-json.ts";
 import { writePrivateState } from "../platform/private-state.ts";
 import { delegatedText } from "./delegation-send.ts";
+import type { DelegationEnding } from "./delegations.ts";
+import { isRecipient, placeOf, recipientOf, type Recipient, type SeenWorker } from "./task-worker.ts";
 
 const RETENTION = 24 * 60 * 60_000;
 const MAX_RECORDS = 256;
 const MAX_WAITERS = 64;
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
-interface RecordEntry {
+/** Why a sent task ended with no report. None of them is a result: the caller reads the worker's conversation. */
+const UNREPORTED: Record<DelegationEnding, string> = {
+  finished: "task_report_missing", lost: "task_turn_unknown", undelivered: "task_delivery_unknown", gone: "task_worker_gone",
+};
+
+interface RecordEntry extends Recipient {
   task: NativeTask;
   readonly key: string;
   readonly request: string;
-  /** The recipient, never an input grant. Keep the actual selection out of persistent storage. */
-  targetHash?: string;
+  /** Where the worker's pane is, when that is not the task's own workspace. */
+  workerWorkspaceId?: string;
 }
 
 export class NativeTaskError extends Error {
   constructor(readonly code: string, message: string, readonly status = 409) { super(message); }
 }
 
+const REPORTABLE: ReadonlySet<NativeTask["state"]> = new Set(["accepted", "working", "done", "unknown"]);
 const live = (task: NativeTask) => task.state !== "needs_terminal" && (task.state === "opening" || !DELEGATION_ENDED.has(task.state));
-const background = (row: RecordEntry) => row.task.backend === "fap";
-// The first host with background launches only checks the original journal. Reserve the
-// key there too, with an impossible request digest, so a downgrade refuses a duplicate.
-// No task ID, pane, host, prompt, turn or result travels in that compatibility record.
-const RESERVED = "background-key-v1";
-function reservation(row: RecordEntry): RecordEntry {
-  return {
-    key: row.key, request: RESERVED,
-    task: { id: digest(row.key), agent: "", from: "", backend: "fap", state: "unknown",
-      createdAt: 0, updatedAt: live(row.task) || unresolved(row.task) ? Number.MAX_SAFE_INTEGER : row.task.updatedAt,
-      reason: "task_unavailable" },
-  };
-}
-const unresolved = (task: NativeTask) => task.backend === "fap" && task.state === "unknown"
-  && !task.report && !!task.hostId && !!task.threadId && !!task.turnId;
-
-function readTasks(path: string | undefined): RecordEntry[] {
-  const stored = path ? readJsonOrUndefined(path) : undefined;
-  if (stored === undefined) return [];
-  if (!Array.isArray(stored) || !stored.every(row =>
-    row && typeof row.key === "string" && typeof row.request === "string" && typeof row.task?.id === "string"
-      && Number.isSafeInteger(row.task.updatedAt) && (row.task.backend === undefined || row.task.backend === "fap"))) {
-    throw new Error("Unreadable task journal");
-  }
-  return stored;
-}
 
 /**
  * Keep the launch key before opening a tab. A previous process's unfinished writes are unknown,
  * never replayed. No prompt, transcript, CLI argument, device grant or environment is journaled.
  */
 export class NativeTasks {
+  // Preserve reservations written by older releases without exposing incompatible
+  // records as native tasks or reusing their keys for a new launch.
+  private readonly reserved: RecordEntry[] = [];
   private records: RecordEntry[] | undefined;
   private readonly waiters = new Set<() => void>();
-  private readers = 0;
-  private readonly interrupting = new Set<string>();
   private readonly file: string | undefined;
-  private readonly backgroundFile: string | undefined;
-  private readonly dirty = new Set<"native" | "fap">();
-  private splitOnSave = false;
-  private heldBackground: RecordEntry[] | undefined;
   private readonly temporary = new Map<string, readonly WorkerArtifact[]>();
-  /** An Agy that creates its conversation on the first send can prove that turn only on this host run. */
-  private readonly agyRequests = new WeakMap<RecordEntry, string>();
+  /** The tasks that opened a tab of their own. Each keeps that tab until it is sent. */
+  private readonly holding = new WeakSet<RecordEntry>();
   private stopped = false;
   private pending = false;
+  /** a task got its report */
+  onReport: ((task: NativeTask) => void) | undefined;
+  /** a tab was opened for a task of the agent in the pane `from` */
+  onOpened: ((paneId: string, from: string) => void) | undefined;
   constructor(stateDir?: string, private readonly now = Date.now) {
-    if (stateDir) {
-      this.file = join(stateDir, "native-tasks-v1.json");
-      this.backgroundFile = join(stateDir, "background-tasks-v1.json");
-    }
+    if (stateDir) this.file = join(stateDir, "native-tasks-v1.json");
   }
 
   stop(): void {
@@ -119,68 +98,32 @@ export class NativeTasks {
 
   private load(): RecordEntry[] {
     if (!this.records) {
-      const previous = readTasks(this.file);
-      const prior = previous.filter(background);
-      let separate: RecordEntry[] = [];
-      try {
-        if (prior.some(row => row.request === RESERVED) && this.backgroundFile && !existsSync(this.backgroundFile)) {
-          throw new Error("Missing background journal");
-        }
-        separate = readTasks(this.backgroundFile);
-        if (!separate.every(background)) throw new Error("Unexpected background task format");
-      } catch {
-        // Preserve every legacy reservation. Unrelated native work remains available.
-        this.heldBackground = prior;
-        separate = [];
-        console.warn("Background task journal unavailable. Restore it before starting background workers.");
+      const stored = this.file ? readJsonOrUndefined(this.file) : undefined;
+      if (stored !== undefined && (!Array.isArray(stored) || !stored.every(row =>
+        row && typeof row.key === "string" && typeof row.request === "string" && typeof row.task?.id === "string"
+          && Number.isSafeInteger(row.task.updatedAt)))) throw new Error("Unreadable native task journal");
+      const rows: RecordEntry[] = [];
+      for (const row of stored ?? []) {
+        if ("backend" in row.task || "surface" in row.task) this.reserved.push(row);
+        else rows.push(row);
       }
-      // An early development build used one file. Read both without rewriting on a read.
-      // A loss between the two saves leaves the new file as the authority for a duplicated ID.
-      this.splitOnSave = !this.heldBackground && prior.some(row => row.request !== RESERVED);
-      const moved = new Set(separate.map(row => row.task.id));
-      const rows = [...previous.filter(row => !background(row) ||
-        (!this.heldBackground && row.request !== RESERVED && !moved.has(row.task.id))), ...separate]
-        .sort((a, b) => a.task.createdAt - b.task.createdAt);
       for (const row of rows) {
         if (live(row.task)) row.task = { ...row.task, state: "unknown", waiting: false, reason: "host_restarted" };
       }
-      this.sweepArtifacts(rows);
+      this.sweepArtifacts([...rows, ...this.reserved]);
       this.records = rows;
     }
     const cutoff = this.now() - RETENTION;
     this.records = this.records.filter(({ task }) => {
-      if (live(task) || unresolved(task) || task.updatedAt > cutoff) return true;
-      if (task.backend !== "fap") this.discardArtifacts(task.id);
-      this.dirty.add(task.backend ?? "native");
+      if (live(task) || task.updatedAt > cutoff) return true;
+      this.discardArtifacts(task.id);
       return false;
     });
     return this.records;
   }
 
-  private writeJournal(backend: "native" | "fap"): void {
-    if (!this.file || !this.backgroundFile || !this.records) return;
-    const workers = this.records.filter(background);
-    if (backend === "fap") {
-      if (this.heldBackground) throw new NativeTaskError("task_unavailable", "Check the background task journal.", 503);
-      writePrivateState(this.backgroundFile, workers);
-    } else {
-      const guards = this.heldBackground ?? workers.map(reservation);
-      writePrivateState(this.file, [...this.records.filter(row => !background(row)), ...guards]);
-    }
-    this.dirty.delete(backend);
-  }
-
-  /** Migrate old rows before changing either journal. A failed split cannot reserve a new key. */
-  private split(): void {
-    if (!this.splitOnSave) return;
-    this.writeJournal("fap");
-    this.writeJournal("native");
-    this.splitOnSave = false;
-  }
-
   private save(): void {
-    this.split();
-    for (const backend of this.dirty) this.writeJournal(backend);
+    if (this.file && this.records) writePrivateState(this.file, [...this.records, ...this.reserved]);
   }
 
   private changed(): void {
@@ -201,7 +144,6 @@ export class NativeTasks {
 
   private row(id: string): RecordEntry {
     const row = this.load().find(entry => entry.task.id === id);
-    if (!row && this.heldBackground) throw new NativeTaskError("task_unavailable", "Check the background task journal.", 503);
     if (!row) throw new NativeTaskError("task_missing", "This PC has no record of the task.", 404);
     return row;
   }
@@ -209,9 +151,7 @@ export class NativeTasks {
   get(id: string): NativeTask { return this.row(id).task; }
 
   async wait(id: string, signal: AbortSignal): Promise<NativeTask> {
-    while (!this.stopped && !signal.aborted) {
-      const task = this.get(id);
-      if (taskNeedsAttention(task) || (task.backend === "fap" && task.threadId)) return task;
+    while (!this.stopped && !signal.aborted && !taskNeedsAttention(this.get(id))) {
       if (this.waiters.size >= MAX_WAITERS) throw new NativeTaskError("task_busy", "Too many task readers.", 429);
       await new Promise<void>(resolve => {
         const wake = () => { this.waiters.delete(wake); signal.removeEventListener("abort", wake); resolve(); };
@@ -222,155 +162,118 @@ export class NativeTasks {
     return this.get(id);
   }
 
-  start(owner: string, input: TaskStart | TaskAssignRequest | BackgroundTaskStart, run: (id: string) => Promise<void>): NativeTask {
+  start(owner: string, input: TaskStart | TaskAssignRequest, run: (id: string) => Promise<void>): NativeTask {
     const rows = this.load();
     const key = digest([owner, input.key]);
-    if (this.heldBackground && (input.backend === "fap" || this.heldBackground.some(row => row.key === key))) {
-      throw new NativeTaskError("task_unavailable", "Restore the background task journal before using this key.", 503);
-    }
     // Keep the original start digest valid across upgrades. Only a digest of the caller's selection is saved.
     const identity = "target" in input
       ? ["assign", input.from, input.agent, input.prompt, input.to, input.target]
-      : input.backend === "fap"
-        ? ["background", input.from, input.agent, input.prompt, input.label, input.surface, input.permission, input.model]
-        : [input.from, input.agent, input.prompt, input.label];
-    if (input.backend === "fap" && input.expected) {
-      const { hostId, workspaceId, terminalId, cwd } = input.expected;
-      identity.push(hostId, workspaceId, terminalId, cwd);
-    }
+      : [input.from, input.agent, input.prompt, input.label];
     const request = digest(input.parentId ? [...identity, input.parentId] : identity);
+    if (this.reserved.some(row => row.key === key)) {
+      throw new NativeTaskError("task_key_reused", "Use a new key for a different native task.");
+    }
     const old = rows.find(row => row.key === key);
     if (old) {
       if (old.request !== request) throw new NativeTaskError("task_key_reused", "Use a new key for a different native task.");
       return old.task;
     }
-    if (rows.filter(row => background(row) === (input.backend === "fap")).length >= MAX_RECORDS) {
-      throw new NativeTaskError("task_limit", input.backend === "fap"
-        ? "This PC's background task journal is full. Check outstanding turns before starting another worker."
-        : "This PC's native task journal is full.", 429);
-    }
-    this.split();
-    // A compatibility marker with a missing private file must never be mistaken for an empty journal.
-    if (input.backend === "fap" && this.backgroundFile && !existsSync(this.backgroundFile)) this.writeJournal("fap");
+    if (rows.length >= MAX_RECORDS) throw new NativeTaskError("task_limit", "This PC's native task journal is full.", 429);
     const time = this.now();
     const task: NativeTask = { id: crypto.randomUUID(), agent: input.agent, from: input.from, ...("to" in input && { to: input.to }),
-      ...(input.backend === "fap" && { backend: "fap", surface: input.surface, permission: input.permission }),
       state: "opening", createdAt: time, updatedAt: time };
-    rows.push({ task, key, request });
-    try {
-      // Publish the non-dispatching compatibility guard first. Only the final save admits this
-      // launch. On restart a readable private journal stays authoritative over any orphan guard.
-      this.writeJournal("native");
-      if (input.backend === "fap") this.writeJournal("fap");
-    } catch (error) { rows.pop(); throw error; }
+    const row: RecordEntry = { task, key, request };
+    rows.push(row);
+    try { this.save(); } catch (error) { rows.pop(); throw error; }
     void run(task.id).catch(error => {
       this.opening(task.id, { state: "unknown", reason: error instanceof NativeTaskError ? error.code : "launch_unconfirmed" });
     });
-    return task;
+    // `run` can refuse before its first wait: the caller hears that at once
+    return row.task;
   }
 
-  private update(row: RecordEntry, patch: Partial<NativeTask>): NativeTask {
-    row.task = { ...row.task, ...patch, updatedAt: Math.max(this.now(), row.task.updatedAt + 1) };
-    this.dirty.add(row.task.backend ?? "native");
+  /** A reason belongs to the state it came with: each change names its own, or has none. */
+  private update(row: RecordEntry, patch: Partial<Omit<NativeTask, "reason">>, reason?: string): NativeTask {
+    const { reason: _before, ...task } = row.task;
+    row.task = { ...task, ...patch, ...(reason && { reason }), updatedAt: Math.max(this.now(), row.task.updatedAt + 1) };
     this.changed();
     return row.task;
   }
 
   isOpening(id: string): boolean { return !this.stopped && this.get(id).state === "opening"; }
 
-  /** Parent links only point backwards to an existing task in this workspace. */
-  workspace(id: string, workspaceId: string, parentId: string | undefined): boolean {
+  /** Parent links only point backwards, to a task this pane started or works on, in the workspace that pane had in it. */
+  workspace(id: string, workspaceId: string, parentId: string | undefined, workerWorkspaceId = workspaceId): boolean {
     const row = this.row(id);
     if (!this.isOpening(id)) return false;
     if (parentId) {
-      const parent = this.load().find(entry => entry.task.id === parentId)?.task;
-      if (parent?.workspaceId !== workspaceId || (parent.from !== row.task.from && parent.to !== row.task.from)) {
+      const parent = this.load().find(entry => entry.task.id === parentId);
+      const { from } = row.task;
+      const home = parent?.task.from === from ? parent.task.workspaceId
+        : parent?.task.to === from ? parent.workerWorkspaceId ?? parent.task.workspaceId : undefined;
+      if (home !== workspaceId) {
         this.opening(id, { state: "failed", reason: "task_parent_unconfirmed" });
         return false;
       }
     }
+    if (workerWorkspaceId !== workspaceId) row.workerWorkspaceId = workerWorkspaceId;
     this.update(row, { workspaceId, ...(parentId && { parentId }) });
     return true;
   }
 
-  /** Never treat a dispatched create with no receipt as cancelled or retry it on reconnect. */
-  backgroundStarted(id: string, ref: FapTaskRef | null, reason?: string, uncertain = false): void {
-    const row = this.row(id);
-    if (this.stopped || row.task.backend !== "fap" || !["opening", "sent"].includes(row.task.state)) return;
-    this.update(row, ref ? { hostId: ref.hostId, threadId: ref.threadId, turnId: ref.turnId, state: "accepted" }
-      : { state: uncertain ? "unknown" : "failed", reason: reason ?? "launch_unconfirmed" });
-    this.writeJournal("fap");
-  }
-
-  /** Limit long reads separately so a full set of waiting clients cannot prevent an interrupt. */
-  admitBackground(id: string, cancel: boolean): () => void {
-    if (this.stopped) throw new NativeTaskError("task_unavailable", "The task service is stopping.", 503);
-    if (cancel) {
-      if (this.interrupting.has(id)) throw new NativeTaskError("task_busy", "An interrupt is already in progress.");
-      this.interrupting.add(id);
-      return () => { this.interrupting.delete(id); };
-    }
-    if (this.readers >= MAX_WAITERS) throw new NativeTaskError("task_busy", "Too many task readers.", 429);
-    this.readers++;
-    return () => { this.readers--; };
-  }
-
-  /** A final result for the same turn can supersede a racing progress read, never the reverse. */
-  backgroundUpdate(before: NativeTask, change: FapTaskUpdate): NativeTask {
-    const row = this.row(before.id);
-    const current = row.task;
-    if (this.stopped || current.backend !== "fap" || current.report || (!live(current) && current.state !== "unknown")) return current;
-    if (current !== before && (!["done", "failed", "cancelled"].includes(change.state)
-      || !current.hostId || !current.threadId || !current.turnId || current.hostId !== before.hostId
-      || current.threadId !== before.threadId || current.turnId !== before.turnId)) return current;
-    if (current.state === change.state && current.reason === change.reason && !!current.waiting === change.waiting && !change.report) return current;
-    const { reason: _previous, ...kept } = row.task;
-    row.task = kept;
-    const next = this.update(row, change);
-    if (!live(next)) this.writeJournal("fap");
-    return next;
-  }
-
-  /** Stop tracking an unconfirmed turn without interrupting, closing or claiming it ended. */
-  releaseBackground(id: string): NativeTask {
-    const row = this.row(id);
-    if (row.task.backend !== "fap") throw new NativeTaskError("task_access", "This task is native.", 403);
-    if (row.task.state === "released") return row.task;
-    if (!unresolved(row.task) || this.interrupting.has(id)) {
-      throw new NativeTaskError("task_unconfirmed", "Only an unresolved background turn can be released.");
-    }
-    this.split();
-    const before = row.task;
-    const result = this.update(row, { state: "released", reason: "tracking_released", waiting: false });
-    try { this.writeJournal("fap"); } catch (error) { row.task = before; throw error; }
-    return result;
-  }
-
-  opening(id: string, patch: Partial<Pick<NativeTask, "state" | "to" | "reason">>): boolean {
+  /** Moves a task not sent yet. What it waited for is over unless the patch names it again. */
+  opening(id: string, patch: Partial<Pick<NativeTask, "state" | "to" | "waiting" | "reason">>): boolean {
     const row = this.row(id);
     if (this.stopped || row.task.state !== "opening") return false;
-    this.update(row, patch);
+    if (patch.to) {
+      this.holding.add(row);
+      this.onOpened?.(patch.to, row.task.from);
+    }
+    this.update(row, { waiting: false, ...patch }, patch.reason);
     return true;
   }
 
-  attach(id: string, binding: string, delegation: Delegation, message: string): void {
+  /** Whether the pane is the new tab of a task that is not sent yet: that task goes to it first. */
+  awaits(paneId: string): boolean {
+    return this.load().some(row => row.task.to === paneId && row.task.state === "opening" && this.holding.has(row));
+  }
+
+  attach(id: string, worker: SeenWorker, delegation: Delegation, message: string): void {
     const row = this.row(id);
-    row.targetHash = digest(binding);
-    if (row.task.agent === "agy") this.agyRequests.set(row, digest(delegatedText(message)));
-    this.update(row, { delegationId: delegation.id, state: delegation.state });
+    Object.assign(row, recipientOf(worker, digest, delegatedText(message)));
+    this.update(row, { delegationId: delegation.id, state: delegation.state, waiting: false });
     this.observe([delegation]);
   }
 
-  observe(changes: readonly Delegation[]): void {
+  /** `ending`: how a delegation that is over ended (DelegationBook.ending). */
+  observe(changes: readonly Delegation[], ending?: (id: string) => DelegationEnding | undefined): void {
     if (!this.records?.length) return;
     for (const row of this.records) {
       const task = row.task;
       if (!task.delegationId) continue;
       const d = changes.find(item => item.id === task.delegationId);
-      if (!d || (d.state === task.state && d.from === task.from && d.to === task.to && !!d.waiting === !!task.waiting
-        && d.turn_id === task.turnId && d.refused?.code === task.reason)) continue;
+      if (!d) continue;
+      const over = task.report ? undefined : ending?.(d.id);
+      const reason = d.refused?.code ?? (over && UNREPORTED[over]);
+      if ((d.state === task.state && d.from === task.from && d.to === task.to && !!d.waiting === !!task.waiting
+        && d.turn_id === task.turnId && reason === task.reason)) continue;
       this.update(row, { from: d.from, to: d.to, state: d.state, waiting: !!d.waiting,
-        ...(d.turn_id && { turnId: d.turn_id }), ...(d.refused && { reason: d.refused.code }) });
+        ...(d.turn_id && { turnId: d.turn_id }) }, reason);
+    }
+  }
+
+  /** The tasks that wait for a report with no delegation in this run of Ovis: nothing tells when the pane of one moves. */
+  adrift(followed: (delegationId: string) => boolean, id?: string): string[] {
+    return this.load().flatMap(({ task, placeHash }) => (id === undefined || task.id === id) && placeHash !== undefined && !task.report
+      && REPORTABLE.has(task.state) && !(task.delegationId && followed(task.delegationId)) ? [task.id] : []);
+  }
+
+  /** Finds the panes of these tasks' workers by their terminals. One that was given a worker's old ID since is not its. */
+  locate(ids: readonly string[], lifetime: string, panes: readonly { readonly pane_id: string; readonly terminal_id?: string | null }[]): void {
+    const at = new Map(panes.map(({ pane_id, terminal_id }) => [terminal_id ? digest(placeOf(lifetime, terminal_id)) : undefined, pane_id]));
+    for (const row of this.load()) {
+      const to = ids.includes(row.task.id) && row.placeHash ? at.get(row.placeHash) : undefined;
+      if (to && to !== row.task.to) this.update(row, { to }, row.task.reason);
     }
   }
 
@@ -386,38 +289,41 @@ export class NativeTasks {
     throw new NativeTaskError("artifact_missing", "The worker did not publish this artifact or it is unavailable.", 404);
   }
 
-  needsFirstRequest(id: string, binding: string): boolean {
+  /** Whether only the first request of the conversation `worker` shows can tell that it got the task. */
+  needsFirstRequest(id: string, worker: SeenWorker): boolean {
     const row = this.row(id);
-    return this.agyRequests.has(row) && row.targetHash !== digest(binding);
+    return row.openingHash !== undefined && !isRecipient(row, worker, digest);
   }
 
-  report(id: string, by: string, binding: string, report: TaskReport, uploads: readonly WorkerArtifact[] = [],
-    first?: { request: string; bindings: (string | null)[] } | null): NativeTask {
+  /** `by`: the pane `worker` was seen in. It can have another ID than the task names: a move gives it one on Herdr. */
+  report(id: string, by: string, worker: SeenWorker, report: TaskReport, uploads: readonly WorkerArtifact[] = [], first: string | null = null): NativeTask {
     const row = this.row(id);
     const task = row.task;
-    const matches = row.targetHash === digest(binding) || (first && this.agyRequests.get(row) === digest(first.request)
-      && first.bindings.some(original => original && digest(original) === row.targetHash));
-    if (task.to !== by || !matches || !["accepted", "working", "done", "unknown"].includes(task.state)) {
-      throw new NativeTaskError("task_target_changed", "Only the originally selected conversation can report this task.");
+    if (!isRecipient(row, worker, digest, first)) {
+      if (by !== task.to && row.placeHash !== digest(worker.place)) throw new NativeTaskError("task_access", TASK_REPORT_REFUSALS.pane, 403);
+      throw new NativeTaskError("task_target_changed", TASK_REPORT_REFUSALS.conversation);
     }
+    if (!REPORTABLE.has(task.state)) throw new NativeTaskError("task_target_changed", TASK_REPORT_REFUSALS.closed);
     if (task.report) {
       if (digest(task.report) !== digest(report)) throw new NativeTaskError("task_reported", "The task already has a report.");
-      return task;
+      return by === task.to ? task : this.update(row, { to: by }, task.reason);
     }
     if (uploads.length) {
       if (this.file) writePrivateState(this.artifactPath(id), uploads);
       else this.temporary.set(id, uploads);
     }
-    const original = row.targetHash;
-    row.targetHash = digest(binding);
-    const updated = this.update(row, { report });
-    try { this.split(); this.writeJournal("native"); } catch (error) {
-      row.task = task;
-      if (original) row.targetHash = original;
+    const before = { ...row };
+    // as its conversation is named now, also for an older Ovis: an Agy had none when it was sent the task
+    if (worker.conversation !== null) delete row.openingHash;
+    Object.assign(row, recipientOf(worker, digest));
+    const answered = Object.values(UNREPORTED).some(reason => reason === task.reason);
+    const updated = this.update(row, { report, to: by }, answered ? undefined : task.reason);
+    try { this.save(); } catch (error) {
+      Object.assign(row, before);
       if (uploads.length) this.discardArtifacts(id);
       throw error;
     }
-    this.agyRequests.delete(row);
+    this.onReport?.(updated);
     return updated;
   }
 }

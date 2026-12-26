@@ -1,4 +1,5 @@
 /** Where a Codex keeps its store (CODEX_HOME), and the store's database opened read-only. */
+import { remember } from "../../platform/remember.ts";
 import { constants as sqliteConstants, Database } from "bun:sqlite";
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -6,8 +7,9 @@ import { homedir } from "node:os";
 import nodePath, { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { linuxChildren } from "../../platform/foreground-job.ts";
+import { argvWords } from "../../platform/linux-process.ts";
 import { processStartIdentity } from "../../platform/process-start.ts";
-import { windowsFileUsers } from "../../platform/windows-restart-manager.ts";
+import { windowsFileUsersAsync } from "../../platform/windows-restart-manager.ts";
 import { envEntry, psEnvironmentLine, readLinuxEnviron } from "../../platform/process-env.ts";
 import { codexAppServerSocket, codexConversationMode } from "../../herdr-core/codex-executable.ts";
 import { record, string } from "./codex-transcript-parser.ts";
@@ -84,9 +86,7 @@ export async function processCodexHome(pid: number, argv: readonly string[] = []
   const known = born === null ? undefined : processHomes.get(key);
   if (known && Date.now() - known.at < PROCESS_HOME_TTL_MS) return known.home ?? openProcessCodexHome(pid);
   const home = await readProcessCodexHome(pid);
-  processHomes.delete(key);
-  processHomes.set(key, { home, at: Date.now() });
-  if (processHomes.size > 256) processHomes.delete(processHomes.keys().next().value!);
+  remember(processHomes, key, { home, at: Date.now() }, 256);
   return home ?? openProcessCodexHome(pid);
 }
 
@@ -113,26 +113,30 @@ async function lockedStore(pid: number, fallback: string): Promise<ProcessStore 
   try {
     const homes = new Set([fallback]);
     for (const child of await linuxChildren(pid)) {
-      const argv = readFileSync(`/proc/${child}/cmdline`, "utf8").split("\0");
+      const argv = argvWords(readFileSync(`/proc/${child}/cmdline`, "utf8"));
       if (codexAppServerSocket(argv) === null) continue;
       const home = await certainProcessCodexHome(child, argv);
       if (home !== null) homes.add(home);
     }
-    const locks = new Set<string>();
-    for (const line of readFileSync("/proc/locks", "utf8").split("\n")) {
-      const held = /^\d+:\s+POSIX\s+\S+\s+(?:READ|WRITE)\s+(\d+)\s+([0-9a-f]+):([0-9a-f]+):(\d+)\s/.exec(line);
-      if (held && Number(held[1]) === pid) locks.add(`${BigInt(`0x${held[2]}`)}:${BigInt(`0x${held[3]}`)}:${held[4]}`);
-    }
-    for (const lock of locks) {
-      const known = recentStores.get(lock);
-      if (known) homes.add(known);
-    }
+    // one read of /proc/locks may leave a held lock out (codex-held-threads.ts): a process no read has shown on a store
+    // is looked for in two more before its store counts as unknown
     const matches = new Map<string, { home: string; lock: string }>();
-    for (const home of homes) {
-      const file = statSync(join(home, "state_5.sqlite"), { bigint: true, throwIfNoEntry: false });
-      if (!file) continue;
-      const lock = linuxLockKey(file);
-      if (locks.has(lock)) matches.set(realpathSync(home), { home, lock });
+    for (let read = 0; read < 3 && matches.size === 0; read++) {
+      const locks = new Set<string>();
+      for (const line of readFileSync("/proc/locks", "utf8").split("\n")) {
+        const held = /^\d+:\s+POSIX\s+\S+\s+(?:READ|WRITE)\s+(\d+)\s+([0-9a-f]+):([0-9a-f]+):(\d+)\s/.exec(line);
+        if (held && Number(held[1]) === pid) locks.add(`${BigInt(`0x${held[2]}`)}:${BigInt(`0x${held[3]}`)}:${held[4]}`);
+      }
+      for (const lock of locks) {
+        const known = recentStores.get(lock);
+        if (known) homes.add(known);
+      }
+      for (const home of homes) {
+        const file = statSync(join(home, "state_5.sqlite"), { bigint: true, throwIfNoEntry: false });
+        if (!file) continue;
+        const lock = linuxLockKey(file);
+        if (locks.has(lock)) matches.set(realpathSync(home), { home, lock });
+      }
     }
     if (matches.size !== 1 || processStartIdentity(pid) !== born) return null;
     const { home, lock } = matches.values().next().value!;
@@ -148,13 +152,14 @@ const windowsHomes = new Set<string>();
  * `home` when this process runs on it, on Windows, where no other process's environment can be read: it holds that
  * home's database or, as a client of the shared daemon, its own lock in `tmp/arg0-windows`. A process never changes its home.
  */
-export function windowsCodexHome(pid: number, birth: number, home: string): string | null {
+export async function windowsCodexHome(pid: number, birth: number, home: string): Promise<string | null> {
   const key = `${pid}:${birth}:${home}`;
   if (windowsHomes.has(key)) return home;
   const launches = join(home, "tmp", "arg0-windows");
   let locks: string[] = [];
   try { locks = readdirSync(launches).map((name) => join(launches, name, ".lock")).filter((path) => existsSync(path)); } catch {}
-  if (!windowsFileUsers([join(home, "state_5.sqlite"), ...locks])?.some((user) => user.pid === pid && windowsHolderBirth(user.started) === birth)) return null;
+  const users = await windowsFileUsersAsync([join(home, "state_5.sqlite"), ...locks]);
+  if (!users?.some((user) => user.pid === pid && windowsHolderBirth(user.started) === birth)) return null;
   windowsHomes.add(key);
   if (windowsHomes.size > 64) windowsHomes.delete(windowsHomes.values().next().value!);
   return home;

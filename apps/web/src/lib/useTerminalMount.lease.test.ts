@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { act } from "react";
-import { manualClock, TYPIST } from "./terminalInput/predict.test-support.ts";
-import { sessionLeases } from "./terminalInput/typingLease.ts";
+import { manualClock, TYPIST } from "../../../../packages/terminal/terminalInput/predict.test-support.ts";
+import { sessionLeases } from "../../../../packages/terminal/terminalInput/typingLease.ts";
 import type { HerdrSocket } from "./ws.ts";
 import { PANE, terminalMountHarness } from "./useTerminalMount.fixture.ts";
 

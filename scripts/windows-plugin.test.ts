@@ -4,8 +4,10 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { socketAddress } from "../apps/host/herdr/legacy/socket.ts";
+import { guardPath } from "../apps/host/platform/owner-guard.ts";
 import { descendantProcesses, windowsProcessTable } from "../apps/host/platform/windows-processes.ts";
 import { updateStateDir } from "../apps/host/platform/update-state.ts";
+import { quietPort } from "./quiet-port.ts";
 
 /**
  * Removes a fixture's scratch folder, again while Windows still holds something in it: a process the
@@ -131,9 +133,7 @@ it.skipIf(process.platform !== "win32")("starts after its launcher exits, stops 
     });
   });
   await new Promise<void>((resolve, reject) => { peer.once("error", reject); peer.listen(socketAddress(socket), resolve); });
-  const reservation = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-  const port = reservation.port!;
-  await reservation.stop(true);
+  const port = quietPort();
   const config = join(scratch, "config");
   const state = join(scratch, "plugin-state");
   mkdirSync(config);
@@ -212,7 +212,7 @@ it.skipIf(process.platform !== "win32")("starts after its launcher exits, stops 
     }
     expect(remaining, "control: wait up to ten seconds for the Windows-owned process tree to disappear").toEqual([]);
     expect(existsSync(join(state, "server.pid"))).toBe(false);
-    await run("start"); // forced Windows shutdown leaves a stale lock; restart must recover it
+    await run("start"); // a forced Windows shutdown can leave a stale lock; restart must recover it
     expect((await fetch(`http://127.0.0.1:${port}/api/health`)).ok).toBe(true);
     await run("stop");
     const unrelated = Bun.spawn([process.execPath, "-e", "setTimeout(() => {}, 90000)"], { windowsHide: true, stdout: "ignore", stderr: "ignore" });
@@ -222,8 +222,11 @@ it.skipIf(process.platform !== "win32")("starts after its launcher exits, stops 
       expect(() => process.kill(unrelated.pid, 0)).not.toThrow();
       expect(existsSync(join(state, "server.pid"))).toBe(true);
       rmSync(join(state, "server.pid"));
-      const staleLock = join(updateStateDir(root, port, env["OVIS_STATE_DIR"]), "supervisor.lock", "pid");
-      expect(existsSync(staleLock)).toBe(true);
+      // A forced stop may leave the lock or not: taskkill ends the tree one process at a time, and a supervisor that
+      // sees its bridge end first releases the lock before its own turn. The test writes the stale lock itself.
+      const lock = join(updateStateDir(root, port, env["OVIS_STATE_DIR"]), "supervisor.lock"), staleLock = join(lock, "pid");
+      expect(existsSync(guardPath(lock)), "the supervisor kept its lock at this path").toBe(true);
+      mkdirSync(lock, { recursive: true });
       writeFileSync(staleLock, String(unrelated.pid));
       utimesSync(staleLock, new Date(0), new Date(0));
       await run("start"); // a reused supervisor PID must not block restart or be terminated

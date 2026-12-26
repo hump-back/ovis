@@ -1,12 +1,12 @@
-import { Fragment, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, Plus, QrCode } from "lucide-react";
 import { segmentedClasses } from "./ui/segmented.ts";
 
 import { useT, type Translate } from "../lib/i18n.ts";
 import { usePcWayWord, type PcWay } from "../lib/pcWay.ts";
 import { callNative, hasNativeMethod, hasNativePlugin } from "../lib/nativeApp.ts";
-import { isLoopbackHost, tailnetHost } from "../lib/phone.ts";
-import { endPairCodeComposition, typePairCode } from "../lib/pairCodeInput.ts";
+import { addressLabel, savedWay } from "../../../../packages/protocol/pc-address.ts";
+import { isLoopbackHost } from "../lib/phone.ts";
 import type { KnownPc } from "../lib/account/knownPcs.ts";
 import { pcRow, type PcRow as PcDisplay } from "../lib/relay/pcRow.ts";
 import type { PcStatus } from "../lib/relay/pcStatus.ts";
@@ -19,7 +19,6 @@ import { StartScreenAccountMenu } from "./AccountHead.tsx";
 import { followUnlessOffline, useOffline } from "../lib/useOffline.ts";
 import { NameTail } from "./AccountPcs.tsx";
 import { AddressForm, atDots, canScanQr, clearOutcome, offlineOpenText, OpenError, OpenStatus, OtherWayButton, sshHandoff, TailscaleOff, tailscaleOn, useAddressOpen, Way, type AddressOpen, type SavedPc } from "./RelayAddPc.tsx";
-import { codeFailureText, type TypedCodeFailure } from "./codeFailureText.ts";
 import { SheepMascot } from "./SheepMascot.tsx";
 import { nameTails, tailedName } from "../lib/pcNames.ts";
 import { pcWordText } from "./relayPcState.tsx";
@@ -50,11 +49,9 @@ export function phoneSavedPcs(saved: readonly string[], names: Readonly<Record<s
     let url: URL;
     try { url = new URL(origin); } catch { return []; }
     if (url.origin === appOrigin) return [];
-    const host = url.hostname.replace(/^\[|\]$/g, "");
-    const way = tailnetHost(host) ? "tailscale" : isLoopbackHost(host) ? "ssh" : "address";
-    const short = host.toLowerCase().endsWith(".ts.net") ? host.split(".")[0]! : url.host;
+    const way = savedWay(url, isLoopbackHost(url.hostname));
     const serverId = Object.hasOwn(ids, origin) && SERVER_ID.test(ids[origin]!) ? ids[origin]! : undefined;
-    return [{ origin, host: url.host, name: names[origin] || short, way, ...(serverId === undefined ? {} : { serverId }) }];
+    return [{ origin, host: url.host, name: names[origin] || addressLabel(url), way, ...(serverId === undefined ? {} : { serverId }) }];
   });
 }
 
@@ -146,7 +143,7 @@ interface PhonePc {
   readonly name: string;
   /** the start of its relay ID, where another row has the same name (pcNames.ts), drawn whole after the name */
   readonly tail?: string | undefined;
-  readonly way: PcWay;
+  readonly way: PcWay | "ssh";
   /** a PC saved by several ways: each, the first `way`, which Forget PCs lists one to a line, each with its own Forget */
   readonly ways?: readonly WayLine[];
   /** a PC saved by several ways: the saved ways its tap does not open, which its More ways lists */
@@ -174,7 +171,7 @@ interface PhonePc {
  */
 interface WayLine {
   readonly key: string;
-  readonly way: PcWay;
+  readonly way: PcWay | "ssh";
   readonly address?: string | undefined;
   readonly forget?: (() => void) | undefined;
   readonly kept?: "account" | "ssh" | undefined;
@@ -458,7 +455,7 @@ export function MyPcs({ devices, accountPcs = null, knownPcs, accountUnread = fa
   // a relay PC's row says so when the device has no network (followUnlessOffline), instead of going there
   const offlineLink = (href: string) => followUnlessOffline(href, () => open.setError(offlineOpenText(t)));
   const forgetSaved = (pc: PhoneSavedPc) => () => { open.setError(null); callNative(SHELL, "forget", { url: pc.origin }).then(phone.reread, open.failed); };
-  // a saved Tailscale PC asks the app first whether Tailscale is on: off, Open Tailscale takes over (TailscaleOff)
+  // A missing Tailscale interface is a hint to offer Open Tailscale if this address cannot be reached.
   // `other`: a saved way the open offers by name when this one fails or is refused (a row of several)
   const openSaved = (pc: PhoneSavedPc, other: PhoneSavedPc | null = null): void => open.take(new URL(pc.origin), {
     askTailscale: pc.way === "tailscale",
@@ -569,95 +566,58 @@ function ScanWay({ open, failed, disabled = false, onScan }: { readonly open: Ad
   return <Way icon={QrCode} title={t("Scan a QR code")} sub={t("The QR on the PC's screen")} action="scan-qr" disabled={disabled} onClick={() => { onScan?.(); open.startScan(failed); }} />;
 }
 
-function RelayPairingWays({ code, disabled = false }: { readonly code: CodeWays; readonly disabled?: boolean }) {
-  const t = useT(), id = useId();
+function RelayPairingWays({ closed = 0, disabled = false }: { readonly closed?: number; readonly disabled?: boolean }) {
+  const t = useT();
   const open = useAddressOpen("add");
-  const [shown, setShown] = useState<"code" | "link" | null>(null);
+  const [shown, setShown] = useState(false);
   const { dismiss } = open;
   useEffect(() => {
     dismiss();
-    setShown((field) => field === "link" ? null : field);
-  }, [code.closed, dismiss]);
-  const toggle = (field: "code" | "link"): void => {
-    if (code.state.active) code.cancel();
+    setShown(false);
+  }, [closed, dismiss]);
+  const toggleLink = (): void => {
     dismiss();
-    setShown(shown === field ? null : field);
-  };
-  // the lookup this field started ended (a PC found, or Cancel): the field closes
-  const [wasActive, setWasActive] = useState(false);
-  if (code.state.active !== wasActive) {
-    setWasActive(code.state.active);
-    if (!code.state.active && shown === "code") setShown(null);
-  }
-  const submit = (event: FormEvent<HTMLFormElement>): void => {
-    event.preventDefault();
-    if (!code.state.looking) code.submit((event.currentTarget.elements.namedItem("code") as HTMLInputElement).value);
+    setShown((openLink) => !openLink);
   };
   return (
     <>
-      {canScanQr() && <ScanWay open={open} failed={code.start} disabled={disabled} onScan={() => { if (shown === "link") setShown(null); }} />}
-      <button type="button" className="connect-address-link min-h-[var(--touch-target)] self-start cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-sm text-text-dim underline underline-offset-[0.15em] forced-colors:border" data-action="add-code" disabled={disabled} aria-expanded={shown === "code"} onClick={() => toggle("code")}>{t("Pair with a code")}</button>
-      {shown === "code" && (
-        <form className="relay-shell-code-form mt-3 flex flex-col gap-2" data-code-form="" onSubmit={submit}>
-          <label className="relay-shell-field-label block text-start text-sm font-medium text-text-strong" htmlFor={`${id}-code`}>{t("Code from the PC")}</label>
-          <input id={`${id}-code`} name="code" className="input relay-shell-code-input h-[var(--touch-target)] min-h-[var(--touch-target)] w-full rounded-md border border-border bg-input px-3 text-center font-mono text-[length:var(--fs-input)] tracking-[var(--tracking-code)] text-text-strong uppercase focus-visible:[outline:var(--ring)] focus-visible:outline-offset-[var(--ring-offset)]" placeholder="XXXXX-XXXXX" disabled={disabled} readOnly={code.state.looking} autoComplete="off" autoCapitalize="characters" autoCorrect="off" spellCheck={false} maxLength={32} required autoFocus onInput={typePairCode} onCompositionEnd={endPairCodeComposition} />
-          {code.state.failure !== null && <p className="account-error" role="alert">{codeFailureText(t, code.state.failure)}</p>}
-          <div className="relay-shell-actions mt-5 flex flex-col gap-2 [&_.btn]:h-auto [&_.btn]:min-h-[var(--touch-target)] [&_.btn]:w-full [&_.btn]:min-w-0 [&_.btn]:py-2 [&_.btn]:text-center [&_.btn]:leading-[var(--lh-tight)] [&_.btn]:whitespace-normal [&_.btn]:wrap-anywhere">
-            <button type="submit" className="btn btn-primary" disabled={disabled || code.state.looking} aria-busy={code.state.looking || undefined}>{code.state.looking ? t("Looking for the PC…") : t("Pair")}</button>
-            {code.state.active && <button type="button" className="btn" onClick={code.cancel}>{t("Cancel")}</button>}
-          </div>
-        </form>
-      )}
-      <button type="button" className="connect-address-link min-h-[var(--touch-target)] self-start cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-sm text-text-dim underline underline-offset-[0.15em] forced-colors:border" data-action="add-link" disabled={disabled} aria-expanded={shown === "link" && !disabled} onClick={() => toggle("link")}>{t("Paste pairing link")}</button>
-      {shown === "link" && !disabled && <AddressForm kind="pairing-link" label={t("Pairing link")} placeholder="https://…/s/…/#offer=…" submit={t("Connect")} autoFocus />}
+      {canScanQr() && <ScanWay open={open} failed={open.failed} disabled={disabled} onScan={() => setShown(false)} />}
+      <button type="button" className="connect-address-link min-h-[var(--touch-target)] self-start cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-sm text-text-dim underline underline-offset-[0.15em] forced-colors:border" data-action="add-link" disabled={disabled} aria-expanded={shown && !disabled} onClick={toggleLink}>{t("Paste pairing link")}</button>
+      {shown && !disabled && <AddressForm kind="pairing-link" label={t("Pairing link")} placeholder="https://…/s/…/#offer=…" submit={t("Connect")} autoFocus />}
       <OpenError open={open} />
     </>
   );
 }
 
-/**
- * How the relay tab's code goes on: `start` opens the code screen (a scanner that could not run); `submit` looks up a
- * code typed in the tab's own field, whose lookup (`state`: under way, `looking` now, the `failure` it ended on) shows
- * there until it finds its PC; `cancel` ends it (the connect screen owns it, and ends it too when the person leaves).
- */
-export interface CodeWays {
-  /** Each Back to My PCs clears the paste field and ends a scan, leaving an unfinished code in place. */
-  readonly closed: number;
-  readonly start: () => void;
-  readonly submit: (code: string) => void;
-  readonly cancel: () => void;
-  readonly state: { readonly active: boolean; readonly looking: boolean; readonly failure: TypedCodeFailure | null };
-}
-
-export function SignedOutRelayPanel({ signIn, signingIn, code }: { readonly signIn: ReactNode; readonly signingIn: boolean; readonly code: CodeWays }) {
+export function SignedOutRelayPanel({ signIn, signingIn, closed = 0 }: { readonly signIn: ReactNode; readonly signingIn: boolean; readonly closed?: number }) {
   const t = useT();
   return (
     <>
       <p className="relay-shell-copy m-0 text-md leading-[var(--lh-base)] text-text-dim text-pretty">{t("Reach your PCs from anywhere with your Ovis account")}</p>
       {signIn}
       <p className="relay-shell-first-time mt-4 mb-0 text-center text-md text-text-dim">{t("First time? Your account is made right away.")}</p>
-      <RelayPairingWays code={code} disabled={signingIn} />
+      <RelayPairingWays closed={closed} disabled={signingIn} />
       <p className="relay-shell-detail mt-3 mb-0 text-xs wrap-anywhere text-text-dim">{t("Tailscale and SSH need no sign-in.")}</p>
     </>
   );
 }
 
-export function AccountRelayPanel({ code }: { readonly code: CodeWays }) {
+export function AccountRelayPanel({ closed = 0 }: { readonly closed?: number }) {
   const t = useT();
   return (
     <>
       <p className="relay-shell-copy m-0 text-md leading-[var(--lh-base)] text-text-dim text-pretty">{t("Turn on Ovis on the PC and sign in with the same account.")}</p>
-      <RelayPairingWays code={code} />
+      <RelayPairingWays closed={closed} />
     </>
   );
 }
 
-export function AccountlessRelayPanel({ code }: { readonly code: CodeWays }) {
+export function AccountlessRelayPanel({ closed = 0 }: { readonly closed?: number }) {
   const t = useT();
   return (
     <>
       <p className="relay-shell-copy m-0 text-md leading-[var(--lh-base)] text-text-dim text-pretty">{t("On the PC, open Settings → PCs & devices → Add a connection → Ovis relay and scan the QR code.")}</p>
-      <RelayPairingWays code={code} />
+      <RelayPairingWays closed={closed} />
     </>
   );
 }
@@ -677,11 +637,9 @@ export function OfflineLine({ onRetry }: { readonly onRetry: () => void }) {
 }
 
 /**
- * The Tailscale tab: a PC's Tailscale address in one field, and in the phone app its QR scan; with Tailscale off on the
- * phone a tailnet address opens nothing, so one line and Open Tailscale come first (TailscaleOff), the field still under
- * it for an address on the home network. It asks the app while it is on screen (`shown`): as it comes into view and when
- * the app comes back (from Tailscale). An app that cannot tell draws it as on. `status`: the connect screen's open, at
- * the panel's end.
+ * The Tailscale tab: a PC's Tailscale address in one field, and in the phone app its QR scan. When the phone sees no
+ * Tailscale interface, offer Open Tailscale above the field. Check as the tab comes into view and when the app
+ * comes back. An app that cannot tell draws it as on. `status`: the connect screen's open, at the panel's end.
  */
 function TailscalePanel({ shown, status }: { readonly shown: boolean; readonly status: ReactNode }) {
   const t = useT();
@@ -699,9 +657,9 @@ function TailscalePanel({ shown, status }: { readonly shown: boolean; readonly s
   }, [native, shown]);
   return (
     <div className="connect-start-panel flex flex-col gap-3 text-start [&>p]:m-0" data-tab-panel="tailscale">
-      {!on && <TailscaleOff />}
+      {!on && <TailscaleOff text={t("If this phone can't reach the PC, try turning on Tailscale.")} />}
       <AddressForm open={open} labelShown label={t("Tailscale address")} placeholder="my-pc.tailnet.ts.net" submit={t("Connect")} />
-      {on && <p className="relay-shell-detail mt-3 mb-0 text-xs wrap-anywhere text-text-dim">{t("The phone needs the Tailscale app turned on too.")}</p>}
+      {on && <p className="relay-shell-detail mt-3 mb-0 text-xs wrap-anywhere text-text-dim">{t("The phone needs Tailscale, or another VPN that reaches the PC, turned on too.")}</p>}
       {canScanQr() && <ScanWay open={open} failed={open.failed} />}
       {status}
       <OpenError open={open} />

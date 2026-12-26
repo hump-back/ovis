@@ -236,6 +236,8 @@ const sameRecord = (a: Ledger, b: Ledger): boolean => JSON.stringify({ ...a, see
 export class StoppedSessions {
   private queue: Promise<unknown> = Promise.resolve();
   private timer: ReturnType<typeof setInterval> | null = null;
+  /** the restart of the last look, for offers() */
+  private seen: Ledger["restart"];
   /** set by stop(): a restore under way or asked after starts nothing */
   private stopped = false;
 
@@ -270,9 +272,11 @@ export class StoppedSessions {
   private async look(): Promise<Roster | null> {
     const path = this.ports.file();
     const roster = path === null ? null : await this.ports.roster();
+    // while the runtime says nothing no pane of it can take a start
+    if (path === null) this.seen = undefined;
     if (path === null || roster === null) return null;
     const before = readLedger(path);
-    if (before === "foreign") return roster;
+    if (before === "foreign") { this.seen = undefined; return roster; }
     const now = this.ports.now();
     let restart = before?.restart?.lifetime === roster.lifetime ? before.restart : undefined;
     if (before !== null && before.lifetime !== roster.lifetime) {
@@ -295,6 +299,7 @@ export class StoppedSessions {
     const next: Ledger = { v: VERSION, lifetime: roster.lifetime, seen_at: now, agents, ...(restart === undefined || restart.stopped.length === 0 ? {} : { restart }) };
     // written when what it says changes, and while agents run often enough for the time they were last seen
     const stale = before !== null && agents.length > 0 && now - before.seen_at >= SEEN_REFRESH_MS;
+    this.seen = next.restart;
     if (before === null ? agents.length > 0 || next.restart !== undefined : stale || !sameRecord(before, next)) writeLedger(path, next);
     return roster;
   }
@@ -312,15 +317,25 @@ export class StoppedSessions {
     return { roster, restart, path, settling: restart === undefined ? 0 : Math.max(0, restart.found_at + STOPPED_SETTLE_MS - this.ports.now()) };
   }
 
+  /** What the last look offers, without another one: for the new client's list, which is read every second. */
+  offers(): StoppedSessionsResponse {
+    const { seen } = this;
+    return seen === undefined || seen.found_at + STOPPED_SETTLE_MS > this.ports.now() ? { restart: null, sessions: [] } : offerOf(seen);
+  }
+
   /** The agents the restarts stopped that are offered now. */
   async list(): Promise<StoppedSessionsResponse> {
     return this.serial(async () => {
       const { restart, settling } = await this.settledLook();
       if (settling > 0) return { restart: null, sessions: [], ready_in_ms: settling };
-      if (restart === undefined) return { restart: null, sessions: [] };
-      const sessions: StoppedSession[] = restart.stopped.map(({ pane_id, agent, cwd, last_seen_at }) => ({ pane_id, agent, cwd, last_seen_at }));
-      return { restart: restart.lifetime, sessions };
+      return restart === undefined ? { restart: null, sessions: [] } : offerOf(restart);
     });
+  }
+
+  /** Writes that an offer was answered, or stands again. */
+  private answered(path: string, ledger: Ledger): void {
+    writeLedger(path, ledger);
+    this.seen = ledger.restart;
   }
 
   /** Sets the panes named aside: they are offered no more, by any server of this runtime, and nothing is started. */
@@ -335,7 +350,7 @@ export class StoppedSessions {
         const offer = restart.stopped.find((entry) => entry.pane_id === pane_id);
         return offer !== undefined && this.ports.claims.claim(offer.origin, pane_id) ? { pane_id, outcome: "dismissed" } : notOffered(pane_id);
       });
-      writeLedger(path, withStopped(ledger, restart.stopped.filter((entry) => !paneIds.includes(entry.pane_id))));
+      this.answered(path, withStopped(ledger, restart.stopped.filter((entry) => !paneIds.includes(entry.pane_id))));
       return { results };
     });
   }
@@ -362,7 +377,7 @@ export class StoppedSessions {
         // claimed before the start, among this runtime's servers and in this one's file: none is started twice
         const ours = this.ports.claims.claim(offer.origin, paneId);
         ledger = withStopped(ledger, ledger.restart!.stopped.filter((candidate) => candidate !== offer));
-        writeLedger(path, ledger);
+        this.answered(path, ledger);
         if (!ours) { results.push(notOffered(paneId)); continue; }
         const started = await this.ports.launch(paneId, { kind: offer.agent }, current).catch((error: unknown): Launched => ({ agent_started: false, error: { code: "unconfirmed", message: error instanceof Error ? error.message : String(error) } }));
         if (started.agent_started) { results.push({ pane_id: paneId, outcome: "started" }); continue; }
@@ -371,12 +386,15 @@ export class StoppedSessions {
         results.push({ pane_id: paneId, outcome: "refused", error: started.error });
         // the claim above dropped the restart's record with its last offer: it comes back with this one
         ledger = withStopped({ ...ledger, restart: ledger.restart ?? { ...restart, stopped: [] } }, [...(ledger.restart?.stopped ?? []), { ...offer, origin: `${offer.origin}+${this.ports.now()}` }]);
-        writeLedger(path, ledger);
+        this.answered(path, ledger);
       }
       return { results };
     });
   }
 }
+
+const offerOf = ({ lifetime, stopped }: NonNullable<Ledger["restart"]>): StoppedSessionsResponse =>
+  ({ restart: lifetime, sessions: stopped.map(({ pane_id, agent, cwd, last_seen_at }): StoppedSession => ({ pane_id, agent, cwd, last_seen_at })) });
 
 function withStopped(ledger: Ledger, stopped: Offer[]): Ledger {
   const { restart, ...rest } = ledger;

@@ -8,6 +8,8 @@ type Job = { if?: string; steps?: { run?: string }[] };
 const ci = Bun.YAML.parse(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8")) as { jobs: Record<string, Job & { outputs?: Record<string, string> }> };
 const SERVER_JOBS = ["herdr-core-live", "macos-session", "rust-pty-host"];
 const SERVER = "needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false'";
+/** The jobs of ci.yml that a change to next/ alone leaves out beside the old Ovis's own tests (Detect changes' next_only). */
+const NOT_NEXT = ["macos-session", "rust-pty-host", "hook-kill-tests"];
 
 function reach(...paths: string[]): string {
   const result = spawnSync("bash", [join(root, "scripts/ci-server-reach.sh")], { input: paths.map((path) => `${path}\n`).join(""), encoding: "utf8" });
@@ -19,7 +21,6 @@ describe("a pull request's reach into the server-side jobs", () => {
   it.each([
     ["the server", ["apps/host/index.ts"]],
     ["the wire contract", ["packages/protocol/protocol.ts"]],
-    ["the terminal client", ["apps/tui/core/pane.ts"]],
     ["the PTY host and the Ovis launcher", ["crates/pty-sidecar/src/main.rs"], ["crates/ovis-launcher/src/main.rs"]],
     ["a script", ["scripts/install-herdr-core.ts"]],
     ["a dependency", ["bun.lock"], ["package.json"]],
@@ -51,7 +52,7 @@ describe("a pull request's reach into the server-side jobs", () => {
     expect(result.stdout).toBe("server=true\n");
   });
 
-  function filesTheJobsTestsLoad(): Map<string, string> {
+  function filesTheJobsTestsLoad(jobs = SERVER_JOBS): Map<string, string> {
     const transpilers = { ts: new Bun.Transpiler({ loader: "ts" }), tsx: new Bun.Transpiler({ loader: "tsx" }), js: new Bun.Transpiler({ loader: "js" }) };
     const from = new Map<string, string>();
     const queue: string[] = [];
@@ -61,12 +62,12 @@ describe("a pull request's reach into the server-side jobs", () => {
     const tests = (path: string): string[] => statSync(join(root, path)).isDirectory()
       ? readdirSync(join(root, path), { recursive: true, encoding: "utf8" }).filter((name) => /\.test\.tsx?$/.test(name)).map((name) => join(path, name))
       : [path];
-    for (const id of SERVER_JOBS) {
+    for (const id of jobs) {
       for (const step of ci.jobs[id]!.steps ?? []) {
         for (const line of (step.run ?? "").split("\n")) {
           for (const word of line.split(/[\s"()]+/)) {
             const path = normalize(word.replace(/^\.\//, ""));
-            if (/^(apps\/(?:host|cli|tui)|server|packages\/(?:protocol|crypto|mux|ghostty-wasm|hc)|scripts|apps\/web\/src)\//.test(path) && existsSync(join(root, path))) for (const test of tests(path)) add(test, `ci.yml ${id}`);
+            if (/^(apps\/(?:host|cli)|server|packages\/(?:protocol|crypto|mux|ghostty-wasm|terminal|hc)|scripts|apps\/web\/src)\//.test(path) && existsSync(join(root, path))) for (const test of tests(path)) add(test, `ci.yml ${id}`);
           }
         }
       }
@@ -96,7 +97,7 @@ describe("a pull request's reach into the server-side jobs", () => {
 
   it("leaves out no file that the jobs' tests load", () => {
     const files = filesTheJobsTestsLoad();
-    expect(files.has("apps/host/remote-entry.ts"), "a file a test reads through new URL(..., import.meta.url) is counted").toBe(true);
+    expect(files.has("scripts/self-hosted-runner/run.sh"), "a file a test reads through new URL(..., import.meta.url) is counted").toBe(true);
     expect(files.size).toBeGreaterThan(300);
     for (const id of SERVER_JOBS) expect([...files.values()].some((by) => by === `ci.yml ${id}`), `found no bun test of ${id} in ci.yml`).toBe(true);
     const result = spawnSync("bash", ["-c", "while IFS= read -r path; do printf '%s\\n' \"$path\" | bash \"$0\" | grep -q server=false && echo \"$path\"; done; true", join(root, "scripts/ci-server-reach.sh")], { input: [...files.keys()].map((path) => `${path}\n`).join(""), encoding: "utf8" });
@@ -104,18 +105,27 @@ describe("a pull request's reach into the server-side jobs", () => {
     const leftOut = result.stdout.split("\n").filter((path) => path !== "").map((path) => `${path} (loaded by ${files.get(path)})`);
     expect(leftOut, "A test of a server-side job loads a file that scripts/ci-server-reach.sh leaves out, so a pull request changing only that file would skip the job that tests it: take the path out of the script's list").toEqual([]);
   });
+
+  it("leaves a job out for a change to next/ alone only where its tests load nothing of next/", () => {
+    expect(Object.entries(ci.jobs).filter(([id, job]) => id !== "verdict" && (job.if ?? "").includes("outputs.next_only")).map(([id]) => id)).toEqual(NOT_NEXT);
+    // the container of the hook kill tests names its test file in a script of its own
+    expect(readFileSync(join(root, "scripts/self-hosted-runner/hook-test-container.sh"), "utf8")).toContain("bun test scripts/self-hosted-runner.test.ts ");
+    const files = filesTheJobsTestsLoad(NOT_NEXT);
+    expect(files.has("scripts/self-hosted-runner.test.ts")).toBe(true);
+    expect([...files].filter(([file]) => file.startsWith("next/")), "keep the job for a change to next/ alone: take next_only out of its if in ci.yml, and the job out of NEXT_ONLY_SKIPS").toEqual([]);
+  });
 });
 
 describe("ci.yml and the server-side jobs a change cannot reach", () => {
   it("gives bun test only paths from the repository's root, which match no file of the client's", () => {
     // bun test's bare filter (apps/host/x) also selects a client test such as apps/web/src/lib/server/x-view.test.ts: ./apps/host/x does not
     const bare = SERVER_JOBS.flatMap((id) => (ci.jobs[id]!.steps ?? []).flatMap((step) => (step.run ?? "").split("\n")))
-      .flatMap((line) => line.split(/[\s"()]+/)).filter((word) => /^(apps\/(?:host|cli|tui)|server|packages\/(?:protocol|crypto|mux|ghostty-wasm|hc)|scripts|apps\/web\/src)\//.test(word));
+      .flatMap((line) => line.split(/[\s"()]+/)).filter((word) => /^(apps\/(?:host|cli)|server|packages\/(?:protocol|crypto|mux|ghostty-wasm|terminal|hc)|scripts|apps\/web\/src)\//.test(word));
     expect(bare).toEqual([]);
   });
 
   it("skips only those jobs by the change's reach, and every other event keeps them", () => {
-    for (const id of SERVER_JOBS) expect([id, ci.jobs[id]!.if]).toEqual([id, SERVER]);
+    for (const id of SERVER_JOBS) expect([id, ci.jobs[id]!.if]).toEqual([id, NOT_NEXT.includes(id) ? `${SERVER} && needs.changes.outputs.next_only != 'true'` : SERVER]);
     expect(Object.entries(ci.jobs).filter(([, job]) => (job.if ?? "").includes("outputs.server")).map(([id]) => id).sort()).toEqual(SERVER_JOBS);
     expect(ci.jobs["changes"]!.outputs!["server"]).toBe("${{ steps.filter.outputs.server }}");
     const filter = ci.jobs["changes"]!.steps!.find((step) => (step.run ?? "").includes("ci-server-reach.sh"))!.run!;

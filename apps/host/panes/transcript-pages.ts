@@ -1,9 +1,9 @@
+import { remember } from "../platform/remember.ts";
 import { createHash } from "node:crypto";
-import { closeSync, fstatSync, statSync } from "node:fs";
+import { fstatSync, statSync } from "node:fs";
 import type { ConversationMetadata, ConversationTurn } from "../../../packages/protocol/protocol.ts";
 import { defaultCodexHome, readRange } from "../agents/codex/codex.ts";
 import { ompBlobStore } from "../agents/omp/omp.ts";
-import { cmdModelCatalogPath } from "../agents/cmd/cmd.ts";
 import { transcriptReader } from "../agents/agent-driver.ts";
 import { collectSubagentIds, type StreamReader } from "../agents/agent-transcript.ts";
 import { withAgyHistory, type AgyProjection } from "../agents/agy/agy.ts";
@@ -11,17 +11,15 @@ import { FileBusyError } from "../platform/file-pool.ts";
 import { withinRetentionBudget } from "../platform/retention-budget.ts";
 import { piAbandonedTurns } from "../agents/pi/pi-tree.ts";
 import type { PiBranchSelection } from "../../../packages/protocol/pi-ask-bridge.ts";
-import { openCopilotFile } from "../agents/copilot/copilot-store.ts";
 import { type MetadataFold, parseConversationMetadata } from "./conversation-metadata.ts";
-import { catalogVersion, piCatalogVersion } from "../agents/pi/pi-models.ts";
+import { piCatalogVersion } from "../agents/pi/pi-models.ts";
 import { answerVersion, bindFile, ConversationReadPending, ConversationUnavailable, readBound, type ConversationPage, HistoryChanged, type RecognizedConversation, type StreamSource, TRANSCRIPT_WINDOW_BYTES } from "../agents/common/conversation-shared.ts";
 import { MAX_TURNS, type TranscriptParser } from "../agents/common/transcript-records.ts";
 import type { OmoAskState } from "../agents/common/omo-ask.ts";
 import { subagentDetails } from "../agents/claude/claude-subagents.ts";
 import type { SubagentDetail } from "../agents/common/subagent-detail.ts";
 import { type PromptChain, turnStarts } from "./transcript-turns.ts";
-import { copilotSetAside } from "../agents/copilot/copilot.ts";
-import { cache, clearScans, liveScans, settledTurns, remember, copilotTurnScans, forgetCopilotTurns, liveTranscriptTurns } from "./transcript-state.ts";
+import { cache, clearScans, liveScans, settledTurns, liveTranscriptTurns } from "./transcript-state.ts";
 import { METADATA_HEAD_BYTES, type TranscriptStream, transcriptStream, readStream, mergedRanges, countBefore, applyHistoryBoundary, bytesBefore } from "./transcript-stream.ts";
 import { IMAGE_SEARCH_WINDOW } from "./transcript-images.ts";
 
@@ -37,12 +35,6 @@ export const MAX_PAGE_PROMPTS = MAX_TURNS / 2;
 export const DEFAULT_PAGE_PROMPTS = MAX_PAGE_PROMPTS;
 
 const MAX_PAGE_BYTES = 16 * 1024 * 1024;
-/**
- * How far back a Copilot page reaches for the start of its turn: Copilot interns every picture of a
- * turn in it as base64 (`session.binary_asset`), so one turn with a few pictures passes a window
- * (#2478). Its pages widen to the turn's start, the newest one too, up to this.
- */
-const COPILOT_PAGE_BYTES = 4 * MAX_PAGE_BYTES;
 
 function pagePrompts(page: ConversationPage): number {
   const asked = page.prompts;
@@ -58,7 +50,7 @@ function pageBefore(stream: TranscriptStream, source: StreamSource, to: number, 
     const starts = stream.promptStarts ? stream.promptStarts.filter((at) => at >= from && at < from + searched.length).map((at) => at - from) : turnStarts(searched, source, undefined, turnBlobs(stream, source));
     const keep = starts.length > prompts ? starts[starts.length - prompts] : from === floor ? 0 : starts[0];
     if (keep !== undefined) return searched === bytes ? { start: from + keep, bytes: bytes.subarray(keep) } : { start: from + keep, bytes: readStream(stream, from + keep, to) };
-    if (!widen || to - from >= (source === "copilot-transcript" ? COPILOT_PAGE_BYTES : MAX_PAGE_BYTES)) {
+    if (!widen || to - from >= MAX_PAGE_BYTES) {
       const firstLine = bytes.indexOf(0x0a) + 1;
       return { start: to - bytes.length + firstLine, bytes: bytes.subarray(firstLine) };
     }
@@ -101,20 +93,19 @@ export interface SettledTurns {
   observedEnd: number;
   fold: MetadataFold;
   piAgentDir?: string | null | undefined;
-  /** the version of the catalogs the windows were resolved in (pi's agent dir, Command Code's catalog) */
+  /** the version of the catalogs the windows were resolved in (pi's agent dir) */
   catalogs?: string | undefined;
 }
 
 function rememberPage<T extends { source: RecognizedConversation["source"] }>(map: Map<string, T>, key: string, value: T, limit: number): void {
   map.delete(key);
-  if ((value.source === "pi-transcript" || value.source === "cmd-transcript") && !withinRetentionBudget(value, PI_PAGE_CACHE_BYTES)) return;
+  if (value.source === "pi-transcript" && !withinRetentionBudget(value, PI_PAGE_CACHE_BYTES)) return;
   remember(map, key, value, limit);
-  const piKeys = [...map].filter(([, item]) => item.source === "pi-transcript" || item.source === "cmd-transcript").map(([key]) => key);
+  const piKeys = [...map].filter(([, item]) => item.source === "pi-transcript").map(([key]) => key);
   while (piKeys.length > 4) map.delete(piKeys.shift()!);
 }
 
 function newestPage(path: string, stream: TranscriptStream, source: StreamSource, prompts: number): { start: number; starts: number[] } | null {
-  if (source === "gemini-transcript") return null;
   const from = Math.max(stream.floor, stream.length - TRANSCRIPT_WINDOW_BYTES);
   if (stream.promptStarts) {
     const starts = stream.promptStarts.filter((at) => at >= from);
@@ -143,47 +134,6 @@ function newestPage(path: string, stream: TranscriptStream, source: StreamSource
   return start === undefined ? null : { start, starts };
 }
 
-/**
- * Like liveScans it trusts Copilot to append: an earlier line rewritten in place, with
- * the bytes before the read point kept and the file grown, is not noticed.
- */
-export interface CopilotTurnScan { id: string; start: number; scanned: number; tail: string; lines: { at: number; line: string }[]; bytes: number }
-const COPILOT_TURN_SCAN_BYTES = COPILOT_PAGE_BYTES + TRANSCRIPT_WINDOW_BYTES;
-
-function copilotNewestTurn(path: string, stream: TranscriptStream, prompts: number): { start: number; lines: CopilotTurnScan["lines"]; partial: string } {
-  const key = `${path}\0${prompts}`;
-  let scan = copilotTurnScans.get(key);
-  let bytes: Buffer | null = null;
-  if (scan && scan.id === stream.id && scan.scanned <= stream.length && stream.length - scan.start <= COPILOT_PAGE_BYTES + TRANSCRIPT_WINDOW_BYTES
-    && bytesBefore(stream, scan.scanned) === scan.tail) {
-    bytes = readStream(stream, scan.scanned, stream.length);
-    if (turnStarts(bytes.subarray(0, bytes.lastIndexOf(0x0a) + 1), "copilot-transcript", undefined, null).length > 0) bytes = null;
-  }
-  if (scan === undefined || bytes === null) {
-    const whole = pageBefore(stream, "copilot-transcript", stream.length, { widen: true, prompts });
-    scan = { id: stream.id, start: whole.start, scanned: whole.start, tail: "", lines: [], bytes: 0 };
-    bytes = whole.bytes;
-  }
-  let at = 0;
-  for (let newline = bytes.indexOf(0x0a); newline !== -1; newline = bytes.indexOf(0x0a, at)) {
-    const line = copilotSetAside(bytes.subarray(at, newline).toString("utf8"));
-    scan.lines.push({ at: scan.scanned + at, line });
-    scan.bytes += Buffer.byteLength(line);
-    at = newline + 1;
-  }
-  scan.scanned += at;
-  scan.tail = bytesBefore(stream, scan.scanned);
-  remember(copilotTurnScans, key, scan, 4);
-  let kept = 0;
-  for (const entry of copilotTurnScans.values()) kept += entry.bytes;
-  for (const [other, entry] of copilotTurnScans) {
-    if (kept <= COPILOT_TURN_SCAN_BYTES) break;
-    copilotTurnScans.delete(other);
-    kept -= entry.bytes;
-  }
-  return { start: scan.start, lines: scan.lines, partial: bytes.subarray(at).toString("utf8") };
-}
-
 function omoAsksBefore(path: string, stream: TranscriptStream, before: number): Map<string, OmoAskState> {
   const open = new Map<string, OmoAskState>();
   const scan = clearScans.get(path);
@@ -198,8 +148,8 @@ function omoAsksBefore(path: string, stream: TranscriptStream, before: number): 
   return open;
 }
 
-function parseTurns(source: StreamSource, path: string, text: string, taskTitles?: Map<string, string>, noticed?: Set<string>, baseOffset?: number, omoAskIds?: Map<string, OmoAskState>): ConversationTurn[] {
-  return transcriptReader(source).parse(text, { path, taskTitles, noticed, baseOffset, omoAskIds });
+function parseTurns(source: StreamSource, path: string, text: string, taskTitles?: Map<string, string>, noticed?: Set<string>, omoAskIds?: Map<string, OmoAskState>): ConversationTurn[] {
+  return transcriptReader(source).parse(text, { path, taskTitles, noticed, omoAskIds });
 }
 
 function turnBlobs(stream: TranscriptStream, source: StreamSource): string | null {
@@ -226,8 +176,8 @@ export interface LiveTranscriptTurn {
 }
 const LIVE_TURN_ENTRIES = 8;
 const LIVE_TURN_BYTES = 2 * TRANSCRIPT_WINDOW_BYTES;
-const liveTurnBudget = (source: StreamSource) => source === "omo-transcript" || source === "gjc-transcript" ? "omo-gjc"
-  : source === "pi-transcript" || source === "cmd-transcript" ? "pi-cmd" : "codex-omp-claude";
+const liveTurnBudget = (source: StreamSource) => source === "omo-transcript" ? "omo"
+  : source === "pi-transcript" ? "pi" : "codex-omp-claude";
 
 function incrementalLiveTurn(path: string, stream: TranscriptStream, source: StreamSource, start: number, before: SettledTurns, createParser: NonNullable<StreamReader["incremental"]>): { turns: ConversationTurn[]; metadata: ConversationMetadata } {
   let cached = liveTranscriptTurns.get(path);
@@ -327,8 +277,7 @@ function metadataHead(path: string, stream: TranscriptStream, source: Recognized
 function liveTurns(path: string, stream: TranscriptStream, source: StreamSource, start: number, starts: number[], piAgentDir?: string | null): { turns: ConversationTurn[]; metadata: ConversationMetadata } {
   const last = Math.max(start, starts[starts.length - 1] ?? start);
   const key = `${path}\0${source}\0${start}`;
-  const catalogs = source === "pi-transcript" && piAgentDir !== null ? piCatalogVersion(piAgentDir)
-    : source === "cmd-transcript" ? catalogVersion(cmdModelCatalogPath()) : undefined;
+  const catalogs = source === "pi-transcript" && piAgentDir !== null ? piCatalogVersion(piAgentDir) : undefined;
   let settled = settledTurns.get(key);
   if (!settled || settled.source !== source || settled.id !== stream.id || settled.end > last || bytesBefore(stream, settled.end) !== settled.tail || settled.piAgentDir !== piAgentDir || settled.catalogs !== catalogs) {
     const head = start > stream.floor ? metadataHead(path, stream, source, start) : "";
@@ -340,7 +289,7 @@ function liveTurns(path: string, stream: TranscriptStream, source: StreamSource,
     if (kept !== undefined) {
       const from = kept.end <= start ? kept.end : kept.start;
       const to = Math.min(start, kept.observedEnd);
-      if (to > from) parseTurns(source, path, readStream(stream, from, to).toString("utf8"), inherited, undefined, from);
+      if (to > from) parseTurns(source, path, readStream(stream, from, to).toString("utf8"), inherited);
     }
     const fold: MetadataFold = { piProvider: null };
     settled = { source, id: stream.id, start, end: start, turns: [], metadata: parseConversationMetadata(`${head}
@@ -349,7 +298,7 @@ function liveTurns(path: string, stream: TranscriptStream, source: StreamSource,
   if (settled.end < last) {
     const text = readStream(stream, settled.end, last).toString("utf8");
     const fold = { ...settled.fold };
-    settled = { ...settled, end: last, turns: [...settled.turns, ...parseTurns(source, path, text, settled.taskTitles, settled.noticed, settled.end, source === "omo-transcript" ? settled.omoAsks : undefined)], metadata: parseConversationMetadata(text, source, settled.metadata, piAgentDir, fold), tail: bytesBefore(stream, last), fold };
+    settled = { ...settled, end: last, turns: [...settled.turns, ...parseTurns(source, path, text, settled.taskTitles, settled.noticed, source === "omo-transcript" ? settled.omoAsks : undefined)], metadata: parseConversationMetadata(text, source, settled.metadata, piAgentDir, fold), tail: bytesBefore(stream, last), fold };
   }
   settled.observedEnd = stream.length;
   rememberPage(settledTurns, key, settled, 8);
@@ -359,20 +308,20 @@ function liveTurns(path: string, stream: TranscriptStream, source: StreamSource,
     return { turns: [...settled.turns, ...live.turns], metadata: live.metadata };
   }
   const text = readStream(stream, last, stream.length).toString("utf8");
-  return { turns: [...settled.turns, ...parseTurns(source, path, text, new Map(settled.taskTitles), new Set(settled.noticed), last)], metadata: parseConversationMetadata(text, source, settled.metadata, piAgentDir, { ...settled.fold }) };
+  return { turns: [...settled.turns, ...parseTurns(source, path, text, new Map(settled.taskTitles), new Set(settled.noticed))], metadata: parseConversationMetadata(text, source, settled.metadata, piAgentDir, { ...settled.fold }) };
 }
 
 /** Retention diagnostics only: counts/budget adherence, never transcript contents. */
 export function piPageCacheUsage(): { pages: number; settled: number; withinBudget: boolean } {
-  const pages = [...cache.values()].filter(item => item.source === "pi-transcript" || item.source === "cmd-transcript");
-  const settled = [...settledTurns.values()].filter(item => item.source === "pi-transcript" || item.source === "cmd-transcript");
+  const pages = [...cache.values()].filter(item => item.source === "pi-transcript");
+  const settled = [...settledTurns.values()].filter(item => item.source === "pi-transcript");
   return { pages: pages.length, settled: settled.length, withinBudget: [...pages, ...settled].every(item => withinRetentionBudget(item, PI_PAGE_CACHE_BYTES)) };
 }
 
 /** Retention diagnostics only: the live tasks folded between reads, by path, never their contents. */
 export function liveTurnCacheUsage(): { paths: string[]; withinBudget: boolean } {
   const turns = [...liveTranscriptTurns.values()];
-  const withinBudget = (["codex-omp-claude", "omo-gjc", "pi-cmd"] as const).every((name) => {
+  const withinBudget = (["codex-omp-claude", "omo", "pi"] as const).every((name) => {
     const budget = turns.filter((turn) => liveTurnBudget(turn.source) === name);
     return budget.length <= LIVE_TURN_ENTRIES && budget.reduce((sum, turn) => sum + turn.scanned - turn.start, 0) <= LIVE_TURN_BYTES;
   });
@@ -394,19 +343,7 @@ function parseCursor(stream: TranscriptStream, cursor: string): number {
 
 export function transcriptPage(source: Exclude<StreamSource, "agy-transcript">, path: string, page: ConversationPage = {}, codexHome?: string, piAgentDir?: string | null, selection?: PiBranchSelection): RecognizedConversation {
   // the files the page opens are held to the ones it began with (transcriptPageRead binds them)
-  return readBound([], () => {
-    if (source === "copilot-transcript") {
-      let fd: number;
-      try { fd = openCopilotFile(path); }
-      catch (error) {
-        if (error instanceof ConversationReadPending) throw error;
-        throw new ConversationUnavailable("transcript_missing");
-      }
-      try { return transcriptPageRead(source, path, page, codexHome, undefined, fd, piAgentDir); }
-      finally { closeSync(fd); }
-    }
-    return transcriptPageRead(source, path, page, codexHome, selection, undefined, piAgentDir);
-  });
+  return readBound([], () => transcriptPageRead(source, path, page, codexHome, selection, undefined, piAgentDir));
 }
 
 export async function agyTranscriptPage(path: string, page: ConversationPage = {}, codexHome?: string, authorized?: { dev: number; ino: number }): Promise<RecognizedConversation> {
@@ -483,33 +420,23 @@ function transcriptPageRead(source: StreamSource, path: string, page: Conversati
       const held = page.from === undefined ? null : parseCursor(stream, page.from);
       const newest = newestPage(path, stream, source, pagePrompts(page));
       if (newest !== null) {
-        if (source === "copilot-transcript") forgetCopilotTurns(path);
         start = held !== null && held >= newest.start ? held : newest.start;
         live = liveTurns(path, stream, source, start, newest.starts, piAgentDir);
         text = "";
       } else {
-        if (source === "copilot-transcript") {
-          const turn = copilotNewestTurn(path, stream, pagePrompts(page));
-          start = held !== null && held >= turn.start ? held : turn.start;
-          text = turn.lines.filter(({ at }) => at >= start).map(({ line }) => `${line}\n`).join("") + turn.partial;
-        } else if (source === "gemini-transcript") {
-          start = stream.floor;
-          text = readStream(stream, stream.floor, stream.length).toString("utf8");
-        } else {
-          const whole = pageBefore(stream, source, stream.length, { widen: false, prompts: pagePrompts(page) });
-          start = held !== null && held >= whole.start ? held : whole.start;
-          text = whole.bytes.subarray(start - whole.start).toString("utf8");
-        }
+        const whole = pageBefore(stream, source, stream.length, { widen: false, prompts: pagePrompts(page) });
+        start = held !== null && held >= whole.start ? held : whole.start;
+        text = whole.bytes.subarray(start - whole.start).toString("utf8");
       }
     }
     if (live === null && page.before === undefined && start > stream.floor) head = metadataHead(path, stream, source, start);
-    cursor = source === "gemini-transcript" ? null : formatCursor(stream, start);
+    cursor = formatCursor(stream, start);
   } catch (error) {
     if (error instanceof HistoryChanged || error instanceof ConversationUnavailable || error instanceof ConversationReadPending) throw error;
     throw new ConversationUnavailable("transcript_missing");
   }
 
-  const parsed = live?.turns ?? parseTurns(source, path, text, undefined, undefined, start, source === "omo-transcript" ? omoAsksBefore(path, stream, start) : undefined);
+  const parsed = live?.turns ?? parseTurns(source, path, text, undefined, undefined, source === "omo-transcript" ? omoAsksBefore(path, stream, start) : undefined);
   const turns = parsed.some((turn, index) => turn.parts[0]?.kind === "goal_wait" && (page.before !== undefined || index < parsed.length - 1))
     ? parsed.filter((turn, index) => turn.parts[0]?.kind !== "goal_wait" || (page.before === undefined && index === parsed.length - 1))
     : parsed;
@@ -522,7 +449,7 @@ function transcriptPageRead(source: StreamSource, path: string, page: Conversati
   // another read on the next poll, not permanently cache a torn tail.
   cache.delete(key);
   const leaf = projection && "leaf" in projection ? projection.leaf : undefined;
-  const abandoned = (source === "pi-transcript" || source === "cmd-transcript") ? piAbandonedTurns(path, stat.size, leaf) ?? undefined : undefined;
+  const abandoned = source === "pi-transcript" ? piAbandonedTurns(path, stat.size, leaf) ?? undefined : undefined;
   rememberPage(cache, key, { source, signature, turns, metadata, cursor, abandoned }, 32);
   return { source, turns, metadata, cursor, abandoned, history_id: stream.id, version, ...size };
 }

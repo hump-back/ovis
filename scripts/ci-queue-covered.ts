@@ -15,9 +15,11 @@
  */
 import { spawnSync } from "node:child_process";
 import { writeSync } from "node:fs";
-import { chainProblem, type Get, queueCovers, reader } from "./release-ci-reuse.ts";
+import { chainProblem, type Get, type NextOnly, queueCovers, reader } from "./release-ci-reuse.ts";
 
 const gitIsAncestor = (older: string, newer: string): boolean => spawnSync("git", ["merge-base", "--is-ancestor", older, newer]).status === 0;
+/** ci.yml's Detect changes asks the same script when it leaves the browser and integration tests out of a merge queue run. */
+const gitNextOnly: NextOnly = (base, head) => spawnSync("bash", ["scripts/ci-next-only.sh", base, head]).status === 0;
 
 /** Whether main's last passed commit is the group's base or comes after it, so nothing between them went uncompared. */
 export function lastGreenProblem(base: string, lastGreen: string | undefined, isAncestor = gitIsAncestor): string | null {
@@ -25,19 +27,19 @@ export function lastGreenProblem(base: string, lastGreen: string | undefined, is
   return isAncestor(base, lastGreen) ? null : `main's last passed commit ${lastGreen} comes before ${base}, the commit the merge queue group was built on`;
 }
 
-export async function coveringRun(env: Record<string, string | undefined>, get: Get = fetch, isAncestor = gitIsAncestor): Promise<{ run: number | null; why: string }> {
+export async function coveringRun(env: Record<string, string | undefined>, get: Get = fetch, isAncestor = gitIsAncestor, nextOnly = gitNextOnly): Promise<{ run: number | null; why: string }> {
   const repository = env["GITHUB_REPOSITORY"] ?? "";
   const sha = env["GITHUB_SHA"] ?? "";
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || !/^[0-9a-f]{40}$/.test(sha)) return { run: null, why: "GITHUB_REPOSITORY or GITHUB_SHA does not name a commit" };
   if (env["GITHUB_EVENT_NAME"] !== "push" || env["GITHUB_REF"] !== "refs/heads/main") return { run: null, why: "not a push to main" };
   if (env["GITHUB_WORKFLOW_REF"] !== `${repository}/.github/workflows/ci.yml@refs/heads/main`) return { run: null, why: "not ci.yml's own run on main" };
   const read = reader(env["GITHUB_API_URL"] || "https://api.github.com", env["GH_TOKEN"] || undefined, get);
-  const finding = await queueCovers({ repository, sha }, read);
+  const finding = await queueCovers({ repository, sha }, read, nextOnly);
   if (finding.answer !== "yes") return { run: null, why: finding.answer === "wait" ? "the merge queue run is not done" : finding.why };
   const gap = lastGreenProblem(finding.base!, env["LAST_GREEN"], isAncestor);
   if (gap === null) return { run: finding.run, why: `merge queue run ${finding.run} passed this commit` };
   // main's last passed commit comes before the group's base: each main commit after it must stand on its own queue run
-  const broken = env["LAST_GREEN"] ? await chainProblem({ repository, sha }, env["LAST_GREEN"], read) : gap;
+  const broken = env["LAST_GREEN"] ? await chainProblem({ repository, sha }, env["LAST_GREEN"], read, nextOnly) : gap;
   return broken === null
     ? { run: finding.run, why: `merge queue run ${finding.run} passed this commit, and each main commit after ${env["LAST_GREEN"]} passed its own` }
     : { run: null, why: `${gap}, and ${broken}` };

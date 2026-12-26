@@ -36,7 +36,7 @@ it("records the send in the input ledger as the composer's, from the connection 
 });
 
 it.each([
-  ["devin", "../fixtures/devin-3000.12.43-composer.txt", "../fixtures/devin-3000.12.43-trust.txt"],
+  ["cline", "../../../apps/web/src/lib/fixtures-input-rows/cline/draft-empty-119.ansi", "../fixtures/agy-1.5.6-trust.txt"],
   ["codex", "../../../apps/web/src/lib/fixtures-input-rows/codex-0.167.0/composer-empty-100.txt", "../../../apps/web/src/lib/fixtures-input-rows/codex-0.167.0/model-effort-40.txt"],
 ])("withholds the fallback Enter when a %s menu appears after the paste", async (agent, composerFile, menuFile) => {
   const { prompt, typed, keys } = herdr();
@@ -51,23 +51,6 @@ it.each([
   });
   expect(typed).toHaveBeenCalledTimes(1);
   expect(keys).not.toHaveBeenCalled();
-});
-
-it.each(["Up/Down and Enter.", "Up/Down to select a row, Enter to confirm."])("sends a Devin draft ending in %s after a fallback paste", async (ending) => {
-  const { prompt, typed, keys } = herdr();
-  spyOn(client, "paneGet").mockResolvedValue({ pane_id: "w:p1", agent: "devin", agent_status: "idle", cwd: "/tmp", terminal_id: "devin-test" } as Awaited<ReturnType<typeof client.paneGet>>);
-  const composer = readFileSync(new URL("../fixtures/devin-3000.12.43-composer.txt", import.meta.url), "utf8");
-  const message = `Document these keyboard shortcuts:\n${ending}`;
-  let screen = composer;
-  spyOn(client, "paneRead").mockImplementation(async () => ({ text: screen }) as Awaited<ReturnType<typeof client.paneRead>>);
-  prompt.mockRejectedValue(new client.HerdrError("agent_not_ready", "fixture refusal"));
-  typed.mockImplementation(async () => {
-    screen = composer.replace(/^❭ .*$/m, () => `❭ ${message}`);
-  });
-  await submitter()("w:p1", message, message.replaceAll("\n", "\r"), Date.now());
-  expect(typed).toHaveBeenCalledTimes(1);
-  expect(keys).toHaveBeenCalledTimes(1);
-  expect(keys).toHaveBeenCalledWith("w:p1", ["Enter"], undefined, expect.any(Function), undefined, undefined, expect.objectContaining({ paneId: "w:p1" }));
 });
 
 it("still types a short input line, an answer into an open menu included", async () => {
@@ -122,14 +105,14 @@ it("sends chat text through the guarded terminal path when a custom dsh agent ha
   expect(keys).toHaveBeenCalledWith("w:p1", ["Enter"], undefined, expect.any(Function), undefined, undefined, expect.objectContaining({ paneId: "w:p1" }));
 });
 
-// Devin's folder trust (Devin 3000.12.43), which herdr reports as Devin at rest: agent.prompt's paste and Enter would
-// pick "Yes, trust" and the message would be lost
-it("refuses a chat message over Devin's folder trust and writes nothing", async () => {
+// a folder trust (drawn as Antigravity 1.5.6 does) of an agent no reader knows, which herdr reports at rest: agent.prompt's
+// paste and Enter would pick "Yes, I trust" and the message would be lost
+it("refuses a chat message over an agent's folder trust and writes nothing", async () => {
   const { prompt, typed, keys } = herdr();
-  spyOn(client, "paneGet").mockResolvedValue({ pane_id: "w:p1", agent: "devin", agent_status: "idle", cwd: "/tmp", terminal_id: "devin-test" } as Awaited<ReturnType<typeof client.paneGet>>);
-  const trust = readFileSync(new URL("../fixtures/devin-3000.12.43-trust.txt", import.meta.url), "utf8");
+  spyOn(client, "paneGet").mockResolvedValue({ pane_id: "w:p1", agent: "cline", agent_status: "idle", cwd: "/tmp", terminal_id: "cline-test" } as Awaited<ReturnType<typeof client.paneGet>>);
+  const trust = readFileSync(new URL("../fixtures/agy-1.5.6-trust.txt", import.meta.url), "utf8");
   spyOn(client, "paneRead").mockResolvedValue({ text: trust } as Awaited<ReturnType<typeof client.paneRead>>);
-  const failed = await submitter()("w:p1", "hello devin", "hello devin", Date.now(), false).then(() => null, (error: unknown) => error);
+  const failed = await submitter()("w:p1", "hello cline", "hello cline", Date.now(), false).then(() => null, (error: unknown) => error);
   expect(failed).toBeInstanceOf(client.HerdrError);
   expect((failed as client.HerdrError).code).toBe("agent_blocked");
   expect(prompt).not.toHaveBeenCalled();
@@ -139,18 +122,18 @@ it("refuses a chat message over Devin's folder trust and writes nothing", async 
 
 // the trust can come up after the read before agent.prompt: once herdr refuses the prompt, the paste typed instead
 // would land in it, so the screen is read for a picker again right before that paste
-it("types no chat message after a refused prompt once Devin's folder trust came up", async () => {
+it("types no chat message after a refused prompt once an agent's folder trust came up", async () => {
   const { prompt, typed, keys } = herdr();
-  spyOn(client, "paneGet").mockResolvedValue({ pane_id: "w:p1", agent: "devin", agent_status: "idle", cwd: "/tmp", terminal_id: "devin-test" } as Awaited<ReturnType<typeof client.paneGet>>);
-  const composer = readFileSync(new URL("../fixtures/devin-3000.12.43-composer.txt", import.meta.url), "utf8");
-  const trust = readFileSync(new URL("../fixtures/devin-3000.12.43-trust.txt", import.meta.url), "utf8");
+  spyOn(client, "paneGet").mockResolvedValue({ pane_id: "w:p1", agent: "cline", agent_status: "idle", cwd: "/tmp", terminal_id: "cline-test" } as Awaited<ReturnType<typeof client.paneGet>>);
+  const composer = readFileSync(new URL("../../../apps/web/src/lib/fixtures-input-rows/cline/draft-empty-119.ansi", import.meta.url), "utf8");
+  const trust = readFileSync(new URL("../fixtures/agy-1.5.6-trust.txt", import.meta.url), "utf8");
   let screen = composer;
   spyOn(client, "paneRead").mockImplementation(async () => ({ text: screen }) as Awaited<ReturnType<typeof client.paneRead>>);
   prompt.mockImplementation(async () => {
     screen = trust;
     throw new client.HerdrError("agent_not_ready", "fixture refusal");
   });
-  const failed = await submitter()("w:p1", "hello devin", "hello devin", Date.now(), false).then(() => null, (error: unknown) => error);
+  const failed = await submitter()("w:p1", "hello cline", "hello cline", Date.now(), false).then(() => null, (error: unknown) => error);
   expect(prompt).toHaveBeenCalledTimes(1);
   expect(failed).toBeInstanceOf(client.HerdrError);
   expect((failed as client.HerdrError).code).toBe("agent_blocked");

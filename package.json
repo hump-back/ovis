@@ -1,7 +1,7 @@
 {
   "name": "ovis",
   "private": true,
-  "version": "0.5.17",
+  "version": "0.5.19",
   "type": "module",
   "description": "Ovis, the browser and phone client for herdr - live herdr workspaces, panes and agents in a web UI",
   "license": "MIT",
@@ -11,31 +11,29 @@
   },
   "workspaces": [
     "apps/cli",
-    "apps/desktop",
     "apps/host",
     "apps/mobile",
     "apps/push-relay",
     "apps/relay",
     "apps/telemetry",
-    "apps/tui",
     "apps/web",
     "packages/account",
     "packages/crypto",
-    "packages/fap-link",
     "packages/ghostty-wasm",
     "packages/hc",
     "packages/mux",
     "packages/protocol",
-    "packages/sdk"
+    "packages/sdk",
+    "packages/terminal"
   ],
   "scripts": {
     "dev": "bun --bun vite apps/web",
-    "build": "bun scripts/build-cache.ts",
+    "build": "bun scripts/build-cache.ts && bun --bun vite build next/client --config apps/web/vite.next.config.ts",
     "build:shell": "bun --bun vite build apps/web --mode shell",
     "server": "bun run apps/host/index.ts",
     "start": "bun run build && bun run apps/host/managed.ts",
     "typecheck": "bun scripts/typecheck.ts",
-    "lint": "bun scripts/ratchets/lint.ts --type-aware --deny-warnings apps/cli apps/desktop apps/host apps/mobile apps/push-relay apps/relay apps/telemetry apps/tui apps/web packages server scripts formal",
+    "lint": "bun scripts/ratchets/lint.ts --type-aware --deny-warnings apps/cli apps/host apps/mobile apps/push-relay apps/relay apps/telemetry apps/web packages next server scripts formal",
     "check": "bun scripts/check.ts",
     "postinstall": "bun scripts/install-stamp.ts",
     "test": "bun test",
@@ -48,10 +46,8 @@
     "generate:themes": "bun run scripts/generate-themes.ts",
     "generate:case-folding": "bun run scripts/generate-case-folding.ts",
     "generate:confusables": "bun run scripts/generate-confusables.ts",
-    "build:remote": "bun run scripts/build-remote-bundle.ts",
     "build:site": "bun scripts/build-site.ts",
-    "test:send": "bun scripts/no-heavy-here.ts 'bun run test:send' && bun run build && OVIS_TEST_CLIENT_DIR=dist bun scripts/send-conformance.ts",
-    "test:ssh": "bun run scripts/ssh-integration.ts"
+    "test:send": "bun scripts/no-heavy-here.ts 'bun run test:send' && bun run build && OVIS_TEST_CLIENT_DIR=dist bun scripts/send-conformance.ts"
   },
   "dependencies": {
     "@base-ui/react": "1.9.0",
@@ -62,6 +58,7 @@
     "@noble/post-quantum": "0.7.1",
     "@pierre/diffs": "1.7.3",
     "@sindresorhus/slugify": "2.2.1",
+    "@speed-highlight/core": "2.2.3",
     "@tanstack/highlight": "1.2.12",
     "base64-js": "1.5.1",
     "diff": "9.0.0",
@@ -71,14 +68,15 @@
     "lucide-react": "1.89.0",
     "lru_map": "0.4.1",
     "markdown-it": "14.3.3",
+    "marked": "18.4.4",
+    "marked-cjk-friendly": "0.1.4",
     "mermaid": "12.4.1",
     "pdfjs-dist": "6.5.438",
     "qrcode-generator": "2.0.4",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "shiki": "4.6.1",
-    "tweetnacl": "1.0.3",
-    "web-push": "3.6.7"
+    "web-push": "3.6.7",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/vite": "4.3.5",
@@ -92,6 +90,7 @@
     "happy-dom": "21.0.4",
     "playwright-core": "1.65.2",
     "tailwindcss": "4.3.5",
+    "tweetnacl": "1.0.3",
     "typescript": "7.1.2",
     "vite": "8.4.2"
   },
@@ -100,14 +99,14 @@
     "@legendapp/list@3.9.4": "patches/@legendapp%2Flist@3.9.4.patch",
     "@tanstack/highlight@1.2.12": "patches/@tanstack%2Fhighlight@1.2.12.patch"
   },
-  "trustedDependencies": [
-    "electron"
-  ],
   "packageManager": "bun@1.5.0",
+  "engines": {
+    "bun": ">=1.4.0"
+  },
   "overrides": {
     "dompurify": "3.5.1",
     "katex": "0.19.1",
-    "semver@7": "7.8.6",
+    "plist": "5.0.1",
     "tar": "8.1.4"
   }
 }

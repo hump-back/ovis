@@ -83,7 +83,7 @@ export function useComposerFit({ textareaRef, measurementRef, surfaceRef, status
 
   // A resize fits the row on the next frame: marking it inside the observer's own callback can
   // change the card's height there, which the browser reports as a ResizeObserver loop. The status
-  // column is watched too: a control beside it (Send for Stop, the mic) narrows it in a card of the
+  // column is watched too: a control beside it (Send for Stop) narrows it in a card of the
   // same width, and the name it holds is never cut
   useLayoutEffect(() => {
     const surface = surfaceRef.current;

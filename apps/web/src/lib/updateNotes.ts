@@ -5,7 +5,7 @@ export type ReloadReason = "updated" | "restart" | "incomplete";
 /**
  * `shellCopy`: a client the PC does not serve, which a reload only brings back, so no commit is compared: the app's own
  * copy (lib/appShell.ts), or the hosted shell's page for a PC reached through the relay (lib/shellMode.ts: app.ovis.sh,
- * an older store app that loads it, the desktop app's window on a PC), which is the shell's release whatever the PC runs.
+ * an older store app that loads it), which is the shell's release whatever the PC runs.
  */
 export function reloadReason(
   appRevision: string | null,
@@ -47,6 +47,13 @@ export function reloadedPairs(storage: Pick<Storage, "getItem">): string[] {
 export function rememberReload(storage: Pick<Storage, "getItem" | "setItem">, pair: string): void {
   const pairs = reloadedPairs(storage).filter((kept) => kept !== pair);
   storage.setItem(RELOADED_KEY, JSON.stringify([...pairs, pair].slice(-RELOADED_PAIRS)));
+}
+
+/** A page that runs the PC's release was brought by its reload: that pair is one a reload clears, offered again after a way back. */
+export function forgetReloadsTo(storage: Pick<Storage, "getItem" | "setItem">, revision: string): void {
+  const pairs = reloadedPairs(storage);
+  const kept = pairs.filter((pair) => !pair.endsWith(`->${revision}`));
+  if (kept.length < pairs.length) storage.setItem(RELOADED_KEY, JSON.stringify(kept));
 }
 
 /**

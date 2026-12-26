@@ -131,7 +131,7 @@ describe("direct carrier", () => {
     expect((again as MuxProtocolError).code).toBe("auth_failed");
   });
 
-  it("pairs a new device with a six-digit code directly over Noise without any relay, while still refusing codeless SAS pairing", async () => {
+  it("pairs a new device with a six-digit code directly over Noise without any relay", async () => {
     const { fixture, offer, url } = await directFixture();
     const store = fixture.app.context.services.devices;
     const code = store.startPairing().code;
@@ -145,11 +145,6 @@ describe("direct carrier", () => {
     const reuse = await bounded(openRelayChannel({ ...offer, code }, { store: empty, socket: () => new WebSocket(url()) })).catch((caught: unknown) => caught);
     expect(reuse).toBeInstanceOf(MuxProtocolError);
     expect((reuse as MuxProtocolError).code).toBe("auth_failed");
-    // Codeless SAS pairing stays refused on a direct carrier (PAIR_SAS_FEATURE is never selected)
-    const sasEmpty: RelayDeviceStore = { get: async () => undefined, update: async (_id, change) => change(undefined), list: async () => [], remove: async () => {} };
-    const sasError = await bounded(openRelayChannel(offer, { store: sasEmpty, socket: () => new WebSocket(url()), compare: async () => {} })).catch((caught: unknown) => caught);
-    expect(sasError).toBeInstanceOf(MuxProtocolError);
-    expect((sasError as MuxProtocolError).code).toBe("unsupported_extension");
   });
 
   it("still mints a pairing offer with direct hints when the relay is unreachable if direct connections are on", async () => {
@@ -460,19 +455,6 @@ describe("direct carrier", () => {
   });
 });
 
-describe("a sign-in-only session", () => {
-  it("refuses a comparison of digits as a sign-in failure, whatever the phone offered", async () => {
-    const fixture = relayFixture();
-    cleanup.push(() => fixture.close());
-    const connection = await relayConnection(fixture, { signInOnly: true });
-    await connection.hello(["pair-sas", "pair-intent-pc"]);
-    const keys = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
-    const publicKey = Buffer.from(await crypto.subtle.exportKey("spki", keys.publicKey)).toString("base64url");
-    connection.mux.sendSession({ type: FrameType.PAIR_REQUEST, flags: 0, stream_id: 0, payload: { label: "Phone", public_key: publicKey, commitment: Buffer.alloc(32).toString("base64url") } });
-    expect(await bounded(connection.serverError)).toBe("auth_failed");
-  });
-});
-
 describe("direct carriers in AUTH_OK", () => {
   it("are named only to a phone that offered them", async () => {
     const fixture = relayFixture();
@@ -620,6 +602,18 @@ describe("signed-in sessions over every way in", () => {
     expect(sessions.size).toBe(4);
   });
 
+  it("let a device's session held for a resume give way before its live ones, however old they are", () => {
+    const sessions = new SignedInSessions(8, 4);
+    const closed: string[] = [];
+    const lost = new Set<string>();
+    const line = (name: string) => ({ route: "relay" as const, since: 0, mux: { active: true, rttMs: undefined, measure: async () => undefined }, suspended: () => lost.has(name) });
+    for (const name of ["r1", "r2", "r3", "r4"]) sessions.admit("phone", () => closed.push(name), line(name));
+    lost.add("r3");
+    sessions.admit("phone", () => closed.push("r5"), line("r5"));
+    sessions.admit("phone", () => closed.push("r6"), line("r6"));
+    expect(closed).toEqual(["r3", "r1"]);
+  });
+
   it("let a device at its share replace its own oldest even when every place is taken", () => {
     const sessions = new SignedInSessions(8, 4);
     const closed: string[] = [];
@@ -728,7 +722,6 @@ describe("signed-in sessions over every way in", () => {
     const connections = { list: () => sessions.connections(), check: (ms: number) => sessions.check(ms) };
     const read = async (access: Access) => ((await (await handleDeviceRequest(new Request("http://127.0.0.1/api/devices?check=1"), "/api/devices", store, access, null, undefined, false, connections)).json()) as { devices: PairedDevice[] }).devices[0]?.connection;
     expect(await read({ level: "full", via: "relay", role: "watch" })).toBeUndefined();
-    expect(await read({ level: "full", via: "portal", role: "drive" })).toBeUndefined();
     expect(measured).toBe(0);
     expect(await read({ level: "full", via: "local", role: "drive" })).toEqual({ route: "tailscale", rtt_ms: 33, since: new Date(0).toISOString() });
     expect(measured).toBe(1);

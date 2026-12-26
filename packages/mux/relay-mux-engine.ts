@@ -4,22 +4,21 @@ import {
 } from "./relay-mux.ts";
 import type { HoldState } from "../protocol/account-devices-api.ts";
 import type { HeaderList, LimitsV1, MuxFrame, SessionError, StreamError } from "./relay-mux.ts";
-import type { BlockReceipt } from "../protocol/account-devices-api.ts";
 
 type Payload<T extends MuxFrame["type"]> = Extract<MuxFrame, { type: T }>["payload"];
 export type HttpRequest = Payload<typeof FrameType.HTTP_OPEN>;
 export type HttpResponse = Payload<typeof FrameType.HTTP_HEADERS>;
 export type WsRequest = Payload<typeof FrameType.WS_OPEN>;
-export type SessionFrame = Extract<MuxFrame, { type: 1 | 2 | 3 | 4 | 10 | 11 | 12 | 13 | 14 | 0x40 | 0x41 | 0x42 }>;
-/** Setup frames only a phone sends; the others (WELCOME, PAIR_CHALLENGE, AUTH_OK) come from the PC. */
-const CLIENT_SETUP: readonly number[] = [FrameType.HELLO, FrameType.AUTH, FrameType.PAIR, FrameType.PAIR_REQUEST, FrameType.PAIR_REVEAL, FrameType.PAIR_CONFIRM, FrameType.KEY_PROVE];
+export type SessionFrame = Extract<MuxFrame, { type: 1 | 2 | 3 | 4 | 10 | 0x40 | 0x41 | 0x42 }>;
+/** Setup frames only a phone sends; the others (WELCOME, AUTH_OK, KEY_CHALLENGE, KEY_PENDING) come from the PC. */
+const CLIENT_SETUP: readonly number[] = [FrameType.HELLO, FrameType.AUTH, FrameType.PAIR, FrameType.KEY_PROVE];
 type Traffic = "interactive" | "bulk" | "control";
 type CancelTimer = () => void;
 const U64_MAX = 0xffffffffffffffffn;
 export const MUX_SETUP_MS = 10_000;
 const KiB = 1024;
 const MiB = 1024 * KiB;
-// See docs/relay-mux-limits.md: >= 5 MB/s at 50 ms RTT, with 24 KiB kept for
+// At least 5 MB/s at 50 ms RTT, with 24 KiB kept for
 // interactive records and an independent control reserve.
 export const MUX_FLIGHT = { ordinary: 408 * KiB, bulk: 384 * KiB, control: 16 * KiB, total: 424 * KiB } as const;
 // Reserve before admitting streams; even counting reservations AND their payloads, the worst
@@ -682,8 +681,7 @@ export class MuxEngine {
     this.refreshIdle();
   }
   /**
-   * Replaces the setup deadline: a pairing by comparing digits waits for a person on both ends
-   * (shared/relay-pair-sas.ts PAIR_APPROVAL_MS), not the 10 seconds a code or a signature takes.
+   * Extend the setup deadline while a sign-in waits for the PC's approval.
    */
   extendSetup(ms: number): void {
     check(this.active && this.deviceId === undefined, "Session setup already ended");
@@ -932,8 +930,9 @@ export class MuxEngine {
       while (this.generation === generation) {
         if (this.fatal) {
           const error = this.fatal;
-          const entry = this.entry({ type: FrameType.SESSION_ERROR, flags: 0, stream_id: 0, payload: { code: error.code, message: error.message, ...(error.hold === undefined ? {} : { hold: error.hold }), ...(error.receipts?.length ? { receipts: error.receipts } : {}) } }, "control");
-          if (this.fits(entry)) await this.options.send(entry.bytes);
+          const entry = this.entry({ type: FrameType.SESSION_ERROR, flags: 0, stream_id: 0, payload: { code: error.code, message: error.message, ...(error.hold === undefined ? {} : { hold: error.hold }) } }, "control");
+          // the last frame, so it waits for no flight, as RECEIVED never does: no receipt is read any more that could make room
+          await this.options.send(entry.bytes);
           this.shutdown(error);
           return;
         }
@@ -1057,7 +1056,7 @@ export class MuxEngine {
   private dispatch(frame: MuxFrame, size: number): void {
     switch (frame.type) {
       case FrameType.RECEIVED: this.receipt(frame.payload); return;
-      case FrameType.SESSION_ERROR: this.shutdown(new MuxProtocolError(frame.payload.code, frame.payload.message, frame.payload.receipts, frame.payload.hold)); return;
+      case FrameType.SESSION_ERROR: this.shutdown(new MuxProtocolError(frame.payload.code, frame.payload.message, frame.payload.hold)); return;
       case FrameType.PING: this.enqueueControl({ ...frame, type: FrameType.PONG }); return;
       case FrameType.PONG:
         if (frame.payload === this.probe) {
@@ -1075,7 +1074,6 @@ export class MuxEngine {
         this.timer(() => this.carrierLost(new MuxProtocolError("timeout", "GOAWAY drained")), frame.payload.drain_ms);
         return;
       case FrameType.HELLO: case FrameType.WELCOME: case FrameType.AUTH: case FrameType.AUTH_OK: case FrameType.PAIR:
-      case FrameType.PAIR_REQUEST: case FrameType.PAIR_CHALLENGE: case FrameType.PAIR_REVEAL: case FrameType.PAIR_CONFIRM:
       case FrameType.KEY_CHALLENGE: case FrameType.KEY_PROVE: case FrameType.KEY_PENDING: {
         const clientFrame = CLIENT_SETUP.includes(frame.type);
         check(this.deviceId === undefined && clientFrame === (this.options.role === "server"), "Unexpected setup frame");
@@ -1202,8 +1200,7 @@ export class MuxEngine {
         stream.stopUpload(); return;
       case FrameType.HELLO: case FrameType.WELCOME: case FrameType.AUTH: case FrameType.AUTH_OK:
       case FrameType.SESSION_ERROR: case FrameType.GOAWAY: case FrameType.PING: case FrameType.PONG:
-      case FrameType.RECEIVED: case FrameType.PAIR: case FrameType.PAIR_REQUEST: case FrameType.PAIR_CHALLENGE:
-      case FrameType.PAIR_REVEAL: case FrameType.PAIR_CONFIRM: case FrameType.HTTP_OPEN: case FrameType.WS_OPEN:
+      case FrameType.RECEIVED: case FrameType.PAIR: case FrameType.HTTP_OPEN: case FrameType.WS_OPEN:
       case FrameType.WS_ACCEPT: case FrameType.WS_DATA: case FrameType.WS_CLOSE: case FrameType.CREDIT:
       case FrameType.RESET: case FrameType.KEY_CHALLENGE: case FrameType.KEY_PROVE: case FrameType.KEY_PENDING:
       default: this.reset(stream, "stream_protocol_error");
@@ -1347,15 +1344,15 @@ export class MuxEngine {
     }
     if (!hidden) this.ping();
   }
-  fail(code: SessionError, message: string, receipts?: readonly BlockReceipt[], hold?: HoldState): void {
+  fail(code: SessionError, message: string, hold?: HoldState): void {
     if (!this.active) return;
     this.state = "failing";
-    this.fatal = new MuxProtocolError(code, message, receipts, hold);
+    this.fatal = new MuxProtocolError(code, message, hold);
     const ended = this.ending();
     for (const stream of this.streams) this.reset(stream, "upstream_lost", false);
     this.urgent.length = 0;
     this.controlQueued = 0;
-    this.timer(() => this.shutdown(this.fatal ?? new MuxProtocolError(code, message, receipts, hold)), 5000);
+    this.timer(() => this.shutdown(this.fatal ?? new MuxProtocolError(code, message, hold)), 5000);
     this.kick();
     ended();
   }

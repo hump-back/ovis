@@ -2,10 +2,11 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CI_JOBS, matrixJobs } from "./release-ci-reuse.ts";
+import { CI_BROWSER_SHARDS, CI_JOBS, matrixJobs } from "./release-ci-reuse.ts";
 import { DEPLOY_ACTIONS, type Job, parseWorkflow, root, runScript, scriptProblems, type Step, stepList } from "./shell-workflow-rules.ts";
+import { evaluateValue } from "./workflow-expression.ts";
 
-type CallJob = Job & { name?: string; with?: Record<string, unknown>; "continue-on-error"?: boolean; strategy?: unknown };
+type CallJob = Job & { name?: string; with?: Record<string, unknown>; secrets?: string | Record<string, string>; "continue-on-error"?: boolean; strategy?: unknown };
 interface Input { description?: string; required?: boolean; default?: unknown; type?: string }
 const wrapper = parseWorkflow(join(root, ".github/workflows/release-validate.yml"));
 const release = parseWorkflow(join(root, ".github/workflows/release.yml"));
@@ -113,7 +114,7 @@ describe("release-validate.yml", () => {
     expect(ids.indexOf("passed")).toBe(ids.indexOf("Release guards") + 1);
     // every step before it runs in every part, but the two the first part alone runs
     expect(fast.steps!.slice(0, ids.indexOf("passed")).filter((candidate) => candidate.if !== undefined).map((candidate) => [candidate.name, candidate.if]))
-      .toEqual([["Pinned actionlint", "matrix.shard == '1/3'"], ["Release guards", "matrix.shard == '1/3'"]]);
+      .toEqual([["Pinned actionlint", "strategy.job-index == 0"], ["Release guards", "strategy.job-index == 0"]]);
     expect(fast.steps!.slice(ids.indexOf("passed") + 1).map((candidate) => candidate.if)).toEqual(["always()"]);
   });
 
@@ -133,11 +134,13 @@ describe("release-validate.yml", () => {
     const RATCHET_STEP = "Fetch the base the ratchets compare with";
     expect(stepList(theirs)).toContain(RATCHET_STEP);
     const { EVENT_BASE: _base, ...ciEnv } = theirs.env!;
-    const checks = ({ name: _name, needs: _needs, if: _if, "runs-on": _runner, "continue-on-error": _may, outputs: _outputs, env, ...rest }: CallJob): object =>
+    const checks = ({ name: _name, needs: _needs, if: _if, "runs-on": _runner, "continue-on-error": _may, outputs: _outputs, strategy: _strategy, env, ...rest }: CallJob): object =>
       ({ ...rest, env: env && (({ EVENT_BASE: _eventBase, ...kept }) => kept)(env), steps: rest.steps!.filter((candidate) => candidate.name !== RATCHET_STEP).map(withoutCache).map((candidate) => (uploads(candidate) ? { ...candidate, with: { ...candidate.with, name: "" } } : candidate)) });
     expect(checks(fast), UPDATE).toEqual(checks(theirs));
     // each part's own output, read by CI verdict there and by this workflow's verdict here
-    expect(fast.outputs, UPDATE).toEqual(theirs.outputs);
+    // (passed_next is the one part of a change to next/ alone, which a release never takes)
+    const { passed_next: _next, ...theirParts } = theirs.outputs!;
+    expect(fast.outputs, UPDATE).toEqual(theirParts);
     expect(fast["timeout-minutes"], UPDATE).toBe(theirs["timeout-minutes"]!);
     expect(fast.env, UPDATE).toEqual(ciEnv);
     const fixtureStep = fast.steps!.findIndex(step => step.id === "upgrade-fixtures");
@@ -145,10 +148,15 @@ describe("release-validate.yml", () => {
     expect(fixtureStep).toBeGreaterThanOrEqual(0);
     expect(fixtureStep).toBeLessThan(fastCheck);
     expect(stepList({ ...fast, steps: fast.steps!.filter(step => step.id !== "upgrade-fixtures") })).toEqual(["actions/checkout", "./.github/actions/setup-ci", "bun install --frozen-lockfile", RATCHET_STEP, "Pinned actionlint", "bun run check fast", "Release guards", "Say that Fast checks passed", "Preserve check report and verification logs"]);
-    // both run in the same parts: the part (matrix.shard) is the one matrix or strategy value either may read
-    expect(theirs.strategy, UPDATE).toEqual({ "fail-fast": false, matrix: { shard: ["1/3", "2/3", "3/3"] } });
+    // both run in the same parts, as next_only is set in no release: the part (matrix.shard), and whether it is the
+    // first, is all either may read of matrix or strategy
+    const parts = ["1/3", "2/3", "3/3"];
+    expect(fast.strategy, UPDATE).toEqual({ "fail-fast": false, matrix: { shard: parts } });
+    const { matrix, ...strategy } = theirs.strategy as { matrix: { shard: string } };
+    expect(strategy, UPDATE).toEqual({ "fail-fast": false });
+    expect(evaluateValue(matrix.shard, { needs: { changes: { outputs: {} } } }), UPDATE).toEqual(parts);
     // only these two expressions, nothing else of needs, matrix or strategy in dot or bracket form
-    const allowed = JSON.stringify(checks(theirs)).replaceAll("${{ matrix.shard }}", "").replaceAll("matrix.shard == '1/3'", "");
+    const allowed = JSON.stringify(checks(theirs)).replaceAll("${{ matrix.shard }}", "").replaceAll("strategy.job-index == 0", "");
     expect(allowed, UPDATE).not.toMatch(/\b(?:needs|matrix|strategy)\s*[.[]/);
     expect([ciYml.env, (ciYml as { defaults?: unknown }).defaults], UPDATE).toEqual([wrapper.env, (wrapper as { defaults?: unknown }).defaults]);
     const names = (candidate: Job): string[] => (candidate.steps ?? []).filter(uploads).map((upload) => upload.with!["name"]!);
@@ -180,11 +188,14 @@ describe("release-validate.yml", () => {
     });
   });
 
-  test("runs the upgrade probe on a GitHub-hosted runner, with no token and no cache", () => {
+  test("runs both upgrade probes on a GitHub-hosted runner, with no token and no cache", () => {
     expect(upgrade["runs-on"]).toBe("ubuntu-24.04");
     expect(upgrade.needs).toBeUndefined();
     expect(upgrade.steps!.find((candidate) => candidate.uses === "./.github/actions/setup-ci")!.with).toEqual({ cache: "none" } as unknown as Record<string, string>);
     expect(upgrade.steps!.at(-1)!.run).toBe("bun scripts/upgrade-probe.ts");
+    // the source install's own, which checks out the release before: it needs the whole history
+    expect(upgrade.steps!.at(-2)!.run).toBe("bun scripts/source-upgrade-probe.ts");
+    expect(upgrade.steps![0]!.with).toMatchObject({ "fetch-depth": 0 });
     expect(JSON.stringify(upgrade)).not.toMatch(/token/i);
   });
 
@@ -220,6 +231,28 @@ describe("release.yml", () => {
     expect(validate.permissions).toEqual({ ...READS, "pull-requests": "read" });
     expect((release.on["workflow_dispatch"] as { inputs: Record<string, Input> }).inputs["revalidate"]).toMatchObject(REVALIDATE);
     expect(Object.entries(release.jobs).filter(([, candidate]) => candidate.uses?.endsWith("/ci.yml")).map(([id]) => id)).toEqual([]);
+  });
+
+  test("calls both store workflows for the tag once its shell is attached, each behind its own switch, with allowlisted environment secrets and no write token", () => {
+    const stores = Object.keys(release.jobs).filter((id) => /\/(?:ios-testflight|android-play)\.yml$/.test(release.jobs[id]!.uses ?? "")).map((id) => [id, job(release, id)] as const);
+    expect(stores.map(([id, candidate]) => [id, candidate.uses, candidate.needs, candidate.if, candidate.with, candidate.secrets, candidate.permissions])).toEqual([
+      ["ios-store", "./.github/workflows/ios-testflight.yml", "shell-attach", "vars.STORE_RELEASE_IOS == 'on'", { tag: "v${{ inputs.version }}", submit_for_review: true }, {
+        IOS_ASC_KEY_P8: "${{ secrets.IOS_ASC_KEY_P8 }}",
+        IOS_ASC_KEY_ID: "${{ secrets.IOS_ASC_KEY_ID }}",
+        IOS_ASC_ISSUER_ID: "${{ secrets.IOS_ASC_ISSUER_ID }}",
+        IOS_DIST_CERT_P12: "${{ secrets.IOS_DIST_CERT_P12 }}",
+        IOS_DIST_CERT_P12_PASSWORD: "${{ secrets.IOS_DIST_CERT_P12_PASSWORD }}",
+      }, { contents: "read" }],
+      ["android-store", "./.github/workflows/android-play.yml", "shell-attach", "vars.STORE_RELEASE_ANDROID == 'on'", { tag: "v${{ inputs.version }}", track: "production" }, {
+        ANDROID_UPLOAD_KEYSTORE: "${{ secrets.ANDROID_UPLOAD_KEYSTORE }}",
+        ANDROID_UPLOAD_STORE_PASSWORD: "${{ secrets.ANDROID_UPLOAD_STORE_PASSWORD }}",
+        ANDROID_UPLOAD_KEY_ALIAS: "${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}",
+        ANDROID_UPLOAD_KEY_PASSWORD: "${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}",
+        ANDROID_GOOGLE_SERVICES_JSON: "${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}",
+        PLAY_SERVICE_ACCOUNT_JSON: "${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}",
+      }, { contents: "read" }],
+    ]);
+    expect(after("shell-attach").sort()).toEqual(["android-store", "ios-store"]);
   });
 
   test("publishes only after validate, the PTY host and the attested server binaries, and first requires the verdict's name", () => {
@@ -278,7 +311,7 @@ describe("release.yml", () => {
 
   test("publish and every job after it run on success alone: none carries a status function", () => {
     const later = after("publish");
-    expect(later.sort()).toEqual(["desktop", "shell-attach", "shell-build", "shell-deploy"]);
+    expect(later.sort()).toEqual(["android-store", "ios-store", "shell-attach", "shell-build", "shell-deploy"]);
     // with one, a job would run although publish was skipped or had refused
     expect(["publish", ...later].filter((id) => STATUS_FUNCTION.test(release.jobs[id]!.if ?? ""))).toEqual([]);
     expect(STATUS_FUNCTION.test("always() && x")).toBe(true);
@@ -345,7 +378,7 @@ describe.skipIf(process.platform === "win32")("the reuse job's answer", () => {
     total_count: 1,
     workflow_runs: [{ id: RUN, path: ".github/workflows/ci.yml", event: "push", head_branch: "main", head_sha: SHA, status: "completed", conclusion, run_attempt: 1, repository: { full_name: REPO }, head_repository: { full_name: REPO } }],
   });
-  const names = [...CI_JOBS, ...matrixJobs(3)];
+  const names = [...CI_JOBS, ...matrixJobs(CI_BROWSER_SHARDS)];
   const passed = { total_count: names.length, jobs: names.map((name) => ({ name, run_id: RUN, run_attempt: 1, head_sha: SHA, status: "completed", conclusion: "success" })) };
 
   test("with the script itself: a green run of main is a yes, a failed one and a GitHub that fails are a no", async () => {

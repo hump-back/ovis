@@ -6,15 +6,16 @@
  * the key has to be one the PC's own server knows as well as every roster that lists it.
  */
 
-import { useSyncExternalStore } from "react";
 import { pcAlertKey, type Machine } from "../../../../packages/protocol/machines.ts";
 import { parseAlertPcs, type AlertPrefs } from "../../../../packages/protocol/notify-policy.ts";
+import { createKept } from "./kept.ts";
 
 export const ALERT_FILTERS_KEY = "ovis:alert-filters";
 
 export interface AlertFilters {
   permission?: boolean | undefined;
   error?: boolean | undefined;
+  workers?: boolean | undefined;
   pcsOff: string[];
 }
 
@@ -25,50 +26,28 @@ export function parseAlertFilters(raw: string | null): AlertFilters {
   return {
     ...(typeof record["permission"] === "boolean" ? { permission: record["permission"] } : {}),
     ...(typeof record["error"] === "boolean" ? { error: record["error"] } : {}),
+    ...(typeof record["workers"] === "boolean" ? { workers: record["workers"] } : {}),
     pcsOff: parseAlertPcs(record["pcsOff"]),
   };
 }
 
-const listeners = new Set<() => void>();
-let cache: { raw: string | null; filters: AlertFilters } = { raw: null, filters: { pcsOff: [] } };
-let unsaved: AlertFilters | null = null;
+const keptAlertFilters = createKept(ALERT_FILTERS_KEY, parseAlertFilters);
 
 export function alertFiltersChanged(filters: AlertFilters, alertInput: boolean): number {
-  return Number(filters.permission !== undefined && filters.permission !== alertInput) + Number(filters.error === true);
+  return Number(filters.permission !== undefined && filters.permission !== alertInput) + Number(filters.error === false) + Number(filters.workers === true);
 }
 
 export function readAlertFilters(): AlertFilters {
-  if (unsaved !== null) return unsaved;
-  let raw: string | null = null;
-  try { raw = window.localStorage.getItem(ALERT_FILTERS_KEY); } catch {}
-  if (raw !== cache.raw) cache = { raw, filters: parseAlertFilters(raw) };
-  return cache.filters;
+  return keptAlertFilters.read();
 }
 
 export function updateAlertFilters(patch: Partial<AlertFilters>): void {
   const next = { ...readAlertFilters(), ...patch };
-  try {
-    window.localStorage.setItem(ALERT_FILTERS_KEY, JSON.stringify(next));
-    unsaved = null;
-  } catch {
-    unsaved = next;
-  }
-  for (const listener of listeners) listener();
-}
-
-function subscribeAlertFilters(listener: () => void): () => void {
-  listeners.add(listener);
-  const onStorage = (event: StorageEvent): void => {
-    if (event.key !== ALERT_FILTERS_KEY && event.key !== null) return;
-    unsaved = null;
-    listener();
-  };
-  window.addEventListener("storage", onStorage);
-  return () => { listeners.delete(listener); window.removeEventListener("storage", onStorage); };
+  keptAlertFilters.set(next);
 }
 
 export function useAlertFilters(): AlertFilters {
-  return useSyncExternalStore(subscribeAlertFilters, readAlertFilters, () => cache.filters);
+  return keptAlertFilters.use();
 }
 
 export function keyedAlertPcs(pcsOff: string[], machines: readonly Pick<Machine, "name" | "relay" | "server_id">[]): string[] {
@@ -80,7 +59,9 @@ export function withAlertFilters(prefs: AlertPrefs, filters: AlertFilters): Aler
   return {
     ...prefs,
     ...(filters.permission === undefined ? {} : { permission: filters.permission }),
-    ...(filters.error === undefined ? {} : { error: filters.error }),
+    // always said: to a PC on a version before errors alerted by default, none means off
+    error: filters.error ?? true,
+    ...(filters.workers === undefined ? {} : { workers: filters.workers }),
     ...(filters.pcsOff.length > 0 ? { pcs_off: filters.pcsOff } : {}),
   };
 }

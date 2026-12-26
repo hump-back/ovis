@@ -65,7 +65,7 @@ it("offers the agent a herdr restart stopped, starts it again in its pane on Res
   process.env["HERDR_SOCKET"] = herdr.socket;
   const created = await workspaceCreate({ cwd: folder, label: "stopped" }, herdr.socket);
   const pane = created.root_pane.pane_id;
-  await herdrRpc("pane.report_agent", { pane_id: pane, source: "manual", agent: "muse", state: "idle" }, herdr.socket);
+  await herdrRpc("pane.report_agent", { pane_id: pane, source: "manual", agent: "cline", state: "idle" }, herdr.socket);
   server = createServer({ port: 0, hostname: "127.0.0.1", token: SECRET, stateDir: join(root, "state") });
   const before = await lifetimeOtherThan(undefined);
   // the read records the agent running under this herdr; nothing was restarted yet
@@ -75,7 +75,7 @@ it("offers the agent a herdr restart stopped, starts it again in its pane on Res
   herdr = await privateTestHerdr(dir);
   const after = await lifetimeOtherThan(before);
   const listed = { body: await offer() };
-  expect(listed.body).toEqual({ restart: after, sessions: [{ pane_id: pane, agent: "muse", cwd: folder, last_seen_at: expect.any(Number) }] });
+  expect(listed.body).toEqual({ restart: after, sessions: [{ pane_id: pane, agent: "cline", cwd: folder, last_seen_at: expect.any(Number) }] });
 
   const stale = await api<StoppedSessionsOutcome>("/api/sessions/stopped", { method: "POST", body: JSON.stringify({ restart: before, action: "restore", pane_ids: [pane] }) });
   expect(stale.body).toEqual({ results: [{ pane_id: pane, outcome: "refused", error: { code: "restart_changed", message: expect.any(String) } }] } as never);

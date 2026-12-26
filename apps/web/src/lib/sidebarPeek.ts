@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { tally, usageCounters } from "./usageCounters.ts";
 
 export const PEEK_OPEN_MS = 150;
 export const PEEK_CLOSE_MS = 300;
@@ -74,6 +75,7 @@ export function useSidebarPeek(enabled: boolean) {
   useEffect(() => {
     if (!enabled) return;
     const show = (shown: boolean): void => {
+      if (shown) tally(() => usageCounters.count("sidebar_peek"));
       if (!shown && sidebarRef.current?.contains(document.activeElement) === true) toggleRef.current?.focus({ preventScroll: true });
       setPeeking(shown);
     };

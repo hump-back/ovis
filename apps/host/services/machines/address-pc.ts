@@ -1,9 +1,9 @@
 /**
- * Another PC's own Ovis added by its address (Add a connection → Direct, docs/remote-pcs.md). This server pairs with it
+ * Another PC's own Ovis added by its address (Add a connection → Address). This server pairs with it
  * the way a script does (#2744): that PC shows a six-digit code, its POST /api/devices/pair answers this server's device
  * token in JSON, and every later request carries it as `Authorization: Device <token>`. That PC lists this one as one
  * more paired device that drives it, which it can revoke. A loopback forward then gives the PC the same `{ url, token }`
- * endpoint an SSH local forward or a relay tunnel gives (machines.ts), so everything that reads a remote PC through its
+ * endpoint a relay tunnel gives (machines.ts), so everything that reads a remote PC through its
  * endpoint (its roster, status socket, API routes and terminals) runs unchanged.
  *
  * Nothing of this server's own callers crosses to that PC: requests and answers pass only the relay's header allowlists
@@ -40,7 +40,12 @@ export const ADDRESS_PC_WORDS: Record<AddressPcFailure, [string, number]> = {
   not_ovis: ["No Ovis that pairs devices answered at that address. Update Ovis there, or check the address.", 502],
   added: ["That PC is already added.", 409],
   self: ["That address is this PC's own Ovis.", 400],
+  no_answer: ["That PC did not answer. A code works once, for ten minutes: make a new one there, and see that both PCs are online.", 502],
+  no_way: ["This PC cannot use such a code. Add the other one by its https address.", 400],
 };
+
+/** Of a PC that is reached from any network: one that took this PC off its list does not say so, it is just silent to it. */
+export const SILENT_PC = "That PC does not answer. If it took this PC off its list, make a new code there and add it here again.";
 
 /** That PC turned this one away for good (revoked it): trying again could only fail the same way. */
 export class AddressPcRefused extends Error {
@@ -50,8 +55,14 @@ export class AddressPcRefused extends Error {
   }
 }
 
+/** What the new Ovis edits files with (next/protocol/v1.ts), beside what the relay carries. */
+const FORWARDED = [...REQUEST_HEADERS, "if-match"], ANSWERED = [...RESPONSE_HEADERS, "allow"];
+
 const PAIR_MS = 15_000;
-const WAITING_BYTES = 1024 * 1024;
+/** So much may wait for a PC that takes it slowly, or whose line is still opening, before one thing more is too much: as large as one message can be, so that a large paste is not. */
+export const INPUT_HARD_BYTES = 16 * 1024 * 1024;
+/** What it costs to keep a message until then, besides what is in it. */
+export const MESSAGE_BYTES = 256;
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /**
@@ -160,8 +171,6 @@ export interface AddressPcForward {
 }
 
 type Forwarded = { target: string; upstream?: WebSocket; opened: boolean; waiting: (string | Uint8Array<ArrayBuffer>)[]; waitingBytes: number };
-/** frames a socket may send before that PC's end is open, whatever their size */
-const WAITING_FRAMES = 1024;
 
 /**
  * The loopback endpoint for the PC at `origin`: 127.0.0.1 on a free port, behind a bearer made fresh for this forward,
@@ -177,11 +186,12 @@ export function openAddressPcForward(origin: string, deviceToken: string, onLost
   };
   const upstreamHeaders = (from: Headers): Headers => {
     const headers = new Headers();
-    for (const name of REQUEST_HEADERS) {
+    for (const name of FORWARDED) {
       const value = from.get(name);
       if (value !== null && name !== "content-length") headers.set(name, value);
     }
-    headers.set("authorization", `Device ${deviceToken}`);
+    // the way to a PC from any network says itself who asks
+    if (deviceToken) headers.set("authorization", `Device ${deviceToken}`);
     return headers;
   };
   let closed = false;
@@ -228,7 +238,7 @@ export function openAddressPcForward(origin: string, deviceToken: string, onLost
       if (response.status === 401) await checkRefused();
       // the body arrives decoded, so its encoding and length are this server's to frame again
       const headers = new Headers();
-      for (const name of RESPONSE_HEADERS) {
+      for (const name of ANSWERED) {
         const value = response.headers.get(name);
         if (value !== null && name !== "content-length") headers.set(name, value);
       }
@@ -259,16 +269,12 @@ export function openAddressPcForward(origin: string, deviceToken: string, onLost
       },
       message(local, message) {
         const data = typeof message === "string" ? message : new Uint8Array(message);
-        const upstream = local.data.upstream;
-        if (upstream?.readyState === WebSocket.OPEN) {
-          // input that piles up toward that PC is not dropped quietly either: the socket ends and the app reconnects
-          if (upstream.bufferedAmount > OUTPUT_HARD_BYTES) { local.close(1009, "input to the PC backed up"); return; }
-          upstream.send(data);
-          return;
-        }
-        local.data.waitingBytes += typeof data === "string" ? Buffer.byteLength(data) : data.byteLength;
-        if (local.data.waitingBytes > WAITING_BYTES || local.data.waiting.length >= WAITING_FRAMES) { local.close(1009, "too much sent before the PC answered"); return; }
+        const upstream = local.data.upstream, open = upstream?.readyState === WebSocket.OPEN;
+        // input that piles up toward that PC is not dropped quietly either: the socket ends and the app reconnects
+        if ((open ? upstream.bufferedAmount : local.data.waitingBytes) > INPUT_HARD_BYTES) { local.close(1009, "input to the PC backed up"); return; }
+        if (open) { upstream.send(data); return; }
         local.data.waiting.push(data);
+        local.data.waitingBytes += (typeof data === "string" ? Buffer.byteLength(data) : data.byteLength) + MESSAGE_BYTES;
       },
       close(local, code, reason) {
         sockets.delete(local);

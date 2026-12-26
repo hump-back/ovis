@@ -1,0 +1,1086 @@
+import { deepEqual, equal, match, ok } from "node:assert/strict";
+import type { Locator, Page } from "playwright-core";
+import type { Change, Pane, Pc, Workspace } from "../protocol/v1.ts";
+import type { ScriptedPc } from "./server.ts";
+import { gone, see, tap, until, type Ways } from "./ways.ts";
+import { fingers, middle } from "./ways.terminal.ts";
+
+const PC = { size: { width: 1200, height: 800 }, device: { platform: "Linux x86_64", touch: 0 } };
+const menu = (page: Page): Locator => page.getByRole("menu");
+export const entry = (page: Page, name: string): Locator => menu(page).getByRole("menuitem").filter({ has: page.getByText(name, { exact: true }) });
+export const row = (page: Page, kind: string, id: string): Locator => page.locator(`[data-menu="${kind}:${id}"]`).first();
+const asks = (page: Page): Locator => page.getByRole("alertdialog");
+/** What is pressed goes there. */
+const has = async (on: Locator): Promise<void> => { await see(on); await until(() => on.evaluate((on) => on.contains(document.activeElement))); };
+
+/** The menus come after the first picture. */
+export const come = async (page: Page): Promise<void> => {
+  await until(() => page.evaluate<boolean>("['list-menu', 'pane-menu', 'menu'].every((part) => performance.getEntriesByType('resource').some(({ name, responseEnd }) => name.includes(`/${part}-`) && responseEnd > 0))"));
+  await Bun.sleep(200);
+};
+/** Whether the page listens to the right button where `on` is, which a busy machine may do long after the part has come. It is asked beside it, so that nothing else hears of that. */
+const listens = (on: Locator): Promise<boolean> => on.evaluate((on) => {
+  const probe = document.body.appendChild(document.createElement("i"));
+  probe.dataset["menu"] = on.closest<HTMLElement>("[data-menu]")?.dataset["menu"] ?? "";
+  const heard = !probe.dispatchEvent(new MouseEvent("mousedown", { button: 2, bubbles: true, cancelable: true }));
+  probe.remove();
+  return heard;
+});
+/** What is in the menu of `on`. */
+export async function menuOf(page: Page, on: Locator): Promise<string[]> {
+  await see(on);
+  await come(page);
+  await until(() => listens(on));
+  await on.click({ button: "right" });
+  await has(menu(page));
+  return menu(page).getByRole("menuitem").locator("span").allInnerTexts();
+}
+/** Until one is there. */
+const stands = (page: Page, path: string): Promise<void> => until(() => new URL(page.url()).pathname === path);
+/** Until a phone has this pane behind its list, or none. */
+const remembers = (page: Page, path: string | null): Promise<void> => until(async () => await page.evaluate("localStorage.getItem('ovis:next-last')") === path);
+async function removes(page: Page, pc: Locator): Promise<void> {
+  await menuOf(page, pc);
+  await entry(page, "Remove PC…").click();
+  await asks(page).getByRole("button", { name: "Remove PC" }).click();
+  await gone(asks(page));
+}
+/** The list is told that this one is no more. */
+function without(own: ScriptedPc, id: string): void {
+  const pc = own.entities.get("pc") as Pc;
+  own.put({ ...pc, others: pc.others!.filter((other) => other.id !== id) });
+}
+/** What the browser itself does with a right click there: its own menu comes only where the page did not take it. */
+const taken = (page: Page): Promise<boolean> => page.evaluate("new Promise((done) => addEventListener('contextmenu', (event) => setTimeout(() => done(event.defaultPrevented)), { capture: true, once: true }))");
+
+/** A finger that rests somewhere for so long, and is lifted. In Chromium it is one of the browser's own; WebKit has none for a script. */
+export async function rest(page: Page, on: Locator, ms: number, by = 0): Promise<void> {
+  const { x, y, width, height } = (await on.boundingBox())!, at = { x: x + width / 2, y: y + height / 2 }, to = { ...at, y: at.y + by };
+  if (page.context().browser()!.browserType().name() === "webkit") return fingers(page, [{ 1: [at.x, at.y] }, { 1: [to.x, to.y] }], ms / 2);
+  const own = await page.context().newCDPSession(page);
+  await own.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
+  if (by) await own.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [to] });
+  await Bun.sleep(ms);
+  await own.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+}
+
+const FOLDER = "/home/me/.herdr/worktrees/shop/feat-refund-page";
+const SHOP = { kind: "workspace" as const, id: "checkout", name: "checkout-api", panes: ["pay", "export", "retry"], tabs: ["pay-tab", "export-tab", "retry-tab"], folder: "/home/me/shop", repo: { id: "/home/me/shop/.git", linked: false }, worktrees: "starts" as const };
+/** A repository with a worktree that is open and others that are not. */
+function withTrees(pc: ScriptedPc): void {
+  pc.put(SHOP, { kind: "workspace", id: "refund", name: "환불 화면", panes: ["refund"], tabs: ["refund-tab"], folder: `${FOLDER}/web`, checkout: FOLDER, repo: { id: "/home/me/shop/.git", linked: true }, worktrees: "deletes" });
+  pc.trees = [{ path: "/home/me/shop", branch: "main", open: "checkout" }, { path: FOLDER, branch: "feat/refund-page", open: "refund" }, { path: "/home/me/old", branch: null, detached: true }, { path: "/home/me/lost", branch: "lost", gone: true }];
+}
+const make = (page: Page): Locator => page.getByRole("button", { name: "Create worktree" });
+const field = (page: Page, name: string): Locator => page.getByRole("textbox", { name, exact: true });
+
+/** What moves the tabs has come. */
+const movable = async (page: Page): Promise<void> => {
+  await page.locator("[data-tab]").first().hover();
+  // the first one takes the key that would lead further to the left, and stays where it is
+  await until(() => page.evaluate<boolean>("!document.querySelector('[data-tab] a').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))"));
+};
+/** A tab goes where it is asked to. */
+function places(pc: ScriptedPc): void {
+  pc.onChange = (change) => {
+    const shop = pc.entities.get("workspace:checkout") as Workspace;
+    if (change.do === "place_tab") pc.put({ ...shop, tabs: shop.tabs!.flatMap((tab) => tab === change.tab ? [] : tab === change.before ? [change.tab, tab] : [tab]).concat(change.before === null ? [change.tab] : []) });
+    return null;
+  };
+}
+
+/** The list of a PC with two workspaces more, and what moves a row of it. */
+async function toOrder({ page, pc, open }: Parameters<Ways[string]["walk"]>[0]) {
+  for (const id of ["blog", "tools"]) pc.put({ kind: "workspace", id, name: id, panes: [`${id}-p`], tabs: [`${id}-tab`], folder: `/home/me/${id}` }, { ...pc.entities.get("pane:log") as Pane, id: `${id}-p`, title: id }, { kind: "tab", id: `${id}-tab`, name: null, shape: { pane: `${id}-p` }, alone: null });
+  const now = (): Pc => pc.entities.get("pc") as Pc;
+  pc.put({ ...now(), workspaces: [...now().workspaces, "blog", "tools"], pins: [] });
+  const told = { answers: true };
+  pc.onChange = (change) => { if (change.do === "order_workspaces" && told.answers) pc.put({ ...now(), workspaces: change.workspaces }); return null; };
+  await open("/next/pane/pay");
+  const line = (id: string): Locator => row(page, "workspace", `|${id}`), shows = async (wanted: string): Promise<void> => {
+    await until(async () => (await page.locator(".pc").first().locator("a[data-menu^='workspace:']").evaluateAll((rows) => rows.map((row) => (row as HTMLElement).dataset["menu"]!.split("|")[1]))).join(" ") === wanted);
+  };
+  const orders = (): string[] => (pc.layouts as Extract<Change, { do: "order_workspaces" }>[]).map(({ workspaces }) => workspaces.join(" "));
+  await shows("checkout stock refund blog tools");
+  await come(page);
+  await until(() => listens(line("tools")));
+  /** The mouse goes with it to `part` of the height of another row, and holds it there. */
+  const draw = async (from: string, onto: string, part: number): Promise<void> => {
+    const box = (await line(onto).boundingBox())!;
+    await page.mouse.move(...await middle(line(from)));
+    await page.mouse.down();
+    await page.mouse.move(box.x + 60, box.y + box.height * part, { steps: 5 });
+  };
+  return { now, line, shows, orders, draw, told };
+}
+
+export const MENU_WAYS: Ways = {
+  "a right click on a workspace has what can be done with it, and a group closes with its worktrees first": { ...PC, async walk({ page, pc, open }) {
+    await open("/next/pane/pay");
+    const box = page.locator(".composer textarea"), checkout = row(page, "workspace", "|checkout");
+    await come(page);
+    await box.focus();
+    deepEqual(await menuOf(page, checkout), ["New tab with agent…", "Rename workspace", "Earlier sessions…", "Close group", "Collapse", "#484 Same key, same answer", "#479 A retry waits longer each time"]);
+    // the button that asked for it is let go of over it, and presses nothing there
+    await entry(page, "Close group").hover();
+    await page.mouse.up({ button: "right" });
+    await page.keyboard.press("Escape");
+    await gone(menu(page));
+    ok(await box.evaluate((box) => box === document.activeElement));
+    // a click elsewhere closes it, and is for nothing that stands there; a right click asks there
+    await menuOf(page, checkout);
+    await page.mouse.click(...await middle(row(page, "agent", "|export")));
+    await gone(menu(page));
+    ok(page.url().endsWith("/next/pane/pay"));
+    await until(() => box.evaluate((box) => box === document.activeElement));
+    await menuOf(page, checkout);
+    await page.mouse.click(...await middle(row(page, "agent", "|export")), { button: "right" });
+    await see(entry(page, "Rename tab"));
+    await page.keyboard.press("Escape");
+    await menuOf(page, checkout);
+    await entry(page, "Collapse").click();
+    await gone(row(page, "workspace", "|refund"));
+    deepEqual((await menuOf(page, checkout)).at(-3), "Expand");
+    await entry(page, "Expand").click();
+    deepEqual(await menuOf(page, row(page, "workspace", "|refund")), ["Move up", "New tab with agent…", "Rename workspace", "Earlier sessions…", "Close workspace", "#482 A page for refunds"]);
+    await page.keyboard.press("Escape");
+    equal(pc.layouts.length, 0);
+    await menuOf(page, checkout);
+    await entry(page, "Close group").click();
+    await see(asks(page).getByText(/2 worktrees close with it.*All 6 terminals/));
+    await asks(page).getByRole("button", { name: "Close" }).click();
+    await until(() => pc.layouts.length === 3);
+    deepEqual(pc.layouts, ["stock", "refund", "checkout"].map((workspace) => ({ do: "close_workspace", workspace })));
+    // nobody stays at a pane that is gone
+    await until(() => new URL(page.url()).pathname === "/next/");
+  } },
+
+  "a worktree is made and opened from the menu of its workspace, and what was written waits for whoever looks something up": { ...PC, async walk({ page, pc, open }) {
+    withTrees(pc);
+    await open("/next/pane/pay");
+    const checkout = row(page, "workspace", "|checkout");
+    deepEqual(await menuOf(page, checkout), ["New tab with agent…", "Rename workspace", "Earlier sessions…", "Close group", "New worktree", "Open worktree…", "Collapse"]);
+    await entry(page, "New worktree").click();
+    await see(page.getByRole("heading", { name: "New worktree · checkout-api" }));
+    ok(/^worktree\/[a-z]+-[a-z]+-[0-9a-f]{4}$/.test(await field(page, "Branch").inputValue()));
+    // the proposed name is typed over
+    await has(field(page, "Branch"));
+    await page.keyboard.type("fix/pay twice");
+    equal(await field(page, "Name").inputValue(), "fix-pay twice");
+    pc.refuses = "fatal: 'fix/pay twice' is not a valid branch name";
+    pc.because = "bad_branch";
+    await make(page).click();
+    await see(page.getByText("Git can't use this branch name."));
+    pc.refuses = null;
+    await field(page, "Branch").fill("fix/pay");
+    await field(page, "Start from").fill("v1.2");
+    await make(page).click();
+    await until(() => /\/pane\/new\d+/.test(page.url()));
+    deepEqual(pc.layouts.at(-1), { do: "new_worktree", workspace: "checkout", branch: "fix/pay", base: "v1.2", name: "fix-pay", start: { agent: "claude" } });
+    // what was written waits for whoever looks something up in between
+    await menuOf(page, checkout);
+    await entry(page, "New worktree").click();
+    await field(page, "Branch").fill("fix/later");
+    await row(page, "agent", "|export").click();
+    await gone(make(page));
+    await menuOf(page, checkout);
+    await entry(page, "New worktree").click();
+    await see(make(page));
+    equal(await field(page, "Branch").inputValue(), "fix/later");
+    // where that is not to be had for a while, the form stays what it is and begins nothing else
+    pc.put({ ...SHOP, worktrees: undefined });
+    await see(page.getByText("Worktrees cannot be made or opened here just now."));
+    ok(await make(page).isDisabled());
+    pc.put(SHOP);
+    await until(() => make(page).isEnabled());
+    await page.getByRole("group", { name: "Worktree" }).getByRole("button", { name: "Open worktree…" }).click();
+    await gone(make(page));
+    await menuOf(page, checkout);
+    await entry(page, "New worktree").click();
+    await see(make(page));
+    await menuOf(page, checkout);
+    await entry(page, "Open worktree…").click();
+    await gone(make(page));
+    ok(await page.getByRole("button", { name: /^lost/ }).isDisabled());
+    equal(await page.getByRole("button", { name: /^main/ }).count(), 0);
+    await page.getByRole("button", { name: /^Detached HEAD/ }).click();
+    await until(() => pc.layouts.length === 3);
+    deepEqual(pc.layouts[2], { do: "open_worktree", workspace: "checkout", path: "/home/me/old" });
+  } },
+
+  "new work becomes a worktree of the folder that is typed, and nothing begins but what was meant": { ...PC, async walk({ page, pc, open }) {
+    withTrees(pc);
+    const checkout = row(page, "workspace", "|checkout");
+    // a folder whose name goes on after that of an open one is typed to its end
+    await open("/next/new");
+    const at = page.getByRole("textbox", { name: "Folder" });
+    await at.fill("/home/me/shop");
+    await page.getByRole("button", { name: "New worktree" }).click();
+    await has(field(page, "Branch"));
+    // a shell that goes elsewhere takes nobody's form away
+    pc.put({ ...SHOP, folder: "/home/me/shop/web" });
+    await Bun.sleep(300);
+    ok(await make(page).isEnabled());
+    pc.put(SHOP);
+    await at.fill("");
+    await at.pressSequentially("/home/me/shop-site");
+    equal(await at.inputValue(), "/home/me/shop-site");
+    // who was chosen for the one is chosen for the other
+    await open("/next/new/checkout");
+    await page.getByRole("button", { name: "Codex", exact: true }).click();
+    await page.getByRole("button", { name: "New worktree" }).click();
+    await see(make(page));
+    equal(await page.getByRole("button", { name: "Codex", exact: true }).getAttribute("aria-pressed"), "true");
+    // and what nobody answered for in the one is not begun from the other
+    pc.loseNext = 1;
+    pc.onChange = () => null;
+    await make(page).click();
+    await see(page.getByRole("button", { name: "Start all the same" }));
+    pc.onChange = null;
+    await menuOf(page, checkout);
+    await entry(page, "New tab with agent…").click();
+    await see(page.getByRole("button", { name: "Start", exact: true }));
+  } },
+
+  "the checkout of a worktree is deleted with its changes only when somebody says so twice": { ...PC, async walk({ page, pc, open }) {
+    withTrees(pc);
+    await open("/next/pane/refund");
+    pc.dirty.add("refund");
+    deepEqual(await menuOf(page, row(page, "workspace", "|refund")), ["Move up", "New tab with agent…", "Rename workspace", "Earlier sessions…", "Close workspace", "Delete worktree checkout…"]);
+    await entry(page, "Delete worktree checkout…").click();
+    await see(asks(page).getByText(`The folder at ${FOLDER} is deleted`));
+    await asks(page).getByRole("button", { name: "Delete", exact: true }).dblclick();
+    await see(asks(page).getByRole("alert"));
+    equal(pc.layouts.length, 1);
+    await asks(page).getByRole("button", { name: "Delete anyway" }).click();
+    await until(() => new URL(page.url()).pathname !== "/next/pane/refund");
+    deepEqual(pc.layouts, [{ do: "delete_worktree", workspace: "refund", folder: FOLDER }, { do: "delete_worktree", workspace: "refund", folder: FOLDER, force: true }]);
+  } },
+
+  "earlier sessions of a workspace, and new work on another PC, are one right click away": { ...PC, async walk({ page, open }) {
+    await open("/next/pane/pay");
+    await menuOf(page, row(page, "workspace", "|checkout"));
+    await entry(page, "Earlier sessions…").click();
+    await see(page.getByRole("heading", { name: "Go on with an earlier conversation" }));
+    await see(page.getByRole("button", { name: /환불 메일 문구/ }));
+    deepEqual(await menuOf(page, row(page, "pc", "/pc/mini|")), ["New workspace", "Rename…", "Disconnect", "Hide on this device", "Remove PC…"]);
+    await entry(page, "New workspace").click();
+    await until(() => new URL(page.url()).pathname === "/next/pc/mini/new");
+  } },
+
+  "an agent is muted from its row, one of another PC too, and heard again": { ...PC, async walk({ page, pcs, open }) {
+    await open("/next/pane/pay");
+    for (const [address, pane, pc] of [["", "export", ""], ["/pc/mini", "flag", "mini"]] as const) for (const [does, undoes] of [["Mute alerts", "Unmute alerts"], ["Unmute alerts", "Mute alerts"]] as const) {
+      const agent = row(page, "agent", `${address}|${pane}`);
+      await menuOf(page, agent);
+      await entry(page, does).click();
+      await until(() => ((pcs.get(pc)!.entities.get(`pane:${pane}`) as Pane).quiet ?? false) === (does === "Mute alerts"));
+      await until(async () => { const said = await menuOf(page, agent); await page.keyboard.press("Escape"); return said[0] === undoes; });
+    }
+  } },
+
+  "the tab of an agent in the list is renamed and closed from there": { ...PC, async walk({ page, pc, open }) {
+    pc.onChange = () => null;
+    await open("/next/pane/pay/terminal");
+    await come(page);
+    await page.locator("section.terminal .pane-canvas").first().click();
+    const agent = row(page, "agent", "|export");
+    deepEqual(await menuOf(page, agent), ["Mute alerts", "Move to workspace…", "New tab with agent…", "Rename tab", "Close tab"]);
+    await entry(page, "Rename tab").click();
+    const name = page.getByRole("dialog").getByRole("textbox", { name: "Tab name" });
+    equal(await name.inputValue(), "내보내기 버튼");
+    // what is typed goes there at once, in place of the old one
+    await page.keyboard.type("Export");
+    await page.keyboard.press("Enter");
+    await until(() => pc.layouts.length === 1);
+    await menuOf(page, agent);
+    await entry(page, "Close tab").click();
+    await asks(page).getByRole("button", { name: "Close" }).click();
+    await until(() => pc.layouts.length === 2);
+    deepEqual(pc.layouts, [{ do: "name_tab", tab: "export-tab", name: "Export" }, { do: "close_tab", tab: "export-tab" }]);
+    ok(page.url().endsWith("/next/pane/pay/terminal"));
+    equal(pc.terminal("pay").typed, "");
+  } },
+
+  "a workspace is renamed, a tab goes one place on, a pane loses the name it was given, and the middle button closes a tab": { ...PC, async walk({ page, pc, open }) {
+    pc.onChange = () => null;
+    pc.change("retry", { agent: null, title: "Logs", named: true });
+    await open("/next/pane/pay/terminal");
+    await menuOf(page, row(page, "workspace", "|checkout"));
+    await entry(page, "Rename workspace").click();
+    await page.getByRole("dialog").getByRole("textbox", { name: "Workspace name" }).fill("till");
+    await page.keyboard.press("Enter");
+    await menuOf(page, row(page, "tab", "pay-tab"));
+    await entry(page, "Move tab right").click();
+    // the next goes on from there, though this PC has not told of it
+    await menuOf(page, row(page, "tab", "retry-tab"));
+    await entry(page, "Move tab left").click();
+    // a tab that stands beside the one that started it has no place of its own
+    pc.put({ kind: "tab", id: "export-tab", name: null, shape: { pane: "export" }, alone: null, fixed: true });
+    await until(async () => { const said = await menuOf(page, row(page, "tab", "export-tab")); await page.keyboard.press("Escape"); return !said.includes("Move tab left"); });
+    await menuOf(page, row(page, "tab", "pay-tab"));
+    await entry(page, "Move tab right").click();
+    ok(!(await menuOf(page, row(page, "pane", "pay"))).includes("Clear pane name"));
+    await page.keyboard.press("Escape");
+    await row(page, "tab", "retry-tab").click();
+    await menuOf(page, row(page, "pane", "retry"));
+    await entry(page, "Clear pane name").click();
+    await until(() => pc.layouts.length === 5);
+    // in the field of its name that button pastes
+    await row(page, "tab", "retry-tab").getByRole("link").dblclick();
+    await row(page, "tab", "retry-tab").getByRole("textbox").click({ button: "middle" });
+    await page.keyboard.press("Escape");
+    await row(page, "tab", "retry-tab").getByRole("link").click({ button: "middle", clickCount: 2 });
+    await until(() => pc.layouts.length === 6);
+    deepEqual(pc.layouts, [
+      { do: "name_workspace", workspace: "checkout", name: "till" }, { do: "place_tab", tab: "pay-tab", before: "retry-tab" }, { do: "place_tab", tab: "retry-tab", before: "pay-tab" }, { do: "place_tab", tab: "pay-tab", before: null },
+      { do: "name", pane: "retry", name: "" }, { do: "close_tab", tab: "retry-tab" },
+    ]);
+    equal(page.context().pages().length, 1);
+  } },
+
+  "more tabs than there is room for: each is in reach of a mouse, and + stays": { ...PC, async walk({ page, pc, open }) {
+    const more = Array.from({ length: 9 }, (_, n) => `more${n}`), ids = ["pay", "export", "retry", ...more];
+    pc.put(...more.flatMap((id, n) => [{ kind: "pane" as const, id, agent: null, status: "unknown" as const, title: `Logs ${n}`, folder: "/home/me/shop" }, { kind: "tab" as const, id: `${id}-tab`, name: `Logs ${n}`, shape: { pane: id }, alone: null }]),
+      { ...SHOP, panes: ids, tabs: ids.map((id) => `${id}-tab`) });
+    await open("/next/pane/pay/terminal");
+    const strip = page.getByRole("navigation", { name: "checkout-api" }), rest = strip.getByRole("button", { name: /more tabs$/ });
+    /** The tabs that stand in the row with the whole of their width, as the row itself counts them: it may be scrolled to 2 px of one. */
+    const whole = (): Promise<string[]> => strip.evaluate((strip) => {
+      const box = strip.firstElementChild!.getBoundingClientRect();
+      return [...strip.querySelectorAll<HTMLElement>("[data-tab]")].filter((tab) => { const { left, right } = tab.getBoundingClientRect(); return left >= box.left - 2 && right <= box.right + 2; }).map((tab) => tab.dataset["tab"]!);
+    });
+    const counted = (): Promise<boolean> => whole().then(async (tabs) => tabs.length > 0 && await rest.innerText() === String(ids.length - tabs.length));
+    const inWindow = async (on: Locator): Promise<boolean> => { const { x, width } = (await on.boundingBox())!; return x > 0 && x + width < 1200; };
+    await see(rest);
+    await until(counted);
+    ok(await inWindow(strip.getByRole("button", { name: "New tab" })));
+    ok(!(await whole()).includes("more8-tab"));
+    // the row gets its buttons anew as their menus come, and WebKit moves it by the room of those
+    await until(async () => await rest.getAttribute("aria-haspopup") !== null);
+    await row(page, "tab", "pay-tab").hover();
+    await page.mouse.wheel(0, 3000);
+    await until(async () => (await whole()).includes("more8-tab") && await counted());
+    ok(await inWindow(strip.getByRole("button", { name: "New tab" })));
+    // the first ones are in the menu now, and one that is chosen there comes into sight
+    await rest.click();
+    await entry(page, "결제 중복 막기").click();
+    await until(async () => (await whole()).includes("pay-tab"));
+    await rest.click();
+    await entry(page, "Logs 7").click();
+    await page.waitForURL("**/pane/more7/terminal");
+    await until(async () => (await whole()).includes("more7-tab"));
+    // the open one stays in sight in a smaller window, and one that goes on by the keys does too
+    await page.setViewportSize({ width: 1000, height: 800 });
+    await until(async () => (await whole()).includes("more7-tab") && await counted());
+    places(pc);
+    await movable(page);
+    await row(page, "tab", "pay-tab").getByRole("link").focus();
+    await page.keyboard.press("ArrowRight");
+    await until(async () => (await whole()).includes("export-tab"));
+    for (const n of [1, 2, 3, 4]) {
+      await page.keyboard.press("Alt+Shift+ArrowRight");
+      await until(async () => pc.layouts.length === n && (await whole()).includes("export-tab"));
+    }
+    // the row stays where a mouse is at work, though the focus is on a tab that is out of sight there
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await page.mouse.wheel(0, 3000);
+    await row(page, "tab", "more8-tab").hover();
+    await page.mouse.wheel(0, 3000);
+    await until(async () => (await whole()).includes("more8-tab") && !(await whole()).includes("export-tab"));
+    // what stands beside it takes a little of its room, such as a number of two figures: the last tab is not cut
+    await strip.evaluate((strip) => { strip.querySelector<HTMLElement>("[data-rest]")!.style.paddingLeft = "8px"; });
+    await until(async () => (await whole()).includes("more8-tab"));
+    await strip.evaluate((strip) => { strip.querySelector<HTMLElement>("[data-rest]")!.style.paddingLeft = ""; });
+    const before = (await row(page, "tab", "more7-tab").boundingBox())!;
+    await page.mouse.move(...await middle(row(page, "tab", "more8-tab")));
+    await page.mouse.down();
+    await page.mouse.move(before.x + 20, before.y + 10, { steps: 5 });
+    await page.mouse.up();
+    await until(async () => (await strip.locator("[data-tab]").last().getAttribute("data-tab")) === "more7-tab");
+    await Bun.sleep(100);
+    ok(!(await whole()).includes("export-tab"));
+    // with room for all there is no such button
+    pc.put(SHOP);
+    await page.setViewportSize({ width: 1500, height: 800 });
+    await gone(rest);
+  } },
+
+  "a tab goes one place further with each press of the keys, also while a PC is slow to answer": { ...PC, async walk({ page, pc, open }) {
+    const more = ["one", "two"], ids = ["pay", "export", "retry", ...more];
+    pc.put(...more.flatMap((id) => [{ kind: "pane" as const, id, agent: null, status: "unknown" as const, title: id, folder: "/home/me/shop" }, { kind: "tab" as const, id: `${id}-tab`, name: id, shape: { pane: id }, alone: null }]),
+      { ...SHOP, panes: ids, tabs: ids.map((id) => `${id}-tab`) });
+    places(pc);
+    const hold = () => pc.hold(/^\/v1\/layout$/);
+    await open("/next/pane/pay/terminal");
+    const order = (): Promise<string> => page.locator("[data-tab]").evaluateAll((tabs) => tabs.map((tab) => (tab as HTMLElement).dataset["tab"]!.replace("-tab", "")).join(" "));
+    await movable(page);
+    await row(page, "tab", "pay-tab").getByRole("link").focus();
+    let answers = hold();
+    for (let n = 0; n < 3; n++) await page.keyboard.press("Alt+Shift+ArrowRight");
+    // it stands there at once, and the PC hears of each, one after the other
+    await until(async () => await order() === "export retry one pay two");
+    equal(pc.layouts.length, 0);
+    answers();
+    await until(() => pc.layouts.length === 3);
+    await Bun.sleep(1_500);
+    equal(await order(), "export retry one pay two");
+    deepEqual((pc.entities.get("workspace:checkout") as Workspace).tabs, ["export", "retry", "one", "pay", "two"].map((id) => `${id}-tab`));
+    // its menu counts them as they stand there, and a tab that comes meanwhile changes nothing
+    answers = hold();
+    await row(page, "tab", "two-tab").getByRole("link").focus();
+    for (let n = 0; n < 2; n++) await page.keyboard.press("Alt+Shift+ArrowLeft");
+    await until(async () => await order() === "export retry two one pay");
+    pc.put({ kind: "pane", id: "new", agent: null, status: "unknown", title: "new", folder: "/home/me/shop" }, { kind: "tab", id: "new-tab", name: "new", shape: { pane: "new" }, alone: null },
+      { ...pc.entities.get("workspace:checkout") as Workspace, panes: [...ids, "new"], tabs: ["export", "retry", "one", "pay", "new", "two"].map((id) => `${id}-tab`) });
+    await until(async () => await order() === "export retry two one pay new");
+    await menuOf(page, row(page, "tab", "pay-tab"));
+    await entry(page, "Close tabs to the right").click();
+    await see(asks(page).getByText("Close 1 tab?"));
+    await asks(page).getByRole("button", { name: "Cancel" }).click();
+    equal(pc.layouts.length, 3);
+    answers();
+    await until(() => pc.layouts.length === 5);
+    // where it is not known to be done, those behind it are not asked for, it is said, and they stand as the PC has them
+    pc.loseNext = 1;
+    pc.onChange = () => null;
+    answers = hold();
+    await row(page, "tab", "pay-tab").getByRole("link").focus();
+    for (let n = 0; n < 2; n++) await page.keyboard.press("Alt+Shift+ArrowLeft");
+    await until(async () => await order() === "export retry pay two one new");
+    answers();
+    await see(page.getByRole("alert"));
+    await until(async () => await order() === "export retry two one pay new");
+    equal(pc.layouts.length, 6);
+  } },
+
+  "a tab is drawn to another place with a mouse, or goes there by the keys": { ...PC, async walk({ page, pc, open }) {
+    places(pc);
+    await open("/next/pane/pay/terminal");
+    const tab = (id: string): Locator => page.locator(`[data-tab="${id}-tab"]`), order = (): Promise<string[]> => page.locator("[data-tab]").evaluateAll((tabs) => tabs.map((tab) => (tab as HTMLElement).dataset["tab"]!));
+    await movable(page);
+    const draw = async (from: string, onto: string, part: number): Promise<void> => {
+      const box = (await tab(onto).boundingBox())!;
+      await page.mouse.move(...await middle(tab(from)));
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * part, box.y + 10, { steps: 5 });
+    };
+    await draw("export", "pay", .2);
+    await see(page.locator("[data-tab='pay-tab'][data-line=before]"));
+    // Escape leaves it where it was, and so does letting go of it somewhere else
+    await page.keyboard.press("Escape");
+    await until(async () => await page.locator("[data-line]").count() === 0);
+    await page.mouse.up();
+    await draw("export", "pay", .2);
+    await page.mouse.move(600, 500);
+    await page.mouse.up();
+    deepEqual(pc.layouts, []);
+    await draw("export", "pay", .2);
+    await page.mouse.up();
+    await until(async () => (await order()).join() === "export-tab,pay-tab,retry-tab");
+    await draw("export", "retry", .8);
+    await see(page.locator("[data-tab='retry-tab'][data-line=after]"));
+    await page.mouse.up();
+    await until(async () => (await order()).join() === "pay-tab,retry-tab,export-tab");
+    // the room after the last one is a place too
+    await draw("pay", "export", 1.3);
+    await page.mouse.up();
+    await until(async () => (await order()).join() === "retry-tab,export-tab,pay-tab");
+    await draw("pay", "retry", .2);
+    await page.mouse.up();
+    await until(async () => (await order()).join() === "pay-tab,retry-tab,export-tab");
+    // one that is drawn is not opened, also where it is let go of over itself, and one that is pressed is
+    await draw("export", "export", .9);
+    await see(page.locator("[data-tab='export-tab'][data-drawn]"));
+    await page.mouse.up();
+    await Bun.sleep(100);
+    ok(page.url().endsWith("/pane/pay/terminal"));
+    await tab("export").getByRole("link").click();
+    await page.waitForURL("**/pane/export/terminal");
+    await tab("export").getByRole("link").focus();
+    await page.keyboard.press("Alt+Shift+ArrowLeft");
+    await until(async () => (await order()).join() === "pay-tab,export-tab,retry-tab");
+    await page.keyboard.press("Alt+Shift+ArrowLeft");
+    await until(async () => (await order()).join() === "export-tab,pay-tab,retry-tab");
+    await page.keyboard.press("Alt+Shift+ArrowLeft");
+    await page.keyboard.press("End");
+    ok(await tab("retry").getByRole("link").evaluate((link) => link === document.activeElement));
+    await page.keyboard.press("ArrowLeft");
+    ok(await tab("pay").getByRole("link").evaluate((link) => link === document.activeElement));
+    // it stands there before its PC has heard of it
+    await until(() => pc.layouts.length >= 6);
+    deepEqual((pc.layouts as Extract<Change, { do: "place_tab" }>[]).map(({ tab, before }) => `${tab} ${before}`), ["export-tab pay-tab", "export-tab null", "pay-tab null", "pay-tab retry-tab", "export-tab retry-tab", "export-tab pay-tab"]);
+    // where somebody else gives a tab its place it is not drawn, and a device that may only watch draws none
+    pc.put({ kind: "tab", id: "retry-tab", name: null, shape: { pane: "retry" }, alone: null, fixed: true });
+    await see(page.locator("[data-tab='retry-tab'][data-fixed]"));
+    await draw("retry", "pay", .2);
+    equal(await page.locator("[data-line], [data-drawn]").count(), 0);
+    await page.mouse.up();
+    // it stands with the one it belongs to, so that behind all is behind it too
+    await draw("export", "pay", .8);
+    await see(page.locator("[data-tab='retry-tab'][data-line=after]"));
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    pc.watch = true;
+    await page.reload();
+    await movable(page);
+    await draw("export", "pay", .8);
+    equal(await page.locator("[data-line], [data-drawn]").count(), 0);
+    await page.mouse.up();
+  } },
+
+  "a tab goes to another workspace, with who looks at it and what they wrote, and a pane comes in beside another one": { both: true, ...PC, async walk({ page, pc, first, open }) {
+    pc.gone("question:q1");
+    pc.onChange = (change) => {
+      if (change.do !== "to_workspace") return null;
+      pc.put({ kind: "tab", id: "stock-tab", name: null, shape: { split: "right", share: 0.5, first: { pane: "pay" }, second: { pane: "log" } }, alone: null },
+        { ...pc.entities.get("workspace:stock") as Workspace, panes: ["count", "pay", "log"], tabs: ["count-tab", "stock-tab"] }, { ...pc.entities.get("workspace:checkout") as Workspace, panes: ["export", "retry"], tabs: ["export-tab", "retry-tab"] });
+      pc.gone("tab:pay-tab");
+      pc.put({ ...pc.entities.get("pane:pay") as Pane, own: "w4:p1" });
+      return null;
+    };
+    await open("/next/pane/pay/chat");
+    const box = page.locator(".composer textarea");
+    await box.fill("then the refund mail");
+    await menuOf(page, row(page, "tab", "pay-tab"));
+    // by the keys too: the others come in its place, and the first of them is the one Enter takes
+    await page.keyboard.press("ArrowDown");
+    await until(() => entry(page, "Move tab right").evaluate((first) => first === document.activeElement));
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await see(menu(page).getByText("Move 결제 중복 막기 to"));
+    deepEqual(await menu(page).getByRole("menuitem").allInnerTexts(), ["brave-valley", "환불 화면"]);
+    await until(() => entry(page, "brave-valley").evaluate((first) => first === document.activeElement));
+    await page.keyboard.press("Enter");
+    await see(row(page, "tab", "count-tab"));
+    equal(new URL(page.url()).pathname, "/next/pane/pay/chat");
+    equal(await box.inputValue(), "then the refund mail");
+    // today's Ovis and its alerts have herdr's own id for it
+    await open("/next/pane/w4:p1/chat");
+    await until(async () => await box.inputValue() === "then the refund mail");
+    equal(new URL(page.url()).pathname, "/next/pane/pay/chat");
+    if (!first) {
+      await page.getByRole("button", { name: "More", exact: true }).first().click();
+      match((await entry(page, "Open in the old Ovis").getAttribute("href"))!, /pane=w4%3Ap1/);
+      await page.keyboard.press("Escape");
+      await gone(menu(page));
+    }
+    // each says where it is, those of the same workspace first
+    await menuOf(page, page.getByRole("log").first().or(page.locator(".scroller").first()));
+    await entry(page, "Bring pane here…").click();
+    await see(menu(page).getByText("Bring a pane right of 결제 중복 막기"));
+    deepEqual((await menu(page).getByRole("menuitem").allInnerTexts()).map((text) => text.replace(/\s*\n\s*/, ": ")), ["재고 세기: 재고 세기", "내보내기 버튼: checkout-api · 내보내기 버튼", "재시도 테스트: checkout-api · 재시도 테스트", "환불 단추 만들기: 환불 화면"]);
+    // a press that comes at once is taken for the second one of a double press, and chooses nothing
+    await until(async () => { await entry(page, "내보내기 버튼").click({ timeout: 1_000 }).catch(() => {}); return pc.layouts.length === 2; });
+    await menuOf(page, row(page, "pane", "log"));
+    await entry(page, "Swap with focused pane").click();
+    await until(() => pc.layouts.length === 3);
+    deepEqual(pc.layouts, [{ do: "to_workspace", pane: "pay", workspace: "stock" }, { do: "bring", pane: "export", beside: "pay" }, { do: "swap", pane: "pay", with: "log" }]);
+  } },
+
+  "closing the other tabs asks, leaves nobody at one that is gone, and stops where one is not closed": { ...PC, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    pc.onChange = (change) => { if (change.do === "close_tab") pc.put({ kind: "workspace", id: "checkout", name: "checkout-api", panes: ["export", "retry"], tabs: ["export-tab", "retry-tab"] }); pc.loseNext = pc.layouts.length === 2 ? 1 : 0; return null; };
+    await open("/next/pane/pay");
+    deepEqual(await menuOf(page, row(page, "tab", "retry-tab")), ["Move tab left", "Move to workspace…", "New tab with agent…", "Rename tab", "Close tab", "Close other tabs"]);
+    await page.keyboard.press("Escape");
+    ok((await menuOf(page, row(page, "tab", "pay-tab"))).includes("Close tabs to the right"));
+    await page.keyboard.press("Escape");
+    await menuOf(page, row(page, "tab", "retry-tab"));
+    await entry(page, "Close other tabs").click();
+    await see(asks(page).getByText("Close 2 tabs?"));
+    await asks(page).getByRole("button", { name: "Close" }).click();
+    await until(() => page.url().includes("/pane/retry"));
+    await see(page.getByRole("alert"));
+    deepEqual(pc.layouts, [{ do: "close_tab", tab: "pay-tab" }, { do: "close_tab", tab: "export-tab" }]);
+  } },
+
+  "a right click in a terminal is for its menu and not for the program, and where one types the browser has its own": { ...PC, async walk({ page, pc, open }) {
+    const terminal = pc.terminal("pay");
+    terminal.print("\x1b[?1000h\x1b[?1006h$ here");
+    await open("/next/pane/pay/terminal");
+    const canvas = page.locator("section.terminal .pane-canvas").first(), field = page.locator("textarea.xterm-helper-textarea").first();
+    await until(async () => (await canvas.textContent())!.includes("here"));
+    await canvas.click();
+    await until(() => terminal.typed.includes("\x1b[<0;"));
+    await canvas.click({ modifiers: ["Control"] });
+    // the button is let go of as well, before what is typed from here on counts
+    await until(() => /<16;\d+;\d+m/.test(terminal.typed));
+    terminal.typed = "";
+    deepEqual(await menuOf(page, canvas), ["Find in terminal", "Rename pane", "Split right", "Split down", "Bring pane here…", "Close pane"]);
+    await page.keyboard.type("x");
+    await page.keyboard.press("Escape");
+    await gone(menu(page));
+    equal(terminal.typed, "");
+    ok(await field.evaluate((field) => field === document.activeElement));
+    await page.keyboard.press("ContextMenu");
+    await see(menu(page));
+    // Enter does what the first one says
+    await until(() => entry(page, "Find in terminal").evaluate((first) => first === document.activeElement));
+    await page.keyboard.press("Enter");
+    await see(page.getByRole("search"));
+    await menuOf(page, canvas);
+    await entry(page, "Split right").click();
+    await until(() => pc.layouts.length === 1);
+    deepEqual(pc.layouts, [{ do: "split", pane: "pay", to: "right" }]);
+    // the chat: its message box, and words that are marked
+    pc.gone("question:q1");
+    await open("/next/pane/pay/chat");
+    const says = page.getByText("테스트 14개가 모두 통과했습니다", { exact: false }).last();
+    await menuOf(page, says);
+    await page.keyboard.press("Escape");
+    await gone(menu(page));
+    for (const own of [page.locator(".composer textarea"), says]) {
+      if (own === says) await says.click({ clickCount: 3 });
+      const was = taken(page);
+      await own.click({ button: "right", position: { x: 20, y: 10 } });
+      equal(await was, false);
+      equal(await menu(page).count(), 0);
+    }
+  } },
+
+  "whoever types in one pane still does after the menu of another one, what it asks, and one that went away": { ...PC, async walk({ page, pc, open }) {
+    pc.put({ kind: "tab", id: "pay-tab", name: null, shape: { split: "right", share: 0.5, first: { pane: "pay" }, second: { pane: "retry" } }, alone: null });
+    pc.onChange = () => null;
+    await open("/next/pane/pay/terminal");
+    const typing = page.getByRole("region", { name: "결제 중복 막기" }).locator("textarea.xterm-helper-textarea"), stays = (): Promise<unknown> => until(() => typing.evaluate((field) => field === document.activeElement));
+    await stays();
+    ok(!(await menuOf(page, row(page, "pane", "retry"))).includes("Find in terminal"));
+    await entry(page, "Close pane").click();
+    await has(asks(page));
+    await page.keyboard.press("Escape");
+    await gone(asks(page));
+    await stays();
+    await page.keyboard.press("ContextMenu");
+    await until(() => entry(page, "Find in terminal").evaluate((first) => first === document.activeElement));
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await has(page.getByRole("dialog"));
+    await page.keyboard.press("Escape");
+    await gone(page.getByRole("dialog"));
+    await stays();
+    await menuOf(page, row(page, "agent", "|export"));
+    pc.gone("pane:export");
+    await gone(menu(page));
+    await stays();
+    ok(page.url().endsWith("/next/pane/pay/terminal"));
+    // the one that gets all of the tab is the one that is shown
+    await menuOf(page, row(page, "pane", "retry"));
+    await entry(page, "Zoom pane").click();
+    await until(() => page.url().includes("/pane/retry"));
+    deepEqual(pc.layouts, [{ do: "alone", pane: "retry", on: true }]);
+  } },
+
+  "a PC is renamed from its row, and its workspaces are put in order": { ...PC, async walk({ page, pc, open }) {
+    pc.onChange = () => null;
+    const mini = row(page, "pc", "/pc/mini|");
+    await open("/next/pc/mini/pane/flag");
+    deepEqual(await menuOf(page, row(page, "pc", "|")), ["New workspace", "Sort workspaces by name"]);
+    await entry(page, "Sort workspaces by name").click();
+    await until(() => pc.layouts.length === 1);
+    // a worktree stays under its repository
+    deepEqual(pc.layouts, [{ do: "order_workspaces", workspaces: ["checkout", "stock", "refund"] }]);
+    await menuOf(page, mini);
+    await entry(page, "Rename…").click();
+    await page.getByRole("dialog").getByRole("textbox", { name: "PC name" }).fill("Desk");
+    await page.keyboard.press("Enter");
+    await until(() => pc.keeps.length === 1);
+    await gone(page.getByRole("dialog"));
+    deepEqual(pc.keeps, [["mini", "PATCH", { name: "Desk" }]]);
+  } },
+
+  "a PC is disconnected from its row, says so, and is connected again": { ...PC, async walk({ page, pc, pcs, open }) {
+    const desk = pc.entities.get("pc") as Pc, mini = row(page, "pc", "/pc/mini|");
+    await open("/next/pc/mini/pane/flag");
+    await menuOf(page, mini);
+    await entry(page, "Disconnect").click();
+    await until(() => pc.keeps.length === 1);
+    pcs.get("mini")!.off = true;
+    pc.put({ ...desk, others: desk.others!.map((other) => other.id === "mini" ? { ...other, cut: true } : other) });
+    await see(page.getByText("Disconnected"));
+    await until(async () => (await menuOf(page, mini)).includes("Connect") || (await page.keyboard.press("Escape"), false));
+    await entry(page, "Connect").click();
+    await until(() => pc.keeps.length === 2);
+    deepEqual(pc.keeps, [["mini", "PATCH", { enabled: false }], ["mini", "PATCH", { enabled: true }]]);
+  } },
+
+  "a PC is hidden from its row, nobody stays at it, and it is shown again by today's Ovis": { ...PC, async walk({ page, open }) {
+    const mini = row(page, "pc", "/pc/mini|");
+    await open("/next/pc/mini/pane/flag");
+    await menuOf(page, mini);
+    await entry(page, "Hide on this device").click();
+    await gone(mini);
+    // nor is one led back to it as what was looked at last
+    await stands(page, "/next/pane/pay/terminal");
+    await page.reload();
+    await see(row(page, "pc", "/pc/hatch|"));
+    equal(await mini.count(), 0);
+    // today's Ovis has PCs of its own in what is kept; there, or in another tab, one is shown again
+    await page.evaluate("localStorage.setItem('ovis:hidden-pcs', '[\"shell-pc-1\"]'); dispatchEvent(new Event('pageshow'))");
+    await see(mini);
+  } },
+
+  "whoever removes the PC they look at goes on to what they looked at before, once it is gone from the list": { ...PC, async walk({ page, pc, open }) {
+    const hatch = row(page, "pc", "/pc/hatch|"), went: string[] = [];
+    await open("/next/pane/count/terminal");
+    await see(hatch);
+    await open("/next/pc/hatch/pane/copy/terminal");
+    page.on("framenavigated", (frame) => { went.push(new URL(frame.url()).pathname); });
+    await removes(page, hatch);
+    await until(() => pc.keeps.length === 1);
+    deepEqual(pc.keeps, [["hatch", "DELETE", null]]);
+    // which is a moment later, and until then nobody is led anywhere
+    await Bun.sleep(300);
+    deepEqual(went, []);
+    without(pc, "hatch");
+    await gone(hatch);
+    await stands(page, "/next/pane/count/terminal");
+    // who opens it later, as from an alert, is told
+    await page.evaluate("document.body.append(Object.assign(document.createElement('a'), { id: 'to', href: '/next/pc/hatch/pane/copy/terminal' })); document.getElementById('to').click()");
+    await see(page.getByText("This terminal is not open any more."));
+    await stands(page, "/next/pc/hatch/pane/copy/terminal");
+  } },
+
+  "a PC that is hidden on a phone takes the pane behind the list with it": { ...PC, size: { width: 390, height: 800 }, async walk({ page, open }) {
+    const mini = row(page, "pc", "/pc/mini|");
+    await open("/next/pc/mini/pane/flag/terminal");
+    await remembers(page, "/pc/mini/pane/flag/terminal");
+    await page.evaluate("localStorage.setItem('ovis:hidden-pcs', '[\"shell-pc-1\"]')");
+    await open("/next/");
+    await menuOf(page, mini);
+    await entry(page, "Hide on this device").click();
+    await gone(mini);
+    equal(await page.evaluate("localStorage.getItem('ovis:hidden-pcs')"), '["shell-pc-1","mini"]');
+    equal(await page.evaluate("localStorage.getItem('ovis:next-last')"), null);
+  } },
+
+  "a PC that is removed on a phone takes the pane behind the list with it, also from who has closed the list": { ...PC, size: { width: 390, height: 800 }, async walk({ page, pc, open }) {
+    const hatch = row(page, "pc", "/pc/hatch|"), desk = pc.entities.get("pc") as Pc;
+    for (const closes of [false, true]) {
+      pc.put(desk);
+      await open("/next/pc/hatch/pane/copy/terminal");
+      await remembers(page, "/pc/hatch/pane/copy/terminal");
+      await open("/next/");
+      await removes(page, hatch);
+      if (closes) { await page.mouse.click(380, 500); await stands(page, "/next/pc/hatch/pane/copy/terminal"); }
+      without(pc, "hatch");
+      await stands(page, "/next/");
+      await gone(hatch);
+      await remembers(page, null);
+      equal(await page.getByText("This terminal is not open any more.").count(), 0);
+    }
+  } },
+
+  "a workspace is drawn to another place in the list, with its worktrees": { ...PC, async walk(walk) {
+    const { page, pc } = walk, { line, shows, orders, draw } = await toOrder(walk);
+    await draw("tools", "checkout", .1);
+    await see(page.locator("li[data-line=before]").filter({ has: line("checkout") }));
+    // Escape leaves it where it was, and so does letting go of it over the chat
+    await page.keyboard.press("Escape");
+    await until(async () => await page.locator("[data-line], [data-drawn]").count() === 0);
+    await page.mouse.up();
+    await draw("tools", "checkout", .1);
+    await page.mouse.move(700, 400);
+    await page.mouse.up();
+    deepEqual(pc.layouts, []);
+    await draw("tools", "checkout", .1);
+    await page.mouse.up();
+    await shows("tools checkout stock refund blog");
+    // its worktrees go along, and they go only among themselves
+    await draw("checkout", "blog", .9);
+    await see(page.locator("li[data-line=after]").filter({ has: line("blog") }));
+    await page.mouse.up();
+    await shows("tools blog checkout stock refund");
+    await draw("stock", "tools", .1);
+    equal(await page.locator("[data-line]").count(), 0);
+    await page.mouse.up();
+    await draw("refund", "stock", .1);
+    await page.mouse.up();
+    await shows("tools blog checkout refund stock");
+    // it was not opened with that
+    ok(page.url().endsWith("/next/pane/pay"));
+    await until(() => pc.layouts.length === 3);
+    deepEqual(orders(), ["tools checkout stock refund blog", "tools blog checkout stock refund", "tools blog checkout refund stock"]);
+  } },
+
+  "a workspace goes to another place by the keys and by its menu, and says why where it was not done": { ...PC, async walk(walk) {
+    const { page, pc } = walk, { now, line, shows, orders, told } = await toOrder(walk);
+    pc.put({ ...now(), workspaces: ["tools", "blog", "checkout", "refund", "stock"] });
+    await shows("tools blog checkout refund stock");
+    // by the keys it stands there at once, also where the PC takes its time to tell it, and has the keys still
+    told.answers = false;
+    await line("blog").focus();
+    await page.keyboard.press("Alt+ArrowUp");
+    await shows("blog tools checkout refund stock");
+    await page.keyboard.press("Alt+ArrowDown");
+    await page.keyboard.press("Alt+ArrowDown");
+    await shows("tools checkout refund stock blog");
+    ok(await line("blog").evaluate((row) => row === document.activeElement));
+    await until(() => pc.layouts.length === 3);
+    deepEqual(orders(), ["blog tools checkout refund stock", "tools blog checkout refund stock", "tools checkout refund stock blog"]);
+    // the menu has it for a finger, and says why where it was not done
+    told.answers = true;
+    pc.put({ ...now(), workspaces: ["tools", "checkout", "refund", "stock", "blog"] });
+    deepEqual((await menuOf(page, line("tools"))).slice(0, 2), ["Pin workspace", "Move down"]);
+    await page.keyboard.press("Escape");
+    pc.refuses = "herdr is gone";
+    await menuOf(page, line("blog"));
+    await entry(page, "Move up").click();
+    await see(page.getByRole("alert").getByText(/herdr is gone/));
+    await shows("tools checkout refund stock blog");
+    pc.refuses = null;
+  } },
+
+  "the pinned workspaces go among each other, and the PC that has their pins is told": { ...PC, async walk(walk) {
+    const { page, pc } = walk, { now, line, shows, draw } = await toOrder(walk);
+    pc.put({ ...now(), workspaces: ["tools", "blog", "checkout", "refund", "stock"] });
+    await shows("tools blog checkout refund stock");
+    const pin = (id: string) => ({ kind: "workspace" as const, id }), keeps = pc.layouts.length;
+    pc.put({ ...now(), pins: [pin("blog"), { kind: "pane", id: "flag", pc: "mini" }, pin("stock"), pin("tools")] });
+    await shows("blog stock tools checkout refund");
+    await draw("tools", "blog", .1);
+    await page.mouse.up();
+    await shows("tools blog stock checkout refund");
+    await line("tools").focus();
+    await page.keyboard.press("Alt+ArrowDown");
+    await shows("blog tools stock checkout refund");
+    await until(() => (now().pins ?? []).map(({ id }) => id).join(" ") === "blog flag tools stock");
+    equal(pc.layouts.length, keeps);
+    // what is looked for stands as it was found
+    await page.getByRole("searchbox").fill("o");
+    await shows("blog tools stock checkout refund");
+    await line("tools").focus();
+    await page.keyboard.press("Alt+ArrowDown");
+    await draw("tools", "blog", .1);
+    equal(await page.locator("[data-line], [data-drawn]").count(), 0);
+    await page.mouse.up();
+    deepEqual((now().pins ?? []).map(({ id }) => id), ["blog", "flag", "tools", "stock"]);
+  } },
+
+  "a workspace and an agent are pinned from their row and stand first, one of another PC too, until they are not": { ...PC, async walk({ page, pc, open }) {
+    const pins = () => (pc.entities.get("pc") as Pc).pins, agents = page.locator(".agents"), pinned = agents.getByRole("region", { name: "Pinned" }).locator(".title");
+    const shows = async (names: Locator, wanted: string[]): Promise<void> => { await until(async () => (await names.allTextContents()).slice(0, wanted.length).join() === wanted.join()); };
+    pc.put({ ...pc.entities.get("pc") as Pc, pins: [] });
+    pc.change("count", { parent: "retry" });
+    await open("/next/pane/pay");
+    const pick = async (kind: string, id: string, does: string): Promise<void> => { equal((await menuOf(page, row(page, kind, id)))[0], does); await entry(page, does).click(); };
+    await pick("agent", "/pc/mini|flag", "Pin agent");
+    await shows(pinned, ["--retry 옵션"]);
+    // its helper goes along, and nobody stands there twice
+    await pick("agent", "|retry", "Pin agent");
+    await shows(pinned, ["--retry 옵션", "재시도 테스트", "재고 세기"]);
+    equal(await agents.getByText("재시도 테스트").count(), 1);
+    // a worktree stands by itself, a workspace with those that are left
+    await pick("workspace", "|stock", "Pin workspace");
+    await pick("workspace", "|checkout", "Pin workspace");
+    const list = page.locator(".pc").first();
+    await shows(list.locator(".title"), ["brave-valley", "checkout-api", "환불 화면"]);
+    await until(async () => await list.getByRole("img", { name: "Pinned" }).count() === 2);
+    deepEqual(pins(), [{ kind: "pane", id: "flag", pc: "mini" }, { kind: "pane", id: "retry" }, { kind: "workspace", id: "stock" }, { kind: "workspace", id: "checkout" }]);
+    await page.evaluate("localStorage.setItem('ovis:next-agent-order', JSON.stringify({ by: 'workspace' }))");
+    await page.reload();
+    await shows(pinned, ["--retry 옵션", "재시도 테스트", "재고 세기"]);
+    await see(pinned.first().locator("..").getByText("cli-tools"));
+    await pick("agent", "/pc/mini|flag", "Unpin agent");
+    await shows(pinned, ["재시도 테스트", "재고 세기"]);
+    await see(agents.getByRole("region", { name: "cli-tools" }).getByText("--retry 옵션"));
+    await pick("workspace", "|checkout", "Unpin workspace");
+    await until(async () => await list.getByRole("img", { name: "Pinned" }).count() === 1);
+    // with the pin of one that is locked in today's Ovis the lock would go
+    pc.put({ ...pc.entities.get("pc") as Pc, pins: [{ kind: "pane", id: "retry", locked: true }] });
+    await until(async () => await list.getByRole("img", { name: "Pinned" }).count() === 0);
+    equal((await menuOf(page, row(page, "agent", "|retry")))[0], "Mute alerts");
+  } },
+
+  "a link in a chat opens and is copied from its own menu, beside that of the pane": { ...PC, async walk({ page, open }) {
+    await open("/next/pane/pay");
+    const link = page.locator(".scroller a[href*=\"/file/\"]").first();
+    deepEqual((await menuOf(page, link)).slice(0, 2), ["Open link", "Copy link"]);
+    await entry(page, "Open link").click();
+    await see(page.locator("[data-box]"));
+  } },
+
+  "a finger that rests on a row has its menu and does not open the row, and one that scrolls or taps has none": { async walk({ page, pc, open }) {
+    await open("/next/");
+    const checkout = row(page, "workspace", "|checkout"), sheet = page.getByRole("dialog", { name: "checkout-api" });
+    await come(page);
+    await rest(page, checkout, 700);
+    await see(sheet.getByRole("button", { name: "Close group" }));
+    equal(new URL(page.url()).pathname, "/next/");
+    await tap(sheet.getByRole("button", { name: "Cancel" }));
+    await gone(sheet);
+    await rest(page, checkout, 700, 40);
+    equal(await sheet.count(), 0);
+    await tap(checkout);
+    await until(() => page.url().includes("/pane/pay"));
+    const tab = row(page, "tab", "export-tab"), tabs = page.getByRole("dialog", { name: "내보내기 버튼" });
+    await rest(page, tab, 700);
+    await tap(tabs.getByRole("button", { name: "Rename tab" }));
+    const name = page.getByRole("textbox", { name: "Tab name" });
+    await name.fill("Export");
+    await tap(page.getByRole("button", { name: "Save" }));
+    await until(() => pc.layouts.length === 1);
+    deepEqual(pc.layouts, [{ do: "name_tab", tab: "export-tab", name: "Export" }]);
+    ok(page.url().includes("/pane/pay"));
+  } },
+
+  "a pointer that rests on the mark of the pull requests sees each of them, and a press on it does what it did": { ...PC, async walk({ page, open }) {
+    await page.context().route("https://github.com/**", (route) => route.fulfill({ contentType: "text/html", body: "<title>GitHub</title>" }));
+    await open("/next/pane/refund");
+    const mark = row(page, "workspace", "|checkout").locator("small"), foot = page.locator("main footer"), link = (name: string): Locator => page.getByRole("link", { name, exact: true });
+    const running = link("#484 Same key, same answer Checks are running"), merged = link("#479 A retry waits longer each time Merged"), fails = link("#482 A page for refunds Checks fail");
+    const leaves = async (): Promise<void> => { await page.mouse.move(800, 300, { steps: 4 }); await gone(merged); };
+    // the browser's own hint says how they stand until the card has come, and covers it no more then
+    await until(async () => await mark.getAttribute("title") === "");
+    await mark.hover();
+    await see(running);
+    equal(await merged.getAttribute("href"), "https://github.com/me/shop/pull/479");
+    // it is beside the mark, and stays while the pointer goes over to it
+    const { x, width } = (await mark.boundingBox())!, at = (await merged.boundingBox())!;
+    ok(at.x > x + width);
+    await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2, { steps: 10 });
+    await Bun.sleep(400);
+    const opens = page.waitForEvent("popup");
+    await merged.click();
+    equal((await opens).url(), "https://github.com/me/shop/pull/479");
+    await (await opens).close();
+    await leaves();
+    // the mark itself still goes to its workspace, and nothing is left over that
+    await mark.hover();
+    await see(merged);
+    await mark.click();
+    await until(() => page.url().includes("/pane/pay"));
+    await Bun.sleep(400);
+    equal(await merged.count(), 0);
+    // at the foot it is a button: a press lists them where the card was, also long after that has come, and they stay until the next one
+    const several = foot.getByRole("button", { name: "2 pull requests, first: Checks are running" });
+    await several.hover();
+    await see(merged);
+    await leaves();
+    await several.hover();
+    await see(merged);
+    await Bun.sleep(700);
+    await several.click();
+    await has(running);
+    await page.mouse.move(800, 300, { steps: 4 });
+    await several.hover();
+    await Bun.sleep(400);
+    equal(await merged.count(), 1);
+    await several.click();
+    await gone(merged);
+    // so does a key, also under a pointer that rests there, and Escape gives the keyboard back
+    await leaves();
+    await several.hover();
+    await see(merged);
+    await page.evaluate(() => {
+      const state = { max: 0 };
+      const watch = new MutationObserver(() => { state.max = Math.max(state.max, document.querySelectorAll('a[href="https://github.com/me/shop/pull/484"]').length); });
+      watch.observe(document.body, { childList: true, subtree: true });
+      Object.assign(globalThis, { pullOverlap: () => { watch.disconnect(); return state.max; } });
+    });
+    await several.press("Enter");
+    await has(running);
+    equal(await page.evaluate<number>("pullOverlap()"), 1);
+    await page.keyboard.press("Escape");
+    await gone(merged);
+    await has(several);
+    // a press in a web page beside them closes them too, which that page keeps for itself
+    await page.setViewportSize({ width: 1500, height: 800 });
+    await page.context().route("http://localhost:4173/", (route) => route.fulfill({ contentType: "text/html", body: "<title>Shop</title>" }));
+    await open(`/next/pane/pay/web/${encodeURIComponent("http://localhost:4173/")}`);
+    await see(page.locator("iframe"));
+    const beside = (await page.locator("iframe").boundingBox())!;
+    await several.click();
+    await has(running);
+    await page.mouse.click(beside.x + beside.width - 60, beside.y + 120);
+    await gone(merged);
+    // one is a link there, and shows more of itself where the keyboard goes to it
+    await open("/next/pane/refund");
+    const one = foot.getByRole("link", { name: "#482 Checks fail" });
+    await until(async () => await one.getAttribute("title") === "");
+    await page.keyboard.press("Shift");
+    await one.focus();
+    await see(fails);
+    await page.keyboard.press("Escape");
+    await gone(fails);
+  } },
+
+  "Escape closes the card of the pull requests and stops no agent, and in a terminal it is the program's": { ...PC, async walk({ page, pc, open }) {
+    const mark = row(page, "workspace", "|checkout").locator("small"), merged = page.getByRole("link", { name: /^#479/ }), terminal = pc.terminal("pay");
+    const rests = async (): Promise<void> => { await until(async () => await mark.getAttribute("title") === ""); await mark.hover(); await see(merged); };
+    pc.gone("question:q1");
+    pc.change("pay", { status: "working" });
+    await open("/next/pane/pay");
+    await page.locator(".composer textarea").fill("and also");
+    await rests();
+    await page.keyboard.press("Escape");
+    await gone(merged);
+    await Bun.sleep(300);
+    deepEqual(pc.typed, []);
+    // the next one is for the agent
+    await page.keyboard.press("Escape");
+    await until(() => pc.typed.length === 1);
+    await open("/next/pane/pay/terminal");
+    await page.locator("section.terminal").click();
+    await rests();
+    await page.keyboard.press("Escape");
+    await until(() => terminal.typed === "\x1b");
+    ok(await merged.isVisible());
+  } },
+
+  "a press on the mark of the pull requests before their card has come lists them, and they stay": { ...PC, async walk({ page, pc, open }) {
+    const comes = pc.hold(/\/pull-card-/), merged = page.getByRole("link", { name: "#479 A retry waits longer each time Merged", exact: true });
+    // the page is not all there before that is
+    const opened = open("/next/pane/pay");
+    await page.locator("main footer").getByRole("button", { name: "2 pull requests, first: Checks are running" }).click();
+    comes();
+    await opened;
+    await see(merged);
+    await page.mouse.move(800, 300, { steps: 4 });
+    await Bun.sleep(400);
+    ok(await merged.isVisible());
+  } },
+
+  "the keyboard stays at the link of a pull request when its card comes": { ...PC, async walk({ page, pc, open }) {
+    const comes = pc.hold(/\/pull-card-/), opened = open("/next/pane/refund"), box = page.locator(".composer textarea");
+    const one = page.locator("main footer").getByRole("link", { name: "#482 Checks fail" }), told = await one.getAttribute("title");
+    // the box takes it when it comes
+    await has(box);
+    await one.focus();
+    comes();
+    await opened;
+    await until(async () => await row(page, "workspace", "|checkout").locator("small").getAttribute("title") === "");
+    await has(one);
+    equal(await one.getAttribute("title"), told);
+    // it has its card as soon as the keyboard was elsewhere, by no Tab: in Safari that passes links by
+    await page.keyboard.press("Shift");
+    await box.focus();
+    await until(async () => await one.getAttribute("title") === "");
+    await one.focus();
+    await see(page.getByRole("link", { name: "#482 A page for refunds Checks fail", exact: true }));
+  } },
+
+  "a finger on the mark of the pull requests opens the workspace, and finds them in the menu of its row": { async walk({ page, open }) {
+    await open("/next/");
+    await come(page);
+    const checkout = row(page, "workspace", "|checkout");
+    await tap(checkout.locator("small"));
+    await stands(page, "/next/pane/pay");
+    await Bun.sleep(400);
+    equal(await page.getByRole("link", { name: /^#479/ }).count(), 0);
+    await tap(page.getByRole("link", { name: /^Back/ }));
+    await tap(page.locator(`button[data-asks][data-menu="workspace:|checkout"]`));
+    await see(page.getByRole("dialog", { name: "checkout-api" }).getByRole("button", { name: /^#479 A retry waits longer each time/ }));
+  } },
+
+  "a device that may only watch has no menu that changes something": { ...PC, async walk({ page, pc, open }) {
+    pc.watch = true;
+    await open("/next/pane/pay");
+    await see(page.getByRole("link", { name: /checkout-api/ }));
+    await Bun.sleep(4_000);
+    equal(await page.locator("[data-menu]:not([data-menu^='pc:'])").count(), 0);
+    // which PCs this device lists is its own affair
+    deepEqual(await menuOf(page, row(page, "pc", "/pc/mini|")), ["Hide on this device"]);
+    equal(await row(page, "pc", "|").count(), 0);
+  } },
+};

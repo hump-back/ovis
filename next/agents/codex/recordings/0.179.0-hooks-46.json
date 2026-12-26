@@ -1,0 +1,27 @@
+{
+ "question": {
+  "text": "Hooks need review",
+  "about": "2 hooks are new or changed. Hooks can run outside the sandbox after you trust them.",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "detail": null,
+    "label": "Review hooks"
+   },
+   {
+    "id": "2",
+    "detail": null,
+    "label": "Trust all and continue"
+   },
+   {
+    "id": "3",
+    "detail": null,
+    "label": "Continue without trusting (hooks won't run)"
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

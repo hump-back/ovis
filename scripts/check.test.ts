@@ -7,8 +7,9 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { checkWithActionlintFixture } from "./check-actionlint-fixture.ts";
-import { withBuiltClient, CI_NODE_MAJOR, TEMP_FREE_FILES_MIN, tempFolders, tempShortage, DESK_WAIT_MS, HOST_LIMITS, MAX_LOCK_PORT, MAX_RUNS_LIMIT, acquire, acquireWaiting, takeTicket, ticketDesk, ticketPorts, applyHostLimits, checkoutIdentity, describeGroup, describeHolders, endGroup, holdFile, isolate, isolateParent, lock, lockPort, maxRuns, needsLock, plan, processStart, slotPort, slotsDir, takeoverLock, stopSessions, teardown, waitSeconds, warnNodeVersionMismatch } from "./check.ts";
+import { tlaSinceArgs, withBuiltClient, CI_NODE_MAJOR, TEMP_FREE_FILES_MIN, tempFolders, tempShortage, DESK_WAIT_MS, HOST_LIMITS, MAX_LOCK_PORT, MAX_RUNS_LIMIT, acquire, acquireWaiting, takeTicket, ticketDesk, ticketPorts, applyHostLimits, checkoutIdentity, describeGroup, describeHolders, endGroup, holdFile, isolate, isolateParent, lock, lockPort, maxRuns, needsLock, plan, processStart, slotPort, slotsDir, takeoverLock, stopSessions, teardown, waitSeconds, warnNodeVersionMismatch } from "./check.ts";
 import { sanitizeCommand } from "./check-command.ts";
+import { quietPort } from "./quiet-port.ts";
 
 const made: string[] = [];
 afterEach(() => { for (const path of made.splice(0)) rmSync(path, { recursive: true, force: true }); });
@@ -48,6 +49,14 @@ const git = (cwd: string, ...args: string[]): void => {
   const result = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
   if (result.status !== 0) throw new Error(result.stderr || `git ${args.join(" ")} failed`);
 };
+
+it("limits the TLA+ models to a pull request's changes, and leaves a base that is not known to fail there", () => {
+  const base = "0123456789abcdef0123456789abcdef01234567";
+  expect(tlaSinceArgs({ GITHUB_EVENT_NAME: "pull_request", RATCHET_BASE: base })).toEqual(["--since", base]);
+  for (const event of ["merge_group", "push", "workflow_dispatch", undefined]) expect(tlaSinceArgs({ GITHUB_EVENT_NAME: event, RATCHET_BASE: base })).toEqual([]);
+  expect(tlaSinceArgs({ GITHUB_EVENT_NAME: "merge_group", RATCHET_BASE: base, UNIT_SHARD: "next" }), "a change to next/ alone").toEqual(["--since", base]);
+  for (const unknown of [undefined, "", "refs/heads/main"]) expect(tlaSinceArgs({ GITHUB_EVENT_NAME: "pull_request", RATCHET_BASE: unknown })).toEqual(["--since", unknown ?? ""]);
+});
 
 describe("plan", () => {
   it("reads the modes: the fast steps, the lanes, both, concurrent, or one command", () => {
@@ -266,15 +275,8 @@ describe("isolate", () => {
 });
 
 describe("lock", () => {
-  const freePort = async (): Promise<number> => {
-    const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
-    const port = probe.port;
-    probe.stop(true);
-    return port;
-  };
-
   it("lets one run in, names the run that holds it, and is free again once released", async () => {
-    const port = await freePort();
+    const port = quietPort();
     const first = await lock(port, 111);
     expect("release" in first).toBe(true);
     expect(await lock(port, 222)).toEqual({ heldBy: 111 });
@@ -294,7 +296,7 @@ describe("lock", () => {
   });
 
   it("is free again once the run that held it is killed", async () => {
-    const port = await freePort();
+    const port = quietPort();
     const holder = Bun.spawn([process.execPath, "-e", `const { lock } = await import(${JSON.stringify(fileURLToPath(new URL("./check.ts", import.meta.url)))}); await lock(${port}, 111, "/a"); console.log("HELD"); setInterval(() => {}, 1000);`], { stdout: "pipe" });
     try {
       const reader = holder.stdout.getReader();
@@ -1683,7 +1685,7 @@ describe("check CLI teardown", () => {
     const script = join(root, "check.ts");
     writeFileSync(script, `import { main } from ${JSON.stringify(checkScript)};\nawait main({ probeSession: async () => {} });\n`);
     const herdr = join(root, "herdr");
-    writeFileSync(herdr, '#!/bin/sh\ncase "$1" in --version) echo "herdr 0.9.3"; exit 0;; esac\necho "$2" >> "$STUB_LOG"\nif [ -n "$STUB_STOP_FAIL" ]; then echo "cannot stop $2" >&2; exit 1; fi\nrm -f "$XDG_CONFIG_HOME/herdr/sessions/$2/herdr.sock"\n');
+    writeFileSync(herdr, '#!/bin/sh\ncase "$1" in --version) echo "herdr ${STUB_HERDR_VERSION:-0.9.3}"; exit 0;; esac\necho "$2" >> "$STUB_LOG"\nif [ -n "$STUB_STOP_FAIL" ]; then echo "cannot stop $2" >&2; exit 1; fi\nrm -f "$XDG_CONFIG_HOME/herdr/sessions/$2/herdr.sock"\n');
     chmodSync(herdr, 0o755);
     const cwd = join(root, "repo");
     mkdirSync(cwd);
@@ -1717,6 +1719,17 @@ describe("check CLI teardown", () => {
     });
     return { cwd, env, stops, report, isolated, runCheck, script };
   };
+
+  it.skipIf(process.platform === "win32")("reports an old herdr before running a command or starting a session", () => {
+    const { cwd, runCheck, stops, isolated, report } = fixture(false);
+    const result = runCheck("touch should-not-run", { STUB_HERDR_VERSION: "0.9.2" });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("needs herdr 0.9.3 or newer. Found 0.9.2");
+    expect(existsSync(join(cwd, "should-not-run"))).toBe(false);
+    expect(isolated(result.stdout)).toBe("");
+    expect(stops()).toEqual([]);
+    expect(report()).toMatchObject({ toolchain: { herdrVersion: "herdr 0.9.2" } });
+  }, 30_000);
 
   it.skipIf(process.platform === "win32")("removes implicit state, keeps a named CHECK_DIR and releases its claims after the final report", () => {
     const { cwd, stops, report, isolated, runCheck } = fixture(false);
@@ -2155,7 +2168,7 @@ describe("check CLI", () => {
     expect(readFileSync(join(cwd, "node_modules", "tla-args"), "utf8"), "fast mode runs verify:tla --fast").toBe("--fast");
   }, 60_000);
 
-  it.skipIf(process.platform !== "linux" || process.arch !== "x64")("fails fast mode when tla verification fails and skips it on later unit shards", () => {
+  it.skipIf(process.platform !== "linux" || process.arch !== "x64")("fails fast mode when tla verification fails, on every unit shard, each with its own part of the models", () => {
     const cwd = scratch();
     git(cwd, "init", "-q");
     git(cwd, "config", "user.name", "check test");
@@ -2169,7 +2182,7 @@ describe("check CLI", () => {
         "generate:themes": noOp,
         typecheck: noOp,
         lint: noOp,
-        "verify:tla": 'node -e "process.exit(3)" --',
+        "verify:tla": 'node -e "require(\'node:fs\').writeFileSync(\'node_modules/tla-args\',process.argv.slice(1).join(\' \'));process.exit(3)" --',
         build: 'node -e "const fs=require(\'node:fs\');fs.mkdirSync(\'dist\',{recursive:true});fs.writeFileSync(\'dist/index.html\',\'fixture\')"',
         "test:unit": noOp,
       },
@@ -2177,20 +2190,32 @@ describe("check CLI", () => {
     git(cwd, "add", ".gitignore", "package.json");
     git(cwd, "commit", "-qm", "fixture");
     const script = checkWithActionlintFixture(cwd);
+    const tlaArgs = () => readFileSync(join(cwd, "node_modules", "tla-args"), "utf8");
     const baseEnv: Record<string, string | undefined> = { ...process.env, CHECK_DIR: ".check" };
     for (const name of ["CHECK_REPORT", "GITHUB_EVENT_NAME", "GITHUB_EVENT_PATH", "UNIT_SHARD"]) delete baseEnv[name];
 
     const first = spawnSync(process.execPath, [script, "fast"], { cwd, env: baseEnv, encoding: "utf8", timeout: 30_000 });
     expect(first.status).toBe(3);
+    expect(tlaArgs(), "without a shard, as on a PC, every model").toBe("--fast");
     const firstReport = JSON.parse(readFileSync(join(cwd, ".check", "report.json"), "utf8")) as { steps: { name: string; status: string; exitCode: number | null }[]; errors: string[] };
     expect(firstReport.steps.find((candidate) => candidate.name === "tla verification")).toMatchObject({ status: "failure", exitCode: 3 });
     expect(firstReport.errors).toEqual(["tla verification exited with code 3"]);
 
-    const second = spawnSync(process.execPath, [script, "fast"], { cwd, env: { ...baseEnv, UNIT_SHARD: "2/3" }, encoding: "utf8", timeout: 30_000 });
-    expect(second.status).toBe(0);
-    const secondReport = JSON.parse(readFileSync(join(cwd, ".check", "report.json"), "utf8")) as { steps: { name: string; status: string }[] };
-    expect(secondReport.steps.find((candidate) => candidate.name === "tla verification")).toMatchObject({ status: "skipped" });
-    expect(secondReport.steps.find((candidate) => candidate.name === "unit tests")).toMatchObject({ status: "success" });
+    for (const shard of ["1/3", "2/3"]) {
+      const part = spawnSync(process.execPath, [script, "fast"], { cwd, env: { ...baseEnv, UNIT_SHARD: shard }, encoding: "utf8", timeout: 30_000 });
+      expect([shard, part.status]).toEqual([shard, 3]);
+      expect(tlaArgs()).toBe(`--fast --part ${shard}`);
+      const report = JSON.parse(readFileSync(join(cwd, ".check", "report.json"), "utf8")) as { steps: { name: string; status: string }[] };
+      const status = (name: string) => report.steps.find((candidate) => candidate.name === name)?.status;
+      expect([status("lint"), status("tla verification"), status("unit tests")]).toEqual([shard === "1/3" ? "success" : "skipped", "failure", "success"]);
+    }
+
+    // the one part of a change to next/ alone: every step, and the models by what changed
+    const next = spawnSync(process.execPath, [script, "fast"], { cwd, env: { ...baseEnv, UNIT_SHARD: "next", RATCHET_BASE: "abc" }, encoding: "utf8", timeout: 30_000 });
+    expect(next.status).toBe(3);
+    expect(tlaArgs()).toBe("--fast --since abc");
+    const steps = (JSON.parse(readFileSync(join(cwd, ".check", "report.json"), "utf8")) as { steps: { status: string }[] }).steps;
+    expect(steps.some((candidate) => candidate.status === "skipped")).toBe(false);
   }, 60_000);
 });
 

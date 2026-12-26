@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useReducer, useRef } from "react";
-import { machinePath, windowPcId } from "../../../../../packages/protocol/machines.ts";
+import { machinePath } from "../../../../../packages/protocol/machines.ts";
 import { SERVER_ID_PATTERN } from "../../../../../packages/protocol/relay-id.ts";
 import { apiFetch } from "../host.ts";
 import { usePageVisible } from "../visibility.ts";
@@ -16,7 +16,7 @@ export interface Target { readonly server_id: string; readonly word: PcRowWord; 
  * showing other PCs' state is on screen, which is what makes the page check them; this reader asks for no check itself,
  * so it stops once those surfaces close.
  */
-export function usePcLinks(shown: boolean, targets: readonly Target[], selfDeviceKey: string | null): PcLinksRead {
+export function usePcLinks(shown: boolean, targets: readonly Target[]): PcLinksRead {
   const visible = usePageVisible() && shown;
   const work = useRef(new Map<string, { machineId: string; stop(): void; answer: KeptPcLinks | null }>());
   const [answers, changed] = useReducer((n: number) => n + 1, 0);
@@ -35,7 +35,7 @@ export function usePcLinks(shown: boolean, targets: readonly Target[], selfDevic
     const wanted = new Map<string, string>();
     for (const { server_id: id, machineId, word } of targets) {
       if (visible && word === "on" && SERVER_ID_PATTERN.test(id) &&
-        (machineId === "local" || machineId === otherPcId(id) || machineId === windowPcId(id))) wanted.set(id, machineId);
+        (machineId === "local" || machineId === otherPcId(id))) wanted.set(id, machineId);
     }
     for (const [id, job] of work.current) {
       if (wanted.get(id) !== job.machineId) { job.stop(); work.current.delete(id); }
@@ -58,7 +58,7 @@ export function usePcLinks(shown: boolean, targets: readonly Target[], selfDevic
             const body: unknown = await response.json();
             answer = pcLinksAnswer(body);
           }
-          // An old PC has no route; the window proxy can also return 404 when its row disappeared.
+          // A PC without pc-links can return 404. The last observation should then expire.
           if (!signal.aborted && (answer || response.status === 404)) { keepPcLinks(id, answer); kept.current.set(id, answer); }
         } catch { /* a failed read has only display history, never live presence */ }
         finally { signal.removeEventListener("abort", expired); }
@@ -73,7 +73,7 @@ export function usePcLinks(shown: boolean, targets: readonly Target[], selfDevic
     }
   });
 
-  // one result while no answer, no row's word and nothing else it is read from changes: the map draws nothing again
+  // one result while no answer, no row's word and nothing else it is read from changes: nothing is drawn again
   const asked = targets.map(({ server_id, machineId, word }) => `${server_id}:${machineId ?? ""}:${word}`).join(" ");
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the targets as they were when their key last changed
   const stable = useMemo(() => targets, [asked]);
@@ -87,9 +87,9 @@ export function usePcLinks(shown: boolean, targets: readonly Target[], selfDevic
       const answer = live ?? kept.current.get(id) ?? null;
       if (answer) answered.push({ id, answer, live: !!live });
     }
-    const { read, reached } = pcLinksRead(answered, selfDeviceKey, now);
+    const { read, reached } = pcLinksRead(answered);
     return { read, reachedKey: [...reached].sort().join(" ") };
-  }, [answers, stable, visible, selfDeviceKey]);
+  }, [answers, stable, visible]);
   useEffect(() => {
     reportReached(work, reachedKey === "" ? null : reachedKey.split(" "));
   }, [reachedKey]);

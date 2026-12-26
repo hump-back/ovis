@@ -1,0 +1,40 @@
+ 
+  [0m[38;2;99;168;248m>_ [0m[1mOpenAI Codex[0m[2m (v0.179.0)[0m
+     [0m[2m~/c-elong-1798042965871[0m
+ 
+[0m[38;2;238;238;238m[48;2;68;68;68m                                                                                                                       [0m
+[0m[1m[2m[38;2;238;238;238m[48;2;68;68;68m› [0m[38;2;238;238;238m[48;2;68;68;68melong 1                                                                                                              [0m
+[0m[38;2;238;238;238m[48;2;68;68;68m                                                                                                                       [0m
+ 
+[0m[2m• [0mHere it comes.
+ 
+[0m[2m    ▸ Running echo a-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-word a-rat[0m
+ 
+ 
+  [0m[1mWould you like to run the following command?[0m
+ 
+  Environment: [0m[1mlocal[0m
+ 
+  Reason: [0m[3mMay I say a long word?[0m
+ 
+  $ [0m[38;2;137;180;250mecho[0m[38;2;205;214;244m a-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-word[0m
+  [0m[38;2;205;214;244ma-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-word[0m
+  [0m[38;2;205;214;244ma-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-word[0m
+  [0m[38;2;205;214;244ma-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-word[0m
+  [0m[38;2;205;214;244ma-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-word[0m
+  [0m[38;2;205;214;244ma-rather-long-word[0m
+  [0m[38;2;137;180;250mecho[0m[38;2;205;214;244m [0m[38;2;166;227;161m"Would you like to run the following command?"[0m
+ 
+  [0m[38;2;137;180;250mecho[0m[38;2;205;214;244m 끝[0m
+ 
+ 
+[0m[1m[7m› 1. Yes, proceed (y)                                                                                                  [0m
+  2. Yes, and don't ask again for commands that start with `echo a-rather-long-word a-rather-long-word a-rather-long-
+     word a-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-
+     word a-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-
+     word a-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-
+     word a-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-word a-rather-long-
+     word a-rather-long-word a-rather-long-word a-rather-long-word` ([0m[1mp[0m)
+  3. No, and tell Codex what to do differently ([0m[1mesc[0m)
+ 
+  [0m[2mPress [0m[1menter[0m[2m to confirm or [0m[1mesc[0m[2m to cancel                                                                              [0m

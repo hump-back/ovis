@@ -19,10 +19,9 @@ export type TaskTrackers = {
   claudeAgents: Pick<ClaudeSubagentStatus, "sessionOf" | "ensure">;
   opencodeAgents: Pick<OpencodeSubagentStatus, "sessionOf" | "ensure" | "tasksOf" | "beginRead">;
   taskAgents?: Pick<AgentTaskStatus, "track"> & Partial<Pick<AgentTaskStatus, "tasksOf" | "piTasksOf">>;
-  gjc?: Pick<OmoStatus, "runs" | "detachedOf">;
 };
 
-export async function handleTasksRequest(request: Request, url: URL, pathname: string, { omo, claudeAgents, opencodeAgents, taskAgents, gjc }: TaskTrackers): Promise<Response | null> {
+export async function handleTasksRequest(request: Request, url: URL, pathname: string, { omo, claudeAgents, opencodeAgents, taskAgents }: TaskTrackers): Promise<Response | null> {
   if (pathname === "/api/pane/omo-tasks") {
     setRequestRoute(pathname);
     if (request.method !== "GET") return badRequest("method_not_allowed", "use GET");
@@ -51,7 +50,6 @@ export async function handleTasksRequest(request: Request, url: URL, pathname: s
       }
       if (claudeAgents.sessionOf(paneId)?.live !== true && opencodeAgents.sessionOf(paneId)?.live !== true) {
         // herdr named no agent in time (slow or failed): what the trackers hold answers, as a slow herdr's always has
-        if ((reported === "gjc" || reported === undefined) && gjc?.runs(paneId)) return jsonResponse({ tasks: gjc.detachedOf(paneId), runs: [], server_time });
         const held = reported === undefined ? taskAgents?.tasksOf?.(paneId) ?? null : null;
         if (held !== null) return jsonResponse({ tasks: held, runs: [], server_time });
         if (isTaskAgent(reported)) {

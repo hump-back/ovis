@@ -4,7 +4,7 @@ import { openPage, type Page } from "./page.fixture.ts";
 import { GUIDE_STORAGE_KEY, FIRST_RUN, REOPENED, type GuideState } from "./setupGuideFlow.ts";
 import { SETUP_ROW_KEY, USAGE_ARMED_KEY } from "./firstHints.ts";
 import { SETTINGS_STORAGE_KEY } from "./themeBoot.ts";
-import { useOtherDevice, useSetupGuide, type SetupGuideFacts } from "./useSetupGuide.ts";
+import { useOtherDevice, useSetupGuide, useSetupRowShown, type SetupGuideFacts } from "./useSetupGuide.ts";
 
 describe("the setup guide closed in another tab", () => {
   let page: Page;
@@ -37,6 +37,17 @@ describe("the setup guide closed in another tab", () => {
     await resumeAt(FIRST_RUN);
     await act(async () => { hook.close(); });
     expect(page.window.localStorage.getItem(SETUP_ROW_KEY)).toBe("on");
+  });
+
+  it("tells whoever counts what is left when another tab hides the setup reminder", async () => {
+    page.window.localStorage.setItem(SETUP_ROW_KEY, "on");
+    let shown: boolean | undefined;
+    function Count() { shown = useSetupRowShown(); return null; }
+    await page.render(createElement(Count));
+    expect(shown).toBe(true);
+    page.window.localStorage.setItem(SETUP_ROW_KEY, "hidden");
+    await act(async () => { page.window.dispatchEvent(new page.window.StorageEvent("storage", { key: SETUP_ROW_KEY, newValue: "hidden" })); });
+    expect(shown).toBe(false);
   });
 
   it("keeps a remembered Continue as spent once plan usage is on, and forgets it when usage goes off", async () => {

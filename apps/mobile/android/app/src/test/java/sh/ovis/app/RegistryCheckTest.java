@@ -39,8 +39,8 @@ public class RegistryCheckTest {
 
     @Test
     public void refusesEveryPathThePcFoundUnsafeAndNamesIt() {
-        // what the script prints for a registration writable by anyone, a link, carrying an ACL, on an NFSv4 mount, or
-        // whose open file is not the one its path names
+        // what the script prints for a registration writable by anyone, a link, carrying an ACL, or whose open file is
+        // not the one its path names
         for (String path : new String[] { BRIDGES + "/world.json", BRIDGES + "/link.json", BRIDGES, BRIDGES + "/acl.json", BRIDGES + "/swapped.json" }) {
             SshFailure refused = refusal("Linux\nx86_64\nUNSAFE " + path + "\nlauncher=plugin\n");
             assertNotNull(path, refused);
@@ -58,11 +58,17 @@ public class RegistryCheckTest {
         assertEquals("/home/me", refused.getMessage());
         assertEquals("chmod g-w,o-w ~", refused.command);
         assertEquals("home-unsafe", refusal("UNSAFE " + BRIDGES + "\nHOMEUNSAFE /home/me\n").kind);
+        String[][] fixes = { { "mode", "chmod g-w,o-w ~" }, { "owner", "ls -ld ~" }, { "acl", "chmod -N ~" }, { "unread", "ls -ld ~" } };
+        for (String[] fix : fixes) assertEquals(fix[0], fix[1], refusal("HOMEUNSAFE /home/me\nHOMEWHY " + fix[0] + "\n").command);
+        // the reason right after the refusal alone
+        assertEquals("ls -ld ~", refusal("HOMEWHY acl\nHOMEUNSAFE /home/me\nHOMEWHY owner\nHOMEWHY mode\n").command);
+        String[] none = { "HOMEUNSAFE /home/me\nlauncher=plugin\nHOMEWHY acl\n", "HOMEUNSAFE /home/me\nHOMEWHY other\nHOMEWHY acl\n", "HOMEWHY acl\nHOMEUNSAFE /home/me\n" };
+        for (String answer : none) assertEquals(answer, "chmod g-w,o-w ~", refusal(answer).command);
     }
 
     @Test
     public void refusesABodyThatIsNoRegistrationWithItsPath() {
-        // as remote-host.ts parseDescriptors: past 16 KiB, not a JSON object, no slot named, or not base64 at all
+        // past 16 KiB, not a JSON object, no slot named, or not base64 at all
         String[] bodies = {
             body(BRIDGES + "/big.json", "{\"socket_path\":\"/h/herdr.sock\",\"pad\":\"" + "x".repeat(16 * 1024) + "\"}"),
             body(BRIDGES + "/list.json", "[]"),

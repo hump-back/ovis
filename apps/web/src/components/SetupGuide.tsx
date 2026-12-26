@@ -36,17 +36,17 @@ import { ThemeCard, THEME_NAMES } from "./ThemeCard.tsx";
 import { themeLabel } from "./ThemeFiles.tsx";
 import { repairFailureText } from "./PushHealthNotice.tsx";
 import { inNativeApp } from "../lib/nativeApp.ts";
-import { desktopUpdateBridge } from "../lib/desktopUpdate.ts";
 import { alertsFailed, alertsHere, alertsSurfaces, type AlertsHere as AlertsAnswer } from "../lib/setupGuideFlow.ts";
 import { pushSupported, registeredPushEndpoint } from "../lib/push.ts";
 import { confirmation } from "../lib/pushConfirm.ts";
 import { AlertsChecking, ALERTS_CHECK_GIVE_UP_MS, useLongerThan } from "./AlertsChecking.tsx";
 import { chosenTheme } from "../lib/customThemes.ts";
 import { TelemetryNotice } from "./TelemetryControls.tsx";
+import { tally, usageCounters } from "../lib/usageCounters.ts";
 import { UsageSignInDialog } from "./UsageSignInDialog.tsx";
 import { cn } from "./ui/cn.ts";
 import "./SetupGuide.css";
-import { PhoneBox, PhonePanel } from "./SetupGuidePhone.tsx";
+import { onPhone, PhoneBox, PhonePanel } from "./SetupGuidePhone.tsx";
 
 type KnownAgent = Pick<AgentCatalogEntry, "id" | "name" | "kind">;
 const HOME = "~";
@@ -213,7 +213,7 @@ function SetupGuidePopup({ hidden, onClose, firstFocus, surfaceRef, children }: 
         ref={setSurface}
         initialFocus={false}
         finalFocus={false}
-        className="modal setup-dialog flex flex-col overflow-hidden rounded-xl border border-border bg-panel shadow-menu max-[640px]:rounded-b-none w-[min(100%,1200px)] min-[641px]:h-auto min-[641px]:min-h-[min(100%,440px)] min-[641px]:max-h-[min(100%,675px)] focus:outline-none"
+        className="modal setup-dialog flex flex-col overflow-hidden rounded-xl border border-border-hairline-active bg-panel shadow-dialog max-[640px]:rounded-b-none [@media(max-width:640px)]:h-[92%] w-[min(100%,1200px)] min-[641px]:h-[min(100%,675px)] focus:outline-none"
         render={(popupProps) => (
           // stepped aside (hidden) it is no dialog: the app's checks for an open modal (typing, the drawer, Escape) must not
           // find it, as the drawer and the docked WebPanel drop theirs
@@ -234,7 +234,7 @@ function SetupGuidePopup({ hidden, onClose, firstFocus, surfaceRef, children }: 
 type FirstFocus = MutableRefObject<HTMLElement | null>;
 
 const BODY_TWO_CLS =
-  "modal-body setup-body flex-1 min-h-0 overflow-y-auto grid grid-cols-[minmax(0,5fr)_minmax(0,6fr)] max-[960px]:grid-cols-[minmax(0,1fr)] max-[960px]:gap-y-[var(--space-6)] items-start gap-x-[var(--space-8)] p-[var(--space-8)] max-[640px]:p-[var(--space-5)]";
+  "modal-body setup-body flex-1 min-h-0 overflow-y-auto grid grid-cols-[minmax(0,5fr)_minmax(0,6fr)] max-[960px]:grid-cols-[minmax(0,1fr)] max-[960px]:gap-y-[var(--space-6)] items-start content-start gap-x-[var(--space-8)] p-[var(--space-8)] max-[640px]:p-[var(--space-5)]";
 const BODY_SINGLE_CLS =
   "modal-body setup-body setup-body-single flex-1 min-h-0 overflow-y-auto grid grid-cols-[minmax(0,1fr)] items-start p-[var(--space-8)] max-[640px]:p-[var(--space-5)]";
 const MAIN_CLS = "setup-main flex flex-col gap-[var(--space-4)] min-w-0";
@@ -418,7 +418,7 @@ function Steps({ page, setPage, onEnableAlerts, notifications, settingsOpen = fa
     } catch (reason: unknown) {
       if (!alive.current) return;
       setOpening(false);
-      setError(userFailure(reason).kind === "unknown" ? t("Couldn't open the workspace.") : userErrorMessage(reason).message);
+      setError(userFailure(reason).kind === "unknown" && !(reason instanceof ApiError && reason.code === "permission_denied") ? t("Couldn't open the workspace.") : userErrorMessage(reason).message);
     }
   };
 
@@ -443,7 +443,7 @@ function Steps({ page, setPage, onEnableAlerts, notifications, settingsOpen = fa
   const alertFilters = useAlertFilters();
   const alertKinds = alertMeWhenChips(t, settings, alertFilters, update, true).filter((chip) => chip.on && !(settings.alertDone === "always" && chip.label === t("Long turn finished"))).map((chip) => chip.label);
   const { health, checked, delivered } = usePushHealth();
-  const alerts = alertsHere({ alertsOn: settings.alertsOn, notifications, desktop: desktopUpdateBridge() !== null, pushSupported: pushSupported(), pushOn, push: { checked, problem: health.problem, delivered }, confirmed: confirmation(registeredPushEndpoint()) });
+  const alerts = alertsHere({ alertsOn: settings.alertsOn, notifications, pushSupported: pushSupported(), pushOn, push: { checked, problem: health.problem, delivered }, confirmed: confirmation(registeredPushEndpoint()) });
   const uncheckable = useLongerThan(alerts === "checking", ALERTS_CHECK_GIVE_UP_MS);
   const alertsDone = alertsSurfaces(alerts).done;
   const alertsSummary = alertsDone === "done" && alertKinds.length > 0 ? alertKinds.join(", ") : null;
@@ -486,7 +486,7 @@ function Steps({ page, setPage, onEnableAlerts, notifications, settingsOpen = fa
         {madeWithout !== null
           ? <button type="button" className="btn btn-primary" onClick={() => void start()}><Play aria-hidden="true" />{t("Open the workspace")}</button>
           : chosen === null
-            ? <button type="button" className="btn btn-primary" onClick={onClose}>{t("Done")}</button>
+            ? <button type="button" className="btn btn-primary" onClick={() => { tally(() => usageCounters.count("setup_guide_done")); onClose(); }}>{t("Done")}</button>
             : <button type="button" className="btn btn-primary" disabled={locked} onClick={() => setPage("done")}>{t("Continue")}<ArrowRight aria-hidden="true" /></button>}
       </footer>
     </>
@@ -605,7 +605,7 @@ function StepList({ page, agent }: { page: GuidePage; agent: boolean }) {
           const isDone = done(step, index);
           const isCurrent = !isDone && index === at;
           return (
-            <li key={step} className={cn("h-[3px] rounded-[2px]", isCurrent ? "is-current w-[40px] bg-text-strong" : isDone ? "is-done w-[28px] bg-text-dim" : "w-[28px] bg-border")} aria-current={index === at ? "step" : undefined}>
+            <li key={step} className={cn("h-[var(--relay-step-bar)] rounded-pill", isCurrent ? "is-current w-10 bg-primary" : isDone ? "is-done w-7 bg-text-dim" : "w-7 bg-switch-track shadow-inset")} aria-current={index === at ? "step" : undefined}>
               <span className="visually-hidden">{labels[step]}</span>
             </li>
           );
@@ -652,10 +652,7 @@ function ThemePreview() {
   );
 }
 
-/**
- * The test is the page's own notification, as an open tab of Ovis shows its alerts, so it works in the
- * desktop app too, where web push does not reach; Settings → Alerts' test goes through the push service.
- */
+/** The test is the page's own notification, as an open tab of Ovis shows its alerts; Settings → Alerts' test goes through the push service. */
 function AlertsHere({ onEnable, notifications: state, alerts, uncheckable, failure, onFailure }: { onEnable: () => Promise<PushActionResult>; notifications: NotificationState; alerts: AlertsAnswer; uncheckable: boolean; failure: string | null; onFailure: (text: string | null) => void }) {
   const t = useT();
   const { settings, update } = useSettings();
@@ -667,7 +664,7 @@ function AlertsHere({ onEnable, notifications: state, alerts, uncheckable, failu
     onFailure(null);
     try {
       const result = await onEnable();
-      if (alertsFailed(result, desktopUpdateBridge() !== null) === false) { onFailure(null); return; }
+      if (!alertsFailed(result)) { onFailure(null); return; }
       onFailure(alertsFailureText(t, result));
     } finally { setBusy(null); }
   };
@@ -695,7 +692,7 @@ function AlertsHere({ onEnable, notifications: state, alerts, uncheckable, failu
             <button type="button" className="btn" disabled={busy !== null} onClick={() => void enable()}><Bell aria-hidden="true" />{busy === "enable" ? t("Turning alerts on…") : t("Turn on alerts")}</button>
           </div>
         )}
-      {/* Settings → Alerts' own chips, but Stopped on an error, which stays there */}
+      {/* Settings → Alerts' own chips, but a task for another agent and Stopped on an error, which stay there */}
       <ChipToggles label={t("Alert me when")} chips={alertMeWhenChips(t, settings, filters, update, false)} />
       {on && pageNotifications() && (
         <div className="setup-actions">
@@ -725,7 +722,7 @@ function drawnThemeName(t: Translate, settings: Settings, side: Mode): string | 
   return imported === undefined ? null : themeLabel(t, imported, settings.customThemes.themes);
 }
 
-function ThemeStep({ firstFocus, children }: { firstFocus: FirstFocus; children: ReactNode }) {
+export function ThemeStep({ firstFocus, children }: { firstFocus: FirstFocus; children: ReactNode }) {
   const t = useT();
   const { settings, update } = useSettings();
   const systemDark = useMediaQuery("(prefers-color-scheme: dark)");
@@ -769,6 +766,8 @@ function ThemeStep({ firstFocus, children }: { firstFocus: FirstFocus; children:
     (group.querySelector<HTMLElement>("[aria-checked='true']") ?? group.querySelector<HTMLElement>("[data-theme-card]"))?.focus();
   }, [side]);
   const sideLabel = t(side === "dark" ? "Dark theme" : "Light theme");
+  const follows = onPhone() ? t(side === "dark" ? "Follows this device. It is dark now." : "Follows this device. It is light now.")
+    : t(side === "dark" ? "Follows this computer. It is dark now." : "Follows this computer. It is light now.");
   return (
     <div className={BODY_TWO_CLS}>
       <div className={MAIN_CLS}>
@@ -777,7 +776,7 @@ function ThemeStep({ firstFocus, children }: { firstFocus: FirstFocus; children:
         <div className="setup-field flex flex-col items-start gap-[var(--space-2)]">
           <span className={LABEL_CLS} aria-hidden="true">{t("Theme")}</span>
           <Segmented label={t("Theme")} value={settings.theme} onChange={(theme) => update({ theme })} options={[{ value: "system", label: t("System") }, { value: "light", label: t("Light") }, { value: "dark", label: t("Dark") }]} />
-          <p className={MUTED_CLS}>{settings.theme === "system" ? t(side === "dark" ? "Follows this computer. It is dark now." : "Follows this computer. It is light now.") : t("Every device gets this theme.")}</p>
+          <p className={MUTED_CLS}>{settings.theme === "system" ? follows : t("Every device gets this theme.")}</p>
         </div>
         <div className="setup-field flex flex-col items-start gap-[var(--space-2)]">
           <span className={LABEL_CLS} aria-hidden="true">{sideLabel}</span>
@@ -799,7 +798,7 @@ function ThemeStep({ firstFocus, children }: { firstFocus: FirstFocus; children:
 
 export { SetupGuideResume } from "./SetupGuideResume.tsx";
 
-function AlertsPicture({ alerts, phoneName }: { alerts: AlertsAnswer; phoneName: string | null }) {
+export function AlertsPicture({ alerts, phoneName }: { alerts: AlertsAnswer; phoneName: string | null }) {
   const t = useT();
   return (
     <>
@@ -812,7 +811,7 @@ function AlertsPicture({ alerts, phoneName }: { alerts: AlertsAnswer; phoneName:
         <span className="setup-alert-sample-time self-start text-text-dim text-xs">{t("now")}</span>
       </div>
       <ul className="setup-alert-where flex flex-col gap-[2px] m-0 p-0 list-none text-text text-sm">
-        <li className="flex gap-[var(--space-2)]"><span className={`${LABEL_CLS} flex-[0_0_7em]`}>{t("This computer")}</span>{alerts === "on" ? t("Alerts are on.") : alerts === "checking" ? t("Checking…") : alerts === "unavailable" ? t("This address can't get alerts.") : t("Alerts are off.")}</li>
+        <li className="flex gap-[var(--space-2)]"><span className={`${LABEL_CLS} flex-[0_0_7em]`}>{t(onPhone() ? "This device" : "This computer")}</span>{alerts === "on" ? t("Alerts are on.") : alerts === "checking" ? t("Checking…") : alerts === "unavailable" ? t("This address can't get alerts.") : t("Alerts are off.")}</li>
         <li className="flex gap-[var(--space-2)]"><span className={`${LABEL_CLS} flex-[0_0_7em]`}>{t("Phone")}</span>{phoneName === null ? t("Alerts reach it once connected.") : t("Alerts reach {name} when it allows them.", { name: phoneName })}</li>
       </ul>
     </>

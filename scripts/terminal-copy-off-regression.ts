@@ -11,7 +11,7 @@ import type { Browser, Response } from "playwright-core";
 import { paneSendText, workspaceClose, workspaceCreate } from "../apps/host/herdr/client.ts";
 import { createServer } from "../apps/host/index.ts";
 import { UsageService } from "../apps/host/services/usage/usage.ts";
-import { withBrowserPage } from "./browser-page.ts";
+import { FIRST_LOAD_TIMEOUT_MS, waitForFirstLoad, withBrowserPage } from "./browser-page.ts";
 import { withLiveBrowser } from "./live-browser-harness.ts";
 import { shownRow, shownRows } from "./shown-rows.ts";
 import { ensureBuiltClient, runClientDir } from "./built-client.ts";
@@ -43,6 +43,7 @@ setInterval(() => {}, 1000);
       storage: { [`ovis:view:${pane}`]: "terminal" },
       timeoutMs: 10_000,
       url: `${origin}/?pane=${encodeURIComponent(pane)}`,
+      waitForLive: true,
       beforeGoto: async (page, context) => {
         await context.addInitScript(() => {
           const reads = { asked: 0, open: 0 };
@@ -78,10 +79,10 @@ setInterval(() => {}, 1000);
         });
         await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
         // the preference is read as the terminal mounts: a drag before its answer would copy nothing either way
-        preference = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/herdr-ui");
+        preference = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/herdr-ui", { timeout: FIRST_LOAD_TIMEOUT_MS });
       },
     }, async ({ page }) => {
-      await page.locator(shownRows()).first().waitFor();
+      await waitForFirstLoad(page.locator(shownRows()).first());
       assert.equal((await (await preference).json()).copy_on_select, false, "the server reads herdr's copy_on_select");
       await paneSendText(pane, `clear; node ${script}\r`);
       const first = page.locator(shownRow(), { hasText: "COPYOFF-first-line" });

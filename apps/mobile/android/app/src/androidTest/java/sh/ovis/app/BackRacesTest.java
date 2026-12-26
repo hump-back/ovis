@@ -3,6 +3,7 @@ package sh.ovis.app;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeTrue;
 
 import android.app.Instrumentation;
 import android.content.Context;
@@ -45,6 +46,18 @@ public class BackRacesTest {
         AtomicReference<String> seen = new AtomicReference<>();
         scenario.onActivity((activity) -> seen.set(activity.getBridge().getWebView().getUrl()));
         return seen.get();
+    }
+
+    /** What `script` comes to in the page, as JSON. */
+    private static String script(ActivityScenario<MainActivity> scenario, String script) {
+        BlockingQueue<String> value = new LinkedBlockingQueue<>();
+        scenario.onActivity((activity) -> activity.getBridge().getWebView().evaluateJavascript(script, value::add));
+        try {
+            return value.poll(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
     }
 
     /** Whether the page has finished loading: a navigation made before that replaces its entry rather than adding one. */
@@ -143,6 +156,39 @@ public class BackRacesTest {
                 PCStore.setCurrent(context, null);
                 PCStore.forget(context, origin);
             }
+        }
+    }
+
+    /**
+     * The hosted shell has a Back the history does not hold: while it tries to reach a PC, Back goes to Your PCs
+     * (shell.tsx, APP_BACK_EVENT). A press the page takes stays in the app, two fast ones too; one it leaves goes on as before.
+     */
+    @Test
+    public void aBackTheHostedPageTakesStaysInTheAppAndOneItLeavesGoesOn() {
+        assumeTrue("the hosted screen, from the shell this build carries", BuildConfig.HOME_HOSTED && BuildConfig.SHELL_BUNDLED);
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        PCStore.choosing = false;
+        PCStore.setCurrent(instrumentation.getTargetContext(), null);
+        PCStore.homeFailed = false;
+        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
+            awaitUrl(scenario, "the hosted screen, loaded", (address) -> address.startsWith(BuildConfig.APP_ORIGIN) && loaded(scenario));
+            script(scenario, "window.takes = true; window.taken = 0; window.addEventListener('ovis-back', (event) => { if (!window.takes) return; event.preventDefault(); window.taken++; }); true");
+
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            // not holds(): the hosted screen names its own address once it has drawn (#my-pcs)
+            long until = SystemClock.uptimeMillis() + SETTLE_MS;
+            while (SystemClock.uptimeMillis() < until) {
+                assertEquals("the app is still in front", Lifecycle.State.RESUMED, scenario.getState());
+                SystemClock.sleep(100);
+            }
+            assertNotEquals("the page took the press", "0", script(scenario, "window.taken"));
+
+            script(scenario, "window.takes = false");
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            long deadline = SystemClock.uptimeMillis() + WAIT_MS;
+            while (scenario.getState() == Lifecycle.State.RESUMED && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(100);
+            assertNotEquals("a Back the page leaves goes on, out of the app", Lifecycle.State.RESUMED, scenario.getState());
         }
     }
 

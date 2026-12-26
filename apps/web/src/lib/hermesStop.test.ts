@@ -109,6 +109,6 @@ describe("stop keys of other agents", () => {
   });
 
   it("sends Escape twice to the agents whose single Escape does not stop them", () => {
-    for (const agent of ["devin", "kilo", "maki"]) expect(stopKey(agent, () => { throw new Error("read"); }, false, null, T)).toBe("\u001b\u001b");
+    for (const agent of ["kilo", "maki"]) expect(stopKey(agent, () => { throw new Error("read"); }, false, null, T)).toBe("\u001b\u001b");
   });
 });

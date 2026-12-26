@@ -4,23 +4,22 @@ import { type AdapterOptions, coreWire } from "./core-wire.ts";
 import { forwarding, serveWire } from "../herdr/wire.ts";
 import { typingLeases } from "../terminal/typing-lease.ts";
 import { holdPresence, type Presence } from "../platform/presence.ts";
+import { windowsProcessStarted } from "../platform/windows-processes.ts";
 import { HcConnection, HcError, HcReplyError, type HcTransport } from "../../../packages/hc/connection.ts";
 import { spawnHcConnect } from "./hc-connect.ts";
 import { MachineScopedConnection } from "./machine-scope.ts";
 import { SeenMarker } from "../../../packages/hc/seen-label.ts";
-import { SHARED_SESSION, appOwnsSession, readAppRecord } from "../../../packages/hc/app-session.ts";
-import { sameSocket } from "../../../packages/hc/test-session.ts";
 import { editHcConfig, hcConfigPath, withHistoryMb } from "./hc-config.ts";
-import { restoreScreenSupported, writeRestoreScreen } from "./restore-screen.ts";
+import { writeRestoreScreen } from "./restore-screen.ts";
 import { answeredTerminalEnv, coreEnvironment, coreStartEnv, lacksLoginEnv, shellHooksFor, terminalEnvFor, userTerminalEnv } from "./terminal-env.ts";
 import { existsSync } from "node:fs";
 import { coreAnswers, coreSocket } from "../../../packages/hc/core-socket.ts";
 import { herdrSocketPath } from "../herdr/client.ts";
-import { BUNDLED_PROBE_TIMEOUT_MS, findHc, runningCoreFacts, setRunningCoreFacts, type FoundHc } from "./discovery.ts";
-import { newerHcWaiting } from "./newer-hc.ts";
+import { findHc, setRunningCoreFacts, type FoundHc } from "./discovery.ts";
 import { adapterAddress } from "./pipe.ts";
 import { HERDR_CORE, serveRuntime } from "../runtime/capabilities.ts";
 import { holdStateFolder, refuseStateFolderEntry, repairForHold, type StateFolderHold, StateFolderRefusal, stateFolderEntry } from "../platform/state-folder.ts";
+import { HC_UPDATE_REQUIRED, supportedHcVersion } from "../../../packages/protocol/hc-version.ts";
 import type { RuntimeName } from "../../../packages/protocol/machines.ts";
 import { type CoreEndpoint, coreEndpoint, CoreLockRefusal, readServer, refusalText, ServerRecord, takeCoreLock } from "./core-lock.ts";
 
@@ -63,7 +62,7 @@ export function hcBin(): string {
     const again = search;
     searchedAt = Date.now();
     recovering = again().then((core) => {
-      if (core !== null && search === again) { found = core.bin; lost = false; }
+      if (core !== null && supportedHcVersion(core.version) && search === again) { found = core.bin; lost = false; }
     }, () => {}).finally(() => { recovering = null; });
   }
   if (lost) return HC_MOVED;
@@ -124,31 +123,40 @@ export function heldCoreEndpoint(): string | null {
  * names this runtime's adapter: that socket is made anew by every server start while the core and its terminals live
  * on. It is the core `hc connect` reached as the runtime started, fixed then as the adapter's address is: its socket as
  * hc names it and the pid it answered with, so a core behind a file that outlived another (a tunnel, an inode a
- * remount gave out again) is still another. null where HERDR_SOCKET's own file says it: another runtime, another
- * machine's terminals, Windows (the core's named pipe has no file), or an answering core that did not say its pid at
- * the start.
+ * remount gave out again) is still another. Windows, whose named pipe has no file, says `started` in its place: when that
+ * pid's process began, as its pids are given out again too. null where HERDR_SOCKET's own file says it: another runtime,
+ * another machine's terminals, or an answering core that did not say its pid at the start (or, on Windows, whose process
+ * this user cannot open).
  */
-export function coreIdentity(): { socket: string; pid: number } | null {
+export function coreIdentity(): CoreReached | null {
   return reached !== null && herdrSocketPath() === adapterSocket ? reached : null;
 }
 
 /** how long a start waits for the core to answer `server.status` before failing as CoreStartFailed */
 const REACHED_TIMEOUT_MS = 5_000;
 
-async function reachedCore(hc: HcConnection, timeoutMs = REACHED_TIMEOUT_MS, warnMissingPid = true): Promise<{ socket: string; pid: number } | null> {
+interface CoreReached { socket: string; pid: number; started?: number }
+
+export function windowsCoreReached(core: CoreReached, startedAt: (pid: number) => number | undefined = windowsProcessStarted): CoreReached | null {
+  let started: number | undefined;
+  try { started = startedAt(core.pid); } catch {}
+  return started === undefined ? null : { ...core, started };
+}
+
+async function reachedCore(hc: HcConnection, timeoutMs = REACHED_TIMEOUT_MS): Promise<CoreReached | null> {
   try {
     const { pid } = await hc.call("server.status", {}, timeoutMs);
     if (typeof pid !== "number") {
-      if (warnMissingPid) console.warn("[herdr-core] the core did not say its pid: drafts and views are kept for this server's run only");
+      console.warn("[herdr-core] the core did not say its pid: drafts and views are kept for this server's run only");
       return null;
     }
     return { socket: coreSocketPath(), pid };
   } catch (error) {
-    // a test isolation refusal must still stop loudly rather than silently fall back to herdr
-    if (error instanceof HcError && error.kind === "live_core_refused") throw error;
-    // an answering core that only omits its pid (e.g. an older core without `server.status`) still runs; any other failure means the core never answered
+    // An incompatible core answered. Its terminals must not be replaced with a different runtime.
+    if (error instanceof HcError && (error.kind === "live_core_refused" || error.kind === "bad_hello")) throw error;
+    // A refusal of server.status alone still proves that the core answered.
     if (error instanceof HcReplyError) {
-      if (warnMissingPid) console.warn(`[herdr-core] the core did not say its pid (${error.message}): drafts and views are kept for this server's run only`);
+      console.warn(`[herdr-core] the core did not say its pid (${error.message}): drafts and views are kept for this server's run only`);
       return null;
     }
     throw new CoreStartFailed(`herdr-core did not answer: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
@@ -158,7 +166,7 @@ async function reachedCore(hc: HcConnection, timeoutMs = REACHED_TIMEOUT_MS, war
 /** HERDR_SOCKET as this process had it before startRuntime pointed it at the adapter (null until then): a core `hc connect` starts hands its env to every pane */
 let herdrSocketBefore: { HERDR_SOCKET: string | undefined } | null = null;
 let adapterSocket: string | null = null;
-let reached: { socket: string; pid: number } | null = null;
+let reached: CoreReached | null = null;
 
 let terminalEnvironment: Record<string, string> = {};
 /** the run of the server's core that is current: what an earlier run found of its core is dropped */
@@ -170,6 +178,11 @@ export function coreFactsSettled(): Promise<void> {
 }
 
 let connection: HcConnection | null = null;
+/** what a terminal of this start's core gets, whichever screens open it */
+let openedWith: ReturnType<typeof terminalEnvFor> | null = null;
+
+/** The environment of a terminal opened now: the login's, with what Ovis adds (terminal-env.ts). */
+export const openingEnv = (): Promise<Record<string, string>> => openedWith?.() ?? userTerminalEnv(hcEnv() ?? process.env);
 
 /** the runtime this process serves, from its start's return until its stop let go of the core */
 let current: ServedRuntime | null = null;
@@ -217,7 +230,7 @@ export function coreConnection(): HcConnection {
  */
 export async function coreRestoreScreen(on: boolean): Promise<void> {
   if (runtime() !== "herdr-core" || connection === null || hcMachine() !== null || (process.platform !== "linux" && process.platform !== "darwin")) return;
-  if (!restoreScreenSupported((await connection.hello()).version)) return;
+  await connection.hello();
   writeRestoreScreen(hcConfigPath(hcEnv() ?? process.env), on);
 }
 
@@ -232,20 +245,9 @@ export function coreHistoryBudget(): void {
 
 /**
  * What a start writes into hc's settings file by itself: `history_mb` where it names none (coreHistoryBudget), and the
- * person's saved `restore_screen` again (coreRestoreScreen). The desktop app's server writes neither unless the core it
- * serves is positively the app's: its session one the app owns (app-session.ts appOwnsSession: the shared session never
- * is) and the endpoint the app recorded for it the very one this server locked and serves (heldCoreEndpoint), never
- * hc's settings read again, which may name another socket by then. No held endpoint or no record: no write.
- * Otherwise that file is the person's own hc's, changed only when they change the setting here. A write that fails is logged.
+ * person's saved `restore_screen` again (coreRestoreScreen). A write that fails is logged.
  */
-export async function startCoreConfig(restoreLostScreen: unknown, env: Record<string, string | undefined> = process.env): Promise<void> {
-  const file = env["OVIS_DESKTOP_APP"] === "1" ? env["OVIS_APP_SESSION_FILE"] : undefined;
-  if (file !== undefined) {
-    const held = heldCoreEndpoint();
-    const session = (hcEnv() ?? env)["HC_SESSION"]?.trim() || SHARED_SESSION;
-    const record = readAppRecord(file);
-    if (held === null || record === null || !appOwnsSession(session, record.session) || record.endpoint === null || sameSocket(record.endpoint) !== sameSocket(held)) return;
-  }
+export async function startCoreConfig(restoreLostScreen: unknown): Promise<void> {
   try { coreHistoryBudget(); }
   catch (error) { console.warn(`herdr-core: history_mb could not be written: ${error instanceof Error ? error.message : String(error)}`); }
   if (typeof restoreLostScreen === "boolean") await coreRestoreScreen(restoreLostScreen).catch((error: unknown) => console.warn(`herdr-core: restore_screen could not be written: ${error instanceof Error ? error.message : String(error)}`));
@@ -329,12 +331,10 @@ export async function startRuntime(stateDirGiven: string, agents: RuntimeAgents,
     if (core === null) {
       const passedOver = refused.length === 0 ? "" : ` Passed over as another account could change them: ${refused.join("; ")}. ${unix ? "Make the folder yours alone (`chmod g-w <folder>`)" : "Keep hc inside your profile folder"} or set OVIS_HC_BIN to the hc you trust.`;
       const named = process.env["OVIS_HC_BIN"];
-      if (named && process.env["OVIS_HC_BIN_BUNDLED"] === "1") throw new NoHerdrCoreError(`no herdr-core found: the app's own hc (OVIS_HC_BIN=${named}) did not answer \`--version\` with \`hc …\` within ${BUNDLED_PROBE_TIMEOUT_MS / 1000}s, nor did herdr-core or hc in ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, mise, Nix, cargo, the PATH or the login shell's PATH. Reinstall the app, or install herdr-core (https://herdr.dev/core).${passedOver}`);
       if (named) throw new NoHerdrCoreError(`no herdr-core found: OVIS_HC_BIN (${named}) did not answer \`--version\` with \`hc …\`, and no other hc is run while it is set. Fix OVIS_HC_BIN or unset it.${passedOver}`);
       throw new NoHerdrCoreError(`no herdr-core found: no OVIS_HC_BIN, nor herdr-core or hc in ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, mise, Nix, cargo, the PATH or the login shell's PATH, answered \`--version\` with \`hc …\` (one in a folder another account can change is not run). Install herdr-core (https://herdr.dev/core) or set OVIS_HC_BIN to its full path.${passedOver}`);
     }
-    // the app's own hc did not answer: say which one runs instead, once, as the server starts
-    if (core.insteadOf) console.warn(`[herdr-core] the app's own hc (${core.insteadOf}) did not answer \`--version\` within ${BUNDLED_PROBE_TIMEOUT_MS / 1000}s; using ${core.bin} (hc ${core.version}) instead`);
+    if (!supportedHcVersion(core.version)) throw new Error(HC_UPDATE_REQUIRED);
     // the folder this start makes or keeps is checked again
     mkdirSync(stateDir, { recursive: true, mode: 0o700 });
     // a link, a junction or another account's folder is refused before anything is changed (its lock never follows one
@@ -417,20 +417,21 @@ export async function startRuntime(stateDirGiven: string, agents: RuntimeAgents,
       const local = hcMachine() === null;
       const starter = local ? hcEnv() ?? process.env : process.env;
       const hooks = local && unix ? shellHooksFor(join(stateDir, "shell"), starter) : undefined;
+      const opening = local ? openedWith = terminalEnvFor(hc, reading, starter, coreEnvironment, hooks) : undefined;
       core = coreWire(hc, (terminal, turn, labels) => coreSeenMarker().observe(terminal, turn, labels),
-        local ? {
+        opening ? {
           ...agents.adapter,
           ...(agents.codexSession && { codexSession: agents.codexSession(hooks?.codexHost) }),
-          terminalEnv: terminalEnvFor(hc, reading, starter, coreEnvironment, hooks),
+          terminalEnv: opening,
         } : { otherMachine: true });
     } catch (error) {
       throw new CoreStartFailed(`herdr-core could not be reached: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
     // which Ovis holds the core's lock, for a second server's message: first written once this server listens (listening),
     // past every check that may still refuse its start, so a refused start writes nothing there
-    if (hcMachine() === null) record = new ServerRecord(hc!, { pid: process.pid, state: realpathSync.native(stateDir), desktop: process.env["OVIS_DESKTOP_APP"] === "1" });
-    // A presence at the address (platform/presence.ts), which speaks nothing, is what an SSH peer checks and what keeps a
-    // server of the previous version, which takes no folder lock, out: its probe (POSIX) or its bind (a Windows pipe)
+    if (hcMachine() === null) record = new ServerRecord(hc!, { pid: process.pid, state: realpathSync.native(stateDir) });
+    // A presence at the address (platform/presence.ts), which speaks nothing, is what keeps a server of the previous
+    // version, which takes no folder lock, out: its probe (POSIX) or its bind (a Windows pipe)
     // finds it held
     presence = await holdPresence(address, platform, folderHeld);
     unserve = serveWire(address, forwarding(core.wire, (call) => {
@@ -441,10 +442,9 @@ export async function startRuntime(stateDirGiven: string, agents: RuntimeAgents,
     // how its Claude or Codex comes back after hc lost a kept terminal, read off this PC's processes: another machine's are not here
     resumes = hcMachine() === null ? agents.resumeReports(hc, platform) : null;
     if (herdrSocketBefore === null || process.env["HERDR_SOCKET"] !== adapterSocket) herdrSocketBefore = { HERDR_SOCKET: process.env["HERDR_SOCKET"] };
-    // before the server reads its first snapshot: confirm the core answers, and (on Unix) fix what it names the herdr
-    // by for the run; HERDR_SOCKET stays untouched if the core fails to answer so a fallback to herdr keeps the old one
-    const identity = hcMachine() === null ? await reachedCore(hc, options?.reachedTimeoutMs, unix) : null;
-    reached = unix ? identity : null;
+    // before the server reads its first snapshot: confirm the core answers, and fix what it names the herdr by for the run; HERDR_SOCKET stays untouched if the core fails to answer so a fallback to herdr keeps the old one
+    const identity = hcMachine() === null ? await reachedCore(hc, options?.reachedTimeoutMs) : null;
+    reached = unix || identity === null ? identity : windowsCoreReached(identity);
     adapterSocket = address;
     process.env["HERDR_SOCKET"] = address;
     serveRuntime(HERDR_CORE);
@@ -490,15 +490,11 @@ export async function startRuntime(stateDirGiven: string, agents: RuntimeAgents,
   if (unix && hcMachine() === null) {
     const current = ++run;
     const source = hcEnv() ?? process.env;
-    const told = (found: { newer_waiting?: true; login_env_missing?: true }) => { if (current === run) setRunningCoreFacts({ ...runningCoreFacts(), ...found }); };
-    facts = Promise.all([
-      asked.hello().then((hello) => newerHcWaiting(hello.version, process.env, source)).then((newer) => told(newer ? { newer_waiting: true } : {})),
-      reading.then(async () => {
-        const login = answeredTerminalEnv(source);
-        const core = coreRuns && login !== null ? await coreEnvironment(asked) : null;
-        if (core !== null && login !== null && lacksLoginEnv(core, login)) told({ login_env_missing: true });
-      }),
-    ]).then(() => {}, (error: unknown) => {
+    facts = reading.then(async () => {
+      const login = answeredTerminalEnv(source);
+      const core = coreRuns && login !== null ? await coreEnvironment(asked) : null;
+      if (core !== null && login !== null && lacksLoginEnv(core, login) && current === run) setRunningCoreFacts({ login_env_missing: true });
+    }).then(() => {}, (error: unknown) => {
       // a start that is ending refuses the reads itself (asked): that is no failure to tell
       if (!ending) console.warn(`[herdr-core] what Settings says of the running core could not be read: ${error instanceof Error ? error.message : String(error)}`);
     });
@@ -560,7 +556,7 @@ export async function startRuntime(stateDirGiven: string, agents: RuntimeAgents,
   function clearRun(): void {
     if (mine !== null && current === mine) current = null;
     if (endpoint !== null && heldEndpoint === endpoint.path) heldEndpoint = null;
-    if (connection === hc) connection = null;
+    if (connection === hc) connection = openedWith = null;
     marker = null;
     terminalEnvironment = {};
     serveRuntime(null);

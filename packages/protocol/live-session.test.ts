@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
 import { OPENCODE_LAST_SEEN_SOURCE } from "./opencode-session.ts";
-import { agentSessionKey, sameAgentSession, samePaneSession, sessionBinding } from "./live-session.ts";
+import { agentSessionKey, boundConversation, keyedConversation, paneSessionKey, sameAgentSession, sameBoundSession, samePaneSession, sessionBinding } from "./live-session.ts";
 
 const session = { agent: "claude", kind: "id", source: "herdr:claude", value: "s" };
 const pane = { terminal_id: "term", pane_id: "p", agent: "claude", agent_session: session };
@@ -56,4 +56,38 @@ it("refuses a host selection that does not identify a Codex thread", () => {
     const reported = { ...codex, ...change };
     expect(sessionBinding({ ...pane, agent: reported.agent, agent_session: reported }, "original")).toBeNull();
   }
+});
+
+it("knows a Claude or Codex session again under a new selection, and no other session, pane, runtime or Pi branch", () => {
+  const bound = (agent: string, value: string, selection: string, { pane = "p", terminal = "t", lifetime = "r" } = {}) => sessionBinding({
+    pane_id: pane, terminal_id: terminal, agent, agent_session: { agent, kind: "id", source: `ovis:${agent}`, value, selection },
+  }, lifetime)!;
+  for (const agent of ["claude", "codex"]) {
+    const first = bound(agent, "one", "a");
+    expect(sameBoundSession(first, first)).toBe(true);
+    expect(sameBoundSession(first, bound(agent, "one", "b"))).toBe(true);
+    expect(sameBoundSession(first, bound(agent, "two", "a"))).toBe(false);
+    for (const place of [{ pane: "q" }, { terminal: "u" }, { lifetime: "s" }]) expect(sameBoundSession(first, bound(agent, "one", "a", place))).toBe(false);
+  }
+  expect(sameBoundSession(bound("claude", "one", "a"), bound("codex", "one", "a"))).toBe(false);
+  expect(sameBoundSession(bound("pi", "one", "a"), bound("pi", "one", "b"))).toBe(false);
+  for (const odd of ["", "null", "[]", "no json"]) expect(sameBoundSession(odd, odd)).toBe(false);
+});
+
+it("names the same conversation across a moved pane, a new host's selection and another reporter, and no other one", () => {
+  const bound = (agent: string, value: string, selection: string, paneId = "p", terminal = "term") => boundConversation(sessionBinding({ pane_id: paneId, terminal_id: terminal, agent,
+    agent_session: { agent, kind: "id", source: `ovis:${agent}`, value, selection } }, "original")!);
+  const asked = bound("claude", "talk-1", "one");
+  expect(bound("claude", "talk-1", "two", "moved")).toBe(asked);
+  for (const other of [bound("claude", "talk-2", "one"), bound("codex", "talk-1", "one"), bound("claude", "talk-1", "one", "p", "other")]) expect(other).not.toBe(asked);
+  expect(boundConversation(sessionBinding({ ...pane, agent: "codex", agent_session: { agent: "codex", kind: "id", source: "herdr:codex", value: "thread" } }, "original")!))
+    .toBe(bound("codex", "thread", "thread"));
+  // one Pi file holds every branch
+  expect(bound("pi", "file", "branch-1")).not.toBe(bound("pi", "file", "branch-2"));
+});
+
+it("names no conversation for a pane the host names none for, and otherwise the one a binding of it names", () => {
+  const claude = { ...pane, agent_session: { ...session, selection: "chosen" } };
+  expect(keyedConversation(paneSessionKey(claude))).toBe(boundConversation(sessionBinding(claude, "original")!));
+  expect(keyedConversation(paneSessionKey({ ...pane, agent_session: null }))).toBeNull();
 });

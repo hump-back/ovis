@@ -11,7 +11,7 @@ import { PaneWatch, type PaneWatchOptions } from "../terminal/watch.ts";
 import type { TelemetryIngress, TelemetrySurface } from "../../../packages/protocol/telemetry.ts";
 import type { Machine, MachineEvent } from "../../../packages/protocol/machines.ts";
 
-/** Whoever owns a socket in the core's place: it is handed the socket, each message and the close. Another PC's relay is one; an agent link session (services/fap) is another. */
+/** Whoever owns a socket in the core's place: it is handed the socket, each message and the close. Another PC's relay is one. */
 export interface SocketOwner {
   bind(client: ReturnType<typeof relayClient>): void;
   message(raw: string | Buffer): void;
@@ -30,15 +30,14 @@ export interface SocketData extends Partial<SocketGrant> {
    * pane back for another client, and a stop resets its stream instead of closing it.
    */
   away?: boolean;
-  bridge?: boolean;
-  /** A managed machine's own bearer can correlate submissions; it grants no bridge-only API access. */
+  /** A managed machine's own bearer can correlate submissions. */
   managedReceipts?: boolean;
   commandBrowser?: string;
   surface?: TelemetrySurface | undefined;
   ingress?: TelemetryIngress | undefined;
   connectionId: string;
   /** A fresh claim per attach lifetime; deleting it invalidates queued terminal keys. */
-  attached: Map<string, { keepSize: boolean; visibleCards?: boolean; receiptResumeId?: string | undefined; fitGrid?: { cols: number; rows: number; drives: boolean }; /** the input ledger's number in the pane's last output frame to this connection */ writesThrough?: number }>;
+  attached: Map<string, { keepSize: boolean; receiptResumeId?: string | undefined; fitGrid?: { cols: number; rows: number; drives: boolean }; /** the input ledger's number in the pane's last output frame to this connection */ writesThrough?: number }>;
   conversationInterests: Set<string>;
   conversationWatches: Set<string>;
   promptWatches: Set<string>;
@@ -61,7 +60,6 @@ interface ConnectionState {
   unwatchDevice?: () => void;
   unwatchGate?: () => void;
   unwatchLock?: () => void;
-  recheck?: ReturnType<typeof setTimeout>;
   excused?: { frames: ExcusedFrame[]; last: number } | undefined;
 }
 
@@ -77,7 +75,7 @@ function stateOf(client: Client): ConnectionState {
 }
 
 /** The data for a connection's upgrade: it starts to interact unless its access is read-only. */
-export function connectionData(fields: { machineEvents?: MachineEventDocument; relay?: SocketOwner; deviceId: string | undefined; provedKey?: string; readOnly: boolean; open?: boolean; bridge?: boolean; managedReceipts?: boolean; commandBrowser?: string; surface?: TelemetrySurface; ingress?: TelemetryIngress; recheckMs?: number; untilLock?: (close: () => void) => () => void }): SocketData {
+export function connectionData(fields: { machineEvents?: MachineEventDocument; relay?: SocketOwner; deviceId: string | undefined; provedKey?: string; readOnly: boolean; open?: boolean; managedReceipts?: boolean; commandBrowser?: string; surface?: TelemetrySurface; ingress?: TelemetryIngress; untilLock?: (close: () => void) => () => void }): SocketData {
   const data: SocketData = { connectionId: crypto.randomUUID(), attached: new Map<string, { keepSize: boolean }>(), conversationInterests: new Set<string>(), conversationWatches: new Set<string>(), promptWatches: new Set<string>(), output: new Map(), ...fields };
   states.set(data, { closing: false, revoked: false, mode: fields.readOnly ? "observe" : "interact", roles: 0, watches: new Map<string, PaneView>(), waiting: new Map() });
   return data;
@@ -263,11 +261,11 @@ export function broadcastMessage(recipients: Iterable<Client>, message: ServerMe
   }
 }
 
-export function relayClient(client: Client): { send(raw: string): number; getBufferedAmount(): number; large(): number; close(code?: number, reason?: string): void } {
+export function relayClient(client: Client): { send(raw: string | Uint8Array): number; getBufferedAmount(): number; large(): number; close(code?: number, reason?: string): void } {
   return { send: (raw) => sendEncoded(client, raw), getBufferedAmount: () => backlog(client), large: () => excusedBytes(client), close: (code, reason) => client.close(code, reason) };
 }
 
-function sendEncoded(client: Client, encoded: string, overflow?: () => void): number {
+export function sendEncoded(client: Client, encoded: string | Uint8Array, overflow?: () => void): number {
   const state = stateOf(client);
   if (state.closing) return 0;
   try {
@@ -283,7 +281,8 @@ function sendEncoded(client: Client, encoded: string, overflow?: () => void): nu
       return 0;
     }
     // -1 means ALREADY queued. Never retry that frame, or terminal bytes repeat.
-    const result = client.send(encoded);
+    // a socket of Bun and one of the relay both take bytes, which only the new Ovis sends (next/server/terminals.ts)
+    const result = (client as { send(data: string | Uint8Array): number }).send(encoded);
     if (result === 0) { if (overflow) overflow(); else client.close(OUTPUT_STALLED_CLOSE_CODE, "output delivery failed"); }
     else {
       if (state.excused) { state.excused.last += bytes; excusedBytes(client); }
@@ -367,7 +366,6 @@ export function createConnections({ clients, present, pending, devices, detachCl
       state.unwatchLock = client.data.untilLock(() => end(client, "revoked"));
       if (state.revoked) return false;
     }
-    if (client.data.recheckMs !== undefined) state.recheck = setTimeout(() => client.close(1000, "Portal sign-in check"), client.data.recheckMs);
     return true;
   }
 
@@ -465,7 +463,7 @@ export function createConnections({ clients, present, pending, devices, detachCl
     waiting.clear();
   }
 
-  function end(client: Client, reason: "stalled" | "revoked" | "gated" | "closed"): void {
+  function end(client: Client, reason: "stalled" | "revoked" | "gated" | "closed", code?: number): void {
     const state = stateOf(client);
     state.stopMachineEvents?.(); state.stopMachineEvents = undefined;
     switch (reason) {
@@ -501,10 +499,10 @@ export function createConnections({ clients, present, pending, devices, detachCl
         state.unwatchDevice?.();
         state.unwatchGate?.();
         state.unwatchLock?.();
-        clearTimeout(state.recheck);
         state.closing = true;
         present.delete(client);
-        if (client.data.relay) { client.data.relay.close(); return; }
+        // 1000 is one the other end is done with; without a code it was lost
+        if (client.data.relay) { client.data.relay.close(code === 1000 ? code : undefined); return; }
         killWatches(client);
         pending.close(client);
         clients.delete(client);
@@ -515,14 +513,5 @@ export function createConnections({ clients, present, pending, devices, detachCl
     }
   }
 
-  /** Only a foreground Chat can answer. Background transcript and prompt subscriptions cannot. */
-  function chatConnected(paneId: string): boolean {
-    for (const client of clients) {
-      if (client.readyState === WebSocket.OPEN && mayType(client) && client.data.conversationInterests.has(paneId)
-        && client.data.attached.get(paneId)?.visibleCards === true) return true;
-    }
-    return false;
-  }
-
-  return { mayType, chatConnected, authorizeSocket, admit, setRole, watchPane, unwatchPane, killWatches, end };
+  return { mayType, authorizeSocket, admit, setRole, watchPane, unwatchPane, killWatches, end };
 }

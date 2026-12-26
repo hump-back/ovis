@@ -87,7 +87,7 @@ describe("installAgentSkills", () => {
     const files = copies(installed).filter(copy => copy.name === "ovis-workspace");
     expect(files).toHaveLength(3);
     const expected = renderAgentSkill("ovis-workspace", places.version);
-    const previous = expected.replaceAll("tasks.background", "old-action");
+    const previous = expected.replaceAll("tasks.start", "old-action");
     expect(previous).not.toBe(expected);
     const previousHash = createHash("sha256").update(previous).digest("hex");
     for (const { path } of files) {
@@ -315,7 +315,7 @@ describe("removeAgentSkills", () => {
     expect(removed.removed).toBe(true);
     expect(copies(removed).every((copy) => copy.state === "missing")).toBe(true);
 
-    // another Ovis of this PC (the desktop app beside the herdr plugin, its own state folder), updated meanwhile
+    // another Ovis of this PC (an install beside the herdr plugin, its own state folder), updated meanwhile
     const other = at("0.5.18");
     installAgentSkills(other, { automatic: true });
     expect(existsSync(claudeCopy("ovis-workspace"))).toBe(false);

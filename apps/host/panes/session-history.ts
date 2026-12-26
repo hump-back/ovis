@@ -30,7 +30,6 @@ import type { SessionHistoryAgent, SessionHistoryRow } from "../../../packages/p
 import { agentDriver } from "../agents/agent-driver.ts";
 import { agyUserText } from "../agents/agy/agy.ts";
 import { claudeProjectDir } from "../agents/claude/claude-store.ts";
-import { cmdSlug } from "../agents/cmd/cmd.ts";
 import { codexIndexedNames, codexStoredLabels } from "../agents/codex/codex-session-labels.ts";
 import { grokSessionGroups } from "../agents/grok/grok-store.ts";
 import { directoryKey, storedCwds, withoutVerbatimPrefix } from "../platform/directory-key.ts";
@@ -404,8 +403,8 @@ function rowsOf(files: readonly Found[], read: (file: Found) => Row | null): Row
 }
 
 /* ---------------------------------------------------------------------------------------------
- * pi and its descendants (omp, gjc, omo, Command Code): a `session` header with id, timestamp and
- * cwd (gjc may put a `title` line before it), then `message` lines.
+ * pi and its descendants (omp, omo): a `session` header with id, timestamp and cwd (omp may put a
+ * `title` line before it), then `message` lines.
  * ------------------------------------------------------------------------------------------- */
 
 /** pi's folder for a cwd (pi-coding-agent 0.86.0 dist/core/session-manager.js:248), which senpi (omo) keeps. */
@@ -416,7 +415,7 @@ export function piSessionFolder(cwd: string, platform: NodeJS.Platform = process
 /**
  * omp's folders for a cwd (@oh-my-pi/pi-coding-agent 17.4.1 apps/web/src/session/session-paths.ts:62-90): a
  * folder below home is `-<relative>`, below the temp dir `-tmp-<relative>`, anywhere else pi's legacy
- * name, which older sessions keep. gjc lays its store out alike. omp compares canonical paths, so each
+ * name, which older sessions keep. omp compares canonical paths, so each
  * of the cwd, home and temp dir comes in every spelling the listing knows (given and canonical: a
  * Windows TEMP is often an 8.3 alias of the folder the pane opens), and every combination is a key.
  */
@@ -444,13 +443,13 @@ export function ompSessionFolders(cwds: readonly string[], homes: readonly strin
  */
 const PI_VERSIONS = new Set<unknown>([undefined, 1, 2, 3]);
 
-function piFamilyRow(agent: SessionHistoryAgent, scan: Scan, file: Found, cwds: readonly string[], idFromName: boolean): Row | null {
+function piFamilyRow(agent: SessionHistoryAgent, scan: Scan, file: Found, cwds: readonly string[]): Row | null {
   const records = scan.records(file);
   const header = records.find((value) => value.type === "session");
   if (!header || !PI_VERSIONS.has(header.version)) return null;
   const headerCwd = str(header.cwd);
   if (headerCwd === null || !cwdMatches(scan.budget, headerCwd, cwds)) return null;
-  const id = str(header.id) ?? (idFromName ? basename(file.real, ".jsonl") : null);
+  const id = str(header.id);
   if (id === null) return null;
   let title: string | null = null;
   let firstMessage: string | null = null;
@@ -528,11 +527,11 @@ async function piSessions(sessions: string, folders: readonly string[], cwds: re
   return rows;
 }
 
-function piFamily(agent: SessionHistoryAgent, sessions: string, folders: readonly string[], cwds: readonly string[], budget: Budget, read: SessionHistoryOptions["readHead"], idFromName = false): Row[] {
+function piFamily(agent: SessionHistoryAgent, sessions: string, folders: readonly string[], cwds: readonly string[], budget: Budget, read: SessionHistoryOptions["readHead"]): Row[] {
   const scan = scanOf(budget, sessions, read);
   if (scan === null) return [];
   const files = sessionFiles(scan, folders.map((folder) => join(sessions, folder)));
-  return rowsOf(files, (file) => piFamilyRow(agent, scan, file, cwds, idFromName));
+  return rowsOf(files, (file) => piFamilyRow(agent, scan, file, cwds));
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -795,7 +794,7 @@ function grokGroupCwd(scan: Scan, dirs: readonly string[], cwds: readonly string
 }
 
 /* ---------------------------------------------------------------------------------------------
- * SQLite stores: OpenCode, Hermes, Devin, Antigravity. Read-only, at most MAX_ROWS sessions, with
+ * SQLite stores: OpenCode, Hermes, Antigravity. Read-only, at most MAX_ROWS sessions, with
  * the amount of text returned by each query bounded.
  * ------------------------------------------------------------------------------------------- */
 
@@ -1047,34 +1046,6 @@ function hermesSessions(cwds: readonly string[], hermesHome: string, budget: Bud
   }) ?? [];
 }
 
-function devinSessions(cwds: readonly string[], dbPath: string, budget: Budget): Row[] {
-  return withDatabase(budget, dirname(dbPath), dbPath, (db) => {
-    if (!tableExists(db, "sessions")) return [];
-    const columns = columnsOf(db, "sessions");
-    const spellings = spellingsOf(cwds);
-    const created = columns.has("created_at") ? "created_at" : "NULL";
-    const updated = columns.has("last_activity_at") ? `coalesce(last_activity_at, ${created})` : created;
-    const sessions = db.query<{ id: string; title: string | null; created: number | null; updated: number | null }, string[]>(
-      `SELECT id, ${columns.has("title") ? `substr(title, 1, ${TITLE_CHARS * 4})` : "NULL"} AS title, ${created} AS created, ${updated} AS updated
-       FROM sessions WHERE working_directory IN (${placeholders(spellings)})${columns.has("hidden") ? " AND hidden = 0" : ""}
-       ORDER BY updated DESC LIMIT ${MAX_ROWS}`,
-    ).all(...spellings);
-    const nodes = tableExists(db, "message_nodes")
-      ? db.query<{ message: string | null }, [string]>(`SELECT substr(chat_message, 1, ${HEAD_BYTES}) AS message FROM message_nodes WHERE session_id = ? ORDER BY node_id LIMIT 16`)
-      : null;
-    return sessions.map((session) => {
-      let firstMessage: string | null = null;
-      for (const node of nodes?.all(session.id) ?? []) {
-        try {
-          const value = record(JSON.parse(node.message ?? "null"));
-          if (value.role === "user" && (firstMessage = textOf(value.content)) !== null) break;
-        } catch { }
-      }
-      return row("devin", session.id, { title: session.title, firstMessage, startedAt: iso(session.created, "s"), updatedAt: iso(session.updated, "s") ?? new Date(0).toISOString() });
-    });
-  }) ?? [];
-}
-
 /**
  * Antigravity CLI: `~/.gemini/antigravity-cli/conversation_summaries.db` names each conversation's
  * workspace folders (`workspace_uris`, file URIs), and its first prompt is the first USER_INPUT step
@@ -1130,7 +1101,7 @@ export function listSessions(agent: SessionHistoryAgent, cwd: string, options: S
   const canonical = budget.canonical(cwd, realpath);
   const cwds = [...new Set([cwd, canonical])];
   const keys = (key: (cwd: string) => string | readonly string[]) => [...new Set(cwds.flatMap(key))];
-  // omp and gjc key by paths relative to home and the temp dir, each canonical as omp resolves it
+  // omp keys by paths relative to home and the temp dir, each canonical as omp resolves it
   const spellings = (path: string) => [...new Set([path, budget.canonical(path, realpath)])];
   const ompFolders = () => ompSessionFolders(cwds, spellings(home), spellings(options.tmpdir ?? tmpdir()), budget.platform);
   const rows = ((): Row[] | Promise<Row[]> => {
@@ -1154,8 +1125,6 @@ export function listSessions(agent: SessionHistoryAgent, cwd: string, options: S
         const sessions = layout?.depth === 2 ? layout.sessions : join(home, ".omp", "agent", "sessions");
         return piFamily("omp", sessions, ompFolders(), cwds, budget, read);
       }
-      case "gjc": return piFamily("gjc", join(env["GJC_CODING_AGENT_DIR"] || join(home, ".gjc", "agent"), "sessions"), ompFolders(), cwds, budget, read);
-      case "cmd": return piFamily("cmd", join(home, ".commandcode", "projects"), keys(cmdSlug), cwds, budget, read, true);
       case "opencode": {
         // a database the user named (OPENCODE_DB, the server's option) is its own store; else OpenCode's data dir
         const named = options.opencodeDb ?? (env["OPENCODE_DB"] ? opencodeDatabasePath(env, home) : null);
@@ -1163,7 +1132,6 @@ export function listSessions(agent: SessionHistoryAgent, cwd: string, options: S
         return opencodeSessions(cwds, named ? dirname(named) : data, named ?? opencodeDatabasePath(env, home), budget);
       }
       case "hermes": return hermesSessions(cwds, options.hermesHome ?? hermesHome(home, env, budget.platform, (path) => budget.stat(path) !== null), budget);
-      case "devin": return devinSessions(cwds, join(env["XDG_DATA_HOME"] || join(home, ".local", "share"), "devin", "cli", "sessions.db"), budget);
       case "grok": return grokSessions(cwds, home, env, budget, read);
       case "agy": return agySessions(cwds, home, budget, read);
     }

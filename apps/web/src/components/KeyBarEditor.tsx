@@ -1,14 +1,14 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
-import { ChevronLeft, ChevronRight, Mic, RotateCcw, Trash2, Undo2, type LucideIcon } from "lucide-react";
+import { ChevronLeft, ChevronRight, RotateCcw, Trash2, Undo2, type LucideIcon } from "lucide-react";
 
 import "./KeyBarEditor.css";
 
-import { DEFAULT_KEY_BAR_LAYOUT, KEY_BAR_CUSTOM_STYLES, KEY_BAR_ITEMS_MAX, keyBarFloats, keyBarItemId, keyBarItemLabel, keyBarLayoutOf, type KeyBarCustomStyle, type KeyBarItem } from "../lib/keyBar.ts";
+import { DEFAULT_KEY_BAR_LAYOUT, KEY_BAR_CUSTOM_STYLES, KEY_BAR_ITEMS_MAX, keyBarFloats, keyBarItemId, keyBarItemLabel, keyBarLayoutOf, type KeyBarCustomStyle, type KeyBarItem } from "../../../../packages/terminal/keyBar.ts";
 import { watchKeyDrag } from "../lib/keyBarDrag.ts";
 import { carryKey, putCarriedKeyDown, trackCarriedKey, type CarriedKey } from "../lib/keyBarDrop.ts";
 import { editKeyBar, KEY_BAR_OWN_MAX, KEY_PALETTE_BASIC, KEY_PALETTE_FUNCTION, keyBarEditRefusal, ownKeys, pushUndo, sameKeyBarState, type KeyBarEdit, type KeyBarEditState, type KeyBarSnapshot, type KeyBarUndoStep } from "../lib/keyBarEdit.ts";
-import { NO_STICKY_MODIFIERS } from "../lib/keys.ts";
-import { storedSettings, useSettings, wantsVoiceInput } from "../lib/settings.ts";
+import { NO_STICKY_MODIFIERS } from "../../../../packages/terminal/keys.ts";
+import { storedSettings, useSettings } from "../lib/settings.ts";
 import type { Settings } from "../lib/settings-model.ts";
 import { useT } from "../lib/i18n.ts";
 import { useMediaQuery } from "../lib/useMediaQuery.ts";
@@ -65,7 +65,7 @@ export function KeyBarEditor({ children }: { children?: ReactNode }) {
   const layout = keyBarLayoutOf(items);
   const direct = settings.terminalInputMode !== "line";
   const full = items.length >= KEY_BAR_ITEMS_MAX;
-  // the bar's mic and keyboard control are a touch screen's (PaneTerminal.tsx); the Input line switch, Paste and
+  // the bar's keyboard control is a touch screen's (PaneTerminal.tsx); the Input line switch, Paste and
   // Attach files are keys of the bar, drawn everywhere here so each can be moved and taken off
   const touch = useMediaQuery("(pointer: coarse)");
 
@@ -182,7 +182,6 @@ export function KeyBarEditor({ children }: { children?: ReactNode }) {
 
   const notes = {
     pinnedStart: t("The keyboard key stays at the left end."),
-    pinnedEnd: t("The mic stays at the right end."),
   };
   // What the listeners below call, as of the last commit. None of it holds the bar: each reads the
   // bar as it is when called (`own`), since React gives a moved key its focus back before any effect
@@ -301,7 +300,6 @@ export function KeyBarEditor({ children }: { children?: ReactNode }) {
         setPicked(keyBarItemId(barItem.item));
         setNote(null);
       } else if (target.closest(".key-bar-pinned-start") !== null) setNote(live.current.notes.pinnedStart);
-      else if (target.closest(".key-bar-pinned-end, .key-bar-pinned") !== null) setNote(live.current.notes.pinnedEnd);
     };
     const onFocus = (event: FocusEvent): void => {
       // a long press focuses the key it lifts: that key is being carried, not picked
@@ -387,8 +385,7 @@ export function KeyBarEditor({ children }: { children?: ReactNode }) {
           </div>
           <KeyBar items={items} modifiers={NO_STICKY_MODIFIERS} onKey={nothing} onToggleModifier={nothing} onText={nothing}
             directTyping={direct} onToggleDirect={nothing} onPaste={nothing} onAttach={noAttach} onSend={nothing} pinTrailingSend={false} {...(touch ? { onToggleKeyboard: nothing } : {})}
-            floating={floating}
-            mic={touch && direct && wantsVoiceInput(settings.voiceInput, "terminal", false) ? <span className="key-bar-mic"><span className="voice-mic-wrap relative flex flex-auto"><button type="button" className={`voice-mic relative inline-flex items-center justify-center w-full p-0 border bg-panel text-text cursor-pointer touch-manipulation [&_svg]:w-[var(--icon-size)] [&_svg]:h-[var(--icon-size)] ${floating ? "h-[var(--touch-target)] border-transparent rounded-pill" : "min-w-[var(--touch-target)] h-[var(--key-h)] border-border rounded-sm"}`} aria-label={t("Microphone")}><Mic aria-hidden="true" /></button></span></span> : undefined} />
+            floating={floating} />
           <p id={hintId} hidden>{t("Arrow keys choose a key, Shift with an arrow moves it, and Delete takes it off the bar.")}</p>
         </div>
       </div>

@@ -48,7 +48,7 @@ function fakes(options: { turnsBusy?: string; refusesExit?: string; failStart?: 
   let next = 0;
   const made = () => { const id = `P${++next}`; world.core.add(id); return id; };
   const source: MoveSource = {
-    pane: async (id) => world.herdr.get(id) ?? null,
+    pane: async (id) => world.herdr.has(id) ? { ...world.herdr.get(id)!, terminal: `term-${id}` } : null,
     holdsPending: () => false,
     inputEmpty: async () => true,
     sendExit: async (id, _agent, session, command) => {
@@ -130,6 +130,12 @@ describe("runMove", () => {
     expect(world.core.size).toBe(0);
   });
 
+  it("reports an unverified rollback even when the launch itself succeeded", async () => {
+    const { source, destination, options } = fakes({ refuseSwitch: true });
+    const journal = await runMove(stateDir(), PORT, "m1", plan, { ...source, confirmRestored: async () => false }, destination, options);
+    expect(journal.left).toEqual([{ pane_id: "a", agent: "claude", why: "reopen_unconfirmed" }]);
+  });
+
   it("rolls back when the launcher refuses the switch", async () => {
     const { world, source, destination, options } = fakes({ refuseSwitch: true });
     const journal = await runMove(stateDir(), PORT, "m1", plan, source, destination, options);
@@ -175,7 +181,7 @@ describe("runMove, an agent read busy for a moment", () => {
     expect([j2.state, j2.reason]).toEqual(["rolled_back", "plan_changed"]);
   });
 
-  it("allows a fresh pane whose planned session is unchanged, and aborts if its session changes", async () => {
+  it("never closes a fresh pane naming an existing conversation, even with an old plan", async () => {
     const plannedFresh: MovePlan = {
       ...plan,
       panes: plan.panes.map((pane) => pane.pane_id === "c" ? { ...pane, verdict: { kind: "fresh", agent: "codex", session_id: "unlisted" } } : pane),
@@ -183,7 +189,8 @@ describe("runMove, an agent read busy for a moment", () => {
     const same = fakes();
     same.world.herdr.set("c", { agent: "codex", status: "idle", session: "unlisted", shellInFront: false });
     const ok = await runMove(stateDir(), PORT, "m1", plannedFresh, same.source, same.destination, same.options);
-    expect([ok.state, ok.reason]).toEqual(["committed", undefined]);
+    expect([ok.state, ok.reason]).toEqual(["rolled_back", "plan_changed"]);
+    expect(same.world.sessions).toEqual([]);
 
     const changed = fakes();
     changed.world.herdr.set("c", { agent: "codex", status: "idle", session: "other", shellInFront: false });
@@ -259,46 +266,18 @@ describe("runMove, before anything is ended", () => {
   });
 });
 
-describe("runMove, the desktop app's import", () => {
-  it("builds everything and starts the agents on the core it is given, asks no switch, and commits", async () => {
-    const dir = stateDir();
-    const { world, source, destination, options } = fakes();
-    const { switchRuntime: _switch, ...imports } = options;
-    const steps: string[] = [];
-    const journal = await runMove(dir, PORT, "i1", plan, source, destination, { ...imports, onStep: (status) => { if (status.state === "moving") steps.push(status.step); } });
-    expect([journal.state, journal.reason]).toEqual(["committed", undefined]);
-    expect(world.calls).not.toContain("switch");
-    expect(world.calls.at(-1)).toBe("core start P3 codex");
-    expect(steps).not.toContain("switching");
-    expect(readJournal(dir, PORT)?.state).toBe("committed");
-    // the server serves that core already: the import is done there, never interrupted
-    expect(journalStatus(settled(dir, PORT, "herdr-core"))).toEqual({ state: "done" });
-  });
-
+describe("runMove, a build that fails and cannot be ended", () => {
   const shellsOnly: MovePlan = { ...plan, panes: plan.panes.map((pane) => ({ ...pane, verdict: { kind: "shell" } })) };
 
-  it("says what may still run on the destination when its build fails and the move's terminals cannot be ended there", async () => {
-    const dir = stateDir();
+  it("says what may still run on herdr-core, with no agent ended in herdr", async () => {
     const { world, source, destination, options } = fakes();
-    const { switchRuntime: _switch, ...imports } = options;
     destination.split = async () => { throw new Error("split failed"); };
     destination.endMove = async () => { throw new Error("terminals still running"); };
-    const journal = await runMove(dir, PORT, "i2", shellsOnly, source, destination, imports);
+    const journal = await runMove(stateDir(), PORT, "m2", shellsOnly, source, destination, options);
     expect([journal.state, journal.reason]).toEqual(["rolled_back", "failed: split failed"]);
     expect(world.calls).toContain("core workspace ovis /a");
-    // no agent was ended in the source, and still the result names what was left on the destination
     expect(journal.ended).toEqual([]);
     expect(journalStatus(journal)).toEqual({ state: "rolled_back", reason: "failed: split failed", left: [], uncleared: true });
-  });
-
-  it("acts on no source at all for an import: an agent to end stops the run before anything is built", async () => {
-    const dir = stateDir();
-    const { world, destination, options } = fakes();
-    const { switchRuntime: _switch, ...imports } = options;
-    const journal = await runMove(dir, PORT, "i3", plan, null, destination, imports);
-    expect([journal.state, journal.reason]).toEqual(["rolled_back", "read_only"]);
-    expect(journal.ended).toEqual([]);
-    expect(world.calls.filter((call) => call.startsWith("herdr") || call.startsWith("core workspace"))).toEqual([]);
   });
 });
 

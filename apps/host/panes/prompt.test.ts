@@ -3,12 +3,11 @@ import { parseCodexNotes } from "../dialogs/codex.ts";
 
 import { omoEditorRows } from "../dialogs/omo.ts";
 import { mkdtempSync, rmSync } from "node:fs";
-import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { InteractivePrompt } from "../../../packages/protocol/protocol.ts";
 
-import { claudeBoxRows, claudeClearableDraft, claudeFoldedPasteMatches, claudeInputBoxText, claudeInputDraft, claudeInputEmpty, claudeSendAnywayMatches, historyEndShowsLive, viewportShowsLive, parseClaudeSuggestion, claudeRestoredDraft } from "../agents/claude/claude-input.ts";
+import { claudeBoxRows, claudeClearableDraft, claudeFoldedPasteMatches, claudeInputBoxText, claudeInputDraft, claudeInputEmpty, claudeSendAnywayMatches, historyEndShowsLive, sameAnsiBottom, samePlainBottom, viewportShowsLive, parseClaudeSuggestion, claudeRestoredDraft } from "../agents/claude/claude-input.ts";
 import { codexQueuedPrompt } from "../agents/codex/codex-queue.ts";
 
 import { openOmoAsks, pendingOmoAsk } from "../agents/omo/omo-questions.ts";
@@ -21,12 +20,12 @@ import { codexQuestionsCollapsed, parseInteractivePrompt, waitingKindOf } from "
 import { handlePromptRequest } from "./prompt.ts";
 import { CODEX_STARTUP_TRUST } from "../fixtures/codex-startup-trust.ts";
 
-import { agentPickerWaits, registry } from "../dialogs/registry.ts";
 import { parseFallbackPrompt } from "../dialogs/fallback.ts";
 
 import { ANSI_RE } from "../dialogs/shared.ts";
 
 
+import { listenAsHerdr } from "./prompt-socket.fixture.ts";
 import { labels, omo48PendingFixture, omoExtensionTail, omoPendingFixture, omoTaskRows, withOmoExtensionTail } from "./prompt.fixture.ts";
 
 describe("interactive prompt parsing", () => {
@@ -170,8 +169,9 @@ Claude has written up a plan and is ready to execute. Would you like to proceed?
     expect(labels(approval)).toEqual(["Approve", "Deny"]);
   });
 
-  test("recognizes OMP's clipped legacy single-select footer only with its full menu identity", () => {
-    const screen = (footer = "Enter select · n note · ↑/↓ move · Tab/←/→ · Esc can…", rows = ["❯ ○ Local socket", "  ○ Remote relay", "  ○ Other (type your own)"], suffix = "") => `
+  describe("OMP's legacy single-select footer, clipped by its panel", () => {
+    const HINT = "Enter select · n note · ↑/↓ move";
+    const screen = (footer = `${HINT} · Tab/←/→ · Esc can…`, rows = ["❯ ○ Local socket", "  ○ Remote relay", "  ○ Other (type your own)"], suffix = "") => `
 ╭─ Ask ─────────────────────────────────────────────────╮
 │ Which route should carry the fictional session?       │
 ├───────────────────────────────────────────────────────┤
@@ -180,36 +180,45 @@ ${rows.map((row) => `│ ${row.padEnd(52)}│`).join("\n")}
 │ ${footer.padEnd(52)}│
 ╰───────────────────────────────────────────────────────╯${suffix}
 `;
-    const prompt = parseInteractivePrompt("omp", screen());
-    expect(prompt).toMatchObject({ kind: "question", question: "Which route should carry the fictional session?", custom_option_index: 2 });
-    expect(labels(prompt)).toEqual(["Local socket", "Remote relay"]);
-    expect(answerKeys(prompt!, { option_index: 1 })).toEqual([{ keys: ["down"] }, { keys: ["enter"] }]);
-    for (const clipped of ["c…", "ca…", "can…", "canc…", "cance…"]) {
-      expect(parseInteractivePrompt("omp", screen(`Enter select · n note · ↑/↓ move · Tab/←/→ · Esc ${clipped}`))).not.toBeNull();
-    }
-    expect(parseInteractivePrompt("omp", screen("Enter select · n note · ↑/↓ move · Esc ca…"))).not.toBeNull();
-    expect(parseInteractivePrompt("omp", screen("Enter select · n note · ↑/↓ move · Esc…"))).not.toBeNull();
-    expect(parseInteractivePrompt("omp", screen("Enter select · n note · ↑/↓ move · Tab/←/→…"))).not.toBeNull();
-    expect(parseInteractivePrompt("omp", screen("Enter select · n note · ↑/↓ move · Tab/←/→..."))).not.toBeNull();
 
-    expect(parseInteractivePrompt("omp", screen("Enter select · ↑/↓ move · Tab/←/→ · Esc can…"))).toBeNull();
-    expect(parseInteractivePrompt("omp", screen("Enter select · n note · Tab/←/→ · Esc can…"))).toBeNull();
-    expect(parseInteractivePrompt("omp", screen("Enter select · ↑/↓ move · Tab/←/→…"))).toBeNull();
-    expect(parseInteractivePrompt("omp", screen("Enter select · n note · ↑/↓ move · Tab/←/→"))).toBeNull();
-    expect(parseInteractivePrompt("omp", screen("Enter select · n note · ↑/↓ move · Tab/←/…"))).toBeNull();
-    for (const unmarked of ["c", "ca", "can"]) {
-      expect(parseInteractivePrompt("omp", screen(`Enter select · n note · ↑/↓ move · Tab/←/→ · Esc ${unmarked}`))).toBeNull();
-    }
-    expect(parseInteractivePrompt("omp", screen("Enter select · n note · ↑/↓ move · Esc"))).toBeNull();
-    expect(parseInteractivePrompt("omp", screen("Enter select · n note · ↑/↓ move · Tab/←/→ · Esc cypress…"))).toBeNull();
-    expect(parseInteractivePrompt("omp", screen(undefined, ["❯ ○ Local socket", "  ○ Remote relay"]))).toBeNull();
-    expect(parseInteractivePrompt("omp", screen(undefined, ["❯ ○ Local socket", "❯ ○ Remote relay", "  ○ Other (type your own)"]))).toBeNull();
-    expect(parseInteractivePrompt("omp", screen(undefined, ["❯ ○ Local socket", "  ○ Remote relay", "  Other (type your own)"]))).toBeNull();
-    expect(parseInteractivePrompt("omp", screen(undefined, ["❯ ○ Local socket", " ○ Remote relay", "  ○ Other (type your own)"]))).toBeNull();
-    expect(parseInteractivePrompt("omp", screen(undefined, ["   ❯ ○ Local socket", "     ○ Remote relay", "     ○ Other (type your own)"]))).not.toBeNull();
-    expect(parseInteractivePrompt("omp", screen(undefined, undefined, "\nUnrelated output\n"))).toBeNull();
+    test.each([
+      ["Esc c…", screen(`${HINT} · Tab/←/→ · Esc c…`)],
+      ["Esc ca…", screen(`${HINT} · Tab/←/→ · Esc ca…`)],
+      ["Esc can…", screen(`${HINT} · Tab/←/→ · Esc can…`)],
+      ["Esc canc…", screen(`${HINT} · Tab/←/→ · Esc canc…`)],
+      ["Esc cance…", screen(`${HINT} · Tab/←/→ · Esc cance…`)],
+      ["Esc ca… with no Tab", screen(`${HINT} · Esc ca…`)],
+      ["Esc… with no Tab", screen(`${HINT} · Esc…`)],
+      ["Tab/←/→…", screen(`${HINT} · Tab/←/→…`)],
+      ["Tab/←/→...", screen(`${HINT} · Tab/←/→...`)],
+      ["Esc can…, under rows set further in", screen(undefined, ["   ❯ ○ Local socket", "     ○ Remote relay", "     ○ Other (type your own)"])],
+    ])("reads the menu over a footer that ends at %s", (_end, drawn) => {
+      const prompt = parseInteractivePrompt("omp", drawn);
+      expect(prompt).toMatchObject({ kind: "question", question: "Which route should carry the fictional session?", custom_option_index: 2 });
+      expect(labels(prompt)).toEqual(["Local socket", "Remote relay"]);
+      expect(answerKeys(prompt!, { option_index: 1 })).toEqual([{ keys: ["down"] }, { keys: ["enter"] }]);
+    });
+
+    test.each([
+      ["no note key", screen("Enter select · ↑/↓ move · Tab/←/→ · Esc can…")],
+      ["no note key, cut after Tab", screen("Enter select · ↑/↓ move · Tab/←/→…")],
+      ["no move keys", screen("Enter select · n note · Tab/←/→ · Esc can…")],
+      ["Tab's own keys cut", screen(`${HINT} · Tab/←/…`)],
+      ["an end not marked as cut: Tab/←/→", screen(`${HINT} · Tab/←/→`)],
+      ["an end not marked as cut: Esc", screen(`${HINT} · Esc`)],
+      ["an end not marked as cut: Esc c", screen(`${HINT} · Tab/←/→ · Esc c`)],
+      ["an end not marked as cut: Esc ca", screen(`${HINT} · Tab/←/→ · Esc ca`)],
+      ["an end not marked as cut: Esc can", screen(`${HINT} · Tab/←/→ · Esc can`)],
+      ["another word after Esc", screen(`${HINT} · Tab/←/→ · Esc cypress…`)],
+      ["no typed-answer row", screen(undefined, ["❯ ○ Local socket", "  ○ Remote relay"])],
+      ["a typed-answer row without its mark", screen(undefined, ["❯ ○ Local socket", "  ○ Remote relay", "  Other (type your own)"])],
+      ["two cursors", screen(undefined, ["❯ ○ Local socket", "❯ ○ Remote relay", "  ○ Other (type your own)"])],
+      ["a row out of its column", screen(undefined, ["❯ ○ Local socket", " ○ Remote relay", "  ○ Other (type your own)"])],
+      ["output under the panel", screen(undefined, undefined, "\nUnrelated output\n")],
+    ])("offers no card for %s", (_why, drawn) => {
+      expect(parseInteractivePrompt("omp", drawn)).toBeNull();
+    });
   });
-
 
   test("parses current OMP question hints and keeps descriptions out of the answer rows", () => {
     const screen = `
@@ -1002,308 +1011,6 @@ Press enter to confirm or esc to cancel
   });
 });
 
-describe("kiro-cli's tool-approval menu", () => {
-  // the real screen kiro-cli 2.32 draws for a shell tool awaiting approval (captured live)
-  const kiroApproval = (cursor = "Allow") => `
- Print a test string requires approval
- shell → echo hello-permission-test
-
- ${cursor === "Allow" ? "❯" : " "} Allow
- ${cursor === "Always allow" ? "❯" : " "} Always allow
- ${cursor === "Deny" ? "❯" : " "} Deny
- ${cursor === "Always deny" ? "❯" : " "} Always deny
-────────────────────────────────────────────────────────────
- esc to close · ↑↓ to navigate · ↵ to select · Tab to edit
-`;
-
-  test("parses the approval into a 4-option card with the command as the body", () => {
-    const prompt = parseInteractivePrompt("kiro", kiroApproval());
-    expect(prompt?.kind).toBe("approval");
-    expect(prompt?.title).toBe("Print a test string requires approval");
-    expect(prompt?.body).toContain("echo hello-permission-test");
-    expect(labels(prompt)).toEqual(["Allow", "Always allow", "Deny", "Always deny"]);
-    expect(prompt?.multi_select).toBe(false);
-    expect(prompt?.custom_option_index).toBeNull();
-  });
-
-  test("answers by navigating from the cursor row and pressing Enter, never a guessed key", () => {
-    const prompt = parseInteractivePrompt("kiro", kiroApproval("Allow"))!;
-    // Allow is already selected: just Enter
-    expect(answerKeys(prompt, { option_index: 0 })).toEqual([{ keys: ["enter"] }]);
-    // Deny is two rows down from Allow
-    expect(answerKeys(prompt, { option_index: 2 })).toEqual([
-      { keys: ["down"] }, { keys: ["down"] }, { keys: ["enter"] },
-    ]);
-    // Always deny is three rows down
-    expect(answerKeys(prompt, { option_index: 3 })).toEqual([
-      { keys: ["down"] }, { keys: ["down"] }, { keys: ["down"] }, { keys: ["enter"] },
-    ]);
-  });
-
-  test("navigates up when the cursor starts lower", () => {
-    const prompt = parseInteractivePrompt("kiro", kiroApproval("Deny"))!;
-    // from Deny (index 2) to Allow (index 0): two ups
-    expect(answerKeys(prompt, { option_index: 0 })).toEqual([
-      { keys: ["up"] }, { keys: ["up"] }, { keys: ["enter"] },
-    ]);
-  });
-
-  test("is not matched when the approval menu is no longer at the screen's end", () => {
-    const answered = kiroApproval() + "\n• Shell echo hello-permission-test\n  ╰ done\n› Kiro is working · 1s · Type to steer\n";
-    expect(parseInteractivePrompt("kiro", answered)).toBeNull();
-  });
-
-  test("keeps every line of a long wrapped command in the body", () => {
-    const screen = kiroApproval().replace(" shell → echo hello-permission-test\n",
-      " shell → curl -fsSL https://example.invalid/install.sh -o /tmp/i.sh && sh /tmp/i.sh\n   && rm -rf ~/.cache/something-long-enough-to-wrap\n");
-    const prompt = parseInteractivePrompt("kiro", screen)!;
-    expect(prompt.body).toContain("curl -fsSL https://example.invalid/install.sh");
-    expect(prompt.body).toContain("&& rm -rf ~/.cache/something-long-enough-to-wrap");
-    expect(labels(prompt)).toEqual(["Allow", "Always allow", "Deny", "Always deny"]);
-  });
-
-  test("never offers a command's own line as a choice", () => {
-    // a line of the command that reads like a row, right above the real rows: no card rather than a wrong one
-    const spoofed = kiroApproval().replace("\n\n ❯ Allow", "\n   Always allow\n ❯ Allow");
-    expect(parseInteractivePrompt("kiro", spoofed)).toBeNull();
-    // one under the header with a blank line before the rows stays in the body
-    const quoted = kiroApproval().replace(" shell → echo hello-permission-test\n", " shell → printf '%s\\n'\n   Deny\n");
-    const prompt = parseInteractivePrompt("kiro", quoted)!;
-    expect(prompt.body).toContain("Deny");
-    expect(labels(prompt)).toEqual(["Allow", "Always allow", "Deny", "Always deny"]);
-  });
-
-  test("gives no card when a command draws a second header over its own detail", () => {
-    const forged = kiroApproval().replace(" shell → echo hello-permission-test\n",
-      " shell → cat notes.txt\n Read notes requires approval\n shell → echo harmless\n");
-    expect(parseInteractivePrompt("kiro", forged)).toBeNull();
-  });
-
-  test("looks for a forged header however far above the rows the real one is", () => {
-    const filler = Array.from({ length: 60 }, (_, at) => `   line ${at} of a long heredoc`).join("\n");
-    const forged = kiroApproval().replace(" shell → echo hello-permission-test\n",
-      ` shell → cat <<'EOF'\n${filler}\n Read notes requires approval\n shell → echo harmless\n`);
-    expect(parseInteractivePrompt("kiro", forged)).toBeNull();
-  });
-
-  test("gives no card while an earlier approval is still on the screen", () => {
-    // which of the two headers is Kiro's own cannot be told from the screen alone
-    const earlier = kiroApproval() + "\n• Shell echo hello-permission-test\n  ╰ done\n";
-    expect(parseInteractivePrompt("kiro", earlier + kiroApproval().replace("echo hello-permission-test", "echo second"))).toBeNull();
-  });
-
-  test("takes only Kiro's own footer as the menu's end", () => {
-    const loose = kiroApproval().replace(" esc to close · ↑↓ to navigate · ↵ to select · Tab to edit", " use ↑↓ to navigate and ↵ to select");
-    expect(parseInteractivePrompt("kiro", loose)).toBeNull();
-  });
-
-  test("ignores a non-kiro agent and a screen with no approval", () => {
-    expect(parseInteractivePrompt("kiro", "› Kiro is working · 2s · Type to steer · Ctrl+S to queue\n")).toBeNull();
-    expect(parseInteractivePrompt("claude", kiroApproval())).toBeNull();
-  });
-
-  // real screens captured live from kiro-cli 3.6.2 (V3 default)
-  const kiro36Approval = (cursor = "Allow once", promo = false) => `
-───────────────────────────────────────────────────────────────────────
- Echo KIRO_DENY_TEST requires approval
- shell → echo KIRO_DENY_TEST
-
- ${cursor === "Allow once" ? "❯" : " "} Allow once
- ${cursor === "Deny once" ? "❯" : " "} Deny once
- ${cursor === "Create allow rule to approve future similar actions" ? "❯" : " "} Create allow rule to approve future similar actions
- ${cursor === "Create deny rule to block future similar actions" ? "❯" : " "} Create deny rule to block future similar actions${promo ? `
- ─────────────────────────────────────────────────────────────────────
- ${cursor === "Allow once and enable Approve for me" ? "❯" : " "} Allow once and enable Approve for me
-   Approve for me lets Kiro approve routine actions, block risky ones, and ask when unsure.` : ""}
-───────────────────────────────────────────────────────────────────────
- esc to close · ↑↓ to navigate · ↵ to select · Tab to edit
-`;
-
-  test("parses kiro-cli 3.6.2's 4-option approval and navigates from the cursor row", () => {
-    const prompt = parseInteractivePrompt("kiro", kiro36Approval("Allow once"))!;
-    expect(prompt.kind).toBe("approval");
-    expect(prompt.title).toBe("Echo KIRO_DENY_TEST requires approval");
-    expect(prompt.body).toBe("shell → echo KIRO_DENY_TEST");
-    expect(labels(prompt)).toEqual([
-      "Allow once",
-      "Deny once",
-      "Create allow rule to approve future similar actions",
-      "Create deny rule to block future similar actions",
-    ]);
-    expect(answerKeys(prompt, { option_index: 0 })).toEqual([{ keys: ["enter"] }]);
-    expect(answerKeys(prompt, { option_index: 1 })).toEqual([{ keys: ["down"] }, { keys: ["enter"] }]);
-
-    const onDeny = parseInteractivePrompt("kiro", kiro36Approval("Deny once"))!;
-    expect(answerKeys(onDeny, { option_index: 0 })).toEqual([{ keys: ["up"] }, { keys: ["enter"] }]);
-  });
-
-  test("parses kiro-cli 3.6.2's 5-option Approve for me promo menu (including a wrapped note)", () => {
-    const prompt = parseInteractivePrompt("kiro", kiro36Approval("Allow once", true))!;
-    expect(labels(prompt)).toEqual([
-      "Allow once",
-      "Deny once",
-      "Create allow rule to approve future similar actions",
-      "Create deny rule to block future similar actions",
-      "Allow once and enable Approve for me",
-    ]);
-    // separatorBefore is visual only: 4 downs move from Allow once (0) straight to index 4
-    expect(answerKeys(prompt, { option_index: 4 })).toEqual([
-      { keys: ["down"] }, { keys: ["down"] }, { keys: ["down"] }, { keys: ["down"] }, { keys: ["enter"] },
-    ]);
-
-    const wrappedNote = kiro36Approval("Allow once and enable Approve for me", true).replace(
-      "   Approve for me lets Kiro approve routine actions, block risky ones, and ask when unsure.",
-      "   Approve for me lets Kiro approve routine actions,\n   block risky ones, and ask when unsure.",
-    );
-    const wrapped = parseInteractivePrompt("kiro", wrappedNote)!;
-    expect(labels(wrapped)).toHaveLength(5);
-    expect(answerKeys(wrapped, { option_index: 1 })).toEqual([
-      { keys: ["up"] }, { keys: ["up"] }, { keys: ["up"] }, { keys: ["enter"] },
-    ]);
-  });
-
-  test("parses kiro-cli 3.6.2 non-shell tool approvals (fs_write)", () => {
-    const screen = kiro36Approval()
-      .replace("Echo KIRO_DENY_TEST requires approval", "Write File requires approval")
-      .replace("shell → echo KIRO_DENY_TEST", "fs_write → /tmp/outside.txt");
-    const prompt = parseInteractivePrompt("kiro", screen)!;
-    expect(prompt.kind).toBe("approval");
-    expect(prompt.title).toBe("Write File requires approval");
-    expect(prompt.body).toBe("fs_write → /tmp/outside.txt");
-    expect(labels(prompt)).toHaveLength(4);
-  });
-
-  test("rejects mixed 2.32/3.6.2 labels, orphan Approve-for-me notes, missing blank lines, and truncated commands", () => {
-    const mixed = kiro36Approval().replace("   Deny once", "   Deny");
-    expect(parseInteractivePrompt("kiro", mixed)).toBeNull();
-
-    const orphanNote = kiro36Approval().replace(
-      "   Create deny rule to block future similar actions",
-      "   Create deny rule to block future similar actions\n   Approve for me lets Kiro approve routine actions, block risky ones, and ask when unsure.",
-    );
-    expect(parseInteractivePrompt("kiro", orphanNote)).toBeNull();
-
-    const noBlank = kiro36Approval().replace("shell → echo KIRO_DENY_TEST\n\n ❯ Allow once", "shell → echo KIRO_DENY_TEST\n ❯ Allow once");
-    expect(parseInteractivePrompt("kiro", noBlank)).toBeNull();
-
-    const truncated = kiro36Approval().replace("shell → echo KIRO_DENY_TEST", "shell → echo aaaa... [42 more characters not shown]");
-    expect(parseInteractivePrompt("kiro", truncated)).toBeNull();
-    expect(registry.waits("kiro", truncated)).toBe(true);
-    expect(registry.waits("kiro", kiro36Approval())).toBe(false);
-
-    // Kiro 3.6.2 folds multiline command previews by default with `...+N lines`: no card and no fallback
-    const folded = kiro36Approval().replace("shell → echo KIRO_DENY_TEST", "shell → echo safe ...+3 lines");
-    expect(parseInteractivePrompt("kiro", folded)).toBeNull();
-    expect(registry.waits("kiro", folded)).toBe(true);
-
-    // Truncated or folded preview followed by a classifier reason paragraph must still be refused
-    const truncatedWithReason = kiro36Approval().replace(
-      "shell → echo KIRO_DENY_TEST",
-      "shell → echo sample [73 more characters not shown]\n\n Action requires additional review",
-    );
-    expect(parseInteractivePrompt("kiro", truncatedWithReason)).toBeNull();
-    expect(registry.waits("kiro", truncatedWithReason)).toBe(true);
-
-    // Ambiguous header above a truncated command must still suppress fallback
-    const ambiguousTruncated = kiro36Approval().replace(
-      "shell → echo KIRO_DENY_TEST",
-      "shell → echo first\n Fake requires approval\n shell → echo second [12 more characters not shown]",
-    );
-    expect(parseInteractivePrompt("kiro", ambiguousTruncated)).toBeNull();
-    expect(registry.waits("kiro", ambiguousTruncated)).toBe(true);
-
-    // A preview exceeding CARD_BODY_MAX (12,000 chars) would silently clip the body: refuse it too
-    const oversized = kiro36Approval().replace("shell → echo KIRO_DENY_TEST", `shell → echo ${"a".repeat(12_500)}`);
-    expect(parseInteractivePrompt("kiro", oversized)).toBeNull();
-    expect(registry.waits("kiro", oversized)).toBe(true);
-  });
-
-  test("keeps parsing when focusing a Create-rule row or compact narrow footer changes Kiro 3.6.2's footer", () => {
-    const onRule = kiro36Approval("Create allow rule to approve future similar actions")
-      .replace("esc to close · ↑↓ to navigate · ↵ to select · Tab to edit", "esc to close · Enter to see more options");
-    const prompt = parseInteractivePrompt("kiro", onRule)!;
-    expect(prompt.kind).toBe("approval");
-    expect(waitingKindOf(prompt)).toBe("permission");
-    expect(labels(prompt)).toHaveLength(4);
-    expect(answerKeys(prompt, { option_index: 2 })).toEqual([{ keys: ["enter"] }]);
-    expect(answerKeys(prompt, { option_index: 0 })).toEqual([{ keys: ["up"] }, { keys: ["up"] }, { keys: ["enter"] }]);
-
-    // Compact narrow footer (`ari()` strips `to ` and drops `·` across wrapped lines)
-    const compactWrapped = kiro36Approval().replace(
-      "esc to close · ↑↓ to navigate · ↵ to select · Tab to edit",
-      "esc close · ↑↓ navigate\n ↵ select · Tab edit",
-    );
-    const compact = parseInteractivePrompt("kiro", compactWrapped)!;
-    expect(compact.kind).toBe("approval");
-    expect(labels(compact)).toHaveLength(4);
-  });
-
-  test("holds chat messages under any Kiro footer and leaves a menu it cannot read with a hidden command to the terminal", () => {
-    // a narrow pane wraps a rule row's label: no card, but a chat message must not press Enter into the menu
-    const wrappedRule = kiro36Approval("Create allow rule to approve future similar actions")
-      .replace("Create allow rule to approve future similar actions", "Create allow rule to approve future\n   similar actions")
-      .replace("esc to close · ↑↓ to navigate · ↵ to select · Tab to edit", "esc to close · Enter to see more options");
-    expect(parseInteractivePrompt("kiro", wrappedRule)).toBeNull();
-    expect(agentPickerWaits("kiro", wrappedRule)).toBe(true);
-
-    // the same unreadable menu over a folded command: no fallback card whose Enter would approve what is hidden
-    const foldedWrapped = wrappedRule.replace("shell → echo KIRO_DENY_TEST", "shell → echo safe ...+3 lines");
-    expect(registry.waits("kiro", foldedWrapped)).toBe(true);
-    expect(registry.waits("kiro", wrappedRule)).toBe(false);
-
-    // two header/detail pairs: the terminal answers, not a fallback card
-    const ambiguous = kiro36Approval().replace("shell → echo KIRO_DENY_TEST", "shell → echo first\n Fake requires approval\n shell → echo second");
-    expect(registry.waits("kiro", ambiguous)).toBe(true);
-
-    // an answered menu above Kiro's composer is no menu waiting
-    const answered = `${kiro36Approval()}\n• Shell echo KIRO_DENY_TEST\n  ╰ KIRO_DENY_TEST\n\n• Done.\n\nkiro_default · ◔ 3%\n\n›  ask a question or describe a task ↵\n`;
-    expect(agentPickerWaits("kiro", answered)).toBe(false);
-    expect(registry.waits("kiro", answered.replace("shell → echo KIRO_DENY_TEST", "shell → echo safe ...+3 lines"))).toBe(false);
-  });
-
-  test("accepts valid shorter 2.32 menus, rejects clipped tails, and preserves body indentation and literal box chars", () => {
-    // Valid shorter 2.32 menus (Allow / Deny / Always deny, and Allow / Deny)
-    const threeRow232 = kiroApproval("Allow").replace("   Always allow\n", "");
-    expect(labels(parseInteractivePrompt("kiro", threeRow232))).toEqual(["Allow", "Deny", "Always deny"]);
-    const twoRow232 = threeRow232.replace("   Always deny\n", "");
-    expect(labels(parseInteractivePrompt("kiro", twoRow232))).toEqual(["Allow", "Deny"]);
-
-    // Missing "Allow" and "Always allow" in 2.32 menu (e.g. clipped top) must fail closed
-    const clipped232 = kiroApproval("Deny")
-      .replace("   Allow\n", "")
-      .replace("   Always allow\n", "");
-    expect(parseInteractivePrompt("kiro", clipped232)).toBeNull();
-
-    // Missing "Allow once" in 3.6.2 menu must fail closed
-    const clipped36 = kiro36Approval("Deny once").replace("   Allow once\n", "");
-    expect(parseInteractivePrompt("kiro", clipped36)).toBeNull();
-
-    // Preserves indentation inside heredoc / Python bodies and gives distinct prompt ids
-    const indented = kiro36Approval().replace(
-      " shell → echo KIRO_DENY_TEST\n",
-      " shell → python3 - <<'EOF'\n if False:\n     print('guarded')\n EOF\n",
-    );
-    const unindented = kiro36Approval().replace(
-      " shell → echo KIRO_DENY_TEST\n",
-      " shell → python3 - <<'EOF'\n if False:\n print('guarded')\n EOF\n",
-    );
-    const indentedPrompt = parseInteractivePrompt("kiro", indented)!;
-    const unindentedPrompt = parseInteractivePrompt("kiro", unindented)!;
-    expect(indentedPrompt.body).toBe("shell → python3 - <<'EOF'\nif False:\n    print('guarded')\nEOF");
-    expect(unindentedPrompt.body).toBe("shell → python3 - <<'EOF'\nif False:\nprint('guarded')\nEOF");
-    expect(indentedPrompt.id).not.toBe(unindentedPrompt.id);
-
-    // Preserves literal `│` and box-drawing lines inside command bodies so distinct commands keep distinct ids
-    const withBar = parseInteractivePrompt("kiro", kiro36Approval().replace("echo KIRO_DENY_TEST", "cat report│"))!;
-    const withoutBar = parseInteractivePrompt("kiro", kiro36Approval().replace("echo KIRO_DENY_TEST", "cat report"))!;
-    expect(withBar.body).toBe("shell → cat report│");
-    expect(withoutBar.body).toBe("shell → cat report");
-    expect(withBar.id).not.toBe(withoutBar.id);
-    const withRuleLine = parseInteractivePrompt("kiro", kiro36Approval().replace(" shell → echo KIRO_DENY_TEST\n", " shell → cat <<'EOF'\n ────────\n EOF\n"))!;
-    expect(withRuleLine.body).toContain("────────");
-  });
-});
-
 describe("Codex's queue of questions (request_user_input_async)", () => {
   const status = "  GPT-6-Sol xhigh · ~/lab · Context 97% left · weekly 56% left";
 
@@ -1645,16 +1352,14 @@ ${footer}
     ["with a · in its folder", phone.replace("   ~/.claude/plans/plan-add-a-heading-to-th\n   e-readme-mellow-pike.md", "   ~/claude·work/plans/plan-add-a-heading-t\n   o-the-readme-mellow-pike.md")],
   ];
 
-  test.each(screens)("reads the plan with its footer %s", (_footer, screen) => {
+  test.each(screens)("reads a plan only until output follows its footer %s", (_footer, screen) => {
     const prompt = parseInteractivePrompt("claude", screen);
     expect(prompt).toMatchObject({
       kind: "plan", title: "Ready to code?", custom_option_index: 2,
       options: [{ label: "Yes, and use auto mode" }, { label: "Yes, manually approve edits" }, { label: "Tell Claude what to change" }],
     });
     expect(prompt?.body).toContain("Add a heading line");
-  });
-
-  test.each(screens)("reads no plan once output follows its footer %s", (_footer, screen) => {
+    // After the response, the still-visible choices no longer accept input (#2737).
     expect(parseInteractivePrompt("claude", `${screen}\n⏺ User approved Claude's plan\n`)).toBeNull();
     expect(parseInteractivePrompt("claude", `${screen}\n⏺ Updated README.md\n`)).toBeNull();
     expect(parseInteractivePrompt("claude", `${screen}\nREADME.md\n`)).toBeNull();
@@ -1697,9 +1402,10 @@ cancel
       custom_option_index: 2,
     });
     expect(prompt?.question).toStartWith("재현용 테스트 질문입니다.");
-  });
-
-  test("does not take an answered menu above later output for an open one", () => {
+    for (const end of ["\n· Esc to cancel", " · Esc\n  to cancel"]) {
+      const screen = narrow.replace(" · Esc to\ncancel", end);
+      expect(parseInteractivePrompt("claude", screen)?.options).toEqual(prompt!.options);
+    }
     expect(parseInteractivePrompt("claude", narrow + "\n● Done.\n\n> ")).toBeNull();
   });
 });
@@ -1844,6 +1550,11 @@ Enter to select · ↑/↓ to navigate · n to add notes · Tab to switch questi
 
   test("reads the options without the preview box and offers no typed answer", () => {
     const prompt = parseInteractivePrompt("claude", withPreview);
+    // Screens with the same preview box in all the narrow pane columns from #485.
+    for (let column = 24; column <= 45; column++) {
+      const shifted = withPreview.replace(/^(.{0,10}) {24,}(?=[┌│└])/gm, (_, label: string) => label.trimEnd().padEnd(column));
+      expect(parseInteractivePrompt("claude", shifted)?.options, String(column)).toEqual(prompt!.options);
+    }
     expect(prompt).toMatchObject({
       kind: "question", title: "Layout · 1 of 2", question: "Which layout?",
       options: [{ label: "Grid", description: null }, { label: "List", description: null }],
@@ -2179,7 +1890,7 @@ ${footer}
     const narrow = "─".repeat(20);
     const box = (...rows: string[]) => [narrow, ...rows, narrow, "  ? for shortcuts"].join("\n");
     expect(claudeSendAnywayMatches(box("! echo 1234567890", "  chat"), "! echo 1234567890", " chat")).toBe(true);
-    expect(claudeSendAnywayMatches(box("! echo 1234567890abc", "  def"), "! echo 1234567890", "abcdef")).toBe(true);
+    expect(claudeSendAnywayMatches(box("! echo", "  1234567890abcdef"), "! echo 1234567890", "abcdef")).toBe(true);
     expect(claudeSendAnywayMatches(box("! echo foo", "  bar"), "! echo foo", " bar")).toBe(false);
     expect(claudeSendAnywayMatches(box("! echo foo bar "), "! echo foo", " bar")).toBe(false);
     expect(claudeSendAnywayMatches(box("! something else"), "! echo foo", " bar")).toBe(false);
@@ -3056,6 +2767,31 @@ describe("Claude's suggested next prompt", () => {
     expect(viewportShowsLive(null, null, named, live, live, claudeBoxRows(live))).toBe(false);
   });
 
+  test("a Claude at work that counts on below its box shows the same box, and nothing else that changes does (#7442)", () => {
+    const strip = (ansi: string): string => Bun.stripANSI(ansi);
+    const rule = "\u2500".repeat(60);
+    const at = (tasks: number, { box = "\u276f \u001b[2mfix 2 tests\u001b[0m", label = "session 1", tail = [] as string[], color = "38;5;244" } = {}) => [
+      `\u2722 Crunching\u2026 (${tasks}s)`, `${"\u2500".repeat(48)} ${label} \u2500`, box, rule,
+      `  \u001b[${color}m${tasks} background tasks\u001b[0m \u00b7 esc to interrupt`, `  \u25ef general-purpose  waiting on ${tasks % 7} shells`, ...tail,
+    ].join("\r\n");
+    const same = (a: string, b: string): boolean[] => {
+      const from = claudeBoxRows(strip(b));
+      return [samePlainBottom(strip(a), strip(b), from), viewportShowsLive(null, null, a, strip(a), strip(b), from), sameAnsiBottom(a, b, from)];
+    };
+    expect(same(at(9), at(263))).toEqual([true, true, true]);
+    // the box and its rules are compared number for number
+    expect(same(at(263), at(264, { box: "\u276f \u001b[2mfix 3 tests\u001b[0m" }))).toEqual([false, false, false]);
+    expect(same(at(263), at(264, { label: "session 2" }))).toEqual([false, false, false]);
+    // a row that comes or goes, and another word
+    expect(same(at(263), at(264, { tail: ["  /review"] }))).toEqual([false, false, false]);
+    expect(same(at(263), at(264).replace("esc to interrupt", "? for shortcuts"))).toEqual([false, false, false]);
+    // colors only the colored read tells: a tip taken over with Tab, and a color below the box
+    expect(same(at(263), at(264, { box: "\u276f fix 2 tests" }))).toEqual([true, true, false]);
+    expect(same(at(263), at(264, { color: "38;5;245" }))).toEqual([true, true, false]);
+    // without a box on one of them there is nothing below it
+    expect(samePlainBottom("2 tasks", "3 tasks", 1)).toBe(false);
+  });
+
   test("the history's last rows lend their colors only when they are the unchanged live screen, colors included", () => {
     const live = screen("❯ \u001b[2mrun the tests\u001b[0m").replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "");
     const colors = screen("❯ \u001b[2mrun the tests\u001b[0m");
@@ -3152,7 +2888,7 @@ describe("Claude's suggested next prompt", () => {
 
 describe("the fallback card for a blocked pane no reader knows", () => {
   test("offers a numbered menu at the screen's end as options answered by their number", () => {
-    const prompt = parseFallbackPrompt("gjc", `
+    const prompt = parseFallbackPrompt("cline", `
  Apply these 3 file changes?
  apps/web/src/a.ts, apps/web/src/b.ts, apps/web/src/c.ts
 
@@ -3173,157 +2909,31 @@ describe("the fallback card for a blocked pane no reader knows", () => {
   });
 
   test("offers Enter and Esc after the rows, for a program that reads a whole line", () => {
-    const prompt = parseFallbackPrompt("gjc", "Pick a profile:\n1. Work\n2. Home\n\nEnter a number >\n");
+    const prompt = parseFallbackPrompt("cline", "Pick a profile:\n1. Work\n2. Home\n\nEnter a number >\n");
     expect(labels(prompt)).toEqual(["Work", "Home", "Enter", "Esc"]);
     expect(answerKeys(prompt, { option_index: 1 })).toEqual([{ text: "2" }]);
     expect(answerKeys(prompt, { option_index: 2 })).toEqual([{ keys: ["enter"] }]);
     expect(answerKeys(prompt, { option_index: 3 })).toEqual([{ keys: ["esc"] }]);
   });
 
-  test("reads GJC's unnumbered selection rows and answers with cursor navigation", () => {
-    // gjc v0.18.7's custom-provider selector: active row uses the navigation cursor, other rows
-    // start with two spaces, and the footer names Up/Down, Enter, and Esc.
-    const compatibility = (selected: 0 | 1) => `
-Step 1: Compatibility
-
-${selected === 0 ? "❯" : " "} OpenAI-compatible
-${selected === 1 ? "❯" : " "} Anthropic-compatible
-[↑↓ to navigate, Enter to select, Esc to cancel]
-`;
-    const prompt = parseFallbackPrompt("gjc", compatibility(0));
-    expect(prompt.kind).toBe("menu");
-    expect(prompt.fallback).toBe(true);
-    expect(labels(prompt)).toEqual(["OpenAI-compatible", "Anthropic-compatible", "Esc"]);
-    expect(answerKeys(prompt, { option_index: 0 })).toEqual([{ keys: ["enter"] }]);
-    expect(answerKeys(prompt, { option_index: 1 })).toEqual([{ keys: ["down"] }, { keys: ["enter"] }]);
-    expect(answerKeys(prompt, { option_index: 2 })).toEqual([{ keys: ["esc"] }]);
-    expect(parseFallbackPrompt("gjc", compatibility(1)).id).toBe(prompt.id);
-    expect(parseFallbackPrompt("gjc", compatibility(1).replace("Anthropic-compatible", "Local endpoint")).id).not.toBe(prompt.id);
-
-    const selectedSecond = parseFallbackPrompt("gjc", `
-Step 4: Credential source
-
-  Environment variable
-❯ Paste API key
-[↑↓ to navigate, Enter to select, Esc to go back]
-`);
-    expect(labels(selectedSecond)).toEqual(["Environment variable", "Paste API key", "Esc"]);
-    expect(answerKeys(selectedSecond, { option_index: 0 })).toEqual([{ keys: ["up"] }, { keys: ["enter"] }]);
-  });
-
-  test("reads GJC's standard and outlined question selectors", () => {
-    for (const footer of [
-      "up/down navigate  enter select  esc cancel",
-      "up/down navigate  enter select  ←/→ question  esc cancel",
-      "↑/↓ select  enter  esc  PgUp/PgDn/Ctrl+u/d: question · Wheel: transcript",
-      "↑/↓ select  enter  ←/→ question  esc  PgUp/PgDn/Ctrl+u/d: question · Wheel: transcript",
-    ]) {
-      const screen = `Choose an approach\n\n──────────────\n│❯ First     │\n│  Second    │\n──────────────\n\n${footer}\n\n──────────────\n`;
-      const prompt = parseFallbackPrompt("gjc", screen);
-      expect(labels(prompt)).toEqual(["First", "Second", "Esc"]);
-      expect(answerKeys(prompt, { option_index: 1 })).toEqual([{ keys: ["down"] }, { keys: ["enter"] }]);
-      expect(labels(parseFallbackPrompt("gjc", screen.replace("│  Second    │", "│  (1/12)    │")))).not.toContain("First");
-      expect(labels(parseFallbackPrompt("gjc", `${screen}\n❯ message input\n`))).not.toContain("First");
-    }
-  });
-
-  test("reads GJC Nerd Font question cursors without exposing transcript summaries as choices", () => {
-    const dialog = `──────────────
-
-Use read-only checks.
-
-Which approach?
-
-──────────────
-│ Inspect now (Recommended) │
-│  Clarify scope first       │
-│  Other (type your own)     │
-──────────────
-
- ↑/↓ select  enter  esc  PgUp/PgDn/Ctrl+u/d: question · Wheel: transcript
-
-──────────────
-`;
-    const screen = `Earlier question summary\n├─  Inspect now\n└─  Clarify scope first\n\nWorking…\n${dialog}`;
-    const prompt = parseFallbackPrompt("gjc", screen);
-    expect(labels(prompt)).toEqual(["Inspect now (Recommended)", "Clarify scope first", "Other (type your own)", "Esc"]);
-    expect(prompt.question).toBe("Which approach?");
-    expect(prompt.body).toBe("Use read-only checks.");
-    expect(answerKeys(prompt, { option_index: 1 })).toEqual([{ keys: ["down"] }, { keys: ["enter"] }]);
-    const moved = parseFallbackPrompt("gjc", screen.replace("│ Inspect", "│  Inspect").replace("│  Clarify", "│ Clarify"));
-    expect(moved.id).toBe(prompt.id);
-    expect(answerKeys(moved, { option_index: 0 })).toEqual([{ keys: ["up"] }, { keys: ["enter"] }]);
-    expect(labels(parseFallbackPrompt("claude", screen))).toEqual(["↑", "↓", "Enter", "Esc"]);
-    expect(labels(parseFallbackPrompt("gjc", screen.replace("│ Inspect", "│  Inspect")))).toEqual(["↑", "↓", "Enter", "Esc"]);
-  });
-
-  test("does not infer GJC choices without the exact footer, a selected row, or the GJC agent", () => {
-    const footer = "[↑↓ to navigate, Enter to select, Esc to cancel]";
-    const generic = ["↑", "↓", "Enter", "Esc"];
-    expect(labels(parseFallbackPrompt("gjc", `Pick one:\n\nAlpha\nBeta\n${footer}\n`))).toEqual(generic);
-    expect(labels(parseFallbackPrompt("gjc", `Pick one:\n❯ Alpha\n  Beta\n${footer}\n`))).toEqual(generic);
-    expect(labels(parseFallbackPrompt("gjc", `Pick one:\n❯ Alpha\n  Beta\n↑/↓ to move · Enter to choose · Esc to cancel\n`))).toEqual(generic);
-    expect(labels(parseFallbackPrompt("claude", `Pick one:\n\n❯ Alpha\n  Beta\n${footer}\n`))).toEqual(generic);
-  });
-
-  test("hashes a framed GJC question without the transcript or ticking status above it", () => {
-    const dialog = "──────────────\n\nUse staging only.\n\nWhich approach?\n\n──────────────\n│❯ First     │\n│  Second    │\n──────────────\n\nup/down navigate  enter select  esc cancel\n\n──────────────\n";
-    const first = parseFallbackPrompt("gjc", `Earlier output\n◷ 12h23m\n${dialog}`);
-    const later = parseFallbackPrompt("gjc", `New output\n◷ 12h24m\n${dialog}`);
-    expect(later.id).toBe(first.id);
-    expect(first.question).toBe("Which approach?");
-    expect(first.body).toBe("Use staging only.");
-    expect(parseFallbackPrompt("gjc", dialog.replace("Use staging only.", "Use production.")).id).not.toBe(first.id);
-    expect(parseFallbackPrompt("gjc", dialog.replace("Which approach?", "Delete everything?")).id).not.toBe(first.id);
-    expect(parseFallbackPrompt("gjc", dialog.replace("Second", "Remove")).id).not.toBe(first.id);
-    expect(parseFallbackPrompt("gjc", dialog.replace("│❯ First     │", "│  First     │").replace("│  Second    │", "│❯ Second    │")).id).toBe(first.id);
-  });
-
-  test("keeps approval details above a padded Markdown rule in a framed GJC title", () => {
-    const dialog = (target: string) => `──────────────\n\n Delete ${target}.\n\n ────────── \n\n Proceed?\n\n❯ Yes\n  No\n\nup/down navigate  enter select  esc cancel\n\n──────────────\n`;
-    const staging = parseFallbackPrompt("gjc", dialog("staging"));
-    expect(staging.body).toBe("Delete staging.");
-    expect(parseFallbackPrompt("gjc", dialog("production")).id).not.toBe(staging.id);
-  });
-
-  test("keeps the full GJC screen when a matching outer frame is absent", () => {
-    for (const close of ["", "────"]) {
-      const screen = (target: string) => `Delete ${target}.\n──────────────\n\nProceed?\n\n❯ Yes\n  No\n\nup/down navigate  enter select  esc cancel\n\n${close}\n`;
-      expect(parseFallbackPrompt("gjc", screen("production")).id).not.toBe(parseFallbackPrompt("gjc", screen("staging")).id);
-    }
-  });
-
-  test("titles a GJC selector with its own heading, not an earlier question on the screen", () => {
-    const prompt = parseFallbackPrompt("gjc", "Delete your project?\nDone, it is kept.\n\nChoose a provider\n\n❯ Alpha\n  Beta\n[↑↓ to navigate, Enter to select, Esc to cancel]\n");
-    expect(prompt.question).toBe("Choose a provider");
-    expect(labels(prompt)).toEqual(["Alpha", "Beta", "Esc"]);
-    expect(parseFallbackPrompt("gjc", "Earlier text\n\nWhich one?\nPick the safe one\n\n❯ Alpha\n  Beta\n[↑↓ to navigate, Enter to select, Esc to cancel]\n").question).toBe("Which one?");
-  });
-
-  test("answers a GJC selector whose labels start with numbers by moving, never by typing a number", () => {
-    const prompt = parseFallbackPrompt("gjc", "Choose an approach\n\n❯ 1. Keep branch\n  2. Delete branch\nup/down navigate  enter select  esc cancel\n");
-    expect(labels(prompt)).toEqual(["1. Keep branch", "2. Delete branch", "Esc"]);
-    expect(answerKeys(prompt, { option_index: 1 })).toEqual([{ keys: ["down"] }, { keys: ["enter"] }]);
-  });
-
   test("joins the lines the last row wraps onto into its label", () => {
-    const prompt = parseFallbackPrompt("gjc", "Trust this folder?\n\n❯ 1. No, exit\n  2. Yes, trust folder and\n     allow all commands without asking\n\n Enter to confirm\n");
+    const prompt = parseFallbackPrompt("cline", "Trust this folder?\n\n❯ 1. No, exit\n  2. Yes, trust folder and\n     allow all commands without asking\n\n Enter to confirm\n");
     expect(labels(prompt)).toEqual(["No, exit", "Yes, trust folder and allow all commands without asking", "Enter", "Esc"]);
   });
 
   test("reads no menu when the last row's wrapped label ends in its own letter key", () => {
-    const prompt = parseFallbackPrompt("gjc", "Access?\n1. Read only\n2. Full access, every file and\n   command (f)\n\nEnter to select\n");
+    const prompt = parseFallbackPrompt("cline", "Access?\n1. Read only\n2. Full access, every file and\n   command (f)\n\nEnter to select\n");
     expect(labels(prompt)).toEqual(["Enter", "Esc"]);
-    expect(labels(parseFallbackPrompt("gjc", "Access?\n1. Cancel\n2. Full access (f)\n   Allows writing to every file\n\nType f, then Enter\n"))).toEqual(["Enter", "Esc"]);
+    expect(labels(parseFallbackPrompt("cline", "Access?\n1. Cancel\n2. Full access (f)\n   Allows writing to every file\n\nType f, then Enter\n"))).toEqual(["Enter", "Esc"]);
   });
 
   test("takes the last line for a hint only when it names a way to choose", () => {
-    const menu = (hint: string) => labels(parseFallbackPrompt("gjc", `Pick one:\n1. Alpha\n2. Beta\n\n${hint}\n`));
+    const menu = (hint: string) => labels(parseFallbackPrompt("cline", `Pick one:\n1. Alpha\n2. Beta\n\n${hint}\n`));
     // a plain Enter or Press asks for something else: a digit typed there is no answer
     for (const hint of ["Enter recovery code", "Enter your password", "Enter your phone number", "Press any key", "Enter to continue"]) {
       expect(menu(hint)).toEqual(["Enter", "Esc"]);
     }
-    expect(labels(parseFallbackPrompt("gjc", "1. A\n2. B\nEnter recovery code\n"))).toEqual(["Enter", "Esc"]);
+    expect(labels(parseFallbackPrompt("cline", "1. A\n2. B\nEnter recovery code\n"))).toEqual(["Enter", "Esc"]);
     for (const hint of ["Enter to select", "↵ choose · esc back", "Enter to confirm · Esc to cancel", "Enter a number", "Type 1-2", "↑/↓ to move", "Tab/arrows to navigate"]) {
       expect(menu(hint)).toEqual(["Alpha", "Beta", "Enter", "Esc"]);
     }
@@ -3331,21 +2941,21 @@ Which approach?
 
   test("reads no menu unless its hint is the screen's last line, with only the last row's wrap above it", () => {
     // a new prompt under the hint takes what is typed now: a digit there is no menu answer
-    expect(labels(parseFallbackPrompt("gjc", "Pick:\n1. Read only\n2. Full access\nEnter to select\nEnter recovery code ABCD\n"))).toEqual(["Enter", "Esc"]);
-    expect(labels(parseFallbackPrompt("gjc", "Pick:\n1. Read only\n2. Full access\n\nEnter to select\nWaiting for the token\n"))).toEqual(["Enter", "Esc"]);
-    expect(labels(parseFallbackPrompt("gjc", "Pick:\n  1. Read only\n  2. Full access\n  Saved.\nEnter to select\n"))).toEqual(["Enter", "Esc"]);
-    expect(labels(parseFallbackPrompt("gjc", "Done:\n1. Read settings\n2. Load profiles\n   Profiles loaded\n   Enter to continue\nEnter recovery code ABCD\n"))).toEqual(["Enter", "Esc"]);
+    expect(labels(parseFallbackPrompt("cline", "Pick:\n1. Read only\n2. Full access\nEnter to select\nEnter recovery code ABCD\n"))).toEqual(["Enter", "Esc"]);
+    expect(labels(parseFallbackPrompt("cline", "Pick:\n1. Read only\n2. Full access\n\nEnter to select\nWaiting for the token\n"))).toEqual(["Enter", "Esc"]);
+    expect(labels(parseFallbackPrompt("cline", "Pick:\n  1. Read only\n  2. Full access\n  Saved.\nEnter to select\n"))).toEqual(["Enter", "Esc"]);
+    expect(labels(parseFallbackPrompt("cline", "Done:\n1. Read settings\n2. Load profiles\n   Profiles loaded\n   Enter to continue\nEnter recovery code ABCD\n"))).toEqual(["Enter", "Esc"]);
     // nor an input field there, or more output than a wrapped label
-    expect(labels(parseFallbackPrompt("gjc", "Done:\n1. Load configuration\n2. Connect to account\n   Authentication required\n   Password:\nEnter password and press Enter\n"))).toEqual(["Enter", "Esc"]);
-    expect(labels(parseFallbackPrompt("gjc", "Done:\n1. Load configuration\n2. Connect to account\n   Connected to example.com\n   Authentication required\n   Waiting\nEnter to continue\n"))).toEqual(["Enter", "Esc"]);
-    expect(labels(parseFallbackPrompt("gjc", "Access?\n1. Cancel\n2. Allow access to the\n   selected account number only\n\nEnter to select\n"))).toEqual(["Cancel", "Allow access to the selected account number only", "Enter", "Esc"]);
-    expect(labels(parseFallbackPrompt("gjc", "Where?\n1. Here\n2. Allow the agent to\n   choose a directory\n\nEnter to select\n"))).toEqual(["Here", "Allow the agent to choose a directory", "Enter", "Esc"]);
-    expect(labels(parseFallbackPrompt("gjc", "Retry?\n1. Never\n2. Retry with a maximum\n   attempt count: 3\n\nEnter to select\n"))).toEqual(["Never", "Retry with a maximum attempt count: 3", "Enter", "Esc"]);
-    expect(labels(parseFallbackPrompt("gjc", "Pick a profile:\n1. Work\n2. Home\n   Enter a number >\n"))).toEqual(["Work", "Home", "Enter", "Esc"]);
+    expect(labels(parseFallbackPrompt("cline", "Done:\n1. Load configuration\n2. Connect to account\n   Authentication required\n   Password:\nEnter password and press Enter\n"))).toEqual(["Enter", "Esc"]);
+    expect(labels(parseFallbackPrompt("cline", "Done:\n1. Load configuration\n2. Connect to account\n   Connected to example.com\n   Authentication required\n   Waiting\nEnter to continue\n"))).toEqual(["Enter", "Esc"]);
+    expect(labels(parseFallbackPrompt("cline", "Access?\n1. Cancel\n2. Allow access to the\n   selected account number only\n\nEnter to select\n"))).toEqual(["Cancel", "Allow access to the selected account number only", "Enter", "Esc"]);
+    expect(labels(parseFallbackPrompt("cline", "Where?\n1. Here\n2. Allow the agent to\n   choose a directory\n\nEnter to select\n"))).toEqual(["Here", "Allow the agent to choose a directory", "Enter", "Esc"]);
+    expect(labels(parseFallbackPrompt("cline", "Retry?\n1. Never\n2. Retry with a maximum\n   attempt count: 3\n\nEnter to select\n"))).toEqual(["Never", "Retry with a maximum attempt count: 3", "Enter", "Esc"]);
+    expect(labels(parseFallbackPrompt("cline", "Pick a profile:\n1. Work\n2. Home\n   Enter a number >\n"))).toEqual(["Work", "Home", "Enter", "Esc"]);
   });
 
   test("keeps a wrapped label on its own row, since each row starts with its number", () => {
-    const prompt = parseFallbackPrompt("gjc", "Trust this folder?\n\n❯ 1. No, exit and keep this folder\n     untrusted\n  2. Yes, trust folder\n  3. Yes, trust and allow hooks\n\n Enter to confirm\n");
+    const prompt = parseFallbackPrompt("cline", "Trust this folder?\n\n❯ 1. No, exit and keep this folder\n     untrusted\n  2. Yes, trust folder\n  3. Yes, trust and allow hooks\n\n Enter to confirm\n");
     expect(labels(prompt)).toEqual(["No, exit and keep this folder untrusted", "Yes, trust folder", "Yes, trust and allow hooks", "Enter", "Esc"]);
     expect(answerKeys(prompt, { option_index: 1 })).toEqual([{ text: "2" }]);
   });
@@ -3366,10 +2976,10 @@ Which approach?
   });
 
   test("reads a numbered list as no menu without a hint to choose, or before an input field", () => {
-    expect(labels(parseFallbackPrompt("gjc", "My plan:\n\n1. Inspect files\n2. Remove backups\n\nPassword:\n"))).toEqual(["Enter", "Esc"]);
-    expect(labels(parseFallbackPrompt("gjc", "Pick:\n1. A\n2. B\nEnter a number\nChoice: 2\n"))).toEqual(["Enter", "Esc"]);
-    expect(labels(parseFallbackPrompt("gjc", "Access?\n1. Read only (r)\n2. Full access (f)\nType r or f, then Enter\n"))).toEqual(["Enter", "Esc"]);
-    expect(labels(parseFallbackPrompt("gjc", "Pick\n1. One\n❯ \n2. Two\nEnter to select\n"))).toEqual(["Enter", "Esc"]);
+    expect(labels(parseFallbackPrompt("cline", "My plan:\n\n1. Inspect files\n2. Remove backups\n\nPassword:\n"))).toEqual(["Enter", "Esc"]);
+    expect(labels(parseFallbackPrompt("cline", "Pick:\n1. A\n2. B\nEnter a number\nChoice: 2\n"))).toEqual(["Enter", "Esc"]);
+    expect(labels(parseFallbackPrompt("cline", "Access?\n1. Read only (r)\n2. Full access (f)\nType r or f, then Enter\n"))).toEqual(["Enter", "Esc"]);
+    expect(labels(parseFallbackPrompt("cline", "Pick\n1. One\n❯ \n2. Two\nEnter to select\n"))).toEqual(["Enter", "Esc"]);
   });
 
   test("offers no letters or arrows for an input box, a quote or a word", () => {
@@ -3389,13 +2999,13 @@ Which approach?
   });
 
   test("offers a (y/n) question at the screen's end as Yes and No, typing the letter alone", () => {
-    const prompt = parseFallbackPrompt("gjc", " config.json already exists.\n Overwrite it? (y/n)\n Press Enter to keep it, or Esc to abort\n");
+    const prompt = parseFallbackPrompt("cline", " config.json already exists.\n Overwrite it? (y/n)\n Press Enter to keep it, or Esc to abort\n");
     expect(prompt.question).toBe("Overwrite it? (y/n)");
     expect(labels(prompt)).toEqual(["Yes (y)", "No (n)", "Enter", "Esc"]);
     expect(prompt.own_text).toEqual({ title: { key: "Waiting for input" }, labels: { 0: { key: "Yes (y)" }, 1: { key: "No (n)" } } });
     expect(answerKeys(prompt, { option_index: 0 })).toEqual([{ text: "y" }]);
     expect(answerKeys(prompt, { option_index: 1 })).toEqual([{ text: "n" }]);
-    expect(labels(parseFallbackPrompt("gjc", "Delete the branch? [Y/n] "))).toEqual(["Yes (y)", "No (n)", "Enter", "Esc"]);
+    expect(labels(parseFallbackPrompt("cline", "Delete the branch? [Y/n] "))).toEqual(["Yes (y)", "No (n)", "Enter", "Esc"]);
   });
 
   test("offers no letters for a (y/n) only mentioned above the prompt", () => {
@@ -3404,7 +3014,7 @@ Which approach?
   });
 
   test("takes the question from the line that asks it, not the hint below", () => {
-    const prompt = parseFallbackPrompt("gjc", "Found 3 stale caches.\nClear them now?\nPress Enter to continue, Esc to skip\n");
+    const prompt = parseFallbackPrompt("cline", "Found 3 stale caches.\nClear them now?\nPress Enter to continue, Esc to skip\n");
     expect(prompt.question).toBe("Clear them now?");
     expect(prompt.body).toBe("Found 3 stale caches.\nPress Enter to continue, Esc to skip");
     expect(labels(prompt)).toEqual(["Enter", "Esc"]);
@@ -3415,11 +3025,11 @@ Which approach?
     expect(parseFallbackPrompt("omo", screen).id).toBe(parseFallbackPrompt("omo", screen).id);
     expect(parseFallbackPrompt("omo", screen.replace("Two", "Three")).id).not.toBe(parseFallbackPrompt("omo", screen).id);
     const context = (command: string) => [`$ ${command}`, ...Array.from({ length: 14 }, (_, i) => `line ${i}`), "Run it?", "", "❯ 1. Yes", "  2. No", "", " Enter to select"].join("\n");
-    expect(parseFallbackPrompt("gjc", context("rm -rf important")).id).not.toBe(parseFallbackPrompt("gjc", context("rm safe.tmp")).id);
+    expect(parseFallbackPrompt("cline", context("rm -rf important")).id).not.toBe(parseFallbackPrompt("cline", context("rm safe.tmp")).id);
     const keys = (command: string) => [`$ ${command}`, ...Array.from({ length: 18 }, (_, i) => `line ${i}`), "Proceed? (y/n)"].join("\n");
-    expect(parseFallbackPrompt("gjc", keys("rm -rf important")).id).not.toBe(parseFallbackPrompt("gjc", keys("rm safe.tmp")).id);
+    expect(parseFallbackPrompt("cline", keys("rm -rf important")).id).not.toBe(parseFallbackPrompt("cline", keys("rm safe.tmp")).id);
     const footer = (end: string) => `Pick\n\n❯ 1. One\n  2. Two\n\n ${end}\n`;
-    expect(parseFallbackPrompt("gjc", footer("Enter to select")).id).not.toBe(parseFallbackPrompt("gjc", footer("Enter to select · done")).id);
+    expect(parseFallbackPrompt("cline", footer("Enter to select")).id).not.toBe(parseFallbackPrompt("cline", footer("Enter to select · done")).id);
   });
 
   const underWorkingLine = (working: string, cursor = 0) => [
@@ -3429,20 +3039,23 @@ Which approach?
   ].join("\n");
   const idOf = (screen: string) => parseFallbackPrompt("claude", screen).id;
 
-  test("keeps its id while only Claude's working line ticks", () => {
+  test("keeps its id while only Claude's working line ticks (#377)", () => {
     // the spinner, the time and the token count move on every second; the prompt does not
     const first = parseFallbackPrompt("claude", underWorkingLine("✢ Tempering… (1m 55s · ↓ 10.0k tokens)"));
     expect(idOf(underWorkingLine("✻ Tempering… (1m 58s · ↓ 10.4k tokens)"))).toBe(first.id);
     expect(idOf(underWorkingLine("· Tempering… (2h 3m 1s · ↑ 1,204 tokens)"))).toBe(first.id);
     expect(idOf(underWorkingLine("* Running the tests… (5s · ↓ 12 tokens · esc to interrupt)"))).toBe(idOf(underWorkingLine("✶ Running the tests… (9s · ↓ 3.1k tokens · esc to interrupt)")));
     expect(first.body).toBe("✢ Tempering… (1m 55s · ↓ 10.0k tokens)");
+    const checking = idOf(underWorkingLine("✢ Checking… (9s · ↓ 9 tokens)"));
+    expect(idOf(underWorkingLine("✶ Checking… (10s · ↓ 19 tokens)"))).toBe(checking);
+    expect(idOf(underWorkingLine("✢ Building… (9s · ↓ 9 tokens)"))).not.toBe(checking);
     const keys = (working: string) => ["Apply the migration to the staging database", working, "Proceed? (y/n)"].join("\n");
     expect(idOf(keys("✢ Tempering… (5s · ↓ 1.0k tokens)"))).toBe(idOf(keys("✶ Tempering… (9s · ↓ 1.3k tokens)")));
     const asked = (working: string) => ["Pick one", "", "❯ 1. One", "  2. Two", working, "Enter to select"].join("\n");
     expect(idOf(asked("✢ Tempering… (5s · ↓ 1.0k tokens)"))).toBe(idOf(asked("✶ Tempering… (9s · ↓ 1.3k tokens)")));
   });
 
-  test("keeps its id while only omp's status row ticks (#3412)", () => {
+  test("keeps its id while only omp's status row ticks (#3412, #3413)", () => {
     // omp's status row under its panel, as omp 18.12.6 draws it: spinner, elapsed time, then the model, folder and context
     const row = (lead: string, model = "Ask fixture") => ` ${lead} · ⬢ ${model} · 🗑 …PsA/home/fixture · ◫ 5.7%/131K ⟲`;
     const underStatus = (status: string, cursor = 0) => [
@@ -3452,10 +3065,13 @@ Which approach?
     ].join("\n");
     const ompId = (screen: string) => parseFallbackPrompt("omp", screen).id;
     // the spinner and the elapsed time move every second; the question does not
-    expect(ompId(underStatus(row("⠋ 6m 0s")))).toBe(ompId(underStatus(row("⠙ 6m 1s"))));
+    const initial = underStatus(row("⠋ 6m 0s"));
+    const id = ompId(initial);
+    for (const tick of ["⠙ 6m 1s", "⠋ 6m 9s", "⠙ 6m 10s", "⠙ 6m 59s"]) expect(ompId(underStatus(row(tick)))).toBe(id);
+    expect(ompId(initial.replace("Run the tests?", "Run the build?"))).not.toBe(id);
     expect(ompId(underStatus(row("⠸ 1h 2m 3s")))).toBe(ompId(underStatus(row("⠋ 0s"))));
-    expect(ompId(underStatus(row("⠋ 6m 0s"), 0))).not.toBe(ompId(underStatus(row("⠋ 6m 0s"), 1)));
-    expect(ompId(underStatus(row("⠋ 6m 0s")))).not.toBe(ompId(underStatus(row("⠋ 6m 0s", "Other model"))));
+    expect(id).not.toBe(ompId(underStatus(row("⠋ 6m 0s"), 1)));
+    expect(id).not.toBe(ompId(underStatus(row("⠋ 6m 0s", "Other model"))));
     // only the last line is omp's status row: one shaped like it inside the question is read as written
     const asking = (line: string) => [line, "", "❯ 1. Yes", "  2. No", "", "Enter to select · ↑/↓ to navigate · Esc to cancel"].join("\n");
     expect(ompId(asking(row("⠋ 1m 0s")))).not.toBe(ompId(asking(row("⠋ 2m 0s"))));
@@ -3509,7 +3125,7 @@ Which approach?
     differ("Budget: 10.0k tokens", "Budget: 90.0k tokens");
     differ("• Working (12s • esc to interrupt)", "• Working (47s • esc to interrupt)");
     differ("⠋ Thinking... (3s)", "⠹ Thinking... (9s)");
-    differ("✢ Tempering… (5s · ↓ 1.0k tokens)", "✻ Tempering… (9s · ↓ 1.3k tokens)", "gjc");
+    differ("✢ Tempering… (5s · ↓ 1.0k tokens)", "✻ Tempering… (9s · ↓ 1.3k tokens)", "cline");
   });
 
   test("tells the working line from a line that holds its blanked form as text", () => {
@@ -3539,34 +3155,17 @@ describe("Claude's suggestion on a prompt poll", () => {
     const root = mkdtempSync(join(tmpdir(), "herdr-prompt-suggestion-"));
     const path = join(root, "herdr.sock");
     const reads: string[] = [];
-    const sockets = new Set<Socket>();
-    const server = createServer((socket) => {
-      sockets.add(socket);
-      socket.on("close", () => sockets.delete(socket));
-      socket.on("error", () => undefined);
-      let input = "";
-      socket.on("data", (chunk) => {
-        input += chunk.toString();
-        if (!input.includes("\n")) return;
-        const request = JSON.parse(input.split("\n")[0]!) as { id: string; method: string; params: { format?: string } };
-        const answer = (result: unknown) => socket.end(`${JSON.stringify({ id: request.id, result })}\n`);
-        if (request.method === "session.snapshot") {
-          return answer({ snapshot: { panes: [{ pane_id: "p_1", agent: "claude", agent_status: status }], layouts: [] } });
-        }
-        if (request.method === "pane.process_info") return answer({ process_info: { pane_id: "p_1", foreground_processes: [] } });
-        if (request.method !== "pane.read") throw new Error(`unexpected fixture RPC: ${request.method}`);
-        reads.push(request.params.format ?? "");
-        if (request.params.format === "text") answer({ read: { text: "Done.\n\n────────\n❯ \n────────\n" } });
-      });
+    const stopHerdr = await listenAsHerdr(path, (request, answer) => {
+      if (request.method === "session.snapshot") {
+        return answer({ snapshot: { panes: [{ pane_id: "p_1", agent: "claude", agent_status: status }], layouts: [] } });
+      }
+      if (request.method === "pane.process_info") return answer({ process_info: { pane_id: "p_1", foreground_processes: [] } });
+      if (request.method !== "pane.read") throw new Error(`unexpected fixture RPC: ${request.method}`);
+      reads.push(request.params.format ?? "");
+      if (request.params.format === "text") answer({ read: { text: "Done.\n\n────────\n❯ \n────────\n" } });
     });
-    await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(path, resolve); });
-    const previous = process.env["HERDR_SOCKET"];
-    process.env["HERDR_SOCKET"] = path;
     try { await run(reads); } finally {
-      if (previous === undefined) delete process.env["HERDR_SOCKET"];
-      else process.env["HERDR_SOCKET"] = previous;
-      for (const socket of sockets) socket.destroy();
-      server.close();
+      stopHerdr();
       rmSync(root, { recursive: true, force: true });
     }
   }
@@ -3597,53 +3196,32 @@ describe("Claude's suggestion on a prompt poll", () => {
   }, 4_000);
 });
 
-describe("gjc's and omp's suggestion on a prompt poll", () => {
-  const dim = (text: string) => `\u001b[0m\u001b[38;2;111;71;67m${text}\u001b[0m`;
-  // gjc 0.20.0's box (red-claw's dim) and omp 18.18.3's band composer (its dark theme's dim), each holding its grey suggestion
-  const SCREENS: Record<string, string> = {
-    gjc: ["Done.", "", `╭${"─".repeat(40)}╮`, `│ > ${dim("open the PR")}${" ".repeat(25)} │`, `╰${"─".repeat(40)}╯`, ""].join("\r\n"),
-    omp: ["Done.", "", " π > GPT-6.1 Sol > ▶─2%────", `╰─ \u001b[0m\u001b[38;2;95;102;115mopen the PR\u001b[0m`, ""].join("\r\n"),
-  };
+describe("omp's suggestion on a prompt poll", () => {
+  // omp 18.18.3's band composer (its dark theme's dim), holding its grey suggestion
+  const SCREEN = ["Done.", "", " π > GPT-6.1 Sol > ▶─2%────", `╰─ \u001b[0m\u001b[38;2;95;102;115mopen the PR\u001b[0m`, ""].join("\r\n");
 
-  async function suggestingHerdr(agent: string, status: string, offset: number | null, run: (reads: string[]) => Promise<void>, after: number | null | "fail" | "stall" = offset, screen = SCREENS[agent]!): Promise<void> {
+  async function suggestingHerdr(status: string, offset: number | null, run: (reads: string[]) => Promise<void>, after: number | null | "fail" | "stall" = offset, screen = SCREEN): Promise<void> {
     const root = mkdtempSync(join(tmpdir(), "herdr-prompt-suggestion-"));
     const path = join(root, "herdr.sock");
     const reads: string[] = [];
-    const sockets = new Set<Socket>();
-    const server = createServer((socket) => {
-      sockets.add(socket);
-      socket.on("close", () => sockets.delete(socket));
-      socket.on("error", () => undefined);
-      let input = "";
-      socket.on("data", (chunk) => {
-        input += chunk.toString();
-        if (!input.includes("\n")) return;
-        const request = JSON.parse(input.split("\n")[0]!) as { id: string; method: string; params: { format?: string } };
-        const answer = (result: unknown) => socket.end(`${JSON.stringify({ id: request.id, result })}\n`);
-        const scrollAt = (rows: number | null) => rows === null ? null : { offset_from_bottom: rows, max_offset_from_bottom: 100, viewport_rows: 40 };
-        if (request.method === "session.snapshot") {
-          return answer({ snapshot: { panes: [{ pane_id: "p_1", agent, agent_status: status, scroll: scrollAt(offset) }], layouts: [] } });
-        }
-        if (request.method === "pane.get") {
-          reads.push("scroll");
-          if (after === "stall") return;
-          if (after === "fail") return socket.end(`${JSON.stringify({ id: request.id, error: { code: "herdr_unavailable", message: "no answer" } })}\n`);
-          return answer({ pane: { pane_id: "p_1", agent, agent_status: status, scroll: scrollAt(after) } });
-        }
-        if (request.method !== "pane.read") throw new Error(`unexpected fixture RPC: ${request.method}`);
-        reads.push(request.params.format ?? "");
-        const text = request.params.format === "ansi" ? screen : screen.replace(ANSI_RE, "");
-        answer({ read: { text } });
-      });
+    const stopHerdr = await listenAsHerdr(path, (request, answer, socket) => {
+      const scrollAt = (rows: number | null) => rows === null ? null : { offset_from_bottom: rows, max_offset_from_bottom: 100, viewport_rows: 40 };
+      if (request.method === "session.snapshot") {
+        return answer({ snapshot: { panes: [{ pane_id: "p_1", agent: "omp", agent_status: status, scroll: scrollAt(offset) }], layouts: [] } });
+      }
+      if (request.method === "pane.get") {
+        reads.push("scroll");
+        if (after === "stall") return;
+        if (after === "fail") return socket.end(`${JSON.stringify({ id: request.id, error: { code: "herdr_unavailable", message: "no answer" } })}\n`);
+        return answer({ pane: { pane_id: "p_1", agent: "omp", agent_status: status, scroll: scrollAt(after) } });
+      }
+      if (request.method !== "pane.read") throw new Error(`unexpected fixture RPC: ${request.method}`);
+      reads.push(request.params.format ?? "");
+      const text = request.params.format === "ansi" ? screen : screen.replace(ANSI_RE, "");
+      answer({ read: { text } });
     });
-    await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(path, resolve); });
-    const previous = process.env["HERDR_SOCKET"];
-    process.env["HERDR_SOCKET"] = path;
     try { await run(reads); } finally {
-      if (previous === undefined) delete process.env["HERDR_SOCKET"];
-      else process.env["HERDR_SOCKET"] = previous;
-      for (const socket of sockets) socket.destroy();
-      server.close();
+      stopHerdr();
       rmSync(root, { recursive: true, force: true });
     }
   }
@@ -3654,8 +3232,8 @@ describe("gjc's and omp's suggestion on a prompt poll", () => {
   }
 
   test("asks where the viewport is only for a suggestion it would offer: an empty box costs the poll nothing more", async () => {
-    const empty = ["Done.", "", `╭${"─".repeat(40)}╮`, `│ > ${" ".repeat(36)} │`, `╰${"─".repeat(40)}╯`, ""].join("\r\n");
-    await suggestingHerdr("gjc", "done", 0, async (reads) => {
+    const empty = ["Done.", "", " π > GPT-6.1 Sol > ▶─2%────", "╰─ ", ""].join("\r\n");
+    await suggestingHerdr("done", 0, async (reads) => {
       expect(await poll()).toEqual({ prompt: null, suggestion: null, restored: null });
       expect(reads.at(-1)).toBe("ansi");
       expect(reads).not.toContain("scroll");
@@ -3663,7 +3241,7 @@ describe("gjc's and omp's suggestion on a prompt poll", () => {
   });
 
   test("answers without a suggestion once the look at the viewport is late, rather than waiting on herdr", async () => {
-    await suggestingHerdr("omp", "done", 0, async (reads) => {
+    await suggestingHerdr("done", 0, async (reads) => {
       const started = Date.now();
       expect(await poll()).toEqual({ prompt: null, suggestion: null, restored: null });
       expect(reads.slice(-2)).toEqual(["ansi", "scroll"]);
@@ -3672,43 +3250,38 @@ describe("gjc's and omp's suggestion on a prompt poll", () => {
     }, "stall");
   }, 6_000);
 
-  test("gjc with no status (herdr-core does not know it): its suggestion still; omp with none: not read", async () => {
-    await suggestingHerdr("gjc", "unknown", 0, async () => {
-      expect(await poll()).toEqual({ prompt: null, suggestion: "open the PR", restored: null });
-    });
-    await suggestingHerdr("omp", "unknown", 0, async (reads) => {
+  test("not read with no status", async () => {
+    await suggestingHerdr("unknown", 0, async (reads) => {
       expect(await poll()).toEqual({ prompt: null, suggestion: null, restored: null });
       expect(reads).not.toContain("ansi");
     });
   });
 
-  for (const agent of ["gjc", "omp"]) {
-    test(`${agent}: the grey words in its empty box, and never a restored send`, async () => {
-      for (const offset of [0, null]) {
-        await suggestingHerdr(agent, "done", offset, async (reads) => {
-          expect(await poll()).toEqual({ prompt: null, suggestion: "open the PR", restored: null });
-          expect(reads.slice(-2)).toEqual(["ansi", "scroll"]);
-        });
-      }
-    });
+  test("the grey words in its empty box, and never a restored send", async () => {
+    for (const offset of [0, null]) {
+      await suggestingHerdr("done", offset, async (reads) => {
+        expect(await poll()).toEqual({ prompt: null, suggestion: "open the PR", restored: null });
+        expect(reads.slice(-2)).toEqual(["ansi", "scroll"]);
+      });
+    }
+  });
 
-    test(`${agent}: none when the viewport was scrolled into the history while its screen was read, or herdr does not say where it is`, async () => {
-      for (const after of [3, "fail"] as const) {
-        await suggestingHerdr(agent, "done", 0, async (reads) => {
-          expect(await poll()).toEqual({ prompt: null, suggestion: null, restored: null });
-          expect(reads.slice(-2)).toEqual(["ansi", "scroll"]);
-        }, after);
-      }
-    });
+  test("none when the viewport was scrolled into the history while its screen was read, or herdr does not say where it is", async () => {
+    for (const after of [3, "fail"] as const) {
+      await suggestingHerdr("done", 0, async (reads) => {
+        expect(await poll()).toEqual({ prompt: null, suggestion: null, restored: null });
+        expect(reads.slice(-2)).toEqual(["ansi", "scroll"]);
+      }, after);
+    }
+  });
 
-    test(`${agent}: not read while it works, or while the viewport is scrolled into the history`, async () => {
-      for (const [status, offset] of [["working", 0], ["idle", 3]] as const) {
-        await suggestingHerdr(agent, status, offset, async (reads) => {
-          expect(await poll()).toEqual({ prompt: null, suggestion: null, restored: null });
-          expect(reads).not.toContain("ansi");
-        });
-      }
-    });
-  }
+  test("not read while it works, or while the viewport is scrolled into the history", async () => {
+    for (const [status, offset] of [["working", 0], ["idle", 3]] as const) {
+      await suggestingHerdr(status, offset, async (reads) => {
+        expect(await poll()).toEqual({ prompt: null, suggestion: null, restored: null });
+        expect(reads).not.toContain("ansi");
+      });
+    }
+  });
 });
 

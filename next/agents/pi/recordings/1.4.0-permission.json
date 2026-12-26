@@ -1,0 +1,22 @@
+{
+ "question": {
+  "text": "Permission required: bash",
+  "about": "Command: $ touch qa-allow-1.flag",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Allow once",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Deny",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

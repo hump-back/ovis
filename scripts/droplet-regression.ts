@@ -54,6 +54,9 @@ export async function checkDroplet(browser: Browser, origin: string): Promise<vo
     assert.equal(await droplet.getAttribute("data-kind"), "blocked");
     await Bun.sleep(1_000);
     const box = (await card.boundingBox())!;
+    // it goes by itself after some seconds, but not while it is pressed: a slow machine needs longer to measure it
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
     const clearance = await page.evaluate(() => {
       const probe = document.querySelector(".droplet-probe")!;
       const safeTop = Number.parseFloat(getComputedStyle(probe).paddingTop) || 0;
@@ -76,6 +79,13 @@ export async function checkDroplet(browser: Browser, origin: string): Promise<vo
     assert.ok(landscape.x >= 0 && landscape.x + landscape.width <= 844, `landscape card bounds ${landscape.x}, ${landscape.width}`);
     await page.setViewportSize({ width: 390, height: 844 });
     if (process.env.UI_EVIDENCE_DIR) await page.screenshot({ path: join(process.env.UI_EVIDENCE_DIR, "droplet-phone.png") });
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 - 40, { steps: 4 });
+    await page.mouse.up();
+    await droplet.waitFor({ state: "detached" });
+
+    // a tap on one that is going already does nothing, so it comes at once, on a new one
+    await report(otherPane, "idle");
+    await block(otherPane);
     await card.tap();
     await droplet.waitFor({ state: "detached" });
     await page.locator(`.pane-select[title^="${otherPane} —"][aria-current="true"]`).waitFor({ state: "attached", timeout: 5_000 });

@@ -112,16 +112,6 @@ test("no workflow leaves a job to be skipped behind one that ran", () => {
   expect(found).toEqual([]);
 });
 
-test("Beta uploads the desktop builds whenever they passed, whatever became of the host's own jobs", () => {
-  const beta = parseWorkflow(join(dir, "beta.yml"));
-  expect(beta.jobs["host-build"]!.if).toBe("needs.pick.outputs.host == 'build'");
-  expect(beta.jobs["host-publish"]!.if).toBeUndefined();
-  const publish = beta.jobs["desktop-publish"]!;
-  expect(publish.needs).toEqual(["pick", "desktop"]);
-  expect(publish.if).toBe("${{ !cancelled() && needs.desktop.result == 'success' }}");
-  expect(Object.entries(beta.jobs).filter(([, job]) => [job.needs ?? []].flat().includes("desktop-publish"))).toEqual([]);
-});
-
 test("Beta publishes Android Nightly only through the separate upstream signer", () => {
   const beta = parseWorkflow(join(dir, "beta.yml"));
   const signer = beta.jobs["android-sign"]!;

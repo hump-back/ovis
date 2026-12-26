@@ -5,5 +5,5 @@
   "type": "module",
   "license": "MIT",
   "description": "The libghostty-vt WebAssembly terminal engine",
-  "purpose": "The terminal engine both the web client and the terminal screen run."
+  "purpose": "The terminal engine the web client runs."
 }

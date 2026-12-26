@@ -233,16 +233,6 @@ export function gridRef(mem: EngineMemory, terminal: number, point: ScreenPoint,
   return mem.x.ghostty_terminal_grid_ref(terminal, at, out) === 0;
 }
 
-/** Whether kept row `y` continues a soft wrap, even if the preceding row has been pruned; null outside the kept rows. */
-export function rowContinues(mem: EngineMemory, terminal: number, y: number): boolean | null {
-  const ref = mem.scratch + AT.refStart, row = mem.scratch + AT.refEnd;
-  if (!gridRef(mem, terminal, { x: 0, y }, ref)) return null;
-  check(mem.x.ghostty_grid_ref_row(ref, row), "grid_ref_row");
-  const raw = mem.view().getBigUint64(row, true);
-  check(mem.x.ghostty_row_get(raw, mem.e.GhosttyRowData.WRAP_CONTINUATION, mem.scratch), "row wrap continuation");
-  return mem.view().getUint8(mem.scratch) !== 0;
-}
-
 /** The text of kept row `y` cell by cell, `cols` wide (GhosttyEngine.rowText); null outside the kept rows. */
 export function rowText(mem: EngineMemory, terminal: number, cols: number, y: number): EngineRowText | null {
   const x = mem.x;

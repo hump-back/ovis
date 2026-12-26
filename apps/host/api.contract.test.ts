@@ -1,27 +1,26 @@
 import type { SystemReport } from "../../packages/protocol/system.ts";
-import type { BackgroundTaskStart, TaskAssignRequest } from "../../packages/protocol/protocol.ts";
+import type { TaskAssignRequest } from "../../packages/protocol/protocol.ts";
 import { describe, expect, it, beforeAll, afterAll, afterEach, spyOn } from "bun:test";
 import { DEVICE_COOKIE_CLEARED } from "./services/access/auth.ts";
 import { Database } from "bun:sqlite";
 import { appendFileSync, chmodSync, closeSync, constants as fsConstants, copyFileSync, mkdirSync, mkdtempSync, existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, openSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { hostname, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { ConversationMonitor } from "./panes/conversation-monitor.ts";
 import { FakeAccountService } from "../../packages/mux/account-service-fake.ts";
 import { pressInto, registerSnapshotPc } from "./account/listed-pc.test-helpers.ts";
 import { createServer } from "./index.ts";
+import { withTestServer } from "./server-test-helpers.ts";
 import { AgentDetector, catalogLocator } from "./panes/agent-catalog-detect.ts";
 import * as appModule from "./index.ts";
 import * as herdrClient from "./herdr/client.ts";
-import type { AgentKind, AgentStatus, ApiError, HealthAuth, IntegrationsResponse, LanExposure, PortalStatus, SecuritySummary, PushKey, RemoteAccess, SessionSnapshot, TabMoved, TabMovedToWorkspace, PaneFindResponse, PaneReadResult, UsageReport, WorkspaceCreated, WorktreeListing, WorktreeOpened, WorktreeRemoved } from "../../packages/protocol/protocol.ts";
+import type { AgentKind, AgentStatus, ApiError, HealthAuth, IntegrationsResponse, LanExposure, SecuritySummary, PushKey, RemoteAccess, SessionSnapshot, TabMoved, TabMovedToWorkspace, PaneFindResponse, PaneReadResult, UsageReport, WorkspaceCreated, WorktreeListing, WorktreeOpened, WorktreeRemoved } from "../../packages/protocol/protocol.ts";
 import { SUPPORTED_AGENT_KINDS } from "../../packages/protocol/supported-agents.ts";
 import { HerdrUpdater } from "./services/updates/herdr-update.ts";
-import { PortalService } from "./services/access/portal.ts";
 import { noInstalledNotes, noUpdateNotes, readInstalledNotes, readUpdateNotes, unmanagedUpdateStatus, type HerdrUpdateStatus, type InstalledNotes, type UpdateNotes, type UpdateStatus } from "../../packages/protocol/update.ts";
 import { connectUpdater } from "./services/updates/update-api.ts";
 import { USAGE_PROVIDERS, UsageService } from "./services/usage/usage.ts";
-import { VoiceService } from "./services/voice.ts";
 import { Telemetry } from "./services/telemetry.ts";
 import { telemetryHarnesses, type TelemetryActive, type TelemetryEvent, type TelemetryStatus } from "../../packages/protocol/telemetry.ts";
 import { NOTICE_VERSION } from "../../packages/protocol/telemetry-notice.ts";
@@ -30,10 +29,7 @@ import { DEFAULT_SETTINGS } from "../web/src/lib/settings-model.ts";
 import { HerdrSocket } from "../web/src/lib/ws.ts";
 import { HerdrError, herdrRpc, paneRead, paneSplit, ping, sessionSnapshot, subscribeEvents, tabCreate, workspaceCreate, workspaceClose } from "./herdr/client.ts";
 import { startFakePushService, type FakePushService } from "./services/notify/push.fake.ts";
-import { descriptorPath, type BridgeDescriptor } from "./services/machines/bridge.ts";
-import { provenTunnel } from "./services/machines/bridge-proof.ts";
-import { tcpForward } from "./services/machines/machine-tunnel.fixture.ts";
-import type { SshConnection } from "./services/machines/ssh.ts";
+import { openAddressPcForward, type AddressPcForward } from "./services/machines/address-pc.ts";
 import { ownProcesses } from "../../scripts/own-processes.ts";
 import { handleMachineRequest } from "./routes/machine-api.ts";
 import type { MachineManager } from "./services/machines/machines.ts";
@@ -57,21 +53,21 @@ import { ClaudeSubagentStatus } from "./agents/claude/claude-subagent-status.ts"
 import { closeTestWorkspaces } from "../../scripts/test-herdr.ts";
 import { committedRepo } from "../../scripts/test-git.ts";
 
-/** forwards and adapters of the tunnels a test opened (tunnelTo), ended after it */
-const tunnels: (() => void)[] = [];
-afterEach(() => { for (const stop of tunnels.splice(0)) stop(); });
+/** the token of a device that drives `pc`, as another PC paired with it holds one */
+function drivingDevice(pc: ReturnType<typeof createServer>): string {
+  const { devices } = pc.context.services;
+  return devices.pair(devices.startPairing().code, "Ovis on another PC", "drive")!.token;
+}
 
-/** the app's tunnel to a bridge that registered itself here: through its protected channel, as MachineManager reaches it */
-async function tunnelTo(registered: BridgeDescriptor): Promise<{ endpoint: { url: string; token: string }; close(): void }> {
-  const stops: (() => void)[] = [];
-  const ssh = { whenClosed: (stop: () => void) => stops.push(stop), forward: async (remote: number) => {
-    const forward = tcpForward(remote);
-    stops.push(() => forward.stop());
-    return { port: forward.port, listening: () => true, close: async () => { forward.stop(); } };
-  } } as unknown as SshConnection;
-  const close = () => { for (const stop of stops.splice(0)) stop(); };
-  tunnels.push(close);
-  return { endpoint: await provenTunnel(ssh, registered), close };
+/** the forwards a test opened (forwardTo), ended after it */
+const forwards: AddressPcForward[] = [];
+afterEach(() => { for (const forward of forwards.splice(0)) forward.close(); });
+
+/** the app's forward to a PC added by its address, as MachineManager reaches it: it holds a device token of that PC alone */
+function forwardTo(pc: ReturnType<typeof createServer>): AddressPcForward {
+  const forward = openAddressPcForward(`http://127.0.0.1:${pc.port}`, drivingDevice(pc), () => {});
+  forwards.push(forward);
+  return forward;
 }
 
 /**
@@ -274,80 +270,6 @@ describe("Agy conversation API", () => {
   }, 20_000);
 });
 
-describe("Muse conversation API", () => {
-  it.skipIf(process.platform === "win32")("binds the session whose lock names the pane's Muse process, and follows a switch to another session", async () => {
-    const root = mkdtempSync(join(tmpdir(), "ovis-muse-contract-"));
-    // the session Muse 1.4.13 recorded, live: without the `session.end` that its /exit wrote
-    const recorded = readFileSync(join(import.meta.dir, "fixtures", "muse", "recorded-1.4.13.jsonl"), "utf8").split("\n");
-    const end = recorded.at(-2)!;
-    const live = `${recorded.slice(0, -2).join("\n")}\n`;
-    const sessions = join(root, "data", "sessions", "2026", "10", "25");
-    // each session's folder is named after it, as Muse names it
-    const first = join(sessions, "01a17441-bc95-7e23-b488-988dceb829cd");
-    const second = join(sessions, "01a17445-0000-7000-8000-000000000002");
-    mkdirSync(first, { recursive: true }); mkdirSync(second);
-    // a link, not a copy: macOS kills a copied system binary, and argv keeps the name it was run by
-    const executable = join(root, "muse");
-    symlinkSync(SLEEP, executable);
-    const created = await workspaceCreate({ cwd: root, label: "ovis-test-muse-api" });
-    let app: ReturnType<typeof createServer> | undefined;
-    try {
-      const paneId = created.root_pane.pane_id;
-      await herdrRpc("pane.send_text", { pane_id: paneId, text: `${executable} 600\n` });
-      let pid: number | undefined;
-      for (const deadline = Date.now() + 10_000;;) {
-        const pane = (await sessionSnapshot()).panes.find((candidate) => candidate.pane_id === paneId);
-        const info = await herdrRpc<{ process_info?: { foreground_processes?: { pid: number; argv?: string[] }[] } }>("pane.process_info", { pane_id: paneId });
-        pid = info.process_info?.foreground_processes?.find((process) => process.argv?.[0] === executable)?.pid;
-        if (pane?.agent === "muse" && pid !== undefined) break;
-        if (Date.now() > deadline) throw new Error(`fixture Muse process did not start: ${pane?.agent} ${JSON.stringify(info.process_info?.foreground_processes)}`);
-        await Bun.sleep(50);
-      }
-      app = createServer({ port: 0, hostname: "127.0.0.1", token: "", stateDir: join(root, "state"), museData: join(root, "data") });
-      const url = `http://127.0.0.1:${app.port}/api/pane/conversation?pane_id=${encodeURIComponent(paneId)}`;
-      // a session no lock ties to this process is never shown, whatever its folder or age
-      writeFileSync(join(first, "session.jsonl"), live);
-      writeFileSync(join(first, ".session.lock"), `pid=${pid! + 1}\nhost=${hostname()}\n`);
-      expect(await (await fetch(url)).json()).toEqual({ source: "scrollback", turns: [], unavailable: "not_found" });
-      writeFileSync(join(first, ".session.lock"), `pid=${pid}\nhost=${hostname()}\n`);
-      // the scan that found nothing stands for 2 s, as for a fresh Muse that has written no log yet
-      let response: Response, body;
-      for (const deadline = Date.now() + 5000;;) {
-        response = await fetch(url); body = await response.json();
-        if (body.source === "muse-transcript" || Date.now() > deadline) break;
-        await Bun.sleep(100);
-      }
-      expect(body.source).toBe("muse-transcript");
-      expect(body.turns.map((turn: { role: string }) => turn.role)).toEqual(["user", "assistant", "user", "assistant", "user", "assistant"]);
-      expect(body.metadata.model).toBe("muse-spark-1.2");
-      expect((await fetch(url, { headers: { "if-none-match": response.headers.get("etag")! } })).status).toBe(304);
-      const outputUrl = `http://127.0.0.1:${app.port}/api/pane/conversation/tool-output?${new URLSearchParams({ pane_id: paneId, ref: "call_01a1744243497078923c0e3306f4900d" })}`;
-      expect(await (await fetch(outputUrl)).text()).toBe("ls: missing-folder: No such file or directory\n");
-      appendFileSync(join(first, "session.jsonl"), `${end}\n`);
-      const prompt = recorded.find((line) => line.includes('"runtime.user_intent.accepted"'))!.replace("01a17441-bc95-7e23-b488-988dceb829cd", "01a17445-0000-7000-8000-000000000002");
-      writeFileSync(join(second, "session.jsonl"), `${prompt}\n`);
-      writeFileSync(join(second, ".session.lock"), `pid=${pid}\nhost=${hostname()}\n`);
-      const switched = await (await fetch(url)).json();
-      expect(switched.turns).toHaveLength(1);
-      expect(switched.history_id).not.toBe(body.history_id);
-      expect((await fetch(outputUrl)).status).toBe(404);
-      const log = join(second, "session.jsonl");
-      appendFileSync(log, `${prompt.replace('"runtime.user_intent.accepted"', '"runtime.user_intent.renamed"')}\n`);
-      expect(await (await fetch(url)).json()).toEqual({ source: "scrollback", turns: [], unavailable: "unreadable" });
-      writeFileSync(log, `${prompt}\n`);
-      expect((await (await fetch(url)).json()).source).toBe("muse-transcript");
-      // root reads a file whatever its mode
-      if (process.getuid?.() !== 0) {
-        chmodSync(log, 0);
-        expect(await (await fetch(url)).json()).toEqual({ source: "scrollback", turns: [], unavailable: "unreadable" });
-      }
-    } finally {
-      await app?.stop(); await workspaceClose(created.workspace.workspace_id);
-      forgetTranscriptState(); rmSync(root, { recursive: true, force: true });
-    }
-  }, 20_000);
-});
-
 describe("single-pane context lookup", () => {
   for (const route of ["commands", "files"] as const) {
     it(`rejects an unknown pane on /api/pane/${route} with the shared error envelope`, async () => {
@@ -393,36 +315,6 @@ describe("/api/pane/model", () => {
     expect(await code(await post({ model: "opus" }))).toEqual([400, "missing_pane_id"]);
     expect(await code(await post({ pane_id: "w9999:p9999", model: "opus", effort: "high" }))).toEqual([400, "invalid_model_change"]);
     expect(await code(await fetch(`${base()}/api/pane/model?pane_id=w9999:p9999`, { method: "PUT" }))).toEqual([400, "method_not_allowed"]);
-  });
-});
-
-describe("Devin conversation API", () => {
-  it("keeps the terminal fallback rather than guessing a shell pane's session", async () => {
-    const state = mkdtempSync(join(tmpdir(), "ovis-devin-contract-"));
-    const created = await workspaceCreate({ cwd: state, label: "ovis-test-devin-identity" });
-    const dbPath = join(state, "sessions.db");
-    let bridge: ReturnType<typeof createServer> | undefined;
-    try {
-      const paneId = created.root_pane.pane_id;
-      const snapshot = await sessionSnapshot();
-      const pane = snapshot.panes.find((entry) => entry.pane_id === paneId)!;
-      const cwd = pane.foreground_cwd || pane.cwd;
-      if (!cwd) throw new Error("test pane has no working directory");
-      const db = new Database(dbPath);
-      try {
-        db.exec("CREATE TABLE sessions(id TEXT, working_directory TEXT, main_chain_id INTEGER, hidden INTEGER, model TEXT)");
-        db.query("INSERT INTO sessions VALUES ('synthetic', ?, NULL, 0, NULL)").run(cwd);
-      } finally { db.close(); }
-      await herdrRpc("pane.report_agent", { pane_id: paneId, source: "manual", agent: "devin", state: "idle" });
-      bridge = createServer({ port: 0, stateDir: state, devinDbPath: dbPath });
-      const response = await fetch(`http://localhost:${bridge.port}/api/pane/conversation?pane_id=${encodeURIComponent(paneId)}`);
-      expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ source: "scrollback", turns: [] });
-    } finally {
-      await bridge?.stop();
-      await workspaceClose(created.workspace.workspace_id);
-      rmSync(state, { recursive: true, force: true });
-    }
   });
 });
 
@@ -736,11 +628,10 @@ describe("system API", () => {
   const report: SystemReport = { sampled_at: 1, platform: "linux", uptime_s: 5, cpu_count: 2, cpu_percent: 10, memory: null, load: null, disks: [] };
   const sampler = { read: async () => report };
 
-  it("answers GET without caching, keeps it behind the token gate, and takes the bridge token too", async () => {
+  it("answers GET without caching and keeps it behind the token gate", async () => {
     const dir = mkdtempSync(join(tmpdir(), "herdr-system-contract-"));
     const open = createServer({ port: 0, stateDir: dir, system: sampler });
-    const bridge = "b".repeat(64);
-    const gated = createServer({ port: 0, stateDir: dir, system: sampler, token: "system-test-token", bridgeToken: bridge });
+    const gated = createServer({ port: 0, stateDir: dir, system: sampler, token: "system-test-token" });
     const machineServer = createServer({ port: 0, stateDir: dir, system: null });
     try {
       const answered = await fetch(`http://localhost:${open.port}/api/system`);
@@ -750,9 +641,6 @@ describe("system API", () => {
       expect((await fetch(`http://localhost:${gated.port}/api/system`)).status).toBe(401);
       const withToken = await fetch(`http://localhost:${gated.port}/api/system`, { headers: { authorization: "Bearer system-test-token" } });
       expect(withToken.status).toBe(200);
-      // another PC's app reads it through its bridge token, by GET only
-      expect((await fetch(`http://localhost:${gated.port}/api/system`, { headers: { authorization: `Bearer ${bridge}` } })).status).toBe(200);
-      expect((await fetch(`http://localhost:${gated.port}/api/system`, { method: "POST", headers: { authorization: `Bearer ${bridge}` } })).status).toBe(401);
       expect((await fetch(`http://localhost:${open.port}/api/system`, { method: "POST", headers: { origin: `http://localhost:${open.port}` } })).status).toBe(405);
       expect((await fetch(`http://localhost:${machineServer.port}/api/system`)).status).toBe(404);
     } finally { await open.stop(); await gated.stop(); await machineServer.stop(); rmSync(dir, { recursive: true, force: true }); }
@@ -760,66 +648,16 @@ describe("system API", () => {
 });
 
 describe("relay usage API", () => {
-  it("stays behind the token gate, and of the relay's routes takes the bridge token for this read alone", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ovis-relay-usage-contract-"));
-    const bridge = "b".repeat(64);
-    const gated = createServer({ port: 0, stateDir: dir, token: "relay-usage-test-token", bridgeToken: bridge });
-    const relay = `http://localhost:${gated.port}/api/relay`;
-    const asBridge = { authorization: `Bearer ${bridge}` };
-    try {
-      expect((await fetch(`${relay}/usage`)).status).toBe(401);
-      // another PC's app reads it through its bridge token, by GET only
-      const answered = await fetch(`${relay}/usage`, { headers: asBridge });
+  it("stays behind the token gate and counts what the relay carried", async () => {
+    const token = "relay-usage-test-token";
+    await withTestServer({ prefix: "ovis-relay-usage-contract-", token }, async (gated) => {
+      const usage = `http://localhost:${gated.port}/api/relay/usage`;
+      expect((await fetch(usage)).status).toBe(401);
+      const answered = await fetch(usage, { headers: { authorization: `Bearer ${token}` } });
       expect([answered.status, answered.headers.get("cache-control")]).toEqual([200, "no-store"]);
       const none = { sent: 0, received: 0 };
       expect(await answered.json()).toEqual({ session: { seconds: expect.any(Number) as unknown as number, ...none }, today: none, last_7_days: none });
-      expect((await fetch(`${relay}/usage`, { method: "POST", headers: asBridge })).status).toBe(401);
-      expect((await fetch(relay, { headers: asBridge })).status).toBe(401);
-    } finally { await gated.stop(); rmSync(dir, { recursive: true, force: true }); }
-  });
-});
-
-describe("voice API", () => {
-  it("keeps the key on the server, refuses cross-site writes and streams a transcript", async () => {
-    const voiceState = mkdtempSync(join(tmpdir(), "herdr-voice-contract-"));
-    const key = "sk-contract-0123456789";
-    const provider = Bun.serve({
-      port: 0, hostname: "127.0.0.1",
-      async fetch(request) {
-        if (new URL(request.url).pathname !== "/v1/audio/transcriptions") return new Response("not found", { status: 404 });
-        expect(request.headers.get("authorization")).toBe(`Bearer ${key}`);
-        await request.formData();
-        return new Response(`data: ${JSON.stringify({ type: "transcript.text.done", text: "git status" })}\n\n`, { headers: { "content-type": "text/event-stream" } });
-      },
     });
-    const voice = new VoiceService({ stateDir: voiceState, env: { OVIS_OPENAI_BASE_URL: `http://127.0.0.1:${provider.port}/v1` }, fetch });
-    const open = createServer({ port: 0, stateDir: voiceState, voice });
-    const gated = createServer({ port: 0, stateDir: voiceState, voice, token: "test-voice-token" });
-    const at = (path: string) => `http://localhost:${open.port}${path}`;
-    try {
-      expect((await fetch(`http://localhost:${gated.port}/api/voice`)).status).toBe(401);
-      expect(await (await fetch(at("/api/voice"))).json()).toMatchObject({ configured: false, source: null });
-
-      const crossSite = await fetch(at("/api/voice/config"), { method: "PUT", headers: { "content-type": "application/json", "sec-fetch-site": "cross-site" }, body: JSON.stringify({ api_key: key }) });
-      expect(crossSite.status).toBe(403);
-      const saved = await fetch(at("/api/voice/config"), { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ api_key: key }) });
-      expect(saved.status).toBe(200);
-      const status = await (await fetch(at("/api/voice"))).text();
-      expect(JSON.parse(status)).toMatchObject({ configured: true, source: "file" });
-      expect(status).not.toContain(key);
-      expect(statSync(join(voiceState, "voice.json")).mode & 0o777).toBe(0o600);
-
-      const form = new FormData();
-      form.append("audio", new Blob([new Uint8Array([1, 2, 3])], { type: "audio/webm" }), "voice.webm");
-      form.append("mode", "chat");
-      form.append("polish", "0");
-      const transcribed = await fetch(at("/api/voice/transcribe"), { method: "POST", body: form });
-      expect(transcribed.headers.get("content-type")).toContain("application/x-ndjson");
-      expect((await transcribed.text()).trim().split("\n").map((line) => JSON.parse(line))).toEqual([{ type: "done", text: "git status" }]);
-    } finally {
-      await open.stop(); await gated.stop(); await provider.stop(true);
-      rmSync(voiceState, { recursive: true, force: true });
-    }
   });
 });
 
@@ -841,9 +679,7 @@ describe("update API", () => {
     const cut: UpdateNotes = { revision: "b".repeat(40), releases: [{ version: "9.9.9", date: "2026-10-07", notes: "### Added\n- A thing.\n\n…" }], omitted: 0, truncated: true };
     let deliver!: (message: unknown) => void;
     const updates = connectUpdater({ send() {}, onMessage(listener) { deliver = listener; } });
-    const managedState = mkdtempSync(join(tmpdir(), "herdr-update-notes-"));
-    const managed = createServer({ port: 0, stateDir: managedState, updates });
-    try {
+    await withTestServer({ prefix: "herdr-update-notes-", updates }, async (managed) => {
       deliver({ type: "update-status", status: { ...unmanagedUpdateStatus(), managed: true, available: true }, notes, installed: noInstalledNotes() });
       const fetched = await (await fetch(`http://localhost:${managed.port}/api/updates/notes`)).json();
       expect(fetched).toEqual(notes);
@@ -853,24 +689,24 @@ describe("update API", () => {
       const fetchedCut = await (await fetch(`http://localhost:${managed.port}/api/updates/notes`)).json();
       expect(fetchedCut).toEqual(cut);
       expect(readUpdateNotes(fetchedCut)).toEqual(cut);
-    } finally { await managed.stop(); rmSync(managedState, { recursive: true, force: true }); }
+    });
   });
 
   it("tells the served build's commit once it differs from the running revision", async () => {
     const running = "a".repeat(40), moved = "d".repeat(40);
     let head: string | null = running;
-    const managedState = mkdtempSync(join(tmpdir(), "herdr-update-checkout-"));
-    const managed = createServer({ port: 0, stateDir: managedState,
+    await withTestServer({
+      prefix: "herdr-update-checkout-",
       updates: { status: () => ({ ...unmanagedUpdateStatus(), managed: true, current_revision: running }), notes: () => ({ revision: null, releases: [], omitted: 0 }),
-        installed: noInstalledNotes, request() {}, servedRevision: async () => head } });
-    const read = async () => (await (await fetch(`http://localhost:${managed.port}/api/updates`)).json()) as { served_revision?: string | null };
-    try {
+        installed: noInstalledNotes, request() {}, servedRevision: async () => head },
+    }, async (managed) => {
+      const read = async () => (await (await fetch(`http://localhost:${managed.port}/api/updates`)).json()) as { served_revision?: string | null };
       expect((await read()).served_revision).toBeNull();
       head = moved;
       expect((await read()).served_revision).toBe(moved);
       head = null;
       expect((await read()).served_revision).toBeNull();
-    } finally { await managed.stop(); rmSync(managedState, { recursive: true, force: true }); }
+    });
     expect((await (await fetch(`${base()}/api/updates`)).json() as { served_revision?: string | null }).served_revision).toBeUndefined();
   });
 
@@ -886,9 +722,7 @@ describe("update API", () => {
     const installedCut: InstalledNotes = { ...installed, releases: [{ version: "9.9.9", date: "2026-10-07", notes: "### Added\n- A thing.\n\n…" }], truncated: true };
     let deliver!: (message: unknown) => void;
     const updates = connectUpdater({ send() {}, onMessage(listener) { deliver = listener; } });
-    const managedState = mkdtempSync(join(tmpdir(), "herdr-update-installed-"));
-    const managed = createServer({ port: 0, stateDir: managedState, updates });
-    try {
+    await withTestServer({ prefix: "herdr-update-installed-", updates }, async (managed) => {
       deliver({ type: "update-status", status: { ...unmanagedUpdateStatus(), managed: true }, notes: noUpdateNotes(), installed });
       const fetched = await (await fetch(`http://localhost:${managed.port}/api/updates/installed`)).json();
       expect(fetched).toEqual(installed);
@@ -898,7 +732,7 @@ describe("update API", () => {
       const fetchedCut = await (await fetch(`http://localhost:${managed.port}/api/updates/installed`)).json();
       expect(fetchedCut).toEqual(installedCut);
       expect(readInstalledNotes(fetchedCut)).toEqual(installedCut);
-    } finally { await managed.stop(); rmSync(managedState, { recursive: true, force: true }); }
+    });
   });
 
   it("refuses cross-site/form update requests and unmanaged installs", async () => {
@@ -917,14 +751,14 @@ describe("update API", () => {
     let status: UpdateStatus = { ...unmanagedUpdateStatus(), managed: true, blocked_reason: null, available: true, latest_revision: offered,
       latest_version: "9.9.9", current_revision: "c".repeat(40), revision_bound_install: true };
     const requests: unknown[] = [];
-    const managedState = mkdtempSync(join(tmpdir(), "herdr-update-bound-"));
-    const managed = createServer({ port: 0, stateDir: managedState,
-      updates: { status: () => status, notes: noUpdateNotes, installed: noInstalledNotes, request: (request) => { requests.push(request); } } });
-    const origin = `http://localhost:${managed.port}`;
-    const install = (body: string | undefined, headers: Record<string, string> = { "x-herdr-update": "1", "content-type": "application/json" }) =>
-      fetch(`${origin}/api/updates/install`, { method: "POST", headers, ...(body === undefined ? {} : { body }) });
-    const code = async (response: Response) => ((await response.json()) as ApiError).error.code;
-    try {
+    await withTestServer({
+      prefix: "herdr-update-bound-",
+      updates: { status: () => status, notes: noUpdateNotes, installed: noInstalledNotes, request: (request) => { requests.push(request); } },
+    }, async (managed) => {
+      const origin = `http://localhost:${managed.port}`;
+      const install = (body: string | undefined, headers: Record<string, string> = { "x-herdr-update": "1", "content-type": "application/json" }) =>
+        fetch(`${origin}/api/updates/install`, { method: "POST", headers, ...(body === undefined ? {} : { body }) });
+      const code = async (response: Response) => ((await response.json()) as ApiError).error.code;
       for (const body of [undefined, "{}", "not json", JSON.stringify({ expected_revision: "abc" }), JSON.stringify({ expected_revision: offered, pad: "x".repeat(1100) })]) {
         const response = await install(body);
         expect(response.status).toBe(400);
@@ -955,77 +789,52 @@ describe("update API", () => {
       expect(await code(older)).toBe("update_restart_required");
       expect((await fetch(`${origin}/api/updates/check`, { method: "POST", headers: { "x-herdr-update": "1" } })).status).toBe(202);
       expect(requests).toEqual([{ command: "install", expected_revision: offered, install_id }, { command: "check" }]);
-    } finally { await managed.stop(); rmSync(managedState, { recursive: true, force: true }); }
+    });
   });
 
-  it("keeps status and update actions behind the token gate", async () => {
-    const protectedState = mkdtempSync(join(tmpdir(), "herdr-update-auth-"));
-    const protectedServer = createServer({ port: 0, stateDir: protectedState, token: "test-update-token" });
-    try {
-      for (const path of ["/api/updates", "/api/updates/notes", "/api/updates/installed", "/api/updates/check", "/api/updates/install", "/api/updates/cancel"]) {
-        const response = await fetch(`http://localhost:${protectedServer.port}${path}`, {
-          method: path === "/api/updates/check" || path === "/api/updates/install" || path === "/api/updates/cancel" ? "POST" : "GET", headers: { "x-herdr-update": "1" },
-        });
-        expect(response.status).toBe(401);
-      }
-      for (const method of ["GET", "POST"]) {
-        const response = await fetch(`http://localhost:${protectedServer.port}/api/herdr/update`, { method, headers: { "x-herdr-update": "1" } });
-        expect(response.status).toBe(401);
-      }
-    } finally { await protectedServer.stop(); rmSync(protectedState, { recursive: true, force: true }); }
-  });
+  it("keeps status and update actions behind the token gate", () => withTestServer({ prefix: "herdr-update-auth-", token: "test-update-token" }, async (protectedServer) => {
+    for (const path of ["/api/updates", "/api/updates/notes", "/api/updates/installed", "/api/updates/check", "/api/updates/install", "/api/updates/cancel"]) {
+      const response = await fetch(`http://localhost:${protectedServer.port}${path}`, {
+        method: path === "/api/updates/check" || path === "/api/updates/install" || path === "/api/updates/cancel" ? "POST" : "GET", headers: { "x-herdr-update": "1" },
+      });
+      expect(response.status).toBe(401);
+    }
+    for (const method of ["GET", "POST"]) {
+      const response = await fetch(`http://localhost:${protectedServer.port}/api/herdr/update`, { method, headers: { "x-herdr-update": "1" } });
+      expect(response.status).toBe(401);
+    }
+  }));
 
-  it("lets the connection server's bridge token read the update status and install the offer, and nothing else of it", async () => {
+  it("lets another PC's device that drives this one read the update status, install the offer and stop that install", async () => {
     const offered = "a".repeat(40);
-    const bridge = "b".repeat(64);
     const requests: unknown[] = [];
     const status: UpdateStatus = { ...unmanagedUpdateStatus(), managed: true, blocked_reason: null, available: true, latest_revision: offered, latest_version: "9.9.9", revision_bound_install: true };
-    const ownState = mkdtempSync(join(tmpdir(), "herdr-update-bridge-"));
-    const own = createServer({ port: 0, stateDir: ownState, token: "own-token", bridgeToken: bridge,
-      updates: { status: () => status, notes: noUpdateNotes, installed: noInstalledNotes, request: (request) => { requests.push(request); } } });
-    const call = (path: string, authorization: string, body?: string) => fetch(`http://127.0.0.1:${own.port}${path}`, {
-      method: body === undefined && path !== "/api/updates/check" ? "GET" : "POST", ...(body === undefined ? {} : { body }),
-      headers: { authorization, "x-herdr-update": "1", "content-type": "application/json" },
-    });
-    try {
-      expect(await (await call("/api/updates", `Bearer ${bridge}`)).json()).toMatchObject({ managed: true, available: true, latest_revision: offered });
-      // where it answers comes with the status, to the bridge token only: /api/access stays its own token's (#2191)
-      const told = await (await call("/api/updates", `Bearer ${bridge}`)).json() as UpdateStatus;
-      expect(told.port).toBe(own.port);
-      expect(told.serving_url === null || typeof told.serving_url === "string").toBe(true);
-      expect((await call("/api/access", `Bearer ${bridge}`)).status).toBe(401);
-      const owner = await (await call("/api/updates", "Bearer own-token")).json() as UpdateStatus;
-      expect(owner).toMatchObject({ managed: true, latest_revision: offered });
-      expect("port" in owner || "serving_url" in owner).toBe(false);
-      expect((await call("/api/updates/install", `Bearer ${bridge}`, "{}")).status).toBe(400);
+    await withTestServer({
+      prefix: "herdr-update-device-", token: "own-token",
+      updates: { status: () => status, notes: noUpdateNotes, installed: noInstalledNotes, request: (request) => { requests.push(request); } },
+    }, async (own) => {
+      const device = `Device ${drivingDevice(own)}`;
+      const call = (path: string, authorization: string, body?: string) => fetch(`http://127.0.0.1:${own.port}${path}`, {
+        method: body === undefined ? "GET" : "POST", ...(body === undefined ? {} : { body }),
+        headers: { authorization, "x-herdr-update": "1", "content-type": "application/json" },
+      });
+      for (const authorization of [device, "Bearer own-token"]) {
+        expect(await (await call("/api/updates", authorization)).json()).toMatchObject({ managed: true, available: true, latest_revision: offered });
+      }
+      expect((await call("/api/updates/install", device, "{}")).status).toBe(400);
       expect(requests).toEqual([]);
-      const granted = await call("/api/updates/install", `Bearer ${bridge}`, JSON.stringify({ expected_revision: offered }));
+      const granted = await call("/api/updates/install", device, JSON.stringify({ expected_revision: offered }));
       expect(granted.status).toBe(202);
       const { install_id } = await granted.json() as { install_id: string };
       expect(requests).toEqual([{ command: "install", expected_revision: offered, install_id }]);
       status.phase = "building";
-      expect((await call("/api/updates/cancel", `Bearer ${bridge}`, JSON.stringify({ install_id }))).status).toBe(409);
+      expect((await call("/api/updates/cancel", device, JSON.stringify({ install_id }))).status).toBe(409);
       status.install_cancellable = true;
-      expect((await call("/api/updates/cancel", `Bearer ${bridge}`, "{}")).status).toBe(400);
-      expect((await call("/api/updates/cancel", `Bearer ${bridge}`, JSON.stringify({ install_id }))).status).toBe(202);
+      expect((await call("/api/updates/cancel", device, "{}")).status).toBe(400);
+      expect((await call("/api/updates/cancel", device, JSON.stringify({ install_id }))).status).toBe(202);
       expect(requests.at(-1)).toEqual({ command: "cancel", install_id });
-      status.phase = "idle";
-      requests.splice(1);
-      // a wrong bridge token is refused like any other, and the token opens no other update route
-      expect((await call("/api/updates", `Bearer ${"c".repeat(64)}`)).status).toBe(401);
-      for (const path of ["/api/updates/notes", "/api/updates/installed", "/api/updates/check", "/api/herdr/update"]) expect((await call(path, `Bearer ${bridge}`)).status).toBe(401);
-      // only the read and the install it grants, each by its own method and with no query (#2054)
-      const send = (method: string, path: string, body?: string) => fetch(`http://127.0.0.1:${own.port}${path}`, {
-        method, ...(body === undefined ? {} : { body }), headers: { authorization: `Bearer ${bridge}`, "x-herdr-update": "1", "content-type": "application/json" },
-      });
-      const install = JSON.stringify({ expected_revision: offered });
-      for (const [method, path, body] of [["GET", "/api/updates?anything=1"], ["HEAD", "/api/updates"], ["POST", "/api/updates", install], ["DELETE", "/api/updates"],
-        ["GET", "/api/updates/install"], ["PUT", "/api/updates/install", install], ["POST", "/api/updates/install?anything=1", install],
-        ["GET", "/api/updates/cancel"], ["POST", "/api/updates/cancel?anything=1", ""]] as const) {
-        expect({ method, path, status: (await send(method, path, body)).status }).toEqual({ method, path, status: 401 });
-      }
-      expect(requests).toHaveLength(1);
-    } finally { await own.stop(); rmSync(ownState, { recursive: true, force: true }); }
+      expect((await call("/api/updates", "Device not-a-device-of-this-pc")).status).toBe(401);
+    });
   });
 
   it("offers no herdr update on a server started without the updater", async () => {
@@ -1215,13 +1024,9 @@ describe("phone access", () => {
     }
   });
 
-  it("stays behind the token gate", async () => {
-    const protectedState = mkdtempSync(join(tmpdir(), "herdr-access-auth-"));
-    const protectedServer = createServer({ port: 0, stateDir: protectedState, token: "test-access-token" });
-    try {
-      expect((await fetch(`http://localhost:${protectedServer.port}/api/access`)).status).toBe(401);
-    } finally { await protectedServer.stop(); rmSync(protectedState, { recursive: true, force: true }); }
-  });
+  it("stays behind the token gate", () => withTestServer({ prefix: "herdr-access-auth-", token: "test-access-token" }, async (protectedServer) => {
+    expect((await fetch(`http://localhost:${protectedServer.port}/api/access`)).status).toBe(401);
+  }));
 });
 
 describe("herdr's selection preference", () => {
@@ -1316,99 +1121,14 @@ describe("this PC's Ghostty config", () => {
   });
 });
 
-describe("Portal API", () => {
-  it("does not serve requests until startup cleanup completes", async () => {
-    const state = mkdtempSync(join(tmpdir(), "herdr-portal-startup-gate-"));
-    let releaseCleanup!: () => void;
-    const cleanup = new Promise<void>((resolve) => { releaseCleanup = resolve; });
-    class DeferredPortal extends PortalService {
-      override resume(): Promise<void> { return cleanup; }
-    }
-    const server = createServer({ port: 0, stateDir: state, token: "", portal: new DeferredPortal({ stateDir: state }) });
-    try {
-      let resolved = false;
-      const request = fetch(`http://127.0.0.1:${server.port}/api/health?scope=bridge`).then((response) => {
-        resolved = true;
-        return response;
-      });
-      const deadline = Date.now() + 50;
-      while (!resolved && Date.now() < deadline) await Bun.sleep(5);
-      expect(resolved).toBe(false);
-      releaseCleanup();
-      const response = await request;
-      expect(response.status).toBe(200);
-      expect(await response.json()).toMatchObject({ ok: true, bridge_protocol: expect.any(Number) });
-    } finally {
-      releaseCleanup();
-      await server.stop();
-      rmSync(state, { recursive: true, force: true });
-    }
-  });
-
-  it("fails closed when startup cleanup rejects", async () => {
-    const state = mkdtempSync(join(tmpdir(), "herdr-portal-startup-failure-"));
-    class FailedPortal extends PortalService {
-      override resume(): Promise<void> { return Promise.reject(new Error("Portal cleanup failed")); }
-    }
-    const server = createServer({ port: 0, stateDir: state, token: "", portal: new FailedPortal({ stateDir: state }) });
-    try {
-      const response = await fetch(`http://127.0.0.1:${server.port}/api/health?scope=bridge`);
-      expect(response.status).toBe(500);
-      expect(await response.json()).toMatchObject({ error: { code: "internal_error" } });
-    } finally {
-      await server.stop();
-      rmSync(state, { recursive: true, force: true });
-    }
-  });
-
-  it("opens a public address only behind the token, and closes it again", async () => {
-    const state = mkdtempSync(join(tmpdir(), "herdr-portal-api-"));
-    const standIn = join(state, "stand-in-portal");
-    writeFileSync(standIn, [
-      "#!/bin/sh",
-      'case "$1" in',
-      "  version) echo v2.6.1 ;;",
-      "  expose) [ \"$2\" = --help ] && exit 0; trap 'exit 0' TERM; echo 'INF service ready at https://herdr-test-0123.relay.example:443'; while :; do sleep 0.05; done ;;",
-      "  *) exit 2 ;;",
-      "esac",
-      "",
-    ].join("\n"));
-    chmodSync(standIn, 0o755);
-    const relay = (async () => Response.json({ data: { release_version: "v2.6.1" } })) as unknown as typeof fetch;
-    const server = createServer({ port: 0, stateDir: state, token: "test-portal-token", portal: new PortalService({ stateDir: state, bin: standIn, fetch: relay }) });
-    const url = `http://127.0.0.1:${server.port}/api/portal`;
-    const signedIn = { authorization: "Bearer test-portal-token" };
-    const post = (action: string, headers: Record<string, string>) => fetch(`${url}/${action}`, { method: "POST", headers: { ...headers, "x-herdr-update": "1", "content-type": "application/json" }, body: JSON.stringify({ relay: "relay.example" }) });
-    const status = async (headers: Record<string, string> = signedIn) => await (await fetch(url, { headers })).json() as PortalStatus;
-    try {
-      expect((await fetch(url)).status).toBe(401);
-      expect(await status()).toMatchObject({ supported: true, usable: true, blocked: null, phase: "idle" });
-      expect((await post("start", {})).status).toBe(401);
-      expect((await post("invite", {})).status).toBe(401);
-      expect((await post("start", signedIn)).status).toBe(202);
-      const deadline = Date.now() + 10_000;
-      let running = await status();
-      while (running.phase === "starting") {
-        if (Date.now() >= deadline) throw new Error("Timed out: Portal was ready");
-        await Bun.sleep(20);
-        running = await status();
-      }
-      expect(running).toMatchObject({ phase: "running", url: "https://herdr-test-0123.relay.example", relay: "https://relay.example" });
-      expect((await post("stop", signedIn)).status).toBe(202);
-      expect((await status()).url).toBeNull();
-    } finally { await server.stop(); rmSync(state, { recursive: true, force: true }); }
-  });
-});
-
 describe("mutation body validation", () => {
-  it("keeps background launches opt-in and refuses caller-supplied programs, cwd and permissions outside the catalog", async () => {
-    const task: BackgroundTaskStart = {
+  it("refuses caller-supplied programs, folders and permissions on native launches", async () => {
+    const task = {
       from: "caller", agent: "agy", key: crypto.randomUUID(), prompt: "Review",
-      backend: "fap", surface: "default", permission: "read-only",
     };
     for (const patch of [{ backend: "native" }, { surface: "" }, { cwd: "/other" }, { args: ["--mode", "auto"] },
-      { permission: undefined }, { permission: "inherit" }, { agent: "other/agy" }, { model: "-x" }, { parentId: "focus" }]) {
-      const response = await fetch(base() + "/api/native-tasks/background", {
+      { permission: "inherit" }, { agent: "other/agy" }, { agent: "letta" }, { agent: "prime-agent" }, { model: "-x" }, { parentId: "focus" }]) {
+      const response = await fetch(base() + "/api/native-tasks/start", {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...task, ...patch }),
       });
       expect(response.status).toBe(400);
@@ -1420,44 +1140,12 @@ describe("mutation body validation", () => {
     const task: TaskAssignRequest = {
       from: "caller", to: "worker", agent: "agy", key: crypto.randomUUID(), prompt: "Review", target: "selection",
     };
-    for (const body of [{ ...task, target: null }, { ...task, to: task.from }, { ...task, args: ["--mode", "auto"] }]) {
+    for (const body of [{ ...task, target: null }, { ...task, to: task.from }, { ...task, borrow: "full-access" }, { ...task, args: ["--mode", "auto"] }]) {
       const response = await fetch(base() + "/api/native-tasks/assign", {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
       });
       expect(response.status).toBe(400);
       expect((await response.json() as ApiError).error.code).toBe("invalid_task");
-    }
-  });
-
-  it("rejects non-object JSON without touching herdr or losing the error envelope", async () => {
-    for (const path of [
-      "/api/workspace/create", "/api/tab/create", "/api/tab/rename", "/api/tab/close", "/api/tab/move", "/api/tab/move-to-workspace", "/api/workspace/rename", "/api/workspace/move", "/api/workspace/close",
-      "/api/pane/rename", "/api/pane/input", "/api/pane/keys", "/api/pane/close", "/api/pane/image",
-      "/api/pane/scroll", "/api/agent/rename",
-    ]) {
-      for (const body of [null, [], "text", 42, true]) {
-        const response = await fetch(`${base()}${path}`, {
-          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
-        });
-        expect(response.status).toBe(400);
-        expect(((await response.json()) as ApiError).error.code).toBe("invalid_body");
-      }
-    }
-  });
-
-  it("rejects invalid pane identifiers and key/image fields before RPCs", async () => {
-    for (const [path, body, code] of [
-      ["/api/pane/input", { pane_id: true, text: "echo bad" }, "missing_pane_id"],
-      ["/api/pane/close", { pane_id: 5 }, "missing_pane_id"],
-      ["/api/pane/keys", { pane_id: "unknown", keys: [null] }, "missing_keys"],
-      ["/api/pane/image", { pane_id: "unknown", content_type: "image/png", data_base64: {} }, "invalid_image"],
-      ["/api/workspace/create", { agent: { kind: "claude", args: "--help" } }, "invalid_agent"],
-    ] as const) {
-      const response = await fetch(`${base()}${path}`, {
-        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
-      });
-      expect(response.status).toBe(400);
-      expect(((await response.json()) as ApiError).error.code).toBe(code);
     }
   });
 });
@@ -1530,27 +1218,15 @@ describe("pane input serialization and HerdrError status codes", () => {
     }
   });
 
-  it("maps HerdrError codes from HTTP pane routes to accurate HTTP statuses", async () => {
+  it("answers a missing pane, and a write herdr refuses, with the status of its HerdrError", async () => {
     const missing = await post("/api/pane/input", { pane_id: "no-such-pane-3947", text: "hi" });
     expect(missing.status).toBe(404);
     expect(((await missing.json()) as ApiError).error.code).toBe("pane_not_found");
 
-    for (const [code, expectedStatus] of [
-      ["invalid_params", 400],
-      ["agent_blocked", 409],
-      ["cancelled", 409],
-      ["closed", 502],
-      ["socket_error", 502],
-      ["server_unavailable", 503],
-    ] as const) {
-      const spy = spyOn(herdrClient, "paneSendKeys").mockRejectedValueOnce(new HerdrError(code, `fixture ${code}`));
-      try {
-        const res = await post("/api/pane/keys", { pane_id: "w1:p1", keys: ["Enter"] });
-        expect([code, res.status, ((await res.json()) as ApiError).error.code]).toEqual([code, expectedStatus, code]);
-      } finally {
-        spy.mockRestore();
-      }
-    }
+    // herdr/worded-errors.fixture.ts lists every code's status, and pane-routes.test.ts sends them all
+    using _refused = spyOn(herdrClient, "paneSendKeys").mockRejectedValueOnce(new HerdrError("cancelled", "fixture cancelled"));
+    const cancelled = await post("/api/pane/keys", { pane_id: "w1:p1", keys: ["Enter"] });
+    expect([cancelled.status, ((await cancelled.json()) as ApiError).error.code]).toEqual([409, "cancelled"]);
   });
 });
 
@@ -1775,20 +1451,18 @@ describe("agent rename", () => {
     } finally { await workspaceClose(id); }
   });
 
-  it("forwards a remote rename with the registered bridge token, not the browser's", async () => {
+  it("forwards a remote rename with the device token that PC gave, not the browser's", async () => {
     const owned = await workspaceCreate({ cwd: tmpdir(), label: "ovis-test-agent-rename-bridge" });
     const paneId = owned.root_pane.pane_id;
     const state = mkdtempSync(join(tmpdir(), "ovis-agent-rename-bridge-"));
-    // the other PC's bridge asks its browsers for a token of its own; the proxy holds only the bridge token it registered
-    const bridge = createServer({ port: 0, hostname: "127.0.0.1", token: "test-browser-token", machines: false, registerBridge: true, stateDir: state, tailscaleOwner: null });
-    const registered = JSON.parse(readFileSync(descriptorPath(), "utf8")) as BridgeDescriptor;
-    const tunnel = await tunnelTo(registered);
-    const endpoint = tunnel.endpoint.url;
-    const manager = { endpoint: (id: string) => id === "rename-remote" ? tunnel.endpoint : null, trackTerminal: () => () => {} } as unknown as MachineManager;
+    // the other PC asks its browsers for a token of its own; the proxy holds only the token of a device paired there
+    const bridge = createServer({ port: 0, hostname: "127.0.0.1", token: "test-browser-token", machines: false, stateDir: state, tailscaleOwner: null });
+    const forward = forwardTo(bridge);
+    const endpoint = forward.endpoint.url;
+    const manager = { endpoint: (id: string) => id === "rename-remote" ? forward.endpoint : null, trackTerminal: () => () => {} } as unknown as MachineManager;
     try {
-      expect(registered.token).not.toBe("test-browser-token");
       await herdrRpc("pane.report_agent", { pane_id: paneId, source: "ovis-test", agent: "claude", state: "idle" });
-      // the browser token is deliberately absent: the proxy must authenticate with the bridge token
+      // the browser token is deliberately absent: the proxy must authenticate with the forward's own token
       expect((await fetch(`${endpoint}/api/agent/rename`, { method: "POST", body: "{}" })).status).toBe(401);
       const res = await handleMachineRequest(new Request("http://127.0.0.1/api/machines/rename-remote/agent/rename", {
         method: "POST", headers: { "content-type": "application/json", "x-herdr-machine": "1" },
@@ -1798,27 +1472,26 @@ describe("agent rename", () => {
       expect(await res.json()).toEqual({ ok: true });
       expect(await nameOf(paneId)).toBe("webui-rename-b");
     } finally {
-      tunnel.close();
+      forward.close();
       await bridge.stop();
       await workspaceClose(owned.workspace.workspace_id);
       rmSync(state, { recursive: true, force: true });
     }
   });
 
-  it("answers the new-tab dialog's agent commands to another PC's registered bridge token", async () => {
+  it("answers the new-tab dialog's agent commands to another PC's device", async () => {
     const state = mkdtempSync(join(tmpdir(), "ovis-agent-commands-bridge-"));
-    const bridge = createServer({ port: 0, hostname: "127.0.0.1", token: "test-browser-token", machines: false, registerBridge: true, stateDir: state, tailscaleOwner: null });
-    const registered = JSON.parse(readFileSync(descriptorPath(), "utf8")) as BridgeDescriptor;
-    const tunnel = await tunnelTo(registered);
-    const endpoint = tunnel.endpoint.url;
-    const manager = { endpoint: (id: string) => id === "commands-remote" ? tunnel.endpoint : null, trackTerminal: () => () => {} } as unknown as MachineManager;
+    const bridge = createServer({ port: 0, hostname: "127.0.0.1", token: "test-browser-token", machines: false, stateDir: state, tailscaleOwner: null });
+    const forward = forwardTo(bridge);
+    const endpoint = forward.endpoint.url;
+    const manager = { endpoint: (id: string) => id === "commands-remote" ? forward.endpoint : null, trackTerminal: () => () => {} } as unknown as MachineManager;
     try {
       expect((await fetch(`${endpoint}/api/agent/commands?agent=claude`)).status).toBe(401);
       const res = await handleMachineRequest(new Request("http://127.0.0.1/api/machines/commands-remote/agent/commands?agent=claude", { headers: { origin: "http://127.0.0.1" } }), manager);
       expect(res.status).toBe(200);
       expect(Array.isArray(((await res.json()) as { commands: unknown[] }).commands)).toBeTrue();
     } finally {
-      tunnel.close();
+      forward.close();
       await bridge.stop();
       rmSync(state, { recursive: true, force: true });
     }
@@ -1826,18 +1499,18 @@ describe("agent rename", () => {
 
   it("starts on saved PCs that are not JSON and names the file it set aside in the PC settings, read only", async () => {
     const state = mkdtempSync(join(tmpdir(), "ovis-machines-set-aside-"));
-    writeFileSync(join(state, "machines.json"), Buffer.alloc(353));
+    writeFileSync(join(state, "address-pcs.json"), Buffer.alloc(353));
     const error = spyOn(console, "error").mockImplementation(() => {});
     let app: ReturnType<typeof createServer> | undefined;
     try {
       app = createServer({ port: 0, hostname: "127.0.0.1", token: "", stateDir: state, tailscaleOwner: null });
       const url = `http://127.0.0.1:${app.port}/api/machines/settings`;
       const settings = await (await fetch(url)).json() as MachineSettings;
-      expect(settings).toEqual({ auto_update_bridges: true, set_aside: [expect.stringMatching(/^machines\.json\.corrupt-\S+$/)] });
+      expect(settings).toEqual({ set_aside: [expect.stringMatching(/^address-pcs\.json\.corrupt-\S+$/)] });
       expect(readdirSync(state)).toContain(settings.set_aside![0]!);
-      const patched = await fetch(url, { method: "PATCH", headers: { "content-type": "application/json", "x-herdr-machine": "1", "x-herdr-update": "1" }, body: JSON.stringify({ auto_update_bridges: false, set_aside: [] }) });
-      expect(patched.status).toBe(200);
-      expect(await patched.json()).toEqual({ auto_update_bridges: false, set_aside: settings.set_aside });
+      const patched = await fetch(url, { method: "PATCH", headers: { "content-type": "application/json", "x-herdr-machine": "1", "x-herdr-update": "1" }, body: JSON.stringify({ set_aside: [] }) });
+      expect(patched.status).toBe(405);
+      expect(await (await fetch(url)).json()).toEqual(settings);
     } finally {
       await app?.stop(); error.mockRestore();
       rmSync(state, { recursive: true, force: true });
@@ -1878,7 +1551,7 @@ describe("tab creation", () => {
       [{ label: false }, "missing_label"],
       [{ label: "T".repeat(81) }, "label_too_long"],
       [{ agent: {} }, "invalid_agent"],
-      [{ agent: { kind: "muse", args: "--help" } }, "invalid_agent"],
+      [{ agent: { kind: "maki", args: "--help" } }, "invalid_agent"],
     ] as const) {
       const res = await post({ workspace_id: "unknown", ...fields });
       expect(res.status).toBe(400);
@@ -1939,20 +1612,19 @@ describe("tab creation", () => {
     } finally { await workspaceClose(owned.workspace.workspace_id); }
   });
 
-  it("forwards remote tab creation using the registered bridge token", async () => {
+  it("forwards remote tab creation using the device token that PC gave", async () => {
     const owned = await workspaceCreate({ cwd: tmpdir(), label: "ovis-test-tab-bridge" });
     const state = mkdtempSync(join(tmpdir(), "ovis-tab-bridge-"));
-    const bridge = createServer({ port: 0, hostname: "127.0.0.1", token: "test-browser-token", machines: false, registerBridge: true, stateDir: state, tailscaleOwner: null });
-    const registered = JSON.parse(readFileSync(descriptorPath(), "utf8")) as BridgeDescriptor;
-    const tunnel = await tunnelTo(registered);
-    const endpoint = tunnel.endpoint.url;
-    const manager = { endpoint: (id: string) => id === "tab-remote" ? tunnel.endpoint : null, trackTerminal: () => () => {} } as unknown as MachineManager;
+    const bridge = createServer({ port: 0, hostname: "127.0.0.1", token: "test-browser-token", machines: false, stateDir: state, tailscaleOwner: null });
+    const forward = forwardTo(bridge);
+    const endpoint = forward.endpoint.url;
+    const manager = { endpoint: (id: string) => id === "tab-remote" ? forward.endpoint : null, trackTerminal: () => () => {} } as unknown as MachineManager;
     try {
       const request = () => new Request("http://127.0.0.1/api/machines/tab-remote/tab/create", {
         method: "POST", headers: { "content-type": "application/json", "x-herdr-machine": "1" },
         body: JSON.stringify({ workspace_id: owned.workspace.workspace_id, cwd: tmpdir(), agent: null }),
       });
-      // The browser token is deliberately absent: the proxy must authenticate with the bridge token.
+      // The browser token is deliberately absent: the proxy must authenticate with the forward's own token.
       expect((await fetch(`${endpoint}/api/tab/create`, { method: "POST", body: "{}" })).status).toBe(401);
       const res = await handleMachineRequest(request(), manager);
       expect(res.status).toBe(200);
@@ -1967,11 +1639,8 @@ describe("tab creation", () => {
       }), manager);
       expect(moved?.status).toBe(200);
       expect(((await moved!.json()) as TabMoved).tabs[0]?.tab_id).toBe(createdTab);
-      // the bridge token, which the adapter puts in, opens none of that PC's management
-      const management = await fetch(`${endpoint}/api/machines`, { headers: { authorization: `Bearer ${tunnel.endpoint.token}` } });
-      expect(management.status).toBe(401);
     } finally {
-      tunnel.close();
+      forward.close();
       await bridge.stop();
       await workspaceClose(owned.workspace.workspace_id);
       rmSync(state, { recursive: true, force: true });
@@ -1981,14 +1650,14 @@ describe("tab creation", () => {
   it("shares unique agent names across concurrent tabs and preserves a tab when an explicit name collides", async () => {
     const first = await fetch(`${base()}/api/workspace/create`, {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ cwd: tmpdir(), label: "ovis-test-tab-agents", agent: { kind: "muse" } }),
+      body: JSON.stringify({ cwd: tmpdir(), label: "ovis-test-tab-agents", agent: { kind: "maki" } }),
     });
     const owned = await first.json() as WorkspaceCreated;
     const nameOf = async (paneId: string) => (await herdrRpc<{ agent: { name: string } }>("agent.get", { target: paneId })).agent.name;
     try {
       expect(owned.agent_started).toBeTrue();
       const names = [await nameOf(owned.pane_id)];
-      const tabs = await Promise.all([post({ workspace_id: owned.workspace_id, agent: { kind: "muse" } }), post({ workspace_id: owned.workspace_id, agent: { kind: "muse" } })]);
+      const tabs = await Promise.all([post({ workspace_id: owned.workspace_id, agent: { kind: "maki" } }), post({ workspace_id: owned.workspace_id, agent: { kind: "maki" } })]);
       for (const res of tabs) {
         expect(res.status).toBe(200);
         const tab = await res.json() as WorkspaceCreated;
@@ -1997,7 +1666,7 @@ describe("tab creation", () => {
         names.push(await nameOf(tab.pane_id));
       }
       expect(new Set(names).size).toBe(3);
-      const collision = await post({ workspace_id: owned.workspace_id, agent: { kind: "muse", name: names[0] } });
+      const collision = await post({ workspace_id: owned.workspace_id, agent: { kind: "maki", name: names[0] } });
       const failed = await collision.json() as WorkspaceCreated;
       expect(collision.status).toBe(200);
       expect(failed).toMatchObject({ workspace_id: owned.workspace_id, agent_started: false, error: { code: "agent_name_taken" } });
@@ -2013,10 +1682,10 @@ describe("tab creation", () => {
       const before = (await sessionSnapshot()).tabs.length;
       for (const [body, reason] of [
         [{ workspace_id: owned.workspace.workspace_id, agent: null, first_message: "a shell takes no message" }, "no agent"],
-        [{ workspace_id: owned.workspace.workspace_id, agent: { kind: "gjc" }, first_message: "   " }, "blank"],
-        [{ workspace_id: owned.workspace.workspace_id, agent: { kind: "gjc" }, first_message: "x".repeat(20_001) }, "too long"],
-        [{ workspace_id: owned.workspace.workspace_id, agent: { kind: "gjc" }, first_message: "run \u001b[2J this" }, "control characters"],
-        [{ workspace_id: owned.workspace.workspace_id, agent: { kind: "gjc" }, first_message: 42 }, "not a string"],
+        [{ workspace_id: owned.workspace.workspace_id, agent: { kind: "omo" }, first_message: "   " }, "blank"],
+        [{ workspace_id: owned.workspace.workspace_id, agent: { kind: "omo" }, first_message: "x".repeat(20_001) }, "too long"],
+        [{ workspace_id: owned.workspace.workspace_id, agent: { kind: "omo" }, first_message: "run \u001b[2J this" }, "control characters"],
+        [{ workspace_id: owned.workspace.workspace_id, agent: { kind: "omo" }, first_message: 42 }, "not a string"],
       ] as const) {
         const res = await post(body);
         expect(res.status, reason).toBe(400);
@@ -2055,11 +1724,11 @@ describe("tab creation", () => {
     const path = process.env["PATH"];
     try {
       process.env["PATH"] = bin;
-      const res = await post({ workspace_id: owned.workspace.workspace_id, agent: { kind: "gjc" }, first_message: "Plan the config file" });
+      const res = await post({ workspace_id: owned.workspace.workspace_id, agent: { kind: "omo" }, first_message: "Plan the config file" });
       const failed = await res.json() as WorkspaceCreated;
       expect(res.status).toBe(200);
       expect(failed).toMatchObject({ workspace_id: owned.workspace.workspace_id, agent_started: false, error: { code: "agent_start_failed" }, first_message: null });
-      expect(failed.error?.message).toContain("gjc is not on this server's PATH");
+      expect(failed.error?.message).toContain("omo is not on this server's PATH");
       expect(failed.pane_id).not.toBe(owned.root_pane.pane_id);
     } finally {
       process.env["PATH"] = path;
@@ -2073,7 +1742,7 @@ describe("tab creation", () => {
     const made: string[] = [];
     const text = spyOn(PendingInputs.prototype, "enqueue").mockImplementation(() => { throw new HerdrError("invalid_submit_text", "refused by the queue"); });
     try {
-      const res = await post({ workspace_id: owned.workspace.workspace_id, agent: { kind: "muse" }, first_message: "Plan the config file" });
+      const res = await post({ workspace_id: owned.workspace.workspace_id, agent: { kind: "maki" }, first_message: "Plan the config file" });
       expect(res.status).toBe(200);
       const tab = await res.json() as WorkspaceCreated;
       expect(tab).toMatchObject({ agent_started: true, first_message: { error: { code: "invalid_submit_text", message: "refused by the queue" } } });
@@ -2081,7 +1750,7 @@ describe("tab creation", () => {
     } finally { text.mockRestore(); }
     const enqueue = spyOn(PendingInputs.prototype, "enqueue").mockImplementation(() => { throw new PendingInputError("pending_limit", "the list is full"); });
     try {
-      const res = await fetch(`${base()}/api/workspace/create`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cwd: tmpdir(), label: "ovis-test-ws-first-not-queued", agent: { kind: "muse" }, first_message: "Plan the config file" }) });
+      const res = await fetch(`${base()}/api/workspace/create`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cwd: tmpdir(), label: "ovis-test-ws-first-not-queued", agent: { kind: "maki" }, first_message: "Plan the config file" }) });
       expect(res.status).toBe(200);
       const created = await res.json() as WorkspaceCreated;
       made.push(created.workspace_id);
@@ -2134,17 +1803,16 @@ describe("workspace and discovery endpoints", () => {
     expect(((await post.json()) as ApiError).error.code).toBe("method_not_allowed");
   });
 
-  it("offers omo and gjc, which herdr cannot start, exactly when they are on PATH", async () => {
+  it("offers omo, which herdr cannot start, exactly when it is on PATH", async () => {
     const bin = mkdtempSync(join(tmpdir(), "ovis-shell-agents-"));
     const path = process.env["PATH"];
     const kinds = async () => ((await (await fetch(`${base()}/api/agents`)).json()) as { agents: AgentKind[] }).agents;
     try {
       process.env["PATH"] = bin;
-      expect((await kinds()).map((agent) => agent.kind)).not.toContain("gjc");
-      for (const name of ["omo", "gjc"]) writeFileSync(join(bin, name), "#!/bin/sh\n", { mode: 0o755 });
+      expect((await kinds()).map((agent) => agent.kind)).not.toContain("omo");
+      writeFileSync(join(bin, "omo"), "#!/bin/sh\n", { mode: 0o755 });
       const offered = await kinds();
       expect(offered).toContainEqual({ kind: "omo", label: "OmO", installed: true });
-      expect(offered).toContainEqual({ kind: "gjc", label: "Gajae Code", installed: true });
       expect(offered).toContainEqual({ kind: "claude", label: "Claude Code", installed: false });
     } finally {
       process.env["PATH"] = path;
@@ -2156,11 +1824,11 @@ describe("workspace and discovery endpoints", () => {
     const root = mkdtempSync(join(tmpdir(), "ovis-login-path-"));
     const home = join(root, "home"), serviceBin = join(root, "service bin"), loginBin = join(root, "login bin");
     for (const dir of [home, serviceBin, loginBin]) mkdirSync(dir);
-    const gjc = join(loginBin, "gjc");
+    const omo = join(loginBin, "omo");
     const alive = join(root, "alive"), release = join(root, "release");
     await Bun.$`mkfifo ${alive} ${release}`;
-    const writeGjc = () => writeFileSync(gjc, `#!/bin/bash\nexec 3>'${alive}'\necho "$$" >&3\nexec -a "$0" cat '${release}'\n`, { mode: 0o755 });
-    writeGjc();
+    const writeOmo = () => writeFileSync(omo, `#!/bin/bash\nexec 3>'${alive}'\necho "$$" >&3\nexec -a "$0" cat '${release}'\n`, { mode: 0o755 });
+    writeOmo();
     const shell = join(root, "login-shell");
     writeFileSync(shell, `#!/bin/sh\nif [ "$1" = "-l" ]; then PATH='${loginBin}:/usr/bin:/bin'; export PATH; shift; echo 'fixture motd'; fi\n[ "$1" = "-c" ] && exec /bin/sh -c "$2"\nexit 64\n`, { mode: 0o755 });
     const real = loginPathProbe({ shell, env: { HOME: home, PATH: serviceBin } });
@@ -2196,28 +1864,28 @@ describe("workspace and discovery endpoints", () => {
       expect(runs).toBe(0);
       const reads = await Promise.all(Array.from({ length: 6 }, kinds));
       for (const agents of reads) {
-        expect(agents).toContainEqual({ kind: "gjc", label: "Gajae Code", installed: true });
-        expect(agents.map((agent) => agent.kind)).not.toContain("omo");
+        expect(agents).toContainEqual({ kind: "omo", label: "OmO", installed: true });
+        expect(agents.map((agent) => agent.kind)).not.toContain("dsh-tui");
         for (const agent of agents) expect(Object.keys(agent).sort()).toEqual(["installed", "kind", "label"]);
       }
       expect(JSON.stringify(reads)).not.toContain(root);
       expect(runs).toBe(1);
 
-      const res = await fetch(`${url}/api/tab/create`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ workspace_id: owned.workspace.workspace_id, agent: { kind: "gjc" } }) });
+      const res = await fetch(`${url}/api/tab/create`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ workspace_id: owned.workspace.workspace_id, agent: { kind: "omo" } }) });
       expect(res.status).toBe(200);
       const tab = await res.json() as WorkspaceCreated;
       expect(tab).toMatchObject({ agent_started: true });
       launchedPid = Number(await within(firstLine, 10_000, "the fixture never said it was up"));
       const info = await herdrRpc<{ process_info: { foreground_processes: { pid: number; argv?: string[] }[] } }>("pane.process_info", { pane_id: tab.pane_id });
-      expect(info.process_info.foreground_processes).toContainEqual(expect.objectContaining({ pid: launchedPid, argv: [gjc, release] }));
+      expect(info.process_info.foreground_processes).toContainEqual(expect.objectContaining({ pid: launchedPid, argv: [omo, release] }));
       expect(runs).toBe(1);
 
-      rmSync(gjc);
-      expect((await kinds()).map((agent) => agent.kind)).not.toContain("gjc");
+      rmSync(omo);
+      expect((await kinds()).map((agent) => agent.kind)).not.toContain("omo");
       clock += 60_000;
-      expect((await kinds()).map((agent) => agent.kind)).not.toContain("gjc");
-      writeGjc();
-      expect(await kinds()).toContainEqual({ kind: "gjc", label: "Gajae Code", installed: true });
+      expect((await kinds()).map((agent) => agent.kind)).not.toContain("omo");
+      writeOmo();
+      expect(await kinds()).toContainEqual({ kind: "omo", label: "OmO", installed: true });
       expect(runs).toBe(2);
 
       releaseFixture();
@@ -2473,7 +2141,7 @@ describe("workspace and discovery endpoints", () => {
       const missing = await post("/api/worktree/create", { workspace_id: parent.workspace.workspace_id });
       expect(missing.status).toBe(400);
       expect(((await missing.json()) as ApiError).error.code).toBe("missing_branch");
-      const badAgent = await post("/api/worktree/create", { workspace_id: parent.workspace.workspace_id, branch: "ovis-test-feature", path: checkout, agent: { kind: "muse", args: "--help" } });
+      const badAgent = await post("/api/worktree/create", { workspace_id: parent.workspace.workspace_id, branch: "ovis-test-feature", path: checkout, agent: { kind: "maki", args: "--help" } });
       expect(badAgent.status).toBe(400);
       expect(((await badAgent.json()) as ApiError).error.code).toBe("invalid_agent");
       expect(existsSync(checkout)).toBeFalse();
@@ -2513,11 +2181,11 @@ describe("workspace and discovery endpoints", () => {
       expect(existsSync(checkout)).toBeFalse();
       expect((await sessionSnapshot()).workspaces.some((workspace) => workspace.workspace_id === opened.workspace_id)).toBeFalse();
 
-      const second = (await (await post("/api/worktree/create", { workspace_id: parent.workspace.workspace_id, branch: "ovis-test-second", path: join(checkouts, "second"), agent: { kind: "muse" } })).json()) as WorktreeOpened;
+      const second = (await (await post("/api/worktree/create", { workspace_id: parent.workspace.workspace_id, branch: "ovis-test-second", path: join(checkouts, "second"), agent: { kind: "maki" } })).json()) as WorktreeOpened;
       owned.push(second.workspace_id);
       expect(second.error).toBeUndefined();
       expect(second.agent_started).toBeTrue();
-      expect((await herdrRpc<{ agent: { name: string } }>("agent.get", { target: second.pane_id })).agent.name).toStartWith("muse");
+      expect((await herdrRpc<{ agent: { name: string } }>("agent.get", { target: second.pane_id })).agent.name).toStartWith("maki");
       const closedGroup = await post("/api/workspace/close", { workspace_id: parent.workspace.workspace_id, close_group: true });
       expect(closedGroup.status).toBe(200);
       const left = (await sessionSnapshot()).workspaces.map((workspace) => workspace.workspace_id);
@@ -2611,9 +2279,9 @@ describe("workspace and discovery endpoints", () => {
   }, 30_000);
 
   it("starts another agent of a kind whose name is already taken", async () => {
-    // muse stands in for the agent: herdr answers agent.start once the launch is typed into the
+    // maki stands in for the agent: herdr answers agent.start once the launch is typed into the
     // pane, so the kind needs no program behind it and no real agent runs
-    const kind = "muse";
+    const kind = "maki";
     const explicit = `given-${Math.random().toString(36).slice(2, 10)}`;
     const owned: string[] = [];
     const start = async (agent: { kind: string; name?: string }) => {
@@ -2632,48 +2300,14 @@ describe("workspace and discovery endpoints", () => {
     try {
       const first = await start({ kind });
       const second = await start({ kind });
-      expect(first).toMatch(/^muse(-\d+)?$/);
-      expect(second).toMatch(/^muse-\d+$/);
+      expect(first).toMatch(/^maki(-\d+)?$/);
+      expect(second).toMatch(/^maki-\d+$/);
       expect(second).not.toBe(first);
       expect(await start({ kind, name: explicit })).toBe(explicit);
     } finally {
       await closeTestWorkspaces(owned);
     }
   }, 20_000);
-
-  it("uses the shared error envelope for malformed mutation bodies", async () => {
-    for (const [path, body, code] of [
-      ["/api/workspace/rename", {}, "missing_workspace_id"],
-      // #927: herdr would keep a blank or any-length name
-      ["/api/workspace/rename", { workspace_id: "x", label: "" }, "missing_label"],
-      ["/api/workspace/rename", { workspace_id: "x", label: "   " }, "missing_label"],
-      ["/api/workspace/rename", { workspace_id: "x", label: "W".repeat(81) }, "label_too_long"],
-      ["/api/worktree/create", { workspace_id: "x", branch: "b", label: "W".repeat(81) }, "label_too_long"],
-      ["/api/worktree/open", { workspace_id: "x", path: "/tmp", label: "W".repeat(81) }, "label_too_long"],
-      ["/api/workspace/move", { workspace_id: "x", insert_index: -1 }, "invalid_index"],
-      ["/api/workspace/close", {}, "missing_workspace_id"],
-      ["/api/pane/rename", {}, "missing_pane_id"],
-      ["/api/pane/focus", {}, "missing_pane_id"],
-      ["/api/pane/swap", { pane_id: "x", direction: "right", target_pane_id: "y" }, "invalid_pane_swap"],
-      ["/api/pane/swap", { pane_id: "x", target_pane_id: "" }, "invalid_target_pane_id"],
-      ["/api/pane/move", { target_pane_id: "y", side: "left" }, "missing_pane_id"],
-      ["/api/pane/move", { pane_id: "x", side: "left" }, "invalid_target_pane_id"],
-      ["/api/pane/move", { pane_id: "x", target_pane_id: "y" }, "invalid_side"],
-      ["/api/pane/move", { pane_id: "x", target_pane_id: "y", side: "middle" }, "invalid_side"],
-      ["/api/layout/ratio", {}, "missing_tab_id"],
-      ["/api/layout/ratio", { tab_id: "x", path: [0], ratio: 0.5 }, "invalid_path"],
-      ["/api/layout/ratio", { tab_id: "x", path: [], ratio: 1 }, "invalid_ratio"],
-      ["/api/agent/rename", {}, "missing_pane_id"],
-    ] as const) {
-      const res = await fetch(`${base()}${path}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      expect(res.status).toBe(400);
-      expect(((await res.json()) as ApiError).error.code).toBe(code);
-    }
-  });
 });
 
 describe("GET /api/pane/omo-tasks", () => {
@@ -4205,6 +3839,8 @@ describe("web push", () => {
     expect(pushed!.payload.tag).toBe(`herdr-pane-${paneId}`);
     expect(pushed!.urgency).toBe("high");
     expect(pushed!.vapidValid).toBe(true);
+    // answered: a server that starts after this one would tell of a question that still waits
+    await herdrRpc("pane.report_agent", { pane_id: paneId, source: "manual", agent: "claude", state: "working" });
   }, 40_000);
 
   it("does not alert for a question answered while a connected page is in use, then alerts once it is not (#751)", async () => {
@@ -5006,12 +4642,12 @@ describe("PC management API", () => {
     const direct = await fetch(`${base()}/api/integrations`);
     expect(await viaAlias.json()).toEqual(await direct.json());
   });
-  it("rejects CSRF, malformed targets and remote forwarding outside the allowlist", async () => {
+  it("rejects CSRF, malformed addresses and remote forwarding outside the allowlist", async () => {
     for (const headers of [{}, { "x-herdr-machine": "1", origin: "https://evil.invalid" }, { "x-herdr-machine": "1", "sec-fetch-site": "cross-site" }] as Record<string, string>[]) {
-      const response = await fetch(`${base()}/api/machines/setup`, { method: "POST", headers, body: JSON.stringify({ destination: "host" }) });
+      const response = await fetch(`${base()}/api/machines/address`, { method: "POST", headers, body: JSON.stringify({ address: "https://pc.invalid", code: "123456" }) });
       expect(response.status).toBe(403);
     }
-    const bad = await fetch(`${base()}/api/machines/setup`, { method: "POST", headers: { "x-herdr-machine": "1", "x-herdr-update": "1" }, body: JSON.stringify({ destination: "-oProxyCommand=bad" }) });
+    const bad = await fetch(`${base()}/api/machines/address`, { method: "POST", headers: { "x-herdr-machine": "1", "x-herdr-update": "1" }, body: JSON.stringify({ address: "-oProxyCommand=bad", code: "123456" }) });
     expect(bad.status).toBe(400);
     expect((await fetch(`${base()}/api/machines/missing/pane/read?pane_id=p1`)).status).toBe(503);
     expect((await fetch(`${base()}/api/machines/missing/auth`)).status).toBe(404);
@@ -5049,43 +4685,31 @@ describe("PC management API", () => {
       expect(retried).toEqual(["missing"]);
     } finally { error.mockRestore(); await peer.stop(true); }
   });
-  it("gates PC metadata, setup and SSE behind the existing token", async () => {
-    const stateDir = mkdtempSync(join(tmpdir(), "herdr-machine-auth-"));
-    const gated = createServer({ port: 0, token: "machine-test-secret", stateDir });
-    try {
-      for (const path of ["/api/machines", "/api/machines/events", "/api/machines/setup", "/api/bridge"]) expect((await fetch(`http://localhost:${gated.port}${path}`)).status).toBe(401);
-      const health = await fetch(`http://localhost:${gated.port}/api/health?scope=bridge`).then((r) => r.json()) as { auth: HealthAuth };
-      expect(health.auth).toEqual({ required: true, authenticated: false, reason: "token_required" });
-    } finally { await gated.stop(); rmSync(stateDir, { recursive: true, force: true }); }
-  });
+  it("gates PC metadata and SSE behind the existing token", () => withTestServer({ prefix: "herdr-machine-auth-", token: "machine-test-secret" }, async (gated) => {
+    for (const path of ["/api/machines", "/api/machines/events", "/api/machines/settings"]) expect((await fetch(`http://localhost:${gated.port}${path}`)).status).toBe(401);
+    const health = await fetch(`http://localhost:${gated.port}/api/health?scope=bridge`).then((r) => r.json()) as { auth: HealthAuth };
+    expect(health.auth).toEqual({ required: true, authenticated: false, reason: "token_required" });
+  }));
 });
 
-describe("terminal lens of a bridge without the PTY sidecar", () => {
+describe("terminal lens of a server without the PTY sidecar", () => {
   const TOKEN = "sidecar-test-secret";
-  const told = async (sidecar: boolean) => {
-    const dir = mkdtempSync(join(tmpdir(), "ovis-sidecar-"));
-    const bridge = createServer({ port: 0, stateDir: dir, token: TOKEN, machines: false, sidecar });
-    try {
-      const get = async (path: string) => {
-        const response = await fetch(`http://localhost:${bridge.port}${path}`, { headers: { authorization: `Bearer ${TOKEN}` } });
-        expect(response.status).toBe(200);
-        return (await response.json()) as { herdr: unknown };
-      };
-      return { health: (await get("/api/health")).herdr, bridge: (await get("/api/bridge")).herdr };
-    } finally { await bridge.stop(); rmSync(dir, { recursive: true, force: true }); }
-  };
+  const told = (sidecar: boolean) => withTestServer({ prefix: "ovis-sidecar-", token: TOKEN, machines: false, sidecar }, async (pc) => {
+    const response = await fetch(`http://localhost:${pc.port}/api/health`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    expect(response.status).toBe(200);
+    return ((await response.json()) as { herdr: unknown }).herdr;
+  });
 
-  it("reports a mirror from /api/health and /api/bridge though herdr itself can attach", async () => {
+  it("reports a mirror from /api/health though herdr itself can attach", async () => {
     const herdr = await ping();
     expect(herdr.terminal_attach).toBe(true);
-    const mirrored = { ...herdr, terminal_attach: false, terminal_mirror: true };
-    expect(await told(false)).toEqual({ health: mirrored, bridge: mirrored });
+    expect(await told(false)).toEqual({ ...herdr, terminal_attach: false, terminal_mirror: true });
   });
 
   it("passes herdr's own answer through where the sidecar runs", async () => {
     const herdr = await ping();
     expect(herdr).not.toHaveProperty("terminal_mirror");
-    expect(await told(true)).toEqual({ health: herdr, bridge: herdr });
+    expect(await told(true)).toEqual(herdr);
   });
 });
 
@@ -5444,13 +5068,12 @@ describe("GET /api/sessions/history", () => {
       ]);
       const unknown = await fetch(`http://localhost:${app.port}/api/sessions/history?workspace_id=${encodeURIComponent(created.workspace.workspace_id)}&agent=bash`);
       expect(unknown.status).toBe(400);
-      // another PC asks with the bridge token this server registered, not a browser's: the proxy's way in
+      // another PC asks as a device paired with this one, not with a browser's token: the proxy's way in
       const bridgeState = mkdtempSync(join(tmpdir(), "ovis-session-history-bridge-"));
-      const bridge = createServer({ port: 0, hostname: "127.0.0.1", token: "test-browser-token", machines: false, registerBridge: true, stateDir: bridgeState, codexHome, tailscaleOwner: null });
+      const bridge = createServer({ port: 0, hostname: "127.0.0.1", token: "test-browser-token", machines: false, stateDir: bridgeState, codexHome, tailscaleOwner: null });
       try {
-        const registered = JSON.parse(readFileSync(descriptorPath(), "utf8")) as BridgeDescriptor;
-        const tunnel = await tunnelTo(registered);
-        const manager = { endpoint: (id: string) => id === "history-remote" ? tunnel.endpoint : null, trackTerminal: () => () => {} } as unknown as MachineManager;
+        const forward = forwardTo(bridge);
+        const manager = { endpoint: (id: string) => id === "history-remote" ? forward.endpoint : null, trackTerminal: () => () => {} } as unknown as MachineManager;
         const remote = await handleMachineRequest(new Request(`http://127.0.0.1/api/machines/history-remote/sessions/history?workspace_id=${encodeURIComponent(created.workspace.workspace_id)}&agent=codex`), manager);
         expect(remote.status).toBe(200);
         expect(((await remote.json()) as SessionHistoryResponse).sessions.map((row) => row.id)).toEqual([newer, older]);
@@ -5883,11 +5506,10 @@ setInterval(() => {}, 1 << 30);
     writeSession(alternate, REMOTE, "remote store prompt");
     const source = await sourcePane(alternate);
     const bridgeState = mkdtempSync(join(tmpdir(), "ovis-claude-resume-bridge-"));
-    const bridge = createServer({ port: 0, hostname: "127.0.0.1", token: "test-browser-token", machines: false, registerBridge: true, stateDir: bridgeState, tailscaleOwner: null });
+    const bridge = createServer({ port: 0, hostname: "127.0.0.1", token: "test-browser-token", machines: false, stateDir: bridgeState, tailscaleOwner: null });
     try {
-      const registered = JSON.parse(readFileSync(descriptorPath(), "utf8")) as BridgeDescriptor;
-      const tunnel = await tunnelTo(registered);
-      const manager = { endpoint: (id: string) => id === "resume-remote" ? tunnel.endpoint : null, trackTerminal: () => () => {} } as unknown as MachineManager;
+      const forward = forwardTo(bridge);
+      const manager = { endpoint: (id: string) => id === "resume-remote" ? forward.endpoint : null, trackTerminal: () => () => {} } as unknown as MachineManager;
       const listing = await handleMachineRequest(new Request(`http://127.0.0.1/api/machines/resume-remote/sessions/history?workspace_id=${encodeURIComponent(workspaceId)}&agent=claude&pane_id=${encodeURIComponent(source.pane)}`), manager);
       expect(listing.status).toBe(200);
       const key = ((await listing.json()) as SessionHistoryResponse).sessions.find((row) => row.id === REMOTE)!.resume!.source!.store_key;
@@ -5945,9 +5567,9 @@ describe("shared preferences API", () => {
     return { documents, next };
   }
 
-  it("advertises the mute list from the first document on, saves the first mute, and refuses what is not a list", async () => {
-    const root = mkdtempSync(join(tmpdir(), "herdr-web-ui-test-preferences-"));
-    const server = createServer({ port: 0, stateDir: root, token: "test-preferences", tailscaleOwner: null });
+  it("advertises the mute list from the first document on, saves the first mute, and refuses what is not a list", () => withTestServer({
+    prefix: "herdr-web-ui-test-preferences-", token: "test-preferences", tailscaleOwner: null,
+  }, async (server) => {
     const base = `http://127.0.0.1:${server.port}`;
     const headers = { ...guard, authorization: "Bearer test-preferences" };
     const put = (body: unknown, extra: Record<string, string> = {}) => fetch(`${base}/api/preferences`, { method: "PUT", headers: { ...headers, ...extra }, body: typeof body === "string" ? body : JSON.stringify(body) });
@@ -5973,10 +5595,8 @@ describe("shared preferences API", () => {
       expect(events.documents.map((document) => document.revision)).toEqual([0, 1, 2, 3]);
     } finally {
       abort.abort();
-      await server.stop();
-      rmSync(root, { recursive: true, force: true });
     }
-  });
+  }));
 
   it("reads a document from before the list as none muted, without a write, and takes the first mute of it", async () => {
     const root = mkdtempSync(join(tmpdir(), "herdr-web-ui-test-preferences-"));
@@ -6047,10 +5667,10 @@ describe("access facts on /api/health", () => {
   const SECRET = "fictional-t0k3n-value";
   const guard = { "content-type": "application/json", "x-herdr-machine": "1" };
   const CORE_FACTS: HerdrCoreFacts = { version: "0.1.17", session: "default", running: false };
-  const serve = (options: { hostname?: string; token?: string; serveOnly?: boolean; owner?: string | null; seed?: (stateDir: string) => void; runtime?: RuntimeService; accepted?: () => boolean; bridgeToken?: string } = {}) => {
+  const serve = (options: { hostname?: string; token?: string; serveOnly?: boolean; owner?: string | null; seed?: (stateDir: string) => void; runtime?: RuntimeService; accepted?: () => boolean } = {}) => {
     const stateDir = mkdtempSync(join(tmpdir(), "herdr-security-summary-"));
     options.seed?.(stateDir);
-    const instance = createServer({ port: 0, hostname: options.hostname ?? "127.0.0.1", token: options.token ?? "", stateDir, ...(options.bridgeToken ? { bridgeToken: options.bridgeToken } : {}), tailscaleOwner: options.owner ?? null, tailscaleServeOnly: options.serveOnly ?? false, herdrCoreFacts: () => CORE_FACTS, ...(options.runtime ? { runtimeService: options.runtime } : {}), ...(options.accepted ? { launchAccepted: options.accepted } : {}) });
+    const instance = createServer({ port: 0, hostname: options.hostname ?? "127.0.0.1", token: options.token ?? "", stateDir, tailscaleOwner: options.owner ?? null, tailscaleServeOnly: options.serveOnly ?? false, herdrCoreFacts: () => CORE_FACTS, ...(options.runtime ? { runtimeService: options.runtime } : {}), ...(options.accepted ? { launchAccepted: options.accepted } : {}) });
     const read = async (headers: Record<string, string> = {}, scope = "") => {
       const response = await fetch(`http://127.0.0.1:${instance.port}/api/health${scope}`, { headers });
       const text = await response.text();
@@ -6155,7 +5775,7 @@ describe("access facts on /api/health", () => {
     let answer: SwitchAnswer = { ok: true };
     const runtime: RuntimeService = { facts: () => facts, request: (target) => { asked.push(target); return answer; } };
     let token = "";
-    const secured = serve({ token: SECRET, runtime, bridgeToken: "fictional-bridge-token", seed: (stateDir) => {
+    const secured = serve({ token: SECRET, runtime, seed: (stateDir) => {
       const store = new DeviceStore(stateDir);
       token = store.pair(store.startPairing().code, "Watch", "watch")!.token;
       store.match(token);
@@ -6170,8 +5790,6 @@ describe("access facts on /api/health", () => {
       expect((await secured.read(bearer, "?scope=bridge")).body.herdr_runtime).toEqual(facts);
       expect((await secured.read({ cookie: `ovis_device=${token}`, "x-forwarded-for": "192.168.0.20" }, "?scope=bridge")).body.herdr_runtime).toBeUndefined();
       expect((await secured.read({}, "?scope=bridge")).body.herdr_runtime).toBeUndefined();
-      // the connection server reaching this PC with its bridge token shows its move badge from them
-      for (const scope of ["", "?scope=bridge"]) expect((await secured.read({ authorization: "Bearer fictional-bridge-token" }, scope)).body.herdr_runtime).toEqual(facts);
       // nobody but a driving owner, and only through the app's own request header
       expect((await post({})).status).toBe(401);
       expect((await post({ cookie: `ovis_device=${token}`, "x-forwarded-for": "192.168.0.20", "x-herdr-update": "1" })).status).toBe(403);

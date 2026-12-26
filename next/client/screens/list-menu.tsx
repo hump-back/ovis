@@ -1,0 +1,123 @@
+import { ArrowDown, ArrowUp, Bell, BellOff, Bot, ChevronDown, ChevronRight, FolderInput, FolderOpen, FolderOutput, GitBranch, History, Pencil, Pin, PinOff, Trash2, X } from "lucide-react";
+import { type RefObject, useEffect, useRef, useState } from "react";
+import { panesIn } from "../../protocol/shape.ts";
+import type { Mute, PinChange, Tab, Workspace } from "../../protocol/v1.ts";
+import { isOrdered, orderNow } from "../agent-order.ts";
+import { peersOf, putRow } from "../arranged.ts";
+import { AskedMenu, type Subject, useAsked } from "../asked.tsx";
+import type { Drafts } from "../drafts.ts";
+import { assign, goneIn } from "../group-edit.ts";
+import { groupNameOf, groupsNow, keyIn, NOT_REGROUPED, unread } from "../groups.ts";
+import type { Choice } from "../more.tsx";
+import type { PcView } from "../pc.ts";
+import { linkToNew, ownOf, paneOf, panesOf, pcOf, pinsIn, tabOf, tabsOf, todays, workspacesOf } from "../pcs.ts";
+import { pullChoices } from "../pull.tsx";
+import { Rename } from "../rename.tsx";
+import { used } from "../used.ts";
+import { isOwn, isReached } from "../way.ts";
+import { t } from "../words.ts";
+import { nameOf, onOf, treeOf } from "../workspaces.ts";
+import { CloseWorkspace } from "./close.tsx";
+import { DeleteWorktree } from "./delete-worktree.tsx";
+import { words } from "./menu-words.ts";
+import { toWorkspace } from "./moves.tsx";
+import { ordersRows } from "./order-rows.ts";
+import { usePcChoices } from "./pc-choices.tsx";
+import { Failed, useLayout } from "./tabs.tsx";
+import type { treeNow } from "./tree.tsx";
+
+/** The menu of a row of the list: a workspace, an agent or a PC; and what puts the workspaces of the `list` in another order. `isOpen` says whether the worktrees under a row show, and nothing while somebody looks for something. */
+export function ListMenu({ pcs, list, drafts, chosen, isOpen, fold, tree }: { pcs: readonly PcView[]; list: RefObject<HTMLElement | null>; drafts: Drafts; chosen: string | undefined; isOpen: ((pc: PcView, workspace: Workspace) => boolean) | undefined; fold: (key: string, open: boolean) => void; tree: ReturnType<typeof treeNow> }) {
+  const [asked, close] = useAsked("pc", "workspace", "agent"), [renamed, rename] = useState<Tab | Workspace | null>(null), [closes, setCloses] = useState<string | null>(null), [deletes, setDeletes] = useState<string | null>(null);
+  const [, kind, address, id = ""] = /^([a-z]+):([^|]*)\|(.*)$/s.exec(asked?.key ?? "") ?? [], key = `${address}|${id}`;
+  // a worktree may have one row with an agent, and one menu: that of the agent that the row showed
+  const pc = pcs.find((one) => one.address === address), agent = kind === "agent" ? id : asked?.agent, pane = pc && agent !== undefined ? paneOf(pc, agent) : undefined, tab = pc && pane && tabOf(pc, pane);
+  const workspace = pc && workspacesOf(pc).find((one) => kind === "agent" ? one.panes.includes(id) : one.id === id), folds = tree && !pane && pc && workspace && panesOf(pc, workspace).some((one) => one.agent);
+  const shown = chosen?.startsWith(`${address}|`) ? chosen.slice(address!.length + 1) : undefined, layout = useLayout(pc, workspace, pc && shown !== undefined ? paneOf(pc, shown) : undefined, drafts);
+  const [ofPc, tell, asksOfPc] = usePcChoices(pcs, layout);
+  const pins = pinsIn(pcs).filter(({ on }) => on === pc), under = pc && workspace ? treeOf(workspacesOf(pc)).find((branch) => branch.workspace === workspace)?.under ?? [] : [], open = pc && workspace && isOpen?.(pc, workspace);
+
+  const [failed, setFailed] = useState<string | null>(null), given = useRef<{ peers: Parameters<typeof ordersRows>[1]; put: Parameters<typeof ordersRows>[2] }>(undefined), searching = isOpen === undefined;
+  const placeOf = (menu: string): [pc: PcView, id: string] | null => { const [, address, id] = /^workspace:([^|]*)\|(.*)$/s.exec(menu) ?? [], on = pcs.find((one) => one.address === address); return on ? [on, id!] : null; };
+  /** Those a workspace goes among: none for a worktree that stands by what its agent does. */
+  const among = (on: PcView, id: string): string[] => tree === "alone" && isOrdered() && orderNow().by !== "workspace" && treeOf(workspacesOf(on)).some(({ under }) => under.some((one) => one.id === id)) && !pinsIn(pcs).some((pin) => pin.on === on && pin.kind === "workspace" && pin.id === id) ? [] : peersOf(pcs, on, id);
+  const putAt = (on: PcView, id: string, before: string | null): void => {
+    setFailed(null);
+    void putRow(pcs, on, id, before).then((outcome) => { if (outcome && !("pane" in outcome)) setFailed("unsure" in outcome ? t.maybeDone : `${t.notDone} ${outcome.failed}`); });
+  };
+  given.current = {
+    peers: (menu) => { const at = placeOf(menu); return at ? among(...at).map((id) => `workspace:${at[0].address}|${id}`) : []; },
+    put: (menu, before) => { const at = placeOf(menu); if (at) putAt(...at, before === null ? null : placeOf(before)![1]); },
+  };
+  // what is found stands as it was found
+  useEffect(() => searching ? undefined : ordersRows(list.current!, (menu) => given.current!.peers(menu), (menu, before) => given.current!.put(menu, before)), [searching, list]);
+
+  // also from the form of new work, which is gone by then, and of what failed while there was no list
+  useEffect(() => {
+    const say = (): void => { if (unread.why !== null) setFailed(unread.why); unread.why = null; };
+    say();
+    addEventListener(NOT_REGROUPED, say);
+    return () => removeEventListener(NOT_REGROUPED, say);
+  }, []);
+
+  const subject = (): Subject | null => {
+    if (!pc) return null;
+    if (kind === "pc") return { title: pc.name, choices: ofPc(pc) };
+    // nor is it that of another one once its agent is gone
+    if (!workspace || (agent !== undefined && !(pane && workspace.panes.includes(agent)))) return null;
+    /** The PC the page belongs to keeps the pins of all of them, as for today's page. */
+    const pinned = (kind: "workspace" | "pane", id: string, pin: string, unpin: string): Choice[] => {
+      const is = pins.find((one) => one.kind === kind && one.id === id);
+      // of an agent that is locked today's Ovis does not take it away either, and what is no workspace gets none here
+      if (!pcOf(ownOf(pcs))?.pins || is?.locked || (!is && kind === "workspace" && workspace.loose)) return [];
+      return [{ icon: is ? PinOff : Pin, label: is ? unpin : pin, act: () => void tell("/v1/pin", "POST", { pin: { kind, id, pc: is ? is.pc : pc.id ?? undefined }, on: !is } satisfies PinChange).then((done) => { if (done && isOwn(pc.address)) used(kind === "pane" ? "agent_pin" : "workspace_pin"); }) }];
+    };
+    const begin = { icon: Bot, label: t.newAgentTab, href: linkToNew(pc, workspace.id) };
+    const peers = kind === "workspace" && !searching ? among(pc, workspace.id) : [], at = peers.indexOf(workspace.id);
+    const goes = (icon: Choice["icon"], label: string, to: number): Choice[] => at < 0 || !peers[to] ? [] : [{ icon, label, act: () => putAt(pc, workspace.id, peers[to > at ? to + 1 : to] ?? null) }];
+    const ofWorkspace = (): Choice[] => [
+      ...pinned("workspace", workspace.id, words.pinWorkspace, words.unpinWorkspace),
+      ...goes(ArrowUp, words.moveUp, at - 1), ...goes(ArrowDown, words.moveDown, at + 1),
+      ...pane ? [] : [begin],
+      // nor is it named here where somebody else says which tab a terminal is in
+      ...workspace.loose || tabsOf(pc, workspace).every(({ fixed }) => fixed) ? [] : [{ icon: Pencil, label: words.renameWorkspace, act: () => rename(workspace) }],
+      { icon: History, label: words.earlier, href: `${linkToNew(pc, workspace.id)}/earlier` },
+      ...workspace.loose ? [] : [{ icon: X, label: under.length > 0 ? words.closeGroup : t.closeWorkspace, ends: true as const, act: () => setCloses(key) }],
+      ...workspace.worktrees === "starts" ? [{ icon: GitBranch, label: words.newWorktree, href: `${linkToNew(pc, workspace.id)}/worktree` }, { icon: FolderOpen, label: words.openWorktree, href: `${linkToNew(pc, workspace.id)}/worktrees` }] : [],
+      ...workspace.worktrees === "deletes" ? [{ icon: Trash2, label: words.deleteWorktree, ends: true as const, act: () => setDeletes(key) }] : [],
+      // a pinned one stands elsewhere
+      ...open !== undefined && (folds || under.some(({ id }) => !pins.some((one) => one.kind === "workspace" && one.id === id))) ? [{ icon: open ? ChevronDown : ChevronRight, label: open ? words.fold : words.unfold, act: () => fold(key, !open) }] : [],
+      // the card at their mark is for a pointer alone
+      ...pullChoices(workspace.pulls ?? []).map((choice, i) => i > 0 ? choice : { ...choice, part: "" }),
+    ];
+    const place = <span className="font-mono">{[onOf(workspace), workspace.folder].filter(Boolean).join(" · ")}</span>;
+    if (!pane) return { title: nameOf(workspace), place, choices: ofWorkspace() };
+    const panes = tab ? panesIn(tab.shape).length : 0;
+    // a helper stands under its agent, whichever group that is in
+    const helps = pane.parent !== undefined && paneOf(pc, pane.parent)?.agent && !pins.some((one) => one.kind === "pane" && one.id === todays(pane));
+    const groups = pane.agent && !helps && !ownOf(pcs).watch ? groupsNow() : null, stands = groups && groupNameOf(groups, pc, pane), its = groups?.of[keyIn(pc.address, todays(pane))];
+    const regroup = (group: string | null): void => { setFailed(null); void assign(goneIn(pcs), ownOf(pcs), pc, pane, group).then((done) => { if (done && isOwn(pc.address)) used("agent_group"); }); };
+    const moves: Choice[] = !groups ? [] : [
+      ...groups.names.filter((name) => name !== stands).map((name) => ({ icon: FolderInput, label: words.moveToGroup(name), act: () => regroup(name) })),
+      ...its !== undefined && groups.names.includes(its) ? [{ icon: FolderOutput, label: words.leaveGroup(its), act: () => regroup(null) }] : [],
+    ];
+    // a PC calls for those behind it too, and knows each pane as today's Ovis does
+    const itself = isReached(pc.address), own = pane.agent ? [...pinned("pane", todays(pane), words.pinAgent, words.unpinAgent), ...moves, { icon: pane.quiet ? Bell : BellOff, label: pane.quiet ? words.unmute : words.mute, act: () => void tell(`${itself ? pc.address : ""}/v1/mute`, "POST", { pane: todays(pane), on: !pane.quiet, ...!itself && { pc: pc.id! } } satisfies Mute) }] : [];
+    const [next, ...rest] = [...tab ? toWorkspace(pc, layout, workspace, tab, pane.title) : [], begin, ...tab ? [
+      { icon: Pencil, label: t.renameTab, act: () => rename(tab) },
+      { icon: X, label: panes > 1 ? words.closePanes(panes) : t.closeTab, ends: true as const, act: () => layout.close(tab) },
+    ] : []];
+    const choices = [...own, { ...next!, ...own.length > 0 && { part: "" } }, ...rest];
+    return kind === "agent" ? { title: pane.title, place: nameOf(workspace), choices } : { title: pane.title, place, choices: [...choices, ...ofWorkspace().map((choice, i) => i > 0 ? choice : { ...choice, part: nameOf(workspace) })] };
+  };
+  return <>
+    {asked?.open && <AskedMenu asked={asked} subject={subject()} onClose={close} />}
+    {layout.said}
+    {failed !== null && <Failed why={failed} onClose={() => setFailed(null)} />}
+    {asksOfPc}
+    {renamed && <Rename {...renamed.kind === "tab" ? { title: t.renameTab, label: words.tabName } : { title: words.renameWorkspace, label: words.workspaceName }} save={words.save} name={renamed.name ?? pane?.title ?? ""}
+      onName={(name) => void layout.change(renamed.kind === "tab" ? { do: "name_tab", tab: renamed.id, name } : { do: "name_workspace", workspace: renamed.id, name })} onClose={() => rename(null)} />}
+    {closes === key && pc && workspace && <CloseWorkspace key={key} {...{ pc, workspace, layout, under }} onClose={() => setCloses(null)} />}
+    {deletes === key && pc && workspace && <DeleteWorktree key={key} {...{ pc, workspace }} onClose={() => setDeletes(null)} />}
+  </>;
+}

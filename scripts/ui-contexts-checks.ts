@@ -37,7 +37,7 @@ import { checkTabOverflow } from "./tab-overflow-regression.ts";
 import { checkTabWorkspaceDrag } from "./tab-workspace-drag-regression.ts";
 import { checkAlertSound } from "./alert-sound-regression.ts";
 import { checkBackgroundTabKeepsTerminalSize, checkChatKeepsTerminalSize, checkFocusedWindowReclaimsTerminalSize, checkPaneSwitchKeepsTerminalSize } from "./chat-size-regression.ts";
-import { checkUpdateNotice } from "./update-notice-regression.ts";
+import { checkOldPageDialogs, checkUpdateNotice } from "./update-notice-regression.ts";
 import { checkTelemetrySettings } from "./telemetry-regression.ts";
 import { chromePath } from "./chrome-path.ts";
 import { runClientDir } from "./built-client.ts";
@@ -133,6 +133,7 @@ export async function runUiContextChecks(group: UiContextGroup): Promise<void> {
       ["sizes", "checkPaneSwitchKeepsTerminalSize", () => checkPaneSwitchKeepsTerminalSize(browser!, origin)],
       ["sizes", "checkFocusedWindowReclaimsTerminalSize", () => checkFocusedWindowReclaimsTerminalSize(browser!, origin)],
       ["updates", "checkUpdateNotice", () => checkUpdateNotice(browser!, origin)],
+      ["updates", "checkOldPageDialogs", () => checkOldPageDialogs(browser!, origin, paneB)],
       ["updates", "checkTelemetrySettings", () => checkTelemetrySettings(browser!)],
     ];
     for (const [inGroup, name, check] of checks) {

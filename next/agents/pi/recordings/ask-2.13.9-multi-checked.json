@@ -1,0 +1,23 @@
+{
+ "question": {
+  "text": "结果表是否允许结构化单元格？",
+  "about": "单元格内容",
+  "many": true,
+  "write": false,
+  "prose": true,
+  "options": [
+   {
+    "id": "1",
+    "label": "允许结构化单元格",
+    "detail": "单元格可包含列表或对象。"
+   },
+   {
+    "id": "2",
+    "label": "只允许普通单值",
+    "detail": "仅数字、文字和布尔值。"
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

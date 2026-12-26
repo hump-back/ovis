@@ -5,10 +5,12 @@
  * nothing over or under it.
  *
  * The rules come from recordings of every command the automatic return lists, at 119 or 120 and at 40
- * columns, idle, open and closed (Codex 0.163.0, omp 18.8.7, pi 0.86.0, gjc 0.18.12, OmO 5.1.40,
- * Hermes classic 0.21.5, Devin 3000.11.92, agy 1.4.4, Grok 1.0.67), and Claude Code's box follows
+ * columns, idle, open and closed (Codex 0.163.0, omp 18.8.7, pi 0.86.0, OmO 5.1.40,
+ * Hermes classic 0.21.5, agy 1.4.4, Grok 1.0.67), and Claude Code's box follows
  * apps/host/panes/prompt.ts claudeInputBox.
  */
+
+import { openCodeBounds } from "./opencode-input.ts";
 
 export type InputRowState = "ready" | "covered" | "draft" | "gone" | "unknown";
 
@@ -96,9 +98,18 @@ export const claudeInputRow: InputRowRecognizer = (screen) => {
 const CODEX_HINT = /\besc (back|cancel|close|exit|dismiss)\b|\bq close\b|\benter (select|submit|save|continue|open|resume)\b/;
 
 /**
+ * What Codex writes under its composer only while that is empty and nothing lies over it: `? for shortcuts` (`? for
+ * shortc` at 40 columns), and `← for agents` at the start of the row. From 0.175 the first gives way to `esc to interrupt`
+ * while an answer streams, which Codex draws before herdr reports it working, and goes first in a narrow row.
+ * `esc to interrupt` alone proves nothing: it stands over a draft too. Nor does the row above, whose end is the talk's
+ * title in any words.
+ */
+const CODEX_FREE_HINT = /\? for|^ {2}← for agents/;
+
+/**
  * Codex: the bottom-most `› ` row (`» ` at Ultra reasoning effort; not a numbered `› 1.` choice), its mark not
  * inverse, every cell after it blank or dim (the placeholder rotates, so it is never matched), no picker or field hint
- * under it, and `? for shortcuts` (`? for shortc` at 40 columns) in one of the next 4 rows: the hint
+ * under it, and a hint of the free composer (CODEX_FREE_HINT) in one of the next 4 rows: `? for shortcuts`
  * leaves while the composer holds text. Picker rows (`› catppuccin-mocha`, `› [x] Use theme colors`)
  * and /rename's field (`› Type a name and press Enter`, over `enter submit · esc back`) look alike.
  */
@@ -122,7 +133,7 @@ export const codexInputRow: InputRowRecognizer = (screen, typed) => {
     if (below.length > 0 && !below.slice(0, 4).some((text) => text.includes("? for"))) typed?.push(...cellsFrom(row, 2));
     return "draft";
   }
-  return below.slice(0, 4).some((text) => text.includes("? for")) ? "ready" : "covered";
+  return below.slice(0, 4).some((text) => CODEX_FREE_HINT.test(text)) ? "ready" : "covered";
 };
 
 /**
@@ -258,34 +269,6 @@ export const omoInputRow: InputRowRecognizer = (screen, typed) => {
 };
 
 /**
- * gjc: the screen ends in its box, `╭─╮`, `│ > … │`, `╰─╯`, holding nothing or the placeholder
- * (`Type your message…`, cut short at 40 columns), which gjc draws in its placeholder colour where
- * typed text takes the default one. Panels take the box's place; autocomplete draws under it.
- */
-export const gjcInputRow: InputRowRecognizer = (screen, typed) => {
-  const rows = filled(screen);
-  const text = (index: number): string => screen.rows[index]!.text;
-  for (let position = rows.length - 1; position >= 2; position--) {
-    const index = rows[position]!;
-    if (!text(index).startsWith("│ >")) continue;
-    const top = rows[position - 1]!;
-    // the draft check (`typed` given) also reads the rows a draft wraps onto, `│ …│` down to the bottom border
-    const wrapped = typed === undefined ? 0 : Math.max(0, rows.slice(position + 1, position + 1 + BOX_MAX_ROWS).findIndex((row) => !/^│ .*│$/.test(text(row))));
-    const bottom = rows[position + 1 + wrapped];
-    if (!/^╭─+╮$/.test(text(top)) || bottom === undefined || !/^╰─+╯$/.test(text(bottom))) continue;
-    const body = text(index).slice(3).replace(/│+$/, "").trim();
-    const cells = [cellsFrom(screen.rows[index]!, 4), ...rows.slice(position + 1, position + 1 + wrapped).map((row) => cellsFrom(screen.rows[row]!, 2))]
-      .flat().filter((cell) => !blank(cell) && cell.char !== "│");
-    const placeholder = body.startsWith("Type your message") && cells.every((cell) => !cell.fgDefault);
-    const after = rows.slice(position + 2 + wrapped);
-    if ((wrapped === 0 ? body === "" : cells.length === 0) || placeholder) return after.length === 0 ? "ready" : "covered";
-    typed?.push(...cells);
-    return "draft";
-  }
-  return "gone";
-};
-
-/**
  * Hermes' classic CLI: the bottom-most row that is no rule is `❯` with nothing after it but its
  * italic placeholder, a rule above it and the ` ☤ ` status bar above that. A confirmation replaces
  * the row with `⚠ …`, and the model picker and the palette hide the status bar over an empty row:
@@ -305,35 +288,6 @@ export const hermesInputRow: InputRowRecognizer = (screen) => {
   if (!RULE.test(above)) return "gone";
   if (!blankOr(cellsFrom(screen.rows[index]!, 2), (cell) => cell.italic)) return "draft";
   return status.startsWith(" ☤ ") ? "ready" : "covered";
-};
-
-/**
- * Devin: in the last 10 rows, a `❭` box between two plain full-width rules (a labelled top rule is
- * /btw's own field), holding nothing or the `Ask Devin` placeholder in its grey (typed text takes the
- * default colour), and under it the footer with at most one status line, none saying
- * `esc back to chat`. Picker rows start with `❭` too, but between no such rules.
- */
-export const devinInputRow: InputRowRecognizer = (screen) => {
-  const rows = filled(screen);
-  const text = (index: number): string => screen.rows[index]!.text;
-  const rules = rows.slice(-10).filter((index) => /^─{10,}$/.test(text(index)) || /^─+ \S.* ──$/.test(text(index)));
-  if (rules.length < 2) return "gone";
-  const upper = rules.at(-2)!;
-  const lower = rules.at(-1)!;
-  const box = rows.filter((index) => index > upper && index < lower);
-  if (box.length === 0 || !text(box[0]!).startsWith("❭")) return "gone";
-  if (!/^─{10,}$/.test(text(upper)) || !/^─{10,}$/.test(text(lower))) return "gone";
-  const cells: ScreenCell[] = [...cellsFrom(screen.rows[box[0]!]!, 2)];
-  for (const index of box.slice(1)) {
-    if (!text(index).startsWith("  ")) return "gone";
-    cells.push(...screen.rows[index]!.cells);
-  }
-  const words = cells.map((cell) => cell.char).join("").trim();
-  const placeholder = words.startsWith("Ask Devin") && cells.every((cell) => blank(cell) || !cell.fgDefault);
-  if (words !== "" && !placeholder) return "draft";
-  const footer = rows.filter((index) => index > lower);
-  if (footer.some((index) => text(index).includes("esc back to chat"))) return "gone";
-  return footer.length >= 1 && footer.length <= 2 ? "ready" : "covered";
 };
 
 /**
@@ -382,8 +336,8 @@ export const grokInputRow: InputRowRecognizer = (screen) => {
 
 /**
  * The agents whose input row is known, by herdr's agent name (OmO's own, not the `pi` herdr labels
- * it with). OpenCode is not here: only its home screen was recorded, not the in-session layout most
- * of its screens open over. Neither is Command Code, which was not recorded.
+ * it with). OpenCode's recorded editor can identify a draft. Returning from a command's
+ * screen needs separate evidence that the command closed.
  */
 const RECOGNIZERS: Readonly<Record<string, InputRowRecognizer>> = {
   claude: claudeInputRow,
@@ -391,9 +345,7 @@ const RECOGNIZERS: Readonly<Record<string, InputRowRecognizer>> = {
   omp: ompInputRow,
   pi: piInputRow,
   omo: omoInputRow,
-  gjc: gjcInputRow,
   hermes: hermesInputRow,
-  devin: devinInputRow,
   agy: agyInputRow,
   grok: grokInputRow,
 };
@@ -432,9 +384,6 @@ function boxRow(screen: ScreenSnapshot, mark: RegExp, above: RegExp, below: RegE
 
 const FULL_RULE = /^\s*─{10,}\s*$/;
 
-/** Muse Code 1.4.14: `❯ ` between two full-width rules, the folder and model under them; no placeholder. */
-const museInputRow: InputRowRecognizer = (screen, typed) => boxRow(screen, /^❯ ?/, FULL_RULE, FULL_RULE, typed);
-
 /** Qwen Code 0.27.2: `> ` between two full-width rules, its placeholder grey behind a drawn cursor. */
 const qwenInputRow: InputRowRecognizer = (screen, typed) => boxRow(screen, /^> /, FULL_RULE, FULL_RULE, typed);
 
@@ -450,26 +399,11 @@ const lettaInputRow: InputRowRecognizer = (screen, typed) => boxRow(screen, /^�
 /** maki 0.7.1: `❯ ` between two full-width rules, its placeholder grey. */
 const makiInputRow: InputRowRecognizer = (screen, typed) => boxRow(screen, /^❯ ?/, FULL_RULE, FULL_RULE, typed);
 
-/** Kimi Code 2.5.3 (herdr's `kimi`): `│ > ` in a rounded box. */
-const kimiInputRow: InputRowRecognizer = (screen, typed) => boxRow(screen, /^\s*│ > ?/, /^\s*╭─+╮$/, /^\s*╰─+╯$/, typed);
-
-/** Gemini CLI 0.68.0: `> ` between a row of `▄` and one of `▀`, its placeholder grey behind a drawn cursor. */
-const geminiInputRow: InputRowRecognizer = (screen, typed) => boxRow(screen, /^\s*> ?/, /^▄+$/, /^▀+$/, typed);
-
-/**
- * Kilo 7.8.27 and OpenCode 2.4.3, which Kilo forks: rows starting with `┃` over a `╹▀…` row, home screen and session
- * alike; the last of them is its agent and model, the ones above it the editor (its command list too, drawn there once
- * `/` is typed).
- */
 const kiloInputRow: InputRowRecognizer = (screen, typed) => {
-  const text = (index: number): string => screen.rows[index]!.text;
-  let end = screen.rows.length - 1;
-  while (end >= 0 && !/^\s*╹▀+$/.test(text(end))) end--;
-  if (end < 2) return "gone";
-  let start = end;
-  while (start > 0 && /^\s*┃/.test(text(start - 1))) start--;
+  const box = openCodeBounds(screen.rows.map(row => row.text));
+  if (!box) return "gone";
+  const { start, end } = box;
   const editor = screen.rows.slice(start, end - 1);
-  if (editor.length === 0) return "gone";
   const cells = editor.flatMap((row) => cellsFrom(row, row.text.indexOf("┃") + 1));
   if (cells.every(blank)) return "ready";
   typed?.push(...cells);
@@ -502,11 +436,11 @@ const ompDraftInputRow: InputRowRecognizer = (screen, typed) => {
 };
 
 const DRAFT_RECOGNIZERS: Readonly<Record<string, InputRowRecognizer>> = {
-  ...RECOGNIZERS, omp: ompDraftInputRow, muse: museInputRow, qwen: qwenInputRow, cline: clineInputRow, "dsh-tui": dshTuiInputRow,
-  letta: lettaInputRow, maki: makiInputRow, kimi: kimiInputRow, gemini: geminiInputRow, kilo: kiloInputRow, opencode: kiloInputRow,
+  ...RECOGNIZERS, omp: ompDraftInputRow, qwen: qwenInputRow, cline: clineInputRow, "dsh-tui": dshTuiInputRow,
+  letta: lettaInputRow, maki: makiInputRow, kilo: kiloInputRow, opencode: kiloInputRow,
 };
 
-const REPORTS_TYPED: ReadonlySet<string> = new Set(["codex", "pi", "omo", "gjc", "omp", "muse", "qwen", "cline", "dsh-tui", "letta", "maki", "kimi", "gemini", "kilo", "opencode"]);
+const REPORTS_TYPED: ReadonlySet<string> = new Set(["codex", "pi", "omo", "omp", "qwen", "cline", "dsh-tui", "letta", "maki", "kilo", "opencode"]);
 
 /**
  * The colours an agent draws typed text in where it does not use the terminal's own (as recorded, default
@@ -515,12 +449,11 @@ const REPORTS_TYPED: ReadonlySet<string> = new Set(["codex", "pi", "omo", "gjc",
  */
 const TYPED_COLOURS: Readonly<Record<string, readonly string[]>> = {
   omp: ["5;254"],
-  muse: ["2;204;211;219"],
   cline: ["2;237;241;242"],
   maki: ["2;191;189;182"],
-  gemini: ["2;255;255;255"],
   kilo: ["2;250;250;249"],
-  opencode: ["2;255;255;255"],
+  // The default theme's input text in 2.2.2 and 2.4.3, respectively.
+  opencode: ["2;238;238;238", "2;255;255;255"],
 };
 
 export function readsTypedDraft(agent: string | null | undefined): boolean {

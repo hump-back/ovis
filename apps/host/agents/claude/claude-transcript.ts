@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ConversationPart, ConversationTurn, OmoTaskResult } from "../../../../packages/protocol/protocol.ts";
 import type { SubagentDetail } from "../common/subagent-detail.ts";
 import { invokedSkill } from "../common/skill-activity.ts";
@@ -136,38 +137,16 @@ function saidByOtherKind(turn: ConversationTurn | undefined, text: string, ts: s
 
 /**
  * The text of terminal output without its escape codes (colours, links, cursor moves, charset
- * switches) and other controls, in one pass: a sequence cut off by the end swallows the rest,
- * and malformed input never makes it rescan what follows.
+ * switches, by Bun.stripANSI) and other controls but tab and newline: a sequence cut off by the
+ * end swallows the rest. One pass each, no regular expression: a malformed answer never costs
+ * more than its length.
  */
 function stripTerminalControls(input: string): string {
+  const text = Bun.stripANSI(input);
   let out = "";
-  let i = 0;
-  while (i < input.length) {
-    const code = input.charCodeAt(i);
-    if (code !== 0x1b) {
-      if (code === 0x09 || code === 0x0a || (code >= 0x20 && code !== 0x7f)) out += input[i];
-      i++;
-      continue;
-    }
-    const kind = input[i + 1];
-    if (kind === "]" || kind === "P" || kind === "X" || kind === "^" || kind === "_") {
-      // a string (OSC, DCS, SOS, PM, APC) ends at BEL or ST; another ESC ends it too
-      i += 2;
-      while (i < input.length && input.charCodeAt(i) !== 0x07 && input.charCodeAt(i) !== 0x1b) i++;
-      if (input.charCodeAt(i) === 0x07) i++;
-      else if (input[i + 1] === "\\") i += 2;
-    } else if (kind === "[") {
-      // CSI: parameters, intermediates, one final byte
-      i += 2;
-      while (i < input.length && input.charCodeAt(i) >= 0x30 && input.charCodeAt(i) <= 0x3f) i++;
-      while (i < input.length && input.charCodeAt(i) >= 0x20 && input.charCodeAt(i) <= 0x2f) i++;
-      if (i < input.length && input.charCodeAt(i) >= 0x40 && input.charCodeAt(i) <= 0x7e) i++;
-    } else {
-      // ESC, intermediates (as in ESC ( B), then one final byte
-      i++;
-      while (i < input.length && input.charCodeAt(i) >= 0x20 && input.charCodeAt(i) <= 0x2f) i++;
-      if (i < input.length && input.charCodeAt(i) >= 0x30 && input.charCodeAt(i) <= 0x7e) i++;
-    }
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 0x09 || code === 0x0a || (code >= 0x20 && code !== 0x7f)) out += text[i];
   }
   return out;
 }
@@ -484,7 +463,7 @@ interface ClaudeParseState {
   noticed: Set<string>;
   lastPrompt: { turn: ConversationTurn; parent: string | null | undefined; answered: boolean } | null;
   peersSeen: Set<string>;
-  handbacks: Map<string, { report?: string; notice?: ConversationTurn; card?: OmoTaskResult }>;
+  handbacks: Map<string, Handback>;
   /** Code Mode (claude-code-mode.ts): a REPL call was seen, so a Poll call is how its scripts' output is fetched */
   codeMode: boolean;
   /** By script number, a REPL call whose script went on running, and the output delivered for it so far */
@@ -492,6 +471,13 @@ interface ClaudeParseState {
   /** Poll calls not drawn, by tool_use id, with the turn they belong to should their result hold more than output */
   polls: Map<string, { part: Extract<ConversationPart, { kind: "tool" }>; turn: ConversationTurn }>;
 }
+
+/**
+ * A subagent's message and the card it belongs in, whichever came first. `waited`: the subagent gave it while it waited on
+ * its own background work, so it stays as a message where it came, and the card comes where the subagent ends. `open`:
+ * the card holds such an earlier message until the end's own, queued before the end's notice, is taken in.
+ */
+interface Handback { report?: string; notice?: ConversationTurn; card?: OmoTaskResult; waited?: true; open?: true }
 
 function fillCard(card: OmoTaskResult, report: string): void {
   card.result = report;
@@ -537,25 +523,40 @@ function claudeTranscriptParser(options: ClaudeTranscriptOptions, state: ClaudeP
   const notified = (block: string, ts: string | null): boolean => {
     const notice = taskNotification(block);
     if (notice === null) return false;
-    const key = `${notice.taskId}\0${notice.toolUseId ?? ""}`;
-    if (notice.agent && !noticed.has(key)) {
-      noticed.add(key);
-      const card = agentTaskResult(notice, options.subagents?.get(notice.taskId));
-      const turn: ConversationTurn = { role: "user", ts, parts: [{ kind: "task_result", tasks: [card] }] };
-      const pointed = CLAUDE_HANDBACK_POINTER.exec(card.result)?.[1];
-      const held = pointed === undefined ? undefined : handbacks.get(pointed);
-      if (held?.report !== undefined && held.card === undefined) {
-        fillCard(card, held.report);
-        held.card = card;
-        const at = held.notice === undefined ? -1 : turns.indexOf(held.notice);
-        if (at !== -1) turns[at] = { ...turn, ts: held.notice!.ts };
-        else turns.splice(noticeAt(), 0, turn);
-        delete held.notice;
-      } else {
-        turns.splice(noticeAt(), 0, turn);
-        if (pointed !== undefined) handbacks.set(pointed, { card });
-      }
+    if (!notice.agent) return true;
+    // A notice is written up to three times, each with the same text. A subagent can wait many times in one run, and a run
+    // it resumed by itself names no tool call: only that text tells such a notice from the next
+    const waits = notice.interim === true;
+    const named = waits || notice.toolUseId === null ? createHash("sha256").update(block.trim()).digest("hex").slice(0, 16) : notice.toolUseId;
+    const key = `${notice.taskId}\0${named}`;
+    const pointed = CLAUDE_HANDBACK_POINTER.exec(notice.result)?.[1];
+    const held = pointed === undefined ? undefined : handbacks.get(pointed);
+    if (noticed.has(key)) {
+      if (!waits && held !== undefined) delete held.open;
+      return true;
     }
+    noticed.add(key);
+    // a subagent waiting on its own background work has not ended: its card comes with the notice of its end
+    if (waits) {
+      if (pointed !== undefined && held?.card === undefined) handbacks.set(pointed, { ...held, waited: true });
+      else if (pointed !== undefined && held?.report !== undefined && held.open !== true) handbacks.set(pointed, { waited: true });
+      return true;
+    }
+    const card = agentTaskResult(notice, options.subagents?.get(notice.taskId));
+    const turn: ConversationTurn = { role: "user", ts, parts: [{ kind: "task_result", tasks: [card] }] };
+    if (held?.report === undefined || held.card !== undefined || held.waited === true) {
+      const earlier = held?.waited === true ? held.report : undefined;
+      if (earlier !== undefined) fillCard(card, earlier);
+      turns.splice(noticeAt(), 0, turn);
+      if (pointed !== undefined) handbacks.set(pointed, { card, ...(earlier === undefined ? {} : { report: earlier, open: true as const }) });
+      return true;
+    }
+    fillCard(card, held.report);
+    held.card = card;
+    const at = held.notice === undefined ? -1 : turns.indexOf(held.notice);
+    if (at !== -1) turns[at] = { ...turn, ts: held.notice!.ts };
+    else turns.splice(noticeAt(), 0, turn);
+    delete held.notice;
     return true;
   };
 
@@ -600,14 +601,15 @@ function claudeTranscriptParser(options: ClaudeTranscriptOptions, state: ClaudeP
       if (id !== null) { if (peersSeen.has(id)) return; peersSeen.add(id); }
       const held = handback === null ? undefined : handbacks.get(handback.taskId);
       if (handback !== null && held?.report === handback.report) return;
-      if (handback !== null && held?.card !== undefined && held.report === undefined) {
+      if (handback !== null && held?.card !== undefined && (held.report === undefined || held.open === true)) {
         fillCard(held.card, handback.report);
         held.report = handback.report;
+        delete held.open;
         return;
       }
       const turn: ConversationTurn = { role: "user", ts: entry.timestamp ?? null, parts: [peer] };
       turns.push(turn);
-      if (handback !== null) handbacks.set(handback.taskId, { report: handback.report, notice: turn });
+      if (handback !== null) handbacks.set(handback.taskId, { report: handback.report, notice: turn, ...(held?.waited === true && held.report === undefined ? { waited: true as const } : {}) });
       return;
     }
     if (entry.isMeta) return;
@@ -815,8 +817,6 @@ function claudeTranscriptParser(options: ClaudeTranscriptOptions, state: ClaudeP
             : { kind: "text", text: b.text, ...(state.completed ? { phase: "final_answer" as const } : {}) });
         } else if (b.type === "thinking") {
           const thinking = typeof b.thinking === "string" ? b.thinking : typeof b.text === "string" ? b.text : "";
-          // the terminal prints an "updates" entry's thinking as narration between the tools, so it
-          // is read as that: commentary keeps it in the work block, never taken for the answer
           if (thinking.trim().length > 0 && entry.thinkingDisplay === "updates") turn.parts.push({ kind: "text", text: thinking, phase: "commentary" });
           else if (thinking.length > 0) turn.parts.push({ kind: "thinking", text: thinking });
         } else if (b.type === "tool_use" && typeof b.name === "string") {

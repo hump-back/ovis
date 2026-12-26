@@ -1,0 +1,50 @@
+{
+ "entries": [
+  {
+   "id": "0.0",
+   "type": "user",
+   "at": 1798136154015,
+   "text": "steps [[[\"ScheduleWakeup\",{\"delaySeconds\":1800,\"reason\":\"waiting\",\"prompt\":\"go on\"}]],\"waiting now\"]",
+   "files": []
+  },
+  {
+   "id": "710.0",
+   "type": "text",
+   "at": 1798136154051,
+   "text": "I do that."
+  },
+  {
+   "type": "tool",
+   "id": "1919.0",
+   "at": 1798136154052,
+   "name": "ScheduleWakeup",
+   "summary": "ScheduleWakeup",
+   "ok": true,
+   "detail": true
+  },
+  {
+   "id": "4618.0",
+   "type": "text",
+   "at": 1798136154071,
+   "text": "waiting now",
+   "ends": true
+  }
+ ],
+ "shown": [
+  "steps [[[\"ScheduleWakeup\",{\"delaySeconds\":1800,\"reason\":\"waiting\",\"prompt\":\"go on\"}]],\"waiting now\"]",
+  "I do that.",
+  "waiting now"
+ ],
+ "before": null,
+ "after": "6651",
+ "runs": {
+  "plans": false,
+  "model": {
+   "id": "claude-haiku-4-5",
+   "name": "Haiku 4.5"
+  },
+  "context": null
+ },
+ "wakes": 0,
+ "over": true
+}

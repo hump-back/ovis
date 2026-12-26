@@ -3,11 +3,13 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
 import panes from "../apps/web/site/demo/fixtures/panes.json";
+import { FIRST_LOAD_TIMEOUT_MS, gotoFirstLoad } from "./browser-page.ts";
 import { withDemoBrowser } from "./demo-browser.ts";
 
 // All files stay in this disposable, loopback-only app; no herdr session is opened.
 const PANE = panes.api!;
 const WAIT = { timeout: 15_000 } as const;
+const INITIAL_LOAD_WAIT = { timeout: FIRST_LOAD_TIMEOUT_MS } as const;
 // The demo's own chats are four rows and cannot scroll: the history is repeated so a reader has a
 // place up the page to keep, and every text part says which round it came from.
 const ROUNDS = 14;
@@ -15,7 +17,7 @@ const ROUNDS = 14;
 /** The demo page's own hook: the frames React moved, filled by watchMoves. */
 type MoveLog = { moves?: string[] };
 
-const rows = (page: Page) => page.waitForFunction(() => (document.querySelector(".pane-frame.is-current .chat-view")?.scrollHeight ?? 0) > 6_000, null, WAIT);
+const rows = (page: Page) => page.waitForFunction(() => (document.querySelector(".pane-frame.is-current .chat-view")?.scrollHeight ?? 0) > 6_000, null, INITIAL_LOAD_WAIT);
 
 const look = (page: Page, paneId: string) => page.evaluate((id) => {
   const frame = document.querySelector(`.pane-frame[data-layout-pane="${CSS.escape(id)}"]`);
@@ -153,7 +155,7 @@ await withDemoBrowser({ tempPrefix: "herdr-tab-switch-demo-", afterTransport: '\
       await (await context.newCDPSession(opened)).send("Emulation.setCPUThrottlingRate", { rate: 4 });
       const errors: string[] = [];
       opened.on("pageerror", (error) => errors.push(error.message));
-      await opened.goto(`${baseUrl}?pane=${encodeURIComponent(PANE)}`);
+      await gotoFirstLoad(opened, `${baseUrl}?pane=${encodeURIComponent(PANE)}`);
       await rows(opened);
 
       await readUp(opened, PANE, 0.55);

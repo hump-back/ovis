@@ -1,0 +1,28 @@
+{
+ "question": {
+  "text": "Which targets would you like to select?",
+  "about": null,
+  "many": true,
+  "write": true,
+  "prose": true,
+  "options": [
+   {
+    "id": "1",
+    "label": "(Recommended) Desktop",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Mobile",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "Web",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

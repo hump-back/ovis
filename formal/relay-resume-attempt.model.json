@@ -1,0 +1,71 @@
+{
+  "target": "packages/mux/relay-resume.ts",
+  "mutants": [
+    {
+      "name": "an-empty-attempt-waits-for-its-deadline",
+      "before": "      this.reserved--;\n      this.laneEnded();",
+      "after": "      this.reserved--;\n      if (this.lanes.length > 0) this.laneEnded();",
+      "breaks": "attemptNeverWaitsForNothing"
+    },
+    {
+      "name": "a-lost-provisional-lane-is-not-heard",
+      "before": "    if (provisional) this.attempt.over();\n",
+      "after": "",
+      "breaks": "attemptNeverWaitsForNothing"
+    },
+    {
+      "name": "losers-keep-their-sockets",
+      "before": "    for (const other of closing) other.closeSocket();\n",
+      "after": "",
+      "breaks": "losersAreClosed"
+    },
+    {
+      "name": "a-late-answer-is-taken",
+      "before": "    if (!this.attempt.before()) {\n      this.attempt.over();\n      return { kind: \"ignored\" };\n    }\n",
+      "after": "",
+      "breaks": "nothingAfterTheDeadline"
+    },
+    {
+      "name": "a-proof-leaves-the-observer",
+      "before": "if (this.taken?.lane !== lane || !this.success) lane.detach();",
+      "after": "if (!this.success) lane.detach();",
+      "breaks": "endedAttemptHoldsNoSocket"
+    },
+    {
+      "name": "unproven-keys-stay",
+      "before": "    if (this.taken && !this.success) this.taken.keys.wipe();\n",
+      "after": "",
+      "breaks": "unprovenKeysAreWiped"
+    },
+    {
+      "name": "a-proof-leaves-the-session-held",
+      "before": "    this.session.proven();\n",
+      "after": "",
+      "breaks": "liveOnlyByProof"
+    },
+    {
+      "name": "an-attempt-waits-on-whatever-its-owner-says",
+      "before": "if (this.phase !== \"open\" || this.mayWait?.() !== true) { this.over(); return; }",
+      "after": "if (this.phase !== \"open\") { this.over(); return; }",
+      "breaks": "onlyAQuietAttemptWaitsOn"
+    },
+    {
+      "name": "a-taken-answer-gets-another-step",
+      "before": "if (this.phase !== \"open\" || this.mayWait?.() !== true) { this.over(); return; }",
+      "after": "if (this.mayWait?.() !== true) { this.over(); return; }",
+      "breaks": "theProofIsDueInOneStep"
+    },
+    {
+      "name": "a-relay-heard-after-4011-is-waited-on",
+      "before": "    if (this.absent && this.attempt.sessionUnknown) { this.leave(); return null; }\n",
+      "after": "",
+      "breaks": "nobodyWaitsForAPcThatKnowsNoSession"
+    },
+    {
+      "name": "a-lane-waits-on-after-4011",
+      "before": "      for (const lane of this.attempt.lanes) if (lane.waits) lane.detach();\n",
+      "after": "",
+      "breaks": "nobodyWaitsForAPcThatKnowsNoSession"
+    }
+  ]
+}

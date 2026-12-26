@@ -29,8 +29,7 @@ function grantOf(grant: unknown): SocketGrant {
   const given = grant as Partial<SocketGrant> | undefined;
   return {
     deviceId: typeof given?.deviceId === "string" ? given.deviceId : undefined, readOnly: given?.readOnly === true,
-    ...(given?.open === true ? { open: true } : {}), ...(typeof given?.recheckMs === "number" ? { recheckMs: given.recheckMs } : {}),
-    ...(given?.untilLock ? { untilLock: given.untilLock } : {}),
+    ...(given?.open === true ? { open: true } : {}), ...(given?.untilLock ? { untilLock: given.untilLock } : {}),
   };
 }
 

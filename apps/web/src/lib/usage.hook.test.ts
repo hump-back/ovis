@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, jest, setSystemTime, spyOn
 import { act, createElement } from "react";
 import type { UsageRecorded, UsageReport } from "../../../../packages/protocol/protocol.ts";
 import { openPage, type Page } from "./page.fixture.ts";
-import { isSignIn, setUsageMachines, setUsagePc, type ShownUsage, useUsage } from "./usage.ts";
+import { ALL_USAGE_MACHINES, canReadUsageFromMachine, canonicalUsageSourceValue, isSignIn, matchesUsageSource, resolveUsageSource, setUsageMachines, setUsagePc, type ShownUsage, useUsage, visibleUsageAccounts } from "./usage.ts";
 
 const START = Date.parse("2026-09-29T12:00:00Z");
 const MINUTE = 60_000;
@@ -152,7 +152,7 @@ describe("the report the usage hook hands on", () => {
 describe("an account signed in on two PCs", () => {
   let page: Page;
   let hook: ReturnType<typeof useUsage> | null;
-  let answer: { percent: number; readAt: number; serverTime: number; recorded?: UsageRecorded; readOn?: string; windows?: { kind: "session"; scope: null; used_percent: number; resets_at: null; starts_at: null }[] };
+  let answer: { percent: number; readAt: number; serverTime: number; recorded?: UsageRecorded; windows?: { kind: "session"; scope: null; used_percent: number; resets_at: null; starts_at: null }[] };
   let answered: Set<() => void>;
 
   beforeEach(() => {
@@ -163,7 +163,7 @@ describe("an account signed in on two PCs", () => {
     answered = new Set();
     spyOn(globalThis, "fetch").mockImplementation(Object.assign(async () => { try { return Response.json({
       server_time: new Date(answer.serverTime).toISOString(),
-      providers: [{ id: "claude", key: "claude:acct-1", account: "me@example.com", plan: "max", problem: null, checked_at: new Date(answer.readAt).toISOString(), ...(answer.recorded ? { recorded: answer.recorded } : {}), ...(answer.readOn ? { read_on: answer.readOn } : {}),
+      providers: [{ id: "claude", key: "claude:acct-1", account: "me@example.com", plan: "max", problem: null, checked_at: new Date(answer.readAt).toISOString(), ...(answer.recorded ? { recorded: answer.recorded } : {}),
         windows: answer.windows ?? [{ kind: "session", scope: null, used_percent: answer.percent, resets_at: null, starts_at: null }] }],
     } satisfies UsageReport); } finally { for (const listener of [...answered]) listener(); } }, { preconnect: globalThis.fetch.preconnect }));
   });
@@ -227,18 +227,9 @@ describe("an account signed in on two PCs", () => {
     expect([usage?.windows[0]?.used_percent, usage?.readOn?.pc, usage?.recorded]).toEqual([82, "Desk", undefined]);
   });
 
-  it("surfaces server-synced read_on even when the page has no relay server_id (pc === null), and updates live on storage events", async () => {
+  it("updates live on storage events", async () => {
     const now = Date.now();
-    setUsagePc(null);
-    answer = { percent: 64, readAt: now - 2 * MINUTE, serverTime: now, readOn: "Workstation" };
-    function Probe() { hook = useUsage(true); return null; }
-    const heard = new Promise<void>((resolve) => { const done = () => { answered.delete(done); resolve(); }; answered.add(done); });
-    await page.render(createElement(Probe, { key: ++opened }));
-    await act(async () => { await heard; });
-    const first = hook?.report?.providers[0] as ShownUsage | undefined;
-    expect([first?.windows[0]?.used_percent, first?.readOn?.pc]).toEqual([64, "Workstation"]);
-
-    // switching to a known PC and simulating another browser tab updating localStorage updates immediately via storage event
+    // simulating another browser tab updating localStorage updates immediately via storage event
     answer = { percent: 25, readAt: now - 10 * MINUTE, serverTime: now };
     await openOn({ id: "pc-b", name: "Laptop" });
     expect(shown()).toEqual([25, undefined]);
@@ -331,12 +322,12 @@ describe("useUsage remote source PC", () => {
           return Response.json({ error: { code: "machine_offline", message: "This PC is disconnected" } }, { status: 503 });
         }
         queueMicrotask(() => resolved?.());
-        // Source clock is 1 hour ahead: sharedReport(pc=null) should still normalize checkedAtOnDevice & readOn
+        // Source clock is 1 hour ahead: sharedReport(pc=null) should still normalize checkedAtOnDevice
         return Response.json({
           server_time: new Date(now + 60 * MINUTE).toISOString(),
           providers: [
             { id: "antigravity", key: "antigravity@remote", account: null, plan: null, problem: null, checked_at: new Date(now + 59 * MINUTE).toISOString(), windows: [{ kind: "week", scope: null, used_percent: 61, resets_at: null, starts_at: null }] },
-            { id: "claude", key: "claude:acct-1", account: "remote@example.com", plan: "max", problem: null, read_on: "Workstation", checked_at: new Date(now + 58 * MINUTE).toISOString(), windows: [{ kind: "session", scope: null, used_percent: 33, resets_at: null, starts_at: null }] },
+            { id: "claude", key: "claude:acct-1", account: "remote@example.com", plan: "max", problem: null, checked_at: new Date(now + 58 * MINUTE).toISOString(), windows: [{ kind: "session", scope: null, used_percent: 33, resets_at: null, starts_at: null }] },
           ],
         } satisfies UsageReport);
       }
@@ -359,14 +350,13 @@ describe("useUsage remote source PC", () => {
     await act(async () => { await done; });
     expect(hook?.sourceStatus).toEqual({ kind: "remote", machineId: "home-server", name: "Home Server" });
     expect(hook?.report?.providers.map((p) => [p.id, p.windows[0]?.used_percent])).toEqual([["antigravity", 61], ["claude", 33]]);
-    // Remote report keeps peer readOn provenance and device-clock normalization without merging localStorage
+    // Remote report is put on the device's clock without merging localStorage
     const remoteClaude = hook?.report?.providers[1] as ShownUsage | undefined;
-    expect(remoteClaude?.readOn?.pc).toBe("Workstation");
     expect(Math.abs((remoteClaude?.checkedAtOnDevice ?? 0) - (now - 2 * MINUTE))).toBeLessThan(2000);
     // localStorage must NOT have been overwritten with remote's 33% reading
     expect(JSON.parse(page.window.localStorage.getItem("ovis.usage.readings")!)["claude:acct-1"].usage.windows[0].used_percent).toBe(99);
 
-    // If remote fails AND local fallback also fails while holding a remote report, clear the report rather than mislabeling remote rows as local
+    // A failed remote read clears the report, without using local readings
     remoteMode = "offline";
     localFails = true;
     done = nextFetch();
@@ -375,22 +365,21 @@ describe("useUsage remote source PC", () => {
     expect(hook?.report).toBeNull();
     localFails = false;
 
-    // Target PC has Plan limits turned off -> falls back to local with reason "disabled"
+    // Target PC has Plan limits turned off -> reports "disabled"
     remoteMode = "disabled";
     done = nextFetch();
     await act(async () => { hook?.refresh(); await done; });
     expect(hook?.sourceStatus).toEqual({ kind: "fallback", machineId: "home-server", name: "Home Server", reason: "disabled" });
     expect(hook?.report).toBeNull();
 
-    // Target PC is on an older Ovis (404) -> falls back to local with reason "unsupported"
+    // Target PC is on an older Ovis (404) -> reports "unsupported"
     remoteMode = "unsupported";
     done = nextFetch();
     await act(async () => { hook?.refresh(); await done; });
     expect(hook?.sourceStatus).toEqual({ kind: "fallback", machineId: "home-server", name: "Home Server", reason: "unsupported" });
 
-    // Target PC goes offline in machine list -> skips remote request and falls back with reason "offline"
+    // Target PC goes offline in machine list -> skips the fetch and reports "offline"
     const countBeforeOffline = asked.length;
-    done = nextFetch();
     await act(async () => {
       setUsageMachines([{ id: "home-server", name: "Home Server", state: "offline" }]);
     });
@@ -406,5 +395,162 @@ describe("useUsage remote source PC", () => {
     });
     expect(hook?.sourceStatus).toEqual({ kind: "remote", machineId: "home-server", name: "Home Server" });
     expect(hook?.report?.providers[0]?.windows[0]?.used_percent).toBe(61);
+  });
+
+  it("shares a single fetch across multiple simultaneous useUsage mounts and merges All PCs while skipping offline PCs", async () => {
+    const now = Date.now();
+    const serverSid = "11111111111111111111111111111111";
+    const localSid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    setUsagePc({ id: localSid, name: "MacBook" });
+    setUsageMachines([
+      { id: "local", name: "MacBook", kind: "local", server_id: localSid, state: "connected" },
+      { id: `account-${serverSid}`, name: "Home Server", kind: "relay", relay: { server_id: serverSid }, state: "connected" },
+      { id: "winvm", name: "WinVM", kind: "address", state: "disconnected" },
+      { id: "hc-child", name: "HC Child", kind: "hc", state: "connected" },
+    ]);
+
+    // hc bridges are excluded; client-scoped account-<sid> canonicalizes to global server_id; self-resolution resolves localSid -> local
+    expect(canReadUsageFromMachine({ id: "hc-child", name: "HC Child", kind: "hc", state: "connected" })).toBe(false);
+    expect(canonicalUsageSourceValue({ id: `account-${serverSid}`, name: "Home Server", kind: "relay", relay: { server_id: serverSid }, state: "connected" })).toBe(serverSid);
+    expect(resolveUsageSource(`shell-pc-${localSid}`, { id: localSid, name: "MacBook" }, []).mode).toBe("local");
+    expect(matchesUsageSource(ALL_USAGE_MACHINES, `account-${serverSid}`)).toBe(true);
+    expect(matchesUsageSource(ALL_USAGE_MACHINES, "hc-child")).toBe(false);
+    expect(matchesUsageSource(ALL_USAGE_MACHINES, "winvm")).toBe(false);
+    expect(matchesUsageSource(serverSid, `account-${serverSid}`)).toBe(true);
+    expect(matchesUsageSource("", `account-${serverSid}`)).toBe(false);
+
+    // Offline duplicate roster alias resolves via its server_id to the connected alias
+    const resolvedAlias = resolveUsageSource("home-offline", { id: localSid, name: "MacBook" }, [
+      { id: "home-offline", name: "Home Server", kind: "address", server_id: serverSid, state: "disconnected" },
+      { id: `account-${serverSid}`, name: "Home Server", kind: "relay", relay: { server_id: serverSid }, state: "connected" },
+    ]);
+    expect(resolvedAlias).toMatchObject({ mode: "remote", machineId: `account-${serverSid}`, canonicalId: serverSid, offline: false });
+
+    const asked: string[] = [];
+    let resolvedCount = 0;
+    const done = Promise.withResolvers<void>();
+    spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: string | URL | Request) => {
+      const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const url = new URL(rawUrl, "http://localhost");
+      asked.push(url.pathname);
+      queueMicrotask(() => { if (++resolvedCount >= 2) done.resolve(); });
+      if (url.pathname === "/api/usage") {
+        return Response.json({
+          server_time: new Date(now).toISOString(),
+          providers: [
+            { id: "claude", key: "claude:u1", account: "me@work.dev", plan: "max", problem: null, checked_at: new Date(now - 5 * MINUTE).toISOString(), windows: [{ kind: "session", scope: null, used_percent: 40, resets_at: null, starts_at: null }] },
+            { id: "cursor", key: "cursor:local", account: "me@work.dev", plan: "pro", problem: null, checked_at: new Date(now).toISOString(), windows: [{ kind: "month", scope: null, used_percent: 20, resets_at: null, starts_at: null }] },
+          ],
+        } satisfies UsageReport);
+      }
+      if (url.pathname === `/api/machines/account-${serverSid}/usage/shared`) {
+        return Response.json({
+          server_time: new Date(now).toISOString(),
+          providers: [
+            { id: "claude", key: "claude:u1", account: "me@work.dev", plan: "max", problem: null, checked_at: new Date(now - MINUTE).toISOString(), windows: [{ kind: "session", scope: null, used_percent: 15, resets_at: null, starts_at: null }] },
+            { id: "claude", key: "claude:cliproxy:hub.json", account: "hub@ovis.sh", plan: "pro", problem: null, checked_at: new Date(now - MINUTE).toISOString(), windows: [{ kind: "session", scope: null, used_percent: 5, resets_at: null, starts_at: null }] },
+          ],
+        } satisfies UsageReport);
+      }
+      throw new Error(`Unexpected URL: ${url.pathname}`);
+    }, { preconnect: globalThis.fetch.preconnect }));
+
+    const hooks: { first: ReturnType<typeof useUsage> | null; second: ReturnType<typeof useUsage> | null } = { first: null, second: null };
+    function DualProbe() {
+      hooks.first = useUsage(true, ALL_USAGE_MACHINES);
+      hooks.second = useUsage(true, ALL_USAGE_MACHINES);
+      return null;
+    }
+    await page.render(createElement(DualProbe));
+    await act(async () => { await done.promise; });
+
+    // Two concurrent hook mounts trigger only 1 local + 1 remote fetch (not 4), and hc-child is never queried
+    expect(asked.sort()).toEqual([`/api/machines/account-${serverSid}/usage/shared`, "/api/usage"]);
+    expect(hooks.first?.report).toBe(hooks.second?.report);
+    expect(hooks.first?.sourceStatus).toEqual({
+      kind: "all",
+      included: ["MacBook", "Home Server"],
+      skipped: [{ machineId: "winvm", name: "WinVM", reason: "offline" }],
+    });
+    const providers = (hooks.first?.report?.providers ?? []) as readonly ShownUsage[];
+    expect(providers).toHaveLength(3);
+    expect(providers.find((p) => p.key === "claude:u1")?.windows[0]?.used_percent).toBe(15);
+    expect(providers.find((p) => p.account === "hub@ovis.sh")?.originPc).toBe("Home Server");
+    expect(providers.find((p) => p.id === "cursor")?.originPc).toBeUndefined();
+
+    // Hiding a local account keeps it hidden even when its fresher reading came from a remote PC,
+    // while truly remote-only accounts remain visible.
+    const filtered = visibleUsageAccounts(providers, [], ["claude:u1"], "manual", "session", now);
+    expect(filtered.accounts.map((p) => p.key)).toEqual(["cursor:local", "claude:cliproxy:hub.json"]);
+  });
+
+  it("isolates shared local fetch cancellation, preserves newer local reports over slow All PCs remotes, and reports failed local reads in All PCs skipped", async () => {
+    const now = Date.now();
+    setUsagePc({ id: "mac-local", name: "MacBook" });
+    setUsageMachines([{ id: "home-server", name: "Home Server", kind: "address", state: "connected" }]);
+
+    const localFirst = Promise.withResolvers<Response>();
+    const remoteReady = Promise.withResolvers<void>();
+    let localFetchAborted = false;
+    let localCall = 0;
+    let failLocal = false;
+
+    spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: string | URL | Request, init?: RequestInit) => {
+      const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const url = new URL(rawUrl, "http://localhost");
+      if (url.pathname === "/api/usage") {
+        localCall++;
+        if (localCall === 1) {
+          init?.signal?.addEventListener("abort", () => { localFetchAborted = true; });
+          return localFirst.promise;
+        }
+        if (failLocal) return Response.json({ error: { code: "internal", message: "boom" } }, { status: 500 });
+        return Response.json({
+          server_time: new Date(now).toISOString(),
+          providers: [{ id: "claude", key: "claude:cliproxy:local.json", account: "newer@work.dev", plan: "max", problem: null, checked_at: new Date(now).toISOString(), windows: [{ kind: "session", scope: null, used_percent: 77, resets_at: null, starts_at: null }] }],
+        } satisfies UsageReport);
+      }
+      if (url.pathname === "/api/machines/home-server/usage/shared") {
+        await remoteReady.promise;
+        return Response.json({
+          server_time: new Date(now).toISOString(),
+          providers: [{ id: "codex", key: "codex:remote", account: "r@work.dev", plan: "pro", problem: null, checked_at: new Date(now).toISOString(), windows: [{ kind: "session", scope: null, used_percent: 22, resets_at: null, starts_at: null }] }],
+        } satisfies UsageReport);
+      }
+      throw new Error(`Unexpected URL: ${url.pathname}`);
+    }, { preconnect: globalThis.fetch.preconnect }));
+
+    const hooks: { all: ReturnType<typeof useUsage> | null; local: ReturnType<typeof useUsage> | null } = { all: null, local: null };
+    function Both({ showAll }: { showAll: boolean }) {
+      hooks.all = useUsage(showAll, ALL_USAGE_MACHINES);
+      hooks.local = useUsage(true, "");
+      return null;
+    }
+
+    // Mount both All PCs and local slots sharing localFirst; then unmount All PCs while local still waits
+    await page.render(createElement(Both, { showAll: true }));
+    expect(localCall).toBe(1);
+    await page.render(createElement(Both, { showAll: false }));
+    expect(localFetchAborted).toBe(false);
+
+    // Resolving localFirst still delivers the report to the local slot
+    await act(async () => {
+      localFirst.resolve(Response.json({
+        server_time: new Date(now).toISOString(),
+        providers: [{ id: "claude", key: "claude:cliproxy:local.json", account: "first@work.dev", plan: "max", problem: null, checked_at: new Date(now).toISOString(), windows: [{ kind: "session", scope: null, used_percent: 11, resets_at: null, starts_at: null }] }],
+      } satisfies UsageReport));
+    });
+    expect(hooks.local?.report?.providers[0]?.windows[0]?.used_percent).toBe(11);
+
+    // Mount All PCs while local fails and remote succeeds -> local PC is reported in skipped
+    failLocal = true;
+    await page.render(createElement(Both, { showAll: true }));
+    await act(async () => { remoteReady.resolve(); });
+    expect(hooks.all?.sourceStatus).toEqual({
+      kind: "all",
+      included: ["Home Server"],
+      skipped: [{ machineId: "local", name: "MacBook", reason: "unreachable" }],
+    });
+    expect(hooks.all?.report?.providers[0]?.windows[0]?.used_percent).toBe(22);
   });
 });

@@ -7,8 +7,10 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
 import panes from "../apps/web/site/demo/fixtures/panes.json";
+import { waitForFirstLoad } from "./browser-page.ts";
 import { withDemoBrowser } from "./demo-browser.ts";
 import { partUnits } from "./script-parts.ts";
+import { sheetEntryLeft } from "./sheets-settled.ts";
 
 const evidence = process.env["UI_EVIDENCE_DIR"] ? join(process.env["UI_EVIDENCE_DIR"], "agent-entry-points") : null;
 if (evidence) mkdirSync(evidence, { recursive: true });
@@ -16,31 +18,32 @@ const INSTALLED = ["Claude Code", "Codex", "Oh My Pi", "pi", "Hermes"];
 const ADD_ROW = "Add another agent…";
 const settled = (page: Page) => page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => undefined))).then(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())))));
 
-await withDemoBrowser({ tempPrefix: "ovis-agent-entry-" }, async ({ newContext, baseUrl }) => {
+await withDemoBrowser({ tempPrefix: "ovis-agent-entry-" }, async ({ openPage, baseUrl }) => {
   const root = `${baseUrl}?pane=${encodeURIComponent(panes.api)}`;
+  const base = `${root}&demo_devices=empty`;
   const part = partUnits();
   for (const width of [1280, 390] as const) {
     for (const theme of part.own(["dark", "light"] as const)) {
       const at = `${width}-${theme}`;
-      const context = await newContext(width === 390
-        ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3, colorScheme: theme }
-        : { viewport: { width: 1280, height: 800 }, colorScheme: theme });
-      await context.addInitScript((value) => { localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", theme: value, palette: "codex", darkTheme: "codex", lightTheme: "codex" })); }, theme);
-      const page = await context.newPage();
-      page.setDefaultTimeout(10_000);
-      const errors: string[] = [];
-      page.on("pageerror", (error) => errors.push(error.message));
-      const shot = async (name: string): Promise<void> => {
-        if (!evidence) return;
-        await settled(page);
-        await page.screenshot({ path: join(evidence, `${name}-${at}.png`) });
-      };
-      const press = (locator: ReturnType<Page["locator"]>) => width === 390 ? locator.tap() : locator.click();
-      try {
-        const base = `${root}&demo_devices=empty`;
-        await page.goto(`${base}&new=workspace`);
+      const phone = width === 390;
+      await openPage({
+        url: `${base}&new=workspace`,
+        width,
+        height: phone ? 844 : 800,
+        phone,
+        theme,
+        ...(phone ? { contextOptions: { deviceScaleFactor: 3 } } : {}),
+        settings: { language: "en", palette: "codex", darkTheme: "codex", lightTheme: "codex" },
+        timeoutMs: 10_000,
+      }, async ({ page, errors }) => {
+        const shot = async (name: string): Promise<void> => {
+          if (!evidence) return;
+          await settled(page);
+          await page.screenshot({ path: join(evidence, `${name}-${at}.png`) });
+        };
+        const press = (locator: ReturnType<Page["locator"]>) => phone ? locator.tap() : locator.click();
         const dialog = page.getByRole("dialog", { name: /^New workspace · / });
-        await dialog.waitFor();
+        await waitForFirstLoad(dialog);
         await press(dialog.locator(".agent-picker-trigger"));
         const options = page.getByRole("option");
         await options.last().waitFor();
@@ -66,6 +69,7 @@ await withDemoBrowser({ tempPrefix: "ovis-agent-entry-" }, async ({ newContext, 
         await page.waitForFunction(() => document.activeElement?.classList.contains("agent-picker-trigger") ?? false);
         await page.keyboard.press("Escape");
         await dialog.waitFor({ state: "detached" });
+        await sheetEntryLeft(page);
         console.log(`PASS Add another agent… shows ${names.length} agents the PC lacks as tiles, Install asks the PC, and Back returns to the picker (${at})`);
 
         await page.goto(`${base}&settings=agents`);
@@ -98,6 +102,7 @@ await withDemoBrowser({ tempPrefix: "ovis-agent-entry-" }, async ({ newContext, 
         await shot("5-guide-reopened");
         await page.keyboard.press("Escape");
         await guide.waitFor({ state: "detached" });
+        await sheetEntryLeft(page);
         console.log(`PASS Settings lists ${installed.map((row) => `${row.name} ${row.version}`).join(", ")} and the tiles to install; Setup guide opens the guide (${at})`);
 
         if (width === 1280) {
@@ -144,6 +149,10 @@ await withDemoBrowser({ tempPrefix: "ovis-agent-entry-" }, async ({ newContext, 
         await options.last().waitFor();
         assert.notEqual((await options.last().textContent())?.trim(), ADD_ROW, `no ${ADD_ROW} once watching ${at}`);
         await page.keyboard.press("Escape");
+        await options.first().waitFor({ state: "detached" });
+        await page.keyboard.press("Escape");
+        await opened.waitFor({ state: "detached" });
+        await sheetEntryLeft(page);
         await driveAgain();
         if (width === 1280) {
           // New worktree is not offered to a watching device: an open one closes
@@ -174,16 +183,18 @@ await withDemoBrowser({ tempPrefix: "ovis-agent-entry-" }, async ({ newContext, 
         assert.ok(offered.length > 1, `a watching device still sees the agents ${at}`);
         assert.ok(!offered.includes(ADD_ROW), `a watching device gets no ${ADD_ROW} ${at}: ${offered.join(", ")}`);
         await page.keyboard.press("Escape");
+        await options.first().waitFor({ state: "detached" });
+        await page.keyboard.press("Escape");
+        await watched.waitFor({ state: "detached" });
+        await sheetEntryLeft(page);
         await page.goto(`${root}&demo_devices=watch&settings=agents`);
         await body.locator(".agents-item").first().waitFor();
         assert.equal(await body.locator(".setup-tile-install").count(), 0, `a watching device gets no Install ${at}`);
         assert.equal(await body.getByRole("button", { name: "Setup guide", exact: true }).count(), 0, `a watching device gets no Setup guide ${at}`);
-        console.log(`PASS a watching device lists the agents but gets no ${ADD_ROW}, Install or Setup guide (${at})`);
 
         assert.deepEqual(errors, [], `no page errors ${at}`);
-      } finally {
-        await context.close();
-      }
+      });
+      console.log(`PASS a watching device lists the agents but gets no ${ADD_ROW}, Install or Setup guide (${at})`);
     }
   }
 });

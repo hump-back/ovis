@@ -5,8 +5,7 @@ checks off and no account where it could run without one.
 
 - `<agent>/<command>-<state>-<cols>.ansi`: one screen as `herdr pane read --format ansi` gave it
   (SGR only, one line per row). States: `idle` before the send, `open` with the command's screen
-  up, `closed` after Escape (`closed-q` after `q`), and a few named states (`open-early`,
-  `open-loading10s`, `typed-autocomplete`, `after-first-enter`).
+  up, `closed` after Escape (`closed-q` after `q`), and `typed-autocomplete`.
 - `<agent>/<name>.frames.jsonl`: herdr observe frames (`terminal.frame`) decoded to text, one per
   line as `{cols, rows, data}`. Each frame is one synchronized-update block, as the attach stream
   draws it.
@@ -15,6 +14,8 @@ checks off and no account where it could run without one.
   `/mo` typed and the command list open, and for some agents `draft-lines` or `draft-multiline`.
   `kilo/draft-session-*` and `opencode/draft-session-*` are the box under the first answer. `pi/powerline-*-200.ansi` keep only
   the last 20 rows (the pi-powerline-footer status bar and the editor).
+  `opencode/draft-session-typed-120.ansi` keeps the five editor rows of OpenCode 2.2.2 with a
+  local model stub. Its typed text uses RGB 238, 238, 238. The 119-column recording uses white.
 
 Redaction keeps every value at its original width so the layout is unchanged: account emails read
 `user@example.test`, account plans `(plan 00)` / `(Demo plan    )`, user and host names `tester0` and
@@ -48,6 +49,14 @@ Codex 0.167.0 ran with a scratch `CODEX_HOME` and a loopback stand-in for its pr
 - With the lists' cancel key remapped in `/keymap` (`tui.keymap.list.cancel`): `*-cancel-ctrl-*`
   (Ctrl+Q, drawn `^q`) and `*-cancel-alt-*` (Alt+X, drawn `alt+x`); `keymap-edit` and
   `keymap-capture`.
+
+## `codex-0.179.0/`: the composer's other hints
+
+Codex 0.175 and later writes `esc to interrupt` in place of `? for shortcuts` while an answer streams, and drops
+`? for shortcuts` in a narrow row. Codex 0.179.0 ran in an isolated herdr 0.9.5 with a scratch `CODEX_HOME` and a
+loopback stand-in for its provider; `pane.read` with `source: "visible"`, `format: "ansi"`, carriage returns cut.
+`composer-streaming-120` (an answer half written), `composer-empty-53` (at rest), `model-list-120` (`/model` open). Read by
+`apps/web/src/lib/inputRow.test.ts`, `apps/web/src/lib/usePeekReturn.hook.test.ts` and `apps/host/core/pending-turn-gate.test.ts`.
 
 ## `grok-1.0.77/`: Grok's prompt queue, as the chat's Send now reads it
 

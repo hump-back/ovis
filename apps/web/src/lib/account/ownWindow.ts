@@ -1,6 +1,6 @@
 /**
- * Signing in from this PC's own window, in a browser on the PC itself: an app's own sign-in, as app.ovis.sh and the
- * desktop app do, instead of a code typed on the link page. The service sends the provider's return to
+ * Signing in from this PC's own window, in a browser on the PC itself: an app's own sign-in, as app.ovis.sh does,
+ * instead of a code typed on the link page. The service sends the provider's return to
  * `http://127.0.0.1:<port>/callback` (RFC 8252 section 7.3, docs/account.md "Signing in"), which this PC serves as the
  * app's page and nothing more. That page hands the return to the window that started the sign-in, over a channel
  * of this origin alone; that window finishes it with the PKCE verifier it kept (signin.ts, finishOwnSignIn).
@@ -15,21 +15,17 @@ import type { BridgeHealth } from "../../../../../packages/protocol/machines.ts"
 import { fetchBridgeHealth } from "../api.ts";
 import { reserveTab } from "../externalLink.ts";
 import { inMacApp, inNativeApp } from "../nativeApp.ts";
-import { desktopAccount, desktopSignIn, type DesktopAccountBridge, type DesktopMethodLink } from "./desktop.ts";
-import { indexedAccountService } from "../../../../../packages/account/service.ts";
+import { AccountService } from "../../../../../packages/account/service.ts";
 import { pcAccountServiceOf } from "../../../../../packages/account/service-wire.ts";
-import type { SignInPurpose } from "../../../../../packages/account/signin.ts";
+import { beginSignIn, finishOwnSignIn, type SignInPurpose } from "../../../../../packages/account/signin.ts";
 import type { AccountProvider, AccountSession, AccountStore } from "../../../../../packages/account/store.ts";
 
 export const CALLBACK_PATH = "/callback";
 const CHANNEL = "ovis-account-sign-in";
 
-/** the phone and Mac apps sign in their own way, never with a code from a PC's page */
+/** The account service this PC's own page signs in with (the PC's own meta), never the hosted shell's (accountServiceOf); the phone and Mac apps sign in their own way. */
 // read while rendering (usePcRemoval in the join requests), so also where a page is drawn with no document
-export const pcServiceHere = (): string | null => desktopAccount() === null && !inNativeApp() && !inMacApp() && typeof document !== "undefined" ? pcAccountServiceOf(document, window.isSecureContext) : null;
-
-/** The account service this PC's own page signs in with: the desktop app's, else the PC's own meta. Never the hosted shell's (accountServiceOf). */
-export const accountServiceHere = (): string | null => desktopAccount()?.service ?? pcServiceHere();
+export const pcServiceHere = (): string | null => !inNativeApp() && !inMacApp() && typeof document !== "undefined" ? pcAccountServiceOf(document, window.isSecureContext) : null;
 
 type Message = { readonly kind: "return"; readonly params: string } | { readonly kind: "taken"; readonly state: string };
 
@@ -45,33 +41,29 @@ function stateOf(params: string): string | null {
 }
 
 /**
- * One sign-in's way through the provider's pages from this window, in the shape the desktop app's bridge has
- * (desktop.ts, desktopSignIn). `tab`: the tab reserved in the press (externalLink.ts, reserveTab); null when the
- * browser blocked it, and `blocked` is then told the address to offer as a link. `signal` ends the wait.
+ * One sign-in's way through the provider's pages from this window, and its return. `tab`: the tab reserved in the press
+ * (externalLink.ts, reserveTab); null when the browser blocked it, and `blocked` is then told the address to offer as a
+ * link. `signal` ends the wait.
  */
-export function ownWindowBridge(service: string, redirect: string, tab: Window | null, signal: AbortSignal, blocked: (url: string) => void): DesktopAccountBridge {
-  return {
-    service,
-    start: async () => redirect,
-    open: (url) => new Promise<string>((resolve, reject) => {
-      const state = new URL(url).searchParams.get("state");
-      if (state === null) { reject(new Error("A sign-in address without its state")); return; }
-      const channel = new BroadcastChannel(CHANNEL);
-      const end = (): void => { channel.close(); signal.removeEventListener("abort", aborted); };
-      const aborted = (): void => { end(); tab?.close(); reject(signal.reason); };
-      if (signal.aborted) { aborted(); return; }
-      signal.addEventListener("abort", aborted, { once: true });
-      channel.onmessage = (event: MessageEvent<Message>) => {
-        const message = event.data;
-        if (message?.kind !== "return" || stateOf(message.params) !== state) return;
-        channel.postMessage({ kind: "taken", state } satisfies Message);
-        end();
-        resolve(message.params);
-      };
-      if (tab !== null) tab.location.href = url;
-      else blocked(url);
-    }),
-  };
+function openSignIn(url: string, tab: Window | null, signal: AbortSignal, blocked: (url: string) => void): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const state = new URL(url).searchParams.get("state");
+    if (state === null) { reject(new Error("A sign-in address without its state")); return; }
+    const channel = new BroadcastChannel(CHANNEL);
+    const end = (): void => { channel.close(); signal.removeEventListener("abort", aborted); };
+    const aborted = (): void => { end(); tab?.close(); reject(signal.reason); };
+    if (signal.aborted) { aborted(); return; }
+    signal.addEventListener("abort", aborted, { once: true });
+    channel.onmessage = (event: MessageEvent<Message>) => {
+      const message = event.data;
+      if (message?.kind !== "return" || stateOf(message.params) !== state) return;
+      channel.postMessage({ kind: "taken", state } satisfies Message);
+      end();
+      resolve(message.params);
+    };
+    if (tab !== null) tab.location.href = url;
+    else blocked(url);
+  });
 }
 
 /**
@@ -101,32 +93,20 @@ export function useOwnWindowRedirect(wanted: boolean): string | null | undefined
  */
 type OwnWindowOptions = {
   readonly service: string;
+  readonly redirect: string;
   readonly store: AccountStore;
   readonly signal: AbortSignal;
   readonly blocked: (url: string) => void;
-  readonly intent?: DesktopMethodLink | SignInPurpose | undefined;
+  /** why a sign-in again is asked for (signin.ts SignInPurpose) */
+  readonly purpose?: SignInPurpose | undefined;
 };
 
-export function ownWindowSignIn(provider: AccountProvider, options: OwnWindowOptions & { readonly redirect: string }): Promise<AccountSession> {
+export async function ownWindowSignIn(provider: AccountProvider, { service, redirect, store, signal, blocked, purpose }: OwnWindowOptions): Promise<AccountSession> {
   const tab = reserveTab();
-  return desktopSignIn(provider, ownWindowBridge(options.service, options.redirect, tab, options.signal, options.blocked), options.store, options.intent);
-}
-
-/**
- * A provider's own sign-in on this page, in the press itself: through the desktop app's bridge, else from this PC's own
- * window (`redirect`); a page with neither has none. The desktop app's ends in the system browser, not by `signal`.
- */
-type OwnSignInOptions = OwnWindowOptions & { readonly bridge: DesktopAccountBridge | null; readonly redirect: string | null };
-
-export function ownSignIn(provider: AccountProvider, options: OwnSignInOptions): Promise<AccountSession> {
-  if (options.bridge !== null) return desktopSignIn(provider, options.bridge, options.store, options.intent);
-  if (options.redirect === null) return Promise.reject(new Error("no own sign-in here"));
-  return ownWindowSignIn(provider, { ...options, redirect: options.redirect });
-}
-
-export function addOwnSignInMethod(provider: AccountProvider, session: AccountSession, options: Omit<OwnSignInOptions, "intent">): Promise<AccountSession> {
-  return indexedAccountService.forSignIn(session).addMethod(provider, (linkToken, bearer, generation) =>
-    ownSignIn(provider, { ...options, intent: { linkToken, bearer, generation } }));
+  const generation = await AccountService.signInGeneration(store);
+  const url = await beginSignIn(provider, { store, service, redirectUri: async () => redirect, generation, purpose });
+  await AccountService.checkGeneration(store, generation);
+  return finishOwnSignIn(url, await openSignIn(url, tab, signal, blocked), { store });
 }
 
 /** Whether a callback page's address carried a sign-in's return at all (a reloaded one no longer does). */

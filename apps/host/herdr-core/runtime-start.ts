@@ -12,8 +12,7 @@ export interface StartedRuntime {
 /**
  * Starts the runtime chooseRuntime picked. Only a herdr-core that could not be found, started or reached
  * (CoreStartFailed) falls back to herdr, so the server stays up and Settings can say why; any other error stops
- * the server, as does every error when OVIS_RUNTIME named herdr-core (the desktop app serves its own and nothing
- * else).
+ * the server, as does every error when OVIS_RUNTIME named herdr-core.
  */
 export async function startChosenRuntime(choice: RuntimeChoice, start: () => Promise<ServedRuntime | null>): Promise<StartedRuntime> {
   setRuntime(choice.runtime);

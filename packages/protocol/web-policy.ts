@@ -57,8 +57,7 @@ export const KEPT_SET_COOKIE = `${KEPT_COOKIE}=1; Path=/; Max-Age=34560000; Secu
  * - `frame-src 'self'`: the PDF viewer frames /api/fs/file, same-origin. With the request's
  *   origin known, also any port of the host the browser used for the app: the web panel
  *   (apps/web/src/lib/webPanel.ts) frames a page served by this PC, a dev server's localhost:5173 named
- *   under that host, or a port this PC forwards to such a page of an SSH PC (browser-panel.ts). No other
- *   host is framed.
+ *   under that host. No other host is framed.
  * - `worker-src 'self'`: the service worker is /sw.js, same-origin.
  * - `object-src 'none'`: no <object>/<embed> in the app, and none may appear.
  * - `base-uri 'self'`: no <base>, and a tag that adds one changes what every relative URL
@@ -201,8 +200,7 @@ export const pagePolicy = (mediaSource: string | null): string => [
 /**
  * The two policies a dist-shell's `_headers` gives (scripts/shell-build.ts shellHeaders): `page` on every path,
  * `render` alone on a PC's render host, the first detached there. Read from the copy served, so the Android app
- * (apps/mobile/scripts/bundled-shell.ts) and the regional copy (apps/relay/shell-mirror.ts) send what Pages sends for that very
- * copy; anything else in that place throws.
+ * (apps/mobile/scripts/bundled-shell.ts) sends what Pages sends for that very copy; anything else in that place throws.
  */
 export function shellPoliciesOf(headers: string): { page: string; render: string } {
   const blocks = new Map<string, string[]>();
@@ -222,9 +220,10 @@ export function shellPoliciesOf(headers: string): { page: string; render: string
   return { page: page[0], render: render[0] };
 }
 
-/**
- * Where the regional copy keeps those two policies, beside the files it serves: apps/relay/shell-mirror.ts writes them
- * from the copy's `_headers`, and its Caddy site (scripts/shell-build.ts shellCaddyfile) reads them on every answer,
- * so a policy changes there with the copy, as it does on Pages.
- */
-export const SHELL_POLICY_FILES = { page: ".policy-page", render: ".policy-render" } as const;
+/** `page`, the policy of a shell that an app carries, where the app also carries the way to a PC from any network: it hands the page what a PC has on 127.0.0.1 (next/connection/phone/door.go). */
+export function withDoor(page: string): string {
+  return page.split(";").map((directive) => {
+    const name = directive.trim().split(" ")[0]!;
+    return name === "connect-src" ? `${directive} http://127.0.0.1:* ws://127.0.0.1:*` : ["img-src", "media-src", "frame-src"].includes(name) ? `${directive} http://127.0.0.1:*` : directive;
+  }).join(";");
+}

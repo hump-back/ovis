@@ -7,6 +7,7 @@ import { appContext } from "./app-context.ts";
 import { withDemoBrowser } from "./demo-browser.ts";
 import { drawsNoDroplet } from "./draws-no-droplet.ts";
 import { openSettingsPage } from "./settings-page.ts";
+import { sheetsSettled } from "./sheets-settled.ts";
 
 const evidence = process.env.UI_EVIDENCE_DIR;
 const patch = `(() => {
@@ -18,7 +19,7 @@ const patch = `(() => {
   const names = { local: "Laptop", work: "Work PC", lab: "Lab PC" };
   const roster = (original) => ids.map((id) => {
     const machine = structuredClone(original.find((item) => item.id === "local"));
-    machine.id = id; machine.kind = id === "local" ? "local" : "ssh";
+    machine.id = id; machine.kind = id === "local" ? "local" : "address";
     machine.name = names[id];
     machine.state = "connected";
     return machine;
@@ -182,6 +183,9 @@ await withDemoBrowser({ tempPrefix: "herdr-hide-pc-demo-", prefix: "/", afterTra
         await palette.getByRole("searchbox", { name: "Search panes and actions", exact: true }).fill("Show in sidebar");
         await palette.getByRole("option").filter({ hasText: "Show in sidebar" }).first().click();
         const fromPalette = page.locator(".settings-dialog").getByRole("switch", { name: "Show Work PC in sidebar", exact: true });
+        await fromPalette.waitFor();
+        // Settings rises from the bottom edge: a press on the switch meanwhile can come up beside it and switch nothing
+        await sheetsSettled(page);
         await fromPalette.click();
         await page.waitForFunction(() => JSON.parse(localStorage.getItem("ovis:selection") ?? "null")?.machine_id === "local");
         await page.keyboard.press("Escape");
@@ -190,6 +194,34 @@ await withDemoBrowser({ tempPrefix: "herdr-hide-pc-demo-", prefix: "/", afterTra
         assert.equal(await selection(page), "local", "Settings opened from the palette sheet keeps the moved selection when it closes");
         await page.evaluate(() => localStorage.removeItem("ovis:hidden-pcs"));
       }
+
+      // Settings closed as the other PC is selected, before its pane is picked: its step back lands after the pick
+      await page.goto(`${origin}/?machine=work&pane=${pane}`);
+      await page.locator(".conn-live").waitFor({ state: "attached" });
+      await page.waitForFunction(() => JSON.parse(localStorage.getItem("ovis:selection") ?? "null")?.machine_id === "work");
+      await sidebar(page, phone);
+      await page.locator(".sidebar-footer-settings").click();
+      await openSettingsPage(page, "PCs & devices");
+      await page.evaluate(() => {
+        const kept = Object.getOwnPropertyDescriptor(Storage.prototype, "setItem")!;
+        Storage.prototype.setItem = function (key, value) {
+          Reflect.apply(kept.value as (key: string, value: string) => void, this, [key, value]);
+          if (key !== "ovis:selection" || JSON.parse(value).machine_id !== "local") return;
+          Object.defineProperty(Storage.prototype, "setItem", kept);
+          window.addEventListener("popstate", () => { document.documentElement.dataset["hidePcLanded"] = ""; }, { once: true });
+          queueMicrotask(() => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true })));
+        };
+      });
+      await page.locator(".settings-dialog").getByRole("switch", { name: "Show Work PC in sidebar", exact: true }).click();
+      await page.locator("html[data-hide-pc-landed]").waitFor({ state: "attached" });
+      await page.locator(".settings-dialog").waitFor({ state: "detached" });
+      await page.waitForFunction(() => {
+        const at = new URLSearchParams(location.search), shown = JSON.parse(localStorage.getItem("ovis:selection") ?? "null");
+        return shown?.pane_id && at.get("pane") === shown.pane_id && (at.get("machine") ?? "local") === shown.machine_id;
+      });
+      assert.equal(await selection(page), "local", "the hidden PC stays left when Settings closes before the other PC's pane is picked");
+      assert.equal(new URL(page.url()).searchParams.get("machine"), null, "and the address names the PC shown");
+      assert.deepEqual(errors, []);
 
       await page.evaluate((paneId) => {
         localStorage.setItem("ovis:hidden-pcs", JSON.stringify(["work"]));

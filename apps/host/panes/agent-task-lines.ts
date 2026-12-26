@@ -1,7 +1,7 @@
 import type { OmoTask } from "../../../packages/protocol/protocol.ts";
 import { readAgyTask, type AgyTaskState } from "../agents/agy/agy-task-ledger.ts";
-import { listOnlyAgent, type TaskAgent } from "../../../packages/protocol/task-agents.ts";
-import { grokSnapshot, readRecordedTask, type RecordedTaskState } from "../agents/common/recorded-task-ledger.ts";
+import type { TaskAgent } from "../../../packages/protocol/task-agents.ts";
+import { grokSnapshot, type RecordedTaskState } from "../agents/common/recorded-task-ledger.ts";
 
 export const START_SLACK_MS = 60_000;
 const DUE_GRACE_MS = 120_000;
@@ -36,7 +36,6 @@ function grokNoticeChunk(state: SessionTasks, index: number | null, text: string
 }
 
 export function readTaskLine(agent: Exclude<TaskAgent, "pi">, state: SessionTasks, line: string): void {
-  if (listOnlyAgent(agent)) return readRecordedTask(agent, state, line);
   if (agent === "agy" ? !state.agyDispatch?.size && !/USER_INPUT|SYSTEM_MESSAGE|\/task-\d|"invoke_subagent"|"send_message"/.test(line)
     : !/"(?:background_tasks|user_message_chunk|rewind_marker)"/.test(line)
       && (!state.grokReminder || !/"(?:agent_message_chunk|agent_thought_chunk|tool_call|turn_completed)"/.test(line))) return;

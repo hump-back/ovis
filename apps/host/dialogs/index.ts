@@ -1,8 +1,8 @@
 import type { DialogReader } from "./registry.ts";
 import { readers as claude } from "./claude.ts";
+import { readers as claudeAutoCheck } from "./claude-auto-check.ts";
 import { readers as claudeScrolled } from "./claude-scrolled.ts";
 import { readers as codex } from "./codex.ts";
-import { readers as copilot } from "./copilot-question.ts";
 import { readers as omp } from "./omp.ts";
 import { readers as ompForm } from "./omp-form.ts";
 import { readers as omo } from "./omo.ts";
@@ -13,11 +13,7 @@ import { readers as piAskUser } from "./pi-ask-user.ts";
 import { readers as hermes } from "./hermes.ts";
 import { readers as opencode } from "./opencode.ts";
 import { readers as agy } from "./agy.ts";
-import { readers as cmd } from "./cmd.ts";
-import { readers as letta } from "./letta.ts";
 import { readers as dsh } from "./dsh.ts";
-import { readers as kiro } from "./kiro.ts";
-import { readers as devin } from "./devin.ts";
 import { readers as fallback } from "./fallback.ts";
 
-export const readers: readonly DialogReader[] = [...claude, ...claudeScrolled, ...codex, ...copilot, ...omp, ...ompForm, ...omo, ...pi, ...piQuestionnaire, ...piAsk, ...piAskUser, ...hermes, ...opencode, ...agy, ...cmd, ...letta, ...dsh, ...kiro, ...devin, ...fallback];
+export const readers: readonly DialogReader[] = [...claude, ...claudeAutoCheck, ...claudeScrolled, ...codex, ...omp, ...ompForm, ...omo, ...pi, ...piQuestionnaire, ...piAsk, ...piAskUser, ...hermes, ...opencode, ...agy, ...dsh, ...fallback];

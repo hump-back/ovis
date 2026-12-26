@@ -1,0 +1,28 @@
+{
+ "question": {
+  "text": "Allow tool: bash",
+  "about": "echo 1 && printf \"a long line that surely has to b",
+  "cut": true,
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Approve",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Approve bash for this session",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "Deny",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

@@ -1,7 +1,6 @@
 /**
  * Commands sent through an agent's own API instead of typed into its terminal, where the agent has a route for that
- * command and the pane's own session can be reached (docs/agent-commands.md, "The three contracts"). Everything else
- * is typed as before. Once a request may have reached the agent, the command is never typed as well. A Codex on the
+ * command and the pane's own session can be reached. Everything else is typed as before. Once a request may have reached the agent, the command is never typed as well. A Codex on the
  * server Ovis started for it also takes a plain message at rest this way.
  */
 import type { HerdrPane, SlashCommand } from "../../../packages/protocol/protocol.ts";

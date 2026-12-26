@@ -1,5 +1,7 @@
 import { join } from "node:path";
-import type { AgentStatus, SessionSnapshot } from "../../../packages/protocol/protocol.ts";
+import { paneStatus } from "../../../packages/protocol/agent-status.ts";
+import type { PaneStatusMessage } from "../../../packages/protocol/pane-status.ts";
+import type { SessionSnapshot } from "../../../packages/protocol/protocol.ts";
 import { readStateDocument, writeStateDocument } from "../platform/state-document.ts";
 
 /** What the hub last saw of one agent: herdr's counter, the status, and when either last changed. */
@@ -49,8 +51,10 @@ export class AgentChanges {
    * A status frame: its time when it changes the agent's status, else undefined. The counter that
    * comes with the next snapshot belongs to this change and is not dated again.
    */
-  status(machineId: string, paneId: string, status: AgentStatus): number | undefined {
-    const key = keyOf(machineId, paneId);
+  status(machineId: string, frame: PaneStatusMessage): number | undefined {
+    const key = keyOf(machineId, frame.pane_id);
+    // A failure or background wait can start or end without a new runtime word.
+    const status = paneStatus(frame);
     const before = this.seen.get(key);
     if (before?.status === status) return undefined;
     // the first word of an agent is not a change: frames also repeat a status to carry a context or a plan
@@ -66,7 +70,7 @@ export class AgentChanges {
    * another status than the one last seen is a change now; an agent seen for the first time has no
    * time, as nothing says when it last changed; a lower counter is a new herdr run, which starts the
    * agent over; agents the snapshot no longer has are forgotten. A roster that is not live (one
-   * cached in machines.json, a PC away) may be older than the times kept: it only shows them.
+   * cached in address-pcs.json, a PC away) may be older than the times kept: it only shows them.
    */
   snapshot(machineId: string, snapshot: SessionSnapshot, live: boolean): SessionSnapshot {
     // a partial roster (an older bridge's) says nothing of its agents: nothing is dated or forgotten
@@ -79,7 +83,7 @@ export class AgentChanges {
       const before = this.seen.get(key);
       let at = before?.at;
       if (seqs) {
-        const next = this.observe(before, seqs.get(pane.pane_id), pane.agent_status);
+        const next = this.observe(before, seqs.get(pane.pane_id), paneStatus(pane));
         if (!sameSeen(before, next)) { this.seen.set(key, next); changed = true; }
         at = next.at;
       }

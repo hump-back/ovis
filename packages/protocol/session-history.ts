@@ -3,7 +3,7 @@ import type { ConversationResponse } from "./conversation.ts";
 import type { CreateTabRequest } from "./workspace-lifecycle.ts";
 
 /** The agents whose own stores GET /api/sessions/history reads. */
-export type SessionHistoryAgent = "claude" | "codex" | "pi" | "omp" | "gjc" | "cmd" | "omo" | "opencode" | "hermes" | "grok" | "agy" | "devin";
+export type SessionHistoryAgent = "claude" | "codex" | "pi" | "omp" | "omo" | "opencode" | "hermes" | "grok" | "agy";
 
 /** A record chosen by the reader. It says nothing about where the TUI would send input. */
 export interface CodexHistoryView {
@@ -68,9 +68,9 @@ export const STORED_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/;
 
 /** The exact-id CLI forms used by Earlier sessions and runtime moves. */
 export const STORED_SESSION_ARG: Readonly<Record<SessionHistoryAgent, string>> = {
-  claude: "--resume", codex: "resume", pi: "--session", omp: "--resume", gjc: "--resume",
-  cmd: "--session", omo: "--session-id", opencode: "--session", hermes: "--resume",
-  grok: "--resume", agy: "--conversation", devin: "--resume",
+  claude: "--resume", codex: "resume", pi: "--session", omp: "--resume",
+  omo: "--session-id", opencode: "--session", hermes: "--resume",
+  grok: "--resume", agy: "--conversation",
 };
 
 export const SESSION_HISTORY_AGENTS = Object.keys(STORED_SESSION_ARG) as readonly SessionHistoryAgent[];

@@ -4,10 +4,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
-import { VOICE_DEFAULTS, type VoiceStatus } from "../packages/protocol/voice.ts";
 import type { HerdrUiConfig } from "../packages/protocol/protocol.ts";
 import type {} from "./chat-history-fixture.tsx";
 import { parseAgyTranscript } from "../apps/host/agents/agy/agy.ts";
+import { appContext } from "./app-context.ts";
+import { gotoFirstLoad } from "./browser-page.ts";
 import { chromePath } from "./chrome-path.ts";
 import { applyFixtureTailwindToCss, skipTailwindCssPlugin } from "./fixture-css.ts";
 
@@ -42,8 +43,6 @@ try {
     if (path.endsWith("/pane/omo-tasks")) return Response.json({ tasks: [], runs: [] });
     // the composer's model pill asks whether the pane's agent takes a model change; this fictional server's agents do not
     if (path.endsWith("/pane/model")) return Response.json({ error: { code: "no_model_control", message: "This pane's agent takes no model change from here" } }, { status: 404 });
-    // a desktop's composer asks whether dictation can work here before it shows the mic
-    if (path === "/api/voice") return Response.json({ configured: false, source: null, ...VOICE_DEFAULTS } satisfies VoiceStatus);
     // the app checks the bridge's health; this fictional server has none. Served from the folder below, the read threw
     // ENOENT in this handler, and Bun ends the run with exit 1 after every check passed
     if (path === "/api/health") return new Response(null, { status: 404 });
@@ -56,7 +55,8 @@ try {
   } });
   browser = await chromium.launch({ executablePath: chromePath(), headless: true, args: ["--no-sandbox"] });
   // The fixture follows the browser's language; its text assertions below use English.
-  const page = await browser.newPage({ locale: "en-US" });
+  const context = await appContext(browser);
+  const page = await context.newPage();
   page.setDefaultTimeout(10_000);
   const errors: string[] = [];
   page.on("pageerror", (error) => { errors.push(error.message); console.error(error.stack); });
@@ -105,11 +105,11 @@ try {
           { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_command", args: { CommandLine: "git log -3 --oneline" } }] },
           { step_index: 2, type: "GENERIC", status: "DONE", content: "Fictional commit log" },
           { step_index: 3, type: "PLANNER_RESPONSE", status: "DONE", content: "Synthetic Agy answer" },
-        ].map((row) => JSON.stringify(row)).join("\n")) } : key === "local/devin" ? { source: "devin-transcript", history_id: "synthetic-devin-session", cursor: null, turns: [
-          user("Synthetic Devin prompt"),
+        ].map((row) => JSON.stringify(row)).join("\n")) } : key === "local/grok" ? { source: "grok-transcript", history_id: "synthetic-grok-session", cursor: null, turns: [
+          user("Synthetic Grok prompt"),
           { role: "assistant", ts: null, parts: [
             { kind: "tool", name: "synthetic_tool", summary: "synthetic_tool", input: "{}", output: "synthetic result" },
-            { kind: "text", text: "Synthetic Devin answer" },
+            { kind: "text", text: "Synthetic Grok answer" },
           ] },
         ] } : { source: key === "local/claude" ? "claude-transcript" : "omp-transcript", history_id: key, cursor: null, turns: [user(key === "local/claude" ? "Synthetic Claude prompt" : `history ${key}`)] } })
         : route.fulfill({ status, json: { error: { code: "unavailable", message: "conversation unavailable" } } });
@@ -155,8 +155,7 @@ try {
       await route.fulfill({ json: { source: "omp-transcript", history_id: epoch, cursor: before, turns: newest ? [user(newest), ...(notice ? [held] : []), tool] : [] } });
     }
   });
-  await page.goto(`http://127.0.0.1:${server.port}/`);
-  await page.getByText("old newest", { exact: true }).waitFor();
+  await gotoFirstLoad(page, `http://127.0.0.1:${server.port}/`, { waitFor: page.getByText("old newest", { exact: true }) });
   const refresh = () => page.evaluate(() => window.qa.refresh());
   await page.locator(".work-block-head").click();
   await page.locator(".work-row-head").click();
@@ -439,16 +438,16 @@ try {
     await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await shows("remote-pc/a", "remote-pc/b");
     assert.equal(await page.getByText("history remote-pc/a", { exact: true }).count(), 1, "late response preserves active chat");
-    assert.equal(await page.locator(".chat-inline-error").count(), 0, "late error belongs to the abandoned pane");
+    assert.equal(await page.locator(".chat-failure").count(), 0, "late error belongs to the abandoned pane");
   }
   failing.add("remote-pc/b");
   await select("b", "remote-pc");
-  await page.locator(".chat-inline-error").waitFor();
+  await page.locator(".chat-first-failure").waitFor();
   assert.equal(await page.getByText("history remote-pc/a", { exact: true }).count(), 0, "unavailable chat cannot show another pane's history");
   assert.ok((await page.evaluate(() => window.qa.commits)).every((turns) => !turns.some((turn) => turn.includes("history remote-pc/a"))), "no commit of the unavailable chat showed another pane's history");
-  await select("devin", "local", "devin");
-  await page.getByText("Synthetic Devin prompt", { exact: true }).waitFor();
-  await page.getByText("Synthetic Devin answer", { exact: true }).waitFor();
+  await select("grok", "local", "grok");
+  await page.getByText("Synthetic Grok prompt", { exact: true }).waitFor();
+  await page.getByText("Synthetic Grok answer", { exact: true }).waitFor();
   await page.locator(".work-block-head").click();
   assert.equal(await page.locator(".work-row-name").filter({ hasText: "synthetic_tool" }).count(), 1);
   await page.locator(".work-row-head").click();
@@ -462,8 +461,8 @@ try {
   const activity = await claudeTasks;
   assert.equal(activity.status(), 200, "Claude task discovery is answered by the fixture");
   assert.deepEqual(await activity.json(), { tasks: [], runs: [] });
-  assert.equal(await page.getByText("Synthetic Devin answer", { exact: true }).count(), 0);
-  assert.ok((await page.evaluate(() => window.qa.commits)).every((turns) => !turns.some((turn) => turn.includes("Synthetic Devin"))), "switch to Claude cannot commit Devin history");
+  assert.equal(await page.getByText("Synthetic Grok answer", { exact: true }).count(), 0);
+  assert.ok((await page.evaluate(() => window.qa.commits)).every((turns) => !turns.some((turn) => turn.includes("Synthetic Grok"))), "switch to Claude cannot commit Grok history");
   await select("agy", "local", "agy");
   await page.getByText("Summarize the last three fictional commits.", { exact: true }).waitFor();
   await page.getByText("Synthetic Agy answer", { exact: true }).waitFor();
@@ -498,7 +497,7 @@ try {
   await page.getByText("session D", { exact: true }).waitFor({ timeout: 1_000 });
   console.log("PASS a chat open when the roster names its pane's next session reads that session at once");
   assert.deepEqual(errors, []);
-  console.log("PASS synthetic Devin bubbles and tools render; switching to Claude clears Devin history");
+  console.log("PASS synthetic Grok bubbles and tools render; switching to Claude clears Grok history");
   console.log("PASS product pane commits across A→B→A, another PC, and late or failed answers");
 } finally {
   releases.forEach((release) => release());

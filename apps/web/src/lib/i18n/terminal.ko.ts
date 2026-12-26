@@ -6,12 +6,16 @@
  * Register and fixed terms follow ../i18n.ko.ts; a key another feature also uses goes there.
  */
 export const TERMINAL_KO: Record<string, string> = {
+  "Could not read the terminal output.": "터미널 출력을 읽지 못했습니다.",
+  "Up to 2,000 recent lines. Searching or scrolling this copy leaves other screens in place.": "최근 출력 최대 2,000줄입니다. 이 사본에서 검색하거나 스크롤해도 다른 기기의 화면은 그대로입니다.",
+  "Read a copy": "사본 읽기",
   "Paste text with line breaks?": "줄바꿈이 포함된 텍스트를 붙여넣을까요?",
   "Each line break can run a command in this terminal.": "이 터미널에서는 줄바꿈마다 명령이 실행될 수 있습니다.",
   "Not pasted. Remove control characters before pasting several lines.": "붙여넣지 않았습니다. 여러 줄을 붙여넣기 전에 제어 문자를 지워 주세요.",
   "Searching…": "검색 중…",
   "Pane changed. Search again.": "패널 내용이 변경되었습니다. 다시 검색하세요.",
   "Search moves the pane for every client.": "검색하면 연결된 모든 클라이언트의 패널 화면이 이동합니다.",
+  "Search the output loaded on this device. Only your view moves.": "이 기기에 불러온 터미널 출력에서 검색합니다. 이 기기의 화면만 이동합니다.",
   "This terminal could not be drawn. Reload the page to try again.": "이 터미널을 그릴 수 없습니다. 페이지를 새로 고쳐 다시 시도하세요.",
   "Waiting for terminal input…": "터미널 입력 준비 중…",
   "Holding keys until the terminal is ready…": "터미널이 준비될 때까지 입력을 보관하는 중…",
@@ -138,6 +142,7 @@ export const TERMINAL_KO: Record<string, string> = {
   "Hide keyboard": "키보드 숨기기",
   "{key}, locked": "{key}, 고정됨",
   "Recover unsent text": "보내지 않은 글 복구",
+  "Your unsent text was moved to Recover unsent text: open this pane's menu to get it back.": "보내지 않은 글을 '보내지 않은 글 복구'로 옮겼습니다. 이 패널의 메뉴에서 되찾을 수 있습니다.",
   "Codex selected this: Shift+drag copies or quotes it here": "Codex가 선택했습니다. 여기서 복사하거나 인용하려면 Shift+끌기",
   "Codex selected this: Option+drag copies or quotes it here": "Codex가 선택했습니다. 여기서 복사하거나 인용하려면 Option+끌기",
   "Pane {index} of {count}": "창 {count}개 중 {index}번째",
@@ -154,4 +159,7 @@ export const TERMINAL_KO: Record<string, string> = {
   "Copy all": "전체 복사",
   "Selection start": "선택 시작",
   "Selection end": "선택 끝",
+  "Copy terminal text to this device?": "터미널 텍스트를 이 기기에 복사할까요?",
+  "Update this PC to send comments on a reply. Your message and comments stayed here.": "답변 코멘트를 보내려면 이 PC를 업데이트하세요. 메시지와 코멘트는 그대로 남아 있습니다.",
+  "Reconnect": "다시 연결",
 };

@@ -1,0 +1,28 @@
+{
+ "question": {
+  "text": "Do you want to proceed?",
+  "about": "Bash command\nEmpty the output folder\n\nrm -rf dist && mkdir dist\n\nRule Bash(rm:*) from command line arguments says to ask.\n/permissions to update rules",
+  "command": "rm -rf dist && mkdir dist",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Yes, and don’t ask again for: mkdir dist *",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "No",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

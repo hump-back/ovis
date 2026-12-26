@@ -4,6 +4,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { basename, dirname, join, relative } from "node:path";
 import { createServer } from "../../index.ts";
 import { FakeHcCore } from "../../../../packages/hc/core.fake.ts";
+import { quietPort } from "../../../../scripts/quiet-port.ts";
 import { claimServerState, MachineProfileError } from "./machine-profile.ts";
 import { cleanup, cookieRow, headers, it, launch, owner, root, scratch, state, token } from "./machine-profile.test-helpers.ts";
 import { guardLibrary, holdFolderForLife } from "../../platform/owner-guard.ts";
@@ -50,7 +51,7 @@ it.each(["environment", "saved"])("refuses herdr-core selected by %s in its heal
   const bin = scratch();
   const calls = join(bin, "hc-calls");
   const hc = join(bin, "hc");
-  writeFileSync(hc, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\nif [ "$1" = --version ]; then echo 'hc 0.1.18'; else exit 1; fi\n`, { mode: 0o700 });
+  writeFileSync(hc, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\nif [ "$1" = --version ]; then echo 'hc 0.1.23'; else exit 1; fi\n`, { mode: 0o700 });
   if (source === "saved") { marked(dir); writeFileSync(join(dir, "runtime-0.json"), JSON.stringify({ runtime: "herdr-core", previous: "herdr" })); }
   // the core's own folders are this test's: no core of the user's is ever looked at. Under root's sticky
   // /tmp: a core socket is taken only on a path that no other account can write
@@ -77,10 +78,7 @@ it("a second machine start on another port and canonical spelling leaves the fir
   cleanup.push(() => rmSync(alias));
   const first = launch(dir, {});
   await bounded(first.ready, 20_000);
-  const reservation = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
-  const port = reservation.port;
-  reservation.stop();
-  const second = launch(alias, { PORT: String(port) });
+  const second = launch(alias, { PORT: String(quietPort()) });
   const outcome = await bounded(Promise.race([second.exited.then((code) => ({ code })), second.ready.then(() => ({ code: 0 }), () => second.exited.then((code) => ({ code })))]), 20_000);
   expect(outcome.code).toBe(1);
   expect(await refused(second)).toContain("already owns this Ovis state directory");
@@ -288,12 +286,12 @@ async function fakeCore(onVersion = ""): Promise<Record<string, string>> {
   const bin = scratch();
   const core = mkdtempSync("/tmp/ovis-machine-core-");
   const socket = join(core, "hc.sock");
-  const listening = await new FakeHcCore({ pid: 1, version: "0.1.18" }).listen(socket);
+  const listening = await new FakeHcCore({ pid: 1, version: "0.1.23" }).listen(socket);
   cleanup.push(async () => { await listening.close(); rmSync(core, { recursive: true, force: true }); });
   const bridge = join(bin, "bridge.ts");
   writeFileSync(bridge, `const socket = await Bun.connect({ unix: ${JSON.stringify(socket)}, socket: { data(_, bytes) { process.stdout.write(bytes); }, close() { process.exit(0); } } });\nfor await (const chunk of Bun.stdin.stream()) socket.write(chunk);\nsocket.end();\n`);
   const hc = join(bin, "hc");
-  writeFileSync(hc, `#!/bin/sh\nif [ "$1" = --version ]; then ${onVersion} echo 'hc 0.1.18'; exit 0; fi\nexec '${process.execPath}' '${bridge}'\n`, { mode: 0o700 });
+  writeFileSync(hc, `#!/bin/sh\nif [ "$1" = --version ]; then ${onVersion} echo 'hc 0.1.23'; exit 0; fi\nexec '${process.execPath}' '${bridge}'\n`, { mode: 0o700 });
   return { OVIS_PROFILE: "", OVIS_PREVIEW: "", OVIS_RUNTIME: "herdr-core", OVIS_HC_BIN: hc, HC_SOCKET: socket, XDG_RUNTIME_DIR: core, XDG_STATE_HOME: core, XDG_CONFIG_HOME: core };
 }
 

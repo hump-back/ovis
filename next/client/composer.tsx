@@ -1,0 +1,461 @@
+import { ArrowUp, ChevronsRight, File as FileIcon, LoaderCircle, Plus, Square, X } from "lucide-react";
+import { type ClipboardEvent, type DragEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Commands, NamedFiles, type Pane, type Question, type Receipt } from "../protocol/v1.ts";
+import { nameOf } from "./box/files.ts";
+import { askedIn, useMeant } from "./card.tsx";
+import { cardOf } from "./chat/card.tsx";
+import { goWith, MOST, useComments, usePassage, went, withComments } from "./chat/comments.ts";
+import { isPicture } from "./chat/rows.ts";
+import { attach as come, drop, isReading, pass, sendOnceRead, useComing } from "./coming.ts";
+import { type Drafts, useLeft } from "./drafts.ts";
+import { cameAlone, go } from "./go.ts";
+import { useKey } from "./keys.ts";
+import { Kind } from "./kind.tsx";
+import { later } from "./later.ts";
+import { type ModelControl, ModelPill, type Part } from "./model.tsx";
+import { act, isTrouble, PASTED, type Sent, stops, uuid } from "./outbox.ts";
+import { shortOf, TOOL } from "./parts.tsx";
+import { isTaken, oldPane, recall, unsentIn } from "./remember.ts";
+import { isHeic, numberedPictures } from "./photo.ts";
+import { chatSettings as settings, useOffers } from "./chat/settings.ts";
+import { fitting } from "./upload.ts";
+import { shows, use, used } from "./used.ts";
+import { fetch, isOwn, today } from "./way.ts";
+import { t } from "./chat/words.ts";
+import "./written.css";
+
+const useAside = later(() => import("./chat/aside.tsx")), useShots = later(() => import("./chat/shots.tsx")), useGoing = later(() => import("./chat/going.tsx"));
+
+/** So much pasted text comes as a file, which `PASTED` tells from others: that can be put into the box after all. */
+const LONG_SIGNS = 1_500, LONG_LINES = 25;
+/** A second tap comes within this; and so long somebody may press again for an agent that has not begun. */
+const TWICE_MS = 1_000, WAITS_MS = 5_000;
+/** So near the limit the box says how much fits. */
+const FEW_LEFT = 200;
+
+/** How many messages of this pane the old client could not send, or does not know to have arrived. */
+const leftIn = (chat: string): number => (["pending", "queue"] as const).flatMap((name) => unsentIn(name, recall(`ovis:${name}:${oldPane(chat)}`))).length + (isTaken(`ovis:composer-draft:${oldPane(chat)}`) ? 1 : 0);
+
+/** Where a keyboard is at hand a pane is opened to write to it. */
+const typing = matchMedia("(pointer: fine) and (min-width: 769px)");
+
+/** The one button at the end of the row. */
+const ROUND = "grid size-8.5 flex-none place-items-center touch:size-11 [&>i]:grid [&>i]:size-8 [&>i]:place-items-center [&>i]:rounded-full [&>i]:bg-primary [&>i]:text-on-primary aria-disabled:[&>i]:opacity-70";
+
+type Command = Commands["commands"][number];
+
+const written = ({ name, sign }: Command): string => (sign ?? "/") + name;
+/** The word the caret stands in, as far as it is typed, with where it begins and ends, if it may be a command or, behind `@`, a file: no price is, no path one goes back into and no address of a mail. */
+function begun(text: string, caret: number): { typed: string; from: number; to: number } | null {
+  const typed = /(?:^|\s)([/$](?!\d)\S*)$|(?:^|[^\w.%+-])(@[^\s@]+)$/.exec(text.slice(0, caret))?.slice(1).find(Boolean), rest = /^\S*/.exec(text.slice(caret))![0];
+  return typed === undefined || (typed[0] !== "@" && rest.includes("/")) || (typed === "$" && /^\d/.test(rest)) ? null : { typed, from: caret - typed.length, to: caret + rest.length };
+}
+/** Whether a path has these letters in this order. */
+function fits(path: string, letters: string): boolean {
+  let at = -1;
+  for (const letter of letters) if ((at = path.indexOf(letter, at + 1)) < 0) return false;
+  return true;
+}
+/** One row of the menu, and the words it puts into the box. */
+interface Offer { words: string; name: string; about: string; /** Only a guess: what was typed is no part of its name. */ guess?: true; /** Its path, where it is a file. */ file?: string }
+/** The commands that begin with that word, and after them, where it begins the message, those that contain it, that have its letters in this order, or whose description has a word that begins so. */
+function matching(commands: readonly Command[], { typed, from }: { typed: string; from: number }): (readonly [Command, rank: number])[] {
+  const sign = typed[0], name = typed.slice(1).toLowerCase(), few = name.length < 2;
+  const rank = (command: Command): number => {
+    const own = command.name.toLowerCase(), at = (command.sign ?? "/") === sign ? own.indexOf(name) : -2;
+    if (at === 0) return from === 0 || command.inside ? 0 : 4;
+    if (at === -2 || from !== 0) return 4;
+    return at > 0 ? 1 : few ? 4 : fits(own, name) ? own[0] === name[0] ? 2 : 2.5 : command.about.toLowerCase().split(/[^\p{L}\p{N}]+/u).some((word) => word.startsWith(name)) ? 3 : 4;
+  };
+  const ranks = commands.map((command) => [command, rank(command)] as const);
+  return [0, 1, 2, 2.5, 3].flatMap((wanted) => ranks.flatMap(([command, rank]) => rank === wanted ? [[command, rank] as const] : []));
+}
+
+/** What an agent that was stopped had not begun on. */
+export type Back = NonNullable<Extract<Receipt, { result: "delivered" }>["back"]>;
+
+/** The question above the box, which then takes its answer: a number, or words where the question takes some. */
+interface Asked { question: Question; answered: Sent | undefined; answer: (options: string[], text: string | null) => void }
+
+/** The options that `text` names by their numbers, or null when it is something else. */
+function numbered({ options, many }: Question, text: string): string[] | null {
+  const picked = text.trim().split(/[\s,]+/).map((word) => /^\d+$/.test(word) ? options[Number(word) - 1]?.id : undefined);
+  return picked.length > 0 && picked.every((id) => id !== undefined) && (many || picked.length === 1) ? [...new Set(picked)] as string[] : null;
+}
+
+/** On a phone the end of the chat runs on under the box, `--over` deep, which lets it through like frosted glass; not with anything between them. */
+const OVER = "over max-wide:-mt-(--over,0px) max-wide:bg-[linear-gradient(transparent,var(--panel)_2rem)]";
+const GLASS = "max-wide:bg-raised/80 max-wide:backdrop-blur-[20px] max-wide:backdrop-saturate-180 max-wide:contrast-more:bg-raised max-wide:contrast-more:backdrop-filter-none";
+
+/** Where a message is written. What stands in the box belongs to the browser: a script that sets it breaks Korean and Japanese input. */
+export function Composer({ address, pane, front, seen, live, unsaid, earlier, drafts, draftKey, model, asked, conversation, send, returned }: { address: string; pane: Pane; front: boolean; /** Its chat is on the screen. */ seen: boolean; /** Its PC is there. */ live: boolean; /** Where the earlier conversations of its folder are listed; null where that list has none of its program. */ earlier: (() => Promise<string | null>) | undefined; /** Nobody has said anything in this chat yet. */ unsaid: boolean; drafts: Drafts; draftKey: string; model: ModelControl; asked: Asked | undefined; conversation: () => string | null; send: (text: string, files: readonly File[]) => Promise<void>; /** Takes what a stop gave back. */ returned: (messages: Back) => void }) {
+  const box = useRef<HTMLTextAreaElement>(null), picker = useRef<HTMLInputElement>(null);
+  const given = useSyncExternalStore(drafts.subscribe, drafts.given);
+  const draft = useSyncExternalStore(drafts.subscribe, () => drafts.of(draftKey));
+  useKey("write", front ? () => box.current?.focus({ preventScroll: true }) : undefined);
+  const [marked, setMarked] = useState(0), [moved, setMoved] = useState(false);
+  const [closed, setClosed] = useState("");
+  const [dragged, setDragged] = useState(false);
+  /** Why what was typed to a question went nowhere. */
+  const [refused, setRefused] = useState<string | null>(null);
+  const empty = !draft.text.trim() && draft.files.length === 0;
+  const comments = useComments(draftKey), passage = usePassage(), shots = useShots(draft.files.some((file) => isPicture(file) || isHeic(file))), going = useGoing(pane.agent !== null);
+  // none goes before somebody could see that it waits
+  const waiting = (text: string) => asked || !passage ? [] : goWith(draftKey, text), carried = waiting(draft.text);
+  const { files: coming, waits } = useComing(draftKey), reads = coming.filter(isReading).length > 0, unread = coming.filter(({ failed }) => failed), nothing = empty && !reads && carried.length === 0;
+  const at = `${address}/v1/panes/${encodeURIComponent(pane.id)}`;
+  const many = useSyncExternalStore(drafts.subscribe, () => leftIn(draftKey)), old = useLeft(many > 0);
+
+  useEffect(() => { if (front && typing.matches && !cameAlone()) box.current!.focus(); }, [front]);
+  const [commands, setCommands] = useState<readonly Command[]>([]);
+  const [caret, setCaret] = useState(0), signs = !asked && /(?:^|\s)[/$](?!\d)/.test(draft.text);
+  const aside = useAside(!asked && draft.text.trimStart().startsWith("/"));
+  useEffect(() => {
+    if (!signs) return;
+    const over = new AbortController();
+    // an agent without a list has no menu; the command is typed as before
+    fetch(`${at}/commands`, { signal: over.signal }).then(async (answer) => { if (answer.ok) setCommands(Commands.parse(await answer.json()).commands); }).catch(() => {});
+    return () => { over.abort(); setCommands([]); };
+  }, [at, signs, pane.agent?.id, pane.folder]);
+  const word = !asked && closed !== draft.text ? begun(draft.text, caret) : null, meant = word?.typed[0] === "@" ? word.typed.slice(1) : null;
+  const [found, setFound] = useState<readonly string[]>([]);
+  // until the PC has answered, those of its last answer that the letters still fit
+  const files = meant === null ? [] : found.filter((path) => fits(path.normalize("NFC").toLowerCase(), meant.normalize("NFC").toLowerCase()));
+  useEffect(() => {
+    if (meant === null) return setFound([]);
+    const over = new AbortController(), wait = setTimeout(() => {
+      fetch(`${at}/files?${new URLSearchParams({ named: meant })}`, { signal: over.signal }).then(async (answer) => { setFound(answer.ok ? NamedFiles.parse(await answer.json()).files : []); }).catch(() => {});
+    }, 80);
+    return () => { clearTimeout(wait); over.abort(); };
+  }, [at, meant]);
+  const menu: readonly Offer[] = !word ? [] : meant !== null ? files.map((path) => ({ words: `@${path}`, name: nameOf(path), about: path.slice(0, -nameOf(path).length), file: path }))
+    : matching(commands, word).map(([command, rank]) => ({ words: written(command), name: written(command), about: command.about, ...rank > 1 && { guess: true as const } }));
+  // of mere guesses none is chosen until somebody moves to it, for Enter sends what was typed
+  const chosen = menu[0]?.guess && !moved ? -1 : Math.min(marked, menu.length - 1);
+  // a path is no command, and `/btw` is Ovis's own
+  const unknown = word?.from === 0 && menu.length === 0 && commands.length > 0 && /^\/[\p{L}\p{N}_:-]+$/u.test(word.typed) && !"/btw".startsWith(word.typed);
+
+  const composing = useRef(false);
+  // what came from elsewhere is put into the box; what was typed there already stands in it, and what is being composed wins
+  useLayoutEffect(() => {
+    const { text } = drafts.of(draftKey);
+    if (!composing.current && box.current!.value !== text) box.current!.value = text;
+  }, [given, drafts, draftKey]);
+  // grows with its words where the browser does not do so by itself
+  useLayoutEffect(() => {
+    if (CSS.supports("field-sizing", "content")) return;
+    const field = box.current!, form = field.form!;
+    // what stands around it keeps its room meanwhile: a chat that is higher for a moment is taken off its end
+    form.style.height = `${form.offsetHeight}px`;
+    field.style.height = "auto";
+    field.style.height = `${field.scrollHeight}px`;
+    form.style.height = "";
+  }, [draft.text, given]);
+
+  /** When the one button turned under a finger that may come down again, or was pressed to send. By what somebody does elsewhere in the box it does not: they look for it anew. */
+  const mine = useRef(false), turned = useRef(-Infinity), came = useRef(-Infinity), pressed = useRef(-Infinity), byHand = (): void => { mine.current = true; turned.current = came.current = pressed.current = -Infinity; setTimeout(() => { mine.current = false; }); };
+  const write = (text: string, files = drafts.of(draftKey).files): void => { setMarked(0); setMoved(false); setClosed(""); setRefused(null); if (model.trouble) model.look(null); drafts.write(draftKey, { text, files, to: !text.trim() ? undefined : draft.text.trim() ? draft.to : asked?.question.id }); };
+  // a question takes no files, and they must not go out with the message after it
+  const attach = (files: Iterable<File>, made = false): void => {
+    if (asked) return setRefused(t.why.question);
+    byHand();
+    const { fit, large } = fitting([...files]);
+    // what this page made itself needs no reading, but stands behind what was chosen before it
+    const here = made && !reads;
+    write(box.current!.value, [...drafts.of(draftKey).files, ...here ? fit : []]);
+    if (!here) come(drafts, draftKey, fit);
+    if (large) setRefused(t.tooLarge(large));
+  };
+  const put = (text: string, caret = text.length): void => { byHand(); box.current!.value = text; write(text); box.current!.focus(); box.current!.setSelectionRange(caret, caret); setCaret(caret); };
+  const choose = ({ words }: Offer): void => {
+    if (isOwn(address) && meant === null) used("composer_slash");
+    const text = box.current!.value, { from, to } = word!, before = text.slice(0, from) + words, rest = text.slice(to), whole = `${before}${rest.startsWith(" ") ? "" : " "}${rest}`;
+    if (whole.length > MOST) return setRefused(t.tooMuch(MOST));
+    put(whole, before.length + 1);
+  };
+
+  // as on the card: what was sent just as the question came was not meant for it, nor an answer for what stood here once it went
+  const content = asked && askedIn(asked.question), { isMeant, anew } = useMeant(content);
+  useLayoutEffect(() => setRefused(null), [content]);
+  const range = asked && (asked.question.options.length > 1 ? `1–${asked.question.options.length}` : "1");
+  const hint = !asked ? t.messageTo(pane.agent ? shortOf(pane.agent) : t.terminal) : asked.question.options.length === 0 ? t.typeAnswer
+    : !asked.question.prose ? asked.question.write ? t.typeAnswer : t.answerAbove : asked.question.many ? t.typeNumbers : asked.question.write ? t.typeNumberOrWords(range!) : t.typeNumber(range!);
+
+  const reply = ({ question, answered, answer }: Asked): void => {
+    const field = box.current!, picked = numbered(question, field.value);
+    if ((answered && !isTrouble(answered)) || !field.value.trim()) return;
+    // begun before the question came, or put here to be mended: it is a message, and no answer to it
+    if (drafts.of(draftKey).to !== question.id) return setRefused(t.why.question);
+    // a stray number lets an agent do nothing: only what somebody presses on the card does
+    if (!question.prose && (picked || !question.write)) return setRefused(t.allowsNothing);
+    if (!picked && !question.write) return setRefused(t.chooseFirst(range!));
+    answer(picked ?? [], picked ? null : field.value.trim());
+    field.value = "";
+    write("");
+  };
+
+  /** A syllable still being put together goes into the box before `then`; else the keyboard would write it over what comes there, or into the emptied one. */
+  const composed = (then: () => void): void => {
+    const field = box.current;
+    if (!composing.current || !field) return then();
+    composing.current = false;
+    field.blur();
+    // in one go: emptied after the focus, Gboard takes the next word's first letters apart
+    then();
+    field.focus();
+  };
+  // words on the card of a question that is gone go into the box, as in today's Ovis
+  const card = cardOf(draftKey), begunFor = useSyncExternalStore(drafts.subscribe, () => drafts.of(card).to);
+  useEffect(() => {
+    if (!live || begunFor === undefined || begunFor === asked?.question.id) return;
+    // one that is not drawn for a moment comes back, but the next one has words of its own
+    const wait = setTimeout(() => composed(() => {
+      const left = drafts.of(card);
+      drafts.write(card, { text: "", files: [] });
+      // another window may have put them there already
+      if (!`\n${drafts.of(draftKey).text}`.endsWith(`\n${left.text}`)) drafts.add(draftKey, left);
+    }), asked ? 0 : 1_000);
+    return () => clearTimeout(wait);
+  }, [live, begunFor, asked?.question.id, card, draftKey]);
+  const submit = (): void => {
+    if (!isMeant()) return anew();
+    const field = box.current!;
+    if (composing.current) return composed(submit);
+    if (asked) return reply(asked);
+    const { files, to } = drafts.of(draftKey), many = files.length + coming.filter(({ failed }) => !failed).length;
+    if (!field.value.trim() && many === 0 && carried.length === 0) return;
+    // an answer whose question is gone: said once, and then it is a message for whoever sends it again
+    if (to !== undefined) { drafts.write(draftKey, { text: field.value, files }); anew(); return setRefused(t.answerGone); }
+    // the choice opens here in place of the program's own; a change that still goes on is no message either
+    const part = model.program && many === 0 && /^\/(model|effort)$/i.exec(field.value.trim())?.[1]!.toLowerCase();
+    if (part) {
+      if (model.changing) return;
+      field.value = "";
+      write("");
+      return model.look(part as Part);
+    }
+    // that list is Ovis's own: the program's opens in the terminal, and no message goes in until it is closed there
+    if (earlier && many === 0 && /^\/resume$/i.test(field.value.trim())) {
+      const text = field.value;
+      // of a program or a PC that has no such list it goes on as any other
+      return void earlier().then((to) => {
+        const here = box.current;
+        if (!here || here.value !== text) return;
+        if (!to) say(text, []);
+        here.value = "";
+        write("");
+        if (to) go(to);
+      });
+    }
+    if (withComments(carried, field.value).length > MOST) return setRefused(t.tooMuch(MOST));
+    if (beside(field.value, many)) return;
+    pass(draftKey);
+    setRefused(null);
+    const first = waiting(field.value);
+    if (reads) return sendOnceRead(drafts, draftKey, () => composed(() => {
+      // a comment that was written since stays for the next message
+      const { text, files } = drafts.of(draftKey), along = waiting(text).filter(({ id }) => first.some((one) => one.id === id));
+      if (!text.trim() && files.length === 0 && along.length === 0) return;
+      say(text, files, along);
+      drafts.put(draftKey, { text: "", files: [] });
+    }));
+    say(field.value, files, first);
+    field.value = "";
+    write("", []);
+  };
+  // what goes on in the background is no turn, and nothing here ends it
+  const working = pane.status === "working" && !pane.background, { suggestion } = pane;
+  /** Asks beside the conversation what begins with `/btw`; Oh My Pi does so itself in its terminal. */
+  const asking = useRef(false);
+  const beside = (text: string, files: number): boolean => {
+    const question = pane.agent?.id !== "omp" && /^\/btw(?:\s+(.*))?$/s.exec(text.trim());
+    if (!question || asking.current) return question !== false && question !== null;
+    // of the conversation on the screen now, though the part that asks may come later
+    const of = conversation();
+    asking.current = true;
+    useAside.get().then(({ ask }) => {
+      const why = ask(draftKey, `${at}/aside`, of, { text, question: question[1] ?? "" }, files, drafts), draft = drafts.of(draftKey);
+      if (why) setRefused(why); else if (draft.text === text) drafts.put(draftKey, { ...draft, text: "" });
+    }, () => setRefused(t.connection.lost)).finally(() => { asking.current = false; });
+    return true;
+  };
+  const say = (text: string, files: readonly File[], first = waiting(text)): void => {
+    went(draftKey, first, send(withComments(first, text), files));
+  };
+
+  const does = working && model.known && nothing ? "stop" : nothing ? "nothing" : "send";
+  /** Ends what the agent does now. It is worth nothing later, so without a connection it only says so. */
+  const [stopped, setStopped] = useState<string | null>(null), stopping = stopped === t.stopping, turn = useRef(0);
+  useEffect(() => { turn.current += 1; setStopped(null); }, [working]);
+  const stop = async (): Promise<void> => {
+    if (stopping) return;
+    const of = turn.current;
+    setRefused(null);
+    setStopped(t.stopping);
+    const request = uuid(), before = stops.get(draftKey), answer = act(`${at}/stop`, { request }).catch(() => navigator.onLine ? { result: "unclear" as const } : null);
+    // one that gave nothing back leaves the words of the one before in the box
+    stops.set(draftKey, answer.then((receipt) => receipt?.result === "delivered" && receipt.back ? request : before));
+    const receipt = await answer, back = receipt?.result === "delivered" && receipt.back;
+    if (back) composed(() => { turned.current = came.current = performance.now(); returned(back); });
+    // it may come when what was to end is over, and another has begun
+    if (turn.current === of) setStopped(!receipt ? t.notStopped : receipt.result === "delivered" ? null : t.stopUnclear);
+  };
+
+  const did = useRef(does);
+  useLayoutEffect(() => {
+    const before = did.current;
+    did.current = does;
+    if (mine.current || before === does) return;
+    // an agent begins under a finger only if that was there: who sent with Enter may stop at once
+    if (does === "stop" ? before === "send" || performance.now() - pressed.current < WAITS_MS : does === "send" && before === "stop") turned.current = performance.now();
+  }, [does]);
+  /** Whether a press was meant for what the button does now. Counted from when the finger came down, however late a slow phone tells. */
+  const isFor = ({ timeStamp }: { timeStamp: number }): boolean => timeStamp - turned.current >= TWICE_MS;
+  /** Where the one button turns into the other under somebody's keys, the box has them. Enter pressed once more was meant for it, and sends nothing. */
+  const button = useCallback((one: HTMLElement | null) => () => {
+    if (!one?.matches(":focus-visible")) return;
+    box.current?.focus({ preventScroll: true });
+  }, []);
+
+  /** A double tap sends one of them once, also where another one has come under the finger. */
+  const tapped = useRef(0);
+  const chip = (text: string): void => {
+    if (Date.now() - tapped.current < 1_000) return;
+    tapped.current = Date.now();
+    if (!beside(text, 0)) say(text, []);
+  };
+
+  const onKeyDown = (event: KeyboardEvent): void => {
+    // Enter that ends a syllable or picks a Chinese character. Safari says so only by the number
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    const sends = event.key === "Enter" && !event.shiftKey && !event.altKey && (settings.enterSends || event.metaKey || event.ctrlKey);
+    // held, a key does no more than its first press did: Enter that took a command from the list, or Escape that closed it
+    if (event.repeat && (sends || event.key === "Escape")) return event.preventDefault();
+    if (menu.length > 0) {
+      const picks = (event.key === "Tab" && !event.shiftKey) || (event.key === "Enter" && !event.shiftKey && chosen >= 0 && menu[chosen]!.words !== draft.text.slice(word!.from, word!.to));
+      const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+      if (step) { setMarked((Math.max(chosen, step < 0 ? 0 : -1) + step + menu.length) % menu.length); setMoved(true); }
+      else if (picks) choose(menu[Math.max(chosen, 0)]!);
+      else if (event.key === "Tab") setClosed(draft.text);
+      if (step || picks) return event.preventDefault();
+    }
+    // the first one closes the list, also one that is not here yet or has nothing
+    if (event.key === "Escape" && word) { event.preventDefault(); setClosed(draft.text); return; }
+    // with an empty box Escape is nobody's, as before
+    if (event.key === "Escape" && working && !nothing) { event.preventDefault(); void stop(); return; }
+    const plain = !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
+    if (plain && (event.key === "Tab" || event.key === "ArrowRight") && suggestion && empty && !asked && event.currentTarget instanceof HTMLTextAreaElement && event.currentTarget.value === "") { event.preventDefault(); put(suggestion); return; }
+    if (!sends) return;
+    event.preventDefault();
+    // words that a stop gave back a moment ago were not there for whoever pressed it
+    if (event.timeStamp - came.current < TWICE_MS) return;
+    byHand();
+    submit();
+  };
+  /** Long text that is put in at once is a file, in place of what was selected; `insert` is the event that brings it. */
+  const long = (insert: { preventDefault(): void }, text: string): boolean => {
+    const field = box.current!, { selectionStart: from, selectionEnd: to, value } = field;
+    if (!settings.longPaste || asked || !text.trim() || (text.length < LONG_SIGNS && text.split(/\r\n?|\n/).length < LONG_LINES)) {
+      const over = value.length - (to - from) + text.length - MOST;
+      // the browser cuts it, and says nothing
+      if (over > 0) setTimeout(() => setRefused(t.cutOff(over)));
+      return false;
+    }
+    insert.preventDefault();
+    const others = [...drafts.of(draftKey).files, ...coming.map(({ file }) => file)].filter(({ name }) => PASTED.test(name)).map(({ name }) => Number(/\d+/.exec(name)?.[0] ?? 1));
+    const file = new File([text], `pasted-text${others.length > 0 ? `-${Math.max(...others) + 1}` : ""}.txt`, { type: "text/plain" });
+    // what is marked goes only for something that comes in its place
+    if (to > from && !fitting([file]).large) put(value.slice(0, from) + value.slice(to), from);
+    attach([file], true);
+    return true;
+  };
+  // the keyboard of a phone puts in what it kept as if it was typed
+  useEffect(() => {
+    const field = box.current!, typed = (event: InputEvent): void => { if (event.inputType === "insertText" && event.cancelable && !event.isComposing && event.data && event.data.length > 1) long(event, event.data); };
+    field.addEventListener("beforeinput", typed);
+    return () => field.removeEventListener("beforeinput", typed);
+  });
+  const onPaste = (event: ClipboardEvent): void => {
+    const files = event.clipboardData.files, text = event.clipboardData.getData("text/plain");
+    if (long(event, text)) return;
+    // text that also comes as a picture of itself, as from a spreadsheet, is text
+    if (files.length === 0 || text) return;
+    event.preventDefault();
+    attach(files);
+  };
+  /** The text of a file that was made of a paste, at the caret after all. */
+  const unfold = async (file: File): Promise<void> => {
+    const text = await file.text(), field = box.current!, { files } = drafts.of(draftKey);
+    if (!files.includes(file)) return;
+    if (field.value.length - (field.selectionEnd - field.selectionStart) + text.length > MOST) return setRefused(t.tooMuch(MOST));
+    const from = field.selectionStart, before = field.value.slice(0, from) + text, rest = field.value.slice(field.selectionEnd);
+    put(before + rest, before.length);
+    write(field.value, files.filter((other) => other !== file));
+  };
+  const onDrag = (event: DragEvent): void => {
+    event.preventDefault();
+    setDragged(event.type === "dragover" && !asked && event.dataTransfer.types.includes("Files"));
+  };
+  const onDrop = (event: DragEvent): void => {
+    setDragged(false);
+    if (event.dataTransfer.files.length === 0) return;
+    event.preventDefault();
+    attach(event.dataTransfer.files);
+  };
+
+  // many files keep to one row, or to a part of the window and of a low pane, so that the way to send stays in sight. What came last is seen, also once all are read and wider with their pictures
+  const fileRow = useRef<HTMLUListElement>(null), attached = draft.files.length + coming.length, had = useRef(Infinity);
+  useEffect(() => { if (attached >= had.current) fileRow.current?.lastElementChild?.scrollIntoView({ block: "nearest", inline: "nearest" }); had.current = attached; }, [attached, reads]);
+
+  useOffers();
+  const numbers = numberedPictures(draft.files.map(({ name }) => name)), replies = unsaid || !settings.showsReplies ? [] : settings.quickReplies ?? t.quickReplies, left = MOST - withComments(carried, draft.text).length;
+  const suggested = settings.suggests && suggestion, offers = empty && !reads && !asked && (suggested || replies.length > 0), trouble = refused ?? (stopping ? null : stopped) ?? (model.open ? null : model.trouble);
+  const chips = "flex h-8.5 max-w-[80vw] flex-none items-center gap-1.5 truncate rounded-full border border-line bg-raised px-3 text-sm text-text hover:bg-hover touch:h-9";
+  return (
+    <div className={`composer relative mx-auto w-full max-w-[calc(var(--chat-width)+1.5rem)] ${attached > 0 ? "flex min-h-0 flex-col" : "flex-none"} px-safe-3 pb-safe ${asked || offers || comments.length > 0 || trouble || model.trouble ? "" : OVER}`} onDragOver={onDrag} onDragLeave={onDrag} onDrop={onDrop}
+      // held on a button, Enter would press it again and again
+      onKeyDown={(event) => { if (event.repeat && event.key === "Enter" && event.target instanceof HTMLButtonElement) event.preventDefault(); }}>
+      {menu.length > 0 && <div className="absolute inset-x-3 bottom-full z-20 mb-1 overflow-hidden rounded-xl border border-hair-strong bg-pop shadow-menu"><ul className="max-h-[40vh] overflow-y-auto overscroll-contain p-1" role="listbox" id="commands">{menu.map((offer, i) => (
+        <li key={offer.words} role="option" aria-selected={i === chosen} ref={i === Math.max(chosen, 0) ? (row) => row?.scrollIntoView({ block: "nearest" }) : undefined}
+          className="flex min-h-8.5 cursor-pointer items-center gap-x-3 rounded-lg pr-10 pl-3 aria-selected:bg-hover touch:min-h-11 touch:pr-13 max-wide:flex-wrap max-wide:content-center max-wide:py-1.5"
+          onMouseDown={(event) => event.preventDefault()} onClick={() => choose(offer)}><b className="max-w-full flex-none truncate text-sm font-medium text-strong touch:text-lg wide:min-w-[min(12em,38%)]">{offer.file && <><Kind of={offer.file} /> </>}{offer.name}</b><span className="truncate text-xs text-dim max-wide:basis-full touch:text-base">{offer.about}</span></li>
+      ))}</ul><button type="button" className={`${TOOL} absolute! top-1 right-1 bg-pop text-dim`} aria-label={t.closeList} title={t.closeList} onMouseDown={(event) => event.preventDefault()} onClick={() => setClosed(draft.text)}><X size={14} /></button></div>}
+      {/* it is there before its words are, or nobody hears them */}
+      <p className={unknown ? "absolute inset-x-3 bottom-full z-20 mb-1 rounded-xl border border-hair-strong bg-pop px-3 py-2 text-xs text-dim shadow-menu" : "sr-only"} role="status">{unknown && t.noCommand}</p>
+      {offers && <div className="flex gap-2 overflow-x-auto px-1 pb-2 [scrollbar-width:none]">
+        {suggested && <button type="button" {...use("composer_suggestion")} className={chips} onClick={() => put(suggested)}><ChevronsRight size={14} className="flex-none text-accent" /><span className="truncate">{suggested}</span></button>}
+        {replies.map((text, i) => <button key={i} type="button" {...use("composer_quick_reply")} className={chips} onClick={() => chip(text)}>{text}</button>)}
+      </div>}
+      {many > 0 && old && <old.Left many={many} href={today(address, pane.id, "chat")} />}
+      {comments.length > 0 && passage && <div className="px-1 pb-2"><passage.Comments chat={draftKey} comments={comments} wait={carried.length === 0} /></div>}
+      {trouble && <p className="px-3 pb-2 text-xs text-notice" role="alert">{trouble}</p>}
+      {aside && <aside.Sides chat={draftKey} drafts={drafts} />}
+      <form className={`mb-4 ${attached > 0 ? "flex min-h-0 flex-col" : ""} rounded-2xl border ${dragged ? "border-accent [box-shadow:0_0_0_1px_var(--accent)]" : "border-line-strong"} bg-box shadow-card focus-within:border-accent focus-within:[box-shadow:var(--shadow-card),0_0_0_3px_var(--accent-soft)] ${asked ? "" : GLASS}`} onSubmit={(event) => { event.preventDefault(); submit(); }} onClick={(event) => { if (event.target === event.currentTarget) box.current!.focus(); }}>
+        {attached > 0 && <ul ref={fileRow} className="flex max-h-[30vh] min-h-13 flex-wrap gap-1.5 overflow-y-auto px-3 pt-3 pb-1 [scrollbar-width:thin] touch:max-h-none touch:flex-none touch:flex-nowrap touch:overflow-x-auto touch:overscroll-x-contain touch:[scrollbar-width:none]">{draft.files.map((file, i) => <li key={i} className="flex max-w-full items-center gap-1.5 rounded-md bg-hover pl-2 text-xs touch:max-w-[75%] touch:flex-none touch:only:max-w-full">{!isPicture(file) ? <FileIcon size={14} className="flex-none text-dim" /> : shots ? <shots.Thumb file={file} /> : /* as wide as it will be */ <i className="-ml-1 size-8 flex-none" />}{numbers[i] && <b className="flex-none font-medium text-strong">{t.image(numbers[i])}</b>}<span className="truncate">{file.name}</span>
+          {PASTED.test(file.name) && <button type="button" className="min-h-8 flex-none rounded-sm px-1 text-accent touch:min-h-10" aria-label={`${t.asText}: ${file.name}`} onClick={() => void unfold(file)}>{t.asText}</button>}
+          <button type="button" className="grid size-8 flex-none place-items-center text-dim touch:size-10" aria-label={t.removeFile(file.name)} onClick={() => { byHand(); write(box.current!.value, draft.files.filter((other) => other !== file)); }}><X size={14} /></button></li>)}
+          {coming.map(({ file, read, failed }, i) => <li key={`coming ${i}`} className="flex max-w-full items-center gap-1.5 rounded-md bg-hover pl-2 text-xs touch:max-w-[75%] touch:flex-none touch:only:max-w-full">{read || failed ? <FileIcon size={14} className={`flex-none ${failed ? "text-blocked" : "text-dim"}`} /> : <LoaderCircle size={14} className="flex-none animate-spin text-dim" />}<span className="truncate">{file.name}</span>
+            <button type="button" className="grid size-8 flex-none place-items-center text-dim touch:size-10" aria-label={t.removeFile(file.name)} onClick={() => { byHand(); drop(draftKey, file); }}><X size={14} /></button></li>)}</ul>}
+        <p className="px-3 text-xs text-dim not-empty:pt-2" role="status">{waits ? t.goesOnceRead : unread.length > 0 && t.unread(unread.map(({ file }) => file.name).join(", "))}</p>
+        {shots && <shots.Unchanged files={draft.files} />}
+        <textarea ref={box} rows={1} maxLength={MOST} placeholder={suggestion && empty && !asked ? suggestion : hint} aria-label={hint} className="block max-h-[40vh] min-h-11 w-full resize-none overflow-x-hidden bg-transparent px-4 pt-4 pb-1 text-[length:max(11px,var(--chat-size))]/normal text-strong outline-none [field-sizing:content] touch:px-3 touch:pt-3 touch:pb-0 touch:text-[length:max(16px,var(--chat-size))]"
+          enterKeyHint={settings.enterSends ? "send" : "enter"} autoCapitalize="sentences" role="combobox" aria-expanded={menu.length > 0} aria-controls="commands"
+          onChange={(event) => { byHand(); write(event.target.value); setCaret(event.target.selectionStart); }} onSelect={(event) => setCaret(event.currentTarget.selectionStart)} onKeyDown={onKeyDown} onPaste={onPaste}
+          onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} />
+        <div className="@container flex flex-none items-center gap-2 px-2.5 pt-1.5 pb-2 touch:gap-1 touch:px-1 touch:pt-1.5">
+          <button type="button" {...use("composer_attach")} className="grid size-8.5 flex-none place-items-center rounded-full text-dim hover:bg-hover touch:size-11" aria-label={t.attach} disabled={asked !== undefined} onClick={() => picker.current!.click()}><Plus size={18} /></button>
+          <input ref={picker} type="file" multiple hidden onChange={(event) => { attach(event.target.files ?? []); event.target.value = ""; }} />
+          {/* a narrow box has no place for it beside the words of the message */}
+          {going && pane.agent && <span className={left > FEW_LEFT ? "contents" : "hidden @min-[28rem]:contents"}><going.Going address={address} pane={pane} seen={seen} live={live} /></span>}
+          <span className="min-w-0 truncate text-xs text-dim empty:sr-only" role="status">{left > FEW_LEFT ? null : left > 0 ? t.signsLeft(left) : t.noneLeft(MOST)}</span>
+          {/* the free room, which is all these words may have, so that nothing moves for them */}
+          <span className="min-w-0 flex-1 truncate text-right text-xs text-dim"><span className="@max-[32rem]:sr-only" role="status">{stopping && stopped}</span></span>
+          <ModelPill control={model} pane={pane} />
+          {/* one of the two, as in today's box: with something written Escape still stops */}
+          {does === "stop" ? <button key="stop" ref={button} type="button" {...shows("composer_stop")} className={ROUND} aria-label={t.stop} title={t.stop} aria-disabled={stopping} onMouseDown={(event) => event.preventDefault()} onClick={(event) => { if (isFor(event)) void stop(); }}><i>{stopping ? <LoaderCircle size={16} className="animate-spin" /> : <Square size={16} />}</i></button>
+            : <button key="send" ref={button} type="submit" className={ROUND} aria-label={t.send} title={t.send} aria-disabled={nothing} onMouseDown={(event) => event.preventDefault()} onClick={(event) => { mine.current = false; pressed.current = event.timeStamp; if (!isFor(event)) event.preventDefault(); }}><i><ArrowUp size={16} /></i></button>}
+        </div>
+      </form>
+    </div>
+  );
+}

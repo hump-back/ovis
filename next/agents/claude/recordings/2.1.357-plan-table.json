@@ -1,0 +1,23 @@
+{
+ "question": {
+  "text": "Would you like to proceed?",
+  "about": "Faster builds\n\nThe build is slow as cache.ts is never filled.\n\n1. Read src/app.ts\n2. Change add\n   - keep the old name\n3. Run the tests\n\n┌──────┬──────┬────────────────────────────┐\n│ 단계 │ 시간 │            비고            │\n├──────┼──────┼────────────────────────────┤\n│ 설치 │ 12 s │ the lock file is read once │\n├──────┼──────┼────────────────────────────┤\n│ 묶기 │ 33 s │ split by route             │\n└──────┴──────┴────────────────────────────┘\n\nexport const add = (a: number, b: number) => a + b;",
+  "plan": true,
+  "many": false,
+  "write": true,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes, and use auto mode",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Yes, manually approve edits",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

@@ -4,7 +4,7 @@ import { LegendList, type LegendListRef } from "@legendapp/list/react";
 
 import type { ConversationTurn } from "../../../../packages/protocol/protocol.ts";
 import { ChatRowMemoryContext, chatRowMemory, type ChatRowMemory } from "../lib/chatRowState.tsx";
-import { layoutScroll } from "../lib/layoutScroll.ts";
+import { layoutScroll } from "../../../../packages/terminal/layoutScroll.ts";
 import { dropPendingListScroll, listEndPadded, unpaddedScrollHeight } from "../lib/followScroll.ts";
 import { chatSelectionClipboardPayload } from "../lib/markdownClipboard.ts";
 import { usePageVisible } from "../lib/visibility.ts";

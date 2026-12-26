@@ -1,7 +1,7 @@
 import { Decompress } from "fzstd";
 
 /**
- * Terminal output compressed on its way to the app (docs/terminal-flow-control.md). An app offers it on each `attach`
+ * Terminal output compressed on its way to the app. An app offers it on each `attach`
  * as `compress: "zstd"`; a server that knows the offer keeps one zstd stream per attachment stream (`flow.stream_id`)
  * and sends a frame of at least TERMINAL_ZSTD_MIN_BYTES as `zstd`, its bytes as base64 with an empty `data`, flushed so
  * it decodes on its own arrival. An older server ignores the offer and an older app never makes it: both keep `data`.

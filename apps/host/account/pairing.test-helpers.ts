@@ -2,7 +2,7 @@
  * A PC for the pairing tests of this folder: the server on a state folder of its own and a free port, the test
  * account service, and its relay turned on over a socket that never opens, so codes are made as on a PC whose relay
  * is connecting and nothing leaves this process. Its owner's calls go over HTTP as the app's own controls do;
- * devices come through the relay's test harness (server/relay/test-helpers.ts).
+ * devices come through the relay's test harness (apps/host/relay/test-helpers.ts).
  */
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { randomBytes } from "node:crypto";
@@ -13,20 +13,28 @@ import { exportAccountKey, newRecordId, signAccountRecord } from "../../../packa
 import { FakeAccountService } from "../../../packages/mux/account-service-fake.ts";
 import { importPublicKey } from "../../../packages/mux/relay-e2ee.ts";
 import type { HttpRequest } from "../../../packages/mux/relay-mux-engine.ts";
-import { FrameType, KEY_PROOF_FEATURE, type MuxFrame, type SessionError } from "../../../packages/mux/relay-mux.ts";
-import { pairFingerprint, signPairProof } from "../../../packages/protocol/pair-fingerprint.ts";
+import type { SessionError } from "../../../packages/mux/relay-mux.ts";
 import { decodeOffer } from "../../../packages/mux/relay-offer.ts";
 import { GLOBAL_APP } from "../../../packages/protocol/relay-regions.ts";
 import { readDeviceRegistry } from "../services/access/device-registry.ts";
 import { createServer } from "../index.ts";
 import { RelayService } from "../relay/service.ts";
-import { bounded, deferred, relayConnection, TestClock } from "../relay/test-helpers.ts";
+import { bounded, relayConnection, TestClock } from "../relay/test-helpers.ts";
 import { registerSnapshotPc } from "./listed-pc.test-helpers.ts";
+import type { MoveRelay, OnePressRelay } from "./relay-port.ts";
+
+// The two account ports must match every method they use, including optional parameters.
+type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+type SameAsService<Port> = false extends { [Method in keyof Port]-?: Method extends keyof RelayService ? Same<Port[Method], RelayService[Method]> : false }[keyof Port] ? false : true;
+type RequireMatch<T extends true> = T;
+export type MoveRelayMatchesService = RequireMatch<SameAsService<MoveRelay>>;
+export type OnePressRelayMatchesService = RequireMatch<SameAsService<OnePressRelay>>;
 
 /** The relay id the harness's sessions sign in to (relayConnection), which a link names. */
 export const SERVER_ID = "0123456789abcdef0123456789abcdef";
 
-function idleSocket(): WebSocket {
+/** A socket that never opens. */
+export function idleSocket(): WebSocket {
   return Object.assign(new EventTarget(), { binaryType: "arraybuffer", readyState: 0, send() {}, close() {}, onopen: null, onmessage: null, onerror: null, onclose: null }) as unknown as WebSocket;
 }
 
@@ -88,22 +96,19 @@ export async function memberRow(account: string) {
 /**
  * `accountFetch`: what the PC's calls to the account service reach, given the test account service; that service
  * itself by default. `accountService`: OVIS_ACCOUNT_SERVICE_URL's value (`off` turns it off). `server`: further options
- * of createServer. `relayPort`: a relay the test runs on this machine (apps/relay/bun.ts), which its relay links to and comes
- * online on, over plain ws at its `wss://` name, in place of a socket that never opens.
+ * of createServer. `startRelay: false` leaves its relay off.
  */
-export async function pairingPc(options: { rows?: readonly { created_at: string }[]; accountFetch?: (request: Request, service: FakeAccountService) => Promise<Response>; accountService?: string; server?: Partial<Parameters<typeof createServer>[0]>; prepare?: (stateDir: string) => void; startRelay?: boolean; relayPort?: number; relayPass?: boolean } = {}) {
+export async function pairingPc(options: { rows?: readonly { created_at: string }[]; accountFetch?: (request: Request, service: FakeAccountService) => Promise<Response>; accountService?: string; server?: Partial<Parameters<typeof createServer>[0]>; prepare?: (stateDir: string) => void; startRelay?: boolean; relayPass?: boolean } = {}) {
   const stateDir = mkdtempSync(join(tmpdir(), "ovis-pairing-"));
   const first = options.rows?.[0];
   if (first) writeFileSync(join(stateDir, "devices.json"), JSON.stringify({ gate_closed_at: first.created_at, devices: options.rows }), { mode: 0o600 });
   options.prepare?.(stateDir);
   const account = new FakeAccountService();
   const accountFetch = options.accountFetch;
-  const port = options.relayPort;
   // `relayPass`: the relay keeps a pass from the test account service, as a PC on one of Ovis's relays does
   const pass = options.relayPass ? { accountService: "https://account.test", ovisRelays: ["wss://relay.test"],
     accountFetch: (request: Request) => accountFetch ? accountFetch(request, account) : account.fetch(request) } : {};
-  const service = port === undefined ? new RelayService({ stateDir, relay: "wss://relay.test", app: GLOBAL_APP, connect: () => idleSocket(), ...pass })
-    : new RelayService({ stateDir, relay: `wss://127.0.0.1:${port}`, app: GLOBAL_APP, connect: (url) => { const target = new URL(url); return new WebSocket(`ws://127.0.0.1:${port}${target.pathname}${target.search}`); } });
+  const service = new RelayService({ stateDir, relay: "wss://relay.test", app: GLOBAL_APP, connect: () => idleSocket(), ...pass });
   const app = createServer({ ...options.server, port: 0, hostname: "127.0.0.1", stateDir, token: options.server?.token ?? "", tailscaleOwner: null, sidecar: false, relay: service,
     accountService: { url: options.accountService ?? "https://account.test", fetch: accountFetch ? (request) => accountFetch(request, account) : account.fetch } });
   const base = `http://127.0.0.1:${app.port}`;
@@ -259,21 +264,4 @@ export function sendLink(link: Link, record: unknown): Promise<Answer> {
 
 export function ended(link: Link): Promise<SessionError> {
   return bounded(link.serverError);
-}
-
-/** A device that offers the proof: it pairs, answers the challenge, and reports what it saw. */
-export async function provingDevice(made: Pc, code: string) {
-  const device = await phone();
-  const link = await relayConnection(made);
-  const challenge = deferred<string>();
-  const pending = deferred<MuxFrame>();
-  link.onFrame = (frame) => {
-    if (frame.type === FrameType.KEY_CHALLENGE) challenge.resolve(frame.payload.challenge);
-    if (frame.type === FrameType.KEY_PENDING) pending.resolve(frame);
-  };
-  await link.hello([KEY_PROOF_FEATURE]);
-  link.mux.sendSession({ type: FrameType.PAIR, flags: 0, stream_id: 0, payload: { code, label: "New phone", public_key: device.spki } });
-  const sent = await bounded(challenge.promise);
-  link.mux.sendSession({ type: FrameType.KEY_PROVE, flags: 0, stream_id: 0, payload: { signature: await signPairProof(SERVER_ID, sent, device.spki, device.keys.privateKey) } });
-  return { device, link, challenge: sent, pending: bounded(pending.promise), fingerprint: await pairFingerprint(SERVER_ID, sent, device.spki) };
 }

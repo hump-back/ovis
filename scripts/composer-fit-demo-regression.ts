@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import panes from "../apps/web/site/demo/fixtures/panes.json";
 import { composerFitDemo, draft, drawn, LONG_MODEL, measure, setComposerDraft, upload, type Case, type Draw } from "./composer-fit-harness.ts";
+import { assertSearchFocusLine } from "./search-focus-line.ts";
 import { openSettingsPage } from "./settings-page.ts";
 import { chromePath } from "./chrome-path.ts";
 import { partUnits } from "./script-parts.ts";
@@ -119,7 +120,7 @@ const modelAndRingTaps = async (page: Page, what: string): Promise<void> => {
 
 const app = mkdtempSync(join(tmpdir(), "herdr-composer-fit-demo-"));
 try {
-  const { server, withCard } = await composerFitDemo(app);
+  const { server, url, withCard } = await composerFitDemo(app);
   try {
     const browser = await chromium.launch({ executablePath: chromePath(), headless: true, args: ["--no-sandbox"] });
     try {
@@ -338,13 +339,13 @@ try {
       });
       if (own) console.log("PASS live interface typography changes refit status labels at a fixed card width");
 
-      // the mic, which never gives way, keeps the row short: as it narrows at a 15px interface font the name is never cut,
+      // as the row narrows at a 15px interface font the name is never cut,
       // the rest gives way to it step by step and never comes back while the row only narrows
       own = part.next();
-      if (own) await withCard(browser, 330, { agent: "claude", model: "claude-opus-5-5", status: "idle", pending: false, uiFontSize: 15, mic: true }, async (page) => {
+      if (own) await withCard(browser, 330, { agent: "claude", model: "claude-opus-5-5", status: "idle", pending: false, uiFontSize: 15 }, async (page) => {
         const order: Draw[] = ["full", "no-effort", "tight", "wrap"];
         const draws: Draw[] = [];
-        for (let width = 330; width >= 304; width -= 2) {
+        for (let width = 330; width >= 260; width -= 2) {
           await page.setViewportSize({ width, height: 844 });
           await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => done())))));
           const row = await measure(page);
@@ -428,7 +429,7 @@ try {
       });
       if (own) console.log("PASS prompt updates preserve a focused, internally scrolled draft and its mid-text caret at 390 and 1440px");
 
-      for (const agent of ["claude", "codex"] as const) for (const width of [350, 390, 800, 1440]) for (const mic of [false, true]) if (part.next()) await withCard(browser, width, { agent, model: "gpt-5.6", mic }, async (page) => {
+      for (const agent of ["claude", "codex"] as const) for (const width of [350, 390, 800, 1440]) if (part.next()) await withCard(browser, width, { agent, model: "gpt-5.6" }, async (page) => {
         const rest = await measure(page);
         assert.ok(rest.stop && !rest.send && !rest.sendOptions && !rest.queue, JSON.stringify(rest));
         assert.equal(await page.locator(".composer-context").evaluate((node, desktop) => node.getAttribute("title")?.includes("%") === true && (desktop
@@ -468,10 +469,10 @@ try {
         await page.getByRole("textbox", { name: "Message", exact: true }).fill("");
         assert.equal((await measure(page)).stop, true);
       });
-      // the narrowest phone, beside the mic (which never gives way): the model's name stands whole and the ring beside Send
-      if (part.next()) await withCard(browser, 320, { model: LONG_MODEL, mic: true }, async (page) => {
+      // the narrowest phone: the model's name stands whole and the ring beside Send
+      if (part.next()) await withCard(browser, 320, { model: LONG_MODEL }, async (page) => {
         await draft(page);
-        await drawn(page, (await measure(page)).draw as Draw, "320px with the mic");
+        await drawn(page, (await measure(page)).draw as Draw, "320px");
         await ringTap(page, "320px");
       });
       console.log("PASS a tap opens a phone's context ring over its row and inside the card at 320, 350 and 390px, and a tap outside it only closes it");
@@ -483,8 +484,71 @@ try {
         await modelAndRingTaps(page, `${width}x${height}px`);
       });
       if (own) console.log("PASS a phone's model switch and context ring each answer their own tap at 390x844, 360x800 and 360x374px, and their hit areas share no point");
+      // Distinct providers can publish the same name. The ID must survive wrapping and filtering.
+      if (part.next()) for (const width of [320, 1280]) {
+        const models = ["one", "two"].map((provider) => ({ id: `${provider}/org/large`, label: "Large" }));
+        models.push(...Array.from({ length: 6 }, (_, n) => ({ id: `other/m${n}`, label: `Model ${n}` })));
+        await withCard(browser, width, { agent: "pi", model: "two/org/large", models, status: "idle", pending: false }, async (page) => {
+          const menu = page.locator(".composer-model-menu");
+          const before = await page.evaluate(() => history.length);
+          await page.locator(".composer-model-switch").click();
+          await menu.waitFor();
+          assert.equal(await page.locator(".composer-model").textContent(), "Large · two");
+          assert.deepEqual(await menu.locator(".composer-model-detail").allTextContents(), ["one/org/large", "two/org/large"]);
+          assert.equal(await menu.locator(".composer-model-more").evaluate((more) => {
+            const list = more.parentElement!;
+            return list.scrollWidth <= list.clientWidth && more.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom + 1;
+          }), true, `${width}px: the folded list shows IDs and the full Show more row`);
+          const star = menu.locator('[data-model-id="one/org/large"]').locator("..").locator(".picker-star");
+          await star.click();
+          await menu.getByRole("button", { name: "Favorites", exact: true }).click();
+          assert.deepEqual(await menu.locator(".composer-model-detail").allTextContents(), ["one/org/large"]);
+          await menu.getByRole("button", { name: "other", exact: true }).click();
+          assert.equal(await menu.locator("[data-model-id]").count(), 6);
+          assert.equal(await page.locator(".composer-model").textContent(), "Large · two", "starring and filtering leave the model alone");
+          if (width === 320) assert.equal(await menu.locator("input").evaluate((field) => document.activeElement === field), false,
+            "tapping a provider leaves the phone keyboard closed");
+          await menu.locator("input").fill("two/ large");
+          assert.deepEqual(await menu.locator(".composer-model-detail").allTextContents(), ["two/org/large"]);
+          for (const colorScheme of ["light", "dark"] as const) {
+            await page.emulateMedia({ colorScheme });
+            await menu.locator("input").focus();
+            await assertSearchFocusLine(page, menu.locator(".composer-model-search"), menu.locator('[data-model-id="two/org/large"]'), `model picker ${width} ${colorScheme}`);
+          }
+          await menu.locator(".picker-clear").click();
+          assert.equal(await menu.locator("[data-model-id]").count(), 6, "clearing search returns to the selected source");
+          await menu.getByRole("button", { name: "Favorites", exact: true }).click();
+          await star.click();
+          await menu.getByRole("status").waitFor();
+          if (width === 320) {
+            assert.equal(await page.evaluate(() => history.length), before + 1, "both choice groups share one Back entry");
+            await page.goBack();
+          } else {
+            await page.keyboard.press("Escape");
+          }
+          await menu.waitFor({ state: "detached" });
+          await page.locator(".composer-model-switch").waitFor();
+        });
+      }
+      // Launch lists also have a default row and a manual-entry button around the folded models.
+      if (part.next()) for (const width of [390, 1280]) {
+        const launchModels = Array.from({ length: 12 }, (_, index) => ({ id: `model-${index}`, label: `Model ${index}` }));
+        await withCard(browser, width, { agent: "codex", model: "gpt-6", launchModels }, async (page) => {
+          await page.goto(`${url}&new=workspace&agent=codex`);
+          await page.locator("button#new-session-model").click();
+          const more = page.locator(".composer-model-menu .composer-model-more");
+          await more.waitFor();
+          assert.equal(await more.evaluate((row) => {
+            const list = row.closest(".composer-model-rows")!.getBoundingClientRect();
+            const custom = row.closest(".composer-model-menu")!.querySelector(".picker-custom")!.getBoundingClientRect();
+            return row.getBoundingClientRect().bottom <= list.bottom + 1 && list.bottom <= custom.top + 1;
+          }), true, `${width}px: Show more is fully visible above Other model without scrolling`);
+          await more.click();
+          await page.locator('[data-model-id="model-11"]').waitFor({ state: "attached" });
+        });
+      }
       own = part.next();
-      if (own) for (const agent of ["pi", "omo"] as const) await withCard(browser, 390, { agent, model: LONG_MODEL, mic: true }, async (page) => {
+      if (own) for (const agent of ["pi", "omo"] as const) await withCard(browser, 390, { agent, model: LONG_MODEL }, async (page) => {
         await draft(page);
         const row = await measure(page);
         await drawn(page, row.draw as Draw, `${agent}, a long model identifier`);
@@ -492,7 +556,7 @@ try {
       });
       if (own) console.log("PASS agents at 350, 390, 800 and 1440px use one Stop/Send control with no Queue or dropdown");
 
-      if (part.next()) for (const width of [320, 330, 350, 390]) await withCard(browser, width, { agent: "codex", model: LONG_MODEL, mic: true }, async (page) => {
+      if (part.next()) for (const width of [320, 330, 350, 390]) await withCard(browser, width, { agent: "codex", model: LONG_MODEL }, async (page) => {
         await draft(page);
         await upload(page);
         const row = await measure(page);
@@ -502,8 +566,12 @@ try {
         // there and gives nothing; at 320px the long id wraps in the pill, which grows with it
         assert.equal(await page.locator(".composer-surface").getAttribute("data-step-out"), null, `${width}px, a pending upload: the chip off the status row gives nothing`);
         if (width === 320) assert.equal(row.draw, "wrap", `${width}px, a pending upload: the long id wraps: ${JSON.stringify(row)}`);
-        assert.equal(await page.getByRole("button", { name: "Send message", exact: true }).isDisabled(), true, "an upload cannot enqueue an incomplete mention");
-        assert.equal(await page.locator(".pending-message-bubble").count(), 0);
+        const text = await page.getByRole("textbox", { name: "Message", exact: true }).inputValue();
+        await page.getByRole("button", { name: "Send message", exact: true }).click();
+        await page.getByText("Sends when the upload finishes.", { exact: true }).waitFor();
+        assert.equal(await page.getByRole("button", { name: "Send message", exact: true }).isDisabled(), true, "the first press waits, and is the one that counts");
+        assert.equal(await page.locator(".pending-message-bubble").count(), 0, "an upload cannot enqueue an incomplete mention");
+        assert.equal(await page.getByRole("textbox", { name: "Message", exact: true }).inputValue(), text, "the message stays in the box while it waits");
       });
 
       own = part.next();
@@ -541,6 +609,17 @@ try {
         await strip.waitFor({ state: "hidden" });
         const discarded = await page.evaluate(async (paneId) => await (await fetch(`/api/pane/conversation?pane_id=${encodeURIComponent(paneId)}`)).json(), panes.api);
         assert.ok(!JSON.stringify(discarded).includes("discard this second pending change"));
+        // a message longer than the list, as a Collie's first one: what it waits for and its buttons are seen without a scroll
+        await box.fill(Array.from({ length: 14 }, (_, line) => `line ${line} of a long pending change`).join("\n"));
+        await page.getByRole("button", { name: "Send message", exact: true }).click();
+        await strip.waitFor();
+        const seen = await strip.evaluate((node) => {
+          const edge = node.getBoundingClientRect(), shown = [...node.querySelectorAll(".pending-message-note, .pending-message-send, .pending-message-action")].map((item) => item.getBoundingClientRect());
+          return { scrolls: node.scrollHeight > node.clientHeight + 1, top: node.scrollTop, count: shown.length, inView: shown.every((r) => r.top >= edge.top - 0.5 && r.bottom <= edge.bottom + 0.5) };
+        });
+        assert.ok(seen.scrolls && seen.top === 0 && seen.count >= 3 && seen.inView, `${width}px, a long pending message: ${JSON.stringify(seen)}`);
+        await strip.getByRole("button", { name: "Discard", exact: true }).click();
+        await strip.waitFor({ state: "hidden" });
       });
       if (own) console.log("PASS selectable pending bubbles fit phones; explicit Send now and Discard act on IDs");
 

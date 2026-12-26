@@ -3,6 +3,7 @@ import { FileUp, Trash2 } from "lucide-react";
 import { MAX_CUSTOM_THEMES, MAX_THEME_FILE_BYTES, nameKey, readThemeFile, withImported, withoutTheme, type CustomTheme, type ThemeFileError } from "../lib/customThemes.ts";
 import { useT, type Translate } from "../lib/i18n.ts";
 import { useSettings } from "../lib/settings.ts";
+import { tally, usageCounters } from "../lib/usageCounters.ts";
 import type { Mode } from "../lib/themes.ts";
 import { ExternalLink } from "../lib/externalLink.ts";
 import { SettingsRow } from "./SettingsControls.tsx";
@@ -46,6 +47,7 @@ export function ThemeFiles({ onImported }: { onImported: (sides: readonly Mode[]
     if (pending === null) return;
     setPending(null);
     if (!custom.themes.some((entry) => entry.id === pending.theme.id)) return setStatus({ text: refusal(t, "full"), failed: true });
+    tally(() => usageCounters.count("theme_file"));
     onImported(pending.sides);
     setStatus({ text: t("Imported {name}.", { name: pending.theme.name }), failed: false });
   }, [pending, custom, onImported, t]);

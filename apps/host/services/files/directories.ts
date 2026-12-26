@@ -1,4 +1,4 @@
-import { mkdirSync, statSync } from "node:fs";
+import { accessSync, constants, mkdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, type PlatformPath, resolve, sep } from "node:path";
 
@@ -43,6 +43,27 @@ export function expandedDirectory(value: string, own: ReadonlyArray<string | nul
     return statSync(expanded).isDirectory() ? expanded : null;
   } catch {
     return null;
+  }
+}
+
+/** What `statSync` says of a path where nothing is, or can be. */
+const NOTHING_THERE = new Set(["ENOENT", "ENOTDIR", "ENAMETOOLONG", "ERR_INVALID_ARG_VALUE"]);
+
+/**
+ * The folder a create request names. `invalid_cwd`: no folder is there, for which a new tab may start at home instead;
+ * `permission_denied`: something may be there and the system does not let this user reach it (`reason`: its code).
+ */
+export function chosenDirectory(value: string): { path: string } | { error: "invalid_cwd" } | { error: "permission_denied"; reason: string } {
+  const path = expandedPath(value, "chosen");
+  if (path === null) return { error: "invalid_cwd" };
+  try {
+    if (!statSync(path).isDirectory()) return { error: "invalid_cwd" };
+    // to start in a folder a shell needs to enter it, not to list it; on Windows this asks nothing of the folder's rules
+    accessSync(path, constants.X_OK);
+    return { path };
+  } catch (error) {
+    const reason = (error as NodeJS.ErrnoException).code ?? "unknown";
+    return NOTHING_THERE.has(reason) ? { error: "invalid_cwd" } : { error: "permission_denied", reason };
   }
 }
 
@@ -111,7 +132,10 @@ export function listDirectories(path: string, hidden = false, withFiles = false,
       return null;
     }
     const directories: string[] = [];
-    const files: { name: string; size: number }[] = [];
+    // of a long folder only the first names are held while it is read, one more than a listing takes so that it says it
+    // was cut: sorting 100,000 names at the end would hold the server up. `last`: the last of them, once there are more
+    const files: ListedFile[] = [];
+    let last: string | null = null;
     for (const name of names) {
       if (!hidden && name.startsWith(".")) continue;
       let entry;
@@ -123,8 +147,12 @@ export function listDirectories(path: string, hidden = false, withFiles = false,
       if (entry === null) continue;
       if (entry.directory) {
         directories.push(name);
-      } else if (withFiles && entry.file && files.length <= MAX_DIRECTORY_ENTRIES) {
+      } else if (withFiles && entry.file && (last === null || compareNames(name, last) < 0)) {
         files.push({ name, size: entry.size });
+        if (files.length <= 4 * MAX_DIRECTORY_ENTRIES) continue;
+        files.sort(compareFiles);
+        files.length = MAX_DIRECTORY_ENTRIES + 1;
+        last = files[MAX_DIRECTORY_ENTRIES]!.name;
       }
     }
     return directoryListing(opened.path, home, directories, withFiles ? files : null);
@@ -133,17 +161,20 @@ export function listDirectories(path: string, hidden = false, withFiles = false,
   }
 }
 
-const DIR_COLLATOR = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
-const compareDirNames = (left: string, right: string): number => DIR_COLLATOR.compare(left, right);
+interface ListedFile { name: string; size: number }
+const NAMES = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+/** As people order names; two the collator calls equal (`a` and `A`) keep one order, whatever the disk's. */
+const compareNames = (left: string, right: string): number => NAMES.compare(left, right) || (left < right ? -1 : left > right ? 1 : 0);
+const compareFiles = (left: ListedFile, right: ListedFile): number => compareNames(left.name, right.name);
 
 /**
  * The answer for the folder `target`: its folders and, when asked for, its files (`files`, null when not), sorted
  * and cut at `MAX_DIRECTORY_ENTRIES` each; `cut` when they were read only in part. `parentOf`: this system's dirname,
  * or another machine's (herdr-core/machine-files.ts).
  */
-export function directoryListing(target: string, home: string, directories: string[], files: { name: string; size: number }[] | null, cut = false, parentOf: (path: string) => string = dirname): DirectoryListing {
-  directories.sort(compareDirNames);
-  files?.sort((left, right) => compareDirNames(left.name, right.name));
+export function directoryListing(target: string, home: string, directories: string[], files: ListedFile[] | null, cut = false, parentOf: (path: string) => string = dirname): DirectoryListing {
+  directories.sort(compareNames);
+  files?.sort(compareFiles);
   const parent = parentOf(target);
   return {
     path: target,

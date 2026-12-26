@@ -8,9 +8,11 @@
 export interface SeenFinish { pc: string; epoch: string; pane: string; id: number; answer?: string }
 
 /**
- * Sent beside a finish in POST /api/seen, never stored: whether its pane just came into view (`new`:
- * selected, uncovered, or the page shown again) or was already in front when the finish arrived
- * (`held`). On herdr-core, only a new presentation writes `herdr.seen` again for a turn already
+ * Sent beside a finish in POST /api/seen, never stored: whether somebody saw it (`new`: its pane came
+ * into view on a page in use, or was in front there and a key or a pointer came after the finish) or
+ * the page only has the pane in front (`held`), with somebody there or nobody. `new` calls off an
+ * alert that still waits for the finish. An older browser says `new` whenever the pane comes into
+ * view, and never of one that was in front all along. On herdr-core, only a new presentation writes `herdr.seen` again for a turn already
  * written, so a pane left on screen does not overrule a "mark unread" from another Herdr client,
  * while a person coming back to it does. Absent (an older browser) or a word this server does not
  * know counts as `held`.

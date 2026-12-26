@@ -24,6 +24,7 @@ import type { Browser, Page } from "playwright-core";
 import panes from "../apps/web/site/demo/fixtures/panes.json";
 import { appFaces } from "./app-faces.ts";
 import { appContext } from "./app-context.ts";
+import { gotoFirstLoad } from "./browser-page.ts";
 import { withDemoBrowser } from "./demo-browser.ts";
 import { DEMO_FILE_PREVIEW_SCRIPT } from "./demo-file-preview.ts";
 import { openMoreGroup } from "./header-more.ts";
@@ -114,7 +115,7 @@ async function settle(page: Page): Promise<void> {
   }));
 }
 
-const STILL = ".voice-bars, .voice-meter, .voice-timer, .chat-time { visibility: hidden !important; }";
+const STILL = ".chat-time { visibility: hidden !important; }";
 async function capture(page: Page, width: string, state: string): Promise<void> {
   if (evidence) await page.screenshot({ path: join(evidence, `tap-targets-${width.replace(" ", "-")}-${state}.png`), animations: "disabled", style: STILL });
 }
@@ -126,21 +127,14 @@ const view = (phone: boolean): Target[] => phone ? [{ name: "the lens button", s
 const chatTargets = (phone: boolean): Target[] => [
   ...view(phone),
   { name: "Attach", selector: ".composer-controls-left .composer-attach", neighbour: true },
-  { name: "the mic", selector: ".composer-controls-left .voice-mic" },
   { name: "the plan chip", selector: ".composer-controls-left .bg-tasks-toggle" },
-];
-const DICTATION: Target[] = [
-  { name: "the mic, recording", selector: '.composer-controls-left .voice-mic[aria-pressed="true"]' },
-  { name: "Cancel dictation", selector: ".composer .voice-pill.is-open .voice-cancel" },
-  { name: "Insert dictation", selector: ".composer .voice-pill.is-open .voice-done" },
 ];
 const DRAWER: Target[] = [
   { name: "the drawer's Settings gear", selector: ".sidebar.is-open .sidebar-footer-settings" },
   { name: "the plan meters beside it", selector: ".sidebar.is-open .sidebar-footer-row .usage-strip", neighbour: true },
 ];
-/** the terminal's input line (Settings > Terminal > input line): its mic is a --touch-target circle already, and grows no further onto Insert */
+/** the terminal's input line (Settings > Terminal > input line) */
 const LINE: Target[] = [
-  { name: "the input line's mic", selector: ".terminal-input .terminal-input-mic .voice-mic" },
   { name: "Insert text", selector: ".terminal-input .terminal-input-insert", neighbour: true },
   { name: "Enter", selector: ".terminal-input .terminal-input-send", neighbour: true },
 ];
@@ -191,26 +185,24 @@ function assertFloor(areas: Area[], where: string, floor: number): string[] {
 async function floors(browser: Browser, server: { port: number }): Promise<string[]> {
   const failures: string[] = [];
   const base = `http://127.0.0.1:${server.port}/herdr-web-ui/demo/app/`;
-  const open = async (width: number, height: number, phone: boolean, settings: Record<string, unknown>, filesPanel: boolean) => {
+  const open = async (width: number, height: number, phone: boolean, settings: Record<string, unknown>) => {
     const context = await appContext(browser, { viewport: { width, height }, isMobile: phone, hasTouch: phone, deviceScaleFactor: phone ? 3 : 1, colorScheme: "dark" });
-    await context.addInitScript(([settings, panel]) => {
+    await context.addInitScript((settings) => {
       if (localStorage.getItem("ovis:settings") !== null) return;
       localStorage.setItem("ovis:settings", settings);
-      if (panel) localStorage.setItem("ovis:files-panel", "true");
       localStorage.setItem("ovis:phone-tabs", JSON.stringify("header"));
-    }, [JSON.stringify({ language: "en", theme: "dark", darkTheme: "codex", defaultView: "chat", alertsOn: false, ...settings }), filesPanel] as const);
+    }, JSON.stringify({ language: "en", theme: "dark", darkTheme: "codex", defaultView: "chat", alertsOn: false, ...settings }));
     const page = await context.newPage();
     page.setDefaultTimeout(15_000);
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    await page.goto(`${base}?pane=${encodeURIComponent(panes.api)}&view=chat`);
-    await page.locator(".conn-live").waitFor({ state: "attached" });
+    await gotoFirstLoad(page, `${base}?pane=${encodeURIComponent(panes.api)}&view=chat`, { waitFor: ".conn-live", state: "attached" });
     await appFaces(page);
     return { context, page, errors };
   };
 
   {
-    const { context, page, errors } = await open(360, 780, true, {}, false);
+    const { context, page, errors } = await open(360, 780, true, {});
     try {
       await page.locator(".header-more-button").tap();
       await page.locator(".row-sheet .row-sheet-cancel").waitFor();
@@ -237,17 +229,17 @@ async function floors(browser: Browser, server: { port: number }): Promise<strin
     } finally { await context.close(); }
   }
   for (const density of ["comfortable", "compact"] as const) {
-    const { context, page, errors } = await open(1280, 900, false, { density, fileOpen: "panel" }, true);
+    const { context, page, errors } = await open(1280, 900, false, { density });
     const label = density === "compact" ? "1280 compact" : "1280";
     try {
       await page.goto(`${base}?pane=${encodeURIComponent(panes.api)}&view=chat&file=README.md`);
-      await page.locator("aside.file-panel .file-viewer-toolbar .file-viewer-modes > button").first().waitFor();
+      await page.locator(".doc-panel .file-viewer-toolbar .file-viewer-modes > button").first().waitFor();
       await settle(page);
-      await capture(page, label, "docked-file");
+      await capture(page, label, "file-tab");
       failures.push(...assertFloor(await measure(page, [
-        { name: "the docked file's Preview", selector: "aside.file-panel .file-viewer-toolbar .file-viewer-modes > button:first-child" },
-        { name: "the docked file's Source", selector: "aside.file-panel .file-viewer-toolbar .file-viewer-modes > button:nth-child(2)" },
-      ], false), `${label} docked file`, POINTER));
+        { name: "the file tab's Preview", selector: ".doc-panel .file-viewer-toolbar .file-viewer-modes > button:first-child" },
+        { name: "the file tab's Source", selector: ".doc-panel .file-viewer-toolbar .file-viewer-modes > button:nth-child(2)" },
+      ], false), `${label} file tab`, POINTER));
       if (density === "compact") {
         await page.keyboard.press("ControlOrMeta+Shift+Comma");
         await page.locator(".settings-dialog .settings-body:not([hidden]) .settings-reset").first().waitFor();
@@ -268,10 +260,7 @@ async function scenario(browser: Browser, server: { port: number }, width: numbe
   const failures: string[] = [];
   try {
     await context.addInitScript((density) => {
-      if (localStorage.getItem("ovis:settings") === null) localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", theme: "dark", darkTheme: "codex", defaultView: "chat", alertsOn: false, voiceInput: "on", showUsage: true, density }));
-      class Recognition { onaudiostart: (() => void) | null = null; onend: (() => void) | null = null; start() { queueMicrotask(() => this.onaudiostart?.()); } stop() { this.onend?.(); } abort() { this.onend?.(); } }
-      Object.defineProperty(window, "webkitSpeechRecognition", { value: Recognition, configurable: true });
-      Object.defineProperty(window, "SpeechRecognition", { value: Recognition, configurable: true });
+      if (localStorage.getItem("ovis:settings") === null) localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", theme: "dark", darkTheme: "codex", defaultView: "chat", alertsOn: false, showUsage: true, density }));
       const later = window.setTimeout.bind(window);
       const held: number[] = [];
       Object.defineProperty(window, "tapTargetsHeld", { value: held });
@@ -288,22 +277,13 @@ async function scenario(browser: Browser, server: { port: number }, width: numbe
     const check = phone ? assertFinger : assertMouse;
     const tap = (selector: string) => phone ? page.locator(selector).tap() : page.locator(selector).click();
 
-    await page.goto(`${base}?pane=${encodeURIComponent(panes.api)}&view=chat`);
-    await page.locator(".composer-controls-left .voice-mic").waitFor();
+    await gotoFirstLoad(page, `${base}?pane=${encodeURIComponent(panes.api)}&view=chat`, { waitFor: ".composer-controls-left .composer-attach" });
     await page.locator(".composer-controls-left .bg-tasks-toggle").waitFor();
     await appFaces(page);
     assert.ok((await page.evaluate(() => (window as unknown as { tapTargetsHeld: number[] }).tapTargetsHeld)).includes(4500), `${label}: the demo's turn completion was held, so the plan chip stays at work`);
     await settle(page);
     await capture(page, label, "chat");
     failures.push(...check(await measure(page, chatTargets(phone), phone), `${label} chat`));
-
-    await tap(".composer-controls-left .voice-mic");
-    await page.locator('.composer .voice-pill.is-open[data-state="recording"]').waitFor();
-    await settle(page);
-    await capture(page, label, "dictation");
-    failures.push(...check(await measure(page, DICTATION, phone), `${label} dictation`));
-    await tap(".composer .voice-pill.is-open .voice-cancel");
-    await page.locator(".composer .voice-pill.is-open").waitFor({ state: "detached" });
 
     if (phone) {
       await tap(".app-header .drawer-toggle");
@@ -317,7 +297,7 @@ async function scenario(browser: Browser, server: { port: number }, width: numbe
     if (phone) {
       await page.evaluate(() => localStorage.setItem("ovis:settings", JSON.stringify({ ...JSON.parse(localStorage.getItem("ovis:settings") ?? "{}"), terminalInputMode: "line" })));
       await page.goto(`${base}?pane=${encodeURIComponent(panes.shell)}&view=terminal`);
-      await page.locator(".terminal-input .terminal-input-mic .voice-mic").waitFor();
+      await page.locator(".terminal-input .terminal-input-insert").waitFor();
       await settle(page);
       await capture(page, label, "terminal-line");
       failures.push(...check(await measure(page, [...view(phone), ...LINE], phone), `${label} terminal line`));
@@ -344,8 +324,9 @@ async function rail(browser: Browser, server: { port: number }): Promise<string[
       page.setDefaultTimeout(15_000);
       const errors: string[] = [];
       page.on("pageerror", (error) => errors.push(error.message));
-      await page.goto(`${base}?pane=${encodeURIComponent(panes.api)}&view=chat&sidebar=hidden`);
-      await page.locator(".sidebar-rail-list > .sidebar-rail-item").nth(RAIL_PANES - 1).waitFor();
+      await gotoFirstLoad(page, `${base}?pane=${encodeURIComponent(panes.api)}&view=chat&sidebar=hidden`, {
+        waitFor: page.locator(".sidebar-rail-list > .sidebar-rail-item").nth(RAIL_PANES - 1),
+      });
       await appFaces(page);
       await settle(page);
       await capture(page, width, "rail");
@@ -369,5 +350,5 @@ await withDemoBrowser({ tempPrefix: "ovis-tap-targets-demo-", afterTransport: DE
   failures.push(...await floors(browser, server));
   failures.push(...await rail(browser, server));
   assert.deepEqual(failures, [], `hit areas:\n${failures.join("\n")}`);
-  console.log("PASS tap targets: every control takes a finger's 44x44 on a phone, wholly its own, and only its drawn box under a mouse; a sheet's Cancel, the Rename pane and Settings search fields take 44 on a short phone, Restore defaults and a docked file's modes 24 under a mouse; the collapsed sidebar's rail takes 44x44 a button on a tablet in both densities, and its drawn boxes under a mouse");
+  console.log("PASS tap targets: every control takes a finger's 44x44 on a phone, wholly its own, and only its drawn box under a mouse; a sheet's Cancel, the Rename pane and Settings search fields take 44 on a short phone, Restore defaults and a file tab's modes 24 under a mouse; the collapsed sidebar's rail takes 44x44 a button on a tablet in both densities, and its drawn boxes under a mouse");
 });

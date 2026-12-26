@@ -1,0 +1,655 @@
+import { deepEqual, equal, match, ok } from "node:assert/strict";
+import type { Locator, Page } from "playwright-core";
+import { projectNextSettings } from "../protocol/preferences.ts";
+import type { Pane, Pc, Workspace } from "../protocol/v1.ts";
+import type { ScriptedPc } from "./server.ts";
+import { come, entry, menuOf, rest, row } from "./ways.menus.ts";
+import { gone, see, tap, until, type Ways } from "./ways.ts";
+
+const DESK = { size: { width: 1300, height: 900 }, device: { platform: "Linux x86_64", touch: 0 } };
+const sheet = (page: Page): Locator => page.getByRole("dialog", { name: "Settings", exact: true });
+/** Opens the folds of a page of the settings, where a row may wait. */
+const unfolded = async (page: Page): Promise<void> => {
+  await see(sheet(page).locator("details").first());
+  await sheet(page).locator("details").evaluateAll((all) => { for (const one of all) one.setAttribute("open", ""); });
+};
+const rowOf = (page: Page, title: string): Locator => page.locator(".agents li > div").filter({ has: page.locator(".title", { hasText: title }) });
+const leftOf = (row: Locator): Locator => row.getByRole("img", { name: /^Context / });
+/** Whether it is drawn in the colour that has this name. */
+const inked = (what: Locator, name: string): Promise<boolean> => what.evaluate((one, name) => {
+  const probe = Object.assign(document.createElement("i"), { className: name }), same = (one.append(probe), getComputedStyle(one.parentElement!).color !== "" && getComputedStyle(one).color === getComputedStyle(probe).color);
+  probe.remove();
+  return same;
+}, name);
+
+/** Another device, or today's Ovis, changes what the PC keeps for all of them. `told`: the pages have not heard of it yet. */
+function shares(pc: ScriptedPc, settings: Record<string, unknown>, told = true): void {
+  pc.preferencesRev++;
+  Object.assign(pc.preferences, settings);
+  if (told) pc.put({ ...pc.entities.get("pc") as Pc, settings: projectNextSettings(pc.preferences) });
+}
+const GROUPS = { agentNamedGroups: true, agentGroupNames: ["Tasks", "Replies"], agentGroupOf: { "local:refund": "Tasks" } };
+/** Under which heads of the list who stands, from above. */
+const heads = (page: Page): Promise<string[]> => page.locator(".agents section").evaluateAll((all) => all.map((one) => `${one.getAttribute("aria-label")}: ${[...one.querySelectorAll(".title")].map((title) => title.textContent).join(", ")}`));
+const stand = async (page: Page, ...wanted: string[]): Promise<void> => { let now: string[] = []; await until(async () => { now = await heads(page); return now.join("\n") === wanted.join("\n"); }).catch(() => deepEqual(now, wanted)); };
+
+/** The workspaces with what stands under each, one step in for each, with the number of its pull request and its sign. */
+const grown = (page: Page): Promise<string[]> => page.locator(".pc .workspace").evaluateAll((all) => {
+  const linesOf = (li: Element, step: number): string[] => {
+    const row = li.firstElementChild!, signs = [...row.querySelectorAll("[role=img]")].map((one) => one.getAttribute("aria-label")!).filter((label) => ["Working", "Background", "Done", "Question"].includes(label));
+    return [`${"- ".repeat(step)}${[row.querySelector(".title")!.textContent, [...row.querySelectorAll("small .sr-only")].map((one) => one.previousElementSibling?.textContent).find((text) => /^[#+]\d+$/.test(text ?? "")), ...signs].filter(Boolean).join(" ")}`, ...[...li.children].slice(1).flatMap((ul) => [...ul.children].flatMap((one) => linesOf(one, step + 1)))];
+  };
+  return all.flatMap((one) => linesOf(one, 0));
+});
+const grows = async (page: Page, ...wanted: string[]): Promise<void> => { let now: string[] = []; await until(async () => { now = await grown(page); return now.join("\n") === wanted.join("\n"); }).catch(() => deepEqual(now, wanted)); };
+/** The agents stand under their workspaces on this device, `alone` without the list of all of them. */
+const planted = async (page: Page, alone: boolean): Promise<void> => { await page.addInitScript((alone) => { if (localStorage.getItem("ovis:sidebar-agent-tree") === null) { localStorage.setItem("ovis:sidebar-agent-tree", "true"); if (alone) localStorage.setItem("ovis:sidebar-hide-agents-list", "true"); } }, alone); };
+/** Two agents more in a worktree that has one, one of them a helper of the other. */
+function crowd(pc: ScriptedPc): void {
+  const stock = pc.entities.get("workspace:stock") as Workspace, count = pc.entities.get("pane:count") as Pane;
+  pc.put({ ...count, id: "bolts", title: "나사 세기", parent: "count", status: "done" }, { kind: "tab", id: "bolts-tab", name: null, shape: { pane: "bolts" }, alone: null }, { ...count, id: "report", title: "재고 보고서" }, { kind: "tab", id: "report-tab", name: null, shape: { pane: "report" }, alone: null },
+    { ...stock, panes: ["count", "log", "bolts", "report"], tabs: ["count-tab", "log-tab", "bolts-tab", "report-tab"] });
+}
+
+export const AGENT_WAYS: Ways = {
+  "each agent's row has how much of its context is left once somebody turned that on, in red where that is little": { ...DESK, async walk({ page, pc, pcs, open }) {
+    pc.gone("question:q1");
+    pc.change("pay", { status: "working", context: { used: 124_000, window: 200_000 } });
+    pc.change("export", { context: { used: 160_000, window: 200_000 } });
+    pc.change("refund", { context: { used: 158_000, window: 200_000 }, title: "환불 단추를 만들고 그 단추가 하는 일을 적기" });
+    pc.change("count", { status: "working", title: "영수증과 재고를 함께 세는 작업" });
+    pcs.get("mini")!.change("flag", { context: { used: 40_000, window: 1_000_000 } });
+    await open("/next/pane/pay");
+    const pay = rowOf(page, "결제 중복 막기"), retry = rowOf(page, "재시도 테스트"), all = page.locator(".agents").getByRole("img", { name: /^Context / });
+    await see(pay);
+    equal(await all.count(), 0);
+    const widths = (): Promise<number[]> => page.locator(".agents .title").evaluateAll((all) => all.map((one) => one.getBoundingClientRect().width)), before = await widths();
+    await open("/next/settings/appearance");
+    await unfolded(page);
+    const turn = sheet(page).getByRole("switch", { name: "Context left on agent rows" });
+    equal(await turn.getAttribute("aria-checked"), "false");
+    await turn.click();
+    equal(await page.evaluate("localStorage.getItem('ovis:sidebar-context')"), "true");
+    // the list behind the settings has them at once
+    await until(async () => await page.locator(".agents [aria-label^='Context ']").count() === 4);
+    await open("/next/pane/pay");
+    await see(leftOf(pay));
+    equal(await leftOf(pay).getAttribute("aria-label"), "Context 38% left · 124k of 200k tokens");
+    // so does whoever rests on the row, and a screen reader with the name of the agent
+    match((await pay.getByRole("link").getAttribute("title"))!, /\nContext 38% left · 124k of 200k tokens/);
+    await see(page.locator(".agents").getByRole("link", { name: /^결제 중복 막기.*Context 38% left/ }));
+    equal(await leftOf(rowOf(page, "--retry 옵션")).getAttribute("aria-label"), "Context 96% left · 40k of 1M tokens");
+    // 20% is little, 21% is not yet
+    ok(await inked(leftOf(rowOf(page, "내보내기 버튼")), "text-blocked"));
+    deepEqual([await leftOf(rowOf(page, "내보내기 버튼")).textContent(), await leftOf(rowOf(page, "환불 단추를")).textContent()], ["20%", "21%"]);
+    ok(await inked(leftOf(rowOf(page, "환불 단추를")), "text-dim"));
+    ok(await inked(leftOf(pay), "text-dim"));
+    // of one whose size nobody knows there is none, and its row moves nothing as it is known
+    equal(await leftOf(retry).count(), 0);
+    const time = retry.getByText(/^\d+m$/), { x } = (await time.boundingBox())!;
+    pc.change("retry", { context: { used: 10_000, window: 200_000 } });
+    await see(leftOf(retry));
+    equal((await time.boundingBox())!.x, x);
+    pc.change("retry", { context: undefined });
+    await gone(leftOf(retry));
+    // in a row with little room the name of the place goes first and then the time, so that the name of the agent loses less than two letters
+    const isSeen = (what: Locator): Promise<boolean> => what.evaluate((one) => { const { top } = one.getBoundingClientRect(), box = one.parentElement!.getBoundingClientRect(); return top < box.bottom - 4; });
+    ok(await isSeen(time));
+    ok(!await isSeen(rowOf(page, "환불 단추를").locator("small").first()));
+    (await widths()).forEach((width, i) => { ok(width > before[i]! - 20, `${width} of ${before[i]}`); });
+    // another window of this browser turned it off
+    await page.evaluate(() => { localStorage.setItem("ovis:sidebar-context", "false"); dispatchEvent(new StorageEvent("storage", { key: "ovis:sidebar-context" })); });
+    await until(async () => await all.count() === 0);
+  } },
+
+  "a phone's list has the context left as well, and says none of a PC that is away": { async walk({ page, pc, pcs, open }) {
+    await page.addInitScript(() => localStorage.setItem("ovis:sidebar-context", "true"));
+    pc.gone("question:q1");
+    pc.change("pay", { context: { used: 170_000, window: 200_000 } });
+    pcs.get("mini")!.change("flag", { context: { used: 3_000, window: 1_000_000 } });
+    await open("/next/");
+    const all = page.locator(".agents").getByRole("img", { name: /^Context / });
+    await until(async () => await all.count() === 2);
+    // all of it is one number, which takes no more room than another
+    deepEqual((await all.allTextContents()).sort(), ["100%", "15%"]);
+    const [one, other] = await all.evaluateAll((every) => every.map((number) => number.getBoundingClientRect().width));
+    equal(one, other);
+    // nothing of the row is wider than the phone
+    ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    pcs.get("mini")!.off = true;
+    pcs.get("mini")!.cut();
+    await until(async () => await all.count() === 1);
+  } },
+
+  "agents stand in the groups of today's Ovis, go to another one by their menu, and fold away with it": { ...DESK, async walk({ page, pc, pcs, open }) {
+    pc.gone("question:q1");
+    pc.change("count", { parent: "retry" });
+    shares(pc, GROUPS);
+    const groups = (): unknown => pc.preferences["agentGroupOf"], pick = async (id: string, does: string): Promise<void> => { await menuOf(page, row(page, "agent", id)); await entry(page, does).click(); };
+    await open("/next/pane/pay");
+    // within a group the order is the one that was chosen: who waits for somebody first, and a helper stands under its agent
+    await stand(page, "Tasks: 환불 단추 만들기", "No group: 결제 중복 막기, 내보내기 버튼, --retry 옵션, 재시도 테스트, 재고 세기, 첫 화면 문구");
+    ok((await menuOf(page, row(page, "agent", "|pay"))).join().includes("Move to Tasks,Move to Replies,Mute alerts"));
+    await entry(page, "Move to Replies").click();
+    await stand(page, "Tasks: 환불 단추 만들기", "Replies: 결제 중복 막기", "No group: 내보내기 버튼, --retry 옵션, 재시도 테스트, 재고 세기, 첫 화면 문구");
+    // one of another PC is kept where all the others are
+    await pick("/pc/mini|flag", "Move to Tasks");
+    await until(() => JSON.stringify(groups()) === JSON.stringify({ "local:refund": "Tasks", "local:pay": "Replies", "mini:flag": "Tasks" }));
+    equal(pcs.get("mini")!.preferencesPuts.length, 0);
+    // a helper goes where its agent goes
+    await pick("|retry", "Move to Replies");
+    await stand(page, "Tasks: --retry 옵션, 환불 단추 만들기", "Replies: 결제 중복 막기, 재시도 테스트, 재고 세기", "No group: 내보내기 버튼, 첫 화면 문구");
+    equal((await menuOf(page, row(page, "agent", "|count"))).filter((one) => /^(?:Move to|Remove from) (?:Tasks|Replies)$/.test(one)).length, 0);
+    await page.keyboard.press("Escape");
+    deepEqual((await menuOf(page, row(page, "agent", "|pay"))).filter((one) => /^(?:Move to|Remove from) (?:Tasks|Replies)$/.test(one)), ["Move to Tasks", "Remove from Replies"]);
+    await entry(page, "Remove from Replies").click();
+    await stand(page, "Tasks: --retry 옵션, 환불 단추 만들기", "Replies: 재시도 테스트, 재고 세기", "No group: 결제 중복 막기, 내보내기 버튼, 첫 화면 문구");
+
+    // whoever leaves a group is seen to go, where those in none were folded away too
+    await pick("|pay", "Move to Tasks");
+    const none = page.locator(".agents").getByRole("region", { name: "No group" });
+    await none.getByRole("button", { name: /^No group/ }).click();
+    await stand(page, "Tasks: 결제 중복 막기, --retry 옵션, 환불 단추 만들기", "Replies: 재시도 테스트, 재고 세기", "No group: ");
+    await pick("|pay", "Remove from Tasks");
+    await stand(page, "Tasks: --retry 옵션, 환불 단추 만들기", "Replies: 재시도 테스트, 재고 세기", "No group: 결제 중복 막기, 내보내기 버튼, 첫 화면 문구");
+
+    // folded, it says how the one stands that most needs somebody, and whoever goes there is seen
+    const tasks = page.locator(".agents").getByRole("region", { name: "Tasks" }), head = tasks.getByRole("button", { name: /^Tasks/ });
+    await head.click();
+    equal(await head.getAttribute("aria-expanded"), "false");
+    await stand(page, "Tasks: ", "Replies: 재시도 테스트, 재고 세기", "No group: 결제 중복 막기, 내보내기 버튼, 첫 화면 문구");
+    equal(await page.evaluate("localStorage.getItem('ovis:agent-group-folds')"), '["Tasks"]');
+    await page.reload();
+    await see(tasks);
+    equal(await tasks.locator(".title").count(), 0);
+    await pick("|export", "Move to Tasks");
+    await stand(page, "Tasks: 내보내기 버튼, --retry 옵션, 환불 단추 만들기", "Replies: 재시도 테스트, 재고 세기", "No group: 결제 중복 막기, 첫 화면 문구");
+
+    // what another device did a moment before stays
+    shares(pc, { agentGroupOf: { ...groups() as object, "hatch:copy": "Replies" } }, false);
+    await pick("|pay", "Move to Tasks");
+    await until(() => JSON.stringify(groups()) === JSON.stringify({ "local:refund": "Tasks", "mini:flag": "Tasks", "local:retry": "Replies", "local:export": "Tasks", "hatch:copy": "Replies", "local:pay": "Tasks" }));
+    await stand(page, "Tasks: 결제 중복 막기, 내보내기 버튼, --retry 옵션, 환불 단추 만들기", "Replies: 재시도 테스트, 재고 세기, 첫 화면 문구");
+    // what the PC did not do is said, and nothing has moved
+    pc.preferencesFail = true;
+    await pick("|pay", "Move to Replies");
+    await see(page.getByText("Replies: Not done. save failed"));
+    pc.preferencesFail = false;
+    await stand(page, "Tasks: 결제 중복 막기, 내보내기 버튼, --retry 옵션, 환불 단추 만들기", "Replies: 재시도 테스트, 재고 세기, 첫 화면 문구");
+
+    // no row goes from under the pointer as another device moves it, and a group that is no more leaves its agents
+    const pay = row(page, "agent", "|pay"), { y } = (await pay.boundingBox())!;
+    await pay.hover();
+    shares(pc, { agentGroupNames: ["Replies"], agentGroupOf: { "local:retry": "Replies", "hatch:copy": "Replies" } });
+    await page.waitForTimeout(600);
+    equal((await pay.boundingBox())!.y, y);
+    await page.mouse.move(900, 400);
+    await stand(page, "Replies: 재시도 테스트, 재고 세기, 첫 화면 문구", "No group: 결제 중복 막기, 내보내기 버튼, --retry 옵션, 환불 단추 만들기");
+    // whoever wants none of them has the order as it was
+    shares(pc, { agentNamedGroups: false });
+    await until(async () => (await heads(page)).every((one) => !/^(?:Replies|No group)/.test(one)));
+  } },
+
+  "the groups of agents are named, put in order and deleted in the settings, by the keyboard too, and their agents stay": { ...DESK, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    pc.preferences = { agentNamedGroups: false };
+    await page.addInitScript(() => { if (!localStorage.getItem("ovis:agent-group-by-folder")) localStorage.setItem("ovis:agent-group-by-folder", JSON.stringify({ "local\n/home/me/shop": "Tasks" })); });
+    await open("/next/settings/experimental");
+    const own = sheet(page), names = own.getByRole("textbox", { name: /^Group name: / }), fresh = own.getByRole("textbox", { name: "New group" }), kept = (): unknown => pc.preferences["agentGroupNames"];
+    const turn = own.getByRole("switch", { name: "Named agent groups" }), listed = async (...wanted: string[]): Promise<void> => { await until(async () => JSON.stringify(await names.evaluateAll((all) => all.map((one) => (one as HTMLInputElement).value))) === JSON.stringify(wanted) && JSON.stringify(kept()) === JSON.stringify(wanted)); };
+    const at = (name: string): Promise<void> => until(() => own.getByRole("button", { name, exact: true }).evaluate((one) => one === document.activeElement));
+    await see(turn);
+    equal(await fresh.count(), 0);
+    await turn.click();
+    await see(fresh);
+    // it is sent a moment later, and would go back with what fails below
+    await until(() => pc.preferences["agentNamedGroups"] === true);
+    for (const name of ["Tasks", "  Replies ", "Watch"]) { await fresh.fill(name); await fresh.press("Enter"); await until(async () => await fresh.inputValue() === ""); }
+    await listed("Tasks", "Replies", "Watch");
+    ok(await fresh.evaluate((one) => one === document.activeElement));
+    // a name that is there already is not added
+    await fresh.fill("Tasks");
+    await fresh.press("Enter");
+    await fresh.fill("");
+    await listed("Tasks", "Replies", "Watch");
+    // the keyboard goes along with the one it moves, and on to the other way at the end
+    await own.getByRole("button", { name: "Move group Watch up" }).focus();
+    await page.keyboard.press("Enter");
+    await listed("Tasks", "Watch", "Replies");
+    await at("Move group Watch up");
+    await page.keyboard.press("Enter");
+    await listed("Watch", "Tasks", "Replies");
+    await at("Move group Watch down");
+    // the agents of one stay in it by its new name, also those another device put there a moment before, and so does what this device keeps of it
+    shares(pc, { agentGroupOf: { "local:pay": "Tasks", "local:export": "Tasks", "local:refund": "Replies" } }, false);
+    const tasks = own.getByRole("textbox", { name: "Group name: Tasks" });
+    await tasks.fill("Work");
+    await tasks.press("Enter");
+    await listed("Watch", "Work", "Replies");
+    deepEqual(pc.preferences["agentGroupOf"], { "local:pay": "Work", "local:export": "Work", "local:refund": "Replies" });
+    await until(async () => await page.evaluate("localStorage.getItem('ovis:agent-group-by-folder')") === JSON.stringify({ "local\n/home/me/shop": "Work" }));
+    // one that stands there already is not taken, nor none at all
+    const replies = own.getByRole("textbox", { name: "Group name: Replies" });
+    for (const name of ["Work", "  "]) { await replies.fill(name); await replies.press("Enter"); await until(async () => await replies.inputValue() === "Replies"); }
+    // what was not kept is said, and stands as it was
+    pc.preferencesFail = true;
+    await replies.fill("Answers");
+    await replies.press("Enter");
+    await see(own.getByRole("alert").getByText("Not done. save failed"));
+    await until(async () => await replies.inputValue() === "Replies");
+    pc.preferencesFail = false;
+    // of two that get the same name before the PC has answered the first has it, and the keyboard is where it was
+    const answers = pc.hold(/preferences/), watch = own.getByRole("textbox", { name: "Group name: Watch" });
+    await watch.fill("Later");
+    await page.keyboard.press("Tab");
+    await replies.fill("Later");
+    await page.keyboard.press("Shift+Tab");
+    answers();
+    await until(async () => JSON.stringify(kept()) === JSON.stringify(["Later", "Work", "Replies"]) && await replies.inputValue() === "Replies");
+    await listed("Later", "Work", "Replies");
+    await until(() => own.getByRole("button", { name: "Remove group Work" }).evaluate((one) => one === document.activeElement));
+    await own.getByRole("textbox", { name: "Group name: Later" }).fill("Watch");
+    await page.keyboard.press("Tab");
+    await listed("Watch", "Work", "Replies");
+    // the row is the same one, so the keyboard stays in it
+    await at("Move group Watch down");
+    // whoever writes another name and goes straight to a button of that row does it to the one with the new name
+    const held = pc.hold(/preferences/);
+    await watch.fill("Seen");
+    await own.getByRole("button", { name: "Move group Watch down" }).click();
+    await page.waitForTimeout(200);
+    held();
+    await listed("Work", "Seen", "Replies");
+    await at("Move group Seen down");
+    await own.getByRole("button", { name: "Move group Seen up" }).click();
+    await own.getByRole("textbox", { name: "Group name: Seen" }).fill("Watch");
+    await page.keyboard.press("Tab");
+    await listed("Watch", "Work", "Replies");
+    // the list behind has them already, and the agents of a deleted one stand there with the others
+    await stand(page, "Work: 결제 중복 막기, 내보내기 버튼", "Replies: 환불 단추 만들기", "No group: --retry 옵션, 재시도 테스트, 재고 세기, 첫 화면 문구");
+    await own.getByRole("button", { name: "Remove group Work" }).focus();
+    await page.keyboard.press("Enter");
+    await listed("Watch", "Replies");
+    await at("Remove group Replies");
+    deepEqual(pc.preferences["agentGroupOf"], { "local:refund": "Replies" });
+    await stand(page, "Replies: 환불 단추 만들기", "No group: 결제 중복 막기, 내보내기 버튼, --retry 옵션, 재시도 테스트, 재고 세기, 첫 화면 문구");
+    // they are found by what they are called
+    await own.getByRole("searchbox").fill("agent groups");
+    await see(own.getByRole("region", { name: "Search results" }).getByRole("switch", { name: "Named agent groups" }));
+  } },
+
+  "new work begins in the group of the last one in its folder, or in another one that somebody chooses": { ...DESK, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    shares(pc, GROUPS);
+    const group = page.getByRole("combobox", { name: "Group", exact: true }), folder = page.getByRole("textbox", { name: "Folder", exact: true }), groups = (): Record<string, string> => pc.preferences["agentGroupOf"] as Record<string, string>;
+    const start = async (): Promise<string> => {
+      const { length } = pc.typed;
+      await page.getByRole("button", { name: "Start", exact: true }).click();
+      await until(() => pc.typed.length > length && /^\/next\/pane\/[^/]+/.test(new URL(page.url()).pathname));
+      return decodeURIComponent(new URL(page.url()).pathname.split("/")[3]!);
+    };
+    await open("/next/new");
+    await folder.fill("/home/me/shop");
+    deepEqual(await group.locator("option").allTextContents(), ["No group", "Tasks", "Replies"]);
+    equal(await group.inputValue(), "");
+    await group.selectOption("Replies");
+    const first = await start();
+    await until(() => groups()[`local:${first}`] === "Replies");
+    await until(async () => (await heads(page)).some((one) => /^Replies: \S/.test(one)));
+    await open("/next/new");
+    // of another folder nothing is known, and that of this one is chosen
+    await folder.fill("/home/me/shop/src");
+    equal(await group.inputValue(), "");
+    await folder.fill("/home/me/shop/");
+    equal(await group.inputValue(), "Replies");
+    // a new tab goes the same way
+    await open("/next/new/checkout");
+    await until(async () => await group.inputValue() === "Replies");
+    await group.selectOption("");
+    const second = await start();
+    await open("/next/new/checkout");
+    await see(group);
+    equal(await group.inputValue(), "");
+    equal(groups()[`local:${second}`], undefined);
+    equal(groups()[`local:${first}`], "Replies");
+    // what the PC did not keep is said as soon as there is a list again
+    pc.preferencesFail = true;
+    await group.selectOption("Tasks");
+    await page.getByRole("button", { name: "Hide workspace list" }).click();
+    await start();
+    await page.waitForTimeout(500);
+    await page.getByRole("button", { name: "Show workspace list" }).click();
+    await see(page.getByRole("alert").getByText("Tasks: Not done. save failed"));
+    pc.preferencesFail = false;
+    await open("/next/new/checkout");
+    await see(group);
+    // where nobody splits them there is nothing to choose
+    shares(pc, { agentNamedGroups: false });
+    await gone(group);
+  } },
+
+  "a phone has the groups as well, and moves an agent by a finger that rests on it": { async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    shares(pc, GROUPS);
+    await open("/next/");
+    await stand(page, "Tasks: 환불 단추 만들기", "No group: 결제 중복 막기, 내보내기 버튼, --retry 옵션, 재시도 테스트, 재고 세기, 첫 화면 문구");
+    ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await come(page);
+    await rest(page, row(page, "agent", "|pay"), 700);
+    const asked = page.getByRole("dialog", { name: "결제 중복 막기" });
+    await tap(asked.getByRole("button", { name: "Move to Replies" }));
+    await stand(page, "Tasks: 환불 단추 만들기", "Replies: 결제 중복 막기", "No group: 내보내기 버튼, --retry 옵션, 재시도 테스트, 재고 세기, 첫 화면 문구");
+    equal((pc.preferences["agentGroupOf"] as Record<string, string>)["local:pay"], "Replies");
+  } },
+
+  "a device that may only watch sees the groups and changes none of them": { ...DESK, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    pc.watch = true;
+    shares(pc, GROUPS);
+    await open("/next/pane/pay");
+    await stand(page, "Tasks: 환불 단추 만들기", "No group: 결제 중복 막기, 내보내기 버튼, --retry 옵션, 재시도 테스트, 재고 세기, 첫 화면 문구");
+    // what is folded is its own affair
+    await page.locator(".agents").getByRole("button", { name: /^Tasks/ }).click();
+    await stand(page, "Tasks: ", "No group: 결제 중복 막기, 내보내기 버튼, --retry 옵션, 재시도 테스트, 재고 세기, 첫 화면 문구");
+    await come(page);
+    equal(await page.locator(".agents [data-menu]").count(), 0);
+    await open("/next/settings/experimental");
+    await see(sheet(page).getByRole("textbox", { name: "Group name: Tasks" }));
+    deepEqual(await sheet(page).locator("ol").first().locator("input, button").evaluateAll((all) => all.filter((one) => !one.matches(":disabled")).length), 0);
+    ok(await sheet(page).getByRole("textbox", { name: "New group" }).isDisabled());
+    equal(pc.preferencesPuts.length, 0);
+  } },
+
+  "the agents stand under their workspaces once somebody wants that, and the list of all of them goes where they want it hidden": { ...DESK, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    crowd(pc);
+    const all = page.locator(".agents"), own = sheet(page), under = own.getByRole("switch", { name: "Agents under workspaces" }), hides = own.getByRole("switch", { name: "Hide the Agents list" });
+    await open("/next/settings/appearance");
+    await unfolded(page);
+    equal(await under.getAttribute("aria-checked"), "false");
+    equal(await hides.count(), 0);
+    equal(await page.locator(".workspace").getByText("결제 중복 막기").count(), 0);
+    await under.click();
+    await see(hides);
+    // of a worktree the only agent stands in its row, which keeps the number of the pull request; of one with several it has their rows under it
+    const tree = ["checkout-api +2", "- 결제 중복 막기 Question", "- 내보내기 버튼 Done", "- 재시도 테스트 Working", "- brave-valley #471", "- - 재고 세기", "- - - 나사 세기 Done", "- - 재고 보고서", "- 환불 단추 만들기 #482 Working", "cli-tools", "- --retry 옵션 Working", "landing", "- 첫 화면 문구"];
+    await grows(page, ...tree);
+    equal(await all.count(), 1);
+    await hides.click();
+    await gone(all);
+    deepEqual(await page.evaluate("[localStorage.getItem('ovis:sidebar-agent-tree'), localStorage.getItem('ovis:sidebar-hide-agents-list')]"), ["true", "true"]);
+    await open("/next/pane/export");
+    await grows(page, ...tree);
+    equal(await page.getByRole("separator", { name: "Height of the agents" }).count(), 0);
+    // one row is lit: that of the agent, and of a plain terminal that of its worktree
+    const lit = page.locator(".pc [aria-current=page] .title");
+    deepEqual(await lit.allTextContents(), ["내보내기 버튼"]);
+    await open("/next/pane/log");
+    await until(async () => (await lit.allTextContents()).join() === "brave-valley");
+    // the row of a worktree tells its name behind that of its agent, which it opens
+    const refund = page.locator(".pc").getByRole("link", { name: /^환불 단추 만들기/ });
+    match((await refund.getAttribute("title"))!, /^환불 단추 만들기 · 환불 화면 · refund-page/);
+    await refund.click();
+    await until(() => page.url().includes("/pane/refund"));
+    // folded away, the workspace speaks for them and keeps the one that is open
+    await page.getByRole("button", { name: "Agents of checkout-api" }).click();
+    await grows(page, "checkout-api +2 Question", "- 환불 단추 만들기 #482 Working", "cli-tools", "- --retry 옵션 Working", "landing", "- 첫 화면 문구");
+    await see(page.locator(".workspace").first().getByText("+6", { exact: true }));
+    pc.change("pay", { status: "idle" });
+    pc.change("retry", { status: "idle" });
+    await grows(page, "checkout-api +2 Done", "- 환불 단추 만들기 #482 Working", "cli-tools", "- --retry 옵션 Working", "landing", "- 첫 화면 문구");
+    await page.reload();
+    await see(page.getByRole("button", { name: "Agents of checkout-api", expanded: false }));
+    await page.getByRole("button", { name: "Agents of checkout-api" }).click();
+    // so does a worktree, and an agent whose helper asks
+    await page.getByRole("button", { name: "Agents of brave-valley" }).click();
+    await page.getByRole("button", { name: "Agents of cli-tools" }).click();
+    await grows(page, "checkout-api +2", "- 결제 중복 막기", "- 내보내기 버튼 Done", "- 재시도 테스트", "- brave-valley #471 Done", "- 환불 단추 만들기 #482 Working", "cli-tools Working", "landing", "- 첫 화면 문구");
+    await page.getByRole("button", { name: "Agents of brave-valley" }).click();
+    await page.getByRole("button", { name: "Helpers of 재고 세기" }).click();
+    await until(async () => !(await grown(page)).some((line) => line.includes("나사 세기")));
+    await page.mouse.move(900, 500);
+    pc.change("bolts", { status: "blocked" });
+    await until(async () => (await grown(page)).includes("- - - 나사 세기 Question"));
+    // what is looked for shows also where it is folded away
+    await page.getByRole("searchbox", { name: "Search" }).fill("--retry");
+    await grows(page, "cli-tools", "- --retry 옵션 Working");
+  } },
+
+  "what somebody folded away under a workspace in today's Ovis is folded here, until they unfold it": { ...DESK, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    await planted(page, true);
+    await page.addInitScript(() => { localStorage.setItem("ovis:workspace-agents-folded:local", JSON.stringify(["checkout"])); });
+    await open("/next/pane/export");
+    await see(page.getByRole("button", { name: "Agents of checkout-api", expanded: false }));
+    await grows(page, "checkout-api +2 Question", "- 내보내기 버튼 Done", "cli-tools", "- --retry 옵션 Working", "landing", "- 첫 화면 문구");
+    await page.getByRole("button", { name: "Agents of checkout-api" }).click();
+    await page.reload();
+    await see(page.getByRole("button", { name: "Agents of checkout-api", expanded: true }));
+  } },
+
+  "an agent under its workspace has the menu that it has in the list, and in the row of a worktree that of the worktree too": { ...DESK, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    pc.put({ ...pc.entities.get("pc") as Pc, pins: [] });
+    shares(pc, GROUPS);
+    await planted(page, false);
+    await open("/next/pane/pay");
+    const tree = page.locator(".pc"), within = (part: Locator, menu: string): Locator => part.locator(`[data-menu="${menu}"]`).first();
+    const listed = await menuOf(page, within(page.locator(".agents"), "agent:|export"));
+    await page.keyboard.press("Escape");
+    deepEqual(await menuOf(page, within(tree, "agent:|export")), listed);
+    await page.keyboard.press("Escape");
+    // the menu key has it too
+    await within(tree, "agent:|retry").getByRole("link").focus();
+    await page.keyboard.press("Shift+F10");
+    await entry(page, "Move to Replies").click();
+    await until(() => (pc.preferences["agentGroupOf"] as Record<string, string>)["local:retry"] === "Replies");
+    // a worktree and its only agent have one row, and one menu
+    const both = await menuOf(page, within(tree, "workspace:|refund"));
+    ok(["Pin agent", "Remove from Tasks", "Mute alerts", "Rename tab", "Pin workspace", "Rename workspace", "Close workspace"].every((one) => both.includes(one)));
+    equal(both.filter((one) => one === "New tab with agent…").length, 1);
+    await entry(page, "Mute alerts").click();
+    await until(() => (pc.entities.get("pane:refund") as Pane).quiet === true);
+    // its place among the worktrees is changed as before
+    await menuOf(page, within(tree, "workspace:|refund"));
+    await entry(page, "Move up").click();
+    await until(() => pc.layouts.length === 1);
+    deepEqual(pc.layouts, [{ do: "order_workspaces", workspaces: ["checkout", "refund", "stock"] }]);
+    // what folds the agents away is in the menu of the workspace too
+    ok((await menuOf(page, within(tree, "workspace:|landing").or(within(tree, "workspace:/pc/hatch|landing")))).includes("Collapse"));
+    await entry(page, "Collapse").click();
+    await gone(tree.getByText("첫 화면 문구"));
+  } },
+
+  "where the list of all agents is hidden their order and who waits stay in reach, and no row goes from under the pointer": { ...DESK, async walk({ page, pc, open }) {
+    pc.put({ ...pc.entities.get("pc") as Pc, pins: [] });
+    await planted(page, true);
+    await open("/next/pane/export");
+    const shop = async (...wanted: string[]): Promise<void> => { let now: string[] = []; await until(async () => { now = (await page.locator(".workspace").first().locator("ul .title").allTextContents()); return now.join() === wanted.join(); }).catch(() => deepEqual(now, wanted)); };
+    const sorts = async (name: string, more = name): Promise<void> => { await page.getByRole("button", { name: /^Sort agents/ }).click(); await page.getByRole("menuitemradio", { name, exact: true }).or(page.getByRole("menuitem", { name, exact: true })).click(); await see(page.getByRole("button", { name: `Sort agents: ${more}` })); };
+    await shop("결제 중복 막기", "내보내기 버튼", "재시도 테스트", "재고 세기", "환불 단추 만들기");
+    // who waits: a press lists them, and leads there
+    await page.getByRole("button", { name: "1 needs you", exact: true }).click();
+    await page.getByRole("menuitem", { name: /결제 중복 막기/ }).click();
+    await until(() => page.url().includes("/pane/pay"));
+    // an order that somebody chooses holds under each workspace, for a worktree by its agent
+    await sorts("Name");
+    await shop("결제 중복 막기", "내보내기 버튼", "재고 세기", "재시도 테스트", "환불 단추 만들기");
+    await sorts("Priority");
+    await shop("결제 중복 막기", "환불 단추 만들기", "재시도 테스트", "내보내기 버튼", "재고 세기");
+    // where a worktree stands by what its agent does nobody puts it elsewhere
+    ok(!(await menuOf(page, page.locator('.pc [data-menu="workspace:|refund"]').first())).some((one) => /^Move (?:up|down)$/.test(one)));
+    await page.keyboard.press("Escape");
+    const last = page.locator('.pc [data-menu="workspace:|stock"]').first(), { y } = (await last.boundingBox())!, below = page.locator(".pc").nth(1), { y: far } = (await below.boundingBox())!;
+    await last.hover();
+    // one begins to wait, one ends, and one comes: the workspace tells of that one at once
+    pc.change("retry", { status: "blocked" });
+    pc.change("count", { status: "working" });
+    const shopNow = pc.entities.get("workspace:checkout") as Workspace;
+    pc.put({ ...pc.entities.get("pane:export") as Pane, id: "fresh", title: "가격표", status: "blocked" }, { kind: "tab", id: "fresh-tab", name: null, shape: { pane: "fresh" }, alone: null }, { ...shopNow, panes: [...shopNow.panes, "fresh"], tabs: [...shopNow.tabs, "fresh-tab"] });
+    await see(page.locator(".workspace").first().locator("> div").getByRole("img", { name: "Question" }));
+    deepEqual([(await last.boundingBox())!.y, (await below.boundingBox())!.y], [y, far]);
+    await shop("결제 중복 막기", "환불 단추 만들기", "재시도 테스트", "내보내기 버튼", "재고 세기");
+    await page.mouse.move(900, 500);
+    await until(async () => (await page.locator(".workspace").first().locator("ul .title").allTextContents()).slice(0, 3).toSorted().join() === ["가격표", "결제 중복 막기", "재시도 테스트"].toSorted().join());
+    await see(page.getByRole("button", { name: "3 need you", exact: true }));
+    // one that is pinned stands first in its workspace, and says so
+    await menuOf(page, page.locator('.pc [data-menu="agent:|export"]').first());
+    await entry(page, "Pin agent").click();
+    await until(async () => (await page.locator(".workspace").first().locator("ul .title").first().textContent()) === "내보내기 버튼");
+    await see(page.locator('.pc [data-menu="agent:|export"]').getByRole("img", { name: "Pinned" }));
+  } },
+
+  "the row of a worktree has the menu of the agent that it shows, and a worktree or a helper that is pinned stands by itself": { ...DESK, async walk({ page, pc, open }) {
+    const pinned = (...pins: Pc["pins"] & object): void => pc.put({ ...pc.entities.get("pc") as Pc, pins }), stock = page.locator('.pc [data-menu="workspace:|stock"]').first(), menu = (title: string): Locator => page.getByRole("menu", { name: title, exact: true });
+    pc.gone("question:q1");
+    pinned();
+    crowd(pc);
+    pc.ends("report");
+    pc.change("export", { status: "idle" });
+    await planted(page, true);
+    await open("/next/pane/export");
+    const rest = ["- 환불 단추 만들기 #482 Working", "cli-tools", "- --retry 옵션 Working", "landing", "- 첫 화면 문구"], shop = ["checkout-api +2", "- 결제 중복 막기 Question", "- 내보내기 버튼", "- 재시도 테스트 Working"];
+    await grows(page, ...shop, "- 재고 세기 #471", "- - 나사 세기 Done", ...rest);
+    await menuOf(page, stock);
+    await see(menu("재고 세기"));
+    await page.keyboard.press("Escape");
+    // where only its helper is found that one has the row, and what the menu does is done to it
+    const search = page.getByRole("searchbox", { name: "Search" });
+    await search.fill("나사 세기");
+    await grows(page, "checkout-api +2", "- 나사 세기 #471 Done");
+    await menuOf(page, stock);
+    await see(menu("나사 세기"));
+    await entry(page, "Rename tab").click();
+    const name = page.getByRole("dialog").getByRole("textbox", { name: "Tab name" });
+    equal(await name.inputValue(), "나사 세기");
+    await name.fill("Bolts");
+    await page.keyboard.press("Enter");
+    await until(() => pc.layouts.length === 1);
+    deepEqual(pc.layouts, [{ do: "name_tab", tab: "bolts-tab", name: "Bolts" }]);
+    await search.fill("");
+    await search.press("Escape");
+    // a helper that is pinned does not go with those that somebody folded away
+    await page.getByRole("button", { name: "Helpers of 재고 세기" }).click();
+    await grows(page, ...shop, "- 재고 세기 #471", ...rest);
+    await page.mouse.move(900, 500);
+    pinned({ kind: "pane", id: "bolts" });
+    await grows(page, shop[0]!, "- brave-valley #471", "- - 나사 세기 Done", "- - 재고 세기", ...shop.slice(1), ...rest);
+    await see(row(page, "agent", "|bolts").getByRole("img", { name: "Pinned" }));
+    // a worktree that is pinned stands above all with a row of its own, whose menu folds away what is under it
+    pc.ends("bolts");
+    pinned({ kind: "workspace", id: "stock" });
+    await grows(page, "brave-valley #471", "- 재고 세기", ...shop, ...rest);
+    ok((await menuOf(page, stock)).includes("Collapse"));
+    await see(menu("brave-valley"));
+    await entry(page, "Collapse").click();
+    await grows(page, "brave-valley #471", ...shop, ...rest);
+    ok((await menuOf(page, stock)).includes("Expand"));
+  } },
+
+  "while the pointer is over the agents under their workspaces a new workspace moves no row, and nobody who was there is lost": { ...DESK, async walk({ page, pc, pcs, open }) {
+    const mini = pcs.get("mini")!, far = mini.entities.get("pc") as Pc, own = page.locator(".pc").first(), heads = own.locator(".workspace > div .title"), now = (): Pc => pc.entities.get("pc") as Pc, shop = (): Workspace => pc.entities.get("workspace:checkout") as Workspace;
+    const without = (pane: string): Workspace => ({ ...shop(), panes: shop().panes.filter((one) => one !== pane), tabs: shop().tabs.filter((one) => one !== `${pane}-tab`) });
+    const stand = async (...wanted: string[]): Promise<void> => { let now: string[] = []; await until(async () => { now = await heads.allTextContents(); return now.join() === wanted.join(); }).catch(() => deepEqual(now, wanted)); };
+    pc.gone("question:q1");
+    pc.put({ ...now(), pins: [] });
+    mini.put({ ...far, workspaces: [] });
+    await planted(page, true);
+    await open("/next/pane/export");
+    await stand("checkout-api");
+    const last = page.locator('.pc [data-menu="workspace:|refund"]').first(), below = page.locator(".pc").last(), places = async (): Promise<number[]> => [(await last.boundingBox())!.y, (await below.boundingBox())!.y];
+    await see(below.getByText("첫 화면 문구"));
+    await last.hover();
+    const before = await places();
+    pc.put({ ...pc.entities.get("pane:count") as Pane, id: "price", title: "가격표" }, { kind: "tab", id: "price-tab", name: null, shape: { pane: "price" }, alone: null }, { kind: "workspace", id: "prices", name: "prices", panes: ["price"], tabs: ["price-tab"] }, { ...now(), workspaces: ["prices", ...now().workspaces] });
+    pc.change("pay", { title: "결제 한 번만" });
+    await see(own.getByText("결제 한 번만"));
+    await stand("checkout-api");
+    deepEqual(await places(), before);
+    // an agent that goes into a new worktree is counted with its workspace, and one that goes into a new workspace is seen there, below the others
+    pc.put(without("retry"), { ...pc.entities.get("workspace:refund") as Workspace, id: "again", name: "again", branch: "feat/again", pulls: [], panes: ["retry"], tabs: ["retry-tab"] }, { ...now(), workspaces: ["prices", "checkout", "again", "stock", "refund"] });
+    await see(own.locator(".workspace > div").getByText("+1", { exact: true }));
+    await see(own.locator(".workspace > div").getByRole("img", { name: "Working" }));
+    pc.put(without("pay"), { kind: "workspace", id: "apart", name: "apart", panes: ["pay"], tabs: ["pay-tab"] }, { ...now(), workspaces: ["prices", "apart", "checkout", "again", "stock", "refund"] });
+    await stand("checkout-api", "apart");
+    await see(own.getByText("결제 한 번만"));
+    // a PC that had nothing yet has all its rows at once
+    mini.put(far);
+    const cli = page.locator(".pc", { hasText: "cli-tools" });
+    await see(cli.getByText("--retry 옵션"));
+    await page.mouse.move(900, 500);
+    await stand("prices", "apart", "checkout-api");
+    await see(page.locator('.pc [data-menu="workspace:|again"]').getByText("재시도 테스트"));
+    await gone(own.locator(".workspace > div").getByText("+1", { exact: true }));
+    // so has one that answers again, and has an agent more by now
+    mini.off = true;
+    mini.cut();
+    await see(cli.getByRole("img", { name: "No connection", exact: true }));
+    await last.hover();
+    const tools = mini.entities.get("workspace:cli") as Workspace;
+    mini.put({ ...mini.entities.get("pane:flag") as Pane, id: "help", title: "도움말" }, { kind: "tab", id: "help-tab", name: null, shape: { pane: "help" }, alone: null }, { ...tools, panes: ["flag", "help"], tabs: ["flag-tab", "help-tab"] });
+    mini.off = false;
+    await see(cli.getByText("도움말"));
+  } },
+
+  "once a search ends all agents have their rows again, also under a pointer that came while somebody looked for one": { ...DESK, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    pc.put({ ...pc.entities.get("pc") as Pc, pins: [] });
+    pc.change("export", { status: "idle" });
+    crowd(pc);
+    await planted(page, false);
+    await open("/next/pane/export");
+    const tree = ["checkout-api +2", "- 결제 중복 막기 Question", "- 내보내기 버튼", "- 재시도 테스트 Working", "- brave-valley #471", "- - 재고 세기", "- - - 나사 세기 Done", "- - 재고 보고서", "- 환불 단추 만들기 #482 Working", "cli-tools", "- --retry 옵션 Working", "landing", "- 첫 화면 문구"];
+    await grows(page, ...tree);
+    const listed = await heads(page), search = page.getByRole("searchbox", { name: "Search" });
+    for (const part of [page.locator('.pc [data-menu="workspace:|stock"]').first(), page.locator('.agents [data-menu="agent:|bolts"]')]) {
+      await page.mouse.move(900, 500);
+      await search.fill("나사 세기");
+      await grows(page, "checkout-api +2", "- 나사 세기 #471 Done");
+      await part.hover();
+      await Bun.sleep(100);
+      await search.press("Escape");
+      await grows(page, ...tree);
+      await stand(page, ...listed);
+    }
+  } },
+
+  "the keys that lead to the next workspace pass over no worktree whose row is that of its agent": { ...DESK, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    await planted(page, true);
+    await page.addInitScript(() => { localStorage.setItem("ovis:settings", JSON.stringify({ shortcutOverrides: { "next-workspace": "ctrl+alt+j" } })); });
+    await open("/next/pane/export");
+    await see(page.locator('.pc [data-menu="workspace:|stock"]').getByText("재고 세기"));
+    const pane = (): string => new URL(page.url()).pathname.split("/")[3]!;
+    // what the key does comes a moment after the pane
+    await until(async () => { if (pane() === "export") await page.keyboard.press("Control+Alt+KeyJ"); await Bun.sleep(100); return pane() !== "export"; });
+    equal(pane(), "count");
+    await page.keyboard.press("Control+Alt+KeyJ");
+    await until(() => pane() === "refund");
+  } },
+
+  "a phone has the agents under their workspaces, their menus for a finger that rests, and their order without the list": { async walk({ page, pc, open }) {
+    await planted(page, true);
+    crowd(pc);
+    await open("/next/");
+    await grows(page, "checkout-api +2", "- 결제 중복 막기 Question", "- 내보내기 버튼 Done", "- 재시도 테스트 Working", "- brave-valley #471", "- - 재고 세기", "- - - 나사 세기 Done", "- - 재고 보고서", "- 환불 단추 만들기 #482 Working", "cli-tools", "- --retry 옵션 Working", "landing", "- 첫 화면 문구");
+    equal(await page.locator(".agents").count(), 0);
+    ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    // each is as high as a finger needs
+    ok((await page.locator(".pc [data-menu^='agent:']").evaluateAll((all) => all.map((one) => one.getBoundingClientRect().height))).every((height) => height >= 44));
+    await come(page);
+    await rest(page, row(page, "agent", "|report"), 700);
+    const asked = page.getByRole("dialog", { name: "재고 보고서" });
+    await see(asked.getByRole("button", { name: "Mute alerts" }));
+    await tap(asked.getByRole("button", { name: "Cancel" }));
+    await gone(asked);
+    await tap(page.getByRole("button", { name: /^Sort agents/ }));
+    await see(page.getByRole("dialog", { name: /^Sort agents/ }));
+    await tap(page.getByRole("dialog", { name: /^Sort agents/ }).getByText("Name", { exact: true }));
+    // a worktree with several goes by its own name
+    await grows(page, "checkout-api +2", "- brave-valley #471", "- - 재고 보고서", "- - 재고 세기", "- - - 나사 세기 Done", "- 결제 중복 막기 Question", "- 내보내기 버튼 Done", "- 재시도 테스트 Working", "- 환불 단추 만들기 #482 Working", "cli-tools", "- --retry 옵션 Working", "landing", "- 첫 화면 문구");
+    await tap(page.getByRole("button", { name: "1 needs you", exact: true }));
+    await tap(page.getByRole("dialog", { name: "1 needs you" }).getByText("결제 중복 막기"));
+    await until(() => page.url().includes("/pane/pay"));
+  } },
+};

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { browserPanelPort, browserPanelUrl, forwardedPanelUrl, isLocalhostPage, ownersLeft, type BrowserPanelOwner } from "./browser-panel.ts";
+import { browserPanelUrl, isLocalhostPage, ownersLeft, type BrowserPanelOwner } from "./browser-panel.ts";
 
 describe("browserPanelUrl", () => {
   it.each([
@@ -47,19 +47,6 @@ describe("browserPanelUrl", () => {
     expect(browserPanelUrl(kept!)).toBe(kept);
   });
 
-});
-
-describe("a panel's port and its forward", () => {
-  it("reads the port, the scheme's own where the address names none", () => {
-    expect(browserPanelPort("http://localhost:5173/")).toBe(5173);
-    expect(browserPanelPort("http://localhost/")).toBe(80);
-    expect(browserPanelPort("https://localhost/")).toBe(443);
-  });
-
-  it("keeps the scheme, path, query and fragment at the forwarded port", () => {
-    expect(forwardedPanelUrl("https://localhost:8443/app/?tab=2#log", "127.0.0.1", 41234)).toBe("https://127.0.0.1:41234/app/?tab=2#log");
-    expect(forwardedPanelUrl("http://localhost/", "127.0.0.1", 41234)).toBe("http://127.0.0.1:41234/");
-  });
 });
 
 describe("ownersLeft", () => {

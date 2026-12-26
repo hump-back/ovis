@@ -1,0 +1,13 @@
+{
+  "name": "@ovis/terminal",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "The browser terminal: its screen, its input, selection and links",
+  "purpose": "The browser terminal over libghostty, shared by today's web client and the new one (next/).",
+  "dependencies": {
+    "@ovis/ghostty-wasm": "workspace:*",
+    "@ovis/protocol": "workspace:*"
+  }
+}

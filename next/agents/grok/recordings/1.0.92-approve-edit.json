@@ -1,0 +1,32 @@
+{
+ "question": {
+  "text": "Allow Edit to a.txt?",
+  "about": null,
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes, allow edits in g-grok-ge-1798047735881/ for this session",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Yes",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "No, reject (type to add feedback)",
+    "detail": null
+   },
+   {
+    "id": "4",
+    "label": "Yes, and don't ask again for anything (always-approve mode)",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

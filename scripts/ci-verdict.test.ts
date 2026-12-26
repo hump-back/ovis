@@ -4,17 +4,18 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { evaluateValue, type Value } from "./workflow-expression.ts";
 
 // ci.yml's CI verdict: the one required check. Its decision step runs here with each needed job's result planted.
-type Step = { id?: string; name?: string; if?: string; uses?: string; run?: string; env?: Record<string, string>; with?: Record<string, string> };
-type Job = { name?: string; needs?: string[]; if?: string; uses?: string; permissions?: Record<string, string>; outputs?: Record<string, string>; strategy?: { matrix?: { shard?: string[] } }; steps?: Step[] };
+type Step = { id?: string; name?: string; if?: string; uses?: string; run?: string; env?: Record<string, string>; with?: Record<string, string>; "continue-on-error"?: boolean; "timeout-minutes"?: number };
+type Job = { name?: string; needs?: string[]; if?: string; uses?: string; permissions?: Record<string, string>; outputs?: Record<string, string>; strategy?: { matrix?: { shard?: string } }; steps?: Step[] };
 const root = fileURLToPath(new URL("../", import.meta.url));
 const ci = Bun.YAML.parse(readFileSync(`${root}.github/workflows/ci.yml`, "utf8")) as { jobs: Record<string, Job> };
 const verdict = ci.jobs["verdict"]!;
 const decide = verdict.steps!.find((step) => step.name === "Check the needed jobs")!;
 const titleStep = verdict.steps!.find((step) => step.name === "Check the pull request's current title and description")!;
 
-const PASSED = { CHANGES_RESULT: "success", CODE: "true", FAST_RESULT: "success", FAST_PARTS: "true", INTEGRATION_BROWSER_RESULT: "success", WINDOWS_RESULT: "success", HOOK_RESULT: "success", COVERED: "" };
+const PASSED = { CHANGES_RESULT: "success", CODE: "true", FAST_RESULT: "success", FAST_PARTS: "true", INTEGRATION_BROWSER_RESULT: "success", WINDOWS_RESULT: "success", HOOK_RESULT: "success", NEXT_ONLY: "", COVERED: "" };
 // the run as the runner names it: a push to main unless a case says otherwise
 const PUSH = { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main", GITHUB_SHA: "a".repeat(40), GITHUB_SERVER_URL: "https://github.com", GITHUB_REPOSITORY: "o/r" };
 function decided(results: Partial<typeof PASSED> & Partial<typeof PUSH>): { status: number | null; output: string } {
@@ -32,23 +33,24 @@ describe.skipIf(process.platform === "win32")("CI verdict", () => {
       CHANGES_RESULT: "${{ needs.changes.result }}",
       CODE: "${{ needs.changes.outputs.code }}",
       FAST_RESULT: "${{ needs.fast.result }}",
-      FAST_PARTS: "${{ needs.fast.outputs.passed_1 == 'true' && needs.fast.outputs.passed_2 == 'true' && needs.fast.outputs.passed_3 == 'true' }}",
+      NEXT_ONLY: "${{ needs.changes.outputs.next_only }}",
+      FAST_PARTS: "${{ needs.changes.outputs.next_only == 'true' && needs.fast.outputs.passed_next == 'true' || needs.fast.outputs.passed_1 == 'true' && needs.fast.outputs.passed_2 == 'true' && needs.fast.outputs.passed_3 == 'true' }}",
       INTEGRATION_BROWSER_RESULT: "${{ needs.integration-browser.result }}",
       WINDOWS_RESULT: "${{ needs.windows-install.result }}",
       HOOK_RESULT: "${{ needs.hook-kill-tests.result }}",
       COVERED: "${{ needs.changes.outputs.covered }}",
     });
-    // the hook kill tests run in ci.yml itself under the check's old name: on a CI-only VM the route found free, or
-    // GitHub-hosted, and always hosted for a fork (scripts/light-runner-workflow.test.ts)
-    expect([ci.jobs["hook-kill-tests"]!.name, (ci.jobs["hook-kill-tests"] as { "runs-on"?: string })["runs-on"]]).toEqual(["Hook kill tests (container)",
-      "${{ inputs.hosted_only && 'ubuntu-24.04' || github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || fromJSON(needs.changes.outputs.hook || '\"ubuntu-24.04\"') }}"]);
+    // the hook kill tests run in ci.yml itself under the check's old name, always GitHub-hosted
+    expect([ci.jobs["hook-kill-tests"]!.name, (ci.jobs["hook-kill-tests"] as { "runs-on"?: string })["runs-on"]]).toEqual(["Hook kill tests (container)", "ubuntu-24.04"]);
     expect(ci.jobs["windows-install"]!.if).toBe("needs.changes.outputs.code == 'true'");
   });
 
   it("needs every Fast checks part to say it passed, so a part dropped from the matrix or never run is a no", () => {
     const fast = ci.jobs["fast"]!;
-    const shards = fast.strategy!.matrix!.shard!;
-    expect(shards).toEqual(["1/3", "2/3", "3/3"]);
+    const parts = (next_only: string | null) => evaluateValue(fast.strategy!.matrix!.shard!, { needs: { changes: { outputs: { next_only } } } }) as string[];
+    // a change to next/ alone takes one part, and every other the three
+    expect(["true", "false", "", null].map(parts)).toEqual([["next"], ["1/3", "2/3", "3/3"], ["1/3", "2/3", "3/3"], ["1/3", "2/3", "3/3"]]);
+    const shards = [...parts(null), ...parts("true")];
     const keys = shards.map((shard) => `passed_${shard.split("/")[0]}`);
     // each part writes its own shard's output, and the job hands every one of them on
     expect(fast.outputs).toEqual(Object.fromEntries(keys.map((key) => [key, `\${{ steps.passed.outputs.${key} }}`])));
@@ -63,8 +65,15 @@ describe.skipIf(process.platform === "win32")("CI verdict", () => {
       expect(readFileSync(output, "utf8")).toBe(`passed_${shard.split("/")[0]}=true\n`);
       rmSync(join(output, ".."), { recursive: true, force: true });
     }
-    // every key required, none left out
-    expect(decide.env!["FAST_PARTS"]).toBe(`\${{ ${keys.map((key) => `needs.fast.outputs.${key} == 'true'`).join(" && ")} }}`);
+    // every key required, none left out; the one part of a change to next/ alone counts for such a change only
+    const passed = (next_only: string, ...said: string[]): Value =>
+      evaluateValue(decide.env!["FAST_PARTS"], { needs: { changes: { outputs: { next_only } }, fast: { outputs: Object.fromEntries(said.map((key) => [key, "true"])) } } });
+    const three = keys.slice(0, 3);
+    for (const only of ["true", ""]) {
+      expect(passed(only, ...three)).toBe(true);
+      for (const lost of three) expect(passed(only, ...three.filter((key) => key !== lost))).toBe(false);
+    }
+    expect([passed("true", "passed_next"), passed("", "passed_next"), passed("", "passed_next", "passed_1", "passed_2")]).toEqual([true, false, false]);
     // a green aggregate with a part's output missing or false still fails
     for (const parts of ["false", ""]) {
       const { status, output } = decided({ FAST_PARTS: parts });
@@ -76,6 +85,12 @@ describe.skipIf(process.platform === "win32")("CI verdict", () => {
   it("passes when every needed job passed, and when Native Windows install was skipped because no code changed", () => {
     expect(decided({}).status).toBe(0);
     expect(decided({ CODE: "false", WINDOWS_RESULT: "skipped" }).status).toBe(0);
+  });
+
+  it("takes skipped hook kill tests for a change to next/ alone, never ones that failed or were cancelled", () => {
+    expect(decided({ NEXT_ONLY: "true", HOOK_RESULT: "skipped" }).status).toBe(0);
+    for (const HOOK_RESULT of ["failure", "cancelled", "success"]) expect(decided({ NEXT_ONLY: "true", HOOK_RESULT }).status).toBe(1);
+    for (const [name, value] of [["FAST_RESULT", "failure"], ["FAST_PARTS", "false"], ["WINDOWS_RESULT", "skipped"]] as const) expect(decided({ NEXT_ONLY: "true", HOOK_RESULT: "skipped", [name]: value }).status).toBe(1);
   });
 
   it("fails on any needed job that failed or was cancelled, and on a skip Detect changes did not make", () => {
@@ -105,7 +120,10 @@ describe.skipIf(process.platform === "win32")("CI verdict", () => {
   });
 
   it("runs ci-queue-covered.ts only in ci.yml's own run of a push to main, decided before it", () => {
-    const step = ci.jobs["changes"]!.steps!.find((candidate) => candidate.id === "covered")!;
+    const steps = ci.jobs["changes"]!.steps!;
+    const step = steps.find((candidate) => candidate.id === "covered")!;
+    // GitHub's image has no Bun, and without one the step covers nothing: every push to main would run all of CI again
+    expect(steps[steps.indexOf(step) - 1]).toEqual({ if: "steps.ratchet.outputs.base != ''", "continue-on-error": true, "timeout-minutes": 1, uses: "./.github/actions/setup-ci", with: { cache: "none" } });
     const dir = mkdtempSync(join(tmpdir(), "ci-covered-"));
     try {
       // a bun that records each start and always answers a run: only the step's own gate keeps it from counting
@@ -131,21 +149,6 @@ describe.skipIf(process.platform === "win32")("CI verdict", () => {
     }
   });
 
-  it("builds the hook test image only on GitHub's runner, and needs the launcher's Docker API on a self-hosted one", () => {
-    const hook = ci.jobs["hook-kill-tests"]!;
-    const build = hook.steps!.find((step) => step.name === "Build the hook test image (not the runner image)")!;
-    // runner.environment, not env.HOOK_*: a step's condition sees only the workflow's env, never the runner's own
-    expect(build.if).toBe("runner.environment == 'github-hosted'");
-    const runStep = hook.steps!.find((step) => step.name === "Run the hook kill tests in a confined container, its confinement shown first")!;
-    const ran = (env: Record<string, string>) => spawnSync("bash", ["-e", "-c", runStep.run!], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", GITHUB_ENV: "/dev/null", GITHUB_WORKSPACE: "/nonexistent", RUNNER_TEMP: "/nonexistent", ...env } });
-    for (const missing of ["HOOK_DOCKER_HOST", "HOOK_JOB_DIR", "HOOK_IMAGE"]) {
-      const env: Record<string, string> = { RUNNER_ENVIRONMENT: "self-hosted", HOOK_DOCKER_HOST: "unix:///run/x.sock", HOOK_JOB_DIR: "/nonexistent", HOOK_IMAGE: "ovis-hook-test:vm" };
-      delete env[missing];
-      const result = ran(env);
-      expect([missing, result.status, result.stdout.includes("gives no Docker API")]).toEqual([missing, 1, true]);
-    }
-  });
-
   it("builds the public hook image with an empty Docker config on GitHub's runner", () => {
     const build = ci.jobs["hook-kill-tests"]!.steps!.find((step) => step.name === "Build the hook test image (not the runner image)")!;
     const dir = mkdtempSync(join(tmpdir(), "ci-hook-build-"));
@@ -165,7 +168,7 @@ describe.skipIf(process.platform === "win32")("CI verdict", () => {
     }
   });
 
-  it("checks the title whenever the run has a pull request: a pull request's from its payload, the merge queue's from the API", () => {
+  it("checks the title whenever the run has a pull request: a pull request's from its payload, a rerun's and the merge queue's from the API", () => {
     expect(titleStep.if).toBe("needs.changes.outputs.pull != ''");
     expect(titleStep.run).toBe('node scripts/pr-title-check.mjs --pull "$PULL"');
     expect(titleStep.env).toEqual({ PULL: "${{ needs.changes.outputs.pull }}", GH_TOKEN: "${{ github.token }}" });
@@ -204,8 +207,8 @@ describe.skipIf(process.platform === "win32")("CI verdict", () => {
       if (variables.owner !== "ovis-sh" || variables.name !== "ovis") return new Response("wrong repository", { status: 400 });
       return answers[Math.min(calls++, answers.length - 1)]!();
     } });
-    const run = (number = "7") => Bun.spawn(["node", `${root}scripts/pr-title-check.mjs`, "--pull", number], {
-      env: { PATH: process.env.PATH ?? "", GITHUB_GRAPHQL_URL: `http://127.0.0.1:${server.port}/graphql`, GITHUB_REPOSITORY: "ovis-sh/ovis", PR_TITLE_RETRY_MS: "1" },
+    const run = (number = "7", env: Record<string, string> = {}) => Bun.spawn(["node", `${root}scripts/pr-title-check.mjs`, "--pull", number], {
+      env: { PATH: process.env.PATH ?? "", GITHUB_GRAPHQL_URL: `http://127.0.0.1:${server.port}/graphql`, GITHUB_REPOSITORY: "ovis-sh/ovis", PR_TITLE_RETRY_MS: "1", ...env },
       stdout: "pipe", stderr: "pipe",
     });
     return { server, run, calls: () => calls };
@@ -239,7 +242,8 @@ describe.skipIf(process.platform === "win32")("CI verdict", () => {
     try { expect(await other.run().exited).toBe(1); } finally { await other.server.stop(true); }
   });
 
-  it("asks again after a rate limit, a server error or a GraphQL rate limit, logs the limit, and fails closed when it never clears", async () => {
+  // a test for each case, with a node of its own: the four in one test took a busy machine longer than a test's 5 s
+  it("asks again after a rate limit, a server error or a GraphQL rate limit, and logs the limit", async () => {
     const good = pull("fix(chat): keep the finished turn finished after Send");
     const recovers = graphql([limited, () => new Response("busy", { status: 502 }), () => Response.json({ errors: [{ type: "RATE_LIMITED", message: "slow down" }] }), good]);
     try {
@@ -252,7 +256,9 @@ describe.skipIf(process.platform === "win32")("CI verdict", () => {
     } finally {
       await recovers.server.stop(true);
     }
-    // four tries, then the check fails rather than passing unchecked
+  });
+
+  it("fails closed after four tries when the rate limit never clears", async () => {
     const never = graphql([limited]);
     try {
       const child = never.run();
@@ -262,21 +268,36 @@ describe.skipIf(process.platform === "win32")("CI verdict", () => {
     } finally {
       await never.server.stop(true);
     }
+  });
+
+  it("ends a try whose answer stops halfway at its bound, asks again, and fails closed", async () => {
     // a server that sends its headers and part of a body, then nothing: each try ends at its bound and is asked again, then the check fails
+    // The test ends each bound itself, once that try has its headers. The clock's 200 ms also ran while node started and
+    // this process was busy, and could end a try before the server saw it
+    const bound = `data:text/javascript,${encodeURIComponent(`
+      let end;
+      AbortSignal.timeout = (ms) => { console.log("bound " + ms); const control = new AbortController(); end = () => control.abort(new DOMException("timed out", "TimeoutError")); return control.signal; };
+      const ask = globalThis.fetch;
+      globalThis.fetch = async (...request) => { const answer = await ask(...request); setImmediate(end); return answer; };
+    `)}`;
     let hung = 0;
     const silent = Bun.serve({ port: 0, fetch: () => { hung++; return new Response(new ReadableStream({ start: (stream) => stream.enqueue(new TextEncoder().encode('{"data":')) }), { headers: { "content-type": "application/json" } }); } });
     try {
-      const child = Bun.spawn(["node", `${root}scripts/pr-title-check.mjs`, "--pull", "7"], {
+      const child = Bun.spawn(["node", "--import", bound, `${root}scripts/pr-title-check.mjs`, "--pull", "7"], {
         env: { PATH: process.env.PATH ?? "", GITHUB_GRAPHQL_URL: `http://127.0.0.1:${silent.port}/graphql`, GITHUB_REPOSITORY: "ovis-sh/ovis", PR_TITLE_RETRY_MS: "1", PR_TITLE_TRY_MS: "200" },
         stdout: "pipe", stderr: "pipe",
       });
       expect(await child.exited).toBe(1);
       expect(hung).toBe(4);
-      expect(await new Response(child.stdout).text()).toContain("could not be read (no whole answer)");
+      const out = await new Response(child.stdout).text();
+      expect(out.match(/^bound 200$/gm)).toHaveLength(4);
+      expect(out).toContain("could not be read (no whole answer)");
     } finally {
       await silent.stop(true);
     }
-    // a refusal that is no rate limit is not asked again
+  });
+
+  it("does not ask again after a refusal that is no rate limit", async () => {
     const refused = graphql([() => new Response("bad credentials", { status: 401 })]);
     try {
       expect(await refused.run().exited).toBe(1);
@@ -307,5 +328,27 @@ describe.skipIf(process.platform === "win32")("CI verdict", () => {
     }
   });
 
-
+  it("reads a rerun's title from the API, since its event payload keeps the title of the first attempt", async () => {
+    const good = "fix(chat): keep the finished turn finished after Send";
+    const dir = mkdtempSync(`${process.env.TMPDIR ?? "/tmp"}/verdict-rerun-`);
+    const event = `${dir}/event.json`;
+    const check = async (attempt: string, inPayload: string, now: string) => {
+      writeFileSync(event, JSON.stringify({ pull_request: { number: 7, title: inPayload, body: "" } }));
+      const { server, run, calls } = graphql([pull(now)]);
+      try {
+        const status = await run("7", { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: event, GITHUB_RUN_ATTEMPT: attempt }).exited;
+        return { status, calls: calls() };
+      } finally {
+        await server.stop(true);
+      }
+    };
+    try {
+      expect(await check("2", "Fix the chat", good)).toEqual({ status: 0, calls: 1 });
+      expect(await check("3", good, "Fix the chat")).toEqual({ status: 1, calls: 1 });
+      // the first attempt still reads its payload alone
+      expect(await check("1", good, "Fix the chat")).toEqual({ status: 0, calls: 0 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

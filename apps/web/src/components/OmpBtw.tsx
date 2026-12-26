@@ -12,6 +12,7 @@ import { useMachineApi, useMachineId } from "../lib/machineContext.tsx";
 import { PaneShownContext } from "../lib/paneSubmitContext.ts";
 import { useSettings } from "../lib/settings.ts";
 import { usePhoneSheetBack } from "../lib/sheetHistory.ts";
+import { tally, usageCounters, useShownCount } from "../lib/usageCounters.ts";
 import type { OmpBtwExchange, OmpBtwTopic } from "../../../../packages/protocol/protocol.ts";
 
 const OPEN_POLL_MS = 3000;
@@ -73,6 +74,8 @@ function OmpBtwChip({ paneId }: { paneId: string }) {
     return () => { alive = false; clearTimeout(timer); reading?.abort(); document.removeEventListener("visibilitychange", shown); };
   }, [fetchPaneBtw, paneId, open]);
 
+  useShownCount("composer_btw", (topics.length > 0 || more) && paneShown, machineId);
+
   if (topics.length === 0 && !more) return null;
   const name = t(topics.length === 1 ? "{n} side conversation" : "{n} side conversations", { n: topics.length });
   const now = Date.now();
@@ -111,6 +114,7 @@ function OmpBtwChip({ paneId }: { paneId: string }) {
             details.event.stopPropagation();
           }
         }
+        if (nextOpen) tally(() => usageCounters.paneUse("composer_btw", machineId));
         setOpen(nextOpen);
       }}
     >

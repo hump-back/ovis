@@ -45,7 +45,7 @@ const REPEAT_MS = 30_000;
 const MAX_FAILURES = 128;
 const TRANSPORT_CODES = ["timeout", "connect_failed", "socket_error", "closed", "bad_frame", "server_unavailable"] as const;
 type TransportCode = typeof TRANSPORT_CODES[number];
-type FailureCode = TransportCode | "refresh_failed" | "connection_lost" | "action_required" | "conversation_unavailable" | "conversation_read_pending";
+type FailureCode = TransportCode | "refresh_failed" | "connection_lost" | "conversation_unavailable" | "conversation_read_pending";
 
 export function transportFailureCode(code: string): TransportCode | null {
   return TRANSPORT_CODES.find((known) => known === code) ?? null;

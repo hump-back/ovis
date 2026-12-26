@@ -1,0 +1,3 @@
+/* the colours of code, by what a word is there */
+.c-cmnt { color: var(--dim); } .c-kwd, .c-esc { color: var(--s-keyword); } .c-str { color: var(--s-string); } .c-num, .c-bool { color: var(--s-number); } .c-func { color: var(--s-function); } .c-class, .c-type { color: var(--s-type); }
+.c-var { color: var(--s-variable); } .c-section { color: var(--s-meta); } .c-insert { color: var(--done); } .c-deleted, .c-err { color: var(--blocked); }

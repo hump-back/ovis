@@ -13,74 +13,11 @@ import { LIGHT_ANSI_ROLES, ROLES } from "../apps/web/src/lib/themeRoles.ts";
 export const SOURCE = "apps/web/src/styles.css";
 export const OUTPUTS = {
   module: "apps/web/src/lib/themes.generated.ts",
-  tui: "apps/tui/theme.generated.ts",
-  design: "DESIGN.md",
   index: "apps/web/index.html",
   manifest: "apps/web/public/manifest.webmanifest",
 } as const;
 
 export const DEFAULT_ID = "codex";
-
-export const DESIGN_BEGIN = "<!-- BEGIN GENERATED THEMES -->";
-export const DESIGN_END = "<!-- END GENERATED THEMES -->";
-
-const DESIGN_ROWS: readonly (readonly [label: string, token: string])[] = [
-  ["Surface/base", "--bg"],
-  ["Surface/panel", "--bg-panel"],
-  ["Surface/elevated", "--bg-elevated"],
-  ["Surface/hover", "--bg-hover"],
-  ["Surface/input", "--bg-input"],
-  ["Border", "--border"],
-  ["Border/strong", "--border-strong"],
-  ["Legacy bubble edge (unused)", "--bubble-border"],
-  ["Text/primary", "--text"],
-  ["Text/dim", "--text-dim"],
-  ["Text/strong", "--text-strong"],
-  ["Accent", "--accent"],
-  ["Accent/tint", "--accent-tint"],
-  ["Primary", "--primary"],
-  ["Primary/hover", "--primary-hover"],
-  ["Primary/text", "--primary-text"],
-  ["Primary/tint", "--primary-tint"],
-  ["Status/idle", "--status-idle"],
-  ["Status/working", "--status-working"],
-  ["Status/blocked", "--status-blocked"],
-  ["Status/done", "--status-done"],
-  ["Working/tint", "--status-working-tint"],
-  ["Blocked/tint", "--status-blocked-tint"],
-  ["Done/tint", "--status-done-tint"],
-  ["Indicator/working", "--indicator-working"],
-  ["Indicator/blocked", "--indicator-blocked"],
-  ["Indicator/done", "--indicator-done"],
-  ["Indicator/idle", "--indicator-idle"],
-  ["Indicator/unknown", "--indicator-unknown"],
-  ["Danger/tint", "--danger-tint"],
-  ["Danger/text", "--danger-text"],
-  ["Notice", "--notice"],
-  ["Overlay/scrim", "--scrim"],
-  ["Drawer shadow", "--shadow-drawer"],
-  ["Popover shadow", "--shadow-pop"],
-  ["Card shadow", "--shadow-card"],
-  ["Document surface", "--pdf-page"],
-  ["Terminal/background", "--term-bg"],
-  ["Terminal/foreground", "--term-fg"],
-  ["Terminal/cursor", "--term-cursor"],
-  ["Terminal/selection", "--term-selection"],
-  ["Syntax/keyword", "--syntax-keyword"],
-  ["Syntax/string", "--syntax-string"],
-  ["Syntax/number", "--syntax-number"],
-  ["Syntax/type", "--syntax-type"],
-  ["Syntax/variable", "--syntax-variable"],
-  ["Syntax/meta", "--syntax-meta"],
-  ["Alert/background", "--droplet-bg"],
-  ["Alert/text", "--droplet-text"],
-  ["Alert/dim text", "--droplet-text-dim"],
-  ["Alert/blocked", "--droplet-blocked"],
-  ["Alert/done", "--droplet-done"],
-  ["Alert/mark background", "--droplet-mark-bg"],
-  ["Alert/ring", "--droplet-ring"],
-  ["Alert/shadow", "--droplet-shadow"],
-];
 
 function resolveTheme(blocks: ReturnType<typeof parseThemeBlocks>, id: string) {
   return { id, dark: resolveEntry(blocks, id, "dark"), light: resolveEntry(blocks, id, "light") };
@@ -90,8 +27,8 @@ function resolveAmber(blocks: ReturnType<typeof parseThemeBlocks>) {
   return resolveTheme(blocks, "amber");
 }
 
-function tokenColor(theme: ReturnType<typeof resolveTheme>, token: string, mode: "dark" | "light", kind: "declared" | "resolved"): string {
-  const value = theme[mode][kind][token];
+function tokenColor(theme: ReturnType<typeof resolveTheme>, token: string, mode: "dark" | "light"): string {
+  const value = theme[mode].resolved[token];
   if (value === undefined) throw new Error(`${SOURCE}: ${theme.id}/${mode} declares no ${token}`);
   return value;
 }
@@ -141,37 +78,6 @@ export function renderModule(css: string, blocks = parseThemeBlocks(css), amber 
   ].join("\n");
 }
 
-function countOf(text: string, needle: string): number {
-  return text.split(needle).length - 1;
-}
-
-export function renderDesign(css: string, design: string, amber = resolveAmber(parseThemeBlocks(css))): string {
-  for (const marker of [DESIGN_BEGIN, DESIGN_END]) {
-    const count = countOf(design, marker);
-    if (count !== 1) throw new Error(`${OUTPUTS.design}: marker ${marker} found ${count} times, expected exactly once`);
-  }
-  const begin = design.indexOf(DESIGN_BEGIN);
-  const end = design.indexOf(DESIGN_END);
-  if (end < begin) throw new Error(`${OUTPUTS.design}: marker ${DESIGN_END} comes before ${DESIGN_BEGIN}`);
-  const rows = DESIGN_ROWS.map(([label, token]) =>
-    `| ${label} | \`${token}\` | \`${tokenColor(amber, token, "dark", "declared")}\` | \`${tokenColor(amber, token, "light", "declared")}\` |`);
-  const table = ["| Role | Token | Dark | Light |", "|------|-------|------|-------|", ...rows].join("\n");
-  const blocks = parseThemeBlocks(css);
-  const light = Object.values(blocks).filter((block) => block.mode === "light");
-  const ansi = [
-    "### Light terminal ANSI colours",
-    "",
-    "Each colour is at least 4.5:1 on its row's `--term-bg`. Dark rows use xterm's defaults.",
-    "Normal and bright slots may share a colour to preserve the palette while keeping both readable.",
-    "",
-    `| ANSI | xterm key | ${light.map(({ id }) => id).join(" | ")} |`,
-    `|------|-----------|${light.map(() => "-------|").join("")}`,
-    ...Object.entries(LIGHT_ANSI_ROLES).map(([name, role], index) =>
-      `| ${index} | \`${name}\` | ${light.map(({ id, mode }) => `\`${resolveEntry(blocks, id, mode).resolved[`--${role}`]}\``).join(" | ")} |`),
-  ].join("\n");
-  return `${design.slice(0, begin + DESIGN_BEGIN.length)}\n${table}\n\n${ansi}\n${design.slice(end)}`;
-}
-
 function decodeNumericEntities(value: string): string {
   return value.replace(/&#(x[0-9a-f]+|\d+);?/gi, (_, code: string) => {
     const point = code[0] === "x" || code[0] === "X" ? Number.parseInt(code.slice(1), 16) : Number(code);
@@ -185,7 +91,7 @@ function decodeNumericEntities(value: string): string {
  * getAttribute returns the first `name` undecoded, so numeric references are decoded here as a browser would.
  */
 export function renderIndex(css: string, html: string, theme = resolveTheme(parseThemeBlocks(css), DEFAULT_ID)): string {
-  const color = tokenColor(theme, "--bg-panel", "dark", "resolved");
+  const color = tokenColor(theme, "--bg-panel", "dark");
   let count = 0;
   const output = new HTMLRewriter().on("meta", {
     element(element) {
@@ -234,7 +140,7 @@ function topLevelKeys(json: string): { key: string; value: { start: number; end:
 }
 
 export function renderManifest(css: string, json: string, theme = resolveTheme(parseThemeBlocks(css), DEFAULT_ID)): string {
-  const values = { theme_color: tokenColor(theme, "--bg-panel", "dark", "resolved"), background_color: tokenColor(theme, "--bg", "dark", "resolved") };
+  const values = { theme_color: tokenColor(theme, "--bg-panel", "dark"), background_color: tokenColor(theme, "--bg", "dark") };
   const before = JSON.parse(json) as Record<string, unknown>;
   // JSON.parse keeps only the last of duplicate keys, so the keys are counted in the text itself
   const keys = topLevelKeys(json);
@@ -254,61 +160,6 @@ export function renderManifest(css: string, json: string, theme = resolveTheme(p
   return text;
 }
 
-/** The tokens the terminal screen's chrome reads from the default dark and light themes (apps/tui/theme.generated.ts). */
-const TUI_ROLES: readonly (readonly [name: string, token: string])[] = [
-  ["bg", "--bg"],
-  ["bgPanel", "--bg-panel"],
-  ["bgElevated", "--bg-elevated"],
-  ["bgHover", "--bg-hover"],
-  ["bgInput", "--bg-input"],
-  ["border", "--border"],
-  ["borderStrong", "--border-strong"],
-  ["text", "--text"],
-  ["textDim", "--text-dim"],
-  ["textStrong", "--text-strong"],
-  ["accent", "--accent"],
-  ["primaryText", "--primary-text"],
-  ["statusIdle", "--status-idle"],
-  ["statusWorking", "--status-working"],
-  ["statusBlocked", "--status-blocked"],
-  ["statusDone", "--status-done"],
-  ["indicatorUnknown", "--indicator-unknown"],
-  ["dangerText", "--danger-text"],
-  ["notice", "--notice"],
-];
-
-function hexRgb(theme: ReturnType<typeof resolveTheme>, token: string, mode: "dark" | "light"): readonly [number, number, number] {
-  const hex = tokenColor(theme, token, mode, "resolved");
-  const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
-  if (!match) throw new Error(`${SOURCE}: ${theme.id}/${mode} ${token} is not a 6-digit hex color: ${hex}`);
-  return [Number.parseInt(match[1]!, 16), Number.parseInt(match[2]!, 16), Number.parseInt(match[3]!, 16)];
-}
-
-export function renderTuiTheme(css: string, theme = resolveTheme(parseThemeBlocks(css), DEFAULT_ID)): string {
-  const side = (mode: "dark" | "light"): string => [
-    `  ${mode}: {`,
-    ...TUI_ROLES.map(([name, token]) => {
-      const [r, g, b] = hexRgb(theme, token, mode);
-      return `    ${name}: [${r}, ${g}, ${b}],`;
-    }),
-    "  },",
-  ].join("\n");
-  return [
-    "// GENERATED by scripts/generate-themes.ts from apps/web/src/styles.css - do not edit; run: bun run generate:themes",
-    "",
-    "export type TuiRgb = readonly [number, number, number];",
-    "export type TuiThemeMode = \"dark\" | \"light\";",
-    `export type TuiColorRole = ${TUI_ROLES.map(([name]) => JSON.stringify(name)).join(" | ")};`,
-    "export type TuiThemePalette = Readonly<Record<TuiColorRole, TuiRgb>>;",
-    "",
-    "export const TUI_THEMES: Readonly<Record<TuiThemeMode, TuiThemePalette>> = {",
-    side("dark"),
-    side("light"),
-    "} as const;",
-    "",
-  ].join("\n");
-}
-
 export function renderAll(root: string): { path: string; content: string }[] {
   const at = (file: string): string => join(root, file);
   const css = readFileSync(at(SOURCE), "utf8");
@@ -317,8 +168,6 @@ export function renderAll(root: string): { path: string; content: string }[] {
   const fallback = resolveTheme(blocks, DEFAULT_ID);
   return [
     { path: OUTPUTS.module, content: renderModule(css, blocks, amber) },
-    { path: OUTPUTS.tui, content: renderTuiTheme(css, fallback) },
-    { path: OUTPUTS.design, content: renderDesign(css, readFileSync(at(OUTPUTS.design), "utf8"), amber) },
     { path: OUTPUTS.index, content: renderIndex(css, readFileSync(at(OUTPUTS.index), "utf8"), fallback) },
     { path: OUTPUTS.manifest, content: renderManifest(css, readFileSync(at(OUTPUTS.manifest), "utf8"), fallback) },
   ];

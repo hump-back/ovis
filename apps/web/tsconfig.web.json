@@ -33,7 +33,7 @@
       "path": "../../packages/ghostty-wasm/tsconfig.web.json"
     },
     {
-      "path": "../../packages/fap-link/tsconfig.web.json"
+      "path": "../../packages/terminal/tsconfig.web.json"
     },
     {
       "path": "../../packages/sdk/tsconfig.web.json"
@@ -52,6 +52,7 @@
     "src"
   ],
   "exclude": [
+    "src/next",
     "src/**/*.test.ts",
     "src/**/*.test.tsx",
     "src/**/*.fixture.ts",

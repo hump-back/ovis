@@ -1,9 +1,7 @@
-import type { SessionSnapshot } from "../../../../packages/protocol/protocol.ts";
-import { readLink, resolveLink, type AppLink } from "./deepLink.ts";
-import { desktopLinks, type DesktopLinks } from "./desktopLink.ts";
+import type { AppLink } from "./deepLink.ts";
 
 export type NotificationPaneView = "chat" | "terminal";
-export type NotificationTarget = { machine_id: string; pane_id: string; view?: NotificationPaneView; workspace_id?: string; link?: AppLink };
+export type NotificationTarget = { machine_id: string; pane_id: string; view?: NotificationPaneView; workspace_id?: string };
 type Target = NotificationTarget;
 type Select = (target: Target) => void;
 
@@ -42,20 +40,6 @@ export function notificationLanding(roster: readonly RosterMachine[], target: No
   return { kind: "link", link, stale: machineMissing(roster, target.machine_id) };
 }
 
-type LinkRoster = { id: string; state?: string; snapshot?: Pick<SessionSnapshot, "workspaces" | "panes" | "layouts"> | null };
-
-/**
- * Anything else selects no pane yet: the link waits as the
- * address's does, settled once its PC is connected with its roster in, with its note
- * (lib/useSelection.ts), since an offline PC's cached roster may list a pane that has closed.
- */
-export function linkLanding(roster: readonly LinkRoster[], link: AppLink): { kind: "select"; pane: string } | { kind: "wait"; stale: boolean } {
-  const machine = roster.find((candidate) => candidate.id === link.machine);
-  const landed = machine?.state === "connected" && machine.snapshot ? resolveLink(machine.snapshot, link) : null;
-  if (landed?.pane && !landed.note) return { kind: "select", pane: landed.pane };
-  return { kind: "wait", stale: machineMissing(roster, link.machine) };
-}
-
 export function sameLink(a: AppLink | null, b: AppLink): boolean {
   return a !== null && a.machine === b.machine && a.pane === b.pane && (a.workspace ?? null) === (b.workspace ?? null)
     && (a.workspaceSlug ?? null) === (b.workspaceSlug ?? null) && (a.view ?? null) === (b.view ?? null);
@@ -71,24 +55,13 @@ type MessageSource = { addEventListener: (type: string, listener: (event: Event)
  */
 export const SELECT_PANE_EVENT = "ovis-select-pane";
 
-export function linkTarget(query: string): NotificationTarget | null {
-  const link = readLink(query);
-  if (!link.pane) return null;
-  const place: AppLink = { machine: link.machine, workspace: link.workspace, workspaceSlug: link.workspaceSlug ?? null, pane: link.pane, view: link.view, settings: null };
-  return { machine_id: link.machine, pane_id: link.pane, ...(link.view ? { view: link.view } : {}), link: place };
-}
-
-export function notificationTargets(source?: MessageSource, links?: DesktopLinks, page?: MessageSource): (select: Select) => () => void {
+export function notificationTargets(source?: MessageSource, page?: MessageSource): (select: Select) => () => void {
   let pending: Target | null = null;
   let consumer: Select | null = null;
   const take = (target: Target): void => {
     if (consumer) consumer(target);
     else pending = target;
   };
-  links?.onOpen((query) => {
-    const target = linkTarget(query);
-    if (target) take(target);
-  });
   const receive = (event: Event) => {
     const data = (event as Partial<MessageEvent>).data as { type?: unknown; pane_id?: unknown; machine_id?: unknown; view?: unknown; workspace_id?: unknown } | null;
     if (data?.type !== "select-pane" || typeof data.pane_id !== "string") return;
@@ -118,6 +91,5 @@ export function notificationTargets(source?: MessageSource, links?: DesktopLinks
 // Install this listener while App's module loads, before creating its root.
 export const onNotificationTarget = notificationTargets(
   typeof navigator !== "undefined" && "serviceWorker" in navigator ? navigator.serviceWorker : undefined,
-  desktopLinks(),
   typeof window !== "undefined" ? window : undefined,
 );

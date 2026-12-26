@@ -1,8 +1,9 @@
-import { expect, it } from "bun:test";
+import { expect, it, spyOn } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentStatus, SessionSnapshot } from "../../../packages/protocol/protocol.ts";
 import machines from "../../web/site/demo/fixtures/machines.json";
+import * as coreRuntime from "../herdr-core/runtime.ts";
 import { CompletionTracker } from "./completion.ts";
 import { Finishes, finishHerdrIdentity, herdrLifetime } from "./finishes.ts";
 import { LaunchedAgents } from "./launched-agents.ts";
@@ -135,6 +136,22 @@ it("recognizes a replaced socket file and Windows marker incarnation, never just
   expect(finishHerdrIdentity(join(dir, "missing"), "linux")).toBeNull();
 }));
 
+it("tells a Windows core by its process, whose pipe has no file to read", () => {
+  const core = { socket: "\\\\.\\pipe\\herdr-core-me-work.sock", pid: 4_120, started: 1_790_829_888_292 };
+  const reached = spyOn(coreRuntime, "coreIdentity").mockReturnValue(core);
+  try {
+    const named = finishHerdrIdentity(undefined, "win32");
+    expect(named).not.toBeNull();
+    // the next Ovis reads the same process, and another core can get the last one's pid
+    reached.mockReturnValue({ ...core });
+    expect(finishHerdrIdentity(undefined, "win32")).toBe(named);
+    reached.mockReturnValue({ ...core, started: core.started + 60_000 });
+    expect(finishHerdrIdentity(undefined, "win32")).not.toBe(named);
+    reached.mockReturnValue({ ...core, pid: core.pid + 4 });
+    expect(finishHerdrIdentity(undefined, "win32")).not.toBe(named);
+  } finally { reached.mockRestore(); }
+});
+
 it("keeps a moved pane's finish count under its new ID, so a finish read before the move stays read (#1503)", () => {
   const finishes = new Finishes(() => "daemon-a");
   finishes.status("w1:p1", "working");
@@ -178,4 +195,47 @@ it("counts a late old-ID status for the pane's newest ID after two moves (#1503)
   finishes.moved("b", "c");
   finishes.status("a", "working");
   expect(finishes.status("c", "done").finish_id).toBe(2);
+});
+
+it("uses work queued before a move only until the first destination observation", () => {
+  const finishes = new Finishes(() => "daemon-a");
+  finishes.status("a", "done");
+  finishes.moved("a", "b");
+  finishes.movedWork("a", "working");
+  expect(finishes.status("b", "done").finish_id).toBe(2);
+  finishes.movedWork("a", "blocked");
+  expect(finishes.status("b", "done").finish_id).toBe(2);
+  expect(finishes.current("a")).toBe(1);
+});
+
+it("counts the first real prompt even when it arrives before the launch ever reported idle", () => {
+  const launched = new LaunchedAgents();
+  launched.launched("p", "codex", 100);
+  launched.submitted("p", 99);
+  expect(launched.settle("p", "working", 101)).toBe("idle");
+  launched.submitted("p", 102);
+  expect(launched.settle("p", "working", 103)).toBe("working");
+  expect(launched.settle("p", "done", 104)).toBe("done");
+});
+
+it("moves a launch with its terminal and never hides the replacement's work", () => {
+  const launched = new LaunchedAgents();
+  launched.launched("p", "claude", 100);
+  launched.moved("p", "q");
+  expect(launched.settle("p", "working", 101)).toBe("working");
+  expect(launched.settle("q", "working", 101)).toBe("idle");
+  expect(launched.settle("q", "blocked", 102)).toBe("blocked");
+  launched.left("q", "claude");
+  expect(launched.settle("q", "working", 103)).toBe("working");
+  expect(launched.startedPanes([{ pane_id: "q", agent: "claude" }]).size).toBe(0);
+});
+
+it("a late move cannot put a submitted destination back into startup", () => {
+  const launched = new LaunchedAgents();
+  launched.launched("from", "claude", 100);
+  launched.launched("to", "claude", 110);
+  launched.submitted("to", 115);
+  launched.moved("from", "to");
+  expect(launched.settle("to", "working", 120)).toBe("working");
+  expect(launched.settle("from", "working", 120)).toBe("working");
 });

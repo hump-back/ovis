@@ -269,18 +269,14 @@ describe("who may edit a file", () => {
   const full = (via: string, role: "drive" | "watch") => ({ level: "full", via, role }) as Access;
   const none = { level: "none", reason: "token_required" } as Access;
   it.each([
-    ["a paired driving device", full("device", "drive"), false, false, true],
-    ["the access token", full("token", "drive"), false, false, true],
-    ["this PC's own browser", full("local", "drive"), false, false, true],
-    ["a driving phone over the relay", full("relay", "drive"), false, false, true],
-    ["a driving device, for another PC", full("device", "drive"), false, true, true],
-    ["a watching device", full("device", "watch"), false, false, false],
-    ["a Portal visitor given drive", full("portal", "drive"), false, false, false],
-    ["an open LAN window", full("open", "drive"), false, false, false],
-    ["the connection server's bridge token", none, true, false, true],
-    ["the bridge token, for a PC behind this one", none, true, true, false],
-    ["nobody", none, false, false, false],
-  ])("%s", (_who, access, bridge, proxied, allowed) => {
-    expect(textEditAllowed(access, bridge, proxied)).toBe(allowed);
+    ["a paired driving device", full("device", "drive"), true],
+    ["the access token", full("token", "drive"), true],
+    ["this PC's own browser", full("local", "drive"), true],
+    ["a driving phone over the relay", full("relay", "drive"), true],
+    ["a watching device", full("device", "watch"), false],
+    ["an open LAN window", full("open", "drive"), false],
+    ["nobody", none, false],
+  ])("%s", (_who, access, allowed) => {
+    expect(textEditAllowed(access)).toBe(allowed);
   });
 });

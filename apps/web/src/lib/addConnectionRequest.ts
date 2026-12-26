@@ -1,12 +1,12 @@
 /** A way of Add a connection (ConnectPhoneDialog's tabs). */
-export type AddConnectionTab = "relay" | "tailscale" | "ssh";
+export type AddConnectionTab = "relay" | "address";
 
 export const ADD_CONNECTION_EVENT = "ovis:add-connection";
 
 let asked: AddConnectionTab | null = null;
 
 /**
- * Asks Settings → Devices and PCs to open Add a connection on `tab` (the setup checklist's Connect your phone): kept
+ * Asks Settings → Devices and PCs to open Add a connection on `tab` (the setup checklist's Connect your phone, the palette's Add PC): kept
  * until Settings takes it, so a page that opens only after this still opens the dialog.
  */
 export function askAddConnection(tab: AddConnectionTab): void {

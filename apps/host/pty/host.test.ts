@@ -3,9 +3,10 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { defaultRustSidecar, installedHostVouched, probeRustHost, resetPtyHostForTests, RUST_HOST_FIX, RUST_SIDECAR_BUILD, rustSidecar, rustSidecarPath } from "./host.ts";
+import { defaultRustSidecar, probeRustHost, resetPtyHostForTests, RUST_HOST_FIX, RUST_SIDECAR_BUILD, rustSidecar, rustSidecarPath } from "./host.ts";
 import { PtySession, type PtySessionOptions } from "./session.ts";
 import { LEAVE_WITHIN_MS } from "../platform/child-io.ts";
+import { installedBinaryVouched } from "../platform/native-binary.ts";
 import { sidecarAvailable } from "../herdr/legacy/sidecar.ts";
 import { withTempDir } from "../../../packages/protocol/fs-test-helpers.ts";
 
@@ -58,7 +59,7 @@ describe("rustSidecar", () => {
     writeFileSync(installed, "host");
     record({ sha256: digest, version: "9.9.9" });
     writeFileSync(installed, "host");
-    expect(installedHostVouched(installed)).toBe(true);
+    expect(installedBinaryVouched(installed)).toBe(true);
     expect(defaultRustSidecar(installed)).toBe(installed);
   }));
 
@@ -72,13 +73,13 @@ describe("rustSidecar", () => {
     const tick = 1_700_000_000;
     writeFileSync(`${installed}.json`, JSON.stringify({ sha256: digest, version: "0.0.1" }));
     utimesSync(`${installed}.json`, tick, tick);
-    expect(installedHostVouched(installed)).toBe(false);
+    expect(installedBinaryVouched(installed)).toBe(false);
     writeFileSync(`${installed}.json`, JSON.stringify({ sha256: digest, version: "9.9.9" }));
     utimesSync(`${installed}.json`, tick, tick);
     expect(statSync(`${installed}.json`).mtimeMs).toBe(tick * 1000);
-    expect(installedHostVouched(installed)).toBe(true);
+    expect(installedBinaryVouched(installed)).toBe(true);
     writeFileSync(join(dir, "package.json"), JSON.stringify({ version: "9.9.10" }));
-    expect(installedHostVouched(installed)).toBe(false);
+    expect(installedBinaryVouched(installed)).toBe(false);
   }));
 
   it.skipIf(!existsSync(defaultRustSidecar()))("runs the installed host or the Rust build, or OVIS_PTY_SIDECAR_BIN", () => {

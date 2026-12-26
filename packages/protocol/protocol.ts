@@ -1,8 +1,7 @@
 import type { HerdrKeys } from "./herdr-keys.ts";
 import type { SignInMethod } from "./account-devices-api.ts";
-export type { BackgroundTaskStart, NativeTask, TaskAssignRequest } from "./native-task.ts";
+export type { NativeTask, TaskAssignRequest } from "./native-task.ts";
 export type { PcLinks } from "./pc-links.ts";
-export type { FapTerminalQuery, FapTerminalResult, FapTerminalTarget } from "./fap-terminal.ts";
 /**
  * Ovis's own HTTP/WebSocket contract, shared by the Bun server and the React client.
  *
@@ -61,6 +60,7 @@ export interface AccountMoveStatus {
   readonly aborted?: AccountMoveAborted;
 }
 
+import type { FinishAlert } from "./notify-policy.ts";
 import type { AgentStatus, PaneInfo, SessionSnapshot as HerdrSnapshot, TabInfo, WorkspaceInfo, WorkspaceWorktreeInfo } from "./runtime-api.ts";
 
 /** GET /api/herdr-ui: the herdr client preferences of the PC serving the web UI, never the rest of its config. */
@@ -84,7 +84,8 @@ export type PaneContext = { used: number; window: number | null };
 /**
  * `background_tasks`: an OmO pane's `task` children, a Claude Code or OpenCode pane's subagents and background commands, or an agy or grok pane's background tasks, still running, counted by the server; absent when none.
  * `background_wait`: the pane is at rest while work its turn started still runs, and the turn goes on when it ends (apps/host/panes/background-wait.ts); absent when not.
- * `turn_failed`: the pane is at rest (`idle`) because its last turn ended in a failure the agent's own records name (Claude Code, Codex, OmO, GJC, Letta), until it works, asks or answers again; absent when not, and for an agent that records none. The status stays `idle`, so a client that does not know the field draws what it drew.
+ * `turn_failed`: the pane is at rest (`idle`) because its last turn ended in a failure the agent's own records name (Claude Code, Codex, OmO, Letta), until it works, asks or answers again; absent when not, and for an agent that records none. The status stays `idle`, so a client that does not know the field draws what it drew.
+ * `finish_alert`: how a finish of the pane is alerted where that is not as anybody's: the agent works for another agent, or speaks for the ones it gave tasks to (packages/protocol/notify-policy.ts FinishAlert); absent when it is, and from older servers. It is about alerts alone: no status, mark or count goes by it.
  * `plan`: how far the pane's agent's task list or checklist has progressed; absent when it keeps none.
  * `context`: how much of its context a Claude Code or Codex pane's last request filled, read from its transcript as the chat's ring reads it; absent before one reports it.
  *
@@ -102,9 +103,7 @@ export interface CoreStatusTime { state: AgentStatus; status_ms: number }
 
 export type HerdrPane = PaneInfo & {
   core_status_time?: CoreStatusTime;
-  /** Latest verified Copilot UI activity sample, for badges only. */
-  copilot_processing?: boolean;
-  background_tasks?: number; background_wait?: true | undefined; turn_failed?: true; plan?: PlanSummary; context?: PaneContext;
+  background_tasks?: number; background_wait?: true | undefined; turn_failed?: true; finish_alert?: FinishAlert; plan?: PlanSummary; context?: PaneContext;
   parent_pane_id?: string;
   own_tab?: true;
   agent_kind?: string;
@@ -150,22 +149,18 @@ export type SessionSnapshot = Omit<HerdrSnapshot, "panes" | "workspaces"> & {
    */
   order_epoch?: string;
   read_seq?: number;
+  /** The panes that run a project's Collie (apps/host/core/collies.ts), one of each project. Absent from a server that cannot call one. */
+  collies?: string[];
 };
 export type { WorkspaceMoved } from "./workspace-lifecycle.ts";
 
-export type { DevicePairedEvent, DevicePairedSeenEvent, DeviceRemovedEvent, PairingIntent, RelayPairingRequest, RelayPairingsEvent, RemotePairingRequest, RemotePairingsEvent, PendingKey, PendingRedemptionsEvent, Machine, MachineEvent, MachineRoster, PaneTarget, SetupJob, SetupRequest, SetupAction, BridgeIdentity, BridgeHealth } from "./machines.ts";
+export type { DevicePairedEvent, DevicePairedSeenEvent, DeviceRemovedEvent, Machine, MachineEvent, MachineRoster, PaneTarget, BridgeHealth } from "./machines.ts";
 
 /** Machine API (same token gate; mutations require X-Herdr-Machine: 1 + same origin)
  * GET /api/health?scope=bridge -> BridgeHealth, never waits for herdr (a driving owner is told herdr_runtime too)
- * GET /api/bridge -> authenticated BridgeIdentity (socket + runtime compatibility)
- * GET /api/bridge?discover=herdr -> owner/bridge-token only; also found_herdr_sessions on this account.
- * SetupRequest.own_ovis chooses a registered Ovis by socket identity, reverified over SSH each time;
- * mutually exclusive with herdr_socket/start_new_herdr. choose_herdr offers found_ovis beside sessions.
- * Machine/SetupJob.runtime names the verified runtime (herdr or herdr-core); absent until known.
  * GET /api/machines -> MachineRoster { machines: Machine[] }; GET /api/machines/events -> MachineEvent SSE
- *   `actions=` (MACHINE_ACTIONS_QUERY) names the actions the client words; an action it did not name, or every one past
- *   0.5.15's when it names none, comes as `action_required: null`, the PC then read by its state and `error` alone. A POST
- *   answering with one PC row (account open, address, relay, tailnet) takes the list as its body's `actions`.
+ * GET /api/machines/legacy-relay -> { pcs, complete } for migration to this PC's own browser.
+ * DELETE /api/machines/legacy-relay[/:id] removes migrated files. Both routes require the local owner window.
  * GET /api/machines?verify_source_boot=:id -> MachineRoster with verified_source_boot { machine_id, boot_id }:
  *   the boot id of the server behind that PC, asked for during this request (the local one directly,
  *   a remote one by the manager's authenticated GET /api/health over its connection), never a cached
@@ -176,10 +171,6 @@ export type { DevicePairedEvent, DevicePairedSeenEvent, DeviceRemovedEvent, Pair
  *   client's coalescing or the 15 s deadline, is what bounds the load on a remote PC. The browser asks
  *   only after a workspace move's receipt when a roster names another epoch (apps/web/src/lib/workspaceOrder.ts).
  *   An older server ignores the query and sends no verified_source_boot, which proves nothing.
- * Machine action_required=connect: a saved herdr PC awaits explicit POST /api/machines/setup before SSH.
- * Connection permission survives successful setup; installation/startup approval remains separate.
- * SetupJob/Machine action_required=bridge_conflict: align app versions, then retry setup without update_remote.
- * POST /api/machines/setup -> SetupJob; GET/POST/DELETE /api/machines/setup/:job_id
  * PATCH /api/machines/:id { name?, enabled? }; DELETE /api/machines/:id
  * /api/machines/:id/{session,agents,pane/*,workspace/*} -> existing target-local API
  * /ws?machine_id=:id -> immutable target, unchanged role + output ACK protocol
@@ -189,7 +180,7 @@ export type { DevicePairedEvent, DevicePairedSeenEvent, DeviceRemovedEvent, Pair
 /** HTTP API
  *  GET    /api/health                    -> { ok: true, herdr: HerdrIdentity (packages/protocol/machines.ts; terminal_attach false on a
  *                                          Windows herdr and on a bridge that cannot run the PTY sidecar; terminal_mirror: its
- *                                          terminal lens is the pane's screen, repainted; /api/bridge tells the same herdr), auth: HealthAuth,
+ *                                          terminal lens is the pane's screen, repainted), auth: HealthAuth,
  *                                          web_ui: { boot_id: string, revision: string | null, server_id?: string (its relay ID,
  *                                          authenticated only, where it has one: Machine.server_id) },
  *                                          version?: string (this server's own version, package.json's, which the compiled
@@ -204,7 +195,7 @@ export type { DevicePairedEvent, DevicePairedSeenEvent, DeviceRemovedEvent, Pair
  *  GET    /api/session                   -> { snapshot: SessionSnapshot }
  *  POST   /api/runtime                   -> 202 { accepted: true }; body { runtime: "herdr" | "herdr-core" }, X-Herdr-Update: 1,
  *         a driving owner only (not watch, not an open install's stranger): saves the choice (runtime-<port>.json) and has
- *         the launcher restart the server on it (apps/host/herdr-core/runtime-choice.ts); 409 runtime_locked (the desktop app,
+ *         the launcher restart the server on it (apps/host/herdr-core/runtime-choice.ts); 409 runtime_locked (
  *         OVIS_RUNTIME, no launcher, the OS), runtime_unavailable (this PC lacks it, or serves it already), runtime_switching
  *  GET    /api/herdr-ui                  -> HerdrUiConfig (this server PC's herdr [ui] copy_on_select and
  *         [keys] prefix bindings, for local and remote panes alike), no-store
@@ -221,71 +212,41 @@ export type { DevicePairedEvent, DevicePairedSeenEvent, DeviceRemovedEvent, Pair
  *         is for want of operator rights); the CLI's words go to the server log only
  *  POST   /api/access/tailscale/open     -> 204 once the Tailscale app is opened on this PC (macOS, Windows); this PC's own
  *         window only (403 local_required), x-herdr-machine: 1. 409 tailscale_app_unavailable (Linux, or no app)
- *  GET    /api/portal                    -> PortalStatus (an optional public HTTPS address through
- *         Portal, apps/host/services/access/portal.ts), no-store
- *  POST   /api/portal/start              -> 202 { accepted: true }; body { relay, auth? } (PortalAuth: who may
- *         open the address; unset, only the app's own token or a paired device); 400 invalid_relay /
- *         invalid_portal_auth, 409 token_required / serve_only / portal_busy / portal_state_in_use /
- *         portal_unsupported
- *  POST   /api/portal/stop               -> 202 { accepted: true }; 409 portal_unsupported
- *  POST   /api/portal/invite             -> PortalInvite, no-store; body { name, days }: a private link for `name`
- *         that lasts 1, 7, 30 or 90 days, issued while Portal runs with the private-link sign-in. 400
- *         invalid_invite / invite_name_not_listed, 409 portal_not_credential, 502 portal_invite_failed
- *         Portal POSTs require X-Herdr-Update: 1 and same-origin, like the update POSTs:
- *         403 invalid_portal_request (or invalid_origin from the outer origin gate), and 403 owner_only to a
- *         visitor Portal's own sign-in let in (see Access).
- *         Unsupported methods/actions get 405 method_not_allowed; a watch-only device gets
- *         403 read_only. Startup holds HTTP/WS requests until leftover Portal cleanup completes;
- *         unreadable saved state or unverifiable cleanup fails closed with 500 internal_error.
  *  GET    /api/relay                     -> RelayStatus, no-store; also included in authenticated
  *         /api/health and /api/access answers.
  *  GET    /api/relay/usage               -> RelayUsage, no-store: what this PC sent and received through the relay,
- *         as the PC itself counted it. To the bridge token too, by GET alone, so another PC's app reads it as
- *         /api/machines/:machine_id/relay/usage.
+ *         as the PC itself counted it. Another PC's app reads it as /api/machines/:machine_id/relay/usage.
  *  POST   /api/relay/start               -> RelayStatus; closes an ungated tokenless device gate first
  *  POST   /api/relay/stop                -> RelayStatus; closes sessions with shutdown and WS 1001
- *  POST   /api/relay/offer               -> { url, expires_at }; an offer carrying the active one-time pairing code
+ *  POST   /api/relay/offer               -> { url, expires_at, pairing: { id } } carrying the active one-time pairing code
  *         (the one Devices shows, else a new one, which replaces the code of the header that follows: no other
  *         offer carries that one); with x-ovis-no-account-only: 1, a code of its own made only
  *         while the PC is in no account (409 in_account otherwise) and an account is named for it (409
  *         no_account_named otherwise: RelayStatus.account_named), ended when the PC joins one; a device that
  *         pairs with that code through the relay waits to link (docs/relay.md, "Who gets in"):
  *         403 link_required for all but its account status and its link, gone after 30 s; 409 relay_off
- *         while off, relay_offline in error. With x-ovis-expect-account: <account id> (on POST /api/relay/code
- *         too), such a code made for that account, whose waiting devices are taken into it alone, answered
+ *         while off, relay_offline in error without direct carriers. With x-ovis-expect-account: <account id>,
+ *         the code admits waiting devices only to that account. The response comes
  *         with AccountPairing beside the fields above; the offer carries the code pending for the same account,
  *         else one of its own; 400 invalid_account, 409 in_account (docs/relay.md, "Who gets in").
  *         Either kind of code is made only with an account service (409 account_service_off), its offer carries
  *         `admission: 1`, and a link while it lives needs the account's admission (docs/relay.md, "Who gets in")
  *  POST   /api/relay/offer/keep          -> AccountPairingState; JSON { id }: such a code read by its pairing.id;
  *         400 invalid_body without one
- *  POST   /api/relay/link                -> { url, window_id }; a pairing link without a code, for pairing by comparing
- *         digits (docs/relay.md); 409 relay_off while off
- *  POST   /api/relay/link/close          -> { ok: true }; ends the current window and declines its comparisons.
- *         `x-ovis-pairing-window: <window_id>` closes only that window. A stale ID does nothing.
- *         `x-ovis-pairing-window: current` explicitly stops waiting. Both take precedence over the legacy
- *         `x-ovis-window` ID, which the desktop app overwrites with its launch secret. With neither header,
- *         the current window closes. From this PC only (403 through the relay).
- *         500 internal_error when the saved window could not be cleared (closed until a restart)
- *  POST   /api/relay/pairing             -> { ok: true }; JSON { id, decision: "approve" | "decline" } for a phone
- *         waiting with the same digits (`relay-pairings` on /api/machines/events); 400 invalid_relay_pairing,
- *         404 relay_pairing_gone once it left, was decided or ran out of time
  *  POST   /api/relay/direct              -> RelayStatus; JSON { on: boolean }: direct connections on this PC's
- *         networks while the relay is on (off unless turned on; off ends every direct session); 400 invalid_relay_direct, 409 direct_unavailable on a server without them
+ *         networks while the relay is on. Direct connections default to on where supported. Turning them off ends
+ *         every direct session. 400 invalid_relay_direct, 409 direct_unavailable on a server without them
  *  POST   /api/relay/reset-identity      -> RelayStatus; revokes relay devices and reconnects if enabled
  *         Relay mutations require drive role, same origin and X-Herdr-Update: 1, and a direct connection
- *         (403 local_required over the relay); a Portal visitor gets 403 owner_only (see Access).
+ *         (403 local_required over the relay).
  *         Serve-only installs refuse relay start.
- *  GET    /api/updates                   -> UpdateStatus (packages/protocol/update.ts), no-store; to the bridge
- *         token (which cannot read /api/access) also `port` and `serving_url`, where it answers
+ *  GET    /api/updates                   -> UpdateStatus (packages/protocol/update.ts), no-store
  *  POST   /api/updates/check             -> 202 { accepted: true }
  *  POST   /api/updates/install           -> 202 { accepted: true, install_id }; UpdateInstallRequest JSON body
  *  POST   /api/updates/cancel            -> 202 { accepted: true }; { install_id } JSON body, as the install's 202 gave it: stops that
  *                                            install only, while it checks or builds (install_cancellable); 400 invalid_update_cancel,
  *                                            409 update_restart_required, or 409 update_not_cancellable alike for a wrong or expired
  *                                            install_id and for no update running (supervisor IPC: update-cancel-v2)
- *                                            (the bridge token may cancel only an install it asked for, by the install_id its
- *                                            202 gave: never another device's, nor one the PC's own Settings started)
  *         (at most 1 KiB): 400 invalid_update_install for a missing or malformed revision,
  *         409 update_restart_required where the supervisor does not advertise
  *         revision_bound_install, 409 update_offer_changed when the offer is no longer that
@@ -302,7 +263,7 @@ export type { DevicePairedEvent, DevicePairedSeenEvent, DeviceRemovedEvent, Pair
  *         requires the current NOTICE_VERSION. X-Herdr-Update: 1 and same-origin.
  *         404 from a server that sends no telemetry.
  *  GET    /api/agents                    -> { agents: AgentKind[] } (herdr's agent manifests: the
- *         kinds `agent.start` accepts, plus omo, gjc, dsh-tui and cmd when they are on this server's PATH,
+ *         kinds `agent.start` accepts, plus omo and dsh-tui when they are on this server's PATH,
  *         each with `installed`: whether its command is on this server's PATH; for the
  *         new-session dialog)
  *  GET    /api/agent-catalog             -> AgentCatalogResponse (packages/protocol/agent-catalog.ts: every agent
@@ -380,11 +341,11 @@ export type { DevicePairedEvent, DevicePairedSeenEvent, DeviceRemovedEvent, Pair
  *  POST   /api/pane/input  { pane_id, text }   -> { ok: true } (typed as given; into a plain POSIX shell in
  *         front, each line end goes as CR, the Enter a person presses)
  *  GET    /api/pane/conversation?pane_id=    -> ConversationResponse (structured agent
- *         transcript turns - claude, codex, omp, omo, gjc, pi, devin, OpenCode, hermes, grok or agy;
+ *         transcript turns - claude, codex, omp, omo, pi, OpenCode, hermes, grok or agy;
  *         source:"scrollback" when the pane has no recognized, readable store.
- *         Copilot page reads that fail while fresh ownership, file generation and the requested
- *         history_id (or bound cursor) still match answer 503 conversation_read_pending:
- *         retain the displayed view and retry, not fallback. A mismatched history_id answers 409.
+ *         A Codex known by its screen answers 503 conversation_read_pending while it writes on
+ *         through every read: retain the displayed view and retry, not fallback. A mismatched
+ *         history_id answers 409.
  *         Grok requires exact live process/session evidence, Agy live process/session evidence;
  *         rewinds invalidate cursors.
  *         Grok/Agy optional activity describes the latest native turn, independently of pane status.)
@@ -469,7 +430,7 @@ export type { DevicePairedEvent, DevicePairedSeenEvent, DeviceRemovedEvent, Pair
  *         404 no_model_control for any other pane)
  *  POST   /api/pane/model { pane_id, model } | { pane_id, effort } -> PaneModelChanged (one of the choices the
  *         GET listed, else 400 invalid_model_choice; what the agent reports after it; 409 model_change_failed when
- *         the agent refused it or did not answer)
+ *         the agent refused it or nothing was sent, 409 outcome_unknown when it went and nothing proves it applied)
  *  GET    /api/pane/plan?pane_id=       -> PanePlan (the plan the pane's Claude Code, Codex or OmO session
  *         keeps: its task list or checklist, read from the transcript; null when it keeps none)
  *  GET    /api/pane/files?pane_id=&q=&limit=  -> { files: string[] } (paths relative to the pane
@@ -489,7 +450,8 @@ export type { DevicePairedEvent, DevicePairedSeenEvent, DeviceRemovedEvent, Pair
  *         invalid_scope / invalid_revision / invalid_cwd / missing_directory, 404
  *         revision_not_found, 409 not_a_repository / unborn_head (branch: no commit to compare
  *         from) / no_common_ancestor (branch: `base` and HEAD share no history; nothing is
- *         compared in its place), 503 git_unavailable, 504 git_timeout; 403 read_only for a
+ *         compared in its place) / repository_not_trusted (another account owns the folder: git's
+ *         safe.directory), 503 git_unavailable, 504 git_timeout; 403 read_only for a
  *         watching device, as a file read)
  *  GET    /api/workspace/diff/file?pane_id=&directory=&scope=&base=&head=&comparison=&path=&old_path=
  *         -> RepoDiffFilePatch (one file of that comparison as a standard `diff --git` unified
@@ -525,8 +487,10 @@ export type { DevicePairedEvent, DevicePairedSeenEvent, DeviceRemovedEvent, Pair
  *         PC's own `gh` sign-in: title, state, checks failing first with their Actions job ids,
  *         the unresolved review threads, whether GitHub would merge now and with which default
  *         method. 400 invalid_pr_number / invalid_pr_repo, 409 gh_missing / gh_signed_out /
- *         no_github_remote / not_a_repository, 404 no_pull_request, 502 gh_failed, 504 gh_timeout.
- *         A watching device is refused, as for diffs)
+ *         no_github_remote / not_a_repository / repository_not_trusted, 404 no_pull_request,
+ *         502 gh_failed, 504 gh_timeout. gh missing or signed out is told only for a repository that
+ *         may be on GitHub: for any other folder the reason is the folder's. A watching
+ *         device is refused, as for diffs)
  *  GET    /api/workspace/pr/log?pane_id=&directory=&job_id=&host=&pr_repo= -> PullRequestCheckLog
  *         (the last lines of that Actions job's log, timestamps and colour codes removed, asked of
  *         the pull request's host: github.com when absent; optional `pr_repo` scopes the repository
@@ -546,10 +510,14 @@ export type { DevicePairedEvent, DevicePairedSeenEvent, DeviceRemovedEvent, Pair
  *         -> { ok: true } | 409 prompt_changed (the screen no longer shows that prompt)
  *  POST   /api/workspace/create { cwd?, label?, agent?: { kind, name?, args? }, env? }
  *         -> WorkspaceCreated (workspace.create, then agent.start in the root pane when `agent` is given;
- *         omo, gjc, dsh-tui and cmd, which herdr cannot start, are typed into the root pane's shell)
- *  POST   /api/tab/create { workspace_id, cwd?, label?, agent?: { kind, name?, args? }, first_message?, first_message_connection?, env? }
+ *         omo and dsh-tui, which herdr cannot start, are typed into the root pane's shell)
+ *  POST   /api/tab/create { workspace_id, cwd?, label?, agent?: { kind, name?, args? }, first_message?, first_message_connection?, env?, collie? }
  *         -> TabCreated (tab.create in that workspace, then the same agent launch in the tab's root
  *         pane; without cwd herdr uses the workspace's folder, without label the tab's number)
+ *         `collie: true` (with an agent) calls the project's Collie: SessionSnapshot.collies then names its pane;
+ *         409 collie_exists while the project has one or gets one.
+ *         Both creates refuse a `cwd` where no folder is with 400 invalid_cwd, and one that is there or may
+ *         be, but cannot be reached, with 400 permission_denied (older servers: invalid_cwd for both).
  *         Both creates trim `label`; a blank one counts as not given, one over MAX_LABEL_CHARS
  *         (packages/protocol/labels.ts) is refused with 400 label_too_long. `env` ({ NAME: value }) is set in the
  *         new pane's shell, and so in an agent it starts: names are shell identifiers, values text
@@ -605,7 +573,10 @@ export type { DevicePairedEvent, DevicePairedSeenEvent, DeviceRemovedEvent, Pair
  *         (X-Herdr-Machine: 1 + same origin, a client that can drive: 403 invalid_origin / read_only;
  *         500 internal_error when the write fails, and then nothing was revoked)
  *  GET    /api/push                      -> PushKey (the VAPID application server key)
- *  POST   /api/push/subscribe { subscription }  -> 204 (a browser PushSubscription JSON; upsert by endpoint;
+ *  POST   /api/push/subscribe { subscription, replaces? }  -> 204 (a browser PushSubscription JSON; upsert by endpoint;
+ *         `replaces` is the endpoint it takes over from: dropped, its alert choices kept when none are sent,
+ *         and ignored unless the same sign-in registered it;
+ *         an older server ignores it and drops the old one when its push service refuses it;
  *         a browser without a stream key is issued one: "Browser stream keys" below)
  *         | 410 subscription_gone (its push service answered 404/410 for that endpoint since the server
  *         started: the browser must unsubscribe and subscribe anew; an older server never says it)
@@ -616,10 +587,9 @@ export type { DevicePairedEvent, DevicePairedSeenEvent, DeviceRemovedEvent, Pair
  *         and one whose keys do not match, so nothing is enumerated; 403 status_unavailable to the open LAN, which
  *         signs in as no device and so owns no record (asked before any subscription is looked at)
  *  GET    /api/usage[?refresh=1]         -> UsageReport (plan limits of the AI subscriptions signed in on this PC)
- *  POST   /api/usage/peer                -> PeerUsageSyncResponse (connected peer PC exchanges opaque hashed shared-account observations)
  *  GET    /api/usage/login              -> usage provider discovery
  *         `providers` is a comma-separated list of usage provider IDs the client knows. These routes
- *         only report IDs in that list that the server knows. Absent means the set from before Devin.
+ *         only report IDs in that list that the server knows. Absent means every one.
  *  DELETE /api/usage/accounts { account } -> 204 (removed from Ovis, CLI sign-in untouched) | 404 account_not_found
  *  POST   /api/usage/accounts { account } -> 204 (a removed account listed again)
  *  Errors: non-2xx with { error: { code, message } }
@@ -629,13 +599,9 @@ export type { DevicePairedEvent, DevicePairedSeenEvent, DeviceRemovedEvent, Pair
  *  the PC's own Tailscale login, as `tailscale serve` states it — or, where
  *  OVIS_TAILSCALE_SERVE_ONLY=1 declares serve the only ingress on a tailnet one login
  *  owns with no tagged node, a serve request that states no login; a paired device's cookie;
- *  the shared token (OVIS_TOKEN) as cookie or `Authorization: Bearer <token>`; or, where Portal runs
- *  with a sign-in of its own, a visitor it vouches for: X-Portal-User and X-Portal-Auth, believed only
- *  beside the X-Portal-Proof of the Portal this server started, so with no token asked. With a
- *  token configured, this PC and its Tailscale login stop counting: only the token, a paired device
- *  and that visitor do. That visitor drives like a paired device but leaves no standing access behind: the
- *  changes under /api/devices/ (a code redeemed at /api/devices/pair apart), POST /api/push/subscribe,
- *  POST /api/portal/* and POST /api/relay/* answer it 403 owner_only. Without a token, and while no
+ *  the shared token (OVIS_TOKEN) as cookie or `Authorization: Bearer <token>`. With a
+ *  token configured, this PC and its Tailscale login stop counting: only the token and a paired
+ *  device do. Without a token, and while no
  *  device is paired, anything that reaches the server is let in as before (the startup
  *  warning says so). Refusals answer 401 `unauthorized` (403 `other_user` for another Tailscale
  *  login, when no token is configured); the upgrade is refused. Static files are always public.
@@ -646,11 +612,11 @@ export interface ApiError {
 
 export type { PaneFindMatch, PaneFindRequest, PaneFindResponse } from "./find.ts";
 
-export type { UsageProviderId, UsageWindow, UsageResets, UsageCredits, UsageProblem, UsageFailure, UsageRecorder, UsageRecorded, ProviderUsage, PeerUsageWindow, PeerUsageObservation, PeerUsageOffer, PeerUsageSyncRequest, PeerUsageMatch, PeerUsageSyncResponse, UsageReport, MissingCommand, StatuslineState } from "./usage.ts";
+export type { UsageProviderId, UsageWindow, UsageResets, UsageCredits, UsageProblem, UsageFailure, UsageRecorder, UsageRecorded, ProviderUsage, UsageReport, MissingCommand, StatuslineState } from "./usage.ts";
 
 export type { CLIProxyStatus, CLIProxyProvider, CLIProxyLogin, CLIProxyLoginStatus } from "./cliproxy.ts";
 
-export type { AccessVia, AccessRefusal, DeviceKind, DeviceRole, HealthAuth, LanExposure, DirectExposure, BindScope, ObservedIngress, SecuritySummary, PairedDevice, DeviceConnection, DeviceRoute, PairingCode, AccountPairing, AccountPairingEnd, AccountPairingLink, AccountPairingState, AccountPairingTurnedAway, PortalLogin, TailscaleAccess } from "./access.ts";
+export type { AccessVia, AccessRefusal, DeviceKind, DeviceRole, HealthAuth, LanExposure, DirectExposure, BindScope, ObservedIngress, SecuritySummary, PairedDevice, DeviceConnection, DeviceRoute, PairingCode, AccountPairing, AccountPairingEnd, AccountPairingLink, AccountPairingState, AccountPairingTurnedAway, TailscaleAccess } from "./access.ts";
 /** Older servers and the Tailscale-only builder omit relay state. */
 export type RemoteAccess = import("./access.ts").RemoteAccess & { readonly relay?: RelayStatus };
 
@@ -679,8 +645,6 @@ export type RemoteAccess = import("./access.ts").RemoteAccess & { readonly relay
  *   PC, Tailscale or a paired device).
  */
 export const STREAM_COOKIE_PREFIX = "ovis_stream_";
-
-export type { PortalAuth, PortalAuthMethod, PortalInvite, PortalSignIn, PortalStatus } from "./portal.ts";
 
 /**
  * Why the relay is not online, as a fixed code a client puts in its own words (RelayStatus.error_code;
@@ -720,8 +684,6 @@ export interface RelayStatus {
   readonly sessions: number;
   readonly blocked: null | "serve_only" | "identity_unreadable";
   readonly error: string | null;
-  /** GET /api/relay opt-in to the sidebar's automatic account-PC linking. Absent means manual only. */
-  readonly sidebar_auto_link_account_pcs?: true;
   /** why, as a fixed code, whenever `error` says something (null otherwise); absent from an older server */
   readonly error_code?: RelayErrorCode | null;
   /**
@@ -732,6 +694,10 @@ export interface RelayStatus {
   readonly account_named?: boolean;
   /** This PC's relay ID (null before it has one), to this PC's own window and CLI only; absent elsewhere and from an older server. */
   readonly server_id?: string | null;
+  /** This PC's relay public key (null before it has one), to this PC's own window and CLI only; absent elsewhere and from an older server. */
+  readonly public_key?: string | null;
+  /** This PC's display name for account listing (null when absent), to this PC's own window and CLI only; absent elsewhere and from an older server. */
+  readonly name?: string | null;
   /** The account named for this PC (`account_named`), to its own window and CLI only, as `server_id`. */
   readonly relay_account?: string | null;
   /**

@@ -23,13 +23,17 @@ const TABLET: Screen = { label: "a tablet", width: 1180, height: 820 };
 const evidence = process.env["UI_EVIDENCE_DIR"];
 const keep = async (page: Page, name: string): Promise<void> => { if (evidence) await page.screenshot({ path: join(evidence, `phone-back-${name}.png`) }); };
 
-async function open(browser: Browser, origin: string, screen: Screen, run: (page: Page, entries: Entry[]) => Promise<void>, settings: Record<string, string> = {}, navigationApi = true, pane = panes.api): Promise<void> {
+async function open(browser: Browser, origin: string, screen: Screen, run: (page: Page, entries: Entry[]) => Promise<void>, settings: Record<string, string> = {}, navigationApi = true, pane = panes.api, fileOpen: "split" | "popup" = "split"): Promise<void> {
   const context = await appContext(browser, { viewport: { width: screen.width, height: screen.height }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
   const entries: Entry[] = [];
   try {
     if (!navigationApi) await context.addInitScript(() => { delete (window as unknown as { navigation?: unknown }).navigation; });
     // the blank page the app is reached from, and left for, has no storage
-    await context.addInitScript((saved) => { if (location.protocol !== "about:") localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", ...saved })); }, settings);
+    await context.addInitScript(([saved, fileOpen]) => {
+      if (location.protocol === "about:") return;
+      localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", ...saved }));
+      localStorage.setItem("ovis:file-open", JSON.stringify(fileOpen));
+    }, [settings, fileOpen] as const);
     await context.exposeBinding("entryAdded", (_source, entry: Entry) => { entries.push(entry); });
     await context.addInitScript(() => {
       let taps = 0;
@@ -249,7 +253,26 @@ await withDemoBrowser({ tempPrefix: "ovis-phone-back-demo-", prefix: "/" }, asyn
       await stillHere(page, origin, shown, "Files after Back closed a file opened from it");
     });
 
-    for (const slow of [false, true]) await open(browser, origin, UPRIGHT, async (page) => {
+    await open(browser, origin, UPRIGHT, async (page) => {
+      const shown = await paneShown(page);
+      const download = Promise.withResolvers<void>();
+      await page.route(/\/NewSessionDialog-[\w-]+\.js$/, async (route) => { await download.promise; await route.continue(); });
+      await page.locator(".drawer-toggle").tap();
+      await drawerOpen(page);
+      await page.locator(".machine-list .machine-new-row").tap();
+      const opening = page.getByRole("dialog", { name: "Opening…", exact: true }).getByRole("status").filter({ hasText: "Opening…" });
+      try {
+        await opening.waitFor({ timeout: 10_000 });
+        await entryHeld(page);
+        await back(page);
+        await opening.waitFor({ state: "detached" });
+        await stillHere(page, origin, shown, "Back while New workspace loads");
+      } finally {
+        download.resolve();
+      }
+    });
+
+    await open(browser, origin, UPRIGHT, async (page) => {
       const shown = await paneShown(page);
       await page.locator(".drawer-toggle").tap();
       await drawerOpen(page);
@@ -258,36 +281,13 @@ await withDemoBrowser({ tempPrefix: "ovis-phone-back-demo-", prefix: "/" }, asyn
       await openSettingsPage(page, "PCs & devices");
       await settings.getByRole("button", { name: "Add a connection", exact: true }).tap();
       const connect = page.getByRole("dialog", { name: "Add a connection", exact: true });
-      await connect.locator('.connect-tabs [data-tab="ssh"]').tap();
-      await connect.getByLabel("Add another PC from this one", { exact: true }).fill("qa@pc.invalid");
-      const download = Promise.withResolvers<void>();
-      if (slow) await page.route(/\/MachineDialog-[\w-]+\.js$/, async (route) => { await download.promise; await route.continue(); });
-      await connect.locator(".connect-ssh-form").getByRole("button", { name: "Connect", exact: true }).tap();
-      const addPc = page.locator("dialog.machine-dialog");
-      await settings.waitFor({ state: "detached" });
-      if (slow) {
-        const opening = page.getByRole("dialog", { name: "Add PC", exact: true }).getByRole("status").filter({ hasText: "Opening…" });
-        try {
-          await opening.waitFor({ timeout: 10_000 });
-          await entryHeld(page);
-          await back(page);
-          await opening.waitFor({ state: "detached" });
-          await stillHere(page, origin, shown, "Back while Add PC loads");
-        } finally {
-          download.resolve();
-        }
-        return;
-      }
-      await addPc.waitFor();
+      await connect.waitFor();
       await entryHeld(page);
-      assert.equal(new URL(page.url()).searchParams.has("settings"), false, "Add PC opened from Settings: the address is the pane's, not a Settings page's");
-      await keep(page, "add-pc-from-settings");
+      await keep(page, "add-connection-over-settings");
       await back(page);
-      await addPc.waitFor({ state: "detached" });
-      await stillHere(page, origin, shown, "Add PC opened from Settings");
-      assert.equal(await settings.count(), 0, "Add PC opened from Settings: Back closes Add PC and does not bring Settings back");
-      await back(page);
-      await page.waitForURL("about:blank");
+      await connect.waitFor({ state: "detached" });
+      await stillHere(page, origin, shown, "Add a connection over Settings");
+      assert.equal(await settings.count(), 1, "Add a connection over Settings: Back closes it and leaves Settings");
     });
 
     await open(browser, origin, ON_ITS_SIDE, async (page) => {
@@ -366,7 +366,7 @@ await withDemoBrowser({ tempPrefix: "ovis-phone-back-demo-", prefix: "/" }, asyn
       await back(page);
       await files.waitFor({ state: "detached" });
       await stillHere(page, origin, shown, "Files on a tablet");
-    });
+    }, {}, true, panes.api, "popup");
 
     await open(browser, origin, TABLET, async (page) => {
       const shown = await paneShown(page);
@@ -379,7 +379,7 @@ await withDemoBrowser({ tempPrefix: "ovis-phone-back-demo-", prefix: "/" }, asyn
       await search.pressSequentially(`${pages.port}/report`);
       await page.getByRole("option", { name: `Open localhost:${pages.port}/report`, exact: true }).waitFor();
       await search.press("Enter");
-      const report = page.locator(".file-panel.web-panel");
+      const report = page.locator(".doc-panel .web-panel");
       await page.frameLocator(".web-panel-page").getByRole("heading", { name: "Report" }).waitFor();
       await palette.waitFor({ state: "detached" });
       await page.waitForFunction(() => (history.state as Record<string, unknown> | null)?.["ovis:sheet"] === undefined);
@@ -430,5 +430,5 @@ await withDemoBrowser({ tempPrefix: "ovis-phone-back-demo-", prefix: "/" }, asyn
       await stillHere(page, origin, shown, "with no Navigation API, Files after Back closed a file opened from it");
     }, {}, false);
   } finally { await pages.stop(true); }
-  console.log("PASS a phone's Back closes the drawer, a menu over it, New workspace and its lists one at a time, Files after a file closed by its X or by Back and Add PC opened as Settings closed, upright and on its side; a tablet's closes a menu, a confirmation, Files with a document or a diff over it and a menu over a page beside the pane; with no Navigation API a menu over the drawer and Files after a file closed by Back close the same; and no entry is added with no tap behind it");
+  console.log("PASS a phone's Back closes the drawer, a menu over it, New workspace and its lists one at a time, New workspace while it loads, Files after a file closed by its X or by Back and Add a connection over Settings, upright and on its side; a tablet's closes a menu, a confirmation, Files with a document or a diff over it and a menu over a page beside the pane; with no Navigation API a menu over the drawer and Files after a file closed by Back close the same; and no entry is added with no tap behind it");
 });

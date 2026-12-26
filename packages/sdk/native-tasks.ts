@@ -1,24 +1,21 @@
 import { machinePath } from "../protocol/machines.ts";
 import {
-  ARTIFACT_PATH, TASK_AGENTS, TASK_PATH, TASK_WAIT_MS, validBackgroundTask, validTaskParent,
-  type BackgroundTaskStart, type NativeTask, type TaskAssign, type TaskAssignRequest, type TaskReport, type TaskStart, type WorkerArtifact,
+  ARTIFACT_PATH, TASK_AGENTS, TASK_PATH, TASK_WAIT_MS, validTaskParent,
+  type NativeTask, type TaskAssign, type TaskAssignRequest, type TaskReport, type TaskStart, type WorkerArtifact,
 } from "../protocol/native-task.ts";
 import { assertKnownKeys, OvisError } from "./errors.ts";
 import { requestJson, sendSessionChange, type OvisTransport } from "./transport.ts";
 
 interface Request { readonly signal?: AbortSignal | undefined }
 export interface TasksApi {
-  /** Only an explicit FAP backend, surface and permission preset can start a background thread. */
-  start(input: (TaskStart | BackgroundTaskStart) & Request): Promise<NativeTask>;
+  start(input: TaskStart & Request): Promise<NativeTask>;
   assign(input: TaskAssign & Request): Promise<NativeTask>;
   list(options?: Request): Promise<NativeTask[]>;
   read(id: string, options?: Request): Promise<NativeTask>;
   /** A bounded wait for a report, question or terminal state. A timeout returns the latest state. */
   wait(id: string, options?: Request & { readonly waitMs?: number | undefined }): Promise<NativeTask>;
-  /** A native cancellation releases the worker. A FAP interrupt must opt in and targets the recorded turn. */
-  cancel(id: string, options: Request & { readonly by: string; readonly backend?: "native" | "fap" | undefined }): Promise<NativeTask>;
-  /** Acknowledge abandonment of an unknown FAP task locally. The worker may continue running. */
-  release(id: string, options: Request & { readonly by: string }): Promise<NativeTask>;
+  /** A native cancellation releases the worker. */
+  cancel(id: string, options: Request & { readonly by: string; readonly backend?: "native" | undefined }): Promise<NativeTask>;
   artifact(id: string, path: string, options?: Request): Promise<WorkerArtifact>;
   report(id: string, options: Request & Omit<TaskReport, "artifacts" | "uploads"> & {
     readonly uploads?: readonly WorkerArtifact[] | undefined;
@@ -41,31 +38,21 @@ function nativeBackend(backend: unknown): void {
   }
 }
 
-export function createTasksApi(transport: OvisTransport, machineId: string, backgroundMode: "operate" | "read" = "operate"): TasksApi {
+export function createTasksApi(transport: OvisTransport, machineId: string): TasksApi {
   const local = () => {
     if (machineId !== "local") throw new OvisError({ kind: "unsupported", code: "task_remote_unsupported", message: "Connect directly to the PC running the delegator." });
-  };
-  const backgroundWrite = () => {
-    local();
-    if (backgroundMode !== "operate") throw new OvisError({ kind: "forbidden", code: "read_only", message: "Background task writes require an operate client." });
   };
   const get = async <T>(suffix: string, signal?: AbortSignal) => {
     local();
     return requestJson<T>(transport, TASK_PATH + suffix, { method: "GET", ...(signal && { signal }) });
   };
-  const post = async (action: string, data: unknown, signal?: AbortSignal) => {
+  const post = async (action: "start" | "assign" | "cancel" | "report", data: unknown, signal?: AbortSignal) => {
     local();
-    return sendSessionChange<NativeTask>(transport, TASK_PATH + "/" + action, data, signal);
+    return sendSessionChange<NativeTask>(transport, `tasks.${action}`, TASK_PATH + "/" + action, data, signal);
   };
   const query = (id: string) => "?id=" + encodeURIComponent(required(id, "task id"));
   return {
     async start(options) {
-      if (options.backend === "fap") {
-        backgroundWrite();
-        const { signal, ...task } = options;
-        if (!validBackgroundTask(task)) throw new OvisError({ kind: "usage", code: "invalid_task", message: "Use a listed FAP agent and surface with an explicit permission preset." });
-        return post("background", task, signal);
-      }
       nativeBackend(options.backend);
       assertKnownKeys({ ...options }, ["from", "agent", "key", "label", "prompt", "signal", "backend", "parentId"], "tasks.start");
       const { from, agent, key, label, prompt, parentId, signal } = options;
@@ -104,18 +91,12 @@ export function createTasksApi(transport: OvisTransport, machineId: string, back
     async cancel(id, options) {
       assertKnownKeys({ ...options }, ["by", "signal", "backend"], "tasks.cancel");
       const { backend, signal, by } = options;
-      if (backend === "fap") backgroundWrite();
-      else nativeBackend(backend);
-      return post("cancel", { id: required(id, "task id"), by: required(by, "delegating pane"), ...(backend === "fap" && { backend }) }, signal);
-    },
-    async release(id, options) {
-      backgroundWrite();
-      assertKnownKeys({ ...options }, ["by", "signal"], "tasks.release");
-      return post("release", { id: required(id, "task id"), by: required(options.by, "delegating pane"), backend: "fap" }, options.signal);
+      nativeBackend(backend);
+      return post("cancel", { id: required(id, "task id"), by: required(by, "delegating pane") }, signal);
     },
     async artifact(id, path, options = {}) {
       assertKnownKeys({ ...options }, ["signal"], "tasks.artifact");
-      const result = await sendSessionChange<WorkerArtifact>(transport, machinePath(machineId, ARTIFACT_PATH),
+      const result = await sendSessionChange<WorkerArtifact>(transport, "tasks.artifact", machinePath(machineId, ARTIFACT_PATH),
         { id: required(id, "task id"), path: required(path, "artifact path") }, options.signal);
       if (result?.path !== path || typeof result.base64 !== "string") {
         throw new OvisError({ kind: "protocol", code: "invalid_artifact", message: "The worker artifact was not confirmed." });

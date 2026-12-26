@@ -4,38 +4,21 @@
  * from before the upgrade are stamped and its binding migrated (or the PC fails closed), each with the writes it makes
  * in order; and the store's one sequence of times (nextStamp).
  */
-import { afterEach, describe, expect, it, spyOn } from "bun:test";
-import { existsSync, mkdtempSync, type PathLike, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
-import { exportAccountKey } from "../../../../packages/crypto/account-records.ts";
+import { describe, expect, it, spyOn } from "bun:test";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { AccountRow, AccountRowSource } from "../../account/account-devices.ts";
 import { legacyOrigin, type RowOrigin } from "../../account/admission-order.ts";
 import { type AccountClear, PcAccountState } from "../../account/pc-binding.ts";
 import { privateStateFs } from "../../platform/private-state.ts";
 import type { StoredDevice } from "./device-registry.ts";
 import { DeviceStore } from "./devices.ts";
+import { useDeviceFiles, publicKey as key, registryFile } from "./device-store.fixture.ts";
 
 const ACCOUNT = "acct_1";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-const dirs: string[] = [];
-const restores: (() => void)[] = [];
-afterEach(() => {
-  for (const restore of restores.splice(0)) restore();
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-});
-
-function folder(): string {
-  const dir = mkdtempSync(join(tmpdir(), "ovis-device-registry-load-"));
-  dirs.push(dir);
-  return dir;
-}
-
-async function key(): Promise<string> {
-  const keys = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
-  return exportAccountKey(keys.publicKey);
-}
+const { folder, recordWrites, quiet, restores } = useDeviceFiles("ovis-device-registry-load-");
 
 const day = (n: number) => new Date(Date.UTC(2026, 9, n)).toISOString();
 const ahead = (days: number) => new Date(Date.now() + days * DAY_MS).toISOString();
@@ -53,31 +36,8 @@ function writeTombstones(dir: string, tombstones: { key: string; account: string
   writeFileSync(join(dir, name), JSON.stringify({ v: 1, tombstones }), { mode: 0o600 });
 }
 
-const registryFile = (dir: string) => JSON.parse(readFileSync(join(dir, "devices.json"), "utf8")) as { gate_closed_at: string | null; devices: StoredDevice[] };
 const tombstoneFile = (dir: string) => JSON.parse(readFileSync(join(dir, "account-tombstones.json"), "utf8")) as { v: number; tombstones: { key: string }[] };
 const othersEver = (dir: string) => (JSON.parse(readFileSync(join(dir, "account-pc.json"), "utf8")) as { others_ever: boolean }).others_ever;
-
-/** Every private-state write, by file, in order, from now on; a file in `fail` fails its write as a full disk would. */
-function recordWrites(fail: ReadonlySet<string> = new Set()): string[] {
-  const log: string[] = [];
-  const rename = privateStateFs.renameSync;
-  const spy = spyOn(privateStateFs, "renameSync").mockImplementation((from: PathLike, to: PathLike) => {
-    const file = basename(String(to));
-    if (fail.has(file)) {
-      log.push(`fail ${file}`);
-      throw Object.assign(new Error(`EIO: planted write failure, ${file}`), { code: "EIO" });
-    }
-    rename(from, to);
-    log.push(`write ${file}`);
-  });
-  restores.push(() => spy.mockRestore());
-  return log;
-}
-
-function quiet(level: "error" | "warn"): void {
-  const spy = spyOn(console, level).mockImplementation(() => {});
-  restores.push(() => spy.mockRestore());
-}
 
 /** An account-joined row source over `rows` that logs each removal it is asked for, with its reason and close. */
 function joinedSource(rows: AccountRow[], log: string[]): AccountRowSource {
@@ -93,9 +53,11 @@ function joined(id: string, rowKey: string, confirmedAt = day(1)): AccountRow {
   return { id, key: rowKey, no: 1, label: id, origin: { from: "remote", how: "list", by: null, admit_no: 1, at: confirmedAt }, confirmed_at: confirmedAt, last_signin_day: null, state: "live", hold_until: null } as AccountRow;
 }
 
-/** A PC that finished its one-time migration into `account` before this run. */
-function establishedPc(dir: string, account: string | null = ACCOUNT): PcAccountState {
-  PcAccountState.open(dir).migrate(account, true);
+/** A PC that finished its one-time migration into `account` before this run, and kept a device list unless `list` is false. */
+function establishedPc(dir: string, account: string | null = ACCOUNT, list = true): PcAccountState {
+  const pc = PcAccountState.open(dir);
+  pc.migrate(account, true);
+  if (list) pc.noteRegistry();
   return PcAccountState.open(dir);
 }
 
@@ -216,7 +178,7 @@ describe("a legacy pairing time ahead of the clock", () => {
     const rows = [row("f1", { created_at: future, origin: legacyOrigin(future) }), row("a1", { relay_public_key: ka, created_at: day(1), origin: legacyOrigin(day(1)) })];
     writeRegistry(dir, rows, day(1));
     writeTombstones(dir, [{ key: ka, account: ACCOUNT, record_id: "r", removed_at: day(2) }]);
-    const log = recordWrites(new Set(["devices.json"]));
+    const log = recordWrites({ fail: new Set(["devices.json"]) });
     const store = new DeviceStore(dir, null, null, { pc });
     expect(log).toEqual(["fail devices.json"]);
     expect(store.accountError).toStartWith("Cannot record an untrusted pairing time: EIO: planted write failure, devices.json");
@@ -237,7 +199,8 @@ describe("the one-time migration of a PC from before the upgrade", () => {
     writeRegistry(dir, rows, day(1));
     const log = recordWrites();
     const store = new DeviceStore(dir, null, null, { pc });
-    expect(log).toEqual(["write devices.json", "write devices.json", "write account-pc.json"]);
+    // the account file once for the binding, once for the list this start read
+    expect(log).toEqual(["write devices.json", "write devices.json", "write account-pc.json", "write account-pc.json"]);
     expect(registryFile(dir).devices).toEqual([
       { ...rows[0]!, origin: legacyOrigin(day(1)) }, { ...rows[1]!, origin: legacyOrigin(day(2)) },
       { ...rows[2]!, untrusted_created_at: future, origin: legacyOrigin(future) }, rows[3]!,
@@ -254,7 +217,8 @@ describe("the one-time migration of a PC from before the upgrade", () => {
     const [a, b] = [PcAccountState.open(closed), PcAccountState.open(fresh)];
     new DeviceStore(closed, null, null, { pc: a });
     new DeviceStore(fresh, null, null, { pc: b });
-    expect(log).toEqual(["write account-pc.json", "write account-pc.json"]);
+    expect(log).toEqual(["write account-pc.json", "write account-pc.json", "write account-pc.json"]);
+    expect([a.registryWritten, b.registryWritten]).toEqual([true, false]);
     expect([othersEver(closed), a.account(), othersEver(fresh), b.account()]).toEqual([true, null, false, null]);
   });
 
@@ -283,7 +247,7 @@ describe("the one-time migration of a PC from before the upgrade", () => {
     const dir = folder();
     const pc = PcAccountState.open(dir);
     writeRegistry(dir, [row("a1", { account: ACCOUNT })], day(1));
-    const log = recordWrites(new Set(["devices.json"]));
+    const log = recordWrites({ fail: new Set(["devices.json"]) });
     const store = new DeviceStore(dir, null, null, { pc });
     expect(log).toEqual(["fail devices.json"]);
     expect(pc.strict).toContain("The rows from before the upgrade could not be migrated");
@@ -301,7 +265,8 @@ describe("the one-time migration of a PC from before the upgrade", () => {
     const [po, pb] = [PcAccountState.open(ok), PcAccountState.open(behind)];
     const store = new DeviceStore(ok, null, null, { pc: po });
     new DeviceStore(behind, null, null, { pc: pb });
-    expect(log).toEqual(["write account-pc.json"]);
+    expect(log).toEqual(["write account-pc.json", "write account-pc.json"]);
+    expect([po.registryWritten, pb.registryWritten]).toEqual([true, false]);
     expect([po.account(), po.upgrading, po.strict]).toEqual([ACCOUNT, false, null]);
     expect(store.originOf("b1")).toBeNull();
     expect(pb.strict).toContain("is behind the number 5");
@@ -383,5 +348,142 @@ describe("the store's one sequence of times (nextStamp)", () => {
     const withJoined = new DeviceStore(dir, null, null, { joinedRows: joinedSource([joined("j1", await key(), day(7))], []) });
     expect(withJoined.nextStamp(Date.parse(day(1)))).toBe(new Date(Date.parse(day(7)) + 1).toISOString());
     expect(withJoined.nextStamp(Date.parse(day(7)))).toBe(new Date(Date.parse(day(7)) + 1).toISOString());
+  });
+});
+
+describe("devices.json gone from a PC that kept one", () => {
+  const gone = async (dir: string) => {
+    writeRegistry(dir, [row("a1", { relay_public_key: await key() })], day(1));
+    new DeviceStore(dir, null, null, { pc: establishedPc(dir) });
+    rmSync(join(dir, "devices.json"));
+    return quiet("error");
+  };
+  const open = (dir: string, blocked: string | null = null) => new DeviceStore(dir, blocked, null, { pc: PcAccountState.open(dir) });
+  const files = (dir: string) => Object.fromEntries(readdirSync(dir).map(name => [name, readFileSync(join(dir, name), "utf8")]));
+
+  it("keeps the gate closed at every start, says so and writes nothing", async () => {
+    const dir = folder();
+    const said = await gone(dir);
+    const before = files(dir);
+    for (let starts = 0; starts < 2; starts += 1) {
+      const store = open(dir);
+      expect([store.gated, store.cannotTell(true), store.cannotTell(false)]).toEqual([true, true, true]);
+      expect(store.error).toContain("devices.json is gone");
+      expect(said.at(-1)).toBe(store.error!);
+      expect(() => store.startPairing()).toThrow("devices.json is gone");
+      expect(() => store.closeGate()).not.toThrow();
+      expect(files(dir)).toEqual(before);
+    }
+  });
+
+  it("a pairing at the PC starts a new, closed list, and the PC keeps its account", async () => {
+    const dir = folder();
+    await gone(dir);
+    quiet("warn");
+    const store = open(dir);
+    store.startOver();
+    expect(registryFile(dir)).toEqual({ gate_closed_at: expect.any(String), devices: [] });
+    expect([store.error, store.gated, store.cannotTell(true), store.failsClosed, store.account()]).toEqual([null, true, false, false, ACCOUNT]);
+    expect(store.pair(store.startPairing().code, "Phone", "drive")).not.toBeNull();
+    expect([open(dir).error, registryFile(dir).devices.map(device => device.label)]).toEqual([null, ["Phone"]]);
+  });
+
+  it("a list put back while the PC runs is never written over: the next start reads it", async () => {
+    const dir = folder();
+    await gone(dir);
+    const store = open(dir);
+    writeRegistry(dir, [row("b1")], day(1));
+    const put = files(dir);
+    store.startOver();
+    expect(store.error).toContain("Restart the server to read it");
+    expect(() => store.startPairing()).toThrow("Restart the server to read it");
+    expect(files(dir)).toEqual(put);
+    expect(open(dir).list(null).map(device => device.id)).toEqual(["b1"]);
+  });
+
+  it("nor is one put back while the new list is on its way to the disk", async () => {
+    const dir = folder();
+    await gone(dir);
+    const store = open(dir), flush = privateStateFs.fsyncSync;
+    let put: Record<string, string> | null = null;
+    const during = spyOn(privateStateFs, "fsyncSync").mockImplementation((fd) => {
+      flush(fd);
+      if (put !== null) return;
+      writeRegistry(dir, [row("b1")], day(1));
+      put = files(dir);
+    });
+    restores.push(() => during.mockRestore());
+    store.startOver();
+    expect(store.error).toContain("Restart the server to read it");
+    const left = files(dir);
+    expect(left["devices.json"]).toBe(put!["devices.json"]!);
+    expect(Object.keys(left).filter(name => name.endsWith(".tmp"))).toEqual([]);
+    expect(open(dir).list(null).map(device => device.id)).toEqual(["b1"]);
+  });
+
+  it("a new list the disk does not take leaves the PC as it was", async () => {
+    const dir = folder();
+    await gone(dir);
+    const store = open(dir);
+    recordWrites({ fail: new Set(["devices.json"]) });
+    expect(() => store.startOver()).toThrow("planted write failure, devices.json");
+    expect([store.gated, store.cannotTell(true)]).toEqual([true, true]);
+    expect(store.error).toContain("devices.json is gone");
+  });
+
+  it("a Revoke all that stopped half way is finished: it covers every row of the lost list", async () => {
+    const dir = folder();
+    await gone(dir);
+    writeFileSync(join(dir, "revoke-all.json"), JSON.stringify({ id: "1".repeat(32), by: "pc", at: day(2), rows: [], listed: 0, before: null, bind_id: null }), { mode: 0o600 });
+    const pc = PcAccountState.open(dir);
+    const store = new DeviceStore(dir, null, null, { pc, joinedRows: joinedSource([], []) });
+    expect([store.error, store.gated, store.failsClosed]).toEqual([null, true, false]);
+    expect(registryFile(dir)).toEqual({ gate_closed_at: expect.any(String), devices: [] });
+    expect(existsSync(join(dir, "revoke-all.json"))).toBe(false);
+  });
+
+  it("the other folder's own trouble is told first, and no pairing starts a list over it", async () => {
+    const dir = folder();
+    await gone(dir);
+    const store = open(dir, "The other folder cannot be read.");
+    store.startOver();
+    expect([store.error, store.gated, existsSync(join(dir, "devices.json"))]).toEqual(["The other folder cannot be read.", true, false]);
+  });
+
+  it("a note that did not land is written with the next list of the same run", async () => {
+    const dir = folder();
+    const pc = establishedPc(dir, ACCOUNT, false), store = new DeviceStore(dir, null, null, { pc });
+    quiet("error");
+    const fail = new Set(["account-pc.json"]);
+    recordWrites({ fail });
+    store.closeGate();
+    expect([existsSync(join(dir, "devices.json")), PcAccountState.open(dir).registryWritten]).toEqual([true, false]);
+    fail.clear();
+    expect(store.pair(store.startPairing().code, "Phone", "drive")).not.toBeNull();
+    expect(PcAccountState.open(dir).registryWritten).toBe(true);
+  });
+
+  it("is told by the first list written, not by an account, a number or a list that never reached the disk", async () => {
+    const dir = folder();
+    let pc = establishedPc(dir, ACCOUNT, false);
+    let store = new DeviceStore(dir, null, null, { pc });
+    const fail = new Set(["devices.json"]);
+    recordWrites({ fail });
+    expect(() => store.pairRelay(store.startPairing().code, "Phone", "x")).not.toThrow();
+    const k = await key();
+    expect(() => store.pairRelay(store.startPairing().code, "Phone", k)).toThrow("planted write failure");
+    expect(pc.nextAdmission()).toBeGreaterThan(1);
+    pc = PcAccountState.open(dir);
+    store = new DeviceStore(dir, null, null, { pc });
+    expect([store.error, store.gated, pc.registryWritten]).toEqual([null, false, false]);
+    // the note that did not land is written by the next start that reads the list
+    fail.clear();
+    fail.add("account-pc.json");
+    const said = quiet("error");
+    store.closeGate();
+    expect([pc.registryWritten, said.length]).toEqual([false, 1]);
+    fail.clear();
+    expect(open(dir).error).toBeNull();
+    expect(PcAccountState.open(dir).registryWritten).toBe(true);
   });
 });

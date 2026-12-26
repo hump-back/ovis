@@ -9,7 +9,7 @@ final class ReviewTests: XCTestCase {
     // MARK: the app's own host answers only its own pages
 
     func testTheAppsOwnHostAnswersItsOwnPages() {
-        for path in ["", "/", "/index.html", "/error.html", "/shell.js", "/connect.js", "/pretendard.css", "/demo/index.html", "/demo/assets/index-Ab3_x9.js",
+        for path in ["", "/", "/index.html", "/error.html", "/shell.js", "/pc-address.js", "/connect.js", "/pretendard.css", "/demo/index.html", "/demo/assets/index-Ab3_x9.js",
                      "/demo/assets/PretendardVariable.subset.92-abc.woff2", "/ovis%20sheep.svg", "/demo/"] {
             XCTAssertTrue(Home.ownPagePath(path), path)
         }
@@ -63,6 +63,13 @@ final class ReviewTests: XCTestCase {
             XCTAssertEqual(page.headers["Content-Security-Policy"], policies.shell, path)
             XCTAssertEqual(page.headers["Content-Length"], "6", path)
         }
+        // the new screens of a PC, in a shell that has them
+        XCTAssertEqual(ask("/s/\(id)/next/", true).file?.lastPathComponent, ShellRoute.pageFile)
+        try Data("<new>".utf8).write(to: folder.appendingPathComponent(ShellRoute.nextFile))
+        XCTAssertEqual(ask("/s/\(id)/next/", true).file?.lastPathComponent, ShellRoute.nextFile)
+        XCTAssertEqual(ask("/s/\(id)/next/", true).headers["Content-Security-Policy"], policies.shell)
+        XCTAssertEqual(ask("/s/\(id)/", true).file?.lastPathComponent, ShellRoute.pageFile)
+
         // the render host, in a frame: its own file under its own policy, and not one word of the shell's
         let render = ask("/s/\(id)/~render", false)
         XCTAssertEqual(render.status, 200)

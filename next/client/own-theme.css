@@ -1,0 +1,26 @@
+/*
+ * A theme somebody brought along: `--own-…` are its colours by the names that today's Ovis gives them, and what it mixes
+ * from those is mixed here as there (apps/web/src/styles.css). themes.css has the same names worked out for the five.
+ */
+[data-palette^="own-"] {
+  --bg: var(--own-bg); --panel: var(--own-bg-panel); --raised: var(--own-bg-elevated); --hover: var(--own-bg-hover); --input: var(--own-bg-input); --line: var(--own-border); --line-strong: var(--own-border-strong); --edge: color-mix(in srgb, var(--dim) 78%, var(--line-strong));
+  --text: var(--own-text); --dim: var(--own-text-dim); --strong: var(--own-text-strong); --accent: var(--own-accent); --accent-soft: var(--own-accent-tint); --primary: var(--own-primary); --on-primary: var(--own-primary-text);
+  --working: var(--notice); --ring: var(--own-ring); --blocked: var(--own-status-blocked); --done: var(--own-status-done); --notice: var(--own-notice); --merged: var(--own-syntax-meta); --file: color-mix(in srgb, var(--own-syntax-type) 70%, var(--strong));
+  --working-soft: var(--notice-soft); --blocked-soft: var(--own-status-blocked-tint); --done-soft: var(--own-status-done-tint);
+  --bubble: var(--own-bubble-bg, color-mix(in srgb, var(--text) 8%, var(--bg))); --bubble-line: color-mix(in srgb, var(--text) 22%, var(--line)); --key: color-mix(in srgb, var(--text) 9%, transparent); --pill: color-mix(in srgb, var(--hover) 58%, transparent); --scrim: var(--own-scrim);
+  --code: color-mix(in srgb, var(--strong) 4%, var(--panel)); --code-word: color-mix(in srgb, var(--raised) 97%, var(--accent));
+  --s-function: var(--own-syntax-function); --s-keyword: var(--own-syntax-keyword); --s-string: var(--own-syntax-string); --s-number: var(--own-syntax-number); --s-type: var(--own-syntax-type); --s-variable: var(--own-syntax-variable); --s-meta: var(--own-syntax-meta);
+  --shadow-card: var(--own-shadow-card); --shadow-drawer: var(--own-shadow-drawer);
+}
+[data-theme="dark"][data-palette^="own-"] {
+  --chrome: var(--own-chrome, color-mix(in srgb, var(--bg) 82%, #000)); --pop: var(--raised); --box: var(--raised); --well: color-mix(in srgb, var(--panel) 84%, #000); --frame: color-mix(in srgb, var(--strong) 3%, var(--panel));
+  --hair: color-mix(in srgb, var(--strong) 10%, transparent); --hair-strong: color-mix(in srgb, var(--strong) 22%, transparent); --tab: color-mix(in srgb, var(--strong) 8%, var(--bg)); --row: var(--hover); --row-hover: color-mix(in srgb, var(--hover) 50%, var(--chrome));
+  --notice-soft: color-mix(in srgb, var(--notice) 14%, transparent); --merged-soft: color-mix(in srgb, var(--merged) 14%, transparent);
+  --shadow-edge: inset 0 1px 0 color-mix(in srgb, var(--strong) 7%, transparent); --shadow-menu: 0 12px 32px -4px #00000073, 0 4px 12px -2px #00000047, var(--shadow-edge);
+}
+[data-theme="light"][data-palette^="own-"] {
+  --chrome: var(--hover); --pop: var(--input); --box: color-mix(in srgb, var(--panel) 20%, #fff); --well: color-mix(in srgb, var(--strong) 4%, var(--panel)); --frame: var(--panel);
+  --hair: color-mix(in srgb, var(--strong) 11%, transparent); --hair-strong: color-mix(in srgb, var(--strong) 24%, transparent); --tab: var(--box); --row: var(--box); --row-hover: color-mix(in srgb, var(--strong) 6%, transparent);
+  --notice-soft: color-mix(in srgb, var(--notice) 12%, transparent); --merged-soft: color-mix(in srgb, var(--merged) 12%, transparent);
+  --shadow-edge: inset 0 1px 0 color-mix(in srgb, var(--input) 85%, transparent); --shadow-menu: 0 12px 32px -4px #2820161f, 0 4px 10px -2px #2820160f, inset 0 1px 0 color-mix(in srgb, var(--input) 90%, transparent);
+}

@@ -1,11 +1,28 @@
 /**
- * Paid native handoffs on a dedicated test PC. Preflight never contacts a host. A live
- * run stops on the first failure and leaves the disposable workspaces for inspection.
+ * Paid checks of the native task SDK. Without --live nothing starts and no host is contacted. Exit 1 means a cell or a
+ * pair failed, was unproven or was skipped, exit 2 wrong arguments. Exit 0 does not mean that every cell ran: those of
+ * a missing or signed-out agent are `unsupported`, so read the rows and the summary too.
+ *
+ * The default is the task matrix (native-matrix.ts), on a disposable host it starts itself. Its test PC needs:
+ * - each agent signed in: a key that is only in the shell reaches no worker, and what a worker does stays in that
+ *   account's usual history;
+ * - OVIS_MATRIX_FOLDER, an empty folder each agent already trusts, else one that asks about new folders stops there;
+ * - the Ovis workspace skill, and leave to run `ovis sdk call` unasked, else a cell ends as `waiting_for_person`;
+ * - for Codex, OVIS_CODEX_SHELL=1, herdr-core and a version in the `sdk` range of packages/protocol/agents/codex.json:
+ *   Ovis cannot confirm the conversation of another one, so none of its cells can pass;
+ * - for Pi, `bun scripts/install-pi-integration.ts` and --attended, since it asks before each command.
+ *
+ * `handoffs` runs the caller-to-worker pairs in this file on a dedicated test PC, against the loopback host that
+ * OVIS_MATRIX_URL names (OVIS_MATRIX_TOKEN when it asks for one), which starts with no terminals and no tasks. That run
+ * stops on the first failure and leaves the disposable workspaces for inspection.
  */
 import { closeSync, constants, fstatSync, mkdtempSync, openSync, readSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createNativeClient, type LiveSession, type NativeClient, type NativeTask, type SessionHandle } from "../packages/sdk/core.ts";
+import { isAgentAtRest } from "../packages/protocol/agent-status.ts";
+import { createNativeClient, type NativeClient, type NativeTask, type SessionHandle } from "../packages/sdk/core.ts";
+import { livePorts } from "./native-matrix-host.ts";
+import { runTaskMatrix, verified } from "./native-matrix.ts";
 import { refuseHeavyHere } from "./no-heavy-here.ts";
 
 const harnesses = ["claude", "codex", "agy"] as const;
@@ -13,7 +30,7 @@ type Agent = typeof harnesses[number];
 type Pair = { caller: Agent; worker: Agent };
 const isAgent = (value: string | undefined): value is Agent => harnesses.some(name => name === value);
 const delay = () => Bun.sleep(750);
-const usage = "bun scripts/native-agents-live.ts [--caller AGENT --worker AGENT] [--reuse-agy] [--live]";
+const usage = "bun scripts/native-agents-live.ts handoffs [--caller AGENT --worker AGENT] [--reuse-agy] [--live]";
 
 function plan(args: readonly string[]) {
   let live = false;
@@ -56,10 +73,6 @@ export interface MatrixPorts {
   connect(url: string): Host;
   createRoot(): string;
   emit(row: object): void;
-}
-
-function verified(row: LiveSession) {
-  return !row.targetRefusal && !!row.terminalId && row.target?.machineId === "local" && row.target.paneId === row.paneId && !!row.target.binding;
 }
 
 /** A symlink, hard link to the challenge or FIFO is not a caller's answer. Bound the read as well. */
@@ -113,7 +126,7 @@ async function runPair(pc: Host, { caller, worker }: Pair, root: string, reuseAg
           other.workspaceId !== identity.workspace || other.terminalId === row.terminalId))) return fail("unverified_worker");
         if (other?.status === "blocked") return fail("needs_terminal");
         if (!other?.target) { await delay(); continue; }
-        if (!verified(other) || !["idle", "done"].includes(other.status)) return fail("unverified_worker");
+        if (!verified(other) || !isAgentAtRest(other.displayStatus ?? other.status)) return fail("unverified_worker");
         selectedTerminal = other.terminalId;
       }
       const instruction = selected
@@ -136,7 +149,7 @@ async function runPair(pc: Host, { caller, worker }: Pair, root: string, reuseAg
     const rows = (await pc.tasks.list({ signal })).filter(row => row.from === identity.pane);
     const next = rows[0];
     if (rows.length > 1 || (task && next?.id !== task.id)
-      || (next && (next.agent !== worker || next.backend || (selected && next.to !== selected.pane_id)
+      || (next && (next.agent !== worker || "backend" in next || (selected && next.to !== selected.pane_id)
         || (next.workspaceId && next.workspaceId !== identity.workspace)))) {
       return fail("wrong_worker");
     }
@@ -202,11 +215,20 @@ export async function runMatrix(args: readonly string[], url: string | undefined
   } catch { return summary("host_unavailable"); }
 }
 
-if (import.meta.main) {
-  process.exitCode = await runMatrix(process.argv.slice(2), process.env["OVIS_MATRIX_URL"], {
+async function main(args: readonly string[]): Promise<number> {
+  if (args[0] !== "handoffs") {
+    if (args.includes("--live")) refuseHeavyHere("native agent matrix");
+    // the first Ctrl+C ends the current cell, and the run still stops what it started
+    const stop = new AbortController();
+    for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => stop.abort());
+    return runTaskMatrix(args, livePorts, stop.signal);
+  }
+  return runMatrix(args.slice(1), process.env["OVIS_MATRIX_URL"], {
     installed: name => !!Bun.which(name),
-    connect: url => createNativeClient({ url, token: process.env["OVIS_MATRIX_TOKEN"] }),
+    connect: at => createNativeClient({ url: at, token: process.env["OVIS_MATRIX_TOKEN"] }),
     createRoot: () => mkdtempSync(join(tmpdir(), "ovis-matrix-")),
     emit: row => console.log(JSON.stringify(row)),
   });
 }
+
+if (import.meta.main) process.exitCode = await main(process.argv.slice(2));

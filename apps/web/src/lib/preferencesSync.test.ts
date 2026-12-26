@@ -26,11 +26,18 @@ describe("preferences sync", () => {
   });
 
   it("keeps another device's reset of one agent's permission while this one changes another agent's", () => {
-    const before: Settings = { ...DEFAULT_SETTINGS, agentPermissions: { copilot: "on" } };
-    const mine: Settings = { ...before, agentPermissions: { copilot: "on", grok: "plan" } };
+    const before: Settings = { ...DEFAULT_SETTINGS, agentPermissions: { opencode: "on" } };
+    const mine: Settings = { ...before, agentPermissions: { opencode: "on", grok: "plan" } };
     const taken = takePreferences(base(before, null), local(mine, []), { revision: 2, settings: { agentPermissions: {} } }, null);
     expect(taken.patch.agentPermissions).toEqual({ grok: "plan" });
     expect(preferencesChange(taken.base, local({ ...mine, ...taken.patch }, []))?.settings).toEqual({ agentPermissions: { grok: "plan" } });
+  });
+
+  it("keeps the group another device gave one agent while this one moves another", () => {
+    const before: Settings = { ...DEFAULT_SETTINGS, agentGroupOf: { "local:w1:p1": "Tasks" } };
+    const mine: Settings = { ...before, agentGroupOf: { "local:w1:p1": "Tasks", "local:w1:p2": "Replies" } };
+    const taken = takePreferences(base(before, null), local(mine, []), { revision: 2, settings: { agentGroupOf: { "local:w1:p1": "Agents", "local:w1:p3": "Tasks" } } }, null);
+    expect(taken.patch.agentGroupOf).toEqual({ "local:w1:p1": "Agents", "local:w1:p3": "Tasks", "local:w1:p2": "Replies" });
   });
 
   it("sends the tab labels learned and dropped here, key by key", () => {

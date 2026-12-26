@@ -1,0 +1,28 @@
+{
+ "question": {
+  "text": "Do you want to proceed?",
+  "about": "Bash command\nTidy\n\nnpm view left-pad\n\nAuto mode checked this: it only lists files\n\nnpm view left-pad",
+  "command": "npm view left-pad",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Yes, and don’t ask again for: npm view *",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "No",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

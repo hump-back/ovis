@@ -1,0 +1,23 @@
+{
+ "question": {
+  "text": "Would you like to proceed?",
+  "about": "Discounts\n\n1. Add src/discount.ts\n2. Call it from total()\n3. Test both",
+  "plan": true,
+  "many": false,
+  "write": true,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes, and use auto mode",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Yes, manually approve edits",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

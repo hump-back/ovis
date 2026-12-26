@@ -42,6 +42,9 @@ export function stampServiceWorker(source: string, build: string, files?: readon
   return files ? stampLine(named, UNLISTED, `const BUILD_FILES = ${JSON.stringify(files)};`) : named;
 }
 
+/** An origin has one worker: today's, and behind it in a scope of its own what the new screens (next/) have in it. */
+export const withNewScreens = (today: string): string => `${today}\n(() => {\n${readFileSync(join(import.meta.dirname, "..", "next", "client", "sw.js"), "utf8")}})();\n`;
+
 // Vite copies apps/web/public/ into the out dir before it writes the bundle, so sw.js is stamped in writeBundle.
 export function serviceWorkerBuild(shell = false): Plugin {
   let build = "";
@@ -53,7 +56,9 @@ export function serviceWorkerBuild(shell = false): Plugin {
     writeBundle(options) {
       const path = options.dir ? join(options.dir, "sw.js") : null;
       if (!path || !existsSync(path)) return;
-      writeFileSync(path, stampServiceWorker(readFileSync(path, "utf8"), build, files, shell));
+      const today = stampServiceWorker(readFileSync(path, "utf8"), build, files, shell);
+      // the hosted shell has a worker for each PC, and none has a part of the new screens
+      writeFileSync(path, shell ? today : withNewScreens(today));
     },
   };
 }

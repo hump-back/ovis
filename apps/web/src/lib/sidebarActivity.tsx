@@ -1,9 +1,12 @@
 import { hasHermesTool, useHermesToolPanes } from "./hermesToolActivity.ts";
 import { type ReactNode, createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { Machine } from "../../../../packages/protocol/machines.ts";
+import { continuedStatusSession, differentStatusOwner } from "../../../../packages/protocol/agent-status.ts";
+import { LOCAL_MACHINE, type Machine } from "../../../../packages/protocol/machines.ts";
 import type { AgentStatus, HerdrPane } from "../../../../packages/protocol/protocol.ts";
 import type { SeenFinish, SeenPresentation } from "../../../../packages/protocol/seen.ts";
-import { liveSeqs, newSeqMemory, shownStatus, type SeenRecord, type SeqMemory } from "./sidebarOrder.ts";
+import { changeTime, changeTimes } from "./agentStateSince.ts";
+import { toldStatus } from "./rosterStore.ts";
+import { liveSeqs, newSeqMemory, shownStatus, stateSeqs, type SeenRecord, type SeqMemory } from "./sidebarOrder.ts";
 import { cleanSeen, loadSeen, saveSeen, seenKey, SEEN_LIMIT, subscribeSeen } from "./seenFinishes.ts";
 import { conversationFinishEvidence } from "./panePresentation.ts";
 import { fetchBridgeHealth } from "./api.ts";
@@ -12,8 +15,9 @@ export interface SidebarActivity {
   seqs: (machineId: string) => ReadonlyMap<string, number>;
   status: (machineId: string, pane: Pick<HerdrPane, "pane_id" | "agent_status" | "background_wait" | "finish_id" | "turn_failed">) => AgentStatus | undefined;
   /**
-   * The hub's change time the Activity order of several PCs' agents goes by (lib/agentRoster.ts), a held row's where
-   * its work began; absent, the pane's own.
+   * The time the Activity order of several PCs' agents goes by (lib/agentRoster.ts), a held row's where its work
+   * began: `changeTime` on the server's own PC, whose core reads the server's clock. Another PC's clock may be wrong,
+   * so its agents go by the pane's own `changed_at`, which the server dates.
    */
   changedAt?: (machineId: string, pane: Pick<HerdrPane, "pane_id" | "changed_at">) => number | undefined;
 }
@@ -36,10 +40,22 @@ export const useSidebarActivity = (): SidebarActivity => useContext(SidebarActiv
 export const WORKING_HOLD_MS = 15_000;
 
 /**
- * A pane's run of work as the list draws it: the status seen last, the counter and the hub's change time it sorts by,
+ * A pane's run of work as the list draws it: the status seen last, the counter and the change time it sorts by,
  * the end of its pause's hold, and whether it came back to work within one.
  */
 interface WorkRun { raw: AgentStatus | undefined; seq: number | undefined; at: number | undefined; until?: number; resumed?: true }
+interface PaneRun extends WorkRun {
+  terminal_id: string;
+  agent: string | null;
+  agent_session: NonNullable<HerdrPane["agent_session"]> | null;
+}
+interface MachineRuns {
+  epoch: string | undefined;
+  lifetime: string | undefined;
+  /** whether the runs hold herdr's counters or, where it gives none, times: a run of one never stands among the other */
+  counted: boolean;
+  panes: ReadonlyMap<string, PaneRun>;
+}
 interface WorkHold {
   /** per PC, the panes at rest that still draw Working */
   held: ReadonlyMap<string, ReadonlySet<string>>;
@@ -63,6 +79,18 @@ function nextRun(run: WorkRun | undefined, raw: AgentStatus | undefined, seq: nu
   return { raw, seq, at };
 }
 
+/** A pause can bridge a missing report, never a confirmed change of conversation. */
+function paneRun(previous: PaneRun | undefined, pane: HerdrPane, counter: number | undefined, at: number | undefined, now: number): PaneRun {
+  const before = previous && !differentStatusOwner(previous, pane) ? previous : undefined;
+  const session = pane.agent_session;
+  return {
+    ...nextRun(before, shownStatus(pane, null), counter, at, now),
+    terminal_id: pane.terminal_id || before?.terminal_id || "",
+    agent: pane.agent ?? null,
+    agent_session: continuedStatusSession(before?.agent_session, session) ?? null,
+  };
+}
+
 function sameSet(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
   return left.size === right.size && [...right].every((value) => left.has(value));
 }
@@ -73,9 +101,12 @@ function sameTimes(left: ReadonlyMap<string, number | undefined>, right: Readonl
 
 interface MachineSeen { epoch: string; record: SeenRecord }
 interface SharedFinish extends SeenFinish {
+  /** what the PC is told */
+  finish: SeenFinish;
   presented: SeenPresentation;
   told?: SeenPresentation;
   retry?: () => Promise<boolean>;
+  send?: () => Promise<boolean>;
   sending?: SeenPresentation;
 }
 interface ShareRecovery {
@@ -86,6 +117,7 @@ interface ShareRecovery {
 }
 export type PanePresence = "front" | "loading" | "covered";
 const unobscured = (): PanePresence => "front";
+const alwaysUsed = { inUse: () => true, onUse: (_listener: () => void) => () => {} };
 
 function sameSeen(left: ReadonlyMap<string, MachineSeen>, right: ReadonlyMap<string, MachineSeen>): boolean {
   if (left.size !== right.size) return false;
@@ -114,7 +146,9 @@ function sameEpochMap(left: ReadonlyMap<string, string | undefined>, right: Read
 }
 
 export function useSidebarActivityState(machines: readonly Machine[], selectedMachineId: string, presentedPaneId: string | null, panePresence: () => PanePresence = unobscured,
-  share?: (finish: SeenFinish, presented: SeenPresentation) => Promise<void>): SidebarActivity {
+  share?: (finish: SeenFinish, presented: SeenPresentation) => Promise<void>, pageUse: typeof alwaysUsed = alwaysUsed,
+  /** finishes read here that their PC was not told of yet, kept by an owner that outlives this hook (the page locks) */
+  untold?: Map<string, SeenFinish>): SidebarActivity {
   const memories = useRef(new Map<string, { epoch: string | undefined; memory: SeqMemory }>());
   const prevSeqsByMachine = useRef<Map<string, ReadonlyMap<string, number>>>(new Map());
   const seqsByMachine = useMemo(() => {
@@ -128,7 +162,8 @@ export function useSidebarActivityState(machines: readonly Machine[], selectedMa
         kept = { epoch, memory: newSeqMemory() };
         memories.current.set(machine.id, kept);
       }
-      const computed = liveSeqs(machine.snapshot, kept.memory);
+      const counted = liveSeqs(machine.snapshot, kept.memory);
+      const computed = counted.size > 0 ? counted : changeTimes(machine.snapshot?.panes);
       const existing = prev.get(machine.id);
       const stable = existing !== undefined && sameNumberMap(existing, computed) ? existing : computed;
       if (stable !== existing) changed = true;
@@ -138,7 +173,7 @@ export function useSidebarActivityState(machines: readonly Machine[], selectedMa
     prevSeqsByMachine.current = next;
     return next;
   }, [machines]);
-  const runs = useRef(new Map<string, ReadonlyMap<string, WorkRun>>());
+  const runs = useRef(new Map<string, MachineRuns>());
   const prevHold = useRef<WorkHold>({ held: new Map(), seqs: new Map(), times: new Map(), end: Infinity });
   /** when the last hold the timer below waited for ended: its rows are read at rest from then on */
   const [holdEnded, setHoldEnded] = useState(0);
@@ -148,20 +183,24 @@ export function useSidebarActivityState(machines: readonly Machine[], selectedMa
     const held = new Map<string, ReadonlySet<string>>();
     const seqs = new Map<string, ReadonlyMap<string, number>>();
     const times = new Map<string, ReadonlyMap<string, number | undefined>>();
-    const kept = new Map<string, ReadonlyMap<string, WorkRun>>();
+    const kept = new Map<string, MachineRuns>();
     let end = Infinity;
     let heldChanged = false, seqsChanged = false, timesChanged = false;
     for (const machine of machines) {
       if (kept.has(machine.id)) continue;
-      const before = runs.current.get(machine.id);
-      const after = new Map<string, WorkRun>();
+      const prior = runs.current.get(machine.id);
+      const epoch = machine.snapshot?.finish_epoch;
+      const lifetime = machine.snapshot?.herdr_lifetime;
+      const counted = stateSeqs(machine.snapshot).size > 0;
+      const before = prior && prior.epoch === epoch && prior.lifetime === lifetime && prior.counted === counted ? prior.panes : undefined;
+      const after = new Map<string, PaneRun>();
       const counters = seqsByMachine.get(machine.id) ?? NO_SEQS;
       const resting = new Set<string>();
       const keptTimes = new Map<string, number | undefined>();
       let drawn: Map<string, number> | undefined;
       for (const pane of machine.snapshot?.panes ?? []) {
         const counter = counters.get(pane.pane_id);
-        const run = nextRun(before?.get(pane.pane_id), shownStatus(pane, null), counter, pane.changed_at, now);
+        const run = paneRun(before?.get(pane.pane_id), pane, counter, machine.id === LOCAL_MACHINE ? changeTime(pane) : pane.changed_at, now);
         after.set(pane.pane_id, run);
         if (run.until !== undefined) { resting.add(pane.pane_id); end = Math.min(end, run.until); }
         if (run.seq !== counter) {
@@ -171,7 +210,7 @@ export function useSidebarActivityState(machines: readonly Machine[], selectedMa
         }
         if (run.at !== pane.changed_at) keptTimes.set(pane.pane_id, run.at);
       }
-      kept.set(machine.id, after);
+      kept.set(machine.id, { epoch, lifetime, counted, panes: after });
       const heldBefore = prev.held.get(machine.id), seqsBefore = prev.seqs.get(machine.id), timesBefore = prev.times.get(machine.id);
       const heldNow = heldBefore !== undefined && sameSet(heldBefore, resting) ? heldBefore : resting;
       const seqsNow = seqsBefore !== undefined && sameNumberMap(seqsBefore, drawn ?? counters) ? seqsBefore : drawn ?? counters;
@@ -213,6 +252,7 @@ export function useSidebarActivityState(machines: readonly Machine[], selectedMa
   const shared = useRef(new Map<string, SharedFinish>());
   const recovery = useRef<ShareRecovery>({ timer: undefined, unauthorized: false, running: false, wait: 1_000 });
   const shareRef = useRef(share); shareRef.current = share;
+  const presenceRef = useRef(panePresence); presenceRef.current = panePresence;
   const front = useRef<string | null>(null);
   const arriving = useRef<string | null>(null);
   useEffect(() => {
@@ -241,9 +281,21 @@ export function useSidebarActivityState(machines: readonly Machine[], selectedMa
       document.removeEventListener("visibilitychange", onVisibility);
       clearTimeout(recovery.current.timer);
       recovery.current = { timer: undefined, unauthorized: false, running: false, wait: 1_000 };
+      if (untold) {
+        for (const [key, { finish, retry, sending }] of shared.current) if (retry || sending) untold.set(key, finish);
+        while (untold.size > SEEN_LIMIT) untold.delete(untold.keys().next().value!);
+      }
       shared.current.clear();
     };
-  }, []);
+  }, [untold]);
+  // the pane was in front already as it finished, or came there with nobody at the page: the next key or pointer is somebody's
+  useEffect(() => pageUse.onUse(() => {
+    const finish = front.current === null ? undefined : shared.current.get(front.current);
+    if (finish?.told !== "held" || presenceRef.current() !== "front") return;
+    delete finish.told;
+    finish.presented = "new";
+    void finish.send?.();
+  }), [pageUse]);
   useEffect(() => {
     const gate = recovery.current;
     const schedule = () => {
@@ -282,6 +334,43 @@ export function useSidebarActivityState(machines: readonly Machine[], selectedMa
         schedule();
       }
     };
+    const share = (key: string, finish: SeenFinish, presented: SeenPresentation, sender: NonNullable<typeof shareRef.current>): SharedFinish => {
+      const sent: SharedFinish = { ...finish, finish, presented };
+      shared.current.delete(key);
+      shared.current.set(key, sent);
+      while (shared.current.size > SEEN_LIMIT) {
+        const oldest = shared.current.keys().next().value!;
+        shared.current.delete(oldest);
+      }
+      const send = async () => {
+        if (shared.current.get(key) !== sent || recovery.current !== gate) return true;
+        if (gate.unauthorized) { sent.presented = "held"; sent.retry = send; return false; }
+        // the answer may come after the page locked
+        const settled = () => { if (untold?.get(key) === finish) untold.delete(key); };
+        try {
+          const how = sent.presented;
+          sent.presented = "held";
+          sent.sending = how;
+          try { await sender(finish, how); } finally { delete sent.sending; }
+          settled();
+          if (sent.told !== "new") sent.told = how;
+          const current = shared.current.get(key);
+          if (how === "new" && current !== sent && current?.id === sent.id) current.told = "new";
+        } catch (error) {
+          const status = error instanceof Error && "status" in error && typeof error.status === "number" ? error.status : undefined;
+          const transient = status === undefined || status === 401 || status >= 502;
+          if (!transient) settled();
+          if (shared.current.get(key) !== sent || recovery.current !== gate) return true;
+          if (status === 401) gate.unauthorized = true;
+          if (transient) { sent.retry = send; schedule(); }
+          console.warn("Could not tell the other browsers about a read finish", error);
+          return !transient;
+        }
+        return true;
+      };
+      sent.send = send;
+      return sent;
+    };
     let nextFront: string | null = null;
     for (const machine of machines) {
       const epoch = machine.snapshot?.finish_epoch;
@@ -296,6 +385,15 @@ export function useSidebarActivityState(machines: readonly Machine[], selectedMa
           }
         }
       }
+      if (untold && shareRef.current) {
+        for (const [key, finish] of untold) {
+          if (finish.pc !== machine.id) continue;
+          untold.delete(key);
+          if (finish.epoch !== epoch) continue;
+          const kept = share(key, finish, "held", shareRef.current);
+          kept.retry = kept.send!;
+        }
+      }
       const view = machine.id === selectedMachineId && pageVisible && presentedPaneId !== null ? panePresence() : "covered";
       const inView = view !== "covered";
       const pane = view === "front" && machine.state === "connected"
@@ -305,9 +403,9 @@ export function useSidebarActivityState(machines: readonly Machine[], selectedMa
         nextFront = frontKey;
         if (front.current !== frontKey) arriving.current = frontKey;
       }
-      const presented: SeenPresentation = frontKey !== null && arriving.current === frontKey ? "new" : "held";
+      const presented: SeenPresentation = frontKey !== null && arriving.current === frontKey && pageUse.inUse() ? "new" : "held";
       if (pane && arriving.current === frontKey) arriving.current = null;
-      if (pane?.agent_status === "done" && !pane.background_wait && pane.finish_id !== undefined && pane.finish_id > 0) {
+      if (pane && toldStatus(pane).agent_status === "done" && !pane.background_wait && pane.finish_id !== undefined && pane.finish_id > 0) {
         const answer = conversationFinishEvidence.answer(seenKey(machine.id, epoch, pane.pane_id), pane.finish_id);
         saveSeen(machine.id, epoch, pane.pane_id, pane.finish_id, answer);
         const finish: SeenFinish = { pc: machine.id, epoch, pane: pane.pane_id, id: pane.finish_id, ...(answer === undefined ? {} : { answer }) };
@@ -319,37 +417,10 @@ export function useSidebarActivityState(machines: readonly Machine[], selectedMa
         if (!previous || finish.id > previous.id || answerUpgrade || shownAgain) {
           const sender = shareRef.current;
           if (sender) {
-            const sent: SharedFinish = { ...finish, presented, ...(answerUpgrade && previous.told === "new" ? { told: "new" as const } : {}) };
-            shared.current.delete(key);
-            shared.current.set(key, sent);
-            while (shared.current.size > SEEN_LIMIT) {
-              const oldest = shared.current.keys().next().value!;
-              shared.current.delete(oldest);
-            }
-            const send = async () => {
-              if (shared.current.get(key) !== sent || recovery.current !== gate) return true;
-              if (gate.unauthorized) { sent.presented = "held"; sent.retry = send; return false; }
-              try {
-                const how = sent.presented;
-                sent.presented = "held";
-                sent.sending = how;
-                try { await sender(finish, how); } finally { delete sent.sending; }
-                if (sent.told !== "new") sent.told = how;
-                const current = shared.current.get(key);
-                if (how === "new" && current !== sent && current?.id === sent.id) current.told = "new";
-              } catch (error) {
-                if (shared.current.get(key) !== sent || recovery.current !== gate) return true;
-                const status = error instanceof Error && "status" in error && typeof error.status === "number" ? error.status : undefined;
-                if (status === 401) gate.unauthorized = true;
-                const transient = status === undefined || status === 401 || status >= 502;
-                if (transient) { sent.retry = send; schedule(); }
-                console.warn("Could not tell the other browsers about a read finish", error);
-                return !transient;
-              }
-              return true;
-            };
-            if (gate.unauthorized || (!shownAgain && (gate.running || gate.timer !== undefined))) { sent.presented = "held"; sent.retry = send; }
-            else void send();
+            const sent = share(key, finish, presented, sender);
+            if (answerUpgrade && previous.told === "new") sent.told = "new";
+            if (gate.unauthorized || (!shownAgain && (gate.running || gate.timer !== undefined))) { sent.presented = "held"; sent.retry = sent.send!; }
+            else void sent.send!();
           }
         } else if (finish.id === previous.id) {
           shared.current.delete(key);
@@ -365,7 +436,7 @@ export function useSidebarActivityState(machines: readonly Machine[], selectedMa
       if (epoch) next.set(machine.id, { epoch, record: loadSeen(machine.id, epoch) });
     }
     if (!sameSeen(seenRef.current, next)) setSeen(next);
-  }, [machines, selectedMachineId, presentedPaneId, panePresence, pageVisible]);
+  }, [machines, selectedMachineId, presentedPaneId, panePresence, pageVisible, pageUse, untold]);
 
   const hermesTools = useHermesToolPanes();
   const status = useMemo<SidebarActivity["status"]>(() => (machineId, pane) => {

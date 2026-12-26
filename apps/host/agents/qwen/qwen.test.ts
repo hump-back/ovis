@@ -110,6 +110,30 @@ test("joins parallel results by ID and keeps commentary, edits, errors and follo
   expect(turns[1]!.parts[2]).toMatchObject({ state: "error", error: true, name: "shell", output: "failed" });
 });
 
+test("keeps Qwen progress before each file read during work and after the final answer", () => {
+  const read = (id: string, progress: string, file: string) => ({
+    type: "assistant", uuid: id, message: { role: "model", parts: [
+      { text: progress }, call(id, "read_file", { file_path: file }),
+    ] },
+  });
+  const history = [
+    user("u", "Read both files"),
+    read("a", "Reading the first file.", "a.txt"),
+    result("a", { output: "alpha" }),
+    read("b", "Reading the second file.", "b.txt"),
+    result("b", { output: "beta" }),
+  ];
+  const expected = [
+    { kind: "text", phase: "commentary", text: "Reading the first file." },
+    { kind: "tool", name: "read_file", call_id: "a", state: "ok" },
+    { kind: "text", phase: "commentary", text: "Reading the second file." },
+    { kind: "tool", name: "read_file", call_id: "b", state: "ok" },
+  ];
+  expect(parseQwenTranscript(jsonl(...history))[1]!.parts).toMatchObject(expected);
+  expect(parseQwenTranscript(jsonl(...history, reply("end", "Both files read.")))[1]!.parts)
+    .toMatchObject([...expected, { kind: "text", text: "Both files read." }]);
+});
+
 test("pending calls update on append and expanded output follows the visible branch", async () => {
   const { transcriptToolOutput } = await import("../../panes/conversation.ts");
   const { chats } = fixture();

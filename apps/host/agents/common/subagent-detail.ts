@@ -8,6 +8,11 @@ export interface TaskNotification {
   result: string;
   /** whether it is a subagent's: a background command and a monitor use the same block */
   agent: boolean;
+  /**
+   * a subagent that stopped with background work of its own still running: Claude Code says it may resume, and the same
+   * task notifies again when it reports. Its result is not its report.
+   */
+  interim?: true;
 }
 
 export interface SubagentDetail {

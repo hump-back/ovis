@@ -1,0 +1,97 @@
+/** What a PC says in English of why it did not do something, for who reads Korean. `$1` and on are what the sentence names, and `…` a reason of its own behind it. */
+const SENTENCES: readonly (readonly [RegExp, string])[] = [
+  // new work
+  [/^There is no folder (.+)$/s, "폴더가 없어요: $1"],
+  [/^There is no (.+) on this PC$/, "이 PC에 없는 프로그램이에요: $1"],
+  [/^The new terminal is open, but nothing was started in it: (.+)$/s, "새 터미널은 열었지만 안에서 아무것도 시작하지 못했어요. …"],
+  [/^its shell went to (.+)$/s, "셸이 다른 폴더로 갔어요: $1"],
+  [/^its shell shows no prompt yet$/, "셸이 아직 준비되지 않았어요."],
+  [/^this device has no access any more$/, "이 기기는 이제 접근할 수 없어요."],
+  [/^There is no place for what makes (.+) ask first$/, "먼저 묻게 하는 설정을 둘 곳이 없어요: $1"],
+  [/^Nobody knows how to start (.+)$/, "시작하는 방법을 모르는 에이전트예요: $1"],
+  [/^(.+) cannot be started with (.+)$/s, "$1에서 쓸 수 없는 선택이에요: $2"],
+  [/^Nobody here knows the agents of (.+)$/, "그 컴퓨터의 에이전트는 여기서 시작할 수 없어요: $1"],
+  // worktrees
+  [/^Worktrees are made only on the PC that runs Ovis$/, "워크트리는 Ovis가 도는 PC에서만 만들 수 있어요."],
+  [/^(.+) is in no Git repository$/s, "Git 저장소가 아닌 폴더예요: $1"],
+  [/^(.+) has no folder$/s, "폴더가 없는 워크스페이스예요: $1"],
+  [/^There is no worktree at (.+)$/s, "워크트리가 없어요: $1"],
+  [/^(.+) is not on a worktree at (.+) any more$/s, "이제 그 워크트리에 있지 않은 워크스페이스예요: $1"],
+  [/^Another worktree is inside it, at (.+)\. Delete that first$/s, "안에 다른 워크트리가 있어요. 그것부터 지우세요: $1"],
+  [/^Git keeps the worktree at (.+) locked$/s, "Git이 잠가 둔 워크트리예요: $1"],
+  [/^(.+) is also open in (.+)\. Close that first$/s, "다른 곳에서도 열려 있어요. 먼저 닫으세요: $2"],
+  [/^Git still lists the worktree\. Its files are at (.+)$/s, "Git 목록에 워크트리가 남아 있어요. 파일은 여기에 있어요: $1"],
+  [/^There are Git submodules in (.+), and what was committed in them may be nowhere else$/s, "안에 Git 서브모듈이 있어요. 거기서 커밋한 것이 다른 곳에 없을 수 있어요: $1"],
+  [/^Git did not answer in time$/, "Git이 제때 대답하지 않았어요."],
+  [/^The checkout is at (.+), but no terminal opened in it: (.+)$/s, "체크아웃은 $1에 있지만 터미널을 열지 못했어요. …"],
+  // tabs and panes
+  [/^(?:[\w.]+: )?This folder cannot be opened\. Check its permissions on the PC$/, "열 수 없는 폴더예요. PC에서 그 폴더의 권한을 확인하세요."],
+  [/^The terminals it started would close with it\. Close those first$/, "여기서 시작한 터미널도 함께 닫혀요. 그것부터 닫으세요."],
+  [/^The workspaces of its worktrees would close with it\. Close those first$/, "딸린 워크트리의 워크스페이스도 함께 닫혀요. 그것부터 닫으세요."],
+  [/^The program in (.+) did not end$/, "그 안의 프로그램이 끝나지 않았어요."],
+  [/^There is no (?:such )?pane\b.*$/s, "이제 없는 패널이에요."],
+  [/^There is no (?:such )?tab\b.*$/s, "이제 없는 탭이에요."],
+  [/^There is no workspace\b.*$/s, "이제 없는 워크스페이스예요."],
+  [/^The Herdr app arranges the tabs on this PC$/, "이 PC의 탭은 Herdr 앱이 정리해요."],
+  [/^A newer Ovis arranges the tabs on this PC$/, "이 PC의 탭은 더 새로운 Ovis가 정리해요."],
+  [/^This terminal is in no tab that can be divided$/, "나눌 수 있는 탭에 있는 터미널이 아니에요."],
+  [/^somebody moved one of the two$/i, "그사이 둘 중 하나를 누가 옮겼어요."],
+  [/^Somebody moved it meanwhile$/, "그사이 누가 옮겼어요."],
+  [/^These terminals belong to no workspace, and may have nothing to do with each other: close them one by one$/, "어느 워크스페이스에도 들지 않은 터미널들이라 서로 상관없을 수 있어요. 하나씩 닫으세요."],
+  [/^These terminals belong to no workspace$/, "어느 워크스페이스에도 들지 않은 터미널들이에요."],
+  [/^The new terminal runs, but not where it was wanted: (.+)$/s, "새 터미널은 열었지만 원하던 자리는 아니에요. …"],
+  [/^It came into the tab, but not where it was wanted: (.+)$/s, "그 탭에 들어갔지만 원하던 자리는 아니에요. …"],
+  [/^It is in that tab already$/, "이미 그 탭에 있어요."],
+  [/^It was made, but is not among the panes$/, "만들었지만 패널 목록에 아직 없어요."],
+  [/^There is no such split in this tab$/, "그사이 탭의 배치가 바뀌었어요."],
+  [/^(\S+) has no place$/, "패널의 자리를 알 수 없어요."],
+  [/^herdr left it where it was: (.+)$/s, "herdr가 옮기지 않았어요: $1"],
+  [/^This is not pinned any more$/, "이제 고정되어 있지 않아요."],
+  // herdr and herdr-core
+  [/^(?:[\w.]+: )?Failed to connect$/, "herdr에 연결하지 못했어요."],
+  [/^[\w.]+: (?:no answer in \d+ ms|closed without an answer|the answer is no JSON)$/, "herdr가 대답하지 않았어요."],
+  [/^herdr-core has no machine (.+) any more$/, "herdr-core에 이제 없는 컴퓨터예요: $1"],
+  [/^herdr-core (\S+) of (.+) is too old: (\S+) or later is needed there$/, "그 컴퓨터의 herdr-core가 오래됐어요($2, $1). $3 이상이 필요해요."],
+  [/^herdr-core answered of another machine than (.+)$/, "herdr-core가 다른 컴퓨터의 답을 줬어요. 다시 해 보세요."],
+  // the agents a restart ended
+  [/^The pane is gone\.$/, "이제 없는 패널이에요."],
+  [/^Something runs in the pane now: nothing was started\.$/, "지금 패널에서 다른 프로그램이 돌고 있어 시작하지 않았어요."],
+  [/^Ovis cannot tell whether the pane's shell is free: start the agent from its terminal\.$/, "패널의 셸이 비어 있는지 알 수 없어요. 터미널에서 에이전트를 시작하세요."],
+  [/^The pane's shell is in another folder now: nothing was started\.$/, "패널의 셸이 다른 폴더로 가 있어 시작하지 않았어요."],
+  [/^The runtime changed since this list: read it again\.$/, "그사이 herdr가 바뀌었어요. 목록을 다시 확인하세요."],
+  [/^This Ovis server is stopping: nothing was started\.$/, "Ovis 서버가 멈추는 중이라 시작하지 않았어요."],
+  [/^This pane is not offered any more\.$/, "그사이 이 패널의 복원은 끝났어요."],
+  // a PC behind this one
+  [/^There is no such PC here$/, "이제 없는 PC예요."],
+  [/^Update Ovis on that PC to see it here\.$/, "여기서 보려면 그 PC의 Ovis를 업데이트하세요."],
+  [/^The PC did not answer in time$/, "PC가 제때 대답하지 않았어요."],
+  [/^The connection to the PC was interrupted$/, "PC와의 연결이 끊겼어요."],
+  [/^That PC does not let this one in any more$/, "그 PC가 이 PC의 접속을 더는 받지 않아요."],
+  // what today's Ovis answers of a PC, and of a sign-in
+  [/^Only the owner's own signed-in or paired devices can change this PC's PCs, from this app's own page\.$/, "이 PC의 PC 목록은 소유자가 로그인했거나 페어링한 기기에서만 바꿀 수 있어요."],
+  [/^Only the owner's own signed-in or paired devices can update this PC, from this app's own page\.$/, "이 PC의 업데이트는 소유자가 로그인했거나 페어링한 기기에서만 할 수 있어요."],
+  [/^this device can only watch$/i, "이 기기는 보기만 할 수 있어요."],
+  [/^PC not found$/, "이제 없는 PC예요."],
+  [/^This PC is a machine of herdr-core: .+$/, "herdr-core에 등록된 컴퓨터예요. 이름을 바꾸거나 지우려면 그 PC에서 `hc machine`을 쓰거나 Herdr 앱에서 하세요."],
+  [/^This PC is disconnected$/, "이 PC와의 연결이 끊겼어요."],
+  [/^This sign-in has ended\. Start it again\.$/, "이 로그인은 끝났어요. 다시 시작하세요."],
+  [/^Paste the code the sign-in page showed, as it is$/, "로그인 페이지에 나온 코드를 그대로 붙여 넣으세요."],
+  [/^The sign-in is not asking for a code now\.$/, "지금은 코드를 묻고 있지 않아요."],
+  [/^Sign in from an authenticated device$/, "이 PC에 로그인한 기기에서 하세요."],
+  [/^The sign-in request was cancelled$/, "로그인을 그만뒀어요."],
+  [/^Install the official CLI on this PC before signing in$/, "로그인하려면 이 PC에 공식 CLI부터 설치하세요."],
+  [/^This PC no longer lists that account\. Refresh and try again\.$/, "이 PC에 이제 없는 계정이에요. 새로 고친 뒤 다시 해 보세요."],
+  [/^This account is signed in in more than one credential folder\b.*$/s, "이 PC에서 폴더 여럿에 로그인된 계정이라 어느 것을 새로 할지 알 수 없어요. 원하는 폴더의 터미널에서 로그인하세요."],
+  [/^Ovis cannot read this account's credential folder\b.*$/s, "이 계정의 로그인 폴더를 읽을 수 없어요. PC에서 그 폴더의 권한을 확인하세요."],
+  [/^Ovis cannot read its record of the sign-ins\b.*$/s, "이 PC에서 진행 중인 로그인 기록(usage-logins.json)을 읽을 수 없어요. 열려 있는 로그인 탭을 닫고, 그 파일을 고치거나 지운 뒤 다시 해 보세요."],
+  [/^A sign-in to this account is already open\. Finish or close it first\.$/, "이 계정의 로그인이 이미 열려 있어요. 끝내거나 닫은 뒤에 하세요."],
+];
+
+/** The same in Korean. What herdr, Git or another program says stays as it is. */
+export function korean(why: string): string {
+  for (const [said, now] of SENTENCES) {
+    const named = said.exec(why);
+    if (named) return now.replace(/\$(\d)|…/g, (_, at?: string) => at ? named[Number(at)]! : korean(named.at(-1)!));
+  }
+  return why;
+}

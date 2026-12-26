@@ -5,7 +5,7 @@ import { paneRead } from "../herdr/client.ts";
 import { writtenSessions } from "./transcript-state.ts";
 import { FileBusyError } from "../platform/file-pool.ts";
 import { agyCatalogOffThread, agyDatabasePath, AgyUnavailable } from "../agents/agy/agy.ts";
-import { agyFreshSession, agyOpeningVisit, agyVisit, resolveAgyStore, sameAgyStore, type AgyStore } from "../agents/agy/agy-store.ts";
+import { agyFreshSession, agyOpeningVisit, agyVisit, agyVisitStore, resolveAgyStore, sameAgyStore, type AgyStore } from "../agents/agy/agy-store.ts";
 import { agyFirstRequest } from "../agents/agy/agy-delivery.ts";
 
 /** An opaque send guard. A stale transcript or a runtime's last session report is insufficient. */
@@ -20,27 +20,62 @@ function fileSelection(visit: string | undefined, store: AgyStore, path: string,
   ])).digest("hex");
 }
 
-/** A first report must prove both the original empty selection and its exact task in the new ledger. */
-export async function agyFirstTask(pane: HerdrPane, lifetime: string, binding: string) {
+/** What a conversation was selected as before its first turn: the unused process it began in, and its empty catalog. */
+function agyOrigins(id: string, store: AgyStore, visit: string) {
+  const empty = agyOpeningVisit(id);
+  const path = agyDatabasePath(store.path);
+  const file = lstatSync(path, { throwIfNoEntry: false, bigint: true });
+  return {
+    unused: empty ? `unwritten:agy:${id}:${store.pid}:${store.started}:${empty}` : null,
+    catalog: file?.isFile() && file.nlink === 1n ? fileSelection(visit, store, path, file) : null,
+  };
+}
+
+/**
+ * Whether the conversation bound as `now` is the one bound as `before`, which Agy has since given its empty catalog or its
+ * first turn. An unused Agy that shows a conversation with turns may have resumed any: that proves nothing.
+ */
+export async function agySameConversation(pane: HerdrPane, lifetime: string, before: string, now: string): Promise<boolean> {
+  const id = pane.pane_id;
+  const store = await resolveAgyStore(pane);
+  const visit = agyVisit(id);
+  if (!store || !visit || agyBinding(pane, await agySelection(id), lifetime) !== now || agyVisit(id) !== visit) return false;
+  const { unused, catalog } = agyOrigins(id, store, visit);
+  const used = lstatSync(store.path, { throwIfNoEntry: false }) !== undefined;
+  return agyBinding(pane, used ? catalog : unused, lifetime) === before;
+}
+
+/**
+ * The ledger of the conversation `binding` selected, also one Agy has not written yet. Unlike the visit in that binding
+ * it is Agy's own, so another run of Ovis reads the same. Null for an Agy with no conversation, and once a later look saw another.
+ */
+export function agyLedger(paneId: string, binding: string): string | null {
+  const store = agyVisitStore(paneId);
+  if (!store) return null;
+  const [, , , , selection] = JSON.parse(binding) as string[];
+  const selected = [store.path, agyDatabasePath(store.path)].some(path => {
+    const file = lstatSync(path, { throwIfNoEntry: false, bigint: true });
+    return file && fileSelection(agyVisit(paneId), store, path, file) === selection;
+  });
+  return selected ? store.path : null;
+}
+
+/** The first request in the ledger `binding` selected: what an Agy that had no conversation was sent, if it was sent that. */
+export async function agyFirstTask(pane: HerdrPane, lifetime: string, binding: string): Promise<string | null> {
   const id = pane.pane_id;
   const store = await resolveAgyStore(pane);
   const visit = agyVisit(id);
   if (!store?.ledgerIdentity || !visit) return null;
   const request = await agyFirstRequest(store);
   if (!request || agyBinding(pane, await agySelection(id), lifetime) !== binding || agyVisit(id) !== visit) return null;
-  const origins: string[] = [];
-  const empty = agyOpeningVisit(id);
-  if (empty) origins.push(`unwritten:agy:${id}:${store.pid}:${store.started}:${empty}`);
-  const path = agyDatabasePath(store.path);
-  const file = lstatSync(path, { throwIfNoEntry: false, bigint: true });
-  if (file?.isFile() && file.nlink === 1n) origins.push(fileSelection(visit, store, path, file));
-  return { request, bindings: origins.map(selection => agyBinding(pane, selection, lifetime)) };
+  return request;
 }
 
-/** Private generation for pane writes and card IDs. Not a session-addressable transport. */
-export async function agySelection(paneId: string, pasted?: string): Promise<string | null> {
+/** Private generation for pane writes and card IDs. Not a session-addressable transport. `seen` is given the screen an Agy without a conversation was judged by, and the process in front before that screen was read. */
+export async function agySelection(paneId: string, pasted?: string, seen?: (screen: string, process: string | undefined) => void): Promise<string | null> {
   const pane = { agent: "agy", pane_id: paneId };
-  const store = await resolveAgyStore(pane);
+  let process: string | undefined;
+  const store = await resolveAgyStore(pane, name => { process = name; });
   const visit = agyVisit(paneId);
   if (store) {
     const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false, bigint: true });
@@ -67,6 +102,7 @@ export async function agySelection(paneId: string, pasted?: string): Promise<str
   // A proven unused process may accept its first message, but never inherit a queued
   // message or answer from a conversation whose lock just disappeared.
   const screen = await paneRead({ paneId, source: "detection", format: "text" });
+  seen?.(screen.text, process);
   const fresh = await agyFreshSession(pane, screen.text, pasted);
   return fresh && visit === agyVisit(paneId) ? `${fresh}:${visit}` : null;
 }

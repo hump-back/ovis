@@ -8,8 +8,7 @@ export interface OwnStatusKind {
   readonly agent: string;
   readonly status: OwnStatus;
   /**
-   * It runs another agent's program in the pane, and herdr names that program (OmO its claude or pi child, GJC its
-   * provider's): the hub asks `wraps` where a rule it keeps for that other agent must not read such a pane. An agent
+   * It runs another agent's program in the pane, and herdr names that program (OmO its claude or pi child): the hub asks `wraps` where a rule it keeps for that other agent must not read such a pane. An agent
    * herdr names as itself (Letta) wraps none.
    */
   readonly wraps: boolean;

@@ -2,34 +2,25 @@
 import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { open, stat } from "node:fs/promises";
 import nodePath, { join } from "node:path";
+import { argvOf } from "../../platform/linux-process.ts";
 import type { ProcessRow } from "../../platform/windows-processes.ts";
-import { windowsFileUsers } from "../../platform/windows-restart-manager.ts";
+import { remember } from "../../platform/remember.ts";
+import { type LockedFile, windowsLockedFilesAsync } from "../../platform/windows-locked-files.ts";
+import { type FileUser, windowsFileUsersAsync } from "../../platform/windows-restart-manager.ts";
 import { recentProcessTable } from "../common/agent-processes.ts";
-import { windowsCodexCommand } from "./codex-resume-argv.ts";
+import { codexAppServerSocket } from "../../herdr-core/codex-executable.ts";
+import { localCodexCommand } from "../../herdr-core/codex-startup.ts";
+import { windowsCodexArgv } from "./codex-resume-argv.ts";
 import { record, string, questionReply, contentText, withoutMemoryCitations } from "./codex-transcript-parser.ts";
 import { normalizeDisplay, CODEX_TOOL_CALL, saidText, entityForm, stringsIn, parseJson, deepStrings, shownMarkup, decoded } from "./codex-screen-match.ts";
 
 /** A lock Codex takes for a thread it loads to write: `<thread>.lock` in `thread-writer-locks`. */
 export const WRITER_LOCK = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.lock$/i;
 export const HELD_THREAD_LIMIT = 32;
-export interface HeldThread { loadedAt: number; exec: boolean; pid: number; windowsStart?: bigint; unverified?: true }
-
-/**
- * Restart Manager lists the processes using any file in a batch without saying which file each uses.
- * Count every lock file for marker and name collisions, then query only the selected file.
- */
-function windowsThreadLocks(folder: string): Map<string, HeldThread> {
-  const held = new Map<string, HeldThread>();
-  for (const name of readdirSync(folder)) {
-    const id = WRITER_LOCK.exec(name)?.[1]?.toLowerCase();
-    if (id === undefined) continue;
-    try {
-      const file = lstatSync(join(folder, name));
-      if (file.isFile()) held.set(id, { loadedAt: file.ctimeMs, exec: false, pid: 0, unverified: true });
-    } catch {}
-  }
-  return held;
-}
+/** The flag macOS sets on an open file that took a lock (FHASLOCK, lsof's LCK). Codex gives a lock up by closing the file. */
+const DARWIN_LOCKED = 0x4000;
+/** `controlSocket`: on Windows, the holder was started as the server of its home's own control socket. */
+export interface HeldThread { loadedAt: number; exec: boolean; pid: number; windowsStart?: bigint; controlSocket?: boolean; unverified?: true }
 
 /** Restart Manager reports FILETIME in 100 ns ticks since 1601. The process table uses Unix milliseconds. */
 export const windowsHolderBirth = (started: bigint) => Number(started / 10_000n - 11_644_473_600_000n);
@@ -39,14 +30,89 @@ export async function windowsThreadHolder(home: string, id: string, table: () =>
   const path = join(home, "thread-writer-locks", `${id}.lock`);
   try {
     const file = lstatSync(path);
-    const users = windowsFileUsers([path])?.filter((user) => user.pid !== process.pid);
+    const users = (await windowsFileUsersAsync([path]))?.filter((user) => user.pid !== process.pid);
     if (!file.isFile() || users?.length !== 1) return null;
     const { pid, started } = users[0]!;
     const row = (await table()).find((entry) => entry.pid === pid);
     if (row?.started !== windowsHolderBirth(started)) return null;
-    const command = windowsCodexCommand(row);
-    return command === null ? null : { loadedAt: file.ctimeMs, exec: command === "exec", pid, windowsStart: started };
+    const argv = windowsCodexArgv(row);
+    const command = argv && localCodexCommand(argv);
+    return command === null ? null
+      : { loadedAt: file.ctimeMs, exec: command === "exec", pid, windowsStart: started, controlSocket: codexAppServerSocket(argv!) === "unix://" };
   } catch { return null; }
+}
+
+const WINDOWS_LOOK_MS = 4000;
+/** As many lock files as one question names. Its time grows with them, about 10 ms each on a quiet PC. */
+const LOCKS_ASKED = 6;
+interface LockUsers { all: FileUser[]; alone: boolean }
+/** Who had a locked file open, by its path and change time, asked `alone` or with others. Codex locks a file a crash left behind again without a change to it. */
+const lockUsers = new Map<string, LockUsers>();
+
+/**
+ * The threads loaded on Windows: those whose lock file is locked, which one a crash left behind is not. Every Codex that
+ * loads a thread locks its file whole (codex-rs rust-v0.155.0 to rust-v0.179.0, rollout/src/writer_lock.rs). Who did
+ * is not said, so each is unverified, and is asked about only while a `codex exec` run is there to be told apart.
+ * Null when Windows does not say, or not within WINDOWS_LOOK_MS: what it said by then is kept for the next look.
+ */
+async function windowsLoadedThreads(home: string): Promise<Map<string, HeldThread> | null> {
+  const until = Date.now() + WINDOWS_LOOK_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([lookedAt(home, until), new Promise<null>((late) => { timer = setTimeout(late, WINDOWS_LOOK_MS, null); })]);
+  } finally { clearTimeout(timer); }
+}
+
+async function lookedAt(home: string, until: number): Promise<Map<string, HeldThread> | null> {
+  const folder = join(home, "thread-writer-locks");
+  const files = (await windowsLockedFilesAsync(folder))?.filter(({ name }) => WRITER_LOCK.test(name));
+  if (!files?.length) return files ? new Map() : null;
+  const table = await recentProcessTable();
+  // this process is in every table that was read
+  if (table.length === 0) return null;
+  const births = new Map(table.map((row) => [row.pid, row.started]));
+  const runs = new Set(table.filter((row) => localCodexCommand(windowsCodexArgv(row) ?? undefined) === "exec").map(({ pid }) => pid));
+  const users = runs.size === 0 ? new Map<string, FileUser[]>() : await usersOf(folder, files, until, {
+    lives: ({ pid, started }) => births.get(pid) === windowsHolderBirth(started), run: ({ pid }) => runs.has(pid),
+  });
+  return users && new Map(files.map(({ name, changed }) => {
+    const all = users.get(name) ?? [];
+    const exec = all.length > 0 && all.every(({ pid, started }) => runs.has(pid) && births.get(pid) === windowsHolderBirth(started));
+    return [WRITER_LOCK.exec(name)![1]!.toLowerCase(), { loadedAt: changed, exec, pid: 0, unverified: true }];
+  }));
+}
+
+/** Who has each of these locked files open, or null when that is not known in time. Where no run has any of a group, all who have one stand for each. */
+async function usersOf(folder: string, files: readonly LockedFile[], until: number, is: Record<"lives" | "run", (user: FileUser) => boolean>): Promise<Map<string, FileUser[]> | null> {
+  const said = new Map<string, LockUsers>();
+  const keyOf = ({ name, changed }: LockedFile) => `${join(folder, name)}\0${changed}`;
+  // two at a time, as many as the file threads take
+  const ask = async (groups: readonly LockedFile[][]) => {
+    const left = groups.values();
+    return (await Promise.all([0, 1].map(async () => {
+      for (const group of left) {
+        const found = Date.now() >= until ? null : await windowsFileUsersAsync(group.map(({ name }) => join(folder, name)));
+        if (found === null) return false;
+        const users = { all: found.filter(({ pid }) => pid !== process.pid), alone: group.length === 1 };
+        for (const file of group) {
+          said.set(file.name, users);
+          remember(lockUsers, keyOf(file), users, 1024);
+        }
+      }
+      return true;
+    }))).every(Boolean);
+  };
+  const fresh = files.filter((file) => {
+    const kept = lockUsers.get(keyOf(file));
+    // a process keeps its locks while it lives
+    if (!kept?.all.length || file.changed === 0 || !kept.all.every(is.lives)) return true;
+    // with a run among others it is not said whose the lock is, and the others may be gone by now
+    said.set(file.name, { all: kept.all, alone: kept.alone && (!kept.all.some(is.run) || kept.all.every(is.run)) });
+    return false;
+  });
+  if (!await ask(Array.from({ length: Math.ceil(fresh.length / LOCKS_ASKED) }, (_, at) => fresh.slice(at * LOCKS_ASKED, (at + 1) * LOCKS_ASKED)))) return null;
+  const unclear = files.filter(({ name }) => !said.get(name)!.alone && said.get(name)!.all.some(is.run));
+  return await ask(unclear.map((file) => [file])) ? new Map([...said].map(([name, { all }]) => [name, all])) : null;
 }
 
 /** Linux dev_t packs the low and high bits of each device number separately. */
@@ -66,20 +132,21 @@ export function linuxLockKey(file: { dev: bigint; ino: bigint }): string {
  * exec` runs hold it (execRun): exec runs its app server in its own process (exec/src/lib.rs).
  * On Linux a lock counts when the kernel's lock table (/proc/locks) has a write flock on the
  * file's inode by a process that has that very file open; on macOS, a file a process has open
- * there (lsof). Windows can read neither: null, except for an explicit display lookup (`displayPid`),
- * which gets the lock files unverified (windowsThreadLocks).
+ * there (lsof), and for a display lookup (`displayPid`) only one it took the lock of. Windows can read
+ * neither, but tells a locked file from one that is not (windowsLoadedThreads).
+ * `among`: on macOS, look at these processes only. All of them take lsof about 45 ms, one takes 3.
  */
-export async function heldThreadIds(home: string, displayPid?: number): Promise<Map<string, HeldThread> | null> {
-  const windows = process.platform === "win32" && displayPid !== undefined;
-  if (process.platform !== "linux" && process.platform !== "darwin" && !windows) return null;
+export async function heldThreadIds(home: string, displayPid?: number, among?: readonly number[]): Promise<Map<string, HeldThread> | null> {
+  if (process.platform === "win32") return windowsLoadedThreads(home);
+  if (process.platform !== "linux" && process.platform !== "darwin") return null;
   let folder: string;
   try { folder = realpathSync(join(home, "thread-writer-locks")); } catch { return new Map(); }
-  if (windows) return windowsThreadLocks(folder);
   const held = new Map<string, HeldThread>();
   const hold = (id: string, loadedAt: number, exec: boolean, pid: string) => held.set(id, { loadedAt, exec: exec && (held.get(id)?.exec ?? true), pid: Number(pid) });
   if (process.platform === "darwin") {
     // no -b here (openRollouts has it): +d must stat the folder, which -b forbids (lsof 4.91)
-    const child = Bun.spawn(["/usr/sbin/lsof", "-nPw", "-Fn", "+d", folder], { stdout: "pipe", stderr: "ignore" });
+    const child = Bun.spawn(["/usr/sbin/lsof", "-nPw", ...(among ? ["-a", "-p", among.join(",")] : []), "+fg", "-FGn", "+d", folder],
+      { stdout: "pipe", stderr: "ignore" });
     let killed = false;
     const timer = setTimeout(() => { killed = true; child.kill(); }, 3000);
     const holders: { id: string; born: number; pid: string }[] = [];
@@ -87,18 +154,25 @@ export async function heldThreadIds(home: string, displayPid?: number): Promise<
       const text = await new Response(child.stdout).text();
       // lsof exits 1 when no process has a file open there; a list cut short leaves a thread out
       if (await child.exited > 1 || killed) return null;
-      let pid = "";
+      let pid = "", locked = false;
       for (const line of text.split("\n")) {
         if (line.startsWith("p")) pid = line.slice(1);
+        if (line.startsWith("f")) locked = false;
+        if (line.startsWith("G")) locked = (Number(line.slice(1).split(";")[0]) & DARWIN_LOCKED) !== 0;
         const id = line.startsWith("n") && nodePath.dirname(line.slice(1)) === folder ? WRITER_LOCK.exec(nodePath.basename(line))?.[1] : undefined;
-        if (id === undefined) continue;
+        // Codex also opens the lock of a thread it only looks at
+        if (id === undefined || displayPid !== undefined && !locked) continue;
         let born = 0;
         try { born = statSync(line.slice(1)).ctimeMs; } catch {}
         holders.push({ id: id.toLowerCase(), born, pid });
       }
     } finally { clearTimeout(timer); }
     const runs = await execRuns(holders.map((holder) => holder.pid));
-    for (const { id, born, pid } of holders) hold(id, born, runs.has(pid), pid);
+    for (const { id, born, pid } of holders) {
+      const other = held.get(id);
+      hold(id, born, runs.has(pid), pid);
+      if (displayPid !== undefined && other && (other.unverified || other.pid !== Number(pid))) held.get(id)!.unverified = true;
+    }
     return held;
   }
   const named = new Map<string, string>();
@@ -161,14 +235,10 @@ export async function heldThreadIds(home: string, displayPid?: number): Promise<
           if (code !== "ENOENT") return null;
         }
       }
-      if (names.has(name)) hold(id, born.get(name) ?? 0, execRun(readArgv(lock[1]!)), lock[1]!);
+      if (names.has(name)) hold(id, born.get(name) ?? 0, execRun(argvOf(Number(lock[1])) ?? []), lock[1]!);
     }
   }
   return held;
-}
-
-function readArgv(pid: string): string[] {
-  try { return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0"); } catch { return []; }
 }
 
 /**

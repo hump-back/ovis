@@ -1,20 +1,24 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HC_METHODS } from "../../../scripts/hc-types.ts";
 import { corePids, stopTestCores } from "../../../scripts/test-hc.ts";
-import { herdrRpc, paneMoveBeside, paneMoveToNewTab, paneRead, paneSendText, ping, sessionSnapshot, tabRename, workspaceClose, workspaceCreate, workspaceRename } from "../herdr/client.ts";
+import { herdrRpc, paneMoveBeside, paneMoveToNewTab, paneProcessInfo, paneRead, paneSendKeys, paneSendText, ping, sessionSnapshot, tabRename, workspaceClose, workspaceCreate, workspaceRename } from "../herdr/client.ts";
+import { createServer } from "../index.ts";
 import { startCoreWire } from "./core-wire.ts";
 import { CoreAttachSession, PAINT_END } from "./attach-session.ts";
+import { encodeChord } from "./key-encoding.ts";
+import { KeyModeTracker } from "./key-modes.ts";
 import { HcConnection } from "../../../packages/hc/connection.ts";
 import { spawnHcConnect } from "./hc-connect.ts";
 import { listHcMachines } from "./machine-bridge.ts";
 import { MachineScopedConnection } from "./machine-scope.ts";
 import { startShellAgent } from "../agents/shell-agents.ts";
 import { shellCommandLine } from "../platform/shell-quote.ts";
+import { ownTerminals } from "../../../packages/hc/own-terminals.ts";
 import { buildSnapshot } from "../../../packages/hc/snapshot.ts";
-import type { HerdrPane } from "../../../packages/protocol/protocol.ts";
+import type { HerdrPane, ServerMessage } from "../../../packages/protocol/protocol.ts";
 
 /**
  * The hc client against a real hc, in a core of its own: a session name and state, config and
@@ -23,13 +27,6 @@ import type { HerdrPane } from "../../../packages/protocol/protocol.ts";
 const bin = process.env["OVIS_TEST_HC_BIN"];
 
 const WAIT_MS = 5000;
-
-/** whether release `a` is older than release `b`, both `major.minor.patch` */
-const olderThan = (a: string, b: string): boolean => {
-  const [left, right] = [a, b].map((version) => version.split(".").map(Number));
-  for (let at = 0; at < 3; at++) if (left![at] !== right![at]) return (left![at] ?? 0) < (right![at] ?? 0);
-  return false;
-};
 const TEST_MS = 30_000;
 
 interface Waiter { check: () => boolean; resolve: () => void }
@@ -81,22 +78,15 @@ describe.skipIf(!bin)("hc client against a real hc", () => {
     expect({ stopped, killed, unproven, socketsLeft }).toEqual({ stopped: bin && env ? [0] : [], killed: [], unproven: [], socketsLeft: [] });
   }, TEST_MS);
 
-  it("publishes the schema hc-api.generated.ts was made from, or what the types rely on in an older hc", async () => {
+  it("publishes the exact schema used to generate hc-api.generated.ts", async () => {
     const proc = Bun.spawn([bin!, "schema"], { env: env!, stdout: "pipe", stderr: "ignore" });
-    const schema = JSON.parse(await new Response(proc.stdout).text()) as { info: { version: string }; methods: { name: string }[] };
+    const schema: unknown = JSON.parse(await new Response(proc.stdout).text());
     expect(await proc.exited).toBe(0);
-    const stored = JSON.parse(readFileSync(join(import.meta.dir, "../../../scripts/hc-schema.json"), "utf8")) as typeof schema;
+    const stored = JSON.parse(readFileSync(join(import.meta.dir, "../../../scripts/hc-schema.json"), "utf8")) as { info: { version: string } };
     const hello = await hc.hello();
-    expect([hello.version, stored.info.version].filter((version) => !/^\d+\.\d+\.\d+$/.test(version)), "a release of hc names itself major.minor.patch: name a release in OVIS_TEST_HC_BIN").toEqual([]);
-    if (!olderThan(hello.version, stored.info.version)) {
-      // the hc the types were made from, or a newer one: refresh with OVIS_HC_BIN=<it> bun run generate:types --refresh-hc
-      expect(schema).toEqual(stored);
-    } else {
-      // an older supported hc publishes another schema; what the types and the client call must still be there
-      expect(schema.methods.map((method) => method.name)).toEqual(expect.arrayContaining([...HC_METHODS]));
-      expect(hello.methods).toEqual(expect.arrayContaining([...HC_METHODS]));
-      expect(hello.features).toEqual(expect.arrayContaining(["framed", "attach", "events", "resize_notifications"]));
-    }
+    expect(hello.version).toBe(stored.info.version);
+    expect(schema).toEqual(stored);
+    expect(hello.methods).toEqual(expect.arrayContaining([...HC_METHODS]));
   }, TEST_MS);
 
   it("speaks generation 1 in framed mode", async () => {
@@ -162,7 +152,7 @@ describe.skipIf(!bin)("hc client against a real hc", () => {
     await subscription.channel.close();
   }, TEST_MS);
 
-  it("gets a reply the viewer's terminal made itself to the program, whether or not hc confirms automatic input", async () => {
+  it("delivers the viewer's automatic reply to the program", async () => {
     const hello = await hc.hello();
     const record = await hc.call("terminal.run", { argv: ["bash", "-c", "stty -echo; IFS= read -r line; echo \"got:$line\"; exit 3"] });
     let screen = "";
@@ -177,12 +167,10 @@ describe.skipIf(!bin)("hc client against a real hc", () => {
       onExit: (code) => exit.resolve(code),
     });
     await until("first paint", () => screen.length > 0);
-    // a core without the feature must get it as DATA: AUTOMATIC_INPUT it does not know would be dropped
+    expect(hello.features).toContain("automatic_input");
     session.write("auto\r", true);
     expect(await exit.promise).toBe(3);
     expect(screen).toContain("got:auto");
-    // what the pinned core says, for whoever raises the pin: hc 0.1.14 to 0.1.17 do not name the feature
-    console.info(`hc ${hello.version} automatic_input: ${hello.features.includes("automatic_input")}`);
     await hc.call("terminal.rm", { terminal: record.address });
   }, TEST_MS);
 
@@ -353,12 +341,12 @@ describe.skipIf(!bin)("hc client against a real hc", () => {
     const herdrSocket = process.env["HERDR_SOCKET"];
     process.env["HERDR_SOCKET"] = socket;
     try {
-      // a program named as gjc's script is, which reads what it is sent
-      const agent = join(dir, "gjc.js");
+      // a program named as omo's script is, which reads what it is sent
+      const agent = join(dir, "omo.js");
       writeFileSync(agent, "for await (const line of console) {}\n");
       const made = await workspaceCreate({ cwd: dir, label: "start" }, socket);
       const paneId = made.root_pane.pane_id;
-      expect(await startShellAgent("gjc", paneId, [], { command: shellCommandLine("posix", process.execPath, [agent]), timeoutMs: WAIT_MS })).toBeNumber();
+      expect(await startShellAgent("omo", paneId, [], { command: shellCommandLine("posix", process.execPath, [agent]), timeoutMs: WAIT_MS })).toBeNumber();
       // a draft holds a send for up to a minute (hc's draft_wait); without one it waits only for the quiet pause
       await hc.call("terminal.send", { terminal: paneId, text: "after-start" }, WAIT_MS, AbortSignal.timeout(WAIT_MS));
       await workspaceClose(made.workspace.workspace_id, socket);
@@ -369,11 +357,63 @@ describe.skipIf(!bin)("hc client against a real hc", () => {
     }
   }, TEST_MS);
 
+  it("runs no chat message in the shell of an agent that has just ended, and what the terminal types there still runs", async () => {
+    const socket = join(dir, "herdr-ended.sock");
+    const adapter = startCoreWire(hc, socket);
+    // the server reads the runtime's socket from here
+    const herdrSocket = process.env["HERDR_SOCKET"];
+    process.env["HERDR_SOCKET"] = socket;
+    const server = createServer({ port: 0, stateDir: join(dir, "ended-state") });
+    const results = new Map<number, { ok: boolean; code?: string }>();
+    let listed = false;
+    const page = new WebSocket(`ws://localhost:${server.port}/ws`);
+    page.addEventListener("message", (event) => {
+      const frame = JSON.parse(String(event.data)) as ServerMessage;
+      if (frame.type === "submit-result") { results.set(frame.id, frame); wake(); }
+      if (frame.type === "snapshot") { listed = true; wake(); }
+    });
+    const polled = async (label: string, check: () => boolean | Promise<boolean>): Promise<void> => {
+      for (const deadline = Date.now() + TEST_MS / 3; !await check(); await Bun.sleep(25)) if (Date.now() > deadline) throw new Error(`no ${label}`);
+    };
+    try {
+      const program = join(dir, "ended", "opencode"), script = join(dir, "ended.cjs"), started = join(dir, "ended-started"), ran = join(dir, "ended-ran");
+      mkdirSync(join(dir, "ended"));
+      copyFileSync(process.execPath, program);
+      chmodSync(program, 0o755);
+      writeFileSync(script, `process.stdin.once("data", () => process.exit(0)); require("node:fs").writeFileSync(process.argv[2], "");`);
+      const made = await workspaceCreate({ cwd: dir, label: "ended" }, socket);
+      const pane = made.root_pane.pane_id;
+      const agent = async () => (await sessionSnapshot(socket)).panes.find((row) => row.pane_id === pane)?.agent ?? null;
+      await until("snapshot for the page", () => listed);
+      await paneSendText(pane, `${shellCommandLine("posix", program, [script, started])}\n`, socket);
+      await polled("started agent", () => existsSync(started));
+      await polled("agent named by the core", async () => await agent() === "opencode");
+      await paneSendText(pane, "\n", socket);
+      await polled("shell in front again", async () => await agent() === null && (await paneProcessInfo(pane, socket))?.foreground_processes?.every((entry) => !entry.argv?.includes(script)) === true);
+      const submit = async (id: number, text: string, more: object = {}) => {
+        page.send(JSON.stringify({ type: "submit", id, pane_id: pane, text, payload: text, ...more }));
+        await until(`answer to message ${id}`, () => results.has(id));
+        return results.get(id);
+      };
+      expect(await submit(1, `touch '${ran}'`)).toMatchObject({ ok: false, code: "agent_not_ready" });
+      expect(await submit(2, `echo > '${ran}-typed'`, { typed: true })).toMatchObject({ ok: true });
+      await polled("line run by the shell", () => existsSync(`${ran}-typed`));
+      expect(existsSync(ran)).toBe(false);
+      await workspaceClose(made.workspace.workspace_id, socket);
+    } finally {
+      page.close();
+      await server.stop();
+      if (herdrSocket === undefined) delete process.env["HERDR_SOCKET"];
+      else process.env["HERDR_SOCKET"] = herdrSocket;
+      await adapter.stop();
+    }
+  }, TEST_MS);
+
   it("types a card's answer as automatic input: a send right after it is not held as a person's draft (#5518)", async () => {
     const socket = join(dir, "herdr-answer.sock");
     const adapter = startCoreWire(hc, socket);
     try {
-      // a menu that takes a key as it is pressed, as Copilot's approval takes its row's number
+      // a menu that takes a key as it is pressed, as OpenCode's question takes its row's number
       const record = await hc.call("terminal.run", { argv: ["bash", "-c", "stty -icanon -echo; echo 'menu>'; while IFS= read -rn1 key; do echo \"got:$key\"; done"] });
       let screen = "";
       // watched only: this attach types nothing
@@ -388,6 +428,85 @@ describe.skipIf(!bin)("hc client against a real hc", () => {
       // a typed key holds a send for up to a minute (hc's draft_wait) until Enter, Ctrl+C or Ctrl+U; an answer's never
       await hc.call("terminal.send", { terminal: record.address, text: "after-answer" }, WAIT_MS, AbortSignal.timeout(WAIT_MS));
       await hc.call("terminal.kill", { terminal: record.address });
+    } finally {
+      await adapter.stop();
+    }
+  }, TEST_MS);
+
+  it("types a direct chord at once after a paste, as the bytes hc itself writes for it in each keyboard mode", async () => {
+    const socket = join(dir, "herdr-chord.sock");
+    const adapter = startCoreWire(hc, socket);
+    const program = "process.stdin.setRawMode(true); process.stdin.on('data', (b) => process.stdout.write(`<${b.toString('hex')}>`)); process.stdout.write(process.argv.at(-1) + 'ready')";
+    const keys = ["alt+enter", "ctrl+q", "ctrl+x", "ctrl+enter", "shift+enter", "alt+q", "alt+up", "alt+down", "ctrl+alt+up", "alt+m", "esc", "space", "up", "down", "left", "right", "shift+tab", "ctrl+c", "ctrl+d", "ctrl+k", "ctrl+u"];
+    try {
+      await Promise.all(["", "\u001b[>1u", "\u001b[>5u", "\u001b[>7u", "\u001b[>1u\u001b[>4;2m", "\u001b[?1h", "\u001b[>1u\u001b[?1h", "\u001b[>3u", "\u001b[>7u\u001b[?1h"].map(async (mode) => {
+        const { address } = await hc.call("terminal.run", { argv: [process.execPath, "-e", program, mode] });
+        const tracker = new KeyModeTracker();
+        let screen = "";
+        const watch = await hc.open("terminal.attach", { terminal: address, cols: 80, rows: 24, observe: true }, {
+          onData: (payload) => { const text = new TextDecoder("latin1").decode(payload); tracker.feed(text); screen += text; wake(); },
+          onClose: () => {},
+        });
+        const next = async (press: () => Promise<unknown>) => {
+          screen = "";
+          await press();
+          await until("the program's bytes", () => screen.includes(">"));
+          return Buffer.from(/<([0-9a-f]+)>/.exec(screen)![1]!, "hex").toString("latin1");
+        };
+        await until("the program", () => screen.includes("ready") && tracker.keyboard !== null);
+        for (const key of keys) {
+          const ours = encodeChord(key, tracker.keyboard!);
+          const hcs = await next(() => hc.call("terminal.keys", { terminal: address, keys: [key] }));
+          if (ours !== null) expect({ mode, key, bytes: ours }).toEqual({ mode, key, bytes: hcs });
+        }
+        const direct = encodeChord("alt+enter", tracker.keyboard!)!;
+        await next(() => paneSendText(address, "paste", socket));
+        const pressed = Date.now();
+        expect(await next(() => paneSendKeys(address, ["alt+enter"], socket, undefined, undefined, undefined, undefined, true))).toBe(direct);
+        // by name hc would hold it for 3 s
+        expect(Date.now() - pressed).toBeLessThan(2_000);
+        await watch.channel.close();
+        await hc.call("terminal.kill", { terminal: address });
+      }));
+    } finally {
+      await adapter.stop();
+    }
+  }, TEST_MS);
+
+  it("names a program's kitty flags on the screen it is on in the first paint of an attach, and types its keys at once", async () => {
+    const socket = join(dir, "herdr-screens.sock");
+    const adapter = startCoreWire(hc, socket);
+    const program = "process.stdin.setRawMode(true); process.stdin.on('data', (b) => process.stdout.write(`<${b.toString('hex')}>`)); process.stdout.write(process.argv.at(-1) + 'ready')";
+    const alternate = "\u001b[?1049h", main = "\u001b[?1049l";
+    try {
+      await Promise.all(([
+        [alternate, 0], [`\u001b[>5u${alternate}`, 0], [`${alternate}\u001b[>7u`, 7], [`\u001b[>5u${alternate}\u001b[>7u`, 7],
+        [`${alternate}\u001b[>5u\u001b[<u`, 0], [`${alternate}\u001b[>5u${main}`, 0], [`\u001b[>5u${alternate}${main}`, 5],
+      ] as const).map(async ([mode, flags]) => {
+        const { address } = await hc.call("terminal.run", { argv: [process.execPath, "-e", program, mode] });
+        let screen = "";
+        const watch = await hc.open("terminal.attach", { terminal: address, cols: 80, rows: 24, observe: true }, {
+          onData: (payload) => { screen += new TextDecoder("latin1").decode(payload); wake(); }, onClose: () => {},
+        });
+        await until("the program", () => screen.includes("ready"));
+        const tracker = new KeyModeTracker();
+        const fresh = await hc.open("terminal.attach", { terminal: address, cols: 80, rows: 24, observe: true }, {
+          onData: (payload) => { tracker.feed(new TextDecoder("latin1").decode(payload)); wake(); }, onClose: () => {},
+        });
+        await until("the first paint", () => tracker.painted);
+        expect({ mode, flags: tracker.asked?.kittyFlags }).toEqual({ mode, flags });
+        await fresh.channel.close();
+        // the person's typing, after which hc would hold a key sent by name for 3 s. The key goes so soon after it that
+        // a program that had not read it yet would get both in one read
+        await paneSendText(address, "x", socket);
+        await until("the typed letter", () => screen.includes("<78>"));
+        const pressed = Date.now();
+        await paneSendKeys(address, ["alt+up"], socket, undefined, undefined, true, undefined, true);
+        await until("the program's bytes", () => screen.includes(`<${Buffer.from(encodeChord("alt+up", tracker.asked!)!).toString("hex")}>`));
+        expect(Date.now() - pressed).toBeLessThan(2_000);
+        await watch.channel.close();
+        await hc.call("terminal.kill", { terminal: address });
+      }));
     } finally {
       await adapter.stop();
     }
@@ -527,5 +646,31 @@ describe.skipIf(!bin)("another machine of a real hc's core", () => {
       return read.text.includes("lab-42") ? read.text : null;
     });
     expect(text).toContain("lab-42");
+  }, TEST_MS);
+
+  it("reads this PC's own terminals as hc lists them, while that machine does not answer", async () => {
+    const own = new HcConnection(() => spawnHcConnect(bin!, envs[0]!));
+    try {
+      const { terminals, machines } = await own.call("terminal.list", {});
+      expect(machines.map((machine) => machine.name)).toEqual(["lab"]);
+      // the list named a machine: from here on the read asks this core alone
+      const read = ownTerminals(own);
+      await read();
+      const byAddress = (records: { address: string }[]) => records.toSorted((left, right) => left.address.localeCompare(right.address));
+      expect(byAddress((await read()).terminals)).toEqual(byAddress(terminals.filter((entry) => !entry.address.includes("/"))));
+      const labPids = pids[1]!;
+      for (const pid of labPids) process.kill(pid, "SIGSTOP");
+      try {
+        const listed = own.call("terminal.list", {}).then(() => "list");
+        const made = await own.call("terminal.run", { argv: ["bash"] });
+        const seen = read().then((answer) => answer.terminals.map((entry) => entry.address));
+        expect(await Promise.race([listed, seen])).toContain(made.address);
+        await listed;
+      } finally {
+        for (const pid of labPids) process.kill(pid, "SIGCONT");
+      }
+    } finally {
+      own.close();
+    }
   }, TEST_MS);
 });

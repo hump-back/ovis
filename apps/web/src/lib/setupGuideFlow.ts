@@ -65,14 +65,14 @@ export function agentRows(catalog: readonly AgentCatalogRow[] | null, ready: rea
 /**
  * Which way the guide's Connect your phone box leads with: the Ovis relay where it is offered here (a
  * server with the route, a direct page, not the hosted shell), this browser may control it (not a
- * watching device, not a Portal visitor: the server refuses both) and nothing blocks it (a serve-only
+ * watching device: the server refuses it) and nothing blocks it (a serve-only
  * install, an unreadable identity); else the other ways (phoneBoxMode). It waits for the relay's first
  * answer, so a page on the PC's loopback is not sent to Settings before the relay could lead.
  */
 export function phoneWay(relay: { unsupported: boolean; status: Pick<RelayStatus, "blocked"> | null }, shell: boolean, auth: HealthAuth | null): "wait" | "relay" | "other" {
   if (shell || relay.unsupported) return "other";
   if (auth === null) return "wait";
-  if (auth.role === "watch" || auth.via === "portal") return "other";
+  if (auth.role === "watch") return "other";
   if (relay.status === null) return "wait";
   return relay.status.blocked === null ? "relay" : "other";
 }
@@ -268,13 +268,9 @@ export function setupLeft(facts: SetupFacts): SetupLeft {
   return { done: parts.filter(Boolean).length, total: parts.length, at: !facts.workspace ? "agent" : !facts.phone || !facts.alerts ? "phone" : null };
 }
 
-/**
- * Whether Turn on alerts left this device without alerts: anything but a confirmed push, except in the desktop app,
- * where only a refused permission does (its own notifications need no push subscription).
- */
-export function alertsFailed(result: string, desktop: boolean): boolean {
-  if (result === "sent") return false;
-  return desktop ? result === "permission" : true;
+/** Whether Turn on alerts left this device without alerts: anything but a confirmed push. */
+export function alertsFailed(result: string): boolean {
+  return result !== "sent";
 }
 
 export type AlertsHere = "on" | "off" | "checking" | "unavailable";
@@ -282,19 +278,16 @@ export type AlertsHere = "on" | "off" | "checking" | "unavailable";
 export interface AlertsFacts {
   alertsOn: boolean;
   notifications: NotificationState;
-  /** the desktop app: its own notifications need no push */
-  desktop: boolean;
   pushSupported: boolean;
   pushOn: boolean;
   push: { checked: boolean; problem: PushHealth["problem"]; delivered: boolean | null };
   confirmed: boolean | null;
 }
 
-export function alertsHere({ alertsOn, notifications, desktop, pushSupported, pushOn, push, confirmed }: AlertsFacts): AlertsHere {
+export function alertsHere({ alertsOn, notifications, pushSupported, pushOn, push, confirmed }: AlertsFacts): AlertsHere {
   // no Notification API (plain http): nothing to turn on here, whatever the switch says
-  if (!desktop && notifications === "unsupported") return "unavailable";
+  if (notifications === "unsupported") return "unavailable";
   if (!alertsOn) return "off";
-  if (desktop) return notifications === "granted" ? "on" : "off";
   if (notifications !== "granted" || !pushSupported) return "off";
   if (!push.checked) return "checking";
   if (push.problem !== null) return "off";

@@ -1,0 +1,72 @@
+import { type PointerEvent, useLayoutEffect, useRef, useState } from "react";
+import type { Question } from "../protocol/v1.ts";
+import { t } from "./card-words.ts";
+import type { Sent } from "./outbox.ts";
+
+/** So long a new card takes no tap: nobody has read it, and the thumb may have meant what stood there before. */
+export const FRESH_MS = 600;
+
+/** All that is asked, as one text: the same question may be drawn anew with other words, and is then as new as another one. */
+export const askedIn = ({ id, text, about, options, given, screen }: Question): string => JSON.stringify([id, text, about, options, given, screen?.id]);
+
+/** What a question asks: in the words of its agent, but where those are Ovis's own. */
+export const wordsOf = ({ text, sends }: Question): string => sends ? t.sendsAll : text;
+
+/** When the press that is under way began, on the clock of the events: on a slow device its handler runs much later. A held Enter presses again and again, and none of those is one. */
+let pressed: number | undefined;
+/** A lost press had no `pointerdown`: give it the time it began (`lost-press.ts`). */
+export const beganAt = (time: number): void => { pressed = time; };
+const presses = ({ key }: KeyboardEvent): boolean => key === "Enter" || key === " ";
+document.addEventListener("pointerdown", ({ timeStamp }) => { pressed = timeStamp; }, true);
+document.addEventListener("keydown", (event) => { if (presses(event)) pressed = !event.repeat ? event.timeStamp : event.key === "Enter" ? -Infinity : pressed; }, true);
+// it is over once everybody has heard of its end, by when the next one may have begun
+for (const end of ["click", "keyup", "pointercancel"] as const) document.addEventListener(end, (event) => { if (event instanceof KeyboardEvent && !presses(event)) return; const over = pressed; setTimeout(() => { if (pressed === over) pressed = undefined; }); }, true);
+
+/**
+ * Whether the press that is under way is meant for `what`: that was on the screen, and stood there for a moment, before the
+ * finger or the key came down. `anew` lets that moment begin again, as after a press that came too early to a question: so a
+ * run of taps never gets through. `read` is told once somebody can have read it. Undefined is nothing, and not new where one begins with it.
+ */
+export function useMeant(what: unknown, read?: () => void): { isMeant: () => boolean; anew: () => void } {
+  const since = useRef(what === undefined ? -Infinity : Infinity), anew = (): void => { if (since.current < Infinity) since.current = performance.now(); };
+  useLayoutEffect(() => {
+    if (what === undefined && since.current === -Infinity) return;
+    since.current = Infinity;
+    // the second frame begins once the first is drawn: a slow device takes long for that, and a hidden page does it not at all
+    let timer: ReturnType<typeof setTimeout> | undefined, frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => { since.current = performance.now(); timer = setTimeout(() => read?.(), FRESH_MS); });
+    });
+    return () => { cancelAnimationFrame(frame); clearTimeout(timer); };
+  }, [what]);
+  return { anew, isMeant: () => (pressed ?? performance.now()) - since.current >= FRESH_MS };
+}
+
+/** The same for a question, whose `content` is shown as `fresh` until it can have been read. */
+export function useRead(content: string) {
+  const [stands, setStands] = useState({ content }), [read, setRead] = useState<typeof stands>();
+  // at once: words that come back are as new as others
+  if (stands.content !== content) setStands({ content });
+  const fresh = stands.content !== content || read !== stands, { isMeant } = useMeant(stands, () => setRead(stands));
+  /** The same words are new again, as where they came to stand under the finger. */
+  const anew = (): void => setStands({ content });
+  return {
+    fresh, anew,
+    begins: { onPointerDownCapture: (event: PointerEvent): void => { if (fresh) { event.preventDefault(); anew(); } } },
+    isMeant: (): boolean => { const is = isMeant(); if (!is) anew(); return is; },
+  };
+}
+
+/** What became of an answer, in words; null while there is nothing to say. */
+export function saidOf({ state, what, unsure, held }: Sent): string | null {
+  const answer = what.kind === "answer";
+  switch (state) {
+    case "sending": return t.sending;
+    case "waiting": return answer ? t.waitsForConnection : unsure ? t.messageUnsure : what.conversation === null ? t.messageWaitsBriefly : t.messageWaits;
+    case "expired": return answer ? t.answerExpired : unsure ? t.messageExpiredUnsure : held ? t.messageHeld : t.messageExpired;
+    case "gone": return t.answerGone;
+    case "refused": return t.answerRefused;
+    case "unclear": return answer ? t.answerUnclear : t.messageUnclear;
+    case "missing": return t.messageMissing;
+    case "delivered": return null;
+  }
+}

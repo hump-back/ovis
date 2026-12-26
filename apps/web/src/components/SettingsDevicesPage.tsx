@@ -1,11 +1,10 @@
 import { isRemoteRosterPc } from "../lib/relay/pcSession.ts";
 import { rowOnline, rowSessionUp, type PcRow } from "../lib/relay/pcRow.ts";
-import { CheckOpenAgain, AddBack, keepRemovedHere, useLinkPcs, useMachineRow, usePagePcs } from "./PagePcs.tsx";
+import { CheckOpenAgain, AddBack, useLinkPcs, useMachineRow, usePagePcDemand, usePagePcs } from "./PagePcs.tsx";
 import { pcRemovalReason, pcRouteText, pcWordText } from "./relayPcState.tsx";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Download, EyeOff, Pencil, Plug, Plus, RefreshCw, Trash2, Unplug } from "lucide-react";
+import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { EyeOff, Pencil, Plug, Plus, Trash2, Unplug } from "lucide-react";
 
-import type { AddPcPreset } from "../lib/actions.ts";
 import { useInstallPrompt } from "../lib/install.ts";
 import { changePc, inNativeApp } from "../lib/nativeApp.ts";
 import { demoBuild } from "../lib/demo.ts";
@@ -17,22 +16,21 @@ import { useT, type Translate } from "../lib/i18n.ts";
 import { ListReason } from "./ListReason.tsx";
 import { SettingsFold, SettingsGroup, SettingsQuery, SettingsRow, Toggle } from "./SettingsControls.tsx";
 import { PcLoadSetting } from "./MachineStats.tsx";
-import { pairedPc, type Machine, type MachineSettings } from "../../../../packages/protocol/machines.ts";
+import type { Machine, MachineSettings } from "../../../../packages/protocol/machines.ts";
 import { canHideMachine, isMachineShown, setHiddenMachines, useHiddenMachines, withMachineHidden } from "../lib/hiddenMachines.ts";
 import { fetchRemoteAccess, requestRelayOffer, machineRequest } from "../lib/api.ts";
 import { isLoopbackHost, labelDevice, phonePlan, tailnetHost, tailscalePlan } from "../lib/phone.ts";
-import type { HealthAuth, RemoteAccess } from "../../../../packages/protocol/protocol.ts";
+import type { HealthAuth, PairedDevice, RemoteAccess } from "../../../../packages/protocol/protocol.ts";
 import type { SecurityFacts } from "../lib/useAccess.ts";
 import { DevicesPanel } from "./DevicesPanel.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
-import { createDeviceListStore, RelayOrbitMap, useOrbitSelection } from "./RelayOrbitMap.tsx";
 import { SignOutRow } from "./SignOutRow.tsx";
 import { openOwnOffer, RelayDirectRow, statusText } from "./RelayPanel.tsx";
 import { RelayUsageGroup } from "./RelayUsage.tsx";
 import { AccountSection, type AccountState } from "./AccountSection.tsx";
 import { AccountHead, HostedAccountGroup } from "./AccountHead.tsx";
 import { useAccountRowHint } from "../lib/account/accountRowHint.ts";
-import { useAccountDevices } from "../lib/account/removeDevice.ts";
+import { useAccountDevices } from "../lib/account/accountLists.ts";
 import { shellAccountActions, useHostedAccount } from "../lib/account/hostedSignIn.ts";
 import { AccountPcRows, NameTail, NoAccountPcHint } from "./AccountPcs.tsx";
 import { nameTails, tailedName } from "../lib/pcNames.ts";
@@ -43,15 +41,17 @@ import { StatusDot } from "./StatusDot.tsx";
 import { pcWay, usePcWayWord } from "../lib/pcWay.ts";
 import { usePressMenu } from "../lib/usePressMenu.ts";
 import { AccountPcError, pcAccountStatus, type PcAccountStatus } from "../lib/account/join.ts";
-import { accountServiceHere } from "../lib/account/ownWindow.ts";
-import { sshAddListed } from "../lib/account/sshAdd.ts";
+import { pcServiceHere } from "../lib/account/ownWindow.ts";
+import { ownWindowOfAccount } from "../lib/account/addThisPc.ts";
 import { apiFetch } from "../lib/host.ts";
 import type { MyPc } from "../lib/account/myPcs.ts";
-import { closedBySignIn, ConnectPhoneDialog, relayOffered, relayPending } from "./ConnectPhoneDialog.tsx";
+import { closedBySignIn, ConnectPhoneDialog, relayOffered, relayPending, startsCodes } from "./ConnectPhoneDialog.tsx";
 import { ACCOUNT_QR_WATCH_EVENT, accountQrNoticeWaiting } from "../lib/accountQrWatch.ts";
 import { ADD_CONNECTION_EVENT, takeAddConnection, type AddConnectionTab } from "../lib/addConnectionRequest.ts";
 import { useMediaQuery } from "../lib/useMediaQuery.ts";
 import { otherPcServer } from "../lib/relay/otherPcs.ts";
+import type { RelayDevice } from "../lib/relay/device.ts";
+import { useSavedPairings } from "../lib/relay/useSavedPairings.ts";
 
 
 function deviceKind(label: string, t: ReturnType<typeof useT>): string | null {
@@ -67,18 +67,15 @@ export function changePcDescription(t: Translate, demo: boolean, host: string): 
   return demo ? t("This is the demo. Go back to the app's list of PCs to open yours.") : t("This app shows {address}. Go back to its list of PCs to open another.", { address: host });
 }
 
-export const DEVICES_SECTION = "devices";
-
 const noAction = (): void => {};
 
-export function DevicesPage({ auth, security, onSignOut, onRevokedAll, machines, pcSettings, pcSettingsError, onPcSettings, openAddPc, connectPc, onHome, onShowDevicesFromSearch, opensAll, withdrawn }: {
+export function DevicesPage({ auth, security, onSignOut, onRevokedAll, machines, pcSettings, connectPc, onHome, opensAll, withdrawn }: {
   /** closes Settings onto the main screen, after a sign-in in the sheet the setup checklist opened (closedBySignIn) */
   onHome: () => void;
-  onShowDevicesFromSearch: () => void;
   opensAll?: (() => boolean) | undefined;
   withdrawn?: (() => boolean) | undefined;
   auth: HealthAuth | null; security: SecurityFacts; onSignOut: (() => Promise<void>) | null; onRevokedAll: () => void;
-  machines: readonly Machine[]; pcSettings: MachineSettings | null; pcSettingsError: string | null; onPcSettings: (patch: Partial<MachineSettings>) => void; openAddPc: (preset?: AddPcPreset) => void; connectPc: (machine: Machine, update?: boolean) => void;
+  machines: readonly Machine[]; pcSettings: MachineSettings | null; connectPc: (machine: Machine) => void;
 }) {
   const { settings, update } = useSettings();
   const t = useT();
@@ -94,18 +91,18 @@ export function DevicesPage({ auth, security, onSignOut, onRevokedAll, machines,
   useEffect(() => { loadAccess(); }, [loadAccess]);
   const plan = phonePlan({ protocol: window.location.protocol, hostname: window.location.hostname, origin: window.location.origin, secure: window.isSecureContext, shell: inRelayShell() }, access ?? null);
   const pairUrl = plan.kind === "here" || plan.kind === "served" ? plan.url : isLoopbackHost(window.location.hostname) ? null : window.location.origin;
-  // the Tailscale tab's own address: this page's where it is open at one, else what Tailscale serves, never a proxy's
+  // the Address tab's Tailscale step: this page's where it is open at one, else what Tailscale serves, never a proxy's
   const tailscale = plan.kind === "here" && tailnetHost(window.location.hostname) ? plan : tailscalePlan(access ?? null);
   const wakeLockProblem = !window.isSecureContext ? t("Needs HTTPS or localhost.") : !("wakeLock" in navigator) ? t("This browser can't keep the screen on.") : null;
   const relay = useRelay();
-  const relayReadOnly = auth?.role === "watch" || auth?.via === "portal";
+  const relayReadOnly = auth?.role === "watch";
   const closesGate = security.state === "known" && security.summary.pairing_gate === "open" && !security.summary.token_configured;
   const [connecting, setConnecting] = useState(false);
   const [connectAsked, setConnectAsked] = useState<AddConnectionTab | null>(null);
   const [account, setAccount] = useState<AccountState>({ signedIn: false, account: null, pcs: null, provider: null, noPcs: false, reachable: true, loading: true });
   const [accountChecks, setAccountChecks] = useState(0);
   // AccountSection, drawn below, reads the account's state for the relay card and the PCs
-  // the setup checklist's Connect your phone: Add a connection, on the tab it asked for, as soon as this page is up
+  // the setup checklist's Connect your phone and the palette's Add PC: Add a connection, on the tab asked for, as soon as this page is up
   useEffect(() => {
     const open = (): void => {
       const tab = takeAddConnection();
@@ -125,11 +122,11 @@ export function DevicesPage({ auth, security, onSignOut, onRevokedAll, machines,
   const pairingHeld = useRef(false);
   const holdPairing = useCallback((held: boolean) => { pairingHeld.current = held; }, []);
   const closeConnectOnPair = useCallback(() => { if (!pairingHeld.current) setConnecting(false); }, []);
-  const accountService = accountServiceHere();
+  const accountService = pcServiceHere();
   const hosted = useHostedAccount();
   const hostedSignIn = hosted.signIn;
   const { refreshOwnId, accountCheck } = usePagePcs();
-  const accountList = useAccountDevices(!relayReadOnly || accountCheck !== null, undefined, accountCheck?.account);
+  const accountList = useAccountDevices(!relayReadOnly || accountCheck !== null, accountCheck?.account);
   const tellsQrNotice = accountService !== null && account.reachable && relayOffered(relay) && !relayReadOnly;
   useEffect(() => {
     if (!tellsQrNotice) return;
@@ -153,10 +150,7 @@ export function DevicesPage({ auth, security, onSignOut, onRevokedAll, machines,
     return () => { live = false; };
   }, [account.account, connecting]);
   const joinBySignIn = account.account !== null && pcAccount === account.account && relay.status?.phase === "online";
-  // where Add PC over SSH adds the PC to the account (MachineDialog asks the same), the relay tab lists the PCs to add
-  const addsOverSsh = sshAddListed({ pcAddFromAccount, auth, signedInAccount: account.signedIn ? account.account : null, pcAccount });
-  // the PCs in the account, which the relay tab's list says so of: one only listed or admitted is still offered Add
-  const accountPcs = useMemo(() => account.pcs?.filter((pc) => pc.listed && pc.joined === true).map((pc) => pc.server_id) ?? [], [account.pcs]);
+  const ownWindow = ownWindowOfAccount({ pcAddFromAccount, auth, signedInAccount: account.signedIn ? account.account : null, pcAccount });
   const openAccount = useCallback(() => {
     setConnecting(false);
     const group = document.querySelector<HTMLElement>('.settings-dialog [data-section="account"]');
@@ -166,9 +160,11 @@ export function DevicesPage({ auth, security, onSignOut, onRevokedAll, machines,
   const readAccountAgain = useCallback(() => setAccountChecks((count) => count + 1), []);
   const touchPhone = useMediaQuery("(pointer: coarse)");
   const selfRelay = touchPhone && relayOffered(relay) && relay.status?.phase === "online" && !relayReadOnly ? <UseRelayHere /> : null;
+  const [pairedDevices, setPairedDevices] = useState<readonly PairedDevice[]>([]);
+  const ownRow = pairedDevices.find((device) => device.current);
   const connectProps = {
     asked: connectAsked, plan, tailscale, platform: access?.platform, pairUrl,
-    relay, readOnly: relayReadOnly, closesGate, canPair: auth?.via !== "portal",
+    relay, readOnly: relayReadOnly, closesGate, canPair: auth?.via !== "relay" || startsCodes(ownRow, pcAccount),
     signedIn: account.signedIn, accountId: account.account, provider: account.provider, joinBySignIn,
     pcAddFromAccount, onAccountSetup: openAccount,
     account: accountService !== null && account.reachable ? { service: accountService, onOpen: openAccount, onSignedIn: (home: boolean) => {
@@ -177,18 +173,11 @@ export function DevicesPage({ auth, security, onSignOut, onRevokedAll, machines,
       if (closed !== "nothing") setConnecting(false);
       if (closed === "settings") onHome();
     }, ...(opensAll === undefined ? {} : { opensAll }) } : null,
-    onAddPc: (preset?: AddPcPreset) => { setConnecting(false); openAddPc(preset); }, machines, addsOverSsh, accountPcs,
+    machines, ownWindow,
     onConnectMachine: (machine: Machine) => { setConnecting(false); connectPc(machine); },
     onPairingHeld: holdPairing, onRevokedAll,
   };
   const watching = auth?.role === "watch";
-  const [pairedDevices] = useState(createDeviceListStore);
-  const [selectedOrbit, selectOrbit] = useOrbitSelection();
-  const devicesGroup = useRef<HTMLElement>(null);
-  const showDevices = useCallback(() => {
-    devicesGroup.current?.focus({ preventScroll: true });
-    devicesGroup.current?.scrollIntoView({ block: "start" });
-  }, []);
   const accountGroups = <>
     {/* a PC page the hosted app opened has no PC sign-in of its own: the hosted one, with its Sign out and Manage account */}
     {accountService === null && <HostedAccountGroup signIn={hostedSignIn} watching={watching} />}
@@ -201,7 +190,7 @@ export function DevicesPage({ auth, security, onSignOut, onRevokedAll, machines,
   const heldRow = firstRead && rowHint !== null ? rowHint : null;
 
   // the released app's Devices and PCs: the account, then one card of this PC, the PCs it reaches and the devices on
-  // it, with one Add a connection whose sheet holds every way (the relay, Tailscale, SSH)
+  // it, with one Add a connection whose sheet holds every way (the relay, an address)
   const addConnection = (): void => { setConnectAsked(null); setConnecting(true); setAccountChecks((count) => count + 1); };
   return (
     <>
@@ -217,23 +206,18 @@ export function DevicesPage({ auth, security, onSignOut, onRevokedAll, machines,
         </div>
       )}
 
-      {/* above the list, in a place it keeps from the page's first frame whatever is read: reading the devices moves nothing under it */}
-      <RelayOrbitMap machines={machines} devices={pairedDevices} accountDevices={accountList.devices?.rows} relayStatus={relay.status} watching={watching} guest={auth?.via === "portal"} openGate={auth?.via === "open"}
-        selectedTarget={selectedOrbit} onSelectTarget={selectOrbit} onShowList={searching ? onShowDevicesFromSearch : showDevices} />
-
-      <SettingsGroup section={DEVICES_SECTION} ref={devicesGroup}>
+      <SettingsGroup section="devices">
         <ListReason />
         <div className="settings-item my-devices">
-          <MyPcRows machines={machines} accountPcs={account.pcs} accountReachable={account.reachable} onAccountChanged={readAccountAgain} watching={watching}
-            selectedMachineId={selectedOrbit?.kind === "machine" ? selectedOrbit.id : null} selectedAccountId={selectedOrbit?.kind === "account" ? selectedOrbit.id : null}
-            selectedLinkId={selectedOrbit?.kind === "link" ? selectedOrbit.id : null} relayKey={relay.status?.phase ?? ""} onSetup={connectPc} selfAction={setDevicesCheck}>
-            <DevicesPanel accountList={relayReadOnly ? undefined : accountList} onDevicePaired={closeConnectOnPair} auth={auth} onRevokedAll={onRevokedAll} onDevices={pairedDevices.set} selectedDeviceId={selectedOrbit?.kind === "device" ? selectedOrbit.id : null} kindOf={(label) => deviceKind(label, t)} currentAction={selfRelay} more={devicesMore} checkSlot={devicesCheck} />
+          <MyPcRows machines={machines} accountPcs={account.pcs} onAccountChanged={readAccountAgain} watching={watching}
+            relayKey={relay.status?.phase ?? ""} selfAction={setDevicesCheck}>
+            <DevicesPanel accountList={relayReadOnly ? undefined : accountList} onDevicePaired={closeConnectOnPair} auth={auth} onRevokedAll={onRevokedAll} onDevices={setPairedDevices} kindOf={(label) => deviceKind(label, t)} currentAction={selfRelay} more={devicesMore} checkSlot={devicesCheck} />
           </MyPcRows>
           {account.noPcs && account.provider !== null && <NoAccountPcHint provider={account.provider} />}
         </div>
         {/* how anything else gets connected: one button, its sheet picks the way; a search finds it as a row by every way it holds */}
         {searching ? (
-          <SettingsRow label={t("Add a connection")} keywords={t("phone browser PC pair pairing code QR relay Tailscale Wi-Fi SSH Portal add PC remote PCs")}>
+          <SettingsRow label={t("Add a connection")} keywords={t("phone browser PC pair pairing code QR relay Tailscale Wi-Fi address add PC remote PCs")}>
             <button type="button" className="btn btn-primary" onClick={addConnection}><Plus aria-hidden="true" />{t("Add a connection")}</button>
           </SettingsRow>
         ) : (
@@ -246,7 +230,7 @@ export function DevicesPage({ auth, security, onSignOut, onRevokedAll, machines,
 
       <SettingsFold kind="more" keys={["pcLoad", "keepScreenOn"]}>
         <SidebarPcsGroup machines={machines} />
-        <RemotePcsMore machines={machines} pcSettings={pcSettings} pcSettingsError={pcSettingsError} onPcSettings={onPcSettings} />
+        <SettingsGroup section="remote-more"><PcLoadSetting machines={machines} /></SettingsGroup>
         {(nativeApp || relayPc !== null) && (
           <SettingsGroup title={t("This app")} section="this-app">
             {nativeApp && (
@@ -275,7 +259,7 @@ export function DevicesPage({ auth, security, onSignOut, onRevokedAll, machines,
           {(relayOffered(relay) || inRelayShell()) && <RelayDirectRow relay={relay} readOnly={relayReadOnly || inRelayShell()} />}
           {/* strict mode: one row with its switch; what it ends is said when it is turned on */}
           <div className="settings-item" ref={setDevicesMore} />
-          {onSignOut && <SignOutRow viaPortal={auth?.via === "portal"} oidc={auth?.portal?.method === "oidc"} onSignOut={onSignOut} label={t("Sign out of this PC")} />}
+          {onSignOut && <SignOutRow onSignOut={onSignOut} label={t("Sign out of this PC")} />}
           <RemoteActionLogRow />
         </SettingsGroup>
         <SettingsGroup title={t("This device")} section="phone-more">
@@ -381,22 +365,18 @@ function RelayControls({ relay, closesGate, onReset }: { relay: RelayState; clos
   );
 }
 
-export function MyPcRows({ machines, accountPcs, accountReachable, onAccountChanged, relayKey, watching, selectedMachineId = null, selectedAccountId = null, selectedLinkId = null, onSetup, selfAction, children }: { machines: readonly Machine[]; accountPcs: readonly MyPc[] | null; relayKey: string;
-  /** the account service answered: a list it could not give is no list to find a PC missing from */
-  accountReachable: boolean;
+export function MyPcRows({ machines, accountPcs, onAccountChanged, relayKey, watching, selfAction, children }: { machines: readonly Machine[]; accountPcs: readonly MyPc[] | null; relayKey: string;
   onAccountChanged: () => void;
   /** a watching device: the server refuses it a change, so only hiding is offered */
   watching: boolean;
-  selectedMachineId?: string | null;
-  selectedAccountId?: string | null;
-  selectedLinkId?: string | null;
-  onSetup: (machine: Machine, update: boolean) => void;
   /** takes the end of this PC's own row, on the line of its name: the place of an action on everything listed under it (DevicesPanel `checkSlot`) */
   selfAction?: (slot: HTMLDivElement | null) => void;
   children?: ReactNode }) {
   const t = useT();
-  const [removing, setRemoving] = useState<{ readonly machine: Machine; readonly name: string } | null>(null);
+  const [removing, setRemoving] = useState<{ readonly machine: Machine; readonly name: string; readonly saved?: RelayDevice } | null>(null);
+  const savedPairings = useSavedPairings();
   const page = usePagePcs();
+  usePagePcDemand(useContext(SettingsQuery).length === 0);
   const links = useLinkPcs(machines);
   const local = machines.find((machine) => machine.kind === "local");
   const { refreshOwnId, refreshAccount } = page;
@@ -413,7 +393,6 @@ export function MyPcRows({ machines, accountPcs, accountReachable, onAccountChan
     ...links.pcs.map((pc) => ({ key: `link:${pc.server_id}`, name: pc.name ?? "", serverId: pc.server_id })),
     ...fromAccount.map(({ pc }) => ({ key: pc.server_id, name: pc.name, serverId: pc.server_id })),
   ]);
-  const outside = (machine: Machine): boolean => machine.kind === "ssh" && accountReachable && accountPcs !== null && machine.server_id !== undefined && !accountPcs.some((pc) => pc.listed && pc.server_id === machine.server_id);
   // this PC's name atop one list: the devices on it (children), then the PCs it reaches and the account's not here yet
   return (
     <>
@@ -431,16 +410,21 @@ export function MyPcRows({ machines, accountPcs, accountReachable, onAccountChan
       {(others.length > 0 || links.pcs.length > 0 || fromAccount.length > 0) && <ul className="devices-list my-pcs">
         {others.map((machine) => {
           const tail = tails.get(`machine:${machine.id}`);
-          const selected = selectedMachineId === machine.id;
-          // A tree this browser opens is not a registration this PC can rename or remove.
-          return otherPcServer(machine.id) !== null
-            ? <MyPcRow key={machine.id} machine={machine} tail={tail} outside={false} selected={selected} items={[]} />
-            : <ManagedPcRow key={machine.id} machine={machine} machines={machines} tail={tail} outside={outside(machine)} watching={watching} selected={selected} onSetup={onSetup} onRemove={() => setRemoving({ machine, name: tailedName(machine.name, tail) })} />;
+          const otherServer = otherPcServer(machine.id);
+          // A browser-saved pairing can be removed from this browser; account-opened rows are managed via the account.
+          if (otherServer !== null) {
+            const saved = savedPairings.find((row) => row.server_id === otherServer);
+            const items: RowMenuItem[] = !watching && saved
+              ? [{ id: "remove", label: t("Remove PC…"), icon: Trash2, danger: true, run: () => setRemoving({ machine, name: tailedName(machine.name, tail), saved }) }]
+              : [];
+            return <MyPcRow key={machine.id} machine={machine} tail={tail} items={items} />;
+          }
+          return <ManagedPcRow key={machine.id} machine={machine} machines={machines} tail={tail} watching={watching} onRemove={() => setRemoving({ machine, name: tailedName(machine.name, tail) })} />;
         })}
         {links.pcs.map((pc) => {
           const key = `link:${pc.server_id}`;
           const row = links.rowOf(pc.server_id);
-          return <li key={key} className={`devices-row${row.word === "on" ? "" : " is-away"}${selectedAccountId === pc.server_id || selectedLinkId === pc.server_id ? " is-orbit-selected" : ""}`} data-pc-state={row.word} data-pc-link={pc.server_id}>
+          return <li key={key} className={`devices-row${row.word === "on" ? "" : " is-away"}`} data-pc-state={row.word} data-pc-link={pc.server_id}>
             <div className="devices-name">
               <span className="settings-label">{pc.name ?? t("Unnamed PC")}<NameTail tail={tails.get(key)} /><span className="devices-kind">PC</span></span>
               <span className="settings-description">{pcWordText(row.word, t)}</span>
@@ -450,12 +434,18 @@ export function MyPcRows({ machines, accountPcs, accountReachable, onAccountChan
             <AddBack run={row.word === "removed" ? links.addBack(pc.server_id) : undefined} />
           </li>;
         })}
-        <AccountPcRows rows={fromAccount} onChanged={onAccountChanged} tails={tails} selected={selectedAccountId} />
+        <AccountPcRows rows={fromAccount} onChanged={onAccountChanged} tails={tails} />
       </ul>}
-      {removing !== null && <ConfirmDialog title={t("Remove PC {name}?", { name: removing.name })} body={t(pairedPc(removing.machine) ? "Removes this PC here. To end its access too, revoke it under Settings → PCs & devices on that PC." : "Removes this registration. Remote sessions keep running.")} confirmLabel={t("Remove PC")}
+      {removing !== null && <ConfirmDialog title={t("Remove PC {name}?", { name: removing.name })} body={t("Removes this PC here. To end its access too, revoke it under Settings → PCs & devices on that PC.")} confirmLabel={t("Remove PC")}
         onConfirm={async () => {
-          await machineRequest(`/${encodeURIComponent(removing.machine.id)}`, "DELETE");
-          keepRemovedHere(page.desktop, removing.machine);
+          if (removing.saved !== undefined) {
+            const { indexedDeviceStore } = await import("../lib/relay/device.ts");
+            // Another window may have paired this PC again while the dialog was open.
+            const { server_id, device_id, public_spki } = removing.saved;
+            await indexedDeviceStore.removeRow(server_id, device_id, public_spki);
+          } else {
+            await machineRequest(`/${encodeURIComponent(removing.machine.id)}`, "DELETE");
+          }
           setRemoving(null);
         }} onClose={() => setRemoving(null)} />}
     </>
@@ -471,29 +461,27 @@ function RemovalReason({ row }: { row: Pick<PcRow, "removedBy"> }) {
 
 /**
  * A PC this one reaches (Settings → PCs & devices): its state dot, its name with the way it is reached beside it, its
- * terminal runtime once connected. `outside`: an SSH PC the signed-in account does not list, which a press on its tag
- * says how to bring in. Its `items` are in its menu: a right click or a held press on the row, or its menu button,
+ * terminal runtime once connected. Its `items` are in its menu: a right click or a held press on the row, or its menu button,
  * drawn only while the keyboard is on it (a screen reader reads it as any button). `rename`: its name is being edited.
  */
-export function MyPcRow({ machine, outside, items, rename = null, tail, selected = false }: { machine: Machine; outside: boolean; items: readonly RowMenuItem[]; rename?: ((name: string | null) => void) | null; tail?: string | undefined; selected?: boolean }) {
+export function MyPcRow({ machine, items, rename = null, tail }: { machine: Machine; items: readonly RowMenuItem[]; rename?: ((name: string | null) => void) | null; tail?: string | undefined }) {
   const t = useT();
   const wayWord = usePcWayWord();
   const way = pcWay(machine);
   const [menu, setMenu] = useState<{ anchor: HTMLElement; point: { x: number; y: number } | undefined } | null>(null);
   const pressMenu = usePressMenu((anchor, point) => setMenu({ anchor, point }));
   const menuButton = useRef<HTMLButtonElement>(null);
-  const [why, setWhy] = useState(false);
   const managed = items.length > 0 && rename === null;
   // the runtime only once the PC said which: an older one says nothing, and is not taken for herdr TUI
   const row = useMachineRow()(machine);
   const directory = usePagePcs().directoryRows;
   const dot = machineStatusDot(machine, row, directory);
-  // the row recedes unless it is On, the word its green dot is drawn from, as the map counts it and as this list's link rows recede
+  // the row recedes unless it is On, the word its green dot is drawn from, as this list's link rows recede
   const online = rowOnline(row);
   const runtime = rowSessionUp(machine, row) && machine.runtime !== undefined ? [machine.runtime === "herdr-core" ? "herdr-core" : "herdr TUI", machine.herdr?.version].filter(Boolean).join(" ") : null;
   return (
     <>
-    <li className={`devices-row [&>.status-dot]:self-center ${online ? "" : "is-away"} ${managed ? "has-press-menu" : ""} ${selected ? "is-orbit-selected" : ""}`} data-way={way ?? undefined} data-machine={machine.id}
+    <li className={`devices-row [&>.status-dot]:self-center ${online ? "" : "is-away"} ${managed ? "has-press-menu" : ""}`} data-way={way ?? undefined} data-machine={machine.id}
       {...(managed ? { ...pressMenu, title: t("Right-click or press and hold for its menu") } : {})}>
       {dot && <StatusDot state={dot} size="inline" />}
       <div className="devices-name">
@@ -505,13 +493,11 @@ export function MyPcRow({ machine, outside, items, rename = null, tail, selected
               if (event.key === "Escape") { event.stopPropagation(); rename(null); }
             }}
             onBlur={() => rename(null)} />
-          : <span className="settings-label">{machine.name}<NameTail tail={tail} /><span className="devices-kind">{way === null ? "PC" : wayWord(way)}</span>
-            {outside && <button type="button" className="devices-kind is-outside" aria-expanded={why} onClick={() => setWhy(!why)}>{t("Outside the account")}</button>}</span>}
+          : <span className="settings-label">{machine.name}<NameTail tail={tail} /><span className="devices-kind">{way === null ? "PC" : wayWord(way)}</span></span>}
         <span className="settings-description">{pcWordText(row.word, t)}</span>
         {row.route !== undefined && <span className="settings-description">{pcRouteText(row.route, row.routeWay ?? way, t)}</span>}
         <RemovalReason row={row} />
         {runtime !== null && <span className="settings-description">{runtime}</span>}
-        {why && <span className="settings-description devices-outside-why">{t("Sign in to this account in that PC's own Ovis, and it is reached through the relay instead.")}</span>}
       </div>
       <CheckOpenAgain retry={row.retryOpen} />
       <AddBack run={row.addBack} />
@@ -528,9 +514,9 @@ export function MyPcRow({ machine, outside, items, rename = null, tail, selected
 
 /**
  * One PC of Settings → PCs & devices with the actions the sidebar's Manage PC offers (manageActions): rename, connect
- * or disconnect, set up or update its bridge, hide it on this device, remove it. A watching device only hides.
+ * or disconnect, hide it on this device, remove it. A watching device only hides.
  */
-function ManagedPcRow({ machine, machines, tail, outside, watching, selected = false, onSetup, onRemove }: { machine: Machine; machines: readonly Machine[]; tail: string | undefined; outside: boolean; watching: boolean; selected?: boolean; onSetup: (machine: Machine, update: boolean) => void; onRemove: () => void }) {
+function ManagedPcRow({ machine, machines, tail, watching, onRemove }: { machine: Machine; machines: readonly Machine[]; tail: string | undefined; watching: boolean; onRemove: () => void }) {
   const t = useT();
   const hidden = useHiddenMachines();
   const [busy, setBusy] = useState(false);
@@ -549,8 +535,6 @@ function ManagedPcRow({ machine, machines, tail, outside, watching, selected = f
       switch (id) {
         case "rename": return { id, disabled, label: t("Rename…"), icon: Pencil, run: () => setRenaming(true) };
         case "toggle": return { id, disabled, label: t(machine.enabled ? "Disconnect" : "Connect"), icon: machine.enabled ? Unplug : Plug, run: () => void change({ enabled: !machine.enabled }) };
-        case "setup": return { id, disabled, label: t("Reconnect / setup"), icon: RefreshCw, run: () => onSetup(machine, false) };
-        case "update": return { id, disabled, label: t("Update bridge…"), icon: Download, run: () => onSetup(machine, true) };
         case "hide": return { id, disabled, label: t("Hide on this device"), icon: EyeOff, run: () => setHiddenMachines(withMachineHidden(machines, hidden, machine.id, true)) };
         case "remove": return { id, disabled, label: t("Remove PC…"), icon: Trash2, danger: true, divider: true, run: onRemove };
       }
@@ -561,7 +545,7 @@ function ManagedPcRow({ machine, machines, tail, outside, watching, selected = f
     if (typed !== "" && typed !== machine.name) void change({ name: typed });
   };
   return <>
-    <MyPcRow machine={machine} outside={outside} items={items} rename={renaming ? done : null} tail={tail} selected={selected} />
+    <MyPcRow machine={machine} items={items} rename={renaming ? done : null} tail={tail} />
     {error !== null && <li className="settings-hint devices-row-error" role="alert">{error}</li>}
   </>;
 }
@@ -585,35 +569,9 @@ function SidebarPcsGroup({ machines }: { machines: readonly Machine[] }) {
   );
 }
 
-const heldAddedPcs = (name: string): boolean => name.startsWith("machines.json.");
-
 function DamagedPcFiles({ pcSettings }: { pcSettings: MachineSettings | null }) {
   const t = useT();
-  return (
-    <>
-      {pcSettings?.set_aside?.some(heldAddedPcs) && <p className="settings-item settings-hint">
-        {t("Saved PC data was damaged and could not be read when the app started. It was set aside as {files}; add any missing PC again.", { files: pcSettings.set_aside.filter(heldAddedPcs).join(", ") })}
-      </p>}
-      {pcSettings?.set_aside?.some((name) => !heldAddedPcs(name)) && <p className="settings-item settings-hint">
-        {t("The permission to connect to the PCs saved in herdr was damaged and could not be read when the app started. It was set aside as {files}; choose Connect on those PCs again.", { files: pcSettings.set_aside.filter((name) => !heldAddedPcs(name)).join(", ") })}
-      </p>}
-    </>
-  );
-}
-
-function RemotePcsMore({ machines, pcSettings, pcSettingsError, onPcSettings }: { machines: readonly Machine[]; pcSettings: MachineSettings | null; pcSettingsError: string | null; onPcSettings: (patch: Partial<MachineSettings>) => void }) {
-  const t = useT();
-  return (
-    <SettingsGroup section="remote-more">
-      {/* the switch is the server's and waits for its answer; Add PC never does */}
-      {pcSettings && (
-        <SettingsRow label={t("Update PC bridges automatically")} description={t("When an app update needs a newer bridge, PCs that connect with their saved key are updated in the background. PCs that need a password ask first.")}>
-          <Toggle label={t("Update PC bridges automatically")} checked={pcSettings.auto_update_bridges} onChange={(auto_update_bridges) => onPcSettings({ auto_update_bridges })} />
-        </SettingsRow>
-      )}
-      {/* a refused change of the switch above, beside it: in a search too */}
-      {pcSettingsError && <p className="settings-item settings-hint" role="alert">{pcSettingsError}</p>}
-      <PcLoadSetting machines={machines} />
-    </SettingsGroup>
-  );
+  return pcSettings?.set_aside === undefined || pcSettings.set_aside.length === 0 ? null : <p className="settings-item settings-hint">
+    {t("Saved PC data was damaged and could not be read when the app started. It was set aside as {files}; add any missing PC again.", { files: pcSettings.set_aside.join(", ") })}
+  </p>;
 }

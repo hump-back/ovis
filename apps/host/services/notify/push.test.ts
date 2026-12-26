@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from "bun:test";
+import { withTempDir } from "../../../../packages/protocol/fs-test-helpers.ts";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
@@ -111,17 +112,14 @@ describe("push state", () => {
     expect(statSync(join(stateDir, "vapid.json")).mode & 0o777).toBe(0o600);
   });
 
-  it.skipIf(process.platform === "win32")("regression: takes others' write access away from the key pair before it is read", () => {
-    const dir = mkdtempSync(join(tmpdir(), "push-untrusted-"));
-    try {
-      chmodSync(dir, 0o777);
-      const key = createPushService({ loopbackHttp: true, stateDir: dir }).publicKey();
-      expect(statSync(dir).mode & 0o777).toBe(0o755);
-      chmodSync(join(dir, "vapid.json"), 0o666);
-      expect(createPushService({ loopbackHttp: true, stateDir: dir }).publicKey()).toBe(key);
-      expect(statSync(join(dir, "vapid.json")).mode & 0o777).toBe(0o644);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
+  it.skipIf(process.platform === "win32")("regression: takes others' write access away from the key pair before it is read", () => withTempDir("push-untrusted-", (dir) => {
+    chmodSync(dir, 0o777);
+    const key = createPushService({ loopbackHttp: true, stateDir: dir }).publicKey();
+    expect(statSync(dir).mode & 0o777).toBe(0o755);
+    chmodSync(join(dir, "vapid.json"), 0o666);
+    expect(createPushService({ loopbackHttp: true, stateDir: dir }).publicKey()).toBe(key);
+    expect(statSync(join(dir, "vapid.json")).mode & 0o777).toBe(0o644);
+  }));
 
   it("refuses a malformed key file instead of rotating the key under every device", () => {
     writeFileSync(join(stateDir, "vapid.json"), "{}\n");
@@ -271,7 +269,7 @@ describe("push delivery", () => {
 
   it("measures the first change after a restart against the seeded baseline", async () => {
     const push = subscribed();
-    await push.onStatus("w1:p9", "blocked");
+    await push.onStatus("w1:p9", "done");
     expect(fake.received).toHaveLength(0);
     push.seed([pane("w1:p1", "working", "claude")]);
     await push.onStatus("w1:p1", "done");
@@ -346,6 +344,73 @@ describe("push delivery", () => {
     expect(fake.received.map((received) => received.payload.title)).toEqual(["distark_config · ovis"]);
   });
 
+  it("says nothing of a plain shell that was exited, as a person does all day in their own terminal", async () => {
+    const push = subscribed();
+    push.seed([pane("w1:p1", "unknown", "zsh")]);
+    await push.onEnded("w1:p1");
+    // nor of one nothing was heard of yet
+    await push.onEnded("w1:p2");
+    await push.settled();
+    expect(fake.received).toHaveLength(0);
+  });
+
+  it("tells of the terminal an agent ran in, also after the agent quit or the pane moved, and not of a new shell under its ID", async () => {
+    const push = subscribed();
+    push.seed([{ ...pane("w1:p1", "unknown", "claude"), agent: "claude" }]);
+    push.seed([pane("w1:p1", "unknown", "zsh")]);
+    push.moved("w1:p1", "w2:p1", "unknown");
+    await push.onEnded("w1:p1");
+    expect(fake.received).toHaveLength(0);
+    await push.onEnded("w2:p1");
+    expect(fake.received.map((received) => received.payload.pane_id)).toEqual(["w2:p1"]);
+    push.seed([{ ...pane("w2:p1", "unknown", "zsh"), terminal_id: "term_new" }]);
+    await push.onEnded("w2:p1");
+    expect(fake.received).toHaveLength(1);
+  });
+
+  it("leaves to the new screens what they call a device for, and tells it all that they do not know of", async () => {
+    const push = subscribed(), wished: unknown[] = [], { endpoint } = fake.subscription;
+    push.besideNew({ has: (to) => to === endpoint, tells: (to, pc, name) => to === endpoint && `${pc} ${name}` === "local w1:p1", wish: (_, alerts) => { wished.push(alerts); }, drop: () => {} });
+    push.seed([{ ...pane("w1:p1", "working", "claude"), agent: "claude" }]);
+    await push.onStatus("w1:p1", "blocked");
+    await push.settled();
+    // it still has to be told, should it change over now
+    expect([fake.received.length, push.told(endpoint, "local", "w1:p1")]).toEqual([0, false]);
+    await push.onStatus("w1:p1", "working");
+    await push.onStatus("w1:p1", "done");
+    await push.onFailed("w1:p1");
+    await push.settled();
+    expect(fake.received).toHaveLength(0);
+    await push.onEnded("w1:p1");
+    await push.settled();
+    expect(fake.received.map(({ payload }) => payload.kind)).toEqual(["ended"]);
+    // in the form of their own, so that a press opens them
+    expect(fake.received[0]!.payload).toMatchObject({ mark: "ended", pane: "w1:p1", ws: "w1", text: fake.received[0]!.payload.body });
+    // a PC with an older Ovis, whose panes the new screens never see
+    push.seed([{ ...pane("w1:p1", "working", "claude"), agent: "claude" }], "old");
+    await push.onStatus("w1:p1", "blocked", "old");
+    await push.settled();
+    expect([fake.received.length, push.told(endpoint, "old", "w1:p1"), push.told("https://push.example/other", "old", "w1:p1")]).toEqual([2, true, false]);
+    // what somebody chooses here holds for those screens, and what they told of is told
+    push.subscribe(fake.subscription, { input: false, done: "off" });
+    expect(wished).toEqual([{ input: false, done: "off" }]);
+    push.subscribe(fake.subscription, { input: true, done: "off" });
+    await push.onStatus("w1:p1", "working");
+    await push.onStatus("w1:p1", "blocked");
+    push.tell(endpoint, "local", "w1:p1");
+    expect(push.told(endpoint, "local", "w1:p1")).toBe(true);
+  });
+
+  it("tells of the next agent's terminal under the ID of one that ended, whose status came before any roster", async () => {
+    const push = subscribed();
+    push.seed([{ ...pane("w1:p1", "unknown", "claude"), agent: "claude", terminal_id: "term_1" }]);
+    await push.onEnded("w1:p1");
+    await push.onStatus("w1:p1", "working");
+    push.seed([{ ...pane("w1:p1", "unknown", "zsh"), terminal_id: "term_2" }]);
+    await push.onEnded("w1:p1");
+    expect(fake.received.map((received) => received.payload.kind)).toEqual(["ended", "ended"]);
+  });
+
   it("tells the device a pane's terminal ended, under its last known title", async () => {
     const push = subscribed();
     push.seed([pane("w1:p1", "working", "vim notes.md")]);
@@ -388,15 +453,16 @@ describe("push delivery", () => {
     const push = subscribed({ serverId: () => "0123456789abcdef0123456789abcdef", onAlertDelivered: () => { delivered += 1; } }, app);
     const sent = spyOn(globalThis, "fetch");
     try {
-      // the relay takes a 2,790-character title without the fields, about 2,660 with them on this endpoint
-      for (const [length, named] of [[2600, true], [2740, false]] as const) {
+      // a title is cut, so a long workspace ID stands for whatever else may be long: the relay takes one of about
+      // 2,740 characters without the fields, 2,600 with them on this endpoint
+      for (const [length, named] of [[2540, true], [2680, false]] as const) {
         sent.mockClear();
         fake.received.length = 0;
-        push.seed([pane("w1:p1", "working", "x".repeat(length))]);
+        push.seed([{ ...pane("w1:p1", "working", "claude"), workspace_id: "x".repeat(length) }]);
         await push.onStatus("w1:p1", "working");
         await push.onStatus("w1:p1", "blocked");
         const payload = fake.received[0]!.payload;
-        expect(payload.title).toBe("x".repeat(length));
+        expect(payload.workspace_id).toBe("x".repeat(length));
         expect(payload.endpoint).toBe(named ? app.endpoint : undefined);
         expect(payload.server_id).toBe(named ? "0123456789abcdef0123456789abcdef" : undefined);
         const [[, init]] = sent.mock.calls as unknown as [[string, { body: Uint8Array }]];
@@ -508,9 +574,15 @@ describe("push delivery", () => {
   it("keeps refusing, and forgets on goodbye, an endpoint retired under the spelling it was handed over", async () => {
     const legacy = `${fake.subscription.endpoint}#legacy`;
     const raw = createHash("sha256").update(legacy).digest("base64url");
-    writeFileSync(join(stateDir, "push-retired.json"), JSON.stringify([{ hash: raw, at: 1, owner: "owner" }]));
+    const endpoint = "https://push.example/notice/123";
+    const hash = createHash("sha256").update(endpoint).digest("base64url");
+    writeFileSync(join(stateDir, "push-retired.json"), JSON.stringify([{ hash: raw, at: 1, owner: "owner" }, { hash, at: 1 }]));
     writeFileSync(join(stateDir, "push-delivery.json"), JSON.stringify([{ hash: raw, owner: "owner", keys: "k", success_at: null, failure_at: Date.now(), failure: "gone", at: Date.now() }]));
     const push = createPushService({ loopbackHttp: true, stateDir });
+    // Old records without an owner survive reload and compare the canonical resource (#2140).
+    expect(push.retired(endpoint)).toBe(true);
+    expect(push.retired("HTTPS://PUSH.EXAMPLE:443/notice/ignored/../123#fragment")).toBe(true);
+    expect(push.retired(`${endpoint}/other`)).toBe(false);
     const request = (method: string, path: string, body: unknown) => handlePushRequest(new Request(`http://localhost${path}`, {
       method, headers: { "content-type": "application/json" }, body: JSON.stringify(body),
     }), path, push, "watch");
@@ -781,15 +853,16 @@ describe("alert timing and each device's choice", () => {
     expect(await ask({ input: false, done: "off", permission: true })).toEqual([]);
   });
 
-  it("tells a turn that stopped on an error only to a device that asked, unless the pane moves on first", async () => {
-    const off = timed({ input: true, done: "always" });
+  it("tells a turn that stopped on an error unless the device turned that off, or the pane moves on first", async () => {
+    const off = timed({ input: true, done: "always", error: false });
     await off.push.onStatus("w1:p1", "working");
     await off.push.onStatus("w1:p1", "idle");
     await off.push.onFailed("w1:p1");
     await off.push.settled();
     expect(fake.received).toHaveLength(0);
 
-    const on = timed({ input: true, done: "off", error: true });
+    // a device that never chose hears of errors
+    const on = timed({ input: true, done: "off" });
     await on.push.onStatus("w1:p1", "working");
     await on.push.onStatus("w1:p1", "idle");
     await on.push.onFailed("w1:p1");
@@ -929,6 +1002,7 @@ it("persists device ownership and refuses revoked and legacy subscriptions after
   expect(JSON.parse(readFileSync(join(stateDir, "push-subscriptions.json"), "utf8"))[0].device_id).toBe("device-a");
   active.clear();
   const restarted = createPushService({ loopbackHttp: true, stateDir, canDeliver });
+  restarted.seed([pane("w1:p1", "working", "claude")]);
   await restarted.onEnded("w1:p1");
   expect(fake.received).toHaveLength(0);
   restarted.revokeDevice("device-a");
@@ -939,6 +1013,7 @@ it("persists device ownership and refuses revoked and legacy subscriptions after
   await migrated.onEnded("w1:p1");
   expect(fake.received).toHaveLength(0);
   migrated.subscribe(fake.subscription, undefined, null);
+  migrated.seed([pane("w1:p1", "working", "claude")]);
   await migrated.onEnded("w1:p1");
   expect(fake.received).toHaveLength(1);
 });
@@ -1065,6 +1140,7 @@ it("keeps a subscription made through the open LAN only while the LAN stays open
   });
   expect((await handlePushRequest(request, "/api/push/subscribe", push, undefined))?.status).toBe(204);
   expect(JSON.parse(readFileSync(join(stateDir, "push-subscriptions.json"), "utf8"))[0]).not.toHaveProperty("device_id");
+  push.seed([pane("w1:p1", "working", "claude"), pane("w1:p2", "working", "claude")]);
   await push.onEnded("w1:p1");
   expect(fake.received).toHaveLength(1);
   // pairing a device closes the open LAN: its earlier subscriber hears nothing more
@@ -1236,13 +1312,11 @@ describe("push delivery health (#1039)", () => {
     expect(await push.sendTest(fake.subscription.endpoint)).toEqual({ ok: false, status: 410, gone: true });
     rmSync(join(stateDir, "push-retired.json"));
     mkdirSync(join(stateDir, "push-retired.json"));
-    const quiet = spyOn(console, "error").mockImplementation(() => undefined);
-    try {
-      push.revokeDevice("device-a");
-      expect(push.retired(fake.subscription.endpoint)).toBe(false);
-      expect(push.status(fake.subscription, "device-a")).toBeNull();
-      expect(JSON.parse(readFileSync(join(stateDir, "push-delivery.json"), "utf8"))).toEqual([]);
-    } finally { quiet.mockRestore(); }
+    using _quiet = spyOn(console, "error").mockImplementation(() => undefined);
+    push.revokeDevice("device-a");
+    expect(push.retired(fake.subscription.endpoint)).toBe(false);
+    expect(push.status(fake.subscription, "device-a")).toBeNull();
+    expect(JSON.parse(readFileSync(join(stateDir, "push-delivery.json"), "utf8"))).toEqual([]);
   });
 
   it("foreign and unknown health are indistinguishable", async () => {
@@ -1378,38 +1452,34 @@ describe("push delivery health (#1039)", () => {
 
   it("forgets a retired subscription when the retired list cannot be written, and keeps the mark in memory", async () => {
     mkdirSync(join(stateDir, "push-retired.json"));
-    const quiet = spyOn(console, "error").mockImplementation(() => undefined);
-    try {
-      const push = createPushService({ loopbackHttp: true, stateDir });
-      push.subscribe(fake.subscription, undefined, null);
-      fake.answerWith(410);
-      expect(await push.sendTest(fake.subscription.endpoint)).toEqual({ ok: false, status: 410, gone: true });
-      expect(JSON.parse(readFileSync(join(stateDir, "push-subscriptions.json"), "utf8"))).toEqual([]);
-      expect(await push.sendTest(fake.subscription.endpoint)).toBeNull();
-      expect(push.retired(fake.subscription.endpoint)).toBe(true);
-      // the browser handing it over again is still told to subscribe anew
-      const response = await handlePushRequest(new Request("http://localhost/api/push/subscribe", {
-        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ subscription: fake.subscription }),
-      }), "/api/push/subscribe", push, null);
-      expect(response?.status).toBe(410);
-      expect(quiet.mock.calls.some(([line]) => String(line).includes("push-retired.json"))).toBe(true);
-    } finally { quiet.mockRestore(); }
+    using quiet = spyOn(console, "error").mockImplementation(() => undefined);
+    const push = createPushService({ loopbackHttp: true, stateDir });
+    push.subscribe(fake.subscription, undefined, null);
+    fake.answerWith(410);
+    expect(await push.sendTest(fake.subscription.endpoint)).toEqual({ ok: false, status: 410, gone: true });
+    expect(JSON.parse(readFileSync(join(stateDir, "push-subscriptions.json"), "utf8"))).toEqual([]);
+    expect(await push.sendTest(fake.subscription.endpoint)).toBeNull();
+    expect(push.retired(fake.subscription.endpoint)).toBe(true);
+    // the browser handing it over again is still told to subscribe anew
+    const response = await handlePushRequest(new Request("http://localhost/api/push/subscribe", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ subscription: fake.subscription }),
+    }), "/api/push/subscribe", push, null);
+    expect(response?.status).toBe(410);
+    expect(quiet.mock.calls.some(([line]) => String(line).includes("push-retired.json"))).toBe(true);
   });
 
   it("counts a push's outcome, a retirement included, when its record cannot be written", async () => {
     mkdirSync(join(stateDir, "push-delivery.json"));
-    const quiet = spyOn(console, "error").mockImplementation(() => undefined);
-    try {
-      const push = createPushService({ loopbackHttp: true, stateDir });
-      push.subscribe(fake.subscription, undefined, null);
-      expect(await push.sendTest(fake.subscription.endpoint)).toEqual({ ok: true });
-      expect(push.status(fake.subscription, null)?.last_success_at).not.toBeNull();
-      fake.answerWith(410);
-      expect(await push.sendTest(fake.subscription.endpoint)).toEqual({ ok: false, status: 410, gone: true });
-      expect(push.retired(fake.subscription.endpoint)).toBe(true);
-      expect(push.status(fake.subscription, null)).toMatchObject({ registered: false, last_failure: "gone" });
-      expect(quiet.mock.calls.some(([line]) => String(line).includes("push-delivery.json"))).toBe(true);
-    } finally { quiet.mockRestore(); }
+    using quiet = spyOn(console, "error").mockImplementation(() => undefined);
+    const push = createPushService({ loopbackHttp: true, stateDir });
+    push.subscribe(fake.subscription, undefined, null);
+    expect(await push.sendTest(fake.subscription.endpoint)).toEqual({ ok: true });
+    expect(push.status(fake.subscription, null)?.last_success_at).not.toBeNull();
+    fake.answerWith(410);
+    expect(await push.sendTest(fake.subscription.endpoint)).toEqual({ ok: false, status: 410, gone: true });
+    expect(push.retired(fake.subscription.endpoint)).toBe(true);
+    expect(push.status(fake.subscription, null)).toMatchObject({ registered: false, last_failure: "gone" });
+    expect(quiet.mock.calls.some(([line]) => String(line).includes("push-delivery.json"))).toBe(true);
   });
 });
 
@@ -1546,16 +1616,20 @@ describe("push resync after lost status events", () => {
     expect(fake.received.map((r) => r.payload.title)).toEqual(["new"]);
   });
 
-  it("takes a clean pane's snapshot status as its baseline and announces nothing", async () => {
+  // It announced nothing before: a person whose agent asked while events were lost was never told, and the agent waited
+  // for them until they looked. A finish says little by then, so it stays silent.
+  it("tells a question the snapshot shows, once, and takes a finish as the pane's baseline", async () => {
     const push = subscribed();
-    push.seed([pane("w1:p1", "working", "claude")]);
-    push.resync([pane("w1:p1", "blocked", "claude")], new Set());
+    push.seed([pane("w1:p1", "working", "claude"), pane("w1:p2", "working", "codex")]);
+    push.resync([pane("w1:p1", "blocked", "claude"), pane("w1:p2", "done", "codex")], new Set());
     await push.settled();
-    expect(fake.received).toHaveLength(0);
+    expect(fake.received.map((r) => r.payload)).toMatchObject([{ pane_id: "w1:p1", kind: "input" }]);
     await push.onStatus("w1:p1", "blocked");
-    expect(fake.received).toHaveLength(0);
+    push.resync([pane("w1:p1", "blocked", "claude"), pane("w1:p2", "done", "codex")], new Set());
+    await push.settled();
+    expect(fake.received).toHaveLength(1);
     await push.onStatus("w1:p1", "done");
-    expect(fake.received.map((r) => r.payload.body)).toHaveLength(1);
+    expect(fake.received.map((r) => r.payload.pane_id)).toEqual(["w1:p1", "w1:p1"]);
   });
 
   it("calls off an alert still waiting for a pane that is at rest by the snapshot", async () => {
@@ -1597,6 +1671,44 @@ describe("push resync after lost status events", () => {
     await push.onStatus("w1:p2", "working");
     await push.onStatus("w1:p2", "done");
     expect(fake.received.length).toBe(sent + 2);
+  });
+});
+
+describe("another conversation in the pane", () => {
+  const next = (status: AgentStatus) => ({ ...pane("w1:p1", status, "the new one"), cwd: "/work/shop" });
+
+  it.each([["waiting", 50], ["under way", 0]] as const)("names a finish that is %s by its place and window", async (_name, short) => {
+    const asked = Promise.withResolvers<void>();
+    const looked = Promise.withResolvers<void>();
+    const push = createPushService({ loopbackHttp: true, stateDir, timing: { short, long: short, longTurn: 0 },
+      lookupPane: async () => { asked.resolve(); await looked.promise; return { title: "the new one" }; } });
+    push.subscribe(fake.subscription);
+    push.seed([pane("w1:p1", "working", "the old one")], "local", undefined, undefined, { tabs: [{ tab_id: "t1", workspace_id: "w1", label: "tests", number: 7 }] });
+    await push.onStatus("w1:p1", "done");
+    if (short === 0) await asked.promise;
+    push.newConversation(next("idle"));
+    looked.resolve();
+    await push.settled();
+    expect(fake.received.map(({ payload }) => [payload.title, payload.body])).toEqual([["shop · tests", "work finished"]]);
+  });
+
+  it("calls off a question unless the pane asks now, and leaves a finish already under way", async () => {
+    for (const [now, sent] of [["idle", ["done"]], ["blocked", ["done", "input"]]] as const) {
+      fake.received.length = 0;
+      const asked = Promise.withResolvers<void>();
+      const looked = Promise.withResolvers<void>();
+      const push = createPushService({ loopbackHttp: true, stateDir, timing: { short: 0, long: 0, longTurn: 0 },
+        lookupPane: async () => { asked.resolve(); await looked.promise; return { title: "claude" }; } });
+      push.subscribe(fake.subscription);
+      push.seed([pane("w1:p1", "working", "claude")]);
+      await push.onStatus("w1:p1", "done");
+      await asked.promise;
+      await push.onStatus("w1:p1", "blocked");
+      push.newConversation(next(now));
+      looked.resolve();
+      await push.settled();
+      expect(fake.received.map(({ payload }) => payload.kind as string).sort()).toEqual([...sent]);
+    }
   });
 });
 
@@ -1757,12 +1869,14 @@ describe("answer buttons on a question's alert (#2916)", () => {
     "─".repeat(40), ...(shown.title === shown.question ? [] : [` ${shown.title}`]), ...(shown.body ?? "").split("\n").filter(Boolean).map((line) => `   ${line}`),
     ...between, ` ${shown.question}`, ...shown.options.map((option, index) => ` ${index === 0 ? "❯" : " "} ${index + 1}. ${option.label}`), "", " Esc to cancel",
   ].join("\n");
-  const alertFor = async (shown: InteractivePrompt | null, options: Partial<Parameters<typeof createPushService>[0]> = {}) => {
+  const alertFor = async (shown: InteractivePrompt | null, options: Partial<Parameters<typeof createPushService>[0]> = {}, device?: string, address = fake.subscription) => {
     fake.received.length = 0;
-    const push = subscribed({ lookupPrompt: async () => shown && onScreen(shown), ...options });
+    const push = subscribed({ lookupPrompt: async () => shown && onScreen(shown), ...options }, address);
+    if (device !== undefined) push.subscribe(address, undefined, device);
     push.seed([pane("w1:p1", "working", "omp")]);
     await push.onStatus("w1:p1", "blocked");
     expect(fake.received).toHaveLength(1);
+    push.unsubscribe(address.endpoint);
     const { prompt_id, actions } = fake.received[0]!.payload;
     return { prompt_id, actions };
   };
@@ -1773,12 +1887,27 @@ describe("answer buttons on a question's alert (#2916)", () => {
       .toEqual({ prompt_id: "prompt-1", actions: [{ option_index: 0, label: "Yes" }, { option_index: 1, label: "No" }] });
   });
 
-  it("says what the buttons answer: the prompt's title, question and the first lines it shows", async () => {
+  it("offers of three options the plain yes and no, only to a phone that answers by itself, and no button where one of them is not plain", async () => {
+    const three = (yes: string, no: string) => prompt({ title: "Bash command", question: "Do you want to proceed?", body: "echo one", options: [yes, "Yes, and don't ask again for this command", no].map((label) => ({ label, description: null })) });
+    const none = { prompt_id: undefined, actions: undefined }, plain = three("Yes", "No, and tell Claude what to do differently (esc)");
+    const phone = { answersAlone: (id: string) => id === "phone" }, app = relaySubscription();
+    expect(await alertFor(plain, phone, "phone", app)).toEqual({ prompt_id: "prompt-1", actions: [{ option_index: 0, label: "Yes" }, { option_index: 2, label: "No" }] });
+    expect(await alertFor(three("Yes, and allow all edits", "No"), phone, "phone", app)).toEqual(none);
+    expect(await alertFor(plain, phone, "another", app)).toEqual(none);
+    // and a browser that is signed in as that phone has not what answers
+    expect(await alertFor(plain, phone, "phone")).toEqual(none);
+    // what is allowed comes first, as some alerts have but one line
+    await alertFor(plain, phone, "phone", app);
+    expect(fake.received[0]!.payload.body).toBe("echo one\nBash command\nDo you want to proceed?");
+    expect(await alertFor(plain, { ...phone, canAnswer: () => false }, "phone", app)).toEqual(none);
+  });
+
+  it("says what the buttons answer: all that the prompt shows, then its title and question", async () => {
     fake.received.length = 0;
     const push = subscribed({ lookupPrompt: async () => onScreen(prompt({ title: "Bash command", question: "Do you want to proceed?", body: "rm -rf build\nDelete the build directory" })) });
     push.seed([pane("w1:p1", "working", "claude")]);
     await push.onStatus("w1:p1", "blocked");
-    expect(fake.received[0]!.payload.body).toBe("Bash command\nDo you want to proceed?\nrm -rf build\nDelete the build directory");
+    expect(fake.received[0]!.payload.body).toBe("rm -rf build\nDelete the build directory\nBash command\nDo you want to proceed?");
   });
 
   it("keeps every line of what is approved, a repeated one too", async () => {
@@ -1786,7 +1915,7 @@ describe("answer buttons on a question's alert (#2916)", () => {
     const push = subscribed({ lookupPrompt: async () => onScreen(prompt({ title: "Bash command", question: "Do you want to proceed?", body: "cd ..\ncd ..\nrm -rf project" })) });
     push.seed([pane("w1:p1", "working", "claude")]);
     await push.onStatus("w1:p1", "blocked");
-    expect(fake.received[0]!.payload.body).toBe("Bash command\nDo you want to proceed?\ncd ..\ncd ..\nrm -rf project");
+    expect(fake.received[0]!.payload.body).toBe("cd ..\ncd ..\nrm -rf project\nBash command\nDo you want to proceed?");
   });
 
   it("drops an alert whose pane moved on while its prompt was read, so it never replaces the newer one", async () => {
@@ -1827,6 +1956,62 @@ describe("answer buttons on a question's alert (#2916)", () => {
     slow.resolve();
     await push.settled();
     expect(fake.received.map((r) => r.payload.body)).toEqual(["work finished"]);
+  });
+
+  describe("another conversation that asks in the pane now", () => {
+    const former = prompt({ id: "former" });
+    const own = prompt({ id: "own", kind: "question", title: "Pick one", question: "Ship it?", options: [{ label: "Yes", description: null }, { label: "No", description: null }] });
+    const asks = { ...pane("w1:p1", "blocked", "the new one"), cwd: "/work/shop" };
+
+    /** The former one's question, its pane and prompt read as of before the switch until `finish`; every later read is of the new one. */
+    async function formerAsks(short: number) {
+      fake.received.length = 0;
+      const started = deferred();
+      const slow = deferred();
+      let switched = false;
+      const read = async <T>(before: T, after: T): Promise<T> => {
+        if (switched) return after;
+        started.resolve();
+        await slow.promise;
+        return before;
+      };
+      const push = createPushService({ loopbackHttp: true, stateDir, timing: { short, long: short, longTurn: 0 },
+        lookupPane: () => read({ title: "the old one" }, { title: "the new one" }), lookupPrompt: () => read(onScreen(former), onScreen(own)) });
+      push.subscribe(fake.subscription);
+      push.seed([pane("w1:p1", "working", "the old one")]);
+      await push.onStatus("w1:p1", "blocked");
+      return { push, started: started.promise, finish: slow.resolve, switch: () => { switched = true; push.newConversation(asks); } };
+    }
+    const ownAlert = [["the new one", "own", "Pick one\nShip it?", ["Yes", "No"]]];
+    const alerts = () => fake.received.map(({ payload }) => [payload.title, payload.prompt_id, payload.body, payload.actions?.map(({ label }) => label)]);
+
+    it.each(["before", "after"])("is alerted for once, with its own words and buttons, when the former one's were being read and arrive %s its own", async (order) => {
+      const h = await formerAsks(0);
+      await h.started;
+      h.switch();
+      if (order === "after") await fake.waitFor(({ payload }) => payload.prompt_id === "own", "the new one's question", 5_000);
+      h.finish();
+      await h.push.settled();
+      expect(alerts()).toEqual(ownAlert);
+    });
+
+    it("is alerted for once when the former one's alert was still waiting", async () => {
+      const h = await formerAsks(30);
+      h.switch();
+      await h.push.settled();
+      expect(alerts()).toEqual(ownAlert);
+    });
+
+    it("is not alerted for again when the question already went out, which may be its own", async () => {
+      fake.received.length = 0;
+      let sent = 0;
+      const push: PushService = subscribed({ lookupPrompt: async () => onScreen(own), onAlertDelivered: () => { if (++sent === 1) push.newConversation(asks); } });
+      push.seed([pane("w1:p1", "working", "claude")]);
+      await push.onStatus("w1:p1", "blocked");
+      push.newConversation(asks);
+      await push.settled();
+      expect(fake.received.map(({ payload }) => payload.prompt_id)).toEqual(["own"]);
+    });
   });
 
   it("offers buttons only for what the screen shows whole, verbatim, whichever reader read it", async () => {
@@ -1872,6 +2057,7 @@ describe("answer buttons on a question's alert (#2916)", () => {
       prompt({ multi_select: true }),
       prompt({ custom_option_index: 1 }),
       prompt({ kind: "plan" }),
+      prompt({ body: "echo one \u202e eno" }),
       // what it allows does not fit the alert whole: the part cut off could be the one that matters
       prompt({ body: `npm run build && ${"x".repeat(300)}; rm -rf production` }),
       prompt({ body: "one\ntwo\nthree\nfour\nrm -rf production" }),

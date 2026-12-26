@@ -107,6 +107,7 @@ function qualifiedId(model: unknown): string | null {
 const MODEL_REFUSALS: Record<PiBridgeModelError, string> = {
   invalid_request: "A pid and one model or effort are required.",
   wrong_process: "Another pi process answers on this socket.",
+  wrong_session: "pi shows another session now.",
   not_offered: "pi does not offer this model.",
   unknown_model: "pi does not know this model.",
   no_login: "pi has no login for this model's provider.",
@@ -277,11 +278,14 @@ export function createPiAskBridge(options: PiAskBridgeOptions): PiAskBridge {
     const model = isRecord(body) ? body["model"] : undefined;
     const effort = isRecord(body) ? body["effort"] : undefined;
     if (!isRecord(body) || typeof body["pid"] !== "number" || (typeof model === "string") === (typeof effort === "string")
-      || (model !== undefined && typeof model !== "string") || (effort !== undefined && typeof effort !== "string")) {
+      || (model !== undefined && typeof model !== "string") || (effort !== undefined && typeof effort !== "string")
+      || (body["sessionFile"] !== undefined && typeof body["sessionFile"] !== "string")) {
       return refuse(400, "invalid_request");
     }
     if (body["pid"] !== pid) return refuse(409, "wrong_process");
     const { state, offered } = await modelState(host);
+    // nothing is awaited from here to pi's own call, and what this pi offers says nothing of another session
+    if (body["sessionFile"] !== undefined && sessionFile() !== body["sessionFile"]) return refuse(409, "wrong_session");
     if (typeof model === "string") {
       if (!offered.has(model)) return refuse(200, "not_offered");
       const slash = model.indexOf("/");

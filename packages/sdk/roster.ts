@@ -1,20 +1,18 @@
 import { CompactAgentsError, expandMachine, type WireMachine } from "../protocol/compact-agents.ts";
-import { MACHINE_ACTIONS_QUERY, type MachineRoster } from "../protocol/machines.ts";
+import type { MachineRoster } from "../protocol/machines.ts";
 
 interface RosterOptions {
   compact?: boolean | undefined;
   verifySourceBoot?: string | undefined;
-  actions?: boolean;
   /** an event stream that takes `browser-panels` events (packages/protocol/socket-frames.ts) */
   browserPanels?: boolean;
   signal?: AbortSignal | undefined;
 }
 
-export function rosterPath(options: RosterOptions, events = false): string {
+export function rosterPath(options: RosterOptions = {}, events = false): string {
   const params = [];
   if (options.verifySourceBoot !== undefined) params.push(`verify_source_boot=${encodeURIComponent(options.verifySourceBoot)}`);
   if (options.compact) params.push("compact_agents=1");
-  if (options.actions) params.push(MACHINE_ACTIONS_QUERY);
   if (options.browserPanels) params.push("browser_panels=1");
   return `/api/machines${events ? "/events" : ""}${params.length ? "?" + params.join("&") : ""}`;
 }

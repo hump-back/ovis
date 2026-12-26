@@ -1,0 +1,12 @@
+{
+ "question": {
+  "text": "Add a fictional note for the report.",
+  "about": null,
+  "many": false,
+  "write": true,
+  "prose": true,
+  "options": []
+ },
+ "input": null,
+ "suggestion": null
+}

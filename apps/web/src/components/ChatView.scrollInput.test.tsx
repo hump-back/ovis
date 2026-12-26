@@ -60,7 +60,6 @@ const runFramesUntilMoved = async () => {
   return false;
 };
 
-const descriptors = new Map<string, PropertyDescriptor | undefined>();
 let page: Page;
 let scroller: Scroller;
 let fetchSpy: ReturnType<typeof spyOn<typeof globalThis, "fetch">>;
@@ -170,17 +169,14 @@ beforeEach(() => {
   Object.defineProperty(page.window, "requestAnimationFrame", { configurable: true, value: requestFrame });
   Object.defineProperty(page.window, "cancelAnimationFrame", { configurable: true, value: cancelFrame });
   const values = {
-    Node: page.window.Node, Element: page.window.Element, HTMLElement: page.window.HTMLElement, HTMLDivElement: page.window.HTMLDivElement,
-    DOMRect: page.window.DOMRect, CSS: page.window.CSS,
+    HTMLDivElement: page.window.HTMLDivElement,
+    CSS: page.window.CSS,
     requestAnimationFrame: requestFrame, cancelAnimationFrame: cancelFrame,
     WheelEvent: page.window.WheelEvent, KeyboardEvent: page.window.KeyboardEvent, PointerEvent: page.window.PointerEvent, TouchEvent: page.window.TouchEvent,
     ResizeObserver: TestResizeObserver, MutationObserver: page.window.MutationObserver,
     getSelection: page.window.getSelection.bind(page.window),
   };
-  for (const [key, value] of Object.entries(values)) {
-    descriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  }
+  page.setGlobals(values);
   fetchSpy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async () =>
     Response.json({ source: "scrollback", scrollback: "A transcript to read", messages: [], truncated: false }),
   { preconnect: globalThis.fetch.preconnect }));
@@ -198,11 +194,6 @@ afterEach(async () => {
     for (const restore of undo.splice(0)) restore();
     fetchSpy.mockRestore();
     translationSpy.mockRestore();
-    for (const [key, descriptor] of descriptors) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else Reflect.deleteProperty(globalThis, key);
-    }
-    descriptors.clear();
   }
 });
 
@@ -242,11 +233,7 @@ test.each(["wheel", "touch", "key", "scrollbar", "scrollbar track click", "layou
 );
 
 test("a far input-less scroll up leaves the end though the rows it reaches are measured shorter before the chat hears it", async () => {
-  scroller.scrollTop = scroller.scrollHeight;
-  await mountVirtualChat("far-up-measured");
-  await act(async () => { scroll(); });
-  await runFrames();
-  expect(scroller.scrollTop).toBe(1242);
+  await atVirtualEnd("far-up-measured", true);
 
   // The list handles the scroll event before the chat does: it mounts the rows at the new place and measures
   // them 68 px shorter than it guessed (as @legendapp/list 3.9 does), so the chat finds the transcript shorter.
@@ -472,89 +459,245 @@ test("a one-pixel browser trim does not stop following during selection", async 
   expect(jumps()).toHaveLength(0);
 });
 
-test("a pixel the view gave back without input, heard after the transcript grew below it, keeps following", async () => {
+async function atVirtualEnd(paneId: string, settle = false) {
   scroller.scrollTop = scroller.scrollHeight;
-  await mountVirtualChat("pixel-back-under-growth");
+  await mountVirtualChat(paneId);
   await act(async () => { scroll(); });
-  await runFrames();
+  if (settle) await runFrames();
   expect(scroller.scrollTop).toBe(1242);
+}
 
-  // The view grew a pixel at the end (the browser keeps it inside the range, one pixel up), and before
-  // the scroll event came a box the list never measures grew the transcript 52 px below it: the reader
-  // moved nothing, so the 53 px to the end are not theirs: the chat follows the end that grew.
+// While a 52px row arrives, a one-pixel browser clamp follows it. A real upward movement leaves the end.
+test.each([
+  ["pixel-back-under-growth", 1, 1242 + 52, 0],
+  ["small-up-under-growth", 30, 1212, 1],
+] as const)("%s moves up %i px without input while the transcript grows", async (paneId, up, expected, buttons) => {
+  await atVirtualEnd(paneId, true);
+  await act(async () => {
+    scroller.scrollTop -= up;
+    scroller.scrollHeight += 52;
+    scroll();
+  });
+  await runFrames();
+  expect(scroller.scrollTop).toBe(expected);
+  expect(jumps()).toHaveLength(buttons);
+});
+
+test.each([false, true])("a wheel's late pixel leaves the end even with growth below (scrollend before the next frame: %s)", async (ended) => {
+  await atVirtualEnd(ended ? "wheel-scrollend-first" : "held-wheel-under-growth", true);
+  await act(async () => { box().dispatchEvent(new page.window.WheelEvent("wheel", { deltaY: -120, bubbles: true }) as unknown as Event); });
+  const later = performance.now() + 1_000;
+  using _clock = spyOn(performance, "now").mockImplementation(() => later);
   await act(async () => {
     scroller.scrollTop -= 1;
     scroller.scrollHeight += 52;
-    scroll();
+    if (ended) scroll();
+    else box().dispatchEvent(new page.window.Event("scroll") as unknown as Event);
   });
+  await runFrames();
+  expect(scroller.scrollTop).toBe(1241);
+  expect(jumps()).toHaveLength(1);
+});
+
+/** Collects the timers that close an input's window, to end it by hand; the test's undo puts the real ones back. */
+const inputWindows = () => {
+  const realTimeout = globalThis.setTimeout;
+  const windows: (() => void)[] = [];
+  const timers = spyOn(globalThis, "setTimeout").mockImplementation(((callback: () => void, wait?: number, ...rest: unknown[]) => {
+    if (wait === 500) { windows.push(callback); return 0; }
+    return realTimeout(callback, wait, ...rest);
+  }) as unknown as typeof setTimeout);
+  undo.push(() => timers.mockRestore());
+  return windows;
+};
+const pressKey = (key: string) => box().dispatchEvent(new page.window.KeyboardEvent("keydown", { key, keyCode: key === "PageUp" ? 33 : 38, bubbles: true }) as unknown as Event);
+/** The reader's input for a move up; the browser has not said yet that it scrolled. */
+const upwardInputs = {
+  wheel: () => { box().dispatchEvent(new page.window.WheelEvent("wheel", { deltaY: -400, bubbles: true }) as unknown as Event); },
+  "finger still down": () => { fingers("touchstart", [200]); fingers("touchmove", [600]); },
+  "lifted finger": () => { fingers("touchstart", [200]); fingers("touchmove", [600]); fingers("touchend", []); },
+  PageUp: () => { pressKey("PageUp"); },
+  "scrollbar thumb": () => { pointer("pointerdown", 600); pointer("pointerup", 410); },
+  "scrollbar track": () => { pointer("pointerdown", 20); pointer("pointerup", 20); },
+} as const;
+const UPWARD = Object.keys(upwardInputs) as (keyof typeof upwardInputs)[];
+
+// A slow page: the scroll an input made is heard long after it, and the rows above were measured shorter meanwhile.
+test.each(UPWARD)("a scroll up by %s that the chat hears a second late keeps its place though the rows got shorter", async (input) => {
+  await atVirtualEnd(`late-shrink-${input}`, true);
+  await act(async () => { upwardInputs[input](); });
+  const later = performance.now() + 1_000;
+  using _clock = spyOn(performance, "now").mockImplementation(() => later);
+  await act(async () => { scroller.scrollTop -= 400; scroller.scrollHeight -= 201; scroll(); });
+  await runFrames();
+  expect(scroller.scrollTop).toBe(842);
+  expect(jumps()).toHaveLength(1);
+
+  // the reader stays there when a new row comes
+  await act(async () => { scroller.scrollHeight += 300; measure(400); });
+  await runFrames();
+  expect(scroller.scrollTop).toBe(842);
+});
+
+test.each(["wheel", "PageUp"] as const)("a scroll up by %s still counts after the view was kept inside a transcript that got shorter first", async (input) => {
+  await atVirtualEnd(`clamp-then-up-${input}`, true);
+  await act(async () => { upwardInputs[input](); });
+  const later = performance.now() + 1_000;
+  using _clock = spyOn(performance, "now").mockImplementation(() => later);
+  // the browser puts the view at the shorter transcript's end, and that scroll ends before the reader's is heard
+  await act(async () => { scroller.scrollHeight -= 201; scroller.scrollTop = 1041; scroll(); });
   await runFrames();
   expect(jumps()).toHaveLength(0);
-  expect(scroller.scrollTop).toBe(1242 + 52);
+  await act(async () => { scroll(); });
+  await act(async () => { scroller.scrollHeight -= 60; scroller.scrollTop -= 400; scroll(); });
+  await runFrames();
+  expect(scroller.scrollTop).toBe(641);
+  expect(jumps()).toHaveLength(1);
 });
 
-test("a reader's small input-less scroll up while the transcript grows below leaves the end", async () => {
-  scroller.scrollTop = scroller.scrollHeight;
-  await mountVirtualChat("small-up-under-growth");
-  await act(async () => { scroll(); });
-  await runFrames();
-  expect(scroller.scrollTop).toBe(1242);
-
-  // 30 px up, its input not delivered, while output grew 52 px below: more than a clamp's pixel from the end the
-  // chat last heard, so it is the reader's way up, 82 px from the new end
+test("Jump to latest ends the scroll up before it: rows measured shorter on the way down are followed", async () => {
+  await atVirtualEnd("jump-after-up", true);
   await act(async () => {
-    scroller.scrollTop -= 30;
-    scroller.scrollHeight += 52;
-    scroll();
+    upwardInputs.wheel();
+    scroller.scrollTop -= 400;
+    box().dispatchEvent(new page.window.Event("scroll") as unknown as Event); // the wheel's glide goes on
   });
   await runFrames();
-  expect(scroller.scrollTop).toBe(1212);
+  expect(jumps()).toHaveLength(1);
+  await act(async () => { page.one<HTMLButtonElement>('[aria-label="Jump to latest"]').click(); });
+  await runFrames();
+  expect(scroller.scrollTop).toBe(1242);
+  const later = performance.now() + 1_000;
+  using _clock = spyOn(performance, "now").mockImplementation(() => later);
+  await act(async () => { scroll(); });
+  await act(async () => { scroller.scrollHeight -= 201; scroller.scrollTop = 1022; scroll(); });
+  await runFrames();
+  expect(scroller.scrollTop).toBe(1041);
+  expect(jumps()).toHaveLength(0);
+});
+
+test("one line up by a key that the chat hears a second late leaves the end", async () => {
+  await atVirtualEnd("late-arrow", true);
+  await act(async () => { pressKey("ArrowUp"); });
+  const later = performance.now() + 1_000;
+  using _clock = spyOn(performance, "now").mockImplementation(() => later);
+  await act(async () => { scroller.scrollTop -= 40; scroll(); });
+  await runFrames();
+  expect(scroller.scrollTop).toBe(1202);
   expect(jumps()).toHaveLength(1);
 });
 
-test("an upward wheel still scrolling past its input window leaves the end though a pixel up comes with growth below", async () => {
-  scroller.scrollTop = scroller.scrollHeight;
-  await mountVirtualChat("held-wheel-under-growth");
-  await act(async () => { scroll(); });
-  await runFrames();
-  expect(scroller.scrollTop).toBe(1242);
-
-  await act(async () => { box().dispatchEvent(new page.window.WheelEvent("wheel", { deltaY: -120, bubbles: true }) as unknown as Event); });
-  // a slow renderer: the wheel's smooth scroll is still under way a second later, a pixel at a time (no scrollend yet)
-  const later = performance.now() + 1_000;
-  const clock = spyOn(performance, "now").mockImplementation(() => later);
-  try {
-    await act(async () => {
-      scroller.scrollTop -= 1;
-      scroller.scrollHeight += 52;
-      box().dispatchEvent(new page.window.Event("scroll") as unknown as Event);
-    });
+test.each(["nothing", ...UPWARD] as const)("a chat at its end follows it when the rows get shorter after %s, and no scroll of the reader's", async (input) => {
+  const windows = inputWindows();
+  await atVirtualEnd(`shrink-follows-${input}`, true);
+  if (input !== "nothing") {
+    await act(async () => { upwardInputs[input](); if (input === "finger still down") fingers("touchend", []); });
+    // the page has drawn since the input, and nothing scrolled
+    await act(async () => { for (const end of windows.splice(0)) end(); });
     await runFrames();
-  } finally { clock.mockRestore(); }
-  expect(scroller.scrollTop).toBe(1241);
-  expect(jumps()).toHaveLength(1);
+  }
+  const later = performance.now() + 1_000;
+  using _clock = spyOn(performance, "now").mockImplementation(() => later);
+  // layout left the view above the shorter transcript's end
+  await act(async () => { scroller.scrollHeight -= 201; scroller.scrollTop = 1022; scroll(); });
+  await runFrames();
+  expect(scroller.scrollTop).toBe(1041);
+  expect(jumps()).toHaveLength(0);
+  await act(async () => { scroller.scrollHeight += 300; measure(400); });
+  await runFrames();
+  if (input === "nothing" || input === "PageUp" || input.startsWith("scrollbar")) expect(scroller.scrollTop).toBe(1341);
+  expect(jumps()).toHaveLength(0);
 });
 
-test("an upward wheel whose scrollend comes before the list hands over its last scroll still leaves the end", async () => {
-  scroller.scrollTop = scroller.scrollHeight;
-  await mountVirtualChat("wheel-scrollend-first");
-  await act(async () => { scroll(); });
-  await runFrames();
-  expect(scroller.scrollTop).toBe(1242);
+// no scrollend: Safari before 26.2 has none, and a held thumb ends its scroll only at the release
+const scrolledTo = (top: number) => { scroller.scrollTop = top; box().dispatchEvent(new page.window.Event("scroll") as unknown as Event); };
+/** Ways back to the end with the scrollbar. The list hands a scroll on a frame late: `frame` lets it, `ms` after the press began. */
+const backToTheEnd = {
+  "its thumb dragged down": async (frame: (ms: number) => Promise<void>) => {
+    await act(async () => { pointer("pointerdown", 200); scrolledTo(1242); });
+    await frame(200);
+    await act(async () => { pointer("pointerup", 350); });
+  },
+  "its thumb dragged down and let go at once": async () => {
+    await act(async () => { pointer("pointerdown", 200); scrolledTo(1242); pointer("pointerup", 350); });
+  },
+  "a press on its track below the thumb": async () => {
+    await act(async () => { pointer("pointerdown", 380); pointer("pointerup", 380); });
+    await act(async () => { scrolledTo(1242); });
+  },
+  "its thumb dragged up and down again": async (frame: (ms: number) => Promise<void>) => {
+    await act(async () => { pointer("pointerdown", 200); scrolledTo(700); });
+    await frame(900);
+    await act(async () => { scrolledTo(600); });
+    await frame(1_000);
+    await act(async () => { scrolledTo(1242); });
+    await frame(1_100);
+    await act(async () => { pointer("pointerup", 350); });
+  },
+  "its thumb dragged up and down again and let go at once": async (frame: (ms: number) => Promise<void>) => {
+    await act(async () => { pointer("pointerdown", 200); scrolledTo(700); });
+    await frame(1_000);
+    await act(async () => { scrolledTo(1242); pointer("pointerup", 350); });
+  },
+  // the thumb met the track's end before the pointer was back where it began, as after a drag past the track's top
+  "its thumb dragged up and down again and let go above the press": async (frame: (ms: number) => Promise<void>) => {
+    await act(async () => { pointer("pointerdown", 380); scrolledTo(700); });
+    await frame(200);
+    await act(async () => { scrolledTo(1242); });
+    await frame(400);
+    await act(async () => { pointer("pointerup", 350); });
+  },
+  "its thumb dragged up and down again and let go at once above the press": async (frame: (ms: number) => Promise<void>) => {
+    await act(async () => { pointer("pointerdown", 380); scrolledTo(700); });
+    await frame(200);
+    await act(async () => { scrolledTo(1242); pointer("pointerup", 350); });
+  },
+  "its thumb dragged up and down again and let go before the page hears it": async (frame: (ms: number) => Promise<void>) => {
+    await act(async () => { pointer("pointerdown", 380); scrolledTo(700); });
+    await frame(200);
+    await act(async () => { pointer("pointerup", 385); scrolledTo(1242); });
+  },
+  "its thumb dragged up and down again and let go above the press before the page hears it": async (frame: (ms: number) => Promise<void>) => {
+    await act(async () => { pointer("pointerdown", 380); scrolledTo(700); });
+    await frame(200);
+    await act(async () => { pointer("pointerup", 350); scrolledTo(1242); });
+  },
+} as const;
 
-  await act(async () => { box().dispatchEvent(new page.window.WheelEvent("wheel", { deltaY: -120, bubbles: true }) as unknown as Event); });
-  // a slow renderer: the wheel's last pixel comes a second later with growth below, and its scrollend at once,
-  // before the list hands that scroll to the chat in its next frame
+test.each(Object.keys(backToTheEnd) as (keyof typeof backToTheEnd)[])("a chat taken back to its end by the scrollbar, %s, follows it when the rows get shorter right after", async (way) => {
+  const windows = inputWindows();
+  await atVirtualEnd(`back-to-end-${way}`, true);
+  await act(async () => { upwardInputs.wheel(); scrolledTo(842); });
+  await runFrames();
+  await act(async () => { for (const end of windows.splice(0)) end(); });
+  await runFrames();
+  expect(jumps()).toHaveLength(1);
+  const pressed = performance.now() + 1_000;
+  let now = pressed;
+  using _clock = spyOn(performance, "now").mockImplementation(() => now);
+  await backToTheEnd[way](async (ms) => { now = pressed + ms; await runFrames(); });
+  await runFrames();
+  expect(jumps()).toHaveLength(0);
+  now += 100;
+  // layout left the view above the shorter transcript's end
+  await act(async () => { scroller.scrollHeight -= 201; scrolledTo(1022); });
+  await runFrames();
+  expect(scroller.scrollTop).toBe(1041);
+  expect(jumps()).toHaveLength(0);
+});
+
+test("a thumb dragged up under output that Chat followed keeps the place it is heard at a second late", async () => {
+  await atVirtualEnd("thumb-up-under-output", true);
+  await act(async () => { pointer("pointerdown", 380); });
+  // a new row, and the list goes down to it under the thumb
+  await act(async () => { scroller.scrollHeight += 52; scrolledTo(1294); });
+  await runFrames();
+  await act(async () => { pointer("pointerup", 200); });
   const later = performance.now() + 1_000;
-  const clock = spyOn(performance, "now").mockImplementation(() => later);
-  try {
-    await act(async () => {
-      scroller.scrollTop -= 1;
-      scroller.scrollHeight += 52;
-      scroll();
-    });
-    await runFrames();
-  } finally { clock.mockRestore(); }
-  expect(scroller.scrollTop).toBe(1241);
+  using _clock = spyOn(performance, "now").mockImplementation(() => later);
+  await act(async () => { scroller.scrollHeight -= 201; scrolledTo(842); });
+  await runFrames();
+  expect(scroller.scrollTop).toBe(842);
   expect(jumps()).toHaveLength(1);
 });
 
@@ -577,11 +720,7 @@ test("a scroll up in the plain view after it followed new output to the end is m
 });
 
 test("a scroll up heard after the chat followed a grown row is measured from that row's end", async () => {
-  scroller.scrollTop = scroller.scrollHeight;
-  await mountVirtualChat("up-after-follow");
-  await act(async () => { scroll(); });
-  await runFrames();
-  expect(scroller.scrollTop).toBe(1242);
+  await atVirtualEnd("up-after-follow", true);
 
   // the newest row grows 65 px and the chat follows it to the new end before any scroll event says so
   await act(async () => { scroller.scrollHeight += 65; measure(185); });
@@ -641,10 +780,7 @@ test.each(["wheel", "input-less"] as const)(
 test.each(["touch", "wheel", "layout"] as const)(
   "a newest row growing under an upward %s that has not scrolled yet",
   async (input) => {
-    scroller.scrollTop = scroller.scrollHeight;
-    await mountVirtualChat(`grows-under-${input}`);
-    await act(async () => { scroll(); });
-    expect(scroller.scrollTop).toBe(1242);
+    await atVirtualEnd(`grows-under-${input}`);
 
     // The gesture is marked; the browser has not delivered the scroll it makes when the newest row grows.
     await act(async () => {
@@ -667,10 +803,7 @@ test.each(["touch", "wheel", "layout"] as const)(
 const touchBox = (type: string, y: number) => box().dispatchEvent(new page.window.TouchEvent(type, { bubbles: true, touches: [new page.window.Touch({ identifier: 0, target: box() as never, clientY: y })] }) as unknown as Event);
 
 test("a footer growing under an upward touch that has not scrolled yet leaves the view where it was", async () => {
-  scroller.scrollTop = scroller.scrollHeight;
-  await mountVirtualChat("footer-under-touch");
-  await act(async () => { scroll(); });
-  expect(scroller.scrollTop).toBe(1242);
+  await atVirtualEnd("footer-under-touch");
 
   const footer = page.one<HTMLDivElement>(".chat-virtual-footer");
   let footerHeight = 0;
@@ -686,10 +819,7 @@ test("a footer growing under an upward touch that has not scrolled yet leaves th
 });
 
 test("a stroke whose scroll comes late holds a growing newest row while the finger is down and its glide goes on", async () => {
-  scroller.scrollTop = scroller.scrollHeight;
-  await mountVirtualChat("late-stroke-scroll");
-  await act(async () => { scroll(); });
-  expect(scroller.scrollTop).toBe(1242);
+  await atVirtualEnd("late-stroke-scroll");
 
   await act(async () => { touchBox("touchstart", 200); touchBox("touchmove", 390); });
   // a slow renderer: the stroke's scroll has not come a second later
@@ -708,10 +838,7 @@ test("a stroke whose scroll comes late holds a growing newest row while the fing
 });
 
 test("a tap holds a growing newest row only while the finger is down, then follows to the end", async () => {
-  scroller.scrollTop = scroller.scrollHeight;
-  await mountVirtualChat("tap-while-growing");
-  await act(async () => { scroll(); });
-  expect(scroller.scrollTop).toBe(1242);
+  await atVirtualEnd("tap-while-growing");
 
   await act(async () => {
     touchBox("touchstart", 200);
@@ -732,10 +859,7 @@ const fingers = (type: string, ys: readonly number[]) => box().dispatchEvent(new
 test.each(["two fingers", "a cancelled touch"] as const)("%s hold a growing newest row until the stroke's last finger is up", async (input) => {
   // The list ends its scroll to the end in a frame after it starts it (platformScrollCompletion). A loaded
   // runner gets there after the row grew under the fingers; this test always does.
-  scroller.scrollTop = scroller.scrollHeight;
-  await mountVirtualChat(`fingers-${input}`);
-  await act(async () => { scroll(); });
-  expect(scroller.scrollTop).toBe(1242);
+  await atVirtualEnd(`fingers-${input}`);
   expect(frames.size).toBeGreaterThan(0);
 
   await act(async () => {
@@ -758,10 +882,7 @@ test.each(["two fingers", "a cancelled touch"] as const)("%s hold a growing newe
 });
 
 test("a list nudge down under a held finger, after the newest row grew, is left there until the finger is up", async () => {
-  scroller.scrollTop = scroller.scrollHeight;
-  await mountVirtualChat("nudge-under-finger");
-  await act(async () => { scroll(); });
-  expect(scroller.scrollTop).toBe(1242);
+  await atVirtualEnd("nudge-under-finger");
 
   await act(async () => { fingers("touchstart", [200]); scroller.scrollHeight += 300; measure(400); });
   expect(scroller.scrollTop).toBe(1242);
@@ -1018,10 +1139,7 @@ test("a touch ends a scroll to the end under way even after a row came below its
 });
 
 test("a drag that lands with a measurement under a held finger still counts as the reader's when the stroke lets go", async () => {
-  scroller.scrollTop = scroller.scrollHeight;
-  await mountVirtualChat("drag-with-measurement");
-  await act(async () => { scroll(); });
-  expect(scroller.scrollTop).toBe(1242);
+  await atVirtualEnd("drag-with-measurement");
   const realTimeout = globalThis.setTimeout;
   const settles: (() => void)[] = [];
   const timers = spyOn(globalThis, "setTimeout").mockImplementation(((callback: () => void, wait?: number, ...rest: unknown[]) => {
@@ -1084,10 +1202,7 @@ test("a list correction under a held finger, after the newest row grew, is left 
 });
 
 test("a stroke that scrolled nothing lets go after a while without a scroll, and follows the end that grew", async () => {
-  scroller.scrollTop = scroller.scrollHeight;
-  await mountVirtualChat("stroke-no-scroll");
-  await act(async () => { scroll(); });
-  expect(scroller.scrollTop).toBe(1242);
+  await atVirtualEnd("stroke-no-scroll");
 
   const realTimeout = globalThis.setTimeout;
   const settles: (() => void)[] = [];
@@ -1190,7 +1305,7 @@ test.each(["extend", "append"] as const)("a streaming delta can %s the live repl
     // Mount the actual chat row renderers without relying on virtual measurements in happy-dom.
     return <>{props.rows.map((row, index) => <Fragment key={row.key}>{props.renderRow(row, index)}</Fragment>)}</>;
   }
-  const loader = spyOn(timelineLoader, "useChatTimeline").mockReturnValue(observeTimeline);
+  using _loader = spyOn(timelineLoader, "useChatTimeline").mockReturnValue(observeTimeline);
   let deltaListener: ((frame: ConversationDeltaFrame) => void) | null = null;
   const onConversationDelta = (listener: typeof deltaListener) => { deltaListener = listener; };
   const paneId = `stable-live-row-${mode}`;
@@ -1206,30 +1321,26 @@ test.each(["extend", "append"] as const)("a streaming delta can %s the live repl
   const stream = (delta: string) => act(async () => {
     deltaListener?.({ type: "conversation-delta", pane_id: paneId, kind: "text", delta });
   });
-  try {
-    await page.render(<SettingsProvider><ChatView paneId={paneId} refreshKey={0} connected ended={false}
-      agent="codex" agentStatus="working" onConversationDelta={onConversationDelta} /></SettingsProvider>);
-    const beforeStream = timelineData;
-    expect(beforeStream).toHaveLength(mode === "extend" ? 4 : 3);
-    await stream("Live reply");
-    expect(page.container.textContent).toContain("Live reply");
-    const before = timelineData;
-    expect(before).toHaveLength(4);
-    await stream(" keeps growing");
-    expect(page.container.textContent).toContain("Live reply keeps growing");
-    expect(timelineData).toBe(before);
-    for (const [index, row] of beforeStream.entries()) expect(timelineData[index]).toBe(row);
-    if (mode === "append") {
-      const removedKey = before.at(-1)?.key;
-      await act(async () => { deltaListener?.({ type: "conversation-delta", pane_id: paneId, reset: true, resync: true }); });
-      expect(timelineData).toHaveLength(3);
-      await act(async () => { deltaListener?.({ type: "conversation-delta", pane_id: paneId, reset: true }); });
-      await stream("A new reply");
-      expect(timelineData).toHaveLength(4);
-      expect(timelineData.at(-1)?.key).not.toBe(removedKey);
-    }
-  } finally {
-    loader.mockRestore();
+  await page.render(<SettingsProvider><ChatView paneId={paneId} refreshKey={0} connected ended={false}
+    agent="codex" agentStatus="working" onConversationDelta={onConversationDelta} /></SettingsProvider>);
+  const beforeStream = timelineData;
+  expect(beforeStream).toHaveLength(mode === "extend" ? 4 : 3);
+  await stream("Live reply");
+  expect(page.container.textContent).toContain("Live reply");
+  const before = timelineData;
+  expect(before).toHaveLength(4);
+  await stream(" keeps growing");
+  expect(page.container.textContent).toContain("Live reply keeps growing");
+  expect(timelineData).toBe(before);
+  for (const [index, row] of beforeStream.entries()) expect(timelineData[index]).toBe(row);
+  if (mode === "append") {
+    const removedKey = before.at(-1)?.key;
+    await act(async () => { deltaListener?.({ type: "conversation-delta", pane_id: paneId, reset: true, resync: true }); });
+    expect(timelineData).toHaveLength(3);
+    await act(async () => { deltaListener?.({ type: "conversation-delta", pane_id: paneId, reset: true }); });
+    await stream("A new reply");
+    expect(timelineData).toHaveLength(4);
+    expect(timelineData.at(-1)?.key).not.toBe(removedKey);
   }
 });
 
@@ -1238,7 +1349,7 @@ function drawRows<Row extends ChatTimelineRow>(props: ChatTimelineProps<Row>) {
 }
 
 test("after a socket reconnect Chat waits for Codex's missing prefix and ignores a replaced reply", async () => {
-  const loader = spyOn(timelineLoader, "useChatTimeline").mockReturnValue(drawRows);
+  using _loader = spyOn(timelineLoader, "useChatTimeline").mockReturnValue(drawRows);
   const paneId = "reconnect-codex";
   let history = "first";
   let listener: ((frame: ConversationDeltaFrame) => void) | null = null;
@@ -1255,35 +1366,33 @@ test("after a socket reconnect Chat waits for Codex's missing prefix and ignores
     <ChatView paneId={paneId} refreshKey={refreshKey} connected={connected} ended={false}
       agent="codex" agentStatus="working" onConversationDelta={listen} />
   </SettingsProvider>);
-  try {
-    await render(true);
-    await stream("a", "Old reply");
-    await stream("b", "Current");
-    expect(page.container.textContent).toContain("Current");
-    await render(false);
-    await render(true);
-    await stream("b", " suffix");
-    expect(page.container.textContent).not.toContain("suffix");
-    await stream("a", "discarded");
-    expect(page.container.textContent).not.toContain("discarded");
-    turns.push({ role: "assistant", ts: "2", parts: [{ kind: "text", text: "Current missing suffix" }] });
-    await render(true, 1);
-    await stream("b", "!");
-    expect(page.container.textContent).toContain("Current missing suffix!");
-    expect(page.container.querySelectorAll(".chat-turn-agent")).toHaveLength(1);
+  await render(true);
+  await stream("a", "Old reply");
+  await stream("b", "Current");
+  expect(page.container.textContent).toContain("Current");
+  await render(false);
+  await render(true);
+  await stream("b", " suffix");
+  expect(page.container.textContent).not.toContain("suffix");
+  await stream("a", "discarded");
+  expect(page.container.textContent).not.toContain("discarded");
+  turns.push({ role: "assistant", ts: "2", parts: [{ kind: "text", text: "Current missing suffix" }] });
+  await render(true, 1);
+  await stream("b", "!");
+  expect(page.container.textContent).toContain("Current missing suffix!");
+  expect(page.container.querySelectorAll(".chat-turn-agent")).toHaveLength(1);
 
-    await render(false, 1);
-    history = "other";
-    turns.pop();
-    await render(true, 2);
-    await stream("a", "Other answer");
-    expect(page.container.textContent).toContain("Other answer");
-    expect(page.container.textContent).not.toContain("Current");
-  } finally { loader.mockRestore(); }
+  await render(false, 1);
+  history = "other";
+  turns.pop();
+  await render(true, 2);
+  await stream("a", "Other answer");
+  expect(page.container.textContent).toContain("Other answer");
+  expect(page.container.textContent).not.toContain("Current");
 });
 
 test("an answer is marked as arriving only when it lands after the chat was opened", async () => {
-  const loader = spyOn(timelineLoader, "useChatTimeline").mockReturnValue(drawRows);
+  using _loader = spyOn(timelineLoader, "useChatTimeline").mockReturnValue(drawRows);
   const paneId = "arriving-answer";
   const turns = [
     { role: "user", ts: "2026-01-01T00:00:00Z", parts: [{ kind: "text", text: "Earlier question" }] },
@@ -1297,110 +1406,76 @@ test("an answer is marked as arriving only when it lands after the chat was open
   const view = (refreshKey: number) => page.render(<SettingsProvider><ChatView paneId={paneId} refreshKey={refreshKey} connected ended={false}
     agent="codex" agentStatus="idle" onRead={(_pane, read) => { if (read?.turns === 4) landed.resolve(); }} /></SettingsProvider>);
   const marked = () => [...page.container.querySelectorAll(".chat-turn-agent")].map((node) => node.getAttribute("data-fresh"));
-  try {
-    await view(0);
-    expect(page.container.textContent).toContain("Earlier answer");
-    expect(marked()).toEqual([null]);
-    turns.push(
-      { role: "user", ts: "2026-01-01T00:00:02Z", parts: [{ kind: "text", text: "Another question" }] },
-      { role: "assistant", ts: "2026-01-01T00:00:03Z", parts: [{ kind: "text", phase: "final_answer", text: "New answer" }] },
-    );
-    await view(1);
-    await landed.promise;
-    await act(async () => {});
-    expect(page.container.textContent).toContain("New answer");
-    expect(marked().at(-1)).toBe("true");
-    expect(marked().slice(0, -1)).toEqual([null]);
-  } finally {
-    loader.mockRestore();
-  }
+  await view(0);
+  expect(page.container.textContent).toContain("Earlier answer");
+  expect(marked()).toEqual([null]);
+  turns.push(
+    { role: "user", ts: "2026-01-01T00:00:02Z", parts: [{ kind: "text", text: "Another question" }] },
+    { role: "assistant", ts: "2026-01-01T00:00:03Z", parts: [{ kind: "text", phase: "final_answer", text: "New answer" }] },
+  );
+  await view(1);
+  await landed.promise;
+  await act(async () => {});
+  expect(page.container.textContent).toContain("New answer");
+  expect(marked().at(-1)).toBe("true");
+  expect(marked().slice(0, -1)).toEqual([null]);
 });
+
+function streamView(paneId: string, agent: "codex" | "omp" | "pi", raf: (cb: FrameRequestCallback) => number = cb => { cb(0); return 1; }) {
+  Object.defineProperty(page.window, "requestAnimationFrame", { configurable: true, value: raf });
+  page.setGlobals({ requestAnimationFrame: raf });
+  let listener: ((frame: ConversationDeltaFrame) => void) | null = null;
+  const onConversationDelta = (next: typeof listener) => { listener = next; };
+  const secondTurn = Promise.withResolvers<void>();
+  let readTurns = 0;
+  const onRead = (_pane: string, info: { turns: number } | null) => {
+    if (info) readTurns = info.turns;
+    if (info?.turns === 2) secondTurn.resolve();
+  };
+  const render = (refreshKey: number, visible = true, agentStatus: "working" | "idle" = "working") =>
+    page.render(<SettingsProvider><ChatView paneId={paneId} visible={visible} refreshKey={refreshKey} connected ended={false}
+      agent={agent} agentStatus={agentStatus} onConversationDelta={onConversationDelta} onRead={onRead} /></SettingsProvider>);
+  const deliver = (update: Omit<ConversationDeltaFrame, "type" | "pane_id">) => act(async () => {
+    if (!listener) throw new Error("No live conversation subscription");
+    listener({ type: "conversation-delta", pane_id: paneId, ...update });
+  });
+  return { render, deliver, secondTurn: secondTurn.promise, turns: () => readTurns, listening: () => listener !== null };
+}
 
 test("hiding ChatView discards an active live-stream overlay so a missed final reset never leaves stale text below the final answer", async () => {
   await loadChatTimeline();
-  const prevWindowRaf = page.window.requestAnimationFrame;
-  const prevGlobalRaf = globalThis.requestAnimationFrame;
-  const runRaf = (cb: FrameRequestCallback) => window.setTimeout(() => cb(performance.now()), 0);
-  Object.defineProperty(page.window, "requestAnimationFrame", { configurable: true, value: runRaf });
-  Object.defineProperty(globalThis, "requestAnimationFrame", { configurable: true, writable: true, value: runRaf });
-  try {
-    let phase: "running" | "done" = "running";
-    let deltaListener: ((frame: ConversationDeltaFrame) => void) | null = null;
-    const onConversationDelta = (listener: typeof deltaListener) => { deltaListener = listener; };
+  const view = streamView("hide-overlay-pane", "codex", cb => window.setTimeout(() => cb(performance.now()), 0));
+  let phase: "running" | "done" = "running";
+  let doneFetches = 0;
+  const question = { role: "user", ts: "2026-01-01T00:00:00Z", parts: [{ kind: "text", text: "Check" }] };
+  fetchSpy.mockImplementation(Object.assign(async (input: RequestInfo | URL) => {
+    if (!requestUrl(input).includes("pane/conversation")) return Response.json({ commands: [], prompt: null, outcomes: [] });
+    if (phase === "done") doneFetches++;
+    const final = { role: "assistant", ts: "2026-01-01T00:00:01Z", end_ts: "2026-01-01T00:00:02Z", parts: [{ kind: "text", phase: "final_answer", text: "Done." }] };
+    return Response.json({ source: "codex-transcript", history_id: "h-hide", turns: phase === "done" ? [question, final] : [question] });
+  }, { preconnect: globalThis.fetch.preconnect }));
 
-    let doneFetches = 0;
-    fetchSpy.mockImplementation(Object.assign(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (!url.includes("pane/conversation")) return Response.json({ commands: [], prompt: null, outcomes: [] });
-      if (phase === "done") doneFetches += 1;
-      return Response.json(
-        phase === "running"
-          ? { source: "codex-transcript", history_id: "h-hide", turns: [{ role: "user", ts: "2026-01-01T00:00:00Z", parts: [{ kind: "text", text: "Check" }] }] }
-          : {
-            source: "codex-transcript",
-            history_id: "h-hide",
-            turns: [
-              { role: "user", ts: "2026-01-01T00:00:00Z", parts: [{ kind: "text", text: "Check" }] },
-              { role: "assistant", ts: "2026-01-01T00:00:01Z", end_ts: "2026-01-01T00:00:02Z", parts: [{ kind: "text", phase: "final_answer", text: "Done." }] },
-            ],
-          },
-      );
-    }, { preconnect: globalThis.fetch.preconnect }));
+  await view.render(0);
+  expect(view.listening()).toBe(true);
+  await view.deliver({ kind: "text", delta: "Checking" });
+  expect(page.container.textContent).toContain("Checking");
 
-    let readTurns = 0;
-    const finalRead = Promise.withResolvers<void>();
-    const onRead = (_pane: string, info: { turns: number } | null) => {
-      if (info) readTurns = info.turns;
-      if (info?.turns === 2) finalRead.resolve();
-    };
-    const renderView = async (visible: boolean, agentStatus: "working" | "idle", refreshKey = 0) => {
-      await page.render(createElement(SettingsProvider, null, createElement(ChatView, {
-        paneId: "hide-overlay-pane",
-        visible,
-        refreshKey,
-        connected: true,
-        ended: false,
-        agent: "codex",
-        agentStatus,
-        onConversationDelta,
-        onRead,
-      })));
-    };
-
-    await renderView(true, "working", 0);
-    expect(deltaListener).not.toBeNull();
-    await act(async () => {
-      deltaListener?.({ type: "conversation-delta", pane_id: "hide-overlay-pane", kind: "text", delta: "Checking" });
-    });
-    expect(page.container.textContent).toContain("Checking");
-
-    // Hide the tab while Codex finishes without delivering a final reset frame.
-    await renderView(false, "working", 0);
-    expect(deltaListener).toBeNull();
-    phase = "done";
-
-    // Return to the tab: final answer appears and stale "Checking" commentary is gone.
-    await renderView(true, "idle", 1);
-    await finalRead.promise;
-    await act(async () => {});
-    expect(doneFetches).toBeGreaterThanOrEqual(1);
-    expect(readTurns).toBe(2);
-    expect(page.container.textContent).toContain("Done.");
-    expect(page.container.textContent).not.toContain("Checking");
-  } finally {
-    Object.defineProperty(page.window, "requestAnimationFrame", { configurable: true, value: prevWindowRaf });
-    Object.defineProperty(globalThis, "requestAnimationFrame", { configurable: true, writable: true, value: prevGlobalRaf });
-  }
+  // Codex finishes while hidden, so there is no final reset frame.
+  await view.render(0, false);
+  expect(view.listening()).toBe(false);
+  phase = "done";
+  await view.render(1, true, "idle");
+  await view.secondTurn;
+  await act(async () => {});
+  expect(doneFetches).toBeGreaterThanOrEqual(1);
+  expect(view.turns()).toBe(2);
+  expect(page.container.textContent).toContain("Done.");
+  expect(page.container.textContent).not.toContain("Checking");
 });
 
 test("draws an OMP reply before its first transcript exists and hands that mounted row to the record", async () => {
   await loadChatTimeline();
-  const raf = (cb: FrameRequestCallback) => { cb(0); return 1; };
-  Object.defineProperty(page.window, "requestAnimationFrame", { configurable: true, value: raf });
-  Object.defineProperty(globalThis, "requestAnimationFrame", { configurable: true, writable: true, value: raf });
-  const paneId = "omp-first-reply";
-  let deliver: ((frame: ConversationDeltaFrame) => void) | null = null;
-  const listen = (cb: typeof deliver) => { deliver = cb; };
+  const view = streamView("omp-first-reply", "omp");
   let recorded = false;
   fetchSpy.mockImplementation(Object.assign(async (input: RequestInfo | URL) => {
     if (!String(input).includes("pane/conversation")) return Response.json({ commands: [], prompt: null, outcomes: [] });
@@ -1409,104 +1484,50 @@ test("draws an OMP reply before its first transcript exists and hands that mount
       { role: "assistant", ts: "2", parts: [{ kind: "text", phase: "final_answer", text: "Answer on disk" }] },
     ] } : { source: "scrollback", turns: [], unavailable: "not_found" });
   }, { preconnect: globalThis.fetch.preconnect }));
-  const render = (refreshKey: number) => page.render(createElement(SettingsProvider, null, createElement(ChatView, {
-    paneId, refreshKey, connected: true, ended: false, agent: "omp", agentStatus: "working", onConversationDelta: listen,
-  })));
-  await render(0);
-  const chunk = (delta: string) => act(async () => { deliver?.({ type: "conversation-delta", pane_id: paneId, kind: "text", item_id: "m1:t", delta }); });
+  await view.render(0);
+  const chunk = (delta: string) => view.deliver({ kind: "text", item_id: "m1:t", delta });
   await chunk("Ans");
   const answer = () => page.container.querySelector(".chat-turn-agent")?.closest("[data-chat-row]");
   expect(answer()?.textContent).toContain("Ans");
   const first = answer();
   await chunk("wer");
   expect(first?.textContent).toContain("Answer");
-  await act(async () => { deliver?.({ type: "conversation-delta", pane_id: paneId, reset: true, final: true }); });
+  await view.deliver({ reset: true, final: true });
   recorded = true;
-  await render(1);
+  await view.render(1);
   expect(answer() === first).toBe(true);
   expect(first?.textContent).toContain("Answer on disk");
   expect(page.container.querySelectorAll(".chat-turn-agent")).toHaveLength(1);
 });
 
 test("retires a settling pre-tool overlay even when the authoritative HTTP snapshot landed before final reset and follow-up returns 304", async () => {
-  const prevWindowRaf = page.window.requestAnimationFrame;
-  const prevGlobalRaf = globalThis.requestAnimationFrame;
-  const runRaf = (cb: FrameRequestCallback) => { cb(0); return 1; };
-  Object.defineProperty(page.window, "requestAnimationFrame", { configurable: true, value: runRaf });
-  Object.defineProperty(globalThis, "requestAnimationFrame", { configurable: true, writable: true, value: runRaf });
-  try {
-    let phase: "user" | "tool" = "user";
-    let deltaListener: ((frame: ConversationDeltaFrame) => void) | null = null;
-    const onConversationDelta = (listener: typeof deltaListener) => { deltaListener = listener; };
-    const toolRead = Promise.withResolvers<void>();
+  const view = streamView("pi-304-pane", "pi");
+  const question = { role: "user", ts: "2026-01-01T00:00:00Z", parts: [{ kind: "text", text: "Check" }] };
+  const tool = { role: "assistant", ts: "2026-01-01T00:00:01Z", parts: [
+    { kind: "text", text: "Checking now." },
+    { kind: "tool", name: "bash", summary: "git status", input: "git status", output: "" },
+  ] };
+  let withTool = false;
+  const rechecked = Promise.withResolvers<void>();
+  fetchSpy.mockImplementation(Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (!requestUrl(input).includes("pane/conversation")) return Response.json({ commands: [], prompt: null, outcomes: [] });
+    const etag = withTool ? '"v2"' : '"v1"';
+    if (withTool && new Headers(init?.headers).get("if-none-match") === etag) {
+      rechecked.resolve();
+      return new Response(null, { status: 304, headers: { etag } });
+    }
+    return Response.json({ source: "pi-transcript", history_id: "h-304", turns: withTool ? [question, tool] : [question] }, { headers: { etag } });
+  }, { preconnect: globalThis.fetch.preconnect }));
 
-    fetchSpy.mockImplementation(Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (!url.includes("pane/conversation")) return Response.json({ commands: [], prompt: null, outcomes: [] });
-      if (phase === "user") {
-        return new Response(JSON.stringify({
-          source: "pi-transcript",
-          history_id: "h-304",
-          turns: [{ role: "user", ts: "2026-01-01T00:00:00Z", parts: [{ kind: "text", text: "Check" }] }],
-        }), { status: 200, headers: { "content-type": "application/json", etag: "\"v1\"" } });
-      }
-      const inm = new Headers(init?.headers).get("if-none-match");
-      if (inm === "\"v2\"") return new Response(null, { status: 304, headers: { etag: "\"v2\"" } });
-      return new Response(JSON.stringify({
-        source: "pi-transcript",
-        history_id: "h-304",
-        turns: [
-          { role: "user", ts: "2026-01-01T00:00:00Z", parts: [{ kind: "text", text: "Check" }] },
-          {
-            role: "assistant",
-            ts: "2026-01-01T00:00:01Z",
-            parts: [
-              { kind: "text", text: "Checking now." },
-              { kind: "tool", name: "bash", summary: "git status", input: "git status", output: "" },
-            ],
-          },
-        ],
-      }), { status: 200, headers: { "content-type": "application/json", etag: "\"v2\"" } });
-    }, { preconnect: globalThis.fetch.preconnect }));
-
-    const onRead = (_pane: string, info: { turns: number } | null) => {
-      if (info?.turns === 2) toolRead.resolve();
-    };
-    const renderView = async (refreshKey: number) => {
-      await page.render(createElement(SettingsProvider, null, createElement(ChatView, {
-        paneId: "pi-304-pane",
-        visible: true,
-        refreshKey,
-        connected: true,
-        ended: false,
-        agent: "pi",
-        agentStatus: "working",
-        onConversationDelta,
-        onRead,
-      })));
-    };
-
-    await renderView(0);
-    await act(async () => {
-      deltaListener?.({ type: "conversation-delta", pane_id: "pi-304-pane", kind: "text", delta: "Checking now.", item_id: "m1:t" });
-    });
-
-    // HTTP snapshot lands with [text, tool] BEFORE the coalesced final reset arrives.
-    phase = "tool";
-    await renderView(1);
-    await toolRead.promise;
-    await act(async () => {});
-
-    // Now final reset arrives; even with 304 on re-fetch, "Checking now." must appear exactly once.
-    await act(async () => {
-      deltaListener?.({ type: "conversation-delta", pane_id: "pi-304-pane", reset: true, final: true });
-    });
-    const text = page.container.textContent ?? "";
-    expect(text.split("Checking now.").length - 1).toBe(1);
-  } finally {
-    Object.defineProperty(page.window, "requestAnimationFrame", { configurable: true, value: prevWindowRaf });
-    Object.defineProperty(globalThis, "requestAnimationFrame", { configurable: true, writable: true, value: prevGlobalRaf });
-  }
+  await view.render(0);
+  await view.deliver({ kind: "text", delta: "Checking now.", item_id: "m1:t" });
+  withTool = true;
+  await view.render(1);
+  await view.secondTurn;
+  await act(async () => {});
+  await view.deliver({ reset: true, final: true });
+  await act(async () => { await rechecked.promise; });
+  expect((page.container.textContent ?? "").split("Checking now.").length - 1).toBe(1);
 });
 
 test("a PageUp typed in a text field is no reader input: a shrink and the scroll after it still follow", async () => {
@@ -1566,10 +1587,12 @@ const drawn = (check: () => boolean) => new Promise<void>((resolve) => {
 });
 const olderButton = () => page.container.querySelector<HTMLButtonElement>(".chat-older");
 
-test("the last older page goes above the newest turns and the transcript then says it begins there", async () => {
-  drawAllRows();
-  const paneId = "older-last-page";
-  const asked = serveOlder(paneId, { cursor: null, turns: OLDEST_PAGE });
+async function mountHistory(paneId: string, cursor: string | null, virtual = false) {
+  if (virtual) {
+    await loadChatTimeline();
+    scroller.scrollTop = scroller.scrollHeight;
+  } else drawAllRows();
+  const asked = serveOlder(paneId, { cursor, turns: cursor === null ? OLDEST_PAGE : [] });
   const newest = Promise.withResolvers<void>(), all = Promise.withResolvers<void>();
   const onRead = (_pane: string, read: { turns: number } | null) => {
     if (read?.turns === 2) newest.resolve();
@@ -1577,7 +1600,12 @@ test("the last older page goes above the newest turns and the transcript then sa
   };
   await page.render(<SettingsProvider><ChatView paneId={paneId} refreshKey={0} connected ended={false} agent="codex" agentStatus="idle" onRead={onRead} /></SettingsProvider>);
   await newest.promise;
-  await act(async () => {});
+  await act(async () => { if (virtual) scroll(); });
+  return { asked, all };
+}
+
+test("the last older page goes above the newest turns and the transcript then says it begins there", async () => {
+  const { asked, all } = await mountHistory("older-last-page", null);
   expect(olderButton()?.textContent).toBe("Earlier messages");
   expect(page.container.textContent).not.toContain("beginning of conversation");
 
@@ -1594,14 +1622,7 @@ test("the last older page goes above the newest turns and the transcript then sa
 });
 
 test("an older page that leaves the cursor where it was offers a retry", async () => {
-  drawAllRows();
-  const paneId = "older-stuck-cursor";
-  const asked = serveOlder(paneId, { cursor: "c1", turns: [] });
-  const newest = Promise.withResolvers<void>();
-  const onRead = (_pane: string, read: { turns: number } | null) => { if (read?.turns === 2) newest.resolve(); };
-  await page.render(<SettingsProvider><ChatView paneId={paneId} refreshKey={0} connected ended={false} agent="codex" agentStatus="idle" onRead={onRead} /></SettingsProvider>);
-  await newest.promise;
-  await act(async () => {});
+  const { asked } = await mountHistory("older-stuck-cursor", "c1");
   await act(async () => { olderButton()?.click(); });
   await asked;
   await drawn(() => olderButton()?.textContent === "Couldn't load earlier messages — retry");
@@ -1611,18 +1632,7 @@ test("an older page that leaves the cursor where it was offers a retry", async (
 });
 
 test("reading up to near the start of the loaded turns asks for the page before them", async () => {
-  await loadChatTimeline();
-  const paneId = "older-near-top";
-  const asked = serveOlder(paneId, { cursor: null, turns: OLDEST_PAGE });
-  const newest = Promise.withResolvers<void>();
-  const onRead = (_pane: string, read: { turns: number } | null) => { if (read?.turns === 2) newest.resolve(); };
-  scroller.scrollTop = scroller.scrollHeight;
-  await page.render(createElement(SettingsProvider, null, createElement(ChatView, {
-    paneId, refreshKey: 0, connected: true, ended: false, agent: "codex", agentStatus: "idle", onRead,
-  })));
-  await newest.promise;
-  await act(async () => { scroll(); });
-
+  const { asked } = await mountHistory("older-near-top", null, true);
   await act(async () => {
     box().dispatchEvent(new page.window.WheelEvent("wheel", { deltaY: -1000, bubbles: true }) as unknown as Event);
     scroller.scrollTop = 120;

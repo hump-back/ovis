@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Bell, FolderPlus, Palette, Smartphone, X } from "lucide-react";
-import { browserStorage as storage, hideSetupRow, SETUP_ROW_KEY, setupRowState } from "../lib/firstHints.ts";
+import { browserStorage as storage, hideSetupRow } from "../lib/firstHints.ts";
 import { useT } from "../lib/i18n.ts";
 import { setupLeft, type SetupFacts } from "../lib/setupGuideFlow.ts";
 import { RowMenu, type RowMenuItem } from "./RowMenu.tsx";
@@ -14,19 +14,15 @@ export interface SetupActions {
 
 /**
  * The sidebar's setup reminder: a checklist of the guide's parts, each one left opening its own setting directly, the
- * done ones ticked and inert; never the whole guide again. Its X hides it for good.
+ * done ones ticked and inert; never the whole guide again. Its X hides it for good. The app draws it only while this
+ * browser shows it (useSetupRowShown).
  */
 export function SetupProgressRow({ facts, actions }: { facts: SetupFacts; actions: SetupActions }) {
   const t = useT();
-  const [hidden, setHidden] = useState(() => { const store = storage(); return store === null || setupRowState(store) !== "on"; });
+  const [hidden, setHidden] = useState(false);
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const close = useCallback(() => setOpen(false), []);
-  useEffect(() => {
-    const onStorage = (event: StorageEvent): void => { if (event.key === SETUP_ROW_KEY || event.key === null) { const store = storage(); setHidden(store === null || setupRowState(store) !== "on"); } };
-    window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
-  }, []);
   const left = setupLeft(facts);
   if (hidden || left.at === null) return null;
   const count = left.total - left.done;

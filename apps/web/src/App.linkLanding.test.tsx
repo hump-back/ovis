@@ -4,20 +4,20 @@ import { act } from "react";
 import type { SessionSnapshot } from "../../../packages/protocol/protocol.ts";
 import { indexedAccountStore } from "../../../packages/account/store.ts";
 import { SettingsDialog } from "./components/lazySurfaces.ts";
+import { installAppGlobals } from "./lib/appWindow.fixture.ts";
 import { DeviceNoticeWire, NOTICE_SNAPSHOT } from "./lib/deviceNoticeWire.fixture.ts";
-import { GhosttyTerminal } from "./lib/ghostty/terminal.ts";
+import { GhosttyTerminal } from "../../../packages/terminal/ghostty/terminal.ts";
 import * as targets from "./lib/notificationTarget.ts";
 import { holdIntervals, openPage, type Page } from "./lib/page.fixture.ts";
 import { SettingsProvider } from "./lib/settings.ts";
 import { storeSelection } from "./lib/useSplitView.ts";
 
-// The page hears of a link from the desktop app's bridge and of a tapped alert from the service worker, both read
-// when lib/notificationTarget.ts loads. Neither exists in a test, so the app listens to these two instead.
+// The page hears of a tapped alert from the service worker, read when lib/notificationTarget.ts loads. None exists in
+// a test, so the app listens to this one instead.
 const worker = new EventTarget();
-let openLink: (query: string) => void = () => {};
 await mock.module("./lib/notificationTarget.ts", () => ({
   ...targets,
-  onNotificationTarget: targets.notificationTargets(worker, { onOpen: (listener) => { openLink = listener; } }),
+  onNotificationTarget: targets.notificationTargets(worker),
 }));
 const { App } = await import("./App.tsx");
 
@@ -56,43 +56,21 @@ interface Desk {
 }
 
 async function withSettingsOpen(check: (desk: Desk) => Promise<void>): Promise<void> {
-  const originals = new Map<string, PropertyDescriptor | undefined>();
-  const install = (key: string, value: unknown): void => {
-    originals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  };
   const { window } = page;
   const { body } = document;
   const matchMedia = () => Object.assign(new EventTarget(), { matches: false });
   Object.defineProperty(window, "matchMedia", { configurable: true, value: matchMedia });
   window.happyDOM.setViewport({ width: 1440, height: 900 });
-  Object.defineProperty(window.document, "hasFocus", { configurable: true, value: () => true });
-  Object.defineProperty(window.navigator, "platform", { configurable: true, value: "Linux" });
-  install("localStorage", window.localStorage);
-  install("sessionStorage", window.sessionStorage);
-  install("location", window.location);
-  install("history", window.history);
   // Settings steps back off its history entry as it closes, and its history module hears that step on the window it
   // loaded with, not this one (lib/useAddressBar.hook.test.ts): landed here, the step would be read as the user's Back.
   // It stays on its way, and scripts/deep-link-demo-regression.ts lands it in a real browser.
   Object.defineProperty(window.history, "go", { configurable: true, value: () => {} });
-  install("matchMedia", matchMedia);
-  install("HTMLElement", window.HTMLElement);
-  install("HTMLInputElement", window.HTMLInputElement);
-  install("HTMLTextAreaElement", window.HTMLTextAreaElement);
-  install("Element", window.Element);
-  install("Node", window.Node);
-  install("requestAnimationFrame", window.requestAnimationFrame.bind(window));
-  install("cancelAnimationFrame", window.cancelAnimationFrame.bind(window));
-  install("MutationObserver", class { observe() {} disconnect() {} });
-  install("ResizeObserver", class { observe() {} disconnect() {} });
-  install("WebSocket", DeviceNoticeWire);
-  install("EventSource", class extends EventTarget { close() {} });
-  install("__HERDR_TEST_HOOKS__", false);
-  install("__APP_VERSION__", "0.5.17");
-  const terminal = spyOn(GhosttyTerminal.prototype, "open").mockImplementation(() => {});
-  const account = spyOn(indexedAccountStore, "get").mockResolvedValue(undefined);
-  const fetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: RequestInfo | URL) => {
+  page.setGlobals({ matchMedia, HTMLInputElement: window.HTMLInputElement, HTMLTextAreaElement: window.HTMLTextAreaElement });
+  installAppGlobals(page, DeviceNoticeWire);
+  page.setGlobals({ __APP_VERSION__: "0.5.17" });
+  using _terminal = spyOn(GhosttyTerminal.prototype, "open").mockImplementation(() => {});
+  using _account = spyOn(indexedAccountStore, "get").mockResolvedValue(undefined);
+  using _fetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: RequestInfo | URL) => {
     const { pathname } = new URL(String(input), window.location.href);
     if (pathname === "/api/health") return Response.json({ auth: { required: false, authenticated: true, role: "drive" }, herdr: { version: "0.9.5", protocol: 22 } });
     if (pathname === "/api/machines") return Response.json({ machines: [
@@ -121,18 +99,10 @@ async function withSettingsOpen(check: (desk: Desk) => Promise<void>): Promise<v
     await check(desk);
   } finally {
     await page.render(null);
-    terminal.mockRestore();
-    account.mockRestore();
-    fetch.mockRestore();
-    for (const [key, previous] of originals) {
-      if (previous) Object.defineProperty(globalThis, key, previous);
-      else Reflect.deleteProperty(globalThis, key);
-    }
   }
 }
 
 it.each([
-  ["a desktop link", () => openLink("?ws=w2-beta&pane=p2&view=terminal"), "Tabs of Beta"],
   ["a tapped alert", () => tapAlert("p2", "w2"), "Tabs of Beta"],
   ["a tapped alert of the pane already selected", () => tapAlert("p1", "w1"), "Tabs of Alpha"],
 ] as const)("closes Settings to show the pane of %s (#3971)", async (_landing, land, shown) => {
@@ -150,13 +120,13 @@ it.each([
   ["closes once the typed field is emptied again", null, "Terminal font", ["Fira Code", ""], null, []],
   ["closes once the typed field went with its page", null, "Terminal font", ["Fira Code"], SHORTCUTS, []],
   ["closes over a search typed into it: a search is no text to lose", null, "Search settings", ["palette"], null, []],
-] as const)("when a link lands, Settings %s (#3971)", async (_case, first, label, typed, then, dialogs) => {
+] as const)("when a tapped alert lands, Settings %s (#3971)", async (_case, first, label, typed, then, dialogs) => {
   await withSettingsOpen(async (desk) => {
     if (first !== null) await desk.press(first);
     for (const text of typed) await page.type(desk.field(label), text);
     if (then !== null) await desk.press(then);
 
-    await act(async () => { openLink("?ws=w2-beta&pane=p2&view=terminal"); });
+    await act(async () => { tapAlert("p2", "w2"); });
 
     expect([desk.dialogs(), desk.tabsOf()]).toEqual([[...dialogs], ["Tabs of Beta"]]);
   });

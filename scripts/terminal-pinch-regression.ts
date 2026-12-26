@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
 import { createServer } from "../apps/host/index.ts";
-import { FLING_STOPPED_MS } from "../apps/web/src/lib/touchFling.ts";
-import { TOUCH_WHEEL_REPORTS_PER_FRAME } from "../apps/web/src/lib/touchWheelPacer.ts";
+import { FLING_STOPPED_MS } from "../packages/terminal/touchFling.ts";
+import { TOUCH_WHEEL_REPORTS_PER_FRAME } from "../packages/terminal/touchWheelPacer.ts";
 import { workspaceCreate, workspaceClose } from "../apps/host/herdr/client.ts";
 import { UsageService } from "../apps/host/services/usage/usage.ts";
 import { chromePath } from "./chrome-path.ts";
@@ -144,7 +144,7 @@ export async function checkTerminalPinch(browser: Browser, origin: string, paneI
     };
 
     const baseline = await probe();
-    assert.equal(baseline.fontPx, 13, "baseline font is 13 px");
+    assert.equal(baseline.fontPx, 13, "baseline font is 13 px on a phone");
     assert(!(await badge.isVisible()), "badge is hidden before pinching");
     const fast = await swipe(300, 2);
     const slow = await swipe(300, 30);
@@ -234,7 +234,7 @@ export async function checkTerminalPinch(browser: Browser, origin: string, paneI
     // three wheel steps of travel at the 20 px cell: a broken pinch-stroke guard would send wheels here
     const leftover = 3 * 3 * (await probe()).cell;
     for (let step = 1; step <= 5; step++) {
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: cx - 77, y: cy + leftover * step / 5, id: 1 }] });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: cx - 71.5, y: cy + leftover * step / 5, id: 1 }] });
     }
     assert.equal((await probe()).wheels, w1, "the finger remaining after a pinch does not scroll");
     await release();

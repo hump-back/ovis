@@ -1,5 +1,6 @@
+import { isAgentBusy } from "../../../../packages/protocol/agent-status.ts";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import type { GhosttyTerminal } from "./ghostty/terminal.ts";
+import type { GhosttyTerminal } from "../../../../packages/terminal/ghostty/terminal.ts";
 import type { AgentStatus } from "../../../../packages/protocol/protocol.ts";
 import type { InputRowState, FrameGate } from "./inputRow.ts";
 import { modalOpen } from "./focus.ts";
@@ -94,8 +95,8 @@ export function usePeekReturn(deps: PeekReturnDeps) {
     if (next !== null) screenHeldRef.current = true;
     setStillOpenState(next);
   }, []);
-  // A watched command whose screen had not opened when its peek was ended by hand (gjc's /sessions
-  // keeps its empty box for seconds while it loads): no notice yet, and the first frame that shows
+  // A watched command whose screen had not opened when its peek was ended by hand (one that
+  // keeps its empty box while it loads): no notice yet, and the first frame that shows
   // its screen (the agent's arm set) turns it into one.
   const pendingOpenRef = useRef<StillOpen | null>(null);
   const undecidedOpenRef = useRef<StillOpen | null>(null);
@@ -117,7 +118,7 @@ export function usePeekReturn(deps: PeekReturnDeps) {
     const seen = rowSeenRef.current;
     if (seen === null || seen.pane !== pane || seen.agent !== current) return;
     if (!chatMountedRef.current || peekRef.current !== null || stillOpenRef.current !== null || pendingOpenRef.current !== null || undecidedOpenRef.current !== null) return;
-    if (agentStatusRef.current === "working" || agentStatusRef.current === "blocked") return;
+    if (isAgentBusy(agentStatusRef.current)) return;
     const history = chatHistoryRef.current?.pane === pane ? chatHistoryRef.current.history : undefined;
     const open: StillOpen = { pane, agent: current, command: "", named: false, history };
     inferredRef.current = open;

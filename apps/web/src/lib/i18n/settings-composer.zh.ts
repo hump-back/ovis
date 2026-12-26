@@ -23,7 +23,7 @@ export const SETTINGS_COMPOSER_ZH: Record<string, string> = {
   "Suggestion": "建议",
   "Suggestion chip": "建议标签",
   "Artifacts chip": "Artifact 标签",
-  "A chip above the message box puts the prompt the agent suggests next (Claude Code, GJC or omp) into the box. With a keyboard, Tab does it.": "输入框上方的标签会把 Agent（Claude Code、GJC、omp）建议的下一条提示填入输入框。使用键盘时按 Tab 即可。",
+  "A chip above the message box puts the prompt the agent suggests next (Claude Code or omp) into the box. With a keyboard, Tab does it.": "输入框上方的标签会把 Agent（Claude Code、omp）建议的下一条提示填入输入框。使用键盘时按 Tab 即可。",
   "A chip in a Claude Code pane's message box lists the pages its session published with the Artifact tool.": "在 Claude Code 面板的输入框中显示一个标签，列出该会话用 Artifact 工具发布的页面。",
   "The site in that tab can see and navigate this Ovis tab.": "该标签页中的网站可以查看并跳转这个 Ovis 标签页。",
 };

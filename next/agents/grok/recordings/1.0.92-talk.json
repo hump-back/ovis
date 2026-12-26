@@ -1,0 +1,84 @@
+{
+ "entries": [
+  {
+   "id": "0.0",
+   "type": "user",
+   "at": 1798048030958,
+   "text": "call list_dir {\"target_directory\":\".\"}",
+   "files": []
+  },
+  {
+   "id": "414.0",
+   "type": "text",
+   "at": 1798048030992,
+   "text": "Here it comes."
+  },
+  {
+   "type": "tool",
+   "id": "949.0",
+   "at": 1798048030996,
+   "name": "list_dir",
+   "summary": ".",
+   "ok": true,
+   "detail": true
+  },
+  {
+   "id": "3304.0",
+   "type": "text",
+   "at": 1798048031011,
+   "text": "Result was: \"- /home/someone/.cache/nxa-tmp/w/g-grok-ses-1798048022392/\\n\""
+  },
+  {
+   "id": "4639.0",
+   "type": "user",
+   "at": 1798048034566,
+   "text": "call write {\"file_path\":\"b.txt\",\"content\":\"one\"}",
+   "files": []
+  },
+  {
+   "id": "5068.0",
+   "type": "text",
+   "at": 1798048034590,
+   "text": "Here it comes."
+  },
+  {
+   "type": "tool",
+   "id": "5602.0",
+   "at": 1798048034595,
+   "name": "write",
+   "summary": "b.txt",
+   "ok": true,
+   "detail": true
+  },
+  {
+   "id": "8723.0",
+   "type": "text",
+   "at": 1798048036974,
+   "text": "Result was: \"The file /home/someone/.cache/nxa-tmp/w/g-grok-ses-1798048022392/b.txt has been created.\""
+  },
+  {
+   "type": "files",
+   "id": "9347.0f",
+   "at": 1798048036974,
+   "changed": [
+    "/home/someone/.cache/nxa-tmp/w/g-grok-ses-1798048022392/b.txt"
+   ],
+   "added": [
+    "/home/someone/.cache/nxa-tmp/w/g-grok-ses-1798048022392/b.txt"
+   ]
+  }
+ ],
+ "shown": [
+  "call list_dir {\"target_directory\":\".\"}",
+  "Here it comes.",
+  ".",
+  "Result was: \"- /home/someone/.cache/nxa-tmp/w/g-grok-ses-1798048022392/\\n\"",
+  "call write {\"file_path\":\"b.txt\",\"content\":\"one\"}",
+  "Here it comes.",
+  "b.txt",
+  "Result was: \"The file /home/someone/.cache/nxa-tmp/w/g-grok-ses-1798048022392/b.txt has been created.\""
+ ],
+ "before": null,
+ "after": "10086",
+ "over": true
+}

@@ -142,3 +142,17 @@
     flex-wrap: wrap;
   }
 }
+
+/* the guide opened on a phone: the step's heading stands in for the pairing's own, and for the line over it that ConnectPhoneDialog.css draws */
+.setup-method-area .relay-pairing-phone {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding-top: 0;
+  border-top: 0;
+}
+
+.setup-method-area .relay-pairing-phone > .settings-label {
+  display: none;
+}

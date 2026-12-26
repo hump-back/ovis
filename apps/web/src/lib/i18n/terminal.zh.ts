@@ -6,12 +6,16 @@
  * Register and fixed terms follow ../i18n.zh.ts; a key another feature also uses goes there.
  */
 export const TERMINAL_ZH: Record<string, string> = {
+  "Could not read the terminal output.": "无法读取终端输出。",
+  "Up to 2,000 recent lines. Searching or scrolling this copy leaves other screens in place.": "最多显示最近 2,000 行。在副本中搜索或滚动不会移动其他设备的画面。",
+  "Read a copy": "阅读副本",
   "Paste text with line breaks?": "要粘贴包含换行符的文本吗？",
   "Each line break can run a command in this terminal.": "在此终端中，每次换行都可能执行一条命令。",
   "Not pasted. Remove control characters before pasting several lines.": "未粘贴。请在粘贴多行文本前移除控制字符。",
   "Searching…": "搜索中…",
   "Pane changed. Search again.": "窗格内容已更改，请重新搜索。",
   "Search moves the pane for every client.": "搜索会移动所有已连接客户端的窗格视图。",
+  "Search the output loaded on this device. Only your view moves.": "搜索此设备已加载的终端输出。只有此设备的视图会移动。",
   "This terminal could not be drawn. Reload the page to try again.": "无法绘制此终端。请刷新页面后重试。",
   "Waiting for terminal input…": "正在准备终端输入…",
   "Holding keys until the terminal is ready…": "正在暂存按键，等待终端就绪…",
@@ -138,6 +142,7 @@ export const TERMINAL_ZH: Record<string, string> = {
   "Hide keyboard": "隐藏键盘",
   "{key}, locked": "{key}，已锁定",
   "Recover unsent text": "恢复未发送的文本",
+  "Your unsent text was moved to Recover unsent text: open this pane's menu to get it back.": "未发送的文本已移到“恢复未发送的文本”。可从此窗格的菜单取回。",
   "Codex selected this: Shift+drag copies or quotes it here": "Codex 已选择：按住 Shift 拖动可在此复制或引用",
   "Codex selected this: Option+drag copies or quotes it here": "Codex 已选择：按住 Option 拖动可在此复制或引用",
   "Pane {index} of {count}": "第 {index} 个窗格，共 {count} 个",
@@ -154,4 +159,7 @@ export const TERMINAL_ZH: Record<string, string> = {
   "Copy all": "全部复制",
   "Selection start": "选择起点",
   "Selection end": "选择终点",
+  "Copy terminal text to this device?": "将终端文本复制到此设备？",
+  "Update this PC to send comments on a reply. Your message and comments stayed here.": "请更新这台电脑以发送对回复的评论。消息和评论仍保留在这里。",
+  "Reconnect": "重新连接",
 };

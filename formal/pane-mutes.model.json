@@ -1,0 +1,54 @@
+{
+  "target": "apps/host/services/notify/pane-mutes.ts",
+  "slow": true,
+  "mutants": [
+    {
+      "name": "a-mute-passes-to-the-numbers-next-terminal",
+      "before": "if (now !== undefined && (now === \"\" || terminal === undefined || now === terminal)) {",
+      "after": "if (now !== undefined) {",
+      "breaks": "noPaneIsMuteFromBirth"
+    },
+    {
+      "name": "a-press-names-no-terminal",
+      "before": "if (terminal !== undefined && terminal !== \"\") terminals.set(key, terminal);",
+      "after": "",
+      "breaks": "aMuteStaysWithItsPane"
+    },
+    {
+      "name": "a-missed-move-loses-the-mute",
+      "before": "const moved = terminal === undefined ? undefined : where.get(terminal);",
+      "after": "const moved = undefined as string | undefined;",
+      "breaks": "aMuteStaysWithItsPane"
+    },
+    {
+      "name": "a-gone-panes-mute-stays",
+      "before": "if (terminal === undefined || moved === undefined) { gone.set(key, GONE); continue; }",
+      "after": "if (terminal === undefined || moved === undefined) { next.add(key); continue; }",
+      "breaks": "noMuteIsLeftBehind"
+    },
+    {
+      "name": "a-herdr-that-starts-again-loses-the-mutes",
+      "before": "before.life !== herdr.life) this.rename(",
+      "after": "before.life === herdr.life) this.rename(",
+      "breaks": "aMuteStaysWithItsPane"
+    },
+    {
+      "name": "another-herdrs-pane-takes-the-mute",
+      "before": "before.place === herdr.place ? at : undefined, where",
+      "after": "at, where",
+      "breaks": "noPaneIsMuteFromBirth"
+    },
+    {
+      "name": "the-herdr-is-forgotten-as-ovis-stops",
+      "before": "herdrs: Object.fromEntries(herdrs) }",
+      "after": "herdrs: {} }",
+      "breaks": "aMuteStaysWithItsPane"
+    },
+    {
+      "name": "the-last-pane-leaves-its-mute",
+      "before": "if (panes.length === 0 && herdr === undefined) return;",
+      "after": "if (panes.length === 0) return;",
+      "breaks": "noMuteIsLeftBehind"
+    }
+  ]
+}

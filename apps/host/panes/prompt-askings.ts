@@ -3,9 +3,9 @@ import type { InteractivePrompt } from "../../../packages/protocol/protocol.ts";
 import type { OmoAsks } from "../agents/common/omo-ask.ts";
 import { opencodeSessionId } from "../agents/opencode/opencode.ts";
 import { type ParsedPrompt, parsedByPublicPrompt } from "../dialogs/shared.ts";
-import { lettaPick } from "../dialogs/letta.ts";
 import type { QueueFront } from "../agents/codex/codex-queue.ts";
 import { OpenCodePromptState } from "../agents/opencode/opencode-prompt.ts";
+import { cardParts, forgetCards, noteCard } from "./card-parts.ts";
 import { chatSent, heldCandidates, hookHeard } from "./command-sends.ts";
 
 /**
@@ -26,15 +26,13 @@ export const queueFronts = new Map<string, QueueFront & { rollout: string }>();
  * answer tapped for the first asking (or a typed pick left waiting for Confirm) would go to the second.
  */
 /**
- * `picked`: a Letta picker answered with its Enter (a model, a level), by what it says: Letta redraws a moment after
- * the key, and until a read shows anything else that drawing is the asking just answered, never a new one.
  * `answered`: the waiting card this asking just answered (its raw content id, optional call ids, and when), cleared on
  * any read that finds none or another asking, on `promptWaitEnded`, or after `FORM_SETTLE_MS`: lets a periodic
  * `waitingCard` read that sees the answered card still tearing down recognize the same asking (`n`) without keeping
  * `content` open to a duplicate POST /api/pane/prompt/answer.
  */
-interface AnsweredAsking { readonly content: string; readonly altContent?: string; readonly call?: string; readonly gjcCall?: string; readonly at: number }
-export interface Asking { content: string | null; n: number; queued: boolean; call?: string; gjcCall?: string; picked?: string | undefined; answered?: AnsweredAsking | undefined }
+interface AnsweredAsking { readonly content: string; readonly altContent?: string; readonly call?: string; readonly at: number }
+export interface Asking { content: string | null; n: number; queued: boolean; call?: string; answered?: AnsweredAsking | undefined }
 export const askings = new Map<string, Asking>();
 export const askingByPublicPrompt = new WeakMap<InteractivePrompt, Asking>();
 export let askingCount = 0, promptEpoch = 0;
@@ -54,21 +52,16 @@ export const answerTurns = new Map<string, number>();
 export function asked(paneId: string, prompt: InteractivePrompt | null, turns: number, selection?: string): InteractivePrompt | null {
   let asking = askings.get(paneId);
   const parsed = prompt === null ? undefined : parsedByPublicPrompt.get(prompt);
-  if (prompt !== null && asking?.picked !== undefined && asking.picked === lettaPick(parsed)) return null;
   if (!answersUnderWay.has(paneId) && (answerTurns.get(paneId) ?? 0) === turns) {
-    if (asking) asking.picked = undefined;
     if (prompt === null) {
       if (asking) { asking.content = null; asking.answered = undefined; }
       return null;
     }
     const call = parsed?.ompCall;
-    const gjcCall = parsed?.gjcCall;
-    // the same drawing under another ask call is another asking: omp/gjc asked again with the same questions;
-    // a bound gjc ask card never shares an asking or public id with an unbound screen read
+    // the same drawing under another ask call is another asking: omp asked again with the same questions
     if (asking?.content !== prompt.id
-      || (call !== undefined && asking.call !== undefined && asking.call !== call)
-      || asking.gjcCall !== gjcCall) {
-      asking = { content: prompt.id, n: noteAsking(), queued: prompt.queued !== undefined, ...(gjcCall === undefined ? {} : { gjcCall }) };
+      || (call !== undefined && asking.call !== undefined && asking.call !== call)) {
+      asking = { content: prompt.id, n: noteAsking(), queued: prompt.queued !== undefined };
       askings.set(paneId, asking);
     }
     if (call !== undefined) asking.call = call;
@@ -76,11 +69,11 @@ export function asked(paneId: string, prompt: InteractivePrompt | null, turns: n
   if (prompt === null) return null;
   if (asking !== undefined) askingByPublicPrompt.set(prompt, asking);
   const identity = [prompt.id, SERVER_RUN, asking?.n ?? 0];
-  if (parsed?.gjcCall !== undefined) identity.push(parsed.gjcCall);
   // Bind the public card to the answers seen before POST. The internal question ID survives our own toggles.
   if (parsed?.claudeAsk) identity.push(JSON.stringify([parsed.checkedOptionIndices, parsed.claudeAsk, parsed.steps]));
   if (selection !== undefined) identity.push(selection);
   prompt.id = createHash("sha256").update(JSON.stringify(identity)).digest("hex").slice(0, 12);
+  if (parsed) noteCard(paneId, prompt.id, () => cardParts(parsed, { asking: asking?.n, conversation: selection }));
   return prompt;
 }
 
@@ -96,7 +89,6 @@ export function askingAnswered(paneId: string, asking: Asking | undefined, parse
       content: parsed.id,
       ...(altContent !== undefined && altContent !== parsed.id ? { altContent } : {}),
       ...(parsed.ompCall === undefined ? {} : { call: parsed.ompCall }),
-      ...(parsed.gjcCall === undefined ? {} : { gjcCall: parsed.gjcCall }),
       at: Date.now(),
     };
   }
@@ -104,6 +96,7 @@ export function askingAnswered(paneId: string, asking: Asking | undefined, parse
 
 /** On replacement no pane ID keeps an asking; on an exit only that pane loses it. */
 export function forgetPromptAsking(paneId?: string): void {
+  forgetCards(paneId);
   if (paneId !== undefined) { askings.delete(paneId); return; }
   promptEpoch++;
   for (const cache of [askings, heldCandidates, chatSent, hookHeard, fallbackLogged, queueFronts, appliedClaudeReads,
@@ -111,16 +104,14 @@ export function forgetPromptAsking(paneId?: string): void {
   defaultOpenCodeState = new OpenCodePromptState(); ompLookups = new Map();
 }
 
-/** Whether `entry` describes the same card as `content`/`call`/`gjcCall` (mirroring `asked()`). */
+/** Whether `entry` describes the same card as `content`/`call` (mirroring `asked()`). */
 function sameAskingCard(
-  entry: { content: string | null; call?: string | undefined; gjcCall?: string | undefined } | undefined,
+  entry: { content: string | null; call?: string | undefined } | undefined,
   content: string,
   call: string | undefined,
-  gjcCall: string | undefined,
 ): boolean {
   return entry !== undefined && entry.content === content
-    && (call === undefined || entry.call === undefined || entry.call === call)
-    && entry.gjcCall === gjcCall;
+    && (call === undefined || entry.call === undefined || entry.call === call);
 }
 
 export function promptAskingId(prompt: InteractivePrompt, parsed: ParsedPrompt | undefined): string | undefined {
@@ -135,34 +126,33 @@ export function waitingAskingId(
   prompt: InteractivePrompt,
   parsed: ParsedPrompt,
   turns: number,
-  before: { asking: Asking; content: string | null; call?: string | undefined; gjcCall?: string | undefined } | undefined,
+  before: { asking: Asking; content: string | null; call?: string | undefined } | undefined,
 ): string | undefined {
   if (parsed.openCodePermission) return `opencode-permission:${parsed.openCodePermission.sessionID}:${parsed.openCodePermission.requestID}`;
   if (parsed.openCodeForm) return `opencode-form:${parsed.openCodeForm.sessionID}:${parsed.openCodeForm.formId}`;
   const content = parsed.id;
   const call = parsed.ompCall;
-  const gjcCall = parsed.gjcCall;
   const settled = !answersUnderWay.has(paneId) && (answerTurns.get(paneId) ?? 0) === turns;
   let asking = askings.get(paneId);
-  if (sameAskingCard(asking, content, call, gjcCall)) {
+  if (sameAskingCard(asking, content, call)) {
     if (settled && call !== undefined) asking!.call = call;
     return `asking:${asking!.n}`;
   }
   if (asking?.answered !== undefined) {
     const fresh = Date.now() - asking.answered.at < FORM_SETTLE_MS;
-    if (fresh && (sameAskingCard(asking.answered, content, call, gjcCall)
-      || (asking.answered.altContent !== undefined && sameAskingCard({ ...asking.answered, content: asking.answered.altContent }, content, call, gjcCall)))) {
+    if (fresh && (sameAskingCard(asking.answered, content, call)
+      || (asking.answered.altContent !== undefined && sameAskingCard({ ...asking.answered, content: asking.answered.altContent }, content, call)))) {
       return `asking:${asking.n}`;
     }
     if (!fresh && settled) asking.answered = undefined;
   }
   if (!settled) {
-    if (before !== undefined && sameAskingCard(before, content, call, gjcCall) && (asking === undefined || asking === before.asking)) {
+    if (before !== undefined && sameAskingCard(before, content, call) && (asking === undefined || asking === before.asking)) {
       return `asking:${before.asking.n}`;
     }
     return undefined;
   }
-  asking = { content, n: noteAsking(), queued: prompt.queued !== undefined, ...(call === undefined ? {} : { call }), ...(gjcCall === undefined ? {} : { gjcCall }) };
+  asking = { content, n: noteAsking(), queued: prompt.queued !== undefined, ...(call === undefined ? {} : { call }) };
   askings.set(paneId, asking);
   return `asking:${asking.n}`;
 }

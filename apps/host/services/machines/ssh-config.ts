@@ -1,5 +1,5 @@
 /**
- * The hosts an ssh config names, for the SSH tab's list (apps/host/services/machines/ssh-candidates.ts), with what ssh would use for each,
+ * The hosts an ssh config names, for the list of PCs this PC knows (apps/host/services/machines/ssh-candidates.ts), with what ssh would use for each,
  * read offline: nothing the config names is run, and a condition only running something could settle is left unknown.
  */
 import { userInfo } from "node:os";

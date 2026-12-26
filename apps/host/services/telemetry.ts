@@ -7,24 +7,30 @@
  * new kind of agent appeared, or the usage changed and USAGE_RESEND_MS passed since it last went
  * (an earlier resend carries the usage already sent). Once a day has ended, its counts message (the fixed
  * controls a browser said it used that day, `tallyCounts`) goes once, as buckets; a day's exact numbers stay
- * here, and they are dropped when the switch is turned off. No event or message goes out before the app has
+ * here, and they are dropped when the switch is turned off. With them goes one settings message, naming which settings
+ * the browsers changed and whether they stayed so (`tallySettings`, telemetry-settings.ts): where each stands, never when
+ * it changed. No event or message goes out before the app has
  * shown its notice once, while the switch is off, or where the environment says not to.
  * Events include the latest browser's schema-validated settings snapshot; free-form strings and
  * account identifiers are summarized or omitted by the browser's projection.
  * Only the real entrypoint (index.ts) makes one of these, so tests and a remote PC's bridge
  * send nothing.
  */
+import { localQuality } from "../runtime/quality.ts";
 import { randomUUID } from "node:crypto";
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { ACTIVE_LATE_DAYS, countBucket, COUNTS_LATE_DAYS, emptyUsage, harnessOf, sameUsage, type TelemetryAnswerWay, TELEMETRY_COUNT_MAX, telemetrySettings, type TelemetryActive, type TelemetryBucket, type TelemetryChange, type TelemetryCounter, type TelemetryCounts, type TelemetryCountsChange, type TelemetryEvent, type TelemetryHarness, type TelemetryIngress, type TelemetryRuntime, type TelemetryStatus, type TelemetrySurface, type TelemetryUsage, type TelemetryUsageCount } from "../../../packages/protocol/telemetry.ts";
-import { COUNTS_ON, NOTICE_VERSION } from "../../../packages/protocol/telemetry-notice.ts";
+import { ACTIVE_LATE_DAYS, countBucket, COUNTS_LATE_DAYS, emptyUsage, harnessOf, sameUsage, type TelemetryAnswerWay, TELEMETRY_COUNT_MAX, telemetrySettings, type TelemetryActive, type TelemetryBucket, type TelemetryChange, type TelemetryCounter, type TelemetryCounts, type TelemetryCountsChange, type TelemetryCountSide, type TelemetryEvent, type TelemetryHarness, type TelemetryRuntime, type TelemetryStatus, type TelemetryUsage, type TelemetryUsageCount } from "../../../packages/protocol/telemetry.ts";
+import { COUNTS_ON, NOTICE_VERSION, SETTINGS_LIST } from "../../../packages/protocol/telemetry-notice.ts";
+import type { TelemetrySettingsReading } from "../../../packages/protocol/telemetry-settings.ts";
+import { closeSettingsDay, emptyLedger, readSettings, settingsMessage } from "./telemetry-settings.ts";
+import { HostUse, Uses } from "./telemetry-host-use.ts";
 import { badRequest, isJsonObject, jsonResponse } from "../platform/http.ts";
 import { errorResponse } from "../herdr/worded-errors.ts";
 import { heldStateFolderPath, type StateFolderHold } from "../platform/state-folder.ts";
 import { FileBusyError } from "../platform/file-pool.ts";
 import { updateRequestAllowed } from "./updates/update-api.ts";
-import { TELEMETRY_URL, ACTIVE_URL, COUNTS_URL, FILE, OFF_FILE, MIGRATED_MARK, LOCK_FILE, LOCK_WAIT_MS, heldLocks, CHANGE_BUSY, sleepSync, staleLock, SEND_TIMEOUT_MS, START_DELAY_MS, NOTICE_GRACE_MS, COUNTS_SETTLE_MS, USAGE_RESEND_MS, MAX_CHANGE_BYTES, claimSend, type ActiveDay, type VisitPane, withPanes, withKind, type Timer, type PaneWait, MAX_WAITS, utcDay, sameHarnesses, message, readActive, widthCounts, type Saved, type Env, telemetryBlocked, installMethod, telemetryChange, offMark, pageGeneration, fileSaysOn, keptDiffers, readSaved } from "./telemetry-records.ts";
+import { TELEMETRY_URL, ACTIVE_URL, COUNTS_URL, SETTINGS_URL, FILE, OFF_FILE, MIGRATED_MARK, LOCK_FILE, LOCK_WAIT_MS, heldLocks, CHANGE_BUSY, sleepSync, staleLock, SEND_TIMEOUT_MS, START_DELAY_MS, NOTICE_GRACE_MS, COUNTS_SETTLE_MS, USAGE_RESEND_MS, MAX_CHANGE_BYTES, claimSend, type ActiveDay, type VisitPane, withPanes, withKind, type Timer, type PaneWait, MAX_WAITS, type TelemetryVisit, utcDay, sameHarnesses, message, readActive, widthCounts, type Saved, type Env, telemetryBlocked, installMethod, telemetryChange, offMark, pageGeneration, fileSaysOn, keptDiffers, readSaved } from "./telemetry-records.ts";
 
 export class Telemetry {
   private saved: Saved;
@@ -39,6 +45,8 @@ export class Telemetry {
   private countsSending: Promise<void> | null = null;
   private readonly countsDelivered = new Map<string, number>();
   private countsAbort?: AbortController | undefined;
+  private settingsSending: Promise<void> | null = null;
+  private settingsAbort?: AbortController | undefined;
   /** how deep this server is in a lock section: one inside another takes no second lock, so a server never waits on itself */
   private lockDepth = 0;
   private lockStamp: string | null = null;
@@ -50,10 +58,23 @@ export class Telemetry {
   private lostFolder = false;
   /** false when the state file could not be written: then nothing is sent (it could not be remembered) */
   private writable = true;
+  /** what agents, scripts and the server itself did, on its way into today's counts */
+  readonly host = new HostUse(this.into("host"));
+  /** what is used in the new client (next/), by the width of its window, on its way there too */
+  readonly next = { narrow: new Uses(this.into("next_narrow")), wide: new Uses(this.into("next_wide")) };
   /** each pane whose agent waits for its user (`paneStatus`), in memory only */
   private readonly waits = new Map<string, PaneWait>();
   /** each pane's answers from Ovis under way (`answering`) */
   private readonly inFlight = new Map<string, number>();
+
+  private into(width: TelemetryCountSide): ConstructorParameters<typeof Uses>[0] {
+    return {
+      generation: () => this.countsOn() && this.countingUsage() ? pageGeneration(this.saved.forgotten, offMark(this.offFile)) : null,
+      now: () => this.now(),
+      tell: (batch) => { this.tallyCounts({ width, ...batch }); },
+      arm: (fn, ms) => this.arm(fn, ms),
+    };
+  }
 
   constructor(private readonly options: {
     stateDir: string;
@@ -64,6 +85,7 @@ export class Telemetry {
     url?: string;
     activeUrl?: string;
     countsUrl?: string;
+    settingsUrl?: string;
     /** whether buttons are counted; COUNTS_ON (this build's notice says so) when unset. Tests turn it on */
     countsOn?: boolean | undefined;
     platform?: string;
@@ -82,7 +104,7 @@ export class Telemetry {
     const saved = readSaved(this.file, this.offFile);
     // a state made fresh names no version an update replaced: the updater's record of it is from before this file (one a
     // purge removed, or one that never was)
-    this.saved = saved ?? { install_id: randomUUID(), enabled: offMark(this.offFile) === null, enabled_mark: null, notice_seen_at: null, notice_version: NOTICE_VERSION, reported_version: null, replaced_forgotten: true, forgotten: 0, visits_after_notice: true, settings: null, active: [], usage_after_notice: true, counts: [] };
+    this.saved = saved ?? { install_id: randomUUID(), enabled: offMark(this.offFile) === null, enabled_mark: null, notice_seen_at: null, notice_version: NOTICE_VERSION, reported_version: null, replaced_forgotten: true, forgotten: 0, visits_after_notice: true, settings: null, active: [], usage_after_notice: true, counts: [], settings_use: null };
     // what was read and not kept (an older build's rows, an off file's) is written away once, so it does not stay on disk
     if (saved) {
       this.locked(() => {
@@ -175,6 +197,7 @@ export class Telemetry {
       this.saved.forgotten = onDisk.forgotten;
       this.saved.active = [];
       this.saved.counts = [];
+      this.saved.settings_use = null;
       this.saved.settings = null;
       this.saved.replaced_forgotten = true;
     }
@@ -200,7 +223,7 @@ export class Telemetry {
 
   private schedule(ms: number): void {
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => { void this.report(); void this.flushCounts(); }, ms);
+    this.timer = setTimeout(() => { void this.report(); this.flushEnded(); }, ms);
     this.timer.unref?.();
   }
 
@@ -212,15 +235,21 @@ export class Telemetry {
     const kept = this.saved.active.filter((entry) => entry.day >= cutoff);
     const countsCutoff = utcDay(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() - COUNTS_LATE_DAYS));
     const counts = this.saved.counts.filter((entry) => entry.day >= countsCutoff);
-    if (kept.length === this.saved.active.length && counts.length === this.saved.counts.length) return false;
+    const settings = this.saved.settings_use;
+    const settingsLate = settings?.due != null && settings.due.day < countsCutoff;
+    if (kept.length === this.saved.active.length && counts.length === this.saved.counts.length && !settingsLate) return false;
     this.saved.active = kept;
     this.saved.counts = counts;
+    if (settingsLate) settings.due = null;
     return true;
   }
 
   private countsMessage(day: string): TelemetryCounts {
     const entry = this.saved.counts.find((known) => known.day === day);
-    return { event: "counts", day, install_id: this.saved.install_id, version: entry?.version ?? this.options.version, narrow: widthCounts(entry?.narrow ?? null), wide: widthCounts(entry?.wide ?? null) };
+    return { event: "counts", day, install_id: this.saved.install_id, version: entry?.version ?? this.options.version, narrow: widthCounts(entry?.narrow ?? null), wide: widthCounts(entry?.wide ?? null),
+      // a day kept by an app that counted no features says so by having no `host`: they are not known, not unused
+      ...(entry !== undefined && entry.host === undefined ? {} : { host: widthCounts(entry?.host ?? null) ?? { counts: {}, shown: [] } }),
+      ...(entry !== undefined && entry.next_narrow === undefined && entry.next_wide === undefined ? {} : { next_narrow: widthCounts(entry?.next_narrow ?? null), next_wide: widthCounts(entry?.next_wide ?? null) }) };
   }
 
   private activeMessage(entry?: { day: string; harnesses: TelemetryHarness[]; usage: TelemetryUsage }): TelemetryActive {
@@ -233,7 +262,7 @@ export class Telemetry {
       arch: this.options.arch ?? process.arch,
       install_method: installMethod(this.options.env),
       harnesses: [...(entry?.harnesses ?? [])],
-      usage: entry ? { ...entry.usage, surfaces: [...entry.usage.surfaces], ingress: [...entry.usage.ingress] } : emptyUsage(),
+      usage: entry ? { ...entry.usage, surfaces: [...entry.usage.surfaces], ingress: [...entry.usage.ingress], ...entry.usage.next_surfaces && { next_surfaces: [...entry.usage.next_surfaces] } } : emptyUsage(),
       runtime: this.options.runtime ?? "herdr",
     };
   }
@@ -269,7 +298,7 @@ export class Telemetry {
       notice_seen: this.saved.notice_seen_at !== null,
       next: this.pending(),
       active: this.activeMessage(this.saved.active.find((entry) => entry.day === utcDay(this.now()))),
-      ...(this.countsOn() ? { counts: this.countsMessage(utcDay(this.now())), counts_generation: pageGeneration(this.saved.forgotten, mark) } : {}),
+      ...(this.countsOn() ? { counts: this.countsMessage(utcDay(this.now())), counts_generation: pageGeneration(this.saved.forgotten, mark), settings_list: SETTINGS_LIST, settings_use: settingsMessage(this.saved.settings_use, this.saved.install_id, { day: utcDay(this.now()), version: this.options.version }) } : {}),
     };
   }
 
@@ -280,7 +309,7 @@ export class Telemetry {
     // turned off while an event is on its way: stop it before anything is read or written (a read may write the mark), and
     // even if OFF_FILE cannot be written
     if (clean.enabled === false) {
-      this.abort?.abort(); this.activeAbort?.abort(); this.countsAbort?.abort();
+      this.abort?.abort(); this.activeAbort?.abort(); this.countsAbort?.abort(); this.settingsAbort?.abort();
       // marked before the lock is even asked for: another server's send checks the mark right before it goes, so an off
       // stops it at once, whatever the wait for the lock
       this.markOff();
@@ -338,6 +367,11 @@ export class Telemetry {
     if (applied === "busy") applied = apply();
     if (applied === "busy") throw new FileBusyError(CHANGE_BUSY);
     if (applied === "superseded") return this.status();
+    if (clean.notice_seen || clean.enabled !== undefined) {
+      this.quality?.refresh();
+      // what waits from before the notice or the off goes nowhere, and what comes now does not wait among it
+      this.flushUses();
+    }
     if (clean.alert_opened) {
       if (this.tally("alerts_opened") === false) throw new FileBusyError(CHANGE_BUSY);
       // a tap alone sends nothing: the day's next visit carries it, so no message tells when it was
@@ -348,20 +382,28 @@ export class Telemetry {
       // a browser's counts alone send nothing: a finished day goes at a start or a visit, so no message tells when a button was pressed
       if (Object.keys(clean).length === 1) return this.status();
     }
+    if (clean.settings_reading) {
+      if (this.tallySettings(clean.settings_reading) === false) throw new FileBusyError(CHANGE_BUSY);
+      // nor does a reading: a message at a change would tell when it was made
+      if (Object.keys(clean).length === 1) return this.status();
+    }
     void this.report();
     void this.flushActive();
-    void this.flushCounts();
+    this.flushEnded();
     return this.status();
   }
 
   /**
-   * Everything captured and not delivered yet, gone: visit days, count days and the settings snapshot. This version's
+   * Everything captured and not delivered yet, gone: visit days, count days, the settings snapshot and the record of the
+   * settings changed, whose days begin anew. This version's
    * install or update event may still go once the counts are on, built from what holds then: no settings until a page
    * tells them again, and no version it replaced (known only from before the off).
    */
   private forgetUnsent(): void {
+    this.quality?.reset();
     this.saved.active = [];
     this.saved.counts = [];
+    this.saved.settings_use = null;
     this.saved.settings = null;
     this.saved.replaced_forgotten = true;
     this.saved.forgotten += 1;
@@ -383,8 +425,10 @@ export class Telemetry {
    * Counts one prompt answer, alert delivered or alert tapped in today's usage; never while usage
    * is not counted. It sends nothing by itself: the day's next visit (or a later day's) carries it.
    */
-  tally(kind: TelemetryUsageCount): boolean | undefined {
+  tally(kind: TelemetryUsageCount, since?: number): boolean | undefined {
     return this.countToday(`the ${kind} count`, (entry) => {
+      // it began under another generation than that of now, `counts_generation` as a page hears it
+      if (since !== undefined && since !== pageGeneration(this.saved.forgotten, offMark(this.offFile))) return false;
       if (entry.usage[kind] >= TELEMETRY_COUNT_MAX) return false;
       entry.usage = { ...entry.usage, [kind]: entry.usage[kind] + 1 };
       return true;
@@ -412,8 +456,10 @@ export class Telemetry {
 
   /** One answer that went the given way: counted under its way, and as a prompt answer when it went from Ovis. */
   private tallyAnswer(way: TelemetryAnswerWay, generation: number | null): void {
-    if (generation === null || generation !== this.saved.forgotten) return;
+    if (generation === null) return;
     this.countToday(`the ${way} answer count`, (entry) => {
+      // read anew under the lock: another server may have turned the counts off and on since
+      if (generation !== this.saved.forgotten) return false;
       const count = Math.min((entry.answer_counts[way] ?? 0) + 1, TELEMETRY_COUNT_MAX);
       entry.answer_counts = { ...entry.answer_counts, [way]: count };
       const bucket = countBucket(count) as TelemetryBucket;
@@ -468,11 +514,11 @@ export class Telemetry {
   }
 
   /**
-   * Adds what a browser used in one width to today's counts (each to TELEMETRY_COUNT_MAX) under the running
+   * Adds what a browser used in one width of either client, or what ran without one (`host`), to today's counts (each to TELEMETRY_COUNT_MAX) under the running
    * version; never while usage is not counted (off, blocked, or the current notice not shown), so nothing
    * pressed before the notice is kept. It sends nothing by itself.
    */
-  tallyCounts(change: TelemetryCountsChange): false | undefined { return this.locked(() => {
+  tallyCounts(change: Omit<TelemetryCountsChange, "width"> & { width: TelemetryCountSide }): false | undefined { return this.locked(() => {
       if (!this.countsOn() || !this.countingUsage()) return;
       // counted under another generation (before an off, in a tab that did not hear it), or by a page that names none
       if (change.generation !== pageGeneration(this.saved.forgotten, offMark(this.offFile))) return;
@@ -483,7 +529,7 @@ export class Telemetry {
       this.prune();
       let entry = this.saved.counts.find((known) => known.day === day);
       if (!entry) {
-        entry = { day, version: this.options.version, narrow: null, wide: null };
+        entry = { day, version: this.options.version, narrow: null, wide: null, host: null, next_narrow: null, next_wide: null };
         this.saved.counts = [...this.saved.counts, entry].sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
       }
       entry.version = this.options.version;
@@ -498,6 +544,25 @@ export class Telemetry {
       }
       if (day !== today) this.settleLater();
     }, () => { this.skipped("a browser's counts"); return false; });
+  }
+
+  /**
+   * Adds which settings a browser has away from their defaults to this PC's record, as counts are added: never while usage
+   * is not counted, nor from another generation, nor by another list than this build's. It sends nothing by itself.
+   */
+  tallySettings(reading: TelemetrySettingsReading): false | undefined { return this.locked(() => {
+      // what another server on this folder recorded since stays: the record is written back whole
+      this.refresh();
+      if (!this.countsOn() || !this.countingUsage() || reading.list !== SETTINGS_LIST) return;
+      if (reading.generation !== pageGeneration(this.saved.forgotten, offMark(this.offFile))) return;
+      this.prune();
+      this.saved.settings_use ??= emptyLedger();
+      readSettings(this.saved.settings_use, reading, utcDay(this.now()), this.options.version);
+      try { if (!this.persist()) return false; } catch (error) {
+        console.error(`telemetry: the settings reading could not be recorded (${message(error)})`);
+        return false;
+      }
+    }, () => { this.skipped("a browser's settings reading"); return false; });
   }
 
   private countsOn(): boolean { return this.options.countsOn ?? COUNTS_ON; }
@@ -590,6 +655,81 @@ export class Telemetry {
     return this.countsSending;
   }
 
+  /** What a day that has ended owes: its counts and where the settings stood, each sent on its own, so a receiver that does not know one still takes the other. */
+  private flushEnded(): void {
+    void this.flushCounts();
+    void this.flushSettings();
+  }
+
+  /**
+   * Delivers where the settings stood on the last finished day, once, under the conditions of flushCounts. A failure is
+   * logged and tried again at the next start or visit, until a later day takes its place or COUNTS_LATE_DAYS pass.
+   */
+  private flushSettings(): Promise<void> {
+    if (!this.countsOn() || !this.writable) return Promise.resolve();
+    if (this.settingsSending) return this.settingsSending;
+    this.refresh();
+    const seen = this.saved.notice_seen_at === null ? NaN : Date.parse(this.saved.notice_seen_at);
+    if (!this.saved.enabled || Number.isNaN(seen) || this.blocked()) return Promise.resolve();
+    if (this.now() < seen + (this.options.noticeGraceMs ?? NOTICE_GRACE_MS)) return Promise.resolve();
+    const generation = this.saved.forgotten;
+    const settled = utcDay(this.now() - COUNTS_SETTLE_MS);
+    const abort = new AbortController();
+    const claimed = this.locked(() => {
+      this.refresh();
+      if (!this.saved.enabled || this.saved.forgotten !== generation) return null;
+      const ledger = this.saved.settings_use;
+      // closed before the old days go: the last day read may be too old itself by now
+      const closed = ledger !== null && closeSettingsDay(ledger, utcDay(this.now()));
+      const pruned = this.prune();
+      const due = ledger?.due ?? null;
+      const claim = ledger !== null && due !== null && due.day < settled ? claimSend(ledger) : null;
+      try {
+        if (!(pruned || closed || claim) || !this.persist()) return null;
+      } catch (error) {
+        console.error(`telemetry: ${this.file} could not be written (${message(error)})`);
+        return null;
+      }
+      return claim && due ? { claim, message: settingsMessage(ledger, this.saved.install_id, due, due) } : null;
+    }, () => { this.skipped("the settings to send"); return null; });
+    this.settleLater();
+    if (!claimed) return Promise.resolve();
+    this.settingsAbort = abort;
+    this.settingsSending = (async () => {
+      let delivered = false;
+      try {
+        this.refresh();
+        if (abort.signal.aborted || !this.saved.enabled || this.saved.forgotten !== generation || this.saved.settings_use?.claim?.id !== claimed.claim.id) return;
+        // last, the statement before the POST: an off marked since the reads above
+        if (offMark(this.offFile) !== this.saved.enabled_mark) return;
+        const response = await this.options.fetch(this.options.settingsUrl ?? SETTINGS_URL, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(claimed.message),
+          signal: AbortSignal.any([abort.signal, AbortSignal.timeout(SEND_TIMEOUT_MS)]),
+        });
+        delivered = response.ok;
+        if (!delivered) throw new Error(`HTTP ${response.status}`);
+      } catch (error) {
+        if (!abort.signal.aborted) console.error(`telemetry: the settings message was not delivered (${message(error)})`);
+      } finally {
+        this.locked(() => {
+          this.refresh();
+          const ledger = this.saved.settings_use;
+          if (this.saved.forgotten !== generation || ledger?.claim?.id !== claimed.claim.id) return;
+          delete ledger.claim;
+          // a later day may have taken its place while this one was on its way: that one still goes
+          if (delivered && ledger.due?.day === claimed.message.day) ledger.due = null;
+          try { this.persist(); } catch (error) { console.error(`telemetry: ${this.file} could not be written (${message(error)})`); }
+        }, () => this.skipped("the settings message's delivery"));
+      }
+    })().finally(() => {
+      this.settingsSending = null;
+      this.settingsAbort = undefined;
+    });
+    return this.settingsSending;
+  }
+
   /**
    * A day that has ended but is still settling: one flush at the end of the settle time, which checks everything again
    * (on, notice, generation), so the day does not wait for a start or visit that may not come before it is too old.
@@ -597,9 +737,10 @@ export class Telemetry {
   private settleLater(): void {
     const today = utcDay(this.now());
     const settled = utcDay(this.now() - COUNTS_SETTLE_MS);
-    if (settled === today || !this.saved.counts.some((entry) => entry.day === settled && this.countsDelivered.get(entry.day) !== this.saved.forgotten)) return;
+    if (settled === today) return;
+    if (!this.saved.counts.some((entry) => entry.day === settled && this.countsDelivered.get(entry.day) !== this.saved.forgotten) && this.saved.settings_use?.due?.day !== settled) return;
     this.countsTimer?.clear();
-    this.countsTimer = this.arm(() => void this.flushCounts(), Date.parse(`${today}T00:00:00Z`) + COUNTS_SETTLE_MS - this.now());
+    this.countsTimer = this.arm(() => this.flushEnded(), Date.parse(`${today}T00:00:00Z`) + COUNTS_SETTLE_MS - this.now());
   }
 
   private locked<T>(section: () => T, busy: () => T): T {
@@ -643,10 +784,27 @@ export class Telemetry {
     return { clear: () => clearTimeout(timer) };
   }
 
-  start(): void { this.schedule(START_DELAY_MS); }
-  stop(): void { clearTimeout(this.timer); this.abort?.abort(); this.activeTimer?.clear(); this.activeAbort?.abort(); this.countsTimer?.clear(); this.countsAbort?.abort(); }
+  private quality: ReturnType<typeof localQuality> | undefined;
+  start(): void {
+    this.schedule(START_DELAY_MS);
+    if (this.options.env["OVIS_RUNTIME_METRICS"] === "1" && !this.blocked()) {
+      this.quality ??= localQuality(this.options.runtime ?? "herdr", () => {
+        if (!this.countingUsage()) return null;
+        const mark = offMark(this.offFile);
+        return mark === this.saved.enabled_mark ? pageGeneration(this.saved.forgotten, mark) : null;
+      });
+    }
+  }
+  private flushUses(): void { for (const uses of [this.host, this.next.narrow, this.next.wide]) uses.flush(); }
+  stop(): void {
+    this.flushUses();
+    const quality = this.quality;
+    this.quality = undefined;
+    quality?.stop();
+    clearTimeout(this.timer); this.abort?.abort(); this.activeTimer?.clear(); this.activeAbort?.abort(); this.countsTimer?.clear(); this.countsAbort?.abort(); this.settingsAbort?.abort();
+  }
 
-  active(agents: readonly VisitPane[] | Promise<readonly VisitPane[]>, visit: { surface?: TelemetrySurface | null | undefined; ingress?: TelemetryIngress | null | undefined } = {}): Promise<void> {
+  active(agents: readonly VisitPane[] | Promise<readonly VisitPane[]>, visit: TelemetryVisit = {}): Promise<void> {
     const day = utcDay(this.now());
     // the counter the visit is recorded under, or null when it is not kept: while off, before the current notice, when its
     // write failed, or when another server held the lock
@@ -662,11 +820,12 @@ export class Telemetry {
       }
       const today = this.saved.active.find((entry) => entry.day === day);
       if (today) {
-        const surfaces = withKind(today.usage.surfaces, visit.surface);
+        const surfaces = withKind(today.usage.surfaces, visit.next ? null : visit.surface);
+        const next_surfaces = withKind(today.usage.next_surfaces ?? [], visit.next ? visit.surface : null);
         const ingress = withKind(today.usage.ingress, visit.ingress);
-        if (!today.visited || surfaces.join() !== today.usage.surfaces.join() || ingress.join() !== today.usage.ingress.join()) {
+        if (!today.visited || surfaces.join() !== today.usage.surfaces.join() || next_surfaces.join() !== (today.usage.next_surfaces ?? []).join() || ingress.join() !== today.usage.ingress.join()) {
           today.visited = true;
-          today.usage = { ...today.usage, surfaces, ingress };
+          today.usage = { ...today.usage, surfaces, ingress, next_surfaces };
           changed = true;
         }
       }
@@ -709,7 +868,7 @@ export class Telemetry {
         return true;
       }, () => { this.skipped("a visit's kinds of agents"); return false; });
       if (!go) return;
-      void this.flushCounts();
+      this.flushEnded();
       return this.flushActive(true);
     })();
   }
@@ -900,8 +1059,8 @@ export async function handleTelemetryRequest(request: Request, telemetry?: Telem
   try { body = JSON.parse(text); } catch { return badRequest("invalid_json", "The body is not JSON"); }
   if (!isJsonObject(body)) return badRequest("invalid_body", "Send an object");
   const change = telemetryChange(body);
-  // a counts change is refused as any unknown key was before, while this build counts nothing
-  if (!change || (change.counts !== undefined && !telemetry.takesCounts())) return badRequest("invalid_body", "Send enabled, settings, or the current notice acknowledgement");
+  // counts and a settings reading are refused as any unknown key was before, while this build counts nothing
+  if (!change || ((change.counts !== undefined || change.settings_reading !== undefined) && !telemetry.takesCounts())) return badRequest("invalid_body", "Send enabled, settings, or the current notice acknowledgement");
   try { return reply(telemetry.change(change)); }
   catch (error) { return errorResponse(error); }
 }

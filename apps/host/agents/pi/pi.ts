@@ -1,4 +1,4 @@
-import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, type Stats } from "node:fs";
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readSync, realpathSync, type Stats } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import type { NetConnectOpts } from "node:net";
@@ -6,7 +6,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  PI_ASK_BRIDGE_DIRECTORY, PI_ASK_BRIDGE_VERSION, type PiAskBridgeState, type PiBranchSelection, type PiBridgeCommands, type PiBridgeWindowsEndpoint,
+  PI_ASK_BRIDGE_DIRECTORY, PI_ASK_BRIDGE_VERSION, PI_ASK_SOCKET_PATH_MAX, type PiAskBridgeState, type PiBranchSelection, type PiBridgeCommands, type PiBridgeWindowsEndpoint,
 } from "../../../../packages/protocol/pi-ask-bridge.ts";
 import type { SlashCommand } from "../../../../packages/protocol/protocol.ts";
 import { labelledAgent } from "../../../../packages/protocol/supported-agents.ts";
@@ -14,6 +14,7 @@ import { agentSessionKey } from "../../../../packages/protocol/live-session.ts";
 import { registerCatalogSource } from "../common/catalog-sources.ts";
 import { agentGet, paneProcessInfo } from "../../herdr/client.ts";
 import { recentProcessTable, runsAgent } from "../common/agent-processes.ts";
+import { argvOf } from "../../platform/linux-process.ts";
 import { processEnviron } from "../../platform/process-env.ts";
 import { descendantProcesses, freshWindowsProcessTableEntry, tryWindowsProcessTable, windowsArgv, windowsTableWatermark, type ProcessRow } from "../../platform/windows-processes.ts";
 import { readWindowsOwnerOnlyFile } from "../../platform/windows-private-acl.ts";
@@ -84,6 +85,8 @@ export type PiTranscriptOptions = {
   processStart?: (pid: number) => Promise<number | null>;
   /** The pane's pi processes this lookup went by, for a caller that names one of them alongside its answer. */
   onResolved?: ((pis: readonly { pid: number; cwd?: string | null }[]) => void) | undefined;
+  /** The pane's one pi has no pi extension: nothing where its extension's socket would be (noExtensionSocket). */
+  onNoExtension?: (() => void) | undefined;
   home?: string;
   platform?: NodeJS.Platform;
   processTable?: (fresh?: boolean) => Promise<readonly ProcessRow[] | null>;
@@ -96,9 +99,7 @@ export function isPiProcess(argv: readonly string[]): boolean {
 
 /** Linux Herdr versions can omit argv; recover it from this foreground PID, never its name. */
 export function processArgv(pid: number): readonly string[] | null {
-  if (process.platform !== "linux") return null;
-  try { return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean); }
-  catch { return null; }
+  return argvOf(pid)?.filter(Boolean) ?? null;
 }
 
 const UNREAD = "\0unread";
@@ -393,6 +394,12 @@ async function extensionSession(pi: PiForegroundBridge, confirm: boolean, platfo
   return { path: state.sessionFile, selection, fresh: false as const };
 }
 
+/** Where the web UI extension of this pi process opens its socket, in that process's own agent directory; null when that directory cannot be told. */
+function extensionSocketPath(pi: { pid: number; cwd?: string | null }, environ: readonly string[] | null, home: string): string | null {
+  const agentDir = environ === null ? piAgentDir() : piProcessPaths(environ, home, pi.cwd ?? "").agentDir;
+  return agentDir === null ? null : join(agentDir, PI_ASK_BRIDGE_DIRECTORY, `${pi.pid}.sock`);
+}
+
 /** The web UI extension's socket of this pi process, in that process's own agent directory, when it is the user's own. */
 async function extensionSocket(
   pi: { pid: number; cwd?: string | null },
@@ -400,10 +407,21 @@ async function extensionSocket(
   home: string,
   platform: NodeJS.Platform = process.platform,
 ): Promise<string | null> {
-  const agentDir = environ === null ? piAgentDir() : piProcessPaths(environ, home, pi.cwd ?? "").agentDir;
-  if (agentDir === null) return null;
-  const socket = join(agentDir, PI_ASK_BRIDGE_DIRECTORY, `${pi.pid}.sock`);
-  return await ownSocketAsync(socket, platform) ? socket : null;
+  const socket = extensionSocketPath(pi, environ, home);
+  return socket !== null && await ownSocketAsync(socket, platform) ? socket : null;
+}
+
+/**
+ * Nothing at all where this pi's web UI extension would have its socket: the extension (integrations/pi-ask.ts) opens
+ * `<agent dir>/herdr-web-ui-ask/<pid>.sock` when pi's session starts and removes it when the session ends, so this pi runs
+ * none (none is installed, or pi started before it was). A socket there that is not trusted or does not answer is something
+ * else, and so is a path too long for a unix socket, where the extension opens none. The agent directory is the process's
+ * own where the OS tells its environment (Linux), else this server's.
+ */
+async function noExtensionSocket(pi: { pid: number; cwd?: string | null }, environ: readonly string[] | null, home: string, platform: NodeJS.Platform): Promise<boolean> {
+  const socket = extensionSocketPath(pi, environ, home);
+  if (socket === null || (platform !== "win32" && Buffer.byteLength(socket) > PI_ASK_SOCKET_PATH_MAX)) return false;
+  return lstat(socket).then(() => false, (error: NodeJS.ErrnoException) => error.code === "ENOENT");
 }
 
 /** The pane's one foreground pi and the web UI extension's socket in that process's own agent directory. */
@@ -413,6 +431,9 @@ export interface PiForegroundBridge {
   /** Whether that pi is still the pane's one foreground pi: asked again, never cached. */
   still(): Promise<boolean>;
 }
+
+/** That pi with the session file a request to it is meant for; null where pi names none (`--no-session`). */
+export interface PiSessionBridge extends PiForegroundBridge { session?: string | null }
 
 function nearestPiProcesses<T extends { pid: number }>(rows: readonly ProcessRow[], matches: T[]): T[] {
   if (matches.length <= 1) return matches;
@@ -728,6 +749,8 @@ export async function piTranscriptPath(
   if (piProcesses.length > 0) options.onForegroundPi?.();
   // the pis just resolved, not the pane snapshot they were resolved from
   const bridge = piProcesses.length === 1 ? await piForegroundBridge(paneId, undefined, { ...options, processInfo: undefined, processes: piProcesses }) : null;
+  if (bridge === null && piProcesses.length === 1 && options.onNoExtension
+    && await noExtensionSocket(piProcesses[0]!, environOf(piProcesses[0]!.pid), home, platform)) options.onNoExtension();
   const live = bridge && await extensionSession(bridge, options.confirmExtensionSession === true, platform, options.allowFresh === true);
   const fresh = live?.fresh === true;
   // A reported file alone can serve history, never authorize a pending write.

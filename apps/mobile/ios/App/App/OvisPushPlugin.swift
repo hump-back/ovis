@@ -6,7 +6,7 @@ import UIKit
 import UserNotifications
 
 /// The endpoint is the relay's for this phone's APNs token, one
-/// per PC, as the relay pins each endpoint to the PC's key; the token itself stays at the relay.
+/// per PC (PcSlots), as the relay pins each endpoint to the PC's key; the token itself stays at the relay.
 /// The keys are the phone's (OvisPushCore), shared with the extension that decrypts
 /// (OvisNotifications).
 @objc(OvisPushPlugin)
@@ -19,17 +19,15 @@ public class OvisPushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerPro
         CAPPluginMethod(name: "subscribe", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getSubscription", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "unsubscribe", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "listAlerts", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "dismiss", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "subscribeAccount", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "unsubscribeAccount", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "takeRing", returnType: CAPPluginReturnPromise)
     ]
 
-    private struct Endpoint: Codable {
-        let endpoint: String
-        let token: String
-        let vapidKey: String
-        let environment: String
-    }
+    /// The account's doorbell (subscribeAccount), and what an app from before PcSlots kept for each page's address.
+    private typealias Endpoint = PcSlots.Kept
 
     private enum Failure: Error { case registration, relay, configuration }
     private var tokenWaiters: [CheckedContinuation<String, Error>] = []
@@ -67,25 +65,22 @@ public class OvisPushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerPro
         let open = {
             guard request.identifier != lastTapped else { return }
             lastTapped = request.identifier
-            guard let sealed = request.content.userInfo["ovis"] as? String, let message = Data(base64Encoded: sealed),
-                  let keys = try? keyStore().read(), let plain = try? WebPushDecrypt.decrypt(message, keys: keys) else { return }
+            guard let plain = opened(request.content) else { return }
             if Alert.accountRing(plain) {
                 HerdrBridgeViewController.openRing()
                 return
             }
             guard let alert = Alert.payload(plain) else { return }
-            HerdrBridgeViewController.openAlert(alert, stored: alert.endpoint.flatMap(pc(forEndpoint:)))
+            HerdrBridgeViewController.openAlert(alert, stored: slots().sender(alert.endpoint)?.pages ?? [])
         }
         if Thread.isMainThread { open() } else { DispatchQueue.main.async(execute: open) }
     }
 
-    /// The key of the PC whose page was given `endpoint` (subscribe), or nil: one the app forgot, or never had.
-    private static func pc(forEndpoint endpoint: String) -> String? {
-        for (key, value) in UserDefaults.standard.dictionaryRepresentation() where key.hasPrefix(endpointPrefix) {
-            guard let data = value as? Data, let saved = try? JSONDecoder().decode(Endpoint.self, from: data), saved.endpoint == endpoint else { continue }
-            return String(key.dropFirst(endpointPrefix.count))
-        }
-        return nil
+    /// The PC's own alert in a notification, opened with the phone's keys, or nil for one that is none of a PC's.
+    private static func opened(_ content: UNNotificationContent) -> Data? {
+        guard let sealed = content.userInfo["ovis"] as? String, let message = Data(base64Encoded: sealed),
+              let keys = try? keyStore().read() else { return nil }
+        return try? WebPushDecrypt.decrypt(message, keys: keys)
     }
 
     private func permission(_ status: UNAuthorizationStatus) -> String {
@@ -114,16 +109,21 @@ public class OvisPushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerPro
         }
     }
 
-    /// The PC whose page asks: the current one only where its own page is on screen. While the person chooses another
-    /// way the PC stays current, but the page asking is the hosted Connect a PC screen or the app's own, which get
-    /// what a page with no PC gets: no subscription to read, replace or forget.
+    /// The PC whose page asks (Home.alertsPc: a relay PC by its page's own scope, also in the hosted app kept as the PC),
+    /// only where a PC's own page is on screen. While the person chooses another way the PC stays current, but the page
+    /// asking is the hosted Connect a PC screen or the app's own, which get what a page with no PC gets: no subscription
+    /// to read, replace or forget.
     @MainActor private var shownPc: String? {
-        (bridge?.viewController as? HerdrBridgeViewController)?.showsPc == true ? PCStore.current : nil
+        guard let shown = bridge?.viewController as? HerdrBridgeViewController, shown.showsPc else { return nil }
+        return Home.alertsPc(shown.webView?.url, current: PCStore.current, appOrigin: PCStore.shellOrigin)
     }
 
+    /// `renew`: the page has its PC drop the endpoints it had before (`earlier` in the answer, apps/web/src/lib/push.ts
+    /// subscribeApp), so one that grows old is replaced before the relay drops it. A page that does not say so keeps the
+    /// old one: its PC would ring twice.
     @objc func subscribe(_ call: CAPPluginCall) {
         Task { @MainActor in
-            guard let origin = shownPc else {
+            guard let page = shownPc else {
                 call.reject("Push needs an open PC", "no_pc")
                 return
             }
@@ -143,13 +143,16 @@ public class OvisPushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerPro
                     return
                 }
                 let keys = try keyStore().getOrCreate()
-                let entry = try await endpoint(for: vapidKey, saved: savedEndpoint(storageKey(origin)))
-                guard shownPc == origin else {
+                let renew = call.getBool("renew") == true
+                let entry = try await pcEndpoint(for: vapidKey, page: page, renew: renew)
+                guard shownPc == page else {
                     call.reject("Push needs an open PC", "no_pc")
                     return
                 }
-                UserDefaults.standard.set(try JSONEncoder().encode(entry), forKey: storageKey(origin))
-                call.resolve(["subscription": subscription(entry.endpoint, keys)])
+                var slots = Self.slots()
+                let saved = slots.save(vapidKey, page: page, endpoint: entry.endpoint, token: entry.token, environment: entry.environment, now: Date().timeIntervalSince1970, one: renew)
+                try Self.keep(slots)
+                call.resolve(["subscription": subscription(entry.endpoint, keys), "earlier": saved.was])
             } catch { call.reject("Could not set up push", "failed") }
         }
     }
@@ -216,15 +219,25 @@ public class OvisPushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerPro
         return Endpoint(endpoint: endpoint, token: token, vapidKey: vapidKey, environment: environment)
     }
 
+    /// The PC's endpoint: the kept one while it was made for this device token and environment, and with `renew` a new one
+    /// in time, where the relay gives it.
+    @MainActor private func pcEndpoint(for vapidKey: String, page: String, renew: Bool) async throws -> Endpoint {
+        let kept = Self.slots().of(vapidKey, page: page)
+        let saved = kept.map { Endpoint(endpoint: $0.endpoint, token: $0.token, vapidKey: vapidKey, environment: $0.environment) }
+        let entry = try await endpoint(for: vapidKey, saved: saved)
+        guard renew, let kept, entry.endpoint == kept.endpoint, kept.ageing(Date().timeIntervalSince1970) else { return entry }
+        return (try? await endpoint(for: vapidKey, saved: nil)) ?? entry
+    }
+
     @objc func getSubscription(_ call: CAPPluginCall) {
         Task { @MainActor in
             do {
-                guard let origin = shownPc, let saved = savedEndpoint(storageKey(origin)) else {
+                guard let page = shownPc, let saved = Self.slots().held(page) else {
                     call.resolve(["subscription": NSNull()])
                     return
                 }
                 if call.getBool("endpointOnly") == true {
-                    call.resolve(["subscription": ["endpoint": saved.endpoint]])
+                    call.resolve(["subscription": ["endpoint": saved.endpoint], "earlier": saved.was])
                     return
                 }
                 guard let keys = try keyStore().read() else {
@@ -240,21 +253,83 @@ public class OvisPushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerPro
 
     @objc func unsubscribe(_ call: CAPPluginCall) {
         Task { @MainActor in
-            if let origin = shownPc { Self.forgetEndpoint(origin) }
+            do {
+                if let page = shownPc {
+                    var slots = Self.slots()
+                    slots.remove(page)
+                    try Self.keep(slots)
+                }
+                call.resolve()
+            } catch { call.reject("Could not forget the endpoint", "failed") }
+        }
+    }
+
+    /// { alerts: [{ id, pane_id, machine_id, kind }] }: the open PC's pane alerts up on this phone, never another PC's, for
+    /// its page to close those that are over (apps/web/src/lib/notifications.ts closeAlerts). An alert that does not say
+    /// which PC sent it (an older PC) is not listed, and stays.
+    @objc func listAlerts(_ call: CAPPluginCall) {
+        Task { @MainActor in
+            let alerts = await openPcAlerts()
+            call.resolve(["alerts": alerts.map { id, alert -> [String: Any] in
+                ["id": id, "pane_id": alert.pane ?? "", "machine_id": alert.machine as Any? ?? NSNull(), "kind": alert.kind as Any? ?? NSNull()]
+            }])
+        }
+    }
+
+    /// Closes the open PC's alerts of `ids` (listAlerts), each alone: every push has an identifier of its own.
+    @objc func dismiss(_ call: CAPPluginCall) {
+        let ids = Set((call.getArray("ids") ?? []).compactMap { $0 as? String })
+        Task { @MainActor in
+            let over = await openPcAlerts().map { $0.id }.filter(ids.contains)
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: over)
             call.resolve()
         }
     }
 
-    private static let endpointPrefix = "ovis.push.endpoint."
-
-    /// The doorbell's slot: no PC's key, which all start with endpointPrefix.
-    private static let accountKey = "ovis.push.account"
-
-    static func forgetEndpoint(_ origin: String) {
-        UserDefaults.standard.removeObject(forKey: endpointPrefix + origin)
+    @MainActor private func openPcAlerts() async -> [(id: String, alert: Alert.Payload)] {
+        guard let page = shownPc, let pc = Self.slots().at(page) else { return [] }
+        return await UNUserNotificationCenter.current().deliveredNotifications().compactMap { delivered in
+            guard let alert = Self.opened(delivered.request.content).flatMap(Alert.payload), alert.pane?.isEmpty == false,
+                  pc.had(alert.endpoint) else { return nil }
+            return (delivered.request.identifier, alert)
+        }
     }
 
-    private func storageKey(_ origin: String) -> String { Self.endpointPrefix + origin }
+    /// What an app from before PcSlots kept its endpoints under, by page address.
+    private static let endpointPrefix = "ovis.push.endpoint."
+
+    private static let slotsKey = "ovis.push.pcs"
+
+    /// The doorbell's slot: no PC's.
+    private static let accountKey = "ovis.push.account"
+
+    /// The PCs' endpoints. What an app from before the slots kept is read as slots until the next change writes them.
+    private static func slots() -> PcSlots {
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: slotsKey) { return (try? JSONDecoder().decode(PcSlots.self, from: data)) ?? PcSlots() }
+        var kept: [String: Endpoint] = [:]
+        for (key, value) in defaults.dictionaryRepresentation() where key.hasPrefix(endpointPrefix) {
+            guard let data = value as? Data, let entry = try? JSONDecoder().decode(Endpoint.self, from: data) else { continue }
+            kept[String(key.dropFirst(endpointPrefix.count))] = entry
+        }
+        return PcSlots(migrating: kept)
+    }
+
+    private static func keep(_ slots: PcSlots) throws {
+        let defaults = UserDefaults.standard
+        defaults.set(try JSONEncoder().encode(slots), forKey: slotsKey)
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(endpointPrefix) { defaults.removeObject(forKey: key) }
+    }
+
+    /// Whether the saved PC `key` has an endpoint: it may send this phone alerts.
+    static func hasEndpoint(_ key: String) -> Bool { slots().at(key) != nil }
+
+    /// The person removed the saved PC `key`.
+    static func forgetEndpoint(_ key: String) {
+        var next = slots()
+        next.forget(key)
+        try? keep(next)
+    }
 
     private func savedEndpoint(_ key: String) -> Endpoint? {
         guard let data = UserDefaults.standard.data(forKey: key) else { return nil }

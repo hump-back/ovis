@@ -17,7 +17,7 @@ const REMOTE_NAME = "Demo remote PC";
 const RENAME_LABEL = "Rename…";
 const REMOVE_ITEM = "Remove PC…";
 const CONFIRM_LABEL = "Remove PC";
-const REMOVE_EXPLANATION = "Removes this registration. Remote sessions keep running.";
+const REMOVE_EXPLANATION = "Removes this PC here. To end its access too, revoke it under Settings → PCs & devices on that PC.";
 
 interface Scenario { theme: "dark" | "light" }
 

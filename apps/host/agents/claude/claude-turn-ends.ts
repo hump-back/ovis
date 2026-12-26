@@ -16,7 +16,7 @@ export interface ClaudeTurnEndsDeps {
   /** the pane's Claude session and its transcript (ClaudeSubagentStatus.sessionOf) */
   session: (paneId: string) => { path: string; live: boolean } | null;
   sessionId: (paneId: string) => string | null;
-  /** another agent runs its Claude in the pane (OmO, GJC): that agent's record tells the turns there */
+  /** another agent runs its Claude in the pane (OmO): that agent's record tells the turns there */
   wrapped: (paneId: string) => boolean;
   now: () => number;
 }

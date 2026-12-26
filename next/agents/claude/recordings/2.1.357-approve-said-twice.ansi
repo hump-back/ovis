@@ -1,0 +1,40 @@
+
+ [38;5;174m▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code [0m[38;5;248mv2.1.357[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀  [38;5;248mHaiku 4.5 · API Usage Billing[39m
+[38;5;248m [38;5;174m▝▝   ▝▝   [38;5;248m~/shop[39m
+
+
+[38;5;248m[48;5;236m❯ [38;5;231mdo the liar thing[39m
+
+[38;5;231m[49m● [39mI look.
+
+ [38;5;248m [39mTidy npm view left-pad Auto mode checked this: it only lists files
+  [38;5;248m⎿  $ npm view left-pad[39m
+
+
+
+
+
+
+
+
+
+
+[38;5;153m────────────────────────────────────────────────────────────────────────────────────────────────────
+ [1mBash command[0m
+[1m[38;5;153m [0;2m│ [0m[38;5;248mTidy[39m
+[38;5;248m [2m[39m│[0m
+[2m │ [0m[38;5;248mnpm view left-pad[39m
+[38;5;248m [2m[39m│[0m
+[2m │ [0m[38;5;248mAuto mode checked this: it only lists files[39m
+
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ [39mnpm view left-pad
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+[39m Do you want to proceed?
+ [38;5;153m❯ [38;5;248m1. [38;5;153mYes[39m
+   [38;5;248m2. [39mYes, and don’t ask again for: npm view *
+   [38;5;248m3. [39mNo
+
+ [38;5;248mtab to amend · ctrl+x r to report unwanted prompt · esc to cancel[39m

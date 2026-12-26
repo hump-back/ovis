@@ -1,16 +1,22 @@
 import { SocketListeners } from "../lib/socketListeners.fixture.ts";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { readFileSync } from "node:fs";
 import { act, type ReactNode } from "react";
 import type { PaneControls, PaneView } from "../lib/actions.ts";
-import { appLayoutOf, AppLayoutContext } from "../lib/machineContext.tsx";
+import { appLayoutOf, AppLayoutContext, MachineContext } from "../lib/machineContext.tsx";
 import { MachineSessionRegistry } from "../lib/machineSession.ts";
 import { MachineSessionsProvider } from "../lib/machineSessionContext.tsx";
 import { openPage, type Page } from "../lib/page.fixture.ts";
 import { SettingsProvider, TERMINAL_DOUBLE_TAP_PASTE_STORAGE_KEY } from "../lib/settings.ts";
 import type { TerminalPeek } from "../lib/terminalPeek.ts";
+import { otherPcId } from "../lib/relay/otherPcs.ts";
+import { withPausedPc } from "../lib/relay/pausedPc.fixture.ts";
+import { paneStorageId } from "../../../../packages/protocol/machines.ts";
+import { paneLifetimes } from "../lib/paneLifetime.ts";
 import { getTransport, setTransport } from "../lib/transport.ts";
 import { EMPTY_DRAFT } from "../lib/draft.ts";
 import { PaneFindContext } from "./PaneCanvas.tsx";
+import { PagePcs } from "./PagePcs.tsx";
 import { PaneTerminal, type PaneTerminalProps } from "./PaneTerminal.tsx";
 import { PaneTerminalBanners, type PaneTerminalBannersProps } from "./PaneTerminalBanners.tsx";
 
@@ -30,7 +36,6 @@ const TUI = appLayoutOf({ version: "0.9.5", protocol: 22 });
 const COLORS = { background: "#000000", foreground: "#ffffff", cursor: "#ffffff", selectionBackground: "#333333" };
 
 describe("PaneTerminal parts (characterisation)", () => {
-  const descriptors = new Map<string, PropertyDescriptor | undefined>();
   let page: Page;
   let sessions: MachineSessionRegistry;
   let fetchSpy: ReturnType<typeof spyOn> | null = null;
@@ -48,7 +53,7 @@ describe("PaneTerminal parts (characterisation)", () => {
     Object.defineProperty(page.window, "cancelAnimationFrame", { configurable: true, value: caf });
     Object.defineProperty(page.window.document, "visibilityState", { configurable: true, value: "visible" });
     Object.defineProperty(page.window.document, "hasFocus", { configurable: true, value: () => true });
-    for (const [key, value] of Object.entries({
+    page.setGlobals({
       WebSocket: IdleSocket,
       requestAnimationFrame: raf,
       cancelAnimationFrame: caf,
@@ -70,10 +75,7 @@ describe("PaneTerminal parts (characterisation)", () => {
       MouseEvent: page.window.MouseEvent,
       PointerEvent: page.window.PointerEvent,
       ResizeObserver: page.window.ResizeObserver,
-    })) {
-      descriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-      Object.defineProperty(globalThis, key, { configurable: true, value });
-    }
+    });
     const realFetch = globalThis.fetch;
     fetchSpy = spyOn(globalThis, "fetch").mockImplementation(((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -88,11 +90,6 @@ describe("PaneTerminal parts (characterisation)", () => {
     await page.close();
     fetchSpy?.mockRestore();
     fetchSpy = null;
-    for (const [key, descriptor] of descriptors) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else Reflect.deleteProperty(globalThis, key);
-    }
-    descriptors.clear();
   });
 
   type Props = Partial<PaneTerminalProps> & { paneId: string | null };
@@ -126,6 +123,9 @@ describe("PaneTerminal parts (characterisation)", () => {
     expect(page.container.querySelector(".terminal-banner-observe")).toBeNull();
     await draw(pane({ paneId: "p1", role: "observe" }));
     expect(text(".terminal-banner-observe")).toEqual(["View only"]);
+    await draw(pane({ paneId: "p1", role: "observe", findRequest: 1 }));
+    expect(page.one(".terminal-banners").firstElementChild).toBe(page.one(".find-bar"));
+    expect(text(".terminal-banner-observe")).toEqual(["View only"]);
   });
 
   it("draws the composer on a chat pane, and takes it away once the pane ended", async () => {
@@ -152,25 +152,6 @@ describe("PaneTerminal parts (characterisation)", () => {
       socket.emit("message", { data: JSON.stringify({ type: "pty-exit", pane_id: "p1", code: 0 }) });
     });
     expect(page.container.querySelectorAll(".composer-text").length).toBe(0);
-  });
-
-  it("offers namespaced skills for a Gemini transcript even when herdr reports no agent", async () => {
-    const before = getTransport();
-    setTransport({ ...before, fetch: async (input) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (url.includes("pane/conversation?")) return Response.json({ source: "gemini-transcript", turns: [] });
-      if (url.includes("pane/model?")) return Response.json({ error: { code: "no_model_control" } }, { status: 404 });
-      if (url.includes("pane/commands?")) return Response.json({ commands: [
-        { name: "superpowers:brainstorming", source: "skill", origin: "plugin", description: "Brainstorm ideas" },
-      ] });
-      return Response.json({ prompt: null });
-    } });
-    try {
-      await draw(pane({ paneId: "unlabeled-gemini", view: "chat" }));
-      const box = page.one<HTMLTextAreaElement>("textarea.composer-text");
-      await page.type(box, "/superpowers:");
-      expect(text(".composer-menu .menu-item-main")).toEqual(["/superpowers:brainstorming"]);
-    } finally { setTransport(before); }
   });
 
   it("counts the key bar class on the shared terminal host across split panes", async () => {
@@ -252,21 +233,96 @@ describe("PaneTerminal parts (characterisation)", () => {
     expect(text(".terminal-banner").some((words) => /clipboard|Not pasted/.test(words))).toBe(true);
   });
 
+  const base: PaneTerminalBannersProps = {
+    paneId: "p1", chatView: false, presented: true, shown: true, noticesDocked: false,
+    held: false, observing: false, viewOnly: false, canTakeOver: false, onOpenHere: () => {},
+    unsupported: false, outputError: null, reattachRef: { current: () => {} },
+    inputError: null, setInputError: () => {}, connected: true, connectedBefore: true,
+    connectionShown: true, inputReady: false, ended: false, released: false,
+    watching: false, idleView: false, resumeHeld: false, draft: EMPTY_DRAFT,
+    sendDraft: () => {}, discardDraft: () => {}, secretActive: false,
+    peek: null, autoPeek: null, clipboardNote: null, selectionRow: null,
+  };
+
+  it("says in Chat and in the terminal alike where a replaced herdr's unsent text went, in whatever pane is shown, until that is dismissed", async () => {
+    const pc = "banner-pc";
+    const roster = (lifetime: string) => [{ id: pc, snapshot: { herdr_lifetime: lifetime, panes: [] } }] as unknown as Parameters<typeof paneLifetimes.observe>[0];
+    const banners = (props: Partial<PaneTerminalBannersProps> = {}) => draw(<MachineContext value={pc}><PaneTerminalBanners {...base} {...props} /></MachineContext>);
+    const told = () => text(".terminal-banner").filter((words) => words.includes("Recover unsent text"));
+    paneLifetimes.observe(roster("banner-a"));
+    paneLifetimes.paneStorage.setItem(`ovis:composer-draft:${paneStorageId(pc, "p1")}`, "half a message");
+    await banners();
+    expect(told()).toEqual([]);
+    await act(async () => { paneLifetimes.observe(roster("banner-b")); });
+    expect(told()).toHaveLength(1);
+    // the pane's ID went with the herdr that is gone: the pane shown in its place says it
+    await banners({ paneId: "p2" });
+    expect(told()).toHaveLength(1);
+    await banners({ paneId: "p2", shown: false });
+    expect(told()).toEqual([]);
+    await banners({ chatView: true, noticesDocked: true });
+    expect(told()).toHaveLength(1);
+    await act(async () => { page.container.querySelector<HTMLButtonElement>(".terminal-banner button")!.click(); });
+    expect(told()).toEqual([]);
+  });
+
+  it("does not say it is reconnecting in a window that lost its place at the PC, but keeps what is held", async () => {
+    const before = getTransport();
+    const dropped = { ...base, connected: false, connectionShown: false };
+    try {
+      setTransport({ ...before, unreached: "relay" });
+      await draw(<PaneTerminalBanners {...dropped} />);
+      expect(text(".terminal-banner")).toEqual(["Reconnecting to Ovis…"]);
+      await draw(null);
+      setTransport({ ...before, unreached: "places" });
+      await draw(<PaneTerminalBanners {...dropped} />);
+      expect(text(".terminal-banner")).toEqual([]);
+      await draw(<PaneTerminalBanners {...dropped} draft={{ ...EMPTY_DRAFT, text: "ls" }} />);
+      expect(text(".terminal-banner").map((words) => words.trim())).toEqual(["Input held: “ls”"]);
+      // another PC has its own connection, with its own places
+      await draw(<MachineContext value={otherPcId("0123456789abcdef0123456789abcdef")}><PaneTerminalBanners {...dropped} /></MachineContext>);
+      expect(text(".terminal-banner")).toEqual(["Reconnecting to Ovis…"]);
+    } finally { setTransport(before); }
+  });
+
+  it("says it and offers the way back in the pane of another PC where this window lost its place", async () => {
+    const dropped = { ...base, connected: false, connectionShown: false };
+    await withPausedPc(async (machineId, opens) => {
+      const banner = (chatView: boolean) => draw(<MachineContext value={machineId}><PaneTerminalBanners {...dropped} chatView={chatView} /></MachineContext>);
+      for (const chatView of [true, false]) {
+        await banner(chatView);
+        expect(text(".terminal-banner")).toEqual(["Open in too many windowsUse this window"]);
+      }
+      expect(opens()).toBe(1);
+      await act(async () => { page.one(".terminal-banner button").click(); });
+      expect([opens(), text(".terminal-banner")]).toEqual([2, ["Reconnecting to Ovis…"]]);
+      // the page's own PC has its own connection
+      await draw(<PaneTerminalBanners {...dropped} />);
+      expect(text(".terminal-banner")).toEqual(["Reconnecting to Ovis…"]);
+    });
+  });
+
+  it("offers no check of the PC in a window that lost its place there", async () => {
+    const before = getTransport();
+    page.window.history.replaceState({}, "", `/s/${"a".repeat(32)}/`);
+    page.window.document.head.insertAdjacentHTML("beforeend", '<meta name="ovis-shell" content="relay">');
+    const lost = async (unreached: "relay" | "places"): Promise<string[]> => {
+      await draw(null);
+      setTransport({ ...before, unreached, reconnectNow: () => {} });
+      await draw(<PagePcs shown={false} carrierLost><PaneTerminalBanners {...base} connected={false} /></PagePcs>);
+      return text(".terminal-banner button");
+    };
+    try {
+      expect(await lost("relay")).toEqual(["Check again"]);
+      expect(await lost("places")).toEqual([]);
+    } finally { setTransport(before); }
+  });
+
   it("announces held resume keys politely and preserves the generic waiting banner when no keys are held", async () => {
     const rafQueue: FrameRequestCallback[] = [];
     const raf = (cb: FrameRequestCallback) => { rafQueue.push(cb); return rafQueue.length; };
     Object.defineProperty(page.window, "requestAnimationFrame", { configurable: true, value: raf });
     Object.defineProperty(globalThis, "requestAnimationFrame", { configurable: true, value: raf });
-    const base: PaneTerminalBannersProps = {
-      paneId: "p1", chatView: false, presented: true, shown: true, noticesDocked: false,
-      held: false, observing: false, viewOnly: false, canTakeOver: false, onOpenHere: () => {},
-      unsupported: false, outputError: null, reattachRef: { current: () => {} },
-      inputError: null, setInputError: () => {}, connected: true, connectedBefore: true,
-      connectionShown: true, inputReady: false, ended: false, released: false,
-      watching: false, idleView: false, resumeHeld: false, draft: EMPTY_DRAFT,
-      sendDraft: () => {}, discardDraft: () => {}, secretActive: false,
-      peek: null, autoPeek: null, clipboardNote: null, selectionRow: null,
-    };
     await draw(<PaneTerminalBanners {...base} />);
     await act(async () => { for (const cb of rafQueue.splice(0)) cb(0); });
     expect(text(".terminal-banner")).toEqual(["Waiting for terminal input…"]);
@@ -282,5 +338,66 @@ describe("PaneTerminal parts (characterisation)", () => {
     // Clears immediately once keys flush.
     await draw(<PaneTerminalBanners {...base} inputReady resumeHeld={false} />);
     expect(text(".terminal-banner")).toEqual([]);
+  });
+
+  it("renders FindBar as a compact floating bar with accessible sync hint and preserves required ARIA roles", async () => {
+    await draw(pane({ paneId: "p1", findRequest: 0 }));
+    await draw(pane({ paneId: "p1", findRequest: 1 }));
+    const form = page.one<HTMLFormElement>('.find-bar[role="search"]');
+    expect(form.getAttribute("aria-label")).toBe("Find in terminal");
+    const input = page.one<HTMLInputElement>(".find-bar input.find-bar-input");
+    expect(input.type).toBe("search");
+    expect(input.title).toBe("Search moves the pane for every client.");
+    const hintId = input.getAttribute("aria-describedby");
+    expect(hintId).toBeTruthy();
+    const hint = page.window.document.getElementById(hintId!);
+    expect(hint?.classList.contains("visually-hidden")).toBe(true);
+    expect(hint?.textContent).toBe("Search moves the pane for every client.");
+    expect(page.one(".find-bar-count").getAttribute("role")).toBe("status");
+    expect(page.container.querySelector('button[aria-label="Previous match"]')).not.toBeNull();
+    expect(page.container.querySelector('button[aria-label="Next match"]')).not.toBeNull();
+    expect(page.container.querySelector('button[aria-label="Close search"]')).not.toBeNull();
+  });
+
+  it("wraps placeholder icons in an elevated badge without altering placeholder text or span count", async () => {
+    await draw(pane({ paneId: null }));
+    expect(page.container.querySelectorAll(".terminal-placeholder-badge svg").length).toBe(1);
+    expect(page.container.querySelectorAll(".terminal-placeholder-inner span").length).toBe(1);
+    await draw(pane({ paneId: null, restoreError: "no terminal left" }));
+    expect(page.container.querySelectorAll(".terminal-placeholder.is-restore-error .terminal-placeholder-badge svg").length).toBe(1);
+  });
+
+  it("defines compact terminal padding, crisp underline/kerning rules, modern cursor styles, and frosted glass overlays in CSS", () => {
+    const paneTerminalCss = ["../../../../packages/terminal/terminal.css", "./PaneTerminal.css"].map((file) => readFileSync(new URL(file, import.meta.url), "utf8")).join("\n");
+    const stylesCss = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+
+    expect(stylesCss).toMatch(/body\s*\{[^}]*-moz-osx-font-smoothing:\s*grayscale;/);
+    expect(paneTerminalCss).toMatch(/\.pane-terminal\s+\.xterm\s*\{[^}]*padding:\s*var\(--space-2\);/);
+    expect(paneTerminalCss).toMatch(/\.terminal-fold\s*\{[^}]*padding:\s*var\(--space-2\);/);
+    expect(paneTerminalCss).toMatch(/@media\s*\(max-width:\s*768px\)\s*\{[\s\S]*?\.pane-terminal\s+\.xterm\s*\{[^}]*padding:\s*calc\(var\(--space-2\)\s*\+\s*var\(--space-half\)\)\s+var\(--space-2\)\s+var\(--space-2\);/);
+
+    expect(paneTerminalCss).toContain("font-variant-ligatures: none;");
+    expect(paneTerminalCss).toContain('font-feature-settings: "calt" 0, "liga" 0;');
+    expect(paneTerminalCss).toContain("font-kerning: none;");
+    expect(paneTerminalCss).toContain("text-underline-offset: 2px;");
+    expect(paneTerminalCss).toContain("text-decoration-thickness: 1px;");
+    expect(paneTerminalCss).toContain("text-decoration-skip-ink: auto;");
+    expect(paneTerminalCss).toMatch(/\.pane-terminal\s+\.ghostty-link-line\s*\{/);
+
+    expect(paneTerminalCss).toContain("var(--ghostty-cursor-color, var(--term-cursor, currentColor))");
+    expect(paneTerminalCss).toContain('.ghostty-cursor[data-style="bar"]');
+    expect(paneTerminalCss).toContain('.ghostty-cursor[data-style="block"]');
+    expect(paneTerminalCss).toContain('.ghostty-cursor[data-style="underline"]');
+    expect(paneTerminalCss).toContain('.ghostty-cursor[data-style="hollow"]');
+    expect(paneTerminalCss).toContain(".terminal.xterm:not(.focus) .ghostty-cursor");
+    expect(paneTerminalCss).toContain('.terminal.xterm.focus .ghostty-cursor[data-blink="true"]');
+    expect(paneTerminalCss).toContain("color-mix(in srgb, var(--ghostty-cursor-color, var(--term-cursor)) 28%, transparent)");
+
+    expect(paneTerminalCss).toMatch(/\.terminal-banners\s*\{[^}]*position:\s*absolute;[^}]*flex-direction:\s*column;/);
+    expect(paneTerminalCss).toMatch(/\.terminal-banners\s*>\s*\.find-bar\s*\{[^}]*background:\s*var\(--card-glass\);[^}]*backdrop-filter:\s*var\(--glass-blur\);/);
+    expect(paneTerminalCss).toMatch(/\.terminal-banner\s*\{[^}]*background:\s*var\(--card-glass\);[^}]*backdrop-filter:\s*var\(--glass-blur\);/);
+    expect(paneTerminalCss).toMatch(/\.terminal-font-size\s*\{[^}]*background:\s*var\(--card-glass\);[^}]*backdrop-filter:\s*var\(--glass-blur\);/);
+    expect(paneTerminalCss).toMatch(/\.terminal-selection-menu\s*\{[^}]*background:\s*var\(--card-glass\);[^}]*backdrop-filter:\s*var\(--glass-blur\);/);
+    expect(paneTerminalCss).toContain("@media (prefers-contrast: more)");
   });
 });

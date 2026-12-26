@@ -14,7 +14,7 @@ Include what you can of:
 - the version (**Settings → About** shows it as `Running vX.Y.Z (commit)`) and, for a remote PC, its OS;
 - how the server was reached (localhost, SSH tunnel, `tailscale serve`, LAN, reverse proxy, the Ovis
   relay) and how the client signed in (this PC, Tailscale login, paired device, a device key through
-  the relay, token, Portal's own sign-in);
+  the relay, token);
 - the steps to reproduce, and what an attacker needs beforehand;
 - the impact, with evidence from your own setup. Leave out real tokens, pairing codes and cookies.
 
@@ -25,8 +25,7 @@ the details private until that release is out.
 ## Supported versions
 
 Only the latest `vX.Y.Z` release gets fixes. Installs update to it from **Settings → About** (or
-by themselves with `OVIS_AUTO_UPDATE=1`). A fix in the remote-PC runtime ships as a new
-`remote-vN` bundle together with the release that uses it. A fix in the relay service reaches
+by themselves with `OVIS_AUTO_UPDATE=1`). A fix in the relay service reaches
 `relay.ovis.sh` with its next deploy from CI, and one in the hosted app reaches `app.ovis.sh` with
 the next release.
 
@@ -34,18 +33,15 @@ the next release.
 
 In scope, for example:
 
-- getting in without a matching token, a paired device, the PC's own Tailscale login, a local
-  connection or a visitor Portal's own sign-in vouches for with its proof (`apps/host/services/access/access.ts`,
-  `apps/host/services/access/auth.ts`, `apps/host/services/access/portal.ts`), including through a proxy or forged headers; and a visitor
-  Portal let in using the app's own controls to leave access behind, such as pairing a device,
-  subscribing to push alerts, controlling the relay or issuing a link. A watch-only Portal visitor
-  that can type, send keys, resize, read files or perform a write action is also in scope;
+- getting in without a matching token, a paired device, the PC's own Tailscale login or a local
+  connection (`apps/host/services/access/access.ts`, `apps/host/services/access/auth.ts`), including through a
+  proxy or forged headers;
 - pairing codes, device cookies and revocation (`apps/host/services/access/devices.ts`); a revoked or observe-only
   device that can still type, send keys or resize;
 - reading files, transcripts or screens outside what the app shows a signed-in client;
 - script injection in the web client (chat Markdown, file viewer, prompt cards, push payloads);
-- the remote-PC path: SSH, the bridge bundle's checksums and the relay (`apps/host/services/machines/ssh.ts`,
-  `apps/host/services/machines/remote-bundle.ts`, `apps/host/routes/machine-api.ts`, `apps/host/services/machines/machine-relay.ts`);
+- the remote-PC path: a PC added by its address, its saved token and its terminals
+  (`apps/host/services/machines/address-pc.ts`, `apps/host/routes/machine-api.ts`, `apps/host/services/machines/machine-relay.ts`);
 - updates installing anything other than a published release (`apps/host/services/updates/updater.ts`,
   `apps/host/supervisor.ts`, `install.sh`);
 - sign-ins the subscription usage strip reads (`apps/host/services/usage/usage*.ts`) leaving the server's PC other than
@@ -74,9 +70,9 @@ Out of scope, as documented in [Access and safety](docs/guide.md#access-and-safe
   every encrypted message, keystroke timing included
   ([the relay's trust model](docs/relay.md#trust-model)), and the relay or its host dropping,
   delaying or refusing connections;
-- people you gave drive access to (a driving paired device, the token, your tailnet login, or an
-  explicitly elevated Portal invitation) using it, including through a terminal: reading the
-  server's environment or state files, or keeping a way in after their access ends;
+- people you gave drive access to (a driving paired device, the token or your tailnet login) using it,
+  including through a terminal: reading the server's environment or state files, or keeping a way in
+  after their access ends;
 - vulnerabilities in herdr, the agents, Tailscale or the browser themselves: report those upstream.
 
 Test only on PCs and accounts you own.

@@ -10,7 +10,9 @@ import { DEMO_FILE_PREVIEW_SCRIPT } from "./demo-file-preview.ts";
 import { partUnits } from "./script-parts.ts";
 import { openSettingsFolds, openSettingsPage, themeSide } from "./settings-page.ts";
 import { SETTINGS, closeSettings, dialogOf, historyHolds, openPalette, openSettings } from "./settings-pages-harness.ts";
-import { DEFAULT_SETTINGS } from "../apps/web/src/lib/settings-model.ts";
+import { DEMO_HC_VERSION } from "../apps/web/site/demo/fixtures.ts";
+import machinesFixture from "../apps/web/site/demo/fixtures/machines.json";
+import { DEFAULT_SETTINGS, TERMINAL_FONT_DEFAULT_DESKTOP, TERMINAL_FONT_DEFAULT_MOBILE } from "../apps/web/src/lib/settings-model.ts";
 import { TERMINAL_FONT_MAX, TERMINAL_FONT_MIN } from "../apps/web/src/lib/settings-sanitize.ts";
 import { checkChromeTmpdir } from "./chrome-path.ts";
 
@@ -18,79 +20,79 @@ import { checkChromeTmpdir } from "./chrome-path.ts";
 const app = mkdtempSync(join(tmpdir(), "herdr-settings-demo-"));
 const devApp = mkdtempSync(join(tmpdir(), "herdr-settings-dev-"));
 
-const HOLD_VOICE = `(() => {
+const HOLD_USAGE = `(() => {
   const fetch = window.fetch, held = [];
   let holding = true, asked = 0, made = 0;
-  window.voiceAsked = () => asked;
-  window.releaseVoice = () => { holding = false; for (const go of held.splice(0)) go(); };
+  window.usageAsked = () => asked;
+  window.releaseUsage = () => { holding = false; for (const go of held.splice(0)) go(); };
   window.fetch = (input, init) => {
     const path = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, location.href).pathname;
-    if (!holding || path !== "/api/voice") return fetch(input, init);
+    if (!holding || path !== "/api/usage") return fetch(input, init);
     asked += 1;
     return new Promise((resolve) => held.push(() => resolve(fetch(input, init))));
   };
   const Native = window.ResizeObserver, live = new Set();
   window.groupObservers = () => ({ made, live: live.size });
   window.ResizeObserver = class extends Native {
-    observe(node, options) { if (node.dataset && node.dataset.section === "openai-key") { made += 1; live.add(this); } return super.observe(node, options); }
+    observe(node, options) { if (node.dataset && node.dataset.section === "other-accounts") { made += 1; live.add(this); } return super.observe(node, options); }
     disconnect() { live.delete(this); return super.disconnect(); }
   };
 })();
 `;
-interface HeldVoice { voiceAsked: () => number; releaseVoice: () => void; groupObservers: () => { made: number; live: number } }
+interface HeldUsage { usageAsked: () => number; releaseUsage: () => void; groupObservers: () => { made: number; live: number } }
 
 /**
- * The OpenAI key's group, whose form waits for the server's answer, on React's development build:
+ * The Other accounts group, whose accounts wait for the server's answer, on React's development build:
  * StrictMode runs the landing's effect, its cleanup and the effect again, and the group is still
  * followed into view when the held answer comes.
  */
 async function heldGroupLanding(browser: import("playwright-core").Browser, url: string): Promise<void> {
-  const context = await appContext(browser, { viewport: { width: 390, height: 480 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, locale: "en" });
+  const context = await appContext(browser, { viewport: { width: 390, height: 360 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, locale: "en" });
   try {
     await context.addInitScript((settings) => localStorage.setItem("ovis:settings", settings), JSON.stringify(SETTINGS));
     const page = await context.newPage();
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     const body = page.locator(".settings-body:not([hidden])");
-    const observers = () => page.evaluate(() => (window as unknown as HeldVoice).groupObservers());
+    const accounts = body.locator("[data-section='other-accounts'] .usage-accounts");
+    const observers = () => page.evaluate(() => (window as unknown as HeldUsage).groupObservers());
     const land = async (): Promise<void> => {
       await page.goto(url);
       await page.locator(".conn-live").waitFor({ state: "attached" });
-      const asked = await page.evaluate(() => (window as unknown as HeldVoice).voiceAsked());
-      await openPalette(page, "OpenAI API key");
+      await openPalette(page, "Other accounts");
       await page.locator(".palette-section[data-section='settings-pages'] [role='option']").first().click();
-      await page.waitForFunction((asked) => (document.activeElement as HTMLElement | null)?.dataset.section === "openai-key" && (window as unknown as HeldVoice).voiceAsked() > asked, asked);
-      assert.equal(await page.locator(".voice-key").count(), 0, "the key's form waits for the held answer");
+      await page.waitForFunction(() => (document.activeElement as HTMLElement | null)?.dataset.section === "other-accounts" && (window as unknown as HeldUsage).usageAsked() > 0);
+      assert.equal(await accounts.count(), 0, "the accounts wait for the held answer");
     };
     await land();
     const replayed = await observers();
     assert.equal(replayed.live, 1, `one observer still follows the group after StrictMode's cleanup of the landing (${JSON.stringify(replayed)})`);
     assert.ok(replayed.made >= 2, `the follow was set up again after the replay's cleanup (${replayed.made} observers made)`);
-    await page.evaluate(() => (window as unknown as HeldVoice).releaseVoice());
-    await page.locator(".voice-key input").waitFor();
+    await page.evaluate(() => (window as unknown as HeldUsage).releaseUsage());
+    await accounts.first().waitFor();
     await page.waitForFunction(() => {
       const body = document.querySelector(".settings-body:not([hidden])")?.getBoundingClientRect();
-      const control = document.querySelector("[data-section='openai-key'] input")?.getBoundingClientRect();
-      return body !== undefined && control !== undefined && control.top >= body.top - 1 && control.bottom <= body.bottom + 1;
+      const first = document.querySelector("[data-section='other-accounts'] .usage-accounts")?.getBoundingClientRect();
+      return body !== undefined && first !== undefined && first.top >= body.top - 1 && first.top < body.bottom;
     });
 
     await land();
     assert.ok(await body.evaluate((node) => node.scrollTop) > 0, "the landing scrolled to the group");
     await page.keyboard.press("Home");
     await page.waitForFunction(() => document.querySelector(".settings-body:not([hidden])")?.scrollTop === 0);
-    await page.evaluate(() => (window as unknown as HeldVoice).releaseVoice());
-    await page.locator(".voice-key input").waitFor();
+    await page.evaluate(() => (window as unknown as HeldUsage).releaseUsage());
+    await accounts.first().waitFor();
     await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
     assert.equal(await body.evaluate((node) => node.scrollTop), 0, "a reader who scrolled away is not pulled back");
     assert.equal((await observers()).live, 0, "the reader's scroll ended the follow");
     assert.deepEqual(errors, []);
-    console.log("PASS under development StrictMode the OpenAI key's group is followed into view when its held form arrives, and a reader's scroll ends it");
+    console.log("PASS under development StrictMode the Other accounts group is followed into view when its held accounts arrive, and a reader's scroll ends it");
   } finally {
     await context.close();
   }
 }
 
-async function focusAndLandings(browser: import("playwright-core").Browser, url: string): Promise<void> {
+async function focusKept(browser: import("playwright-core").Browser, url: string): Promise<void> {
   const context = await appContext(browser, { viewport: { width: 1440, height: 900 }, locale: "en" });
   try {
     await context.addInitScript((settings) => localStorage.setItem("ovis:settings", settings), JSON.stringify(SETTINGS));
@@ -111,27 +113,6 @@ async function focusAndLandings(browser: import("playwright-core").Browser, url:
     await dialog.getByRole("tabpanel", { name: "Terminal", exact: true }).waitFor();
     assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Edit key bar", "after a press on the open page's tab, Back from the key bar editor returns to Edit key bar");
 
-    const search = dialog.getByRole("searchbox", { name: "Search settings", exact: true });
-    const results = dialog.getByRole("region", { name: "Search results", exact: true });
-    await search.fill("webhook");
-    await results.locator("[data-section='alert-webhook']").waitFor();
-    await results.getByRole("button", { name: "Open Alerts", exact: true }).click();
-    await dialog.getByRole("tabpanel", { name: "Alerts", exact: true }).waitFor();
-    await page.waitForFunction(() => (document.activeElement as HTMLElement | null)?.dataset.section === "alert-webhook", undefined, { timeout: 10_000 });
-
-    await search.fill("openai api key");
-    const key = results.locator('input[aria-label="OpenAI API key"]');
-    const save = results.getByRole("button", { name: "Save key", exact: true });
-    await key.fill("sk-fixture");
-    assert.equal(await save.isEnabled(), true, "a typed key can be saved");
-    await search.fill("zzqxv nothing");
-    await dialog.getByRole("status").filter({ hasText: "No settings match." }).waitFor();
-    await search.fill("openai api key");
-    await key.waitFor();
-    assert.equal(await key.inputValue(), "", "the key's field comes back empty");
-    assert.equal(await save.isDisabled(), true, "Save waits for a key typed again");
-
-    await search.fill("");
     await openSettingsPage(page, "Agents");
     await page.evaluate(() => {
       const passing = window.fetch, held: (() => void)[] = [];
@@ -148,7 +129,7 @@ async function focusAndLandings(browser: import("playwright-core").Browser, url:
     await dialog.getByRole("button", { name: "Check again", exact: true }).waitFor();
     assert.equal(await focusedOn(".agents-check-again"), true, "and once the read lands");
     assert.deepEqual(errors, []);
-    console.log("PASS at 1440 a no-op tab press, a group the server fills in, a key field drawn again and Check again keep the focus and Save where they belong");
+    console.log("PASS at 1440 a no-op tab press and Check again keep the focus where it belongs");
   } finally {
     await context.close();
   }
@@ -188,11 +169,13 @@ async function dialogSearch(browser: import("playwright-core").Browser, url: str
       }
       assert.equal(await dialog.getByRole("tablist").isVisible(), width !== 390, `${width}px: a phone's results take the list's place`);
 
+      const baseSize = width === 390 ? TERMINAL_FONT_DEFAULT_MOBILE : TERMINAL_FONT_DEFAULT_DESKTOP;
+      const steppedSize = baseSize + 1;
       await results.getByRole("button", { name: "Increase terminal font size", exact: true }).click();
-      await page.waitForFunction(() => JSON.parse(localStorage.getItem("ovis:settings") ?? "{}").terminalFontSize === 14);
+      await page.waitForFunction((expected) => JSON.parse(localStorage.getItem("ovis:settings") ?? "{}").terminalFontSize === expected, steppedSize);
       const typedSize = results.getByRole("group", { name: "Terminal font size", exact: true }).getByRole("textbox", { name: "Terminal font size", exact: true });
-      assert.equal(await typedSize.inputValue(), "14");
-      assert.equal(await results.getByRole("group", { name: "Terminal font size", exact: true }).locator('[aria-live="polite"]').textContent(), "14px", `${width}px: a stepped size is announced`);
+      assert.equal(await typedSize.inputValue(), String(steppedSize));
+      assert.equal(await results.getByRole("group", { name: "Terminal font size", exact: true }).locator('[aria-live="polite"]').textContent(), `${steppedSize}px`, `${width}px: a stepped size is announced`);
       // a finger's typed size rests at the interface stepper's size and a tap arms it to --fs-input or larger, so iOS does
       // not zoom into it
       if (width === 390) {
@@ -212,7 +195,7 @@ async function dialogSearch(browser: import("playwright-core").Browser, url: str
       }
       await typedSize.fill("30");
       await typedSize.press("Enter");
-      assert.equal(await typedSize.inputValue(), "14", `${width}px: a size out of range is refused`);
+      assert.equal(await typedSize.inputValue(), String(steppedSize), `${width}px: a size out of range is refused`);
       const rangeLine = results.locator(`[id="${await typedSize.getAttribute("aria-describedby")}"]`);
       assert.equal(await rangeLine.textContent(), "Enter 9–22px", `${width}px: the field is described by its range`);
       assert.equal(await rangeLine.isVisible(), true, `${width}px: a refused size shows the range`);
@@ -222,8 +205,8 @@ async function dialogSearch(browser: import("playwright-core").Browser, url: str
       assert.equal(await typedSize.inputValue(), "200", `${width}px: a pasted number is kept whole`);
       assert.equal(await rangeLine.evaluate((node) => node.classList.contains("visually-hidden")), true, `${width}px: the next edit hides the range line`);
       await typedSize.press("Enter");
-      assert.equal(await typedSize.inputValue(), "14", `${width}px: a pasted size out of range is refused`);
-      assert.equal(await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done(JSON.parse(localStorage.getItem("ovis:settings") ?? "{}").terminalFontSize)))), 14, `${width}px: a refused paste saves nothing`);
+      assert.equal(await typedSize.inputValue(), String(steppedSize), `${width}px: a pasted size out of range is refused`);
+      assert.equal(await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done(JSON.parse(localStorage.getItem("ovis:settings") ?? "{}").terminalFontSize)))), steppedSize, `${width}px: a refused paste saves nothing`);
       await typedSize.fill("16");
       await typedSize.press("Enter");
       await page.waitForFunction(() => JSON.parse(localStorage.getItem("ovis:settings") ?? "{}").terminalFontSize === 16);
@@ -232,15 +215,13 @@ async function dialogSearch(browser: import("playwright-core").Browser, url: str
       await typedSize.press("Enter");
       await page.waitForFunction(() => JSON.parse(localStorage.getItem("ovis:settings") ?? "{}").terminalFontSize === 18);
       assert.equal(await typedSize.inputValue(), "18", `${width}px: a full-width size is shown in plain digits`);
-      await typedSize.fill("14");
+      await typedSize.fill(String(steppedSize));
       await typedSize.press("Enter");
-      await page.waitForFunction(() => JSON.parse(localStorage.getItem("ovis:settings") ?? "{}").terminalFontSize === 14);
+      await page.waitForFunction((expected) => JSON.parse(localStorage.getItem("ovis:settings") ?? "{}").terminalFontSize === expected, steppedSize);
 
       await search.fill("quick replies");
       // the Lean key bar carries a Quick replies key, so its layout row is found too
       assert.deepEqual(await shown(), [["Chat", ["Show above the message box"]], ["Terminal", ["Key bar layout"]]], `${width}px: the Quick replies group's setting is found by the group's name`);
-      await search.fill("openai api key");
-      await results.locator('input[aria-label="OpenAI API key"]').waitFor();
 
       await search.click();
       await search.fill("sound");
@@ -346,11 +327,18 @@ async function foldedGroups(browser: import("playwright-core").Browser, url: str
       // Models lists, after Claude Code and Codex, every catalog agent whose launch takes a model; "effort" finds those
       // with an effort select (agentLaunchMode.ts CAPABILITIES), in the catalog's order
       assert.deepEqual(await found.locator("[data-section='agent-models'] .settings-row .settings-label").allTextContents(),
-        ["Claude Code", "Codex", "GitHub Copilot", "Antigravity", "Command Code", "Hermes"], `${width}px: a found agent's model and effort sit on its own row, under its name`);
+        ["Claude Code", "Codex", "Antigravity", "Hermes"], `${width}px: a found agent's model and effort sit on its own row, under its name`);
       await closeSettings(page);
 
-      await page.goto(`${url}?settings=chat&section=chat-more`);
-      await page.getByRole("switch", { name: "Collapse work", exact: true }).waitFor();
+      const chatSettings = `${url}?settings=chat&section=chat-more`;
+      await page.goto(chatSettings);
+      const collapse = page.getByRole("group", { name: "Collapse work", exact: true });
+      await collapse.getByRole("button", { name: "Commands only", pressed: true }).waitFor();
+      const rows = await collapse.getByRole("button").evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().top));
+      assert.equal(new Set(rows).size, 1, `${width}px: all three folding choices fit on one row`);
+      await collapse.getByRole("button", { name: "Commands & updates" }).click();
+      await page.goto(chatSettings);
+      await collapse.getByRole("button", { name: "Commands & updates", pressed: true }).waitFor();
       assert.equal(await page.locator(".settings-body:not([hidden]) [data-section='conversation']").evaluate((group) => document.activeElement === group), true, `${width}px: chat-more lands on Conversation`);
       await closeSettings(page);
 
@@ -367,6 +355,7 @@ async function foldedGroups(browser: import("playwright-core").Browser, url: str
 }
 
 async function runtimeInUse(browser: import("playwright-core").Browser, url: string): Promise<void> {
+  const inUse = `In use · ${machinesFixture.machines[0]!.snapshot.version}`;
   for (const width of [390, 1280]) {
     const context = await appContext(browser, { viewport: { width, height: width === 390 ? 844 : 800 }, isMobile: width === 390, hasTouch: width === 390, locale: "en" });
     try {
@@ -379,21 +368,21 @@ async function runtimeInUse(browser: import("playwright-core").Browser, url: str
       const panel = dialogOf(page).getByRole("tabpanel", { name: "Runtime", exact: true });
       const rowOf = (name: string) => panel.locator(".settings-row").filter({ has: page.locator(".settings-label").getByText(name, { exact: true }) });
       const core = rowOf("herdr-core"), tui = rowOf("herdr TUI");
-      await tui.locator(".settings-fact").filter({ hasText: /^In use · 0\.9\.0$/ }).waitFor();
+      await tui.getByText(inUse, { exact: true }).waitFor();
       assert.equal((await core.locator(".settings-fact").innerText()).trim(), "Default", `${width}px: herdr-core is the default, not installed here`);
       assert.equal(await panel.getByRole("button", { name: "Use this", exact: true }).count(), 0, `${width}px: one runtime installed, no switch`);
       await page.goto(`${url}?demo_runtime=both&settings=runtime`);
       const use = core.getByRole("button", { name: "Use this", exact: true });
       await use.waitFor();
-      assert.equal((await core.locator(".settings-fact").innerText()).trim(), "Default · 0.1.17", `${width}px: herdr-core installed, its version beside Use this`);
-      assert.equal((await tui.locator(".settings-fact").innerText()).trim(), "In use · 0.9.0", `${width}px: the runtime served is the one in use`);
+      assert.equal((await core.locator(".settings-fact").innerText()).trim(), `Default · ${DEMO_HC_VERSION}`, `${width}px: herdr-core installed, its version beside Use this`);
+      assert.equal((await tui.locator(".settings-fact").innerText()).trim(), inUse, `${width}px: the runtime served is the one in use`);
       assert.equal(await tui.getByRole("button", { name: "Use this", exact: true }).count(), 0, `${width}px: the runtime in use offers no switch to itself`);
       await use.click();
       const confirm = page.getByRole("alertdialog", { name: "Show the Herdr app's terminals?" });
       await confirm.waitFor();
       await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
       await confirm.waitFor({ state: "detached" });
-      assert.equal((await tui.locator(".settings-fact").innerText()).trim(), "In use · 0.9.0", `${width}px: cancelled, nothing switched`);
+      assert.equal((await tui.locator(".settings-fact").innerText()).trim(), inUse, `${width}px: cancelled, nothing switched`);
       assert.deepEqual(errors, []);
     } finally {
       await context.close();
@@ -442,25 +431,25 @@ async function alertChipsReset(browser: import("playwright-core").Browser, url: 
   try {
     await context.addInitScript((settings) => {
       localStorage.setItem("ovis:settings", settings);
-      localStorage.setItem("ovis:alert-filters", JSON.stringify({ permission: false, error: true, pcsOff: [] }));
+      localStorage.setItem("ovis:alert-filters", JSON.stringify({ permission: false, error: false, workers: true, pcsOff: [] }));
     }, JSON.stringify({ ...SETTINGS, alertDone: "always" }));
     const page = await context.newPage();
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(`${url}?settings=alerts`);
     const chips = dialogOf(page).getByRole("group", { name: "Alert me when", exact: true });
-    const pressed = async () => Object.fromEntries(await Promise.all(["Needs input", "Needs permission", "Long turn finished", "Any turn finished", "Stopped on an error"]
+    const pressed = async () => Object.fromEntries(await Promise.all(["Needs input", "Needs permission", "Long turn finished", "Any turn finished", "Task for another agent finished", "Stopped on an error"]
       .map(async (name) => [name, await chips.getByRole("button", { name, exact: true }).getAttribute("aria-pressed")])));
     await chips.waitFor();
-    assert.deepEqual(await pressed(), { "Needs input": "true", "Needs permission": "false", "Long turn finished": "true", "Any turn finished": "true", "Stopped on an error": "true" }, "every turn lights the long turns too");
+    assert.deepEqual(await pressed(), { "Needs input": "true", "Needs permission": "false", "Long turn finished": "true", "Any turn finished": "true", "Task for another agent finished": "true", "Stopped on an error": "false" }, "every turn lights the long turns too");
     await dialogOf(page).getByRole("button", { name: "Restore defaults: Alert me when", exact: true }).click();
     await dialogOf(page).getByRole("button", { name: "Restore defaults: Alert me when", exact: true }).waitFor({ state: "detached" });
-    assert.deepEqual(await pressed(), { "Needs input": "true", "Needs permission": "true", "Long turn finished": "true", "Any turn finished": "false", "Stopped on an error": "false" }, "↺ puts back all five");
+    assert.deepEqual(await pressed(), { "Needs input": "true", "Needs permission": "true", "Long turn finished": "true", "Any turn finished": "false", "Task for another agent finished": "false", "Stopped on an error": "true" }, "↺ puts back all six");
     assert.deepEqual(errors, []);
   } finally {
     await context.close();
   }
-  console.log("PASS Alerts' chips: every turn lights the long turns, and ↺ restores all five");
+  console.log("PASS Alerts' chips: every turn lights the long turns, and ↺ restores all six");
 }
 
 /**
@@ -714,13 +703,13 @@ async function rowResets(browser: import("playwright-core").Browser, url: string
     assert.equal(await reset("Terminal font").count(), 0, "no ↺ while the terminal font and size are the defaults");
     await page.getByRole("button", { name: "Increase terminal font size", exact: true }).click();
     await reset("Terminal font").waitFor();
-    assert.equal((await saved())["terminalFontSize"], DEFAULT_SETTINGS.terminalFontSize + 1);
+    assert.equal((await saved())["terminalFontSize"], TERMINAL_FONT_DEFAULT_DESKTOP + 1);
     await reset("Terminal font").focus();
     await page.keyboard.press("Enter");
     await reset("Terminal font").waitFor({ state: "detached" });
     assert.equal(await page.evaluate(() => document.activeElement?.closest(".settings-row")?.querySelector(".settings-label")?.textContent), "Terminal font", "the row keeps the focus once its ↺ goes");
     const fonts = await saved();
-    assert.deepEqual([fonts["terminalFontSize"], fonts["terminalFontFamily"] ?? DEFAULT_SETTINGS.terminalFontFamily], [DEFAULT_SETTINGS.terminalFontSize, DEFAULT_SETTINGS.terminalFontFamily], "↺ puts back the size and the font of its row");
+    assert.deepEqual([fonts["terminalFontSize"], fonts["terminalFontFamily"] ?? DEFAULT_SETTINGS.terminalFontFamily], [TERMINAL_FONT_DEFAULT_DESKTOP, DEFAULT_SETTINGS.terminalFontFamily], "↺ puts back the size and the font of its row");
 
     const uiFont = page.getByLabel("Interface font", { exact: true });
     await uiFont.selectOption("custom");
@@ -946,10 +935,10 @@ async function rowSentences(browser: import("playwright-core").Browser, url: str
     await page.keyboard.press("Shift+Tab");
     await page.keyboard.press("Tab");
     await sentence.waitFor();
-    await size.fill(String(DEFAULT_SETTINGS.terminalFontSize + 2));
+    await size.fill(String(TERMINAL_FONT_DEFAULT_DESKTOP + 2));
     await sentence.waitFor({ state: "detached" });
     await page.keyboard.press("Escape");
-    assert.equal(await size.inputValue(), String(DEFAULT_SETTINGS.terminalFontSize), "Escape still takes a typed size back");
+    assert.equal(await size.inputValue(), String(TERMINAL_FONT_DEFAULT_DESKTOP), "Escape still takes a typed size back");
     assert.equal(await page.locator(".settings-dialog").count(), 1);
     await appearance(page);
     await size.click();
@@ -1105,7 +1094,7 @@ async function rowSentences(browser: import("playwright-core").Browser, url: str
 async function mergedRows(browser: import("playwright-core").Browser, url: string): Promise<void> {
   const context = await appContext(browser, { viewport: { width: 1440, height: 900 }, locale: "en" });
   try {
-    await context.addInitScript((settings) => { if (localStorage.getItem("ovis:settings") === null) localStorage.setItem("ovis:settings", settings); }, JSON.stringify({ ...SETTINGS, voiceInput: "on", voiceEngine: "auto" }));
+    await context.addInitScript((settings) => { if (localStorage.getItem("ovis:settings") === null) localStorage.setItem("ovis:settings", settings); }, JSON.stringify(SETTINGS));
     const page = await context.newPage();
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
@@ -1131,14 +1120,11 @@ async function mergedRows(browser: import("playwright-core").Browser, url: strin
     assert.equal(await pressed("chat", "Show thinking"), "Expanded");
     await pick("chat", "Show thinking", "Hidden");
     assert.equal(await pressed("chat", "Show thinking"), "Hidden");
-    await pick("chat", "Tidy dictated text", "Terminal");
-    assert.equal(await pressed("chat", "Tidy dictated text"), "Terminal");
-    assert.deepEqual(await page.evaluate(() => { const saved = JSON.parse(localStorage.getItem("ovis:settings")!); return [saved.voicePolishChat, saved.voicePolishTerminal]; }), [false, true]);
     assert.deepEqual(errors, []);
   } finally {
     await context.close();
   }
-  console.log("PASS the merged rows (Agents order, Show thinking, Tidy dictated text) keep both settings each stands for, through a reload");
+  console.log("PASS the merged rows (Agents order, Show thinking) keep both settings each stands for, through a reload");
 }
 
 try {
@@ -1151,8 +1137,8 @@ try {
   // built by the one check that loads it, so a part of the script without that check builds no second client
   const developmentBuild = async (): Promise<void> => {
     await buildDevelopmentDemoApp(devApp);
-    writeFileSync(join(devApp, "hold-voice.js"), HOLD_VOICE);
-    withTransport(devApp, `<script src="./hold-voice.js"></script>`);
+    writeFileSync(join(devApp, "hold-usage.js"), HOLD_USAGE);
+    withTransport(devApp, `<script src="./hold-usage.js"></script>`);
   };
   const roots = { "/herdr-web-ui/demo/app/": app, "/herdr-web-ui/demo/dev/": devApp };
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
@@ -1184,7 +1170,7 @@ try {
       if (part.next()) await runtimeInUse(browser, url);
       if (part.next()) await alertChipsReset(browser, url);
       if (part.next()) await installedNotes(browser, url);
-      if (part.next()) await focusAndLandings(browser, url);
+      if (part.next()) await focusKept(browser, url);
       if (part.next()) {
         await developmentBuild();
         await heldGroupLanding(browser, devUrl);

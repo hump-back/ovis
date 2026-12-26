@@ -3,6 +3,7 @@ import { act } from "react";
 
 import { openPage, type Page } from "../lib/page.fixture.ts";
 import { SettingsProvider } from "../lib/settings.ts";
+import { usageCounters } from "../lib/usageCounters.ts";
 import { ConversationSearch } from "./ConversationSearch.tsx";
 
 describe("ConversationSearch", () => {
@@ -93,6 +94,29 @@ describe("ConversationSearch", () => {
       expect(closed).toBe(2);
     } finally {
       fetched.mockRestore();
+    }
+  });
+
+  it("counts one search, however often its words change, and none that nobody typed", async () => {
+    const fetched = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(async () => Response.json({ matches: [], cursor: null, history_id: "h1" }), globalThis.fetch),
+    ), counted = spyOn(usageCounters, "paneUse").mockImplementation(() => {});
+    try {
+      await page.render(<SettingsProvider><ConversationSearch paneId="p1" agent="claude" historyId="h1" onClose={() => {}} onPick={async () => "shown"} /></SettingsProvider>);
+      const input = document.querySelector<HTMLInputElement>('.conversation-search input[type="search"]')!;
+      expect(counted).not.toHaveBeenCalled();
+      for (const words of ["relay", "relay key"]) {
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, "value")!.set!.call(input, words);
+          input.dispatchEvent(new page.window.Event("input", { bubbles: true }) as unknown as Event);
+        });
+        const asked = fetched.mock.calls.length;
+        for (let i = 0; i < 100 && fetched.mock.calls.length === asked; i++) await act(async () => { await Bun.sleep(20); });
+      }
+      expect(counted.mock.calls).toEqual([["conversation_search", "local"]]);
+    } finally {
+      fetched.mockRestore();
+      counted.mockRestore();
     }
   });
 });

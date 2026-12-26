@@ -60,8 +60,9 @@ describe("the second Escape of a two-Escape Stop", () => {
   });
 
   it("carries the mark of the Stop, as the first does, so a link lost since refuses it", async () => {
-    const h = await mount("devin");
+    const h = await mount("kilo");
     await h.stop();
+    expect(h.sent).toEqual(["\u001b"]);
     await h.wait();
     expect(h.sent).toEqual(["\u001b", "\u001b"]);
     expect(h.marks[0]).toBeNumber();
@@ -69,16 +70,8 @@ describe("the second Escape of a two-Escape Stop", () => {
     await h.unmount();
   });
 
-  it("follows the first on the same pane and connection", async () => {
-    const h = await mount("devin");
-    await h.stop();
-    expect(h.sent).toEqual(["\u001b"]);
-    await h.wait();
-    expect(h.sent).toEqual(["\u001b", "\u001b"]);
-  });
-
   it("is not sent to a pane the terminal was switched to meanwhile", async () => {
-    const h = await mount("devin");
+    const h = await mount("kilo");
     await h.stop();
     await h.switchPane("p2");
     await h.wait();
@@ -86,7 +79,7 @@ describe("the second Escape of a two-Escape Stop", () => {
   });
 
   it("does not follow a stop into the next observed turn", async () => {
-    const h = await mount("devin");
+    const h = await mount("kilo");
     await h.stop();
     await h.status("idle");
     await h.status("working");

@@ -8,7 +8,7 @@
  * and a Base16 scheme as its projects publish it (YAML or JSON, one side), so the schemes that
  * exist can be imported as they are.
  */
-import { lab, luminance, rgb } from "./colorMath.ts";
+import { lab, luminance, rgb } from "../../../../packages/terminal/colorMath.ts";
 import { LIGHT_ANSI_ROLES } from "./themeRoles.ts";
 import { BASE16_KEYS, deriveTheme, type Base16, type Base16Key } from "./themeDerive.ts";
 import { themeFor } from "./themeFor.ts";

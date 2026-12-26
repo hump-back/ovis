@@ -1,0 +1,23 @@
+{
+ "question": {
+  "text": "Which color do you prefer?",
+  "about": null,
+  "many": false,
+  "write": true,
+  "prose": true,
+  "options": [
+   {
+    "id": "1",
+    "label": "Red",
+    "detail": "Warm and bold"
+   },
+   {
+    "id": "2",
+    "label": "Blue",
+    "detail": "Calm and cool"
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

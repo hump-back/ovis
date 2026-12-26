@@ -519,4 +519,23 @@ public class HomeTest {
         assertFalse(Home.opensDemo("https://demo/", false));
         assertFalse(Home.opensDemo("https://demo.example.com/", true));
     }
+
+    @Test
+    public void namesThePcWhosePageIsLoadedForItsAlerts() {
+        String mine = APP + "/s/" + ID + "/", theirs = APP + "/s/fedcba9876543210fedcba9876543210/";
+        // relay PCs share the hosted origin: the page's own scope names the PC, whatever the app opened last
+        for (String current : new String[] { mine, theirs, APP, null, "http://desktop.lan:7317" }) {
+            assertEquals(mine, Home.alertsPc(mine + "#machine=local&pane=w1%3Ap1", current, APP));
+        }
+        assertEquals("http://desktop.lan:7317", Home.alertsPc("http://desktop.lan:7317/?pane=w1", "http://desktop.lan:7317", APP));
+        // a relay of one's own, kept by its scope
+        String own = "https://relay.example/s/" + ID + "/";
+        assertEquals(own, Home.alertsPc(own + "#x", own, APP));
+        assertEquals(null, Home.alertsPc("https://relay.example/", own, APP));
+        // no PC's page
+        assertEquals(null, Home.alertsPc(APP + "/#pcs", APP, APP));
+        assertEquals(null, Home.alertsPc(APP + "/", mine, APP));
+        assertEquals(null, Home.alertsPc("https://evil.example/", "http://desktop.lan:7317", APP));
+        assertEquals(null, Home.alertsPc(null, mine, APP));
+    }
 }

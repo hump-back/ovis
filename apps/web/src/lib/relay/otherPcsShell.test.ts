@@ -1,13 +1,13 @@
 import { seedOpenCaches } from "./openCaches.fixture.ts";
 import { newKey } from "../../../../../packages/account/store.ts";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test";
 import { act, createElement, useEffect } from "react";
 import type { Machine } from "../../../../../packages/protocol/machines.ts";
 import type { MyPc } from "../account/myPcs.ts";
 import type { SignInKey } from "../../../../../packages/account/store.ts";
 import { fakeIndexedDB } from "../indexedDB.fake.ts";
 import { openPage } from "../page.fixture.ts";
-import { AccountOpenUnsupportedError } from "../../../../../packages/mux/relay-channel.ts";
+import { AccountOpenUnsupportedError, withServer } from "../../../../../packages/mux/relay-channel.ts";
 import { MuxProtocolError } from "../../../../../packages/mux/relay-mux.ts";
 import { readRemovals } from "./removedPcs.ts";
 import { indexedDeviceStore, type RelayDevice } from "./device.ts";
@@ -169,33 +169,6 @@ describe("the account's PCs the sidebar lists (shellOtherPcs, pcOpenability)", (
       } finally { pcs.dispose(); }
     };
 
-    // DESIGN 2.3: a sidebar PC's one-time notice is used up only by the banner that drew it, never by the open itself
-    it("gives neither the account key's open nor the saved pairing's a notice listener", async () => {
-      const device = await saved("paired");
-      await indexedDeviceStore.update(device.server_id, () => device);
-      const listeners: ((notice: "pc_suite_off") => void)[] = [];
-      const both = Promise.withResolvers<void>();
-      const signInKey = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"])).privateKey;
-      const openKey = { account: "acct", sign_in_id: "s1", no: 1, key: { private_key: signInKey, public_spki: "account-spki" } } as unknown as SignInKey;
-      const pcs = shellOtherPcs({
-        label: "test", account: { ...signedIn(null), openKey, state: { kind: "signed-in", provider: "github", pcs: [pairedRow], error: null } },
-        open: async (_offer, options?: RelayTransportOptions) => {
-          listeners.push(options?.onSecurityNotice as (notice: "pc_suite_off") => void);
-          if (listeners.length === 2) both.resolve();
-          // the account's key first, turned down by an old PC: the saved pairing is the second way
-          if (options?.accountOpensAll === true) throw new AccountOpenUnsupportedError();
-          throw stop();
-        },
-      });
-      try {
-        await pcs.readAccount();
-        pcs.setCandidates([{ server_id: row.server_id, name: "Desk", relay: "wss://relay.example" }]);
-        pcs.setInUse(otherPcId(row.server_id));
-        await Promise.race([both.promise, new Promise((_, fail) => setTimeout(() => fail(new Error(`opened ${listeners.length}`)), 3_000))]);
-      } finally { pcs.dispose(); }
-      expect(listeners.map((listener) => listener === undefined)).toEqual([true, true]);
-    });
-
     it("PR 16: counts a tree the account key opened as account_key", async () => {
       expect(await counts(pairedRow, await saved("paired"), () => null)).toEqual(["account_key"]);
     });
@@ -235,6 +208,37 @@ describe("the account's PCs the sidebar lists (shellOtherPcs, pcOpenability)", (
       expect(await keptAfterRefusal(pairedOnly, await saved("paired"))).toEqual([[row.server_id, null, "revoked"]]);
     });
 
+    it.each([
+      ["auth_failed", "account", false, "not-added-yet"],
+      ["not_listed", "account", false, "not-added-yet"],
+      ["admission", "account", false, "not-added-yet"],
+      ["auth_revoked", "account", false, "revoked"],
+      // the PC had let the key in, and knows it no more
+      ["auth_failed", "account", true, "revoked"],
+      ["not_listed", "account", true, "not-added-yet"],
+      ["auth_failed", "pairing", false, "revoked"],
+    ] as const)("says of a PC that answered %s to its %s (opened before: %p) that it is %s", async (code, way, opened, said) => {
+      const device = await saved(way === "pairing" ? "paired" : null);
+      await indexedDeviceStore.update(device.server_id, () => device);
+      const refusal = new MuxProtocolError(code, "");
+      const account = { ...signedIn(null), openKey: { account: "acct", sign_in_id: "s1", no: 1, key: await newKey() },
+        state: { kind: "signed-in" as const, provider: "github" as const, pcs: [way === "pairing" ? pairedOnly : row], error: null } };
+      let turnedAway: (() => void) | undefined;
+      const pcs = shellOtherPcs({ label: "test", account, open: async (_offer, options) => {
+        if (!opened) throw refusal;
+        turnedAway = () => { options?.onFatal?.(refusal); };
+        return { route: "relay", close() {}, fetch: () => new Promise(() => undefined) } as unknown as Awaited<ReturnType<NonNullable<Parameters<typeof shellOtherPcs>[0]["open"]>>>;
+      } });
+      jest.useFakeTimers();
+      try {
+        await pcs.readAccount();
+        pcs.setCandidates([{ server_id: row.server_id, name: "Desk", relay: "wss://relay.example" }]);
+        pcs.setInUse(otherPcId(row.server_id));
+        for (let turn = 0; turn < 400 && pcs.failure(row.server_id) === undefined; turn++) { jest.advanceTimersByTime(100); turnedAway?.(); await indexedDeviceStore.get(row.server_id); }
+        expect(pcs.failure(row.server_id)).toBe(said);
+      } finally { pcs.dispose(); jest.useRealTimers(); }
+    });
+
     it("lists the same sidebar rows and opens them the same way after clearing browser storage", async () => {
       const device = await saved("paired"), key = await newKey();
       const remote = { ...row, server_id: "b".repeat(32) };
@@ -271,6 +275,30 @@ describe("the account's PCs the sidebar lists (shellOtherPcs, pcOpenability)", (
     it("opens it by its finished pairing here, once, when the PC does not take the account's way (an old PC)", async () => {
       const asked = await opens(pairedRow, await saved("paired"), (accountKey) => accountKey ? new AccountOpenUnsupportedError() : stop(), 2);
       expect(asked).toEqual([{ accountKey: true, row: expect.stringMatching(/./) }, { accountKey: false, row: "paired" }]);
+    });
+
+    it("asks a PC that is in no account its version once, so its row says why it did not open (#7322)", async () => {
+      const asked: { accountKey: boolean; device: unknown }[] = [];
+      const signInKey = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"])).privateKey;
+      const openKey = { account: "acct", sign_in_id: "s1", no: 1, key: { private_key: signInKey, public_spki: "account-spki" } } as unknown as SignInKey;
+      const pcs = shellOtherPcs({
+        label: "test", account: { ...signedIn(null), openKey, state: { kind: "signed-in", provider: "github", pcs: [row], error: null } },
+        open: async (offer, options?: RelayTransportOptions) => {
+          const accountKey = options?.accountOpensAll === true;
+          asked.push({ accountKey, device: accountKey ? "account" : await options?.store?.get(offer.server_id) });
+          throw accountKey ? new AccountOpenUnsupportedError() : withServer(new MuxProtocolError("auth_failed", ""), { version: "0.5.18", relayProtocol: 1 });
+        },
+      });
+      try {
+        await pcs.readAccount();
+        const failed = Promise.withResolvers<void>();
+        pcs.subscribe(() => { if (pcs.failures().size > 0) failed.resolve(); });
+        pcs.setCandidates([{ server_id: row.server_id, name: "Desk", relay: "wss://relay.example" }]);
+        pcs.setInUse(otherPcId(row.server_id));
+        await Promise.race([failed.promise, new Promise((_, fail) => setTimeout(() => fail(new Error(`asked ${JSON.stringify(asked)}`)), 3_000))]);
+        expect([...pcs.failures()]).toEqual([[row.server_id, "not-in-account"]]);
+        expect(asked).toEqual([{ accountKey: true, device: "account" }, { accountKey: false, device: undefined }]);
+      } finally { pcs.dispose(); }
     });
 
     it("opens a PC whose pairing here never finished by the account key", async () => {

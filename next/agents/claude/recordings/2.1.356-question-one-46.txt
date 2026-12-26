@@ -1,0 +1,20 @@
+
+ ▐▛███▛█   Claude Code v2.1.356
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   ~/work/storefront
+
+
+❯ askone now
+
+
+──────────────────────────────────────────────
+  Ask · Database
+
+  Which database should the cart use?
+  ❯ 1. SQLite (Recommended)
+       One file, nothing to run
+    2. Postgres
+       Needs a server, scales further
+    3. Type something else
+
+  enter to select · esc to cancel

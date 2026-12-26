@@ -1,4 +1,5 @@
 import { expect, it, spyOn } from "bun:test";
+import { withTempDir } from "../../../../packages/protocol/fs-test-helpers.ts";
 import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync } from "node:fs";
@@ -6,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { AGY_CATALOG_BYTES, AGY_MEDIA_REF, AgyUnavailable, agyCatalog, agyDatabasePath, agyImage, forgetAgyState, parseAgyTranscript, withAgyHistory } from "./agy.ts";
+import { LEDGERS_KEPT } from "../common/history-kept.ts";
 
 /** Writes a WAL catalog from a process that then dies without closing it, as agy does when killed:
  * nothing checkpoints, and no handle stays open, so a test may delete side files on any platform. */
@@ -20,64 +22,56 @@ async function abandonedWal(dbPath: string, sql: string): Promise<void> {
   expect([existsSync(`${dbPath}-wal`), existsSync(`${dbPath}-shm`)]).toEqual([true, true]);
 }
 
-it("copies a live WAL catalog for a history read on a file thread, not the server's (#2706)", async () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agy-thread-")));
+it("copies a live WAL catalog for a history read on a file thread, not the server's (#2706)", () => withTempDir("agy-thread-", async (rawFolder) => {
+  const dir = realpathSync(rawFolder);
+  const transcript = join(dir, "brain", "session", ".system_generated", "logs", "transcript_full.jsonl");
+  const dbPath = agyDatabasePath(transcript);
+  mkdirSync(dirname(dbPath), { recursive: true });
+  mkdirSync(dirname(transcript), { recursive: true });
+  await abandonedWal(dbPath, "PRAGMA journal_mode=WAL; CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 3); PRAGMA wal_checkpoint(TRUNCATE); INSERT INTO steps(idx) VALUES (0);");
+  fs.writeFileSync(transcript, `${JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", content: "one" })}\n`);
+  using writes = spyOn(fs, "writeFileSync");
+  expect(await withAgyHistory(transcript, (projection) => projection.indices)).toEqual([0]);
+  expect(writes).not.toHaveBeenCalled();
+}));
+
+it("reads a stable rollback-journal catalog without creating side files", () => withTempDir("agy-rollback-", (rawFolder) => {
+  const dir = realpathSync(rawFolder);
+  const transcript = join(dir, "brain", "session", ".system_generated", "logs", "transcript_full.jsonl");
+  const dbPath = agyDatabasePath(transcript);
+  mkdirSync(dirname(dbPath), { recursive: true });
+  const writer = new Database(dbPath);
   try {
-    const transcript = join(dir, "brain", "session", ".system_generated", "logs", "transcript_full.jsonl");
-    const dbPath = agyDatabasePath(transcript);
-    mkdirSync(dirname(dbPath), { recursive: true });
-    mkdirSync(dirname(transcript), { recursive: true });
-    await abandonedWal(dbPath, "PRAGMA journal_mode=WAL; CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 3); PRAGMA wal_checkpoint(TRUNCATE); INSERT INTO steps(idx) VALUES (0);");
-    fs.writeFileSync(transcript, `${JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", content: "one" })}\n`);
-    const writes = spyOn(fs, "writeFileSync");
-    try {
-      expect(await withAgyHistory(transcript, (projection) => projection.indices)).toEqual([0]);
-      expect(writes).not.toHaveBeenCalled();
-    } finally { writes.mockRestore(); }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
+    writer.exec("CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 3); INSERT INTO steps(idx) VALUES (0);");
+  } finally { writer.close(); }
 
-it("reads a stable rollback-journal catalog without creating side files", () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agy-rollback-")));
+  const catalog = agyCatalog(transcript);
+
+  expect([...catalog]).toEqual([0]);
+  expect(existsSync(`${dbPath}-wal`)).toBe(false);
+  expect(existsSync(`${dbPath}-shm`)).toBe(false);
+  expect(existsSync(`${dbPath}-journal`)).toBe(false);
+}));
+
+it("reads a checkpointed WAL catalog without recreating missing side files", () => withTempDir("agy-wal-", (rawFolder) => {
+  const dir = realpathSync(rawFolder);
+  const transcript = join(dir, "brain", "session", ".system_generated", "logs", "transcript_full.jsonl");
+  const dbPath = agyDatabasePath(transcript);
+  mkdirSync(dirname(dbPath), { recursive: true });
+  const writer = new Database(dbPath);
   try {
-    const transcript = join(dir, "brain", "session", ".system_generated", "logs", "transcript_full.jsonl");
-    const dbPath = agyDatabasePath(transcript);
-    mkdirSync(dirname(dbPath), { recursive: true });
-    const writer = new Database(dbPath);
-    try {
-      writer.exec("CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 3); INSERT INTO steps(idx) VALUES (0);");
-    } finally { writer.close(); }
+    writer.exec("PRAGMA journal_mode=WAL; CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 3); INSERT INTO steps(idx) VALUES (0); PRAGMA wal_checkpoint(TRUNCATE);");
+  } finally { writer.close(); }
+  rmSync(`${dbPath}-wal`, { force: true });
+  rmSync(`${dbPath}-shm`, { force: true });
+  expect([...readFileSync(dbPath).subarray(18, 20)]).toEqual([2, 2]);
 
-    const catalog = agyCatalog(transcript);
+  const catalog = agyCatalog(transcript);
 
-    expect([...catalog]).toEqual([0]);
-    expect(existsSync(`${dbPath}-wal`)).toBe(false);
-    expect(existsSync(`${dbPath}-shm`)).toBe(false);
-    expect(existsSync(`${dbPath}-journal`)).toBe(false);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-it("reads a checkpointed WAL catalog without recreating missing side files", () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agy-wal-")));
-  try {
-    const transcript = join(dir, "brain", "session", ".system_generated", "logs", "transcript_full.jsonl");
-    const dbPath = agyDatabasePath(transcript);
-    mkdirSync(dirname(dbPath), { recursive: true });
-    const writer = new Database(dbPath);
-    try {
-      writer.exec("PRAGMA journal_mode=WAL; CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 3); INSERT INTO steps(idx) VALUES (0); PRAGMA wal_checkpoint(TRUNCATE);");
-    } finally { writer.close(); }
-    rmSync(`${dbPath}-wal`, { force: true });
-    rmSync(`${dbPath}-shm`, { force: true });
-    expect([...readFileSync(dbPath).subarray(18, 20)]).toEqual([2, 2]);
-
-    const catalog = agyCatalog(transcript);
-
-    expect([...catalog]).toEqual([0]);
-    expect(existsSync(`${dbPath}-wal`)).toBe(false);
-    expect(existsSync(`${dbPath}-shm`)).toBe(false);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
+  expect([...catalog]).toEqual([0]);
+  expect(existsSync(`${dbPath}-wal`)).toBe(false);
+  expect(existsSync(`${dbPath}-shm`)).toBe(false);
+}));
 
 it.each([
   ["database", AGY_CATALOG_BYTES + 1, 0],
@@ -94,14 +88,12 @@ it.each([
       writer.exec("PRAGMA journal_mode=WAL; CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 3); INSERT INTO steps(idx) VALUES (0); PRAGMA wal_checkpoint(TRUNCATE);");
       truncateSync(dbPath, dbBytes);
       truncateSync(`${dbPath}-wal`, walBytes);
-      const reads = spyOn(fs, "readSync");
-      const writes = spyOn(fs, "writeFileSync").mockImplementation(() => { throw new Error("unexpected snapshot write"); });
-      try {
-        expect(() => agyCatalog(transcript)).toThrow(AgyUnavailable);
-        expect(reads).toHaveBeenCalledTimes(1);
-        expect(reads.mock.calls[0]?.[1].byteLength).toBe(20);
-        expect(writes).not.toHaveBeenCalled();
-      } finally { writes.mockRestore(); reads.mockRestore(); }
+      using reads = spyOn(fs, "readSync");
+      using writes = spyOn(fs, "writeFileSync").mockImplementation(() => { throw new Error("unexpected snapshot write"); });
+      expect(() => agyCatalog(transcript)).toThrow(AgyUnavailable);
+      expect(reads).toHaveBeenCalledTimes(1);
+      expect(reads.mock.calls[0]?.[1].byteLength).toBe(20);
+      expect(writes).not.toHaveBeenCalled();
     } finally { writer.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -143,80 +135,73 @@ it.each([
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-it("reads a two-day session's catalog past 64 MiB", async () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agy-wal-days-")));
-  try {
-    const transcript = join(dir, "brain", "session", ".system_generated", "logs", "transcript_full.jsonl");
-    const dbPath = agyDatabasePath(transcript);
-    mkdirSync(dirname(dbPath), { recursive: true });
-    // 68 MiB of steps, some still in the WAL: an agy chat went blank at about 81 MiB (48 MiB
-    // database, 33 MiB WAL). SQLite's autocheckpoint moves most of the WAL into the database.
-    const rows = (from: number, to: number) => Array.from({ length: to - from }, (_, at) => `INSERT INTO steps(idx, payload) VALUES (${from + at}, randomblob(1048576));`).join("");
-    await abandonedWal(dbPath, `PRAGMA journal_mode=WAL; CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 3, payload BLOB); ${rows(0, 48)} PRAGMA wal_checkpoint(TRUNCATE); ${rows(48, 68)}`);
-    expect(fs.statSync(dbPath).size + fs.statSync(`${dbPath}-wal`).size).toBeGreaterThan(64 * 1024 * 1024);
+it("reads a two-day session's catalog past 64 MiB", () => withTempDir("agy-wal-days-", async (rawFolder) => {
+  const dir = realpathSync(rawFolder);
+  const transcript = join(dir, "brain", "session", ".system_generated", "logs", "transcript_full.jsonl");
+  const dbPath = agyDatabasePath(transcript);
+  mkdirSync(dirname(dbPath), { recursive: true });
+  // 68 MiB of steps, some still in the WAL: an agy chat went blank at about 81 MiB (48 MiB
+  // database, 33 MiB WAL). SQLite's autocheckpoint moves most of the WAL into the database.
+  const rows = (from: number, to: number) => Array.from({ length: to - from }, (_, at) => `INSERT INTO steps(idx, payload) VALUES (${from + at}, randomblob(1048576));`).join("");
+  await abandonedWal(dbPath, `PRAGMA journal_mode=WAL; CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 3, payload BLOB); ${rows(0, 48)} PRAGMA wal_checkpoint(TRUNCATE); ${rows(48, 68)}`);
+  expect(fs.statSync(dbPath).size + fs.statSync(`${dbPath}-wal`).size).toBeGreaterThan(64 * 1024 * 1024);
 
-    expect(agyCatalog(transcript).size).toBe(68);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
+  expect(agyCatalog(transcript).size).toBe(68);
+}));
 
-it("reads a long session's live WAL catalog past 32 MiB and copies it again only when it changes", async () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agy-wal-large-")));
-  try {
-    const transcript = join(dir, "brain", "session", ".system_generated", "logs", "transcript_full.jsonl");
-    const dbPath = agyDatabasePath(transcript);
-    mkdirSync(dirname(dbPath), { recursive: true });
-    // 24 MiB checkpointed plus about 10 MiB of WAL, the shape of a long turn (#2618).
-    const rows = (from: number, to: number) => Array.from({ length: to - from }, (_, at) => `INSERT INTO steps(idx, payload) VALUES (${from + at}, randomblob(1048576));`).join("");
-    await abandonedWal(dbPath, `PRAGMA journal_mode=WAL; CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 3, payload BLOB); ${rows(0, 24)} PRAGMA wal_checkpoint(TRUNCATE); ${rows(24, 34)}`);
-    expect(fs.statSync(dbPath).size + fs.statSync(`${dbPath}-wal`).size).toBeGreaterThan(32 * 1024 * 1024);
+it("reads a long session's live WAL catalog past 32 MiB and copies it again only when it changes", () => withTempDir("agy-wal-large-", async (rawFolder) => {
+  const dir = realpathSync(rawFolder);
+  const transcript = join(dir, "brain", "session", ".system_generated", "logs", "transcript_full.jsonl");
+  const dbPath = agyDatabasePath(transcript);
+  mkdirSync(dirname(dbPath), { recursive: true });
+  // 24 MiB checkpointed plus about 10 MiB of WAL, the shape of a long turn (#2618).
+  const rows = (from: number, to: number) => Array.from({ length: to - from }, (_, at) => `INSERT INTO steps(idx, payload) VALUES (${from + at}, randomblob(1048576));`).join("");
+  await abandonedWal(dbPath, `PRAGMA journal_mode=WAL; CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 3, payload BLOB); ${rows(0, 24)} PRAGMA wal_checkpoint(TRUNCATE); ${rows(24, 34)}`);
+  expect(fs.statSync(dbPath).size + fs.statSync(`${dbPath}-wal`).size).toBeGreaterThan(32 * 1024 * 1024);
 
-    const changed = () => Math.max(...[dbPath, `${dbPath}-wal`].flatMap((file) => [fs.statSync(file).mtimeMs, fs.statSync(file).ctimeMs]));
-    let now = changed() + 100;
-    const clock = spyOn(Date, "now").mockImplementation(() => now);
-    const writes = spyOn(fs, "writeFileSync");
-    try {
-      expect(agyCatalog(transcript).size).toBe(34);
-      writes.mockClear();
-      expect(agyCatalog(transcript).size).toBe(34);
-      expect(writes).toHaveBeenCalled();
-      now += 2500;
-      expect(agyCatalog(transcript).size).toBe(34);
-      now += 60_000;
-      writes.mockClear();
-      expect(agyCatalog(transcript).size).toBe(34);
-      expect(writes).not.toHaveBeenCalled();
-      await abandonedWal(dbPath, "INSERT INTO steps(idx, payload) VALUES (34, NULL);");
-      now = changed() + 100;
-      expect(agyCatalog(transcript).has(34)).toBe(true);
-      expect(writes).toHaveBeenCalled();
-      await abandonedWal(dbPath, "INSERT INTO steps(idx, payload) VALUES (35, NULL);");
-      now = changed() + 2500;
-      expect(agyCatalog(transcript).has(35)).toBe(true);
-      writes.mockClear();
-      expect(() => agyCatalog(transcript, () => {
-        fs.renameSync(dbPath, `${dbPath}.old`);
-        fs.copyFileSync(`${dbPath}.old`, dbPath);
-      })).toThrow(AgyUnavailable);
-      expect(writes).not.toHaveBeenCalled();
-      fs.rmSync(dbPath);
-      fs.renameSync(`${dbPath}.old`, dbPath);
-      now = changed() + 2500;
-      expect(agyCatalog(transcript).size).toBe(36);
-      writes.mockClear();
-      expect(() => agyCatalog(transcript, () => fs.truncateSync(dbPath, 0))).toThrow(AgyUnavailable);
-      expect(writes).not.toHaveBeenCalled();
-    } finally { writes.mockRestore(); clock.mockRestore(); }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
+  const changed = () => Math.max(...[dbPath, `${dbPath}-wal`].flatMap((file) => [fs.statSync(file).mtimeMs, fs.statSync(file).ctimeMs]));
+  let now = changed() + 100;
+  using _clock = spyOn(Date, "now").mockImplementation(() => now);
+  using writes = spyOn(fs, "writeFileSync");
+  expect(agyCatalog(transcript).size).toBe(34);
+  writes.mockClear();
+  expect(agyCatalog(transcript).size).toBe(34);
+  expect(writes).toHaveBeenCalled();
+  now += 2500;
+  expect(agyCatalog(transcript).size).toBe(34);
+  now += 60_000;
+  writes.mockClear();
+  expect(agyCatalog(transcript).size).toBe(34);
+  expect(writes).not.toHaveBeenCalled();
+  await abandonedWal(dbPath, "INSERT INTO steps(idx, payload) VALUES (34, NULL);");
+  now = changed() + 100;
+  expect(agyCatalog(transcript).has(34)).toBe(true);
+  expect(writes).toHaveBeenCalled();
+  await abandonedWal(dbPath, "INSERT INTO steps(idx, payload) VALUES (35, NULL);");
+  now = changed() + 2500;
+  expect(agyCatalog(transcript).has(35)).toBe(true);
+  writes.mockClear();
+  expect(() => agyCatalog(transcript, () => {
+    fs.renameSync(dbPath, `${dbPath}.old`);
+    fs.copyFileSync(`${dbPath}.old`, dbPath);
+  })).toThrow(AgyUnavailable);
+  expect(writes).not.toHaveBeenCalled();
+  fs.rmSync(dbPath);
+  fs.renameSync(`${dbPath}.old`, dbPath);
+  now = changed() + 2500;
+  expect(agyCatalog(transcript).size).toBe(36);
+  writes.mockClear();
+  expect(() => agyCatalog(transcript, () => fs.truncateSync(dbPath, 0))).toThrow(AgyUnavailable);
+  expect(writes).not.toHaveBeenCalled();
+}));
 
-it("does not recreate a live WAL pair unlinked between its check and open", async () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agy-wal-unlink-")));
-  try {
-    const transcript = join(dir, "brain", "session", ".system_generated", "logs", "transcript_full.jsonl");
-    const dbPath = agyDatabasePath(transcript);
-    mkdirSync(dirname(dbPath), { recursive: true });
-    await abandonedWal(dbPath, "PRAGMA journal_mode=WAL; CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 3); INSERT INTO steps(idx) VALUES (0); PRAGMA wal_checkpoint(TRUNCATE);");
-    const reader = Bun.spawn([process.execPath, "-e", `
+it("does not recreate a live WAL pair unlinked between its check and open", () => withTempDir("agy-wal-unlink-", async (rawFolder) => {
+  const dir = realpathSync(rawFolder);
+  const transcript = join(dir, "brain", "session", ".system_generated", "logs", "transcript_full.jsonl");
+  const dbPath = agyDatabasePath(transcript);
+  mkdirSync(dirname(dbPath), { recursive: true });
+  await abandonedWal(dbPath, "PRAGMA journal_mode=WAL; CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 3); INSERT INTO steps(idx) VALUES (0); PRAGMA wal_checkpoint(TRUNCATE);");
+  const reader = Bun.spawn([process.execPath, "-e", `
       import { agyCatalog, AgyUnavailable } from ${JSON.stringify(new URL("./agy.ts", import.meta.url).href)};
       import { existsSync, rmSync } from "node:fs";
       const path = ${JSON.stringify(dbPath)};
@@ -234,18 +219,17 @@ it("does not recreate a live WAL pair unlinked between its check and open", asyn
       }
       console.log(JSON.stringify({ removed, rows }));
     `], { stdout: "pipe", stderr: "pipe" });
-    const [exitCode, stdout, stderr] = await Promise.all([
-      reader.exited, new Response(reader.stdout).text(), new Response(reader.stderr).text(),
-    ]);
+  const [exitCode, stdout, stderr] = await Promise.all([
+    reader.exited, new Response(reader.stdout).text(), new Response(reader.stderr).text(),
+  ]);
 
-    expect([existsSync(`${dbPath}-wal`), existsSync(`${dbPath}-shm`)]).toEqual([false, false]);
-    expect(stderr).toBe("");
-    expect(exitCode).toBe(0);
-    const result = JSON.parse(stdout);
-    expect(result.removed).toBe(true);
-    expect([null, [0]]).toContainEqual(result.rows);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
+  expect([existsSync(`${dbPath}-wal`), existsSync(`${dbPath}-shm`)]).toEqual([false, false]);
+  expect(stderr).toBe("");
+  expect(exitCode).toBe(0);
+  const result = JSON.parse(stdout);
+  expect(result.removed).toBe(true);
+  expect([null, [0]]).toContainEqual(result.rows);
+}));
 
 it("keeps the recorded skill invocation without its expanded metadata", () => {
   const fixture = readFileSync(new URL("../../fixtures/skill-invocations/agy.jsonl", import.meta.url), "utf8");
@@ -385,6 +369,17 @@ it("pairs consecutive GENERIC results onto matching planner tool calls without e
     "All good.",
   ]);
 
+  // A page may begin mid-session. Consecutive calls of the same tool pair by position (#4468).
+  for (const count of [1, 3, 10]) {
+    const calls = Array.from({ length: count }, (_, i) => ({ name: "read_file", args: { Path: `/repo/file-${i}.ts` } }));
+    const batch = parseAgyTranscript([
+      step(50, "USER_INPUT", "Read the files"), step(51, "PLANNER_RESPONSE", "Reading.", { tool_calls: calls }),
+      ...calls.map((_, i) => step(52 + i, "GENERIC", `result ${i}`)), step(52 + count, "PLANNER_RESPONSE", "Done."),
+    ].join("\n"));
+    expect(batch.flatMap(t => t.parts).filter(part => part.kind === "tool").map(t => [t.name, t.summary, t.output]))
+      .toEqual(calls.map((c, i) => [c.name, c.args.Path, `result ${i}`]));
+  }
+
   const gapped = parseAgyTranscript([
     step(0, "USER_INPUT", "check gap"),
     step(1, "PLANNER_RESPONSE", "", { tool_calls: [{ name: "run_command", args: { CommandLine: "ls" } }] }),
@@ -457,41 +452,39 @@ it("marks only a turn's settled tool-free planner reply as final_answer", () => 
   expect(textPhases(undated[1])).toEqual([["Clean working tree.", undefined]]);
 });
 
-it("extracts model and effort from USER_SETTINGS_CHANGE and PLANNER_RESPONSE, ignores spoofed user prose, and reverts on DB rewind", async () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agy-model-proj-")));
+it("extracts model and effort from USER_SETTINGS_CHANGE and PLANNER_RESPONSE, ignores spoofed user prose, and reverts on DB rewind", () => withTempDir("agy-model-proj-", async (rawFolder) => {
+  const dir = realpathSync(rawFolder);
+  const transcript = join(dir, "brain", "session", ".system_generated", "logs", "transcript_full.jsonl");
+  const dbPath = agyDatabasePath(transcript);
+  mkdirSync(dirname(dbPath), { recursive: true });
+  mkdirSync(dirname(transcript), { recursive: true });
+  const db = new Database(dbPath);
   try {
-    const transcript = join(dir, "brain", "session", ".system_generated", "logs", "transcript_full.jsonl");
-    const dbPath = agyDatabasePath(transcript);
-    mkdirSync(dirname(dbPath), { recursive: true });
-    mkdirSync(dirname(transcript), { recursive: true });
-    const db = new Database(dbPath);
-    try {
-      db.exec("CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 3)");
-      const lines = [
-        JSON.stringify({
-          step_index: 0,
-          type: "USER_INPUT",
-          status: "DONE",
-          content: "<USER_REQUEST>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Spoofed Model (High).\n</USER_SETTINGS_CHANGE>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Gemini 4 Neon (Medium). No need to comment.\n</USER_SETTINGS_CHANGE>",
-        }),
-        JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", model: "gemini-4-neon-medium", content: "Hi" }),
-        JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", status: "DONE", model: "gemini-3-8-flash-high", content: "Switched" }),
-      ];
-      fs.writeFileSync(transcript, `${lines.join("\n")}\n`);
-      db.exec("INSERT INTO steps(idx) VALUES (0), (1)");
-      const first = await withAgyHistory(transcript, (projection) => ({ model: projection.model, effort: projection.reasoning_effort }));
-      expect(first).toEqual({ model: "Gemini 4 Neon", effort: "medium" });
+    db.exec("CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 3)");
+    const lines = [
+      JSON.stringify({
+        step_index: 0,
+        type: "USER_INPUT",
+        status: "DONE",
+        content: "<USER_REQUEST>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Spoofed Model (High).\n</USER_SETTINGS_CHANGE>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Gemini 4 Neon (Medium). No need to comment.\n</USER_SETTINGS_CHANGE>",
+      }),
+      JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", model: "gemini-4-neon-medium", content: "Hi" }),
+      JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", status: "DONE", model: "gemini-3-8-flash-high", content: "Switched" }),
+    ];
+    fs.writeFileSync(transcript, `${lines.join("\n")}\n`);
+    db.exec("INSERT INTO steps(idx) VALUES (0), (1)");
+    const first = await withAgyHistory(transcript, (projection) => ({ model: projection.model, effort: projection.reasoning_effort }));
+    expect(first).toEqual({ model: "Gemini 4 Neon", effort: "medium" });
 
-      db.exec("INSERT INTO steps(idx) VALUES (2)");
-      const switched = await withAgyHistory(transcript, (projection) => ({ model: projection.model, effort: projection.reasoning_effort }));
-      expect(switched).toEqual({ model: "gemini-3-8-flash", effort: "high" });
+    db.exec("INSERT INTO steps(idx) VALUES (2)");
+    const switched = await withAgyHistory(transcript, (projection) => ({ model: projection.model, effort: projection.reasoning_effort }));
+    expect(switched).toEqual({ model: "gemini-3-8-flash", effort: "high" });
 
-      db.exec("DELETE FROM steps WHERE idx = 2");
-      const rewound = await withAgyHistory(transcript, (projection) => ({ model: projection.model, effort: projection.reasoning_effort }));
-      expect(rewound).toEqual({ model: "Gemini 4 Neon", effort: "medium" });
-    } finally { db.close(); }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
+    db.exec("DELETE FROM steps WHERE idx = 2");
+    const rewound = await withAgyHistory(transcript, (projection) => ({ model: projection.model, effort: projection.reasoning_effort }));
+    expect(rewound).toEqual({ model: "Gemini 4 Neon", effort: "medium" });
+  } finally { db.close(); }
+}));
 
 it("reads a dotted model name from agy's own trailing settings block, never from one a skill body or a mentioned item carries", async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "agy-model-block-")));
@@ -536,24 +529,22 @@ it("ends a turn at its last tool output when that output is paired with its call
   expect(turns[1]?.parts.map((part) => part.kind === "tool" ? [part.name, part.output] : part.kind)).toEqual([["run_command", "built"]]);
 });
 
-it("splits the longest effort word off a planner model id", async () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agy-model-id-")));
+it("splits the longest effort word off a planner model id", () => withTempDir("agy-model-id-", async (rawFolder) => {
+  const dir = realpathSync(rawFolder);
+  const transcript = join(dir, "brain", "session", ".system_generated", "logs", "transcript_full.jsonl");
+  const dbPath = agyDatabasePath(transcript);
+  mkdirSync(dirname(dbPath), { recursive: true });
+  mkdirSync(dirname(transcript), { recursive: true });
+  const db = new Database(dbPath);
   try {
-    const transcript = join(dir, "brain", "session", ".system_generated", "logs", "transcript_full.jsonl");
-    const dbPath = agyDatabasePath(transcript);
-    mkdirSync(dirname(dbPath), { recursive: true });
-    mkdirSync(dirname(transcript), { recursive: true });
-    const db = new Database(dbPath);
-    try {
-      db.exec("CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 3); INSERT INTO steps(idx) VALUES (0), (1);");
-      fs.writeFileSync(transcript, [
-        JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", content: "hi" }),
-        JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", model: "gemini-4-neon-extra-low", content: "Hi" }),
-      ].map((line) => `${line}\n`).join(""));
-      expect(await withAgyHistory(transcript, (projection) => ({ model: projection.model, effort: projection.reasoning_effort }))).toEqual({ model: "gemini-4-neon", effort: "extra-low" });
-    } finally { db.close(); }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
+    db.exec("CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 3); INSERT INTO steps(idx) VALUES (0), (1);");
+    fs.writeFileSync(transcript, [
+      JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", content: "hi" }),
+      JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", model: "gemini-4-neon-extra-low", content: "Hi" }),
+    ].map((line) => `${line}\n`).join(""));
+    expect(await withAgyHistory(transcript, (projection) => ({ model: projection.model, effort: projection.reasoning_effort }))).toEqual({ model: "gemini-4-neon", effort: "extra-low" });
+  } finally { db.close(); }
+}));
 
 const TINY_PNG = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -757,15 +748,13 @@ it("keeps a history read Agy appends to during it, checking the prefix it had re
     fs.appendFileSync(transcript, step(1, "PLANNER_RESPONSE", "two"));
     const real = fs.fstatSync;
     let calls = 0;
-    const stats = spyOn(fs, "fstatSync").mockImplementation(((fd: number, options?: never) => {
+    using _stats = spyOn(fs, "fstatSync").mockImplementation(((fd: number, options?: never) => {
       if (++calls === 3) fs.appendFileSync(transcript, step(2, "PLANNER_RESPONSE", "three"));
       return real(fd, options);
     }) as typeof fs.fstatSync);
-    try {
-      // checked again from the file as it is now: both steps appended since the last read
-      expect(await withAgyHistory(transcript, (projection) => projection.indices)).toEqual([0, 1, 2]);
-      expect(calls).toBeGreaterThan(3);
-    } finally { stats.mockRestore(); }
+    // checked again from the file as it is now: both steps appended since the last read
+    expect(await withAgyHistory(transcript, (projection) => projection.indices)).toEqual([0, 1, 2]);
+    expect(calls).toBeGreaterThan(3);
   } finally { rmSync(dir, { recursive: true, force: true }); forgetAgyState(); }
 });
 
@@ -818,26 +807,24 @@ it("replays a byte-identical line as the rewind's replacement once the ledger's 
   } finally { rmSync(dir, { recursive: true, force: true }); forgetAgyState(); }
 });
 
-it("takes the copy again when Agy writes its database in place during it, a few times at most", () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agy-catalog-rewrite-")));
-  try {
-    const transcript = join(dir, "brain", "session", ".system_generated", "logs", "transcript_full.jsonl");
-    const dbPath = agyDatabasePath(transcript);
-    mkdirSync(dirname(dbPath), { recursive: true });
-    const writer = new Database(dbPath);
-    try { writer.exec("PRAGMA journal_mode=WAL; CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 3); INSERT INTO steps(idx) VALUES (0), (1); PRAGMA wal_checkpoint(TRUNCATE);"); }
-    finally { writer.close(); }
-    // the same file written in place while it is copied (its times move, its inode stays)
-    const touch = (at: number) => fs.utimesSync(dbPath, at, at);
-    let opens = 0;
-    expect([...agyCatalog(transcript, () => { if (++opens === 1) touch(1_000_000 + opens); })]).toEqual([0, 1]);
-    expect(opens).toBe(2);
-    forgetAgyState();
-    let always = 0;
-    expect(() => agyCatalog(transcript, () => touch(2_000_000 + ++always))).toThrow(AgyUnavailable);
-    expect(always).toBe(4);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
+it("takes the copy again when Agy writes its database in place during it, a few times at most", () => withTempDir("agy-catalog-rewrite-", (rawFolder) => {
+  const dir = realpathSync(rawFolder);
+  const transcript = join(dir, "brain", "session", ".system_generated", "logs", "transcript_full.jsonl");
+  const dbPath = agyDatabasePath(transcript);
+  mkdirSync(dirname(dbPath), { recursive: true });
+  const writer = new Database(dbPath);
+  try { writer.exec("PRAGMA journal_mode=WAL; CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 3); INSERT INTO steps(idx) VALUES (0), (1); PRAGMA wal_checkpoint(TRUNCATE);"); }
+  finally { writer.close(); }
+  // the same file written in place while it is copied (its times move, its inode stays)
+  const touch = (at: number) => fs.utimesSync(dbPath, at, at);
+  let opens = 0;
+  expect([...agyCatalog(transcript, () => { if (++opens === 1) touch(1_000_000 + opens); })]).toEqual([0, 1]);
+  expect(opens).toBe(2);
+  forgetAgyState();
+  let always = 0;
+  expect(() => agyCatalog(transcript, () => touch(2_000_000 + ++always))).toThrow(AgyUnavailable);
+  expect(always).toBe(4);
+}));
 
 it("never pairs the prefix it hashed with a ledger Agy rewrote and grew during the check", async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "agy-rewrite-race-")));
@@ -859,13 +846,11 @@ it("never pairs the prefix it hashed with a ledger Agy rewrote and grew during t
     expect(Buffer.byteLength(rewritten)).toBeGreaterThan(fs.statSync(transcript).size);
     const real = fs.fstatSync;
     let calls = 0;
-    const stats = spyOn(fs, "fstatSync").mockImplementation(((fd: number, options?: never) => {
+    using _stats = spyOn(fs, "fstatSync").mockImplementation(((fd: number, options?: never) => {
       if (++calls === 3) fs.writeFileSync(transcript, rewritten);
       return real(fd, options);
     }) as typeof fs.fstatSync);
-    try {
-      expect(await withAgyHistory(transcript, (projection) => projection.indices)).toEqual([1, 2]);
-    } finally { stats.mockRestore(); }
+    expect(await withAgyHistory(transcript, (projection) => projection.indices)).toEqual([1, 2]);
   } finally { rmSync(dir, { recursive: true, force: true }); forgetAgyState(); }
 });
 
@@ -913,4 +898,197 @@ it("takes no copy again when the database was replaced, its WAL came or went, or
     expect(unchanged.opens).toBe(1);
     expect(unchanged.outcome).toBeInstanceOf(AgyUnavailable);
   } finally { rmSync(dir, { recursive: true, force: true }); forgetAgyState(); }
+});
+
+it("keeps revision stable across index cache eviction on unchanged or appended ledgers, and rotates it on rewind or rewrite", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agy-revision-eviction-")));
+  const kept = LEDGERS_KEPT.entries;
+  try {
+    const step = (index: number, type: string, content: string) => `${JSON.stringify({ step_index: index, type, status: "DONE", content })}\n`;
+    const makeSession = (name: string, lines: string, stepIds: number[]) => {
+      const transcript = join(dir, "brain", name, ".system_generated", "logs", "transcript_full.jsonl");
+      const dbPath = agyDatabasePath(transcript);
+      mkdirSync(dirname(dbPath), { recursive: true });
+      mkdirSync(dirname(transcript), { recursive: true });
+      fs.writeFileSync(transcript, lines);
+      const db = new Database(dbPath);
+      try {
+        db.exec(`CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 3); INSERT INTO steps(idx) VALUES ${stepIds.map((id) => `(${id})`).join(",")};`);
+      } finally { db.close(); }
+      return { transcript, dbPath };
+    };
+
+    const target = makeSession("s0", step(0, "USER_INPUT", "hello") + step(1, "PLANNER_RESPONSE", "world"), [0, 1]);
+    // With no room for a second index, reading any other session evicts s0's.
+    LEDGERS_KEPT.entries = 0;
+    const other = makeSession("other", step(0, "USER_INPUT", "msg"), [0]);
+    const evictTarget = async () => {
+      await withAgyHistory(other.transcript, (projection) => projection.revision);
+    };
+
+    const rev0 = await withAgyHistory(target.transcript, (projection) => projection.revision);
+
+    // 1. Evicted and re-scanned with identical file: revision stays identical.
+    await evictTarget();
+    expect(await withAgyHistory(target.transcript, (projection) => projection.revision)).toBe(rev0);
+
+    // 2. Evicted and appended while out of cache: revision still stays identical.
+    await evictTarget();
+    fs.appendFileSync(target.transcript, step(2, "USER_INPUT", "follow up") + step(3, "PLANNER_RESPONSE", "done"));
+    const dbAppend = new Database(target.dbPath);
+    try { dbAppend.exec("INSERT INTO steps(idx) VALUES (2), (3);"); } finally { dbAppend.close(); }
+    expect(await withAgyHistory(target.transcript, (projection) => projection.revision)).toBe(rev0);
+
+    // 3. Evicted and DB-rewound while out of cache: revision must rotate.
+    await evictTarget();
+    const dbRewind = new Database(target.dbPath);
+    try { dbRewind.exec("DELETE FROM steps WHERE idx = 3;"); } finally { dbRewind.close(); }
+    const revAfterRewind = await withAgyHistory(target.transcript, (projection) => projection.revision);
+    expect(revAfterRewind).not.toBe(rev0);
+
+    // 3b. Retired step stays hidden across eviction if catalog re-adds its index before a replacement line arrives.
+    const dbRetire = new Database(target.dbPath);
+    try { dbRetire.exec("DELETE FROM steps WHERE idx = 2;"); } finally { dbRetire.close(); }
+    const revAfterRetire = await withAgyHistory(target.transcript, (projection) => {
+      expect(projection.indices).toEqual([0, 1]);
+      return projection.revision;
+    });
+    expect(revAfterRetire).not.toBe(revAfterRewind);
+    await evictTarget();
+    const dbReadd = new Database(target.dbPath);
+    try { dbReadd.exec("INSERT INTO steps(idx) VALUES (2);"); } finally { dbReadd.close(); }
+    const afterReadd = await withAgyHistory(target.transcript, (projection) => ({
+      indices: projection.indices,
+      revision: projection.revision,
+    }));
+    expect(afterReadd.indices).toEqual([0, 1]);
+    expect(afterReadd.revision).toBe(revAfterRetire);
+
+    // 4. Evicted and rewritten in place while out of cache: revision must rotate again.
+    await evictTarget();
+    fs.writeFileSync(target.transcript, step(0, "USER_INPUT", "rewritten prompt") + step(1, "PLANNER_RESPONSE", "rewritten reply") + step(2, "USER_INPUT", "extra"));
+    const revAfterRewrite = await withAgyHistory(target.transcript, (projection) => projection.revision);
+    expect(revAfterRewrite).not.toBe(revAfterRetire);
+
+    // 4b. The same with every line as long as it was: only the bytes tell.
+    await evictTarget();
+    fs.writeFileSync(target.transcript, fs.readFileSync(target.transcript, "utf8").replaceAll("rewritten", "different"));
+    expect(await withAgyHistory(target.transcript, (projection) => projection.revision)).not.toBe(revAfterRewrite);
+
+    // 5. Large ledger (> SCAN_BYTES = 32 MiB) spanning multiple scan attempts keeps revision across eviction.
+    const bigPayload = "x".repeat(4 * 1024 * 1024);
+    const bigLines = Array.from({ length: 9 }, (_, i) => step(i, i === 0 ? "USER_INPUT" : "PLANNER_RESPONSE", bigPayload)).join("");
+    const big = makeSession("big", bigLines, Array.from({ length: 9 }, (_, i) => i));
+    const readMultiScan = async () => {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try { return await withAgyHistory(big.transcript, (projection) => projection.revision); }
+        catch (error) { if (!(error instanceof AgyUnavailable)) throw error; }
+      }
+      throw new Error("large ledger never finished scanning");
+    };
+    const bigRev0 = await readMultiScan();
+    await evictTarget();
+    expect(await readMultiScan()).toBe(bigRev0);
+  } finally { LEDGERS_KEPT.entries = kept; rmSync(dir, { recursive: true, force: true }); forgetAgyState(); }
+});
+
+it("keeps a retired replacement hidden after its index is let go, when the replacement is byte for byte the first line", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agy-retired-replacement-")));
+  const kept = LEDGERS_KEPT.entries;
+  LEDGERS_KEPT.entries = 0;
+  const step = (index: number, content: string) => `${JSON.stringify({ step_index: index, type: index ? "PLANNER_RESPONSE" : "USER_INPUT", status: "DONE", content })}\n`;
+  const session = (name: string, text: string, steps: string) => {
+    const transcript = join(dir, "brain", name, ".system_generated", "logs", "transcript_full.jsonl");
+    mkdirSync(dirname(transcript), { recursive: true });
+    mkdirSync(dirname(agyDatabasePath(transcript)), { recursive: true });
+    fs.writeFileSync(transcript, text);
+    const db = new Database(agyDatabasePath(transcript));
+    db.exec(`CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 3); INSERT INTO steps(idx) VALUES ${steps}`);
+    return { transcript, db };
+  };
+  const { transcript, db } = session("shown", step(0, "question") + step(1, "answer"), "(0), (1)");
+  const other = session("other", step(0, "hi"), "(0)");
+  const read = () => withAgyHistory(transcript, ({ indices, revision }) => ({ indices, revision }));
+  try {
+    expect((await read()).indices).toEqual([0, 1]);
+    db.exec("DELETE FROM steps WHERE idx = 1");
+    expect((await read()).indices).toEqual([0]);
+    fs.appendFileSync(transcript, step(1, "answer"));
+    db.exec("INSERT INTO steps(idx) VALUES (1)");
+    expect((await read()).indices).toEqual([0, 1]);
+    db.exec("DELETE FROM steps WHERE idx = 1");
+    const rewound = await read();
+    expect(rewound.indices).toEqual([0]);
+    await withAgyHistory(other.transcript, () => {});
+    expect(await read()).toEqual(rewound);
+    db.exec("INSERT INTO steps(idx) VALUES (1)");
+    expect(await read()).toEqual(rewound);
+  } finally {
+    LEDGERS_KEPT.entries = kept;
+    db.close(); other.db.close();
+    rmSync(dir, { recursive: true, force: true }); forgetAgyState();
+  }
+});
+
+const SEEDS = [1, 2, 1007, 1032];
+/** What a chat is told of one session while its ledger and database change, read for read: the steps, and whether the history is still the same one. */
+async function agyTrace(seed: number, evicts: boolean): Promise<string[]> {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agy-trace-")));
+  const kept = LEDGERS_KEPT.entries;
+  LEDGERS_KEPT.entries = evicts ? 0 : kept;
+  let state = seed;
+  const random = (below: number) => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return (state >>> 8) % below; };
+  const session = (name: string) => {
+    const transcript = join(dir, "brain", name, ".system_generated", "logs", "transcript_full.jsonl");
+    mkdirSync(dirname(transcript), { recursive: true });
+    mkdirSync(dirname(agyDatabasePath(transcript)), { recursive: true });
+    const db = new Database(agyDatabasePath(transcript));
+    db.exec("PRAGMA synchronous=OFF; CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 3)");
+    return { transcript, db };
+  };
+  const { transcript, db } = session("shown"), other = session("other");
+  try {
+    let written = 0;
+    const lines = new Map<number, string>();
+    const line = (index: number) => {
+      const text = `${JSON.stringify({ step_index: index, type: index % 3 ? "PLANNER_RESPONSE" : "USER_INPUT", status: "DONE", content: `text ${written++}` })}\n`;
+      lines.set(index, text);
+      return text;
+    };
+    fs.writeFileSync(other.transcript, line(0));
+    other.db.exec("INSERT INTO steps(idx) VALUES (0)");
+    fs.writeFileSync(transcript, line(0));
+    db.exec("INSERT INTO steps(idx) VALUES (0)");
+    let next = 1;
+    let revision = "";
+    const trace: string[] = [];
+    for (let at = 0; at < 60; at++) {
+      const op = random(10);
+      if (op < 4) { fs.appendFileSync(transcript, line(next)); db.query("INSERT OR IGNORE INTO steps(idx) VALUES (?)").run(next++); }
+      else if (op === 4) fs.appendFileSync(transcript, line(next++));
+      else if (op === 5) db.query("INSERT OR IGNORE INTO steps(idx) VALUES (?)").run(random(next + 1));
+      else if (op === 6) { next = Math.max(1, next - 1 - random(3)); db.query("DELETE FROM steps WHERE idx >= ?").run(next); }
+      else if (op === 7) fs.appendFileSync(transcript, line(random(next)));
+      else if (op === 8 && random(4) === 0) fs.writeFileSync(transcript, Array.from({ length: next }, (_, index) => line(index)).join(""));
+      // a scheduled task's record written again byte for byte: a repeat, or the replacement of a step a rewind retired
+      else if (op === 9 && (random(2) === 0 || !lines.has(next))) fs.appendFileSync(transcript, lines.get(random(next))!);
+      else if (op === 9) { fs.appendFileSync(transcript, lines.get(next)!); db.query("INSERT OR IGNORE INTO steps(idx) VALUES (?)").run(next++); }
+      if (random(3) === 0) continue;
+      const read = withAgyHistory(transcript, (projection) => ({ indices: projection.indices, segments: projection.segments, revision: projection.revision }));
+      // the other's read lets the index go before this read, during it or after it
+      if (evicts) await Promise.all([read, withAgyHistory(other.transcript, () => {})]);
+      const shown = await read;
+      trace.push(`${op} ${JSON.stringify([shown.indices, shown.segments])} ${shown.revision === revision ? "same" : "another"}`);
+      revision = shown.revision;
+    }
+    return trace;
+  } finally {
+    LEDGERS_KEPT.entries = kept;
+    db.close(); other.db.close();
+    rmSync(dir, { recursive: true, force: true }); forgetAgyState();
+  }
+}
+
+it.each(SEEDS)("tells a chat the same when its index is let go between and during reads (seed %d)", async (seed) => {
+  expect(await agyTrace(seed, true)).toEqual(await agyTrace(seed, false));
 });

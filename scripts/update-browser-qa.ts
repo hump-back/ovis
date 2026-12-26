@@ -10,6 +10,7 @@ import { workspaceCreate, workspaceClose, sessionSnapshot } from "../apps/host/h
 import type { UpdateStatus } from "../packages/protocol/update.ts";
 import { openSettingsPage } from "./settings-page.ts";
 import { chromePath } from "./chrome-path.ts";
+import { quietPort } from "./quiet-port.ts";
 
 const source = resolve(import.meta.dir, "..");
 const temp = mkdtempSync(join(tmpdir(), "herdr-update-browser-"));
@@ -43,8 +44,7 @@ try {
   await git(temp, "clone", "-q", upstream, install);
   await runCommand(install, [process.execPath, "install", "--frozen-lockfile"], undefined, 180_000);
   await runCommand(install, [process.execPath, "run", "build"], undefined, 120_000);
-  const reserve = Bun.serve({ port: 0, fetch: () => new Response() });
-  const port = reserve.port!; await reserve.stop(true);
+  const port = quietPort();
   const origin = `http://127.0.0.1:${port}`;
   supervisor = Bun.spawn([process.execPath, "apps/host/managed.ts"], {
     cwd: install, stdout: log, stderr: log,

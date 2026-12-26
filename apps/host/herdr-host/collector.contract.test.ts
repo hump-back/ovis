@@ -94,6 +94,7 @@ describe("completion replay across a moved subscription key", () => {
     const workspace = await workspaceCreate({ cwd: root, label: "ovis-test-moved-gap" });
     let workspaceId = workspace.workspace.workspace_id;
     const statuses: { paneId: string; before: string | undefined }[] = [];
+    const priorActivity: { paneId: string; status: string }[] = [];
     await herdrRpc("pane.report_agent", { pane_id: workspace.root_pane.pane_id, source: "manual", agent: "codex", state: "idle" });
     const queued = Promise.withResolvers<void>();
     const moved = Promise.withResolvers<void>();
@@ -105,6 +106,7 @@ describe("completion replay across a moved subscription key", () => {
       onStatus(paneId, status, _agent, replay) {
         statuses.push({ paneId, before: replay?.before });
       },
+      onMovedWork(paneId, status) { priorActivity.push({ paneId, status }); },
       onBaseline() {},
       onPaneEnded() {},
       onStructureChange() {},
@@ -154,8 +156,10 @@ describe("completion replay across a moved subscription key", () => {
       });
       workspaceId = move_result.pane.workspace_id;
       await moved.promise;
-      expect(statuses).toEqual([{ paneId: workspace.root_pane.pane_id, before: undefined }]);
-      statuses.length = 0;
+      // The old packet can date the finish, but must never make the original
+      // pane live again or release its queue. Only the destination is live.
+      expect(priorActivity).toEqual([{ paneId: workspace.root_pane.pane_id, status: "working" }]);
+      expect(statuses).toEqual([]);
       reconciled = Promise.withResolvers<void>();
       await herdrRpc("pane.report_agent", { pane_id: move_result.pane.pane_id, source: "manual", agent: "codex", state: "idle" });
       finished.resolve();
@@ -201,7 +205,8 @@ describe("a pane moved to another workspace outside this server (#1503)", () => 
       target = await workspaceCreate({ cwd: stateDir, label: "ovis-test-moved-ids-target" });
       app = createServer({ port: 0, stateDir });
       await app.statusReady;
-      const from = source.root_pane.pane_id;
+      const from = source.root_pane.pane_id, { preferences } = app.context.services;
+      preferences.set({ settings: {}, pins: [`local:${from}`] });
       const mover: ServerMessage[] = [], stayer: ServerMessage[] = [];
       const moverWs = await open(mover), stayerWs = await open(stayer);
       for (const ws of [moverWs, stayerWs]) ws.send(JSON.stringify({ type: "attach", pane_id: from, cols: 80, rows: 24 }));
@@ -217,6 +222,8 @@ describe("a pane moved to another workspace outside this server (#1503)", () => 
       const moved = mover.findIndex((frame) => frame.type === "pane-moved");
       expect(mover[moved]).toEqual({ type: "pane-moved", from, to });
       expect(moved).toBeLessThan(mover.findIndex((frame) => frame.type === "session-changed"));
+      // whoever pinned it still finds it first
+      expect(preferences.get().pins).toEqual([`local:${to}`]);
       moverWs.send(JSON.stringify({ type: "detach", pane_id: from }));
       moverWs.send(JSON.stringify({ type: "attach", pane_id: to, cols: 80, rows: 24 }));
       await until(mover, (frame) => frame.type === "input-ready" && frame.pane_id === to, moverWs, "new-ID input-ready");

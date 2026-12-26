@@ -16,6 +16,7 @@
  * UI_EVIDENCE_DIR=<dir> keeps a screenshot of each width and theme.
  */
 import assert from "node:assert/strict";
+import { waitForFirstLoad } from "./browser-page.ts";
 import { withViteFixtureBrowser } from "./fixture-browser-harness.ts";
 
 const LONG = "devswha-threadripper-pro-workstation";
@@ -53,7 +54,7 @@ await withViteFixtureBrowser({ tempPrefix: "ovis-my-pcs-row-", fixture: "scripts
       const where = `${width} px, ${theme}`;
       const phone = width < 600;
       await openPage({ width, height: phone ? 844 : 900, phone, language: "en", theme, timeoutMs: 15_000, checkErrors: where }, async ({ page }) => {
-        await page.locator("li.my-pc").nth(ROWS.length - 1).waitFor();
+        await waitForFirstLoad(page.locator("li.my-pc").nth(ROWS.length - 1));
         // the app's own face, whose widths the row is laid out by, then the frame that lays it out
         await page.evaluate(async (text) => {
           await document.fonts.load('14px "Pretendard Variable"', text);

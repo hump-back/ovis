@@ -18,7 +18,7 @@ const REMOTE_NAME = "Demo remote PC";
 const MANAGED_NAME = "Managed demo PC";
 const RENAME_LABEL: Record<string, string> = { en: "Rename…", ko: "이름 바꾸기…", ja: "名前を変更…", zh: "重命名…" };
 const REMOVE_LABEL: Record<string, string> = { en: "Remove PC…", ko: "PC 제거…", ja: "PC を削除…", zh: "移除 PC…" };
-const REMOVE_EXPLANATION = "Removes this registration. Remote sessions keep running.";
+const REMOVE_EXPLANATION = "Removes this PC here. To end its access too, revoke it under Settings → PCs & devices on that PC.";
 
 interface Scenario {
   name: string;
@@ -69,7 +69,7 @@ const observedPc = (page: Page, observer: number, want: { name?: string; enabled
   if (fields === null) return roster !== null && roster !== undefined && pc === undefined;
   return pc !== undefined && Object.entries(fields as Record<string, unknown>).every(([key, value]) => (pc as unknown as Record<string, unknown>)[key] === value);
 }, [observer, want] as const);
-// an item by its whole label: "Connect" is also in "Disconnect" and "Reconnect / setup"
+// an item by its whole label: "Connect" is also in "Disconnect"
 const item = (page: Page, label: string): Locator => items(page).filter({ hasText: new RegExp(`^\\s*${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`) });
 
 async function press(locator: Locator, scenario: Scenario): Promise<void> {
@@ -152,64 +152,26 @@ async function menuGeometry(page: Page, title: Locator, scenario: Scenario): Pro
   }
 }
 
-const OFF_ERROR = "ssh: connect to host a-long-fixture-hostname.tail1234.ts.net port 22: Connection refused";
+const AWAY_ERROR = "Unable to connect to https://a-long-fixture-hostname.tail1234.ts.net";
 
-// a PC it keeps failing to reach: that it cannot be reached, with why, whole and beside or under Check again, which asks once
-async function offRow(page: Page, group: Locator, scenario: Scenario): Promise<void> {
+// a PC it keeps failing to reach: that it is tried again, with why, under its name and inside the sidebar
+async function reconnectingRow(page: Page, group: Locator, scenario: Scenario): Promise<void> {
   const setRemote = (patch: Record<string, unknown>) => page.evaluate((fields) => (window as unknown as { machineControlsFixture: { setRemote(patch: unknown): void } }).machineControlsFixture.setRemote(fields), patch);
-  await setRemote({ state: "reconnecting", error: OFF_ERROR });
-  const row = group.locator(".machine-off");
-  await row.waitFor({ state: "visible" });
-  assert.equal(await page.locator(".machine-offline-toggle").count(), 0, `${scenario.name} an SSH refusal is not evidence that any PC is off`);
-  if (scenario.language === "en") assert.equal(await row.locator(".machine-state-word").textContent(), "Could not reach this machine");
-  const button = row.locator(".machine-recheck");
+  await setRemote({ state: "reconnecting", error: AWAY_ERROR });
+  const row = group.locator(".machine-state.is-reconnecting");
+  await row.locator(".machine-state-detail").filter({ hasText: AWAY_ERROR }).waitFor({ state: "visible" });
+  assert.equal(await page.locator(".machine-offline-toggle").count(), 0, `${scenario.name} a failed try is not evidence that any PC is off`);
+  if (scenario.language === "en") assert.equal(await row.locator(".machine-state-word").textContent(), "Reconnecting…");
   const fit = await row.evaluate((element) => {
-    const box = (node: Element | null) => { const rect = node!.getBoundingClientRect(); return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom }; };
-    const detail = element.querySelector<HTMLElement>(".machine-state-detail")!;
+    const box = (node: Element) => { const rect = node.getBoundingClientRect(); return { left: rect.left, right: rect.right }; };
     const list = document.querySelector<HTMLElement>(".machine-list")!;
-    return { row: box(element), words: box(element.querySelector(".machine-state")), button: box(element.querySelector(".machine-recheck")), sidebar: box(document.querySelector(".sidebar")), whole: detail.clientHeight > 0 && detail.scrollHeight <= detail.clientHeight + 1 && detail.getBoundingClientRect().right <= element.getBoundingClientRect().right + 1, list: { clientWidth: list.clientWidth, scrollWidth: list.scrollWidth } };
+    return { row: box(element), detail: box(element.querySelector(".machine-state-detail")!), sidebar: box(document.querySelector(".sidebar")!), list: { clientWidth: list.clientWidth, scrollWidth: list.scrollWidth } };
   });
-  const apart = fit.button.left >= fit.words.right - 1 || fit.button.top >= fit.words.bottom - 1;
-  assert.ok(apart, `${scenario.name} Check again lies beside or under the words, not over them: ${JSON.stringify(fit)}`);
-  assert.ok(fit.button.left >= fit.sidebar.left - 1 && fit.button.right <= fit.sidebar.right + 1 && fit.words.right <= fit.sidebar.right + 1, `${scenario.name} the off row fits the sidebar: ${JSON.stringify(fit)}`);
-  assert.ok(fit.list.scrollWidth <= fit.list.clientWidth + 1, `${scenario.name} the off row does not widen the PC list: ${JSON.stringify(fit)}`);
-  assert.ok(fit.whole, `${scenario.name} why the PC is off is shown whole: ${JSON.stringify(fit)}`);
-  // a 240 px sidebar has no room beside the words: Check again goes under them
-  if (scenario.desktopSidebar && (scenario.sidebarWidth ?? 240) === 240) assert.ok(fit.button.top >= fit.words.bottom - 1, `${scenario.name} Check again wraps under the words in a narrow sidebar: ${JSON.stringify(fit)}`);
-  if (scenario.screenshots && evidenceDir) await page.screenshot({ path: join(evidenceDir, `sidebar-machine-layout-${scenario.name}-off.png`) });
-  // Check again is held RECHECK_HOLD_MS (MachineOffLine.tsx) from its press, whatever the read answers, and a loaded runner
-  // can outlast that before it looks. So the page catches the hold as it is drawn and presses again there: the timer that
-  // ends the hold is set only after that drawing, and cannot run before it. (Playwright waits for an aria-disabled button
-  // to be enabled, which would press it after the hold.) The PC's group stays while its row is drawn again, so the button
-  // is looked up anew in it each time; a press counts its read as it asks (the fixture's fetch), so the counts on either
-  // side of the second press tell the two presses apart.
-  const held = await group.evaluateHandle((pc) => {
-    const calls = (window as unknown as { machineControlsFixture: { calls: { sessionReads: number } } }).machineControlsFixture.calls;
-    const current = () => pc.querySelector<HTMLElement>(".machine-off .machine-recheck");
-    const seen: { free: boolean; reads: number; before: number | null; after: number | null } = { free: current()?.getAttribute("aria-disabled") === null, reads: calls.sessionReads, before: null, after: null };
-    new MutationObserver((_, observer) => {
-      const button = current();
-      if (button?.getAttribute("aria-disabled") !== "true") return;
-      observer.disconnect();
-      seen.before = calls.sessionReads;
-      button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      seen.after = calls.sessionReads;
-    }).observe(pc, { subtree: true, childList: true, attributes: true, attributeFilter: ["aria-disabled"] });
-    return seen;
-  });
-  const { free, reads } = await held.evaluate((seen) => ({ free: seen.free, reads: seen.reads }));
-  assert.equal(free, true, `${scenario.name} Check again is free before a press`);
-  await press(button, scenario);
-  await page.waitForFunction((seen) => seen.after !== null, held, { timeout: 10_000 })
-    .catch((cause: unknown) => { throw new Error(`${scenario.name} Check again is held after a press`, { cause }); });
-  const counts = await held.evaluate((seen) => ({ before: seen.before, after: seen.after }));
-  assert.equal(counts.before, reads + 1, `${scenario.name} the press asks once, before its hold is drawn`);
-  assert.equal(counts.after, reads + 1, `${scenario.name} a second press while held asks nothing`);
-  assert.equal(await getHook(page, "calls.sessionReads"), reads + 1, `${scenario.name} nothing asks again later`);
-  await button.focus();
+  assert.ok(fit.row.left >= fit.sidebar.left - 1 && fit.row.right <= fit.sidebar.right + 1 && fit.detail.right <= fit.sidebar.right + 1, `${scenario.name} why the PC is away fits the sidebar: ${JSON.stringify(fit)}`);
+  assert.ok(fit.list.scrollWidth <= fit.list.clientWidth + 1, `${scenario.name} it does not widen the PC list: ${JSON.stringify(fit)}`);
+  if (scenario.screenshots && evidenceDir) await page.screenshot({ path: join(evidenceDir, `sidebar-machine-layout-${scenario.name}-reconnecting.png`) });
   await setRemote({ state: "connected", error: null });
   await row.waitFor({ state: "detached" });
-  assert.equal(await group.locator(".machine-title").evaluate((title) => document.activeElement === title), true, `${scenario.name} the PC answering hands the focus from Check again to the PC's name`);
   await setRemote({ state: "disconnected", error: null });
 }
 
@@ -292,18 +254,18 @@ async function withScenario(browser: Awaited<ReturnType<typeof chromium.launch>>
     assert.deepEqual(await pcMenuItems(surface(page)), ["new", "sort-workspaces"], `${scenario.name} local host's menu holds New workspace and Sort workspaces by name`);
     await closeWithEscape(page, hostTitle, scenario);
 
-    // a PC herdr manages keeps herdr's limits: its setup, its bridge update and its place here, and the hint says where the rest is
+    // a machine of herdr-core is managed there: only its place on this device is changed here, and the hint says where the rest is
     const managed = machineGroup(page, MANAGED_NAME);
     const managedManage = await openMenu(page, managed, scenario);
-    assert.ok((await surface(page).locator(".machine-menu-note").textContent() ?? "").trim().length > 0, `${scenario.name} herdr-managed restriction is explained in the active locale`);
-    assert.deepEqual(await pcMenuItems(surface(page)), ["new", "setup", "update", "hide"], `${scenario.name} herdr-managed PC offers New workspace, setup, the bridge update and Hide: ${JSON.stringify(await itemLabels(page))}`);
-    assert.equal(await item(page, RENAME_LABEL[scenario.language]!).count(), 0, `${scenario.name} herdr-managed PC has no Rename…`);
-    assert.equal(await item(page, REMOVE_LABEL[scenario.language]!).count(), 0, `${scenario.name} herdr-managed PC has no Remove PC…`);
+    assert.ok((await surface(page).locator(".machine-menu-note").textContent() ?? "").trim().length > 0, `${scenario.name} the herdr-core machine's restriction is explained in the active locale`);
+    assert.deepEqual(await pcMenuItems(surface(page)), ["new", "hide"], `${scenario.name} a herdr-core machine offers New workspace and Hide: ${JSON.stringify(await itemLabels(page))}`);
+    assert.equal(await item(page, RENAME_LABEL[scenario.language]!).count(), 0, `${scenario.name} a herdr-core machine has no Rename…`);
+    assert.equal(await item(page, REMOVE_LABEL[scenario.language]!).count(), 0, `${scenario.name} a herdr-core machine has no Remove PC…`);
     await closeWithEscape(page, managedManage, scenario);
 
     const title = await openMenu(page, remoteGroup, scenario);
     const labels = await itemLabels(page);
-    assert.deepEqual(await pcMenuItems(surface(page)), ["new", "rename", "toggle", "setup", "update", "hide", "remove"], `${scenario.name} an added PC offers New workspace and six actions: ${JSON.stringify(labels)}`);
+    assert.deepEqual(await pcMenuItems(surface(page)), ["new", "rename", "toggle", "hide", "remove"], `${scenario.name} an added PC offers New workspace and four actions: ${JSON.stringify(labels)}`);
     assert.equal(labels[1], RENAME_LABEL[scenario.language], `${scenario.name} Rename… comes first after New workspace`);
     assert.equal(labels.at(-1), REMOVE_LABEL[scenario.language], `${scenario.name} Remove PC… comes last`);
     assert.equal(await surface(page).locator(".is-danger").count(), 1, `${scenario.name} only Remove PC… is a danger item`);
@@ -311,7 +273,7 @@ async function withScenario(browser: Awaited<ReturnType<typeof chromium.launch>>
     await menuGeometry(page, title, scenario);
     await capture(page, scenario, "menu");
     await renameGeometry(page, title, scenario);
-    await offRow(page, remoteGroup, scenario);
+    await reconnectingRow(page, remoteGroup, scenario);
     if (!scenario.desktopSidebar) {
       const removeTitle = await openMenu(page, remoteGroup, scenario);
       await press(item(page, REMOVE_LABEL[scenario.language]!), scenario);
@@ -333,9 +295,8 @@ async function withScenario(browser: Awaited<ReturnType<typeof chromium.launch>>
       await surface(page).waitFor({ state: "detached" });
       await observedPc(page, observer, { enabled: false });
       await openMenu(page, remoteGroup, scenario);
-      assert.deepEqual(await itemLabels(page), ["New workspace", "Rename…", "Connect", "Reconnect / setup", "Update bridge…", "Hide on this device", "Remove PC…"], "a disabled PC offers Connect in Disconnect's place");
+      assert.deepEqual(await itemLabels(page), ["New workspace", "Rename…", "Connect", "Hide on this device", "Remove PC…"], "a disabled PC offers Connect in Disconnect's place");
       assert.equal(await item(page, "New workspace").getAttribute("aria-disabled"), "true", "a disabled PC's New workspace is off");
-      assert.equal(await item(page, "Reconnect / setup").getAttribute("aria-disabled"), "true", "setup waits while the PC is disabled");
 
       await item(page, "Rename…").click();
       const renamed = "Renamed fixture PC";
@@ -363,7 +324,7 @@ async function withScenario(browser: Awaited<ReturnType<typeof chromium.launch>>
       const dialog = page.locator(".confirm-dialog");
       await dialog.waitFor();
       assert.equal(await dialog.getByRole("heading").textContent(), `Remove PC ${renamed}?`, "the dialog names the PC");
-      assert.ok((await dialog.textContent() ?? "").includes(REMOVE_EXPLANATION), "the dialog says only the registration goes");
+      assert.ok((await dialog.textContent() ?? "").includes(REMOVE_EXPLANATION), "the dialog says where its access ends");
       assert.equal(await dialog.getByRole("button", { name: "Cancel", exact: true }).evaluate((button) => document.activeElement === button), true, "Cancel takes the focus, so Enter answers no");
       await page.keyboard.press("Escape");
       await dialog.waitFor({ state: "detached" });

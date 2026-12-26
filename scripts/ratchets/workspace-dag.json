@@ -3,28 +3,16 @@
     "packages/protocol"
   ],
   "bundled": [
-    "apps/desktop",
     "apps/mobile"
   ],
   "leaves": [
     "packages/crypto",
-    "packages/fap-link",
     "packages/ghostty-wasm"
   ],
   "appImports": {
     "apps/cli": {
       "apps/host": [
         "**"
-      ],
-      "apps/tui": [
-        "**"
-      ]
-    },
-    "apps/desktop": {
-      "apps/host": [
-        "platform/legacy-env.ts",
-        "platform/native-binary.ts",
-        "services/desktop-activity.ts"
       ]
     }
   },

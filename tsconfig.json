@@ -2,7 +2,7 @@
   "compilerOptions": {
     "target": "ES2022",
     "lib": [
-      "ES2022",
+      "ES2024",
       "DOM",
       "DOM.Iterable"
     ],
@@ -44,9 +44,11 @@
     "apps/web/src",
     "apps/host",
     "packages",
+    "next",
     "apps/telemetry",
     "apps/push-relay",
     "apps/relay",
-    "apps/web/vite.config.ts"
+    "apps/web/vite.config.ts",
+    "apps/web/vite.next.config.ts"
   ]
 }

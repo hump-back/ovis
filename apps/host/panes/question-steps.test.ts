@@ -1,6 +1,5 @@
 import { describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { InteractivePrompt, PromptAnswer } from "../../../packages/protocol/protocol.ts";
@@ -8,9 +7,11 @@ import { OpenCodePromptState } from "../agents/opencode/opencode-prompt.ts";
 import type { OmpLookups } from "./prompt-askings.ts";
 import { KeyRefused } from "./prompt-answer-keys.ts";
 import { parseInteractivePrompt, type PromptRequestOptions, shownPromptText } from "./prompt-read.ts";
+import { listenAsHerdr } from "./prompt-socket.fixture.ts";
+import { holdingCore, PAINTS } from "../core/holding-core.fake.ts";
 import { handlePromptRequest } from "./prompt.ts";
 import { sessionSnapshot } from "../herdr/client.ts";
-import { TestClock } from "../relay/test-helpers.ts";
+import { TestClock } from "../../../packages/protocol/time.test-helpers.ts";
 
 /**
  * An answer's deadline on a clock of the test's own: it passes only when `lapse()` says so, at the exact call the test
@@ -222,7 +223,7 @@ describe("Hermes's open-ended question in a batch", () => {
   });
 });
 
-interface Pane { agent: string; screen: string; sent: string[]; visible?: string; foreground?: string; ompCall?: (id: string, changed?: "question" | "option") => void; onSent?: (key: string) => void; onRpc?: (method: string) => "no reply" | void; cwd?: string; omo?: { pid: number; path: string } }
+interface Pane { agent: string; screen: string; sent: string[]; visible?: string; foreground?: string; ompCall?: (id: string, changed?: "question" | "option") => void; onSent?: (key: string) => void; onRpc?: (method: string) => "no reply" | void; onText?: "reply lost" | "pane gone"; cwd?: string; omo?: { pid: number; path: string } }
 
 async function withPane(agent: string, screen: string, run: (pane: Pane) => Promise<void>, questions = QUESTIONS, formHtml?: string): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "question-steps-"));
@@ -241,45 +242,29 @@ async function withPane(agent: string, screen: string, run: (pane: Pane) => Prom
   }
   // Session authorization is not under test; the real reader still consumes each call record.
   const resolveTranscript = agent === "omp" ? spyOn(transcriptPaths, "ompTranscriptPath").mockResolvedValue({ path: transcript, blobs: null }) : null;
-  const sockets = new Set<Socket>();
-  const server = createServer((socket) => {
-    sockets.add(socket);
-    socket.on("close", () => sockets.delete(socket));
-    socket.on("error", () => undefined);
-    let input = "";
-    socket.on("data", (chunk) => {
-      input += chunk.toString();
-      if (!input.includes("\n")) return;
-      const request = JSON.parse(input.split("\n")[0]!) as { id: string; method: string; params: { keys?: string[]; text?: string; format?: string } };
-      // a call held with no reply stays open until the teardown destroys its socket
-      const held = pane.onRpc?.(request.method) === "no reply";
-      const answer = (result: unknown) => {
-        if (!held) socket.end(`${JSON.stringify({ id: request.id, result })}\n`);
-      };
-      if (request.method === "session.snapshot") return answer({ snapshot: { panes: [{ pane_id: "p_1", agent: pane.agent, agent_status: "blocked", cwd: pane.cwd ?? (pane.agent === "omp" ? root : undefined), ...(pane.omo ? { agent_session: { agent: "omo", kind: "path", value: pane.omo.path } } : {}) }], layouts: [] } });
-      if (request.method === "pane.read") return answer({ read: { text: pane.agent === "omp" ? request.params.format === "ansi" ? pane.visible ?? pane.screen : pane.screen.replace(ANSI_RE, "") : pane.screen } });
-      if (request.method === "pane.get") return answer({ pane: { pane_id: "p_1", scroll: { offset_from_bottom: 0 } } });
-      if (request.method === "pane.process_info") return answer({ process_info: { foreground_processes: pane.omo ? [{ pid: pane.omo.pid, argv: ["omo"] }] : ["codex", "omp"].includes(pane.agent) ? [{ pid: 2147483647, argv: [`/usr/bin/${pane.foreground ?? pane.agent}`] }] : [] } });
-      if (request.method === "agent.get") return answer({ agent: {} });
-      if (request.method !== "pane.send_keys" && request.method !== "pane.send_text") throw new Error(`unexpected fixture RPC: ${request.method}`);
-      for (const sent of request.params.keys ?? [`text:${request.params.text}`]) {
-        pane.sent.push(sent);
-        pane.onSent?.(sent);
-      }
-      answer({});
-    });
+  const stopHerdr = await listenAsHerdr(path, (request, reply, socket) => {
+    // a call held with no reply stays open until the teardown destroys its socket
+    const held = pane.onRpc?.(request.method) === "no reply";
+    const answer = (result: unknown) => { if (!held) reply(result); };
+    if (request.method === "session.snapshot") return answer({ snapshot: { panes: [{ pane_id: "p_1", agent: pane.agent, agent_status: "blocked", cwd: pane.cwd ?? (pane.agent === "omp" ? root : undefined), ...(pane.omo ? { agent_session: { agent: "omo", kind: "path", value: pane.omo.path } } : {}) }], layouts: [] } });
+    if (request.method === "pane.read") return answer({ read: { text: pane.agent === "omp" ? request.params.format === "ansi" ? pane.visible ?? pane.screen : pane.screen.replace(ANSI_RE, "") : pane.screen } });
+    if (request.method === "pane.get") return answer({ pane: { pane_id: "p_1", scroll: { offset_from_bottom: 0 } } });
+    if (request.method === "pane.process_info") return answer({ process_info: { foreground_processes: pane.omo ? [{ pid: pane.omo.pid, argv: ["omo"] }] : ["codex", "omp", "hermes"].includes(pane.agent) ? [{ pid: 2147483647, argv: [`/usr/bin/${pane.foreground ?? pane.agent}`] }] : [] } });
+    if (request.method === "agent.get") return answer({ agent: {} });
+    if (request.method !== "pane.send_keys" && request.method !== "pane.send_text") throw new Error(`unexpected fixture RPC: ${request.method}`);
+    if (request.method === "pane.send_text" && pane.onText === "pane gone") return void socket.end(`${JSON.stringify({ id: request.id, error: { code: "pane_not_found", message: "pane p_1 not found" } })}\n`);
+    for (const sent of request.params.keys ?? [`text:${request.params.text}`]) {
+      pane.sent.push(sent);
+      pane.onSent?.(sent);
+    }
+    if (request.method === "pane.send_text" && pane.onText === "reply lost") return void socket.destroy();
+    answer({});
   });
-  await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(path, resolve); });
-  const previous = process.env["HERDR_SOCKET"];
-  process.env["HERDR_SOCKET"] = path;
   const owner = agent === "agy" ? spyOn(agy, "agySelection").mockResolvedValue("first") : undefined;
   try { await run(pane); } finally {
     owner?.mockRestore();
     resolveTranscript?.mockRestore();
-    if (previous === undefined) delete process.env["HERDR_SOCKET"];
-    else process.env["HERDR_SOCKET"] = previous;
-    for (const socket of sockets) socket.destroy();
-    server.close();
+    stopHerdr();
     rmSync(root, { recursive: true, force: true });
   }
 }
@@ -340,11 +325,11 @@ async function card(): Promise<InteractivePrompt> {
   return prompt!;
 }
 
-async function move(promptId: string, action: Omit<PromptAnswer, "pane_id" | "prompt_id">, options: PromptRequestOptions = {}): Promise<{ status: number; code?: string | undefined }> {
+async function move(promptId: string, action: Omit<PromptAnswer, "pane_id" | "prompt_id">, options: PromptRequestOptions = {}): Promise<{ status: number; code?: string | undefined; answerTyped?: boolean | undefined }> {
   const url = new URL("http://127.0.0.1/api/pane/prompt/answer");
   const response = (await handlePromptRequest(new Request(url, { method: "POST", body: JSON.stringify({ pane_id: "p_1", prompt_id: promptId, ...action }) }), url, options))!;
-  const body = await response.json() as { error?: { code: string } };
-  return { status: response.status, code: body.error?.code };
+  const body = await response.json() as { error?: { code: string; answer_typed?: boolean } };
+  return { status: response.status, code: body.error?.code, answerTyped: body.error?.answer_typed };
 }
 
 function follows(pane: Pane, draw: (at: number) => string, count: number, next: string, previous: string, start = 0): void {
@@ -380,7 +365,7 @@ test.skipIf(process.platform === "win32")("omp form: a multiline draft cannot be
     };
     const result = await move(prompt.id, { custom_text: "line 1\nline 2" });
     expect({ result, sent: pane.sent }).toEqual({
-      result: { status: 409, code: "prompt_changed" },
+      result: { status: 409, code: "prompt_changed", answerTyped: true },
       sent: ["ctrl+k", "ctrl+u", "text:\u001b[200~line 1\nline 2\u001b[201~"],
     });
   }, QUESTIONS, ompNotesHtml);
@@ -563,6 +548,37 @@ describe("the answer route moves between questions, one key at a time, each seen
     });
   });
 
+  test.each([false, true])("omp: the Enter behind a typed answer goes at once on herdr-core, and not once the same question is asked again while its attach opens (asked again: %s)", async (again) => {
+    const rows = ["Red", "Blue", "Other (type your own)"];
+    const at = (cursor: number) => omp(0).replace(/│ [❯ ] ○ (Red|Blue|Other \(type your own\)) │/gu, (_, label: string) => `│ ${rows.indexOf(label) === cursor ? "❯" : " "} ○ ${label} │`);
+    const editor = (text: string) => `╭─ Custom answer: Which color? ──────╮\n│ > ${text}▏ │\n│  │\n│ ⏎ submit  ⎋ cancel  ctrl+g external editor │\n╰────────────────────────────────────╯`;
+    const root = mkdtempSync(join(tmpdir(), "question-steps-core-"));
+    try {
+      await withPane("omp", at(0), async pane => {
+        let cursor = 0, attaches = 0;
+        const reached: string[] = [];
+        const prompt = await card();
+        using _core = holdingCore(join(root, "core"), {
+          herdr: process.env["HERDR_SOCKET"]!, paint: PAINTS.legacy,
+          // down, down, enter, the text, and the Enter that sends it
+          painted: () => { if (attaches++ === 4 && again) pane.ompCall?.("asked-again"); },
+          reached: (key) => {
+            reached.push(JSON.parse(key));
+            if (key === JSON.stringify("\u001b[B")) pane.screen = at(++cursor);
+            else if (key === JSON.stringify("\r")) pane.screen = attaches === 3 ? editor("") : "Working…";
+            else pane.screen = editor("Teal");
+          },
+        });
+        const down = "\u001b[B";
+        expect({ ...await move(prompt.id, { custom_text: "Teal" }), reached }).toEqual(again
+          ? { status: 409, code: "prompt_changed", answerTyped: true, reached: [down, down, "\r", "Teal"] }
+          : { status: 200, code: undefined, reached: [down, down, "\r", "Teal", "\r"] });
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("omp: a call the screen does not draw neither binds the card nor changes its id", async () => {
     await withPane("omp", omp(0), async pane => {
       pane.ompCall?.("ahead", "question");
@@ -737,7 +753,7 @@ describe("the answer route moves between questions, one key at a time, each seen
           if (key === "ctrl+u") pane.screen = when === "before paste" ? notes : number.replace("│ 30", "│   ");
           if (key === paste) pane.screen = notes;
         };
-        expect(await move((await card()).id, { custom_text: "7" })).toEqual({ status: 409, code: "prompt_changed" });
+        expect(await move((await card()).id, { custom_text: "7" })).toEqual({ status: 409, code: "prompt_changed", answerTyped: when === "before Enter" ? true : undefined });
         expect(pane.sent).toEqual(when === "before paste" ? ["ctrl+k", "ctrl+u"] : ["ctrl+k", "ctrl+u", paste]);
       }, { screen: number });
     });
@@ -1438,7 +1454,7 @@ describe("the answer route moves between questions, one key at a time, each seen
         else if (key.startsWith("text:")) writeIn = null;
         pane.screen = agySingle(at, cursor, -1, writeIn);
       };
-      expect(await move((await card()).id, { custom_text: "deno test" })).toEqual({ status: 409, code: "prompt_changed" });
+      expect(await move((await card()).id, { custom_text: "deno test" })).toEqual({ status: 409, code: "prompt_changed", answerTyped: true });
       expect(pane.sent).toEqual(["down", "down", "enter", "text:deno test"]);
 
       // A write-in editor that opens holding text (typed in the terminal or from another device) takes none of the answer.
@@ -1467,7 +1483,7 @@ describe("the answer route moves between questions, one key at a time, each seen
         else if (key === "enter" && writeIn !== null) writeIn = null;
         pane.screen = agySingle(at, cursor, -1, writeIn);
       };
-      expect(await move((await card()).id, { custom_text: "bar" })).toEqual({ status: 409, code: "prompt_changed" });
+      expect(await move((await card()).id, { custom_text: "bar" })).toEqual({ status: 409, code: "prompt_changed", answerTyped: true });
       expect(pane.sent).toEqual(["down", "down", "enter", "text:bar"]);
     });
 
@@ -1538,6 +1554,69 @@ describe("the answer route moves between questions, one key at a time, each seen
       const url = new URL("http://127.0.0.1/api/pane/prompt?pane_id=p_1");
       const response = (await (await handlePromptRequest(new Request(url), url, {}))!.json()) as { prompt: InteractivePrompt | null };
       expect(response.prompt).toBeNull();
+    });
+  });
+});
+
+/** Each agent's question with its field for an answer in the person's own words, as the keys that open it and the text leave the screen. */
+const OWN_WORDS: Record<string, (keys: number, text: string | null) => string> = {
+  hermes: (_, text) => hermes(0, [], [["Name a fruit", []], ...HERMES.slice(1)]).replace("   > \n", `   > ${text ?? ""}\n`),
+  agy: (keys, text) => {
+    const rows = ["Bun test", "Vitest", "Write-in..."].map((label, index) => `${index === Math.min(keys, 2) ? "▸" : " "} ${index + 1}. ${label}`).join("\n");
+    return `Question\n────────────────────────────────────────\n\nQuestion 1/1: Which test runner should we use?\n\n${rows}\n\n${keys > 2 ? `  Your answer:\n  > ${text ?? ""}\n\nenter Submit · esc Back` : `↑/↓ Navigate · enter ${keys === 2 ? "Write-in" : "Submit All"} · esc Skip`}\n`;
+  },
+  omp: (keys, text) => keys > 2
+    ? `╭─ Custom answer: Which color? ──────╮\n│ > ${text ?? ""}▏ │\n│  │\n│ ⏎ submit  ⎋ cancel  ctrl+g external editor │\n╰────────────────────────────────────╯`
+    : omp(0).replace(/│ [❯ ] ○ (Red|Blue|Other \(type your own\)) │/gu, (_, label: string) => `│ ${["Red", "Blue"].indexOf(label) === keys || keys === 2 && label.startsWith("Other") ? "❯" : " "} ○ ${label} │`),
+};
+
+describe.each(Object.keys(OWN_WORDS))("%s: a refused answer in the person's own words", (agent) => {
+  const draw = OWN_WORDS[agent]!;
+  const types = (pane: Pane): void => {
+    let keys = 0;
+    pane.onSent = (key) => { pane.screen = key.startsWith("text:") ? draw(keys, key.slice(5)) : draw(key === "down" || key === "enter" ? ++keys : keys, null); };
+  };
+
+  test("says it may be left in the agent's input once it was typed, the runtime's reply lost", async () => {
+    await withPane(agent, draw(0, null), async pane => {
+      pane.onText = "reply lost";
+      types(pane);
+      expect(await move((await card()).id, { custom_text: "Teal" })).toEqual({ status: 409, code: "prompt_changed", answerTyped: true });
+      expect(pane.sent.at(-1)).toBe("text:Teal");
+    });
+  });
+
+  test("says it once it was typed on herdr-core, its line lost", async () => {
+    const root = mkdtempSync(join(tmpdir(), "question-steps-core-"));
+    try {
+      await withPane(agent, draw(0, null), async pane => {
+        let keys = 0;
+        const reached: string[] = [];
+        const prompt = await card();
+        using _core = holdingCore(join(root, "core"), {
+          herdr: process.env["HERDR_SOCKET"]!, paint: PAINTS.legacy, cutsLine: (input) => input === "Teal",
+          reached: (key) => {
+            const input = JSON.parse(key) as string;
+            reached.push(input);
+            pane.screen = input === "Teal" ? draw(keys, input) : draw(input === "\u001b[B" || input === "\r" ? ++keys : keys, null);
+          },
+        });
+        expect(await move(prompt.id, { custom_text: "Teal" })).toEqual({ status: 409, code: "prompt_changed", answerTyped: true });
+        expect(reached.at(-1)).toBe("Teal");
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("says nothing of it when the runtime refused the text: the pane is gone", async () => {
+    await withPane(agent, draw(0, null), async pane => {
+      pane.onText = "pane gone";
+      types(pane);
+      const refused = await move((await card()).id, { custom_text: "Teal" });
+      expect(refused.code).toBe("pane_not_found");
+      expect(refused.answerTyped).toBeUndefined();
+      expect(pane.sent).not.toContain("text:Teal");
     });
   });
 });

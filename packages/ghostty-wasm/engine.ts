@@ -3,24 +3,22 @@
  *
  * A GhosttyEngine owns one terminal and one render state. Each frame hands every changed row to the caller as
  * runs of text that share one style, and lists the Kitty images on screen with their pixels. Reading rows (rows.ts),
- * searching the kept text (search.ts) and encoding input (input.ts) work over the engine's memory (memory.ts), with
- * the handles and state the engine owns handed in by each public method.
+ * searching the kept text (search.ts) work over the engine's memory (memory.ts), with the handles and state the engine
+ * owns handed in by each public method.
  *
  * An engine made with `events` is a terminal screen's: the module calls back into it (through a small helper
- * module, as Bun has no WebAssembly.Function) with its replies, holds, bells and clipboard writes, and its
+ * module, as Bun has no WebAssembly.Function) with its replies and holds, and its
  * frames keep showing the frame a synchronized-output hold began with; it also follows win32-input-mode and
  * records a trap on its module. One without them (the browser's) adds nothing to the module's own behaviour:
  * no callback, no 9001 watch and no trap bookkeeping, each call running as the browser's loader always had it.
  */
-import { encodeKey, encodeMouse, encodePaste, type Coder } from "./input.ts";
 import { AT, check, EngineMemory, SCRATCH_BYTES } from "./memory.ts";
 import type { GhosttyExports, GhosttyModule } from "./module.ts";
-import { drawRows, hex, rowCells, rowContinues, rowText, type RowStyles } from "./rows.ts";
-import { lineAt, search, searchStep, textOf, wordAt } from "./search.ts";
+import { drawRows, hex, rowCells, rowText, type RowStyles } from "./rows.ts";
+import { search, textOf } from "./search.ts";
 import type {
-  ColorForm, EngineCell, EngineColors, EngineCursor, EngineEffect, EngineEvents, EngineHistory, EngineKey, EngineModes, EngineMouse,
-  EngineOptions, EngineRowText, EngineScreen, GhosttyCursor, GhosttyImage, GhosttyPixels, GhosttyRun, RunColor, Rgb, ScreenPoint, ScreenRange,
-  WrittenColor,
+  ColorForm, EngineCell, EngineColors, EngineEvents, EngineHistory, EngineModes, EngineOptions, EngineRowText, GhosttyCursor, GhosttyImage,
+  GhosttyPixels, GhosttyRun, RunColor, Rgb, ScreenPoint, ScreenRange, WrittenColor,
 } from "./types.ts";
 
 // DEC private modes as ghostty_mode_new() encodes them (a DEC mode is its own number)
@@ -57,13 +55,12 @@ export class GhosttyEngine {
   private lastCursorX = 0;
   private lastCursorY = 0;
   private lastCursorStyle = 0;
+  private lastCursorBlinking = false;
   private readonly rowStyleCache: RowStyles = new Map();
   private cachedPalette: string[] | null = null;
   private size: { cols: number; rows: number; cellW: number; cellH: number };
   /** whether a synchronized-output hold is on: frames then come from the render state captured when it began */
   private held = false;
-  private renderedScreen: EngineScreen | null = null;
-  private contentVersion = 0;
   /** since the last resize the program switched its columns (DECCOLM), or the terminal was reset: the grid may not be the size the engine was given */
   private gridTouched = false;
   private win32Input = false;
@@ -75,8 +72,6 @@ export class GhosttyEngine {
   private scanNamesColumns = false;
   /** an error a callback of the caller threw while the module ran: kept out of the wasm frames and thrown after them */
   private callbackError: unknown = null;
-  private readonly keyCoder: Coder = { encoder: 0, event: 0 };
-  private readonly mouseCoder: Coder = { encoder: 0, event: 0 };
   private searcher = 0;
   /** set on a screen's engine by dispose(): every later call refuses */
   private disposed = false;
@@ -151,18 +146,14 @@ export class GhosttyEngine {
           dv.setUint32(out + report.cell_height, this.size.cellH, true);
           return true;
         },
-        bell: () => this.callback(() => this.events?.onEffect?.({ type: "bell" })),
         hold: (held) => this.setHeld(held),
-        clipboardWrite: (request) => this.callback(() => this.events?.onEffect?.(this.readClipboardWrite(request))),
       });
       this.userdata = userdata;
       undo.push(() => module.disconnect(userdata));
       check(exports.ghostty_terminal_set(this.terminal, option.USERDATA, userdata), "userdata");
       check(exports.ghostty_terminal_set(this.terminal, option.WRITE_PTY, slots.reply), "write_pty callback");
       check(exports.ghostty_terminal_set(this.terminal, option.SIZE, slots.size), "size callback");
-      check(exports.ghostty_terminal_set(this.terminal, option.BELL, slots.bell), "bell callback");
       check(exports.ghostty_terminal_set(this.terminal, option.RENDER_HOLD, slots.hold), "render_hold callback");
-      check(exports.ghostty_terminal_set(this.terminal, option.CLIPBOARD_WRITE, slots.clipboardWrite), "clipboard_write callback");
     }
   }
 
@@ -195,22 +186,6 @@ export class GhosttyEngine {
     } catch (error) {
       this.callbackError ??= error;
     }
-  }
-
-  private readClipboardWrite(request: number): EngineEffect {
-    const dv = this.mem.view();
-    const write = this.f.GhosttyClipboardWrite, content = this.f.GhosttyClipboardContent, string = this.f.GhosttyString;
-    const location = this.e.GhosttyClipboardLocation;
-    const where = dv.getUint32(request + write.location, true);
-    const list = dv.getUint32(request + write.contents, true);
-    const count = dv.getUint32(request + write.contents_len, true);
-    const bytes = (at: number): Uint8Array =>
-      new Uint8Array(this.x.memory.buffer, dv.getUint32(at + string.ptr, true), dv.getUint32(at + string.len, true)).slice();
-    const contents = Array.from({ length: count }, (_, index) => {
-      const item = list + index * this.module.sizes.GhosttyClipboardContent;
-      return { mime: new TextDecoder().decode(bytes(item + content.mime)), data: bytes(item + content.data) };
-    });
-    return { type: "clipboardWrite", location: where === location.SELECTION ? "selection" : where === location.PRIMARY ? "primary" : "standard", contents };
   }
 
   /** feeds bytes to the terminal as they are */
@@ -249,22 +224,7 @@ export class GhosttyEngine {
     this.reserveInput(bytes.length);
     if (this.events) this.followWrittenModes(bytes);
     new Uint8Array(this.x.memory.buffer, this.input, bytes.length).set(bytes);
-    this.changeContent(() => this.x.ghostty_terminal_vt_write(this.terminal, this.input, bytes.length));
-  }
-
-  /**
-   * A hold can capture midway through a write or resize, before that call changes more text. Mark both boundaries,
-   * also on failure: such a snapshot must never authorize a read of the terminal after the call. No parser mirror
-   * or history copy is needed. The browser does not use frame-bound reads and keeps its existing behavior.
-   */
-  private changeContent(run: () => void): void {
-    if (!this.events) return run();
-    this.contentVersion++;
-    try {
-      run();
-    } finally {
-      this.contentVersion++;
-    }
+    this.x.ghostty_terminal_vt_write(this.terminal, this.input, bytes.length);
   }
 
   /**
@@ -327,11 +287,11 @@ export class GhosttyEngine {
     if (mode === DECCOLM) this.gridTouched = true;
     // the browser's loader toggles 2027 around every emoji joiner: as with write, no guard on its engines
     if (!this.events) return this.setModeConfig(this.e.GhosttyTerminalOption.MODE, mode, on);
-    this.guard(() => this.changeContent(() => {
+    this.guard(() => {
       this.setModeConfig(this.e.GhosttyTerminalOption.MODE, mode, on);
       // setting the mode this way does not call back: a hold begins or ends here, as the program's own bytes would make it
       if (mode === MODE.syncOutput) this.setHeld(on);
-    }));
+    });
   }
 
   private getMode(mode: number): boolean {
@@ -449,7 +409,7 @@ export class GhosttyEngine {
     this.guard(() => {
       this.cachedPalette = null;
       this.gridTouched = true;
-      this.changeContent(() => this.x.ghostty_terminal_reset(this.terminal));
+      this.x.ghostty_terminal_reset(this.terminal);
       this.placementsGeneration = -1;
       this.win32Input = false;
       if (!this.events) this.browserResets++;
@@ -480,7 +440,7 @@ export class GhosttyEngine {
     this.guard(() => {
       const size = this.size;
       if (!this.gridTouched && size.cols === cols && size.rows === rows && size.cellW === w && size.cellH === h) return;
-      this.changeContent(apply);
+      apply();
     });
   }
 
@@ -491,7 +451,7 @@ export class GhosttyEngine {
    * reader leaves them out).
    */
   setScrollbackBytes(bytes: number): void {
-    this.guard(() => this.changeContent(() => this.setHistoryBytes(bytes)));
+    this.guard(() => this.setHistoryBytes(bytes));
   }
 
   private setHistoryBytes(bytes: number): void {
@@ -585,18 +545,8 @@ export class GhosttyEngine {
     return first;
   }
 
-  /** Read after frame/frameAll: the screen those cells came from, not the terminal behind a held snapshot. */
-  frameScreen(): EngineScreen | null {
-    return this.guard(() => this.renderedScreen);
-  }
-
   private updateRenderState(): void {
     check(this.x.ghostty_render_state_update(this.state, this.terminal), "render_state_update");
-    if (this.events) {
-      check(this.x.ghostty_terminal_get(this.terminal, this.e.GhosttyTerminalData.SCREEN_GENERATION, this.scratch), "screen generation");
-      const screens = Number(this.mem.view().getBigUint64(this.scratch, true));
-      this.renderedScreen = { screens, altScreen: this.onAlternate(), history: this.readHistory(), contentVersion: this.contentVersion };
-    }
   }
 
   private drawRows(draw: (y: number, runs: GhosttyRun<string | WrittenColor>[]) => void, all: boolean, written: boolean, firstRowOnly = false): boolean {
@@ -607,12 +557,14 @@ export class GhosttyEngine {
         || c.visible !== this.lastCursorVisible
         || c.x !== this.lastCursorX
         || c.y !== this.lastCursorY
-        || c.style !== this.lastCursorStyle;
+        || c.style !== this.lastCursorStyle
+        || c.blinking !== this.lastCursorBlinking;
       this.lastCursorSet = true;
       this.lastCursorVisible = c.visible;
       this.lastCursorX = c.x;
       this.lastCursorY = c.y;
       this.lastCursorStyle = c.style;
+      this.lastCursorBlinking = c.blinking;
       check(this.x.ghostty_render_state_get(this.state, this.e.GhosttyRenderStateData.DIRTY, this.scratch), "dirty");
       if (!all && this.mem.view().getInt32(this.scratch, true) === 0) return cursorMoved;
     }
@@ -627,53 +579,13 @@ export class GhosttyEngine {
     check(this.x.ghostty_render_state_get(this.state, this.e.GhosttyRenderStateData.CURSOR, out), "cursor");
     const dv = this.mem.view();
     const visible = dv.getUint8(out + c.visible) !== 0 && dv.getUint8(out + c.viewport_has_value) !== 0;
-    if (!visible) return { visible: false, x: 0, y: 0, style: 1 };
-    return { visible, x: dv.getUint16(out + c.viewport_x, true), y: dv.getUint16(out + c.viewport_y, true), style: dv.getUint32(out + c.visual_style, true) };
+    if (!visible) return { visible: false, blinking: false, x: 0, y: 0, style: 1 };
+    return { visible, blinking: dv.getUint8(out + c.blinking) !== 0, x: dv.getUint16(out + c.viewport_x, true), y: dv.getUint16(out + c.viewport_y, true), style: dv.getUint32(out + c.visual_style, true) };
   }
 
   /** the cursor of the last frame(), its style as the module's number */
   cursor(): GhosttyCursor {
     return this.guard(() => this.readCursor());
-  }
-
-  /** the cursor of the last frame() as a screen draws it */
-  cursorState(): EngineCursor {
-    return this.guard(() => {
-      const out = this.scratch + AT.cursor;
-      const c = this.f.GhosttyRenderStateCursor;
-      this.mem.view().setUint32(out + c.size, this.module.sizes.GhosttyRenderStateCursor, true);
-      check(this.x.ghostty_render_state_get(this.state, this.e.GhosttyRenderStateData.CURSOR, out), "cursor");
-      const dv = this.mem.view();
-      const shape = this.e.GhosttyRenderStateCursorVisualStyle;
-      const visual = dv.getUint32(out + c.visual_style, true);
-      const style = visual === shape.BAR ? "bar" : visual === shape.UNDERLINE ? "underline" : visual === shape.BLOCK_HOLLOW ? "hollow" : "block";
-      const visible = dv.getUint8(out + c.visible) !== 0 && dv.getUint8(out + c.viewport_has_value) !== 0;
-      return {
-        visible, x: visible ? dv.getUint16(out + c.viewport_x, true) : 0, y: visible ? dv.getUint16(out + c.viewport_y, true) : 0, style,
-        blinking: dv.getUint8(out + c.blinking) !== 0, wideTail: visible && dv.getUint8(out + c.wide_tail) !== 0,
-      };
-    });
-  }
-
-  /**
-   * The bytes a key sends to the program in the keyboard mode it asked for; empty when the program
-   * cannot see the chord (a lone modifier, a release in legacy mode): drop it.
-   */
-  encodeKey(key: EngineKey): Uint8Array {
-    return this.guard(() => encodeKey(this.mem, this.terminal, this.keyCoder, key));
-  }
-
-  /** The bytes a mouse event sends to the program in the mouse mode and format it asked for; empty when it asked for none. */
-  encodeMouse(mouse: EngineMouse): Uint8Array {
-    return this.guard(() => encodeMouse(this.mem, this.terminal, this.mouseCoder, this.size, () => this.grid(), mouse));
-  }
-
-  /**
-   * A paste as the program should receive it: one bracketed block when it turned mode 2004 on, with any
-   * control byte inside (an end marker's ESC) made a space; each newline a CR when it did not.
-   */
-  encodePaste(text: string): Uint8Array {
-    return this.guard(() => encodePaste(this.mem, this.getMode(MODE.bracketedPaste), text));
   }
 
   history(): EngineHistory {
@@ -690,21 +602,18 @@ export class GhosttyEngine {
     return { scrollback: this.getU32(data.SCROLLBACK_ROWS), total, viewportTop };
   }
 
-  /** Whether a kept row continues a soft wrap, even if the preceding row has been pruned. */
-  rowContinues(y: number): boolean | null {
-    return this.guard(() => rowContinues(this.mem, this.terminal, y));
-  }
-
   /** the cursor's cell on the screen a program writes to, `y` counted from that screen's top row (the first one below the history) */
   screenCursor(): ScreenPoint {
-    return this.guard(() => {
-      const data = this.e.GhosttyTerminalData;
-      const read = (key: number): number => {
-        check(this.x.ghostty_terminal_get(this.terminal, key, this.scratch), `terminal_get ${key}`);
-        return this.mem.view().getUint16(this.scratch, true);
-      };
-      return { x: read(data.CURSOR_X), y: read(data.CURSOR_Y) };
-    });
+    return this.guard(() => this.readScreenCursor());
+  }
+
+  private readScreenCursor(): ScreenPoint {
+    const data = this.e.GhosttyTerminalData;
+    const read = (key: number): number => {
+      check(this.x.ghostty_terminal_get(this.terminal, key, this.scratch), `terminal_get ${key}`);
+      return this.mem.view().getUint16(this.scratch, true);
+    };
+    return { x: read(data.CURSOR_X), y: read(data.CURSOR_Y) };
   }
 
   /** whether a program has the alternate screen up (it keeps no history) */
@@ -716,37 +625,32 @@ export class GhosttyEngine {
    * The text of kept row `y` cell by cell, for a reader of the text alone: each cell's code point (0 where nothing was
    * printed, a background left by an erase included) and width (0 for a wide cell's second column), and the whole
    * grapheme of a cell that holds more than one code point, the OSC 8 target of a cell in a hyperlink, and whether the
-   * row continues a soft wrap (rowContinues).
+   * row continues a soft wrap.
    * Null outside the kept rows. Unlike rowCells, no style is read.
    */
   rowText(y: number): EngineRowText | null {
     return this.guard(() => rowText(this.mem, this.terminal, this.grid().cols, y));
   }
 
-  /** The cells of kept row `y` (screen coordinates, as rowContinues), as wide as the grid; null outside the kept rows. */
+  /** The cells of kept row `y` (screen coordinates), as wide as the grid; null outside the kept rows. */
   rowCells(y: number): EngineCell[] | null {
     return this.guard(() => rowCells(this.mem, this.terminal, this.grid().cols, y));
   }
 
-  /**
-   * The text of a range, soft wraps joined and trailing blanks dropped. With a captured content version, refuse
-   * instead of substituting text from a newer terminal state (including a held frame whose history was pruned).
-   */
-  textOf(range: ScreenRange, contentVersion?: number): string {
+  /** The text of a range, soft wraps joined and trailing blanks dropped. */
+  textOf(range: ScreenRange): string {
+    return this.guard(() => textOf(this.mem, this.terminal, range));
+  }
+
+  /** The screen as a program would print it, row by row and without its pictures: an empty terminal of this size shows the same by it, and has what is pasted and the arrows go out as this one does. */
+  printed(): string {
     return this.guard(() => {
-      if (contentVersion !== undefined && contentVersion !== this.contentVersion) return "";
-      return textOf(this.mem, this.terminal, range);
+      const { cols, rows } = this.grid(), { scrollback: top } = this.readHistory(), { x, y } = this.readScreenCursor();
+      const text = textOf(this.mem, this.terminal, { start: { x: 0, y: top }, end: { x: cols - 1, y: top + rows - 1 } }, "VT");
+      // libghostty begins with what the colours 0 to 255 are here, which is for each terminal to say
+      const modes = `${this.getMode(MODE.cursorShown) ? "" : "\x1b[?25l"}${this.getMode(MODE.bracketedPaste) ? "\x1b[?2004h" : ""}${this.getMode(MODE.appCursor) ? "\x1b[?1h" : ""}`;
+      return `${text.replace(/^(?:\p{Cc}\]4;\P{Cc}*\p{Cc}\\)+/u, "")}\x1b[${y + 1};${x + 1}H${modes}`;
     });
-  }
-
-  /** the word under a point, as a double click selects it; null on a blank */
-  wordAt(point: ScreenPoint): ScreenRange | null {
-    return this.guard(() => wordAt(this.mem, this.terminal, point));
-  }
-
-  /** the line under a point, as a triple click selects it (a soft-wrapped line whole); null on a blank row */
-  lineAt(point: ScreenPoint): ScreenRange | null {
-    return this.guard(() => lineAt(this.mem, this.terminal, point));
   }
 
   /**
@@ -757,17 +661,6 @@ export class GhosttyEngine {
     return this.guard(() => {
       if (!this.searcher) this.searcher = this.mem.handle((out) => this.x.ghostty_search_new(0, out, this.terminal), "search_new");
       return search(this.mem, this.terminal, this.searcher, needle);
-    });
-  }
-
-  /**
-   * Selects the next match of the last search toward older rows (up into history) or newer ones, wrapping
-   * at the end, and scrolls the viewport to it when it is off screen; null when there is no match.
-   */
-  searchStep(toward: "older" | "newer"): ScreenRange | null {
-    return this.guard(() => {
-      if (!this.searcher) return null;
-      return searchStep(this.mem, this.terminal, this.searcher, toward);
     });
   }
 
@@ -862,10 +755,6 @@ export class GhosttyEngine {
     if (this.module.trap) return;
     const x = this.x;
     if (this.searcher) x.ghostty_search_free(this.searcher);
-    if (this.keyCoder.event) x.ghostty_key_event_free(this.keyCoder.event);
-    if (this.keyCoder.encoder) x.ghostty_key_encoder_free(this.keyCoder.encoder);
-    if (this.mouseCoder.event) x.ghostty_mouse_event_free(this.mouseCoder.event);
-    if (this.mouseCoder.encoder) x.ghostty_mouse_encoder_free(this.mouseCoder.encoder);
     x.ghostty_render_state_image_iterator_free(this.images);
     x.ghostty_render_state_row_cells_free(this.cells);
     x.ghostty_render_state_row_iterator_free(this.iterator);

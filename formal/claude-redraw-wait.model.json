@@ -1,0 +1,29 @@
+{
+  "target": "apps/host/core/claude-redraw.ts",
+  "mutants": [
+    {
+      "name": "a-wait-is-not-counted",
+      "before": "      this.left[of] -= this.now() - since;\n",
+      "after": "      if (look !== \"ready\") this.left[of] -= this.now() - since;\n",
+      "breaks": "noWaitIsTooLong"
+    },
+    {
+      "name": "a-paste-that-is-not-drawn-has-one-second-too",
+      "before": "this.atEnter && this.words === null ? \"paste\" : \"redraw\"",
+      "after": "(\"redraw\" as \"redraw\" | \"paste\")",
+      "breaks": "aSlowClaudeIsWaitedFor"
+    },
+    {
+      "name": "waits-for-every-redraw-as-long-as-for-the-paste",
+      "before": "this.atEnter && this.words === null ?",
+      "after": "this.atEnter ?",
+      "breaks": "noWaitIsTooLong"
+    },
+    {
+      "name": "gives-up-on-a-record-written-again",
+      "before": "look === \"redrawing\" || rewritten ?",
+      "after": "look === \"redrawing\" ?",
+      "breaks": "aSlowClaudeIsWaitedFor"
+    }
+  ]
+}

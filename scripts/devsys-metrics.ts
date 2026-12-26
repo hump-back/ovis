@@ -4,21 +4,19 @@
  *   bun scripts/devsys-metrics.ts [--daily | --weekly] [--days N] [--repo owner/name] [--max-runs 300] [--max-calls 800] [--issue <title>]
  * --daily is the throughput section over one day: merges per hour and the busiest hour, opened vs merged pull requests,
  * the time from the merge queue run's success to the merge, and dequeues by reason. --weekly is the CI section over
- * seven days: merge queue and pull request run times, browser matrices, per-job p50/p90, queue waits, failures by job and
- * Fast checks on self-hosted vs hosted runners. With neither, both sections over seven days; --days (at most MAX_DAYS)
+ * seven days: how the last full search of the formal models ended, merge queue and pull request run times, browser
+ * matrices, per-job p50/p90, queue waits, failures by job and Fast checks on self-hosted vs hosted runners. With neither, both sections over seven days; --days (at most MAX_DAYS)
  * overrides the window, a half-open [since, until) aligned to the second.
  * It only reads: REST GETs and GraphQL queries through `gh api`, one page per call, and stops with an error once
  * --max-calls calls are spent. A read the server caps (a search past 1000 results, a day of runs past 1000, more than 100
  * queue removals of one pull request) is never taken for the whole: the section names it under `incomplete`.
  * --issue <title> then replaces the body of the one open issue of that exact title the workflow's token opened
- * (issueAction, as for the CI flakes issue), or creates it with the label LABEL; without it nothing is written.
+ * (issueAction), or creates it with the label LABEL; without it nothing is written.
  * .github/workflows/metrics.yml runs it once a day.
  *
  * Every computation below is a pure function over fixture-shaped data; buildReport alone does the I/O.
  */
 import { parseArgs } from "node:util";
-import { gh } from "./ci-flakes.ts";
-import { ISSUE_AUTHOR, issueAction, type ListedIssue } from "./ci-flakes-issue.ts";
 import { matrixJobs } from "./release-ci-reuse.ts";
 
 export interface Run {
@@ -362,7 +360,13 @@ export interface Throughput {
   readonly incomplete: readonly string[];
 }
 
+/** The weekly search of the formal models at their larger bounds: no pull request waits for it, so this report names it. */
+export const FULL_MODELS_WORKFLOW = "formal-full.yml";
+export type FullModelsRun = Pick<Run, "created_at" | "conclusion"> & { readonly html_url: string };
+
 export interface CiSection {
+  /** its last finished run on main */
+  readonly full_models: FullModelsRun | null;
   readonly merge_queue_run: Stats;
   readonly pull_request_run: Stats;
   readonly browser_other: ReturnType<typeof browserMatrixStats>;
@@ -397,6 +401,16 @@ const listed = (counts: Record<string, number>): string =>
 const incompleteLines = (incomplete: readonly string[]): string[] =>
   incomplete.length === 0 ? [] : ["**Incomplete: a capped read, so the numbers it feeds undercount.**", "", ...incomplete.map((entry) => `- ${entry}`), ""];
 
+/** Plain only for a pass inside the window: a failure, and a search that stopped running, stand out. */
+export function fullModelsLine(run: FullModelsRun | null, since: string): string {
+  const what = `The formal models at their larger bounds (${FULL_MODELS_WORKFLOW})`;
+  if (run === null) return `**${what} have never finished a run on main.**`;
+  const last = `${run.created_at}, ${run.html_url}`;
+  if (run.conclusion !== "success") return `**${what} are red: ${fmt(run.conclusion)}, ${last}. Main has an order of events that breaks a rule, or the search no longer fits its time.**`;
+  if (Date.parse(run.created_at) < Date.parse(since)) return `**${what} have not run since ${last}, which passed.**`;
+  return `${what} passed: ${last}.`;
+}
+
 export function renderMarkdown(r: Report): string {
   const days = `${r.window.days} ${r.window.days === 1 ? "day" : "days"}`;
   const lines = [`Window: ${r.window.since} (inclusive) to ${r.window.until} (exclusive), ${days}. API calls: ${r.api_calls} of ${r.api_budget}. Written by \`bun scripts/devsys-metrics.ts\`.`, ""];
@@ -417,6 +431,7 @@ export function renderMarkdown(r: Report): string {
     const c = r.ci;
     lines.push(
       "## CI", "",
+      fullModelsLine(c.full_models, r.window.since), "",
       ...incompleteLines(c.incomplete),
       `Jobs (latest attempt) of ${c.sampled_runs} of ${c.runs_in_window} completed merge_group and pull_request runs of ci.yml${c.truncated ? ", spread evenly over the window" : ""}: ${c.jobs_read} jobs.`, "",
       "| Measure | Value |", "| --- | --- |",
@@ -451,6 +466,16 @@ export function renderMarkdown(r: Report): string {
   return lines.join("\n");
 }
 
+/** `input` is the call's standard input. */
+async function gh(args: string[], input?: string): Promise<string> {
+  const child = Bun.spawn(["gh", ...args], { stdin: input === undefined ? "ignore" : new Blob([input]), stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+  ]);
+  if (code !== 0) throw new Error(stderr.trim() || stdout.trim());
+  return stdout;
+}
+
 type Get = <T>(args: string[]) => Promise<T>;
 
 /**
@@ -469,7 +494,7 @@ export async function attempts(budget: Budget, what: string, call: () => Promise
 }
 
 const client = (budget: Budget): Get => async <T>(args: string[]): Promise<T> =>
-  JSON.parse(await attempts(budget, args.find((arg) => !arg.startsWith("-")) ?? "a call", () => gh(["api", ...args], { attempts: 1 }))) as T;
+  JSON.parse(await attempts(budget, args.find((arg) => !arg.startsWith("-")) ?? "a call", () => gh(["api", ...args]))) as T;
 
 /** Every page of a REST list, one counted call each, and the total the first page reports (else what was read). */
 async function restPages<B, T>(get: Get, path: string, pick: (body: B) => { items: readonly T[]; total?: number }): Promise<{ items: T[]; total: number }> {
@@ -587,6 +612,8 @@ async function ciSection(get: Get, repo: string, w: Window, maxRuns: number): Pr
   const prRuns = await fetchRuns(get, repo, "pull_request", w);
   const completed = [...queue.runs, ...prRuns.runs].filter((r) => r.status === "completed").sort((a, b) => a.created_at.localeCompare(b.created_at));
   const { sample, truncated } = sampleEvenly(completed, maxRuns);
+  const full = await get<{ workflow_runs: FullModelsRun[] }>([`repos/${repo}/actions/workflows/${FULL_MODELS_WORKFLOW}/runs?branch=main&status=completed&per_page=1`]);
+  const lastFull = full.workflow_runs[0];
   const reads = await pooled(sample, async (run) => ({
     run,
     ...await restPages(get, `repos/${repo}/actions/runs/${run.id}/jobs?filter=latest`,
@@ -595,6 +622,7 @@ async function ciSection(get: Get, repo: string, w: Window, maxRuns: number): Pr
   const jobs = reads.flatMap((read) => read.items);
   const shortRuns = reads.filter((read) => read.items.length < read.total).length;
   return {
+    full_models: lastFull ? { created_at: lastFull.created_at, conclusion: lastFull.conclusion, html_url: lastFull.html_url } : null,
     merge_queue_run: runDurationStats(queue.runs, "merge_group"),
     pull_request_run: runDurationStats(prRuns.runs, "pull_request"),
     browser_other: browserMatrixStats(reads),
@@ -621,6 +649,26 @@ export async function buildReport(opts: Options, now: Date, budget: Budget): Pro
   return { repo: opts.repo, generated_at: iso(now), window: { since: iso(w.since), until: iso(w.until), days: opts.days }, api_calls: budget.used, api_budget: budget.limit, throughput: t, ci };
 }
 
+const ISSUE_AUTHOR = "github-actions[bot]";
+
+interface ListedIssue {
+  readonly number: number;
+  readonly title: string;
+  readonly user: { readonly login: string } | null;
+  /** Set on a pull request, which the issues endpoint lists too. */
+  readonly pull_request?: unknown;
+}
+
+type IssueAction = { readonly kind: "create" } | { readonly kind: "update"; readonly number: number };
+
+/** Update the oldest open issue titled `title` exactly that ISSUE_AUTHOR opened, or create one when there is none. */
+function issueAction(open: readonly ListedIssue[], title: string): IssueAction {
+  const [number] = open
+    .filter((issue) => issue.pull_request === undefined && issue.title === title && issue.user?.login === ISSUE_AUTHOR)
+    .map((issue) => issue.number).sort((a, b) => a - b);
+  return number === undefined ? { kind: "create" } : { kind: "update", number };
+}
+
 /**
  * Replaces the body of the issue titled `title` that the workflow's token opened, or creates it with LABEL. Only that
  * account's open issues are listed, every page of them: a list cut short by the budget throws, so it never reads as
@@ -633,11 +681,11 @@ async function writeIssue(budget: Budget, repo: string, title: string, body: str
   // a write is not repeated on a server error: it may have been done
   switch (action.kind) {
     case "create": {
-      const created: { html_url: string } = JSON.parse(await gh(["api", "-X", "POST", `repos/${repo}/issues`, "--input", "-"], { attempts: 1, input: JSON.stringify({ title, body, labels: [LABEL] }) }));
+      const created: { html_url: string } = JSON.parse(await gh(["api", "-X", "POST", `repos/${repo}/issues`, "--input", "-"], JSON.stringify({ title, body, labels: [LABEL] })));
       return `Created ${created.html_url}`;
     }
     case "update":
-      await gh(["api", "-X", "PATCH", `repos/${repo}/issues/${action.number}`, "--input", "-", "--silent"], { attempts: 1, input: JSON.stringify({ body }) });
+      await gh(["api", "-X", "PATCH", `repos/${repo}/issues/${action.number}`, "--input", "-", "--silent"], JSON.stringify({ body }));
       return `Updated https://github.com/${repo}/issues/${action.number}`;
     default: return action satisfies never;
   }

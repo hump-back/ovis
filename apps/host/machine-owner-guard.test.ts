@@ -8,7 +8,6 @@ import { createServer } from "./index.ts";
 import { handleMachineRequest } from "./routes/machine-api.ts";
 import { MachineManager } from "./services/machines/machines.ts";
 import type { PushService } from "./services/notify/push-payload.ts";
-import { SshConnection } from "./services/machines/ssh.ts";
 
 // Every change to this PC's PCs goes through one rule: the owner, from any device he signed in or paired himself, from
 // this app's own page.
@@ -23,28 +22,22 @@ const KINDS: [string, Partial<AccessInput>, boolean][] = [
   ["a driving device paired here", { loopback: false, device: drive, gated: true }, true],
   ["a driving device paired over the relay", { relayPeer: drive as AccessInput["relayPeer"] }, true],
   ["an open-LAN visitor with nothing paired", { loopback: false }, false],
-  ["a Portal visitor that drives", { portal: { proven: true, user: "guest", auth: "credential", role: "drive" } }, false],
   ["a watching device paired here", { loopback: false, device: watch, gated: true }, false],
   ["a watching device over the relay", { relayPeer: watch as AccessInput["relayPeer"] }, false],
 ];
 const PC = "00000000-0000-4000-8000-000000000001";
 const ROUTES: [string, string, unknown][] = [
-  ["POST", "setup", { destination: "me@pc.invalid" }],
-  ["POST", "setup/no-such-job", { action: "answer", challenge_id: "x", answer: "yes" }],
-  ["DELETE", "setup/no-such-job", undefined],
-  ["PATCH", "settings", { auto_update_bridges: false }],
+  ["POST", "address", { address: "x", code: "x" }],
+  ["PATCH", "settings", {}],
   ["PATCH", PC, { name: "Lab" }],
   ["PATCH", PC, { enabled: true }],
   ["DELETE", PC, undefined],
   ["POST", `${PC}/update`, undefined],
   ["DELETE", `${PC}/update`, undefined],
   ["POST", "update-all", undefined],
-  ["POST", `${PC}/update-bridge`, undefined],
   ["POST", "relay", { link: "x" }],
   ["POST", "relay/code", { code: "x" }],
   ["POST", "tailnet", { url: "x" }],
-  ["POST", "install", { destination: "me@pc.invalid" }],
-  ["DELETE", "install/no-such-job", undefined],
 ];
 
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -52,9 +45,8 @@ afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) awai
 function manager() {
   const dir = mkdtempSync(join(tmpdir(), "ovis-owner-guard-"));
   const reconnect = spyOn(MachineManager.prototype as unknown as { reconnect(): Promise<void> }, "reconnect").mockImplementation(async () => {});
-  const ssh = spyOn(SshConnection.prototype, "start").mockImplementation(async () => { throw new Error("isolated: no SSH"); });
   const made = new MachineManager(dir, {} as PushService, {} as CompletionTracker, async () => { throw new Error("isolated local offline"); });
-  cleanups.push(async () => { await made.stop(); reconnect.mockRestore(); ssh.mockRestore(); rmSync(dir, { recursive: true, force: true }); });
+  cleanups.push(async () => { await made.stop(); reconnect.mockRestore(); rmSync(dir, { recursive: true, force: true }); });
   return made;
 }
 
@@ -69,7 +61,7 @@ describe("every change to this PC's PCs", () => {
         headers: { origin: "http://localhost:7317", "x-herdr-machine": "1", "content-type": "application/json", ...(header ? { "x-herdr-update": "1" } : {}) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), pcs, { readOnly, owner });
       const refused = response.status === 403;
-      // the owner gets past the guard only from this app's own page (the update header); the PC or job need not exist
+      // the owner gets past the guard only from this app's own page (the update header); the PC need not exist
       expect({ who, method, path, header, refused }).toEqual({ who, method, path, header, refused: !(allowed && header) });
     }
   });

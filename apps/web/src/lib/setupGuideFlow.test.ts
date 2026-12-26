@@ -95,8 +95,8 @@ describe("the setup screen after the PC check", () => {
   });
 
   it("lists every coding agent: Claude Code and Codex first, then the others installed, then the rest", () => {
-    const catalog = [row("codex"), installed("pi"), row("claude"), installed("hermes"), row("opencode"), row("devin", { installed: null })];
-    expect(agentRows(catalog, []).map((agent) => agent.id)).toEqual(["claude", "codex", "pi", "opencode", "devin"]);
+    const catalog = [row("codex"), installed("pi"), row("claude"), installed("hermes"), row("opencode"), row("qwen", { installed: null })];
+    expect(agentRows(catalog, []).map((agent) => agent.id)).toEqual(["claude", "codex", "pi", "opencode", "qwen"]);
     expect(agentRows(null, [])).toEqual([]);
   });
 
@@ -327,7 +327,6 @@ describe("phoneWay", () => {
     expect(phoneWay(relay("serve_only"), false, auth("local"))).toBe("other");
     expect(phoneWay(relay("identity_unreadable"), false, auth("local"))).toBe("other");
     expect(phoneWay(relay(null), false, auth("device", "watch"))).toBe("other");
-    expect(phoneWay(relay(null), false, auth("portal"))).toBe("other");
   });
 });
 
@@ -423,36 +422,29 @@ describe("setupLeft", () => {
 });
 
 describe("alertsFailed", () => {
-  it("counts every outcome but a confirmed push as no alerts, except in the desktop app, where only a refusal does", () => {
-    for (const result of ["unsupported", "no-worker", "failed", "gone", "refused", "unregistered", "permission"]) expect(alertsFailed(result, false)).toBe(true);
-    expect(alertsFailed("sent", false)).toBe(false);
-    for (const result of ["unsupported", "no-worker", "failed", "gone", "refused", "sent"]) expect(alertsFailed(result, true)).toBe(false);
-    expect(alertsFailed("permission", true)).toBe(true);
+  it("counts every outcome but a confirmed push as no alerts", () => {
+    for (const result of ["unsupported", "no-worker", "failed", "gone", "refused", "unregistered", "permission"]) expect(alertsFailed(result)).toBe(true);
+    expect(alertsFailed("sent")).toBe(false);
   });
 });
 
 describe("alertsHere: what the step, Done and Setup: N left say of this device's alerts", () => {
   const record = (fields: Partial<AlertsFacts["push"]> = {}): AlertsFacts["push"] => ({ checked: true, problem: null, delivered: true, ...fields });
-  const base: AlertsFacts = { alertsOn: true, notifications: "granted", desktop: false, pushSupported: true, pushOn: true, push: record(), confirmed: null };
+  const base: AlertsFacts = { alertsOn: true, notifications: "granted", pushSupported: true, pushOn: true, push: record(), confirmed: null };
   const rows: [string, Partial<AlertsFacts>, AlertsHere][] = [
     ["the Alerts switch off", { alertsOn: false }, "off"],
     ["never subscribed: permission not asked yet", { notifications: "default", pushOn: false, push: record({ delivered: null }) }, "off"],
-    ["subscribed, and a push to it delivered", {}, "on"],
+    ["delivered at least once, even if a later push failed temporarily", {}, "on"],
     ["the confirmation push refused for good (rejected)", { push: record({ problem: "rejected", delivered: false }) }, "off"],
     ["the confirmation push refused for good (key mismatch)", { push: record({ problem: "key-mismatch", delivered: false }) }, "off"],
-    ["the confirmation push failed for a while, never delivered (and after a reload)", { push: record({ delivered: false }) }, "off"],
-    ["delivered once, then a push failed for a while", { push: record({ delivered: true }) }, "on"],
+    ["subscribed but never delivered, including after a reload or re-subscription", { push: record({ delivered: false }) }, "off"],
     ["the push service retired it (410), once a look read it (visibility, reload)", { push: record({ problem: "gone" }) }, "off"],
     ["the permission taken back, tab in view or hidden", { notifications: "denied", push: record({ problem: "permission" }) }, "off"],
-    ["push health not answered yet since the load", { push: record({ checked: false, delivered: null }) }, "checking"],
-    ["push health's request failed (500, the network): not checked", { push: record({ checked: false, delivered: null }) }, "checking"],
+    ["push health pending or its request failed since the load", { push: record({ checked: false, delivered: null }) }, "checking"],
     ["the subscription missing on the PC", { push: record({ problem: "missing", delivered: null }) }, "off"],
-    ["the desktop app, notifications allowed", { desktop: true, pushSupported: false, pushOn: false, push: record({ checked: false, delivered: null }) }, "on"],
-    ["the desktop app, notifications refused", { desktop: true, notifications: "denied", pushSupported: false, pushOn: false }, "off"],
     ["no Notification API (plain http)", { notifications: "unsupported", pushSupported: false, pushOn: false }, "unavailable"],
     ["no Notification API (plain http), the switch off", { alertsOn: false, notifications: "unsupported", pushSupported: false, pushOn: false }, "unavailable"],
-    ["a working subscription with no delivery recorded yet (an automatic re-subscription): off until one press or one alert", { push: record({ delivered: false }) }, "off"],
-    ["notifications but no push (not the desktop app)", { pushSupported: false, pushOn: false, push: record({ delivered: null }) }, "off"],
+    ["notifications but no push", { pushSupported: false, pushOn: false, push: record({ delivered: null }) }, "off"],
     ["an older server or the open LAN: no record, the confirmation push got through", { push: record({ delivered: null }), confirmed: true }, "on"],
     ["an older server or the open LAN: no record, the confirmation push failed (and after a reload)", { push: record({ delivered: null }), confirmed: false }, "off"],
     ["an older server or the open LAN: no record, subscribed before the outcome was kept: as before", { push: record({ delivered: null }), confirmed: null }, "on"],

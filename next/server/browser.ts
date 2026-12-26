@@ -1,0 +1,272 @@
+import type * as z from "zod/mini";
+import { BrowserInput, BrowserQuery, type BrowserWord } from "../protocol/v1.ts";
+import type { Until } from "./index.ts";
+import type { Wire, Wired } from "./terminals.ts";
+
+/** The room a window has for a page. */
+export interface Room { width: number; height: number; sharpness: number }
+
+/** The page beside a pane, as it is now. */
+export interface Beside {
+  /** Another one when it is another page. */
+  id: string;
+  /** What is told of it; but where it is only to who may use it while it is `held`: a person does, if only for the moment. */
+  page: NonNullable<Extract<BrowserWord, { type: "page" }>["page"]>;
+  held: boolean;
+  /** The last one of it, a JPEG: another object when it is another one. */
+  picture: Uint8Array | null;
+}
+
+/** What somebody does with a page, and does not only say of themselves. */
+export type Deed = Exclude<z.output<typeof BrowserInput>, { type: "size" | "seen" | "there" }>;
+type Why = Extract<BrowserWord, { type: "failed" }>["why"];
+
+/**
+ * The web pages beside the panes. The host has their browser, and keeps to it who may do what there: an agent, or a person.
+ * What is asked of a page goes to its browser at once, and is over when that has taken it, however long it takes.
+ */
+export interface Pages {
+  of(pane: string): Beside | null;
+  /** Hears of each change of any of them. */
+  listen(changed: () => void): void;
+  /** Gives a page the room of a window, or takes that back. */
+  size(page: string, room: Room | null): Promise<void>;
+  /** Does it as a person, and answers why it could not, where it could not. */
+  does(pane: string, deed: Deed): Promise<Why | undefined>;
+}
+
+/** A viewer whose connection was lost keeps its place so long, and with it the size it gave the page. */
+const LOST_MS = 15_000;
+/** What a connection is closed with that another one of the same viewer has followed. */
+const DONE = 1000;
+/** So many pictures are on their way to a viewer at most, and where there are two, so much of them: the host closes a connection that 1 MiB waits on. */
+const MOST = 2, MOST_BYTES = 512 * 1024;
+/** So many words wait for the browser of a page at most, and so many letters. What waits counts, and not how fast somebody types: all that they typed while their connection stood still for half a minute comes at once, and is less. */
+const MOST_WORDS = 2_000, MOST_LETTERS = 1_000_000;
+/** So long the next move waits at most for the one before it. */
+const MOVE_MS = 500;
+
+/**
+ * What is under way to the browser of a page, whoever asked for it, so that one that does not answer is not given more and
+ * more. The mouse on its way, its wheel and the size of the page are moves: those that come while one is under way are one,
+ * as the last of them says what all did. Of the rest nothing is left out between two others: once too much waits, no more is
+ * taken before half of it is done.
+ */
+class Underway {
+  #words = 0;
+  #letters = 0;
+  #full = false;
+  /** The move that went last, until it is taken. */
+  #last: object | undefined;
+  /** What came since, one of each kind, and how far a wheel went in all of them. */
+  readonly #next = new Map<string, { does: (across: number, down: number) => Promise<unknown>; across: number; down: number }>();
+  #late: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(/** Told once nothing is any more. */ private readonly over: () => void) {}
+
+  /** Whether there is room for one of so many letters. */
+  takes(letters: number): boolean {
+    this.#full = this.#words >= MOST_WORDS || this.#letters + letters > MOST_LETTERS || (this.#full && (this.#words > MOST_WORDS / 2 || this.#letters > MOST_LETTERS / 2));
+    return !this.#full;
+  }
+
+  go<T>(does: () => Promise<T>, letters = 0): Promise<T> {
+    // the mouse was there before that
+    this.#move();
+    return this.#hand(does, letters);
+  }
+
+  move(kind: string, does: (across: number, down: number) => Promise<unknown>, across = 0, down = 0): void {
+    const before = this.#next.get(kind);
+    this.#next.set(kind, { does, across: across + (before?.across ?? 0), down: down + (before?.down ?? 0) });
+    if (!this.#last) this.#move();
+    else this.#late ??= setTimeout(() => { this.#late = undefined; if (this.#words < MOST_WORDS) this.#move(); }, MOVE_MS);
+  }
+
+  #move(): void {
+    clearTimeout(this.#late);
+    this.#late = undefined;
+    const next = [...this.#next.values()];
+    this.#next.clear();
+    for (const { does, across, down } of next) {
+      const mine = this.#last = {};
+      void this.#hand(() => does(across, down)).then(() => {
+        if (this.#last !== mine) return;
+        this.#last = undefined;
+        this.#move();
+      });
+    }
+  }
+
+  async #hand<T>(does: () => Promise<T>, letters = 0): Promise<T> {
+    this.#words += 1;
+    this.#letters += letters;
+    try { return await does(); } finally {
+      this.#words -= 1;
+      this.#letters -= letters;
+      if (!this.#words && !this.#next.size) this.over();
+    }
+  }
+}
+
+/** Somebody who shows the page beside a pane. */
+interface Viewer {
+  pane: string;
+  wire: Wire | null;
+  uses: boolean;
+  room: Room;
+  /** What it was told last on this connection, and which picture. `waits`: how large those are that it has not said to have shown, and `seen` how many came before. */
+  told: string;
+  shown: Uint8Array | null;
+  waits: number[];
+  seen: number;
+  /** The buttons of the mouse that it holds down in the page. */
+  down: Set<number>;
+  leaving?: ReturnType<typeof setTimeout>;
+}
+
+/** Who shows the web page beside a pane, and uses it. */
+export class Browsers {
+  /** Who was opened or used last is the last one. */
+  readonly #viewers = new Map<string, Viewer>();
+  /** By page, the room of a window here that it has. */
+  readonly #sized = new Map<string, Room>();
+  /** By page, what is done in it, where it is sent, and its size, each apart: a page that takes long to come keeps nobody from typing. */
+  readonly #underway = new Map<string, Underway>();
+
+  constructor(private readonly pages: Pages) {
+    let due = false;
+    pages.listen(() => {
+      if (due) return;
+      due = true;
+      // several things change at once as a page loads
+      queueMicrotask(() => {
+        due = false;
+        this.#size();
+        for (const viewer of this.#viewers.values()) this.#tell(viewer);
+      });
+    });
+  }
+
+  /** `may`: whether it may use the page, or only hear of it, and `until` when it may do neither any more. null: the address is not as it has to be. */
+  connect(pane: string, query: URLSearchParams, may: boolean, until?: Until): Wired | null {
+    const asked = BrowserQuery.safeParse(Object.fromEntries(query));
+    if (!asked.success) return null;
+    const { viewer: name, watches, ...room } = asked.data, uses = may && !watches, key = `${uses} ${pane} ${name}`;
+    let mine: Wire | undefined, over: (() => void) | undefined;
+    /** Whether no other connection of the same viewer has followed this one. */
+    const is = (): boolean => mine !== undefined && this.#viewers.get(key)?.wire === mine;
+    return {
+      bind: (wire) => {
+        const before = this.#viewers.get(key), viewer: Viewer = { pane, wire, uses, room, told: "", shown: null, waits: [], seen: 0, down: new Set() };
+        mine = wire;
+        if (before) this.#letGo(before);
+        // it takes the place that it had, and is told all of it anew
+        this.#viewers.set(key, viewer);
+        clearTimeout(before?.leaving);
+        before?.wire?.close(DONE);
+        over = until?.(() => { if (is()) this.#leave(key); });
+        this.#size();
+        this.#tell(viewer);
+      },
+      message: (message) => { if (is() && typeof message === "string") this.#hear(key, this.#viewers.get(key)!, message); },
+      close: (code) => {
+        over?.();
+        if (is()) this.#leave(key, code === undefined);
+      },
+    };
+  }
+
+  #leave(key: string, lost = false): void {
+    const viewer = this.#viewers.get(key)!;
+    const go = (): void => {
+      this.#viewers.delete(key);
+      this.#size();
+    };
+    this.#letGo(viewer);
+    viewer.wire = null;
+    if (lost) viewer.leaving = setTimeout(go, LOST_MS).unref();
+    else go();
+  }
+
+  #hear(key: string, viewer: Viewer, message: string): void {
+    let said: unknown;
+    try { said = JSON.parse(message); } catch { return; }
+    const word = BrowserInput.safeParse(said).data;
+    if (word?.type === "there") this.#tell(viewer, true);
+    if (word?.type === "seen" && word.frames > viewer.seen && word.frames <= viewer.seen + viewer.waits.length) {
+      viewer.waits.splice(0, word.frames - viewer.seen);
+      viewer.seen = word.frames;
+      this.#tell(viewer);
+    }
+    if (!word || word.type === "there" || word.type === "seen" || !viewer.uses) return;
+    if (word.type === "size") {
+      const { type: _, ...room } = word;
+      viewer.room = room;
+      return this.#size();
+    }
+    // a mouse on its way over it has not done anything there yet
+    if (word.type !== "pointer" || word.do !== "move" || word.buttons) {
+      this.#viewers.delete(key);
+      this.#viewers.set(key, viewer);
+      this.#size();
+    }
+    this.#do(viewer, word, message.length);
+  }
+
+  #way(what: "does" | "goes" | "size", page: string): Underway {
+    const key = `${what} ${page}`, way = this.#underway.get(key) ?? new Underway(() => this.#underway.delete(key));
+    this.#underway.set(key, way);
+    return way;
+  }
+
+  #do(viewer: Viewer, deed: Deed, letters = 0): void {
+    const { pane, wire, down } = viewer, page = this.pages.of(pane)?.id ?? pane, does = () => this.pages.does(pane, deed);
+    const failed = (why?: Why): void => { if (why) wire?.send(JSON.stringify({ type: "failed", why } satisfies BrowserWord)); };
+    // whoever has it next has no button down
+    if (deed.type === "give") for (const one of this.#viewers.values()) if (this.pages.of(one.pane)?.id === page) this.#letGo(one);
+    // these ask nothing of the page's browser
+    if (deed.type === "take" || deed.type === "give" || deed.type === "close") return void does().then(failed);
+    const way = this.#way(deed.type === "open" || deed.type === "back" || deed.type === "forward" || deed.type === "reload" ? "goes" : "does", page);
+    if (deed.type === "wheel") return way.move("wheel", (across, down) => this.pages.does(pane, { ...deed, across, down }), deed.across, deed.down);
+    if (deed.type === "pointer" && deed.do === "move") return way.move("mouse", does);
+    // a button that is down comes up, however much waits
+    if (!(deed.type === "pointer" && deed.do === "up" && down.delete(deed.button)) && !way.takes(letters)) return failed("stuck");
+    if (deed.type === "pointer" && deed.do === "down") down.add(deed.button);
+    void way.go(does, letters).then(failed);
+  }
+
+  /** The buttons that it holds down come up, and press nothing: not on what they went down on, but outside of the page. */
+  #letGo(viewer: Viewer): void {
+    for (const button of viewer.down) this.#do(viewer, { type: "pointer", do: "up", x: -1, y: -1, button, buttons: 0, clicks: 0 });
+  }
+
+  /** A page has the room of the window that was opened or used last, and none of a window that is gone. */
+  #size(): void {
+    const rooms = new Map([...this.#viewers.values()].flatMap(({ pane, uses, room }) => {
+      const page = uses ? this.pages.of(pane)?.id : undefined;
+      return page === undefined ? [] : [[page, room] as const];
+    }));
+    for (const page of new Set([...this.#sized.keys(), ...rooms.keys()])) {
+      const room = rooms.get(page);
+      if (room === this.#sized.get(page)) continue;
+      if (room) this.#sized.set(page, room);
+      else this.#sized.delete(page);
+      this.#way("size", page).move("size", () => this.pages.size(page, room ?? null));
+    }
+  }
+
+  /** Tells it what it does not know yet of the page, or with `again` what it knows. */
+  #tell(viewer: Viewer, again = false): void {
+    const { wire, uses, waits } = viewer, beside = this.pages.of(viewer.pane), picture = beside?.picture;
+    if (!wire) return;
+    const page = beside && (beside.held && !uses ? { ...beside.page, url: undefined, title: undefined } : beside.page);
+    const told = JSON.stringify({ type: "page", uses, page } satisfies BrowserWord);
+    if (again || told !== viewer.told) wire.send(told);
+    viewer.told = told;
+    if (!uses || !picture || picture === viewer.shown || waits.length === MOST || (waits.length && waits.reduce((sum, size) => sum + size, picture.length) > MOST_BYTES)) return;
+    viewer.shown = picture;
+    waits.push(picture.length);
+    wire.send(picture);
+  }
+}

@@ -37,6 +37,11 @@ function subscribe(listener: () => void): () => void {
   return () => { listeners.delete(listener); };
 }
 
+/** Every branch read on this PC by workspace, the same map until one changes. */
+export function useMachineBranches(machineId: string): ReadonlyMap<string, string> | undefined {
+  return useSyncExternalStore(subscribe, () => published.get(machineId));
+}
+
 export function usePaneBranch(machineId: string, workspaceId: string | null): string | null {
   return useSyncExternalStore(subscribe, () => publishedBranch(machineId, workspaceId));
 }

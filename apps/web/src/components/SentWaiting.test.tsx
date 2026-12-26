@@ -158,14 +158,14 @@ describe("mounted", () => {
 
   test("judges a send in a chat opened again by a read since then, not by the one its last visit settled", async () => {
     const key = waitingKey("local", "reopened-mounted");
-    const chat = () => createElement(SentWaitingList, { sends: currentWaitingSends(key), paneKey: key, resting: true, agent: "kiro" });
+    const chat = () => createElement(SentWaitingList, { sends: currentWaitingSends(key), paneKey: key, resting: true, agent: "letta" });
     try {
       settleWaitingSends(key, [], at - 1, true);
       rememberWaitingSend(key, "do the thing", at);
       await mount(chat());
       act(() => { jest.advanceTimersByTime(2_000); observeWaitingClock(key, new Date().toISOString(), 0, Date.now()); settleWaitingSends(key, [], Date.now(), true); });
       await page.render(null);
-      // back five minutes later: the agent wrote the turn meanwhile, with no time (as Kiro does)
+      // back five minutes later: the agent wrote the turn meanwhile, with no time
       jest.advanceTimersByTime(5 * 60_000);
       await mount(chat());
       expect(currentWaitingSends(key).map((item) => item.unanswered)).toEqual([undefined]);

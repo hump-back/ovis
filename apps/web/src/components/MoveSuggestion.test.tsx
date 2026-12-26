@@ -7,7 +7,7 @@ import { SettingsProvider } from "../lib/settings.ts";
 import { MoveSuggestion } from "./MoveSuggestion.tsx";
 
 const plan: MovePlan = {
-  workspaces: [],
+  workspaces: [{ workspace_id: "w1", name: "web", tabs: [{ tab_id: "t1", name: "1", root: { pane: "p3" } }] }],
   panes: [
     { pane_id: "p1", cwd: "/w/one", name: null, verdict: { kind: "shell" } },
     { pane_id: "p2", cwd: "/w/one", name: null, verdict: { kind: "shell" } },
@@ -40,15 +40,10 @@ let holdStart: Promise<void> | null = null;
 let polls: { ms: number | undefined; run: () => void }[];
 let fetchSpy: ReturnType<typeof spyOn<typeof globalThis, "fetch">>;
 let intervalSpy: ReturnType<typeof spyOn<typeof globalThis, "setInterval">>;
-const domGlobals = ["HTMLElement", "Element", "Node", "KeyboardEvent"] as const;
-const saved = new Map<string, PropertyDescriptor | undefined>();
 
 beforeEach(() => {
   page = openPage();
-  for (const key of domGlobals) {
-    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: page.window[key] });
-  }
+  page.setGlobals({ KeyboardEvent: page.window.KeyboardEvent });
   answers = [offered];
   server = { answered: false, tried: false, refuses: false };
   reads = 0;
@@ -93,11 +88,6 @@ afterEach(async () => {
   await page.close();
   fetchSpy.mockRestore();
   intervalSpy.mockRestore();
-  for (const [key, descriptor] of saved) {
-    if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-    else Reflect.deleteProperty(globalThis, key);
-  }
-  saved.clear();
 });
 
 /** lets the answers the page asked for arrive, a bounded number of turns, until `shown` holds */
@@ -125,6 +115,7 @@ const boxed = (label: string): HTMLButtonElement => {
 };
 
 let started = 0;
+// When the suggestion is hidden, the glass header must see Next control as the first child.
 const render = (key = "a", pc = "pc-a") => page.render(<SettingsProvider key={key}>
   <MoveSuggestion enabled pc={pc} onStarted={() => { started++; }} />
   <button type="button">Next control</button>
@@ -149,6 +140,7 @@ test.each([["Not now"], ["Dismiss"]])("%s hides the line and marks the answer on
   await until(() => phase() === "shown");
   await click(button(line(), label));
   expect(line()).toBeNull();
+  expect(page.container.firstElementChild?.textContent).toBe("Next control");
   await until(() => server.answered);
   expect(answerPosts).toBe(1);
 });
@@ -178,16 +170,6 @@ test("a pending answer of PC A never hides the suggestion on PC B, which is not 
   await render("b", "pc-b");
   await until(() => phase() === "shown");
   expect(answerPosts).toBe(1);
-});
-
-test.each([["not suggested", false], ["answered", true]] as const)("a suggestion %s puts no element in the column it sits in, whose first child the glass header reads", async (_case, answer) => {
-  answers = [answer ? offered : refused("not_herdr")];
-  await render();
-  if (answer) {
-    await until(() => phase() === "shown");
-    await click(button(line(), "Not now"));
-  } else await until(() => phase() === "none");
-  expect(page.container.firstElementChild?.textContent).toBe("Next control");
 });
 
 test("on a PC with no relay identity a refused answer is not kept for the next page under that origin, which may serve another PC", async () => {
@@ -237,7 +219,7 @@ test("an old moveSuggestionDismissed in this origin's settings is ignored", asyn
 
 const refused = (reason: "not_herdr" | "no_herdr_core" | "runtime_locked" | "herdr_app"): MovePlanResponse => ({ available: false, reason, status: { state: "idle" } });
 test.each([
-  ["Windows or the desktop app's own server (the runtime is locked)", refused("runtime_locked"), false, false],
+  ["Windows (the runtime is locked)", refused("runtime_locked"), false, false],
   ["a PC already on herdr-core", refused("not_herdr"), false, false],
   ["a PC with the Herdr app", refused("herdr_app"), false, false],
   ["no herdr-core and no install offered", refused("no_herdr_core"), false, false],
@@ -253,18 +235,13 @@ test.each([
   await render();
   await until(() => phase() === "none");
   expect(line()).toBeNull();
+  expect(page.container.firstElementChild?.textContent).toBe("Next control");
   expect(answerPosts).toBe(0);
 });
 
-/** sets what the page is: its user agent, the hosted shell's marker, the desktop app's account bridge */
-function surface(kind: "desktop" | "desktop-pc-page" | "relay-shell" | "phone"): void {
-  const agent = kind === "phone" ? "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1"
-    : kind === "desktop" ? "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Ovis/0.6.0 Chrome/130.0 Electron/33.0.0 Safari/537.36" : null;
-  if (agent !== null) Object.defineProperty(page.window.navigator, "userAgent", { configurable: true, value: agent });
-  if (kind === "desktop-pc-page") {
-    Object.defineProperty(page.window, "ovisAccount", { configurable: true, value: { service: "https://account.ovis.sh", start: () => {}, open: () => {} } });
-    page.window.history.replaceState(null, "", "/s/0123456789abcdef0123456789abcdef/");
-  }
+/** sets what the page is: its user agent, the hosted shell's marker */
+function surface(kind: "relay-shell" | "phone"): void {
+  if (kind === "phone") Object.defineProperty(page.window.navigator, "userAgent", { configurable: true, value: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1" });
   if (kind === "relay-shell") {
     const meta = doc().createElement("meta");
     meta.setAttribute("name", "ovis-shell");
@@ -273,8 +250,8 @@ function surface(kind: "desktop" | "desktop-pc-page" | "relay-shell" | "phone"):
   }
 }
 
-test.each([["desktop-pc-page"], ["relay-shell"]] as const)("never suggests it, nor asks, on the %s surface, though the app enables it", async (kind) => {
-  surface(kind);
+test("never suggests it, nor asks, on the hosted shell, though the app enables it", async () => {
+  surface("relay-shell");
   await render();
   expect(phase()).toBe("off");
   await act(async () => { await Promise.resolve(); });
@@ -288,59 +265,14 @@ test("a phone's browser on the PC's own page gets the suggestion", async () => {
   await until(() => phase() === "shown");
 });
 
-/** the desktop app's own server: herdr's session on this PC, to bring into the app's own core */
-const importPlan: MovePlan = { ...plan, workspaces: [{ workspace_id: "w1", name: "web", tabs: [{ tab_id: "t1", name: "1", root: { pane: "p1" } }] }] };
-const importOffered: MovePlanResponse = { available: true, mode: "import", plan: importPlan, status: { state: "idle" } };
-
-test("the desktop app's own window suggests bringing herdr's work in once, with Bring in… and Not now", async () => {
-  surface("desktop");
-  answers = [importOffered];
-  await render();
-  await until(() => phase() === "shown");
-  expect(line()?.textContent).toContain("Bring its workspaces, terminals and agents into the app?");
-  expect(button(line(), "Bring in…")).not.toBeNull();
-  await click(button(line(), "Not now"));
-  expect(line()).toBeNull();
-  await until(() => server.answered);
-  expect(answerPosts).toBe(1);
-});
-
-test.each([
-  ["a move to herdr-core in the desktop app", "desktop", offered],
-  ["an import in a browser", "phone", importOffered],
-  ["an import of a herdr with no workspace", "desktop", { ...importOffered, plan: { ...importPlan, workspaces: [], panes: [] } } satisfies MovePlanResponse],
-  ["a herdr that is not running", "desktop", { available: false, reason: "no_herdr_tui", mode: "import", status: { state: "idle" } } satisfies MovePlanResponse],
-  ["an import already done", "desktop", { ...importOffered, status: { state: "done" } } satisfies MovePlanResponse],
-] as const)("never suggests %s", async (_case, kind, given) => {
-  surface(kind);
-  answers = [given];
-  await render();
-  await until(() => phase() === "none");
-  expect(line()).toBeNull();
-});
-
-test("Bring in… says once what comes along and that herdr stays, then starts the import with one request", async () => {
-  surface("desktop");
-  answers = [importOffered];
-  await render();
-  await until(() => phase() === "shown");
-  await click(button(line(), "Bring in…"));
-  expect(confirm()?.querySelector("h2")?.textContent).toBe("Bring herdr's work into the app?");
-  expect(confirm()?.textContent).toContain("Claude Code");
-  expect(confirm()?.textContent).toContain("herdr keeps running as it is");
-  expect(confirm()?.textContent).not.toContain("Settings → Runtime. That changes which engine");
-  await click(button(confirm(), "Bring it in"));
-  await until(() => started === 1);
-  expect(starts).toEqual([{ revision: "rev-1" }]);
-  await until(() => server.answered);
-});
-
 test("Move… asks once what moves and what does not, then starts the existing move with one request", async () => {
   await openConfirm();
   expect(line()).toBeNull();
   expect(confirm()?.getAttribute("role")).toBe("dialog");
   expect(confirm()?.textContent).toContain("Claude Code");
   expect(answerPosts).toBe(0);
+  expect(button(confirm(), "Move to herdr-core")?.disabled).toBe(true);
+  await act(async () => { confirm()?.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click(); });
   await click(button(confirm(), "Move to herdr-core"));
   await until(() => started === 1);
   expect(starts).toEqual([{ revision: "rev-1" }]);
@@ -352,6 +284,7 @@ test("presses on the confirm before its answer send one start, and nothing close
   let release = () => {};
   holdStart = new Promise((resolve) => { release = resolve; });
   await openConfirm();
+  await act(async () => { confirm()?.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click(); });
   const go = button(confirm(), "Move to herdr-core");
   await act(async () => { go!.click(); go!.click(); });
   await until(() => starts.length === 1);
@@ -415,11 +348,47 @@ test("Escape closes the confirm from its first focus, starts nothing, marks the 
   expect(doc().activeElement?.textContent).toBe("Next control");
 });
 
-test("with no herdr-core yet, the confirm installs it, reads the plan and starts the move once", async () => {
+test("with no herdr-core yet, the confirm installs it and waits for approval of the actual plan", async () => {
   answers = [installOffered, offered];
   await openConfirm();
+  await click(button(confirm(), "Install and review"));
+  await until(() => confirm()?.textContent?.includes("Claude Code") === true);
+  expect(starts).toEqual([]);
+  expect(button(confirm(), "Move to herdr-core")?.disabled).toBe(true);
+  await act(async () => { confirm()?.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click(); });
   await click(button(confirm(), "Move to herdr-core"));
   await until(() => started === 1);
   expect(installs).toBe(1);
   expect(starts).toEqual([{ revision: "rev-1" }]);
+});
+
+/** the shown line's own read of the PC, as it does every ten seconds */
+const lineReads = async () => {
+  const poll = polls.findLast((entry) => entry.ms === 10_000);
+  expect(poll).toBeDefined();
+  await act(async () => { poll!.run(); });
+};
+
+test("a move another device started takes the line away, and the focus it held goes to the next control", async () => {
+  await render();
+  await until(() => phase() === "shown");
+  boxed("Next control");
+  await lineReads();
+  expect(phase()).toBe("shown");
+  act(() => button(line(), "Not now")!.focus());
+  answers = [{ ...offered, status: { state: "waiting", revision: "rev-1" } }];
+  await lineReads();
+  await until(() => phase() === "none");
+  expect(line()).toBeNull();
+  expect(doc().activeElement?.textContent).toBe("Next control");
+  expect([answerPosts, starts.length]).toEqual([0, 0]);
+});
+
+test("an answer another device gave takes the line away", async () => {
+  await render();
+  await until(() => phase() === "shown");
+  server.answered = true;
+  await lineReads();
+  await until(() => line() === null);
+  expect(answerPosts).toBe(0);
 });

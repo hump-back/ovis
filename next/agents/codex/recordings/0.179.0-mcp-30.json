@@ -1,0 +1,33 @@
+{
+ "question": {
+  "text": "Allow the shop MCP server to run tool \"send_report\"?",
+  "about": "body: Line 1 of the report\nsays that test number 1\npasses again.\nto: team@example.com",
+  "cut": true,
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Allow",
+    "detail": "Run the tool and continue"
+   },
+   {
+    "id": "2",
+    "label": "Allow for this session",
+    "detail": "Run the tool and remember this choice for this session"
+   },
+   {
+    "id": "3",
+    "label": "Always allow",
+    "detail": "Run the tool and remember this choice for future tool calls"
+   },
+   {
+    "id": "4",
+    "label": "Cancel",
+    "detail": "Cancel this tool call"
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

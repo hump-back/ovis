@@ -35,7 +35,7 @@ type Asked = {
 /**
  * A PC's removal from the account. `remove` removes it as `session` and then tells `removed`; when the service wants a
  * fresh own sign-in first it resolves false, and `prompt` says so with Sign in again. That press signs in again in place
- * (the desktop app, the PC's own window, the phone app) and removes the same PC with the fresh sign-in: the removal was
+ * (the PC's own window, the phone app) and removes the same PC with the fresh sign-in: the removal was
  * already asked for. Where the page signs in only by leaving (the hosted app in a browser), Sign in again leaves, and the
  * PC is removed by a press after the return. A removal naming the listing its card showed (`listingId`, account#67) that
  * the service refuses as `listing_changed` removed nothing and is no failure: it resolves false and the account's PCs are

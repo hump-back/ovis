@@ -1,13 +1,8 @@
+import { qwenPrompt } from "../agents/qwen/qwen.ts";
 import type { StreamSource } from "../agents/common/conversation-shared.ts";
 import { claudeHandback, claudePeerNotice, piMessage, piPromptImages } from "../agents/common/transcript-records.ts";
 import type { TranscriptEntry } from "../agents/claude/claude-transcript.ts";
 import { claudeImages, isClaudeStopEntry, isCommandEntry, senpiPrompt, withoutPictureBytes } from "../agents/claude/claude-transcript.ts";
-import { copilotPromptOpens, copilotRootRecord } from "../agents/copilot/copilot.ts";
-import { musePrompt } from "../agents/muse/muse.ts";
-import { lettaPrompt } from "../agents/letta/letta.ts";
-import { qwenPrompt } from "../agents/qwen/qwen.ts";
-import { kimiPrompt } from "../agents/kimi/kimi.ts";
-import { cleanGeminiPrompt } from "../agents/gemini/transcript.ts";
 
 /**
  * A Claude session's branch, followed as the file is scanned. Claude Code links each record to the
@@ -62,7 +57,7 @@ export function followClaudeBranch(branch: ClaudeBranch, line: Buffer, start: nu
   // a compaction's boundary starts a chain of its own, and names the record it continues
   const parent = entry.parentUuid === null ? typeof entry.logicalParentUuid === "string" ? entry.logicalParentUuid : null
     : typeof entry.parentUuid === "string" ? entry.parentUuid : undefined;
-  const prompt = opensTurn("claude-transcript", text, null);
+  const prompt = entryOpensTurn("claude-transcript", entry, null);
   const echo = !prompt && claudeCommandEchoRecord(entry as Parameters<typeof claudeCommandEchoRecord>[0]);
   if (branch.echo && typeof parent === "string" && branch.echo.line.has(parent)) {
     if (prompt) { branch.forks.push(branch.echo.range); branch.echo = undefined; } else branch.echo.line.add(entry.uuid);
@@ -84,21 +79,14 @@ export function followClaudeBranch(branch: ClaudeBranch, line: Buffer, start: nu
 /** the mark of another session's message in a Claude record, in either of its forms (claudePeerNotice) */
 const PEER_MARK = Buffer.from('"kind":"peer"');
 const TURN_MARK: Record<StreamSource, Buffer> = {
-  "copilot-transcript": Buffer.from('"user.message"'),
+  "qwen-transcript": Buffer.from('"user"'),
   "grok-transcript": Buffer.from('"user_message_chunk"'),
   "agy-transcript": Buffer.from('"USER_INPUT"'),
-  "kimi-transcript": Buffer.from('"context.append_message"'),
-  "muse-transcript": Buffer.from('"payload_type":"runtime.user_intent.accepted"'),
-  "letta-transcript": Buffer.from('"kind":"user"'),
   "codex-transcript": Buffer.from('"task_started"'),
   "claude-transcript": Buffer.from('"user"'),
   "omp-transcript": Buffer.from('"user"'),
   "omo-transcript": Buffer.from('"user"'),
-  "gjc-transcript": Buffer.from('"user"'),
-  "gemini-transcript": Buffer.from('"type":"user"'),
-  "qwen-transcript": Buffer.from('"user"'),
   "pi-transcript": Buffer.from('"user"'),
-  "cmd-transcript": Buffer.from('"user"'),
 };
 
 /**
@@ -110,38 +98,16 @@ const TURN_MARK: Record<StreamSource, Buffer> = {
  * and the same for pi, whose prompts are `message` records with a user role.
  */
 export function opensTurn(source: StreamSource, line: string, blobs: string | null): boolean | "inline" {
-  let entry: { type?: unknown; uuid?: unknown; origin?: unknown; permissionMode?: unknown; data?: { content?: unknown }; isMeta?: unknown; isCompactSummary?: unknown; payload?: { type?: unknown }; message?: { role?: unknown; content?: unknown } };
+  let entry: unknown;
   try { entry = JSON.parse(line); } catch { return false; }
-  if (entry === null || typeof entry !== "object") return false;
-  if (source === "copilot-transcript") return entry.type === "user.message" && copilotRootRecord(entry) && copilotPromptOpens(entry.data);
-  if (source === "codex-transcript") return entry.type === "event_msg" && entry.payload?.type === "task_started";
-  if (source === "muse-transcript") return musePrompt(entry as Record<string, unknown>) !== null;
-  if (source === "letta-transcript") return lettaPrompt(entry as Record<string, unknown>) !== null;
-  if (source === "kimi-transcript") return kimiPrompt(entry) !== null;
+  return entryOpensTurn(source, entry, blobs);
+}
+
+function entryOpensTurn(source: StreamSource, parsed: unknown, blobs: string | null): boolean | "inline" {
+  if (parsed === null || typeof parsed !== "object") return false;
+  const entry = parsed as { type?: unknown; uuid?: unknown; origin?: unknown; permissionMode?: unknown; isMeta?: unknown; isCompactSummary?: unknown; payload?: { type?: unknown }; message?: { role?: unknown; content?: unknown } };
   if (source === "qwen-transcript") return qwenPrompt(entry) !== null;
-  if (source === "gemini-transcript") {
-    const raw = entry as { type?: unknown; content?: unknown; displayContent?: unknown };
-    if (raw.type !== "user") return false;
-    if (Array.isArray(raw.displayContent)) {
-      const parts = raw.displayContent as { text?: unknown }[];
-      if (parts.some((p) => typeof p?.text === "string" && p.text.trim().length > 0)) {
-        return true;
-      }
-    }
-    if (Array.isArray(raw.content)) {
-      const parts = raw.content as { text?: unknown; functionResponse?: unknown }[];
-      if (parts.some((p) => p && typeof p === "object" && "functionResponse" in p)) {
-        return false;
-      }
-      const text = cleanGeminiPrompt(parts.map((p) => (typeof p?.text === "string" ? p.text : "")).join(""));
-      return text.trim().length > 0;
-    }
-    if (typeof raw.content === "string") {
-      const text = cleanGeminiPrompt(raw.content);
-      return text.trim().length > 0;
-    }
-    return false;
-  }
+  if (source === "codex-transcript") return entry.type === "event_msg" && entry.payload?.type === "task_started";
   if (source !== "claude-transcript") {
     const message = piMessage(entry);
     if (message?.role !== "user") return false;
@@ -149,7 +115,7 @@ export function opensTurn(source: StreamSource, line: string, blobs: string | nu
     // a pi, omp or omo prompt that is only pictures is drawn as a turn of its own, so it opens one (omp's
     // pictures in its blob store `blobs`, as the parser names them)
     if (source === "omp-transcript") return piPromptImages(entry, message, blobs).length > 0;
-    return (source === "pi-transcript" || source === "cmd-transcript" || source === "omo-transcript") && piPromptImages(entry, message).length > 0;
+    return (source === "pi-transcript" || source === "omo-transcript") && piPromptImages(entry, message).length > 0;
   }
   if (claudePeerNotice(entry) !== null) return claudeHandback(entry) === null;
   if (entry.type !== "user" || entry.isMeta || entry.isCompactSummary) return false;

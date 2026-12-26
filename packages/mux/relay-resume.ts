@@ -11,12 +11,12 @@
  * waited in a pane go out.
  */
 import type { ResumeAnswer, ResumeClient, ResumeAttempt, ResumeLane, ResumeRefusalCode, ResumeTrafficKeys } from "../crypto/resume-keys.ts";
-import { parseResumeAnswer } from "../crypto/resume-keys.ts";
 import { MUX_FLIGHT } from "./relay-mux-engine.ts";
 import type { MuxClock, MuxEngine } from "./relay-mux-engine.ts";
 import { decodeFrame, encodeFrame, FrameType } from "./relay-mux.ts";
 import {
   relayHintOf,
+  RESUME_UNKNOWN_SESSION_CODE,
   type AttemptReport,
   type DirectLaneState,
   type LaneEnd,
@@ -47,7 +47,7 @@ export const RESUME_CONFIRM_MS = 5_000;
 /** On thaw every pending timer of the session gets at least this much of its time left. */
 export const RESUME_TIMER_GRACE_MS = 10_000;
 /** The PC's resume window by default (WELCOME `resume_window_ms`). */
-export const RESUME_WINDOW_MS = 60_000;
+export const RESUME_WINDOW_MS = 300_000;
 /**
  * The most frames the adapter keeps for one direction. A resume sends them again at once, and the peer's engine takes
  * at most its frame bucket's burst in one go (relay-mux-engine.ts, `frameBucket`: 4096 a second, 8192 at once), with
@@ -222,6 +222,8 @@ export class ResumeAdapter {
     const written = carrier.send(bytes.slice().buffer);
     if (!this.keeping) return written;
     return written.catch(() => {
+      // a newer carrier is live: its resume sent this frame again, or the peer had it, and nothing would release a wait
+      if (this.carrier && this.carrier !== carrier) return;
       if (!this.keeping) throw new Error("Relay carrier send failed");
       if (this.carrier === carrier) this.lost();
       return this.park();
@@ -370,8 +372,13 @@ export class ClientResumeLane {
   private failedSocket = false;
   private requested: ResumeLane | undefined;
   private refusal: ResumeRefusalCode | undefined;
+  /** The relay said it has nobody for the PC: the request waits there. */
+  private absent = false;
 
   constructor(readonly attempt: ClientResumeAttempt, readonly route: "relay" | "direct") {}
+
+  /** This lane only waits for a PC its relay does not have. */
+  get waits(): boolean { return this.role === "lane" && this.absent; }
 
   /** The code of the refusal this lane read, if it read one. */
   get refusedWith(): ResumeRefusalCode | undefined { return this.refusal; }
@@ -410,15 +417,12 @@ export class ClientResumeLane {
     }
     this.assignedRead = true;
     if (this.route === "relay" && pcOnline === true) this.attempt.pcOnline = true;
+    this.absent = this.route === "relay" && pcOnline === false;
+    if (this.absent && this.attempt.sessionUnknown) { this.leave(); return null; }
     if (this.route === "direct") this.openedInTime = true;
     if (this.attempt.phase !== "open") return null;
     this.requested = this.attempt.keys.lane(this.attempt.counts());
     return this.requested.request;
-  }
-
-  /** A relay this lane races assigned its socket, before the race picked one: only what it says of the PC is taken. */
-  raced(pcOnline: boolean | undefined): void {
-    if (this.owns("lane")) this.attempt.heard("relay", pcOnline);
   }
 
   /**
@@ -437,7 +441,7 @@ export class ClientResumeLane {
       return { kind: "end" };
     }
     this.attempt.took(this, result.keys);
-    return { kind: "taken", keys: result.keys, peer: parseResumeAnswer(text)! };
+    return { kind: "taken", keys: result.keys, peer: result.answer };
   }
 
   /** An `e2ee_resume_refused` on this lane's socket: that lane ends, and nothing else. False when it was not this lane's to read. */
@@ -447,6 +451,10 @@ export class ClientResumeLane {
     // told before the lane leaves: on the attempt's last lane, leaving ends the attempt and its listeners with it
     this.attempt.pcAnswered = true;
     this.attempt.found();
+    if (code === RESUME_UNKNOWN_SESSION_CODE) {
+      this.attempt.sessionUnknown = true;
+      for (const lane of this.attempt.lanes) if (lane.waits) lane.detach();
+    }
     this.leave();
     return true;
   }
@@ -591,35 +599,56 @@ export class ClientResume {
 }
 
 /**
- * One attempt: one generation, its lanes, and one deadline for the answer and the proof. Settles `report` once it is
- * over: proven, a miss, or ended before it reached the PC.
+ * One attempt: one generation, its lanes, and one deadline for the answer and the proof. An attempt with no answer yet
+ * may move that deadline (`mayWait`); one with an answer never does. Settles `report` once it is over: proven, a miss, or
+ * ended before it reached the PC.
  */
 export class ClientResumeAttempt {
   phase: "open" | "provisional" | "over" = "open";
   readonly lanes: ClientResumeLane[] = [];
   pcOnline = false;
-  /** What the relays' `assigned` said of the PC, a raced relay's too (relayHintOf). */
+  /** What the relay's `assigned` said of the PC (relayHintOf). */
   relayHint: RelayHint | undefined;
   /** A direct lane read its `assigned`, which the PC itself sends, whatever the deadline then decided. */
   directAssigned = false;
   /** A lane of this attempt read the PC's response to its request: an answer taken, or a refusal. */
   pcAnswered = false;
+  /** A lane read 4011: the PC is there, so a lane that only waits for it to come to a relay would hold up the hello. */
+  sessionUnknown = false;
   taken: { readonly lane: ClientResumeLane; readonly keys: ResumeTrafficKeys } | undefined;
   readonly report: Promise<AttemptReport>;
+  /**
+   * Asked at the deadline while no answer was taken: true gives the attempt another RESUME_ANSWER_MS. Only its owner knows
+   * that the PC is away and that nothing which must not take effect late waits for it (docs/relay.md, "Attempts and the wait").
+   */
+  mayWait: (() => boolean) | undefined;
+  /** The attempt went past its first deadline, waiting for a PC that is away. */
+  waited = false;
   private readonly settle: (report: AttemptReport) => void;
-  private readonly cancelTimer: CancelTimer;
+  private cancelTimer: CancelTimer;
   private success = false;
   private readonly overHooks: (() => void)[] = [];
   private readonly foundHooks: (() => void)[] = [];
   /** Lanes the caller scheduled and has not registered yet: the attempt is not over while one is held. */
   private reserved = 0;
 
-  constructor(readonly session: ClientResume, readonly keys: ResumeAttempt, readonly kind: "every" | "direct", readonly deadline: number) {
+  constructor(readonly session: ClientResume, readonly keys: ResumeAttempt, readonly kind: "every" | "direct", public deadline: number) {
     const settled = Promise.withResolvers<AttemptReport>();
     this.report = settled.promise;
     this.settle = settled.resolve;
-    // the cleanup when nothing arrives: the deadline itself is read where an answer and a first record are handled
-    this.cancelTimer = session.clock.setTimeout(() => { if (this.current) this.over(); }, Math.max(0, deadline - session.clock.now()));
+    this.cancelTimer = this.arm();
+  }
+
+  /** The cleanup when nothing arrives: the deadline itself is read where an answer and a first record are handled. */
+  private arm(): CancelTimer {
+    const { clock } = this.session;
+    return clock.setTimeout(() => {
+      if (!this.current) return;
+      if (this.phase !== "open" || this.mayWait?.() !== true) { this.over(); return; }
+      this.waited = true;
+      this.deadline = clock.now() + RESUME_ANSWER_MS;
+      this.cancelTimer = this.arm();
+    }, Math.max(0, this.deadline - clock.now()));
   }
 
   get gen(): number { return this.keys.gen; }
@@ -655,7 +684,7 @@ export class ClientResumeAttempt {
       if (!held) return;
       held = false;
       this.reserved--;
-      if (this.lanes.length > 0) this.laneEnded();
+      this.laneEnded();
     };
   }
 
@@ -665,7 +694,7 @@ export class ClientResumeAttempt {
     else this.overHooks.push(hook);
   }
 
-  /** Runs each time a lane's `assigned` (a raced relay's too) or the PC's response, an answer taken or a refusal, says where the PC is (`relayHint`, `directAssigned`, `pcAnswered`). */
+  /** Runs each time a lane's `assigned` or the PC's response, an answer taken or a refusal, says where the PC is (`relayHint`, `directAssigned`, `pcAnswered`). */
   onFound(hook: () => void): void {
     if (this.phase !== "over") this.foundHooks.push(hook);
   }

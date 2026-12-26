@@ -1,0 +1,17 @@
+{
+ "question": {
+  "text": "Tell OpenCode what to do differently",
+  "about": null,
+  "many": false,
+  "write": true,
+  "options": [
+   {
+    "id": "1",
+    "label": "Reject",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

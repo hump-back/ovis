@@ -6,6 +6,7 @@
 import { Database } from "bun:sqlite";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { quietPort } from "../quiet-port.ts";
 
 export type AgentKind = "claude" | "codex" | "pi" | "opencode";
 export const AGENT_KINDS: readonly AgentKind[] = ["claude", "codex", "pi", "opencode"];
@@ -60,11 +61,7 @@ function installWebUiExtension(agentDir: string): void {
 }
 
 function freePort(): number {
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-  const { port } = server;
-  void server.stop(true);
-  if (port === undefined) throw new Error("no free port");
-  return port;
+  return quietPort();
 }
 
 function filesUnder(dir: string, match: (name: string) => boolean): string[] {
@@ -142,6 +139,9 @@ function codexProfile(root: string, cwd: string, stub: string): AgentProfile {
     `env_key = "SEND_CONFORMANCE_KEY"`,
     `[projects.${JSON.stringify(cwd)}]`,
     `trust_level = "trusted"`,
+    // it would outlive the run
+    `[features]`,
+    `daemon_auto_start = false`,
     "",
   ].join("\n"));
   installIntegration("codex", root, { CODEX_HOME: home });

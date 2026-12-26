@@ -80,6 +80,11 @@ interface PcDoc {
   gen: number;
   /** the removal evidence was on disk once: its file missing since is damage, never a fresh start (S19) */
   evidence_written?: true;
+  /**
+   * A devices.json with a closed gate was on disk once: a missing one since is a lost list, never a first installation
+   * (kept-list.ts). An older Ovis keeps the field and reads nothing in it.
+   */
+  registry_written?: true;
   /** The service opt-out an older Ovis saved: still checked so such a file loads as before, and read by nothing. */
   service_step2?: ServiceStep2;
 }
@@ -118,6 +123,7 @@ export function parsePcAccount(value: unknown): (PcDoc & { counterOnly?: true })
   if (first !== null && !(typeof first === "object" && first !== undefined && typeof first.key === "string" && (first.list_key === null || typeof first.list_key === "string"))) return "invalid first";
   if (typeof doc.others_ever !== "boolean") return "invalid others_ever";
   if (doc.evidence_written !== undefined && doc.evidence_written !== true) return "invalid evidence_written";
+  if (doc.registry_written !== undefined && doc.registry_written !== true) return "invalid registry_written";
   const step2 = doc.service_step2;
   if (step2 !== undefined && (step2 === null || typeof step2 !== "object" || typeof step2.bind_id !== "string"
     || !ID.test(step2.bind_id) || !Number.isSafeInteger(step2.revision) || step2.revision < 0 || typeof step2.off !== "boolean")) return "invalid service_step2";
@@ -315,6 +321,7 @@ function reconciled(base: PcDoc, next: PcDoc, disk: PcDoc | null, path: string):
     first: moving ? null : next.first ?? disk.first,
   };
   if (disk.evidence_written === true) doc.evidence_written = true;
+  if (disk.registry_written === true) doc.registry_written = true;
   return doc;
 }
 
@@ -501,6 +508,16 @@ export class PcAccountState {
     const accounts = new Set(rows.flatMap((row) => row.account === undefined ? [] : [row.account]));
     if (accounts.size > 1) this.problem = `${this.path} is missing and this PC's devices name ${accounts.size} accounts`;
     return accounts.size === 1 ? [...accounts][0]! : null;
+  }
+
+  /** Whether this PC once kept a devices.json with a closed gate (PcDoc.registry_written). */
+  get registryWritten(): boolean { return this.doc.registry_written === true; }
+
+  /** A devices.json with a closed gate is on disk now: kept once, and only after that write. */
+  noteRegistry(): void {
+    // before the one-time migration nothing may be written here: the file would end it (T50)
+    if (this.registryWritten || this.problem !== null || this.fresh || this.upgradingFrom) return;
+    this.write({ ...this.doc, registry_written: true });
   }
 
   /** Ends the migration, once: a PC with rows has had other devices, so it never takes the first-device path (T67). */

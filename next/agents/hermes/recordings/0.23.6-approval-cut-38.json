@@ -1,0 +1,38 @@
+{
+ "question": {
+  "text": "Dangerous Command",
+  "about": "recursive delete\n\nrm -rf ./scratch/first-build-\noutput ./scratch/second-build-\noutput ./scratch/third-build-\n… (choose Show full command)",
+  "cut": true,
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Allow once",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Allow for this session",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "Add to permanent allowlist",
+    "detail": null
+   },
+   {
+    "id": "4",
+    "label": "Deny",
+    "detail": null
+   },
+   {
+    "id": "5",
+    "label": "Show full command",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

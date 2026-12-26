@@ -1,3 +1,4 @@
+import { isAgentAtRest } from "../../../../packages/protocol/agent-status.ts";
 import { useCallback, useMemo, useRef, type MutableRefObject } from "react";
 import { ApiError } from "@ovis/sdk/host";
 import { answerFromText, answerRefusal, needsConfirmation, type TypedAnswer } from "./promptAnswer.ts";
@@ -8,6 +9,7 @@ import { paneStorageId } from "../../../../packages/protocol/machines.ts";
 import { FALLBACK_ENTER_WITHHELD_MESSAGE } from "../../../../packages/protocol/submit-outcome.ts";
 import { rememberWaitingSend, stampedBaseline, waitingBaseline, waitingKey } from "./sentWaiting.ts";
 import { composerDraftKey, composerDrafts } from "./composerDraft.ts";
+import { replyComments, replyCommentsKey } from "./replyComments.ts";
 import type { AgentStatus, InteractivePrompt, PromptAnswer } from "../../../../packages/protocol/protocol.ts";
 import type { HerdrSocket, SubmitDelivery, SubmitResult, SubmitSelection } from "./ws.ts";
 import { plainError } from "./paneTerminalShared.ts";
@@ -56,7 +58,7 @@ export interface ComposerSendsDeps {
   stillOpenNote: (open: { pane: string; agent: string; command: string; named: boolean; history: string | undefined }) => string;
   stillOpenNotedRef: MutableRefObject<boolean>;
   stillOpenRef: MutableRefObject<{ pane: string; agent: string; command: string; named: boolean; history: string | undefined } | null>;
-  submitComposerMessage: (text: string, delivery: SubmitDelivery, clearDraft?: string, sendAnyway?: boolean, pendingId?: string, resendGeneration?: number, agentOnly?: boolean, holdOnly?: boolean, commandKey?: string, selection?: SubmitSelection, withheld?: "send" | "take_back") => Promise<SubmitResult> | null;
+  submitComposerMessage: (text: string, delivery: SubmitDelivery, clearDraft?: string, sendAnyway?: boolean, pendingId?: string, resendGeneration?: number, agentOnly?: boolean, holdOnly?: boolean, commandKey?: string, selection?: SubmitSelection, withheld?: "send" | "take_back", asked?: () => boolean) => Promise<SubmitResult> | null;
   submitRetention: PaneSubmitRetention | null;
   t: Translate;
 }
@@ -78,7 +80,11 @@ export function useComposerSends(deps: ComposerSendsDeps) {
         if (cause instanceof ApiError && cause.code === "reply_unconfirmed") return t("OpenCode did not confirm the answer. Check the question before sending again.");
         if (cause instanceof ApiError && cause.status === 409 && cause.code === "prompt_changed" && cause.answerTyped) {
           if (onAnswerMayRemain) { onAnswerMayRemain(machine, pane); return t("The answer could not be confirmed as sent."); }
-          return t("The answer could not be confirmed as sent. A draft may be left in Codex's input: check it before you send anything next.");
+          return t("The answer could not be confirmed as sent. A draft may be left in the agent's input: check it before you send anything next.");
+        }
+        // a Codex queued question that cannot take this answer as written: nothing was typed
+        if (cause instanceof ApiError && cause.status === 400 && cause.code === "invalid_answer" && prompt.agent === "codex" && prompt.queued !== undefined) {
+          return `${t("This answer cannot be sent from here as written. Change it, or answer in the terminal.")} ${cause.detail}`;
         }
         return cause instanceof ApiError && cause.status === 409 ? t("The question on screen changed; check it and answer again.") : plainError(cause);
       },
@@ -162,14 +168,15 @@ export function useComposerSends(deps: ComposerSendsDeps) {
       // a herdr-core server (`terminal-modes`) also shows a pane blocked while it reads a card its agent did not report.
       // Until this connection's features are known that cannot be told apart: a blocked pane is then taken as one
       const listening = socketRef.current;
+      const codexTextPaths = listening.codexTextPaths?.() === true;
       const cardWaits = listening?.featuresListed?.() === true ? listening.typesArrows() : true;
       const settled = composerDelivery(agent, agentStatus, cardWaits);
-      const checkEditor = (agentStatus === "idle" || agentStatus === "done") && checkQueueEditor(agent);
+      const checkEditor = isAgentAtRest(agentStatus) && checkQueueEditor(agent);
       let delivery: SubmitDelivery = settled;
       if (hold) delivery = "hold";
       else if ((agentStatus === "working" || checkEditor)
         && settings.autoSendQueued && !now && !sendAnyway && clearDraft === undefined
-        && canQueueText(agent, composerMessage(text))) delivery = { queueAgent: agent };
+        && canQueueText(agent, composerMessage(text), codexTextPaths)) delivery = { queueAgent: agent };
       else if (settled === "queue" && agentStatus === "working" && inputAtRest?.() === true) delivery = "immediate";
       else if (settled === "queue" && !settings.autoSendQueued) delivery = "hold";
       // Send anyway answered a box seen at once: an agent that started working since would queue it unchecked.
@@ -189,12 +196,14 @@ export function useComposerSends(deps: ComposerSendsDeps) {
       }
       if (codexTarget !== null) {
         const message = composerMessage(text);
-        if (delivery !== "immediate" || (clearDraft === undefined && !sendAnyway && (isPlainCodexText(message) || /^\/plan\s*$/u.test(message)))) {
+        if (delivery !== "immediate" || (clearDraft === undefined && !sendAnyway && (isPlainCodexText(message, codexTextPaths) || /^\/plan\s*$/u.test(message)))) {
           expectedTarget = codexTarget;
         }
       }
       const selection = selected ? { expectedTarget, current, openCode: agent === "opencode" } : undefined;
-      const result = submitComposerMessage(text, delivery, delivery === "immediate" ? clearDraft : undefined, sendAnyway, undefined, undefined, agentOnly, hold, command, selection);
+      const claimed = draftKey === null ? undefined : composerDrafts.sendOf(draftKey);
+      const asked = draftKey === null || claimed === undefined ? undefined : () => composerDrafts.holds(draftKey, claimed);
+      const result = submitComposerMessage(text, delivery, delivery === "immediate" ? clearDraft : undefined, sendAnyway, undefined, undefined, agentOnly, hold, command, selection, undefined, asked);
       return result === null ? false : result.then((answer) => {
         // Neither a dropped connection nor a cleared old draft proves this message was typed.
         // Without a receipt, leave the retryable composer text and report the uncertainty.
@@ -203,6 +212,7 @@ export function useComposerSends(deps: ComposerSendsDeps) {
             composerDrafts.forgetCommand(draftKey, command);
           }
           if (agent === "claude" && answer.code === "submit_partial" && answer.message === FALLBACK_ENTER_WITHHELD_MESSAGE && socket?.withheldEnter()) return withheldRefusal(text);
+          if (agentOnly && answer.code === "agent_only_unsupported" && pane !== null && replyComments.read(replyCommentsKey(paneStorageId(machineId, pane))).length > 0) return t("Update this PC to send comments on a reply. Your message and comments stayed here.");
           return submitRefusal(answer.code, answer.message, answer.draft, answer.box, agent);
         }
         if (selection && !selection.current()) return true;

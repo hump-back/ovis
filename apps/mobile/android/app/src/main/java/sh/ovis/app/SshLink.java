@@ -25,8 +25,7 @@ import java.util.function.LongSupplier;
 import org.json.JSONObject;
 
 /**
- * One SSH connection to a PC and what the app does over it, following what Ovis on a PC does to add a
- * PC over SSH (apps/host/services/machines/remote-host.ts, apps/host/services/machines/pc-install.ts): read the bridge descriptors under
+ * One SSH connection to a PC and what the app does over it: read the bridge descriptors under
  * ~/.config/herdr-web-ui/bridges for a running Ovis, start an installed one through its own launcher,
  * run the official installer where there is none, and add or take away a key line in authorized_keys.
  * Only an Ovis that serves its own app (not a bridge another PC's Ovis started, which serves that PC
@@ -303,7 +302,7 @@ final class SshLink {
 
     /**
      * The live descriptors, read only from paths no other account can change (RegistryCheck), whether herdr runs, and the
-     * launcher test of apps/host/services/machines/pc-install.ts.
+     * test for an installed launcher.
      */
     /** The most of a command's output kept (run): a discovery answer longer than it is incomplete (discovered). */
     static final int OUTPUT_BYTES = 512 * 1024;
@@ -370,7 +369,7 @@ final class SshLink {
         return parseDiscovery(answer);
     }
 
-    /** The one command that starts an installed Ovis there through its launcher, as apps/host/services/machines/pc-install.ts viaLauncher; null for none. */
+    /** The one command that starts an installed Ovis there through its launcher; null for none. */
     static String startCommand(String launcher) {
         switch (launcher) {
             case "plugin":
@@ -434,7 +433,7 @@ final class SshLink {
         return ovisPort(connection, 30_000, System::currentTimeMillis);
     }
 
-    /** Adds `keyLine` to the account's authorized_keys once, as apps/host/services/machines/remote-host.ts authorizeKey does. */
+    /** Adds `keyLine` to the account's authorized_keys once. */
     static void authorizeKey(Connection connection, String keyLine) throws SshFailure {
         checkKeyLine(keyLine);
         runOk(
@@ -537,19 +536,17 @@ final class SshLink {
         return out.toString();
     }
 
-    // First install from the phone. The PC flow's remote bundle (scripts/build-remote-bundle.ts) is no use
-    // here: it starts a bridge-only server (bridgeOnly, a token only that PC's Ovis has), with no app of its
-    // own to open. What a phone can drive is the PC flow's other path, the official installer as one shell
-    // command (apps/host/services/machines/pc-install.ts installerRun), which installs the full Ovis as a herdr plugin.
+    // First install from the phone: the official installer as one shell command, which installs the full Ovis as a
+    // herdr plugin.
 
-    /** One look at the machine before an install, as apps/host/services/machines/pc-install.ts PROBE. */
+    /** One look at the machine before an install. */
     static final String PROBE = REMOTE_PATH +
         "printf 'os=%s\\narch=%s\\n' \"$(uname -s)\" \"$(uname -m)\"; " +
         "for tool in curl git tar unzip; do command -v \"$tool\" >/dev/null 2>&1 && printf 'has=%s\\n' \"$tool\"; done; " +
         "test -w \"$HOME\" && printf 'writable=1\\n'; " +
         "printf 'free_kb=%s\\n' \"$(df -Pk \"$HOME\" 2>/dev/null | awk 'NR==2 { print $4 }')\"; true";
 
-    /** The space apps/host/services/machines/pc-install.ts asks for (MIN_FREE_KB). */
+    /** The free space an install asks for. */
     static final long MIN_FREE_KB = 1024L * 1024L;
 
     /** Why the install cannot start on the machine `probe` describes, or null. */
@@ -581,7 +578,7 @@ final class SshLink {
     }
 
     /**
-     * The official installer's run, for one SSH command, as apps/host/services/machines/pc-install.ts installerRun: downloaded
+     * The official installer's run, for one SSH command: downloaded
      * first (a failed download is told as one), run with nothing on stdin on herdr, and its exit status
      * printed. A watcher writes an empty line every two seconds and, once nobody reads (the phone gone),
      * stops the command's whole process group: an install whose phone left ends instead of running on

@@ -6,7 +6,7 @@ import type { Server, ServerWebSocket } from "bun";
 
 import { createHash, randomInt } from "node:crypto";
 import { chmodSync, readdirSync, symlinkSync } from "node:fs";
-import { createViewerSelection, onServedStatus, servedQuestions, servedStatus, servedSelection, servedTurnEnd, servedPlan, servedTurn, servedWaitsOnNone, servesCommands, servedConnection } from "./codex.ts";
+import { createViewerSelection, followServedThread, onServedStatus, servedQuestions, servedStatus, servedSelection, servedTurnEnd, servedPlan, servedTurn, servedWaitsOnNone, servesCommands, servedConnection } from "./codex.ts";
 import { codexAnswer, codexCard, codexDecision, launcherScript, privateChain, privateFolder, serverArgs, serverSocket, shellScript, supportsCodexServer } from "./codex-server-wire.ts";
 import * as wire from "./codex-server-wire.ts";
 import { CodexServers, codexSession } from "./codex-servers.ts";
@@ -186,6 +186,12 @@ describe("a card's answer", () => {
     expect(codexDecision("Yes, grant these permissions for this session (s)")).toBeNull();
     expect(codexDecision("Yes, grant for this turn with strict auto review (r)")).toBeNull();
     expect(codexDecision("Yes, provide the requested info")).toBeNull();
+    // its dialog shows no change to press a key for, and the request takes that answer itself (0.171.0 to 0.179.0's own types)
+    expect(codexDecision("Yes, and don't ask again for these files (a)")).toBe("allow-session");
+    expect(codexAnswer("item/fileChange/requestApproval", { itemId: "i1" }, "allow-session")).toEqual({ decision: "acceptForSession" });
+    // and nothing else is ever allowed for longer than this once by it
+    expect(codexAnswer(RECORDED.method, RECORDED.params, "allow-session")).toEqual({ decision: "accept" });
+    expect(codexAnswer("item/permissions/requestApproval", { permissions: { network: { enabled: true } } }, "allow-session")).toEqual({ permissions: { network: { enabled: true } }, scope: "turn" });
     expect(codexAnswer(RECORDED.method, RECORDED.params, "allow")).toEqual({ decision: "accept" });
     expect(codexAnswer(RECORDED.method, RECORDED.params, "deny")).toEqual({ decision: "cancel" });
     expect(codexAnswer(RECORDED.method, { availableDecisions: ["accept", "decline"] }, "deny")).toEqual({ decision: "decline" });
@@ -349,12 +355,12 @@ if (args[0] === "app-server" && process.env.STUB_NO_SOCKET !== "1") {
     return { bin, log };
   }
 
-  async function run(dir: string, env: Record<string, string> = {}) {
+  async function run(dir: string, env: Record<string, string> = {}, viewer?: readonly string[]) {
     const { bin, log } = stubCodex(dir);
     const folder = join(dir, "run");
     mkdirSync(folder, { mode: 0o700 });
     const program = join(folder, "launch");
-    writeFileSync(program, launcherScript(folder, ["-c", "a=1"], ["--model", "m", "-c", "a=1", "--", "it's ok"], ["--model", "m", "-c", "a=1", "--", "it's ok"]), { mode: 0o700 });
+    writeFileSync(program, launcherScript(folder, ["-c", "a=1"], ["--model", "m", "-c", "a=1", "--", "it's ok"], ["--model", "m", "-c", "a=1", "--", "it's ok"], viewer), { mode: 0o700 });
     // a session of its own, as a pane's shell gives it its own terminal: its job control must not take the test runner's
     const launcher = Bun.spawn([program], { env: { PATH: `${bin}:/usr/bin:/bin`, ...env }, stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true });
     return { folder, log, exited: await launcher.exited };
@@ -370,6 +376,24 @@ if (args[0] === "app-server" && process.env.STUB_NO_SOCKET !== "1") {
       ["app-server", "-c", "a=1", "--listen", `unix://${folder}/codex.sock`],
       ["--remote", `unix://${folder}/codex.sock`, "--model", "m", "-c", "a=1", "--", "it's ok"],
     ]);
+    expect(existsSync(folder)).toBe(false);
+  });
+
+  it("removes the folder though its viewer still writes there once it is told to stop", async () => {
+    const dir = root();
+    const viewer = join(dir, "viewer.ts");
+    writeFileSync(viewer, `import { mkdirSync } from "node:fs";
+const folder = process.argv[2]!;
+process.on("SIGTERM", () => {
+  // each write lands while rm empties the folder, so its rmdir finds one more
+  try { for (let at = 0, end = Date.now() + 200; Date.now() < end; at++) mkdirSync(folder + "/late-" + at); } catch {}
+  process.exit(0);
+});
+// the launcher starts Codex once this socket is there; without it, it first waits out the seconds a viewer may take to start
+Bun.listen({ unix: folder + "/view.sock", socket: { data() {} } });
+`);
+    const { folder, exited } = await run(dir, {}, [process.execPath, "--no-env-file", viewer]);
+    expect(exited).toBe(0);
     expect(existsSync(folder)).toBe(false);
   });
 
@@ -504,6 +528,24 @@ describe("Ovis on the pane's Codex server", () => {
     codex.send({ method: "thread/status/changed", params: { threadId: "t2", status: { type: "active", activeFlags: [] } } });
     await codex.next((message) => message["method"] === "thread/resume" && (message["params"] as Message)["threadId"] === "t2");
     expect(codex.received.filter((message) => message["method"] === "thread/resume").map((message) => (message["params"] as Message)["threadId"])).toEqual(["t1", "t1", "t2"]);
+  });
+
+  it.each(["once", "each time"])("ends its connection, and nothing else, when a listener fails %s as it follows the pane's thread (#6413)", async (fails) => {
+    const { codex, servers } = launched("0.171.0", ["t2"]);
+    codex.resumeWith("t2", { id: "t2", parentThreadId: null, ephemeral: false, status: { type: "idle" } }, { model: "m2", reasoningEffort: "high" });
+    const told = Promise.withResolvers<void>();
+    // the first subscription is over once its settings are told: a listener that fails before that would end that one
+    cleanups.push(onServedStatus(() => { if (servedStatus("w1:p1")?.settings?.model === "m2") told.resolve(); }));
+    await told.promise;
+    const logged = spyOn(console, "error").mockImplementation(() => {});
+    cleanups.push(() => logged.mockRestore());
+    let failed = 0;
+    cleanups.push(onServedStatus(() => { if (failed++ === 0 || fails === "each time") throw new Error("a listener that fails"); }));
+    followServedThread("w1:p1", "t2");
+    await codex.closed;
+    expect(failed).toBe(2);
+    expect(servers.connection("w1:p1")).toBeNull();
+    expect(logged).toHaveBeenCalledTimes(fails === "each time" ? 1 : 0);
   });
 
   it("holds an approval as its card and answers Yes as accept", async () => {
@@ -653,6 +695,23 @@ describe("Ovis on the pane's Codex server", () => {
     await running(codex, "second");
     expect(servers.foreground("w1:p1", 11, ["codex", "--remote", `unix://${dirname(program)}/codex.sock`])).toBeNull();
     expect(servers.connection("w1:p1")).not.toBeNull();
+  });
+
+  // what codexHostRefusal (session-targets.ts) refuses a task by before a tab opens
+  it.each([undefined, "1"])("runs the viewer that names a conversation only with the shell setting, here %p, not for its own server alone", async (setting) => {
+    const enabled = process.env["OVIS_CODEX_SHELL"];
+    try {
+      if (setting === undefined) delete process.env["OVIS_CODEX_SHELL"];
+      else process.env["OVIS_CODEX_SHELL"] = setting;
+      const { servers, program, codex } = launched("0.179.0", ["t1"]);
+      await running(codex);
+      expect(readFileSync(program, "utf8").includes("view.sock")).toBe(setting === "1");
+      expect(servers.connection("w1:p1")).not.toBeNull();
+      expect(servers.foreground("w1:p1", 11, ["codex", "--remote", `unix://${dirname(program)}/codex.sock`])).toBeNull();
+    } finally {
+      if (enabled === undefined) delete process.env["OVIS_CODEX_SHELL"];
+      else process.env["OVIS_CODEX_SHELL"] = enabled;
+    }
   });
 
   it("only reports the selection to the exact pane, foreground PID and private Codex TUI", async () => {
@@ -916,21 +975,17 @@ describe("Ovis on the pane's Codex server", () => {
   it("can observe an existing shell without a launch watch and limits repeated retries to foreground checks", async () => {
     const { codex, servers, foreground, drop } = await droppedShellObserver({ watchLaunch: () => { throw new Error("watch failed"); } });
     const now = Date.now();
-    const clock = spyOn(Date, "now").mockReturnValue(now);
-    try {
-      foreground();
-      await request(codex, "thread/resume");
-      await drop();
-      foreground();
-      expect(servers.connection("shell")).toBeNull();
-      clock.mockReturnValue(now + 5_000);
-      expect(servers.connection("shell")).toBeNull();
-      foreground();
-      await request(codex, "thread/resume");
-      expect(foreground()?.value).toBe("one");
-    } finally {
-      clock.mockRestore();
-    }
+    using clock = spyOn(Date, "now").mockReturnValue(now);
+    foreground();
+    await request(codex, "thread/resume");
+    await drop();
+    foreground();
+    expect(servers.connection("shell")).toBeNull();
+    clock.mockReturnValue(now + 5_000);
+    expect(servers.connection("shell")).toBeNull();
+    foreground();
+    await request(codex, "thread/resume");
+    expect(foreground()?.value).toBe("one");
   });
 
   it("ignores a late approval for another conversation", async () => {
@@ -2503,21 +2558,19 @@ describe("Ovis on the pane's Codex server", () => {
     await running(codex);
     idle(codex);
     await read(codex);
-    const pane = spyOn(herdr, "paneGet").mockResolvedValue({ pane_id: "w1:p1", terminal_id: "term-1", agent: "codex", agent_status: "idle" } as HerdrPane);
-    try {
-      const control = (await paneControl("w1:p1", (_id, run) => run()))!;
-      const choices = control.read();
-      const first = await request(codex, "model/list");
-      codex.send({ id: first["id"], result: MODELS });
-      expect((await choices)?.models.map(model => model.id)).toContain("gpt-5.5");
-      const changing = control.change({ model: "gpt-5.5" });
-      const again = await codex.next(message => message["method"] === "model/list" && message["id"] !== first["id"]);
-      codex.send({ id: again["id"], result: { ...MODELS, data: MODELS.data.slice(0, 1) } });
-      const refusal = await changing.catch((error: unknown) => error);
-      expect(refusal).toMatchObject({ message: "That choice is not one the agent offers now." });
-      expect(codex.received.filter(message => message["method"] === "thread/settings/update")).toEqual([]);
-      expect((await control.read())?.models.map(model => model.id)).toEqual(["gpt-6.2-sol"]);
-    } finally { pane.mockRestore(); }
+    using _pane = spyOn(herdr, "paneGet").mockResolvedValue({ pane_id: "w1:p1", terminal_id: "term-1", agent: "codex", agent_status: "idle" } as HerdrPane);
+    const control = (await paneControl("w1:p1", (_id, run) => run()))!;
+    const choices = control.read();
+    const first = await request(codex, "model/list");
+    codex.send({ id: first["id"], result: MODELS });
+    expect((await choices)?.models.map(model => model.id)).toContain("gpt-5.5");
+    const changing = control.change({ model: "gpt-5.5" });
+    const again = await codex.next(message => message["method"] === "model/list" && message["id"] !== first["id"]);
+    codex.send({ id: again["id"], result: { ...MODELS, data: MODELS.data.slice(0, 1) } });
+    const refusal = await changing.catch((error: unknown) => error);
+    expect(refusal).toMatchObject({ message: "That choice is not one the agent offers now." });
+    expect(codex.received.filter(message => message["method"] === "thread/settings/update")).toEqual([]);
+    expect((await control.read())?.models.map(model => model.id)).toEqual(["gpt-6.2-sol"]);
   });
 
   it("sets a model for the thread's next turns as /model does, and answers with the settings Codex reads back", async () => {
@@ -2669,17 +2722,15 @@ describe("Ovis on the pane's Codex server", () => {
     await running(codex);
     idle(codex);
     await read(codex);
-    const pane = spyOn(herdr, "paneGet").mockResolvedValue({ pane_id: "w1:p1", terminal_id: "term-1", agent: "codex", agent_status: "idle" } as HerdrPane);
-    try {
-      const control = (await paneControl("w1:p1", (_paneId, task) => task()))!;
-      const before = inputLedger.mark("w1:p1");
-      const changing = control.change({ effort: "high" });
-      const update = await request(codex, "thread/settings/update");
-      expect(inputLedger.mark("w1:p1")).toBe(before + 1);
-      codex.send({ id: update["id"], result: {} });
-      await changing;
-      expect(inputLedger.mark("w1:p1")).toBe(before + 1);
-    } finally { pane.mockRestore(); }
+    using _pane = spyOn(herdr, "paneGet").mockResolvedValue({ pane_id: "w1:p1", terminal_id: "term-1", agent: "codex", agent_status: "idle" } as HerdrPane);
+    const control = (await paneControl("w1:p1", (_paneId, task) => task()))!;
+    const before = inputLedger.mark("w1:p1");
+    const changing = control.change({ effort: "high" });
+    const update = await request(codex, "thread/settings/update");
+    expect(inputLedger.mark("w1:p1")).toBe(before + 1);
+    codex.send({ id: update["id"], result: {} });
+    await changing;
+    expect(inputLedger.mark("w1:p1")).toBe(before + 1);
   });
 
   it("leaves a server of a version not measured to the TUI and the screen", async () => {

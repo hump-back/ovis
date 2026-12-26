@@ -1,43 +1,41 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { lastAttemptArtifacts } from "./ci-browser-timings.ts";
 import { CHECK_ARTIFACT, suiteTestFiles, testFiles } from "./ci-test-timings.ts";
 
 const repo = join(import.meta.dir, "..");
-// The desktop app's tests run in its own workflow (desktop-check.yml runs `bun test` in apps/desktop).
-const DESKTOP = "apps/desktop/";
 
 const made: string[] = [];
 afterEach(() => { for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
 describe("the unit and integration file list", () => {
-  it("holds every tracked test file but the desktop app's, so a new or moved folder runs in CI", () => {
+  it("holds every tracked test file, so a new or moved folder runs in CI", () => {
     const git = Bun.spawnSync(["git", "ls-files", "-z", "--", "*.test.ts", "*.test.tsx"], { cwd: repo });
     expect(git.exitCode).toBe(0);
-    const tracked = git.stdout.toString().split("\0").filter(Boolean);
+    const tracked = git.stdout.toString().split("\0").filter((file) => file !== "" && existsSync(join(repo, file)));
     expect(tracked.length).toBeGreaterThan(1000);
     const listed = new Set(testFiles());
-    expect(tracked.filter((file) => !file.startsWith(DESKTOP) && !listed.has(file)),
+    expect(tracked.filter((file) => !listed.has(file)),
       "Add these files' folder to the roots of testFiles() in scripts/ci-test-timings.ts: CI's unit and integration runs read only those folders.").toEqual([]);
   });
 
   it("reads the workspace packages", () => {
     const root = mkdtempSync(join(tmpdir(), "ci-test-files-"));
     made.push(root);
-    for (const file of ["packages/fap-link/link.test.ts", "packages/protocol/src/frames.test.tsx", "packages/fap-link/link.ts"]) {
+    for (const file of ["packages/hc/connection.test.ts", "packages/protocol/src/frames.test.tsx", "packages/hc/connection.ts"]) {
       mkdirSync(dirname(join(root, file)), { recursive: true });
       writeFileSync(join(root, file), "");
     }
-    expect(testFiles(root)).toEqual(["packages/fap-link/link.test.ts", "packages/protocol/src/frames.test.tsx"]);
+    expect(testFiles(root)).toEqual(["packages/hc/connection.test.ts", "packages/protocol/src/frames.test.tsx"]);
   });
 
   it("balances measured integration files across shards without mixing in unit tests", () => {
-    const files = ["scripts/unit.test.ts", "tui/short.contract.test.ts", "tui/medium.contract.test.ts", "tui/long.contract.test.ts"];
-    const timings = { "tui/short.contract.test.ts": 2, "tui/medium.contract.test.ts": 8, "tui/long.contract.test.ts": 10 };
-    expect(suiteTestFiles(files, "integration", { timings, shard: "1/2" })).toEqual(["tui/long.contract.test.ts"]);
-    expect(suiteTestFiles(files, "integration", { timings, shard: "2/2" })).toEqual(["tui/short.contract.test.ts", "tui/medium.contract.test.ts"]);
+    const files = ["scripts/unit.test.ts", "apps/cli/short.contract.test.ts", "apps/cli/medium.contract.test.ts", "apps/cli/long.contract.test.ts"];
+    const timings = { "apps/cli/short.contract.test.ts": 2, "apps/cli/medium.contract.test.ts": 8, "apps/cli/long.contract.test.ts": 10 };
+    expect(suiteTestFiles(files, "integration", { timings, shard: "1/2" })).toEqual(["apps/cli/long.contract.test.ts"]);
+    expect(suiteTestFiles(files, "integration", { timings, shard: "2/2" })).toEqual(["apps/cli/short.contract.test.ts", "apps/cli/medium.contract.test.ts"]);
   });
 
   it("leaves the longest unit files to the shards without a build and keeps every shard populated", () => {

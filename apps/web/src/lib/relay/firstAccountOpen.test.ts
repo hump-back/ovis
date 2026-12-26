@@ -6,6 +6,7 @@ import { isValidElement, type ReactNode } from "react";
 import { startBunRelay } from "../../../../relay/bun.ts";
 import { unitHerdrOnly } from "../../../../../scripts/test-herdr.ts";
 import { ACCOUNT, pressInto } from "../../../../host/account/listed-pc.test-helpers.ts";
+import { loadRelayIdentity } from "../../../../host/relay/identity.ts";
 import { RelayService } from "../../../../host/relay/service.ts";
 import { RelaySession } from "../../../../host/relay/session.ts";
 import { bounded, deferred, relayFixture, TestClock } from "../../../../host/relay/test-helpers.ts";
@@ -79,7 +80,7 @@ test("the first account-key open reaches a listed PC before its first periodic m
   closes.push(() => pc.close(), () => pcLink.shutdown());
   const { devices } = pc.app.context.services;
   devices.useClock(clock);
-  const { server_id: serverId } = pcLink.ensureIdentity();
+  const { server_id: serverId } = loadRelayIdentity(stateDir);
   await pressInto(service, pc.app.context.services);
   const [listed] = service.pcs(ACCOUNT);
   if (listed === undefined) throw new Error("The account did not list the PC");
@@ -147,7 +148,7 @@ test("the first account-key open reaches a listed PC before its first periodic m
   const observed = spyOn(RelaySession.prototype, "receive").mockImplementation(function (this: RelaySession, data) {
     if (data instanceof ArrayBuffer) {
       const { type } = decodeFrame(new Uint8Array(data));
-      if (type === FrameType.AUTH || type === FrameType.PAIR || type === FrameType.PAIR_REQUEST || type === FrameType.KEY_PROVE) authFrames.push(type);
+      if (type === FrameType.AUTH || type === FrameType.PAIR) authFrames.push(type);
     }
     receive.call(this, data);
   });
@@ -166,5 +167,5 @@ test("the first account-key open reaches a listed PC before its first periodic m
   expect(devices.accountOnly(deviceId)).toBe(true);
   expect(devices.sessionRow(deviceId)?.role).toBe("drive");
   expect(authFrames).toEqual([FrameType.AUTH]);
-  expect(screens.some(({ sheetJoin, state }) => sheetJoin != null || ["confirm", "compare", "code-entry", "code-looking", "code-compare"].includes(state.kind))).toBe(false);
+  expect(screens.some(({ state }) => state.kind === "confirm")).toBe(false);
 });

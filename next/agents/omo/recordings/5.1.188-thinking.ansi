@@ -1,0 +1,18 @@
+[0m[38;5;4m────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+
+Thinking Level                                                                                      
+
+Shift+Tab cycles thinking levels in-session                                                         
+
+> [0m[7m [0m                                                                                                 
+
+    off[0m[2m       No reasoning[0m
+    minimal[0m[2m   Very brief reasoning (~1k tokens)[0m
+    low[0m[2m       Light reasoning (~2k tokens)[0m
+[0m[38;5;5m→ ✓ medium    Moderate reasoning (~8k tokens)[0m
+    high[0m[2m      Deep reasoning (~16k tokens)[0m
+
+[0m[2m  Enter to select · Ctrl+S to set as default · Esc/Ctrl+C to cancel[0m                                 
+[0m[38;5;4m────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+[0m[38;5;5m…vswha/.cache/nxa-tmp/w/g-omo-think-1798046835298[0m[2m • [0m[38;5;3mmaster[0m[2m • 0/128K (0.0%) (auto)[0m  [0m[38;5;5mstub-small[0m[2m:medium[0m
+(😺 OmO Native by Q Kim) done

@@ -97,30 +97,6 @@ export const COMMAND_TESTS: Readonly<Record<string, readonly CommandTest[]>> = {
       note: "0.165.0"
     }
   ],
-  "linux|curl -fsSL https://gh.io/copilot-install | bash": [
-    {
-      on: "2026-10-29",
-      where: "docker ubuntu:24.04 x64; curl, git, tar, unzip; no Node; normal user",
-      result: "ok",
-      note: "1.0.105"
-    }
-  ],
-  "macos|curl -fsSL https://gh.io/copilot-install | bash": [
-    {
-      on: "2026-10-29",
-      where: "macOS 27 arm64 (test Mac); no Node or Homebrew; a throwaway HOME",
-      result: "ok",
-      note: "1.0.105"
-    }
-  ],
-  "linux|npm install -g @github/copilot": [
-    {
-      on: "2026-10-29",
-      where: "docker node:24-bookworm-slim x64; Node 24, npm; no Python or build tools",
-      result: "ok",
-      note: "1.0.105"
-    }
-  ],
   "linux|curl -fsSL https://opencode.ai/v2/install | bash": [
     {
       on: "2026-10-29",
@@ -143,22 +119,6 @@ export const COMMAND_TESTS: Readonly<Record<string, readonly CommandTest[]>> = {
       where: "docker node:24-bookworm-slim x64; Node 24, npm; no Python or build tools",
       result: "ok",
       note: "2.2.0"
-    }
-  ],
-  "linux|curl -fsSL https://cli.devin.ai/install.sh | bash": [
-    {
-      on: "2026-10-29",
-      where: "docker ubuntu:24.04 x64; curl, git, tar, unzip; no Node; normal user",
-      result: "ok",
-      note: "3000.11.228; the installer exits 1 after its sign-in finds no browser"
-    }
-  ],
-  "macos|curl -fsSL https://cli.devin.ai/install.sh | bash": [
-    {
-      on: "2026-10-29",
-      where: "macOS 27 arm64 (test Mac); no Node or Homebrew; a throwaway HOME",
-      result: "ok",
-      note: "3000.11.228; the installer exits 1 after its sign-in finds no browser"
     }
   ],
   "linux|curl -fsSL https://x.ai/cli/install.sh | bash": [
@@ -225,22 +185,6 @@ export const COMMAND_TESTS: Readonly<Record<string, readonly CommandTest[]>> = {
       note: "5.1.51"
     }
   ],
-  "linux|curl -fsSL https://raw.githubusercontent.com/Yeachan-Heo/gajae-code/v0.15.3/scripts/install.sh -o gjc-install.sh && sh gjc-install.sh": [
-    {
-      on: "2026-10-29",
-      where: "docker ubuntu:24.04 x64; curl, git, tar, unzip; no Node; normal user",
-      result: "ok",
-      note: "0.19.0"
-    }
-  ],
-  "macos|curl -fsSL https://raw.githubusercontent.com/Yeachan-Heo/gajae-code/v0.15.3/scripts/install.sh -o gjc-install.sh && sh gjc-install.sh": [
-    {
-      on: "2026-10-29",
-      where: "macOS 27 arm64 (test Mac); no Node or Homebrew; a throwaway HOME",
-      result: "ok",
-      note: "0.19.0"
-    }
-  ],
   "linux|curl -fsSL https://pi.dev/install.sh | sh": [
     {
       on: "2026-10-29",
@@ -277,14 +221,6 @@ export const COMMAND_TESTS: Readonly<Record<string, readonly CommandTest[]>> = {
       where: "docker ubuntu:24.04 x64; uv from astral.sh; normal user",
       result: "ok",
       note: "0.34.12 (npm has 0.34.23)"
-    }
-  ],
-  "linux|npm i -g command-code": [
-    {
-      on: "2026-10-29",
-      where: "docker node:24-bookworm-slim x64; Node 24, npm; no Python or build tools",
-      result: "ok",
-      note: "1.88.2"
     }
   ],
   "linux|curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash": [

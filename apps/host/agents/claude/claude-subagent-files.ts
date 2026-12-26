@@ -1,6 +1,7 @@
 import { type BigIntStats, closeSync, constants, fstatSync, lstatSync, openSync, readlinkSync, readSync, realpathSync } from "node:fs";
 import { lstat, readlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { PIECE } from "../../platform/pieces.ts";
 import type { DetailRefusal } from "../common/subagent-detail.ts";
 
 /**
@@ -12,12 +13,6 @@ import type { DetailRefusal } from "../common/subagent-detail.ts";
  * reads through `detailIo.readSync`; readLines and readBytes call node's readSync directly.
  */
 export const READ_BUDGET = 8 * 1024 * 1024;
-
-export function remember<T>(map: Map<string, T>, key: string, value: T, cap: number): void {
-  map.delete(key);
-  map.set(key, value);
-  if (map.size > cap) map.delete(map.keys().next().value!);
-}
 
 export function readLines(path: string, from: number, file: { size: number; exact: string }, limit: number, each: (line: string, end: number) => void, skipping: boolean): { offset: number; skipping: boolean; more: boolean; failed?: true } {
   const size = file.size;
@@ -51,6 +46,14 @@ export function readLines(path: string, from: number, file: { size: number; exac
     }
     return { offset: from + end, skipping: false, more };
   } catch { return { offset: from, skipping, more: true, failed: true }; } finally { closeSync(fd); }
+}
+
+/** The same for PIECE bytes of it, or where the line that begins there ends later for as many as that takes, up to `limit`: it finds what a read of `limit` finds, in more reads. */
+export function readPiece(path: string, from: number, file: { size: number; exact: string }, limit: number, each: (line: string, end: number) => void, skipping: boolean): ReturnType<typeof readLines> {
+  for (let most = PIECE; ; most *= 2) {
+    const read = readLines(path, from, file, Math.min(limit, most), each, skipping);
+    if ((read.offset > from && !read.skipping) || !read.more || read.failed || most >= limit) return read;
+  }
 }
 
 export type PlainStat = { size: number; mtimeMs: number; id: string; exact: string };
@@ -139,6 +142,24 @@ export async function folderIdAsync(path: string): Promise<string | null> {
     const stat = await lstat(path, { bigint: true });
     return stat.isDirectory() && !stat.isSymbolicLink() ? identity(stat) : null;
   } catch { return null; }
+}
+
+/** What tells whether anything came to a folder or went. */
+export function folderVersion(dir: string): { sig: string; latestMs: number } {
+  try {
+    const stat = lstatSync(dir);
+    // a link leads to another session's folder, whose agents are none of this one's
+    if (!stat.isDirectory()) return { sig: "-", latestMs: 0 };
+    return { sig: `${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}`, latestMs: Math.max(stat.mtimeMs, stat.ctimeMs) };
+  } catch { return { sig: "-", latestMs: 0 }; }
+}
+
+export async function folderVersionAsync(dir: string): Promise<{ sig: string; latestMs: number }> {
+  try {
+    const stat = await lstat(dir);
+    if (!stat.isDirectory()) return { sig: "-", latestMs: 0 };
+    return { sig: `${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}`, latestMs: Math.max(stat.mtimeMs, stat.ctimeMs) };
+  } catch { return { sig: "-", latestMs: 0 }; }
 }
 
 /** Whether an error says only that nothing is there (a missing entry, or a missing folder on its way), not that it cannot be read. */

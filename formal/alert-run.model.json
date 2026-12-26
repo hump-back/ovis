@@ -1,0 +1,72 @@
+{
+  "target": "apps/host/services/notify/alert-run.ts",
+  "slow": true,
+  "mutants": [
+    {
+      "name": "shown-to-nobody-ends-it",
+      "before": "if (this.seen === \"shown\" && this.options.inUse()) this.seen = \"yes\";",
+      "after": "if (this.seen === \"shown\") this.seen = \"yes\";",
+      "breaks": "whoLeftIsTold"
+    },
+    {
+      "name": "a-word-before-the-window-is-in-use-is-lost",
+      "before": "if (this.seen === \"no\") this.seen = \"shown\";",
+      "after": "if (this.options.inUse()) this.seen = \"yes\";",
+      "breaks": "nothingWrongWasTold"
+    },
+    {
+      "name": "forgets-that-it-was-seen-once-the-window-is-left",
+      "before": "return this.seen === \"yes\";",
+      "after": "return this.seen === \"yes\" && this.options.inUse();",
+      "breaks": "nothingWrongWasTold"
+    },
+    {
+      "name": "a-window-that-came-into-use-loses-it",
+      "before": "if (left === \"held\") return this.hold(to, tries);",
+      "after": "if (left === \"held\") return;",
+      "breaks": "whoLeftIsTold"
+    },
+    {
+      "name": "tried-again-after-the-roster-denied-it",
+      "before": "if (this.refuted !== refuted) return;",
+      "after": "",
+      "breaks": "nothingWrongWasTold"
+    },
+    {
+      "name": "held-past-what-it-tells-of",
+      "before": " && (this.due === null || this.options.about() === this.due.about)",
+      "after": "",
+      "breaks": "nothingWrongWasTold"
+    },
+    {
+      "name": "held-until-it-times-out",
+      "before": "now - away >= LEFT_MS",
+      "after": "now - away >= 3 * LEFT_MS",
+      "breaks": "heldNoLongerThanNeeded"
+    },
+    {
+      "name": "forgotten-while-a-try-waits",
+      "before": "if (this.open === 0) this.options.over();",
+      "after": "this.options.over();",
+      "breaks": "whoLeftIsTold"
+    },
+    {
+      "name": "a-wait-called-off-keeps-its-timer",
+      "before": "cancel: () => { stop(); this.waits.delete(wait); off(); }",
+      "after": "cancel: () => { this.waits.delete(wait); off(); }",
+      "breaks": "endsOnce"
+    },
+    {
+      "name": "times-out-while-it-waits-for-the-other",
+      "before": "this.heldUntil = this.options.clock.now() + this.holds;",
+      "after": "",
+      "breaks": "nothingWrongWasTold"
+    },
+    {
+      "name": "held-on-after-the-other-was-waited-for",
+      "before": "if (this.options.waits?.() !== true) return false;",
+      "after": "if (this.options.waits?.() !== true) return this.heldUntil > this.holds;",
+      "breaks": "heldNoLongerThanNeeded"
+    }
+  ]
+}

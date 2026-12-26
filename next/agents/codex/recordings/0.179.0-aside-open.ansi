@@ -1,0 +1,40 @@
+ 
+  [0m[38;2;99;168;248m>_ [0m[1mOpenAI Codex[0m[2m (v0.179.0)[0m
+     [0m[2m~/shop[0m
+ 
+[0m[38;2;238;238;238m[48;2;68;68;68m                                                                                                                        [0m
+[0m[1m[2m[38;2;238;238;238m[48;2;68;68;68m› [0m[38;2;238;238;238m[48;2;68;68;68mSend the report                                                                                                       [0m
+[0m[38;2;238;238;238m[48;2;68;68;68m                                                                                                                        [0m
+ 
+[0m[38;2;99;168;248m? Which page do you like better?[0m
+ 
+  [0m[38;2;148;226;213m• [0mThe one with big photos
+  [0m[38;2;148;226;213m• [0mThe one with the menu first
+ 
+[0m[38;2;99;168;248m? What should the shop be called?[0m
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+[0m[1m[38;2;128;128;128m• [0m[2mWorking (2s • [0m[1mesc[0m[2m to interrupt)[0m
+ 
+[0m[2m• [0mQueued follow-up inputs
+ 
+ 
+  [0m[2m1 of 2[0m
+  [0m[38;2;99;168;248mWhich page do you like better?[0m
+ 
+  [0m[1m[7m› 1. The one with big photos                                                                                        [0m
+    2. The one with the menu first
+    3. Other
+ 
+  [0m[1menter[0m submit   [0m[1m^][0m skip   [0m[1mshift+→ [0mmain prompt   [0m[1mshift+← [0mnext question
+ 

@@ -1,3 +1,4 @@
+import { remember } from "../platform/remember.ts";
 import { randomUUID } from "node:crypto";
 import { closeSync, fstatSync, openSync, statSync, type Stats } from "node:fs";
 import { transcriptReader, type TranscriptFile } from "../platform/transcript-reader.ts";
@@ -9,21 +10,20 @@ import { OPENCODE_IMAGE_REF, opencodeImage } from "../agents/opencode/opencode.t
 import { GROK_IMAGE_REF, grokImage } from "../agents/grok/grok.ts";
 import { AGY_MEDIA_REF, agyImage } from "../agents/agy/agy.ts";
 import { piBranchRecords } from "../agents/pi/pi-tree.ts";
-import { COPILOT_IMAGE_REF, copilotImage } from "../agents/copilot/copilot.ts";
-import { boundSteps, checkBoundFile, ConversationUnavailable, type FileIdentity, readBound, TRANSCRIPT_WINDOW_BYTES } from "../agents/common/conversation-shared.ts";
+import { boundSteps, checkBoundFile, ConversationUnavailable, type FileIdentity, readBound } from "../agents/common/conversation-shared.ts";
 import { isContextClear, omoTaskResults, PI_IMAGE_REF, PI_PROMPT_IMAGE_REF, piImageBlock, piMessage, piNotice, piPromptImages, piResults } from "../agents/common/transcript-records.ts";
 import { skillPromptMessage } from "../agents/common/skill-activity.ts";
 import { CLAUDE_IMAGE_REF, claudeImageType, type TranscriptEntry } from "../agents/claude/claude-transcript.ts";
-import { clearScans, remember, rememberPaneRead, pictureChecks } from "./transcript-state.ts";
-import { type TranscriptStream, authorizedFile, transcriptStream, readStreamInto, streamBytes, type PictureIndex, type PictureRead, type PictureBytes, type IndexedPicture, pieceEnd, applyHistoryBoundarySteps, SHAPE_STRING_BYTES, SHAPE_MAX_BYTES, PICTURE_TEXT_BYTES, readAuthorized, RECORDS_PER_STEP } from "./transcript-stream.ts";
-import { type ResolvedTranscript, resolveTranscript } from "./transcript-paths.ts";
+import { clearScans, rememberPaneRead, pictureChecks } from "./transcript-state.ts";
+import { type TranscriptStream, authorizedFile, transcriptStream, readStreamInto, streamBytes, type PictureIndex, type PictureRead, type PictureBytes, type IndexedPicture, pieceEnd, applyHistoryBoundarySteps, keepScan, scanToGoOn, holdsMark, unreadIndexed, uuidMark, SHAPE_STRING_BYTES, shapeMaxBytes, PICTURE_TEXT_BYTES, readAuthorized, RECORDS_PER_STEP, longTranscript, countBefore, scanTurn, seenBytesStandSteps } from "./transcript-stream.ts";
+import { type NativeTranscript, resolveTranscript } from "./transcript-paths.ts";
 
 export async function conversationImage(paneId: string, ref: string, codexHome?: string, opencodeDb?: string, grokHome?: string): Promise<{ mediaType: string; bytes: Uint8Array<ArrayBuffer> } | null> {
-  if (!CLAUDE_IMAGE_REF.test(ref) && !CODEX_IMAGE_REF.test(ref) && !CODEX_TOOL_IMAGE_REF.test(ref) && !PI_IMAGE_REF.test(ref) && !PI_PROMPT_IMAGE_REF.test(ref) && !OPENCODE_IMAGE_REF.test(ref) && !GROK_IMAGE_REF.test(ref) && !COPILOT_IMAGE_REF.test(ref) && !AGY_MEDIA_REF.test(ref)) return null;
+  if (!CLAUDE_IMAGE_REF.test(ref) && !CODEX_IMAGE_REF.test(ref) && !CODEX_TOOL_IMAGE_REF.test(ref) && !PI_IMAGE_REF.test(ref) && !PI_PROMPT_IMAGE_REF.test(ref) && !OPENCODE_IMAGE_REF.test(ref) && !GROK_IMAGE_REF.test(ref) && !AGY_MEDIA_REF.test(ref)) return null;
   const snapshot = await sessionSnapshot();
   const pane = snapshot.panes.find((candidate) => candidate.pane_id === paneId);
   if (pane === undefined || typeof pane.cwd !== "string" || pane.cwd.length === 0) return null;
-  let resolved: ResolvedTranscript;
+  let resolved: NativeTranscript;
   try { resolved = await resolveTranscript(pane, pane.cwd, codexHome, snapshot.panes, opencodeDb, undefined, grokHome); }
   catch (error) { if (error instanceof ConversationUnavailable) return null; throw error; }
   if (resolved.source === "opencode-transcript") return opencodeImage(resolved.path, resolved.session, ref);
@@ -32,7 +32,7 @@ export async function conversationImage(paneId: string, ref: string, codexHome?:
     if (CODEX_TOOL_IMAGE_REF.test(ref)) return codexToolImage(resolved.path, ref, resolved.codexHome ?? codexHome ?? defaultCodexHome());
     return codexPromptImage(resolved.path, ref, pane.cwd, resolved.codexHome ?? codexHome);
   }
-  if (resolved.source === "pi-transcript" || resolved.source === "cmd-transcript") {
+  if (resolved.source === "pi-transcript") {
     return readAuthorized(resolved.path, () => piTranscriptImage(resolved.path, ref, resolved.piSelection?.leaf));
   }
   if (resolved.source === "omo-transcript") {
@@ -40,7 +40,6 @@ export async function conversationImage(paneId: string, ref: string, codexHome?:
     return ompTranscriptImage(resolved.path, ref, null, "omo-transcript", dev === undefined || ino === undefined ? undefined : { dev, ino });
   }
   if (resolved.source === "grok-transcript") return resolved.grokDatabase ? null : grokImage(resolved.path, ref);
-  if (resolved.source === "copilot-transcript") return copilotImage(resolved.path, ref);
   if (resolved.source === "agy-transcript") return agyImage(resolved.path, ref);
   // the store is held to the identity it had where the transcript was authorized (ompAuthorizedTranscript):
   // a path above it swapped since cannot move the read elsewhere
@@ -181,7 +180,7 @@ export function* recordShapeSteps(stream: TranscriptStream, [start, end]: [numbe
       }
     }
     if (from !== -1) keep(bytes.subarray(from));
-    if (size > SHAPE_MAX_BYTES) return UNREAD;
+    if (size > shapeMaxBytes) return UNREAD;
     if (position + IMAGE_SEARCH_WINDOW < end) yield;
   }
   let entry: unknown;
@@ -250,7 +249,7 @@ function* answersDrawnCallSteps(stream: TranscriptStream, id: string, before: nu
   // a record before the result the endpoint may not judge refuses the forward search wherever it lies, the
   // last block naming the call or not: the search does not go back past such a record, it goes forward
   const index = pictureIndexOn ? stream.pictures : undefined;
-  if (index === undefined || (index.blind !== null && index.blind < before) || unreadBefore(stream, index, before)) return yield* answersDrawnCallForwardSteps(stream, id, before);
+  if (index === undefined || (index.blind !== null && index.blind < before) || unreadBefore(stream, index, before, id)) return yield* answersDrawnCallForwardSteps(stream, id, before);
   const numeric = id !== "" && String(Number(id)) === id;
   let judged = 0;
   let span = CALL_SEARCH_START;
@@ -343,23 +342,14 @@ export async function transcriptImageAsync(path: string, ref: string): Promise<T
   // the file the lease pins is the one the path names as the lookup begins, not one put there while it waited its turn
   const authorized = authorizedFile(path);
   if (authorized === null) return null;
-  try { return await imageTurn(path, () => transcriptReader.read(path, (file) => finishAsync(boundSteps([[path, authorized]], transcriptImageSteps(path, ref, true, file, began))), { follow: true })); } catch { return null; }
-}
-
-const imageTurns = new Map<string, Promise<void>>();
-function imageTurn<T>(path: string, read: () => Promise<T>): Promise<T> {
-  const turn = (imageTurns.get(path) ?? Promise.resolve()).then(read);
-  const done = turn.then(() => {}, () => {});
-  imageTurns.set(path, done);
-  void done.then(() => { if (imageTurns.get(path) === done) imageTurns.delete(path); });
-  return turn;
+  try { return await scanTurn(path, () => transcriptReader.read(path, (file) => finishAsync(boundSteps([[path, authorized]], transcriptImageSteps(path, ref, true, file, began))), { follow: true })); } catch { return null; }
 }
 
 function sameImageFile(left: ReturnType<typeof fstatSync>, right: ReturnType<typeof fstatSync>): boolean {
   return left.dev === right.dev && left.ino === right.ino && left.size === right.size && left.mtimeMs === right.mtimeMs && left.ctimeMs === right.ctimeMs;
 }
 
-function* transcriptImageSteps(path: string, ref: string, apart: boolean, file?: TranscriptFile, began?: { began: number; wall: number }): Steps<TranscriptPicture | null> {
+function* transcriptImageSteps(path: string, ref: string, apart: boolean, file?: TranscriptFile, began?: { began: number; wall: number }, startOver = true): Steps<TranscriptPicture | null> {
   const match = CLAUDE_IMAGE_REF.exec(ref);
   if (match === null) return null;
   const fd = file === undefined ? openSync(path, "r") : undefined;
@@ -381,6 +371,32 @@ function* transcriptImageSteps(path: string, ref: string, apart: boolean, file?:
     const stat = yield* pinned();
     checkBoundFile(path, stat);
     const current = function* (snapshot: Stats): Steps<boolean> { return sameImageFile(snapshot, yield* pinned()) && (yield* named(snapshot)); };
+    /** the file as it is now, when it is still the one of `snapshot` and longer */
+    const grown = function* (snapshot: Stats): Steps<Stats | null> {
+      const now = yield* pinned();
+      if (now.dev !== snapshot.dev || now.ino !== snapshot.ino || now.size <= snapshot.size) return null;
+      // it can grow once more between the two looks
+      const at = file === undefined ? statSync(path) : yield* awaited(file.pathStats());
+      return at.dev === now.dev && at.ino === now.ino && at.size >= now.size ? now : null;
+    };
+    /** the file as it is now, when it has only grown since `read` saw it as `since`, its scan gone on from that one's: what that read is for the caller to check */
+    const goOn = function* (read: TranscriptStream, since: Stats): Steps<{ next: TranscriptStream; to: Stats } | null> {
+      // taken before the look at the file: a page read can take the kept scan past that
+      const base = scanToGoOn(read);
+      const to = yield* grown(since);
+      if (base === undefined || to === null) return null;
+      const next = transcriptStream("claude-transcript", path, to, defaultCodexHome(), undefined, fd, file !== undefined);
+      next.file = file;
+      scans.push(next);
+      next.seen = { from: 0, digest: 0n };
+      next.current = () => current(to);
+      // A page read meanwhile can call the same bytes a new revision (transcriptGeneration). What this lookup read itself is
+      // checked, whatever it is called; what an earlier one kept under the old name is left for the page's own scan.
+      yield* applyHistoryBoundarySteps(path, next, "claude-transcript", true, base.id !== next.id && read.seen!.from > 0 ? undefined : base);
+      // the caller's check reads the index's bytes: the lookup need not read them first
+      next.pictures!.vouched = { key: next.version!.key, began: performance.now(), wall: Date.now(), from: next.pictures!.bytes.from };
+      return { next, to };
+    };
     if (file === undefined && !(yield* current(stat))) return null;
     const stream = transcriptStream("claude-transcript", path, stat, defaultCodexHome(), undefined, fd, file !== undefined);
     stream.file = file;
@@ -390,37 +406,61 @@ function* transcriptImageSteps(path: string, ref: string, apart: boolean, file?:
     if (apart) stream.seen = { from: 0, digest: 0n };
     yield* applyHistoryBoundarySteps(path, stream, "claude-transcript", apart);
     const picture = yield* claudePictureSteps(stream, match, apart);
-    if (!apart || (yield* current(stat))) return picture;
-    if (picture === null) return unpublish(stream);
-    // It changed under the read: only an append can keep the picture, and what was read may since be gone
-    // (a rewrite, then its undoing: ABA).
-    const now = yield* pinned();
-    if (now.dev !== stat.dev || now.ino !== stat.ino || now.size <= stat.size || !(yield* named(now))) return unpublish(stream);
-    const seen = stream.seen!;
-    let digest = 0n;
-    for (let position = seen.from; position < stat.size; position = Math.min(stat.size, position + TRANSCRIPT_WINDOW_BYTES)) {
-      digest = Bun.hash.xxHash3(yield* streamBytes({ ...stream, hidden: undefined }, position, Math.min(stat.size, position + TRANSCRIPT_WINDOW_BYTES)), digest);
-      yield;
+    // bytes the kept scan read are others now: where it saw the last /clear and what a rewind hides may be as wrong as its index
+    if (apart && startOver && stream.rewritten && stream.seen!.from > 0) {
+      const kept = clearScans.get(path);
+      if (kept === boundary || kept === stream.published?.scan) clearScans.delete(path);
+      return yield* transcriptImageSteps(path, ref, apart, file, began, false);
     }
-    if (digest !== seen.digest) return unpublish(stream);
-    const active = transcriptStream("claude-transcript", path, now, defaultCodexHome(), undefined, fd, file !== undefined);
-    active.file = file;
-    scans.push(active);
-    active.current = () => current(now);
-    yield* applyHistoryBoundarySteps(path, active, "claude-transcript", true, true);
+    if (!apart || (yield* current(stat))) return picture;
+    // It changed under the read: only an append can keep what it found, and what was read may since be gone (a rewrite,
+    // then its undoing: ABA). The scan goes on over what was appended, as that can hold a /clear, a rewind or the rest of
+    // a record still being written, and all it read is then checked once. Claude appends to a long transcript faster than
+    // it is read, so the file need not be still for this: it may only have grown.
+    const first = yield* goOn(stream, stat);
+    if (first === null) return unpublish(...scans);
+    const active = first.next;
     const again = yield* claudePictureSteps(active, match, true);
-    return again !== null && (yield* current(now)) ? again : unpublish(stream, active);
+    /** the record the index led `looked` to and what lies after it, and what this lookup's own scans read */
+    const answeredFrom = (looked: TranscriptStream): number => checkFrom(looked, looked.pictureBytes!, looked.decidedFrom === undefined ? undefined : Math.min(looked.decidedFrom, ...scans.map((scanned) => scanned.seen!.from)));
+    const from = answeredFrom(active);
+    if (!(yield* pictureBytesStandSteps(active, active.pictureBytes!, from))) return unpublish(...scans);
+    if (active.pictures!.vouched) active.pictures!.vouched.from = from;
+    // what lies before a /clear is not among the index's bytes
+    for (const scanned of scans) if (scanned.seen!.from < active.pictureBytes!.from && !(yield* seenBytesStandSteps(scanned))) return unpublish(...scans);
+    if (yield* current(first.to)) { keepScan(path, active); return again; }
+    // The times moved again: they do not tell a rewrite undone between the lookup and the check, and a /clear or a rewind
+    // may have come during it. A second look at the file as it is by now tells both.
+    const last = (yield* goOn(active, first.to))?.next;
+    if (last === undefined || !samePicture(again, yield* claudePictureSteps(last, match, true)) || !(yield* seenBytesStandSteps(last))) return unpublish(...scans);
+    // an index of another scan, a page's, was not among what was checked
+    if (last.pictures !== active.pictures && !(yield* pictureBytesStandSteps(last, last.pictureBytes!, answeredFrom(last)))) return unpublish(...scans);
+    // not kept: a record can have been rewritten in place, to a /clear too, after its bytes were checked
+    return again;
   } catch { return unpublish(...scans); }
   finally { if (fd !== undefined) closeSync(fd); }
 }
+
+const samePicture = (left: TranscriptPicture | null, right: TranscriptPicture | null): boolean => left === null || right === null ? left === right
+  : left.mediaType === right.mediaType && Buffer.from(left.bytes).equals(right.bytes);
+
+/** Where the bytes to check start for a lookup the record at `decided` decides (longTranscript). `undefined`: it searched the file. */
+const checkFrom = (stream: TranscriptStream, bytes: PictureBytes, decided: number | undefined): number =>
+  decided === undefined || stream.length < longTranscript ? bytes.from : Math.max(bytes.from, decided);
 
 let pictureIndexOn = true;
 export function pictureIndexForTests(on: boolean): void {
   pictureIndexOn = on;
 }
 
-function unreadBefore(stream: TranscriptStream, index: PictureIndex, before: number): boolean {
-  return index.unread.some(([start, end]) => start >= stream.floor && start < before && !stream.hidden?.some(([low, high]) => low <= end && start < high));
+/**
+ * Whether a record before `before` the endpoint cannot judge may be the one a lookup for `id` must judge: one that may
+ * hold `id` (unreadIds), or any such record for an id unreadIds does not take down or when `id` is not given.
+ */
+function unreadBefore(stream: TranscriptStream, index: PictureIndex, before: number, id?: string): boolean {
+  const mark = id !== undefined && unreadIndexed(id) ? uuidMark(id) : undefined;
+  return index.unread.some(([start, end], at) => start >= stream.floor && start < before && !stream.hidden?.some(([low, high]) => low <= end && start < high)
+    && (mark === undefined || index.unreadIds[at] == null || holdsMark(index.unreadIds[at]!, mark)));
 }
 
 function indexedPicture(stream: TranscriptStream, uuid: string): IndexedPicture | undefined {
@@ -428,7 +468,7 @@ function indexedPicture(stream: TranscriptStream, uuid: string): IndexedPicture 
   const record = index?.at.get(uuid);
   if (record === undefined || record.start < stream.floor || record.end >= stream.length) return undefined;
   if (stream.hidden?.some(([start, end]) => start <= record.end && record.start < end)) return undefined;
-  return unreadBefore(stream, index!, record.start) ? undefined : record;
+  return unreadBefore(stream, index!, record.start, uuid) ? undefined : record;
 }
 
 function forgetPictures(index: PictureIndex): void {
@@ -456,8 +496,8 @@ const fineTimes = (version: NonNullable<TranscriptStream["version"]>): boolean =
 export interface PictureCheck extends PictureRead { bytes: PictureBytes; stands?: boolean }
 const vouches = (read: PictureRead, version: NonNullable<TranscriptStream["version"]>): boolean => read.began >= version.began
   || (fineTimes(version) && Date.now() >= read.wall && read.wall - version.mtimeMs >= PICTURE_RACY_MS && read.wall - version.ctimeMs >= PICTURE_RACY_MS);
-const vouchedFor = (index: PictureIndex, version: TranscriptStream["version"]): boolean =>
-  version !== undefined && index.vouched?.key === version.key && vouches(index.vouched, version);
+const vouchedFor = (index: PictureIndex, version: TranscriptStream["version"], from = index.bytes.from): boolean =>
+  version !== undefined && index.vouched?.key === version.key && index.vouched.from <= from && vouches(index.vouched, version);
 const sameBytes = (left: PictureBytes, right: PictureBytes): boolean => left.from === right.from && left.hashed === right.hashed
   && left.digest === right.digest && left.through === right.through && Buffer.from(left.pending).equals(right.pending);
 
@@ -465,31 +505,40 @@ const sameBytes = (left: PictureBytes, right: PictureBytes): boolean => left.fro
  * Trusts the stream's picture index only while the bytes it was built from are still what the file
  * holds. A scan kept from before a rewrite in place that grew the file is checked only by the bytes just
  * before where it ended, so a line before the record it indexed may since have become another record of
- * that uuid, or one the endpoint cannot judge: the search would decide otherwise.
+ * that uuid, or one the endpoint cannot judge: the search would decide otherwise. For the picture whose record starts at
+ * `decided` a long transcript's are read from there on (checkFrom): its record and what may hide it.
  */
-function* vouchedPictureSteps(stream: TranscriptStream, apart: boolean): Steps<void> {
+function* vouchedPictureSteps(stream: TranscriptStream, apart: boolean, decided: number | undefined): Steps<void> {
   const index = pictureIndexOn ? stream.pictures : undefined;
   const version = stream.version;
   if (index === undefined || (index.blind !== null && index.blind <= index.bytes.from)) return;
   if (version === undefined) return forgetPictures(index);
-  if (vouchedFor(index, version)) return;
+  // not the index's own: a page read may have taken it past the end of this stream, or do so during the check
+  const bytes = stream.pictureBytes ?? index.bytes;
+  const from = checkFrom(stream, bytes, decided);
+  if (vouchedFor(index, version, from)) return;
   let check = pictureChecks.get(version.key);
-  if (check === undefined || !sameBytes(check.bytes, index.bytes) || check.began < version.began || (check.stands === undefined && !apart)) {
-    check = { bytes: { ...index.bytes }, began: performance.now(), wall: Date.now() };
+  if (check === undefined || !sameBytes(check.bytes, bytes) || check.from > from || check.began < version.began || (check.stands === undefined && !apart)) {
+    check = { bytes: { ...bytes }, began: performance.now(), wall: Date.now(), from };
     if (apart) remember(pictureChecks, version.key, check, 32);
-    try { check.stands = yield* pictureBytesStandSteps(stream, index.bytes); }
+    try { check.stands = yield* pictureBytesStandSteps(stream, check.bytes, from); }
     finally { check.stands ??= false; }
   }
   while (check.stands === undefined) yield;
-  if (check.stands) index.vouched = { key: version.key, began: check.began, wall: check.wall };
-  else forgetPictures(index);
+  if (check.stands) index.vouched = { key: version.key, began: check.began, wall: check.wall, from: check.from };
+  else {
+    forgetPictures(index);
+    stream.rewritten = true;
+  }
 }
 
-function* pictureBytesStandSteps(stream: TranscriptStream, bytes: PictureBytes): Steps<boolean> {
+/** Whether the file still holds `bytes` from `from` on: read from the last mark before it. */
+function* pictureBytesStandSteps(stream: TranscriptStream, bytes: PictureBytes, from: number): Steps<boolean> {
   if (bytes.through > stream.length) return false;
   const raw = { ...stream, hidden: undefined };
-  let digest = 0n;
-  for (let at = bytes.from; at < bytes.hashed;) {
+  const mark = bytes.marks[countBefore(bytes.marks, ([at]) => at, from + 1) - 1];
+  let digest = mark?.[1] ?? 0n;
+  for (let at = mark?.[0] ?? bytes.from; at < bytes.hashed;) {
     const end = Math.min(bytes.hashed, (Math.floor(at / IMAGE_SEARCH_WINDOW) + 1) * IMAGE_SEARCH_WINDOW);
     const read = yield* streamBytes(raw, at, end);
     if (read.length !== end - at) return false;
@@ -504,12 +553,15 @@ function* claudePictureSteps(stream: TranscriptStream, match: RegExpExecArray, a
   yield;
   const uuid = match[1]!;
   const index = pictureIndexOn ? stream.pictures : undefined;
-  if (index !== undefined && indexedPicture(stream, uuid) === undefined && !vouchedFor(index, stream.version)) stream = { ...stream, pictures: undefined };
-  else yield* vouchedPictureSteps(stream, apart);
+  const known = indexedPicture(stream, uuid);
+  if (index !== undefined && known === undefined && !vouchedFor(index, stream.version)) stream = { ...stream, pictures: undefined };
+  else yield* vouchedPictureSteps(stream, apart, known?.start);
   const indexed = indexedPicture(stream, uuid);
   if (indexed !== undefined) {
+    stream.decidedFrom = indexed.start;
     const found = yield* pictureInRecordSteps(stream, match, [indexed.start, indexed.end]);
     if (found !== NOT_IT) return found;
+    stream.decidedFrom = undefined;
     forgetPictures(stream.pictures!);
     yield;
   }
@@ -602,10 +654,11 @@ export function piTranscriptImage(path: string, ref: string, leaf?: string): { m
  * (omoFile), which every open is then held to instead of the file the path names as the lookup begins.
  */
 export async function ompTranscriptImage(path: string, ref: string, anchor?: string | null, source: "omp-transcript" | "omo-transcript" = "omp-transcript", exact?: FileIdentity): Promise<{ mediaType: string; bytes: Uint8Array<ArrayBuffer> } | null> {
-  // every open of the transcript, after each await too, is held to the file the path names as the lookup begins
+  // every open of the transcript, after each await too, is held to the file the path names as the lookup begins,
+  // not one put there while it waited its turn
   const authorized = authorizedFile(path);
   if (authorized === null) return null;
-  try { return await finishAsync(boundSteps([[path, exact ?? authorized]], ompTranscriptImageSteps(path, ref, anchor, source))); } catch { return null; }
+  try { return await scanTurn(path, () => finishAsync(boundSteps([[path, exact ?? authorized]], ompTranscriptImageSteps(path, ref, anchor, source)))); } catch { return null; }
 }
 
 /**

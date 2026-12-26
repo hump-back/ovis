@@ -1,7 +1,7 @@
 /**
  * Two PCs that go by one name (two cloud VMs both called "cursor") are told apart by a short tail of their relay ID,
  * drawn after the name: "cursor · 0105". Nothing is renamed or hidden. The tail is the ID's first four characters,
- * longer only where four do not tell two apart; a PC with no ID to show (an SSH PC whose Ovis never said one) has none.
+ * longer only where four do not tell two apart; a PC with no ID to show (one whose Ovis never said one) has none.
  */
 
 const SHORTEST = 4;

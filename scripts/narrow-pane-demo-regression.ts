@@ -3,7 +3,7 @@ import type { Page } from "playwright-core";
 import panes from "../apps/web/site/demo/fixtures/panes.json";
 import { withDemoBrowser } from "./demo-browser.ts";
 
-const BASE_PX = 13;
+const BASE_PX = 14;
 const MIN_PX = 10;
 const COLS = 80;
 const APP_COMMANDS = ["keyboard", "direct", "paste"];
@@ -52,6 +52,17 @@ async function focusStops(page: Page, key: "Tab" | "Shift+Tab", count: number): 
   return stops;
 }
 
+interface Window { name: string; width: number; height: number; touch: boolean; framed: boolean }
+const WINDOWS: Window[] = [
+  { name: "desktop", width: 1280, height: 800, touch: false, framed: true },
+  { name: "short-desktop", width: 1280, height: 480, touch: false, framed: true },
+  { name: "short-narrower-desktop", width: 900, height: 480, touch: false, framed: true },
+  { name: "tablet-keyboard-up", width: 1280, height: 440, touch: true, framed: true },
+  { name: "phone-on-its-side", width: 844, height: 390, touch: true, framed: false },
+  { name: "largest-phone-on-its-side", width: 956, height: 440, touch: true, framed: false },
+  { name: "phone", width: 390, height: 844, touch: true, framed: false },
+];
+
 const activeKey = (page: Page): Promise<string | null> => page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset["key"] ?? null);
 
 const lineOpen = (open: boolean): boolean => (document.querySelector(".pane-frame.is-current .terminal-input-text") !== null) === open
@@ -79,11 +90,11 @@ const record = `<script>(() => {
   window.WebSocket = Recorded;
 })();</script>`;
 
-await withDemoBrowser({ tempPrefix: "herdr-narrow-pane-demo-", afterTransport: `\n    ${record}` }, async ({ newContext, baseUrl }) => {
-  const context = await newContext({ viewport: { width: 1700, height: 900 } });
+await withDemoBrowser({ tempPrefix: "herdr-narrow-pane-demo-", afterTransport: `\n    ${record}` }, async ({ newContext, baseUrl, evidence }) => {
+  const context = await newContext({ viewport: { width: 1840, height: 900 } });
   await context.addInitScript(() => {
     // These viewport thresholds require fixed font metrics: the default terminal stack uses
-    // installed fonts, and Noto Sans Mono CJK KR already fits 84 columns at 1450px and 13px.
+    // installed fonts, and Noto Sans Mono CJK KR is narrower than JetBrains Mono Web at 14px.
     if (!localStorage.getItem("ovis:settings")) localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", terminalFontFamily: "JetBrains Mono Web" }));
   });
   const page = await context.newPage();
@@ -110,7 +121,7 @@ await withDemoBrowser({ tempPrefix: "herdr-narrow-pane-demo-", afterTransport: `
   await layout(page, "/api/pane/zoom", { pane_id: panes.shell, mode: "off" });
   await settled(page, { panes: 2, font: "base", cols: "narrow" }, "the pane unzoomed keeps the user's font size");
 
-  await page.setViewportSize({ width: 1700, height: 900 });
+  await page.setViewportSize({ width: 1840, height: 900 });
   await settled(page, { panes: 2, font: "base", cols: "fits" }, "the split widened");
 
   const size = await saved();
@@ -159,4 +170,30 @@ await withDemoBrowser({ tempPrefix: "herdr-narrow-pane-demo-", afterTransport: `
     assert.deepEqual(errors, []);
     console.log(`key bar: Tab stops ${APP_COMMANDS.join(", ")} in both modes; the input line's Tab leaves it after ${first} of its own; Enter and Space on Input line switch the mode`);
   } finally { await phone.close(); }
+
+  const wrong: string[] = [];
+  await Promise.all(WINDOWS.map(async ({ name, width, height, touch, framed }) => {
+    const shown = await newContext({ viewport: { width, height }, isMobile: touch, hasTouch: touch });
+    try {
+      await shown.addInitScript(() => localStorage.setItem("ovis:settings", JSON.stringify({ language: "en" })));
+      const shownPage = await shown.newPage();
+      await shownPage.goto(`${baseUrl}?pane=${encodeURIComponent(panes.shell)}&view=terminal`);
+      await shownPage.locator(".conn-live").waitFor({ state: "attached" });
+      if (width > 768) {
+        await layout(shownPage, "/api/pane/split", { pane_id: panes.shell, direction: "right", focus: true });
+        await shownPage.locator(".pane-frame:not(.is-hidden)").nth(1).waitFor();
+      }
+      await shownPage.locator(".pane-canvas:not([data-pane-motion])").waitFor();
+      const frame = await shownPage.locator(".pane-frame.is-current").evaluate((element) => {
+        const style = getComputedStyle(element);
+        const canvas = element.closest(".pane-canvas")!.getBoundingClientRect();
+        return { gap: element.getBoundingClientRect().left - canvas.left, corner: parseFloat(style.borderBottomRightRadius), border: parseFloat(style.borderRightWidth) };
+      });
+      if (evidence) await shownPage.screenshot({ path: `${evidence}/${name}.png` });
+      const drawn = Object.values(frame);
+      if (!drawn.every((px) => (framed ? px > 0.1 : px < 0.1))) wrong.push(`${name} (${width}x${height}) wants ${framed ? "a gap, corners and a border" : "none of them"}: ${JSON.stringify(frame)}`);
+    } finally { await shown.close(); }
+  }));
+  assert.deepEqual(wrong, [], "pane frames by window");
+  console.log(`pane frames: ${WINDOWS.map(({ name, framed }) => `${name} ${framed ? "framed" : "edge to edge"}`).join(", ")}`);
 });

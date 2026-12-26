@@ -3,7 +3,7 @@ import { ATTACH_HELD_MESSAGE } from "./terminal-process.ts";
 import { paneAgentOf } from "../panes/pane-agent.ts";
 import type { TerminalSighting } from "./terminals.ts";
 import type { ClientMessage } from "../../../packages/protocol/protocol.ts";
-import { isMouseReport, isTerminalReply, typingGuards } from "../terminal/input-guard.ts";
+import { isMouseReport, isTerminalReply, type SightingFacts, typingGuards } from "../terminal/input-guard.ts";
 import { HerdrError, paneRead } from "../herdr/client.ts";
 import { typingLeases } from "../terminal/typing-lease.ts";
 import { ovisWriter, typingOf, type Writer, admitted, inputController } from "../terminal/input-ledger.ts";
@@ -44,11 +44,14 @@ export function createInputLane({ TYPED_SETTLE_MS, KEY_SETTLE_MS, clients, sight
   const paneQueues = new Map<string, Promise<unknown>>();
   const lastTyped = new Map<string, number>();
   const typedInto = new Map<string, number>();
+  let typedListener: ((paneId: string) => void) | undefined;
+  /** A person's key, text or press is on its way into the pane. */
   const personTyped = (paneId: string): void => {
     const count = (typedInto.get(paneId) ?? 0) + 1;
     typedInto.delete(paneId);
     typedInto.set(paneId, count);
     if (typedInto.size > 256) typedInto.delete(typedInto.keys().next().value!);
+    typedListener?.(paneId);
   };
   /** panes whose last pty keystroke ended in an ESC, which herdr holds ~150ms: a key waits TYPED_SETTLE_MS there */
   const typedEscape = new Set<string>();
@@ -122,6 +125,24 @@ export function createInputLane({ TYPED_SETTLE_MS, KEY_SETTLE_MS, clients, sight
     const typed = Date.now() - (lastTyped.get(paneId) ?? 0);
     // fixed wait: a pty keystroke on its way through the sidecar and the attach says nothing when it lands
     if (typed < settle) await Bun.sleep(settle - typed);
+  }
+
+  /** Whether the attach a chord was pressed in takes no key now, by its `facts`: the connection is told, and `answer` why. */
+  function keysRefused(client: Client, paneId: string, facts: SightingFacts, answer: Receipt): boolean {
+    const refuse = (code: string, message: string) => {
+      if (clients.has(client)) send(client, { type: "error", code, message, pane_id: paneId });
+      answer(false, code);
+      return true;
+    };
+    // the attach this chord was pressed in is gone (left, replaced, or left and joined again).
+    // `input_failed`, as queued typing answers: `input_not_ready` makes the client drop the
+    // pane's readiness, and the attach it holds by now has already been told it is ready
+    if (facts.origin && (!facts.sameAttachment || !facts.samePty || !facts.sameClaim || !facts.member)) {
+      return refuse("input_failed", "Terminal input could not be confirmed. Check the terminal before typing again.");
+    }
+    if (facts.origin && !facts.ready) return refuse("input_not_ready", "Terminal input is not ready. Nothing was sent.");
+    if (facts.currentHeld) return refuse("attach_held", ATTACH_HELD_MESSAGE);
+    return false;
   }
 
   const inputFrames = {
@@ -306,6 +327,17 @@ export function createInputLane({ TYPED_SETTLE_MS, KEY_SETTLE_MS, clients, sight
         receipt(false, "input_not_ready");
         return;
       }
+      // no key to press: it must not wait in a batch, whose bound counts keys and not the frames that wait to be answered.
+      // What would refuse a key at its turn refuses it here
+      if (message.keys.length === 0) {
+        if (keysRefused(client, message.pane_id, seen, receipt)) return;
+        try { authorizeSocket(client); } catch (error) {
+          receipt(false, error instanceof HerdrError ? error.code : "input_failed");
+          throw error;
+        }
+        receipt(true);
+        return;
+      }
       const waiting = waitingKeys.get(message.pane_id);
       if (waiting && !waiting.sent && waiting.client === client && waiting.origin === sighting.origin && waiting.pty === sighting.pty && waiting.claim === sighting.claim
         && waiting.roles === roles
@@ -336,24 +368,7 @@ export function createInputLane({ TYPED_SETTLE_MS, KEY_SETTLE_MS, clients, sight
         // waits for that typing as a composer message does, or it overtakes it (a lone ESC is
         // held there ~150ms). The checks below run after the wait. Keys typed into the attach need none.
         if (seen.origin && !seen.mirror && typedKeys() === null) await settleAfterTyping(message.pane_id);
-        // the attach this chord was pressed in is gone (left, replaced, or left and joined again).
-        // `input_failed`, as queued typing answers: `input_not_ready` makes the client drop the
-        // pane's readiness, and the attach it holds by now has already been told it is ready
-        const facts = sighting.facts();
-        if (facts.origin && (!facts.sameAttachment || !facts.samePty || !facts.sameClaim || !facts.member)) {
-          failed();
-          return;
-        }
-        if (facts.origin && !facts.ready) {
-          if (clients.has(client)) send(client, { type: "error", code: "input_not_ready", message: "Terminal input is not ready. Nothing was sent.", pane_id: message.pane_id });
-          settle(false, "input_not_ready");
-          return;
-        }
-        if (facts.currentHeld) {
-          send(client, { type: "error", code: "attach_held", message: ATTACH_HELD_MESSAGE, pane_id: message.pane_id });
-          settle(false, "attach_held");
-          return;
-        }
+        if (keysRefused(client, message.pane_id, sighting.facts(), settle)) return;
         // a key pressed by a connection that has gone since is not pressed
         if (!clients.has(client)) return;
         authorizeSocket(client);
@@ -535,5 +550,6 @@ export function createInputLane({ TYPED_SETTLE_MS, KEY_SETTLE_MS, clients, sight
     },
   };
 
-  return { serialize, laneBusy: (paneId: string) => paneQueues.has(paneId), settleAfterTyping, lastTyped, typedInto: (paneId: string): number => typedInto.get(paneId) ?? 0, personTyped, inputFrames };
+  return { serialize, laneBusy: (paneId: string) => paneQueues.has(paneId), settleAfterTyping, lastTyped, typedInto: (paneId: string): number => typedInto.get(paneId) ?? 0, personTyped,
+    onTyped: (listener: (paneId: string) => void): void => { typedListener = listener; }, inputFrames };
 }

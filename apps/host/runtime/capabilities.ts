@@ -1,4 +1,8 @@
+import type { AgentStatus } from "../../../packages/protocol/protocol.ts";
+import { isAgentAtRest, knownStatus } from "../../../packages/protocol/agent-status.ts";
 import type { HerdrCoreLayout, HerdrIdentity } from "../../../packages/protocol/machines.ts";
+import { HC_UPDATE_REQUIRED, supportedHcVersion } from "../../../packages/protocol/hc-version.ts";
+import { MIN_HERDR_VERSION, supportedHerdrVersion } from "../herdr/version.ts";
 
 export interface RuntimeCapabilities {
   /**
@@ -57,6 +61,43 @@ export const HERDR_CORE: RuntimeCapabilities = {
   runtime: "herdr-core", attach: "hc", agents: "reported", foreground: "leader", seen: "label", pins: true, machines: true, spawner: "core", launcher: true, focus: false,
 };
 
+/**
+ * The agents whose screen is read on Herdr as well, which finds most questions itself, and whether that is so at rest:
+ * where they just came to it (`new`), as Herdr goes by the screen and takes Claude Code's "Auto mode can't check actions in
+ * this session" for rest, or at each rest until it was looked at (`each`, `asksAtRest`).
+ */
+const READ_ON_HERDR: Readonly<Record<string, { readonly atRest?: "new" | "each" }>> = { claude: { atRest: "new" }, codex: {}, pi: { atRest: "each" } };
+
+/** Ask the same set of screen readers on detection and on answer. No input authority is inferred. */
+export function checksPromptCards(runtime: RuntimeCapabilities, agent: string | null | undefined): boolean {
+  return !!agent && (runtime.agents === "reported" || Object.hasOwn(READ_ON_HERDR, agent));
+}
+
+/**
+ * Whether the runtime calls this agent at rest whenever it asks its person something. Classic herdr knows a working Pi by
+ * the line Pi draws while it works, and a question stands in that line's place: `done`, half a second after it opened.
+ */
+export function asksAtRest(runtime: RuntimeCapabilities, agent: string | null | undefined): boolean {
+  return !!agent && runtime.agents === "detected" && READ_ON_HERDR[agent]?.atRest === "each";
+}
+
+/**
+ * Whether a pane's screen is read for a card nothing else reports. Classic herdr already detects most prompts. Supplement
+ * just Claude, Codex and Pi using detection text from the running program, independent of a viewer's scroll position.
+ *
+ * `rested`: the agent is at rest in a way that may be a question all the same (READ_ON_HERDR), and still to be looked at.
+ */
+export function readsPromptCards(runtime: RuntimeCapabilities, pane: { readonly agent?: string | null; readonly agent_status: AgentStatus }, rested = false): boolean {
+  const status = knownStatus(pane.agent_status);
+  return checksPromptCards(runtime, pane.agent) && (status === "working" || status === "unknown"
+    || (rested && runtime.agents === "detected" && READ_ON_HERDR[pane.agent ?? ""]?.atRest !== undefined && isAgentAtRest(status)));
+}
+
+/** A core can be older than the operations Ovis knows. Require its actual method list. */
+export function supportsJobs(runtime: RuntimeCapabilities, methods: readonly string[]): boolean {
+  return runtime.spawner === "core" && ["terminal.run", "terminal.get", "terminal.read", "terminal.kill"].every(key => methods.includes(key));
+}
+
 let served: RuntimeCapabilities | null = null;
 
 export function capabilities(): RuntimeCapabilities {
@@ -78,4 +119,13 @@ export function runtimeIdentity(said: Record<string, unknown> | undefined): Pick
   const offered = said["layout"];
   const yes = (call: keyof HerdrCoreLayout): boolean => typeof offered === "object" && offered !== null && (offered as Record<string, unknown>)[call] === true;
   return { runtime: "herdr-core", layout: { rename: yes("rename"), split: yes("split"), move: yes("move"), arrange: yes("arrange"), worktrees: yes("worktrees") }, ...(said["restore_screen"] === true ? { restore_screen: true } : {}) };
+}
+
+/** herdr-core speaks the bridge's protocol but has its own version numbers. */
+export function runtimeIncompatibility(identity: HerdrIdentity | undefined, purpose: "connect" | "discover" = "connect"): string | null {
+  if (!identity || !Number.isInteger(identity.protocol) || identity.protocol < 22) return "herdr protocol 22 or newer is required. Update herdr explicitly.";
+  // Discovery only identifies the runtime. An older herdr still proves that a candidate is not the requested core.
+  if (purpose === "discover") return null;
+  if (identity.runtime === "herdr-core") return supportedHcVersion(identity.version) ? null : HC_UPDATE_REQUIRED;
+  return supportedHerdrVersion(identity.version) ? null : `The running herdr must be ${MIN_HERDR_VERSION} or newer. Update herdr and restart it before connecting.`;
 }

@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { act, createElement } from "react";
 import { openPage, type Page } from "./page.fixture.ts";
 import type { SplitState } from "./split.ts";
+import { usageCounters } from "./usageCounters.ts";
 import { selectionHere, useSplitLayout } from "./useSplitView.ts";
 
 describe("useSplitLayout", () => {
@@ -26,11 +27,11 @@ describe("useSplitLayout", () => {
   afterEach(async () => { await page.close(); });
 
   const nothing = (): void => {};
-  function Probe({ wideScreen }: { wideScreen: boolean }) {
+  function Probe({ wideScreen, alone }: { wideScreen: boolean; alone?: string }) {
     layout = useSplitLayout({
-      machines: [], split, wideScreen, selectedPaneId: "w1:p1", selectedPane: null, selectedMachineId: "local", splitShownRef,
+      machines: [], split: alone === undefined ? split : null, wideScreen, selectedPaneId: "w1:p1", selectedPane: null, selectedMachineId: alone ?? "local", splitShownRef,
       health: null, machineRosterLoaded: false, endSplit: nothing, otherRecheck: { current: false }, otherRosterTick: 0,
-      setSplit: (next) => { written.push(next); }, soloSlot: "a", setConnected: nothing, setConnectedBefore: nothing,
+      setSplit: (next) => { written.push(next); }, placeSplit: ({ split: next }) => { written.push(next); }, soloSlot: "a", setConnected: nothing, setConnectedBefore: nothing,
       setSelectedMachineId: nothing, setSelectedPaneId: nothing, setAutoSelected: nothing, setOutputStopped: nothing, setHeaderNote: (note) => { notes.push(typeof note === "function" ? note("pane-closed") : note); },
       splitRef: { current: split }, selectPane: nothing, paneAreaRef: { current: null }, gridDrop: null, gridDropRef: { current: null },
       clearDropPreview: nothing, tabDrag: null, showGridDrop: nothing, hideDropTarget: nothing, setPaneDragging: nothing,
@@ -39,7 +40,7 @@ describe("useSplitLayout", () => {
     });
     return null;
   }
-  const draw = async (props: { wideScreen: boolean }): Promise<void> => {
+  const draw = async (props: { wideScreen: boolean; alone?: string }): Promise<void> => {
     await page.render(createElement(Probe, props));
   };
 
@@ -64,6 +65,17 @@ describe("useSplitLayout", () => {
     await draw({ wideScreen: true });
     await act(async () => { layout.activateSlot("b"); });
     expect(notes).toEqual([null]);
+  });
+
+  it("counts a pane that somebody puts beside another, in either order, where one of them is this PC's", async () => {
+    const count = spyOn(usageCounters, "count").mockImplementation(() => {});
+    try {
+      for (const [shown, dragged] of [["desk", "local"], ["local", "desk"], ["desk", "nas"]] as const) {
+        await draw({ wideScreen: true, alone: shown });
+        await act(async () => { layout.dockSide({ machineId: dragged, paneId: "w9:p1" }, "right"); });
+      }
+      expect(count.mock.calls.map(([name]) => name)).toEqual(["beside_open", "beside_open"]);
+    } finally { count.mockRestore(); }
   });
 });
 

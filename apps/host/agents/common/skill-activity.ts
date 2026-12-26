@@ -62,7 +62,7 @@ export function skillInvocationPrompt(text: string): { skills: SkillActivity[]; 
   return skill ? { skills: [skill], request: legacy![3]?.trim() ?? "" } : null;
 }
 
-/** omp and gjc keep the user's invocation in details, separate from the expanded body. */
+/** omp keeps the user's invocation in details, separate from the expanded body. */
 export function skillPromptMessage(value: unknown): { skills: SkillActivity[]; request: string } | null {
   const entry = record(value);
   if (entry.type !== "custom_message" || entry.customType !== "skill-prompt" || entry.display === false) return null;

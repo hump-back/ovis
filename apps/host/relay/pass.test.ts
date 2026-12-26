@@ -1,18 +1,17 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tempFolders } from "../../../packages/protocol/fs-test-helpers.ts";
 import { signRelayPass } from "../../../packages/protocol/relay-pass.ts";
 import { loadRelayIdentity } from "./identity.ts";
 import { RelayPassKeeper, retryAfterMs } from "./pass.ts";
-import { bounded, deferred, TestClock } from "./test-helpers.ts";
+import { bounded, deferred, TestClock } from "../../../packages/protocol/time.test-helpers.ts";
 
-const dirs: string[] = [];
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+const newDir = tempFolders("ovis-relay-pass-keeper-");
+afterEach(newDir.removeAll);
 
 async function keeper(answer: () => Response | Promise<Response>) {
-  const stateDir = mkdtempSync(join(tmpdir(), "ovis-relay-pass-keeper-"));
-  dirs.push(stateDir);
+  const stateDir = newDir();
   const identity = loadRelayIdentity(stateDir);
   const clock = new TestClock();
   const passes: string[] = [];
@@ -177,8 +176,7 @@ test("the account proof is never sent on to the origin a redirect names", async 
     ? Response.json({ challenge_id: "0".repeat(32), frame: JSON.stringify({ type: "server_challenge", public_key: "9".repeat(64), nonce: "1".repeat(64) }) })
     : new Response(null, { status: 307, headers: { location: `http://127.0.0.1:${other.port}/steal` } }) });
   try {
-    const stateDir = mkdtempSync(join(tmpdir(), "ovis-relay-pass-keeper-"));
-    dirs.push(stateDir);
+    const stateDir = newDir();
     const identity = loadRelayIdentity(stateDir);
     const made = new RelayPassKeeper({ stateDir, identity: () => identity, account: () => "acct_1", service: `http://127.0.0.1:${service.port}`, clock: new TestClock(), onPass: () => {} });
     made.start();
@@ -202,8 +200,7 @@ test("an early refresh waits out the service's Retry-After", async () => {
 });
 
 test("a refusal held back by the keeper's own limit never delays the ask a newly named account makes", async () => {
-  const stateDir = mkdtempSync(join(tmpdir(), "ovis-relay-pass-keeper-"));
-  dirs.push(stateDir);
+  const stateDir = newDir();
   const identity = loadRelayIdentity(stateDir);
   const clock = new TestClock();
   let account: string | null = null;
@@ -276,8 +273,7 @@ test("a pass for another PC is not kept", async () => {
 });
 
 test("a pass asked for under the account the PC left never replaces the one its move took", async () => {
-  const stateDir = mkdtempSync(join(tmpdir(), "ovis-relay-pass-keeper-"));
-  dirs.push(stateDir);
+  const stateDir = newDir();
   const identity = loadRelayIdentity(stateDir);
   const clock = new TestClock();
   const keys = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]) as CryptoKeyPair;
@@ -306,4 +302,30 @@ test("a pass asked for under the account the PC left never replaces the one its 
   expect(made.current()).toBe(moved);
   expect(passes).toEqual([moved]);
   made.stop();
+});
+
+test("a pass kept under another account is asked for anew as the PC starts; one of its own, or of an older Ovis, is not", async () => {
+  let asked = 0;
+  const answer = async () => { asked++; return Response.json({ pass: await k.signed(), expires_in: 172_800, refresh_in: 43_200 }); };
+  const k = await keeper(answer);
+  k.made.start();
+  await k.made.refresh();
+  k.made.stop();
+  const path = join(k.stateDir, "relay", "pass.json");
+  const { account: under, ...older } = JSON.parse(readFileSync(path, "utf8")) as { account?: string };
+  expect(under).toBe("acct_1");
+  /** When a keeper that starts in `account` with this file asks, in ms from now, and whether it has a pass until then. */
+  const starts = (account: string | null, saved: object) => {
+    writeFileSync(path, JSON.stringify(saved));
+    const clock = new TestClock();
+    const made = new RelayPassKeeper({ stateDir: k.stateDir, identity: () => k.identity, account: () => account, service: "https://account.test", fetch: () => new Promise(() => {}), clock, onPass: () => {} });
+    made.start();
+    const at = [...clock.tasks.values()].map((task) => task.at), state = made.state;
+    made.stop();
+    return { at, state };
+  };
+  const kept = { ...older, account: under };
+  expect(starts("acct_2", kept)).toEqual({ at: [0], state: "ok" });
+  for (const [account, saved] of [["acct_1", kept], [null, kept], ["acct_2", older]] as const) expect(starts(account, saved)).toEqual({ at: [43_200_000], state: "ok" });
+  expect(asked).toBe(1);
 });

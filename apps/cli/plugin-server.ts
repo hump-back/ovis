@@ -3,9 +3,10 @@
  * a command says when it does not run.
  */
 import { stateDirRefusal } from "../host/services/machines/machine-profile.ts";
+import { connectionBarred, NO_NETWORK, NO_NETWORK_HINT } from "../../packages/sdk/no-network.ts";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { APP_STATE_DIR, CONFIG_FILES, desktopPort, fileVars, GIVEN_STATE_DIR, machineProfile, origin } from "./plugin-context.ts";
+import { APP_STATE_DIR, CONFIG_FILES, fileVars, GIVEN_STATE_DIR, machineProfile, origin } from "./plugin-context.ts";
 
 const RECORD_MAX_BYTES = 4096;
 
@@ -82,7 +83,15 @@ function sameDir(one: string, other: string): boolean {
   }
 }
 
+/** Whether the last question to the server failed because this shell may not open connections: whether it runs is then not known. */
+let barred = false;
+export const noNetwork = (): boolean => barred;
+
 export function notRunning(): number {
+  if (barred) {
+    process.stderr.write(`Ovis was not asked at ${origin}: ${NO_NETWORK}\n${NO_NETWORK_HINT}\n`);
+    return 1;
+  }
   process.stderr.write(`Ovis is not running at ${origin}; start it first\n${stateDirWayOut()}`);
   return 1;
 }
@@ -109,9 +118,7 @@ export function ownerFetch(door: string, input: string | URL | Request, init?: R
 
 export function serverFetch(path: string, init: RequestInit = {}, door = serverDoor()): Promise<Response> {
   if (door !== null) return ownerFetch(door, `http://localhost${path}`, init);
-  // A desktop command has a verified loopback target; neither a proxy nor a redirect can answer for it.
-  const options = desktopPort === null ? init : { ...init, proxy: false, redirect: "error" as const };
-  return fetch(`${origin}${path}`, options);
+  return fetch(`${origin}${path}`, init);
 }
 
 export interface AppHealth {
@@ -130,6 +137,7 @@ export interface AppHealth {
  */
 export async function appHealth(): Promise<AppHealth | null> {
   const door = serverDoor();
+  barred = false;
   if (machineProfile && door === null) return null;
   try {
     const response = await serverFetch("/api/health", { signal: AbortSignal.timeout(1500) }, door);
@@ -153,7 +161,8 @@ export async function appHealth(): Promise<AppHealth | null> {
       relay: typeof body.relay?.phase === "string" ? body.relay.phase : null,
       herdrRuntime,
     };
-  } catch {
+  } catch (error) {
+    barred = connectionBarred(error);
     return null;
   }
 }
@@ -167,15 +176,24 @@ export async function health(): Promise<boolean> {
  * app's own. `init` adds to the request, as `ovis sdk` asks with no proxy and no redirect before a token goes to a host it found.
  */
 export async function bridgeHealth(at = origin, init: RequestInit = {}): Promise<{ readonly runtime: string | null } | null> {
+  const answer = await bridgeAnswer(at, init);
+  return typeof answer === "string" ? null : answer;
+}
+
+/**
+ * As bridgeHealth, with `stranger` for another program that answers at the address, and `barred` where this shell may not
+ * open the connection. null: nothing answers, or a server error says so.
+ */
+export async function bridgeAnswer(at: string, init: RequestInit = {}): Promise<{ readonly runtime: string | null } | "stranger" | "barred" | null> {
   try {
     const response = await fetch(`${at}/api/health?scope=bridge`, { ...init, signal: AbortSignal.timeout(1500) });
-    if (!response.ok) return null;
+    if (!response.ok) return response.status >= 500 ? null : "stranger";
     // another program's JSON can say ok too: only the app's own answer (apps/host/index.ts) counts
-    const body = (await response.json()) as { ok?: unknown; auth?: unknown; bridge_protocol?: unknown; runtime?: unknown };
-    if (body.ok !== true || !Number.isInteger(body.bridge_protocol) || !appAuth(body.auth)) return null;
+    const body = (await response.json()) as { ok?: unknown; auth?: unknown; bridge_protocol?: unknown; runtime?: unknown } | null;
+    if (body?.ok !== true || !Number.isInteger(body.bridge_protocol) || !appAuth(body.auth)) return "stranger";
     return { runtime: typeof body.runtime === "string" ? body.runtime : null };
-  } catch {
-    return null;
+  } catch (error) {
+    return error instanceof SyntaxError ? "stranger" : connectionBarred(error) ? "barred" : null;
   }
 }
 

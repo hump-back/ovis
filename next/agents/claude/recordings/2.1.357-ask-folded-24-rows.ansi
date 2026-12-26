@@ -1,0 +1,24 @@
+
+
+[38;5;231m● [39mOne question.
+
+─────────────────────────────────────────────
+  [1mAsk [0m[38;5;248m· [39mFeatures
+
+  [2m│ [0mWhich of these should the new
+  [2m│ [0mstorefront have on the day it opens?
+  [38;5;153m❯ [38;5;248m1. [39m[ ] [38;5;153mGuest checkout[39m
+           [38;5;248mPeople buy without an account,[39m
+           [38;5;248mwhich brings more orders and[39m
+           [38;5;248mfewer addresses to write to[39m
+           [38;5;248mlater on.[39m
+[38;5;248m    2. [39m[ ] Saved baskets
+           [38;5;248mWhat somebody left in the basket[39m
+           [38;5;248mis there again on the next day,[39m
+           [38;5;248mon whichever device they come[39m
+           [38;5;248mback with.[39m
+[38;5;248m    ↓ 3 more[39m
+
+       [1mSubmit[0m
+
+[1m  [0m[38;5;248mspace to toggle · esc to cancel[39m

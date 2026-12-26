@@ -1,0 +1,22 @@
+{
+ "question": {
+  "text": "The cart keeps its rows in a file today, and that file is read whole each time somebody looks at a page. Which of these should take its place in the next version?",
+  "about": null,
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Leave it",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "A table",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

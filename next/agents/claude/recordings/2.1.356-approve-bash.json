@@ -1,0 +1,33 @@
+{
+ "question": {
+  "text": "Do you want to proceed?",
+  "about": "Bash command\nRun the test suite\n\ntouch probe-662484 && npm test --silent",
+  "command": "touch probe-662484 && npm test --silent",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Yes, and don't ask again for touch probe-662484 * and npm test * commands in /home/user/work/storefront",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "Yes, and switch to auto mode · auto mode handles these prompts for you",
+    "detail": null
+   },
+   {
+    "id": "4",
+    "label": "No",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

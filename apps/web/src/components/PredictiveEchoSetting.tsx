@@ -1,9 +1,9 @@
-/** Settings > Terminal > Predictive echo, an experiment Off unless chosen (lib/terminalInput/predict.ts), with why the pane in use draws none now. */
+/** Settings > Terminal > Predictive echo, an experiment Off unless chosen (packages/terminal/terminalInput/predict.ts), with why the pane in use draws none now. */
 import { Underline, Zap } from "lucide-react";
 import { shallowEqual, useSettingsSelector, useSettingsStore } from "../lib/settingsSelectors.ts";
 import { useT } from "../lib/i18n.ts";
 import { usePredictionStatus } from "../lib/predictionStatus.ts";
-import { PREDICTIVE_ECHO_CHOICES, type PredictiveEcho, type PredictStatus } from "../lib/terminalInput/predict.ts";
+import { PREDICTIVE_ECHO_CHOICES, type PredictiveEcho, type PredictStatus } from "../../../../packages/terminal/terminalInput/predict.ts";
 import { SettingsRow, SettingsSelect, Toggle } from "./SettingsControls.tsx";
 
 export function PredictiveEchoSetting() {

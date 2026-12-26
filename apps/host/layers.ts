@@ -40,8 +40,8 @@ export const FOLDERS: Record<string, Layer> = {
  * helper the tests of every folder share.
  */
 export const TOP_LEVEL: readonly string[] = [
-  "index.ts", "managed.ts", "supervisor.ts", "launch-plan.ts", "remote-entry.ts", "machine-entry.ts",
-  "ssh-askpass.ts", "windows-launch.ts", "file-worker.ts", "layers.ts", "server-test-helpers.ts",
+  "index.ts", "managed.ts", "supervisor.ts", "launch-plan.ts", "machine-entry.ts",
+  "windows-launch.ts", "file-worker.ts", "layers.ts", "server-test-helpers.ts",
 ];
 
 /** The only folders whose files FILE_LAYER places one by one. */
@@ -54,8 +54,8 @@ export const ONE_BY_ONE: readonly string[] = ["relay", "account"];
  */
 export const FILE_LAYER: Record<string, Layer> = {
   "relay/routes.ts": "routes", "relay/session.ts": "routes", "relay/link.ts": "routes", "relay/direct.ts": "routes", "relay/service.ts": "routes",
-  "relay/join-verdict.ts": "routes", "relay/virtual-socket.ts": "routes", "relay/refused-signin.ts": "routes", "relay/session-options.ts": "routes",
-  "account/routes.ts": "routes", "account/pending-routes.ts": "routes", "account/recovery-server.ts": "routes",
+  "relay/virtual-socket.ts": "routes", "relay/refused-signin.ts": "routes", "relay/session-options.ts": "routes",
+  "account/routes.ts": "routes", "account/recovery-server.ts": "routes",
 };
 
 /**

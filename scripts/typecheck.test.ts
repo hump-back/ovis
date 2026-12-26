@@ -24,11 +24,7 @@ const PLANTS: readonly Plant[] = [
   { project: "packages/protocol/tsconfig.web.json", file: "packages/protocol/pane-tokens.ts", ...callsBun },
   { project: "packages/protocol/tsconfig.bun.json", file: "packages/protocol/runtime-api.ts", ...usesDom },
   { project: "packages/ghostty-wasm/tsconfig.web.json", file: "packages/ghostty-wasm/pool.ts", ...callsBun },
-  { project: "packages/ghostty-wasm/tsconfig.bun.json", file: "packages/ghostty-wasm/rows.ts", ...usesDom },
-  { project: "packages/fap-link/tsconfig.web.json", file: "packages/fap-link/link.ts", ...callsBun },
-  { project: "packages/fap-link/tsconfig.bun.json", file: "packages/fap-link/socket.ts", ...usesDom },
-  { project: "packages/fap-link/tsconfig.bun.json", file: "packages/fap-link/link.test.ts", ...setsUndefined },
-  { project: "packages/crypto/tsconfig.web.json", file: "packages/crypto/relay-pair-sas.ts", ...callsBun },
+  { project: "packages/crypto/tsconfig.web.json", file: "packages/crypto/base64url.ts", ...callsBun },
   { project: "packages/crypto/tsconfig.bun.json", file: "packages/crypto/relay-server-proof.ts", ...usesDom },
   { project: "apps/telemetry/tsconfig.json", file: "apps/telemetry/worker.ts", ...callsBun },
   { project: "apps/telemetry/tsconfig.json", file: "apps/telemetry/worker.ts", ...usesDom },
@@ -36,14 +32,12 @@ const PLANTS: readonly Plant[] = [
   { project: "apps/push-relay/tsconfig.json", file: "apps/push-relay/worker.ts", ...usesDom },
   { project: "apps/relay/tsconfig.worker.json", file: "apps/relay/worker.ts", ...callsBun },
   { project: "apps/relay/tsconfig.worker.json", file: "apps/relay/worker.ts", ...usesDom },
-  { project: "apps/tui/tsconfig.json", file: "apps/tui/model/focus.ts", ...setsUndefined },
   { project: "apps/cli/tsconfig.json", file: "apps/cli/plugin-state.ts", ...setsUndefined },
   { project: "apps/relay/tsconfig.bun.json", file: "apps/relay/bun.ts", ...usesDom },
   { project: "tsconfig.server.json", file: "apps/host/index.ts", ...usesDom },
   { project: "tsconfig.server.json", file: "apps/host/index.ts", ...setsUndefined },
   { project: "apps/web/tsconfig.web.json", file: "apps/web/src/main.tsx", ...callsBun },
   { project: "apps/web/tsconfig.web.json", file: "apps/web/src/main.tsx", ...setsUndefined },
-  { project: "apps/tui/tsconfig.json", file: "apps/web/src/lib/status.ts", ...usesDom },
 ];
 
 // These projects run with `bun check -p` alongside tsconfig.build.json, which must still pass.
@@ -64,16 +58,10 @@ const LIMIT = 180_000;
 
 // a bare typecheck: the PC row rule is left to `bun run check` (scripts/typecheck.ts), whatever the caller's environment
 const { OVIS_PC_ROW_RULE: _rule, ...inherited } = process.env;
-const run = (cwd: string, args: readonly string[]) => {
-  const result = spawnSync(process.execPath, [...args], { cwd, env: inherited, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  // how the process ended: a process that could not start, or that a signal ended, did not answer, whatever it printed first
-  const exit = { error: result.error?.message, signal: result.signal ?? null, status: result.status };
-  return { status: result.status, exit, stdout: result.stdout, output: `${result.stdout}${result.stderr}` };
-};
-const runAsync = async (cwd: string, args: readonly string[]) => {
+const run = async (cwd: string, args: readonly string[]) => {
   const proc = Bun.spawn([process.execPath, ...args], { cwd, env: inherited, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, status] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  return { status, exit: { error: undefined, signal: proc.signalCode ?? null, status }, stdout, output: `${stdout}${stderr}` };
+  return { status, signal: proc.signalCode ?? null, stdout, output: `${stdout}${stderr}` };
 };
 
 /**
@@ -82,7 +70,7 @@ const runAsync = async (cwd: string, args: readonly string[]) => {
  * a new file joins once it is added.
  */
 const copySources = (from: string, to: string): string[] => {
-  const tracked = spawnSync("git", ["ls-files", "-z", "--cached"], { cwd: from, encoding: "utf8" }).stdout.split("\0").filter((file) => COPIED.test(file));
+  const tracked = spawnSync("git", ["ls-files", "-z", "--cached"], { cwd: from, encoding: "utf8" }).stdout.split("\0").filter((file) => COPIED.test(file) && existsSync(join(from, file)));
   for (const file of tracked) {
     mkdirSync(join(to, dirname(file)), { recursive: true });
     copyFileSync(join(from, file), join(to, file));
@@ -94,7 +82,7 @@ const copySources = (from: string, to: string): string[] => {
  * Runs a test on a copy of the checkout of its own, so no test sees another's plant or build state. The copy holds
  * sources only: no .tsbuild/ or vendor dist/ comes along, so its first check starts from scratch.
  */
-const onCopy = (check: (root: string) => void | Promise<void>) => async () => {
+const onCopy = (check: (root: string) => Promise<void>) => async () => {
   const root = mkdtempSync(join(tmpdir(), "ovis-typecheck-plants-"));
   try {
     expect(copySources(repo, root).length).toBeGreaterThan(1000);
@@ -130,13 +118,14 @@ const CHECK_ARGS = BUN_CHECK.slice(1);
  * and both modes agree on the complete error set.
  */
 const buildErrors = async (root: string, status: 0 | 1): Promise<Diagnostic[]> => {
-  const whole = await runAsync(root, [...CHECK_ARGS, "-b", "tsconfig.build.json", "--force", "--no-pretty", "--all"]);
-  expect(whole.exit, whole.output).toEqual({ error: undefined, signal: null, status });
+  const whole = await run(root, [...CHECK_ARGS, "-b", "tsconfig.build.json", "--force", "--no-pretty", "--all"]);
+  expect([whole.signal, whole.status], whole.output).toEqual([null, status]);
   const wholeSet = parseErrors("tsconfig.build.json", whole.stdout).map(({ file, line, error }) => `${file}:${line}:${error}`).sort();
 
   const targets = buildTargets(root);
   const perProject = await Promise.all(targets.map(async (project) => {
-    const result = await runAsync(root, [...CHECK_ARGS, "-p", project, "--force", "--no-pretty", "--all"]);
+    const result = await run(root, [...CHECK_ARGS, "-p", project, "--force", "--no-pretty", "--all"]);
+    expect(result.signal, `${project}: ${result.output}`).toBeNull();
     expect([0, 1], `${project}: ${result.output}`).toContain(result.status);
     return parseErrors(project, result.stdout);
   }));
@@ -163,10 +152,10 @@ it("copies only the files git tracks, so a directory another test makes and remo
 });
 
 describe("bun run typecheck's environments", () => {
-  it("pass bun run typecheck on a copy with nothing planted, keeping the vendor's dist/ to cache files only", onCopy((root) => {
-    const clean = run(root, [join(root, "scripts", "typecheck.ts")]);
+  it("pass bun run typecheck on a copy with nothing planted, keeping the vendor's dist/ to cache files only", onCopy(async (root) => {
+    const clean = await run(root, [join(root, "scripts", "typecheck.ts")]);
     // a bare typecheck leaves the PC row rule to `bun run check` and says so on stdout (scripts/typecheck.ts)
-    expect([clean.status, clean.stdout], "bun run typecheck passes on the copy before anything is planted").toEqual([0, "PC-row rule: run by bun run check\n"]);
+    expect([clean.signal, clean.status, clean.stdout], clean.output).toEqual([null, 0, "PC-row rule: run by bun run check\n"]);
     const vendorOut = join(root, "packages", "crypto", "vendor", "paseo-e2ee", "dist");
     const nonCache = existsSync(vendorOut)
       ? readdirSync(vendorOut, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && !/\.d\.ts(?:\.map)?$|\.tsbuildinfo$/.test(entry.name)).map((entry) => entry.name)
@@ -174,16 +163,8 @@ describe("bun run typecheck's environments", () => {
     expect(nonCache, "the vendor's dist/ holds declarations or tsbuildinfo only: the build cache (scripts/build-cache.ts) is bypassed for anything else").toEqual([]);
   }), LIMIT);
 
-  it("check every project from scratch on a copy with nothing planted", onCopy(async (root) => {
-    expect(await buildErrors(root, 0)).toEqual([]);
-  }), LIMIT);
-
   it("reject each planted line only in its target environment", onCopy(async (root) => {
     const expected = PLANTS.map((probe) => plant(root, probe));
-    expect(await buildErrors(root, 1)).toEqual(expected.sort(byLocation));
-  }), LIMIT);
-
-  it("reject a browser import of a package file that needs Node", onCopy(async (root) => {
     const file = "packages/protocol/user-home.ts";
     const imported = plant(root, {
       project: "apps/web/tsconfig.web.json", file: "apps/web/src/main.tsx",
@@ -193,20 +174,19 @@ describe("bun run typecheck's environments", () => {
     const secondary = (issue: Diagnostic) => issue.project === imported.project && (
       issue.file === file || (issue.file === imported.file && issue.line === imported.line && issue.error === "TS6059")
     );
-    expect((await buildErrors(root, 1)).filter((issue) => !secondary(issue))).toEqual([imported]);
+    expect((await buildErrors(root, 1)).filter((issue) => !secondary(issue))).toEqual([...expected, imported].sort(byLocation));
   }), LIMIT);
 
-  for (const probe of CHECKED_PLANTS) {
-    it(`fail only ${probe.project} when ${probe.file} sets an optional property to undefined`, onCopy(async (root) => {
-      const expected = plant(root, probe);
-      expect(await buildErrors(root, 0)).toEqual([]);
-      const errors: Diagnostic[] = [];
-      for (const [project] of TYPECHECK_PROJECTS) {
-        const { exit, stdout, output } = await runAsync(root, [...CHECK_ARGS, "-p", project, "--force", "--no-pretty", "--all"]);
-        expect(exit, output).toEqual({ error: undefined, signal: null, status: project === expected.project ? 1 : 0 });
-        errors.push(...parseErrors(project, stdout));
-      }
-      expect(errors).toEqual([expected]);
-    }), LIMIT);
-  }
+  it("keep test, tool and formal errors in their own projects and out of the build", onCopy(async (root) => {
+    const expected = CHECKED_PLANTS.map((probe) => plant(root, probe));
+    expect(await buildErrors(root, 0)).toEqual([]);
+    const errors: Diagnostic[] = [];
+    for (const [project] of TYPECHECK_PROJECTS) {
+      const { status, signal, stdout, output } = await run(root, [...CHECK_ARGS, "-p", project, "--force", "--no-pretty", "--all"]);
+      const fails = expected.some((issue) => issue.project === project);
+      expect([signal, status], output).toEqual([null, fails ? 1 : 0]);
+      errors.push(...parseErrors(project, stdout));
+    }
+    expect(errors.sort(byLocation)).toEqual(expected.sort(byLocation));
+  }), LIMIT);
 });

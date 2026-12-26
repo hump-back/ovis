@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import installPiIntegration, { PI_INTEGRATION_OWNERSHIP_BANNER } from "./install-pi-integration.ts";
+import { stageServerArtifact } from "./server-artifact.ts";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -111,4 +112,18 @@ it("bundles a standalone Node module that pi can load", async () => {
   expect(output).not.toMatch(/^import[^\n]*@earendil-works\/pi-ai/m);
   expect(output).toMatch(/import\(["']@earendil-works\/pi-ai["']\)/);
   expect(readdirSync(join(root, "extensions"))).toEqual(["herdr-web-ui.js"]);
+});
+
+it("installs the shipped integration from the staged server without a source checkout", async () => {
+  const home = agentDir();
+  const dir = join(home, "stage"), dist = join(home, "dist"), pi = join(home, "pi");
+  mkdirSync(dist);
+  writeFileSync(join(dist, "index.html"), "<title>fixture</title>");
+  await stageServerArtifact({ platform: "linux-x64", dir, dist, build: async (_, out) => writeFileSync(out, "") });
+  const result = Bun.spawnSync([process.execPath, join(dir, "scripts", "install-pi-integration.js")], {
+    cwd: dir, env: { ...process.env, HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: pi },
+  });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  const shipped = readFileSync(join(dir, "integrations", "pi-ask.js"), "utf8");
+  expect(readFileSync(join(pi, "extensions", "herdr-web-ui.js"), "utf8")).toContain(shipped.trimEnd());
 });

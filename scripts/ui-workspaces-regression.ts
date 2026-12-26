@@ -367,18 +367,26 @@ export async function uiWorkspacesFlow(m: UiShared, s: UiSetup, a: UiDesktopPage
     await page.keyboard.press("Escape");
     await tabDialog.waitFor({ state: "hidden" });
     await page.route("**/api/agents", (route) => route.fulfill({ json: { agents: [{ kind: "claude", label: "Claude", installed: true }] } }));
-    await page.route("**/api/tab/create", (route) => route.fulfill({ json: {
-      workspace_id: created.workspace_id, pane_id: created.pane_id, agent_started: false,
-      error: { code: "agent_start_failed", message: "Agent could not start" },
-    } satisfies WorkspaceCreated }));
+    let launchRequests = 0;
+    await page.route("**/api/tab/create", (route) => {
+      launchRequests++;
+      return route.fulfill({ json: {
+        workspace_id: created.workspace_id, pane_id: createdTab.pane_id, agent_started: false,
+        error: { code: "agent_start_failed", message: "Agent could not start" },
+      } satisfies WorkspaceCreated });
+    });
     await openAgentTab();
     await tabDialog.getByRole("combobox", { name: "Agent", exact: true }).click();
     await tabDialog.getByRole("option").filter({ hasText: "Claude" }).click();
     await tabDialog.getByRole("button", { name: "Start", exact: true }).click();
-    await tabDialog.getByRole("button", { name: "Open", exact: true }).waitFor();
-    assert.equal(await tabDialog.getByRole("combobox", { name: "Agent", exact: true }).isDisabled(), true, "a failed launch keeps its created pane available, not a second Start");
-    await page.keyboard.press("Escape");
+    const openTerminal = tabDialog.getByRole("button", { name: "Open Terminal", exact: true });
+    await openTerminal.waitFor();
+    assert.equal(await tabDialog.getByRole("combobox", { name: "Agent", exact: true }).isDisabled(), true, "a failed launch keeps its created pane available");
+    await openTerminal.click();
     await tabDialog.waitFor({ state: "hidden" });
+    await until(async () => await strip.getByRole("tab", { selected: true }).textContent() === "second", "Open Terminal selects the pane from the unconfirmed launch");
+    assert.equal(launchRequests, 1, "opening the terminal never launches again");
+    await strip.getByRole("tab", { name: "Tab 1", exact: true }).click();
     await page.locator(".pane-frame.is-current .xterm-helper-textarea").focus();
     await page.evaluate(() => {
       const observer = new MutationObserver(() => {
@@ -882,7 +890,6 @@ export async function uiPhonesFlow(m: UiShared, s: UiSetup, a: UiDesktopPage, w:
     await mobilePage.route(promptRoute, (route) => route.fulfill(suggest));
     await mobileComposer.fill("");
     await until(async () => await mobileComposer.getAttribute("placeholder") === "run the tests", "a phone shows the suggestion as the placeholder");
-    assert.equal(await mobilePage.locator(".voice-mic").count(), 0, "a phone's chat has no mic until Settings asks for it");
     assert.equal(await mobilePage.getByTitle("Use the suggestion", { exact: true }).count(), 0, "a phone shows no suggestion chip by default");
     await mobilePage.goto(`${origin}/?pane=${encodeURIComponent(paneB)}&settings=chat`);
     const suggestion = mobilePage.getByRole("button", { name: "Suggestion", exact: true });

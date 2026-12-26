@@ -1,8 +1,6 @@
-import { afterAll, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { describe, expect, it } from "bun:test";
 import type { PaneInfo, PaneLayoutSnapshot, SessionSnapshot } from "../../../../packages/protocol/runtime-api.ts";
-import { herdrImportSocket, importUnavailable, moveUnavailable, planMove, tabTree, type MoveFacts } from "./runtime-move.ts";
+import { moveUnavailable, planMove, tabTree, type MoveFacts } from "./runtime-move.ts";
 
 // herdr 0.9.5's answer for a tab split right, then its right pane split down (isolated test session)
 const layout: PaneLayoutSnapshot = {
@@ -25,46 +23,6 @@ describe("moveUnavailable", () => {
     expect(moveUnavailable("herdr", facts, "linux")).toBeNull();
     // the move ends panes through Unix process groups, and its lock refuses Windows (runtime-move-lock.ts)
     expect(moveUnavailable("herdr", facts, "win32")).toBe("runtime_locked");
-  });
-});
-
-describe("the desktop app's import", () => {
-  it("is offered while herdr's socket is on this PC, never on Windows", () => {
-    expect(importUnavailable("/home/u/.config/herdr/herdr.sock", "linux")).toBeNull();
-    expect(importUnavailable("/home/u/.config/herdr/herdr.sock", "darwin")).toBeNull();
-    expect(importUnavailable(null, "linux")).toBe("no_herdr_tui");
-    // the wait ends commands through Unix process groups, and the move's lock refuses Windows (runtime-move-lock.ts)
-    expect(importUnavailable("C:\\Users\\u\\AppData\\Roaming\\herdr\\herdr.sock", "win32")).toBe("runtime_locked");
-  });
-
-  const root = mkdtempSync("/tmp/ovis-import-sock-");
-  afterAll(() => rmSync(root, { recursive: true, force: true }));
-  /** a socket something listens on, as herdr's is while it runs */
-  const listening = (path: string) => {
-    mkdirSync(join(path, ".."), { recursive: true });
-    return Bun.listen({ unix: path, socket: { data() {} } });
-  };
-
-  it("reads herdr's own socket in its config folder, then in ~/.config/herdr, and never the one HERDR_SOCKET names", () => {
-    const home = join(root, "a");
-    const xdg = join(home, "xdg");
-    const named = listening(join(home, "named", "herdr.sock"));
-    const fallback = listening(join(home, ".config", "herdr", "herdr.sock"));
-    const env = { HOME: home, XDG_CONFIG_HOME: xdg, HERDR_SOCKET: join(home, "named", "herdr.sock") };
-    try {
-      expect(herdrImportSocket(env, "linux")).toBe(join(home, ".config", "herdr", "herdr.sock"));
-      const own = listening(join(xdg, "herdr", "herdr.sock"));
-      try { expect(herdrImportSocket(env, "linux")).toBe(join(xdg, "herdr", "herdr.sock")); } finally { own.stop(true); }
-    } finally { named.stop(true); fallback.stop(true); }
-  });
-
-  it("finds none where only a plain file sits, nor on Windows", () => {
-    const home = join(root, "b");
-    mkdirSync(join(home, ".config", "herdr"), { recursive: true });
-    writeFileSync(join(home, ".config", "herdr", "herdr.sock"), "");
-    expect(herdrImportSocket({ HOME: home }, "linux")).toBeNull();
-    const sock = listening(join(root, "c", ".config", "herdr", "herdr.sock"));
-    try { expect(herdrImportSocket({ HOME: join(root, "c"), APPDATA: join(root, "c") }, "win32")).toBeNull(); } finally { sock.stop(true); }
   });
 });
 
@@ -112,7 +70,7 @@ describe("planMove", () => {
       pane("asking", { agent: "claude", agent_status: "blocked" }),
       pane("queued", { agent: "claude", agent_status: "idle" }),
       pane("typed", { agent: "claude", agent_status: "idle" }),
-      pane("copilot", { agent: "copilot", agent_status: "idle" }),
+      pane("cline", { agent: "cline", agent_status: "idle" }),
       pane("ended", { agent_session: session("pi", "listed") }),
       pane("ended-elsewhere", { agent_session: session("codex", "live") }),
       pane("live", { agent: "codex", agent_status: "working", agent_session: session("codex", "live") }),
@@ -128,7 +86,7 @@ describe("planMove", () => {
       asking: { kind: "busy", reason: "agent_waiting", agent: "claude", command: null },
       queued: { kind: "busy", reason: "agent_working", agent: "claude", command: null },
       typed: { kind: "needs_you", agent: "claude" },
-      copilot: { kind: "needs_you", agent: "copilot" },
+      cline: { kind: "needs_you", agent: "cline" },
       ended: { kind: "resume", agent: "pi", session_id: "listed", argv: ["pi", "--resume", "listed"], ended: true },
       "ended-elsewhere": { kind: "shell" },
       live: { kind: "busy", reason: "agent_working", agent: "codex", command: null },
@@ -147,15 +105,45 @@ describe("planMove", () => {
       pane("first", { agent: "claude", agent_status: "idle", agent_session: session("claude", "listed") }),
       pane("second", { agent: "claude", agent_status: "idle", agent_session: session("claude", "listed") }),
     ]), facts);
-    expect(plan.panes.map((entry) => entry.verdict.kind)).toEqual(["resume", "fresh"]);
-    expect(plan.panes[1]!.verdict).toEqual({ kind: "fresh", agent: "claude", session_id: "listed" });
-    expect(plan.ready).toBe(true);
+    expect(plan.panes.map((entry) => entry.verdict.kind)).toEqual(["resume", "needs_you"]);
+    expect(plan.ready).toBe(false);
+  });
+
+  it("holds an unlisted Claude session and fingerprints the terminal even when the pane ID is reused", async () => {
+    const live = pane("claude", { agent: "claude", agent_status: "idle", agent_session: session("claude", "lost") });
+    const first = await planMove(snapshot([live]), facts);
+    expect(first.ready).toBeFalse();
+    expect(first.panes[0]!.verdict.kind).toBe("needs_you");
+    const next = await planMove(snapshot([{ ...live, terminal_id: "replacement" }]), facts);
+    expect(next.revision).not.toBe(first.revision);
   });
 
   it("names a new revision when a pane changes", async () => {
     const before = await planMove(snapshot([pane("a", { agent: "codex", agent_status: "working" })]), facts);
     const after = await planMove(snapshot([pane("a", { agent: "codex", agent_status: "idle" })]), facts);
     expect(after.revision).not.toBe(before.revision);
+  });
+
+  it("reports migration blockers and core differences separately", async () => {
+    const blocked = await planMove(snapshot([
+      pane("shell", { cwd: process.cwd() }),
+      pane("agent", { cwd: process.cwd(), agent: "codex", agent_status: "working" }),
+      pane("needs-you", { cwd: process.cwd(), agent: "cline", agent_status: "idle" }),
+    ]), facts);
+    expect(blocked.readiness).toEqual({
+      blockers: ["active_panes", "agent_needs_you"],
+      warnings: ["scrollback_not_moved", "pane_history_controls_change", "herdr_plugins_unavailable", "agent_status_may_be_less_detailed"],
+    });
+
+    const commandOnly = await planMove(snapshot([pane("editing", {})]), facts);
+    expect(commandOnly.readiness?.blockers).toEqual(["active_panes"]);
+    expect(commandOnly.readiness?.warnings).not.toContain("agent_status_may_be_less_detailed");
+
+    const shellOnly = await planMove(snapshot([pane("shell", { cwd: process.cwd() })]), facts);
+    expect(shellOnly.readiness).toEqual({
+      blockers: [],
+      warnings: ["scrollback_not_moved", "pane_history_controls_change", "herdr_plugins_unavailable"],
+    });
   });
 });
 
@@ -191,4 +179,11 @@ describe("an idle OmO the move would end", () => {
     expect(Object.fromEntries(plan.panes.map((each) => [each.pane_id, each.verdict.kind]))).toEqual({ found: "resume", none: "fresh", lost: "needs_you", unread: "needs_you" });
     expect(plan.ready).toBe(false);
   });
+});
+
+it.each(["claude", "codex"])("holds %s with no trusted report even when its prompt appears empty", async agent => {
+  const current = pane("p", { agent, agent_status: "idle" });
+  const move = await planMove(snapshot([current]), { ...facts, inputEmpty: async () => true });
+  expect(move.panes[0]?.verdict).toEqual({ kind: "needs_you", agent });
+  expect(move.ready).toBe(false);
 });

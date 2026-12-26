@@ -1,0 +1,37 @@
+import { agentOf } from "../agents/index.ts";
+import type { Change, Cuts, Pane } from "../protocol/v1.ts";
+import { Refusal } from "./ask.ts";
+import type { Chats } from "./chats.ts";
+import type { List } from "./list.ts";
+import type { Runtime } from "./runtime.ts";
+import { isFoundAgain } from "./work.ts";
+
+const WHY: Readonly<Record<Cuts, string>> = {
+  works: "An agent works there", asks: "An agent waits for an answer there", unknown: "Nobody can say what the agent there does",
+  goes_on: "Something the agent there started goes on, or it is to go on by itself", not_found_again: "The conversation there is not among the earlier ones",
+};
+const CUTS = Object.keys(WHY) as Cuts[];
+/** The kind of a refusal, as its device is told it. */
+export const cutsOf = (kind: string | undefined): Cuts | undefined => CUTS.find((cuts) => kind === `cuts ${cuts}`);
+
+/** Refuses what would cut off or lose something, though nobody was asked: as it is now, which the device that asks for it may not know yet. */
+export async function mayClose(wanted: Change, runtime: Runtime, list: Pick<List, "news" | "pane" | "panesOf" | "isStale">, chats: Pick<Chats, "closes">): Promise<void> {
+  if (!("resting" in wanted) || !wanted.resting) return;
+  await list.news();
+  const panes = wanted.do === "close" ? [list.pane(wanted.pane)].flatMap((pane) => pane ?? []) : list.panesOf(wanted.tab), agents = panes.filter(({ agent }) => agent);
+  const cuts = await Promise.all(agents.map(async (pane) => list.isStale ? "unknown" : await cutOff(pane, runtime, chats).catch(() => "unknown" as const)));
+  // meanwhile somebody may have said something to one of them
+  if (agents.some(({ id, status }) => list.pane(id)?.status !== status)) cuts.push("unknown");
+  const worst = CUTS.find((one) => cuts.includes(one));
+  if (worst) throw new Refusal(`${WHY[worst]}.`, `cuts ${worst}`);
+}
+
+async function cutOff({ id, agent, status, background }: Pane, runtime: Runtime, chats: Pick<Chats, "closes">): Promise<Cuts | null> {
+  if (background) return "goes_on";
+  if (status !== "idle" && status !== "done") return status === "working" ? "works" : status === "blocked" ? "asks" : "unknown";
+  const { goesOn, record, unsaid } = await chats.closes(id);
+  if (goesOn) return goesOn === true ? "goes_on" : "unknown";
+  // where nobody has said anything there is nothing to go on with
+  if (unsaid) return null;
+  return !runtime.elsewhere && record !== undefined && await isFoundAgain(agentOf(agent!.id), record) ? null : "not_found_again";
+}

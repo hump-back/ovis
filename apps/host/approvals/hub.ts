@@ -19,9 +19,8 @@
  * permission dialog, dialogs/claude.ts; OmO's permission dialog and the one Ovis's pi extension draws like it, dialogs/pi.ts)
  * only says whether the request is still open: one the screen shows no dialog for, or a dialog showing another request's
  * subject whole, was answered in the terminal. An adapter may also read the turns its agent's hook tells of
- * (`onTurn`), the commands it says the agent ran (`onCommand`) and the session it says the agent runs (`toldSession`,
- * kept with the process that ran the hook), which ask nothing and get no answer. The adapters: Claude Code (claude.ts),
- * pi (pi.ts), OmO (omo.ts) and GitHub Copilot CLI (copilot.ts).
+ * (`onTurn`) and the commands it says the agent ran (`onCommand`), which ask nothing and get no answer. The adapters:
+ * Claude Code (claude.ts), pi (pi.ts), OmO (omo.ts) and omp (omp.ts).
  *
  * Codex asks no hook: Ovis is a client of its own app server (codex.ts), whose requests are held with `hold` and
  * released when Codex says they were answered, never by a read of the screen.
@@ -35,12 +34,11 @@ import { settingsFile } from "../agents/claude/claude-settings-file.ts";
 import type { ConversationDeltaEvent } from "../agents/common/conversation-delta.ts";
 import { readStateDocument, writeStateDocument } from "../platform/state-document.ts";
 import { COMPILED, projectSafeCommand, ROOT } from "../platform/entries.ts";
-import { readProcessBirth } from "../platform/process-owner.ts";
-import { processAlive, processStartIdentity } from "../platform/process-start.ts";
 import { isNonce, isPid, keyDigest, LINE_MAX, lineObject, seal, unseal } from "./relay.ts";
 import { admitHook } from "./hook-selection.ts";
 
-export type ApprovalDecision = "allow" | "deny";
+/** `allow-session`: a Yes that also covers what comes later in the session, of a source whose `decision` names one. */
+export type ApprovalDecision = "allow" | "allow-session" | "deny";
 
 /** One approval an agent asks, as a card shows it. */
 export interface ApprovalRequest {
@@ -66,8 +64,6 @@ export interface ApprovalRequest {
 export interface HeldQuestion {
   readonly text: string;
   readonly options: readonly string[];
-  readonly descriptions?: readonly string[];
-  readonly multiple?: boolean;
 }
 
 /** What a question's card answered, keyed by the question's words, with the input its request was sent with. */
@@ -87,11 +83,10 @@ export interface ApprovalDialog {
 }
 
 /**
- * A turn the agent told began or ended, with the prompt or turn id where the agent gives one, and the transcript of the
- * session where its end names one (Copilot's Stop).
+ * A turn the agent told began or ended, with the prompt or turn id where the agent gives one.
  */
 export type TurnEvent = { readonly prompt: string | null } & (
-  { readonly turn: "began" } | { readonly turn: "ended"; readonly failed?: true; readonly transcript?: string }
+  { readonly turn: "began" } | { readonly turn: "ended"; readonly failed?: true }
 );
 
 /**
@@ -110,20 +105,7 @@ export interface ToldMode {
   session: string;
 }
 
-/** What an agent's hook says of the session it runs: that session, or that it ended. */
-export type SessionEvent = { readonly session: string } | { readonly ended: string | null };
-
-/**
- * The session the agent started in a pane last told it runs, and the process that ran the hook (the agent itself, with
- * its start as the kernel records it on Linux, else null): the session is that process's only while it still runs.
- */
-export interface ToldSession {
-  session: string;
-  pid: number;
-  birth: string | null;
-}
-
-export interface HeldApproval extends ApprovalRequest {
+interface HeldApproval extends ApprovalRequest {
   /** what a card built on this request carries in its id, so that its answer settles this request and no other */
   id: string;
   /** the adapter's agent kind */
@@ -137,10 +119,6 @@ export interface ApprovalAdapter {
   generation?(paneId: string): string | undefined;
   /** the agent kind it serves, as herdr names it */
   readonly kind: string;
-  /** its hook only tells (turns, the session) and never answers an approval: Copilot's */
-  readonly toldOnly?: true;
-  /** The CLI cannot draw its own prompt while its hook waits. No connected client means pass. */
-  readonly chatWaitMs?: number;
   /**
    * its agent shows one approval dialog at a time and asks the hub for the next only once the one before is answered
    * (omp): a launch's newer request lets go of its older ones, which the agent's own dialog answered before the hub saw
@@ -165,8 +143,6 @@ export interface ApprovalAdapter {
   refusePrompt?(reason: string): string;
   /** The command an event the hook sent says the agent ran (Claude's PostCompact), else null. */
   command?(event: unknown): CommandEvent | null;
-  /** The session an event the hook sent says the agent runs, or ended (Copilot's sessionStart and sessionEnd), else null. */
-  session?(event: unknown): SessionEvent | null;
   /** A sample from the running session: null for no measurement, undefined for other events. */
   context?(event: unknown): PaneContext | null | undefined;
   /** A live text/thinking stream delta or reset told by the agent's extension, else null. */
@@ -196,7 +172,6 @@ interface Launch {
    * up, as the agent hc brings back after it lost the terminal starts with those arguments again (agents/resume-report.ts)
    */
   files?: string[];
-  owner?: { pid: number; start: number | null; watch: ReturnType<typeof setInterval> };
   streams?: Set<Socket>;
   /** the stream socket that last sent a non-reset delta for this launch */
   activeStream?: Socket | undefined;
@@ -293,6 +268,10 @@ const publicOf = (entry: Pending): HeldApproval => ({
 
 const subjectOf = (entry: Pending): string => entry.subject ?? entry.command;
 
+/** Whether the dialog may be this request's: one of its kind, not showing another command whole. */
+const mayShow = ({ command, kind }: ApprovalDialog, entry: Pending): boolean =>
+  entry.dialog === kind && (command === null || shows(command, subjectOf(entry)));
+
 /**
  * Where the hub listens: the socket in its folder, or on Windows, where a socket is not offered here, a named pipe of a
  * name no other hub has. That name is new each run, so a restarted server is never at an earlier run's.
@@ -317,10 +296,10 @@ export class ApprovalHub {
   private hookOrder = 0;
   private readonly launches = new Map<string, Launch>();
   private readonly pending = new Map<string, Pending[]>();
+  /** the answers being checked (deliver): `doubted` once a request their dialog may show left, as the dialog may have been that one's */
+  private readonly checks = new Set<{ readonly paneId: string; readonly dialog: ApprovalDialog; doubted: boolean }>();
   /** each pane's agent's permission mode, as its hook last told */
   private readonly modes = new Map<string, ToldMode>();
-  /** each pane's agent's session, as its hook last told, with the launch whose hook told it */
-  private readonly sessions = new Map<string, ToldSession & { launch: Launch }>();
   private readonly contexts = new Map<string, ContextLaunch>();
   private readonly initialSockets = new Set<Socket>();
   private readonly adapters: ReadonlyMap<string, ApprovalAdapter>;
@@ -329,7 +308,6 @@ export class ApprovalHub {
 
   constructor(private readonly dir: string, adapters: readonly ApprovalAdapter[], private readonly options: {
     now?: () => number; heldMs?: number; onHeld?: (paneId: string) => void; onSettled?: (paneId: string) => void; platform?: string;
-    chatConnected?: (paneId: string) => boolean;
     /** a turn of the agent started in `paneId` began or ended, as its hook or app server told */
     onTurn?: ((paneId: string, kind: string, turn: TurnEvent) => void) | undefined;
     /** the agent started in `paneId` ran a command, as its hook told */
@@ -355,27 +333,6 @@ export class ApprovalHub {
   /** The permission mode the hook of the agent started in `paneId` last told, and in which of its sessions, or null. */
   toldMode(paneId: string): ToldMode | null {
     return this.modes.get(paneId) ?? null;
-  }
-
-  /** The session the hook of the agent started in `paneId` last told it runs, with the process that told it, or null. */
-  toldSession(paneId: string, kind?: string): ToldSession | null {
-    const told = this.sessions.get(paneId);
-    return told === undefined || (kind !== undefined && told.launch.adapter.kind !== kind) ? null : { session: told.session, pid: told.pid, birth: told.birth };
-  }
-
-  /** Only a hook run by the agent itself (its pid named in the sealed request) tells its session. */
-  private tellSession(launch: Launch, told: SessionEvent, pid: number | undefined): void {
-    const paneId = launch.paneId;
-    const before = this.sessions.get(paneId);
-    if ("ended" in told) {
-      if (before?.session === told.ended) this.sessions.delete(paneId);
-      return;
-    }
-    if (pid === undefined || (before?.launch === launch && before.pid === pid && before.session === told.session)) return;
-    // read once per process, and only where it is cheap: Chat proves a Copilot's session on Linux alone
-    const reading = before?.pid === pid ? null : this.platform === "linux" ? readProcessBirth(pid) : null;
-    const birth = before?.pid === pid ? before.birth : reading?.state === "identified" ? reading.birth.value : null;
-    this.sessions.set(paneId, { session: told.session, pid, birth, launch });
   }
 
   /** No report (undefined) differs from a running extension that reported unknown context (null). */
@@ -453,10 +410,10 @@ export class ApprovalHub {
     return this.adapters.has(kind);
   }
 
-  /** Whether the hook of an agent of this kind started now can answer an approval, not only tell: none while it is turned off (`wanted`). */
+  /** Whether the hook of an agent of this kind started now can answer an approval: none while it is turned off (`wanted`). */
   answers(kind: string): boolean {
     const adapter = this.adapters.get(kind);
-    return adapter !== undefined && adapter.toldOnly !== true && this.options.wanted?.(kind) !== false;
+    return adapter !== undefined && this.options.wanted?.(kind) !== false;
   }
 
   /**
@@ -727,7 +684,6 @@ export class ApprovalHub {
     if (pid === null) { socket.destroy(); return null; }
     const event = unseal(launch.key, "request", nonce, envelope!["sealed"], pid);
     if (event === null || Buffer.byteLength(event) > EVENT_MAX) { socket.destroy(); return null; }
-    if (launch.adapter.kind === "cmd" && (pid === undefined || !this.bindCmdProcess(launch, pid))) { socket.destroy(); return null; }
     let parsed: unknown;
     try { parsed = JSON.parse(event); } catch { socket.destroy(); return null; }
     const delta = launch.adapter.delta?.(parsed) ?? null;
@@ -747,19 +703,17 @@ export class ApprovalHub {
         for (const entry of this.pending.get(launch.paneId) ?? []) if (entry.launch === launch) entry.settle(null);
       },
       reply,
-      accept: verify => this.single({ socket, launch, nonce, pid, parsed }, reply, order, verify),
+      accept: verify => this.single({ socket, launch, nonce, parsed }, reply, order, verify),
     }).catch(() => socket.destroy());
     return null;
   }
 
-  private single({ socket, launch, nonce, pid, parsed }: {
-    socket: Socket; launch: Launch; nonce: string; pid: number | undefined; parsed: unknown;
+  private single({ socket, launch, nonce, parsed }: {
+    socket: Socket; launch: Launch; nonce: string; parsed: unknown;
   }, reply: (decision: ApprovalDecision | null, answered?: QuestionAnswer) => void, order: number, verify?: Pending["verify"]): null {
     const stale = verify && (launch.latestApproval ?? 0) > order;
     const mode = launch.adapter.mode?.(parsed) ?? null;
     if (mode !== null && !stale) this.modes.set(launch.paneId, mode);
-    const session = launch.adapter.session?.(parsed) ?? null;
-    if (session !== null) this.tellSession(launch, session, pid);
     // told, not asked: the hook prints nothing, so the agent goes on as it would without it
     const turn = launch.adapter.turn?.(parsed) ?? null;
     // a prompt told in another mode than its launch pinned never runs: the agent may have started narrower, or moved
@@ -770,9 +724,8 @@ export class ApprovalHub {
     }
     const command = turn === null ? launch.adapter.command?.(parsed) ?? null : null;
     const context = launch.adapter.context?.(parsed);
-    if (context !== undefined || turn !== null || command !== null || session !== null) {
+    if (context !== undefined || turn !== null || command !== null) {
       socket.end(`${JSON.stringify({ sealed: seal(launch.key, "answer", nonce, "") })}\n`);
-      if (launch.adapter.kind === "cmd" && session && "ended" in session) this.dropLaunch(keyDigest(launch.key));
       if (context !== undefined) {
         const report = this.contexts.get(launch.paneId);
         if (report?.launch === launch) {
@@ -787,8 +740,6 @@ export class ApprovalHub {
       else if (command !== null) this.options.onCommand?.(launch.paneId, launch.adapter.kind, command);
       return null;
     }
-    const wait = launch.adapter.chatWaitMs;
-    if (wait !== undefined && !this.options.chatConnected?.(launch.paneId)) { reply(null); return null; }
     const card = launch.adapter.toCard(parsed);
     if (verify && card !== null) {
       if (stale) { reply(null); return null; }
@@ -801,9 +752,9 @@ export class ApprovalHub {
     // an event the adapter does not take, or a command the card could not show whole or as it is, is the terminal's: a
     // Yes allows only what the card showed
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const entry = card === null ? null : this.add(launch.paneId, card, launch.adapter, wait !== undefined, (decision, answered) => { clearTimeout(timer); reply(decision, answered); }, launch, verify);
+    const entry = card === null ? null : this.add(launch.paneId, card, launch.adapter, false, (decision, answered) => { clearTimeout(timer); reply(decision, answered); }, launch, verify);
     if (entry === null) { reply(null); return null; }
-    timer = setTimeout(() => entry.settle(null), this.options.heldMs ?? wait ?? HELD_MS);
+    timer = setTimeout(() => entry.settle(null), this.options.heldMs ?? HELD_MS);
     // the agent ended its hook (answered in the terminal, or timed out)
     socket.on("close", () => entry.settle(null));
     return null;
@@ -829,6 +780,7 @@ export class ApprovalHub {
         const left = (this.pending.get(paneId) ?? []).filter((other) => other !== entry);
         if (left.length) this.pending.set(paneId, left);
         else this.pending.delete(paneId);
+        for (const check of this.checks) if (check.paneId === paneId && mayShow(check.dialog, entry)) check.doubted = true;
         reply(decision, answered);
         this.options.onSettled?.(paneId);
         return true;
@@ -866,15 +818,6 @@ export class ApprovalHub {
     return this.pending.get(paneId) ?? [];
   }
 
-  /** Losing the last viewer hands only Chat-first requests back to the terminal. */
-  releaseUnwatched(): void {
-    for (const [paneId, list] of this.pending) {
-      for (const entry of list) {
-        if (this.adapters.get(entry.adapter.kind)?.chatWaitMs !== undefined && !this.options.chatConnected?.(paneId)) entry.settle(null);
-      }
-    }
-  }
-
   /** Settles the request of `paneId` whose id is `id` (null: no decision). False when no such request is held. */
   settle(paneId: string, id: string, decision: ApprovalDecision | null, answered?: QuestionAnswer): boolean {
     const entry = this.currentRequests(paneId).find((candidate) => idOf(candidate) === id);
@@ -890,9 +833,8 @@ export class ApprovalHub {
    */
   private open(paneId: string, dialog: ApprovalDialog | null): Pending[] {
     if (dialog === null) return [];
-    const { command, kind } = dialog;
-    const open = this.currentRequests(paneId).filter((entry) => entry.dialog === kind && (command === null || shows(command, subjectOf(entry))));
-    return command === null && open.length > 1 && open.some((entry) => entry.pinned) ? [] : open;
+    const open = this.currentRequests(paneId).filter((entry) => mayShow(dialog, entry));
+    return dialog.command === null && open.length > 1 && open.some((entry) => entry.pinned) ? [] : open;
   }
 
   /**
@@ -942,16 +884,23 @@ export class ApprovalHub {
       && open.every((entry) => entry.command === latest.command && subjectOf(entry) === subjectOf(latest) && entry.description === latest.description);
   }
 
-  /** Keep the request cancellable by stop, timeout or a new card while verification waits. */
+  /**
+   * Keep the request cancellable by stop, timeout or a new card while verification waits. Where `confirm` looks at the
+   * screen again, a request the dialog does not show may come or go meanwhile. One it may show refuses the answer: `bound`
+   * finds it while it is held, `doubted` once it left. With no such look any change refuses it: the dialog may be gone.
+   */
   private deliver(paneId: string, held: Pending, dialog: ApprovalDialog, response: ApprovalDecision | QuestionAnswer,
     confirm?: () => Promise<boolean>): boolean | Promise<boolean> {
     const send = () => typeof response === "string" ? held.settle(response) : held.settle("allow", response);
     if (!held.verify && !confirm) return send();
     const launch = held.launch;
     const requests = this.pending.get(paneId);
+    const check = { paneId, dialog, doubted: false };
+    this.checks.add(check);
     const verify = async () => (!held.verify || await held.verify()) && (!confirm || await confirm());
     return verify().catch(() => false).then(verified => {
-      if (verified && this.pending.get(paneId) === requests
+      this.checks.delete(check);
+      if (verified && !check.doubted && (confirm || this.pending.get(paneId) === requests)
         && (!held.verify || (launch?.selection && launch.adapter.generation?.(paneId) === launch.selection.key))
         && this.bound(paneId, dialog, idOf(held)) === held
         && (!held.question || this.onlyOpen(paneId, dialog, idOf(held)))) {
@@ -987,60 +936,32 @@ export class ApprovalHub {
    */
   forget(paneId: string): void {
     this.modes.delete(paneId);
-    this.sessions.delete(paneId);
     for (const entry of [...(this.pending.get(paneId) ?? [])]) entry.settle(null);
     let dropped = false;
     for (const [digest, launch] of this.launches) if (launch.paneId === paneId) { this.dropLaunch(digest, false); dropped = true; }
     if (dropped) this.saveLaunches();
   }
 
-  /** Capture the registration now. A failed launch may finish after another agent acquired this pane. */
-  launchCleanup(paneId: string): () => void {
-    for (const [digest, launch] of this.launches) {
-      if (launch.paneId !== paneId) continue;
-      return () => {
-        if (this.launches.get(digest) === launch && launch.paneId === paneId) this.forget(paneId);
-      };
-    }
-    return () => {};
+  /** Whether `argv` names a file written for the last launch in `paneId` alone (launchArgs), so that no other agent there runs with it. */
+  launchedAs(paneId: string, argv: readonly string[]): boolean {
+    return [...this.launches.values()].some((launch) => launch.paneId === paneId && (launch.files ?? []).some((file) => argv.some((word) => word.endsWith(file))));
   }
 
   forgetPanes(): void {
     this.contexts.clear(); // No context-changed event for a pane of the old herdr.
-    this.sessions.clear();
     this.modes.clear();
     for (const list of [...this.pending.values()]) for (const entry of [...list]) entry.settle(null);
     for (const digest of [...this.launches.keys()]) this.dropLaunch(digest, false);
     this.saveLaunches();
   }
 
-  /** Replaying a shell history line is another process, even before the old key has been reaped. */
-  private bindCmdProcess(launch: Launch, pid: number): boolean {
-    const start = processStartIdentity(pid);
-    if (launch.owner) return launch.owner.pid === pid && launch.owner.start === start;
-    if (!processAlive(pid)) return false;
-    // An abrupt exit sends no session-end hook and may leave a relay waiting on a card.
-    const watch = setInterval(() => {
-      if (!processAlive(pid) || processStartIdentity(pid) !== start) this.dropLaunch(keyDigest(launch.key));
-    }, 1_000);
-    watch.unref();
-    launch.owner = { pid, start, watch };
-    return true;
-  }
-
   /** A launch no request is taken for any more, and its key file, so its hook finds no key and gives no decision. */
   private dropLaunch(digest: string, save = true): void {
     const launch = this.launches.get(digest);
     if (launch !== undefined) this.closeStreams(launch);
-    if (launch?.owner) {
-      clearInterval(launch.owner.watch);
-      for (const entry of this.pending.get(launch.paneId) ?? []) if (entry.adapter === launch.adapter) entry.settle(null);
-    }
     this.launches.delete(digest);
     this.dropKey(digest);
     if (save && launch !== undefined) this.saveLaunches();
-    // a session told through a key no request is taken for any more could not be told again (its /clear): it goes too
-    if (launch !== undefined && this.sessions.get(launch.paneId)?.launch === launch) this.sessions.delete(launch.paneId);
     if (launch !== undefined && this.contexts.get(launch.paneId)?.launch === launch) this.dropContext(launch.paneId);
   }
 
@@ -1050,14 +971,10 @@ export class ApprovalHub {
 
   stop(): void {
     this.stopped = true;
-    let dropped = false;
-    for (const [digest, launch] of this.launches) if (launch.owner) { this.dropLaunch(digest, false); dropped = true; }
     for (const launch of this.launches.values()) this.closeStreams(launch);
     for (const socket of [...this.initialSockets]) socket.destroy();
     this.initialSockets.clear();
-    if (dropped) this.saveLaunches();
     this.contexts.clear();
-    this.sessions.clear();
     // each held request gets its answer (no decision, so the terminal's dialog stands) before the listener closes
     for (const list of [...this.pending.values()]) for (const entry of [...list]) entry.settle(null);
     if (this.listener === null) return;

@@ -6,10 +6,11 @@
  * is not offered, whatever the last answer said; the PC checks again before it starts anything.
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { Machine } from "../../../../packages/protocol/machines.ts";
+import { LOCAL_MACHINE, type Machine } from "../../../../packages/protocol/machines.ts";
 import type { StoppedSession, StoppedSessionsOutcome, StoppedSessionsRequest } from "../../../../packages/protocol/stopped-sessions.ts";
 import { routeMissing } from "@ovis/sdk/host";
 import { host } from "./host.ts";
+import { tally, usageCounters, useShownCount } from "./usageCounters.ts";
 
 export interface StoppedOnPc {
   machineId: string;
@@ -98,12 +99,15 @@ export function useStoppedSessions(machines: readonly Machine[], drives: (machin
   }, []);
 
   const pcs = useMemo(() => shownStopped(found, machines), [found, machines]);
+  useShownCount("stopped_sessions", pcs.some((pc) => pc.machineId === LOCAL_MACHINE), LOCAL_MACHINE);
   const entry = useCallback((machineId: string, paneId: string) => pcs.find((pc) => pc.machineId === machineId)?.sessions.find((session) => session.pane_id === paneId) ?? null, [pcs]);
   const act = useCallback(async (machineId: string, action: StoppedSessionsRequest["action"], paneIds: readonly string[]) => {
     const pc = pcs.find((candidate) => candidate.machineId === machineId);
     if (pc === undefined) return { results: [] };
     try {
-      return await host.workspaces.restoreStoppedSessions({ restart: pc.restart, action, pane_ids: [...paneIds] }, machineId);
+      const outcome = await host.workspaces.restoreStoppedSessions({ restart: pc.restart, action, pane_ids: [...paneIds] }, machineId);
+      if (outcome.results.some((result) => result.outcome === "started")) tally(() => usageCounters.paneUse("stopped_restore", machineId));
+      return outcome;
     } finally {
       const lifetime = found[machineId]?.lifetime;
       if (lifetime !== undefined) read(machineId, lifetime);

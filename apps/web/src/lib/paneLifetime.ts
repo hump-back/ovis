@@ -12,7 +12,8 @@ import { serverIdOfPath } from "./shellMode.ts";
  * snapshot names another one, the earlier herdr's text leaves its panes for Recover unsent text
  * (`ovis:unsent:`), never deleted and never sent, and its lenses and leases go. A server restart
  * alone keeps the lifetime, and the state with it. Text stored before any record was (an earlier
- * release) names no herdr: it goes to recovery on the first load, and its lenses stay.
+ * release) names no herdr: it goes to recovery on the first load, and its lenses stay. The PC's
+ * panes say when text left for recovery (movedFrom).
  *
  * A PC whose snapshot names no lifetime (an older bridge) keeps its pane state in this page only:
  * it survives reconnects, never reaches storage, and reads none of it. So does a PC whose stored
@@ -24,7 +25,8 @@ import { serverIdOfPath } from "./shellMode.ts";
 export type UnsentKind = "message" | "line" | "held" | "pending";
 /** `agent_only`: a message box's draft that was for an agent alone (#511), which goes back into a box as one */
 /** `v`: HELD_RECORD_VERSION on held input kept since the masked-prompt fix (lib/draft.ts); a held record without it reads as nothing */
-export interface UnsentText { id: string; machine_id: string; pane_id: string; pane_title?: string; kind: UnsentKind; text: string; at: number; agent_only?: true; message_id?: string; v?: number }
+/** `copy`: of a row its page still shows (pendingMessages.ts keepUnconfirmed), so no text left a pane */
+export interface UnsentText { id: string; machine_id: string; pane_id: string; pane_title?: string; kind: UnsentKind; text: string; at: number; agent_only?: true; message_id?: string; v?: number; copy?: true; /** nobody knows whether it arrived: the new screens' message to a PC that left the list (next/client/earlier.ts) */ unsure?: true }
 
 export const CARD_TEXT_PREFIX = "ovis:card-text:";
 export const REPLY_COMMENTS_PREFIX = "ovis:reply-comments:";
@@ -77,7 +79,7 @@ function parseUnsent(id: string, raw: string | null): UnsentText | null {
   try {
     const value: unknown = JSON.parse(raw ?? "null");
     if (typeof value !== "object" || value === null) return null;
-    const { machine_id, pane_id, pane_title, kind, text, at, agent_only, message_id, v } = value as Partial<UnsentText>;
+    const { machine_id, pane_id, pane_title, kind, text, at, agent_only, message_id, v, copy, unsure } = value as Partial<UnsentText>;
     if (typeof machine_id !== "string" || typeof pane_id !== "string" || typeof text !== "string" || typeof at !== "number"
       || (kind !== "message" && kind !== "line" && kind !== "held" && kind !== "pending") || (kind === "held" && v !== HELD_RECORD_VERSION)) return null;
     return {
@@ -91,6 +93,8 @@ function parseUnsent(id: string, raw: string | null): UnsentText | null {
       ...(agent_only === true ? { agent_only } : {}),
       ...(typeof message_id === "string" && message_id ? { message_id } : {}),
       ...(kind === "held" ? { v } : {}),
+      ...(copy === true ? { copy } : {}),
+      ...(unsure === true ? { unsure } : {}),
     };
   } catch { return null; }
 }
@@ -156,6 +160,10 @@ export class PaneLifetimes {
   private undoableList: readonly UnsentText[] = [];
   private readonly retired = new Set<(machineId: string) => void>();
   private readonly listeners = new Set<() => void>();
+  /** the records this page saw leave their panes, by ID, with their PC, until the person has read so or has them back */
+  private readonly moved = new Map<string, string>();
+  /** the records another tab took out: one that comes back is a discard undone, not text that left a pane */
+  private readonly removed = new Set<string>();
   private unsentCache: { raw: string; list: readonly UnsentText[] } | null = null;
 
   constructor(
@@ -211,7 +219,25 @@ export class PaneLifetimes {
       try { gone = this.storage().getItem(key) === null; } catch {}
       if (gone) this.release(key.slice(RETIRED_PREFIX.length));
     }
+    if (key?.startsWith(UNSENT_PREFIX)) {
+      // another tab saw the herdr go first, and this one's boxes and waiting messages went with it
+      const id = key.slice(UNSENT_PREFIX.length);
+      let left: UnsentText | null = null;
+      try { left = parseUnsent(id, this.storage().getItem(key)); } catch {}
+      if (left === null) { this.moved.delete(id); this.removed.add(id); }
+      else if (left.copy !== true && !this.removed.has(id)) this.moved.set(id, left.machine_id);
+    }
     if (key === null || key.startsWith(UNSENT_PREFIX)) this.notify();
+  }
+
+  /**
+   * Whether text left the PC's panes for recovery and the person has not read so (components/PaneTerminalBanners.tsx). Of the
+   * PC, not of a pane: another herdr need not give the pane's ID out again.
+   */
+  movedFrom(machineId: string): boolean { return [...this.moved.values()].includes(machineId); }
+  movedRead(machineId: string): void {
+    for (const [id, owner] of this.moved) if (owner === machineId) this.moved.delete(id);
+    this.notify();
   }
 
   /**
@@ -375,7 +401,7 @@ export class PaneLifetimes {
 
   /**
    * `own`: a record of its own, never one already kept for the same words, so whoever discards it
-   * takes no other tab's or earlier page's copy with it.
+   * takes no other tab's or earlier page's copy with it. It is a copy of a row the page still shows, not text a pane lost.
    */
   keep(machineId: string, paneId: string, kind: UnsentKind, text: string, own = false, agentOnly = false, messageId?: string): string | null {
     let storage: Storage | null = null;
@@ -421,6 +447,7 @@ export class PaneLifetimes {
         ...(agentOnly ? { agent_only: true as const } : {}),
         ...(msgId ? { message_id: msgId } : {}),
         ...(kind === "held" ? { v: HELD_RECORD_VERSION } : {}),
+        ...(own ? { copy: true as const } : {}),
       };
       const { id, ...stored } = record;
       try {
@@ -431,6 +458,7 @@ export class PaneLifetimes {
       this.unsentCache = null;
       ids.push(record.id);
     }
+    if (!own) for (const id of ids) this.moved.set(id, machineId);
     return ids;
   }
 
@@ -527,6 +555,7 @@ export class PaneLifetimes {
     }
     this.pageUnsent = this.pageUnsent.filter((item) => item.id !== id);
     try { this.storage().removeItem(UNSENT_PREFIX + id); } catch {}
+    this.moved.delete(id);
     this.notify();
     return existing;
   }

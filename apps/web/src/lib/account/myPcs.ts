@@ -65,7 +65,7 @@ export interface MyPc {
   /**
    * The PC took its place in the account: it completed its add (the directory's `completed_at`) or has pulled the
    * account's mailbox (`last_seen_at`), which only a PC in the account does.
-   * A directory listing or an admission alone is neither (docs/account.md, "Adding a PC over SSH").
+   * A directory listing or an admission alone is neither.
    */
   readonly joined?: true;
   /** this device holds an admitted key for it, so it can open; whatever its state says */
@@ -79,7 +79,7 @@ export interface MyPc {
   readonly enrollment?: EnrollmentState;
   /**
    * For a PC this device is not paired with: its relay key (base64, as an offer carries it) and
-   * relay, to compare digits with it. Only when the key is the one the PC's id is derived from,
+   * relay, to connect from this device. Only when the key is the one the PC's id is derived from,
    * so the directory cannot point this device at another PC (docs/account.md, rule 6).
    */
   readonly join?: { readonly server_public_key: string; readonly relay: string };

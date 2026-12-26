@@ -7,7 +7,7 @@ import { GROK_QUEUED_MESSAGE, grokQueuedBehindMessage } from "../../../../packag
 import { translate } from "../lib/i18n.ts";
 import { SettingsProvider } from "../lib/settings.ts";
 import * as settingsModule from "../lib/settings.ts";
-import { PendingMessages } from "./PendingMessages.tsx";
+import { PendingMessages, pendingStatus } from "./PendingMessages.tsx";
 
 const render = (code: string, message: string, languages: string[], serverOwned = true, state: "held" | "uncertain" = "held"): string => {
   const saved = Object.getOwnPropertyDescriptor(navigator, "languages");
@@ -125,6 +125,18 @@ describe("a pending row's refusal note", () => {
       if (saved) Object.defineProperty(navigator, "languages", saved);
       else Reflect.deleteProperty(navigator, "languages");
     }
+  });
+
+  it.each([
+    ["idle", "claude", -1, true, "Waiting for Claude to start…"],
+    [undefined, "codex", -1, true, "Waiting for Codex to start…"],
+    ["unknown", null, -1, true, "Waiting for the agent to start…"],
+    ["blocked", "claude", -1, true, "Waiting for your answer"],
+    ["working", "claude", -1, true, "Next turn"],
+    ["idle", "claude", 7, true, "Next turn"],
+    ["idle", "claude", -1, false, "Next turn"],
+  ] as const)("at a pane read %p says what %p's message %d (on the PC: %p) waits for: %s", (agentStatus, agent, requestId, serverOwned, words) => {
+    expect(pendingStatus({ state: "queued", request_id: requestId, serverOwned }, false, (text, vars) => translate("en", text, vars), null, agent, agentStatus)).toBe(words);
   });
 
   it("says a held-input refusal in the reader's language, not the raw English reason", () => {

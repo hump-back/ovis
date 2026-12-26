@@ -1,0 +1,22 @@
+{
+ "question": {
+  "text": "Switch model? Your next response will be slower and use more tokens",
+  "about": "This conversation is cached for the current model. Switching to Fable 5.2 means the full history gets re-read.",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes, switch to Fable 5.2",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "No, go back",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

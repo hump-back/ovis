@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ClipboardPaste, CornerDownLeft, History, Move, Paperclip, Plus, TextCursorInput, TextQuote, X, type LucideIcon } from "lucide-react";
 
-import { keyBarItemId, keyBarItemLabel, type KeyBarControl, type KeyBarItem, type KeyBarPanel } from "../lib/keyBar.ts";
+import { keyBarItemId, keyBarItemLabel, type KeyBarControl, type KeyBarItem, type KeyBarPanel } from "../../../../packages/terminal/keyBar.ts";
 import { KEY_PALETTE_BASIC, KEY_PALETTE_FUNCTION } from "../lib/keyBarEdit.ts";
 import { useT } from "../lib/i18n.ts";
 import { ARROWS, KEY_SPOKEN_NAMES } from "./KeyBar.tsx";

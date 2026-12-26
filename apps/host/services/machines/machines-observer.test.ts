@@ -49,3 +49,15 @@ it("keeps the finishes it holds when a status frame names no pane", async () => 
   expect(seen?.snapshot?.finish_epoch).toBe("fixture-run");
   expect(paneOf(seen, "fixture:p2")?.finish_id).toBe(7);
 }, 20_000);
+
+it("keeps a PC of another version connected whose plan it cannot read and whose tab names no label (#6413)", async () => {
+  const pane = { pane_id: "fixture:p1", agent: "codex", agent_status: "working", focused: false, revision: 1, tab_id: "fixture:t1", terminal_id: "t",
+    workspace_id: "fixture", finish_id: 1, plan: { done: { count: 1 }, total: 4, current: null } };
+  const session = { protocol: 22, version: "fixture", workspaces: [], layouts: [], agents: [], finish_epoch: "fixture-run", panes: [pane],
+    tabs: [{ tab_id: "fixture:t1", workspace_id: "fixture", number: 1 }] };
+  const { exit, seen, stderr } = await afterFrames([JSON.stringify({ type: "snapshot", snapshot: session })], JSON.stringify({ snapshot: session }));
+  expect({ exit, stderr: exit === 0 ? "" : stderr, refused: seen?.refused, state: seen?.state }).toEqual({ exit: 0, stderr: "", refused: undefined, state: "connected" });
+  expect(seen?.snapshot?.tabs[0]?.label).toBe("");
+  expect(paneOf(seen, "fixture:p1")).toMatchObject({ agent_status: "blocked" });
+  expect(paneOf(seen, "fixture:p1")).not.toHaveProperty("plan");
+}, 20_000);

@@ -18,7 +18,7 @@
  * here: they are cheap to lose and would pay an fsync each time.
  */
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, fchmodSync, fchownSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, statSync, unlinkSync, writeSync, type Stats } from "node:fs";
+import { chmodSync, closeSync, existsSync, fchmodSync, fchownSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, statSync, unlinkSync, writeSync, type Stats } from "node:fs";
 import { dirname } from "node:path";
 import { harmlessGroups } from "./harmless-groups.ts";
 
@@ -109,6 +109,22 @@ export function writePrivateBytes(path: string, bytes: Uint8Array, platform: Nod
 export function publishPrivateState(temporary: string, path: string, platform: NodeJS.Platform = process.platform): PrivateStateWrite {
   privateStateFs.renameSync(temporary, path);
   return syncDirectory(dirname(path), platform);
+}
+
+/**
+ * writePrivateState for a file that is gone: one that is there again once the new bytes are flushed stays as it is, and
+ * this throws. Only that look and the rename are left between the two: a rename that replaces nothing is not on every disk.
+ */
+export function writeAbsentPrivateState(path: string, value: unknown): PrivateStateWrite {
+  const temporary = preparePrivateState(path, value);
+  try {
+    if (existsSync(path)) throw new Error(`${path} is there again`);
+    return publishPrivateState(temporary, path);
+  } catch (error) {
+    // Cleanup failures must not mask the write failure the caller has to see.
+    try { privateStateFs.unlinkSync(temporary); } catch {}
+    throw error;
+  }
 }
 
 const privateStateBytes = (value: unknown): Uint8Array => Buffer.from(`${JSON.stringify(value, null, 2)}\n`, "utf8");

@@ -2,24 +2,19 @@
  * Pins of who keeps access after a Revoke or a Revoke all, on a real store over a temp dir: what is written, in which
  * order, and when sessions close, listeners hear and removals are announced relative to those writes (P8, S19, T20).
  */
-import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, type PathLike, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { AccountRow, AccountRowSource } from "../../account/account-devices.ts";
 import { deviceStoreRows } from "../../account/device-store-rows.ts";
 import { PcAccountState } from "../../account/pc-binding.ts";
-import { privateStateFs } from "../../platform/private-state.ts";
-import { TestClock } from "../../relay/test-helpers.ts";
+import { TestClock } from "../../../../packages/protocol/time.test-helpers.ts";
 import { DeviceStore } from "./devices.ts";
 import { TailnetNodes } from "./tailnet-nodes.ts";
+import { useDeviceFiles } from "./device-store.fixture.ts";
 
-const dirs: string[] = [];
-const restores: (() => void)[] = [];
-afterEach(() => {
-  for (const restore of restores.splice(0)) restore();
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-});
+const { folder, recordWrites } = useDeviceFiles("ovis-device-revocations-");
 
 async function relayKey(): Promise<string> {
   const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
@@ -29,8 +24,7 @@ async function relayKey(): Promise<string> {
 type Row = { id: string; label: string; key?: string; nodes?: string[] };
 
 function fixture(rows: readonly Row[]): string {
-  const dir = mkdtempSync(join(tmpdir(), "ovis-device-revocations-"));
-  dirs.push(dir);
+  const dir = folder();
   writeFileSync(join(dir, "devices.json"), JSON.stringify({ gate_closed_at: "2026-11-01T00:00:00.000Z", devices: rows.map((row, index) => ({
     id: row.id, label: row.label, role: "drive", token_hash: randomBytes(32).toString("hex"),
     ...(row.key === undefined ? {} : { relay_public_key: row.key }), ...(row.nodes === undefined ? {} : { tailnet_nodes: row.nodes }),
@@ -48,21 +42,6 @@ const onDisk = (dir: string, labels: ReadonlyMap<string, string>): string => {
   const registry = JSON.parse(readFileSync(join(dir, "devices.json"), "utf8")) as { devices: { id: string }[] };
   return registry.devices.map(row => labels.get(row.id) ?? row.id).join(",") || "none";
 };
-
-/** Every private-state write, by file, in order; a file in `fail` fails its write as a full disk would. */
-function recordWrites(log: string[], fail: Set<string>): void {
-  const rename = privateStateFs.renameSync;
-  const spy = spyOn(privateStateFs, "renameSync").mockImplementation((from: PathLike, to: PathLike) => {
-    const file = basename(String(to));
-    if (fail.has(file)) {
-      log.push(`fail ${file}`);
-      throw Object.assign(new Error(`EIO: planted write failure, ${file}`), { code: "EIO" });
-    }
-    rename(from, to);
-    log.push(`write ${file}`);
-  });
-  restores.push(() => spy.mockRestore());
-}
 
 type World = { dir: string; store: DeviceStore; log: string[]; fail: Set<string>; ids: Map<string, string>; labels: Map<string, string> };
 
@@ -87,7 +66,7 @@ function world(rows: readonly Row[], { pc, holder }: { pc: boolean; holder?: str
   store.onPairingEnded(() => log.push("code ended"));
   log.splice(0);
   const fail = new Set<string>();
-  recordWrites(log, fail);
+  recordWrites({ log, fail });
   return { dir, store, log, fail, ids, labels };
 }
 
@@ -188,11 +167,64 @@ describe("revoke on a PC with account state", () => {
     expect(onDisk(dir, labels)).toBe("A1,A2,B,C");
     expect(store.failsClosed).toBe(true);
     expect(store.revokeAllError).toContain("A removal could not be written");
-    // a later removal that lands opens the PC again only once the failed rows' own removal is written
+    // out, but still listed: a second try is what ends this
+    expect(store.list(null).map(row => row.label)).toEqual(["B", "C", "A1", "A2"]);
+    expect([store.has(ids.get("A1")!), store.sessionRow(ids.get("A1")!)]).toEqual([false, null]);
+    log.splice(0);
+    expect(() => store.revoke(ids.get("A1")!)).toThrow("planted write failure, devices.json");
+    expect([log, store.failsClosed]).toEqual([["fail devices.json"], true]);
     fail.clear();
     log.splice(0);
-    expect(store.revoke(ids.get("C")!)).toBe(true);
-    expect(store.failsClosed).toBe(true);
+    expect(store.revoke(ids.get("A1")!)).toBe(true);
+    expect(log).toEqual(["write devices.json", "removed A1 by pc key KA disk B,C", "removed A2 by pc key KA disk B,C"]);
+    expect([store.failsClosed, store.revokeAllError]).toEqual([false, null]);
+    expect(store.list(null).map(row => row.label)).toEqual(["B", "C"]);
+    expect(store.revoke(ids.get("A1")!)).toBe(false);
+  });
+
+  it("the next list that lands holds no row of a failed removal, whichever device it was written for", async () => {
+    for (const finish of ["another", "all"] as const) {
+      const { rows, keyNames } = await standardRows();
+      const { store, log, ids, dir, labels, fail } = world(rows, { pc: true }, keyNames);
+      fail.add("devices.json");
+      expect(() => store.revoke(ids.get("A1")!)).toThrow("planted write failure, devices.json");
+      expect(() => store.revoke(ids.get("C")!)).toThrow("planted write failure, devices.json");
+      fail.clear();
+      log.splice(0);
+      if (finish === "another") expect(store.revoke(ids.get("B")!)).toBe(true);
+      else store.revokeAll();
+      expect(onDisk(dir, labels)).toBe("none");
+      expect([store.failsClosed, store.revokeAllError, store.list(null)]).toEqual([false, null, []]);
+      expect(new Set(log.filter(line => line.startsWith("removed ")).map(line => line.split(" ")[1]))).toEqual(new Set(["A1", "A2", "B", "C"]));
+    }
+  });
+
+  it("a removal of an account row alone that devices.json did not take can be tried again", async () => {
+    const dir = folder();
+    const pc = PcAccountState.open(dir);
+    pc.migrate("acct_1", false);
+    const k = await relayKey();
+    const listed = { id: "d0d0d0d0d0d0d0d0", key: k, no: 1, label: "Listed", origin: { from: "remote", how: "list", by: null, admit_no: 1, at: "2026-11-01T00:00:00.000Z" },
+      confirmed_at: "2026-11-01T00:00:00.000Z", last_signin_day: null, state: "live", hold_until: null } as AccountRow;
+    let held: AccountRow[] = [listed];
+    const source: Partial<AccountRowSource> = {
+      blocked: () => null, missing: () => false, account: () => "acct_1", rows: () => held, row: id => held.find(row => row.id === id) ?? null,
+      standing: id => held.some(row => row.id === id),
+      rowsByKey: key => held.filter(row => row.key === key), removeRows: removed => { held = held.filter(row => !removed.includes(row.id)); },
+    };
+    const store = new DeviceStore(dir, null, null, { pc, joinedRows: source as AccountRowSource });
+    const fail = new Set(["devices.json"]);
+    recordWrites({ fail });
+    const [before] = store.listAccountJoined(null, true);
+    expect(before).toMatchObject({ id: listed.id, label: "Listed", through_account: true, account_device_key: k });
+    expect(() => store.revoke(listed.id)).toThrow("planted write failure, devices.json");
+    // its row is gone from the account's list: it is still shown, or nobody could press Remove again
+    expect([store.failsClosed, store.has(listed.id), store.listAccountJoined(null, true)]).toEqual([true, false, [before!]]);
+    expect(store.listAccountJoined(null)[0]).not.toHaveProperty("account_device_key");
+    fail.clear();
+    expect(store.revoke(listed.id)).toBe(true);
+    expect([store.failsClosed, store.listAccountJoined(null, true)]).toEqual([false, []]);
+    expect(store.revoke(listed.id)).toBe(false);
   });
 });
 
@@ -285,15 +317,14 @@ describe("revoke all without an intent file", () => {
   });
 
   it("closes an open gate with the empty registry, and tells it after the call", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ovis-device-revocations-open-"));
-    dirs.push(dir);
+    const dir = folder();
     const store = new DeviceStore(dir);
     const candidate = store.pair(store.startPairing().code, "Candidate", "drive");
     if (!candidate) throw new Error("the first pairing failed");
     const log: string[] = [];
     store.onGateClosed(() => log.push("gate closed"));
     store.onRevokeAll(() => log.push("revoke-all heard"));
-    recordWrites(log, new Set());
+    recordWrites({ log });
     expect(store.revokeAll()).toEqual([]);
     expect(log).toEqual(["write devices.json", "revoke-all heard"]);
     await Promise.resolve();

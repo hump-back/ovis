@@ -1,8 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { cgroupMounts, folderOf, parsePressure, readSample, reportResources, resourceClock, resourcesBetween, resourcesLine, resourcesOf, type ReadFile } from "./runner-resources.ts";
+import { withTempDir } from "../packages/protocol/fs-test-helpers.ts";
+import { cgroupMounts, folderOf, parsePressure, readSample, reportResources, resourceClock, resourcesBetween, resourcesLine, type ReadFile } from "./runner-resources.ts";
 
 const files = (map: Record<string, string>): ReadFile => (path) => map[path] ?? null;
 const V2_MOUNT = (root: string) => `30 24 0:26 ${root} /sys/fs/cgroup rw,nosuid shared:4 - cgroup2 cgroup2 rw,nsdelegate\n`;
@@ -111,30 +109,13 @@ describe("what changed between two samples", () => {
   });
 });
 
-describe("numbers read back from a warning", () => {
-  const good = { seconds: 60, throttledPercent: 0, throttledSeconds: 0, memorySomeSeconds: 0.4, memoryFullSeconds: null, memoryScope: "host" as const, infraSuspect: true };
-
-  it("keep only possible values, and the suspect mark is worked out from the share, not taken", () => {
-    expect(resourcesOf(good)).toEqual({ ...good, infraSuspect: false });
-    expect(resourcesOf({ ...good, throttledPercent: 12.5 })?.infraSuspect).toBe(true);
-    for (const bad of [{ ...good, throttledPercent: 120 }, { ...good, seconds: -1 }, { ...good, memorySomeSeconds: "1" }, { ...good, throttledSeconds: Number.NaN }, null, "x"]) {
-      expect(resourcesOf(bad)).toBeNull();
-    }
-  });
-});
-
 describe("the job summary", () => {
-  it("is best effort: one that cannot be written changes nothing but a line in the log", () => {
-    const dir = mkdtempSync(join(tmpdir(), "runner-resources-"));
-    try {
-      const lines: string[] = [];
-      reportResources("unit", resourcesBetween(readSample(files({}), 0), readSample(files({}), 0)), { GITHUB_STEP_SUMMARY: dir }, (line) => lines.push(line));
-      expect(lines[0]).toStartWith("unit: runner CPU throttling not reported");
-      expect(lines[1]).toStartWith("unit: the job summary could not be written");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+  it("is best effort: one that cannot be written changes nothing but a line in the log", () => withTempDir("runner-resources-", (dir) => {
+    const lines: string[] = [];
+    reportResources("unit", resourcesBetween(readSample(files({}), 0), readSample(files({}), 0)), { GITHUB_STEP_SUMMARY: dir }, (line) => lines.push(line));
+    expect(lines[0]).toStartWith("unit: runner CPU throttling not reported");
+    expect(lines[1]).toStartWith("unit: the job summary could not be written");
+  }));
 });
 
 describe("parsePressure", () => {

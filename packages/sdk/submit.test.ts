@@ -36,6 +36,20 @@ describe("agent-only chat submit", () => {
     expect(sent).toEqual([]);
   });
 
+  it("says that nothing was sent where the shell may not open the socket", async () => {
+    const { transport, ws, sent } = fixture();
+    ws.readyState = ws.CONNECTING;
+    const result = submitAgentMessageNow({ ...transport, baseUrl: "http://127.0.0.1:7317" }, undefined, pane, "hi");
+    ws.onerror?.({ error: Object.assign(new Error("Failed to connect"), { code: "EPERM" }) });
+    await expect(result).rejects.toMatchObject({ kind: "forbidden", code: "network_forbidden", retryable: false });
+    expect(sent).toEqual([]);
+
+    const other = fixture();
+    const lost = submitAgentMessageNow(other.transport, undefined, pane, "hi");
+    other.ws.onerror?.({});
+    await expect(lost).rejects.toMatchObject({ kind: "unreachable", code: "socket_error" });
+  });
+
   it("pins an optional target to a machine and pane, or stops before submission", async () => {
     const { transport, receive, sent, paths } = fixture();
     const target = { machineId: "east", paneId: pane, binding: "seen-session" };
@@ -231,6 +245,23 @@ describe("agent-only chat submit", () => {
       });
       expect(paths).toEqual(["/ws"]);
       expect(sent).toHaveLength(2);
+    }
+  });
+
+  it.each([
+    ["agent_not_ready", "Codex is busy. Wait for the current turn to finish, then send again. Nothing was sent."],
+    ["session_target_unsupported", "This file mention needs the Codex terminal, which cannot verify the selected conversation. Nothing was sent."],
+  ] as const)("reports Codex's %s refusal to CLI callers without exposing arbitrary upstream text", async (code, known) => {
+    for (const message of [known, known + " private"]) {
+      const { transport, receive } = fixture();
+      const result = submitAgentMessageNow(transport, undefined, pane, "hi", { target: { machineId: "local", paneId: pane, binding: "first" } });
+      receive({ type: "features", features: [...features, "session-target"] });
+      receive(ready);
+      receive({ ...receipt, ok: false, code, message });
+      const error: unknown = await result.catch((reason: unknown) => reason);
+      if (!isOvisError(error)) throw new Error("Expected a refusal");
+      if (message === known) expect(toSafeErrorPayload(error).message).toBe(known);
+      else expect(toSafeErrorPayload(error).message).not.toContain(known);
     }
   });
 

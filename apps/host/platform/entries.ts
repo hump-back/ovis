@@ -13,16 +13,12 @@ export const ENTRIES = {
   managed: "apps/host/managed.ts",
   supervisor: "apps/host/supervisor.ts",
   "launch-plan": "apps/host/launch-plan.ts",
-  remote: "apps/host/remote-entry.ts",
   machine: "apps/host/machine-entry.ts",
   plugin: "apps/cli/plugin.ts",
-  askpass: "apps/host/ssh-askpass.ts",
   "windows-launch": "apps/host/windows-launch.ts",
   "approval-hook": "apps/host/approvals/relay.ts",
   "codex-shell": "apps/host/approvals/codex-shell.ts",
   "codex-view": "apps/host/approvals/codex-view.ts",
-  tui: "apps/tui/main.ts",
-  "core-free": "apps/host/herdr-core/core-free.ts",
 } as const;
 
 export type EntryName = keyof typeof ENTRIES;

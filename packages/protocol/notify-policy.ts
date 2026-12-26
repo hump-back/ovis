@@ -1,3 +1,4 @@
+import { isAgentBusy } from "./agent-status.ts";
 import type { AgentStatus, PaneInfo, TabInfo } from "./runtime-api.ts";
 import { MAX_LABEL_CHARS } from "./labels.ts";
 import { HC_OTHER_WORKSPACE_ID, paneStorageId } from "./machines.ts";
@@ -10,8 +11,14 @@ export function shouldNotifyStatus(previous: AgentStatus | undefined, next: Agen
   return next === "blocked" || next === "done";
 }
 
+/**
+ * How long a page counts as in use after the last key or pointer in it, while it is visible and has focus
+ * (apps/web/src/lib/presence.ts): such a page holds back alerts, and one left open in front of nobody does not.
+ */
+export const PAGE_USE_LASTS_MS = 2 * 60_000;
+
 export function alertStatus(status: AgentStatus, backgroundWorkRuns: boolean | undefined): AgentStatus {
-  return backgroundWorkRuns === true && status !== "working" && status !== "blocked" ? "working" : status;
+  return backgroundWorkRuns === true && !isAgentBusy(status) ? "working" : status;
 }
 
 export function paneTitle(pane: Pick<PaneInfo, "pane_id" | "cwd" | "terminal_title" | "terminal_title_stripped">): string {
@@ -51,7 +58,7 @@ const STATUS_BODY: Readonly<Record<string, string>> = {
 };
 
 export function statusNotificationBody(status: AgentStatus): string {
-  return STATUS_BODY[status] ?? String(status);
+  return Object.hasOwn(STATUS_BODY, status) ? STATUS_BODY[status]! : String(status);
 }
 
 export const ENDED_NOTIFICATION_BODY = "terminal ended";
@@ -61,7 +68,7 @@ export const ERROR_NOTIFICATION_BODY = "stopped on an error";
 /** herdr-core's holder died and took every terminal's program with it (apps/host/herdr-host/collector.ts onHolderLost): one alert for the PC */
 export const TERMINALS_LOST_NOTIFICATION_BODY = "all terminals stopped, likely out of memory";
 
-const isAlertLanguage = (value: unknown): value is AlertLanguage => value === "en" || value === "ko" || value === "ja" || value === "zh";
+export const isAlertLanguage = (value: unknown): value is AlertLanguage => value === "en" || value === "ko" || value === "ja" || value === "zh";
 
 /** An alert's words in the other languages, by the English ones: the states in the words the app's lists use for them. */
 const ALERT_BODIES: Readonly<Record<Exclude<AlertLanguage, "en">, Readonly<Record<string, string>>>> = {
@@ -104,9 +111,11 @@ export function paneNotificationTag(paneId: string, machineId = "local"): string
  * a quick answer is read where it was asked), or every one.
  * `permission`: an agent that said it waits for a permission (herdr-core's `agent_kind`); absent,
  * it follows `input`, as it did before there was a choice. A blocked agent that does not say what it
- * waits for is `input`. `error`: a turn that stopped on an error (OmO and GJC say so); absent is off.
+ * waits for is `input`. `error`: a turn that stopped on an error (Claude Code, Codex, OmO
+ * and Letta say so); absent is on.
  * `pcs_off`: the PCs whose panes this device hears nothing of, each by its relay ID where it has one
  * (one both its own server and every roster know it by), else by its name; absent is none.
+ * `workers`: also the finish of an agent whose finish another agent hears of and goes on with (`FinishAlert`); absent is off.
  */
 export type DoneAlerts = "off" | "long" | "always";
 /** The languages an alert's words come in: the app's own (apps/web/src/lib/i18n/language.ts). */
@@ -116,11 +125,27 @@ export interface AlertPrefs {
   done: DoneAlerts;
   permission?: boolean;
   error?: boolean;
+  workers?: boolean;
   pcs_off?: string[];
   /** The language this device reads, for the words of an alert the server writes; absent is English, as before there was a choice. */
   language?: AlertLanguage;
 }
 export const DEFAULT_ALERTS: AlertPrefs = { input: true, done: "long" };
+
+/**
+ * How a pane's finish is alerted, where that is not as anybody's (HerdrPane `finish_alert`, decided by
+ * apps/host/core/worker-finish.ts). `held`: another agent gave it the task, has its report and is to finish later, which is
+ * alerted, so this one waits: it is `told` once that agent has told its own, and alerted after all when the word goes, as
+ * that agent will not. `told`: that agent told it, so this one is not alerted. `long`: the agent finishes for the ones it
+ * gave tasks to, so its turn counts as a long one, however short it was.
+ */
+export type FinishAlert = "told" | "held" | "long";
+
+/** What a device that chose `prefs` does with a finish of which the pane says `alert`: a word it does not know is anybody's. */
+export function finishDue(prefs: Pick<AlertPrefs, "workers">, alert: string | undefined): "now" | "wait" | "never" {
+  if (prefs.workers === true) return "now";
+  return alert === "told" ? "never" : alert === "held" ? "wait" : "now";
+}
 
 /** What an alert is about, as the push says (packages/protocol/push.ts PushPayload `kind`). */
 export type AlertKind = "input" | "permission" | "done" | "ended" | "error";
@@ -141,6 +166,7 @@ export function parseAlerts(value: unknown): AlertPrefs {
     done: done === "off" || done === "long" || done === "always" ? done : DEFAULT_ALERTS.done,
     ...(typeof record["permission"] === "boolean" ? { permission: record["permission"] } : {}),
     ...(typeof record["error"] === "boolean" ? { error: record["error"] } : {}),
+    ...(typeof record["workers"] === "boolean" ? { workers: record["workers"] } : {}),
     ...(pcsOff.length > 0 ? { pcs_off: pcsOff } : {}),
     ...(isAlertLanguage(record["language"]) ? { language: record["language"] } : {}),
   };
@@ -157,7 +183,7 @@ export function alertKindAllowed(prefs: AlertPrefs, kind: AlertKind): boolean {
     case "permission": return prefs.permission ?? prefs.input;
     case "done":
     case "ended": return prefs.done !== "off";
-    case "error": return prefs.error === true;
+    case "error": return prefs.error ?? true;
   }
 }
 

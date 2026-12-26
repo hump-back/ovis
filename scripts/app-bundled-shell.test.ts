@@ -1,4 +1,5 @@
 import { describe, expect, it, mock } from "bun:test";
+import { withTempDir } from "../packages/protocol/fs-test-helpers.ts";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
@@ -20,26 +21,21 @@ describe("where a build takes the shell from", () => {
     for (const text of ["Bundled", "network", "1"]) expect(() => appShell(text, null)).toThrow("OVIS_APP_SHELL must be bundled or hosted");
   });
 
-  it("is written for both apps, and only when it is hosted", () => {
-    const dir = mkdtempSync(join(tmpdir(), "app-shell-origin-"));
-    try {
-      mkdirSync(join(dir, "android/app"), { recursive: true });
-      mkdirSync(join(dir, "ios"), { recursive: true });
-      const android = join(dir, "android/app/hosted-origin.properties");
-      const ios = join(dir, "ios/hosted-origin.generated.xcconfig");
-      writeNativeOrigin(dir, null, "hosted", "hosted");
-      expect(readFileSync(android, "utf8")).toBe("appShell=hosted\n");
-      expect(readFileSync(ios, "utf8")).toBe("OVIS_APP_SHELL = hosted\n");
-      writeNativeOrigin(dir, "https://relay-0510.ovis-app.pages.dev", "bundled", "hosted");
-      expect(readFileSync(android, "utf8")).toBe("appOrigin=https://relay-0510.ovis-app.pages.dev\nappHome=bundled\nappShell=hosted\n");
-      expect(readFileSync(ios, "utf8")).toBe("OVIS_APP_ORIGIN = https:/$()/relay-0510.ovis-app.pages.dev\nOVIS_APP_HOME = bundled\nOVIS_APP_SHELL = hosted\n");
-      writeNativeOrigin(dir, null, "hosted", "bundled");
-      expect(existsSync(android)).toBe(false);
-      expect(existsSync(ios)).toBe(false);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+  it("is written for both apps, and only when it is hosted", () => withTempDir("app-shell-origin-", (dir) => {
+    mkdirSync(join(dir, "android/app"), { recursive: true });
+    mkdirSync(join(dir, "ios"), { recursive: true });
+    const android = join(dir, "android/app/hosted-origin.properties");
+    const ios = join(dir, "ios/hosted-origin.generated.xcconfig");
+    writeNativeOrigin(dir, null, "hosted", "hosted");
+    expect(readFileSync(android, "utf8")).toBe("appShell=hosted\n");
+    expect(readFileSync(ios, "utf8")).toBe("OVIS_APP_SHELL = hosted\n");
+    writeNativeOrigin(dir, "https://relay-0510.ovis-app.pages.dev", "bundled", "hosted");
+    expect(readFileSync(android, "utf8")).toBe("appOrigin=https://relay-0510.ovis-app.pages.dev\nappHome=bundled\nappShell=hosted\n");
+    expect(readFileSync(ios, "utf8")).toBe("OVIS_APP_ORIGIN = https:/$()/relay-0510.ovis-app.pages.dev\nOVIS_APP_HOME = bundled\nOVIS_APP_SHELL = hosted\n");
+    writeNativeOrigin(dir, null, "hosted", "bundled");
+    expect(existsSync(android)).toBe(false);
+    expect(existsSync(ios)).toBe(false);
+  }));
 });
 
 describe("the shell's policies in the app", () => {
@@ -99,6 +95,21 @@ describe("packing a dist-shell into the app", () => {
     }
   });
 
+  it("lets the page ask 127.0.0.1 only in an app that has the way to a PC from any network, and lets no script come from there", () => {
+    const from = distShell(), assets = mkdtempSync(join(tmpdir(), "app-shell-assets-"));
+    try {
+      packShell(from, assets, { source: "checkout" }, { floor: 0, door: true });
+      const policies = JSON.parse(readFileSync(join(assets, "shell-policy.json"), "utf8")) as ReturnType<typeof shellPolicies>;
+      expect(policies.render).toBe(shellPolicies().render);
+      const with127 = policies.page.split(";").filter((directive) => directive.includes("127.0.0.1")).map((directive) => directive.trim().split(" ")[0]!);
+      expect(with127.sort()).toEqual(["connect-src", "frame-src", "img-src", "media-src"]);
+      expect(policies.page.replaceAll(/ (?:http|ws):\/\/127\.0\.0\.1:\*/g, "")).toBe(shellPolicies().page);
+    } finally {
+      rmSync(from, { recursive: true, force: true });
+      rmSync(assets, { recursive: true, force: true });
+    }
+  });
+
   it("leaves out sidecars and Pages' files by name", () => {
     for (const path of ["a.js.gz", "assets/b.css.br", "_headers", "_redirects", ".well-known", ".well-known/assetlinks.json"]) expect(carried(path)).toBe(false);
     for (const path of ["index.html", "assets/a.js", "assets/_headers.js", "s/_redirects", "well-known.txt"]) expect(carried(path)).toBe(true);
@@ -143,30 +154,25 @@ describe("a release's shell", () => {
     for (const tag of [undefined, "0.5.10", "main", "v1", "v1.2.3 ; x"]) expect(() => releaseTag(tag)).toThrow();
   });
 
-  it("is unpacked only when its SHA-256 is the release's, and only as plain files and folders", () => {
-    const dir = mkdtempSync(join(tmpdir(), "app-shell-release-"));
-    try {
-      const content = join(dir, "content");
-      mkdirSync(join(content, "assets"), { recursive: true });
-      writeFileSync(join(content, "index.html"), "shell");
-      writeFileSync(join(content, "assets", "a.js"), "1");
-      const archive = join(dir, "dist-shell.tar.gz");
-      expect(Bun.spawnSync(["tar", "-czf", archive, "-C", content, "."]).exitCode).toBe(0);
-      const sum = createHash("sha256").update(readFileSync(archive)).digest("hex");
-      expect(() => unpackRelease(archive, "0".repeat(64), join(dir, "wrong"))).toThrow(`not the release's ${"0".repeat(64)}`);
-      expect(existsSync(join(dir, "wrong"))).toBe(false);
-      expect(() => unpackRelease(archive, "short", join(dir, "short"))).toThrow("must be the archive's SHA-256");
-      unpackRelease(archive, sum, join(dir, "out"));
-      expect(readFileSync(join(dir, "out", "assets", "a.js"), "utf8")).toBe("1");
-      // a link in it could point the copy at any file of the machine that builds the app
-      expect(Bun.spawnSync(["ln", "-s", "/etc/hostname", join(content, "assets", "link.js")]).exitCode).toBe(0);
-      const linked = join(dir, "linked.tar.gz");
-      expect(Bun.spawnSync(["tar", "-czf", linked, "-C", content, "."]).exitCode).toBe(0);
-      expect(() => unpackRelease(linked, createHash("sha256").update(readFileSync(linked)).digest("hex"), join(dir, "linked"))).toThrow("holds something other than files and folders");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+  it("is unpacked only when its SHA-256 is the release's, and only as plain files and folders", () => withTempDir("app-shell-release-", (dir) => {
+    const content = join(dir, "content");
+    mkdirSync(join(content, "assets"), { recursive: true });
+    writeFileSync(join(content, "index.html"), "shell");
+    writeFileSync(join(content, "assets", "a.js"), "1");
+    const archive = join(dir, "dist-shell.tar.gz");
+    expect(Bun.spawnSync(["tar", "-czf", archive, "-C", content, "."]).exitCode).toBe(0);
+    const sum = createHash("sha256").update(readFileSync(archive)).digest("hex");
+    expect(() => unpackRelease(archive, "0".repeat(64), join(dir, "wrong"))).toThrow(`not the release's ${"0".repeat(64)}`);
+    expect(existsSync(join(dir, "wrong"))).toBe(false);
+    expect(() => unpackRelease(archive, "short", join(dir, "short"))).toThrow("must be the archive's SHA-256");
+    unpackRelease(archive, sum, join(dir, "out"));
+    expect(readFileSync(join(dir, "out", "assets", "a.js"), "utf8")).toBe("1");
+    // a link in it could point the copy at any file of the machine that builds the app
+    expect(Bun.spawnSync(["ln", "-s", "/etc/hostname", join(content, "assets", "link.js")]).exitCode).toBe(0);
+    const linked = join(dir, "linked.tar.gz");
+    expect(Bun.spawnSync(["tar", "-czf", linked, "-C", content, "."]).exitCode).toBe(0);
+    expect(() => unpackRelease(linked, createHash("sha256").update(readFileSync(linked)).digest("hex"), join(dir, "linked"))).toThrow("holds something other than files and folders");
+  }));
 
   it("names the files its page starts with, each once", () => {
     expect(indexAssets('<script type="module" crossorigin src="/assets/index-a.js"></script><link rel="modulepreload" href="/assets/b.js"><link rel="stylesheet" href="/assets/c.css"><link rel="icon" href="/favicon.png"><script src="/assets/index-a.js"></script>')).toEqual(["assets/index-a.js", "assets/b.js", "assets/c.css"]);

@@ -1,0 +1,40 @@
+
+           [1mClaude Code [0m[38;5;248mv2.1.357[39m
+[38;5;248m [38;5;174m▐[48;5;16m▛███▛█[39m[49m   [38;5;248mHaiku 4.5[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀  [38;5;248mAPI Usage Billing[39m
+[38;5;248m [38;5;174m▝▝   ▝▝   [38;5;248m~/shop
+
+
+[48;5;236m❯ [38;5;231mask me[39m
+
+[38;5;231m[49m● [39mI need to know two things.
+
+
+
+
+
+
+
+
+
+
+
+
+──────────────────────────────────
+  [1mAsk  [0mDatabase ✔  [1;7m Parts [0m
+   Submit
+
+  [2m│ [0mWhich parts should I build
+  [2m│ [0mfirst?
+  [38;5;153m❯ [38;5;248m1. [39m[ ] [38;5;153mCart[39m
+           [38;5;248mAdd and take out.[39m
+[38;5;248m    2. [39m[ ] Checkout
+           [38;5;248mPay with a card.[39m
+[38;5;248m    3. [39m[ ] Search
+           [38;5;248mFind by name.[39m
+[38;5;248m    4. [39m[ ] [38;5;248mType something else[39m
+       [1mNext[0m
+
+[1m  [0m[38;5;248mspace to toggle · esc to[39m
+[38;5;248m  cancel[39m
+

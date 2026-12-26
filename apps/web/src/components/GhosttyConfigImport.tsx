@@ -6,6 +6,7 @@ import { ghosttyImport, type GhosttyApplied, type GhosttyImport, type GhosttySki
 import { apiFetch } from "../lib/host.ts";
 import { useT, type Translate } from "../lib/i18n.ts";
 import { useSettings } from "../lib/settings.ts";
+import { tally, usageCounters } from "../lib/usageCounters.ts";
 import { SettingsRow } from "./SettingsControls.tsx";
 import { Button } from "./ui/Button.tsx";
 
@@ -80,6 +81,7 @@ export function GhosttyConfigImport({ keepsHistory }: { keepsHistory: boolean })
         full = result.theme !== null && customThemes === null;
         return { ...result.patch, ...customThemes === null ? {} : { customThemes } };
       });
+      tally(() => usageCounters.count("ghostty_import"));
       // colors of a theme that found no place were not applied
       setReport({ ...result, applied: full ? result.applied.filter(({ setting }) => setting !== "colors") : result.applied, full });
       setStatus({ text: t("Read {files}.", { files: read.files.join(", ") }), failed: false });

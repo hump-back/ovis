@@ -28,8 +28,8 @@
     "worker.ts",
     "address.ts",
     "core.ts",
-    "pair-room.ts",
     "pass.ts",
+    "room.ts",
     "room-wire.ts"
   ]
 }

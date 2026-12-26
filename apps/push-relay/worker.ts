@@ -55,11 +55,11 @@ export const RATE_LIMIT = 60;
 /** pushes one phone (device token) takes per window across all its endpoints */
 export const DEVICE_RATE_LIMIT = 120;
 export const RATE_WINDOW_SECONDS = 600;
-/** endpoints one device token may hold (one per PC); registering one more drops the oldest */
+/** endpoints one device token may hold (README, "every registration"); registering one more drops the oldest */
 export const ENDPOINTS_PER_TOKEN = 32;
 export const ENDPOINT_TTL_SECONDS = 60 * 24 * 60 * 60;
 /** what a phone shows when its extension cannot decrypt a push (or does not run) */
-export const FALLBACK_BODY = "herdr needs you";
+export const FALLBACK_BODY = "Ovis needs you";
 const MAX_REGISTER_BYTES = 1024;
 /** RFC 8030 section 7.2: the payload size every push service takes */
 const MAX_PUSH_BYTES = 4096;

@@ -13,8 +13,7 @@ export const MOVE_ANSWER_FILE = "move-suggestion-answered";
  * plan's recheck), left none, so such a PC can still be offered the suggestion once.
  */
 export function moveTried(stateDir: string, port: number): boolean {
-  // the desktop app's import keeps its journals under `import`, whichever port the app listens on
-  return ownMoveIds(stateDir, port).size > 0 || ownMoveIds(stateDir, "import").size > 0;
+  return ownMoveIds(stateDir, port).size > 0;
 }
 
 export function moveAnswered(stateDir: string): boolean {

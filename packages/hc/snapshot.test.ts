@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { HerdrPane } from "../protocol/protocol.ts";
 import type { ProgramPlatform } from "./agent-identity.ts";
-import { agentOf, buildSnapshot, type HcTerminal, keyBytes, opencodeRecords, OTHER_WORKSPACE_ID, terminalPlatform } from "./snapshot.ts";
+import { agentOf, buildSnapshot, effectiveStatus, type HcTerminal, keyBytes, opencodeRecords, OTHER_WORKSPACE_ID, terminalPlatform } from "./snapshot.ts";
 
 function terminal(address: string, extra: Partial<HcTerminal> = {}): HcTerminal {
   return { address, cols: 120, rows: 40, cwd: "/home/u", state: "live", ...extra };
@@ -65,14 +65,14 @@ describe("buildSnapshot", () => {
     const layout = { spaces: [{ id: "s1", name: "api", tabs: [
       { id: "s1t1", name: "Claude Code", root: block("t1") },
       { id: "s1t2", name: "", root: block("t2") },
-      { id: "s1t3", name: "copilot", root: block("t3") },
+      { id: "s1t3", name: "droid", root: block("t3") },
       { id: "s1t4", name: "Oh-My-Pi", root: block("t4") },
       { id: "s1t5", name: "Codex", root: block("t5") },
       { id: "s1t6", name: "fix login", root: block("t6") },
       { id: "s1t7", name: "Claude Code", root: block("t7") },
     ] }] };
     const snapshot = buildSnapshot([
-      agent("t1", "claude-code"), agent("t2", "claude-code"), agent("t3", "copilot"), agent("t4", "omp"),
+      agent("t1", "claude-code"), agent("t2", "claude-code"), agent("t3", "droid"), agent("t4", "omp"),
       agent("t5", "claude-code"), agent("t6", "claude-code"), terminal("t7"),
     ], layout, "0.1.14");
     expect(snapshot.tabs.map((t) => t.label)).toEqual(["1", "2", "3", "4", "Codex", "fix login", "Claude Code"]);
@@ -145,6 +145,9 @@ describe("buildSnapshot", () => {
       spaces: [{ id: "s1", name: "", ...(folder === undefined ? {} : { folder }), tabs: [{ id: "s1t1", name: "", root: block("t1") }] }],
     }, "0.1.17").workspaces[0]!.label;
     expect(adopted("D:\\work\\web")).toBe("web");
+    for (const path of ["D:\\a_Z7\\한-é", "D:/a_Z7/한-é", "D:\\a_Z7\\한-é\\", "D:/a_Z7/한-é/"]) {
+      expect(adopted(path), path).toBe("한-é");
+    }
     expect(adopted()).toBe("api");
   });
 
@@ -202,16 +205,15 @@ describe("buildSnapshot", () => {
     expect(snapshot.agents.map((a) => [a.pane_id, a.agent])).toEqual([["t1", "claude"], ["t2", "codex"], ["t3", "omp"], ["t5", "claude"], ["t6", "agy"]]);
   });
 
-  // hc 0.1.17 records on old-desktop, 2026-11-08: Letta Code and Devin send no OSC 7501, Grok Build reports `grok-build`
+  // hc 0.1.17 records on old-desktop, 2026-11-08: Letta Code sends no OSC 7501, Grok Build reports `grok-build`
   it("names an agent that reports nothing from the process in front, and Grok Build as herdr's grok", () => {
     const snapshot = buildSnapshot([
       terminal("t1", { argv: ["bash"], status: null, foreground: { pid: 11, name: "node", argv: ["node", "/home/u/npm/node_modules/.bin/letta", "--backend", "local"] } }),
-      terminal("t2", { argv: ["bash"], foreground: { pid: 21, name: "devin", argv: ["devin"] } }),
       terminal("t3", { argv: ["bash"], status: { app: "grok-build", state: "blocked", kind: "auth" }, foreground: { pid: 31, name: "grok", argv: ["grok"] } }),
       terminal("t4", { argv: ["bash"], foreground: { pid: 41, name: "bash", argv: ["bash"] } }),
     ], { spaces: [] }, "0.1.17");
-    expect(snapshot.panes.map((p) => [p.pane_id, p.agent, p.agent_status])).toEqual([["t1", "letta", "unknown"], ["t2", "devin", "unknown"], ["t3", "grok", "blocked"], ["t4", null, "unknown"]]);
-    expect(snapshot.agents.map((a) => [a.pane_id, a.agent])).toEqual([["t1", "letta"], ["t2", "devin"], ["t3", "grok"]]);
+    expect(snapshot.panes.map((p) => [p.pane_id, p.agent, p.agent_status])).toEqual([["t1", "letta", "unknown"], ["t3", "grok", "blocked"], ["t4", null, "unknown"]]);
+    expect(snapshot.agents.map((a) => [a.pane_id, a.agent])).toEqual([["t1", "letta"], ["t3", "grok"]]);
   });
 
   // hc names no platform, and a terminal may be another machine's (machine-scope.ts) (#3319)
@@ -226,12 +228,10 @@ describe("buildSnapshot", () => {
   it("names another machine's process in front by that machine's platform, and nothing a platform decides when its folder tells none", () => {
     const front = (argv: string[], cwd?: string) => ({ status: null, foreground: { pid: 11, name: argv[0]!, argv, ...(cwd === undefined ? {} : { cwd }) } });
     expect(agentOf({ cwd: "C:\\Users\\u", ...front(["C:\\Users\\u\\letta.cmd"]) }, "elsewhere")).toBe("letta");
-    expect(agentOf({ cwd: "/home/u", ...front(["/home/u/.local/bin/cmd"]) }, "elsewhere")).toBe("cmd");
     expect(agentOf({ cwd: "C:\\Users\\u", ...front(["C:\\Windows\\System32\\cmd.exe"]) }, "elsewhere")).toBeNull();
     expect(agentOf({ cwd: "", ...front(["letta.cmd"], "C:\\Users\\u") }, "elsewhere")).toBe("letta");
-    for (const argv of [["cmd"], ["letta.cmd"]]) expect(agentOf({ cwd: "", ...front(argv) }, "elsewhere")).toBeNull();
+    expect(agentOf({ cwd: "", ...front(["letta.cmd"]) }, "elsewhere")).toBeNull();
     expect(agentOf(front(["claude"]), "elsewhere")).toBe("claude");
-    expect(agentOf({ cwd: "C:\\Users\\u", ...front(["cmd"]) }, "linux")).toBe("cmd");
   });
 
   // hc tells a terminal's own pid and the pid in front of it, never a process start (#3319 review)
@@ -271,6 +271,11 @@ describe("buildSnapshot", () => {
       { spaces: [{ id: "s1", name: "a", tabs: [{ id: "s1t1", name: "", root: { type, id: "r", children } }] }] }, "0.1.17",
     ).layouts[0]!.panes.map((pane) => type === "column" ? pane.rect.height : pane.rect.width);
     const sized = (address: string, size: unknown) => ({ ...block(address), size });
+    for (const type of ["row", "column"]) {
+      for (const [px, weight] of [[110, 1], [333, 11], [890, 40]] as const) {
+        expect(heights([sized("t1", { px }), sized("t2", { weight })], type), type).toEqual([px, 1000 - px]);
+      }
+    }
     expect(heights([block("t1"), sized("t2", { px: 200 })])).toEqual([800, 200]);
     expect(heights([sized("t1", { weight: 0.5 }), sized("t2", { px: 200 })])).toEqual([800, 200]);
     expect(heights([sized("t1", { weight: 1 }), sized("t2", { px: 300 }), sized("t3", { weight: 3 })], "row")).toEqual([175, 300, 525]);
@@ -533,6 +538,48 @@ describe("buildSnapshot, what herdr-core reports beyond placement", () => {
   });
 });
 
+// herdr-core 74d904e (status.rs `active`): a terminal with no root report is blocked while a child record is, as a
+// startup trust dialog reports before the main session does
+describe("a blocked child record with no root report", () => {
+  const trust = { app: "claude-code", state: "blocked", kind: "permission", msg: "Trust this folder?", progress: 10, title: "Claude" };
+
+  it("is the report a terminal shows, its own words only, and only while no root report is there", () => {
+    expect(effectiveStatus(null, { "startup/trust": trust })).toEqual(trust);
+    expect(effectiveStatus(undefined, { "startup/trust": { ...trust, extra: 1, kind: null } })).toEqual({ ...trust, kind: null });
+    // the root report wins, whatever a child says (status.rs `active`)
+    expect(effectiveStatus({ state: "working", app: "codex" }, { "startup/trust": trust })).toEqual({ state: "working", app: "codex" });
+    // the first blocked one, in hc's order of records
+    expect(effectiveStatus(null, { a: { state: "working" }, b: { state: "blocked", app: "b" }, c: { state: "blocked", app: "c" } })).toEqual({ state: "blocked", app: "b" });
+  });
+
+  it("is no report while no child is blocked, or records are not hc's shape", () => {
+    expect(effectiveStatus(null, { a: { state: "working" }, b: { state: "idle" } })).toBeNull();
+    expect(effectiveStatus(null, { a: "blocked", b: { app: "x" }, c: { state: 3 } })).toBeNull();
+    expect(effectiveStatus(null, undefined)).toBeNull();
+    expect(effectiveStatus(null, null)).toBeNull();
+    expect(effectiveStatus(undefined, [{ state: "blocked" }])).toBeNull();
+    expect(effectiveStatus(undefined, "blocked")).toBeNull();
+  });
+
+  it("shows a pane blocked with the child's kind, message and agent, and no time a 0.1.23 core dates by the root alone", () => {
+    const snapshot = buildSnapshot([
+      terminal("t1", { status: null, records: { "startup/trust": trust }, status_ms: 1_000 }),
+      terminal("t2", { status: { app: "codex", state: "working" }, records: { sub: { app: "claude-code", state: "blocked", kind: "question", msg: "Which?" } } }),
+      terminal("t3", { records: { sub: { app: "claude-code", state: "working", progress: 50 } } }),
+    ], null, "0.1.23");
+    const panes = snapshot.panes.map((p) => {
+      const pane = p as HerdrPane;
+      return [pane.pane_id, pane.agent_status, pane.agent, pane.agent_kind, pane.agent_message, pane.agent_progress, pane.core_status_time];
+    });
+    expect(panes).toEqual([
+      ["t1", "blocked", "claude", "permission", "Trust this folder?", 10, undefined],
+      ["t2", "working", "codex", undefined, undefined, undefined, undefined],
+      ["t3", "unknown", null, undefined, undefined, undefined, undefined],
+    ]);
+    expect(snapshot.agents.map((agent) => [agent.pane_id, agent.agent_status])).toEqual([["t1", "blocked"], ["t2", "working"]]);
+  });
+});
+
 describe("OpenCode sessions", () => {
   it("reads OpenCode's own pending records only, by their ids", () => {
     expect(opencodeRecords({ ses_a: { app: "opencode", state: "working" }, deploy: { app: "make", state: "working" }, ses_b: "working" })).toEqual(["ses_a"]);
@@ -554,4 +601,13 @@ describe("keyBytes", () => {
       .toEqual(["x", "A", "한", " ", "\r", "\t", "\x7f", "+", "+", "\x1b|", "\x1b+"]);
     for (const key of ["\x7f", "\x1b", "esc", "Up", "ctrl+enter", "shift+tab", "ctrl+c", "C-d", "alt+x", "ctrl+|", "constructor", "ctrl+alt+shift+left"]) expect(keyBytes(key)).toBeNull();
   });
+});
+
+it("agrees with the sidebar about an unread finish next to a working agent", () => {
+  const layout = { spaces: [{ id: "s", tabs: [{ id: "t", root: { type: "row", id: "r", children: [block("t1"), block("t2")] } }] }] };
+  const snapshot = buildSnapshot([
+    terminal("t1", { status: { app: "claude", state: "working" } }),
+    terminal("t2", { status: { app: "codex", state: "done" } }),
+  ], layout, "0.1.23");
+  expect([snapshot.tabs[0]?.agent_status, snapshot.workspaces[0]?.agent_status]).toEqual(["done", "done"]);
 });

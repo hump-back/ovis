@@ -14,7 +14,7 @@ import { workspaceImports } from "../../scripts/workspace-imports.ts";
  * (workflows, shell and PowerShell scripts, package.json). Test code (scripts/source-scan.ts isTestCode) is the one
  * exception: a test of the herdr runtime stands in for herdr's socket at the address the client dials.
  */
-const { host, web, tui, shared, scripts, hc } = HOME;
+const { host, web, shared, scripts, hc } = HOME;
 const LEGACY = `${host}/herdr/legacy/`;
 const SELECTOR = `${host}/herdr/runtime-select.ts`;
 /** The selector's terminal half: apart, so what only asks herdr a question (the supervisor) never loads the PTY host. */
@@ -52,11 +52,28 @@ function packageFolders(files: readonly string[]): Map<string, string> {
   }));
 }
 
+/** A small letter or a slash written as its number (`\x6c`), which no search of the text can read. */
+const NUMBERED = /\\(?:(?:u00|u\{0*|x)(?:2f|5c|6[1-9a-f]|7[0-9a])|0?57|134|1[4-7][0-7])/i;
+
+/**
+ * Whether a string or an import in `code` can name a path into `folder`, by the folder's last segment as it stands in the
+ * text: backslashes and line breaks may split it, and a separator, a quote or a template's `${` follows it. Parsing all
+ * the repository's code takes far longer than reading it, and few files name the folder.
+ */
+function mayName(file: string, code: string, folder: string, packages: ReadonlyMap<string, string> = new Map()): boolean {
+  // what stands in the folder names its neighbours without naming it
+  if (file.startsWith(folder) || [...packages.values()].some((dir) => `${dir}/`.startsWith(folder))) return true;
+  const split = String.raw`(?:\\\s*)*`;
+  const leaf = folder.split("/").filter(Boolean).at(-1)!;
+  return NUMBERED.test(code) || new RegExp(`${leaf.split("").join(split)}${split}[/\\\\"'\`$?]`).test(code);
+}
+
 /**
  * Each import of a file under `folder` (LEGACY unless named) in `code`, written relative or as a workspace package's subpath (`@ovis/host/…`):
  * static, dynamic, `require`, `import.meta.resolve`, type-only, `import("…")` types and re-exports alike, as `file:line: text`.
  */
 function legacyImports(file: string, code: string, known: ReadonlySet<string>, packages: ReadonlyMap<string, string>, folder: string = LEGACY): string[] {
+  if (!mayName(file, code, folder, packages)) return [];
   return workspaceImports(file, sourceOf(file, code), packages)
     .filter((use) => use.target !== undefined && (resolveSource(use.target, known) ?? use.target).startsWith(folder))
     .map((use) => `${file}:${use.line}: ${code.split("\n")[use.line - 1]!.trim().slice(0, 160)}`);
@@ -89,6 +106,7 @@ function legacyMentions(file: string, text: string, stems: readonly string[]): s
  * apps/host/herdr). Comments are not strings, so prose may name the folder.
  */
 function legacyStrings(file: string, code: string, stems: readonly string[], known: ReadonlySet<string>, folder: string = LEGACY): string[] {
+  if (!mayName(file, code, folder)) return [];
   const source = sourceOf(file, code);
   const found = new Set<number>();
   const intoLegacy = (text: string): boolean => {
@@ -121,7 +139,7 @@ describe("legacy herdr", () => {
   const stems = legacyStems(known);
 
   it("reads every root", () => {
-    for (const root of [...[host, web, tui, shared, ...folders(scripts), ...folders(hc)].map((folder) => `${folder}/`), ".claude/skills/"]) {
+    for (const root of [...[host, web, shared, ...folders(scripts), ...folders(hc)].map((folder) => `${folder}/`), ".claude/skills/"]) {
       expect(code.some((file) => file.startsWith(root)), `no code file under ${root}: the check would not read it`).toBe(true);
     }
     expect(all.some((file) => file.startsWith(".github/") && isRunner(file))).toBe(true);
@@ -181,6 +199,12 @@ describe("legacy herdr", () => {
     expect(found(`import type Legacy = require("${subpath}");\nexport type Reply = Legacy.Reply;`)).toBe(1);
     expect(found(`export { socketCall } from "${subpath}";`)).toBe(1);
     expect(found(`import { herdrRpc } from "../herdr/client.ts";\n// "${to}" was the dial`)).toBe(0);
+    // the same names with a letter or a slash escaped, or one or more line breaks inside
+    for (const spelled of ["leg\\x61cy/", "leg\\u0061cy/", "leg\\u{61}cy/", "\\legacy/", "lega\\\ncy/", "lega\\\n\\\r\n\\\ncy/", "legacy\\/", "legacy\\x2f"]) {
+      expect(found(`export { socketCall } from "${to.replace("legacy/", spelled)}";`), spelled).toBe(1);
+      expect(legacyStrings(from, `const dial = "${to.replace("legacy/", spelled)}";`, legacyStems(known), known), spelled).toHaveLength(1);
+    }
+    expect(legacyStrings(from, 'const dial = `../herdr/legacy${"/socket.ts"}`;', [], new Set([...known, `${LEGACY}index.ts`]))).toHaveLength(1);
     expect(legacyImports(`${host}/core/x.cts`, `import legacy = require("${to}");`, new Set([...known, `${host}/core/x.cts`]), packages)).toHaveLength(1);
     const stems = legacyStems(known);
     const sibling = `${host}/herdr/x.ts`;

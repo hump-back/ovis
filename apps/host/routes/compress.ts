@@ -1,9 +1,10 @@
 /**
- * gzip for the text this server answers with, when the browser takes it. A conversation page is
- * JSON of up to a few megabytes, polled every 2 s while it changes; over a Tailscale relay or a
- * phone's link those bytes were most of a session switch (2026-10-08: 2.1 MB → about a fifth).
+ * gzip for the text this server answers with, and for the new client's terminal engine, when the
+ * browser takes it. A conversation page is JSON of up to a few megabytes, polled every 2 s while it
+ * changes; over a Tailscale relay or a phone's link those bytes were most of a session switch
+ * (2026-10-08: 2.1 MB → about a fifth).
  *
- * Only finished bodies of a text type: the event stream (SSE) and a WebSocket upgrade pass
+ * Only finished bodies of those types: the event stream (SSE) and a WebSocket upgrade pass
  * untouched, and so do files a user downloads, a range answer and anything already encoded.
  * Every answer whose form depends on Accept-Encoding says so in `Vary`, the plain one and a 304
  * too, so a cache never hands one form to a client that asked for the other.
@@ -11,10 +12,11 @@
 import { promisify } from "node:util";
 import { gzip as gzipCallback } from "node:zlib";
 import { errorResponse } from "../herdr/worded-errors.ts";
+import { isNextApi } from "../services/access/auth.ts";
 
 const gzipAsync = promisify(gzipCallback);
 
-const COMPRESSIBLE = /^(?:application\/(?:json|javascript|manifest\+json)|text\/(?:html|css|javascript|plain)|image\/svg\+xml)\b/i;
+const COMPRESSIBLE = /^(?:application\/(?:json|javascript|manifest\+json|wasm)|text\/(?:html|css|javascript|plain)|image\/svg\+xml)\b/i;
 const MIN_BYTES = 1024;
 const KEPT_BYTES = 8 * 1024 * 1024;
 const KEPT_ENTRY_BYTES = 2 * 1024 * 1024;
@@ -153,7 +155,7 @@ export async function compressResponse(request: Request, response: Response | un
   let body: Uint8Array<ArrayBuffer>;
   try { body = new Uint8Array(await response.arrayBuffer()); } catch (error) { return errorResponse(error); }
   if (body.byteLength < MIN_BYTES || request.signal.aborted) return new Response(body, init);
-  const gzipped = await gzipOf(body, !pathname.startsWith("/api/"), request.signal);
+  const gzipped = await gzipOf(body, !pathname.startsWith("/api/") && !isNextApi(pathname), request.signal);
   if (gzipped === null) return new Response(body, init);
   headers.set("content-encoding", "gzip");
   headers.delete("content-length");

@@ -133,7 +133,7 @@ final class PreviewUpdater {
     private static final List<Consumer<JSObject>> waiting = new ArrayList<>();
 
     /**
-     * The state in Settings → About's shape (apps/web/src/lib/desktopUpdate.ts AppUpdate), with the app's name for the row and,
+     * The state in Settings → About's shape (apps/web/src/lib/previewAppUpdate.ts AppUpdate), with the app's name for the row and,
      * in the Nightly, Get beta updates as the channel: "beta" on, "stable" off.
      */
     static synchronized JSObject state(Context context) {

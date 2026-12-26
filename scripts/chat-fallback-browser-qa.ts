@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { chromium, type Response as PageResponse } from "playwright-core";
 import { build as viteBuild } from "vite";
 import { CONTENT_SECURITY_POLICY } from "../apps/host/routes/static.ts";
+import { appContext } from "./app-context.ts";
+import { gotoFirstLoad } from "./browser-page.ts";
 import { chromePath } from "./chrome-path.ts";
 import { parseClaudeTranscript } from "../apps/host/panes/conversation.ts";
 import type { ConversationTurn, InteractivePrompt } from "../packages/protocol/protocol.ts";
@@ -36,7 +38,6 @@ try {
   const pendingAnswers: number[] = [];
   // the pending read that brings this many answers is held open until released
   let holdPendingAt = -1, releaseHeld: (() => void) | null = null, heldArrived: () => void = () => {};
-  let copilotWaiting = false;
   const thread = "01a278d7-ccb1-7273-a3c8-6d0f73829601";
   const historyReads: string[] = [];
   let source = "codex-transcript";
@@ -59,7 +60,6 @@ try {
     if (url.pathname === "/api/pane/model") return Response.json({ error: { code: "no_model_control", message: "This pane's agent takes no model change from here" } }, { status: 404 });
     if (url.pathname === "/api/pane/conversation") {
       if (pane === "screen") return Response.json({ cursor: null, turns: [], ...screenAnswer });
-      if (copilotWaiting && pane === "agent") return Response.json({ source: "scrollback", turns: [], recovery: "waiting" });
       if (lookupTimeout && pane === "agent") return Response.json({ error: { code: "read_timeout", message: "Conversation read timed out." } }, { status: 504 });
       if (otherError && pane === "agent") return Response.json({ error: { code: "read_failed", message: "The transcript could not be read" } }, { status: 500 });
       if (readPending && (pane === "agent" || pane === "pending")) {
@@ -85,15 +85,19 @@ try {
     return new Response(Bun.file(join(output, url.pathname === "/" ? "index.html" : url.pathname.slice(1))), { headers: { "content-security-policy": CONTENT_SECURITY_POLICY } });
   } });
   browser = await chromium.launch({ executablePath: chromePath(), headless: true, args: ["--no-sandbox"] });
-  const page = await browser.newPage(); page.setDefaultTimeout(10_000);
-  await page.addInitScript(() => localStorage.setItem("ovis:settings", JSON.stringify({ language: "en" })));
+  const context = await appContext(browser);
+  const page = await context.newPage(); page.setDefaultTimeout(10_000);
+  await page.addInitScript(() => {
+    localStorage.setItem("ovis:settings", JSON.stringify({ language: "en" }));
+    // The run-split case below exercises the reader's choice to group updates with commands.
+    localStorage.setItem("ovis:fold-updates", "true");
+  });
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto(`http://127.0.0.1:${server.port}`);
   // The separate live region can repeat a reply's words; these checks are about the transcript.
   const transcript = page.getByRole("log");
   const summary = page.locator(".chat-terminal-fallback summary");
-  await summary.waitFor();
+  await gotoFirstLoad(page, `http://127.0.0.1:${server.port}`, { waitFor: summary });
   await page.getByText("Loading conversation…", { exact: true }).waitFor({ state: "detached" });
   assert.equal(terminalReads.length, 0, "a hidden terminal read cannot hold the initial chat");
   const historyButton = page.getByRole("button", { name: "View Codex history by ID" });
@@ -473,7 +477,8 @@ try {
   console.log("PASS same-id Pi navigation refresh restores Back/question buttons without losing web drafts at desktop and mobile widths");
   assert.deepEqual(errors, []);
   structured = false;
-  const polling = await browser.newPage();
+  const pollingContext = await appContext(browser);
+  const polling = await pollingContext.newPage();
   let pollingReads = 0;
   polling.on("request", (request) => {
     if (new URL(request.url()).pathname === "/api/pane/conversation") pollingReads += 1;
@@ -484,94 +489,29 @@ try {
   await polling.addInitScript(() => {
     localStorage.setItem("ovis:settings", JSON.stringify({ language: "en" }));
   });
-  await polling.goto(`http://127.0.0.1:${server.port}/?pushes`);
-  await polling.locator(".chat-terminal-fallback summary").waitFor();
+  await gotoFirstLoad(polling, `http://127.0.0.1:${server.port}/?pushes`, { waitFor: ".chat-terminal-fallback summary" });
   const codexReads = pollingReads;
   // a response is in before the chat has handled it, and only then does it set the next poll: the
   // clock moves on once the chat forwarded that read's metadata, in the same task that sets it
   const forwarded = () => polling.evaluate(() => window.chatFallbackQA.forwarded());
   const handled = (before: number) => bounded("the chat never handled the poll's read", polling.evaluate((before) => window.chatFallbackQA.until(() => window.chatFallbackQA.forwarded() > before), before));
   await polling.clock.runFor(2000);
-  assert.equal(pollingReads, codexReads, "non-Copilot terminal fallback keeps its 10s backstop");
+  assert.equal(pollingReads, codexReads, "the terminal fallback keeps its 10s backstop");
   const codexBackstop = polling.waitForResponse((response) => new URL(response.url()).pathname === "/api/pane/conversation");
   const beforeBackstop = await forwarded();
   await polling.clock.runFor(8000);
   await codexBackstop;
   await handled(beforeBackstop);
   assert.equal(pollingReads, codexReads + 1);
-  const changedAgent = polling.waitForResponse((response) => new URL(response.url()).pathname === "/api/pane/conversation");
-  const beforeChange = await forwarded();
-  await polling.evaluate(() => window.chatFallbackQA.agent("copilot"));
-  await changedAgent;
-  await handled(beforeChange);
-  const copilotReads = pollingReads;
-  const copilotPoll = polling.waitForResponse((response) => new URL(response.url()).pathname === "/api/pane/conversation");
-  await polling.clock.runFor(2000);
-  await copilotPoll;
-  assert.equal(pollingReads, copilotReads + 1, "only Copilot terminal fallback uses the 2s recovery poll");
-  await polling.close();
-  console.log("PASS fallback polling keeps 10s for other agents and 2s for Copilot under a controlled clock");
-  {
-    source = "copilot-transcript"; structured = true;
-    turns = [{ role: "assistant", ts: null, parts: [{ kind: "text", text: "Copilot turn before the wait" }] }];
-    const paused = await browser.newPage();
-    let reads = 0;
-    paused.on("request", (request) => { if (new URL(request.url()).pathname === "/api/pane/conversation") reads += 1; });
-    await paused.clock.pauseAt(new Date());
-    await paused.addInitScript(() => localStorage.setItem("ovis:settings", JSON.stringify({ language: "en" })));
-    await paused.goto(`http://127.0.0.1:${server.port}/?pushes`);
-    await paused.evaluate(() => window.chatFallbackQA.agent("copilot"));
-    await paused.getByText("Copilot turn before the wait", { exact: true }).waitFor();
-    copilotWaiting = true;
-    const waited = paused.waitForResponse((response) => new URL(response.url()).pathname === "/api/pane/conversation");
-    await paused.evaluate(() => window.chatFallbackQA.refresh());
-    await waited;
-    const banner = paused.getByText("Updates paused — waiting for the agent's next activity", { exact: true });
-    await banner.waitFor();
-    assert.equal(await paused.getByText("Copilot turn before the wait", { exact: true }).isVisible(), true, "a wait keeps the turns shown");
-    assert.equal(await paused.locator(".chat-terminal-fallback").count(), 0, "a wait does not swap the turns for the terminal");
-    const before = reads;
-    await paused.clock.runFor(30_000);
-    assert.equal(reads, before, "a wait schedules no backstop reads");
-    await paused.evaluate(() => window.chatFallbackQA.until(() => window.chatFallbackQA.listening()));
-    copilotWaiting = false; lookupTimeout = true;
-    const failed = paused.waitForResponse((response) => new URL(response.url()).pathname === "/api/pane/conversation");
-    await paused.evaluate(() => window.chatFallbackQA.output());
-    await failed;
-    // the response is in before the chat has handled it: the backstop is set once the failure ends
-    // the wait (setWaiting), in the same effects that stop listening to the terminal
-    await bounded("the chat never stopped listening to the terminal after the failed read", paused.evaluate(() => window.chatFallbackQA.until(() => !window.chatFallbackQA.listening())));
-    copilotWaiting = true; lookupTimeout = false;
-    const afterFailure = reads;
-    const retried = paused.waitForResponse((response) => new URL(response.url()).pathname === "/api/pane/conversation", { timeout: 5000 })
-      .catch(() => assert.fail("a read that failed while waiting is retried without pane activity"));
-    // just past the 10s backstop: further on, the read's own timeout would cancel it before it answers
-    await paused.clock.runFor(11_000);
-    await retried;
-    assert.ok(reads > afterFailure, "a read that failed while waiting is retried without pane activity");
-    await banner.waitFor();
-    copilotWaiting = false;
-    turns = [...turns, { role: "assistant", ts: null, parts: [{ kind: "text", text: "Copilot turn after the wait" }] }];
-    const woken = paused.waitForResponse((response) => new URL(response.url()).pathname === "/api/pane/conversation");
-    await paused.evaluate(() => window.chatFallbackQA.output());
-    await woken;
-    await paused.getByText("Copilot turn after the wait", { exact: true }).waitFor();
-    await banner.waitFor({ state: "detached" });
-    if (process.env.UI_EVIDENCE_DIR) await paused.screenshot({ path: join(process.env.UI_EVIDENCE_DIR, "copilot-recovered.png") });
-    structured = false;
-    await paused.evaluate(() => window.chatFallbackQA.refresh());
-    await paused.locator(".chat-terminal-fallback summary").waitFor();
-    assert.equal(await paused.getByText("Copilot turn after the wait", { exact: true }).count(), 0, "a settled fallback clears the old transcript");
-    await paused.close();
-    source = "codex-transcript";
-    console.log("PASS a Copilot wait keeps the turns, reads on activity only, and resumes them");
-  }
+  await pollingContext.close();
+  console.log("PASS fallback polling keeps 10s under a controlled clock");
   {
     // A Codex that reported no session: the scrollback stands in with the model its live footer
     // states, and a conversation not begun with the model its screen states. No file changes when
     // that model does, so the terminal's output re-reads them. Pushes are on and the clock is
     // paused, so neither the 2s poll nor the 10s backstop reads in its place.
-    const screen = await browser.newPage();
+    const screenContext = await appContext(browser);
+    const screen = await screenContext.newPage();
     let screenReads = 0;
     screen.on("request", (request) => {
       const url = new URL(request.url());
@@ -579,8 +519,7 @@ try {
     });
     await screen.clock.pauseAt(new Date());
     await screen.addInitScript(() => localStorage.setItem("ovis:settings", JSON.stringify({ language: "en" })));
-    await screen.goto(`http://127.0.0.1:${server.port}/?pushes`);
-    await screen.locator(".chat-terminal-fallback summary").waitFor();
+    await gotoFirstLoad(screen, `http://127.0.0.1:${server.port}/?pushes`, { waitFor: ".chat-terminal-fallback summary" });
     const within = async (what: string, until: Promise<void>): Promise<void> => {
       let deadline: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -627,9 +566,10 @@ try {
     await screen.evaluate(() => getSelection()?.removeAllRanges());
     await reply.filter({ hasText: screenReply }).waitFor();
     console.log("PASS Codex keeps a selected fallback reply until release, then shows the latest terminal read");
-    await screen.close();
+    await screenContext.close();
     screenAnswer = {};
   }
+  await context.close();
   console.log("PASS a scrollback or not-begun answer forwards the model its screen states, and terminal output re-reads it");
   console.log("chat fallback: browser OK (no hidden terminal reads, opened stalled output cannot block structured refresh, late cleanup, non-agent inline output, fallback error announcement and accurate empty state)");
 

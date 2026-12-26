@@ -1,0 +1,368 @@
+
+  [0m[38;5;8m#[0m[38;5;12minclude[0m[38;5;8m [0m[38;5;1m<stdio.h>[0m
+  [0m[38;5;8m#[0m[38;5;12minclude[0m[38;5;8m [0m[38;5;1m"pay.h"[0m
+
+  [0m[2m[38;5;6mint[0m [0m[38;5;3mmain[0m([0m[2m[38;5;6mvoid[0m) { [0m[38;5;12mreturn [0m[38;5;2m0[0m; }
+
+  [0m[38;5;12mimport[0m os
+  [0m[38;5;12mimport[0m sys
+
+  The names are in the file at
+  https://example.com/a/very/long/address/that/does/not/fit/into/one/row/of/the/terminal/because/it/goes/on/and/on and
+  here is
+  https://example.com/another/very/long/address/that/does/not/fit/into/one/row/of/the/terminal/because/it/goes/on/and/o
+  n
+
+  1. one
+     a. inner a
+     b. inner b
+        i. deep
+        ii. deeper
+  2. two
+
+  [0m[38;2;177;185;249msrc[0m
+  [0m[38;2;177;185;249m├── a.ts[0m
+  [0m[38;2;177;185;249m│   └── b.ts[0m
+  [0m[38;2;177;185;249m└── c.ts[0m
+
+  That is all of it.
+
+[0m[38;2;168;168;168m✻ Cooked for 4s · done 6:46 PM[0m
+
+[0m[38;2;168;168;168m[48;2;50;50;50m❯ [0m[38;2;255;255;255m[48;2;50;50;50m답해 주세요 [again][0m[48;2;50;50;50m                                                                                                  [0m
+
+[0m[38;2;215;119;87m✻ Lollygagging… [0m
+[0m[38;2;168;168;168m  ⎿  Tip: Start small, ask Claude for a plan, and check its edits[0m
+
+[0m[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+[0m[38;2;168;168;168m❯ [0m[7m [0m
+[0m[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+  [0m[38;2;168;168;168m⏸ manual mode on · esc to interrupt[0m
+
+
+  [0m[38;5;12mimport[0m os
+  [0m[38;5;12mimport[0m sys
+
+  The names are in the file at
+  https://example.com/a/very/long/address/that/does/not/fit/into/one/row/of/the/terminal/because/it/goes/on/and/on and
+  here is
+  https://example.com/another/very/long/address/that/does/not/fit/into/one/row/of/the/terminal/because/it/goes/on/and/o
+  n
+
+  1. one
+     a. inner a
+     b. inner b
+        i. deep
+        ii. deeper
+  2. two
+
+  [0m[38;2;177;185;249msrc[0m
+  [0m[38;2;177;185;249m├── a.ts[0m
+  [0m[38;2;177;185;249m│   └── b.ts[0m
+  [0m[38;2;177;185;249m└── c.ts[0m
+
+  That is all of it.
+
+[0m[38;2;168;168;168m✻ Cooked for 4s · done 6:46 PM[0m
+
+[0m[38;2;168;168;168m[48;2;50;50;50m❯ [0m[38;2;255;255;255m[48;2;50;50;50m답해 주세요 [again][0m[48;2;50;50;50m                                                                                                  [0m
+
+[0m[38;2;255;255;255m● [0mLet me check.
+
+[0m[38;2;168;168;168m  [0mRunning the tests
+[0m[38;2;168;168;168m  ⎿  $ sleep 1; echo 1[0m
+
+[0m[38;2;215;119;87m✻ [0m[38;2;218;124;92mLollygagging…[0m[38;2;215;119;87m [0m[38;2;168;168;168m(0s · ↓ 1 tokens)[0m
+[0m[38;2;168;168;168m  ⎿  Tip: Start small, ask Claude for a plan, and check its edits[0m
+
+[0m[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+[0m[38;2;168;168;168m❯ [0m[7m [0m
+[0m[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+  [0m[38;2;168;168;168m⏸ manual mode on · esc to interrupt[0m
+
+
+  [0m[38;5;12mimport[0m os
+  [0m[38;5;12mimport[0m sys
+
+  The names are in the file at
+  https://example.com/a/very/long/address/that/does/not/fit/into/one/row/of/the/terminal/because/it/goes/on/and/on and
+  here is
+  https://example.com/another/very/long/address/that/does/not/fit/into/one/row/of/the/terminal/because/it/goes/on/and/o
+  n
+
+  1. one
+     a. inner a
+     b. inner b
+        i. deep
+        ii. deeper
+  2. two
+
+  [0m[38;2;177;185;249msrc[0m
+  [0m[38;2;177;185;249m├── a.ts[0m
+  [0m[38;2;177;185;249m│   └── b.ts[0m
+  [0m[38;2;177;185;249m└── c.ts[0m
+
+  That is all of it.
+
+[0m[38;2;168;168;168m✻ Cooked for 4s · done 6:46 PM[0m
+
+[0m[38;2;168;168;168m[48;2;50;50;50m❯ [0m[38;2;255;255;255m[48;2;50;50;50m답해 주세요 [again][0m[48;2;50;50;50m                                                                                                  [0m
+
+[0m[38;2;255;255;255m● [0mLet me check.
+
+[0m[38;2;168;168;168m  [0mRunning the tests
+[0m[38;2;168;168;168m  ⎿  $ sleep 1; echo 1[0m
+
+[0m[38;2;215;119;87m✢ [0m[38;2;218;124;92mLollygagging…[0m[38;2;215;119;87m [0m[38;2;168;168;168m(1s · ↓ 1 tokens)[0m
+[0m[38;2;168;168;168m  ⎿  Tip: Start small, ask Claude for a plan, and check its edits[0m
+
+[0m[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+[0m[38;2;168;168;168m❯ [0m[7m [0m
+[0m[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+  [0m[38;2;168;168;168m⏸ manual mode on · esc to interrupt[0m
+
+
+  [0m[38;5;12mimport[0m os
+  [0m[38;5;12mimport[0m sys
+
+  The names are in the file at
+  https://example.com/a/very/long/address/that/does/not/fit/into/one/row/of/the/terminal/because/it/goes/on/and/on and
+  here is
+  https://example.com/another/very/long/address/that/does/not/fit/into/one/row/of/the/terminal/because/it/goes/on/and/o
+  n
+
+  1. one
+     a. inner a
+     b. inner b
+        i. deep
+        ii. deeper
+  2. two
+
+  [0m[38;2;177;185;249msrc[0m
+  [0m[38;2;177;185;249m├── a.ts[0m
+  [0m[38;2;177;185;249m│   └── b.ts[0m
+  [0m[38;2;177;185;249m└── c.ts[0m
+
+  That is all of it.
+
+[0m[38;2;168;168;168m✻ Cooked for 4s · done 6:46 PM[0m
+
+[0m[38;2;168;168;168m[48;2;50;50;50m❯ [0m[38;2;255;255;255m[48;2;50;50;50m답해 주세요 [again][0m[48;2;50;50;50m                                                                                                  [0m
+
+[0m[38;2;255;255;255m● [0mLet me check.
+
+[0m[38;2;168;168;168m● [0mRunning the tests
+[0m[38;2;168;168;168m  ⎿  $ sleep 1; echo 1[0m
+
+[0m[38;2;215;119;87m✢ Lollyga[0m[38;2;235;159;127mggi[0m[38;2;215;119;87mng… [0m[38;2;168;168;168m(1s · ↓ 1 tokens)[0m
+[0m[38;2;168;168;168m  ⎿  Tip: Start small, ask Claude for a plan, and check its edits[0m
+
+[0m[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+[0m[38;2;168;168;168m❯ [0m[7m [0m
+[0m[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+  [0m[38;2;168;168;168m⏸ manual mode on · esc to interrupt[0m
+
+
+  [0m[38;5;12mimport[0m os
+  [0m[38;5;12mimport[0m sys
+
+  The names are in the file at
+  https://example.com/a/very/long/address/that/does/not/fit/into/one/row/of/the/terminal/because/it/goes/on/and/on and
+  here is
+  https://example.com/another/very/long/address/that/does/not/fit/into/one/row/of/the/terminal/because/it/goes/on/and/o
+  n
+
+  1. one
+     a. inner a
+     b. inner b
+        i. deep
+        ii. deeper
+  2. two
+
+  [0m[38;2;177;185;249msrc[0m
+  [0m[38;2;177;185;249m├── a.ts[0m
+  [0m[38;2;177;185;249m│   └── b.ts[0m
+  [0m[38;2;177;185;249m└── c.ts[0m
+
+  That is all of it.
+
+[0m[38;2;168;168;168m✻ Cooked for 4s · done 6:46 PM[0m
+
+[0m[38;2;168;168;168m[48;2;50;50;50m❯ [0m[38;2;255;255;255m[48;2;50;50;50m답해 주세요 [again][0m[48;2;50;50;50m                                                                                                  [0m
+
+[0m[38;2;255;255;255m● [0mLet me check.
+
+[0m[38;2;168;168;168m  [0mRunning the tests
+[0m[38;2;168;168;168m  ⎿  $ sleep 1; echo 1[0m
+
+[0m[38;2;215;119;87m✻ Lolly[0m[38;2;235;159;127mgag[0m[38;2;215;119;87mging… [0m[38;2;168;168;168m(2s · ↓ 1 tokens)[0m
+[0m[38;2;168;168;168m  ⎿  Tip: Start small, ask Claude for a plan, and check its edits[0m
+
+[0m[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+[0m[38;2;168;168;168m❯ [0m[7m [0m
+[0m[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+  [0m[38;2;168;168;168m⏸ manual mode on · esc to interrupt[0m
+
+  here is
+  https://example.com/another/very/long/address/that/does/not/fit/into/one/row/of/the/terminal/because/it/goes/on/and/o
+  n
+
+  1. one
+     a. inner a
+     b. inner b
+        i. deep
+        ii. deeper
+  2. two
+
+  [0m[38;2;177;185;249msrc[0m
+  [0m[38;2;177;185;249m├── a.ts[0m
+  [0m[38;2;177;185;249m│   └── b.ts[0m
+  [0m[38;2;177;185;249m└── c.ts[0m
+
+  That is all of it.
+
+[0m[38;2;168;168;168m✻ Cooked for 4s · done 6:46 PM[0m
+
+[0m[38;2;168;168;168m[48;2;50;50;50m❯ [0m[38;2;255;255;255m[48;2;50;50;50m답해 주세요 [again][0m[48;2;50;50;50m                                                                                                  [0m
+
+[0m[38;2;255;255;255m● [0mLet me check.
+
+  [0m[38;2;168;168;168mRan [0m[1m[38;2;168;168;168m1[0m[38;2;168;168;168m shell command[0m
+
+[0m[38;2;255;255;255m●[0m Let me check.
+
+  The types now.
+
+[0m[38;2;168;168;168m  [0mRunning [0m[1m1[0m shell command…
+[0m[38;2;168;168;168m  ⎿  $ sleep 1; echo 2[0m
+
+[0m[38;2;215;119;87m✽ [0m[38;2;228;144;112mLollygagging…[0m[38;2;215;119;87m [0m[38;2;168;168;168m(2s · ↓ 2 tokens)[0m
+[0m[38;2;168;168;168m  ⎿  Tip: Start small, ask Claude for a plan, and check its edits[0m
+
+[0m[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+[0m[38;2;168;168;168m❯ [0m[7m [0m
+[0m[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+  [0m[38;2;168;168;168m⏸ manual mode on · esc to interrupt[0m
+
+  here is
+  https://example.com/another/very/long/address/that/does/not/fit/into/one/row/of/the/terminal/because/it/goes/on/and/o
+  n
+
+  1. one
+     a. inner a
+     b. inner b
+        i. deep
+        ii. deeper
+  2. two
+
+  [0m[38;2;177;185;249msrc[0m
+  [0m[38;2;177;185;249m├── a.ts[0m
+  [0m[38;2;177;185;249m│   └── b.ts[0m
+  [0m[38;2;177;185;249m└── c.ts[0m
+
+  That is all of it.
+
+[0m[38;2;168;168;168m✻ Cooked for 4s · done 6:46 PM[0m
+
+[0m[38;2;168;168;168m[48;2;50;50;50m❯ [0m[38;2;255;255;255m[48;2;50;50;50m답해 주세요 [again][0m[48;2;50;50;50m                                                                                                  [0m
+
+[0m[38;2;255;255;255m● [0mLet me check.
+
+  [0m[38;2;168;168;168mRan [0m[1m[38;2;168;168;168m1[0m[38;2;168;168;168m shell command[0m
+
+[0m[38;2;255;255;255m●[0m Let me check.
+
+  The types now.
+
+[0m[38;2;168;168;168m● [0mRunning [0m[1m1[0m shell command…
+[0m[38;2;168;168;168m  ⎿  $ sleep 1; echo 2[0m
+
+[0m[38;2;215;119;87m✻ Lollygagging… [0m[38;2;168;168;168m(2s · ↓ 2 tokens)[0m
+[0m[38;2;168;168;168m  ⎿  Tip: Start small, ask Claude for a plan, and check its edits[0m
+
+[0m[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+[0m[38;2;168;168;168m❯ [0m[7m [0m
+[0m[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+  [0m[38;2;168;168;168m⏸ manual mode on · esc to interrupt[0m
+
+  here is
+  https://example.com/another/very/long/address/that/does/not/fit/into/one/row/of/the/terminal/because/it/goes/on/and/o
+  n
+
+  1. one
+     a. inner a
+     b. inner b
+        i. deep
+        ii. deeper
+  2. two
+
+  [0m[38;2;177;185;249msrc[0m
+  [0m[38;2;177;185;249m├── a.ts[0m
+  [0m[38;2;177;185;249m│   └── b.ts[0m
+  [0m[38;2;177;185;249m└── c.ts[0m
+
+  That is all of it.
+
+[0m[38;2;168;168;168m✻ Cooked for 4s · done 6:46 PM[0m
+
+[0m[38;2;168;168;168m[48;2;50;50;50m❯ [0m[38;2;255;255;255m[48;2;50;50;50m답해 주세요 [again][0m[48;2;50;50;50m                                                                                                  [0m
+
+[0m[38;2;255;255;255m● [0mLet me check.
+
+  [0m[38;2;168;168;168mRan [0m[1m[38;2;168;168;168m1[0m[38;2;168;168;168m shell command[0m
+
+[0m[38;2;255;255;255m●[0m Let me check.
+
+  The types now.
+
+[0m[38;2;168;168;168m  [0mRunning [0m[1m1[0m shell command…
+[0m[38;2;168;168;168m  ⎿  $ sleep 1; echo 2[0m
+
+[0m[38;2;215;119;87m✢ [0m[38;2;218;124;92mLollygagging…[0m[38;2;215;119;87m [0m[38;2;168;168;168m(3s · ↓ 2 tokens)[0m
+[0m[38;2;168;168;168m  ⎿  Tip: Start small, ask Claude for a plan, and check its edits[0m
+
+[0m[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+[0m[38;2;168;168;168m❯ [0m[7m [0m
+[0m[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+  [0m[38;2;168;168;168m⏸ manual mode on · esc to interrupt[0m
+
+  here is
+  https://example.com/another/very/long/address/that/does/not/fit/into/one/row/of/the/terminal/because/it/goes/on/and/o
+  n
+
+  1. one
+     a. inner a
+     b. inner b
+        i. deep
+        ii. deeper
+  2. two
+
+  [0m[38;2;177;185;249msrc[0m
+  [0m[38;2;177;185;249m├── a.ts[0m
+  [0m[38;2;177;185;249m│   └── b.ts[0m
+  [0m[38;2;177;185;249m└── c.ts[0m
+
+  That is all of it.
+
+[0m[38;2;168;168;168m✻ Cooked for 4s · done 6:46 PM[0m
+
+[0m[38;2;168;168;168m[48;2;50;50;50m❯ [0m[38;2;255;255;255m[48;2;50;50;50m답해 주세요 [again][0m[48;2;50;50;50m                                                                                                  [0m
+
+[0m[38;2;255;255;255m● [0mLet me check.
+
+  [0m[38;2;168;168;168mRan [0m[1m[38;2;168;168;168m1[0m[38;2;168;168;168m shell command[0m
+
+[0m[38;2;255;255;255m●[0m Let me check.
+
+  The types now.
+
+[0m[38;2;168;168;168m● [0mRunning [0m[1m1[0m shell command…
+[0m[38;2;168;168;168m  ⎿  $ sleep 1; echo 2[0m
+
+[0m[38;2;215;119;87m✢ Lollygagging… [0m[38;2;168;168;168m(3s · ↓ 2 tokens)[0m
+[0m[38;2;168;168;168m  ⎿  Tip: Start small, ask Claude for a plan, and check its edits[0m
+
+[0m[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+[0m[38;2;168;168;168m❯ [0m[7m [0m
+[0m[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+  [0m[38;2;168;168;168m⏸ manual mode on · esc to interrupt[0m

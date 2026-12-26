@@ -1,0 +1,24 @@
+{
+ "question": {
+  "text": "Do you want to proceed?",
+  "about": "Bash command\nDelete the two empty session\nfiles of my trial\n\nD=/home/x\nfor f in a b; do\n  rm \"$D/$f.jsonl\"\ndone\n\nDangerous rm operation on\npossibly-empty variable\npath: \"$D/$f.jsonl\" in `rm\n\"$D/$f.jsonl\"` (rewrite\nit as\n\"${D:?}/${f:?}.jsonl\" or\nuse a literal path)",
+  "command": "D=/home/x\nfor f in a b; do\n  rm \"$D/$f.jsonl\"\ndone",
+  "left": 110,
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "No",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

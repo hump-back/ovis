@@ -36,7 +36,8 @@ export function browserKeptMark(): KeptMark {
   const mark = async (): Promise<void> => {
     if (hasKeptMark(document.cookie)) return;
     const at = drops;
-    await fetch(KEPT_PATH, { cache: "no-store", credentials: "same-origin" }).then((response) => response.body?.cancel(), () => {});
+    // the page may be left while it is asked, and the new screens make that usual
+    await fetch(KEPT_PATH, { cache: "no-store", credentials: "same-origin" }).then((response) => response.body?.cancel()).catch(() => {});
     // a Forget or a sign-out while the host's answer was on its way: the mark that answer set goes too
     if (drops !== at) document.cookie = EXPIRED;
   };

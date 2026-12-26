@@ -16,6 +16,7 @@ import type {
   WorkspaceCloneResponse,
 } from "../../../../packages/protocol/pull-request.ts";
 import { expandedPath } from "./directories.ts";
+import { folderToTrust, NOT_TRUSTED } from "./git-refusal.ts";
 import type { SessionPullRequestRef } from "./session-prs.ts";
 
 export class GitStartError extends Error {
@@ -622,24 +623,21 @@ function mapGhPrRow(repo: string, repo_name: string, row: Record<string, unknown
   };
 }
 
-export async function listOpenPullRequests(workspaces: readonly OpenWorkspaceContext[], refresh = false): Promise<PullRequestsOverviewResponse> {
-  const gh = Bun.which("gh");
-  if (!gh) {
-    return {
-      items: [],
-      repos_checked: 0,
-      cli_warning: { code: "gh_missing", message: "GitHub CLI (gh) is not installed on this PC." },
-    };
-  }
-
+export async function listOpenPullRequests(workspaces: readonly OpenWorkspaceContext[], refresh = false, gh: string | null = Bun.which("gh")): Promise<PullRequestsOverviewResponse> {
+  const nothing = (code: string, message: string): PullRequestsOverviewResponse => ({ items: [], repos_checked: 0, cli_warning: { code, message } });
+  const withoutGh = nothing("gh_missing", "GitHub CLI (gh) is not installed on this PC.");
+  if (Bun.which("git") === null) return nothing("git_unavailable", "git is not installed on this PC.");
   // Group open workspaces by GitHub repo and collect current branch per workspace
   const repoMainWs = new Map<string, { repo: string; repo_name: string; workspace_id: string }>();
   const branchToWs = new Map<string, { repo: string; repo_name: string; branch: string; workspace_id: string; pane_id: string | null }>();
 
+  let refusedFolder: string | null = null;
   for (const ws of workspaces) {
     if (!ws.cwd || !existsSync(ws.cwd)) continue;
     const key = await gitRemoteOrigin(ws.cwd);
+    if (key === null && refusedFolder === null) refusedFolder = await folderToTrust(ws.cwd);
     if (!key || !key.startsWith("github.com/")) continue;
+    if (gh === null) return withoutGh;
     const repo = key.slice("github.com/".length);
     const repoName = repo.split("/").pop() ?? repo;
     if (!repoMainWs.has(repo) || !ws.is_linked_worktree) {
@@ -656,8 +654,10 @@ export async function listOpenPullRequests(workspaces: readonly OpenWorkspaceCon
 
   const hasSessionPrs = workspaces.some((ws) => (ws.session_prs?.length ?? 0) > 0);
   if (repoMainWs.size === 0 && !hasSessionPrs) {
-    return { items: [], repos_checked: 0, cli_warning: null };
+    if (refusedFolder === null) return { items: [], repos_checked: 0, cli_warning: null };
+    return nothing(NOT_TRUSTED.code, `${NOT_TRUSTED.message} (${toHomeRelative(refusedFolder)}). To trust it, run git config --global --add safe.directory with its path on this PC.`);
   }
+  if (gh === null) return withoutGh;
 
   const now = Date.now();
   const itemsByKey = new Map<string, PullRequestOverviewItem>();

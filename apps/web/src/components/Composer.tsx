@@ -1,4 +1,5 @@
 import {
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -15,6 +16,7 @@ import { flushSync } from "react-dom";
 import "./Composer.css";
 
 import type { AgentStatus, ClientRole, ConversationMetadata, PlanSummary, SlashCommand } from "../../../../packages/protocol/protocol.ts";
+import { useBlockedNote } from "./useBlockedNote.ts";
 import { AttachmentTiles, type ComposerNote } from "./ComposerAttachments.tsx";
 import {
   COMPOSER_MEASURE_CLS,
@@ -29,18 +31,22 @@ import { ComposerNoteLine } from "./ComposerNoteLine.tsx";
 import { ComposerStatusRow, useComposerUsage } from "./ComposerStatus.tsx";
 import { useComposerFit } from "./useComposerFit.ts";
 import { fieldOffset, useComposerAttachments } from "./useComposerAttachments.ts";
-import { useAcceptSwipe, useCommitWait, useComposerPaste, usePasteAndSend } from "./composerTaps.ts";
+import { useAcceptSwipe, useCommitWait, useComposerPaste, usePasteAndSend, useUploadWait } from "./composerTaps.ts";
 import { skillSyntax } from "../../../../packages/protocol/skill-syntax.ts";
 import { labelledAgent } from "../../../../packages/protocol/supported-agents.ts";
+import { useWindowPaused } from "../lib/headerConnection.ts";
 import { useMachineApi, useMachineId } from "../lib/machineContext.tsx";
 import { composerDraftKey, composerDrafts, underSendLock } from "../lib/composerDraft.ts";
 import { currentCodexThread } from "../lib/liveSessions.ts";
 import { tally, usageCounters, useShownCount } from "../lib/usageCounters.ts";
 import { onQuoted } from "../lib/chatQuote.ts";
+import { UploadWait, type UploadWaitView } from "../lib/uploadWait.ts";
 import { useMediaQuery } from "../lib/useMediaQuery.ts";
-import { commentsWait, holdsQuoteLine, messageWithComments, replyComments, replyCommentsKey, type ReplyComment } from "../lib/replyComments.ts";
-import { ReplyCommentsChip, useReplyComments } from "./ReplyComments.tsx";
-import { paneStorageId } from "../../../../packages/protocol/machines.ts";
+import { withLook } from "../lib/collieLook.ts";
+import { holdsQuoteLine, messageWithComments, replyComments, replyCommentsKey } from "../lib/replyComments.ts";
+import { CollieLookChip, useCollieLook } from "./CollieLook.tsx";
+import { ReplyCommentsChip, useCarriedComments } from "./ReplyComments.tsx";
+import { LOCAL_MACHINE, paneStorageId } from "../../../../packages/protocol/machines.ts";
 import {
   agentDisplayLabel,
   atSkillCommands,
@@ -67,16 +73,17 @@ import {
 import { composerFull, formatChars } from "../lib/composerLength.ts";
 import { ImageLabels, type BoxEdit } from "../lib/imageLabels.ts";
 import { paneStatus } from "../lib/status.ts";
-import { offersPart, reportedModelName, usePaneModel } from "./ComposerModel.tsx";
+import { offersPart } from "../lib/paneModel.ts";
+import { usePaneModel } from "../lib/usePaneModel.ts";
 import { activeTrigger, applyCompletion, type ActiveTrigger } from "../lib/mentions.ts";
 import { resolveComposerMenuActiveItemId } from "../lib/composerMenuHighlight.ts";
-import { enterSendsOn, quickReplyButtons, useSettings } from "../lib/settings.ts";
-import { planForPane } from "../lib/usage.ts";
+import { enterSendsOn, quickReplyButtons } from "../lib/settings.ts";
+import { useResolvedLanguage, useSettingsSelector } from "../lib/settingsSelectors.ts";
+import { matchesUsageSource, planForPane, useUsageMachines, useUsagePc } from "../lib/usage.ts";
 import { ImageLightbox } from "./ImageLightbox.tsx";
-import { SideQuestions } from "./SideQuestions.tsx";
+import { SideQuestions } from "./lazySurfaces.ts";
 import type { GalleryImage } from "../lib/imageViewer.ts";
 import { sideQuestionOf, sideQuestions } from "../lib/sideQuestions.ts";
-import { VoiceRecordingPill, useDictation } from "./VoiceInput.tsx";
 import { usePaneCommands } from "../lib/usePaneCommands.ts";
 import { isImeComposingKey } from "../lib/ime.ts";
 import { useT } from "../lib/i18n.ts";
@@ -92,15 +99,18 @@ export interface ComposerProps {
   agent: string | null;
   agentStatus?: AgentStatus | undefined;
   codexTarget?: string | null;
+  /** the conversation open in the pane (keyedConversation): a Send that waits for its files goes to no other */
+  conversation?: string | null;
   backgroundTasks?: number;
   plan?: PlanSummary | null;
   backgroundWait?: boolean;
+  turnFailed?: boolean;
   metadata?: ConversationMetadata | null;
   answerHint?: string | null;
   /** the question card open now: its prompt's id, and the refusal a send gets for a reply that is none of its options, which goes with it */
   card?: { id: string; refusal: string } | null;
   waitingAnswer?: { confirm(): Promise<boolean | string>; cancel(): void } | null;
-  /** what the agent suggests typing next (the grey text in Claude's, gjc's or omp's empty input): the placeholder, taken with Tab */
+  /** what the agent suggests typing next (the grey text in Claude's or omp's empty input): the placeholder, taken with Tab */
   suggestion?: string | null;
   restored?: string | null;
   greeting?: ReactNode;
@@ -113,7 +123,7 @@ export interface ComposerProps {
   onClaim?: (delta: 1 | -1) => void;
   onAbort: () => void;
   onUploadImage: (file: File) => Promise<string>;
-  /** a masked prompt is on screen now, read at once: what the keyboard commits, a paste or a dictation then is not
+  /** a masked prompt is on screen now, read at once: what the keyboard commits or a paste then is not
    * written to the draft, though React has not taken the composer away yet (apps/web/src/AGENTS.md) */
   secretUp?: () => boolean;
 }
@@ -154,9 +164,11 @@ export function Composer({
   agent,
   agentStatus,
   codexTarget = null,
+  conversation = null,
   backgroundTasks = 0,
   plan = null,
   backgroundWait = false,
+  turnFailed = false,
   metadata,
   answerHint = null,
   card = null,
@@ -168,7 +180,7 @@ export function Composer({
   role = "interact",
   inert = false,
   onOpenHistory,
-  onSend,
+  onSend: sendAsIs,
   onClaim,
   onAbort,
   onUploadImage,
@@ -179,15 +191,40 @@ export function Composer({
   activeRef.current = active;
   const machineId = useMachineId();
   const { fetchPaneFiles, askSideQuestion, closeSideQuestion } = useMachineApi();
-  const { settings, resolvedLanguage } = useSettings();
+  const resolvedLanguage = useResolvedLanguage();
+  const settings = useSettingsSelector(
+    (s) => s,
+    (a, b) =>
+      a.chatFontFamily === b.chatFontFamily &&
+      a.chatFontSize === b.chatFontSize &&
+      a.composerAttachLongPaste === b.composerAttachLongPaste &&
+      a.composerPasteSend === b.composerPasteSend &&
+      a.density === b.density &&
+      a.enterSends === b.enterSends &&
+      a.quickReplies === b.quickReplies &&
+      a.shortcutOverrides === b.shortcutOverrides &&
+      a.showQuickReplies === b.showQuickReplies &&
+      a.showUsage === b.showUsage &&
+      a.suggestionChip === b.suggestionChip &&
+      a.uiFontFamily === b.uiFontFamily &&
+      a.uiFontSize === b.uiFontSize &&
+      a.usageCount === b.usageCount &&
+      a.usageGlance === b.usageGlance &&
+      a.usageHidden === b.usageHidden &&
+      a.usageOrder === b.usageOrder &&
+      a.usageSort === b.usageSort &&
+      a.usageSource === b.usageSource,
+  );
   const mobile = useMediaQuery("(max-width: 640px), (pointer: coarse)");
   const viewOnly = role === "observe";
   const enterSends = enterSendsOn(settings, useMediaQuery("(pointer: coarse)"));
   const holdShortcutEnabled = settings.shortcutOverrides["hold-message"] !== null;
   // the agent the pane runs, for every decision of its kind; herdr's label is the one shown
   const kind = labelledAgent(agent);
-  const usageEnabled = settings.showUsage && !mobile && machineId === "local" && planForPane(kind, metadata?.provider) !== null;
-  const usageMeter = useComposerUsage(usageEnabled, kind, metadata?.provider, settings, resolvedLanguage);
+  const usagePc = useUsagePc();
+  const usageMachines = useUsageMachines();
+  const usageEnabled = settings.showUsage && !mobile && matchesUsageSource(settings.usageSource, machineId, usagePc, usageMachines) && planForPane(kind, metadata?.provider) !== null;
+  const usageMeter = useComposerUsage(usageEnabled, kind, metadata?.provider, settings, resolvedLanguage, machineId !== LOCAL_MACHINE, metadata?.usage_key);
   const { usage, usageCaption } = usageMeter;
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const measurementRef = useRef<HTMLTextAreaElement | null>(null);
@@ -196,6 +233,10 @@ export function Composer({
   const hintRef = useRef<HTMLSpanElement | null>(null);
   const [cardWidth, setCardWidth] = useState(0);
   const composingRef = useRef(false);
+  // Chrome cancels an active composition without compositionend if the textarea is rewritten.
+  // A receipt removes the sent prefix from the saved draft immediately, but leaves it in the
+  // field until the IME commits. Only the suffix can enter the draft or the next send.
+  const composingPrefix = useRef("");
   useEffect(() => {
     if (autoFocus && !modalOpen()) textareaRef.current?.focus({ preventScroll: true });
   }, [autoFocus]);
@@ -211,7 +252,10 @@ export function Composer({
   draftKeyRef.current = draftKey;
   /** the draft's images as `[Image #n]` labels (lib/imageLabels.ts): the box shows the label, the saved draft and the send hold the path */
   const images = useRef({ key: draftKey, labels: new ImageLabels(machineId) });
-  if (images.current.key !== draftKey) images.current = { key: draftKey, labels: new ImageLabels(machineId) };
+  if (images.current.key !== draftKey) {
+    images.current = { key: draftKey, labels: new ImageLabels(machineId) };
+    composingPrefix.current = "";
+  }
   const boxed = useCallback((draft: string) => images.current.labels.box(draft), []);
   /** `from`: the box's text this one was edited from, which with `how` says where its labels went */
   const drafted = useCallback((value: string, from?: string, how?: BoxEdit) => images.current.labels.draft(value, from, how), []);
@@ -224,6 +268,9 @@ export function Composer({
   const lastTarget = useRef(codexTarget);
   if (lastTarget.current !== codexTarget) { drops.current++; lastTarget.current = codexTarget; }
   if (wasConnected.current !== connected) { if (!connected) drops.current++; wasConnected.current = connected; }
+  // A Send that waited for its files is for the agent and conversation it was let go in, though the browser's lock lets it run later.
+  const letGo = useRef<{ agent: string | null; conversation: string | null } | null>(null);
+  if (letGo.current !== null && (letGo.current.agent !== agent || letGo.current.conversation !== conversation)) { drops.current++; letGo.current = null; }
   // the box's own writes: its upload places (below) move with them, so they are no replacement
   const setText = useCallback((value: string | ((previous: string) => string), how?: BoxEdit) => composerDrafts.set(draftKey, (previous) => {
     // a field's text has the field's LF lines, and so has its edit: its labels are followed in them
@@ -231,12 +278,9 @@ export function Composer({
     return drafted(typeof value === "string" ? value : value(from), from, how);
   }, "box", thread ?? null), [boxed, draftKey, drafted, thread]);
   const commentsKey = replyCommentsKey(paneStorageId(machineId, paneId));
-  const storedComments = useReplyComments(commentsKey);
-  const comments = useMemo(() => storedComments.filter(item => item.codexThread === undefined || item.codexThread === thread), [storedComments, thread]);
-  const commentsHeld = comments.length > 0 && commentsWait(text, answerHint !== null);
-  const reservation = useSyncExternalStore(replyComments.subscribe, replyComments.reservation);
-  const free = useMemo(() => replyComments.unreserved(comments), [comments, reservation]);
-  const carried: readonly ReplyComment[] = commentsHeld ? [] : free;
+  const { comments, commentsHeld, carried } = useCarriedComments(commentsKey, thread, text, answerHint !== null);
+  const look = useCollieLook(text, answerHint !== null, sendAsIs);
+  const onSend = look.send;
   const mounted = useRef(true);
   const openClaims = useRef(new Set<() => void>());
   const [caret, setCaret] = useState(text.length);
@@ -245,14 +289,20 @@ export function Composer({
   const [announcement, setAnnouncement] = useState<{ id: number; text: string } | null>(null);
   const announce = useCallback((text: string) => setAnnouncement((previous) => ({ id: (previous?.id ?? 0) + 1, text })), []);
   const [note, setNote] = useState<ComposerNote | null>(null);
+  const [uploadWait] = useState(() => new UploadWait());
   const withheldDraft = useRef<{ key: string; replacements: number } | null>(null);
 
   /** the box's selection, or the caret where the box does not hold this text yet */
   const readSelection = useCallback((): { start: number; end: number; direction?: "forward" | "backward" | "none" } => {
     const element = textareaRef.current;
     const draft = textRef.current;
-    if (element?.value !== fieldText(draft)) return { start: caretRef.current, end: caretRef.current };
-    return { start: draftOffset(draft, element.selectionStart), end: draftOffset(draft, element.selectionEnd), direction: element.selectionDirection };
+    const prefix = composingPrefix.current;
+    if (!element || element.value !== prefix + fieldText(draft)) return { start: caretRef.current, end: caretRef.current };
+    return {
+      start: draftOffset(draft, Math.max(0, element.selectionStart - prefix.length)),
+      end: draftOffset(draft, Math.max(0, element.selectionEnd - prefix.length)),
+      direction: element.selectionDirection,
+    };
   }, []);
   const {
     attachments, setAttachments, attachmentsRef, attachmentPreviews, pastedTexts,
@@ -261,7 +311,7 @@ export function Composer({
     placeWaitingMentions, placeHere, uploadImages, retryUpload, removeAttachment,
   } = useComposerAttachments({
     machineId, draftKey, images, drafted, setText, textRef, caretRef, setCaret, textareaRef, composingRef, mounted, announce, setNote,
-    readSelection, onUploadImage,
+    readSelection, onUploadImage, uploadWait,
   });
   /** the box's text replaced whole by this composer: a restored send's fill of a blank box, and the clear of that fill untouched */
   /** `saved`: the draft to keep, when `next` shows its images as labels the box has no edit history for */
@@ -308,6 +358,7 @@ export function Composer({
     cardNote.current = null;
     setNote((current) => current === kept.note ? null : current);
   }, [card?.id]); // eslint-disable-line react-hooks/exhaustive-deps -- a card is its id
+  const waitOf = useBlockedNote(agentStatus, card !== null, setNote);
   const quickOpen = settings.showQuickReplies;
   const quickReplies = quickReplyButtons(settings);
   textRef.current = text;
@@ -338,7 +389,8 @@ export function Composer({
   }, [previewAttachmentId, previewIndex]);
   const agentLabel = agentDisplayLabel(agent);
   const offered = connected && answerHint === null && suggestion !== null ? suggestion : null;
-  const offlineSentence = t(connectedBefore ? "Reconnecting…" : "Connecting…");
+  const paused = useWindowPaused(machineId);
+  const offlineSentence = t(paused ? "Open in too many windows" : connectedBefore ? "Reconnecting…" : "Connecting…");
   const placeholder = !connected
     ? offlineSentence
     : viewOnly
@@ -442,48 +494,43 @@ export function Composer({
     highlightedSearchKey.current = searchKey;
   }
 
-  const dictation = useDictation({
-    mode: "chat",
-    // a watch-only composer takes no dictation either: its shortcut would write into the draft
-    active: active && !inert && !viewOnly,
-    connected,
-    phone: mobile,
-    polish: settings.voicePolishChat,
-    keywords: () => [...(agent ? [agentLabel] : []), ...commands.map((command) => command.name)],
-    box: textareaRef,
-    read: () => textRef.current,
-    // a dictation that does not fit is refused whole: cutting would drop the draft after the caret
-    maxLength: MAX_COMPOSER_CHARS,
-    write: (value, at) => {
-      if (secretUp?.()) return;
-      syncPlaces(textRef.current);
-      movePlaces(editBetween(placesText.current, value, { caret: at }), value);
-      textRef.current = value;
-      caretRef.current = at;
-      setText(value);
-      setCaret(at);
-      requestAnimationFrame(() => {
-        const element = textareaRef.current;
-        if (element) element.selectionStart = element.selectionEnd = at;
-      });
-    },
-    onNote: setNote,
-  });
-
   const pasteCutNote = useRef<string | null>(null);
+
+  const clearComposingPrefix = useCallback((element: HTMLTextAreaElement | null = textareaRef.current): void => {
+    if (!composingPrefix.current) return;
+    composingPrefix.current = "";
+    if (element) element.maxLength = MAX_COMPOSER_CHARS;
+  }, []);
 
   /** `history`: the browser's undo or redo that made the edit */
   const syncTextarea = (element: HTMLTextAreaElement, history?: BoxEdit["history"]): void => {
-    const { value, selectionStart, selectionEnd } = element;
     if (viewOnly) return;
+    let prefix = composingPrefix.current;
+    if (prefix && !element.value.startsWith(prefix)) {
+      // A native edit (e.g. select-all paste, cut, or undo) crossed or removed the retained prefix:
+      // drop the synthetic prefix so DOM and saved draft stay synchronized.
+      clearComposingPrefix(element);
+      prefix = "";
+    }
+    const value = element.value.slice(prefix.length);
+    const selectionStart = Math.max(0, element.selectionStart - prefix.length);
+    const selectionEnd = Math.max(0, element.selectionEnd - prefix.length);
     const draftField = fieldText(boxed(composerDrafts.read(draftKey).text));
     // the composer still shows while the masked field is not drawn: what was typed or committed there goes nowhere
-    if (secretUp?.()) { if (value !== draftField) element.value = draftField; return; }
+    if (secretUp?.()) {
+      if (value !== draftField) {
+        clearComposingPrefix(element);
+        element.value = draftField;
+      }
+      return;
+    }
     // a long text a phone keyboard put in at once goes in as a file, as a paste does (useComposerPaste): also one the
     // box clipped back to the very text its selection held, which leaves the value as it was
     if (takeKeyboardInsert(element)) return;
     // a textarea reports CRLF and CR as LF: a draft that holds them (a pasted clipboard) is not edited by that
     if (value === draftField) return;
+    // typed on: the message is no longer the one Send was pressed on, and it stays here with the rest
+    uploadWait.end();
     barePick.current = null;
     syncPlaces(textRef.current);
     // The first actual input adopts the field's line endings. Translate the tracked ranges
@@ -539,7 +586,7 @@ export function Composer({
     });
     const element = textareaRef.current;
     if (!element) return;
-    element.selectionStart = element.selectionEnd = clampedCaret;
+    element.selectionStart = element.selectionEnd = composingPrefix.current.length + clampedCaret;
     if (activeRef.current) element.focus();
   }, []);
   const swipeable = offered !== null && text === "" && !viewOnly;
@@ -575,6 +622,10 @@ export function Composer({
 
   const selectCompletion = useCallback(
     (choice: SlashCommand | string, currentTrigger: ActiveTrigger) => {
+      // Replacing a composing word can make Chrome drop compositionend. Commit it first,
+      // then setTextAndCaret restores focus in the same gesture.
+      if (composingRef.current) textareaRef.current?.blur();
+      clearComposingPrefix();
       const replacement = typeof choice === "string" ? `@${choice} `
         : currentTrigger.kind === "slash" ? slashCommandReplacement(choice, kind, currentTrigger) : atSkillReplacement(choice);
       const completed = applyCompletion(text, currentTrigger, replacement);
@@ -595,18 +646,30 @@ export function Composer({
         });
       }
     },
-    [kind, machineId, onOpenHistory, setTextAndCaret, text],
+    [clearComposingPrefix, kind, machineId, onOpenHistory, setTextAndCaret, text],
   );
 
+  /** what a Send pressed during an upload goes by */
+  const uploadView = (): UploadWaitView => ({ text, draftKey, replacements, drops: drops.current, agent, conversation, card: card?.id ?? null, comments: [...carried.map(({ id }) => id), look.line].join(" ") });
+  /** takes no upload's path until it is typed on, which ends the wait: nothing to wait for */
+  const loneCommand = /^\/\S*$/u.test(text);
   /** `clearDraft`: the terminal draft a DraftRefusal named, which the user asked to clear and send over;
-   * `sendAnyway`: the user saw the box a DraftRefusal showed and sends over it; `now`: Ctrl+Enter; `hold`: Alt+Enter. */
-  const send = useCallback((clearDraft?: string, sendAnyway = false, now = false, hold = false): boolean => {
+   * `sendAnyway`: the user saw the box a DraftRefusal showed and sends over it; `now`: Ctrl+Enter; `hold`: Alt+Enter;
+   * `turnedAway`: of the one a finished upload lets go, told when it does not go after all without a reason to show. */
+  const send = useCallback((clearDraft?: string, sendAnyway = false, now = false, hold = false, turnedAway?: () => void): boolean => {
     if (composingRef.current) return false;
-    if (viewOnly || !connected || uploading || roomless || sending || (text.trim().length === 0 && carried.length === 0)) return false;
+    if (viewOnly || !connected || roomless || sending) return false;
     if (origin !== undefined && origin !== thread) {
       setNote(t("This draft belongs to another Codex conversation. Switch back or edit it to send it here."));
       return false;
     }
+    // a press that waits is the one that counts, also with the files in and the conversation not named yet
+    if (uploading || uploadWait.waiting()) {
+      if (clearDraft !== undefined || sendAnyway || loneCommand) return false;
+      uploadWait.press(uploadView(), attachments, { now, hold });
+      return true;
+    }
+    if (text.trim().length === 0 && carried.length === 0) return false;
     if (/^\/resume$/iu.test(text.trim()) && onOpenHistory && commands.some((row) => commandListed(row) && (row.trigger ?? "/") === "/" && row.source === "builtin" && row.name === "resume")) { setMenuDismissed(true); onOpenHistory(); return true; }
     // `/model` or `/effort` alone, where the pane's model switch has that to choose: the switch opens in place of the
     // agent's own picker in its terminal. Anywhere else the command is sent as typed
@@ -640,9 +703,11 @@ export function Composer({
     // the draft as saved, each image's label as its path: what the agent and the transcript read
     const draft = drafted(text);
     const message = carried.length > 0 ? messageWithComments(carried, draft) : picked ? draft.trimEnd() : draft;
-    if (message.length > MAX_COMPOSER_CHARS) {
+    /** as it goes (`look.send`) */
+    const whole = withLook(message, look.line);
+    if (whole.length > MAX_COMPOSER_CHARS) {
       setNote(carried.length > 0 ? t("Too long with the comments: remove a comment or shorten the message.")
-        : t("{max}-character limit · {count} over", { max: formatChars(MAX_COMPOSER_CHARS), count: formatChars(message.length - MAX_COMPOSER_CHARS) }));
+        : t("{max}-character limit · {count} over", { max: formatChars(MAX_COMPOSER_CHARS), count: formatChars(whole.length - MAX_COMPOSER_CHARS) }));
       return false;
     }
     const sentComments = carried;
@@ -650,7 +715,7 @@ export function Composer({
     const sent = text;
     const sentAttachments = attachments;
     let sendId: number | undefined;
-    const askedOf = openCard.current;
+    const askedOf = openCard.current, waitEnded = waitOf();
     const settle = (result: boolean | string | DraftRefusal): void => {
       if (result === true) {
         try {
@@ -662,11 +727,12 @@ export function Composer({
       // the places as they are now: the acknowledgement below is this box's own edit, and moves them
       if (result === true && mounted.current) syncPlaces(textRef.current);
       const acknowledged = result === true ? composerDrafts.settle(draftKey, draft, sendId) : null;
+      if (result === false) turnedAway?.();
       if (result === true && sentComments.length > 0) replyComments.removeSent(commentsKey, sentComments);
       if (!mounted.current) return;
-      if (typeof result === "string" && !showsAnswer(result, askedOf)) return;
+      if (typeof result === "string" && (!showsAnswer(result, askedOf) || waitEnded(result))) return;
       if (typeof result === "object" && "withheld" in result) {
-        if (sentComments.length || sentAttachments.length || message !== sent) {
+        if (sentComments.length || sentAttachments.length || whole !== sent) {
           setNote(submitNote("submit_partial", result.note));
           return;
         }
@@ -678,6 +744,11 @@ export function Composer({
       // a sent image's label typed again is text
       if (!edited) images.current.labels.keepOnly(left);
       const rest = boxed(left);
+      if (!edited && sent && composingRef.current && draftKeyRef.current === draftKey
+        && textareaRef.current?.value === fieldText(sent + rest)) {
+        composingPrefix.current = fieldText(sent);
+        compositionStart.current = Math.max(0, compositionStart.current - sent.length);
+      }
       // the sent prefix left the box: the places after it move back with the rest (unless another tab
       // wrote the draft meanwhile, which syncPlaces counts as a replacement); an edited draft stays as it was
       if (composerDrafts.replacements(draftKey) !== seenReplacements.current) syncPlaces(rest);
@@ -706,7 +777,6 @@ export function Composer({
       if (!sentComments.every((item) => waiting.has(item.id)) || !composerDrafts.claim(draftKey, draft)) return false;
       sendId = composerDrafts.sendOf(draftKey);
       replyComments.reserve(sentComments);
-      dictation.forget();
       try {
         // a message with comments goes only to an agent: a shell would read `> quote` as a redirect
         const agentOnly = sentComments.length > 0 || composerDrafts.isAgentOnly(draftKey);
@@ -725,12 +795,16 @@ export function Composer({
     const release = (): void => {
       if (!openClaims.current.delete(release)) return;
       onClaim?.(-1);
+      if (letGo.current === from) letGo.current = null;
+      if (sendId === undefined) turnedAway?.();
     };
     openClaims.current.add(release);
+    const from = { agent, conversation };
+    if (turnedAway !== undefined) letGo.current = from;
     return underSendLock(draftKey, () => {
       try { return claim(); } finally { release(); }
     });
-  }, [agent, askSideQuestion, attachments, boxed, closeSideQuestion, carried, commands, commentsKey, connected, dictation.forget, draftKey, drafted, forgetErased, kind, machineId, modelState, movePlaces, onClaim, onOpenHistory, onSend, openModelSwitch, origin, paneId, releasePreview, replaceText, replacements, roomless, sending, syncPlaces, t, text, thread, uploading, viewOnly]);
+  }, [agent, askSideQuestion, attachments, boxed, card?.id, closeSideQuestion, carried, commands, commentsKey, connected, conversation, draftKey, drafted, forgetErased, kind, look, machineId, modelState, movePlaces, onClaim, onOpenHistory, onSend, openModelSwitch, origin, paneId, releasePreview, replaceText, replacements, roomless, sending, syncPlaces, t, text, thread, uploading, viewOnly]);
   /** a side question's answer put in the box, quoted, after what is there: the person sends it, or not */
   const addToMessage = useCallback((quoted: string) => {
     const current = textRef.current.trimEnd();
@@ -746,6 +820,7 @@ export function Composer({
   sendRef.current = send;
   const connectedRef = useRef(connected);
   connectedRef.current = connected;
+  const waitsForUpload = useUploadWait({ wait: uploadWait, view: uploadView(), connected, attachments, note, sendRef, setNote });
   const { commitWait, sendTapped, sendCommitted } = useCommitWait({ connected, drops, send, sendRef, connectedRef, textRef, textareaRef, composingRef, setNote });
 
   /** `sent`: what to do here once the PC confirms the delivery */
@@ -780,24 +855,24 @@ export function Composer({
       }
     });
   }, [connected, draftKey, sending]);
-  const sendQuick = useCallback((reply: string) => sendBeside(() => onSend(reply)), [onSend, sendBeside]);
-  const sendDraft = useCallback((draft: string) => sendBeside(() => onSend(draft, draft), draft), [onSend, sendBeside]);
+  const sendQuick = useCallback((reply: string) => sendBeside(() => sendAsIs(reply)), [sendAsIs, sendBeside]);
+  const sendDraft = useCallback((draft: string) => sendBeside(() => sendAsIs(draft, draft), draft), [sendAsIs, sendBeside]);
   // Send it and Take it back act on the message Claude Code's box holds, which the PC checks, never on what this box holds
   // now: it may have been edited, or a quick reply never put the message here
-  const sendWithheld = useCallback((message: string) => sendBeside(() => onSend(message, undefined, false, false, false, false, "send"), undefined, () => {
+  const sendWithheld = useCallback((message: string) => sendBeside(() => sendAsIs(message, undefined, false, false, false, false, "send"), undefined, () => {
     const source = withheldDraft.current;
     if (source?.key !== draftKey || source.replacements !== composerDrafts.replacements(draftKey) || textRef.current !== message) return;
     replaceText("");
     setCaret(0);
     caretRef.current = 0;
-  }), [draftKey, onSend, sendBeside, replaceText]);
-  const takeBack = useCallback((message: string) => sendBeside(() => onSend(message, undefined, false, false, false, false, "take_back"), undefined, () => {
+  }), [draftKey, sendAsIs, sendBeside, replaceText]);
+  const takeBack = useCallback((message: string) => sendBeside(() => sendAsIs(message, undefined, false, false, false, false, "take_back"), undefined, () => {
     if (textRef.current === message) return;
     if (textRef.current.trim() !== "") { setNote(t("Taken back from Claude Code's input box: “{message}”", { message })); return; }
     replaceText(message);
     setCaret(message.length);
     caretRef.current = message.length;
-  }), [onSend, sendBeside, replaceText]);
+  }), [sendAsIs, sendBeside, replaceText]);
   const { pasteReading, pasteAndSend } = usePasteAndSend({
     connected, sending, text, saved, draftKey, draftKeyRef, send, secretUp, textRef, caretRef, setCaret, attachmentsRef, composingRef,
     mounted, drops, connectedRef, setNote,
@@ -807,6 +882,12 @@ export function Composer({
     (event: KeyboardEvent<HTMLTextAreaElement>) => {
       // an IME keeps its keys; WebKit can send the committing Enter after compositionend, as key code 229
       if (isImeComposingKey(event)) return;
+      // before the menu, which may be open with nothing to show: Escape first takes back a Send that waits
+      if (event.key === "Escape" && uploadWait.end()) {
+        event.preventDefault();
+        setMenuDismissed(true);
+        return;
+      }
       if (menuOpen && trigger) {
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
           event.preventDefault();
@@ -874,14 +955,14 @@ export function Composer({
       const sendNow = enterSends && event.key === "Enter" && event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
       if (!shouldSend && !sendNow && !hold) return;
       event.preventDefault();
-      send(undefined, false, sendNow, hold);
+      if (!event.repeat) send(undefined, false, sendNow, hold);
     },
     [acceptSuggestion, agentStatus, carried.length, choices, connected, holdShortcutEnabled, menuDismissed, menuOpen, mobile, offered, onAbort, selectCompletion, selectedIndex, send, sendBeside, setTextAndCaret, enterSends, trigger, waitingAnswer],
   );
 
   const { pasteAttachmentAsText, onPaste, onBeforeInput, takeKeyboardInsert } = useComposerPaste({
-    textRef, textareaRef, composingRef, compositionStart, places, placed, pastedTexts, pasteCutNote, syncPlaces, removeAttachment,
-    uploadImages, placeHere, readSelection, drafted, setTextAndCaret, setNote, attachLongPaste: settings.composerAttachLongPaste, viewOnly, secretUp,
+    textRef, textareaRef, composingRef, composingPrefix, compositionStart, places, placed, pastedTexts, pasteCutNote, syncPlaces, removeAttachment,
+    uploadImages, placeHere, readSelection, drafted, setTextAndCaret, setNote, attachLongPaste: settings.composerAttachLongPaste, machineId, viewOnly, secretUp,
   });
   // React's onBeforeInput is not the native event: its inputType tells a keyboard's insertion from a paste or a composition
   useEffect(() => {
@@ -902,30 +983,21 @@ export function Composer({
   );
 
   const isWorking = agentStatus === "working";
-  const shownStatus = paneStatus({ agent_status: agentStatus, ...(backgroundWait ? { background_wait: true as const } : {}) });
+  const shownStatus = paneStatus({ agent_status: agentStatus, background_wait: backgroundWait || undefined, turn_failed: turnFailed || undefined });
   const statusCompact = composerStatusCompact(cardWidth);
   const sendShown = sending || carried.length > 0 || composerSendShown({ working: isWorking, text });
   useShownCount("composer", true, machineId);
   useShownCount("composer_stop", !sendShown, machineId);
-  useShownCount("composer_voice", dictation.shown, machineId);
   useShownCount("composer_paste_send", settings.composerPasteSend && !viewOnly, machineId);
   useShownCount("composer_quick_reply", quickOpen && quickReplies.length > 0, machineId);
   useShownCount("composer_suggestion", settings.suggestionChip && offered !== null && text === "", machineId);
-  const dictating = dictation.voice.state === "starting" || dictation.voice.state === "recording";
-  useEffect(() => { if (dictating) tally(() => usageCounters.paneUse("composer_voice", machineId)); }, [dictating, machineId]);
   const hint = composerStatusHint({ uploading, connected, text: outgoing, noRoom: roomless !== undefined });
-  const { model: shownModel, effort: shownEffort } = paneModel.shown;
-  const listedModel = paneModel.state?.models.find((choice) => choice.id === shownModel);
-  const model = !shownModel ? null : listedModel ? { text: listedModel.label, named: listedModel.label !== shownModel } : reportedModelName(shownModel, paneModel.state?.models ?? []);
-  // a pane whose agent names nothing yet still shows the pill where there is something to say of its model (a read that
-  // failed, or why it is picked in its terminal) or something to pick (its agent listed choices)
-  const modelShown = Boolean(shownModel || shownEffort || paneModel.trouble || paneModel.state);
   const hintText = hint === null ? null
     : hint === "no-room" ? t("{max}-character limit · {count} over", { max: formatChars(MAX_COMPOSER_CHARS), count: formatChars(roomless?.missing ?? 0) })
     : hint === "near-limit" ? composerFull(outgoing.length, MAX_COMPOSER_CHARS) ? t("{max}-character limit", { max: formatChars(MAX_COMPOSER_CHARS) }) : t("{count} characters left", { count: MAX_COMPOSER_CHARS - outgoing.length })
     : hint === "uploading" ? t("Uploading file…") : offlineSentence;
-  useLayoutEffect(fitStatus, [fitStatus, agent, shownModel, shownEffort, paneModel.state !== null, metadata?.permission_mode,
-    metadata?.context?.window, mobile, usageCaption, usage?.problem, hintText, dictation.shown, backgroundTasks,
+  useLayoutEffect(fitStatus, [fitStatus, agent, paneModel.shown.model, paneModel.shown.effort, paneModel.state, paneModel.trouble, metadata?.permission_mode,
+    metadata?.context?.window, mobile, usageCaption, usage?.problem, hintText, backgroundTasks,
     plan?.done, plan?.total, plan?.current, statusCompact, facesLoaded, t]);
   const menuId = `composer-menu-${paneId}`;
   // the arrow keys move the selection, not the focus (it stays in the box), so the browser does not scroll to it
@@ -933,26 +1005,38 @@ export function Composer({
     if (menuOpen) document.getElementById(`${menuId}-${selectedIndex}`)?.scrollIntoView({ block: "nearest" });
   }, [menuOpen, menuId, selectedIndex, choices]);
 
+  const sideQuestionsKey = paneStorageId(machineId, paneId);
+  const hasSideQuestions = useSyncExternalStore(
+    (listener) => sideQuestions.subscribe(listener),
+    () => sideQuestions.read(sideQuestionsKey).length > 0,
+    () => false,
+  );
+
   return (
-    <div className={`composer${notices ? " has-notices" : ""}`} role="group" aria-label={t("Message composer")} data-dictating={dictation.voice.state !== "idle" ? "" : undefined} inert={inert || undefined}>
+    <div className={`composer${notices ? " has-notices" : ""}`} role="group" aria-label={t("Message composer")} inert={inert || undefined}>
       {greeting}
       {notices}
       <ComposerQuickRows
         suggestion={settings.suggestionChip && offered !== null && text === "" ? offered : null}
         onSuggestion={() => { tally(() => usageCounters.paneUse("composer_suggestion", machineId)); acceptSuggestion(); }}
-        replies={quickOpen ? quickReplies : []} repliesDisabled={viewOnly || !connected || sending}
+        replies={quickOpen ? quickReplies : []} repliesDisabled={viewOnly || !connected || sending || waitsForUpload}
         onReply={(reply) => { tally(() => usageCounters.paneUse("composer_quick_reply", machineId)); sendQuick(reply); }} />
 
       <ReplyCommentsChip comments={comments} storageKey={commentsKey} waiting={commentsHeld} />
+      <CollieLookChip look={look} box={textareaRef} />
 
       {/* why the message in the box did not go: on the box's top edge, read with it, its one way on beside it */}
-      <ComposerNoteLine note={note} attachments={attachments} connected={connected} sending={sending}
+      <ComposerNoteLine note={note} waitsForUpload={waitsForUpload} attachments={attachments} connected={connected} sending={sending}
         cannotSend={!connected || uploading || roomless !== undefined || sending || (text.trim().length === 0 && carried.length === 0)}
         onRetry={retryUpload} onPasteAsText={pasteAttachmentAsText} onSendDraft={sendDraft}
         onSendOver={(clearDraft, sendAnyway) => send(clearDraft, sendAnyway)}
-        onSendWithheld={sendWithheld} onTakeBack={takeBack} />
+        onSendWithheld={sendWithheld} onTakeBack={takeBack} onCancelUploadWait={() => uploadWait.end()} />
 
-      <SideQuestions paneId={paneId} readOnly={viewOnly} onAddToMessage={addToMessage} />
+      {hasSideQuestions && (
+        <Suspense fallback={null}>
+          <SideQuestions paneId={paneId} readOnly={viewOnly} onAddToMessage={addToMessage} />
+        </Suspense>
+      )}
 
       <div
         ref={surfaceRef}
@@ -989,6 +1073,12 @@ export function Composer({
             composingRef.current = false;
             // Some commits change the DOM value without delivering an input event.
             syncTextarea(event.currentTarget);
+            const prefix = composingPrefix.current;
+            if (prefix) {
+              clearComposingPrefix(event.currentTarget);
+              const field = event.currentTarget;
+              if (field.value.startsWith(prefix)) field.setRangeText("", 0, prefix.length, "preserve");
+            }
             const waiting = commitWait.current;
             if (waiting !== null) {
               if (waiting.timer !== null) clearTimeout(waiting.timer);
@@ -996,16 +1086,16 @@ export function Composer({
               // WebKit updates the value with an input event after compositionend: send the committed word
               setTimeout(sendCommitted);
             }
-            // after the input that commits the candidate, which WebKit sends after compositionend, and
-            // in a frame, after the caret of dictation held through the composition has landed
+            // in a frame after the input that commits the candidate, which WebKit sends after compositionend
             setTimeout(() => requestAnimationFrame(() => { if (mounted.current) placeWaitingMentions(); }), 0);
           }}
           className={COMPOSER_TEXT_CLS}
           rows={1}
-          maxLength={MAX_COMPOSER_CHARS}
-          value={fieldText(text)}
+          maxLength={MAX_COMPOSER_CHARS + composingPrefix.current.length}
+          value={composingPrefix.current + fieldText(text)}
           placeholder={placeholder}
           aria-label={t("Message")}
+          aria-describedby={look.chip?.id}
           aria-controls={menuOpen ? menuId : undefined}
           aria-expanded={menuOpen}
           aria-activedescendant={menuOpen ? `${menuId}-${selectedIndex}` : undefined}
@@ -1020,12 +1110,13 @@ export function Composer({
           onKeyDown={onKeyDown}
           {...swipeAccept}
           onClick={(event) => {
-            setCaret(event.currentTarget.selectionStart);
+            setCaret(Math.max(0, event.currentTarget.selectionStart - composingPrefix.current.length));
             setMenuDismissed(false);
           }}
-          onKeyUp={(event) => setCaret(event.currentTarget.selectionStart)}
+          onKeyUp={(event) => setCaret(Math.max(0, event.currentTarget.selectionStart - composingPrefix.current.length))}
           onSelect={(event) => {
-            selection.current = { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd };
+            const offset = composingPrefix.current.length;
+            selection.current = { start: Math.max(0, event.currentTarget.selectionStart - offset), end: Math.max(0, event.currentTarget.selectionEnd - offset) };
           }}
           // React's onChange can omit an input whose value its tracker already saw.
           onInput={(event) => syncTextarea(event.currentTarget, undone(event.nativeEvent))}
@@ -1048,17 +1139,15 @@ export function Composer({
           pasteSendShown={settings.composerPasteSend && !viewOnly} pasteReading={pasteReading}
           pasteSendDisabled={!connected || sending || uploading || pasteReading || text !== "" || attachments.length > 0}
           onPasteSend={() => { tally(() => usageCounters.paneUse("composer_paste_send", machineId)); pasteAndSend(); }}
-          dictation={dictation} paneId={paneId} agent={agent} kind={kind} backgroundTasks={backgroundTasks} plan={plan} agentStatus={agentStatus}
+          paneId={paneId} agent={agent} kind={kind} backgroundTasks={backgroundTasks} plan={plan} agentStatus={agentStatus}
           backgroundWait={backgroundWait} />
         <ComposerStatusRow statusRef={statusRef} hintRef={hintRef} active={active} connected={connected} shownStatus={shownStatus}
-          hint={hint} hintText={hintText} agent={agent} agentLabel={agentLabel} model={model} shownModel={shownModel} shownEffort={shownEffort}
-          modelShown={modelShown} paneModel={paneModel} metadata={metadata} mobile={mobile} usage={usageMeter} backgroundTasks={backgroundTasks} />
+          hint={hint} hintText={hintText} agent={agent} agentLabel={agentLabel} paneModel={paneModel}
+          metadata={metadata} mobile={mobile} usage={usageMeter} backgroundTasks={backgroundTasks} />
         <ComposerSendStop sendShown={sendShown} sending={sending} stopDisabled={viewOnly || !connected}
-          sendDisabled={viewOnly || !connected || uploading || roomless !== undefined || sending || (text.trim().length === 0 && carried.length === 0)}
+          sendDisabled={viewOnly || !connected || roomless !== undefined || sending || waitsForUpload || (uploading ? loneCommand : text.trim().length === 0 && carried.length === 0)}
           onStop={() => { tally(() => usageCounters.paneUse("composer_stop", machineId)); onAbort(); }} onSend={sendTapped} />
       </div>
-      {/* above the whole composer: inside the surface it would cover the text being dictated */}
-      {dictation.shown && <VoiceRecordingPill dictation={dictation} align="start" />}
       {previewIndex >= 0 && (
         <ImageLightbox
           images={previewGallery}

@@ -64,8 +64,10 @@ draws a dark one. A faint block whose text has to be moved across its background
 on the side it was written for.
 
 The status glyphs of the sidebar and the tabs keep herdr's own colors, made lighter or darker only
-where the theme's surfaces need it. The text of a filled button (Send) reads on the button and on
-the button under the pointer.
+where the theme's surfaces need it. A filled button (Send) takes how light the text is, not its hue,
+as in the built-in themes, and its own text reads on it, also under the pointer. What you sent in
+Chat reads on its bubble: where the text would fall short on it, the bubble moves toward the background
+or lies on its other side.
 
 On a dark theme the terminal keeps xterm's own sixteen ANSI colors, as with the built-in dark
 themes; on a light theme they come from the theme's hues.

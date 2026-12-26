@@ -4,8 +4,8 @@ import * as claudeSessions from "../agents/claude/claude-sessions.ts";
 // pane until statuses that came after that Enter have shown the turn to start and to finish. A pane with Codex in
 // front and one page, as in pending-left-lease.test.ts: the real createPendingDelivery, PendingInputs and
 // interruptCodexSteering, with herdr's client faked. `on.keys` is what herdr and the agent do as a key lands.
-import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, it, mock, setSystemTime, spyOn, type Mock } from "bun:test";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Server, ServerWebSocket } from "bun";
@@ -14,36 +14,41 @@ import * as codexSend from "../agents/codex/codex-send.ts";
 import { CodexServers } from "../approvals/codex-servers.ts";
 import { ApprovalHub } from "../approvals/hub.ts";
 import type { StatusCollectorDeps } from "../herdr-host/collector.ts";
-import * as gjc from "../agents/gjc/gjc-status.ts";
+import { HerdrLifetime } from "../herdr-host/herdr-lifetime.ts";
+import * as omo from "../agents/omo/omo.ts";
 import * as herdr from "../herdr/client.ts";
 import type { HerdrPane } from "../../../packages/protocol/protocol.ts";
 import type { TaskOutcome } from "../../../packages/protocol/session-turn.ts";
 import { sessionBinding } from "../../../packages/protocol/live-session.ts";
-import { PendingInputs } from "../panes/pending-input.ts";
+import { LOOK_TIMEOUT_MS, PendingInputs } from "../panes/pending-input.ts";
+import * as runtime from "../runtime/capabilities.ts";
 import * as processStart from "../platform/process-start.ts";
 import { connectionData } from "./connections.ts";
+import { holdingCore, PAINTS } from "./holding-core.fake.ts";
+import { serialLane } from "./pending.fake.ts";
 import { createPendingDelivery } from "./pending.ts";
 import { useStatusFixtures, claude, handlers, originalCollector } from "./status.fake.ts";
+import { createTurnLooks } from "./turn-looks.ts";
 
-const { hub, root } = useStatusFixtures();
+const { hub, root, workingClaude } = useStatusFixtures();
 
-afterEach(() => { forgetAbsentClaudePanes([]); mock.restore(); });
+afterEach(() => { forgetAbsentClaudePanes([]); mock.restore(); setSystemTime(); });
 
 type Row = { id: string; state: string; text: string; error?: { code: string } };
 const steeringPanel = (entry: string) => `• Working (2s • esc to interrupt)\n• Messages to be submitted after next tool call (press esc to interrupt and send immediately)\n  ↳ ${entry}\n› Ask Codex to do anything\n  gpt-6.1 default · /workspace\n`;
 
-/** `argv`: the Codex process herdr reports in front; `options`: added to createPendingDelivery's options. */
-function pane(argv: string[] = ["codex"], options: Record<string, unknown> = {}) {
+/** `argv`: the process of `agent` herdr reports in front; `options`: added to createPendingDelivery's options. */
+function pane(argv: string[] = ["codex"], options: Record<string, unknown> = {}, agent = "codex") {
   const typed: string[] = [];
   const now = { status: "working", screen: "", session: null as HerdrPane["agent_session"] };
-  const on: { keys?: ((keys: string[]) => void) | undefined; read?: (count: number) => void; frame?: (() => void) | undefined; submit?: () => { over: Promise<boolean> }; beforeWrite?: (write: "paste" | "key") => void } = {};
+  const on: { keys?: ((keys: string[]) => void) | undefined; read?: (count: number) => void; frame?: (() => void) | undefined; submit?: () => { over: Promise<boolean> }; beforeWrite?: (write: "paste" | "key") => void | Promise<void> } = {};
   let reads = 0;
   spyOn(processStart, "processStartedAtAsync").mockImplementation(async () => 1000);
-  spyOn(herdr, "paneProcessInfo").mockImplementation(async () => ({ pane_id: "p", shell_pid: 41000, foreground_processes: [{ pid: 41001, name: "codex", argv }] }) as Awaited<ReturnType<typeof herdr.paneProcessInfo>>);
+  spyOn(herdr, "paneProcessInfo").mockImplementation(async () => ({ pane_id: "p", shell_pid: 41000, foreground_processes: [{ pid: 41001, name: agent, argv }] }) as Awaited<ReturnType<typeof herdr.paneProcessInfo>>);
   spyOn(herdr, "paneRead").mockImplementation(async () => { on.read?.(++reads); return { text: now.screen } as Awaited<ReturnType<typeof herdr.paneRead>>; });
   // As on the connected socket, confirm ownership before the synchronous guard.
   const beforeWrite = async (write: "paste" | "key", guard?: () => boolean, confirm?: () => Promise<boolean>) => {
-    on.beforeWrite?.(write);
+    await on.beforeWrite?.(write);
     if ((confirm && !await confirm()) || (guard && !guard())) throw new herdr.HerdrError("cancelled", "the write was withheld");
   };
   spyOn(herdr, "paneSendText").mockImplementation(async (_pane, text, _socket, guard, confirm) => {
@@ -57,25 +62,21 @@ function pane(argv: string[] = ["codex"], options: Record<string, unknown> = {})
   });
   const frames: { type: string; removed?: unknown[] }[] = [];
   const page = { data: connectionData({ deviceId: undefined, readOnly: false }), getBufferedAmount: () => 0, send: (value: string) => { frames.push(JSON.parse(value)); queueMicrotask(() => on.frame?.()); return 1; } };
-  let tail: Promise<unknown> = Promise.resolve();
-  const serialize = <T,>(_pane: string, run: () => T | Promise<T>): Promise<T> => { const next = tail.catch(() => {}).then(run); tail = next; return next; };
+  const { serialize, settled } = serialLane();
   const delivery = createPendingDelivery({
     options: { submitDelayMs: 0, currentLifetime: () => "runtime", ...options }, clients: new Set<unknown>([page]), attachments: new Map(), serialize, lastTyped: new Map(),
     sight: () => ({ facts: () => ({ attached: true, origin: true, sameAttachment: true, samePty: true, sameClaim: true, claimed: true, member: true,
       ready: true, held: false, currentHeld: false, mirror: false, cols: 80 }), write: () => {} }),
     submitText: async () => { typed.push("immediate"); return on.submit?.(); },
     authorizeSocket: () => {},
-    clientSnapshot: async () => ({ panes: [{ pane_id: "p", terminal_id: "p", workspace_id: "w", tab_id: "t", agent: "codex", agent_status: now.status, agent_session: now.session, focused: false, revision: 0 }] }),
+    clientSnapshot: async () => ({ panes: [{ pane_id: "p", terminal_id: "p", workspace_id: "w", tab_id: "t", agent, agent_status: now.status, agent_session: now.session, focused: false, revision: 0 }] }),
     omo: { sessionOf: () => null }, SUBMIT_DEADLINE_MS: 45_000, SUBMIT_DELAY_MS: 0, TYPED_SETTLE_MS: 0,
   } as unknown as Parameters<typeof createPendingDelivery>[0]);
-  const settled = async () => {
-    for (let turn = 0; turn < 20; turn++) {
-      for (let before: unknown; before !== tail;) { before = tail; await tail.catch(() => {}); }
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    }
-  };
   page.data.attached.set("p", { keepSize: false });
-  /** what status.ts does with a status event of herdr's: pending.status, then drainPending */
+  /**
+   * a status the queue takes as evidence as it comes, then drainPending: one Ovis read itself (status.ts). For herdr's own events
+   * status.ts asks herdr again (PendingInputs.heard), which the cases on the status hub play
+   */
   const event = (status: "working" | "idle"): void => { delivery.pending.status("p", status); delivery.drainPending("p"); };
   let id = 0;
   /** a chat message sent while the agent works: pendingFrames.submit with delivery "queue" */
@@ -130,6 +131,26 @@ it.each(["›", "»"])("keeps a native Codex follow-up out of an unstyled draft 
   await d.turnSeen();
   expect(d.typed).toEqual([]);
   expect(d.rows()).toEqual(["later held"]);
+});
+
+it.each([
+  ["while it writes an answer", "composer-streaming-120"], ["in a narrow pane", "composer-empty-53"],
+])("gives a follow-up to Codex's own queue %s", async (_when, recorded) => {
+  const d = pane();
+  d.now.screen = readFileSync(new URL(`../../web/src/lib/fixtures-input-rows/codex-0.179.0/${recorded}.ansi`, import.meta.url), "utf8");
+  await d.delivery.pendingFrames.submit(d.page as never, { type: "submit", id: 1, pane_id: "p", text: "later", payload: "later",
+    delivery: "queue", agent_only: true, queue_agent: "codex" });
+  expect(d.typed).toEqual(["paste:later", "Tab"]);
+  expect(d.rows()).toEqual([]);
+});
+
+it.each(["skills for agents", "how to interrupt"])("keeps a follow-up out of a draft with a blank first row, whatever the talk is called (%s)", async title => {
+  const d = pane();
+  d.now.screen = `• Working (2s • esc to interrupt)\n›\n  second row of a draft\n\n  stub default · ~/work · ${title}\n  tab to queue message`;
+  await d.delivery.pendingFrames.submit(d.page as never, { type: "submit", id: 1, pane_id: "p", text: "later", payload: "later",
+    delivery: "queue", agent_only: true, queue_agent: "codex" });
+  expect(d.typed).toEqual([]);
+  expect(d.rows()).toEqual(["later queued"]);
 });
 
 it.each(["working", "idle", "other-thread", "turn-wait"] as const)("uses the current Codex queue binding at commit (%s)", async mode => {
@@ -371,24 +392,281 @@ describe("the queue's turn gate (#4118)", () => {
     expect(d.rows()).toEqual(["X uncertain"]);
   });
 
-  // B stays open (#4118): no herdr event carries its order against a snapshot, and every rule that takes an event as older
-  // than a snapshot held the queue when herdr never sent the event a snapshot's reading was waiting for (#4158)
-  it("B (open, #4118): status events that a snapshot overtook still pass for the turn the queue's Enter started", async () => {
-    const d = pane();
-    // herdr's working event is still on its way when X is queued from a snapshot that says working
-    await d.queue("X");
-    // the turn ends, and the snapshot of Y's submit says so before the events do: the queue takes up X
-    d.now.status = "idle";
-    // as X's Enter is written, the two events of the old turn are applied
-    d.on.keys = (keys) => {
-      if (!keys.includes("Enter") || d.typed.filter((key) => key === "Enter").length !== 1) return;
-      d.event("working");
-      d.event("idle");
+  /** every read of an agent the hub has asked for is answered and told to the queue, with those an answer led to */
+  const looked = async (): Promise<void> => {
+    const { results } = (herdr.agentGet as unknown as Mock<typeof herdr.agentGet>).mock;
+    for (let answered = -1; answered !== results.length;) {
+      answered = results.length;
+      await Promise.allSettled(results.map((read) => read.value));
+    }
+  };
+  /**
+   * The status hub on a pane of one runtime: `reads`, what herdr reads the agent as, gives the event of that change to
+   * deliver now or later, as each runtime counts its changes (apps/host/panes/turn-mark.ts). X is typed by the queue, Y waits.
+   */
+  const RUNTIMES = ["Herdr 1", "herdr-core", "a runtime without a count"] as const;
+  function late(name: (typeof RUNTIMES)[number]) {
+    const PANE = "w1:p1";
+    if (name === "herdr-core") spyOn(runtime, "capabilities").mockReturnValue(runtime.HERDR_CORE);
+    let clock = 1_000;
+    const pending = new PendingInputs<string, null>(() => {}, () => clock);
+    const h = hub(undefined, pending);
+    const now = { status: "idle", seq: 1, done: undefined as number | undefined, turn: 0 };
+    const show = (): void => {
+      const row = { pane_id: PANE, workspace_id: "w1", tab_id: "w1:t1", terminal_id: "t1", agent: "pi", agent_status: now.status, cwd: root, focused: false, revision: name === "herdr-core" ? now.turn : 0 };
+      h.herdrSays(row);
+      h.herdrAgents(name === "Herdr 1" ? { ...row, state_change_seq: now.seq, ...(now.done === undefined ? {} : { completion_seq: now.done }) } : row);
     };
-    await d.queue("Y");
+    const reads = (status: "working" | "idle" | "blocked" | "unknown"): (() => void) => {
+      const worked = now.status === "working" || now.status === "blocked";
+      if (now.status === "working") now.turn++;
+      now.seq++; now.status = status; now.done = worked && status === "idle" ? now.seq : undefined;
+      show();
+      return () => handlers.onStatus(PANE, status, "pi");
+    };
+    show();
+    const row = (id: number, text: string) => pending.enqueue("a", PANE, id, text, null, { agent: "pi", terminalId: "t1", session: null });
+    const enter = (item: ReturnType<typeof row>): void => { expect(pending.claim(item, true)).toBe(true); pending.committing(item); pending.settle(item); };
+    return { PANE, pending, reads, row, enter, wait: (ms: number) => { clock += ms; } };
+  }
+
+  it.each(RUNTIMES)("B: takes no status event of the turn before, which a snapshot overtook, for the turn the queue's Enter started (%s)", async (name) => {
+    const { PANE, pending, reads, row, enter } = late(name);
+    // the turn before begins and ends, and a submit's snapshot says so before its events come: the queue takes up X
+    const old = [reads("working"), reads("idle")];
+    pending.observe(PANE, "idle", pending.mark(PANE));
+    const x = row(1, "X"), y = row(2, "Y");
+    enter(x);
+    await looked();
+    for (const event of old) { event(); await looked(); }
+    expect(pending.current(PANE)).toBe("done");
+    expect(pending.next(PANE)).toBeNull();
+    // X's own turn is seen to begin and to end
+    reads("working")(); await looked();
+    expect(pending.next(PANE)).toBeNull();
+    reads("idle")(); await looked();
+    expect(pending.next(PANE)).toBe(y);
+  });
+
+  it.each(RUNTIMES)("B: takes the old events for nothing also where they come with the Enter, before herdr has answered (%s)", async (name) => {
+    const { PANE, pending, reads, row, enter } = late(name);
+    const old = [reads("working"), reads("idle")];
+    pending.observe(PANE, "idle", pending.mark(PANE));
+    const x = row(1, "X"), y = row(2, "Y");
+    enter(x);
+    for (const event of old) event();
+    await looked();
+    expect(pending.next(PANE)).toBeNull();
+    // X's turn: herdr reads it at work as the last old event is still told
+    const begins = reads("working");
+    await looked();
+    begins(); await looked();
+    reads("idle")(); await looked();
+    expect(pending.next(PANE)).toBe(y);
+  });
+
+  it.each(["Herdr 1", "herdr-core"] as const)("sees a turn that began and ended before herdr could be read at work (%s)", async (name) => {
+    const { PANE, pending, reads, row, enter } = late(name);
+    pending.observe(PANE, "idle", pending.mark(PANE));
+    const x = row(1, "X"), y = row(2, "Y");
+    enter(x);
+    await looked();
+    const [begins, ends] = [reads("working"), reads("idle")];
+    begins(); await looked();
+    ends(); await looked();
+    expect(pending.next(PANE)).toBe(y);
+  });
+
+  it("hands back what waits after the start timeout where a turn too short to be read leaves no count", async () => {
+    const { PANE, pending, reads, row, enter, wait } = late("a runtime without a count");
+    pending.observe(PANE, "idle", pending.mark(PANE));
+    const x = row(1, "X"), y = row(2, "Y");
+    enter(x);
+    await looked();
+    const [begins, ends] = [reads("working"), reads("idle")];
+    begins(); ends(); await looked();
+    expect(pending.next(PANE)).toBeNull();
+    wait(10_000); pending.expire();
+    expect(y.message).toMatchObject({ state: "held", error: { code: "pending_turn_unconfirmed" } });
+  });
+
+  it.each(RUNTIMES)("asks herdr three times for a turn of the queue's: after its Enter, as it begins and as it ends, and never with no wait open (%s)", async (name) => {
+    const { pending, reads, row, enter } = late(name);
+    const answers = spyOn(pending, "reread");
+    reads("working")(); reads("idle")(); await looked();
+    expect(answers).toHaveBeenCalledTimes(0);
+    enter(row(1, "X"));
+    await looked();
+    reads("working")(); await looked();
+    reads("idle")(); await looked();
+    expect(answers).toHaveBeenCalledTimes(3);
+    reads("working")(); reads("idle")(); await looked();
+    expect(answers).toHaveBeenCalledTimes(3);
+  });
+
+  it("goes by herdr's events once herdr refused a look, and asks it again only for the next Enter", async () => {
+    const { PANE, pending, reads, row, enter } = late("Herdr 1");
+    pending.observe(PANE, "idle", pending.mark(PANE));
+    const x = row(1, "X"), y = row(2, "Y");
+    const answers = (herdr.agentGet as unknown as Mock<typeof herdr.agentGet>).mockRejectedValueOnce(new herdr.HerdrError("internal", "no"));
+    const looks = (): number => answers.mock.calls.filter(([, , timeoutMs]) => timeoutMs === LOOK_TIMEOUT_MS).length;
+    enter(x);
+    await looked();
+    reads("working")();
+    expect(pending.next(PANE)).toBeNull();
+    reads("idle")();
+    expect(pending.next(PANE)).toBe(y);
+    expect(looks()).toBe(1);
+    enter(y);
+    await looked();
+    expect(looks()).toBe(2);
+  });
+
+  /** herdr gives no answer: the call ends at the time limit it was made with, the client's own 10 s where it names none */
+  const silent = (): void => {
+    spyOn(herdr, "agentGet").mockImplementation((_pane, _socket, timeoutMs = 10_000) => new Promise((_, reject) => {
+      setTimeout(reject, timeoutMs, new herdr.HerdrError("timeout", `herdr agent.get timed out after ${timeoutMs}ms`)).unref();
+    }));
+  };
+  it.each(RUNTIMES.flatMap((name) => (["the first look", "a later look"] as const).map((from) => [name, from] as const)))("goes by herdr's events a second after a look herdr is slow to answer (%s, from %s on)", async (name, from) => {
+    const { PANE, pending, reads, row, enter } = late(name);
+    pending.observe(PANE, "idle", pending.mark(PANE));
+    const x = row(1, "X"), y = row(2, "Y");
+    if (from === "the first look") silent();
+    enter(x);
+    if (from === "a later look") { await looked(); silent(); }
+    reads("working")(); reads("idle")();
+    expect(pending.next(PANE)).toBeNull();
+    // long before the start timeout, and before the client's own time limit for a call
+    const deadline = Date.now() + LOOK_TIMEOUT_MS + 2_000;
+    while (pending.next(PANE) === null && Date.now() < deadline) await Bun.sleep(25);
+    expect(pending.next(PANE)).toBe(y);
+  });
+
+  /** Claude's turn is over by its transcript while a background subagent works on, so herdr goes on reading it at work (#2069) */
+  it.each(["with it", "after it"] as const)("goes on after a Send now where herdr's late idle comes and Ovis finds the turn over %s, though herdr reads work on", async (when) => {
+    let clock = 1_000;
+    const pending = new PendingInputs<string, null>(() => {}, () => clock);
+    const h = await workingClaude(pending);
+    const PANE = h.pane.pane_id;
+    const row = (id: number, text: string) => pending.enqueue("a", PANE, id, text, null, { agent: "claude", terminalId: "t1", session: null });
+    const x = row(1, "X"), y = row(2, "Y");
+    expect(pending.claim(x, false)).toBe(true);
+    pending.committing(x, true);
+    pending.settle(x);
+    await looked();
+    if (when === "with it") h.rest();
+    handlers.onStatus(PANE, "idle", "claude");
+    await looked();
+    h.rest();
+    h.poll();
+    await looked();
+    clock += 11_000;
+    pending.expire();
+    expect(pending.next(PANE)).toBe(y);
+  });
+
+  it("holds nothing at the start timeout while a look is under way, and no longer than a look may take", () => {
+    let clock = 0;
+    const pending = new PendingInputs<string, null>(() => {}, () => clock, 10_000);
+    const identity = { agent: "codex", terminalId: "p", session: null };
+    pending.status("p", "idle");
+    const x = pending.enqueue("a", "p", 1, "X", null, identity);
+    const y = pending.enqueue("a", "p", 2, "Y", null, identity);
+    expect(pending.claim(x, true)).toBe(true);
+    pending.committing(x);
+    pending.settle(x);
+    pending.reread("p", pending.look("p")!, "idle", 1);
+    clock = 9_500;
+    pending.heard("p", "working"); pending.heard("p", "idle");
+    const look = pending.look("p")!;
+    clock = 10_400;
+    pending.expire();
+    expect(y.message.state).toBe("queued");
+    pending.reread("p", look, "idle", 2);
+    expect(pending.next("p")).toBe(y);
+    // nobody answers: the wait ends as without the look
+    expect(pending.claim(y, true)).toBe(true);
+    const z = pending.enqueue("a", "p", 3, "Z", null, identity);
+    pending.committing(y);
+    pending.settle(y);
+    pending.heard("p", "idle");
+    expect(pending.look("p")).not.toBeNull();
+    clock = 20_400;
+    pending.expire();
+    expect(z.message.state).toBe("queued");
+    clock = 21_400;
+    pending.expire();
+    expect(z.message).toMatchObject({ state: "held", error: { code: "pending_turn_unconfirmed" } });
+  });
+
+  it("takes an agent that left the pane for no end of its turn, and hands back what waits after the start timeout", async () => {
+    const { PANE, pending, reads, row, enter, wait } = late("Herdr 1");
+    pending.observe(PANE, "idle", pending.mark(PANE));
+    const x = row(1, "X"), y = row(2, "Y");
+    enter(x);
+    await looked();
+    reads("working")(); await looked();
+    spyOn(herdr, "agentGet").mockRejectedValue(new herdr.HerdrError("agent_not_found", "no agent in this pane"));
+    reads("unknown")(); await looked();
+    expect(pending.next(PANE)).toBeNull();
+    wait(10_000); pending.expire();
+    expect(y.message.state).toBe("held");
+  });
+
+  // hc holds a key sent by name until nobody has typed for 3 s, our own paste included, and the attach a key goes on at
+  // once takes time as well. Codex can have moved on by then: Escape is "No" on an approval, and ends a turn.
+  const APPROVAL = "Would you like to run the following command?\n\n  $ npm test\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n";
+  it.each([
+    ["kitty's keys", PAINTS.kitty, '"\\u001b[27u" on the paste'], ["no keyboard mode", PAINTS.legacy, '"\\u001b" on the paste'],
+    ["Windows", PAINTS.conpty, '"\\u001b" on the paste'],
+  ])("Send now on herdr-core presses Codex's Escape right after the last look at its queued message (%s)", async (_, paint, escape) => {
+    const d = pane();
+    d.event("working");
+    await d.queue("X");
+    using core = holdingCore(join(root, "codex"), { paint, held: () => { d.now.screen = APPROVAL; },
+      reached: (key) => { d.now.screen = key === '"\\r"' ? steeringPanel("X") : ""; } });
+    await d.sendNow("X");
     await d.settled();
-    // once fixed: ["paste:X", "Enter"], with Y queued until X's own turn is seen
-    expect(d.typed).toEqual(["paste:X", "Enter", "paste:Y", "Enter"]);
+    expect(core.input).toEqual(['"\\r" on the paste', escape]);
+    expect(d.rows()).toEqual(["X uncertain"]);
+  });
+
+  it.each([
+    ["asks for an approval", APPROVAL],
+    ["has taken the message into a new turn", "› X\n\n• Working (1s • esc to interrupt)\n› Ask Codex to do anything\n  gpt-6.1 default · /workspace\n"],
+    ["asks for a password", "[sudo] password for user:"],
+  ])("Send now on herdr-core presses no Escape once Codex %s while the key's attach opens", async (_, screen) => {
+    const d = pane();
+    d.event("working");
+    await d.queue("X");
+    using core = holdingCore(join(root, "codex"), {
+      reached: (key) => { d.now.screen = key === '"\\r"' ? steeringPanel("X") : ""; },
+      painted: () => { if (core.input.length === 1) d.now.screen = screen; } });
+    await d.sendNow("X");
+    await d.settled();
+    expect(core.input).toEqual(['"\\r" on the paste']);
+    expect(d.rows()).toEqual(["X uncertain"]);
+    expect(d.frames.findLast((frame) => frame.type === "pending-result")).toMatchObject({ ok: false, code: "submit_changed" });
+  });
+
+  it("Send now on herdr-core presses no Escape, and lets go of the pane, when the last look at Codex is never answered", async () => {
+    const d = pane();
+    d.event("working");
+    await d.queue("X");
+    const limits: (number | undefined)[] = [];
+    using core = holdingCore(join(root, "codex"), {
+      reached: (key) => { d.now.screen = key === '"\\r"' ? steeringPanel("X") : ""; },
+      // as the client does: a read ends at its own limit
+      painted: () => { if (core.input.length === 1) spyOn(herdr, "paneRead").mockImplementation((options) => {
+        limits.push(options.timeoutMs);
+        return Promise.reject(new herdr.HerdrError("timeout", "herdr pane.read timed out"));
+      }); } });
+    await d.sendNow("X");
+    await d.settled();
+    expect(core.input).toEqual(['"\\r" on the paste']);
+    expect(limits).toEqual([2_000]);
+    expect(d.rows()).toEqual(["X uncertain"]);
   });
 
   it("C: a second Send now during a Codex restart keeps waiting for the restarted turn to start", async () => {
@@ -506,13 +784,16 @@ describe("the queue's turn gate (#4118)", () => {
       collector.refresh();
       await asked.promise;
       // herdr reads X's turn; then the reconcile goes on with the snapshot it read before that event
+      h.herdrSays(shown("working"));
       emit("working");
       held = null;
       released = true;
       release.resolve();
       await reconciled.promise;
       expect(pending.next(PANE)).toBeNull();
+      h.herdrSays(shown("idle"));
       emit("idle");
+      await looked();
       expect(pending.next(PANE)).toBe(y);
     } finally { collector.stop(); }
   });
@@ -538,23 +819,316 @@ describe("the queue's turn gate (#4118)", () => {
     expect(pending.next("p")).toBe(y);
   });
 
-  it("B (open, #4118): the older events a reconcile's ready duplicates still pass for the turn of the Enter before it", () => {
+  it("B: takes the older events a reconcile's ready duplicates for nothing, and waits for the turn of the Enter before it", () => {
     let clock = 0;
     const pending = new PendingInputs<string, null>(() => {}, () => clock, 10);
     const identity = { agent: "codex", terminalId: "p", session: null };
     const x = pending.enqueue("a", "p", 1, "X", null, identity);
-    pending.enqueue("a", "p", 2, "Y", null, identity);
+    const y = pending.enqueue("a", "p", 2, "Y", null, identity);
+    /** herdr is asked at once and answers `status` under `mark` */
+    const answers = (status: "working" | "idle", mark: number): void => { for (let look = pending.look("p"); look; look = pending.look("p")) pending.reread("p", look, status, mark); };
     pending.observe("p", "working", pending.mark("p"));
     pending.observe("p", "idle", pending.mark("p"));
     expect(pending.claim(x, true)).toBe(true);
     pending.committing(x);
     pending.settle(x);
+    answers("idle", 1);
     clock = 1;
     pending.baseline("p", "idle", 1);
-    pending.status("p", "working");
+    pending.heard("p", "working"); answers("idle", 1);
+    pending.heard("p", "idle"); answers("idle", 1);
+    expect(pending.next("p")).toBeNull();
+    pending.heard("p", "working"); answers("working", 2);
+    pending.heard("p", "idle"); answers("idle", 3);
+    expect(pending.next("p")).toBe(y);
+  });
+
+  /** how an Enter that is to start a turn is committed, and what tells that its send is over */
+  const SENDS = {
+    "the queue": (pending: PendingInputs<string, null>, _pane: string, x: ReturnType<PendingInputs<string, null>["enqueue"]>) => { pending.committing(x); return () => { pending.settle(x); }; },
+    "a message typed at once": (pending: PendingInputs<string, null>, pane: string, x: ReturnType<PendingInputs<string, null>["enqueue"]>) => {
+      pending.settle(x); pending.typedAtOnce(pane, false); return () => { pending.sent(pane); };
+    },
+  } as const;
+  it.each(RUNTIMES.flatMap((name) => (Object.keys(SENDS) as (keyof typeof SENDS)[]).map((how) => [name, how] as const)))("F: takes work herdr read before the Enter was at the terminal for no start of that Enter's turn (%s, %s)", async (name, how) => {
+    const { PANE, pending, reads, row } = late(name);
+    pending.observe(PANE, "idle", pending.mark(PANE));
+    const x = row(1, "X"), y = row(2, "Y");
+    expect(pending.claim(x, true)).toBe(true);
+    // the send read the pane at rest; only now herdr reads the turn before at work, which is over, and answers so before the Enter goes
+    const old = [reads("working")];
+    const over = SENDS[how](pending, PANE, x);
+    await looked();
+    old.push(reads("idle"));
+    over();
+    await looked();
+    // X's turn has begun and herdr has not read it: a submit reads the pane at rest, and the events of the turn before come
+    pending.observe(PANE, "idle", pending.mark(PANE));
+    expect(pending.next(PANE)).toBeNull();
+    for (const event of old) { event(); await looked(); }
+    expect(pending.next(PANE)).toBeNull();
+    reads("working")(); await looked();
+    reads("idle")(); await looked();
+    expect(pending.next(PANE)).toBe(y);
+  });
+
+  it("F: counts the start timeout from the end of the send, however long the Enter took to reach the terminal", () => {
+    let clock = 0;
+    const pending = new PendingInputs<string, null>(() => {}, () => clock, 10);
+    const identity = { agent: "codex", terminalId: "p", session: null };
     pending.status("p", "idle");
-    // once fixed: null, until X's own turn is seen
-    expect(pending.next("p")?.message.text).toBe("Y");
+    const x = pending.enqueue("a", "p", 1, "X", null, identity);
+    const y = pending.enqueue("a", "p", 2, "Y", null, identity);
+    expect(pending.claim(x, true)).toBe(true);
+    pending.committing(x);
+    clock = 10;
+    pending.settle(x);
+    pending.expire();
+    expect(pending.waiting("p")).toBe(true);
+    expect(y.message.state).toBe("queued");
+    clock = 20;
+    pending.expire();
+    expect(y.message).toMatchObject({ state: "held", error: { code: "pending_turn_unconfirmed" } });
+    // a message typed at once has no row that would say it is on its way
+    pending.typedAtOnce("q", false);
+    clock = 30;
+    pending.expire();
+    expect(pending.waiting("q")).toBe(true);
+    pending.sent("q");
+    clock = 40;
+    pending.expire();
+    expect(pending.waiting("q")).toBe(false);
+  });
+
+  it.each(RUNTIMES)("asks herdr of an event told while the Enter is on its way once that send is over (%s)", async (name) => {
+    const { PANE, pending, reads, row } = late(name);
+    pending.observe(PANE, "idle", pending.mark(PANE));
+    const answers = spyOn(pending, "reread");
+    const x = row(1, "X"), y = row(2, "Y");
+    expect(pending.claim(x, true)).toBe(true);
+    pending.committing(x);
+    await looked();
+    reads("working")(); await looked();
+    expect(answers).toHaveBeenCalledTimes(1);
+    pending.settle(x);
+    await looked();
+    expect(answers).toHaveBeenCalledTimes(2);
+    reads("idle")(); await looked();
+    expect(answers).toHaveBeenCalledTimes(3);
+    expect(pending.next(PANE)).toBe(y);
+  });
+
+  it("takes herdr's word in an event told while the Enter is on its way as that event did, and forgets it at the next Enter", async () => {
+    const pending = new PendingInputs<string, null>(() => {});
+    const answer = spyOn(herdr, "agentGet").mockImplementation(async () => ({ agent: "codex", agent_status: "idle" }) as Awaited<ReturnType<typeof herdr.agentGet>>);
+    const turnLooks = createTurnLooks({ pending, lifetime: new HerdrLifetime(() => null), stopped: () => false, queued: (_pane, _agent, read) => read, drain: () => {} });
+    const told = spyOn(pending, "reread");
+    const send = async (id: number, during: () => void): Promise<void> => {
+      const item = pending.enqueue("a", "p", id, `message ${id}`, null, { agent: "codex", terminalId: "p", session: null });
+      expect(pending.claim(item, false)).toBe(true);
+      pending.committing(item, true);
+      await looked();
+      during();
+      pending.settle(item);
+      await looked();
+    };
+    await send(1, () => { pending.heard("p", "done"); turnLooks.heard("p", { heard: "idle", status: "done", agent: "codex" }); });
+    expect(told.mock.calls.map(([, , status]) => status)).toEqual(["idle", "done"]);
+    // the last status told is a rest, so herdr is asked once more after this one too
+    await send(2, () => {});
+    expect(told.mock.calls.map(([, , status]) => status)).toEqual(["idle", "done", "idle", "idle"]);
+    expect(answer).toHaveBeenCalledTimes(4);
+  });
+
+  /**
+   * An Enter waits for its connection and the last looks at its pane on Herdr 1, and for its attach on herdr-core, whose
+   * adapter is the real one here; `agent.get` waits for none of these, so the look asked at the commit may be answered first.
+   */
+  it.each(["Herdr 1", "herdr-core"] as const)("F: types nothing into a Send now's turn whose event is lost, where herdr answered before that Enter was at the terminal (%s)", async (name) => {
+    const d = pane(["cline"], {}, "cline");
+    const { pending } = d.delivery;
+    const steps = enterAfterTheLook(d);
+    using core = steps.delay(name);
+    d.event("working");
+    await d.queue("X");
+    await d.queue("Y");
+    // the turn before ends, and its idle comes after the last read of Send now and before its Enter is committed
+    d.on.read = (count) => { if (count === 6) { d.now.status = "idle"; pending.heard("p", "idle"); } };
+    await d.sendNow("X");
+    await d.settled();
+    expect(steps.seen).toEqual(["herdr answered idle", "an Enter is at the terminal", "herdr answered idle"]);
+    expect(d.rows()).toEqual(["Y queued"]);
+    // X's turn runs, the event of it is lost, and the start timeout passes
+    d.now.status = "working";
+    setSystemTime(new Date(Date.now() + 11_000));
+    for (const paneId of pending.expire()) d.delivery.drainPending(paneId);
+    await d.settled();
+    expect(steps.enters(core)).toBe(1);
+    expect(d.rows()).toEqual(["Y queued"]);
+    d.now.status = "idle";
+    pending.heard("p", "idle");
+    d.delivery.drainPending("p");
+    await d.settled();
+    expect(steps.enters(core)).toBe(2);
+    expect(d.rows()).toEqual([]);
+  });
+
+  it.each(["Herdr 1", "herdr-core"] as const)("F: types nothing into the turn of a message typed at once whose event is lost, where herdr answered before that Enter was at the terminal (%s)", async (name) => {
+    const d = pane(["cline"], {}, "cline");
+    const steps = enterAfterTheLook(d);
+    using core = steps.delay(name);
+    d.now.status = "idle";
+    d.event("idle");
+    await d.queue("X");
+    expect(steps.seen).toEqual(["herdr answered idle", "an Enter is at the terminal"]);
+    await d.queue("Y");
+    d.now.status = "working";
+    setSystemTime(new Date(Date.now() + 11_000));
+    for (const paneId of d.delivery.pending.expire()) d.delivery.drainPending(paneId);
+    await d.settled();
+    expect(steps.enters(core)).toBe(1);
+    expect(d.rows()).toEqual(["Y held"]);
+  });
+
+  /** herdr is asked again as status.ts asks it, and the key of every send waits until the first of those looks was told */
+  function enterAfterTheLook(d: ReturnType<typeof pane>) {
+    const { pending } = d.delivery;
+    const seen: string[] = [];
+    const answered = Promise.withResolvers<void>();
+    spyOn(herdr, "agentGet").mockImplementation(async () => ({ agent: "cline", agent_status: d.now.status, revision: 0 }) as Awaited<ReturnType<typeof herdr.agentGet>>);
+    const reread = pending.reread.bind(pending);
+    spyOn(pending, "reread").mockImplementation((...told) => { seen.push(`herdr answered ${told[2]}`); reread(...told); answered.resolve(); });
+    createTurnLooks({ pending, lifetime: new HerdrLifetime(() => null), stopped: () => false, queued: (_pane, _agent, read) => read, drain: d.delivery.drainPending });
+    const reached = (): void => { seen.push("an Enter is at the terminal"); };
+    return {
+      seen,
+      delay: (name: "Herdr 1" | "herdr-core") => {
+        if (name === "herdr-core") return holdingCore(join(root, "cline"), { painted: () => answered.promise, reached });
+        d.on.beforeWrite = (write) => (write === "key" ? answered.promise : undefined);
+        d.on.keys = reached;
+        return null;
+      },
+      enters: (core: ReturnType<typeof holdingCore> | null): number => (core === null ? d.typed.filter((key) => key === "Enter") : core.input).length,
+    };
+  }
+
+  it.each(RUNTIMES)("goes on after a Send now whose own turn herdr never reads, where the turn before was told over ahead of its Enter (%s)", async (name) => {
+    const { PANE, pending, reads, row, wait } = late(name);
+    reads("working")();
+    const x = row(1, "X"), y = row(2, "Y");
+    expect(pending.claim(x, false)).toBe(true);
+    reads("idle")();
+    pending.committing(x, true);
+    await looked();
+    pending.settle(x);
+    // a command that starts no turn, or a turn too short for herdr: no event is to come that could end this wait
+    await looked();
+    expect(pending.next(PANE)).toBeNull();
+    wait(10_000);
+    expect(pending.expire()).toEqual([PANE]);
+    expect(pending.next(PANE)).toBe(y);
+  });
+
+  it("counts no second look that a later reading or a later Enter has overtaken, and takes it again", () => {
+    const asked: string[] = [];
+    const pending = new PendingInputs<string, null>(() => {});
+    pending.wanted = (paneId, committed) => { asked.push(`${paneId} ${committed ? "enter" : "event"}`); };
+    const identity = { agent: "codex", terminalId: "p", session: null };
+    pending.status("p", "idle");
+    const x = pending.enqueue("a", "p", 1, "X", null, identity);
+    expect(pending.look("p")).toBeNull();
+    expect(pending.claim(x, true)).toBe(true);
+    pending.committing(x);
+    pending.settle(x);
+    expect(asked).toEqual(["p enter"]);
+    pending.heard("p", "idle");
+    expect(asked).toEqual(["p enter", "p event"]);
+    const early = pending.look("p")!;
+    // a submit's read finds X's turn at work; herdr's older answer, at rest, comes after it
+    pending.observe("p", "working", pending.mark("p"));
+    const y = pending.enqueue("a", "p", 2, "Y", null, identity);
+    pending.reread("p", early, "idle", 1);
+    expect(pending.next("p")).toBeNull();
+    const again = pending.look("p")!;
+    // Send now on Y: its own wait, of which the look asked for X's says nothing
+    expect(pending.claim(y, false)).toBe(true);
+    pending.committing(y);
+    pending.settle(y);
+    pending.reread("p", again, "idle", 2);
+    expect(pending.waiting("p")).toBe(true);
+    expect(pending.look("p")).not.toBeNull();
+  });
+
+  // Codex restarts on Escape faster than herdr can be read: the ready is told, and the read finds the restarted turn at work
+  it.each([{ asks: false }, { asks: true }])("counts a Codex restart that passed between two looks once the start timeout is over, unless a question was told (asks: $asks)", ({ asks }) => {
+    let clock = 0;
+    const pending = new PendingInputs<string, null>(() => {}, () => clock, 10);
+    const identity = { agent: "codex", terminalId: "p", session: null };
+    const answers = (status: "working" | "idle", mark: number): void => { for (let look = pending.look("p"); look; look = pending.look("p")) pending.reread("p", look, status, mark); };
+    pending.status("p", "working");
+    const x = pending.enqueue("a", "p", 1, "X", null, identity);
+    const y = pending.enqueue("a", "p", 2, "Y", null, identity);
+    expect(pending.claim(x, false)).toBe(true);
+    pending.committing(x, true, true);
+    pending.settle(x);
+    answers("working", 1);
+    if (asks) pending.heard("p", "blocked");
+    pending.heard("p", "idle"); answers("working", 2);
+    pending.heard("p", "working"); answers("working", 2);
+    expect(pending.next("p")).toBeNull();
+    clock = 10;
+    expect(pending.expire()).toEqual([]);
+    expect(y.message.state).toBe(asks ? "held" : "queued");
+    if (asks) return;
+    pending.heard("p", "idle"); answers("idle", 3);
+    expect(pending.next("p")).toBe(y);
+  });
+
+  it("hands back what waits where Ovis itself finds the agent gone during such a restarted turn", () => {
+    let clock = 0;
+    const pending = new PendingInputs<string, null>(() => {}, () => clock, 10);
+    const identity = { agent: "codex", terminalId: "p", session: null };
+    const answers = (status: "working", mark: number): void => { for (let look = pending.look("p"); look; look = pending.look("p")) pending.reread("p", look, status, mark); };
+    pending.status("p", "working");
+    const x = pending.enqueue("a", "p", 1, "X", null, identity);
+    const y = pending.enqueue("a", "p", 2, "Y", null, identity);
+    expect(pending.claim(x, false)).toBe(true);
+    pending.committing(x, true, true);
+    pending.settle(x);
+    answers("working", 1);
+    pending.heard("p", "idle"); answers("working", 2);
+    clock = 10;
+    expect(pending.expire()).toEqual([]);
+    pending.status("p", "unknown");
+    clock = 20;
+    expect(pending.expire()).toEqual([]);
+    expect(y.message).toMatchObject({ state: "held", error: { code: "pending_turn_unconfirmed" } });
+  });
+
+  it("does not end such a restarted turn with a submit's read at rest made before the look that found it at work", () => {
+    let clock = 0;
+    const pending = new PendingInputs<string, null>(() => {}, () => clock, 10);
+    const identity = { agent: "codex", terminalId: "p", session: null };
+    const answers = (status: "working" | "idle", mark: number): void => { for (let look = pending.look("p"); look; look = pending.look("p")) pending.reread("p", look, status, mark); };
+    pending.status("p", "working");
+    const x = pending.enqueue("a", "p", 1, "X", null, identity);
+    expect(pending.claim(x, false)).toBe(true);
+    pending.committing(x, true, true);
+    pending.settle(x);
+    answers("working", 1);
+    pending.heard("p", "idle");
+    // Y's submit reads the interruption's rest here, and tells it once the restarted turn was read
+    const read = pending.mark("p");
+    answers("working", 2);
+    clock = 10;
+    expect(pending.expire()).toEqual([]);
+    pending.observe("p", "idle", read);
+    const y = pending.enqueue("a", "p", 2, "Y", null, identity);
+    expect(pending.next("p")).toBeNull();
+    pending.heard("p", "working"); answers("working", 2);
+    expect(pending.next("p")).toBeNull();
+    pending.heard("p", "idle"); answers("idle", 3);
+    expect(pending.next("p")).toBe(y);
   });
 
   it("gives a Send now over a Codex restart whose start timeout passed a start timeout of its own", () => {
@@ -907,22 +1481,22 @@ describe("a snapshot told twice", () => {
   });
 });
 
-it("keeps a resting GJC pane's queue ready through a reconcile that reads its provider child at work", async () => {
+it("keeps a resting OmO pane's queue ready through a reconcile that reads its Claude child at work", async () => {
   const pending = new PendingInputs<string, null>(() => {});
   const h = hub(undefined, pending);
-  const pane = { ...claude, agent: "gjc", agent_status: "working", agent_session: null, focused: false, revision: 0, terminal_id: "test" } as unknown as HerdrPane;
+  const pane = { ...claude, agent: "omo", agent_status: "working", agent_session: null, focused: false, revision: 0, terminal_id: "test" } as unknown as HerdrPane;
   const message = (role: string, stopReason?: string) => JSON.stringify({ type: "message", id: "x", parentId: null, timestamp: "2026-10-02T00:00:10.000Z", message: { role, content: [{ type: "text", text: "" }], ...(stopReason ? { stopReason } : {}) } });
-  const path = join(root, "gjc-rest.jsonl");
+  const path = join(root, "omo-rest.jsonl");
   writeFileSync(path, `${message("user")}\n`);
-  spyOn(gjc, "gjcPanes").mockResolvedValue(new Map([[pane.pane_id, { path, startedAt: null }]]));
+  spyOn(omo, "omoPanes").mockResolvedValue(new Map([[pane.pane_id, { path, startedAt: null }]]));
   h.herdrSays(pane);
-  const tracker = h.status.gjc;
+  const tracker = h.status.omo;
   try {
     await tracker.refresh([pane]);
-    // GJC's own turn ends; herdr still reads its provider child at work
+    // OmO's own turn ends; herdr still reads its Claude child at work
     writeFileSync(path, `${message("user")}\n${message("assistant", "stop")}\n`);
     await tracker.poll();
-    const x = pending.enqueue("a", pane.pane_id, 1, "X", null, { agent: "gjc", terminalId: pane.pane_id, session: null });
+    const x = pending.enqueue("a", pane.pane_id, 1, "X", null, { agent: "omo", terminalId: pane.pane_id, session: null });
     expect(pending.next(pane.pane_id)).toBe(x);
     // a reconcile's baseline, asked after the queue's last reading
     const onBaseline = handlers.onBaseline as (panes: readonly HerdrPane[], newer: ReadonlySet<string>, askedAt: number) => void;
@@ -941,7 +1515,7 @@ describe("a collector snapshot is judged by when it was asked", () => {
     return { clock, pending, x, y };
   };
 
-  it("takes no second pass of a snapshot over a reading taken after it", () => {
+  it.each([2, 3])("ignores a replay of the snapshot at 2 after a new reading at %d", (observedAt) => {
     const { clock, pending, x } = setup();
     pending.status("p", "idle");
     expect(pending.claim(x, true)).toBe(true);
@@ -951,8 +1525,8 @@ describe("a collector snapshot is judged by when it was asked", () => {
     // a reconcile asked after the Enter reads the pane at rest, before X's turn starts
     clock.now = 2;
     pending.baseline("p", "idle", 2);
-    // a later read sees X's turn at work; then the collector replays that older snapshot
-    clock.now = 3;
+    // The reading is newer even if the clock still shows the same millisecond.
+    clock.now = observedAt;
     pending.observe("p", "working", pending.mark("p"));
     pending.baseline("p", "idle", 2);
     expect(pending.next("p")).toBeNull();
@@ -987,24 +1561,6 @@ describe("a collector snapshot is judged by when it was asked", () => {
     pending.baseline("p", "idle", 5);
     expect(pending.next("p")).toBeNull();
   });
-});
-
-it("takes no second pass of a snapshot over a read in the same millisecond", () => {
-  let clock = 0;
-  const pending = new PendingInputs<string, null>(() => {}, () => clock, 10);
-  const identity = { agent: "codex", terminalId: "p", session: null };
-  const x = pending.enqueue("a", "p", 1, "X", null, identity);
-  pending.enqueue("a", "p", 2, "Y", null, identity);
-  pending.status("p", "idle");
-  expect(pending.claim(x, true)).toBe(true);
-  clock = 1;
-  pending.committing(x);
-  pending.settle(x);
-  clock = 2;
-  pending.baseline("p", "idle", 2);
-  pending.observe("p", "working", pending.mark("p"));
-  pending.baseline("p", "idle", 2);
-  expect(pending.next("p")).toBeNull();
 });
 
 it("takes no tracker's remembered working from a reconcile that reads no status as the start of the queue's turn", () => {
@@ -1089,8 +1645,7 @@ it("treats an uncertain row as waiting so a queued submit is refused instead of 
   });
   spyOn(herdr, "paneSendKeys").mockImplementation(async (_pane, keys, _socket, guard) => { refused(guard); typed.push(keys.join(",")); });
   const page = { data: connectionData({ deviceId: undefined, readOnly: false }), getBufferedAmount: () => 0, send: (raw: string) => { sentFrames.push(JSON.parse(raw)); return 1; } };
-  let tail: Promise<unknown> = Promise.resolve();
-  const serialize = <T,>(_pane: string, run: () => T | Promise<T>): Promise<T> => { const next = tail.catch(() => {}).then(run); tail = next; return next; };
+  const { serialize } = serialLane();
   const delivery = createPendingDelivery({
     options: { submitDelayMs: 0 },
     clients: new Set<unknown>([page]), attachments: new Map(), serialize, lastTyped: new Map(),

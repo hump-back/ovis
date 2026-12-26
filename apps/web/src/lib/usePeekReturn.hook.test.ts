@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { act, createElement } from "react";
 import { openPage, type Page } from "./page.fixture.ts";
-import type { FrameGate, InputRowState } from "./inputRow.ts";
+import { screenFromAnsi } from "../../../../packages/protocol/input-row.ts";
+import { inputRowState, type FrameGate, type InputRowState } from "./inputRow.ts";
 import type { Translate } from "./i18n.ts";
 import { usePeekReturn, type PeekReturnDeps } from "./usePeekReturn.ts";
 
@@ -58,6 +61,21 @@ describe("a screen opened over the agent's row outside a peek", () => {
     const pane = await at({ agent: "codex", agentStatus: "idle", chatMounted: true });
     await pane.frame("ready");
     await pane.frame("covered");
+    expect(pane.open()?.named).toBe(false);
+  });
+
+  it("raises nothing when Codex takes a message and writes before herdr reports it working, and holds for its /model", async () => {
+    const shown = (name: string) => inputRowState("codex", screenFromAnsi(readFileSync(join(import.meta.dir, "fixtures-input-rows/codex-0.179.0", `${name}.ansi`), "utf8")))!;
+    const pane = await at({ agent: "codex", agentStatus: "done", chatMounted: true });
+    await pane.frame("ready");
+    await pane.frame("draft");
+    await pane.frame("ready");
+    await pane.frame(shown("composer-streaming-120"));
+    expect(pane.open()).toBeNull();
+    // the pane got narrow, and its hints with it
+    await pane.frame(shown("composer-empty-53"));
+    expect(pane.open()).toBeNull();
+    await pane.frame(shown("model-list-120"));
     expect(pane.open()?.named).toBe(false);
   });
 

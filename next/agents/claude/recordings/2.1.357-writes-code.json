@@ -1,0 +1,14 @@
+[
+ {
+  "part": 1,
+  "text": "Save this as run.sh:\n\n```\n#!/bin/bash\nset -e\necho done\n```\n\nok. Now I look at the class.\n\n```\n@Override\npublic String toString() { return name; }\n```\n\netc. are fine.\n\n```\n#include <stdio.h>\n#include \"pay.h\"\n\nint main(void) { return 0; }\n```"
+ },
+ {
+  "part": 1,
+  "text": "Save this as run.sh:\n\n```\n#!/bin/bash\nset -e\necho done\n```\n\nok. Now I look at the class.\n\n```\n@Override\npublic String toString() { return name; }\n```\n\netc. are fine.\n\n```\n#include <stdio.h>\n#include \"pay.h\"\n\nint main(void) { return 0; }\n\nimport os\nimport sys\n```\n\nThe names are in the file at https://example.com/a/very/long/address/that/does/not/fit/into/one/row/of/the/terminal/because/it/goes/on/and/on and here is https://example.com/another/very/long/address/that/does/not/fit/into/one/row/of/the/terminal/because/it/goes/on/and/on"
+ },
+ {
+  "part": 1,
+  "text": "Save this as run.sh:\n\n```\n#!/bin/bash\nset -e\necho done\n```\n\nok. Now I look at the class.\n\n```\n@Override\npublic String toString() { return name; }\n```\n\netc. are fine.\n\n```\n#include <stdio.h>\n#include \"pay.h\"\n\nint main(void) { return 0; }\n\nimport os\nimport sys\n```\n\nThe names are in the file at https://example.com/a/very/long/address/that/does/not/fit/into/one/row/of/the/terminal/because/it/goes/on/and/on and here is https://example.com/another/very/long/address/that/does/not/fit/into/one/row/of/the/terminal/because/it/goes/on/and/on\n\n1. one\n   1. inner a\n   1. inner b\n      1. deep\n      1. deeper\n2. two\n\n```\nsrc\n├── a.ts\n│   └── b.ts\n```"
+ }
+]

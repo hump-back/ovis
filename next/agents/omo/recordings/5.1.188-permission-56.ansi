@@ -1,0 +1,26 @@
+
+ [0m[2mTip: Press esc to abort the current turn and restore   [0m
+ [0m[2mqueued messages to the editor.                         [0m
+ [0m[2m↳ Want the full story on any tip? Ask about it: the    [0m
+ [0m[2mgive-me-tips skill has the tour.[0m                       
+ [0m[1m[38;2;229;229;231mRunning[0m [0m[1m[38;2;229;229;231mPreToolUse[0m [0m[1m[38;2;229;229;231mhoo[0m[1m[38;2;221;221;223mk[0m[2m: matching project rules (1s)[0m   
+
+[0m[38;5;4m────────────────────────────────────────────────────────[0m
+
+ [0m[1m[38;5;5mPermission required: bash[0m[38;5;5m                              [0m
+ [0m[38;5;5m                                                       [0m
+ [0m[1m[38;5;5mCommand: $ touch qa-allow-1.flag[0m[38;5;5m                       [0m
+ [0m[38;5;5m                                                       [0m
+ [0m[1m[38;5;5mPatterns:[0m[38;5;5m                                              [0m
+ [0m[1m[38;5;5m  - touch[0m                                              
+
+ [0m[38;5;5m→ Allow once[0m                                           
+   Allow always                                         
+   Deny                                                 
+   Deny with feedback                                   
+
+ [0m[2m↑↓ navigate[0m  [0m[2menter select[0m  [0m[2mesc/ctrl+c cancel[0m           
+
+[0m[38;5;4m────────────────────────────────────────────────────────[0m
+[0m[38;5;5m…951[0m[2m • [0m[38;5;3mmaster[0m[2m • 30/128K (0.0%) (auto)[0m  [0m[38;5;5mstub-small[0m[2m:medium[0m
+(😺 OmO Native by Q Kim) waiting_human · question

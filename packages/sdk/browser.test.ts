@@ -13,9 +13,9 @@ const PANEL: BrowserPanel = {
 };
 
 function fixture(...answers: Response[]) {
-  const calls: { path: string; method: string; body: unknown; update: string | null }[] = [];
+  const calls: { path: string; method: string; body: unknown }[] = [];
   const fetch = async (path: string, init?: RequestInit): Promise<Response> => {
-    calls.push({ path, method: init?.method ?? "GET", body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined, update: new Headers(init?.headers).get("x-herdr-update") });
+    calls.push({ path, method: init?.method ?? "GET", body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined });
     const response = answers.shift();
     if (!response) throw new Error(`Unexpected request ${path}`);
     return response;
@@ -27,28 +27,26 @@ function fixture(...answers: Response[]) {
 describe("client.browser", () => {
   it("asks the server it talks to and names the PC in the request, never in the path", async () => {
     const { calls, sdk } = fixture(
-      Response.json({ panel: PANEL }), Response.json({ panels: [PANEL] }), Response.json({ panel: PANEL }),
+      Response.json({ panels: [PANEL] }), Response.json({ panel: PANEL }),
       Response.json({ url: "http://127.0.0.1:40001/" }), Response.json({ panel: PANEL }), Response.json({ panel: null }),
       Response.json({ panel: { ...PANEL, machine_id: "local" } }), Response.json({ panels: [] }),
     );
     const desk = sdk("desk");
-    expect(await desk.open("w1:p1", "http://localhost:5173/", { profile: "viewer" })).toEqual({ panel: PANEL, tabId: "w1:t1", paneId: "w1:p1" });
     expect(await desk.list()).toEqual([PANEL]);
     expect(await desk.get(PANEL.id)).toEqual(PANEL);
     expect(await desk.display(PANEL.id)).toEqual({ url: "http://127.0.0.1:40001/" });
     expect(await desk.close(PANEL.id, { tabId: "w1:t1" })).toEqual(PANEL);
     expect(await desk.close(PANEL.id)).toBeNull();
-    await sdk().open("w1:p1", "http://localhost:5173/");
+    expect(await sdk().open("w1:p1", "http://localhost:5173/", { profile: "viewer" })).toMatchObject({ tabId: "w1:t1", paneId: "w1:p1" });
     await sdk().list();
     expect(calls).toEqual([
-      { path: "/api/browser-panels", method: "POST", body: { machine_id: "desk", pane_id: "w1:p1", url: "http://localhost:5173/", placement: "pane", profile: "viewer" }, update: null },
-      { path: "/api/browser-panels?machine_id=desk", method: "GET", body: undefined, update: null },
-      { path: `/api/browser-panels/${PANEL.id}`, method: "GET", body: undefined, update: null },
-      { path: `/api/browser-panels/${PANEL.id}/display`, method: "POST", body: undefined, update: "1" },
-      { path: `/api/browser-panels/${PANEL.id}?tab_id=w1%3At1`, method: "DELETE", body: undefined, update: null },
-      { path: `/api/browser-panels/${PANEL.id}`, method: "DELETE", body: undefined, update: null },
-      { path: "/api/browser-panels", method: "POST", body: { machine_id: "local", pane_id: "w1:p1", url: "http://localhost:5173/", placement: "pane" }, update: null },
-      { path: "/api/browser-panels?machine_id=local", method: "GET", body: undefined, update: null },
+      { path: "/api/browser-panels?machine_id=desk", method: "GET", body: undefined },
+      { path: `/api/browser-panels/${PANEL.id}`, method: "GET", body: undefined },
+      { path: `/api/browser-panels/${PANEL.id}/display`, method: "POST", body: undefined },
+      { path: `/api/browser-panels/${PANEL.id}?tab_id=w1%3At1`, method: "DELETE", body: undefined },
+      { path: `/api/browser-panels/${PANEL.id}`, method: "DELETE", body: undefined },
+      { path: "/api/browser-panels", method: "POST", body: { machine_id: "local", pane_id: "w1:p1", url: "http://localhost:5173/", placement: "pane", profile: "viewer" } },
+      { path: "/api/browser-panels?machine_id=local", method: "GET", body: undefined },
     ]);
   });
 
@@ -91,7 +89,7 @@ describe("client.browser", () => {
     const browser = sdk();
     await expect(browser.open("w1:p1", "file:///etc/passwd", { place: "split" })).rejects.toMatchObject({ kind: "usage", code: "browser_not_web" });
     await expect(browser.open("w1:p1", "https://example.com/", { place: "tab", profile: "viewer" })).rejects.toMatchObject({ kind: "forbidden", code: "browser_profile_not_shared" });
-    await expect(sdk("desk").open("w1:p1", "https://example.com/", { place: "split" })).rejects.toMatchObject({ kind: "usage", code: "browser_wrong_pc" });
+    await expect(sdk("desk").open("w1:p1", "https://example.com/", { place: "split" })).rejects.toMatchObject({ kind: "usage", code: "browser_pc_unsupported" });
     expect(calls).toEqual([]);
     await expect(browser.open("w1:p1", "https://example.com/", { place: "split" })).rejects.toMatchObject({ code: "browser_panels_full" });
     expect(calls.map((call) => `${call.method} ${call.path} ${JSON.stringify(call.body ?? null)}`)).toEqual([
@@ -134,11 +132,11 @@ describe("the app's host client", () => {
   it("reads the same routes, with the host's refusal as its code", async () => {
     const { calls, app } = fixture(
       Response.json({ panels: [PANEL] }), Response.json({ panel: null }),
-      Response.json({ error: { code: "browser_viewer_elsewhere", message: "open it there" } }, { status: 501 }),
+      Response.json({ error: { code: "browser_relay_unsupported", message: "open it there" } }, { status: 501 }),
     );
     expect(await app.list()).toEqual([PANEL]);
     expect(await app.close(PANEL.id, "w1:t1")).toBeNull();
-    await expect(app.display(PANEL.id)).rejects.toMatchObject({ status: 501, code: "browser_viewer_elsewhere" });
+    await expect(app.display(PANEL.id)).rejects.toMatchObject({ status: 501, code: "browser_relay_unsupported" });
     expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([
       "GET /api/browser-panels", `DELETE /api/browser-panels/${PANEL.id}?tab_id=w1%3At1`, `POST /api/browser-panels/${PANEL.id}/display`,
     ]);

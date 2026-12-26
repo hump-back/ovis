@@ -2,17 +2,15 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { act, createElement, useRef, useState } from "react";
 import { openPage, type Page } from "./page.fixture.ts";
 import type { Machine } from "../../../../packages/protocol/machines.ts";
-import type { AppLink, LinkNote } from "./deepLink.ts";
-import { linkTarget, type NotificationTarget } from "./notificationTarget.ts";
+import { readLink, type AppLink, type LinkNote } from "./deepLink.ts";
+import type { NotificationTarget } from "./notificationTarget.ts";
 import { getTransport, setTransport } from "./transport.ts";
 import { useNotificationTargets, useSelectTarget } from "./useSelection.ts";
 
-describe("a desktop link's landing", () => {
+describe("a tapped notification's landing", () => {
   let page: Page;
   let take: (target: NotificationTarget) => void;
-  let pending: { current: AppLink | null };
   let selected: [string, string | null, string | undefined][];
-  let waits: number;
   let landings: number;
 
   const roster = [{
@@ -28,7 +26,6 @@ describe("a desktop link's landing", () => {
   beforeEach(() => {
     page = openPage();
     selected = [];
-    waits = 0;
     landings = 0;
   });
 
@@ -40,7 +37,6 @@ describe("a desktop link's landing", () => {
     function Probe() {
       const machinesRef = useRef(machines);
       const pendingLink = useRef<AppLink | null>(null);
-      pending = pendingLink;
       const pendingFile = useRef<string | null>(null);
       const selectionHint = useRef(null);
       const linkSince = useRef(0);
@@ -50,72 +46,36 @@ describe("a desktop link's landing", () => {
       const selectTargetRef = useRef((machineId: string, paneId: string | null, view?: string) => { selected.push([machineId, paneId, view]); pendingLink.current = null; });
       take = useNotificationTargets({
         machinesRef, selectTargetRef, selectionHint, pendingLink, pendingFile, setLinkLanded, linkSince, rosterSeq, setLinkTick,
-        load: async () => {}, onLinkWait: () => { waits += 1; }, onLanding: () => { landings += 1; },
+        load: async () => {}, onLanding: () => { landings += 1; },
       } as Parameters<typeof useNotificationTargets>[0]).takeNotificationTarget;
       return null;
     }
     await page.render(createElement(Probe));
   }
 
-  it("selects a pane the roster lists in the link's workspace", async () => {
+  it("has what lies over the pane give way to it, once though the notification comes again (#3971)", async () => {
     await mount(roster);
-    await act(async () => { take(linkTarget("?ws=4-beta&pane=t3&view=terminal")!); });
-    expect(selected).toEqual([["local", "t3", "terminal"]]);
-    expect(pending.current).toBeNull();
+    await act(async () => { take({ machine_id: "local", pane_id: "t9", view: "chat", workspace_id: "3" }); });
+    await act(async () => { take({ machine_id: "local", pane_id: "t9", view: "chat", workspace_id: "3" }); });
+    expect(selected).toEqual([["local", "t9", "chat"]]);
+    expect(landings).toBe(1);
   });
 
-  it("never selects a pane of another workspace than the link names: it waits with no pane", async () => {
-    await mount(roster);
-    await act(async () => { take(linkTarget("?ws=3&pane=t3&view=terminal")!); });
-    expect(selected).toEqual([["local", null, undefined]]);
-    expect(pending.current).toMatchObject({ machine: "local", workspace: "3", pane: "t3" });
-    expect(waits).toBe(1);
-  });
-
-  it("selects nothing but the PC before the roster is in", async () => {
-    await mount([]);
-    await act(async () => { take(linkTarget("?ws=4-beta&pane=t3")!); });
-    expect(selected).toEqual([["local", null, undefined]]);
-    expect(pending.current).toMatchObject({ workspace: "4", workspaceSlug: "beta", pane: "t3" });
-  });
-
-  it("selects nothing but the PC from an offline PC's cached roster", async () => {
-    await mount([{ ...roster[0]!, state: "disconnected" }] as Machine[]);
-    await act(async () => { take(linkTarget("?ws=4-beta&pane=t3")!); });
-    expect(selected).toEqual([["local", null, undefined]]);
-    expect(pending.current).toMatchObject({ workspace: "4", workspaceSlug: "beta", pane: "t3" });
-  });
-
-  it("takes a link to the same pane id under another slug as a new place, and the same link once", async () => {
-    await mount([]);
-    await act(async () => { take(linkTarget("?ws=3-alpha&pane=t3")!); });
-    await act(async () => { take(linkTarget("?ws=3-alpha&pane=t3")!); });
-    expect(selected).toHaveLength(1);
-    await act(async () => { take(linkTarget("?ws=3-beta&pane=t3")!); });
-    expect(selected).toHaveLength(2);
-    expect(pending.current?.workspaceSlug).toBe("beta");
-  });
-
-  it("has what lies over the pane give way to a link that waits, once though the link comes again (#3971)", async () => {
-    await mount(roster);
-    await act(async () => { take(linkTarget("?ws=3&pane=t3&view=terminal")!); });
-    await act(async () => { take(linkTarget("?ws=3&pane=t3&view=terminal")!); });
-    expect([waits, landings]).toEqual([1, 1]);
-  });
-
-  it("lands a tapped notification as before: a listed pane by its id", async () => {
+  it("selects a listed pane by its id", async () => {
     await mount(roster);
     await act(async () => { take({ machine_id: "local", pane_id: "t3", view: "chat", workspace_id: "3" }); });
     expect(selected).toEqual([["local", "t3", "chat"]]);
-    expect(waits).toBe(0);
   });
 });
 
-describe("a desktop link to a pane the cached roster lacks", () => {
+describe("a link to a pane the cached roster lacks", () => {
   const transport = getTransport();
   let page: Page;
   let take: (target: NotificationTarget) => void;
+  /** lands a link as the address's own does (useAddressBar.ts): its PC with no pane, and the link waits for the roster */
+  let land: (link: AppLink) => void;
   let pick: (machineId: string, paneId: string | null) => void;
+  let deliver: (roster: Machine[]) => void;
   let shown: { pane: string | null; note: LinkNote | "copied" | null };
   let misses: number;
   let reads = 0;
@@ -167,7 +127,10 @@ describe("a desktop link to a pane the cached roster lacks", () => {
         if (!value) waiting = true;
         else if (waiting) settle();
       };
-      const machinesRef = useRef(machines);
+      const [roster, setRoster] = useState(machines);
+      deliver = setRoster;
+      const machinesRef = useRef(roster);
+      machinesRef.current = roster;
       const pendingLink = useRef<AppLink | null>(null);
       const pendingFile = useRef<string | null>(null);
       const selectionHint = useRef(null);
@@ -175,7 +138,7 @@ describe("a desktop link to a pane the cached roster lacks", () => {
       const rosterSeq = useRef(0);
       const selectionSince = useRef(0);
       const movingPanes = useRef(new Set<string>());
-      const selectedMachine = machines.find((machine) => machine.id === selectedMachineId);
+      const selectedMachine = roster.find((machine) => machine.id === selectedMachineId);
       const { selectTargetRef, selectTarget } = useSelectTarget({
         selectedMachineId, setConnected: noop, setConnectedBefore: noop, setSelectedMachineId, setSelectedPaneId, setAutoSelected: noop,
         setDrawerOpen: noop, setOutputStopped: noop, setNotificationViewTarget: noop, setTerminalPeek: noop, pendingLink, pendingFile,
@@ -185,6 +148,12 @@ describe("a desktop link to a pane the cached roster lacks", () => {
       take = useNotificationTargets({
         machinesRef, selectTargetRef, selectionHint, pendingLink, pendingFile, setLinkLanded, linkSince, rosterSeq, setLinkTick, load: async () => {},
       } as Parameters<typeof useNotificationTargets>[0]).takeNotificationTarget;
+      land = (link) => {
+        selectTargetRef.current(link.machine, null, undefined, true);
+        pendingLink.current = link; pendingFile.current = null; setLinkLanded(false);
+        linkSince.current = rosterSeq.current;
+        setLinkTick((tick) => tick + 1);
+      };
       pick = selectTarget;
       shown = { pane: selectedPaneId, note: headerNote };
       return null;
@@ -193,7 +162,7 @@ describe("a desktop link to a pane the cached roster lacks", () => {
   }
 
   async function open(query: string): Promise<void> {
-    await act(async () => { take(linkTarget(query)!); });
+    await act(async () => { land(readLink(query)); });
     await act(async () => { await landed; });
   }
 
@@ -223,12 +192,28 @@ describe("a desktop link to a pane the cached roster lacks", () => {
     expect(misses).toBe(1);
   });
 
-  it("opens the link's workspace when its id holds hyphens, as the address writes it, with the pane's note", async () => {
+  it("selects no pane, and says so, for a link that names only a pane this PC does not have", async () => {
     answer("roster");
     await mount();
-    await open(`?ws=${gamma}-gamma&pane=t99`);
-    expect(shown).toEqual({ pane: "t5", note: "pane-closed" });
+    await act(async () => { pick("local", null); });
+    await open("?pane=t99");
+    expect(shown).toEqual({ pane: null, note: "workspace-closed" });
     expect(misses).toBe(1);
+    // a later roster does not put another pane in its place; a pick does
+    await act(async () => { deliver([{ ...machines[0]!, snapshot: { ...machines[0]!.snapshot!, panes: [...machines[0]!.snapshot!.panes] } }]); });
+    expect(shown.pane).toBeNull();
+    await act(async () => { pick("local", "t2"); });
+    expect(shown.pane).toBe("t2");
+  });
+
+  it("selects no pane for a tapped notification that names only a pane this PC does not have, until this PC itself is picked", async () => {
+    answer("roster");
+    await mount();
+    await act(async () => { take({ machine_id: "local", pane_id: "t99", view: "chat" }); });
+    await act(async () => { await landed; });
+    expect(shown).toEqual({ pane: null, note: "workspace-closed" });
+    await act(async () => { pick("local", null); });
+    expect(shown.pane).toBe("t4");
   });
 
   it("opens the link's workspace when its hyphenated id comes with no slug, with the pane's note", async () => {
@@ -241,7 +226,7 @@ describe("a desktop link to a pane the cached roster lacks", () => {
   it("selects a live pane by its hyphenated workspace id when that workspace was renamed and its old name given to another", async () => {
     answer("roster");
     await mount();
-    await act(async () => { take(linkTarget(`?ws=${gamma}-alpha&pane=t5`)!); });
+    await open(`?ws=${gamma}-alpha&pane=t5`);
     expect(shown).toEqual({ pane: "t5", note: null });
     expect(misses).toBe(0);
   });
@@ -256,57 +241,35 @@ describe("a desktop link to a pane the cached roster lacks", () => {
   it("selects a listed pane at once, asking nothing and saying nothing", async () => {
     answer("fails");
     await mount();
-    await act(async () => { take(linkTarget("?ws=3-alpha&pane=t2")!); });
+    await open("?ws=3-alpha&pane=t2");
     expect(shown).toEqual({ pane: "t2", note: null });
     expect(reads).toBe(0);
     expect(misses).toBe(0);
   });
 
-  it("keeps a landing's note while the same link comes again, as a tapped notification's second delivery does, though its own read fails", async () => {
+  async function landOnMissingPane() {
     answer("roster");
     await mount();
     await open(`?ws=${gamma}-gamma&pane=t99`);
     expect(shown).toEqual({ pane: "t5", note: "pane-closed" });
-    const asked = reads;
-    answer("fails");
-    await act(async () => { take(linkTarget(`?ws=${gamma}-gamma&pane=t99`)!); });
-    expect(reads).toBeGreaterThan(asked);
-    expect(shown).toEqual({ pane: "t5", note: "pane-closed" });
-  });
-
-  it("keeps a landing's note when a link the roster lists selects another pane: a link selects, not the user", async () => {
-    answer("roster");
-    await mount();
-    await open(`?ws=${gamma}-gamma&pane=t99`);
-    expect(shown).toEqual({ pane: "t5", note: "pane-closed" });
-    await act(async () => { take(linkTarget("?ws=3-alpha&pane=t2")!); });
-    expect(shown).toEqual({ pane: "t2", note: "pane-closed" });
-  });
+    expect(misses).toBe(1);
+  }
 
   it("keeps a landing's note through a tapped notification's second delivery, though that delivery's read fails", async () => {
-    answer("roster");
-    await mount();
-    await open(`?ws=${gamma}-gamma&pane=t99`);
-    expect(shown).toEqual({ pane: "t5", note: "pane-closed" });
+    await landOnMissingPane();
     answer("fails");
     await act(async () => { take({ machine_id: "local", pane_id: "t99", view: "chat", workspace_id: gamma }); });
     expect(shown.note).toBe("pane-closed");
   });
 
   it("keeps a landing's note when a tapped notification names a pane the roster lists: a notification selects, not the user", async () => {
-    answer("roster");
-    await mount();
-    await open(`?ws=${gamma}-gamma&pane=t99`);
-    expect(shown).toEqual({ pane: "t5", note: "pane-closed" });
+    await landOnMissingPane();
     await act(async () => { take({ machine_id: "local", pane_id: "t2", view: "chat", workspace_id: "3" }); });
     expect(shown).toEqual({ pane: "t2", note: "pane-closed" });
   });
 
   it("keeps a landing's note when the user picks the pane already shown, and takes it away when they pick another", async () => {
-    answer("roster");
-    await mount();
-    await open(`?ws=${gamma}-gamma&pane=t99`);
-    expect(shown).toEqual({ pane: "t5", note: "pane-closed" });
+    await landOnMissingPane();
     await act(async () => { pick("local", "t5"); });
     expect(shown).toEqual({ pane: "t5", note: "pane-closed" });
     await act(async () => { pick("local", "t2"); });

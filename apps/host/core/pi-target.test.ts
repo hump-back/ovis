@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
 import type { HerdrPane } from "../../../packages/protocol/protocol.ts";
 import type { PendingIdentity, ReportRead } from "../panes/pending-input.ts";
-import { checkPiTarget, piBinding, pinPiTarget, reportHolds } from "./pi-target.ts";
+import { checkPiTarget, piBinding, piBoundTo, pinPiTarget, reportHolds } from "./pi-target.ts";
 
 type Pin = NonNullable<PendingIdentity["piSession"]>;
 const named = "/home/me/.pi/sessions/s.jsonl";
@@ -83,9 +83,29 @@ const holds = (identity: PendingIdentity, seen: Parameters<typeof checkPiTarget>
 
 it("an unwritten pin keeps while the same process still names the same absent file", () => {
   expect(holds(unwrittenIdentity(), freshSeen())).toBe(false);
-  // piBinding stays null for an unwritten session even when it carries a fresh generation
+});
+
+it("binds an unused Pi to the file it will write and its branch, and knows that binding again once the file is there", () => {
   const pane = { pane_id: "p", terminal_id: "t", workspace_id: "w", tab_id: "tab", agent: "pi", agent_status: "idle", focused: false, revision: 0 } as HerdrPane;
-  expect(piBinding(pane, unwrittenIdentity().piSession, "life-1")).toBeNull();
+  const unused = piBinding(pane, freshSeen(), "life-1")!;
+  expect(unused).toEqual(expect.any(String));
+  expect(unused).not.toContain("0198f2c4");
+  const written = piBinding(pane, writtenSeen(), "life-1")!;
+  expect(written).not.toBe(unused);
+  for (const seen of [freshSeen(), writtenSeen()]) expect(piBoundTo(pane, seen, "life-1", unused)).toBe(true);
+  // what is bound to the written file is never taken from an unused Pi
+  expect(piBoundTo(pane, freshSeen(), "life-1", written)).toBe(false);
+  // `/new`, another branch, another file, another terminal, another runtime, another agent
+  const file = prospective.replace("0198f2c4", "0198f2c5");
+  for (const other of [freshSeen({ path: file }), writtenSeen({ path: file }), freshSeen({ unwritten: { ...freshPin, generation: "g2" } }), writtenSeen({ selection: "g2" })]) {
+    expect(piBoundTo(pane, other, "life-1", unused)).toBe(false);
+  }
+  expect(piBoundTo({ ...pane, terminal_id: "t2" }, freshSeen(), "life-1", unused)).toBe(false);
+  expect(piBoundTo(pane, freshSeen(), "life-2", unused)).toBe(false);
+  expect(piBoundTo({ ...pane, agent: "claude" }, freshSeen(), "life-1", unused)).toBe(false);
+  // an extension that names no generation of an unused branch, and no confirmed session at all
+  expect(piBinding(pane, freshSeen({ unwritten: proc }), "life-1")).toBeNull();
+  expect(piBinding(pane, undefined, "life-1")).toBeNull();
 });
 
 it("an unwritten pin holds when no lookup confirms it, or the terminal, the file or the process changed", () => {

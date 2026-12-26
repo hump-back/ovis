@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { bounded, deferred } from "../../../../host/relay/test-helpers.ts";
+import { within } from "../../../../../packages/mux/relay-carrier.test-helpers.ts";
 import { isRelayResourceTarget, relayResourcePath, relayResourceTarget } from "../../../../../packages/mux/relay-mux.ts";
 import { host } from "../host.ts";
 import { toolGalleryImage, userMessageImages } from "../chatImages.ts";
@@ -33,6 +33,17 @@ describe("resource builders round trip through the per-PC scope", () => {
 
   it("carries nothing of the built-in browser it no longer has, here or on another PC", () => {
     for (const path of ["/api/browser/results/G1-a_b", "/api/machines/p620/browser/results/G1", "/api/browser/results", "/api/browser/tabs"]) expect(isRelayResourceTarget(path)).toBe(false);
+  });
+
+  it("carries a file of the new screens, of this PC or of one behind it", () => {
+    for (const path of ["/v1/files?path=a.png&pane=p&v=%221%22", "/pc/p620/v1/files?path=a.png"]) expect(relayResourceTarget(scope, relayResourcePath(id, path))).toBe(path);
+    for (const path of ["/v1/files/x", "/v1/events", "/pc/../v1/files", "/pc/v1/files", "/pc/a/b/v1/files"]) expect(isRelayResourceTarget(path)).toBe(false);
+  });
+
+  it("carries a picture out of a conversation of the new screens, and nothing else of a pane", () => {
+    const picture = `/v1/panes/${encodeURIComponent("w1:p 1")}/chat/1234.0/0?conversation=x%2Fy`;
+    for (const path of [picture, `/pc/p620${picture}`]) expect(relayResourceTarget(scope, relayResourcePath(id, path))).toBe(path);
+    for (const path of ["/v1/panes/p/chat", "/v1/panes/p/chat/e", "/v1/panes/p/chat/e/x", "/v1/panes/p/chat/e/0/1", "/v1/panes/p/chat/../0", "/v1/panes/%2e%2e/chat/e/0", "/v1/panes/p/terminal", "/v1/panes/p/changes/e/0"]) expect(isRelayResourceTarget(path)).toBe(false);
   });
 
   it("refuses mutations and encoded route or scope tricks without normalizing them", () => {
@@ -140,19 +151,19 @@ describe("the service worker resource path", () => {
     const worker = {};
     let receive: (event: MessageEvent) => void = () => {};
     controlledBy(worker, { controller: worker, addEventListener: (_: string, listener: typeof receive) => { receive = listener; }, removeEventListener() {} });
-    const requested = deferred<AbortSignal>();
+    const requested = Promise.withResolvers<AbortSignal>();
     const transport = { ...nativeTransport, fetch: async (_: RequestInfo | URL, init?: RequestInit) => {
       requested.resolve(init!.signal!);
       return new Response(new ReadableStream({ pull() {} }), { headers: { "content-type": "image/png" } });
     } };
     const stop = serveRelayResources(transport, id, () => true);
-    const aborted = deferred<void>();
+    const aborted = Promise.withResolvers<void>();
     const { port1, port2 } = new MessageChannel();
     receive({ data: { type: "ovis-relay-resource", serverId: id, target: "/api/fs/file?path=a.png", headers: [] }, ports: [port1], source: worker } as unknown as MessageEvent);
-    const signal = await bounded(requested.promise);
+    const signal = await within(requested.promise, "the relay request");
     signal.addEventListener("abort", () => aborted.resolve(), { once: true });
     if (signal.aborted) aborted.resolve();
-    await bounded(aborted.promise);
+    await within(aborted.promise, "the relay request to abort");
     port2.close();
     stop();
   });

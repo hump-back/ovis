@@ -1,21 +1,20 @@
 import { afterEach, expect, it } from "bun:test";
-import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tempFolders } from "../../../../packages/protocol/fs-test-helpers.ts";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as ts from "typescript/ast";
 import { parseSourceFile } from "../../../../scripts/ts-api.ts";
 import type { SessionSnapshot } from "../../../../packages/protocol/protocol.ts";
+import { paneWindowName } from "../../../../packages/protocol/notify-policy.ts";
 import { CompletionTracker } from "../../panes/completion.ts";
-import { HerdrProfileState } from "./herdr-profile-state.ts";
 import type { PushService } from "../notify/push-payload.ts";
 import { MachineManager } from "./machines.ts";
-import { type FieldKind, ROW_FIELDS, remoteSnapshot } from "./remote-frames.ts";
+import { type FieldKind, ROW_FIELDS, remoteFrame, remoteSnapshot } from "./remote-frames.ts";
 
 const protocol = join(import.meta.dir, "../../../../packages/protocol");
 /** What a named type of the wire types holds, as remote-frames.ts reads it. */
 const NAMED: Record<string, "string" | "object"> = {
-  AgentStatus: "string", AgentSessionRefKind: "string", Record: "object", AgentSessionInfo: "object", PaneScrollInfo: "object",
+  AgentStatus: "string", AgentSessionRefKind: "string", FinishAlert: "string", Record: "object", AgentSessionInfo: "object", PaneScrollInfo: "object",
   WorkspaceWorktreeInfo: "object", HerdrWorkspaceWorktree: "object", CoreStatusTime: "object", PlanSummary: "object", PaneContext: "object",
 };
 
@@ -70,7 +69,7 @@ it("takes a snapshot whose rows carry their fields' kinds, null only where a fie
 });
 
 it("refuses a snapshot with any row field of another kind, wherever the row is", () => {
-  for (const row of [{ ...pane, label: 7 }, { ...pane, title: {} }, { ...pane, tokens: "off" }, { ...pane, focused: "yes" }, { ...pane, revision: null }, { ...pane, plan: [] }, { agent: "codex" }]) {
+  for (const row of [{ ...pane, label: 7 }, { ...pane, title: {} }, { ...pane, tokens: "off" }, { ...pane, focused: "yes" }, { ...pane, revision: null }, { agent: "codex" }]) {
     expect(remoteSnapshot(snapshot([row]))).toBeNull();
   }
   expect(remoteSnapshot(snapshot([], { agents: [{ pane_id: "p1", name: 3 }] }))).toBeNull();
@@ -91,32 +90,16 @@ it("preserves a remote Codex selection and refuses malformed selections on eithe
   }
 });
 
-const dirs: string[] = [];
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
-
-it("restores a herdr profile's approvals without a cached snapshot it cannot read, and keeps one it can", () => {
-  const dir = mkdtempSync(join(tmpdir(), "ovis-remote-frames-"));
-  dirs.push(dir);
-  // the binding herdr-profile-state.ts keeps for a profile of destination "pc" on the default session
-  const bound = createHash("sha256").update(JSON.stringify(["pc", null, "default"])).digest("hex");
-  writeFileSync(join(dir, "herdr-profile-state.json"), JSON.stringify([
-    { profile_id: "kept", binding: bound, approved: true, connectionApproved: true, snapshot: snapshot([pane]) },
-    { profile_id: "unreadable", binding: bound, approved: true, connectionApproved: true, snapshot: snapshot([null]) },
-  ]));
-  const state = new HerdrProfileState(dir);
-  expect(state.snapshot("kept")?.panes.map((row) => row.pane_id)).toEqual(["p1"]);
-  expect(state.snapshot("unreadable")).toBeNull();
-  expect([state.approved("unreadable", { destination: "pc" }), state.connectionApproved("unreadable", { destination: "pc" })]).toEqual([true, true]);
-});
+const newDir = tempFolders("ovis-remote-frames-");
+afterEach(newDir.removeAll);
 
 it("restores a saved PC without a saved snapshot it cannot read, and keeps one it can", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "ovis-remote-frames-"));
-  dirs.push(dir);
+  const dir = newDir();
   const good = snapshot([pane]) as unknown as SessionSnapshot;
   const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
-  writeFileSync(join(dir, "machines.json"), JSON.stringify([
-    { id: id(1), name: "kept", enabled: false, target: { destination: "kept-pc" }, snapshot: good },
-    { id: id(2), name: "unreadable", enabled: false, target: { destination: "other-pc" }, snapshot: snapshot([{ ...pane, label: 7 }]) },
+  writeFileSync(join(dir, "address-pcs.json"), JSON.stringify([
+    { id: id(1), name: "kept", kind: "address", address: "https://kept-pc.example", enabled: false, snapshot: good },
+    { id: id(2), name: "unreadable", kind: "address", address: "https://other-pc.example", enabled: false, snapshot: snapshot([{ ...pane, label: 7 }]) },
   ]));
   const push = { seed() {}, async onStatus() {}, async onEnded() {}, async onTerminalsLost() {} } as unknown as PushService;
   const manager = new MachineManager(dir, push, new CompletionTracker(null), async () => good);
@@ -127,4 +110,39 @@ it("restores a saved PC without a saved snapshot it cannot read, and keeps one i
   } finally {
     await manager.stop();
   }
+});
+
+it("checks the same status evidence on full remote rows and deltas", () => {
+  const event = { type: "pane-status", pane_id: "p1", agent_status: "working" } as const;
+  for (const fields of [
+    { background_wait: "no" }, { background_tasks: -1 }, { finish_alert: 1 }, { core_status_time: { status_ms: -1, state: "working" } },
+  ]) {
+    expect(remoteFrame(JSON.stringify({ ...event, ...fields }))).toBeNull();
+    expect(remoteSnapshot(snapshot([{ ...pane, ...fields }]))).toBeNull();
+  }
+  for (const fields of [{}, { context: null, plan: null }, { agent_status: "a-future-word", extra: true }, { finish_alert: "told" as const }]) {
+    expect(remoteFrame(JSON.stringify({ ...event, ...fields }))).toEqual({ ...event, ...fields });
+  }
+});
+
+it("leaves out a plan or context another version wrote in its own way, and keeps the rest of the PC (#6413)", () => {
+  const event = { type: "pane-status", pane_id: "p1", agent_status: "working" } as const;
+  const good = { plan: { done: 1, total: 4, current: null }, context: { used: 3, window: 90 } };
+  for (const plan of [{ done: {}, total: 4, current: null }, { done: 1, total: 4, current: {} }, { total: 4 }, [], "1/4"]) {
+    expect(remoteSnapshot(snapshot([{ ...pane, ...good, plan }]))?.panes).toEqual([{ ...pane, context: good.context }] as never);
+    expect(remoteFrame(JSON.stringify({ ...event, ...good, plan }))).toEqual({ ...event, ...good, plan: null } as never);
+  }
+  for (const context of [{ used: [], window: 90 }, { used: 1, window: "90" }, 7]) {
+    expect(remoteSnapshot(snapshot([{ ...pane, ...good, context }]))?.panes).toEqual([{ ...pane, plan: good.plan }] as never);
+    expect(remoteFrame(JSON.stringify({ ...event, ...good, context }))).toEqual({ ...event, ...good, context: null } as never);
+  }
+  const whole = snapshot([{ ...pane, ...good }], { tabs: [{ tab_id: "t1", label: "2", number: 2 }] });
+  expect(remoteSnapshot(whole)).toBe(whole as never);
+});
+
+it("reads a tab without a label as one nobody named (#6413)", () => {
+  const read = remoteSnapshot(snapshot([pane], { tabs: [{ tab_id: "t1", workspace_id: "w", number: 1 }, { tab_id: "t2", workspace_id: "w", number: 2, label: "logs" }] }));
+  expect(read?.tabs.map((tab) => tab.label)).toEqual(["", "logs"]);
+  expect(paneWindowName(read!.panes[0]!, read!.tabs)).toBeNull();
+  expect(remoteSnapshot(snapshot([pane], { tabs: [{ tab_id: "t1", label: null }] }))).toBeNull();
 });

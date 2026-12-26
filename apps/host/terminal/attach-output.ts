@@ -10,7 +10,8 @@ export function isTakeoverExit(output: string): boolean {
 /**
  * herdr 0.9.4+ `terminal attach` asks its outer terminal two questions before it attaches. The
  * bridge is that terminal: answered here, the queries never reach a browser or the replay, where
- * a browser joining later answered them again and herdr typed the late reply into the pane.
+ * a browser joining later answered them again and herdr typed the late reply into the pane. The
+ * bridge's own answer is late as well once herdr has gone on without it (ATTACH_ANSWER_MS).
  */
 export const STARTUP_PROBES: ReadonlyArray<readonly [query: string, reply: string]> = [
   ["\x1b[?1016$p", "\x1b[?1016;4$y"], // pixel mouse coordinates (DECRQM): permanently off, cells it is
@@ -68,12 +69,26 @@ export class AttachReverseVideo {
   }
 }
 
+/**
+ * How long after its start an attach's questions (STARTUP_PROBES) are still answered. herdr (0.9.5) waits 250 ms for the
+ * answers, then goes on and types what comes later into the pane: a shell or an agent got `ESC[?1016;4$yESC[?1;2c` as
+ * input whenever this server was slow to read the question. It cannot have asked before it was started, so an answer this
+ * early is in time, with the rest left for its way there. Unanswered, herdr asks nothing more and only attaches those
+ * 250 ms later.
+ */
+export const ATTACH_ANSWER_MS = 150;
+
+/** One attach's startup questions, made as that attach is started. */
 export class AttachStartupProbes {
+  private readonly startedAt = Date.now();
   private partial = "";
+
+  /** Whether herdr surely still waits for an answer written now. */
+  inTime(): boolean { return Date.now() - this.startedAt < ATTACH_ANSWER_MS; }
 
   /**
    * `startup` says whether output so far is still the attach's setup: from its first real byte on,
-   * the rest of the read is the pane's and passes unchanged, whatever it holds.
+   * the rest of the read is the pane's and passes unchanged, whatever it holds. `replies` is empty once it would be late.
    */
   take(data: string, startup: (output: string) => boolean): { output: string; replies: string } {
     let rest = this.partial + data;
@@ -96,7 +111,7 @@ export class AttachStartupProbes {
         break;
       }
     }
-    return { output, replies };
+    return { output, replies: this.inTime() ? replies : "" };
   }
 
   flush(): string {

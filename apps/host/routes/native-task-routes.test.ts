@@ -1,20 +1,28 @@
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { withTempDir } from "../../../packages/protocol/fs-test-helpers.ts";
-import type { NativeTask } from "../../../packages/protocol/native-task.ts";
-import { createNativeClient } from "../../../packages/sdk/core.ts";
+import { withSavedLaunchMode } from "../panes/saved-launch-mode.ts";
+import { type NativeTask, TASK_REPORT_REFUSALS } from "../../../packages/protocol/native-task.ts";
+import type { SharedPreferences } from "../../../packages/protocol/preferences.ts";
 import { createOvisClient } from "../../../packages/sdk/index.ts";
 import { invokeSurface } from "../../../packages/sdk/surface.ts";
 import * as herdr from "../herdr/client.ts";
 import * as claude from "../agents/claude/claude-selection.ts";
+import * as codex from "../agents/codex/codex-processes.ts";
 import * as agy from "../panes/agy-selection.ts";
+import * as pi from "../core/pi-target.ts";
+import * as targets from "../core/session-targets.ts";
+import { agentInFront, pinTarget, type AgentLaunch } from "../core/index.ts";
+import * as starts from "../platform/process-start.ts";
 import { NativeTasks } from "../core/native-tasks.ts";
-import { DelegationBook } from "../core/delegations.ts";
+import { DelegationBook, WORKER_GONE_MS, type SendResult } from "../core/delegations.ts";
+import { successorOf, workerRuns } from "../core/delegation-target.ts";
+import { WorkerFinishes } from "../core/worker-finish.ts";
+import * as served from "../runtime/capabilities.ts";
+import { HERDR, HERDR_CORE } from "../runtime/capabilities.ts";
 import { nativeTaskRoutes } from "./native-task-routes.ts";
-import * as background from "../services/fap/task-worker.ts";
-import { privateStateFs } from "../platform/private-state.ts";
 
 afterEach(() => mock.restore());
 
@@ -25,14 +33,30 @@ const assignment = {
 } as const;
 
 const harnesses = ["claude", "codex", "agy"] as const;
-type Harness = typeof harnesses[number];
+type Harness = typeof harnesses[number] | "pi";
 function host(dir?: string, caller: Harness = "codex", worker: Harness = "codex") {
   const nativeTasks = new NativeTasks(dir);
-  const state = { drive: true, readOnly: false, agentStarted: true, replaceWorker: false, session: "first", runtime: "r1", creates: 0, launches: 0, bridge: false,
-    workspace: "w", status: "idle", waiting: false, owner: true, fapDisabled: false, cwd: process.cwd() };
+  /** each task's whole handoff: once it settled, the host does nothing more to send that task */
+  const handoffs = new Map<string, Promise<void>>();
+  const start = nativeTasks.start.bind(nativeTasks);
+  spyOn(nativeTasks, "start").mockImplementation((owner, request, run) => start(owner, request, id => {
+    const handoff = run(id);
+    handoffs.set(id, handoff.catch(() => {}));
+    return handoff;
+  }));
+  const state = { drive: true, readOnly: false, agentStarted: true, replaceWorker: false,
+    /** the ID of the worker's pane now, whether another pane has "B" since it moved, the agent in it, and Agy's ledger */
+    at: "B", given: false, front: worker, ledger: null as string | null, session: "first", selection: "", named: true, runtime: "r1", creates: 0, launches: 0,
+    /** the process in front of B: its pid, its start, a bound on when it began, and whether the runtime lists it now */
+    /** a Pi whose first message is not written yet */
+    unused: false,
+    pid: 456, start: 1 as number | null, begun: null as number | null, processes: "listed" as "listed" | "shell" | "empty" | "fails", roster: true, shown: true, sendResult: { sent: true } as SendResult, workspace: "w", status: "idle", background: false, failed: false, waiting: false, owner: true, cwd: process.cwd(), endGrant: () => {},
+    saved: {} as SharedPreferences["settings"] };
   const orders: string[] = [];
-  const agents = { launch: async (pane: string, launch: { kind: string }) => {
+  const launched: AgentLaunch[] = [];
+  const agents = { asSaved: (agent: AgentLaunch) => withSavedLaunchMode(agent, state.saved), launch: async (pane: string, launch: AgentLaunch) => {
     expect([pane, launch.kind]).toEqual(["B", worker]);
+    launched.push(launch);
     state.launches++;
     return state.agentStarted ? { agent_started: true } : { agent_started: false, error: { code: "agent_start_failed" } };
   } };
@@ -46,347 +70,100 @@ function host(dir?: string, caller: Harness = "codex", worker: Harness = "codex"
       return { workspace_id: "w", pane_id: "B", terminal_id: "terminal-B" };
     },
   };
+  const finishes = new WorkerFinishes({ atWork: () => true, changed() {}, after: () => () => {} });
+  nativeTasks.onReport = ({ id }) => finishes.reported(id);
   const accepted = Promise.withResolvers<void>();
   const acceptedAgain = Promise.withResolvers<void>();
   const delegations = new DelegationBook({
     waiting: () => state.waiting,
     send(order) {
       orders.push(order.text);
-      return { abort() {}, done: Promise.resolve({ sent: true }), scope: "scope" };
+      return { abort() {}, done: Promise.resolve(state.sendResult), scope: "scope" };
     },
     publish: frame => {
-      nativeTasks.observe(frame.delegations);
+      nativeTasks.observe(frame.delegations, id => delegations.ending(id));
+      finishes.tasks(frame.delegations);
       if (frame.delegations.some(item => item.state === "accepted")) accepted.resolve();
       if (frame.delegations.some(item => item.id === "delegation-2" && item.state === "accepted")) acceptedAgain.resolve();
     },
     now: () => Date.now(), newId: () => orders.length ? "delegation-" + (orders.length + 1) : "delegation", schedule: () => () => {},
+    running: workerRuns, successor: async pin => successorOf(await passiveSnapshot() as never, pin),
   });
+  // its Codex is one on a server of its own, on whatever this test runs
+  const sendable = spyOn(targets, "codexHostRefusal").mockReturnValue(null);
   spyOn(claude, "selectedClaudePane").mockImplementation(async pane => ({ ...pane, agent_session: {
-    agent: "claude", kind: "id", value: state.session, selection: state.session, source: "ovis:claude",
+    agent: "claude", kind: "id", value: state.session, selection: state.selection || state.session, source: "ovis:claude",
   } }));
   spyOn(claude, "claudeSelectionCurrent").mockReturnValue(true);
-  spyOn(agy, "agySelection").mockImplementation(async () => state.session);
-  spyOn(herdr, "paneProcessInfo").mockImplementation(async id => ({ pane_id: id, shell_pid: 123,
-    foreground_processes: [{ pid: 456, name: worker, argv: [worker] }] }) as never);
-  const passiveSnapshot = async () => ({ herdr_lifetime: state.runtime, workspaces: [{ workspace_id: "w" }], tabs: [], agents: [], panes: ["A", "B"].map(id => ({
-    pane_id: id, cwd: state.cwd, terminal_id: id === "B" && state.replaceWorker ? "other" : "terminal-" + id, workspace_id: id === "B" ? state.workspace : "w",
-    tab_id: "tab-" + id, agent: id === "A" ? caller : worker, agent_status: id === "B" ? state.status : "idle",
-    agent_session: (id === "A" ? caller : worker) !== "codex" ? null : { agent: "codex", kind: "id", value: state.session, selection: state.session, source: "ovis:codex" },
+  spyOn(agy, "agySelection").mockImplementation(async () => state.selection || state.session);
+  spyOn(agy, "agyLedger").mockImplementation(() => state.ledger);
+  spyOn(pi, "piTarget").mockImplementation(async () => {
+    const seen = { path: state.session, named: state.session, terminalId: "terminal-B" }, branch = state.selection || "branch";
+    return { found: null, reads: [], seen: state.unused ? { ...seen, fileIdentity: null, unwritten: { pid: state.pid, started: 1, generation: branch } }
+      : { ...seen, fileIdentity: "1:1", selection: branch } };
+  });
+  // as Herdr does: a moved pane answers to its old ID until another one has it
+  spyOn(herdr, "paneGet").mockImplementation(async id => {
+    const pane = roster().panes.find(row => row.pane_id === (id === "B" && !state.given ? state.at : id));
+    if (!pane) throw new Error("no such pane");
+    return pane as never;
+  });
+  spyOn(herdr, "paneProcessInfo").mockImplementation(async id => {
+    if (state.processes === "fails") throw new Error("no answer");
+    return { pane_id: id, shell_pid: 123, foreground_processes: state.processes === "empty" ? []
+      : state.processes === "shell" ? [{ pid: 123, name: "bash", argv: ["bash"] }] : [{ pid: state.pid, name: state.front, argv: [state.front] }] } as never;
+  });
+  spyOn(starts, "processStartIdentity").mockImplementation(() => state.start);
+  spyOn(starts, "processAlive").mockImplementation(pid => state.processes === "listed" && pid === state.pid);
+  spyOn(starts, "processStartUpperBound").mockImplementation(() => state.begun);
+  const passiveSnapshot = async () => {
+    if (!state.roster) throw new Error("no answer");
+    return roster();
+  };
+  const roster = () => ({ herdr_lifetime: state.runtime, workspaces: [{ workspace_id: "w" }, { workspace_id: "other" }], tabs: [], agents: [], panes: ["A", "B", ...(state.given ? ["later"] : [])].map(id => ({
+    pane_id: id === "B" ? state.at : id === "later" ? "B" : id, cwd: state.cwd, terminal_id: id === "B" && state.replaceWorker ? "other" : "terminal-" + id, workspace_id: id === "B" ? state.workspace : "w",
+    tab_id: "tab-" + id, agent: id === "A" ? caller : state.shown ? state.front : null, agent_status: id === "B" ? state.status : "idle",
+    ...(id === "B" && state.background ? { background_wait: true } : {}),
+    ...(id === "B" && state.failed ? { turn_failed: true } : {}),
+    agent_session: (id === "A" ? caller : state.front) !== "codex" || (id === "B" && !state.named) ? null : { agent: "codex", kind: "id", value: state.session, selection: state.selection || state.session, source: "ovis:codex" },
   })) });
   const core = { nativeTasks, sessions, agents, delegations, passiveSnapshot, broadcastAll() {} };
   const client = createOvisClient({ transport: {
-    openSocket() { throw new Error("unexpected FAP or PTY connection"); },
+    openSocket() { throw new Error("unexpected socket"); },
     async fetch(path, init) {
       const url = new URL(path, "http://host");
       const request = new Request(url, init);
       const response = await nativeTaskRoutes({
-        request, url, pathname: url.pathname, loginOwner: "token", readOnly: state.readOnly, bridgeAuthorized: state.bridge,
-        permissions: { owner: state.owner, terminalGrant: () => ({ deviceId: "own", readOnly: state.readOnly }) },
-        ctx: { services: { core, options: { fapDisabled: state.fapDisabled }, devices: { canDrive: () => state.drive } }, peer: { kind: "direct" }, timeout() {} },
+        request, url, pathname: url.pathname, loginOwner: "token", readOnly: state.readOnly,
+        permissions: { owner: state.owner, streamLifetime: () => (close: () => void) => { state.endGrant = close; return () => {}; }, terminalGrant: () => ({ deviceId: "own", readOnly: state.readOnly }) },
+        ctx: { services: { core, options: {}, devices: { canDrive: () => state.drive } }, peer: { kind: "direct" }, timeout() {} },
       } as never);
       if (!(response instanceof Response)) throw new Error("no handler");
       return response;
     },
   } });
-  return { client, state, orders, created, delegations, nativeTasks, accepted: accepted.promise, acceptedAgain: acceptedAgain.promise };
+  return { client, state, orders, launched, created, sendable, delegations, nativeTasks, finishes, snapshot: passiveSnapshot as () => Promise<never>, handedOff: (id: string) => handoffs.get(id), accepted: accepted.promise, acceptedAgain: acceptedAgain.promise };
 }
 
-describe("background task lifecycle", () => {
-  const request = { ...input, backend: "fap", surface: "exec", permission: "read-only" } as const;
-  const ref = { hostId: "server", threadId: "018d1c44-2025-7000-8888-101010101010", turnId: "t0001" };
-  const finished = { state: "done", waiting: false, report: { outcome: "completed", summary: "results", artifacts: [] } } as const;
+describe("the saved launch mode", () => {
+  const saved = { claudeLaunchMode: "auto", codexLaunchMode: "readOnly", agentPermissions: { agy: "on" } };
+  const args = { claude: ["--permission-mode", "auto"], codex: ["--sandbox", "read-only", "--ask-for-approval", "on-request"], agy: ["--dangerously-skip-permissions"] };
 
-  it("pins the caller directory, journals a single turn and recovers its result without creating a tab", () =>
-    withTempDir("background-task-", async dir => {
-      const { client, nativeTasks, state, orders } = host(dir);
-      const start = spyOn(background, "startFapTask").mockImplementation(async (args, options) => {
-        expect(args).toMatchObject({ cwd: state.cwd, surface: "exec", permission: "read-only" });
-        expect(await options?.beforeCreate?.()).toBe(true);
-        options?.onDispatch?.();
-        return ref;
-      });
-      const read = spyOn(background, "readFapTask").mockResolvedValueOnce({ state: "working", waiting: true }).mockResolvedValue(finished);
-      const [one, two] = await Promise.all([client.tasks.start(request), client.tasks.start(request)]);
-      expect(one.id).toBe(two.id);
-      expect(await client.tasks.wait(one.id, { waitMs: 1000 })).toMatchObject({ ...ref, workspaceId: "w", backend: "fap", waiting: true });
-      expect(start.mock.calls[0]?.[0].id).toBe(one.id);
-      expect(read.mock.calls[0]?.[0]).toEqual(ref);
-      await expect(client.tasks.start(input)).rejects.toMatchObject({ code: "task_key_reused" });
-      await expect(client.tasks.start({ ...request, permission: "auto" } as const)).rejects.toMatchObject({ code: "task_key_reused" });
-      await expect(client.tasks.report(one.id, { by: "A", outcome: "completed", summary: "forged" })).rejects.toMatchObject({ code: "task_access" });
-      expect([state.creates, state.launches, orders.length]).toEqual([0, 0, 0]);
-      nativeTasks.stop();
-      const restored = host(dir);
-      expect(await restored.client.tasks.start(request)).toMatchObject({ id: one.id, state: "unknown", reason: "host_restarted" });
-      expect(await restored.client.tasks.read(one.id)).toMatchObject(finished);
-      expect((await restored.client.tasks.read(one.id)).reason).toBeUndefined();
-      expect(read).toHaveBeenCalledTimes(2);
-      expect(start).toHaveBeenCalledTimes(1);
-      expect(readFileSync(join(dir, "background-tasks-v1.json"), "utf8")).not.toContain(input.prompt);
-      const compatibility = readFileSync(join(dir, "native-tasks-v1.json"), "utf8");
-      expect(compatibility).not.toContain(one.id);
-      expect(compatibility).not.toContain(ref.threadId);
-      expect(compatibility).not.toContain("results");
-      restored.nativeTasks.stop();
-    }));
-
-  it("checks the planned source before touching the driver and binds retry keys to that source", async () => {
-    const { client, state } = host();
-    const start = spyOn(background, "startFapTask").mockResolvedValue(ref);
-    const expected = { terminalId: "terminal-A", cwd: state.cwd, workspaceId: "w", hostId: ref.hostId };
-    for (const change of [{ cwd: state.cwd + "/other" }, { terminalId: "other" }, { workspaceId: "other" }]) {
-      const key = crypto.randomUUID();
-      const result = await client.tasks.start({ ...request, key, expected: { ...expected, ...change } });
-      expect(await client.tasks.wait(result.id, { waitMs: 500 })).toMatchObject({ state: "failed", reason: "task_source_changed" });
-      await expect(client.tasks.start({ ...request, key, expected })).rejects.toMatchObject({ code: "task_key_reused" });
-    }
-    expect(start).not.toHaveBeenCalled();
-    await client.tasks.start({ ...request, expected });
-    expect(start.mock.calls[0]?.[0].expected).toEqual(expected);
-  });
-
-  it("never makes background calls for unprivileged, disabled, proxy or revoked requests", async () => {
-    const { client, state } = host();
-    const start = spyOn(background, "startFapTask").mockResolvedValue(ref);
-    const read = spyOn(background, "readFapTask").mockResolvedValue(finished);
-    const task = await client.tasks.start(request);
-    expect(await client.tasks.wait(task.id, { waitMs: 500 })).toMatchObject(finished);
-    for (const change of [{ owner: false }, { fapDisabled: true }, { bridge: true }, { drive: false }, { readOnly: true }]) {
-      const before = { ...state };
-      Object.assign(state, change);
-      await expect(client.tasks.start(request)).rejects.toMatchObject({ code: "task_access" });
-      await expect(client.tasks.read(task.id)).rejects.toMatchObject({ code: "task_access" });
-      if ("owner" in change || "fapDisabled" in change) expect(await client.tasks.list()).toEqual([]);
-      Object.assign(state, before);
-    }
-    expect(read).toHaveBeenCalledTimes(1);
-    expect(start).toHaveBeenCalledTimes(1);
-  });
-
-  it("cancels a pending launch and refuses a changed runtime or directory before dispatch", async () => {
-    for (const scenario of ["cancel", "replace", "move", "revoke"]) {
-      const { client, state, nativeTasks } = host();
-      const planning = Promise.withResolvers<void>();
-      const gate = Promise.withResolvers<void>();
-      spyOn(background, "startFapTask").mockImplementation(async (_args, options) => {
-        planning.resolve();
-        await gate.promise;
-        expect(await options?.beforeCreate?.()).toBe(false);
-        throw new background.FapTaskError("fap_access");
-      });
-      const task = await client.tasks.start(request);
-      await planning.promise;
-      if (scenario === "cancel") await client.tasks.cancel(task.id, { by: "A", backend: "fap" });
-      if (scenario === "replace") state.runtime = "replaced";
-      if (scenario === "move") state.cwd += "/other";
-      if (scenario === "revoke") state.drive = false;
-      gate.resolve();
-      expect((await nativeTasks.wait(task.id, AbortSignal.timeout(500))).state).toBe(scenario === "cancel" ? "cancelled" : "failed");
-    }
-  });
-
-  it("never treats a dispatched create as cancelled without its receipt, then interrupts only that turn", async () => {
-    const { client } = host();
-    const dispatched = Promise.withResolvers<void>();
-    const gate = Promise.withResolvers<void>();
-    spyOn(background, "startFapTask").mockImplementation(async (_, options) => {
-      options?.onDispatch?.();
-      dispatched.resolve();
-      await gate.promise;
-      return ref;
-    });
-    spyOn(background, "readFapTask").mockResolvedValue({ state: "working", waiting: false });
-    const cancel = spyOn(background, "cancelFapTask").mockResolvedValue({ state: "cancelled", waiting: false });
-    const task = await client.tasks.start(request);
-    await dispatched.promise;
-    await expect(client.tasks.cancel(task.id, { by: "A", backend: "fap" })).rejects.toMatchObject({ code: "task_unconfirmed" });
-    gate.resolve();
-    expect(await client.tasks.wait(task.id, { waitMs: 500 })).toMatchObject({ state: "working" });
-    await expect(client.tasks.cancel(task.id, { by: "A" })).rejects.toMatchObject({ code: "task_access" });
-    await expect(client.tasks.cancel(task.id, { by: "B", backend: "fap" })).rejects.toMatchObject({ code: "task_access" });
-    expect(await client.tasks.cancel(task.id, { by: "A", backend: "fap" })).toMatchObject({ state: "cancelled" });
-    expect(cancel.mock.calls[0]?.[0]).toEqual(ref);
-    expect(cancel).toHaveBeenCalledTimes(1);
-  });
-
-  it("links only related tasks and never retries a lost create or falls back to another backend", async () => {
-    const { client, state, created, accepted } = host();
+  it.each(harnesses)("starts a new %s task in the mode the person saved for it", async agent => {
+    const { client, state, launched, created, accepted } = host(undefined, "codex", agent);
+    state.saved = saved;
     created.resolve();
-    const parent = await client.tasks.start(input);
+    await client.tasks.start({ ...input, agent });
     await accepted;
-    const start = spyOn(background, "startFapTask").mockRejectedValue(new background.FapTaskError("fap_delivery_unknown", true));
-    const child = { ...request, key: "sub-review", from: "B", parentId: parent.id };
-    const task = await client.tasks.start(child);
-    expect(await client.tasks.wait(task.id, { waitMs: 500 })).toMatchObject({ state: "unknown", parentId: parent.id, workspaceId: "w" });
-    expect((await client.tasks.start(child)).id).toBe(task.id);
-    state.workspace = "foreign";
-    const refused = await client.tasks.start({ ...child, key: "other" });
-    expect(await client.tasks.wait(refused.id, { waitMs: 500 })).toMatchObject({ state: "failed", reason: "task_parent_unconfirmed" });
-    expect(start).toHaveBeenCalledTimes(1);
-    expect(state.creates).toBe(1);
+    expect(launched).toEqual([{ kind: agent, args: args[agent] }]);
   });
 
-  it("accepts a confirmed result after a racing read went unknown only for the original turn", () => {
-    const book = new NativeTasks();
-    const { id } = book.start("local", request, async () => {});
-    book.backgroundStarted(id, ref);
-    const before = book.get(id);
-    const unknown = book.backgroundUpdate(before, { state: "unknown", waiting: false, reason: "fap_unavailable" });
-    expect(book.backgroundUpdate({ ...before, turnId: "t0002" }, finished)).toBe(unknown);
-    expect(book.backgroundUpdate(before, { state: "working", waiting: false })).toBe(unknown);
-    const confirmed = book.backgroundUpdate(before, finished);
-    expect(confirmed).toMatchObject(finished);
-    expect(confirmed.reason).toBeUndefined();
-    expect(book.backgroundUpdate(unknown, { state: "failed", waiting: false })).toBe(confirmed);
-    book.stop();
-  });
-
-  it("keeps unresolved remote-owned turns across restarts and starts retention when their end is confirmed", () =>
-    withTempDir("fap-retention-", dir => {
-      const day = 86_400_000;
-      let now = 1;
-      const initial = new NativeTasks(dir, () => now);
-      const { id } = initial.start("owner", request, async () => {});
-      initial.backgroundStarted(id, ref);
-      initial.stop();
-      now += 3 * day;
-      const restored = new NativeTasks(dir, () => now);
-      expect(restored.start("owner", request, async () => { throw new Error("unexpected replay"); })).toMatchObject({ id, ...ref, state: "unknown" });
-      restored.backgroundUpdate(restored.get(id), { state: "unknown", reason: "fap_unavailable", waiting: false });
-      restored.stop();
-      now += 2 * day;
-      const again = new NativeTasks(dir, () => now);
-      expect(again.get(id)).toMatchObject({ ...ref, state: "unknown" });
-      again.backgroundUpdate(again.get(id), finished);
-      now += day - 1;
-      expect(again.get(id)).toMatchObject(finished);
-      now += 2;
-      expect(again.list()).toEqual([]);
-      again.stop();
-    }));
-
-  it("separates a mixed development journal on the next write without exposing new reports on rollback", () =>
-    withTempDir("fap-split-", dir => {
-      const native = join(dir, "native-tasks-v1.json");
-      const backgroundFile = join(dir, "background-tasks-v1.json");
-      const first = new NativeTasks(dir);
-      const { id } = first.start("owner", request, async () => {});
-      first.backgroundStarted(id, ref);
-      first.backgroundUpdate(first.get(id), finished);
-      first.stop();
-      const legacy = readFileSync(backgroundFile, "utf8");
-      writeFileSync(native, legacy);
-      // Both copies can be present after a crash between the two commits.
-      const recovered = new NativeTasks(dir);
-      expect(recovered.list()).toHaveLength(1);
-      expect(readFileSync(native, "utf8")).toBe(legacy);
-      const local = recovered.start("owner", { ...input, key: "local" }, async () => {});
-      recovered.stop();
-      const rolledBack = readFileSync(native, "utf8");
-      expect(rolledBack).toContain(local.id);
-      for (const field of [id, ref.threadId, ref.hostId, finished.report.summary]) expect(rolledBack).not.toContain(field);
-      expect(new NativeTasks(dir).get(id)).toMatchObject(finished);
-    }));
-
-  it("allows a native assignment even when a full background journal is still awaiting reconciliation", () => {
-    const book = new NativeTasks();
-    for (let i = 0; i < 256; i++) book.start("owner", { ...request, key: String(i) }, async () => {});
-    expect(() => book.start("owner", request, async () => {})).toThrow("background task journal is full");
-    expect(book.start("owner", input, async () => {}).state).toBe("opening");
-    book.stop();
-  });
-
-  it("finishes migration before admitting a start and retains only opaque retry guards for older hosts", () =>
-    withTempDir("background-reserve-", dir => {
-      const native = join(dir, "native-tasks-v1.json");
-      const file = join(dir, "background-tasks-v1.json");
-      const original = new NativeTasks(dir);
-      original.start("owner", request, async () => {});
-      original.stop();
-      writeFileSync(native, readFileSync(file, "utf8"));
-      const next = { ...request, key: "new" };
-      const rename = privateStateFs.renameSync;
-      const writer = spyOn(privateStateFs, "renameSync").mockImplementation((from, to) => {
-        if (to === native) throw new Error("No space left");
-        return rename(from, to);
-      });
-      const run = mock(async () => {});
-      try {
-        expect(() => new NativeTasks(dir).start("owner", next, run)).toThrow("No space left");
-        expect(run).not.toHaveBeenCalled();
-        expect(JSON.parse(readFileSync(file, "utf8"))).toHaveLength(1);
-      } finally { writer.mockRestore(); }
-      const restart = new NativeTasks(dir);
-      const task = restart.start("owner", next, run);
-      expect(run).toHaveBeenCalledTimes(1);
-      const saved = JSON.parse(readFileSync(file, "utf8")).find((entry: { task: NativeTask }) => entry.task.id === task.id);
-      const guards = JSON.parse(readFileSync(native, "utf8"));
-      const guard = guards.find((entry: { key: string }) => entry.key === saved.key);
-      expect(guard.request).not.toBe(saved.request);
-      expect(guard.task.id).not.toBe(task.id);
-      expect(new NativeTasks(dir).start("owner", next, run).id).toBe(task.id);
-      expect(run).toHaveBeenCalledTimes(1);
-      restart.stop();
-    }));
-
-  it("isolates a corrupt background file from native control and leaves the file and key reserved", () =>
-    withTempDir("background-corrupt-", dir => {
-      const file = join(dir, "background-tasks-v1.json");
-      const first = new NativeTasks(dir);
-      const worker = first.start("owner", request, async () => {});
-      first.stop();
-      const saved = readFileSync(file);
-      writeFileSync(file, "broken");
-      const local = new NativeTasks(dir);
-      expect(local.list()).toEqual([]);
-      expect(() => local.start("owner", request, async () => {})).toThrow("Restore the background");
-      expect(() => local.start("owner", input, async () => {})).toThrow("Restore the background");
-      const other = local.start("owner", { ...input, key: "native" }, async () => {});
-      expect(local.opening(other.id, { state: "cancelled" })).toBe(true);
-      local.stop();
-      expect(readFileSync(file, "utf8")).toBe("broken");
-      writeFileSync(file, saved);
-      const recovered = new NativeTasks(dir);
-      expect(recovered.get(other.id).state).toBe("cancelled");
-      expect(recovered.get(worker.id).state).toBe("unknown");
-    }));
-
-  it("releases only an owner's unresolved task without contacting or cancelling its worker", async () => {
-    const { client, state } = host();
-    spyOn(background, "startFapTask").mockResolvedValue(ref);
-    const read = spyOn(background, "readFapTask").mockResolvedValueOnce({ state: "working", waiting: false })
-      .mockResolvedValueOnce({ state: "unknown", reason: "fap_target_changed", waiting: false });
-    const cancel = spyOn(background, "cancelFapTask").mockRejectedValue(new Error("unexpected interrupt"));
-    const task = await client.tasks.start(request);
-    expect((await client.tasks.wait(task.id, { waitMs: 500 })).state).toBe("working");
-    await expect(client.tasks.release(task.id, { by: "A" })).rejects.toMatchObject({ code: "task_unconfirmed" });
-    expect((await client.tasks.read(task.id)).state).toBe("unknown");
-    state.owner = false;
-    await expect(client.tasks.release(task.id, { by: "A" })).rejects.toMatchObject({ code: "task_access" });
-    state.owner = true;
-    await expect(client.tasks.release(task.id, { by: "B" })).rejects.toMatchObject({ code: "task_access" });
-    expect(await client.tasks.release(task.id, { by: "A" })).toMatchObject({ state: "released", ...ref });
-    expect((await client.tasks.cancel(task.id, { by: "A", backend: "fap" })).state).toBe("released");
-    expect((await client.tasks.start(request)).state).toBe("released");
-    expect(cancel).not.toHaveBeenCalled();
-    expect(read).toHaveBeenCalledTimes(2);
-  });
-
-  it("preserves a final report across racing reads and keeps an interrupt slot free for a busy host", () => {
-    const book = new NativeTasks();
-    const { id } = book.start("local", request, async () => {});
-    book.backgroundStarted(id, ref);
-    const before = book.get(id);
-    const readers = Array.from({ length: 64 }, () => book.admitBackground(id, false));
-    expect(() => book.admitBackground(id, false)).toThrow("Too many task readers.");
-    const release = book.admitBackground(id, true);
-    expect(() => book.admitBackground(id, true)).toThrow("An interrupt is already in progress.");
-    readers.forEach(leave => leave());
-    release();
-    const progress = book.backgroundUpdate(before, { state: "working", waiting: true });
-    expect(book.backgroundUpdate(before, finished)).toMatchObject(finished);
-    expect(book.backgroundUpdate(progress, { state: "working", waiting: false })).toMatchObject(finished);
-    book.stop();
+  it.each(harnesses)("starts a spawned %s session in the mode the person saved for it", async agent => {
+    const { client, state, launched, created } = host(undefined, "codex", agent);
+    state.saved = saved;
+    created.resolve();
+    await client.sessions.spawn({ workspaceId: "w", agent, label: "Review" });
+    expect(launched).toEqual([{ kind: agent, args: args[agent] }]);
   });
 });
 
@@ -413,9 +190,23 @@ describe("native task lifecycle", () => {
       expect(restored.orders).toHaveLength(0);
     }));
 
+  it("names the agent a tab was opened for, and none for a worker that was there", async () => {
+    const starts = host(), assigns = host(undefined, "codex", "agy"), opened: string[][] = [];
+    for (const { nativeTasks } of [starts, assigns]) nativeTasks.onOpened = (...panes) => { opened.push(panes); };
+    starts.created.resolve();
+    await starts.client.tasks.start(input);
+    await starts.accepted;
+    expect(opened).toEqual([["B", "A"]]);
+    assigns.state.status = "done";
+    await assigns.client.tasks.assign(assignment);
+    await assigns.accepted;
+    expect(opened).toHaveLength(1);
+  });
+
   it("never sends to a busy, blocked, unverified, moved or replaced worker and never starts a replacement", async () => {
-    for (const change of [{ status: "working" }, { status: "blocked" }, { status: "unknown" }, { waiting: true }, { session: "" },
-      { session: "second" }, { workspace: "other" }, { runtime: "r2" }, { replaceWorker: true }]) {
+    for (const change of [{ status: "working" }, { status: "blocked" }, { status: "unknown" }, { status: "paused" },
+      { status: "done", background: true }, { status: "idle", failed: true }, { waiting: true }, { session: "" },
+      { session: "second" }, { runtime: "r2" }, { replaceWorker: true }]) {
       const { client, state, orders } = host(undefined, "codex", "agy");
       Object.assign(state, change);
       const task = await client.tasks.assign(assignment);
@@ -457,28 +248,691 @@ describe("native task lifecycle", () => {
     expect([state.creates, state.launches, orders.length]).toEqual([0, 0, 2]);
   });
 
-  it("names a folder trust gate and reuses that pane only after the person approves and selects it", async () => {
-    const { client, state, orders, created, accepted } = host(undefined, "codex", "agy");
-    const time = Date.now();
-    const clock = spyOn(Date, "now").mockReturnValue(time);
-    const selection = spyOn(agy, "agySelection").mockImplementation(async () => {
-      clock.mockReturnValue(time + 10_001);
-      return null;
+  /** The host's pause between two looks at a new tab lasts until `look` ends it; `paused` waits for the host to be in one. */
+  function stepLooks() {
+    let pauses = Promise.withResolvers<() => void>();
+    spyOn(Bun, "sleep").mockImplementation(() => {
+      const pause = Promise.withResolvers<void>();
+      pauses.resolve(pause.resolve);
+      return pause.promise;
     });
-    spyOn(herdr, "paneRead").mockResolvedValue({ text: readFileSync(join(import.meta.dir, "../fixtures/agy-1.5.20-trust.txt"), "utf8") } as never);
-    created.resolve();
-    const open = await client.tasks.start({ ...input, agent: "agy" });
-    expect(await client.tasks.wait(open.id, { waitMs: 1000 })).toMatchObject({
-      state: "needs_terminal", to: "B", reason: "task_folder_trust",
-    });
+    const paused = async () => { await pauses.promise; };
+    const look = async () => {
+      const resume = await pauses.promise;
+      pauses = Promise.withResolvers();
+      resume();
+    };
+    return { look, paused };
+  }
+  /** An Agy that stops at its folder trust prompt, until `answer` names the conversation the person let it open. */
+  async function atTrust(dir?: string, before?: (h: ReturnType<typeof host>) => void) {
+    const h = host(dir, "codex", "agy");
+    before?.(h);
+    let selected: string | null = null;
+    spyOn(agy, "agySelection").mockImplementation(async () => selected);
+    const screen = { text: readFileSync(join(import.meta.dir, "../fixtures/agy-1.5.20-trust.txt"), "utf8") };
+    spyOn(herdr, "paneRead").mockImplementation(async () => screen as never);
+    h.state.status = "blocked";
+    const { look, paused } = stepLooks();
+    h.created.resolve();
+    const request = { ...input, agent: "agy" } as const;
+    const task = await h.client.tasks.start(request);
+    const held = await h.client.tasks.wait(task.id, { waitMs: 3000 });
+    await paused();
+    /** the person answers in the terminal, and a conversation is there */
+    const answered = () => {
+      screen.text = "";
+      h.state.status = "idle";
+      selected = "first";
+    };
+    /** the host looks once more, and either waits again or ends its handoff */
+    const looked = async () => {
+      await look();
+      await Promise.race([paused(), h.handedOff(task.id)]);
+      return h.client.tasks.read(task.id);
+    };
+    const answer = async () => {
+      answered();
+      await look();
+      await h.handedOff(task.id);
+    };
+    return { ...h, task, held, request, look, paused, answer, answered, looked };
+  }
+
+  it("tells its caller about a folder trust prompt at once, and sends the same task once after the person answers it", async () => {
+    const { client, state, orders, task, held, request, answer, accepted } = await atTrust();
+    expect(held).toMatchObject({ state: "opening", waiting: true, reason: "task_folder_trust", to: "B" });
     expect(orders).toEqual([]);
-    selection.mockResolvedValue("first");
-    await client.tasks.assign({ ...assignment, key: "after-trust" });
+    await answer();
     await accepted;
+    const sent = await client.tasks.read(task.id);
+    expect(sent).toMatchObject({ id: task.id, state: "accepted", waiting: false });
+    expect(sent.reason).toBeUndefined();
+    expect(await client.tasks.start(request)).toMatchObject({ id: task.id });
     expect([state.creates, state.launches, orders.length]).toEqual([1, 1, 1]);
+    expect(await client.tasks.report(task.id, { by: "B", outcome: "completed", summary: "ok" })).toMatchObject({ report: { summary: "ok" } });
   });
 
-  it("requires the original selection and exact first message when Agy creates its ledger", async () => {
+  it("sends nothing after the prompt when the task was cancelled or the tab is no longer the one it opened", async () => {
+    const changes = { cancelled: {}, runtime: { runtime: "r2" }, terminal: { replaceWorker: true }, workspace: { workspace: "other" },
+      process: { pid: 789 }, reusedPid: { start: 2 }, access: { drive: false }, grant: {} };
+    for (const [name, change] of Object.entries(changes)) {
+      const { client, state, orders, task, answer } = await atTrust();
+      if (name === "cancelled") expect(await client.tasks.cancel(task.id, { by: "A" })).toMatchObject({ state: "cancelled", waiting: false });
+      Object.assign(state, change);
+      if (name === "grant") state.endGrant();
+      await answer();
+      state.drive = true;
+      expect(await client.tasks.read(task.id)).toMatchObject(name === "cancelled" ? { state: "cancelled" }
+        : { state: "needs_terminal", waiting: false, reason: name === "access" || name === "grant" ? "task_access" : "task_target_unconfirmed" });
+      expect(orders).toEqual([]);
+      mock.restore();
+    }
+  });
+
+  it("knows the agent's process before it tells anyone to answer it, so one that quits at once is not waited for", async () => {
+    const { client, state, orders, task, answer } = await atTrust(undefined, h => {
+      const opening = h.nativeTasks.opening.bind(h.nativeTasks);
+      spyOn(h.nativeTasks, "opening").mockImplementation((id, patch) => {
+        const moved = opening(id, patch);
+        if (patch.waiting) h.state.pid = 789;
+        return moved;
+      });
+    });
+    expect(state.pid).toBe(789);
+    await answer();
+    expect(await client.tasks.read(task.id)).toMatchObject({ state: "needs_terminal", reason: "task_target_unconfirmed" });
+    expect(orders).toEqual([]);
+  });
+
+  it("sends nothing while it cannot read which process is in front, and waits on for the one it was told about", async () => {
+    for (const processes of ["fails", "empty"] as const) for (const then of ["same", "replaced", "never read"] as const) {
+      const { state, orders, answered, looked } = await atTrust();
+      // the trust was given: what a person is still needed for is another reason
+      const waits = { state: "opening", waiting: true, reason: "task_target_unconfirmed" };
+      // the first agent was quit, and another one with a conversation of its own is there: no read tells them apart
+      state.processes = processes;
+      answered();
+      expect(await looked()).toMatchObject(waits);
+      expect(await looked()).toMatchObject(waits);
+      expect(orders).toEqual([]);
+      if (then === "never read") spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 60_000);
+      else state.processes = "listed";
+      if (then === "replaced") state.pid = 789;
+      const last = await looked();
+      if (then === "same") expect(last).toMatchObject({ state: "accepted", waiting: false });
+      else expect(last).toMatchObject({ state: "needs_terminal", waiting: false, reason: "task_target_unconfirmed" });
+      expect(orders).toHaveLength(then === "same" ? 1 : 0);
+      mock.restore();
+    }
+  });
+
+  it("sends to a process it could not read when the wait began only once that one is shown to be older than the wait", async () => {
+    for (const begun of ["before", "after", "unknown"] as const) {
+      const { state, orders, held, answered, looked } = await atTrust(undefined, h => { h.state.processes = "empty"; });
+      expect(held).toMatchObject({ waiting: true, reason: "task_folder_trust" });
+      answered();
+      expect(await looked()).toMatchObject({ state: "opening", waiting: true });
+      state.processes = "listed";
+      state.begun = begun === "unknown" ? null : begun === "before" ? held.updatedAt - 1000 : Date.now() + 1000;
+      const read = await looked();
+      if (begun === "before") expect(read).toMatchObject({ state: "accepted", waiting: false });
+      else {
+        expect(read).toMatchObject({ state: "opening", waiting: true });
+        spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 60_000);
+        expect(await looked()).toMatchObject({ state: "needs_terminal", reason: "task_target_unconfirmed" });
+      }
+      expect(orders).toHaveLength(begun === "before" ? 1 : 0);
+      mock.restore();
+    }
+  });
+
+  it("sends nothing to a process whose start it cannot read, since a later one can have the same pid", async () => {
+    for (const [atWait, later] of [[null, null], [null, 1], [1, null]] as const) {
+      const { state, orders, answered, looked } = await atTrust(undefined, h => { h.state.start = atWait; });
+      state.start = later;
+      answered();
+      expect(await looked()).toMatchObject({ state: "opening", waiting: true, reason: "task_target_unconfirmed" });
+      expect(orders).toEqual([]);
+      if (atWait !== null) {
+        // the read works again, and it is the process the wait began on
+        state.start = atWait;
+        expect(await looked()).toMatchObject({ state: "accepted", waiting: false });
+      } else {
+        spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 60_000);
+        expect(await looked()).toMatchObject({ state: "needs_terminal", waiting: false, reason: "task_target_unconfirmed" });
+      }
+      expect(orders).toHaveLength(atWait === null ? 0 : 1);
+      mock.restore();
+    }
+  });
+
+  it("ends the wait at once when the agent had already left the tab as the wait began", async () => {
+    const { orders, looked } = await atTrust(undefined, h => { h.state.processes = "shell"; });
+    expect(await looked()).toMatchObject({ state: "needs_terminal", waiting: false, reason: "task_target_unconfirmed" });
+    expect(orders).toEqual([]);
+  });
+
+  it("keeps the trust prompt as its reason while a read of the tab fails", async () => {
+    const { client, state, orders, task, looked } = await atTrust();
+    const now = Date.now();
+    spyOn(Date, "now").mockReturnValue(now + 60_000);
+    const screen = spyOn(herdr, "paneRead").mockRejectedValueOnce(new Error("no answer"));
+    expect(await looked()).toMatchObject({ state: "opening", waiting: true, reason: "task_folder_trust" });
+    state.roster = false;
+    await looked();
+    state.roster = true;
+    expect(await client.tasks.read(task.id)).toMatchObject({ state: "opening", waiting: true, reason: "task_folder_trust" });
+    // a screen that is read and shows no trust prompt says so
+    screen.mockResolvedValue({ text: "Sign in to continue" } as never);
+    expect(await looked()).toMatchObject({ state: "opening", waiting: true, reason: "task_target_unconfirmed" });
+    expect(orders).toEqual([]);
+  });
+
+  it("reads the agent's process where the runtime names none, or only the pane's shell", async () => {
+    const info = (...foreground_processes: unknown[]) =>
+      spyOn(herdr, "paneProcessInfo").mockResolvedValue({ pane_id: "B", shell_pid: 10, foreground_processes } as never);
+    // herdr-core on Linux, with a Codex that keeps other programs from reading it
+    info();
+    const found = spyOn(codex, "codexProcessesOf").mockResolvedValue({ list: [{ pid: 456 }], key: "456" });
+    expect(await agentInFront("B", "codex", undefined, "linux")).toMatchObject({ pid: 456 });
+    expect(await agentInFront("B", "agy", undefined, "linux")).toBeUndefined();
+    found.mockResolvedValue({ list: [], key: "" });
+    expect(await agentInFront("B", "codex", undefined, "linux")).toBeUndefined();
+    // herdr on Windows: the agent is below the shell, and a table that cannot be read says nothing
+    const shell = { pid: 10, name: "powershell.exe", argv: ["powershell.exe"] };
+    info(shell);
+    const row = (pid: number, parent: number, commandLine: string) => ({ pid, parent, path: null, commandLine });
+    const table = [row(10, 1, "powershell.exe"), row(456, 10, "agy.exe"), row(789, 1, "agy.exe")];
+    expect(await agentInFront("B", "agy", undefined, "win32", async () => table)).toMatchObject({ pid: 456 });
+    expect(await agentInFront("B", "agy", 456, "win32", async () => table.slice(0, 1))).toBeNull();
+    for (const unread of [async () => [], async () => { throw new Error("no table"); }]) {
+      expect(await agentInFront("B", "agy", 456, "win32", unread)).toBeUndefined();
+    }
+    expect(await agentInFront("B", "agy", undefined, "linux")).toBeNull();
+  });
+
+  it("waits on for the first status an answered agent reports on herdr-core, however long that takes within the wait", async () => {
+    const { state, orders, answered, looked } = await atTrust(undefined, () => { spyOn(served, "capabilities").mockReturnValue(HERDR_CORE); });
+    answered();
+    state.status = "unknown";
+    expect(await looked()).toMatchObject({ state: "opening", waiting: true });
+    spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    expect(await looked()).toMatchObject({ state: "opening", waiting: true });
+    expect(orders).toEqual([]);
+    state.status = "idle";
+    expect(await looked()).toMatchObject({ state: "accepted", waiting: false });
+    expect(orders).toHaveLength(1);
+  });
+
+  it("keeps every other task out of its new tab from the start, before a person is asked for anything", async () => {
+    const { client, state, orders, created, accepted, snapshot } = host();
+    state.status = "unknown";
+    const { look, paused } = stepLooks();
+    created.resolve();
+    const task = await client.tasks.start(input);
+    await paused();
+    expect(await client.tasks.read(task.id)).toMatchObject({ state: "opening", to: "B" });
+    expect((await client.tasks.read(task.id)).waiting).toBeFalsy();
+    // the agent is ready before the host looks again
+    state.status = "idle";
+    const binding = (await pinTarget(await snapshot(), "B"))!.pin.binding;
+    const other = await client.tasks.assign({ ...assignment, agent: "codex", key: "other", target: { ...assignment.target, binding } });
+    expect(await client.tasks.wait(other.id, { waitMs: 1000 })).toMatchObject({ state: "needs_terminal", reason: "task_worker_busy" });
+    await look();
+    await accepted;
+    expect(await client.tasks.read(task.id)).toMatchObject({ to: "B", state: "accepted" });
+    expect(orders).toHaveLength(1);
+  });
+
+  it("holds the tab for its waiting task, and leaves it to a task another caller handed it meanwhile", async () => {
+    const { client, state, orders, task, answer, delegations } = await atTrust();
+    const other = await client.tasks.assign({ ...assignment, key: "other" });
+    expect(await client.tasks.wait(other.id, { waitMs: 1000 })).toMatchObject({ state: "needs_terminal" });
+    delegations.delegate({ pane: "C", terminal: "terminal-C" }, "B", "Someone else's", "k", null, { from: null, to: "agy" },
+      { binding: "b", terminal: "terminal-B", agent: "agy", pid: state.pid, start: state.start });
+    await answer();
+    expect(await client.tasks.read(task.id)).toMatchObject({ state: "needs_terminal", reason: "task_worker_busy" });
+    expect(orders).toEqual(["Someone else's"]);
+  });
+
+  it("ends a task no one answered for within its bound, and one a host restart interrupted", () => withTempDir("task-trust-", async dir => {
+    const { client, orders, task, look, paused, handedOff, nativeTasks } = await atTrust(dir);
+    const restored = new NativeTasks(dir);
+    expect(restored.get(task.id)).toMatchObject({ state: "unknown", waiting: false, reason: "host_restarted" });
+    restored.stop();
+    const now = Date.now();
+    const clock = spyOn(Date, "now").mockReturnValue(now + 29 * 60_000);
+    await look();
+    await paused();
+    expect(await client.tasks.read(task.id)).toMatchObject({ state: "opening", waiting: true });
+    clock.mockReturnValue(now + 31 * 60_000);
+    await look();
+    await handedOff(task.id);
+    expect(await client.tasks.read(task.id)).toMatchObject({ state: "needs_terminal", waiting: false, reason: "task_folder_trust" });
+    expect(orders).toEqual([]);
+    nativeTasks.stop();
+  }));
+
+  it("goes on by itself after any other question that kept a new worker's conversation unconfirmed", async () => {
+    const { client, state, orders, created, accepted } = host(undefined, "codex", "agy");
+    const selection = spyOn(agy, "agySelection").mockResolvedValue(null);
+    spyOn(herdr, "paneRead").mockResolvedValue({ text: "Sign in to continue" } as never);
+    state.status = "blocked";
+    const { look, paused } = stepLooks();
+    created.resolve();
+    const task = await client.tasks.start({ ...input, agent: "agy" });
+    expect(await client.tasks.wait(task.id, { waitMs: 3000 })).toMatchObject({ state: "opening", waiting: true, reason: "task_target_unconfirmed" });
+    // the conversation is there, and the agent still asks: nothing is typed into its question
+    selection.mockResolvedValue("first");
+    await look();
+    await paused();
+    expect(orders).toEqual([]);
+    state.status = "idle";
+    await look();
+    await accepted;
+    expect(orders).toHaveLength(1);
+    expect(await client.tasks.read(task.id)).toMatchObject({ state: "accepted", waiting: false });
+  });
+
+  // on Windows every Codex is refused for its platform before its runtime or setting is looked at
+  it.skipIf(process.platform === "win32")("ends a task once the start screen shows a Codex version this host cannot confirm", async () => {
+    const shell = process.env["OVIS_CODEX_SHELL"];
+    try {
+      for (const version of ["0.168.0", "0.180.0"]) {
+        process.env["OVIS_CODEX_SHELL"] = "1";
+        spyOn(served, "capabilities").mockReturnValue(HERDR_CORE);
+        spyOn(herdr, "paneRead").mockResolvedValue({ text: `  >_ OpenAI Codex (v${version})\n\n› Ask Codex to do anything\n` } as never);
+        const { client, state, orders, created, handedOff, nativeTasks } = host();
+        state.named = false;
+        const { look, paused } = stepLooks();
+        created.resolve();
+        const task = await client.tasks.start(input);
+        await paused();
+        expect(await client.tasks.read(task.id)).toMatchObject({ state: "opening", waiting: false });
+        const now = Date.now();
+        const clock = spyOn(Date, "now").mockReturnValue(now + 11_000);
+        await look();
+        await handedOff(task.id);
+        expect(await client.tasks.read(task.id)).toMatchObject({ state: "needs_terminal", waiting: false, reason: "codex_version_unsupported" });
+        expect(orders).toEqual([]);
+        clock.mockRestore();
+        nativeTasks.stop();
+        mock.restore();
+      }
+    } finally {
+      if (shell === undefined) delete process.env["OVIS_CODEX_SHELL"];
+      else process.env["OVIS_CODEX_SHELL"] = shell;
+    }
+  });
+
+  it("refuses a task for a Codex that could never take it in the answer itself, and opens no tab", async () => {
+    const shell = process.env["OVIS_CODEX_SHELL"];
+    try {
+      delete process.env["OVIS_CODEX_SHELL"];
+      for (const [runtime, code] of [[HERDR, "codex_herdr_unsupported"], [HERDR_CORE, "codex_target_off"]] as const) {
+        const reason = process.platform === "win32" ? "platform_unsupported" : code;
+        spyOn(served, "capabilities").mockReturnValue(runtime);
+        const { client, state, orders, created, sendable } = host();
+        sendable.mockRestore();
+        created.resolve();
+        const task = await client.tasks.start(input);
+        expect(task).toMatchObject({ state: "needs_terminal", reason });
+        expect(task).not.toHaveProperty("to");
+        expect(await client.tasks.start(input)).toMatchObject({ id: task.id, state: "needs_terminal", reason });
+        // Herdr's integration named this one's conversation: its row has a target, and still nothing can be sent to it
+        expect(await client.tasks.assign({ ...assignment, agent: "codex", key: "named" })).toMatchObject({ state: "needs_terminal", reason });
+        expect([state.creates, state.launches, orders.length]).toEqual([0, 0, 0]);
+        mock.restore();
+      }
+    } finally {
+      if (shell !== undefined) process.env["OVIS_CODEX_SHELL"] = shell;
+    }
+  });
+
+  const screens = {
+    claude: "Claude Code v2.1.354\n" + "─".repeat(40) + "\n❯ \n" + "─".repeat(40) + "\n  ? for shortcuts",
+    codex: "  >_ OpenAI Codex (v0.163.0)\n     /tmp/work\n\n› Ask Codex to do anything\n\n  gpt-6.1-terra medium · Context 100% left\n  ← for agents · ? for shortcuts",
+    agy: "",
+  };
+  /** A new worker whose conversation is known while the runtime has not told its status, its host paused after that first look. */
+  async function starting(worker: typeof harnesses[number], runtime: "herdr" | "herdr-core" = "herdr", drawn = true) {
+    if (runtime === "herdr-core") spyOn(served, "capabilities").mockReturnValue(HERDR_CORE);
+    const h = host(undefined, "codex", worker);
+    spyOn(herdr, "paneRead").mockImplementation(async () => ({ text: drawn ? screens[worker] : "$ " + worker }) as never);
+    h.state.status = "unknown";
+    const { look, paused } = stepLooks();
+    h.created.resolve();
+    const task = await h.client.tasks.start({ ...input, agent: worker });
+    const settled = () => Promise.race([paused(), h.handedOff(task.id)]);
+    await settled();
+    const looked = async () => { await look(); await settled(); return h.client.tasks.read(task.id); };
+    return { ...h, task, looked };
+  }
+
+  for (const worker of harnesses) it(`waits until a new ${worker} is ready before it hands the task over, on both runtimes`, async () => {
+    for (const runtime of ["herdr", "herdr-core"] as const) {
+      const { client, state, orders, task, looked } = await starting(worker, runtime);
+      expect([await client.tasks.read(task.id), orders]).toMatchObject([{ state: "opening" }, []]);
+      const still = await looked();
+      expect([still.state, !!still.waiting, orders.length]).toEqual(["opening", false, 0]);
+      state.status = "idle";
+      expect(await looked()).toMatchObject({ id: task.id, state: "accepted", waiting: false });
+      expect(orders).toHaveLength(1);
+      mock.restore();
+    }
+  });
+
+  it("types nothing into a dialog a new agent shows, or into the shell it left, while it waits for it to be ready", async () => {
+    for (const end of ["dialog", "shell"] as const) {
+      const { state, orders, looked } = await starting("claude");
+      if (end === "dialog") state.status = "blocked";
+      else Object.assign(state, { shown: false, processes: "shell" });
+      if (end === "dialog") expect(await looked()).toMatchObject({ state: "opening", waiting: true, reason: "task_target_unconfirmed" });
+      else {
+        spyOn(Date, "now").mockReturnValue(Date.now() + 11_000);
+        await looked();
+        expect(await looked()).toMatchObject({ state: "needs_terminal", waiting: false });
+      }
+      expect(orders).toEqual([]);
+      mock.restore();
+    }
+  });
+
+  it("goes by the agent's own prompt when no status comes, only where the send does too, and else asks for a look", async () => {
+    // Codex takes a message through its own server, and a Claude Code on herdr-core by its drawn prompt
+    for (const [worker, runtime, drawn, sent] of [["codex", "herdr", true, true], ["codex", "herdr", false, false], ["claude", "herdr-core", true, true],
+      ["claude", "herdr-core", false, false], ["claude", "herdr", true, false], ["agy", "herdr", true, false], ["agy", "herdr-core", true, false]] as const) {
+      const { state, orders, looked } = await starting(worker, runtime, drawn);
+      spyOn(Date, "now").mockReturnValue(Date.now() + 11_000);
+      const late = await looked();
+      expect([worker, runtime, drawn, orders.length]).toEqual([worker, runtime, drawn, sent ? 1 : 0]);
+      if (!sent) {
+        expect(late).toMatchObject({ state: "opening", waiting: true, reason: "task_target_unconfirmed" });
+        state.status = "idle";
+        expect(await looked()).toMatchObject({ state: "accepted", waiting: false });
+        expect(orders).toHaveLength(1);
+      }
+      mock.restore();
+    }
+  });
+
+  it("gives a new Codex it has confirmed none of the reasons of one it never can", async () => {
+    for (const runtime of ["herdr", "herdr-core"] as const) for (const then of ["a message of its person", "a missed read"] as const) {
+      const { state, orders, looked } = await starting("codex", runtime);
+      if (then === "a missed read") state.session = "";
+      else spyOn(herdr, "paneRead").mockResolvedValue({ text: screens.codex.replace("› Ask", "› hello\n\n• Hi.\n\n› Ask") } as never);
+      spyOn(Date, "now").mockReturnValue(Date.now() + 11_000);
+      expect([runtime, then, await looked()]).toMatchObject([runtime, then, { state: "opening", waiting: true, reason: "task_target_unconfirmed" }]);
+      expect(orders).toEqual([]);
+      mock.restore();
+    }
+  });
+
+  for (const worker of harnesses) it(`sends a new ${worker} its task only in the conversation it first confirmed`, async () => {
+    for (const runtime of ["herdr", "herdr-core"] as const) for (const then of ["another", "none, then another", "none, then the same"] as const) {
+      const { state, orders, looked } = await starting(worker, runtime);
+      if (then !== "another") {
+        state.session = "";
+        expect(await looked()).toMatchObject({ state: "opening" });
+      }
+      Object.assign(state, { session: then === "none, then the same" ? "first" : "second", status: "idle" });
+      const read = await looked();
+      if (then === "none, then the same") expect(read).toMatchObject({ state: "accepted" });
+      else expect(read).toMatchObject({ state: "needs_terminal", waiting: false, reason: "task_target_unconfirmed" });
+      expect(orders).toHaveLength(then === "none, then the same" ? 1 : 0);
+      mock.restore();
+    }
+  });
+
+  for (const worker of ["claude", "codex"] as const) it(`knows a new ${worker}'s conversation again when a missed read has it selected anew`, async () => {
+    const { state, orders, looked } = await starting(worker);
+    state.session = "";
+    expect(await looked()).toMatchObject({ state: "opening" });
+    Object.assign(state, { session: "first", selection: "another-look", status: "idle" });
+    expect(await looked()).toMatchObject({ state: "accepted" });
+    expect(orders).toHaveLength(1);
+  });
+
+  it("sends nothing after a person's answer when the conversation it had confirmed is no longer the one there", async () => {
+    for (const session of ["first", "second"]) {
+      const { state, orders, looked } = await starting("claude");
+      state.status = "blocked";
+      expect(await looked()).toMatchObject({ state: "opening", waiting: true });
+      Object.assign(state, { session, status: "idle" });
+      expect(await looked()).toMatchObject(session === "first" ? { state: "accepted" } : { state: "needs_terminal", reason: "task_target_unconfirmed" });
+      expect(orders).toHaveLength(session === "first" ? 1 : 0);
+      mock.restore();
+    }
+  });
+
+  it("follows an unused Agy into the file its own conversation gets, and into no other conversation", async () => {
+    for (const same of [true, false]) {
+      const { state, orders, looked } = await starting("agy");
+      const proof = spyOn(agy, "agySameConversation").mockResolvedValue(same);
+      Object.assign(state, { session: "written", status: "idle" });
+      expect(await looked()).toMatchObject(same ? { state: "accepted" } : { state: "needs_terminal", reason: "task_target_unconfirmed" });
+      expect(proof.mock.calls[0]?.slice(1)).toEqual(["r1", expect.stringContaining("first"), expect.stringContaining("written")]);
+      expect(orders).toHaveLength(same ? 1 : 0);
+      mock.restore();
+    }
+  });
+
+  it("sends a new Pi its task as the first message of the session it shows, and into no other", async () => {
+    for (const [then, sent] of [["still unused", true], ["written by a message of its person", true], ["/new", false], ["another branch", false]] as const) {
+      const { client, state, orders, created, handedOff } = host(undefined, "codex", "pi");
+      Object.assign(state, { unused: true, status: "unknown" });
+      const { look, paused } = stepLooks();
+      created.resolve();
+      const task = await client.tasks.start({ ...input, agent: "pi" });
+      await paused();
+      expect(orders).toEqual([]);
+      Object.assign(state, { status: "idle", unused: then === "still unused" || then === "/new", session: then === "/new" ? "second" : "first", selection: then === "another branch" ? "sibling" : "" });
+      await look();
+      await handedOff(task.id);
+      expect([then, await client.tasks.read(task.id)]).toMatchObject([then, sent ? { state: "accepted" } : { state: "needs_terminal", reason: "task_target_unconfirmed" }]);
+      expect(orders).toHaveLength(sent ? 1 : 0);
+      mock.restore();
+    }
+  });
+
+  it("assigns to a Pi by the target it had before its first message, for as long as it shows that session", async () => {
+    for (const [then, sent] of [["unused", true], ["written", true], ["another session", false]] as const) {
+      const { client, state, orders, snapshot, handedOff } = host(undefined, "codex", "pi");
+      state.unused = true;
+      const { binding } = (await pinTarget(await snapshot(), "B"))!.pin;
+      Object.assign(state, { unused: then === "unused", session: then === "another session" ? "second" : "first" });
+      const task = await client.tasks.assign({ ...assignment, agent: "pi", target: { ...assignment.target, binding } });
+      await handedOff(task.id);
+      expect([then, await client.tasks.read(task.id)]).toMatchObject([then, sent ? { state: "accepted" } : { state: "needs_terminal", reason: "task_target_changed" }]);
+      expect(orders).toHaveLength(sent ? 1 : 0);
+      mock.restore();
+    }
+  });
+
+  it("returns an opened worker once it is ready, or as it is after a bounded time", async () => {
+    for (const tells of [true, false]) {
+      const { client, state, created } = host(undefined, "codex", "claude");
+      state.status = "unknown";
+      const { look, paused } = stepLooks();
+      created.resolve();
+      let opened: unknown;
+      const spawned = client.sessions.spawn({ workspaceId: "w", agent: "claude", label: "Review" }).then(worker => { opened = worker; });
+      await Promise.race([paused(), spawned]);
+      expect(opened).toBeUndefined();
+      if (tells) state.status = "idle";
+      else spyOn(Date, "now").mockReturnValue(Date.now() + 11_000);
+      await look();
+      await spawned;
+      expect(opened).toMatchObject({ paneId: "B", target: { paneId: "B", binding: expect.any(String) } });
+      mock.restore();
+    }
+  });
+
+  it("names no target for an opened worker whose conversation changed while it started", async () => {
+    const { client, state, created } = host(undefined, "codex", "claude");
+    state.status = "unknown";
+    const { look, paused } = stepLooks();
+    created.resolve();
+    const spawned = client.sessions.spawn({ workspaceId: "w", agent: "claude", label: "Review", prompt: "Review the diff" });
+    await paused();
+    Object.assign(state, { session: "second", status: "idle" });
+    await look();
+    const opened = await spawned;
+    expect(opened).toMatchObject({ paneId: "B", target: null, reason: "task_target_unconfirmed" });
+    expect(opened.receipt).toBeUndefined();
+  });
+
+  it("tells a finished turn without a report from one still working and from an unknown delivery", async () => {
+    for (const worker of ["agy", "codex"] as const) {
+      const { client, created, accepted, delegations } = host(undefined, "codex", worker);
+      created.resolve();
+      const task = await client.tasks.start({ ...input, agent: worker });
+      await accepted;
+      const receipt = (state: "outcome_unknown" | "started" | "finished") => delegations.receipt({ type: "task-receipt", pane_id: "B",
+        request_id: "delegation", state, ...(worker === "codex" && { turn_id: "turn" }) }, "scope");
+      receipt(worker === "agy" ? "outcome_unknown" : "started");
+      delegations.observe({ type: "pane-status", pane_id: "B", agent_status: "working" });
+      const working = await client.tasks.read(task.id);
+      expect(working.state).toBe("working");
+      expect(working.reason).toBeUndefined();
+      if (worker === "codex") receipt("finished");
+      delegations.observe({ type: "pane-status", pane_id: "B", agent_status: "done" });
+      const finished = await client.tasks.wait(task.id, { waitMs: 1000 });
+      expect(finished).toMatchObject({ state: worker === "agy" ? "unknown" : "done", reason: "task_report_missing" });
+      expect(finished.report).toBeUndefined();
+      const reported = await client.tasks.report(task.id, { by: "B", outcome: "completed", summary: "late" });
+      expect(reported.report?.summary).toBe("late");
+      expect(reported.reason).toBeUndefined();
+      mock.restore();
+    }
+    const { client, state, created } = host();
+    state.sendResult = { unknown: true };
+    created.resolve();
+    const lost = await client.tasks.start(input);
+    expect(await client.tasks.wait(lost.id, { waitMs: 1000 })).toMatchObject({ state: "unknown", reason: "task_delivery_unknown" });
+  });
+
+  describe("a worker whose process ended in its open pane", () => {
+    async function killed(worker: Harness, unused = false) {
+      const made = host(undefined, "codex", worker);
+      const { client, state, created, accepted, delegations } = made;
+      state.unused = unused;
+      created.resolve();
+      const task = await client.tasks.start({ ...input, agent: worker });
+      await accepted;
+      delegations.receipt({ type: "task-receipt", pane_id: "B", request_id: "delegation",
+        ...(worker === "codex" ? { state: "started" as const, turn_id: "turn" } : { state: "outcome_unknown" as const }) }, "scope");
+      const status = (agent_status: string) => { state.status = agent_status; delegations.observe({ type: "pane-status", pane_id: "B", agent_status }); };
+      status("working");
+      const from = Date.now();
+      const clock = spyOn(Date, "now");
+      /** `ms` after the kill the pane is read again, and what the host asked about it is answered */
+      const later = async (ms: number, agent_status: string) => {
+        clock.mockReturnValue(from + ms);
+        status(agent_status);
+        for (let turn = 0; turn < 50; turn++) await Promise.resolve();
+        return client.tasks.read(task.id);
+      };
+      Object.assign(state, { processes: "shell", shown: false, unused: false });
+      return { ...made, task, later, back: (pid: number) => Object.assign(state, { processes: "listed", shown: true, pid, start: pid }) };
+    }
+
+    it.each(harnesses)("ends the task of a %s with a reason of its own, which an accepted report clears", async worker => {
+      const { client, state, task, later, back } = await killed(worker);
+      expect(await later(0, "unknown")).toMatchObject({ state: "working" });
+      expect(await later(WORKER_GONE_MS - 1_000, "unknown")).toMatchObject({ state: "working" });
+      const ended = await later(WORKER_GONE_MS, "unknown");
+      expect(ended).toMatchObject({ state: "unknown", reason: "task_worker_gone" });
+      expect(ended.report).toBeUndefined();
+      // one from a new process is refused where its binding changed with it: this one reads as before
+      back(state.pid + 1);
+      const reported = await client.tasks.report(task.id, { by: "B", outcome: "completed", summary: "late" });
+      expect(reported.report?.summary).toBe("late");
+      expect(reported.reason).toBeUndefined();
+    });
+
+    it.each(harnesses)("keeps the task of a %s its person started again in time", async worker => {
+      const { state, later, back } = await killed(worker);
+      await later(0, "unknown");
+      back(state.pid + 1);
+      for (const ms of [6_000, WORKER_GONE_MS, 5 * 60_000]) expect(await later(ms, "idle")).toMatchObject({ state: "working" });
+      expect((await later(6 * 60_000, "working")).reason).toBeUndefined();
+    });
+
+    // Pi names its branch anew in each process: nothing proves that a new one shows the branch that got the task
+    it.each([["a Pi in use, and keeps its task on its session file only", false], ["a new Pi, and ends its task", true]])("takes no report of another branch once its person started again %s", async (_which, unused) => {
+      // the new process shows that session, written, or is still unused itself and would write it to the same file
+      for (const [session, empty] of [["first", false], ["second", false], ["first", true]] as const) {
+        const { client, state, task, later, back } = await killed("pi", unused);
+        await later(0, "unknown");
+        back(state.pid + 1);
+        Object.assign(state, { session, selection: "sibling", unused: empty });
+        expect([session, empty, await later(WORKER_GONE_MS, "idle")]).toMatchObject([session, empty, session === "first" && !unused && !empty ? { state: "working" } : { state: "unknown", reason: "task_worker_gone" }]);
+        await expect(client.tasks.report(task.id, { by: "B", outcome: "completed", summary: "of another branch" })).rejects.toMatchObject({ code: "task_target_changed" });
+        mock.restore();
+      }
+    });
+
+    it("ends it when another conversation, or another agent, has the pane now", async () => {
+      for (const taken of ["conversation", "agent"]) {
+        const { state, later, back } = await killed("claude");
+        await later(0, "unknown");
+        if (taken === "conversation") {
+          back(state.pid + 1);
+          state.session = "second";
+        } else spyOn(herdr, "paneProcessInfo").mockResolvedValue({ pane_id: "B", shell_pid: 123, foreground_processes: [{ pid: 9, name: "codex", argv: ["codex"] }] } as never);
+        expect(await later(WORKER_GONE_MS, "idle")).toMatchObject({ state: "unknown", reason: "task_worker_gone" });
+        mock.restore();
+      }
+    });
+
+    it("keeps it while its pane cannot be read, or the agent there has not named its conversation yet", async () => {
+      for (const unread of ["roster", "processes", "conversation"]) {
+        const { state, later, back } = await killed("codex");
+        await later(0, "unknown");
+        if (unread === "roster") state.roster = false;
+        else if (unread === "processes") state.processes = "fails";
+        else {
+          back(state.pid + 1);
+          state.named = false;
+        }
+        expect(await later(5 * 60_000, "idle")).toMatchObject({ state: "working" });
+        mock.restore();
+      }
+    });
+  });
+
+  it("assigns to a worker in another workspace of this PC, whose own tasks may name it as their parent", async () => {
+    const { client, state, orders, accepted, nativeTasks, delegations } = host(undefined, "codex", "agy");
+    state.workspace = "other";
+    const task = await client.tasks.assign(assignment);
+    await accepted;
+    expect(await client.tasks.read(task.id)).toMatchObject({ state: "accepted", to: "B", workspaceId: "w" });
+    expect(orders).toHaveLength(1);
+    await client.tasks.report(task.id, { by: "B", outcome: "completed", summary: "ok" });
+    const child = (key: string, from: string, workspace: string) => {
+      const row = nativeTasks.start("token", { ...input, key, from }, async () => {});
+      return [nativeTasks.workspace(row.id, workspace, task.id), nativeTasks.get(row.id).reason];
+    };
+    expect(child("c1", "B", "other")).toEqual([true, undefined]);
+    expect(child("c2", "A", "w")).toEqual([true, undefined]);
+    // the parent's own two panes, each in its own workspace, and no other
+    for (const [key, from, workspace] of [["c3", "B", "w"], ["c4", "A", "other"], ["c5", "C", "other"]] as const) {
+      expect(child(key, from, workspace)).toEqual([false, "task_parent_unconfirmed"]);
+    }
+    expect(delegations.list("B")).toHaveLength(1);
+  });
+
+  it("refuses a worker that moved to another workspace while it was checked", async () => {
+    const { client, state, orders } = host(undefined, "codex", "agy");
+    spyOn(agy, "agySelection").mockImplementation(async () => { state.workspace = "other"; return "first"; });
+    const task = await client.tasks.assign(assignment);
+    expect(await client.tasks.wait(task.id, { waitMs: 1000 })).toMatchObject({ state: "needs_terminal", reason: "task_target_unconfirmed" });
+    expect(orders).toEqual([]);
+  });
+
+  it("requires the original process and exact first message when Agy creates its ledger", async () => {
     const { client, state, orders, accepted } = host(undefined, "codex", "agy");
     const task = await client.tasks.assign({ ...assignment, prompt: "Review\r\nthis\rfile" });
     await accepted;
@@ -486,28 +940,218 @@ describe("native task lifecycle", () => {
     await expect(client.tasks.assign({ ...assignment, prompt: "Review\nthis\nfile" })).rejects.toMatchObject({ code: "task_key_reused" });
     state.session = "written";
     const result = { by: "B", outcome: "completed", summary: "ok" } as const;
-    const proof = spyOn(agy, "agyFirstTask").mockResolvedValue({ request: "other", bindings: [assignment.target.binding] });
+    state.ledger = "written.jsonl";
+    const proof = spyOn(agy, "agyFirstTask").mockResolvedValue("other");
     await expect(client.tasks.report(task.id, result)).rejects.toMatchObject({ code: "task_target_changed" });
-    proof.mockResolvedValue({ request: delivered, bindings: ["wrong"] });
-    await expect(client.tasks.report(task.id, result)).rejects.toMatchObject({ code: "task_target_changed" });
-    proof.mockResolvedValue({ request: delivered, bindings: [assignment.target.binding] });
+    proof.mockResolvedValue(delivered);
+    for (const process of [{ pid: 789 }, { start: 2 }, { start: null }]) {
+      const { pid, start } = state;
+      Object.assign(state, process);
+      await expect(client.tasks.report(task.id, result)).rejects.toMatchObject({ code: "task_target_changed" });
+      Object.assign(state, { pid, start });
+    }
     expect(await client.tasks.report(task.id, result)).toMatchObject({ report: { summary: "ok" } });
     expect(await client.tasks.report(task.id, result)).toMatchObject({ report: { summary: "ok" } });
-    state.session = "replacement";
+    Object.assign(state, { session: "replacement", ledger: "replacement.jsonl" });
     await expect(client.tasks.report(task.id, result)).rejects.toMatchObject({ code: "task_target_changed" });
   });
 
-  it("refuses a missing selection, the wrong pane, a remote PC or an unapproved caller", async () => {
+  describe("a report once Ovis restarted or the worker's tab moved", () => {
+    const report = { outcome: "completed", summary: "done" } as const;
+    const changes = { restarted: true, moved: true, "moved and restarted": true, "restarted and moved": true } as const;
+    type Change = keyof typeof changes;
+    const workers = [...harnesses, "pi"] as const;
+    /** A task at its worker, then the change. The host that runs after a restart makes other selections of the same conversation. */
+    async function after(dir: string, worker: Harness, change: Change) {
+      let h = host(dir, "codex", worker);
+      Object.assign(h.state, { ledger: "first.jsonl", session: "first" });
+      h.created.resolve();
+      const { id } = await h.client.tasks.start({ ...input, agent: worker });
+      await h.accepted;
+      for (const step of change.split(" and ")) {
+        const { state } = h;
+        if (step === "moved") {
+          state.at = "C";
+          for (const hears of [h.delegations, h.finishes]) hears.observe({ type: "pane-moved", from: "B", to: "C" });
+        } else {
+          h.nativeTasks.stop();
+          mock.restore();
+          h = host(dir, "codex", worker);
+          // Pi's extension names its branch itself
+          Object.assign(h.state, { at: state.at, ledger: state.ledger, selection: worker === "pi" ? "" : "next-run" });
+        }
+      }
+      return { ...h, id };
+    }
+
+    for (const worker of workers) for (const change of Object.keys(changes) as Change[]) {
+      it(`is taken from the ${worker} that got the task: ${change}`, () => withTempDir("task-report-", async dir => {
+        const { client, state, id } = await after(dir, worker, change);
+        const task = await client.tasks.report(id, { by: state.at, ...report });
+        expect(task).toMatchObject({ to: state.at, report: { summary: "done" } });
+        expect(await client.tasks.wait(id, { waitMs: 1000 })).toMatchObject({ report: { summary: "done" } });
+        // the same report again, as after a lost answer
+        expect(await client.tasks.report(id, { by: state.at, ...report })).toMatchObject({ report: { summary: "done" } });
+      }));
+    }
+
+    // what the worker did before the restart was not seen, so its finish is alerted as anybody's (worker-finish.ts)
+    for (const [change, alert] of [["moved", "held"], ["restarted", undefined], ["restarted and moved", undefined]] as const) {
+      it(`leaves the worker's finish ${alert ? "to the agent that gave the task" : "to anybody"}: ${change}`, () => withTempDir("task-report-", async dir => {
+        const { client, state, id, finishes } = await after(dir, "claude", change);
+        await client.tasks.report(id, { by: state.at, ...report });
+        expect(finishes.alertOf(state.at)).toBe(alert);
+      }));
+    }
+
+    it("is taken from a worker that still names its pane by the ID it had before the move", () => withTempDir("task-report-", async dir => {
+      const { client, state, id } = await after(dir, "claude", "restarted and moved");
+      expect(state.at).toBe("C");
+      expect(await client.tasks.report(id, { by: "B", ...report })).toMatchObject({ to: "C", report: { summary: "done" } });
+    }));
+
+    it.each(workers)("is refused from anyone else in or beside the pane of a %s", worker => withTempDir("task-report-", async dir => {
+      const { client, state, id } = await after(dir, worker, "moved and restarted");
+      const other = worker === "claude" ? "pi" : "claude";
+      const others = { "a new conversation": { session: "second", ledger: "second.jsonl" }, "another agent": { front: other },
+        "another terminal": { replaceWorker: true }, "a new runtime": { runtime: "r2" }, "no agent that is seen": { shown: false },
+        ...(worker === "pi" && { "another branch": { selection: "sibling" } }), ...(worker === "agy" && { "no conversation": { ledger: null } }) };
+      for (const [name, change] of Object.entries(others)) {
+        const before = { ...state };
+        Object.assign(state, change);
+        const seen = name !== "no agent that is seen";
+        const error = await client.tasks.report(id, { by: "C", ...report }).then(() => `taken from ${name}`, (e: Error) => e);
+        expect(error).toMatchObject({ code: seen ? "task_target_changed" : "task_access", message: TASK_REPORT_REFUSALS[seen ? "conversation" : "unseen"] });
+        Object.assign(state, before);
+      }
+      // the number the worker's pane had is another pane's now
+      state.given = true;
+      await expect(client.tasks.report(id, { by: "B", ...report })).rejects.toMatchObject({ code: "task_access", message: TASK_REPORT_REFUSALS.pane });
+      await expect(client.tasks.report(id, { by: "nowhere", ...report })).rejects.toMatchObject({ code: "task_access", message: TASK_REPORT_REFUSALS.pane });
+      expect(await client.tasks.read(id)).not.toHaveProperty("report");
+      expect(await client.tasks.report(id, { by: "C", ...report })).toMatchObject({ report: { summary: "done" } });
+    }));
+
+    it("is taken from an Agy that made its conversation with the task, by that first request", () => withTempDir("task-report-", async dir => {
+      const first = host(dir, "codex", "agy");
+      first.created.resolve();
+      const { id } = await first.client.tasks.start({ ...input, agent: "agy" });
+      await first.accepted;
+      first.nativeTasks.stop();
+      mock.restore();
+      const { client, state } = host(dir, "codex", "agy");
+      Object.assign(state, { selection: "next-run", at: "C" });
+      const proof = spyOn(agy, "agyFirstTask").mockResolvedValue(first.orders[0]!);
+      // no conversation yet, as after `/new` in the same process
+      await expect(client.tasks.report(id, { by: "C", ...report })).rejects.toMatchObject({ code: "task_target_changed" });
+      state.ledger = "made.jsonl";
+      proof.mockResolvedValue("another first request");
+      await expect(client.tasks.report(id, { by: "C", ...report })).rejects.toMatchObject({ code: "task_target_changed" });
+      proof.mockResolvedValue(first.orders[0]!);
+      expect(await client.tasks.report(id, { by: "C", ...report })).toMatchObject({ to: "C", report: { summary: "done" } });
+    }));
+
+    it("is taken from a Pi whose first message was the task, once Ovis restarted and its tab moved", () => withTempDir("task-report-", async dir => {
+      const first = host(dir, "codex", "pi");
+      first.state.unused = true;
+      first.created.resolve();
+      const { id } = await first.client.tasks.start({ ...input, agent: "pi" });
+      await first.accepted;
+      expect(first.orders).toHaveLength(1);
+      first.nativeTasks.stop();
+      mock.restore();
+      const { client, state } = host(dir, "codex", "pi");
+      state.at = "C";
+      for (const change of [{ session: "second" }, { selection: "sibling" }, { unused: true, session: "second" }]) {
+        Object.assign(state, change);
+        await expect(client.tasks.report(id, { by: "C", ...report })).rejects.toMatchObject({ code: "task_target_changed" });
+        Object.assign(state, { session: "first", selection: "", unused: false });
+      }
+      expect(await client.tasks.report(id, { by: "C", ...report })).toMatchObject({ to: "C", report: { summary: "done" } });
+      // the same report again, as after a lost answer
+      expect(await client.tasks.report(id, { by: "C", ...report })).toMatchObject({ report: { summary: "done" } });
+    }));
+
+    it("is taken again from an Agy whose ledger was not seen yet as it reported first", async () => {
+      const { client, state, orders, created, accepted } = host(undefined, "codex", "agy");
+      created.resolve();
+      const { id } = await client.tasks.start({ ...input, agent: "agy" });
+      await accepted;
+      expect(await client.tasks.report(id, { by: "B", ...report })).toMatchObject({ report: { summary: "done" } });
+      Object.assign(state, { selection: "written", ledger: "made.jsonl" });
+      spyOn(agy, "agyFirstTask").mockResolvedValue(orders[0]!);
+      expect(await client.tasks.report(id, { by: "B", ...report })).toMatchObject({ report: { summary: "done" } });
+    });
+
+    it("goes by the whole binding for a record an older Ovis wrote, and keeps what an older Ovis goes by", () => withTempDir("task-report-", async dir => {
+      const journal = join(dir, "native-tasks-v1.json");
+      for (const worker of ["codex", "claude"] as const) {
+        const { id, nativeTasks } = await after(dir, worker, "restarted");
+        nativeTasks.stop();
+        mock.restore();
+        const rows = JSON.parse(readFileSync(journal, "utf8")) as Record<string, unknown>[];
+        const row = rows.find(({ task }) => (task as NativeTask).id === id)!;
+        expect(row["targetHash"]).toMatch(/^[a-f0-9]{64}$/);
+        const old = Object.fromEntries(["task", "key", "request", "targetHash"].map(key => [key, row[key]]));
+        writeFileSync(journal, JSON.stringify([old]));
+        const { client, state } = host(dir, "codex", worker);
+        state.selection = "next-run";
+        // nothing in that record outlasts the restart: the worker is told what to do with its result
+        await expect(client.tasks.report(id, { by: "B", ...report })).rejects.toMatchObject({ code: "task_target_changed", message: TASK_REPORT_REFUSALS.conversation });
+        state.selection = "";
+        expect(await client.tasks.report(id, { by: "B", ...report })).toMatchObject({ report: { summary: "done" } });
+        mock.restore();
+        rmSync(journal);
+      }
+    }));
+
+    it("tells where the worker is after a move that nothing told of, and never by its old number", () => withTempDir("task-report-", async dir => {
+      const { client, state, id } = await after(dir, "claude", "restarted");
+      const { updatedAt } = await client.tasks.read(id);
+      expect(await client.tasks.read(id)).toMatchObject({ to: "B", updatedAt, reason: "host_restarted" });
+      Object.assign(state, { at: "C", given: true });
+      expect(await client.tasks.wait(id, { waitMs: 1000 })).toMatchObject({ to: "C", state: "unknown", reason: "host_restarted" });
+      expect((await client.tasks.list()).map(task => task.to)).toEqual(["C"]);
+      // a roster that cannot be read, or another runtime's, tells nothing
+      Object.assign(state, { at: "D", roster: false });
+      expect(await client.tasks.read(id)).toMatchObject({ to: "C" });
+      Object.assign(state, { roster: true, runtime: "r2" });
+      expect(await client.tasks.read(id)).toMatchObject({ to: "C" });
+    }));
+
+    it("tells where the worker is once it repeats its report from another pane, and keeps the report", () => withTempDir("task-report-", async dir => {
+      const { client, state, id, nativeTasks } = await after(dir, "claude", "restarted");
+      const told = await client.tasks.report(id, { by: "B", ...report });
+      expect(told.to).toBe("B");
+      Object.assign(state, { at: "C", given: true });
+      await expect(client.tasks.report(id, { by: "C", ...report, summary: "another" })).rejects.toMatchObject({ code: "task_reported" });
+      expect(await client.tasks.read(id)).toMatchObject({ to: "B" });
+      expect(await client.tasks.report(id, { by: "C", ...report })).toMatchObject({ to: "C", state: told.state, report: told.report });
+      expect(await client.tasks.read(id)).toMatchObject({ to: "C", report: told.report });
+      nativeTasks.stop();
+      mock.restore();
+      expect(await host(dir, "codex", "claude").client.tasks.read(id)).toMatchObject({ to: "C", report: told.report });
+    }));
+
+    it("says so when the task takes no report", async () => {
+      const { client, created, accepted } = host();
+      created.resolve();
+      const task = await client.tasks.start(input);
+      await accepted;
+      await client.tasks.cancel(task.id, { by: "A" });
+      await expect(client.tasks.report(task.id, { by: "B", ...report })).rejects.toMatchObject({ code: "task_target_changed", message: TASK_REPORT_REFUSALS.closed });
+    });
+  });
+
+  it("refuses a missing selection, a mismatched pane or PC, and an unapproved caller", async () => {
     const { client, state, orders } = host(undefined, "codex", "agy");
     await expect(invokeSurface(client, "tasks.assign", { ...assignment, target: null })).rejects.toMatchObject({ kind: "usage" });
     await expect(client.tasks.assign({ ...assignment, to: "C" })).rejects.toMatchObject({ code: "pending_target_changed" });
     await expect(client.tasks.assign({ ...assignment, target: { ...assignment.target, machineId: "far" } })).rejects.toMatchObject({ code: "pending_target_changed" });
-    const far = createNativeClient({ transport: client.transport }, "far");
-    await expect(far.tasks.assign(assignment)).rejects.toMatchObject({ code: "task_remote_unsupported" });
     state.readOnly = true;
     await expect(client.tasks.assign(assignment)).rejects.toMatchObject({ code: "task_access" });
     state.readOnly = false;
-    state.bridge = true;
+    state.drive = false;
     await expect(client.tasks.assign(assignment)).rejects.toMatchObject({ code: "task_access" });
     expect(orders).toEqual([]);
   });
@@ -528,6 +1172,33 @@ describe("native task lifecycle", () => {
       expect(await client.tasks.start(request)).toMatchObject({ id: task.id, to: "B" });
       expect(orders).toHaveLength(1);
     });
+  }
+
+  for (const runtime of ["Herdr 1", "herdr-core"] as const) for (const worker of harnesses) for (const reports of [true, false]) {
+    it(`leaves the finish of a ${worker} on ${runtime} ${reports ? "to the agent that gave the task, once its report is in" : "without a report to anybody"}`, () => withTempDir("task-finish-", async dir => {
+      if (runtime === "herdr-core") spyOn(served, "capabilities").mockReturnValue(HERDR_CORE);
+      const { client, created, accepted, delegations, finishes } = host(dir, "claude", worker);
+      created.resolve();
+      const task = await client.tasks.start({ ...input, agent: worker });
+      await accepted;
+      const receipt = (state: "outcome_unknown" | "started" | "finished") => delegations.receipt({ type: "task-receipt", pane_id: "B",
+        request_id: "delegation", state, ...(worker === "codex" && { turn_id: "turn" }) }, "scope");
+      const is = (agent_status: "working" | "done") => { for (const hears of [delegations, finishes]) hears.observe({ type: "pane-status", pane_id: "B", agent_status }); };
+      receipt(worker === "codex" ? "started" : "outcome_unknown");
+      is("working");
+      if (reports) await client.tasks.report(task.id, { by: "B", outcome: "completed", summary: "ok" });
+      if (worker === "codex") receipt("finished");
+      is("done");
+      expect((await client.tasks.read(task.id)).state).toBe(worker === "codex" ? "done" : "unknown");
+      expect([finishes.alertOf("B"), finishes.alertOf("A")]).toEqual(reports ? ["held", "long"] : [undefined, undefined]);
+      is("working");
+      is("done");
+      expect(finishes.alertOf("B")).toBeUndefined();
+      // the journal remembers the task after a restart, and not who has heard of it
+      const again = host(dir, "claude", worker);
+      expect((await again.client.tasks.read(task.id)).id).toBe(task.id);
+      expect(again.finishes.alertOf("B")).toBeUndefined();
+    }));
   }
 
   it("opens one visible tab, delegates once, guards worker reports and retains the result on restart", () =>
@@ -608,6 +1279,30 @@ describe("native task lifecycle", () => {
       book.stop();
     }));
 
+  it("keeps incompatible records private and their launch keys reserved across native writes", () =>
+    withTempDir("task-mixed-", async dir => {
+      const journal = join(dir, "native-tasks-v1.json");
+      const digest = (key: string) => createHash("sha256").update(JSON.stringify(["token", key])).digest("hex");
+      const old = [
+        { key: digest("remote"), request: "reserved", task: { id: "other", backend: "external", updatedAt: 0 } },
+        { key: digest("shared"), request: "reserved", task: { id: "shared", surface: "external", updatedAt: 0 } },
+      ];
+      writeFileSync(journal, JSON.stringify(old));
+      const book = new NativeTasks(dir);
+      const run = mock(async () => {});
+      expect(book.list()).toEqual([]);
+      const task = book.start("token", input, run);
+      book.stop();
+      const restored = new NativeTasks(dir);
+      expect(restored.list().map(row => row.id)).toEqual([task.id]);
+      for (const key of ["remote", "shared"]) {
+        expect(() => restored.start("token", { ...input, key }, run)).toThrow("Use a new key");
+      }
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(readFileSync(journal, "utf8"))).toEqual(expect.arrayContaining(old));
+      restored.stop();
+    }));
+
   it("recovers an interrupted launch as unknown and never resends a lost reply", () => withTempDir("task-restart-", async dir => {
     const { client, created, nativeTasks, orders } = host(dir);
     const task = await client.tasks.start(input);
@@ -660,7 +1355,6 @@ describe("native task lifecycle", () => {
 
   it("returns an opened worker to the PC proxy but gives the launch endpoint no way to send", async () => {
     const { client, state, created, orders } = host();
-    state.bridge = true;
     created.resolve();
     const worker = await client.sessions.spawn({ workspaceId: "w", agent: "codex", label: "Review" });
     expect(worker).toMatchObject({ paneId: "B", target: { paneId: "B", binding: expect.any(String) } });
@@ -670,17 +1364,15 @@ describe("native task lifecycle", () => {
     expect(state.creates).toBe(1);
   });
 
-  it("blocks non-local, read-only and unknown operations before launching", async () => {
+  it("blocks a device that may not drive, read-only and unknown operations before launching", async () => {
     const { client, state } = host();
     await expect(invokeSurface(client, "tasks.start", { ...input, extra: true })).rejects.toMatchObject({ kind: "usage" });
     await expect(invokeSurface(client, "tasks.read", { id: "x" }, { readOnly: true })).rejects.toMatchObject({ code: "read_only" });
     state.readOnly = true;
     await expect(client.tasks.start(input)).rejects.toMatchObject({ code: "task_access" });
     state.readOnly = false;
-    state.bridge = true;
+    state.drive = false;
     await expect(client.tasks.list()).rejects.toMatchObject({ code: "task_access" });
-    const far = createNativeClient({ transport: client.transport }, "far");
-    await expect(far.tasks.start(input)).rejects.toMatchObject({ code: "task_remote_unsupported" });
     expect(state.creates).toBe(0);
   });
 });

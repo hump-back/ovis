@@ -36,9 +36,9 @@ const patch = `(() => {
     const ids = ["local", "build", ...(params.has("loading") ? ["loading"] : []), ...(params.has("error") ? ["error"] : [])];
     return ids.map((id) => {
       const machine = structuredClone(base);
-      machine.id = id; machine.kind = id === "local" ? "local" : "ssh"; machine.name = NAMES[id];
+      machine.id = id; machine.kind = id === "local" ? "local" : "address"; machine.name = NAMES[id];
       if (id === "loading") { machine.state = "connecting"; machine.snapshot = null; return machine; }
-      if (id === "error") { machine.state = "error"; machine.error = "ssh: connect to host rack.invalid port 22: Connection refused"; machine.snapshot = null; return machine; }
+      if (id === "error") { machine.state = "error"; machine.error = "Unable to connect to https://rack.invalid"; machine.snapshot = null; return machine; }
       const snap = machine.snapshot;
       if (id === "build") {
         // the build PC's own names, so one word reaches both PCs and the rows still tell them apart

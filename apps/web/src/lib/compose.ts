@@ -14,8 +14,8 @@ import { skillSyntax } from "../../../../packages/protocol/skill-syntax.ts";
 import { knownStatus, STATUS_WORD } from "./status.ts";
 import { t, type Vars } from "./i18n.ts";
 import type { ActiveTrigger } from "./mentions.ts";
-import { bracketTextForPaste, withoutPasteMarkers } from "./terminalInput/clipboard.ts";
-import { AGENT_INPUT_DRAFT_MESSAGE, CLAUDE_FOLDED_DRAFT_MESSAGE, GROK_QUEUED_MESSAGE, GROK_SEND_UNCONFIRMED_MESSAGE, grokQueuedAhead, NO_AGENT_MESSAGE, submitNotTyped } from "../../../../packages/protocol/submit-outcome.ts";
+import { bracketTextForPaste, withoutPasteMarkers } from "../../../../packages/terminal/terminalInput/clipboard.ts";
+import { AGENT_INPUT_DRAFT_MESSAGE, AGENT_NOT_STARTED_MESSAGE, CLAUDE_FOLDED_DRAFT_MESSAGE, GROK_QUEUED_MESSAGE, GROK_SEND_UNCONFIRMED_MESSAGE, grokQueuedAhead, NO_AGENT_MESSAGE, submitNotTyped } from "../../../../packages/protocol/submit-outcome.ts";
 export { submitNotTyped } from "../../../../packages/protocol/submit-outcome.ts";
 
 /** This cap keeps one composer message inside a single WS frame. */
@@ -143,6 +143,9 @@ export function grokQueueNote(code: string, message: string, tt: (text: string, 
   return null;
 }
 
+/** An agent that is still starting, as a waiting message names it: one not seen yet has no name. */
+export const startingName = (agent: string | null | undefined, tt: (text: string, vars?: Vars) => string = t): string => agent == null ? tt("the agent") : agentDisplayLabel(agent);
+
 export function submitNote(code: string, message: string, agent?: string | null): string {
   const opencode = openCodeRefusalNote(code, message);
   if (opencode !== null) return opencode;
@@ -160,17 +163,19 @@ export function submitNote(code: string, message: string, agent?: string | null)
   if (code === "rewind_dialog_open") return t("Not sent: Claude Code's rewind dialog is open in the terminal. Finish or close it there (Esc), then send this message.");
   if (code === "pending_input_unsupported") return t("Update this PC to send messages in the next turn. Your draft stayed here.");
   if (code === "pending_hold_unsupported") return t("Update this PC to hold messages. Your draft stayed here.");
-  // #511: a message with comments on a reply goes only to an agent
-  if (code === "agent_only_unsupported") return t("Update this PC to send comments on a reply. Your message and comments stayed here.");
+  // #511, #7389: a message for an agent alone. One with comments on a reply is told of them where they are known (useComposerSends.ts)
+  if (code === "agent_only_unsupported") return t("Update this PC to send this message. It stayed here.");
   if (code === "agent_not_ready" && message === NO_AGENT_MESSAGE) return t("Not sent: no agent is running in this pane. Your message stayed here.");
+  if (code === "agent_not_ready" && message === AGENT_NOT_STARTED_MESSAGE) return t("Not sent: {agent} has not finished starting. Check it in the terminal, then send this message.", { agent: startingName(agent) });
   if (code === "submit_timeout") return t("Not sent: it waited too long behind an earlier message, and nothing was typed. Send it again.");
   if (code === "not_transmitted") return t("Not sent: the connection dropped before this message left. Send it again.");
+  if (code === "draft_changed") return t("Not sent. Send it again.");
   if (code === "capabilities_unknown") return t("Not sent: this PC has not said yet what it supports. Send it again.");
   if (code === "first_message_unattended") return t("Not sent: the page that started this agent left before it was ready. Send it now or discard it.");
   if (code === "first_message_launch_ended") return t("Not sent: the agent started for this message has ended. Review the message before sending it.");
   if (code === "session_target_unsupported") return t("This PC can't send to the selected conversation. Your draft stayed here. Use the terminal.");
   if (code === "pending_target_changed") return t("Not sent: the pane's terminal or agent session changed. Review the message before sending it again.");
-  if (code === "typed_while_waiting") return t("Not sent: something was typed in the terminal while omp was starting. Check its input line there, then send this message.");
+  if (code === "typed_while_waiting") return t("Not sent: something was typed in the terminal while {agent} was starting. Check its input line there, then send this message.", { agent: startingName(agent) });
   if (code === "disconnected" || code === "timeout" || (code === "submit_changed" && (agent === "codex" || message === GROK_SEND_UNCONFIRMED_MESSAGE))) {
     return t("Not confirmed: the pane did not confirm this message. Check the terminal before sending it again.");
   }
@@ -339,9 +344,6 @@ export function removeMention(text: string, mention: PlacedMention, others: read
   return { text: text.slice(0, start) + text.slice(stop), edit: { start, removed: stop - start, inserted: 0 } };
 }
 
-/** Ready states affect the held-message hint only; sending always requires a user action. */
-export const QUEUE_READY_STATUS: Readonly<Partial<Record<string, true>>> = { done: true, idle: true };
-
 /**
  * The agent's own menu hides an `agent-hidden` row (Claude's agents,
  * heapdump, setup-bedrock), and this one mirrors it: never listed, and typed by hand it is sent
@@ -381,7 +383,7 @@ export function atSkillReplacement(command: SlashCommand): string {
 
 export function composerStatusWord(status?: AgentStatus): string {
   const known = knownStatus(status);
-  return known === "unknown" ? STATUS_WORD.idle : STATUS_WORD[known];
+  return known === "unknown" ? "Status unknown" : STATUS_WORD[known];
 }
 
 /**

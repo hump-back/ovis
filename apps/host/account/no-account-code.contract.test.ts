@@ -290,8 +290,7 @@ test("the link of a waiting device makes it a member, announced once; the code e
   expect(await ended(other.session)).toBe("auth_revoked");
   expect(f.devices.activePairing()).toBeNull();
   const next = await phone();
-  expect(f.devices.redeemCode(code, "code", next.spki)).toEqual({ ok: false, reason: "invalid_code" });
-  expect(await pair(f, code, next)).toEqual({ error: "unsupported_version" });
+  expect(await pair(f, code, next)).toEqual({ error: "auth_failed" });
 });
 
 test(`the code takes ${PAIRING_USES} pairings and no more; it ends as the last device that waited under it goes`, async () => {
@@ -396,7 +395,9 @@ test("a removal whose device list cannot be written still takes the device that 
   const writable = deviceListUnwritable();
   expect((await remove(f, first.id)).status).toBe(500);
   writable();
-  expect(await signsIn(f, waits.id, key)).toBe("auth_failed");
+  expect(await ended(waits.session)).toBe("auth_revoked");
+  // the PC fails closed until a removal is written: its answers are no word against any key meanwhile
+  expect(await signsIn(f, waits.id, key)).toBe("internal_error");
   expect((await f.status()).blocked).toEqual([key.spki]);
 });
 

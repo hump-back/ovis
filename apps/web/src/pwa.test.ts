@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { stampServiceWorker } from "../../../scripts/service-worker-build.ts";
+import { stampServiceWorker, withNewScreens } from "../../../scripts/service-worker-build.ts";
 
 const publicDir = join(import.meta.dir, "..", "public");
 
@@ -56,6 +56,7 @@ function serviceWorker(stored: Record<string, Record<string, string | Kept>>, so
       await disk.ready;
       entries.set(keyOf(request), { body: await response.text(), type: response.headers.get("content-type") });
     },
+    delete: async (request: string | WorkerRequest) => entries.delete(keyOf(request)),
   });
   const caches = {
     keys: async () => [...store.keys()],
@@ -84,7 +85,7 @@ function serviceWorker(stored: Record<string, Record<string, string | Kept>>, so
     return response;
   };
   const listeners = new Map<string, (event: unknown) => void>();
-  const self = { location: { origin }, clients: { claim: async () => undefined }, skipWaiting: () => undefined, addEventListener: (type: string, listener: (event: unknown) => void) => listeners.set(type, listener) };
+  const self = { location: { origin }, registration: { scope: `${origin}/` }, clients: { claim: async () => undefined }, skipWaiting: () => undefined, addEventListener: (type: string, listener: (event: unknown) => void) => listeners.set(type, listener) };
   new Function("self", "caches", "fetch", source)(self, caches, fetch);
   const fire = (type: string, event: Record<string, unknown> = {}): { answer: Promise<Response> | undefined; kept: () => Promise<void> } => {
     let answer: Promise<Response> | undefined;
@@ -201,6 +202,12 @@ describe("a service worker under a new cache name", () => {
     expect(await worker.navigate()).toBe("old shell");
   });
 
+  it("leaves the new Ovis on the same address alone, so its page never becomes this app's shell", () => {
+    const worker = serviceWorker(old());
+    expect(["/next", "/next/pane/p", "/v1/events"].map((path) => worker.fire(path).answer)).toEqual([undefined, undefined, undefined]);
+    expect(worker.fire("/nextcloud").answer).toBeDefined();
+  });
+
   it("has no shell to give a device that never loaded the app online", async () => {
     const worker = serviceWorker({});
     await worker.update();
@@ -233,6 +240,50 @@ describe("a file the server no longer has", () => {
       stampServiceWorker(sw, "0123456789ab"));
     await worker.update();
     expect(await worker.get("/assets/katex-old.js")).toBe("network /assets/katex-old.js");
+  });
+});
+
+describe("the page of the new screens in the hosted shell", () => {
+  const sw = readFileSync(join(publicDir, "sw.js"), "utf8");
+  const current = /const CACHE_NAME = "([^"]+)"/.exec(sw)![1]!, next = `/s/${"a".repeat(32)}/next/`;
+  const stamped = (build: string): string => stampServiceWorker(sw, build, undefined, true);
+
+  it("is kept beside today's, and each opens without a network", async () => {
+    const worker = serviceWorker({}, stamped("aaaaaaaaaaaa"));
+    await worker.update();
+    const today = 'today\'s<meta name="ovis-next" content="1" />';
+    worker.network.shell = today;
+    await worker.navigate(`/s/${"a".repeat(32)}/`);
+    // until the new one was here once, today's stands in for it
+    worker.network.online = false;
+    expect(await worker.navigate(next)).toBe(today);
+    worker.network.online = true;
+    worker.network.shell = "the new one";
+    expect(await worker.navigate(next)).toBe("the new one");
+    worker.network.online = false;
+    expect(await worker.navigate(next)).toBe("the new one");
+    expect(await worker.navigate(`/s/${"a".repeat(32)}/`)).toBe(today);
+  });
+
+  it("keeps the build before until both pages have come anew", async () => {
+    const before = `${current}-aaaaaaaaaaaa`;
+    const worker = serviceWorker({ [before]: { "/": "old", "/next/": "old new one" } }, stamped("bbbbbbbbbbbb"));
+    await worker.update();
+    worker.network.shell = '<meta name="ovis-next" content="1" />';
+    await worker.navigate(`/s/${"a".repeat(32)}/`);
+    expect(worker.names()).toContain(before);
+    worker.network.online = false;
+    expect(await worker.navigate(next)).toBe("old new one");
+    worker.network.online = true;
+    await worker.navigate(next);
+    expect(worker.names()).not.toContain(before);
+  });
+
+  it("goes with the build before once a build has none", async () => {
+    const before = `${current}-aaaaaaaaaaaa`, worker = serviceWorker({ [before]: { "/": "old", "/next/": "old new one" } }, stamped("bbbbbbbbbbbb"));
+    await worker.update();
+    await worker.navigate(`/s/${"a".repeat(32)}/`);
+    expect(worker.names()).not.toContain(before);
   });
 });
 
@@ -387,24 +438,32 @@ describe("a PC's worker in the hosted shell", () => {
     postMessage(data) { this.told.push(data); }, focus: async () => undefined,
   });
 
-  /** apps/web/public/sw.js registered at `/s/<ID>/`, with `windows` open on the origin (every PC's). */
-  function scoped(windows: Window[]) {
-    const listeners = new Map<string, (event: unknown) => void>();
+  const today = readFileSync(join(publicDir, "sw.js"), "utf8");
+  /** The worker `source` registered at `scope`, with `windows` open on the origin (every PC's). */
+  function scoped(windows: Window[], scope = `/s/${ID}/`, source = today) {
+    const listeners: [type: string, listener: (event: unknown) => void][] = [];
     const opened: string[] = [];
-    const shown: { silent: boolean }[] = [];
+    const shown: { silent: boolean; body: string }[] = [];
     const self = {
-      registration: { scope: `https://app.test/s/${ID}/`, showNotification: async (_title: string, options: { silent: boolean }) => { shown.push(options); } },
+      registration: { scope: `https://app.test${scope}`, getNotifications: async () => [], showNotification: async (_title: string, options: { silent: boolean; body: string }) => { shown.push(options); } },
       clients: { matchAll: async () => windows, openWindow: async (url: string) => { opened.push(url); return null; } },
-      addEventListener: (type: string, listener: (event: unknown) => void) => listeners.set(type, listener),
+      addEventListener: (type: string, listener: (event: unknown) => void) => listeners.push([type, listener]),
+      location: { origin: "https://app.test" },
     };
-    new Function("self", readFileSync(join(publicDir, "sw.js"), "utf8"))(self);
+    new Function("self", "caches", "location", source)(self, { open: async () => ({}) }, { origin: "https://app.test" });
     const fire = async (type: string, event: Record<string, unknown>): Promise<void> => {
-      let done: Promise<unknown> = Promise.resolve();
-      listeners.get(type)!({ ...event, waitUntil: (work: Promise<unknown>) => { done = work; } });
-      await done;
+      const done: unknown[] = [];
+      for (const [name, listener] of listeners) if (name === type) listener({ ...event, waitUntil: (work: unknown) => { done.push(work); } });
+      await Promise.all(done);
     };
-    const click = (paneId: string | null) => fire("notificationclick", { notification: { data: { pane_id: paneId, machine_id: "local" }, close: () => undefined } });
-    return { click, push: () => fire("push", { data: { json: () => ({ title: "t" }) } }), opened, shown };
+    /** Whether the worker answers for the page at `path`, or leaves it to the PC. */
+    const answers = async (path: string): Promise<boolean> => {
+      let answered = false;
+      await fire("fetch", { request: { method: "GET", mode: "navigate", url: `https://app.test${path}` }, respondWith: (page: Promise<unknown>) => { answered = true; page.catch(() => {}); } });
+      return answered;
+    };
+    const tap = (data: object) => fire("notificationclick", { notification: { data, close: () => undefined } });
+    return { tap, answers, click: (paneId: string | null) => tap({ pane_id: paneId, machine_id: "local" }), push: (alert: object = { title: "t" }) => fire("push", { data: { json: () => alert } }), opened, shown };
   }
 
   it("opens a tap in the PC's own scope, not the shell's front page", async () => {
@@ -436,5 +495,31 @@ describe("a PC's worker in the hosted shell", () => {
     const watchingOwn = scoped([windowAt(`/s/${ID}/`, "visible")]);
     await watchingOwn.push();
     expect([watchingOther.shown[0]!.silent, watchingOwn.shown[0]!.silent]).toEqual([false, true]);
+  });
+
+  it("shows and opens an alert of either screens once, by the part it is for, in the worker that a build makes of both", async () => {
+    const next = windowAt("/next/");
+    const worker = scoped([next], "/", withNewScreens(today));
+    const theirs = { kind: "call", language: "en", tag: "w1:p1", mark: "m", pane: "w1:p1", title: "Fix", text: "Run?", buttons: [] };
+    await worker.push();
+    await worker.push(theirs);
+    expect(worker.shown.map(({ body }) => body)).toEqual(["", "Run?"]);
+    await worker.click("w1:p2");
+    await worker.tap(theirs);
+    expect({ opened: worker.opened, told: next.told }).toEqual({ opened: ["/?machine=local&pane=w1%3Ap2&view=chat"], told: [{ open: "/next/pane/w1%3Ap1" }, { open: "/next/pane/w1%3Ap1" }] });
+  });
+
+  it("answers in that worker for the pages of either screens, and never for a file, an API or the return from a sign-in", async () => {
+    const worker = scoped([], "/", withNewScreens(today));
+    const pages = ["/next/", "/next/pane/p"], others = ["/api/fs/file?path=a.pdf", "/v1/files?path=a.pdf", "/pc/b/v1/files?path=a.pdf", "/callback?code=1"];
+    expect(await Promise.all([...pages, ...others].map(worker.answers))).toEqual([true, true, false, false, false, false]);
+  });
+
+  it("does not take a window of the new Ovis for one of its own", async () => {
+    const next = windowAt("/next/", "visible");
+    const worker = scoped([next], "/");
+    await worker.push();
+    await worker.click("w1:p1");
+    expect({ silent: worker.shown[0]!.silent, told: next.told, opened: worker.opened }).toEqual({ silent: false, told: [], opened: ["/?machine=local&pane=w1%3Ap1&view=chat"] });
   });
 });

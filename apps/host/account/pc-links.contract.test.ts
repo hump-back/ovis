@@ -7,20 +7,7 @@ import { ask, pairingPc, setUpFor, signedInWith } from "./pairing.test-helpers.t
 const closes: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const close of closes.splice(0)) await close(); });
 
-test("a profile without a usable target cannot put its endpoint in a cached map label", async () => {
-  const { fixture } = await createListedPc(close => closes.push(close));
-  const manager = fixture.app.context.services.core.machines;
-  if (!manager) throw new Error("Fixture has no machine manager");
-  const names = ["Build (ops@private.example)", "Desk private.example:2202", "Work private.example"];
-  manager.syncHerdrProfiles(names.map((label, i) => ({ id: `profile-${i}`, label, target: null, enabled: true })));
-  const response = await fetch(`http://127.0.0.1:${fixture.app.port}/api/pc-links`);
-  expect(response.status).toBe(200);
-  const body = await response.json();
-  expect(body.links.map((l: { name: string }) => l.name)).toEqual(names.map(() => "SSH PC"));
-  expect(JSON.stringify(body)).not.toContain("private.example");
-});
-
-test("an address PC named after its host gets a neutral name in the map", async () => {
+test("an address PC named after its host gets a neutral name in the answer", async () => {
   const { fixture } = await createListedPc(close => closes.push(close));
   const manager = fixture.app.context.services.core.machines;
   const local = manager?.list().find(row => row.id === "local");
@@ -34,7 +21,7 @@ test("an address PC named after its host gets a neutral name in the map", async 
   } finally { rows.mockRestore(); }
 });
 
-test("a watching device reads the map but not other devices' live connections", async () => {
+test("a watching device reads the answer but not other devices' live connections", async () => {
   const { fixture, serverId, member, device } = await createListedPc(close => closes.push(close));
   const watcher = await relayDevice(fixture, "watch");
   const link = await relayConnection(fixture, { serverId });
@@ -55,11 +42,10 @@ test("paired and listed devices read only this PC's display facts, never connect
   const manager = core.machines;
   const local = manager?.list().find(row => row.id === "local");
   if (!manager || !local) throw new Error("Fixture has no local PC");
-  const hostname = "secret-host.example", destination = `devswha@${hostname}`, identity = "/private/test-identity";
+  const hostname = "secret-host.example", away = `https://${hostname}:2222`;
   const address = { ...local, id: "address-id", kind: "address" as const, name: "Work", address: "https://private.example", token: "address-secret-token" };
-  const rows = spyOn(manager, "list").mockReturnValue([local, address, { ...local, id: "ssh-id", name: destination, kind: "ssh",
-    state: "reconnecting", failing_ms: 19_000, error: `ssh: connect to host ${hostname} port 2222: Connection refused`,
-    target: { destination, port: 2222, identity_file: identity } }]);
+  const rows = spyOn(manager, "list").mockReturnValue([local, address, { ...local, id: "away-id", name: `ops@${hostname}`, kind: "address",
+    state: "reconnecting", failing_ms: 19_000, error: `${away} answered nothing`, address: away }]);
   const paired = await relayDevice(fixture);
   const connection = { route: "relay" as const, relay: "wss://private-relay.example", since: new Date().toISOString(), rtt_ms: 10 };
   const live = spyOn(relay, "connections").mockReturnValue(new Map([[device.id, connection], [paired.id, connection], [member.id, connection]]));
@@ -74,7 +60,7 @@ test("paired and listed devices read only this PC's display facts, never connect
       expect(new Date(String(result.body.checked_at)).toISOString()).toBe(String(result.body.checked_at));
       expect(result.body).toMatchObject({ v: 1, links: [
         { id: "address-id", name: "Work", kind: "address" },
-        { id: "ssh-id", name: "SSH PC", kind: "ssh", state: "reconnecting", failing_ms: 19_000, error_kind: "refused" },
+        { id: "away-id", name: "Address PC", kind: "address", state: "reconnecting", failing_ms: 19_000 },
       ] });
       expect(result.body.devices).toHaveLength(2);
       // a device's day too, the one its row here says (#5732 r3), where the row has one
@@ -85,8 +71,8 @@ test("paired and listed devices read only this PC's display facts, never connect
       expect(result.body.browsers).toEqual(expect.arrayContaining([{ id: paired.id, label: "Relay test", connected: true, last_seen_at: expect.any(String),
         route: "relay", ...(credentials === paired ? { current: true } : {}) }]));
       expect(JSON.stringify(result.body.browsers)).not.toContain(device.id);
-      for (const secret of [destination, hostname, '"port":2222', "port 2222", identity, address.address, address.token,
-        connection.relay, "snapshot", "Connection refused", paired.publicKey, device.publicKey, member.publicKey]) expect(json).not.toContain(secret);
+      for (const secret of [hostname, address.address, address.token,
+        connection.relay, "snapshot", "answered nothing", paired.publicKey, device.publicKey, member.publicKey]) expect(json).not.toContain(secret);
     }
   } finally { rows.mockRestore(); live.mockRestore(); }
 });

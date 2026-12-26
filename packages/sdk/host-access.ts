@@ -1,6 +1,6 @@
 import { TAILNET_NODE_ROUTES, type TailnetNodesAnswer } from "../protocol/tailnet-nodes.ts";
-import { machinePath, type OwnJoinRequest, type HerdrCoreFacts, type HerdrIdentity, type HerdrRuntimeFacts, type PendingKey } from "../protocol/machines.ts";
-import type { DevicesRevokedAll, HealthAuth, LanExposure, DirectExposure, SecuritySummary, DeviceKind, PairedDevice, PairingCode, PushKey, PortalAuth, PortalInvite, PushSubscriptionStatus, PortalStatus, RelayStatus, RemoteAccess } from "../protocol/protocol.ts";
+import { machinePath, type HerdrCoreFacts, type HerdrIdentity, type HerdrRuntimeFacts } from "../protocol/machines.ts";
+import type { DevicesRevokedAll, HealthAuth, LanExposure, DirectExposure, SecuritySummary, DeviceKind, PairedDevice, PairingCode, PushKey, PushSubscriptionStatus, RelayStatus, RemoteAccess } from "../protocol/protocol.ts";
 import type { AlertPrefs } from "../protocol/notify-policy.ts";
 import { ApiError, type HostHttp } from "./host-http.ts";
 
@@ -18,17 +18,6 @@ export interface RelayOffer {
   readonly expires_at: string;
   /** asked for with `x-ovis-no-account-only`: the account named for the PC as it made this code. Absent from an older server */
   readonly account?: string | null;
-}
-
-/** POST /api/relay/code: a code to type on the device being paired, good until `expires_at`; it replaces any showing. */
-export interface RelayCode {
-  readonly code: string;
-  readonly expires_at: string;
-  readonly server_id: string;
-  /** the app the code is typed in: `OVIS_RELAY_APP_URL`, app.ovis.sh unless set; absent from an older PC, which offers codes on app.ovis.sh only */
-  readonly app?: string;
-  /** the relay the code waits on, for a PC that asks another for its code (apps/host/services/machines/tailnet-pcs.ts); absent from an older PC, which holds codes on Ovis's relay */
-  readonly relay?: string;
 }
 
 export interface HealthInfo {
@@ -72,24 +61,6 @@ export function createAccessRequests(http: HostHttp) {
   /** Opens the Tailscale app on this PC (this PC's own window only); false where it has none or it did not open. */
   async function openTailscaleApp(): Promise<boolean> {
     return (await apiFetch("/api/access/tailscale/open", { method: "POST", headers: { "x-herdr-machine": "1" } })).ok;
-  }
-
-  function fetchPortal(): Promise<PortalStatus> {
-    return getJson<PortalStatus>("/api/portal");
-  }
-
-  async function requestPortal(action: "start" | "stop", relay?: string, auth?: PortalAuth): Promise<void> {
-    const url = `/api/portal/${action}`;
-    const response = await apiFetch(url, { method: "POST", headers: { "content-type": "application/json", "x-herdr-update": "1" }, body: JSON.stringify(relay === undefined ? {} : { relay, auth }) });
-    if (!response.ok) throw await errorFrom(url, response);
-  }
-
-  /** A private link for `name`, good for `days`: a bearer secret the server keeps nowhere, so this is the one time it is read. */
-  async function issuePortalInvite(name: string, days: number): Promise<PortalInvite> {
-    const url = "/api/portal/invite";
-    const response = await apiFetch(url, { method: "POST", headers: { "content-type": "application/json", "x-herdr-update": "1" }, body: JSON.stringify({ name, days }) });
-    if (!response.ok) throw await errorFrom(url, response);
-    return (await response.json()) as PortalInvite;
   }
 
   /** Settings → Phone & devices: the Ovis relay, through which paired phones reach this PC from anywhere. */
@@ -146,38 +117,6 @@ export function createAccessRequests(http: HostHttp) {
     return getJson<RelayOffer>("/api/relay/offer", { method: "POST", headers: { "x-herdr-update": "1", ...(noAccountOnly ? { "x-ovis-no-account-only": "1" } : {}) } });
   }
 
-  function requestRelayCode(): Promise<RelayCode> {
-    return getJson<RelayCode>("/api/relay/code", { method: "POST", headers: { "x-herdr-update": "1" } });
-  }
-
-  /** POST /api/relay/code/cancel: takes the code showing off the relay. `keepalive`: the request outlives a page that is going. */
-  function cancelRelayCode(keepalive = false): Promise<{ readonly ok: true }> {
-    return getJson<{ readonly ok: true }>("/api/relay/code/cancel", { method: "POST", headers: { "x-herdr-update": "1" }, ...(keepalive ? { keepalive } : {}) });
-  }
-
-  /**
-   * POST /api/relay/link: a pairing link without a code; the phone that opens it compares six digits with this PC.
-   * `localOnly`: this PC's screen waits to be added to an account, so what comes is approved on this PC only.
-   */
-  function requestRelayLink(options: { localOnly?: boolean } = {}): Promise<{ readonly url: string; readonly window_id?: string }> {
-    return getJson<{ readonly url: string; readonly window_id?: string }>("/api/relay/link", { method: "POST", headers: { "x-herdr-update": "1", ...(options.localOnly ? { "x-ovis-local-only": "1" } : {}) } });
-  }
-
-  /** POST /api/relay/link/close: end the current pairing window, or only the named generation when supplied. */
-  function closeRelayLink(windowId?: string): Promise<{ readonly ok: true }> {
-    return getJson<{ readonly ok: true }>("/api/relay/link/close", { method: "POST", headers: {
-      "x-herdr-update": "1",
-      "x-ovis-pairing-window": windowId ?? "current",
-      // Older hosts close the current window unconditionally if the legacy ID is absent.
-      ...(windowId === undefined ? {} : { "x-ovis-window": windowId }),
-    } });
-  }
-
-  /** GET /api/relay/joins: local pairing requests. Only entries carrying digits are shown on this PC. */
-  async function fetchOwnJoins(): Promise<OwnJoinRequest[]> {
-    return (await getJson<{ readonly joins: OwnJoinRequest[] }>("/api/relay/joins")).joins;
-  }
-
   /** GET /api/account/status, for why this PC lets nobody of its account in: what a PC that cannot read its own account state says (403 `strict`). Null for none. */
   async function fetchListReason(): Promise<string | null> {
     const response = await apiFetch("/api/account/status", { cache: "no-store" });
@@ -185,35 +124,6 @@ export function createAccessRequests(http: HostHttp) {
     const body = await response.json().catch(() => null) as { error?: { code?: unknown; reason?: unknown } } | null;
     const said = body?.error?.code === "strict" ? body.error.reason : null;
     return typeof said === "string" && said !== "" ? said : null;
-  }
-
-  /** POST /api/relay/join: Approve or Decline of a first join on this PC's own window, its digits compared there. */
-  async function decideOwnJoin(id: string, decision: "approve" | "decline"): Promise<void> {
-    const url = "/api/relay/join";
-    const response = await apiFetch(url, { method: "POST", headers: { "content-type": "application/json", "x-herdr-update": "1" }, body: JSON.stringify({ id, decision }) });
-    if (!response.ok) throw await errorFrom(url, response);
-  }
-
-  /** POST /api/relay/pairing: a tap on the PC, or the number picked on a trusted device. */
-  async function decideRelayPairing(id: string, decision: "approve" | "decline", digits?: string): Promise<void> {
-    const url = "/api/relay/pairing";
-    const response = await apiFetch(url, { method: "POST", headers: { "content-type": "application/json", "x-herdr-update": "1" }, body: JSON.stringify({ id, decision, digits }) });
-    if (!response.ok) throw await errorFrom(url, response);
-  }
-
-  /** POST /api/account/confirm-page: opens this PC's confirm page on its own desktop (own window only; 409 when it cannot). */
-  async function openConfirmPage(): Promise<void> {
-    const url = "/api/account/confirm-page";
-    const response = await apiFetch(url, { method: "POST", headers: { "x-herdr-machine": "1" } });
-    if (!response.ok) throw await errorFrom(url, response);
-  }
-
-  /** Declines one device waiting for this PC's screen (S2-34, T72); the PC answers the list that is left. Approving stays on the screen. */
-  async function declinePendingKey(id: string): Promise<readonly PendingKey[]> {
-    const url = "/api/devices/pending/decline";
-    const response = await apiFetch(url, { method: "POST", headers: { "content-type": "application/json", "x-herdr-machine": "1" }, body: JSON.stringify({ id }) });
-    if (!response.ok) throw await errorFrom(url, response);
-    return ((await response.json()) as { pending: PendingKey[] }).pending;
   }
 
   async function fetchHealth(): Promise<HealthInfo> {
@@ -249,7 +159,7 @@ export function createAccessRequests(http: HostHttp) {
   }
 
   /**
-   * POST /api/devices/pair/cancel { code }: takes that six-digit code back, and the typed relay code bound to it, when it
+   * POST /api/devices/pair/cancel { code }: cancels the six-digit code carried by a pairing link or QR when it
    * is the one pending; `cancelled` is false when it was not (used up, expired, or replaced by a newer code).
    * `keepalive`: the request outlives a page that is going (a reload, a closed tab).
    */
@@ -300,13 +210,6 @@ export function createAccessRequests(http: HostHttp) {
     if (!response.ok) throw await errorFrom("/api/auth", response);
   }
 
-  /** Portal's own sign-out, answered by its gateway and never by this server: a same-origin POST that clears Portal's session cookie for this address. */
-  async function signOutOfPortal(): Promise<void> {
-    const url = "/_portal/auth/logout";
-    const response = await apiFetch(url, { method: "POST" });
-    if (!response.ok) throw await errorFrom(url, response);
-  }
-
   /** Chunked btoa: the naive one-liner blows the stack on multi-MB screenshots. */
 
   /** GET /api/push: the server's VAPID key, the `applicationServerKey` this device subscribes with. */
@@ -314,8 +217,9 @@ export function createAccessRequests(http: HostHttp) {
     return (await getJson<PushKey>("/api/push")).public_key;
   }
 
-  async function registerPushSubscription(subscription: PushRegistration, alerts?: AlertPrefs): Promise<void> {
-    await sendJson("/api/push/subscribe", "POST", alerts === undefined ? { subscription } : { subscription, alerts });
+  /** `stays`: the new Ovis on the same PC goes on telling this device, where it did. */
+  async function registerPushSubscription(subscription: PushRegistration, alerts?: AlertPrefs, stays = false): Promise<void> {
+    await sendJson("/api/push/subscribe", "POST", { subscription, ...(alerts === undefined ? {} : { alerts }), ...(stays ? { stays } : {}) });
   }
 
   async function unregisterPushSubscription(endpoint: string): Promise<void> {
@@ -343,12 +247,11 @@ export function createAccessRequests(http: HostHttp) {
   }
 
   return {
-    fetchRemoteAccess, serveOnTailscale, openTailscaleApp, fetchPortal, requestPortal, issuePortalInvite,
-    fetchRelay, fetchRelayUsage, requestRelay, requestRelayDirect, requestRelayOffer, requestRelayCode, cancelRelayCode,
-    requestRelayLink, closeRelayLink, fetchOwnJoins, fetchListReason, decideOwnJoin, decideRelayPairing,
-    openConfirmPage, declinePendingKey, fetchHealth, authenticate, pairDevice, fetchDevices, startPairing,
+    fetchRemoteAccess, serveOnTailscale, openTailscaleApp,
+    fetchRelay, fetchRelayUsage, requestRelay, requestRelayDirect, requestRelayOffer, fetchListReason,
+    fetchHealth, authenticate, pairDevice, fetchDevices, startPairing,
     endPairing, renameDevice, markJoinSeen, fetchTailnetNodes, blockTailnetNodes, answerTailnetNode, revokeDevice,
-    revokeAllDevices, signOut, signOutOfPortal, fetchPushKey, registerPushSubscription,
+    revokeAllDevices, signOut, fetchPushKey, registerPushSubscription,
     unregisterPushSubscription, sendTestPush, fetchPushSubscriptionStatus,
   };
 }

@@ -1,0 +1,182 @@
+/**
+ * The other PCs of this one, for the new Ovis (next/): what they are called, and the way to `/v1` of each. How a PC is
+ * reached is known here and nowhere else in what the new Ovis uses. Who may ask for what is decided before, by the same
+ * rules as for this PC itself (nextPath in ../access/auth.ts): the other PC only sees this one, which drives it.
+ */
+import { LOCAL_MACHINE, pcServerId } from "../../../../packages/protocol/machines.ts";
+import type { Host, Until } from "../../../../next/server/index.ts";
+import type { Wired } from "../../../../next/server/terminals.ts";
+import { type OtherPc, ViewerWord } from "../../../../next/protocol/v1.ts";
+import { jsonResponse } from "../../platform/http.ts";
+import { authenticatedWebSocket } from "../../platform/remote-websocket.ts";
+import { socketHandler } from "../../platform/socket-handler.ts";
+import { FILE_POLICY } from "../files/file-view.ts";
+import { INPUT_HARD_BYTES, MESSAGE_BYTES } from "./address-pc.ts";
+import type { MachineManager } from "./machines.ts";
+
+const fail = (status: number, code: string, message: string): Response => jsonResponse({ error: { code, message } }, status);
+
+/** What a request says to the other PC, and what is told of its answer: nothing else crosses, no cookie, no key and no word of who asks. */
+const ASKED = ["content-type", "range", "if-match", "if-none-match"];
+const ANSWERED = ["content-type", "content-range", "content-disposition", "accept-ranges", "etag", "allow", "retry-after"];
+
+/** An answer that is still not there; the browser's own connection would end after 60 seconds without a word. */
+const ANSWER_MS = 55_000;
+
+/** The other PCs as today's list names and orders them. */
+const nextPcs = (machines: Pick<MachineManager, "list">): OtherPc[] =>
+  machines.list().filter(({ id }) => id !== LOCAL_MACHINE).map((machine) => {
+    const { id, name, kind, enabled, updating, ovis_update, update_error } = machine;
+    return { id, name, server: pcServerId(machine), way: kind, update: updating ? "runs" : ovis_update?.updatable ? update_error ? "failed" : "offered" : undefined, cut: enabled ? undefined : true };
+  });
+
+/** What the new Ovis is told of them, and how it asks one itself. */
+export const nextHost = (machines: MachineManager | null): Pick<Host, "server" | "others" | "ask" | "onBack"> => ({
+  server: () => machines?.list().find(({ id }) => id === LOCAL_MACHINE)?.server_id,
+  others: () => machines ? nextPcs(machines) : [],
+  ask: async (pc, path, signal, waits) => machines ? passOn(machines, pc, path, new Request(`http://pc${path}`, { signal }), !waits) : fail(404, "not_found", "There is no such PC here"),
+  onBack(listener) {
+    const on = new Set<string>();
+    machines?.subscribe((event) => {
+      if (event.type !== "machines") return;
+      for (const { id, state } of event.machines) {
+        if (state !== "connected") on.delete(id);
+        else if (!on.has(id)) { on.add(id); listener(id); }
+      }
+    }, { internal: true });
+  },
+});
+
+/** Passes a request on to `path` (`/v1/…`, with its query) of a PC, `until` the right to it ends. `watches`: who asks may only watch, and does not hurry a PC that is off. */
+export async function passOn(machines: Pick<MachineManager, "endpoint" | "kindOf" | "stateOf" | "retryNow">, id: string, path: string, request: Request, watches: boolean, until?: Until): Promise<Response> {
+  if (machines.kindOf(id) === undefined) return fail(404, "not_found", "There is no such PC here");
+  const there = machines.endpoint(id);
+  if (!there) {
+    if (!watches) machines.retryNow(id);
+    return machines.stateOf(id) === "error" ? refused() : fail(503, "machine_offline", "This PC is disconnected");
+  }
+  const headers = pick(request.headers, ASKED);
+  headers.set("authorization", `Bearer ${there.token}`);
+  // a stream of events and a file go on as long as somebody reads them
+  const lasts = request.method === "GET" && /^\/v1\/(?:events|files|panes\/[^/]+\/writing)(?:\?|$)/.test(path);
+  const access = new AbortController(), over = until?.(() => access.abort()) ?? (() => {});
+  try {
+    const answer = await fetch(there.url + path, {
+      method: request.method, headers, body: request.method === "GET" ? null : request.body, redirect: "error",
+      signal: AbortSignal.any([request.signal, access.signal, ...lasts ? [] : [AbortSignal.timeout(ANSWER_MS)]]),
+    });
+    const passed = pick(answer.headers, ANSWERED), type = passed.get("content-type") ?? "";
+    // an Ovis from before /v1 answers a path it does not know with its page; and a 401 is about this PC's key, not about who asks here
+    const instead = answer.ok && type.startsWith("text/html") ? fail(409, "pc_update_required", "Update Ovis on that PC to see it here.")
+      : answer.status === 401 ? refused() : null;
+    if (instead || !answer.body) {
+      over();
+      await answer.body?.cancel();
+      if (instead) return instead;
+    }
+    // it opens as a page of this origin, whatever the other PC says it is
+    passed.set("cache-control", "no-store");
+    passed.set("x-content-type-options", "nosniff");
+    passed.set("cross-origin-resource-policy", "same-origin");
+    if (type !== "application/pdf") passed.set("content-security-policy", FILE_POLICY);
+    if (type.startsWith("text/event-stream")) passed.set("x-accel-buffering", "no");
+    return new Response(answer.body && ending(answer.body, over), { status: answer.status, headers: passed });
+  } catch (error) {
+    over();
+    return error instanceof DOMException && error.name === "TimeoutError" ? fail(504, "machine_timeout", "The PC did not answer in time")
+      : fail(502, "machine_unavailable", "The connection to the PC was interrupted");
+  }
+}
+
+/** The same body, and `over` once it came to its end, broke or is not wanted any more. */
+function ending(body: ReadableStream<Uint8Array>, over: () => void): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  return new ReadableStream({
+    async pull(stream) {
+      try {
+        const { done, value } = await reader.read();
+        if (!done) return stream.enqueue(value);
+        over();
+        stream.close();
+      } catch (error) { over(); stream.error(error); }
+    },
+    cancel(why) { over(); return reader.cancel(why); },
+  }, { highWaterMark: 0 });
+}
+
+/** That PC took back what it once gave this one, which is no reason to sign in here. */
+const refused = (): Response => fail(502, "machine_refused", "That PC does not let this one in any more");
+
+const pick = (headers: Headers, names: readonly string[]): Headers => new Headers(names.flatMap((name) => {
+  const value = headers.get(name);
+  return value === null ? [] : [[name, value] as [string, string]];
+}));
+
+/** What a connection is closed with that its viewer is done with, and one that was lost: the viewer opens it again. */
+const DONE = 1000, LOST = 4000, AGAIN = 1012;
+/** So long the other PC has for its first word. */
+const OPENS_MS = 15_000;
+
+/**
+ * The WebSocket of a terminal on another PC, or of the page beside one, or null while that PC is off. Who `watches` types
+ * nothing there, takes it from nobody and does not size it. One that does not come to its first word, or on which far too
+ * much waits for that PC, is lost with all that waits: the viewer opens it again, and a terminal says then what was typed.
+ */
+export function passOnSocket(machines: Pick<MachineManager, "endpoint">, id: string, path: string, watches: boolean, opensMs = OPENS_MS): Wired | null {
+  const there = machines.endpoint(id);
+  if (!there) return null;
+  const url = new URL(there.url.replace(/^http/, "ws") + path);
+  if (watches) {
+    for (const right of ["fit", "take"]) url.searchParams.delete(right);
+    url.searchParams.set("watches", "1");
+    // there all who come from here may type: under the name of one who does, it would go on in their place
+    url.searchParams.set("viewer", `watches ${url.searchParams.get("viewer")}`);
+  }
+  let far: WebSocket & { terminate(): void } | undefined, opening: ReturnType<typeof setTimeout> | undefined, lost = (): void => undefined;
+  /** What came before the other end was open, and how much that is. */
+  let early: (string | Uint8Array<ArrayBuffer>)[] = [], waits = 0;
+  return {
+    bind(wire) {
+      lost = () => {
+        clearTimeout(opening);
+        early = [];
+        wire.close(AGAIN);
+        // `close` would keep what waits until that PC has taken all of it
+        far?.terminate();
+      };
+      opening = setTimeout(lost, opensMs);
+      far = authenticatedWebSocket(url.href, there.token) as WebSocket & { terminate(): void };
+      far.binaryType = "arraybuffer";
+      far.onopen = socketHandler(() => { for (const message of early.splice(0)) far!.send(message); }, lost);
+      far.onmessage = socketHandler(({ data }: MessageEvent<string | ArrayBuffer>) => {
+        clearTimeout(opening);
+        wire.send(typeof data === "string" ? data : new Uint8Array(data));
+      }, lost);
+      far.onclose = socketHandler(({ code }: CloseEvent) => {
+        clearTimeout(opening);
+        wire.close(code === DONE ? DONE : AGAIN);
+      }, lost);
+    },
+    message(message) {
+      if (watches && !looks(message)) return;
+      const opens = far?.readyState === WebSocket.CONNECTING;
+      if (!far || (!opens && far.readyState !== WebSocket.OPEN)) return;
+      if ((opens ? waits : far.bufferedAmount) > INPUT_HARD_BYTES) return lost();
+      // the connection it came on may write its next message over this one; `slice` of a Buffer is no copy
+      const own = typeof message === "string" ? message : new Uint8Array(message);
+      if (!opens) return far.send(own);
+      early.push(own);
+      waits += own.length + MESSAGE_BYTES;
+    },
+    close(code) {
+      clearTimeout(opening);
+      far?.close(code === undefined ? LOST : DONE);
+    },
+  };
+}
+
+/** Whether a message only says how much was shown, or asks whether the line still carries. */
+function looks(message: string | Uint8Array): boolean {
+  if (typeof message !== "string") return false;
+  try { return ["seen", "there"].includes(ViewerWord.parse(JSON.parse(message)).type); } catch { return false; }
+}

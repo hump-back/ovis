@@ -1,17 +1,17 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { act, createElement, type RefObject } from "react";
 import { EMPTY_DRAFT } from "./draft.ts";
-import { proposeGrid } from "./ghostty/cellMetrics.ts";
-import type { GhosttyFit, GhosttyTerminal } from "./ghostty/terminal.ts";
+import { proposeGrid } from "../../../../packages/terminal/ghostty/cellMetrics.ts";
+import type { GhosttyFit, GhosttyTerminal } from "../../../../packages/terminal/ghostty/terminal.ts";
 import { FrameGate } from "./inputRow.ts";
-import { keyboardUp } from "./keyboard.ts";
-import { keyboardControl } from "./keyboardControl.ts";
-import { NO_STICKY_MODIFIERS } from "./keys.ts";
+import { keyboardUp } from "../../../../packages/terminal/keyboard.ts";
+import { keyboardControl } from "../../../../packages/terminal/keyboardControl.ts";
+import { NO_STICKY_MODIFIERS } from "../../../../packages/terminal/keys.ts";
 import { MachineSessionRegistry } from "./machineSession.ts";
 import { openPage, type Page } from "./page.fixture.ts";
 import { RESIZE_SETTLE_MS } from "./paneTerminalShared.ts";
-import { hyperlinkFilter } from "./terminalFileLinks.ts";
-import { viewRows } from "./terminalScreen.ts";
+import { hyperlinkFilter } from "../../../../packages/terminal/terminalSelection/fileLinks.ts";
+import { viewRows } from "../../../../packages/terminal/terminalScreen.ts";
 import { attachBox, attachScreenMetrics, FakeSocket, PANE, type LayoutBox } from "./useTerminalMount.fixture.ts";
 import { useTerminalMount, type TerminalMountDeps } from "./useTerminalMount.ts";
 
@@ -22,7 +22,6 @@ interface NativeImeWindow extends Window {
 }
 
 describe("late Android native IME signals re-run the terminal resize path (#3328, #3329)", () => {
-  const saved = new Map<string, PropertyDescriptor | undefined>();
   let page: Page;
   let sessions: MachineSessionRegistry;
   let fetchSpy: { mockRestore(): void } | null = null;
@@ -129,7 +128,7 @@ describe("late Android native IME signals re-run the terminal resize path (#3328
       },
     });
 
-    for (const [key, value] of Object.entries({
+    page.setGlobals({
       WebSocket: FakeSocket,
       OffscreenCanvas: MockOffscreenCanvas,
       MutationObserver: page.window.MutationObserver,
@@ -152,10 +151,7 @@ describe("late Android native IME signals re-run the terminal resize path (#3328
       InputEvent: page.window.InputEvent,
       CompositionEvent: page.window.CompositionEvent,
       ResizeObserver: TrackedResizeObserver,
-    })) {
-      saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-      Object.defineProperty(globalThis, key, { configurable: true, value });
-    }
+    });
 
     const realFetch = globalThis.fetch;
     fetchSpy = spyOn(globalThis, "fetch").mockImplementation(((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
@@ -193,11 +189,6 @@ describe("late Android native IME signals re-run the terminal resize path (#3328
     await page.close();
     fetchSpy?.mockRestore();
     fetchSpy = null;
-    for (const [key, descriptor] of saved) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else Reflect.deleteProperty(globalThis, key);
-    }
-    saved.clear();
   });
 
   async function mountDirectTerminal() {

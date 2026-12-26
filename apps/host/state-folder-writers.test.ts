@@ -1,6 +1,6 @@
 /**
  * The state folder's check (apps/host/platform/state-folder.ts) in the writers that do not start through serve():
- * createServer as the SSH bridge (remote-entry.ts) and a machine's bridge (machine-entry.ts) call it, the sibling
+ * createServer as a machine's bridge (machine-entry.ts) calls it, registerBridge, the sibling
  * folder it merges from, and the folders a machine's bridge is given under this server's own. Each refuses before it
  * writes anything in a folder that is a link, another account's, or one another Ovis serving herdr-core holds.
  */
@@ -113,24 +113,6 @@ it.skipIf(posixOnly)("a machine's bridge makes nothing in its folder while anoth
   expect(readdirSync(own)).toEqual([]);
 }, 60_000);
 
-it.skipIf(posixOnly)("an SSH bridge writes nothing through a bridges folder that is a link, and says why", async () => {
-  const root = folder();
-  const home = join(root, "home");
-  const target = join(root, "target");
-  // the bridges folder a bridge writes its lock, log and results in: ~/.ovis/bridges
-  mkdirSync(join(home, ".ovis"), { recursive: true, mode: 0o700 });
-  mkdirSync(target, { mode: 0o700 });
-  symlinkSync(target, join(home, ".ovis", "bridges"));
-  const bridge = Bun.spawn([process.execPath, join(import.meta.dir, "remote-entry.ts")], {
-    env: { PATH: "/usr/bin:/bin", HOME: home, XDG_CONFIG_HOME: join(home, ".config"), HERDR_REMOTE_SESSION: "t1", OVIS_HERDR_BIN: join(root, "no-herdr") },
-    stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 60_000,
-  });
-  cleanup.push(async () => { bridge.kill(); await bridge.exited; });
-  const [code, stderr] = await Promise.all([bridge.exited, new Response(bridge.stderr).text()]);
-  expect({ failed: code !== 0, written: readdirSync(target) }).toEqual({ failed: true, written: [] });
-  expect(stderr).toContain("is a link");
-}, 90_000);
-
 it.skipIf(process.platform !== "linux" || process.getuid?.() === 0)("createServer repairs an owner's state folder it may not read, as the server's start does, and serves from it", async () => {
   const state = join(folder(), "state");
   mkdirSync(state, { mode: 0o700 });
@@ -176,8 +158,7 @@ process.exit(0);`;
 }, 90_000);
 
 /**
- * registerBridge as a process of its own with the test's home (os.homedir, read once), called as `call` says: the SSH
- * bridge's call (remote-entry.ts: no state folder of its own named), or the local server's (index.ts: its state folder).
+ * registerBridge as a process of its own with the test's home (os.homedir, read once), called with the options `call` says.
  * `between` runs in that process after the registry is checked and before anything is written (registerBridge sampled).
  * Prints what it saw, then closes the registration, as the bridge does when it stops.
  */
@@ -185,7 +166,7 @@ async function registered(home: string, call: string, between = ""): Promise<{ o
   const script = `const { registerBridge } = await import(${JSON.stringify(join(import.meta.dir, "services", "machines", "bridge.ts"))});
 const owner = await import(${JSON.stringify(join(import.meta.dir, "platform", "owner-guard.ts"))});
 let between = null;
-const registration = registerBridge(1, "a".repeat(64), { ...${call}, sampled() { ${between} } });
+const registration = registerBridge(1, { ...${call}, sampled() { ${between} } });
 console.log(JSON.stringify({ registered: registration.registered, between }));
 registration.close();
 process.exit(0);`;
@@ -195,7 +176,20 @@ process.exit(0);`;
   return { out: JSON.parse(out.trim().split("\n").at(-1) ?? "null") as { registered: boolean; between: unknown }, err };
 }
 
-it.skipIf(posixOnly)("an SSH bridge writes, and cleans up, nothing in the legacy state folder another Ovis serving herdr-core holds, and registers", async () => {
+it.skipIf(posixOnly)("registers nothing through a bridges folder that is a link, and says why", async () => {
+  const root = folder();
+  const home = join(root, "home");
+  const target = join(root, "target");
+  // the bridges folder a registration is written in: ~/.ovis/bridges
+  mkdirSync(join(home, ".ovis"), { recursive: true, mode: 0o700 });
+  mkdirSync(target, { mode: 0o700 });
+  symlinkSync(target, join(home, ".ovis", "bridges"));
+  const { out, err } = await registered(home, "{}");
+  expect({ registered: out.registered, written: readdirSync(target) }).toEqual({ registered: false, written: [] });
+  expect(err).toContain("is a link");
+}, 90_000);
+
+it.skipIf(posixOnly)("a bridge writes, and cleans up, nothing in the legacy state folder another Ovis serving herdr-core holds, and registers", async () => {
   const home = join(folder(), "home");
   const legacy = join(home, ".config", "herdr-web-ui");
   mkdirSync(legacy, { recursive: true, mode: 0o700 });
@@ -270,7 +264,7 @@ const sampled = () => { owner.guardLibrary.posix = (calls) => ({ ...calls, flock
   let at = ""; try { at = readlinkSync("/proc/self/fd/" + fd); } catch {}
   return operation === 8 && at.includes("/herdr-web-ui/bridges/") && at.endsWith(".json.guard") ? -1 : calls.flock(fd, operation);
 } }); };
-const registration = registerBridge(1, "a".repeat(64), { sampled });
+const registration = registerBridge(1, { sampled });
 delete owner.guardLibrary.posix;
 const published = entries();
 let keptOut; try { owner.holdFolderForLife(${JSON.stringify(legacy)})(); keptOut = false; } catch { keptOut = true; }
@@ -291,7 +285,7 @@ it.skipIf(posixOnly)("lets go of the legacy state folder when its registration f
   const script = `const { registerBridge } = await import(${JSON.stringify(join(import.meta.dir, "services", "machines", "bridge.ts"))});
 const owner = await import(${JSON.stringify(join(import.meta.dir, "platform", "owner-guard.ts"))});
 let threw = false;
-try { registerBridge(1, "a".repeat(64), { sampled() { throw new Error("sampling failed"); } }); } catch { threw = true; }
+try { registerBridge(1, { sampled() { throw new Error("sampling failed"); } }); } catch { threw = true; }
 let taken; try { owner.holdFolderForLife(${JSON.stringify(legacy)})(); taken = true; } catch { taken = false; }
 console.log(JSON.stringify({ threw, taken }));
 process.exit(0);`;

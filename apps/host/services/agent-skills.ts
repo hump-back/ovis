@@ -1,13 +1,13 @@
 /**
  * The agent skills this Ovis ships (skills/<name>/SKILL.md, embedded in every build so a copy always matches the
  * running ovis), installed where coding agents read a person's skills: ~/.agents/skills, which Codex, OpenCode, pi,
- * Gemini CLI, omo, omp, Copilot, Grok and Hermes read (apps/host/skills/*.ts), and Claude Code's own skills folder
+ * omo, omp, Grok and Hermes read (apps/host/skills/*.ts), and Claude Code's own skills folder
  * (CLAUDE_CONFIG_DIR, else ~/.claude), where Claude Code's folder exists. Antigravity uses ~/.gemini/config/skills.
  *
  * Each copy is stamped with the app's version (metadata.version), and .ovis-skill.json beside it names that version and
  * the copy's sha256. Only a copy with that record and its hash is Ovis's: any other (edited, linked, written there by
  * the person, or reached through a link out of the home) is never written or removed. Every Ovis on the PC (the
- * desktop app, the herdr plugin, `ovis skill`) shares one home, so what is per person lives there too: whether the
+ * herdr plugin, `ovis skill`) shares one home, so what is per person lives there too: whether the
  * person removed the skills, and the folders an install made (~/.config/ovis/agent-skills.json). A start installs or
  * updates the skills unless they were removed, and an Ovis older than a copy leaves that copy alone.
  */
@@ -18,6 +18,7 @@ import workspaceSkill from "../../../skills/ovis-workspace/SKILL.md" with { type
 import setupSkill from "../../../skills/ovis-setup/SKILL.md" with { type: "text" };
 import type { AgentSkillCopy, AgentSkillPlace, AgentSkillsResponse } from "../../../packages/protocol/agent-skills.ts";
 import { readJsonSync } from "../platform/fs-json.ts";
+import { laterOvisVersion } from "../platform/semver.ts";
 import { exchangeFiles } from "../platform/exchange-files.ts";
 
 export const AGENT_SKILL_NAMES = ["ovis-workspace", "ovis-setup"] as const;
@@ -74,11 +75,7 @@ const tagOf = (version: string): string => version.includes("-beta.") ? `beta/v$
 
 /** Whether `a` is a later Ovis than `b`, a release later than its betas; a version that is neither is later than nothing. */
 export function laterVersion(a: string, b: string): boolean {
-  const parse = (version: string) => /^(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$/.exec(version)?.slice(1).map((part) => part === undefined ? Infinity : Number(part));
-  const first = parse(a), second = parse(b);
-  if (first === undefined || second === undefined) return false;
-  for (let index = 0; index < 4; index++) if (first[index] !== second[index]) return first[index]! > second[index]!;
-  return false;
+  return laterOvisVersion(a, b);
 }
 
 /**

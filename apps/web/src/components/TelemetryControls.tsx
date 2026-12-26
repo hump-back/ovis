@@ -132,7 +132,7 @@ export function TelemetryNotice({ enabled, onOpen, inline = false }: { enabled: 
       setClosed(false);
     });
   };
-  const text = offFailed ? t("Couldn't turn the counts off. Open Settings to use the switch.") : t("Button use and other anonymous usage counts are sent to improve Ovis.");
+  const text = offFailed ? t("Couldn't turn the counts off. Open Settings to use the switch.") : t("Which settings you changed, which screens and features are used and other anonymous usage counts are sent to improve Ovis.");
   if (inline) return <p ref={setLine} className="setup-note setup-note-usage" role={offFailed ? "alert" : "status"}>
     <ChartColumn aria-hidden="true" />
     <button type="button" className="setup-link" aria-haspopup="dialog" onClick={onOpen}>{text}</button>
@@ -152,7 +152,7 @@ const noticeRecorded = { current: false };
 const noticeOff = { current: false, listeners: new Set<() => void>() };
 
 function coveredByModal(node: HTMLElement): boolean {
-  // a native showModal() dialog (Add PC) covers it too, though it carries no aria-modal (#3882)
+  // a native showModal() dialog covers it too, though it carries no aria-modal (#3882)
   return nativeModalOver(node) || [...document.querySelectorAll<HTMLElement>("[aria-modal='true']")].some((modal) => !modal.contains(node) && modal.getClientRects().length > 0);
 }
 
@@ -222,12 +222,13 @@ export function TelemetryControls() {
         ? <SettingsRow label={t("Send anonymous usage counts")} icon={ChartColumn} description={t("Turned off on this PC by OVIS_TELEMETRY=0, DO_NOT_TRACK or a CI environment.")}>
           <span className="settings-fact" role="status">{t("Off")}</span>
         </SettingsRow>
-        : <SettingsRow label={t("Send anonymous usage counts")} icon={ChartColumn} description={t("Once on install and once per update, with the last browser's app settings, and once a day you open the app, with the kinds of coding agents running in herdr (such as claude or codex), the kinds of screen the app was opened on, how they reached this PC (this PC itself, the local network, Tailscale, Funnel, a device paired through the Ovis relay (through the relay or directly), Portal or another proxy), how many prompt answers were sent and alerts delivered and tapped, how many panes of each kind of agent Ovis started and how many were started otherwise, the agents' versions (such as 2.1), and how answers to agents went (through the agent's own channel, as keys, or at the terminal), in ranges. After each day, how often the app's buttons were used that day (chat sends, the composer's buttons, the agent inbox, and switches between chat and terminal by kind of agent and how) and, for a few actions, whether a button, a menu, a shortcut or the command palette was used, each count only as a rough range, with the list of which of these controls were shown, on narrow and wide screens apart, never what was typed, which pane or what time of day. Custom fonts, shortcuts and replies are reported only as customization flags or counts, never their text. Account identifiers, terminal content and files are excluded. The receiver stores the country, not the IP address.")}>
+        : <SettingsRow label={t("Send anonymous usage counts")} icon={ChartColumn} description={t("Which settings you changed, which screens and features are used and other anonymous usage counts are sent to improve Ovis.")}>
           <Toggle label={t("Send anonymous usage counts")} checked={status.enabled} onChange={toggle} disabled={saving} />
         </SettingsRow>}
       {error && <p className="settings-item settings-hint" role="alert">{error}</p>}
       <details className="settings-item [&:not([open])>:not(summary)]:hidden">
         <summary className="flex items-center min-h-[var(--pointer-target)] pointer-coarse:min-h-[var(--touch-target)] text-text text-sm font-medium cursor-pointer">{t("What is sent")}</summary>
+        <p className="settings-hint">{t("Once on install and once per update, with the last browser's app settings, and once a day you open the app, with the kinds of coding agents running in herdr (such as claude or codex), the kinds of screen the app was opened on, how they reached this PC (this PC itself, the local network, Tailscale, Funnel, a device paired through the Ovis relay (through the relay or directly) or another proxy), how many prompt answers were sent and alerts delivered and tapped, how many panes of each kind of agent Ovis started and how many were started otherwise, the agents' versions (such as 2.1), and how answers to agents went (through the agent's own channel, as keys, or at the terminal), in ranges. After each day, how often the app's buttons were used that day (chat sends, the composer's buttons, the agent inbox, and switches between chat and terminal by kind of agent and how) and, for a few actions, whether a button, a menu, a shortcut or the command palette was used, each count only as a rough range, with the list of which of these controls were shown, on narrow and wide screens apart, never what was typed, which pane or what time of day. Custom fonts, shortcuts and replies are reported only as customization flags or counts, never their text. Account identifiers, terminal content and files are excluded. The receiver stores the country, not the IP address.")}</p>
         {status.next
           ? <pre className="update-output">{JSON.stringify(status.next, null, 2)}</pre>
           : <p className="settings-hint">{t("This version has already been counted. The next event is sent after an update.")}</p>}
@@ -236,6 +237,11 @@ export function TelemetryControls() {
         {status.counts && <>
           <p className="settings-hint">{t("After a day has ended:")}</p>
           <pre className="update-output">{JSON.stringify(status.counts, null, 2)}</pre>
+          <p className="settings-hint">{t("These counts also say how often Ovis's features are used, each by a fixed name and a range. Under host is what agents, programs and the message queue did on this PC, through the SDK, MCP, tasks between agents or the browser they drive, also on a day you did not open the app. The new Ovis screens are counted separately from the old ones: next_surfaces is the kinds of screen they were opened on, and next_narrow and next_wide are the same counts as narrow and wide. How often you switched between the new and the old screens is counted too. A message, a name, a path, an address or the time of day never goes along.")}</p>
+        </>}
+        {status.settings_use && <>
+          <p className="settings-hint">{t("And which settings were changed, on phones and on computers, and whether they stayed so: tried, given up, new or kept. The value goes along only where it is one of a few fixed words, such as a theme's name; never a text you typed, nor when a setting was changed.")}</p>
+          <pre className="update-output">{JSON.stringify(status.settings_use, null, 2)}</pre>
         </>}
         <p className="settings-hint">{t("The receiver adds the country this message comes from (two letters, such as KR). It does not store the address.")}</p>
         <ExternalLink kind="link" className="settings-link" href={FIELDS_HELP}>{t("What each field means")}</ExternalLink>

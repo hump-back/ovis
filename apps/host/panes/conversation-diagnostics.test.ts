@@ -1,6 +1,6 @@
 import { expect, it, spyOn } from "bun:test";
 import { ConversationDiagnostics } from "./conversation-diagnostics.ts";
-import { COPILOT_UNAVAILABLE_REASONS, ConversationReadPending, ConversationUnavailable } from "../agents/common/conversation-shared.ts";
+import { ConversationReadPending, ConversationUnavailable, UNAVAILABLE_DIAGNOSTICS } from "../agents/common/conversation-shared.ts";
 
 function fixture() {
   let now = 0;
@@ -12,12 +12,12 @@ function fixture() {
 it("logs only fixed failure stages and opaque request correlation, never exception or pane contents", () => {
   const { diagnostics, records, lines } = fixture();
   const secret = "/private/session-token\ntranscript";
-  const error = new ConversationUnavailable(secret, undefined, "copilot_process_lookup_failed");
+  const error = new ConversationUnavailable(secret, undefined, "agent_cwd_missing");
   Object.assign(error, { path: secret, sessionId: secret });
   diagnostics.unavailable(secret, error, "00000000-0000-4000-8000-000000000001");
   diagnostics.unavailable("other pane", new ConversationUnavailable(secret), secret);
   expect(records()[0]).toMatchObject({
-    event: "conversation.failed", operation: "conversation.copilot_process_lookup_failed",
+    event: "conversation.failed", operation: "conversation.agent_cwd_missing",
     code: "conversation_unavailable", request_id: "00000000-0000-4000-8000-000000000001",
   });
   expect(records()[1]).toMatchObject({ operation: "conversation.unknown" });
@@ -66,10 +66,10 @@ it("keeps episodes apart while the line budget is spent", () => {
 
 it("keeps an agent pane without a folder in its failure episode", () => {
   const { diagnostics, records, advance } = fixture();
-  diagnostics.unavailable("copilot", new ConversationUnavailable("no_session_path", undefined, "copilot_process_lookup_failed"));
-  diagnostics.unavailable("copilot", new ConversationUnavailable("no_recognized_transcript", undefined, "agent_cwd_missing"));
+  diagnostics.unavailable("claude", new ConversationUnavailable("no_session_path"));
+  diagnostics.unavailable("claude", new ConversationUnavailable("no_recognized_transcript", undefined, "agent_cwd_missing"));
   advance(30_000);
-  diagnostics.unavailable("copilot", new ConversationUnavailable("no_recognized_transcript", undefined, "agent_cwd_missing"));
+  diagnostics.unavailable("claude", new ConversationUnavailable("no_recognized_transcript", undefined, "agent_cwd_missing"));
   expect(records().map((record) => record.event)).toEqual(["conversation.failed", "conversation.failed"]);
   expect(records()[1]).toMatchObject({ operation: "conversation.agent_cwd_missing", episode_id: records()[0].episode_id, failures: 3 });
 });
@@ -78,8 +78,8 @@ it("does not count a pane without an agent conversation as a failure", () => {
   const { diagnostics, records } = fixture();
   for (let i = 0; i < 50; i++) diagnostics.unavailable(`shell-${i}`, new ConversationUnavailable("no_recognized_transcript"));
   expect(records()).toEqual([]);
-  diagnostics.unavailable("copilot", new ConversationUnavailable("no_session_path", undefined, "copilot_process_lookup_failed"));
-  diagnostics.unavailable("copilot", new ConversationUnavailable("no_recognized_transcript")); // its agent left: the episode ends
+  diagnostics.unavailable("claude", new ConversationUnavailable("no_session_path"));
+  diagnostics.unavailable("claude", new ConversationUnavailable("no_recognized_transcript")); // its agent left: the episode ends
   expect(records().map((record) => record.event)).toEqual(["conversation.failed", "conversation.recovered"]);
 });
 
@@ -104,9 +104,9 @@ it("keeps the logging interval monotonic across wall-clock corrections", () => {
   } finally { wall.mockRestore(); }
 });
 
-it("accepts every code-owned Copilot diagnostic without accepting a forged stage", () => {
+it("accepts every code-owned diagnostic without accepting a forged stage", () => {
   const { diagnostics, records, advance } = fixture();
-  for (const diagnostic of COPILOT_UNAVAILABLE_REASONS) {
+  for (const diagnostic of UNAVAILABLE_DIAGNOSTICS) {
     advance(30_000);
     diagnostics.unavailable(diagnostic, new ConversationUnavailable("no_session_path", undefined, diagnostic));
   }
@@ -114,7 +114,7 @@ it("accepts every code-owned Copilot diagnostic without accepting a forged stage
   Object.defineProperty(forged, "diagnostic", { value: "private-token" });
   diagnostics.unavailable("forged", forged);
   expect(records().map((record) => record.operation)).toEqual([
-    ...COPILOT_UNAVAILABLE_REASONS.map((reason) => `conversation.${reason}`), "conversation.unknown",
+    ...UNAVAILABLE_DIAGNOSTICS.map((reason) => `conversation.${reason}`), "conversation.unknown",
   ]);
 });
 

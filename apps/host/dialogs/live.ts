@@ -1,18 +1,16 @@
 import { paneRead } from "../herdr/client.ts";
-import { ANSI_RE, type OmoAsk, PI_MODEL_HINT_RE, PROMPT_LINE_RE, type ParsedPrompt, SOLID_RULE_RE, cleanLine, findLastIndex, isDivider, wrapped } from "./shared.ts";
+import { type OmoAsk, PI_MODEL_HINT_RE, PROMPT_LINE_RE, type ParsedPrompt, SOLID_RULE_RE, cleanLine, findLastIndex, isDivider, wrapped } from "./shared.ts";
 import { registry } from "./registry.ts";
 import { CODEX_ASK_HINT_RE, CODEX_ASYNC_ASK_HINT_RE, CODEX_CONTINUE_HINT_RE } from "./codex.ts";
 import { OMO_FOOTER_LINES, OMO_HINT_LINES, OMO_NOT_FOOTER_RE, OMO_OPTIONS_HINT_RE, OMO_PENDING_HINT_RE, OMO_REVIEW_HINT_RE, OMO_TYPING_HINT_RE, omoModelListWaits } from "./omo.ts";
-import { CLAUDE_ASK_HINT_RE, CLAUDE_ASK_KEYS_RE, CLAUDE_CONFIRM_HINT_RE, CLAUDE_EFFORT_HINT_RE, claudeModelListWaits, withoutClaudeSidePanel, withoutClaudeTasks } from "./claude.ts";
+import { CLAUDE_ASK_HINT_RE, claudeListWaits, withoutClaudeSidePanel, withoutClaudeTasks } from "./claude.ts";
+import { asks, claudeKeys, claudeKeysTwice, confirms, keepsToSession, leaves, plans, slides } from "./claude-keys.ts";
 import { OMP_CLIPPED_SINGLE_HINT_RE, OMP_MULTI_CLIPPED_HINT_RE, OMP_MULTI_HINT_RE, OMP_REVIEW_HINT_RE, OMP_SINGLE_CLIPPED_HINT_RE, OMP_SINGLE_HINT_RE, ompApprovalPanelShown } from "./omp.ts";
 import { HERMES_HINT_RE } from "./hermes.ts";
 import { AGY_APPROVAL_HINT_RE, AGY_ASK_HINT_RE, parseAgyTrust } from "./agy.ts";
-import { parseDevinTrust } from "./devin.ts";
-import { KIRO_APPROVAL_HINT_RE } from "./kiro.ts";
 import { PI_INPUT_HINT_RE, PI_MENU_HINT_RE, PI_THINKING_HINT_LINES } from "./pi.ts";
 import { openCodeV1QuestionActive } from "./opencode.ts";
 import { isPiQuestionnaireScreen } from "./pi-questionnaire.ts";
-import { cmdFooterStart } from "./cmd.ts";
 import { dshQuestionActive } from "./dsh.ts";
 
 /**
@@ -86,13 +84,17 @@ function omoFooterIsActive(lines: string[]): boolean {
 }
 
 export function promptTailIsActive(prompt: ParsedPrompt, screen: string): boolean {
-  const cleanLines = screen.replace(ANSI_RE, "").split(/\r?\n/).map(cleanLine);
+  const lines = Bun.stripANSI(screen).split(/\r?\n/);
+  const cleanLines = lines.map(cleanLine);
   const visible = cleanLines.filter((line) => line && !isDivider(line));
   // Claude Code 2.1.340 draws a hint below the review. Older panels end at the last answer row.
-  const shown = prompt.responder === "claude-submit" ? withoutClaudeTasks(visible, (lines, end) => CLAUDE_SUBMIT_TAIL_RE.test(lines[end - 1] ?? "") || CLAUDE_ASK_KEYS_RE.test(lines[end - 1] ?? ""))
+  const shown = prompt.responder === "claude-submit" ? withoutClaudeTasks(visible, (lines, end) => CLAUDE_SUBMIT_TAIL_RE.test(lines[end - 1] ?? "") || asks(claudeKeys(lines, end - 1)))
     : prompt.responder.startsWith("claude-") ? withoutClaudeTasks(visible)
     : prompt.responder === "omp-question" || prompt.responder === "omp-submit" ? withoutOmpStatusRow(visible, cleanLines) : visible;
   const last = shown.at(-1) ?? "";
+  // the keys Claude's dialog ends in, a line that is nothing else (claude-keys.ts)
+  const keys = prompt.responder.startsWith("claude-") ? claudeKeys(shown) : null;
+  if (keys && claudeKeysTwice(lines)) return false;
   // The menu is still at the bottom. A narrow pane wraps its hint, so the last line alone can
   // be the hint's tail (`cancel`): the lines before it count only when the match runs into
   // the last one, never for a hint that ended above later output (an answered, stale menu).
@@ -110,15 +112,14 @@ export function promptTailIsActive(prompt: ParsedPrompt, screen: string): boolea
   if (prompt.responder === "hermes-question" || prompt.responder === "hermes-input") return shown.slice(-4).some((line) => HERMES_HINT_RE.test(line));
   if (prompt.responder === "agy-question") return shown.slice(-6).some((_, at, tail) => AGY_ASK_HINT_RE.test(tail.slice(at, at + 3).join(" ")));
   if (prompt.responder === "agy-approval") return shown.slice(-6).some((_, at, tail) => AGY_APPROVAL_HINT_RE.test(tail.slice(at, at + 3).join(" ")));
-  // the folder trust's readers take it only with its hint ending the screen
+  // the folder trust's reader takes it only with its hint ending the screen
   if (prompt.responder === "agy-trust") return parseAgyTrust(screen) !== null;
-  if (prompt.responder === "devin-trust") return parseDevinTrust(screen) !== null;
   if (prompt.responder === "hermes-approval") return true;
   if (prompt.responder === "codex-menu") return ends(CODEX_CONTINUE_HINT_RE);
   if (prompt.responder === "codex-question") return ends(CODEX_ASK_HINT_RE);
   if (prompt.responder === "codex-async-question") return cleanLines.slice(-4).some((line) => CODEX_ASYNC_ASK_HINT_RE.test(line)) || ends(CODEX_ASYNC_ASK_HINT_RE);
-  if (prompt.responder === "claude-question") return ends(CLAUDE_ASK_HINT_RE) || ends(CLAUDE_ASK_KEYS_RE);
-  if (prompt.responder === "claude-submit") return CLAUDE_SUBMIT_TAIL_RE.test(last) || (CLAUDE_ASK_KEYS_RE.test(last) && CLAUDE_SUBMIT_TAIL_RE.test(shown.at(-2) ?? ""));
+  if (prompt.responder === "claude-question") return ends(CLAUDE_ASK_HINT_RE) || asks(keys);
+  if (prompt.responder === "claude-submit") return CLAUDE_SUBMIT_TAIL_RE.test(asks(keys) ? shown[keys.start - 1] ?? "" : last);
   if (prompt.responder === "codex-approval") {
     // 0.177.4 added the quit chord to startup folder trust, not to tool approvals or the update menu.
     if (prompt.title === "Trust this folder?" && prompt.menuLabels.length === 2 && prompt.menuLabels[0] === "Trust and continue"
@@ -128,23 +129,17 @@ export function promptTailIsActive(prompt: ParsedPrompt, screen: string): boolea
   }
   // the panel (with 18.13's composer under it), or the older Approve/Deny menu's rows
   if (prompt.responder === "omp-approval") return ompApprovalPanelShown(screen) || ends(/^(?:[›>❯•]\s*)?(?:Approve|Deny)$|esc.*cancel/i);
-  if (prompt.responder === "kiro-approval") return ends(KIRO_APPROVAL_HINT_RE);
-  // Claude Code 2.1.29x ends with "Esc to cancel", optionally followed by its stop-agents
-  // chord. Anchor that suffix so arbitrary trailing text cannot keep an old approval live.
-  // Its fetch dialog (2.1.330) has no hint: its last row, which names the key, ends it.
-  if (prompt.responder === "claude-approval") return ends(/esc to cancel.*(?:tab|ctrl\+e)|ctrl\+e to explain|^esc to cancel(?:\s*·\s*ctrl\+x ctrl\+k twice to stop background agents)?$|^(?:❯\s*)?\d+\.\s+No, and tell Claude what to do differently \(esc\)$/i);
-  if (prompt.responder === "claude-confirm") return ends(CLAUDE_CONFIRM_HINT_RE);
+  // Text under an old approval, or one quoted in an answer, is no line of keys. 2.1.330's fetch has no such line: its last row, which names the key, ends it.
+  if (prompt.responder === "claude-approval") return leaves(keys) || ends(/^(?:❯\s*)?\d+\.\s+No, and tell Claude what to do differently \(esc\)$/i);
+  if (prompt.responder === "claude-auto-check") return leaves(keys);
+  if (prompt.responder === "claude-confirm") return confirms(keys);
   if (prompt.responder === "claude-held") return true;
   // its reader takes the pill only among the screen's last rows
   if (prompt.responder === "claude-scrolled") return true;
   if (prompt.responder === "omp-handoff") return true;
-  if (prompt.responder === "claude-goal") return ends(/esc to dismiss$/i);
-  if (prompt.responder === "claude-model") return claudeModelListWaits(screen);
-  if (prompt.responder === "claude-effort") return ends(CLAUDE_EFFORT_HINT_RE);
-  // Letta's pickers end the screen with their own hint (parseLettaModel, parseLettaEffort)
-  // or, when its search matches nothing, with the line saying so
-  if (prompt.responder === "letta-model") return ends(/^(?:enter select · ↑↓ navigate · ←→\/tab switch · esc cancel|no models match your search\.)$/i);
-  if (prompt.responder === "letta-effort") return ends(/^enter select · ←→\/tab switch · esc back$/i);
+  if (prompt.responder === "claude-goal") return ends(/esc to (?:dismiss|close)$/i);
+  if (prompt.responder === "claude-model") return claudeListWaits(screen, keepsToSession);
+  if (prompt.responder === "claude-effort") return claudeListWaits(screen, (keys) => slides(keys) && keepsToSession(keys));
   if (prompt.responder === "codex-model") return ends(/(?:^|\s)enter select\s*·\s*esc back$|(?:^|\s)enter (?:default|apply)\s*·\s*s session\s*·\s*esc back$/i);
   if (prompt.responder === "omo-question" || prompt.responder === "omo-review" || prompt.responder === "omo-typing") {
     // The form is live only with OmO's footer and extension status under its hint: blank lines, one
@@ -178,15 +173,12 @@ export function promptTailIsActive(prompt: ParsedPrompt, screen: string): boolea
     return hintAtEnd(shown, PI_MENU_HINT_AT_END_RE, piFooterLines(shown), 4)
       || hintAtEnd(shown, PI_INPUT_HINT_AT_END_RE, piFooterLines(shown), 4);
   }
-  // Command Code's permission footer names its keys at the dialog's end and wraps on a narrow
-  // pane: `↑/↓ navigate · enter select · ctrl+e explain · Run cmd --yolo to bypass all …`
-  if (prompt.responder === "cmd-question") return cmdFooterStart(shown) >= 0;
   // dsh-tui keeps its context meter and status lines under the panel's hint
   if (prompt.responder === "dsh-question") return dshQuestionActive(screen);
   // its footer ends the screen, wrapped or not (dialogs/opencode.ts)
   if (prompt.responder === "opencode-v1-question") return openCodeV1QuestionActive(screen);
   // Claude's plan: its footer, wrapped or not, ends the screen
-  return ends(/ctrl\+g to edit|shift\+tab to approve with this feedback/i) || claudePlanFooterEnds(shown);
+  return ends(/ctrl\+g to edit|shift\+tab to approve with this feedback/i) || claudePlanFooterEnds(shown) || plans(shown);
 }
 
 const CLAUDE_PLAN_FOOTER_RE = /^ctrl\+g to edit in [^·]+?[ \n]·[ \n]([^]+)$/i;

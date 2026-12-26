@@ -7,10 +7,9 @@ import type { EnrollmentState, ShellDeviceStore } from "./device.ts";
 import type { KeptMark } from "./keptStorage.ts";
 import type { openRelayTransport } from "./transport.ts";
 import type { checkPc } from "./pcStatus.ts";
-import type { offerFromCode } from "./pairCode.ts";
-import { KEY_APPROVAL_CAUSES } from "../../../../../packages/protocol/pair-fingerprint.ts";
 import { importPublicKey } from "../../../../../packages/mux/relay-e2ee.ts";
-import { MuxProtocolError, type PairApprover } from "../../../../../packages/mux/relay-mux.ts";
+import { MuxProtocolError } from "../../../../../packages/mux/relay-mux.ts";
+import { KEY_APPROVAL_CAUSES } from "../../../../../packages/protocol/pair-fingerprint.ts";
 import { deriveServerId } from "../../../../../packages/crypto/relay-server-proof.ts";
 import { decodeOffer, encodeOffer } from "../../../../../packages/mux/relay-offer.ts";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -24,15 +23,16 @@ import type { AccountProvider, AccountSession, SignInKey } from "../../../../../
 import { inNativeApp, onIos } from "../nativeApp.ts";
 import { serverIdOfPath } from "../shellMode.ts";
 import { RelayAdmissionTimeoutError, RelayNewSessionsRefusedError, RelayRefusedError, RelayUnreachableError, SecurityOfferChangedError, UnsafeRelayDestinationError } from "./channel.ts";
+import { AccountOpenUnsupportedError, serverOf } from "../../../../../packages/mux/relay-channel.ts";
+import { olderEnd, takesAccountOpen } from "./skew.ts";
 import { ServerIdentityChangedError } from "./device.ts";
-import type { TypedCodeFailure } from "./pairCode.ts";
 import type { PendingConsent, RelayDevice } from "./device.ts";
 
 export type KeySource = "link" | "saved";
 
 /**
  * A key that is not the one a PC id names, as the phone can show it: the id named (a PC's id is a
- * SHA-256 of its real key, server/relay/identity.ts), the id the other key would have (null for a
+ * SHA-256 of its real key, apps/host/relay/identity.ts), the id the other key would have (null for a
  * key that does not even parse) and where that key came from. Neither is vouched for here: a link
  * names any id it likes, so the person compares them with the id the PC itself shows. Both come
  * from what the phone holds already, so telling them apart sends nothing to the relay or the PC.
@@ -52,10 +52,21 @@ export function keyMismatch(serverId: string, keys: readonly { key: string; from
   return null;
 }
 
+declare const __APP_VERSION__: string;
+
+/** Why a PC that answered takes no sign-in of its account's devices now. A PC's page waits for the end of both, and says which. */
+export type NotReadyReason = "account-unreachable" | "account-readd";
+
 export type RelayFailure = "pc-offline" | "pc-unresponsive" | "relay-unreachable" | "relay-refused" | "needs-update" | "revoked" | "identity-changed" | "code-expired" | "pair-declined" | "pair-unanswered" | "pair-unavailable" | "bad-offer"
   /** the relay closed a pairing device 4403: the PC's relay pass allows no new device sessions (account limits) */
   | "new-devices-refused"
+  /** newer windows of this device took this one's place at the PC, and it waits for a press (pcPlace.ts) */
+  | "too-many-windows"
   | "not-added-yet"
+  /** the two ends do not fit, and their versions say which is the old one; "needs-update" when they do not */
+  | "pc-older" | "app-older"
+  /** the PC takes no account sign-in: it is in no account, or its version stayed unknown and with it the reason */
+  | "not-in-account" | "account-refused"
   /**
    * a code that carries the mark stopped before the pairing, so it was not used: no sign-in, the PC could not be listed
    * in the account, or the account service did not take the admission (firstLink.ts AdmissionRefusedError)
@@ -66,7 +77,11 @@ export type RelayFailure = "pc-offline" | "pc-unresponsive" | "relay-unreachable
   /** the PC refused this device's first link: its code ended or ran out, the code is for another account, or the account service did not vouch for this device */
   | "link-required" | "account-mismatch" | "unverified-device"
   /** the PC could not ask the account service whether it is still in the account, or left the account and must be added to it again */
-  | "account-unreachable" | "account-readd"
+  | NotReadyReason
+  /** the account did not answer this device itself */
+  | "account-silent"
+  /** every connection the PC takes at once is open, at the relay or on the PC: one of them has to close */
+  | "pc-full"
   /** the PC keeps this very device out by a block or a freeze there (`list_held_here`, which every app since 0.5.10 reads) */
   | "list-pc-held"
   /** the sign-in a marked pairing stopped for took longer than its code is good for: only a new scan pairs */
@@ -97,7 +112,10 @@ export type RelayShellState = { readonly accountSignIn?: true } & (
   /** `noneOnline`: a launch tried every PC it may open, saved or the account's, and none answered */
   | { kind: "list"; devices: RelayDevice[]; account?: AccountView | null; noneOnline?: true }
   | { kind: "outdated"; name: string | null; serverVersion: string; minVersion: string; update: PcUpdate }
-  /** the app's own copy of the client is older than the oldest this PC supports: only the store's update opens it */
+  /**
+   * this copy of the client is too old for the PC: the app's own (`platform`) is updated by its store, and a page (null)
+   * by a reload
+   */
   | { kind: "app-outdated"; name: string | null; platform: AppPlatform | null }
   /**
    * `waitPc`: signed in with nothing saved here, and none of the account's PCs is on to ask: one line says to turn one on,
@@ -111,20 +129,14 @@ export type RelayShellState = { readonly accountSignIn?: true } & (
    * `pressed`: the button was pressed and the press is being checked; what the confirm said then ("own": a key of
    * the device's own) stays on screen meanwhile.
    */
-  | { kind: "confirm"; offer: RelayOffer; account?: "checking" | "unlisted" | "listed"; pressed?: "unlisted" | "listed" | "own"; /** a join a PC's own page offers: its one press, drawn alone */ alone?: true }
+  | { kind: "confirm"; offer: RelayOffer; account?: "checking" | "unlisted" | "listed"; pressed?: "unlisted" | "listed" | "own" }
   /**
    * `approved`: the PC accepted the pairing, and the account steps go on behind this screen; absent before that.
-   * `hold`: the PC's structured account-open refusal; `pairing`: a new pairing, not a saved PC opening again
+   * `hold`: the PC's structured account-open refusal; `pairing`: a new pairing, not a saved PC opening again;
+   * `unseenRetryAt`: the PC has not read this device's sign-in from the account yet, and the page asks again then (ms)
    */
-  /** `unseenRetryAt`: the PC has not read this device's sign-in from the account yet, and the page asks again then (ms) */
-  | { kind: "connecting"; name: string | null; approved?: true; pairing?: true; readonly hold?: HoldState; readonly waiting?: true; readonly keyFingerprint?: string; readonly unseenRetryAt?: number }
+  | { kind: "connecting"; name: string | null; approved?: true; pairing?: true; readonly hold?: HoldState; readonly waiting?: true; readonly notReady?: NotReadyReason; readonly unseenRetryAt?: number; readonly keyFingerprint?: string }
   | { kind: "ready"; name: string | null; server_id: string; enrollment?: EnrollmentState | "local" | EnrollmentCompletion }
-  | { kind: "code-entry"; failure: TypedCodeFailure | null }
-  | { kind: "code-looking" }
-  /** a typed code found a PC: its full ID to compare with the PC's screen before anything is paired */
-  | { kind: "code-compare"; offer: RelayOffer }
-  /** pairing without a code: the digits to compare with the PC's screen; `confirmed` once this phone said they match */
-  | { kind: "compare"; name: string | null; digits: string; confirmed: boolean; /** the digits are typed from the PC's screen, never shown here */ typed?: boolean; /** the typed digits were not the PC's: the comparison ended */ wrong?: boolean; challenge?: number; /** a join a PC's own page started for itself: the PC takes the number, nothing is pressed here */ alone?: true; /** the PC itself approves it on its own screen (a first join), named by its system */ approveOn?: PairApprover }
   /** the phone's key for a PC whose identity changed is gone; only a new QR code from the PC pairs it again */
   | { kind: "forgotten"; name: string | null }
   /**
@@ -138,7 +150,7 @@ export type RelayShellState = { readonly accountSignIn?: true } & (
    * `mismatch`: on identity-changed, the key that is not the PC's, when the phone can name it; `server_id`: the PC a connection attempt failed for;
    * `account`: on sign-in-first, the sign-in started from this screen (busy, or why it did not finish)
    */
-  | { kind: "failed"; failure: RelayFailure; name: string | null; detail: string | null; mismatch?: KeyMismatch | null; server_id?: string; account?: AccountView | null; /** How the offer reached the PC's key approval prompt. */ keyApproval?: "typed-code" | "key-link"; /** a new pairing failed, not a saved PC opening again */ pairing?: true }
+  | { kind: "failed"; failure: RelayFailure; name: string | null; detail: string | null; mismatch?: KeyMismatch | null; server_id?: string; account?: AccountView | null; /** a new pairing failed, not a saved PC opening again */ pairing?: true }
 );
 
 export interface ShellEntry {
@@ -168,7 +180,7 @@ export function shellEntry(url: string): ShellEntry {
 }
 
 /**
- * An offer whose key is not the one its PC's id is derived from (server/relay/identity.ts): never
+ * An offer whose key is not the one its PC's id is derived from (apps/host/relay/identity.ts): never
  * that PC's own link, whatever it says, so it is refused like a changed identity, every time it is
  * opened. A PC's own QR code always passes, so only a pairing from the PC itself gets through.
  */
@@ -181,60 +193,72 @@ export function offerOf(device: RelayDevice): RelayOffer {
   return { v: 1, server_id: device.server_id, server_public_key: device.server_public_key, relay: device.relay, ...(device.name === undefined ? {} : { name: device.name }) };
 }
 
-/** `code`: the attempt carried a pairing code; `paired`: it signed with a key the PC had admitted before. */
-/** The causes a PC names when it keeps out a join both sides approved (apps/host/relay/session-policy.ts KEPT_OUT_CAUSES). */
-const KEPT_OUT_CAUSES: Readonly<Record<string, RelayFailure>> = { list_held_here: "list-pc-held" };
-
 /** The screen of a changed security offer for the PC `offer` names, or null for any other failure. */
 export function offerChangedOf(error: unknown, offer: RelayOffer): Extract<RelayShellState, { kind: "offer-changed" }> | null {
   return error instanceof SecurityOfferChangedError ? { kind: "offer-changed", name: offer.name ?? null, server_id: offer.server_id, path: error.path } : null;
 }
 
-export function failureOf(error: unknown, attempt: { code: boolean; paired: boolean; compared?: boolean; codeless?: boolean; approvalPending?: boolean }): RelayFailure {
+/** The PC did not know the account key an open was made with: it has not added this device yet. No pairing ended with it. */
+export class AccountKeyUnknownError extends Error {
+  constructor(refusal: Error) {
+    super(refusal.message, { cause: refusal });
+    this.name = "AccountKeyUnknownError";
+  }
+}
+
+/**
+ * How an open made with the account key failed, for a list that opens some PCs by it and some by a pairing saved here
+ * (OtherPcs), whose word for the same refusal differs. `opened`: the PC had let the key in, so one it no longer knows was removed.
+ */
+export function accountKeyFailure<E>(error: E, opened: boolean): E | AccountKeyUnknownError {
+  const unknown = error instanceof MuxProtocolError && (error.code === "not_listed" || error.code === "admission" || (!opened && error.code === "auth_failed"));
+  return unknown ? new AccountKeyUnknownError(error) : error;
+}
+
+/** `code`: the attempt carried a pairing code; `paired`: it signed with a key the PC had admitted before. */
+export function failureOf(error: unknown, attempt: { code: boolean; paired: boolean; approvalPending?: boolean },
+  appVersion: string = typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : ""): RelayFailure {
   if (error instanceof UnsafeRelayDestinationError) return "bad-offer";
   // its code is unsupported_transport, but no update on either end helps
   if (error instanceof SecurityOfferChangedError) return "offer-changed";
-  // the relay's own word, whatever the attempt was: the code held or the digits were approved, and the PC's account is past its limits
+  // the relay's own word, whatever the attempt was: the PC's account is past its limits
   if (error instanceof RelayNewSessionsRefusedError) return "new-devices-refused";
-  // a link without a code that the PC refused before any digits: no code to blame, and the wire does not say why
-  // (pairing paused after failures, three phones already waiting, a serve-only PC)
-  if (attempt.codeless && !attempt.code && !attempt.paired && !attempt.compared
-    && error instanceof MuxProtocolError && error.code === "auth_failed") return "pair-unavailable";
   if (attempt.approvalPending && error instanceof MuxProtocolError && error.code === "auth_failed") {
     if (error.message === KEY_APPROVAL_CAUSES.expired) return "pair-unanswered";
     if (error.message === KEY_APPROVAL_CAUSES.declined) return "pair-declined";
   }
-  // once digits were shown, only the PC's refusal is a decline; a deadline or a session lost on the way is no answer
-  if (attempt.compared && error instanceof MuxProtocolError && error.code === "auth_failed") return Object.hasOwn(KEPT_OUT_CAUSES, error.message) ? KEPT_OUT_CAUSES[error.message]! : "pair-declined";
-  if ((attempt.compared || attempt.approvalPending) && (error instanceof RelayAdmissionTimeoutError || error instanceof RelayUnreachableError
-    || error instanceof MuxProtocolError && (error.code === "timeout" || error.code === "internal_error"))) return "pair-unanswered";
+  if (attempt.approvalPending && (error instanceof RelayAdmissionTimeoutError || error instanceof RelayUnreachableError
+    || (error instanceof MuxProtocolError && (error.code === "timeout" || error.code === "internal_error")))) return "pair-unanswered";
   if (error instanceof ServerIdentityChangedError) return "identity-changed";
-  if (error instanceof RelayRefusedError) return "relay-refused";
+  if (error instanceof RelayRefusedError) return error.pcFull ? "pc-full" : "relay-refused";
   if (error instanceof RelayUnreachableError) return "relay-unreachable";
   if (error instanceof RelayAdmissionTimeoutError) return "pc-unresponsive";
+  if (error instanceof AccountKeyUnknownError) return "not-added-yet";
+  if (error instanceof AccountOpenUnsupportedError) {
+    const takes = takesAccountOpen(serverOf(error)?.version);
+    return takes === null ? "account-refused" : takes ? "not-in-account" : "pc-older";
+  }
   if (!(error instanceof MuxProtocolError)) return "relay-unreachable";
   switch (error.code) {
     case "timeout": case "internal_error": case "auth_changed": return "pc-offline";
     case "auth_revoked": return "revoked";
     case "auth_failed": return attempt.code || !attempt.paired ? "code-expired" : "revoked";
-    case "unsupported_version": case "unsupported_extension": case "unsupported_transport": return "needs-update";
+    case "unsupported_version": case "unsupported_extension": case "unsupported_transport": {
+      const older = olderEnd(serverOf(error)?.version, appVersion);
+      return older === null ? "needs-update" : older === "pc" ? "pc-older" : "app-older";
+    }
     case "account_unreachable": return "account-unreachable";
     case "account_readd_required": return "account-readd";
-    case "resource_exhausted": return "relay-refused";
+    case "resource_exhausted": return "pc-full";
     case "admission": case "flow_control_error": case "held": case "not_listed": case "protocol_error":
     default: return "relay-unreachable";
   }
 }
 
-/**
- * A link without a code that this phone opened while it still held a key for that PC, refused at
- * sign-in: the PC no longer knows the key (it removed this phone). The link is there to pair again
- * by comparing digits, so the old key goes and the attempt runs once more without it. A code
- * attempt, one already compared, or one that already did this never does.
- */
-export function pairsAgainWithoutKey(error: unknown, attempt: { code: boolean; paired: boolean; compared?: boolean; refreshed?: boolean; codeless: boolean }): boolean {
-  return attempt.codeless && !attempt.code && !attempt.compared && !attempt.refreshed
-    && error instanceof MuxProtocolError && error.code === "auth_failed";
+/** What a refusal the page waits out says of its cause, where the PC names it. */
+export function notReadyReasonOf(error: unknown): NotReadyReason | undefined {
+  if (!(error instanceof MuxProtocolError)) return undefined;
+  return error.code === "account_unreachable" ? "account-unreachable" : error.code === "account_readd_required" ? "account-readd" : undefined;
 }
 
 /** The failures after which the saved key is no good: the PC removed this phone, or never admitted it. A refused link alone is none of them. */
@@ -265,7 +289,6 @@ export interface RelayShellMount {
   label?: string;
   shellVersion?: string;
   reload?: () => Promise<void>;
-  findByCode?: typeof offerFromCode;
   /** this client's account key and sign-in; the `ovis-account` database by default */
   accountStore?: AccountStore;
   /** the account service's origin; the page's `ovis-account-service` meta by default (shellAccountServiceOf), and no sign-in without one */
@@ -278,23 +301,16 @@ export interface RelayShellMount {
   kept?: KeptMark | null;
 }
 
-
 export interface Attempt {
   consent?: PendingConsent;
   /** Only an explicit press on the pairing confirm may create a missing directory listing. */
   addIfMissing?: true;
   offer: RelayOffer;
-  typed?: boolean;
   code: boolean;
   paired: boolean;
-  compared?: boolean;
-  /** The PC acknowledged this code pairing with an encrypted KEY_PENDING, before any admission. */
-  approvalPending?: boolean;
-  codeless?: boolean;
-  refreshed?: boolean;
   /** this attempt paired just now: the PC has not seen the key prove itself on this session yet */
   fresh?: boolean;
-  /** this attempt paired just now without a code: a member may have approved it, and only then does an introduction follow */
+  /** this attempt paired just now: an account enrollment follows */
   accountEnrollment?: boolean;
   /** the confirm before this pairing said the device gets a key of its own: it uses no account key and joins no account, whoever signed in since */
   accountless?: boolean;
@@ -320,6 +336,8 @@ export interface Attempt {
   /** how many times this account sign-in was tried again after the PC could have read this device's sign-in from the account (D5) */
   readonly unseenTries?: number;
   readonly holdRetryMs?: number;
+  /** what the PC said when it last refused: this try's page keeps saying it, and a later press of Try again does not (connect) */
+  notReady?: NotReadyReason | undefined;
   retryEnrollment?: boolean;
   retriedPending?: boolean;
   /**
@@ -327,21 +345,14 @@ export interface Attempt {
    * forgotten or replaced for it, so a Forget or a newer pairing made since (another tab) stands. null: none was saved
    */
   row?: string | null;
-  /**
-   * the code was typed on this device (a code the PC showed, entered and compared here), not scanned: the pairing earns
-   * `paired` in the device's record of its PCs, never `added` (docs/account.md, "What a device remembers of its PCs")
-   */
-  codeTyped?: true;
+  /** the saved pairing's public_spki when this attempt opened: validated inside the write transaction before promoting pending_key */
+  rowKey?: string | null;
+  /** Client interoperability with v0.5.17 hosts: KEY_PENDING arrived and the PC screen is approving this key. */
+  approvalPending?: boolean;
   /** the account the pairing was prepared under, which the confirm named when it named one: what the device's record of this act goes to */
   recordFor?: string;
-  /** eligible Ovis relay hints (from the account directory or an answered probe) raced before AUTH_OK saves authenticated relays */
-  readonly extraRelays?: readonly string[];
-  /** this saved-PC attempt already consulted the account directory once for an eligible Ovis relay hint after failing */
-  readonly retriedDirectoryHint?: true;
 }
 
-
-export type { SheetJoin } from "../../../../../packages/account/store.ts";
 /**
  * An address of the control page the hosted app had before 0.5.10 (`#overview`, `#pcs`, `#devices`, `#relay`,
  * `#settings`, with a query, or an older `#relay-dash-*` anchor; `#my-machines` of 0.5.6 to 0.5.9): the page is gone, and such a link or bookmark lands
@@ -350,6 +361,7 @@ export type { SheetJoin } from "../../../../../packages/account/store.ts";
 export function oldDashboardHash(hash: string): boolean {
   return /^#(?:overview|pcs|devices|relay|settings|my-machines|relay-dash-[a-z]+)(?:\?.*)?$/.test(hash);
 }
+
 /** Names one offer link exactly: the note goes with this link, never with another QR code of the same PC. */
 export function offerDigest(offer: RelayOffer): string {
   return bytesToHex(sha256(utf8ToBytes(encodeOffer(offer, "https://ovis.invalid"))));
@@ -379,7 +391,7 @@ export function markRemovedPc(serverId: string, mark: RemovedPcMark | null): voi
 /**
  * How the PC an attempt opened was opened, for the anonymous open-way count (usageCounters.countOpenWay), decided when
  * the PC let it in: by the account's key; by a pairing saved here that took over from a key the PC turned down (change
- * 8, `fellBack`); by a pairing saved here at once; or by a new pairing (a code, a join, one that never finished).
+ * 8, `fellBack`); by a pairing saved here at once; or by a new pairing (a code, one that never finished).
  */
 export function openWayOf(attempt: Pick<Attempt, "accountOpen" | "fellBack" | "paired" | "fresh">): TelemetryOpenWay {
   if (attempt.accountOpen !== undefined) return "account_key";

@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, type RefObject } from "react";
-import type { GhosttyTerminal } from "./ghostty/terminal.ts";
+import type { GhosttyTerminal } from "../../../../packages/terminal/ghostty/terminal.ts";
 import type { HerdrSocket } from "./ws.ts";
 import type { PaneControls } from "./actions.ts";
 import type { ShortcutOverrides } from "./shortcutBindings.ts";
 import { isAppShortcut } from "./shortcuts.ts";
 import { plainPageDirection } from "./pageScroll.ts";
-import { mirrorWheelReports } from "./wheelSteps.ts";
+import { mirrorWheelReports } from "../../../../packages/terminal/wheelSteps.ts";
 import { modalOpen } from "./focus.ts";
 
 export interface PanePagingInputs {

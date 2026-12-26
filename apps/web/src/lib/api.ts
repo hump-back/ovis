@@ -26,25 +26,19 @@ export const {
   setStatusline, cliProxyRequest, fetchUpdateStatus, fetchUpdateNotes, fetchInstalledNotes, requestUpdate,
   fetchHerdrUpdate, switchRuntime, fetchMoveSuggestion, answerMoveSuggestion, startMove, stopMovePane,
   prepareStopAll, confirmStopAll, prepareEndPrevious, confirmEndPrevious, reopenMoveAgents, installHerdrCore,
-  cancelMove, requestHerdrUpdate, fetchPreferences, savePreferences, fetchVoiceStatus, fetchAlertWebhook,
-  saveAlertWebhook, removeAlertWebhook, testAlertWebhook, saveVoiceConfig,
+  cancelMove, requestHerdrUpdate, fetchPreferences, savePreferences,
 } = host.settings;
 
 export const {
-  fetchRemoteAccess, serveOnTailscale, openTailscaleApp, fetchPortal, requestPortal, issuePortalInvite,
-  fetchRelay, requestRelayDirect, requestRelayOffer, requestRelayCode, cancelRelayCode, requestRelayLink,
-  closeRelayLink, fetchOwnJoins, fetchListReason, decideOwnJoin, decideRelayPairing, openConfirmPage,
-  declinePendingKey, fetchHealth, fetchDevices, startPairing, endPairing, renameDevice, markJoinSeen,
-  fetchTailnetNodes, blockTailnetNodes, answerTailnetNode, revokeDevice, revokeAllDevices, signOut,
-  signOutOfPortal, fetchPushKey, registerPushSubscription, unregisterPushSubscription, sendTestPush,
-  fetchPushSubscriptionStatus,
+  fetchRemoteAccess, serveOnTailscale, openTailscaleApp,
+  fetchRelay, requestRelayDirect, requestRelayOffer, fetchListReason, fetchHealth, fetchDevices,
+  startPairing, endPairing, renameDevice, markJoinSeen, fetchTailnetNodes, blockTailnetNodes,
+  answerTailnetNode, revokeDevice, revokeAllDevices, signOut, fetchPushKey,
+  registerPushSubscription, unregisterPushSubscription, sendTestPush, fetchPushSubscriptionStatus,
 } = host.access;
 
 export const {
-  fetchBridgeHealth, fetchMachines, verifySourceBoot, securityNoticeSeen, machineRequest, askMachineRetry,
-  findSshCandidates, findTailnetPcs, addAddressPc, openAccountPc, closeAccountPc, accountPcSigns,
-  answerAccountPcSign, checkAccountPcs, startAccountPc, pairAccountPc, startMachineSetup, fetchMachineSetup,
-  answerMachineSetup, startPcInstall, fetchPcInstall,
+  fetchBridgeHealth, fetchMachines, verifySourceBoot, machineRequest, addAddressPc,
 } = host.machines;
 
 export const {
@@ -104,9 +98,6 @@ export async function fetchRelayUsage(machineId = "local", signal?: AbortSignal)
   return usage;
 }
 
-/** PCs whose herdr rejected `recent_unwrapped`: an older herdr, read row by row from then on. */
-const wrappedOnly = new Set<string>();
-
 /**
  * GET /api/pane/read as the chat view reads it: herdr's own scrollback (up to
  * `lines`), ANSI-stripped text. herdr owns scrollback — the attach stream cannot
@@ -115,17 +106,7 @@ const wrappedOnly = new Set<string>();
  * width instead of breaking where the pty's columns ended.
  */
 export async function fetchPaneTranscript(paneId: string, lines: number, machineId = "local", signal?: AbortSignal): Promise<PaneReadResult> {
-  const read = async (source: "recent" | "recent_unwrapped"): Promise<PaneReadResult> => {
-    return withChatReadDeadline((bounded) => host.panes.readTranscript(paneId, lines, source, machineId, bounded), chatReadDeadlineMs(machineId), signal);
-  };
-  if (wrappedOnly.has(machineId)) return read("recent");
-  try {
-    return await read("recent_unwrapped");
-  } catch (error) {
-    if (!(error instanceof ApiError) || error.code !== "invalid_request") throw error;
-    wrappedOnly.add(machineId);
-    return read("recent");
-  }
+  return withChatReadDeadline((bounded) => host.panes.readTranscript(paneId, lines, "recent_unwrapped", machineId, bounded), chatReadDeadlineMs(machineId), signal);
 }
 
 export type ConversationPageQuery = ConversationPage & {
@@ -325,7 +306,7 @@ async function readPaneConversation(paneId: string, machineId: string, page: Con
     return page.fresh ? { ...known.body } : body;
   }
   const etag = response.headers.get("etag");
-  if (!polled || body.recovery === "waiting") return body;
+  if (!polled) return body;
   conversationAnswers.delete(url);
   if (etag !== null) {
     const bytes = conversationAnswerBytes(body, response.headers.get("content-length"), response.headers.get("content-encoding"));

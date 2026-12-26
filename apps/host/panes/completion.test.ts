@@ -263,7 +263,7 @@ describe("CompletionTracker", () => {
 
   it("lets an unknown with no agent left be unknown: the agent quit", () => {
     const tracker = new CompletionTracker();
-    tracker.observe("p", "working", "gjc");
+    tracker.observe("p", "working", "omo");
     expect(tracker.observe("p", "unknown", null)).toBe("unknown");
     expect(tracker.observe("p", "idle", null)).toBe("idle");
   });
@@ -279,22 +279,22 @@ describe("CompletionTracker", () => {
   it("keeps what finished across a restart of this server, and not what was still working", () => withTempDir("herdr-completion-", (dir) => {
     const file = join(dir, "completions.json");
     const before = new CompletionTracker(file, () => "herdr-a");
-    before.observe("finished", "working", "gjc");
-    expect(before.observe("finished", "idle", "gjc")).toBe("done");
+    before.observe("finished", "working", "omo");
+    expect(before.observe("finished", "idle", "omo")).toBe("done");
     before.observe("running", "working", "pi");
     const after = new CompletionTracker(file, () => "herdr-a");
-    const panes = after.present(snapshot([{ id: "finished", agent: "gjc", status: "idle" }, { id: "running", agent: "pi", status: "idle" }])).panes;
+    const panes = after.present(snapshot([{ id: "finished", agent: "omo", status: "idle" }, { id: "running", agent: "pi", status: "idle" }])).panes;
     expect(panes.map((pane) => pane.agent_status)).toEqual(["done", "idle"]);
     expect(after.seen("finished")).toBe(true);
     const again = new CompletionTracker(file, () => "herdr-a");
-    expect(again.present(snapshot([{ id: "finished", agent: "gjc", status: "idle" }])).panes[0]!.agent_status).toBe("idle");
+    expect(again.present(snapshot([{ id: "finished", agent: "omo", status: "idle" }])).panes[0]!.agent_status).toBe("idle");
   }));
 
   it("flushes the kept finishes before they replace the old file, and the folder after", () => {
     const dir = mkdtempSync(join(tmpdir(), "herdr-completion-flush-"));
     const file = join(dir, "completions.json");
     const tracker = new CompletionTracker(file, () => "herdr-a");
-    tracker.observe("p", "working", "gjc");
+    tracker.observe("p", "working", "omo");
     const order: string[] = [];
     const flush = ((fd: number) => { order.push(`fsync ${fs.fstatSync(fd).isDirectory() ? "directory" : "file"}`); }) as never;
     const fsync = spyOn(fs, "fsyncSync").mockImplementation(flush);
@@ -302,7 +302,7 @@ describe("CompletionTracker", () => {
     const rename = spyOn(fs, "renameSync");
     rename.mockImplementation(((from: string, to: string) => { order.push("rename"); rename.mockRestore(); fs.renameSync(from, to); }) as never);
     try {
-      expect(tracker.observe("p", "idle", "gjc")).toBe("done");
+      expect(tracker.observe("p", "idle", "omo")).toBe("done");
       fsync.mockRestore(); directoryFsync.mockRestore(); rename.mockRestore();
       expect(order).toEqual(process.platform === "win32" ? ["fsync file", "rename"] : ["fsync file", "rename", "fsync directory"]);
       expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ herdr: "herdr-a", finished: ["p"] });
@@ -327,12 +327,42 @@ describe("CompletionTracker", () => {
 
   it("reads legacy idle finishes without assigning their unknown identity to a new agent", () => withTempDir("herdr-completion-legacy-", (dir) => {
     const file = join(dir, "completions.json");
-    writeFileSync(file, JSON.stringify({ herdr: "herdr-a", finished: ["idle", "unknown"] }));
+    writeFileSync(file, JSON.stringify({ herdr: "herdr-a", finished: ["idle", "unknown", "also-finished"], worked: ["running", "still-running"] }));
     const tracker = new CompletionTracker(file, () => "herdr-a");
-    const shown = tracker.present(snapshot([{ id: "idle", agent: "gjc", status: "idle" }, { id: "unknown", agent: "codex", status: "unknown" }]));
-    expect(shown.panes.map((pane) => pane.agent_status)).toEqual(["done", "unknown"]);
+    const shown = tracker.present(snapshot([
+      { id: "idle", agent: "omo", status: "idle" }, { id: "unknown", agent: "codex", status: "unknown" },
+      { id: "also-finished", agent: "omo", status: "idle" },
+      { id: "running", agent: "omo", status: "idle" }, { id: "still-running", agent: "omo", status: "idle" },
+    ]));
+    expect(shown.panes.map(pane => pane.agent_status)).toEqual(["done", "unknown", "done", "idle", "idle"]);
     expect(tracker.seen("unknown")).toBe(false);
     expect(tracker.seen("idle")).toBe(true);
+  }));
+
+  it("a downgrade cannot turn a conversation-specific finish into a pane-wide one", () => withTempDir("herdr-completion-rollback-", dir => {
+    const file = join(dir, "completions.json");
+    const initialize = () => new CompletionTracker(file, () => "herdr-a");
+    const writer = initialize();
+    writer.ownerOf = id => id === "bound" ? {
+      agent: "codex", terminal_id: "term",
+      agent_session: { agent: "codex", kind: "id", value: "thread", source: "hook" },
+    } : undefined;
+    for (const id of ["bound", "legacy"]) {
+      writer.observe(id, "working", "codex");
+      writer.observe(id, "idle", "codex");
+    }
+    const saved = readFileSync(file, "utf8");
+    expect(initialize().observe("bound", "idle", "codex")).toBe("done");
+    // The older writer reads only the finished array. When another pane
+    // finishes it rewrites all entries it understood and drops unknown fields.
+    const old = JSON.parse(saved) as { herdr: string; finished: string[]; finishedAgents: Record<string, string> };
+    const finished = [...old.finished, "unrelated"];
+    const finishedAgents = Object.fromEntries(finished.map(id => [id, old.finishedAgents[id] ?? "codex"]));
+    writeFileSync(file, JSON.stringify({ herdr: old.herdr, finished, finishedAgents }));
+    const restored = initialize();
+    expect(restored.observe("bound", "idle", "codex")).toBe("idle");
+    expect(restored.observe("legacy", "idle", "codex")).toBe("done");
+    expect(restored.observe("unrelated", "idle", "codex")).toBe("done");
   }));
 
   it("drops what was kept for another herdr, whose pane ids name other panes, and a broken file", () => withTempDir("herdr-completion-", (dir) => {
@@ -388,5 +418,113 @@ describe("CompletionTracker", () => {
     expect(handed.current("gone")).toBeUndefined();
     expect(tracker.replayed("fresh", "working", { before: "idle", agent: "claude" })).toBe(true);
     expect(tracker.replayed("fresh", "blocked", { before: "idle", agent: "claude" })).toBe(true);
+  });
+});
+
+describe("completion evidence", () => {
+  it("takes the newest completed roster across all orders of three mixed collector and client reads", async () => {
+    for (const order of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {
+      for (let clients = 0; clients < 8; clients++) {
+        const tracker = new CompletionTracker();
+        const pending = Array.from({ length: 3 }, delayedSnapshot);
+        const reads = pending.map(({ read }, i) => clients & (1 << i) ? tracker.readSnapshot(read) : tracker.readRoster({ load: read }));
+        let latest = -1;
+        for (const i of order) {
+          latest = Math.max(i, latest);
+          pending[i]!.release(snapshot([{ id: String(i), status: "working" }]));
+          const answer = await reads[i]!;
+          expect(answer.panes.map(pane => pane.pane_id)).toEqual([String(latest)]);
+          expect(answer.agents.map(agent => agent.pane_id)).toEqual([String(latest)]);
+        }
+      }
+    }
+  });
+
+  it("starts the event history at the winning read and keeps collector reads free of turn transitions", async () => {
+    for (const intervening of [false, true]) {
+      const tracker = new CompletionTracker();
+      const held = delayedSnapshot();
+      const client = tracker.readSnapshot(held.read);
+      tracker.observe("p", "idle", "codex");
+      const newer = delayedSnapshot();
+      const collector = tracker.readRoster({ load: newer.read });
+      if (intervening) tracker.observe("p", "working", "codex");
+      newer.release(snapshot([{ id: "p", agent: "codex", status: "blocked" }]));
+      expect((await collector).panes[0]?.agent_status).toBe("blocked");
+      expect(tracker.current("p")).toBe(intervening ? "working" : "idle");
+      held.release(snapshot([{ id: "p", agent: "codex", status: "done" }]));
+      expect((await client).panes[0]?.agent_status).toBe(intervening ? "working" : "blocked");
+    }
+  });
+
+  it("never infers a finish from an unrecognized word, including during resync", () => {
+    for (const resync of [false, true]) {
+      const tracker = new CompletionTracker();
+      tracker.observe("p", "working", "codex");
+      if (resync) tracker.resync([{ pane_id: "p", agent_status: "paused", agent: "codex" }], new Set());
+      else tracker.observe("p", "paused", "codex");
+      expect(tracker.current("p")).toBe("paused");
+      expect(tracker.seen("p")).toBe(false);
+    }
+  });
+
+  it("keeps the agent row aligned even when a projection already changed the pane", () => {
+    const raw = snapshot([{ id: "p", status: "idle" }]);
+    raw.agents[0]!.agent_status = "working";
+    const shown = new CompletionTracker().present(raw);
+    expect(shown.agents[0]!.agent_status).toBe("idle");
+    expect(raw.agents[0]!.agent_status).toBe("working");
+  });
+
+  it("ignores an older read's first sighting of a pane missing from a newer complete roster", async () => {
+    const tracker = new CompletionTracker();
+    const old = delayedSnapshot();
+    const read = tracker.readSnapshot(old.read);
+    tracker.present(snapshot([]));
+    old.release(snapshot([{ id: "p", status: "working" }]));
+    const shown = await read;
+    expect([shown.panes, shown.agents]).toEqual([[], []]);
+    expect(tracker.observe("p", "idle", "claude")).toBe("idle");
+  });
+});
+
+describe("the terminal that owns a turn", () => {
+  it("applies a later status to the complete new roster when an older response is last", async () => {
+    const tracker = new CompletionTracker();
+    const first = delayedSnapshot();
+    const old = tracker.readSnapshot(first.read);
+    const replacement = snapshot([{ id: "p", agent: "pi", status: "idle" }, { id: "new", status: "done" }]);
+    tracker.present(replacement);
+    tracker.observe("p", "blocked", "pi");
+    first.release(snapshot([{ id: "p", agent: "codex", status: "working" }]));
+    const result = await old;
+    expect(result.panes.map(p => [p.pane_id, p.agent, p.agent_status])).toEqual([["p", "pi", "blocked"], ["new", "claude", "done"]]);
+    expect(result.agents.map(a => a.agent_status)).toEqual(["blocked", "done"]);
+  });
+
+  it("preserves work, unread finishes and failed turns through a move but leaves newer destination evidence alone", () => {
+    const tracker = new CompletionTracker();
+    tracker.observe("from", "working", "codex");
+    tracker.moved("from", "to");
+    expect(tracker.current("from")).toBeUndefined();
+    expect(tracker.observe("to", "idle", "codex")).toBe("done");
+    tracker.moved("to", "next");
+    expect(tracker.seen("next")).toBe(true);
+    tracker.observe("next", "idle", "codex", "failed");
+    const failure = tracker.failure("next");
+    tracker.moved("next", "last");
+    expect(tracker.failure("last")).toBe(failure);
+    expect(tracker.failed("next")).toBe(false);
+    tracker.observe("destination", "working", "codex");
+    tracker.moved("last", "destination");
+    expect(tracker.current("destination")).toBe("working");
+    expect(tracker.failed("destination")).toBe(false);
+  });
+
+  it("does not give an agent's final status to the shell left behind", () => {
+    const tracker = new CompletionTracker();
+    tracker.observe("p", "working", "codex");
+    expect(tracker.observe("p", "idle", null)).toBe("idle");
+    expect(tracker.seen("p")).toBe(false);
   });
 });

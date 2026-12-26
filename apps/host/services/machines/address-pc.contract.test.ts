@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { HerdrIdentity, Machine, MachineEvent } from "../../../../packages/protocol/machines.ts";
 import type { SessionSnapshot } from "../../../../packages/protocol/protocol.ts";
 import { addressOrigin, type AddressPcError, checkAddressTarget, loadAddressPcToken, openAddressPcForward, pairAddressPc } from "./address-pc.ts";
+import { addressRefusal } from "../../../../next/ways/address-refusal.ts";
 import { createServer } from "../../index.ts";
 import { bounded, deferred } from "../../relay/test-helpers.ts";
 
@@ -79,7 +80,7 @@ it("adds another PC's Ovis by its address with the code it shows, shows its pane
   expect(statSync(tokenPath).mode & 0o777).toBe(0o600);
   const deviceToken = (JSON.parse(readFileSync(tokenPath, "utf8")) as { token: string }).token;
   expect(readFileSync(join(a.dir, "address-pcs.json"), "utf8")).toContain(machine.id);
-  for (const file of ["machines.json", "address-pcs.json"]) if (existsSync(join(a.dir, file))) expect(readFileSync(join(a.dir, file), "utf8")).not.toContain(deviceToken);
+  expect(readFileSync(join(a.dir, "address-pcs.json"), "utf8")).not.toContain(deviceToken);
   expect(JSON.stringify(await (await fetch(`${a.base}/api/machines`, { headers: { origin: a.base } })).json())).not.toContain(deviceToken);
 
   const connected = await machineWhen(a.base, (pc) => pc.id === machine.id && pc.state === "connected" && pc.snapshot !== null);
@@ -102,7 +103,7 @@ it("adds another PC's Ovis by its address with the code it shows, shows its pane
   expect(readFileSync(join(a.dir, "address-pcs.json"), "utf8")).not.toContain(machine.id);
 });
 
-it("starts again with a saved address PC and reaches it with its saved token, and refuses one listed in machines.json", async () => {
+it("starts again with a saved address PC and reaches it with its saved token", async () => {
   const b = server("fictional-b-token");
   const dir = stateDir();
   const start = () => { const app = createServer({ port: 0, hostname: "127.0.0.1", stateDir: dir, token: "", tailscaleOwner: null, sidecar: false, registerBridge: false }); return { app, base: `http://127.0.0.1:${app.port}` }; };
@@ -115,13 +116,6 @@ it("starts again with a saved address PC and reaches it with its saved token, an
   cleanup.push(() => again.app.stop());
   const back = await machineWhen(again.base, (pc) => pc.id === machine.id && pc.state === "connected" && pc.snapshot !== null);
   expect(back).toMatchObject({ kind: "address", address: b.base });
-  // it runs its own Ovis: no bridge update or SSH setup is started for it from here
-  const manager = again.app.context.services.core.machines!;
-  expect(() => manager.updateBridge(machine.id)).toThrow("A PC added by its address runs its own Ovis");
-  expect(() => manager.setup({ machine_id: machine.id, destination: "desk" })).toThrow("A PC added by its address runs its own Ovis");
-  await again.app.stop();
-  writeFileSync(join(dir, "machines.json"), JSON.stringify([{ id: machine.id, name: "Desk", kind: "address", address: b.base, enabled: true }]));
-  expect(() => createServer({ port: 0, hostname: "127.0.0.1", stateDir: dir, token: "", tailscaleOwner: null, sidecar: false, registerBridge: false })).toThrow("Invalid machine registration");
 });
 
 it("pairs with only the code and a label, and forwards only allowlisted headers both ways behind its own bearer", async () => {
@@ -290,11 +284,13 @@ it("ends a socket whose sends pile up before that PC opened it, by count as well
   const forward = openAddressPcForward(`http://127.0.0.1:${upstream.port}`, "fictional-device-token-0123456789", () => {});
   cleanup.push(() => forward.close());
   const RuntimeSocket = WebSocket as unknown as new (url: string, options: { headers: Record<string, string> }) => WebSocket;
-  const socket = new RuntimeSocket(`${forward.endpoint.url.replace("http:", "ws:")}/ws`, { headers: { authorization: `Bearer ${forward.endpoint.token}` } });
-  const closed = deferred<number>();
-  socket.onclose = (event) => closed.resolve(event.code);
-  socket.onopen = () => { for (let i = 0; i < 1100; i++) socket.send(""); };
-  expect(await bounded(closed.promise)).toBe(1009);
+  for (const [message, times] of [["", 100_000], [new Uint8Array(6 * 1024 * 1024), 5]] as const) {
+    const socket = new RuntimeSocket(`${forward.endpoint.url.replace("http:", "ws:")}/ws`, { headers: { authorization: `Bearer ${forward.endpoint.token}` } });
+    const closed = deferred<number>();
+    socket.onclose = (event) => closed.resolve(event.code);
+    socket.onopen = () => { for (let i = 0; i < times; i++) socket.send(message); };
+    expect(await bounded(closed.promise)).toBe(1009);
+  }
 });
 
 it("gives up on a token file that is gone or holds no token, and tries again after any other read failure", () => {
@@ -325,4 +321,26 @@ it("takes public, LAN, Tailscale and this PC's addresses, and refuses link-local
     expect(await checkAddressTarget("https://desk.example.ts.net", resolving(refused)).then(() => "taken", () => "refused"), refused).toBe("refused");
   }
   expect(await checkAddressTarget("https://169.254.169.254").then(() => "taken", () => "refused")).toBe("refused");
+});
+
+it("the PC that the ways of the new screens ask refuses the addresses and codes this one refuses", async () => {
+  const real = async (address: unknown, code: string): Promise<string | null> => {
+    try {
+      const origin = addressOrigin(address);
+      if (!/^\d{6}$/.test(code.trim())) return "code";
+      await checkAddressTarget(origin, (async () => [{ address: "203.0.113.5", family: 4 }]) as unknown as Parameters<typeof checkAddressTarget>[1]);
+      return null;
+    } catch (error) { return (error as AddressPcError).failure; }
+  };
+  const seen = new Set<string | null>();
+  for (const address of [
+    " https://desk.example.ts.net/ ", "https://desk.example.ts.net:8443", "http://127.0.0.1:7317", "http://localhost:7317", "http://[::1]:7317", "https://192.168.1.5", "https://100.64.0.7", "https://[fd7a:115c:a1e0::1]", "https://203.0.113.5",
+    "http://desk.example.ts.net", "ftp://desk", "https://desk.example.ts.net/ovis", "https://desk.example.ts.net/?a=1", "https://desk.example.ts.net/#x", "https://me@desk.example.ts.net", "https://me:pw@desk.example.ts.net", "desk.example.ts.net", `https://${"a".repeat(2050)}`, "", 7317,
+    "https://169.254.169.254", "https://0.0.0.0", "https://224.0.0.1", "https://255.255.255.255", "https://[fe80::1]", "https://[::]", "https://[ff02::1]", "https://[::ffff:169.254.169.254]",
+  ]) for (const code of ["123456", " 123456 ", "12345"]) {
+    const answer = await real(address, code);
+    seen.add(answer);
+    expect(addressRefusal(address, code), `${String(address).slice(0, 60)} with ${code}`).toBe(answer as ReturnType<typeof addressRefusal>);
+  }
+  expect(seen).toEqual(new Set([null, "address", "code", "target"]));
 });

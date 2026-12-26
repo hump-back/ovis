@@ -53,7 +53,7 @@ export type ConversationPart =
     output_ref?: string; output_size?: number;
     /** images the call returned (pi reads a picture into the result); same fetch as a user image */
     images?: { media_type: string; ref: string }[];
-    /** the agent's own id for the call, when available (Claude `tool_use.id`, Codex `call_id`, gjc `toolCall.id`, OpenCode `id`) */
+    /** the agent's own id for the call, when available (Claude `tool_use.id`, Codex `call_id`, OpenCode `id`) */
     call_id?: string;
     /**
      * What the transcript itself records of the call's outcome, never guessed from its output text.
@@ -69,7 +69,7 @@ export type ConversationPart =
   /** the summary a compaction left; the conversation before it is what it sums up. The token counts are present only
    *  where the record states them (pi-family `tokensBefore`/`tokensAfter`, OmO's `details.structuralYield.savedTokens`). */
   | { kind: "compact"; text: string; tokens_before?: number; tokens_after?: number; tokens_saved?: number }
-  /** a message the agent's runtime put in the user's seat (gjc's background-job result): it starts a turn, nobody typed it.
+  /** a message the agent's runtime put in the user's seat (omp's background-job result): it starts a turn, nobody typed it.
    * `source`: the runtime's name for it (pi's customType, e.g. "async-result", "irc:incoming", "omo-model-profile:unavailable") */
   | { kind: "notice"; text: string; source?: string }
   /** a shell command the user ran without the model (Claude Code's `!` bash mode), and what it printed: no stdout or
@@ -121,7 +121,7 @@ export interface ConversationMetadata {
    */
   context?: PaneContext | undefined;
   /**
-   * The provider the conversation runs at, as omp, omo, gjc and pi name it (`anthropic`,
+   * The provider the conversation runs at, as omp, omo and pi name it (`anthropic`,
    * `openai-codex`): set by a model change and by each answer, absent when none is named.
    */
   provider?: string;
@@ -131,6 +131,12 @@ export interface ConversationMetadata {
    * Codex Ovis started, `plan` while its own server says the thread is in Plan mode, else absent.
    */
   permission_mode?: string;
+  /**
+   * The usage-report key (`ProviderUsage.key`) of the account the pane's agent runs as, when the host can tell (a Claude
+   * Code whose config directory names its sign-in) and `GET /api/usage/shared` would list that account now; absent
+   * otherwise, as with Plan limits off or the account hidden. The composer's usage meter shows that account.
+   */
+  usage_key?: string;
 }
 
 /** One page a Claude Code session published with its Artifact tool: its claude.ai URL, the title of its latest publish (else the published file's name) and when that was. */
@@ -202,7 +208,7 @@ export interface ConversationResponse {
    * fallback and from older bridges. A 200 and a 304 also carry it as the `x-server-time` header.
    */
   server_time?: string;
-  source: "dsh-transcript" | "kiro-transcript" | "copilot-transcript" | "grok-transcript" | "agy-transcript" | "muse-transcript" | "letta-transcript" | "kimi-transcript" | "claude-transcript" | "omp-transcript" | "omo-transcript" | "gjc-transcript" | "gemini-transcript" | "qwen-transcript" | "pi-transcript" | "cmd-transcript" | "codex-transcript" | "devin-transcript" | "opencode-transcript" | "hermes-transcript" | "scrollback";
+  source: "dsh-transcript" | "qwen-transcript" | "grok-transcript" | "agy-transcript" | "letta-transcript" | "claude-transcript" | "omp-transcript" | "omo-transcript" | "pi-transcript" | "codex-transcript" | "opencode-transcript" | "hermes-transcript" | "scrollback";
   turns: ConversationTurn[];
   metadata?: ConversationMetadata;
   /**
@@ -212,18 +218,6 @@ export interface ConversationResponse {
    * can change it, so the chat re-reads on terminal output.
    */
   screen?: true;
-  /**
-   * On a scrollback answer to a refresh that named the history shown (`history_id`): the reader lost
-   * its proof of the conversation without seeing it end. Keep the turns shown, append nothing, and
-   * read again on the pane's next activity rather than on a timer.
-   */
-  recovery?: "waiting";
-  /**
-   * On a scrollback answer for a Copilot pane on Linux: its one Copilot process was not started with
-   * `--ui-server`, and Chat could not bind its session from the files and herdr's report; starting it
-   * with the flag may help.
-   */
-  hint?: "copilot_ui_server";
   /**
    * On a scrollback answer: why the pane's conversation could not be read, where the reason is one the
    * chat can put in plain words. `not_found`: the agent has not recorded a conversation the reader can
@@ -259,7 +253,7 @@ export interface ConversationResponse {
   /**
    * The size in bytes of the transcript file the newest page was read from (Codex: its rollout), as
    * the read saw it; absent from an older page and from stores that are not one file (OpenCode,
-   * Devin, Hermes, dsh), where the chat says the size is unknown.
+   * Hermes, dsh), where the chat says the size is unknown.
    */
   transcript_bytes?: number;
 }

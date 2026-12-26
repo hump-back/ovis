@@ -6,6 +6,8 @@ import { chromium, type Browser } from "playwright-core";
 import { createServer } from "../apps/host/index.ts";
 import { paneRead, paneSendText, workspaceCreate, workspaceClose } from "../apps/host/herdr/client.ts";
 import { chromePath } from "./chrome-path.ts";
+import { appContext } from "./app-context.ts";
+import { gotoFirstLoad } from "./browser-page.ts";
 import { openLens } from "./header-lens.ts";
 import { ensureBuiltClient, runClientDir } from "./built-client.ts";
 
@@ -38,7 +40,7 @@ process.stdin.on("data", chunk => {
   if (text.includes("\\r")) { writeFileSync(${JSON.stringify(result)}, String(count)); count = 0; process.stdout.write(working ? "\\r\\n" : "\\r\\nAccepted\\r\\nReady>"); working = false; }
 });
 `);
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const context = await appContext(browser, { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   try {
     await context.addInitScript((pane) => {
       localStorage.setItem(`ovis:view:${pane}`, "terminal");
@@ -54,6 +56,7 @@ process.stdin.on("data", chunk => {
     page.setDefaultTimeout(10_000);
     const errors: string[] = [];
     const sent: string[] = [];
+    let inputSent: (() => void) | undefined;
     page.on("pageerror", (error) => errors.push(error.message));
     page.on("websocket", (socket) => {
       socket.on("framereceived", ({ payload }) => {
@@ -63,12 +66,12 @@ process.stdin.on("data", chunk => {
       socket.on("framesent", ({ payload }) => {
       const frame = JSON.parse(String(payload));
       if (["secret", "submit", "input"].includes(frame.type)) sent.push(frame.type);
+      if (frame.type === "input") { inputSent?.(); inputSent = undefined; }
       // Never retain payloads in browser-test logs either.
       });
     });
-    await page.goto(`${origin}/?pane=${encodeURIComponent(pane)}`);
     const field = page.getByLabel("Password or PIN", { exact: true });
-    await field.waitFor();
+    await gotoFirstLoad(page, `${origin}/?pane=${encodeURIComponent(pane)}`, { waitFor: field });
     assert.equal(await field.getAttribute("type"), "password");
     assert.equal(await page.locator(".terminal-input").count(), 0);
     await page.locator(".pane-frame.is-current").focus();
@@ -182,11 +185,19 @@ process.stdin.on("data", chunk => {
     await page.setViewportSize({ width: 1280, height: 800 });
     if (process.env.UI_EVIDENCE_DIR) await page.screenshot({ path: join(process.env.UI_EVIDENCE_DIR, "secret-input-desktop.png") });
     await field.fill("discarded-secret");
+    const cancelSent = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        inputSent = undefined;
+        reject(new Error("Masked input cancellation did not reach the terminal"));
+      }, 4_000);
+      inputSent = () => { clearTimeout(timer); resolve(); };
+    });
     await page.locator(".secret-input").getByRole("button", { name: "Cancel", exact: true }).click();
+    await cancelSent;
     await field.waitFor({ state: "detached" });
     assert.deepEqual(sent, ["secret", "secret", "secret", "secret", "secret", "secret", "secret", "input"]);
     assert.deepEqual(errors, []);
-    const desktop = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const desktop = await appContext(browser, { viewport: { width: 1280, height: 800 } });
     try {
       await desktop.addInitScript((pane) => {
         localStorage.setItem(`ovis:view:${pane}`, "terminal");
@@ -218,8 +229,7 @@ process.stdin.on("data", chunk => {
       const view = await desktop.newPage();
       view.setDefaultTimeout(10_000);
       await view.addInitScript(() => { localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", terminalInputMode: "direct" })); });
-      await view.goto(`${origin}/?pane=${encodeURIComponent(pane)}`);
-      await view.locator(".pane-terminal .xterm-screen").waitFor();
+      await gotoFirstLoad(view, `${origin}/?pane=${encodeURIComponent(pane)}`, { waitFor: ".pane-terminal .xterm-screen" });
       const masked = view.getByLabel("Password or PIN", { exact: true });
       const focusedGrid = view.locator(".pane-terminal .xterm-helper-textarea:focus:not([readonly])");
       // the prompt read: the chat lens has no grid to type in, so the field stands there; back on the grid it goes,
@@ -283,8 +293,7 @@ process.stdin.on("data", chunk => {
           localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", terminalInputMode: mode }));
           if (mode === "direct") localStorage.setItem("ovis:terminal-password-field", "true");
         }, mode);
-        await view.goto(`${origin}/?pane=${encodeURIComponent(pane)}`);
-        await view.locator(".pane-terminal .xterm-screen").waitFor();
+        await gotoFirstLoad(view, `${origin}/?pane=${encodeURIComponent(pane)}`, { waitFor: ".pane-terminal .xterm-screen" });
         if (mode === "line") await view.getByRole("textbox", { name: "Terminal input line", exact: true }).waitFor();
         const frame = () => view.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
         const gridHeight = () => view.locator(".pane-terminal").evaluate((element) => element.getBoundingClientRect().height);

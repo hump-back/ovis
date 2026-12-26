@@ -25,9 +25,6 @@ The MIT license text below applies, with these copyright notices:
 - `base64-js` 1.5.1: `Copyright (c) 2014 Jameson Little`
 - `jsonc-parser` 3.3.1: `Copyright (c) Microsoft`
 
-It also bundles `tweetnacl` 1.0.3, which its authors released into the public domain (the
-Unlicense).
-
 ## NIST ACVP ML-KEM-768 test vectors
 
 `packages/crypto/fixtures/acvp-ml-kem-768.json` holds the ML-KEM-768 test cases of NIST's
@@ -80,56 +77,13 @@ bounded private storage and absent-only response defaults.
 ## Agent of Empires IME rewrite sequences
 
 The dictation hypotheses and SwiftKey word-commit sequences in
-`scripts/terminal-safari-ime-regression.ts` and `scripts/terminal-ipad-ime-regression.ts` adapt
+`scripts/terminal-safari-ime-regression.ts`, `scripts/terminal-ipad-ime-regression.ts` and `next/ways/ways.typing.ts` adapt
 the test sequences of
 [`agent-of-empires/agent-of-empires`](https://github.com/agent-of-empires/agent-of-empires),
 `web/tests/live-terminal-ime-rewrite.spec.ts` and
 `web/src/components/__tests__/MobileLiveTerminal.composition.test.tsx`, under MIT, Copyright (c)
 2026 Nathan Brake. The MIT license text below applies. Ovis asserts them against its own xterm
 preedit and commit handling, not that project's hidden-input model.
-
-## Collie Muse record mapping
-
-`apps/host/agents/muse/muse.ts` adapts the choice of Muse Code session records that carry a conversation, and
-the reading of a tool result's JSON envelope and `tool denied:` / `tool failed:` verdicts, from
-[`AltanS/collie`](https://github.com/AltanS/collie), `bridge/journal/muse.ts`, under MIT,
-Copyright (c) 2026 Altan Sarisin. The MIT license text below applies. The session binding in
-`apps/host/agents/muse/muse-store.ts` is Ovis's own.
-
-## GOAT FleetGraph orbit layout and spring drag
-
-`src/lib/relayOrbitLayout.ts` and `src/components/RelayOrbitDialog.tsx` adapt the radial orbit
-geometry, compact overflow folding, and rubber-band / damped-spring drag motion from
-[`goat-si/goat`](https://github.com/goat-si/goat):
-`packages/v1/client-runtime/src/state/fleetLayout.ts`, and `fleetDrag.ts` and `FleetGraph.tsx` in
-`apps/web/src/v1/components/fleet/`, at revision `26e4d7a807fbd7121b3104fcfeda25277dd809aa`, under
-MIT, Copyright (c) 2026 goat-si contributors. The MIT license text below applies. Ovis's
-hub-and-spoke connection model, presence/route mapping, accessibility controls, and theme styling
-are Ovis's own.
-
-## Ovis for the desktop
-
-The desktop app (`apps/desktop`) ships these programs unmodified, downloaded at build time from
-their official releases and checked against the SHA-256 pinned in `apps/desktop/scripts/runtimes.ts`.
-None of them is in this repository.
-
-- [herdr-core](https://github.com/herdrdev/herdr-core) 0.1.23 (`hc`), under Apache-2.0, from
-  `releases.herdr.dev`. Its `LICENSE` and `THIRD-PARTY-NOTICES` ship beside it, in the app's
-  `resources/ovis/licenses/herdr-core/`.
-- [Bun](https://github.com/oven-sh/bun) 1.5.0, under MIT. Its `LICENSE.md` ships beside it, in
-  `resources/ovis/licenses/bun/`. Bun statically links JavaScriptCore and WebKit (LGPL-2) and the
-  other libraries that file lists; the sources of the WebKit it links are at
-  [oven-sh/WebKit](https://github.com/oven-sh/WebKit).
-- [Electron](https://github.com/electron/electron) 45, under MIT, Copyright (c) Electron
-  contributors and GitHub Inc. Its `LICENSE` and Chromium's `LICENSES.chromium.html` ship in the
-  app as electron-builder puts them there.
-
-The app's main process bundles [electron-updater](https://github.com/electron-userland/electron-builder)
-6.8.11 (MIT) and the packages it uses: builder-util-runtime, debug, fs-extra, has-flag, js-yaml,
-jsonfile, lazy-val, lodash.escaperegexp, lodash.isequal, ms, supports-color and universalify (MIT),
-semver (ISC), and graceful-fs and sax (Blue Oak Model License 1.0.0). Their license texts, with
-their copyright notices, ship in the app as `out/THIRD_PARTY_LICENSES.txt`, which
-`apps/desktop/scripts/build.ts` writes from the packages the bundle took in.
 
 ## oh-my-pi figure tokens
 
@@ -309,15 +263,17 @@ Copyright (c) 2026 T3 Tools Inc.
 - `src/lib/userMessageFold.ts`, `src/components/ChatTurn.tsx` <-
   `apps/web/src/components/chat/MessagesTimeline.logic.ts`,
   `apps/web/src/components/chat/MessagesTimeline.tsx`
-- `src/components/ComposerModel.tsx`, `src/components/ComposerModel.css` <-
+- `src/components/ComposerModel.tsx`, `src/components/ComposerModel.css`,
+  `next/client/picker.tsx`, `src/components/ModelPicker.tsx`, `src/components/ModelPickerChoices.tsx`,
+  `src/lib/modelPicker.ts` <-
   `apps/web/src/components/chat/ModelPickerContent.tsx`,
+  `apps/web/src/components/chat/ModelPickerSidebar.tsx`,
   `apps/web/src/components/chat/ModelListRow.tsx`,
   `apps/web/src/components/chat/ComposerModelEffort.tsx`,
   `apps/web/src/components/chat/ProviderModelPicker.tsx`,
   `apps/web/src/components/ui/combobox.tsx`, at revision
-  `571c999606c5aee8f8041f1995a8fbad701832d6`: the model picker's parts and their measures (the
-  search row, a model's row, the reasoning column and its head, the two widths), drawn in this
-  app's own components and tokens
+  `571c999606c5aee8f8041f1995a8fbad701832d6`. Ovis adapts the provider rail, favorites,
+  search, model rows, effort column and keyboard navigation using its own components and theme tokens.
 
 ## fzstd
 
@@ -374,6 +330,41 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+The word lists of some of its languages (Elixir, Groovy, Haskell and others) are adapted from
+[Highlight.js](https://github.com/highlightjs/highlight.js) 11.11.1.
+
+```
+BSD 3-Clause License
+
+Copyright (c) 2006, Ivan Sagalaev.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+
+* Neither the name of the copyright holder nor the names of its
+  contributors may be used to endorse or promote products derived from
+  this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
 ## Pierre diffs
@@ -1121,7 +1112,7 @@ SOFTWARE.
 
 ## Nerd Fonts Symbols Only
 
-`src/fonts/SymbolsNerdFontMono-Regular.woff2` is Symbols Nerd Font Mono from the
+`packages/terminal/fonts/SymbolsNerdFontMono-Regular.woff2` is Symbols Nerd Font Mono from the
 [Nerd Fonts](https://github.com/ryanoasis/nerd-fonts) v3.5.1 release (`NerdFontsSymbolsOnly.zip`),
 converted from TrueType to WOFF2 and otherwise unchanged. Nerd Fonts is under the MIT license
 below. The icon sets it gathers keep their own licenses, as Nerd Fonts lists them in
@@ -1728,8 +1719,14 @@ Geist Variable from [Geist](https://github.com/vercel/geist-font) (`@fontsource-
 `src/fonts/pretendard/` is Pretendard Variable from the [pretendard](https://github.com/orioncactus/pretendard)
 1.3.9 npm package: the 92 files of `dist/web/variable/woff2-dynamic-subset/` and the stylesheet
 `dist/web/variable/pretendardvariable-dynamic-subset.css` that gives each its unicode-range, all
-unchanged. It is the app's interface and chat typeface, under the SIL Open Font License 1.1 below
-(the package's `dist/LICENSE.txt`).
+unchanged, plus `pretendard-hangul.css` which aliases the 86 Hangul-bearing chunks (restricted to
+`U+3131-318E` and `U+AC00-D7A3`) as `"Ovis Hangul Mono"` for the terminal and `--font-mono` code
+blocks. It is the app's interface, chat and terminal Hangul typeface, under the SIL Open Font
+License 1.1 below (the package's `dist/LICENSE.txt`).
+
+`next/client/fonts/sans/` is a modified version, under the same license and, as that asks, under
+another name: "Ovis Sans". `next/client/fonts/cut.py` cuts it out of `public/variable/PretendardVariable.ttf`
+of the 1.3.9 release: the weights from 400 up and the 12,029 letters that the web font has, in 33 files.
 
 ```
 Copyright (c) 2021, Kil Hyung-jin (https://github.com/orioncactus/pretendard),
@@ -1936,117 +1933,10 @@ See [./licenses](./licenses) for licenses of code being used in the repo:
 [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) v2.304 release, unchanged. They draw the
 terminal's Latin and the code in the chat and the interface (the stylesheet loads them under the family
 name "JetBrains Mono Web"), under the SIL Open Font License 1.1 below (the release's `OFL.txt`).
+`next/client/fonts/JetBrainsMono-Regular.woff2` is the same file; it draws the boxes and lines agents write in the new client.
 
 ```
 Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
-
-This Font Software is licensed under the SIL Open Font License, Version 1.1.
-This license is copied below, and is also available with a FAQ at:
-https://scripts.sil.org/OFL
-
-
------------------------------------------------------------
-SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
------------------------------------------------------------
-
-PREAMBLE
-The goals of the Open Font License (OFL) are to stimulate worldwide
-development of collaborative font projects, to support the font creation
-efforts of academic and linguistic communities, and to provide a free and
-open framework in which fonts may be shared and improved in partnership
-with others.
-
-The OFL allows the licensed fonts to be used, studied, modified and
-redistributed freely as long as they are not sold by themselves. The
-fonts, including any derivative works, can be bundled, embedded, 
-redistributed and/or sold with any software provided that any reserved
-names are not used by derivative works. The fonts and derivatives,
-however, cannot be released under any other type of license. The
-requirement for fonts to remain under this license does not apply
-to any document created using the fonts or their derivatives.
-
-DEFINITIONS
-"Font Software" refers to the set of files released by the Copyright
-Holder(s) under this license and clearly marked as such. This may
-include source files, build scripts and documentation.
-
-"Reserved Font Name" refers to any names specified as such after the
-copyright statement(s).
-
-"Original Version" refers to the collection of Font Software components as
-distributed by the Copyright Holder(s).
-
-"Modified Version" refers to any derivative made by adding to, deleting,
-or substituting -- in part or in whole -- any of the components of the
-Original Version, by changing formats or by porting the Font Software to a
-new environment.
-
-"Author" refers to any designer, engineer, programmer, technical
-writer or other person who contributed to the Font Software.
-
-PERMISSION & CONDITIONS
-Permission is hereby granted, free of charge, to any person obtaining
-a copy of the Font Software, to use, study, copy, merge, embed, modify,
-redistribute, and sell modified and unmodified copies of the Font
-Software, subject to the following conditions:
-
-1) Neither the Font Software nor any of its individual components,
-in Original or Modified Versions, may be sold by itself.
-
-2) Original or Modified Versions of the Font Software may be bundled,
-redistributed and/or sold with any software, provided that each copy
-contains the above copyright notice and this license. These can be
-included either as stand-alone text files, human-readable headers or
-in the appropriate machine-readable metadata fields within text or
-binary files as long as those fields can be easily viewed by the user.
-
-3) No Modified Version of the Font Software may use the Reserved Font
-Name(s) unless explicit written permission is granted by the corresponding
-Copyright Holder. This restriction only applies to the primary font name as
-presented to the users.
-
-4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
-Software shall not be used to promote, endorse or advertise any
-Modified Version, except to acknowledge the contribution(s) of the
-Copyright Holder(s) and the Author(s) or with their explicit written
-permission.
-
-5) The Font Software, modified or unmodified, in part or in whole,
-must be distributed entirely under this license, and must not be
-distributed under any other license. The requirement for fonts to
-remain under this license does not apply to any document created
-using the Font Software.
-
-TERMINATION
-This license becomes null and void if any of the above conditions are
-not met.
-
-DISCLAIMER
-THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
-OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
-COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
-INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
-DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
-FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
-OTHER DEALINGS IN THE FONT SOFTWARE.
-```
-
-## D2Coding
-
-`src/fonts/OvisHangulMono-Regular.woff2` and `src/fonts/OvisHangulMono-Bold.woff2` are derived from
-`D2Coding-Ver1.3.2-20180524.ttf` and `D2CodingBold-Ver1.3.2-20180524.ttf` of the
-[D2Coding](https://github.com/naver/d2codingfont) 1.3.2 release: only the Hangul syllables and
-compatibility jamo (U+3131-318E, U+AC00-D7A3) are kept, hinting is removed, and they are renamed
-"Ovis Hangul Mono", since the license reserves the names D2Coding and D2Coding-Bold for the original.
-The terminal draws Korean in them (`src/components/PaneTerminal.css`), under the SIL Open Font
-License 1.1 below (the repository's `LICENSE.md`).
-
-```
-Copyright (c) 2015, NAVER Corporation (http://www.navercorp.com), with Reserved Font Name D2Coding.
-
-Copyright (c) 2015, NAVER Corporation (http://www.navercorp.com), with Reserved Font Name D2Coding-Bold.
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
@@ -2145,18 +2035,18 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 The browser terminal uses libghostty and includes code adapted from xterm.js, not the xterm.js package.
 
-`src/lib/terminalInput` adapts the browser input code from xterm.js 6.0.0, including Ovis's
+`packages/terminal/terminalInput` adapts the browser input code from xterm.js 6.0.0, including Ovis's
 local keyboard, mouse, and composition patches. The MIT license below applies to that port.
 xterm.js 6 includes parts of Visual Studio Code's base library (`src/vs/base`), under the same
 MIT license.
 The queue/watermark approach follows joonhoekim's MIT-licensed proposal in
 https://github.com/xtermjs/xterm.js/pull/6090.
-`src/lib/ghostty/selection.ts` adapts xterm.js 6's selection rules (selected text, word and line
+`packages/terminal/ghostty/selection.ts` adapts xterm.js 6's selection rules (selected text, word and line
 selection, from `SelectionService` and `Buffer`) to read libghostty's rows.
-`src/lib/terminalSelection/` adapts xterm.js 6.0.0's `SelectionService`, `SelectionModel`,
+`packages/terminal/terminalSelection/` adapts xterm.js 6.0.0's `SelectionService`, `SelectionModel`,
 mouse coordinates, `Linkifier` and `LinkProviderService` for Ovis under the same MIT license.
-`src/lib/terminalSelection/webLinks.ts` adapts the Web Links addon 0.12.0.
-`src/components/PaneTerminal.css` adapts the input helper, composition and cursor styles from xterm.js.
+`packages/terminal/terminalSelection/webLinks.ts` adapts the Web Links addon 0.12.0.
+`packages/terminal/terminal.css` adapts the input helper, composition and cursor styles from xterm.js.
 
 Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
 Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com)
@@ -2232,6 +2122,14 @@ THIS IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRE
 EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
+## The new client's Markdown and code
+
+The new client (`next/client`) reads an agent's Markdown with [marked](https://github.com/markedjs/marked) 18.4.4, under
+the license printed in full under "marked" below, and
+[marked-cjk-friendly](https://github.com/tats-u/markdown-cjk-friendly) 0.1.4, under the MIT license printed above, with this
+copyright notice: `Copyright (c) 2024 Tatsunori Uchino, and authors and contributors of original packages`. It colours code
+with [@speed-highlight/core](https://github.com/speed-highlight/core) 2.2.3, which is in the public domain (CC0 1.0).
+
 ## PDF.js
 
 The file viewer draws PDFs with [PDF.js](https://github.com/mozilla/pdf.js) (`pdfjs-dist`),
@@ -2240,7 +2138,46 @@ Copyright 2024 Mozilla Foundation, under the Apache License 2.0, whose full text
 (MIT). The image decoders the build copies to `assets/pdfjs-wasm/` keep their own licenses, in
 `node_modules/pdfjs-dist/wasm/`: the JBIG2 decoder from PDFium (BSD-3-Clause) and OpenJPEG
 (BSD-2-Clause), as compiled by pdf.js (Apache-2.0). The text layer's rules in
-`src/components/FileViewer.css` are adapted from pdf.js's `web/pdf_viewer.css` (Apache-2.0).
+`src/components/FileViewer.css` and `next/client/box/pdf.css` are adapted from pdf.js's `web/pdf_viewer.css`
+(Apache-2.0). The new client's build also copies the decoders and pdf.js's character maps (`node_modules/pdfjs-dist/cmaps/`,
+a packed form of Adobe's) to `next/assets/pdfjs-<version>/`. The character maps carry this notice:
+
+```
+Copyright 1990-2009 Adobe Systems Incorporated.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or
+without modification, are permitted provided that the
+following conditions are met:
+
+Redistributions of source code must retain the above
+copyright notice, this list of conditions and the following
+disclaimer.
+
+Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following
+disclaimer in the documentation and/or other materials
+provided with the distribution.
+
+Neither the name of Adobe Systems Incorporated nor the names
+of its contributors may be used to endorse or promote
+products derived from this software without specific prior
+written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND
+CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
+INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
 
 ## Mermaid
 
@@ -2994,6 +2931,83 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## The way to a PC from any network
+
+The server for Linux and macOS and the phone apps that open a PC from any network carry the program and the library of
+`next/connection`, which are made of these Go modules, unmodified. `next/connection/cmd/ovis-tunnel/notices_test.go`
+holds the list to what is built in.
+
+Under the BSD 3-Clause license below, whose third clause names the holder of each:
+
+- `github.com/tailscale/tailcat` and `tailscale.com`: `Copyright (c) 2020 Tailscale Inc & contributors.`
+- Go itself, `golang.org/x/crypto`, `golang.org/x/exp`, `golang.org/x/net`, `golang.org/x/sync`, `golang.org/x/sys`,
+  `golang.org/x/term`, `golang.org/x/text` and `golang.org/x/time`: `Copyright 2009 The Go Authors.`
+- `github.com/go-json-experiment/json`: `Copyright (c) 2020 The Go Authors. All rights reserved.`
+- `github.com/kr/fs`: `Copyright (c) 2012 The Go Authors. All rights reserved.`
+- `github.com/klauspost/compress`: `Copyright (c) 2012 The Go Authors. All rights reserved.` and
+  `Copyright (c) 2019 Klaus Post. All rights reserved.`; in it `Copyright (c) 2011 The Snappy-Go Authors. All rights reserved.`
+  and `Copyright (c) 2013, Yann Collet`, and under the MIT license above `Copyright (c) 2016 Caleb Spare`
+- `github.com/tailscale/gliderssh`: `Copyright (c) 2016 Glider Labs. All rights reserved.`
+- `github.com/u-root/u-root`: `Copyright (c) 2012-2019, u-root Authors`
+- `go4.org/netipx`: `Copyright (c) 2020 The Inet.af AUTHORS. All rights reserved.`
+
+Under the same license without its third clause:
+
+- `github.com/godbus/dbus/v5`: `Copyright (c) 2013, Georg Reinke (<guelfey at gmail dot com>), Google`
+- `github.com/pkg/sftp`: `Copyright (c) 2013, Dave Cheney`
+
+```
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+Under the MIT license above:
+
+- `github.com/anmitsu/go-shlex`: `Copyright (c) anmitsu <anmitsu.s@gmail.com>`
+- `github.com/creack/pty`: `Copyright (c) 2011 Keith Rarick`
+- `github.com/fxamacker/cbor/v2`: `Copyright (c) 2019-present Faye Amacker`
+- `github.com/gaissmai/bart`: `Copyright (c) 2026 Karl Gaissmaier`
+- `github.com/jsimonetti/rtnetlink`: `Copyright (C) 2016 Jeroen Simonetti`
+- `github.com/mdlayher/netlink`: `Copyright (C) 2016-2026 Matt Layher`
+- `github.com/mdlayher/socket`: `Copyright (C) 2021 Matt Layher`
+- `github.com/tailscale/wireguard-go`: `Copyright (C) 2017-2023 WireGuard LLC. All Rights Reserved.`
+- `github.com/x448/float16`: `Copyright (c) 2019 Montgomery Edwards⁴⁴⁸ and Faye Amacker`
+
+Under the ISC license, whose text stands under Lucide: `github.com/coder/websocket`, `Copyright (c) 2025 Coder`.
+
+Under the Apache License 2.0 above: `github.com/golang/groupcache`, `github.com/google/btree`,
+`github.com/safchain/ethtool` (`Copyright (c) 2015 The Ethtool Authors`), `go4.org/mem` and `gvisor.dev/gvisor`
+(`The gVisor Authors`).
+
+## Pierre's file icons
+
+The new client's signs for kinds of files (`next/client/kinds/`) are the VS Code Icons that
+[`@pierre/trees`](https://github.com/pierrecomputer/pierre) 1.5.0 carries, under the MIT license printed above, with this
+copyright notice: `Copyright (c) 2026 The Pierre Computer Company`. `diff.svg`, `pdf.svg` and `video.svg` are
+[Lucide](#lucide)'s.
+
 ## web-push
 
 The server sends Web Push notifications with [web-push](https://github.com/web-push-libs/web-push)
@@ -3002,18 +3016,15 @@ published on npm and at the link above.
 
 Copyright 2015 Marco Castelluccio.
 
-## FAP link contract
+## Tailwind CSS
 
-`packages/fap-link/link.ts` states the Link (`hello`, `call`, `subscribe`, `close`) and its pipe
-frames as the public FAP specification describes them,
-[sisyphuslabs/fap](https://github.com/sisyphuslabs/fap) at revision
-`4a91ea69030fc625cc74df02824c151fed382f0b` (`docs/protocol/link.mdx`, `docs/protocol/events.mdx`, `schema/ops.json` and `schema/events.json`), under the MIT
-license below. The type shapes follow those documents; no code was copied.
+The client's utility CSS is built with [`tailwindcss`](https://github.com/tailwindlabs/tailwindcss)
+and [`@tailwindcss/vite`](https://github.com/tailwindlabs/tailwindcss) 4.3.5, unmodified:
 
 ```
 MIT License
 
-Copyright (c) 2026 Sisyphus Labs
+Copyright (c) Tailwind Labs, Inc.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -3034,15 +3045,42 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## Tailwind CSS
+## Zod
 
-The client's utility CSS is built with [`tailwindcss`](https://github.com/tailwindlabs/tailwindcss)
-and [`@tailwindcss/vite`](https://github.com/tailwindlabs/tailwindcss) 4.3.5, unmodified:
+SDK surface schema definition and validation uses [`zod`](https://github.com/colinhacks/zod) 4.6.7, unmodified:
 
 ```
 MIT License
 
-Copyright (c) Tailwind Labs, Inc.
+Copyright (c) 2025 Colin McDonnell
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Orca
+
+Agent CLI update release feeds, installation-method detection, and updater safeguards in `next/server/updates.ts` are adapted from [Orca](https://github.com/stablyai/orca):
+
+```
+MIT License
+
+Copyright (c) 2026 Lovecast Inc.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

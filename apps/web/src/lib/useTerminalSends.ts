@@ -2,16 +2,16 @@ import { useCallback, useLayoutEffect, useRef, type Dispatch, type RefObject, ty
 import type { HerdrSocket, SubmitDelivery, SubmitResult, SubmitSelection } from "./ws.ts";
 import type { MachineSession } from "./machineSession.ts";
 import { EMPTY_DRAFT } from "./draft.ts";
-import { keyboardControl } from "./keyboardControl.ts";
+import { keyboardControl } from "../../../../packages/terminal/keyboardControl.ts";
 import { composerMessage, composerPayload, insertNote, submitNote, submitNotTyped } from "./compose.ts";
 import { afterSend, afterSettled, greetingMemory, rememberGreeting } from "./greeting.ts";
-import { hasModifiers, terminalChord, type StickyModifiers } from "./keys.ts";
+import { hasModifiers, terminalChord, type StickyModifiers } from "../../../../packages/terminal/keys.ts";
 import { paneStorageId } from "../../../../packages/protocol/machines.ts";
 import { pendingMessages } from "./pendingMessages.ts";
-import { beforeCursor, cursorRow, echoed, forgetTyped, noteTyped, rememberOnceEchoed } from "./sentHistory.ts";
+import { beforeCursor, cursorRow, echoed, forgetTyped, noteTyped, rememberOnceEchoed } from "../../../../packages/terminal/sentHistory.ts";
 import type { PaneSubmitRetention } from "./paneSubmitRetention.ts";
 import type { Translate } from "./i18n.ts";
-import type { GhosttyTerminal } from "./ghostty/terminal.ts";
+import type { GhosttyTerminal } from "../../../../packages/terminal/ghostty/terminal.ts";
 import type { InputDraft } from "./draft.ts";
 import type { Settings } from "./settings-model.ts";
 
@@ -87,7 +87,7 @@ export function useTerminalSends(deps: TerminalSendsDeps) {
   // must not turn a one-letter message into a control key. Offline it sends nothing and
   // keeps its text (never-queue); a message the server could not deliver keeps it too,
   // with the reason. Bracketed-paste wrapping follows the pane program's mode.
-  const submitComposerMessage = useCallback((text: string, delivery: SubmitDelivery = "immediate", clearDraft?: string, sendAnyway = false, resendId?: string, generation?: number, agentOnly = false, holdOnly = false, commandKey?: string, selection?: SubmitSelection, withheld?: "send" | "take_back"): Promise<SubmitResult> | null => {
+  const submitComposerMessage = useCallback((text: string, delivery: SubmitDelivery = "immediate", clearDraft?: string, sendAnyway = false, resendId?: string, generation?: number, agentOnly = false, holdOnly = false, commandKey?: string, selection?: SubmitSelection, withheld?: "send" | "take_back", asked?: () => boolean): Promise<SubmitResult> | null => {
     const term = termRef.current;
     const socket = socketRef.current;
     const session = sessionRef.current;
@@ -98,10 +98,14 @@ export function useTerminalSends(deps: TerminalSendsDeps) {
     // Take it back types nothing and sends nothing: none of a send's marks on the chat
     if (withheld === "take_back") return socket.submit(pane, composerMessage(text), composerPayload(text, term.modes.bracketedPasteMode), false, "immediate", undefined, false, undefined, undefined, false, false, undefined, undefined, selection, withheld);
     const epoch = session.epoch;
+    // Chat stays open after its agent exits, and only the pane's shell is there to take the words then: such a message asks
+    // the PC for an agent, which refuses it and types nothing. A message to a named agent asks only where its sender does:
+    // the PC finds no agent behind a wrapper, and types a message for an agent alone without its OpenCode skills
+    agentOnly ||= agent === null;
     const sent = socket.submit(pane, composerMessage(text), composerPayload(text, term.modes.bracketedPasteMode), false, delivery, clearDraft, sendAnyway, resendId, generation, agentOnly, holdOnly, commandKey,
       delivery === "immediate" && !holdOnly ? () => {
         if (paneRef.current === pane && socketRef.current === socket && sessionRef.current?.epoch === epoch) onImmediateSubmit();
-      } : undefined, selection, withheld);
+      } : undefined, selection, withheld, asked);
     if (sent === null) return null;
     const releaseSubmit = submitRetention?.retain(pane);
     const submission = delivery !== "immediate" ? { pane, socket, epoch } : null;
@@ -137,7 +141,7 @@ export function useTerminalSends(deps: TerminalSendsDeps) {
       releaseSubmit?.();
       if (paneRef.current === pane && socketRef.current === socket && pendingEpochRef.current === epoch) releaseRef.current();
     });
-  }, [onChatSuggestion, onImmediateSubmit, machineId, submitRetention]);
+  }, [agent, onChatSuggestion, onImmediateSubmit, machineId, submitRetention]);
 
   const sendComposerText = useCallback((text: string, delivery: "queue" | "immediate" = "immediate"): false | Promise<true | string> => {
     const pane = paneRef.current;

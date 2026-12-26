@@ -23,7 +23,6 @@ export interface ShellRoute {
   readonly command?: string;
   readonly launchedPc?: string;
   readonly tried?: readonly string[];
-  readonly join?: string;
   readonly subject?: { readonly id: string; readonly serverId: string };
   readonly handoff?: string;
 }
@@ -65,6 +64,17 @@ export async function takeLaunch(store: AccountStore, route: ShellRoute): Promis
     });
   } catch { return false; }
   return claimed;
+}
+
+/**
+ * Your PCs in the document that is up, at the entry the tab is on: of the page given up here nothing is left that Back or
+ * a reload would start again. The launch the entry carried is withdrawn too, for a page load that began with it.
+ */
+export function returnToList(store: AccountStore): void {
+  const given = shellRoute();
+  setShellRoute({ visited: true, command: undefined, launchedPc: undefined, resume: undefined, tried: undefined, handoff: undefined });
+  window.history.replaceState(window.history.state, "", "/");
+  void takeLaunch(store, given);
 }
 
 /** The history entry and its command move together, including on engines without the Navigation API.

@@ -256,6 +256,9 @@ extension Home {
 public enum ShellRoute: Equatable {
     /// The shell's page (`pageFile`), with the shell's policy.
     case page
+    /// The new screens of a PC (`nextFile`, at `/s/<id>/next/`), with the shell's policy; the page in a shell without them
+    /// (scripts/next-shell-build.ts).
+    case next
     /// The render host's document (`renderFile`, at `/s/<id>/~render`), with the render host's own policy and never
     /// the shell's.
     case render
@@ -264,13 +267,14 @@ public enum ShellRoute: Equatable {
     case file(String, orPage: Bool)
     case missing
 
-    /// What the app's copy names the shell's two documents, its index.html and render.html (apps/mobile/ios/carry-shell.sh
+    /// What the app's copy names the shell's documents, its index.html, next.html and render.html (apps/mobile/ios/carry-shell.sh
     /// renames them as it copies the shell in): by an extension no host answers as a page. Capacitor answers the app's
     /// own host with any file its folder reaches, typed by its extension, so under their own names a way past
     /// `ownPagePath`, or a start where this app's handler is not in front of Capacitor's, would hand out the render
     /// host as a page of the app's own pages' origin with no policy. As they are, Capacitor has only bytes to give.
     public static let documentExtension = "shellpage"
     public static let pageFile = "index.\(documentExtension)"
+    public static let nextFile = "next.\(documentExtension)"
     public static let renderFile = "render.\(documentExtension)"
 
     /// The route of a request's path as its URL carries it (percent-encoded). A path that would not load as written
@@ -287,6 +291,7 @@ public enum ShellRoute: Equatable {
             guard segments.count >= 2 else { return .missing }
             let rest = Array(segments.dropFirst(2))
             if rest == ["~render"] { return path.hasSuffix("/") ? .missing : .render }
+            if rest == ["next"], path.hasSuffix("/") { return .next }
             if rest == ["manifest.webmanifest"] { return .file("manifest.webmanifest", orPage: false) }
             // no service worker in the app: its web view has none
             if rest == ["sw.js"] { return .missing }
@@ -372,6 +377,8 @@ public struct ShellAnswer {
         switch ShellRoute.route(path) {
         case .page:
             (name, type, policy) = (ShellRoute.pageFile, html, policies.shell)
+        case .next:
+            (name, type, policy) = (regular(ShellRoute.nextFile, in: root) == nil ? ShellRoute.pageFile : ShellRoute.nextFile, html, policies.shell)
         case .render:
             // drawn only in a frame a page of the shell made (its sandbox takes the frame's origin away): as the page
             // the web view shows itself it would take whatever opened it for its parent

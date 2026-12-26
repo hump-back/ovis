@@ -1,11 +1,13 @@
 import { useRef, useState } from "react";
 import { ArrowUp, Copy, Pencil, X } from "lucide-react";
+import type { AgentStatus } from "../../../../packages/protocol/protocol.ts";
 import type { PendingMessageView } from "../lib/pendingMessages.ts";
 import { copyText } from "../lib/clipboard.ts";
-import { grokQueueNote, openCodeRefusalNote, submitNote } from "../lib/compose.ts";
+import { grokQueueNote, openCodeRefusalNote, startingName, submitNote } from "../lib/compose.ts";
 import { useT, type Vars } from "../lib/i18n.ts";
+import { CHAT_BUBBLE_BASE_CLS } from "./chatClasses.ts";
 
-const PENDING_NOTE_CLASS = "pending-message-note m-0 text-text-dim text-xs [overflow-wrap:anywhere]";
+const PENDING_NOTE_CLASS = "pending-message-note m-0 text-text-dim text-meta [overflow-wrap:anywhere]";
 const PENDING_ACTION_CLASS =
   "icon-button pending-message-action text-text-dim [@media(max-width:480px)]:min-w-[var(--touch-target)] [@media(max-width:480px)]:min-h-[var(--touch-target)]";
 const PENDING_SEND_CLASS =
@@ -16,9 +18,12 @@ interface Props {
   active?: boolean;
   connected: boolean;
   agent?: string | null;
+  agentStatus?: AgentStatus | undefined;
   /** a background task's title while Agy works with background work running: Agy holds what is queued until it is ready */
   agyBackground?: string | null;
   blocked: boolean;
+  /** Chat cannot send to this conversation: a message that waits is only copied or discarded */
+  readOnly?: boolean;
   inert?: boolean;
   unsaved: boolean;
   isBusy: (id: string) => boolean;
@@ -32,11 +37,15 @@ interface Props {
  * restored from storage (another tab's live hold, or one from before a reload) is reviewed first,
  * since the tab that held it may still send it.
  */
-export function pendingStatus(message: Pick<PendingMessageView, "state" | "error" | "serverOwned" | "waiting">, busy: boolean, t: (text: string, vars?: Vars) => string, agyBackground: string | null = null): string {
+export function pendingStatus(message: Pick<PendingMessageView, "state" | "error" | "serverOwned" | "waiting" | "request_id">, busy: boolean, t: (text: string, vars?: Vars) => string, agyBackground: string | null = null,
+  agent: string | null = null, agentStatus?: AgentStatus): string {
   // Only of a row the bridge still has: a copy kept after the connection dropped keeps the field it was last
   // told, and the bridge sends nothing of it by itself
-  if (message.waiting === "omp_starting" && message.serverOwned && (message.state === "queued" || message.state === "sending")) return t("Waiting for omp to start…");
+  if (message.waiting === "omp_starting" && message.serverOwned && (message.state === "queued" || message.state === "sending")) return t("Waiting for {agent} to start…", { agent: "omp" });
   if (busy) return t("Sending…");
+  // The first message of an agent this page started (request_id < 0) goes as that agent is ready: it waits for no turn
+  if (message.state === "queued" && message.request_id < 0 && message.serverOwned && agentStatus !== "working")
+    return agentStatus === "blocked" ? t("Waiting for your answer") : t("Waiting for {agent} to start…", { agent: startingName(agent, t) });
   if (message.state === "queued") return agyBackground === null ? t("Next turn") : t("Waits for Agy to be ready · background: {task} · Send now delivers it at once", { task: agyBackground });
   if (message.error?.code === "pi_transcript_pending") return t("Sent to Pi · waiting for transcript");
   if (message.error?.code === "transcript_unconfirmed" || message.error?.code === "pi_transcript_target_changed") return t("Sent to Pi · transcript confirmation unavailable");
@@ -51,7 +60,7 @@ export function pendingStatus(message: Pick<PendingMessageView, "state" | "error
 }
 
 /** Pending text is separate from the transcript; Send now acts on its ID, never on its text. */
-export function PendingMessages({ messages, active = true, connected, agent, agyBackground = null, blocked, inert = false, unsaved, isBusy, onSendNow, onEdit, onDiscard }: Props) {
+export function PendingMessages({ messages, active = true, connected, agent, agentStatus, agyBackground = null, blocked, readOnly = false, inert = false, unsaved, isBusy, onSendNow, onEdit, onDiscard }: Props) {
   const t = useT();
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -70,40 +79,43 @@ export function PendingMessages({ messages, active = true, connected, agent, agy
       const busy = isBusy(message.id) || message.state === "sending";
       const uncertain = message.state === "uncertain";
       const sent = message.error?.code === "pi_transcript_pending" || message.error?.code === "transcript_unconfirmed" || message.error?.code === "pi_transcript_target_changed";
-      const status = pendingStatus(message, busy, t, agyBackground);
+      const status = readOnly && !uncertain && !sent && !busy ? null : pendingStatus(message, busy, t, agyBackground, agent, agentStatus);
       return <li key={message.id} className="pending-message flex flex-col items-end mt-[var(--space-2)] first:mt-0" data-state={message.state}>
-        <div className="pending-message-bubble block max-w-[80%] min-h-[var(--control-h)] py-[var(--space-3)] px-[var(--space-4)] [border:var(--hairline)_solid_var(--bubble-edge)] rounded-lg bg-[var(--bubble-bg)] text-text-strong leading-[var(--lh-prose)] whitespace-pre-wrap [overflow-wrap:anywhere] text-start cursor-text select-text" aria-busy={busy || undefined}>{message.text}</div>
-        <div className="pending-message-meta flex items-center justify-end gap-[var(--space-1)] max-w-full">
-          <span className={PENDING_NOTE_CLASS} role="status">{status}</span>
-          {!uncertain && !sent && message.error?.code !== "first_message_unverified" && <button type="button" className={PENDING_SEND_CLASS}
-            aria-label={`${t("Send now")}: ${message.text}`} aria-busy={busy || undefined} title={t("Send now")}
-            disabled={!connected || blocked || busy} onClick={(event) => {
-              const target = event.currentTarget, keyboard = event.detail === 0, stack = target.closest(".terminal-stack"), owner = stack?.getAttribute("data-pane-owner") ?? null;
-              void onSendNow(message.id).finally(() => restoreFocus(keyboard, target, stack, owner));
-            }}><ArrowUp aria-hidden="true" /><span>{t("Send now")}</span></button>}
-          {!uncertain && !sent && message.serverOwned && <button type="button" className={PENDING_ACTION_CLASS}
-            aria-label={`${t("Edit queued message")}: ${message.text}`} title={t("Edit queued message")}
-            disabled={busy || message.resendInFlight || message.serverOwned && !connected} onClick={(event) => {
-              const target = event.currentTarget, stack = target.closest(".terminal-stack"), owner = stack?.getAttribute("data-pane-owner");
-              void onEdit(message.id).then(() => {
-                if (activeRef.current && !target.isConnected && stack?.isConnected && stack.getAttribute("data-pane-owner") === owner)
-                  stack.querySelector<HTMLTextAreaElement>(".composer-text")?.focus({ preventScroll: true });
-              });
-            }}><Pencil aria-hidden="true" /></button>}
-          {(uncertain || sent) && <button type="button" className={PENDING_ACTION_CLASS} aria-label={copied === message.id ? t("Copied") : t("Copy message")}
-            title={t("Copy message")} onClick={(event) => {
-              const text = event.currentTarget.closest(".pending-message")?.querySelector<HTMLElement>(".pending-message-bubble");
-              void copyText(message.text, text).then((ok) => { if (ok) setCopied(message.id); });
-            }}><Copy aria-hidden="true" /></button>}
-          {(!sent || message.error?.code !== "pi_transcript_pending") && <button type="button" className={PENDING_ACTION_CLASS} aria-label={uncertain || sent ? t("Discard saved copy") : t("Discard")}
-            title={uncertain || sent ? t("Discard saved copy") : t("Discard")} disabled={busy || !uncertain && message.serverOwned && !connected}
-            onClick={(event) => {
-              const target = event.currentTarget, keyboard = event.detail === 0, stack = target.closest(".terminal-stack"), owner = stack?.getAttribute("data-pane-owner") ?? null;
-              void onDiscard(message.id, uncertain).finally(() => restoreFocus(keyboard, target, stack, owner));
-            }}><X aria-hidden="true" /></button>}
+        <div className={`pending-message-bubble ${CHAT_BUBBLE_BASE_CLS} block min-h-[var(--control-h)] text-text-strong whitespace-pre-wrap text-start cursor-text select-text`} aria-busy={busy || undefined}>{message.text}</div>
+        {/* what it waits for and its buttons stay in view under a long message, such as a Collie's first one */}
+        <div className="pending-message-foot sticky bottom-[calc(-1*var(--space-2))] z-[1] self-stretch flex flex-col items-end bg-surface-card">
+          <div className="pending-message-meta flex items-center justify-end gap-[var(--space-1)] max-w-full">
+            {status !== null && <span className={PENDING_NOTE_CLASS} role="status">{status}</span>}
+            {!readOnly && !uncertain && !sent && message.error?.code !== "first_message_unverified" && <button type="button" className={PENDING_SEND_CLASS}
+              aria-label={`${t("Send now")}: ${message.text}`} aria-busy={busy || undefined} title={t("Send now")}
+              disabled={!connected || blocked || busy} onClick={(event) => {
+                const target = event.currentTarget, keyboard = event.detail === 0, stack = target.closest(".terminal-stack"), owner = stack?.getAttribute("data-pane-owner") ?? null;
+                void onSendNow(message.id).finally(() => restoreFocus(keyboard, target, stack, owner));
+              }}><ArrowUp aria-hidden="true" /><span>{t("Send now")}</span></button>}
+            {!readOnly && !uncertain && !sent && message.serverOwned && <button type="button" className={PENDING_ACTION_CLASS}
+              aria-label={`${t("Edit queued message")}: ${message.text}`} title={t("Edit queued message")}
+              disabled={busy || message.resendInFlight || message.serverOwned && !connected} onClick={(event) => {
+                const target = event.currentTarget, stack = target.closest(".terminal-stack"), owner = stack?.getAttribute("data-pane-owner");
+                void onEdit(message.id).then(() => {
+                  if (activeRef.current && !target.isConnected && stack?.isConnected && stack.getAttribute("data-pane-owner") === owner)
+                    stack.querySelector<HTMLTextAreaElement>(".composer-text")?.focus({ preventScroll: true });
+                });
+              }}><Pencil aria-hidden="true" /></button>}
+            {(readOnly || uncertain || sent) && <button type="button" className={PENDING_ACTION_CLASS} aria-label={copied === message.id ? t("Copied") : t("Copy message")}
+              title={t("Copy message")} onClick={(event) => {
+                const text = event.currentTarget.closest(".pending-message")?.querySelector<HTMLElement>(".pending-message-bubble");
+                void copyText(message.text, text).then((ok) => { if (ok) setCopied(message.id); });
+              }}><Copy aria-hidden="true" /></button>}
+            {(!sent || message.error?.code !== "pi_transcript_pending") && <button type="button" className={PENDING_ACTION_CLASS} aria-label={uncertain || sent ? t("Discard saved copy") : t("Discard")}
+              title={uncertain || sent ? t("Discard saved copy") : t("Discard")} disabled={busy || !uncertain && message.serverOwned && !connected}
+              onClick={(event) => {
+                const target = event.currentTarget, keyboard = event.detail === 0, stack = target.closest(".terminal-stack"), owner = stack?.getAttribute("data-pane-owner") ?? null;
+                void onDiscard(message.id, uncertain).finally(() => restoreFocus(keyboard, target, stack, owner));
+              }}><X aria-hidden="true" /></button>}
+          </div>
+          {message.error && !uncertain && !sent && <p className={PENDING_NOTE_CLASS} role="status">{message.error.code === "still_open" ? message.error.message
+            : (message.error.code === "input_draft" || message.error.code === "held_input" || message.error.code === "not_transmitted" || message.error.code === "capabilities_unknown" || message.error.code === "rewind_dialog_open" || message.error.code === "first_message_unattended" || message.error.code === "first_message_launch_ended" || message.error.code === "pending_target_changed" || message.error.code === "agent_blocked" || message.error.code === "typed_while_waiting" || message.error.code === "agent_not_ready") ? submitNote(message.error.code, message.error.message, agent) : t("Not sent: {message}", { message: message.error.message })}</p>}
         </div>
-        {message.error && !uncertain && !sent && <p className={PENDING_NOTE_CLASS} role="status">{message.error.code === "still_open" ? message.error.message
-          : (message.error.code === "input_draft" || message.error.code === "held_input" || message.error.code === "not_transmitted" || message.error.code === "capabilities_unknown" || message.error.code === "rewind_dialog_open" || message.error.code === "first_message_unattended" || message.error.code === "first_message_launch_ended" || message.error.code === "pending_target_changed" || message.error.code === "agent_blocked" || message.error.code === "typed_while_waiting") ? submitNote(message.error.code, message.error.message, agent) : t("Not sent: {message}", { message: message.error.message })}</p>}
       </li>;
     })}
   </ol>;

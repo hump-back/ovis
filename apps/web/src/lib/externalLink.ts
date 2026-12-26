@@ -4,7 +4,7 @@
  * The shell decides which browser shows it (a tab here; the system browser in the apps). `kind`
  * names what the address is, for the place that will route it: `link` a page on the web,
  * `sign-in` a sign-in page, `ovis` an Ovis page (another PC's, a file in a tab of its own).
- * In the desktop and Mac apps a web `link` opens in the browser chosen in Settings (`linkBrowsers`); every
+ * In the Mac app a web `link` opens in the browser chosen in Settings (`linkBrowsers`); every
  * other address keeps to the system browser. apps/web/src/conventions.test.ts keeps every other file off
  * target="_blank" and window.open.
  */
@@ -23,7 +23,7 @@ export interface LinkBrowserChoices {
   chosen: string | null;
 }
 
-/** The desktop and retired Mac apps' browsers for web links (apps/desktop/src/browsers.ts); a page names one by its id. */
+/** The retired Mac app's browsers for web links; a page names one by its id. */
 export interface LinkBrowsers {
   list(): Promise<LinkBrowserChoices | null>;
   choose(id: string | null): Promise<void>;
@@ -42,11 +42,11 @@ export function linkBrowsers(): LinkBrowsers | null {
 }
 
 /**
- * Whether this page can keep a browser tab to reuse. The iOS, Android, Mac and desktop apps hand an
+ * Whether this page can keep a browser tab to reuse. The iOS, Android and Mac apps hand an
  * external address to the system browser, so the window they give back is never that tab.
  */
 export function canReuseExternalLinkTab(): boolean {
-  return !inNativeApp() && !inMacApp() && !(typeof navigator !== "undefined" && /\bElectron\//.test(navigator.userAgent));
+  return !inNativeApp() && !inMacApp();
 }
 
 /**
@@ -114,8 +114,7 @@ export function openExternal(url: string, kind: ExternalLinkKind, reuse = false)
 /**
  * A blank tab opened in the click itself, before anything is awaited (a tab opened later is a
  * popup the browser blocks), to send to a sign-in page once the service names it. The page it gets
- * has no handle on this one. Null when the browser blocked it. In the desktop app the blank window
- * hands the address it is sent to to the system browser (apps/desktop/src/main.ts, guard).
+ * has no handle on this one. Null when the browser blocked it.
  */
 export function reserveTab(): Window | null {
   const tab = window.open("about:blank", "_blank");

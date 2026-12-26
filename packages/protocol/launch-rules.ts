@@ -70,18 +70,17 @@ export function firstMessageFault(value: unknown, agent: unknown): string | null
 /**
  * The flag that adds an MCP server to an agent's launch: a client names no MCP command. Codex's `-c mcp_servers…` is refused below. Their `mcp` subcommands, which add a server to the agent's own settings, are refused too.
  */
-const MCP_FLAGS: Readonly<Record<string, string>> = { claude: "--mcp-config", copilot: "--additional-mcp-config" };
+const MCP_FLAGS: Readonly<Record<string, string>> = { claude: "--mcp-config" };
 /**
  * Where an agent's own `mcp` subcommand could be read, which adds a server to its settings: Codex reads everything after
- * `--` as its prompt, while Claude Code's and Copilot's parsers may still take a subcommand there, and a launch from the
- * dialogs gives them nothing after it. The word as the value of a flag the dialogs send is no command.
+ * `--` as its prompt, while Claude Code's parser may still take a subcommand there, and a launch from the dialogs gives it
+ * nothing after it. The word as the value of a flag the dialogs send is no command.
  */
-const MCP_COMMAND_AFTER_END: Readonly<Record<string, boolean>> = { claude: true, copilot: true, codex: false };
+const MCP_COMMAND_AFTER_END: Readonly<Record<string, boolean>> = { claude: true, codex: false };
 /** each agent's own: Claude Code's `-c` is `--continue`, which takes no value, so a word after it may be a subcommand */
 const VALUE_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
   claude: new Set(["--model", "--effort", "--permission-mode", "--settings"]),
   codex: new Set(["--model", "-m", "--config", "-c"]),
-  copilot: new Set(["--model"]),
 };
 function runsMcpCommand(kind: string, args: readonly string[], options: readonly string[]): boolean {
   const after = MCP_COMMAND_AFTER_END[kind];
@@ -164,4 +163,69 @@ export function launchArgsFault(kind: string, args: readonly string[]): string |
     }
   }
   return null;
+}
+
+/** Claude Code's `--permission-mode` choices; "default" leaves the flag out */
+export const CLAUDE_LAUNCH_MODES = ["default", "acceptEdits", "auto", "plan", "dontAsk", "bypassPermissions"] as const;
+export type ClaudeLaunchMode = (typeof CLAUDE_LAUNCH_MODES)[number];
+
+/** Codex's `/approvals` presets, each a sandbox and an approval policy; "default" leaves both out */
+export const CODEX_LAUNCH_MODES = ["default", "readOnly", "auto", "fullAccess"] as const;
+export type CodexLaunchMode = (typeof CODEX_LAUNCH_MODES)[number];
+
+const CODEX_MODE_ARGS: Readonly<Record<CodexLaunchMode, readonly string[]>> = {
+  default: [],
+  readOnly: ["--sandbox", "read-only", "--ask-for-approval", "on-request"],
+  auto: ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"],
+  fullAccess: ["--sandbox", "danger-full-access", "--ask-for-approval", "never"],
+};
+
+/**
+ * The permission flag each other agent's own command line takes, read from its `--help` in an isolated HOME on
+ * 2026-11-29 (the version beside each). `switch`: one setting that skips asking; `modes`: the values of one flag, with
+ * the one that skips asking (Settings → Permissions' "Skip confirmations for every agent"). Ovis only
+ * adds these to the command line; no agent's own settings file is written.
+ */
+export type AgentPermission =
+  | { readonly kind: "switch"; readonly args: readonly string[] }
+  | { readonly kind: "modes"; readonly flag: string; readonly modes: readonly string[]; readonly skip: string };
+export const AGENT_PERMISSIONS: Readonly<Record<string, AgentPermission>> = {
+  opencode: { kind: "switch", args: ["--auto"] }, // 2.2.2
+  grok: { kind: "modes", flag: "--permission-mode", modes: ["default", "acceptEdits", "auto", "dontAsk", "bypassPermissions", "plan"], skip: "bypassPermissions" }, // 1.0.92
+  agy: { kind: "switch", args: ["--dangerously-skip-permissions"] }, // 1.5.20
+  omp: { kind: "modes", flag: "--approval-mode", modes: ["always-ask", "always-ask-cached", "write", "yolo"], skip: "yolo" }, // 18.14.0
+  omo: { kind: "modes", flag: "--permission-preset", modes: ["ask", "read-only", "auto", "accept-edits", "workspace", "full-access"], skip: "full-access" }, // 5.1.86
+  droid: { kind: "modes", flag: "--auto", modes: ["low", "medium", "high"], skip: "high" }, // 1.9.0
+  qwen: { kind: "modes", flag: "--approval-mode", modes: ["plan", "default", "auto-edit", "auto", "yolo"], skip: "yolo" }, // 0.28.4
+};
+/** a switch that is on */
+export const PERMISSION_ON = "on";
+
+const agentPermission = (kind: string): AgentPermission | null => Object.hasOwn(AGENT_PERMISSIONS, kind) ? AGENT_PERMISSIONS[kind]! : null;
+
+/** What a saved choice of AGENT_PERMISSIONS puts on the agent's command line; nothing for a value it does not take */
+export function agentPermissionArgs(kind: string, value: unknown): readonly string[] {
+  const permission = agentPermission(kind);
+  if (permission === null || typeof value !== "string") return [];
+  if (permission.kind === "switch") return value === PERMISSION_ON ? permission.args : [];
+  return permission.modes.includes(value) ? [permission.flag, value] : [];
+}
+
+/** Settings → Permissions' choices as they are stored: checked here, since another version may have written them */
+export interface SavedLaunchModes {
+  readonly claudeLaunchMode?: unknown;
+  readonly codexLaunchMode?: unknown;
+  readonly agentPermissions?: unknown;
+}
+
+/** The flags of the permission choice saved for this agent; none for its own default, an unknown value or an agent without one */
+export function launchModeArgs(kind: string, saved: SavedLaunchModes): readonly string[] {
+  if (kind === "claude") {
+    const mode = CLAUDE_LAUNCH_MODES.find((known) => known === saved.claudeLaunchMode) ?? "default";
+    return mode === "default" ? [] : ["--permission-mode", mode];
+  }
+  if (kind === "codex") return CODEX_MODE_ARGS[CODEX_LAUNCH_MODES.find((known) => known === saved.codexLaunchMode) ?? "default"];
+  const choices = saved.agentPermissions;
+  if (typeof choices !== "object" || choices === null || !Object.hasOwn(choices, kind)) return [];
+  return agentPermissionArgs(kind, (choices as Record<string, unknown>)[kind]);
 }

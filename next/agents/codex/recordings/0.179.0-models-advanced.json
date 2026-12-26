@@ -1,0 +1,22 @@
+{
+ "question": {
+  "text": "Advanced Reasoning ⚠ Consumes usage limits faster",
+  "about": null,
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Max",
+    "detail": "For difficult problems when quality matters more than speed · higher usage"
+   },
+   {
+    "id": "2",
+    "label": "Ultra",
+    "detail": "For demanding work using multiple agents · highest usage"
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

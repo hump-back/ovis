@@ -69,12 +69,14 @@ export function MarkdownOutline({ id, entries, scroller, drawer, toggle, onClose
   useEffect(() => {
     if (!drawer) return;
     const onPointer = (event: PointerEvent): void => {
-      const target = event.target as Node;
+      const target = event.target as Element;
+      // a tab's menu holds the outline's own entry, which opens and closes it
+      if (target.closest("[role=menu]")) return;
       if (!list.current?.contains(target) && !toggle.current?.contains(target)) onClose(false);
     };
     const onKey = (event: KeyboardEvent): void => {
       if (event.key !== "Escape" || event.isComposing) return;
-      const viewer = list.current?.closest("[role=dialog], .file-panel, .file-reader, .doc-panel");
+      const viewer = list.current?.closest("[role=dialog], .file-reader, .doc-panel");
       if (!viewer?.contains(document.activeElement)) return;
       if (document.activeElement?.closest("[role=menu]")) return;
       event.stopPropagation();
@@ -102,8 +104,8 @@ export function MarkdownOutline({ id, entries, scroller, drawer, toggle, onClose
     ref={list}
     id={id}
     className={drawer
-      ? "markdown-outline is-drawer absolute inset-y-0 end-0 z-[1] flex-none w-[min(85%,var(--file-panel-min-w))] overflow-auto overscroll-contain py-[var(--space-3)] px-[var(--space-2)] border-s border-border bg-surface-overlay shadow-menu"
-      : "markdown-outline relative flex-none w-[var(--outline-w)] overflow-auto overscroll-contain py-[var(--space-3)] px-[var(--space-2)] border-s border-border bg-surface-canvas"}
+      ? "markdown-outline is-drawer absolute inset-y-0 end-0 z-[1] flex-none w-[min(85%,var(--file-panel-min-w))] overflow-auto overscroll-contain py-[var(--space-3)] px-[var(--space-2)] border-s border-border-hairline-active bg-surface-overlay shadow-menu"
+      : "markdown-outline relative flex-none w-[var(--outline-w)] overflow-auto overscroll-contain py-[var(--space-3)] px-[var(--space-2)] border-s border-border-hairline bg-surface-canvas"}
     aria-label={t("Outline")}
     data-sheet-stroke="own"
   >

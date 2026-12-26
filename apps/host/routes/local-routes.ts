@@ -16,7 +16,7 @@ export const SESSION_PASSIVE_PATH = "/api/session/passive";
 
 /** This PC's herdr settings, Tailscale, how it is reached, and its session. */
 export function localRoutes(route: RouteRequest): RouteAnswer | Promise<RouteAnswer> {
-  const { request, pathname, ctx, bridgeAuthorized, requestHost, tailscaleControl, engineRefusal } = route;
+  const { request, pathname, ctx, requestHost, tailscaleControl, engineRefusal } = route;
   const { options, identityOf, browserSnapshot } = ctx.services;
   const { clientSnapshot, passiveSnapshot } = ctx.services.core;
   if (pathname === "/api/herdr-ui") {
@@ -73,15 +73,14 @@ export function localRoutes(route: RouteRequest): RouteAnswer | Promise<RouteAns
     setRequestRoute(pathname);
     try {
       // Passive callers (the passive route, `?passive=1` or watch-only sessions) read the roster projection without
-      // entering `deliverySnapshot`, `gjcChanged`, or `drainPending`, so reading the session never dispatches queued input.
+      // entering `deliverySnapshot` or `drainPending`, so reading the session never dispatches queued input.
       const passive = pathname === SESSION_PASSIVE_PATH || route.url.searchParams.get("passive") === "1" || route.readOnly;
-      // another Ovis server reading this PC (its bridge token) applies its own rows; a browser gets this server's
       const snapshot = await (passive ? passiveSnapshot() : clientSnapshot());
       // An SDK's list asks for the send targets beside the roster (`targets=1`), and why a pane can have none: the
       // roster's own rows stay as read.
       const targets = pathname === SESSION_PASSIVE_PATH && route.url.searchParams.get("targets") === "1"
         ? { targets: await confirmedTargets(snapshot), refusals: targetRefusals(snapshot) } : {};
-      return jsonResponse({ snapshot: bridgeAuthorized ? snapshot : browserSnapshot(snapshot), ...targets }, 200, wordedHeaders());
+      return jsonResponse({ snapshot: browserSnapshot(snapshot), ...targets }, 200, wordedHeaders());
     } catch (error) {
       return options.profile === "machine" ? machineReadError(error, options.machineEngine ?? "herdr", engineRefusal) : errorResponse(error);
     }

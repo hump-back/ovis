@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:te
 import { act } from "react";
 
 import type { WorkspaceInfo, WorktreeOpened } from "../../../../packages/protocol/protocol.ts";
-import { openPage, type Page } from "../lib/page.fixture.ts";
+import { actUntil, openPage, type Page } from "../lib/page.fixture.ts";
 import { SettingsProvider } from "../lib/settings.ts";
+import { SETTINGS_STORAGE_KEY } from "../lib/themeBoot.ts";
 import { MachineContext } from "../lib/machineContext.tsx";
 import { WorktreeDialog } from "./WorktreeDialog.tsx";
 
@@ -20,6 +21,8 @@ const workspace: WorkspaceInfo = {
 
 describe("WorktreeDialog", () => {
   let page: Page;
+  let createdAgent: unknown;
+  let modelList: Promise<Response>;
   const HTMLElementBefore = Object.getOwnPropertyDescriptor(globalThis, "HTMLElement");
 
   beforeEach(() => {
@@ -30,12 +33,17 @@ describe("WorktreeDialog", () => {
       writable: true,
       value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
     });
+    createdAgent = undefined;
+    modelList = Promise.resolve(Response.json({ models: [{ id: "gpt-6-mini", label: "GPT-6 Mini" }], efforts: [] }));
     spyOn(globalThis, "fetch").mockImplementation(
       Object.assign(
-        async (input: string | URL | Request) => {
+        async (input: string | URL | Request, init?: RequestInit) => {
           const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.includes("/agents/models")) return (await modelList).clone();
           if (url.includes("/agents")) return Response.json({ agents: [{ kind: "codex", label: "Codex" }] });
           if (url.includes("/worktree/create")) {
+            if (typeof init?.body !== "string") throw new Error("Expected a JSON launch request");
+            createdAgent = JSON.parse(init.body).agent;
             return Response.json({ workspace_id: "w2", pane_id: "p2", path: "/wt/feat", branch: "feat", agent_started: true });
           }
           if (url.includes("/worktree/list")) {
@@ -117,6 +125,38 @@ describe("WorktreeDialog", () => {
     expect(closed).toBe(1);
   });
 
+  it("starts the selected worktree agent on this launch's model", async () => {
+    page.window.localStorage.setItem("ovis:new-session-agent", "codex");
+    await page.render(<SettingsProvider>
+      <WorktreeDialog mode="create" workspace={workspace} onClose={() => {}} onOpened={() => {}} />
+    </SettingsProvider>);
+    await act(async () => { document.querySelector<HTMLButtonElement>("button#worktree-model")!.click(); });
+    await act(async () => { document.querySelector<HTMLButtonElement>('[data-model-id="gpt-6-mini"]')!.click(); });
+    await act(async () => { document.querySelector<HTMLButtonElement>('[data-effort-id=""]')!.click(); });
+    await act(async () => {
+      document.querySelector("form.worktree-modal")!.dispatchEvent(new page.window.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event);
+    });
+    expect(createdAgent).toEqual({ kind: "codex", args: ["--model", "gpt-6-mini"] });
+  });
+
+  it("holds the worktree launch until discovery settles and keeps valid CLI flags when no list is available", async () => {
+    const waiting = Promise.withResolvers<Response>();
+    modelList = waiting.promise;
+    page.window.localStorage.setItem("ovis:new-session-agent", "codex");
+    page.window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({ codexLaunchModel: "custom", codexLaunchEffort: "high" }));
+    await page.render(<SettingsProvider>
+      <WorktreeDialog mode="create" workspace={workspace} onClose={() => {}} onOpened={() => {}} />
+    </SettingsProvider>);
+    const submit = () => act(async () => {
+      document.querySelector("form.worktree-modal")!.dispatchEvent(new page.window.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event);
+    });
+    await submit();
+    expect(createdAgent).toBeUndefined();
+    await act(async () => { waiting.resolve(Response.json({ error: { code: "no_model_list", message: "No list" } }, { status: 404 })); });
+    await submit();
+    expect(createdAgent).toEqual({ kind: "codex", args: ["--model", "custom", "-c", "model_reasoning_effort=high"] });
+  });
+
   it("lists worktree rows in open mode with preserved markers", async () => {
     await page.render(
       <SettingsProvider>
@@ -137,5 +177,28 @@ describe("WorktreeDialog", () => {
     expect(row).not.toBeNull();
     expect(row?.querySelector(".worktree-branch.is-literal")?.textContent).toBe("feat/ui");
     expect(row?.querySelector(".worktree-path")?.textContent).toBe("~/wt/feat");
+  });
+
+  it("says that git takes no such branch name, and leaves git's other refusals as they are", async () => {
+    let refusal = "Preparing worktree (new branch 'bad..name')\nfatal: 'bad..name' is not a valid branch name\nhint: See `man git check-ref-format`";
+    const answers = globalThis.fetch;
+    spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: string | URL | Request, init?: RequestInit) =>
+      String(input instanceof Request ? input.url : input).includes("/worktree/create")
+        ? Response.json({ error: { code: "worktree_create_failed", message: refusal } }, { status: 400 })
+        : answers(input, init), { preconnect: answers.preconnect }));
+    await page.render(<SettingsProvider><MachineContext.Provider value="local"><WorktreeDialog workspace={workspace} mode="create" onClose={() => {}} onOpened={() => {}} onOpenPane={() => {}} /></MachineContext.Provider></SettingsProvider>);
+    const alert = () => document.querySelector(".worktree-modal [role=alert]")?.textContent;
+    const create = async (branch: string): Promise<string | null | undefined> => {
+      await page.type(document.querySelector<HTMLInputElement>(".worktree-code-input")!, branch);
+      await act(async () => { document.querySelector<HTMLButtonElement>(".worktree-modal button[type=submit]")!.click(); });
+      await actUntil(() => alert() !== undefined);
+      return alert();
+    };
+    expect(await create("bad..name")).toContain("Git can't use this branch name. Use letters, numbers, - and /, with no spaces.");
+    refusal = "fatal: a branch named 'feat/x' already exists";
+    expect(await create("feat/x")).toContain(refusal);
+    // a base git does not know is refused before the name is looked at
+    refusal = "fatal: invalid reference: nope";
+    for (const branch of ["feat/y", "bad..name"]) expect(await create(branch)).toContain(refusal);
   });
 });

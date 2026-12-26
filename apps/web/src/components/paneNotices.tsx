@@ -65,6 +65,7 @@ export interface PaneNoticeInputs {
   sendDraft: () => void;
   discardDraft: () => void;
   clipboardNote: string | null;
+  pendingCopy?: { id?: number; copy: () => void; dismiss: () => void } | null;
   stillOpen: StillOpen | null;
   showStillOpen: () => void;
   /** an answer refused after its text was typed into the agent (`owner`: the pane, paneStorageId; `at`: when) */
@@ -73,7 +74,7 @@ export interface PaneNoticeInputs {
 }
 
 /** The rows the chat lens docks over its composer in place of the terminal's banners. */
-export function paneNoticeItems({ paneId, machineId, observing, canTakeOver, onOpenHere, held, outputError, ended, connected, draft, secretActive, sendDraft, discardDraft, clipboardNote, stillOpen, showStillOpen, answerLeft, t }: PaneNoticeInputs): ComposerNoticeRow[] {
+export function paneNoticeItems({ paneId, machineId, observing, canTakeOver, onOpenHere, held, outputError, ended, connected, draft, secretActive, sendDraft, discardDraft, clipboardNote, pendingCopy = null, stillOpen, showStillOpen, answerLeft, t }: PaneNoticeInputs): ComposerNoticeRow[] {
   const noticeItems: ComposerNoticeRow[] = [];
   if (paneId !== null) {
     const owner = paneStorageId(machineId, paneId);
@@ -99,6 +100,14 @@ export function paneNoticeItems({ paneId, machineId, observing, canTakeOver, onO
         <button type="button" className="icon-button" aria-label={t("Discard held input")} title={t("Discard held input")} onClick={discardDraft}><Trash2 aria-hidden="true" /></button>
       </>,
     });
+    if (pendingCopy) noticeItems.push({
+      id: `${owner}:pending-copy`, priority: "notice", revision: String(pendingCopy.id ?? "pending-copy"), warning: false, mark: <ClipboardCheck />,
+      text: t("Copy terminal text to this device?"),
+      actions: <>
+        <button type="button" className={COMPOSER_NOTICE_ACTION_CLASS} onClick={pendingCopy.copy}>{t("Copy")}</button>
+        <button type="button" className={COMPOSER_NOTICE_ACTION_CLASS} onClick={pendingCopy.dismiss}>{t("Dismiss")}</button>
+      </>,
+    });
     if (clipboardNote) noticeItems.push({ id: `${owner}:clipboard`, priority: "notice", revision: clipboardNote, warning: false, mark: <ClipboardCheck />, text: clipboardNote });
     // a peek ended by hand over a screen still open in the terminal: the next message would land in it
     if (stillOpen !== null && stillOpen.pane === paneId) noticeItems.push({
@@ -109,7 +118,7 @@ export function paneNoticeItems({ paneId, machineId, observing, canTakeOver, onO
     // a refused answer whose text was typed first: it may stand in the agent's input, where the next message would join it
     if (answerLeft !== null && answerLeft.owner === owner) noticeItems.push({
       id: `${owner}:answer-left`, priority: "urgent", revision: String(answerLeft.at), warning: true, mark: <TriangleAlert />,
-      text: t("The answer could not be confirmed as sent. A draft may be left in Codex's input: check it before you send anything next."),
+      text: t("The answer could not be confirmed as sent. A draft may be left in the agent's input: check it before you send anything next."),
     });
   }
   return noticeItems;

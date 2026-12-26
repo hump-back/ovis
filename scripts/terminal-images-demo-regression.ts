@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import type { Page } from "playwright-core";
 import panes from "../apps/web/site/demo/fixtures/panes.json";
+import { gotoFirstLoad } from "./browser-page.ts";
 import { withDemoBrowser } from "./demo-browser.ts";
 import { openSettingsFolds } from "./settings-page.ts";
 import { shownRows } from "./shown-rows.ts";
@@ -156,8 +157,9 @@ await withDemoBrowser({ tempPrefix: "terminal-images-demo-", afterTransport: `\n
   page.setDefaultTimeout(10000);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto(`${baseUrl}?pane=${encodeURIComponent(panes.shell)}&view=terminal`);
-  await page.locator(".pane-frame.is-current .pane-terminal[data-renderer=ghostty]").waitFor();
+  await gotoFirstLoad(page, `${baseUrl}?pane=${encodeURIComponent(panes.shell)}&view=terminal`, {
+    waitFor: ".pane-frame.is-current .pane-terminal[data-renderer=ghostty]",
+  });
   await settled(page);
 
   // A PNG for the sample pixel, independent of sixel startup
@@ -202,8 +204,9 @@ await withDemoBrowser({ tempPrefix: "terminal-images-demo-", afterTransport: `\n
     });
     const page = await hidpi.newPage();
     page.setDefaultTimeout(10000);
-    await page.goto(`${baseUrl}?pane=${encodeURIComponent(panes.shell)}&view=terminal`);
-    await page.locator(".pane-frame.is-current .pane-terminal[data-renderer=ghostty]").waitFor();
+    await gotoFirstLoad(page, `${baseUrl}?pane=${encodeURIComponent(panes.shell)}&view=terminal`, {
+      waitFor: ".pane-frame.is-current .pane-terminal[data-renderer=ghostty]",
+    });
     await settled(page);
     await print(page, `\x1b[H\x1b[2J\x1b[3;5H${chafaTiff([255, 0, 0])}`, "HIDPI-PRINTED");
     const box = await page.evaluate(() => {
@@ -231,8 +234,9 @@ await withDemoBrowser({ tempPrefix: "terminal-images-demo-", afterTransport: `\n
     page.setDefaultTimeout(10000);
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    await page.goto(`${baseUrl}?pane=${encodeURIComponent(panes.shell)}&view=terminal`);
-    await page.locator(shownRows(".pane-frame.is-current"), { hasText: "FIRST-PRINTED" }).waitFor();
+    await gotoFirstLoad(page, `${baseUrl}?pane=${encodeURIComponent(panes.shell)}&view=terminal`, {
+      waitFor: page.locator(shownRows(".pane-frame.is-current"), { hasText: "FIRST-PRINTED" }),
+    });
     await settled(page);
     if (core) {
       assert.deepEqual(await pixel(page, 4, 4), [255, 0, 0], "herdr-core, nothing stored: the picture in the first output is drawn");

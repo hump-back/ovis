@@ -13,14 +13,14 @@ import { NO_ROUTE, type RouteAnswer, type RouteRequest } from "./route-request.t
 
 /** /api/health: who the caller is here, and what this PC and its herdr are. */
 export function healthRoutes(route: RouteRequest): RouteAnswer | Promise<RouteAnswer> {
-  const { request, url, pathname, ctx, access, bridgeAuthorized, requestIngress, ownWindow, authenticated } = route;
+  const { request, url, pathname, ctx, access, requestIngress, ownWindow, authenticated } = route;
   const { options, hostname, token, bootId, devices } = ctx.services;
   const { sidecar } = ctx.services.core;
   if (pathname === "/api/health") return (async () => {
     setRequestRoute(pathname);
     const own = ownWindow && devices.accountPolicyActive() ? { own_window: true as const } : {};
     const auth: HealthAuth = access.level === "full"
-      ? { required: false, authenticated: true, via: access.via, role: access.role, ...(access.via === "token" && bearerMatches(request, token) ? { bearer: true as const } : {}), ...(access.portal ? { portal: access.portal } : {}), ...own }
+      ? { required: false, authenticated: true, via: access.via, role: access.role, ...(access.via === "token" && bearerMatches(request, token) ? { bearer: true as const } : {}), ...own }
       // a window refused at the door of a locked PC is told the PC is locked, never offered a pairing it cannot use (T47, N4)
       : { required: true, authenticated, ...(authenticated ? {} : { reason: access.reason }), ...own };
     // this server is open to the network with no token and nothing paired, told to a client
@@ -36,7 +36,7 @@ export function healthRoutes(route: RouteRequest): RouteAnswer | Promise<RouteAn
     const exposure = { ...(lan_exposure ? { lan_exposure } : {}), ...(direct_exposure ? { direct_exposure } : {}) };
     // what protects this server, for a client that got in (a watching one too) and nobody else;
     // per request, so never stored. The ingress is this request's, proven or `unknown`
-    const ingress = requestIngress(true);
+    const ingress = requestIngress();
     const security: SecuritySummary | undefined = access.level === "full" ? {
       token_configured: token !== "",
       pairing_gate: devices.error !== null || devices.failsClosed ? "unavailable" : devices.gated ? "closed" : "open",
@@ -48,11 +48,10 @@ export function healthRoutes(route: RouteRequest): RouteAnswer | Promise<RouteAn
     const relay = access.level === "full" ? { relay: ctx.services.relay.status() } : {};
     const serverId = access.level === "full" && access.via !== "open" ? ctx.services.relay.serverId() : undefined;
     // what this PC has of the Herdr app's runtime, for Settings: never waited for, no path in it.
-    // Only a driving owner is told: a session name can name a project, which a watching device, a
-    // stranger on an open install or a Portal visitor (who may not switch it) has no need to read
-    const owner = access.level === "full" && access.role === "drive" && access.via !== "open" && access.via !== "portal";
-    // the connection server that reaches this PC with its bridge token shows its move badge from them
-    const herdr_runtime = owner || bridgeAuthorized ? options.runtimeService?.facts() : undefined;
+    // Only a driving owner is told: a session name can name a project, which a watching device or
+    // a stranger on an open install has no need to read
+    const owner = access.level === "full" && access.role === "drive" && access.via !== "open";
+    const herdr_runtime = owner ? options.runtimeService?.facts() : undefined;
     // the devices the owner is shown apart (`ovis status`): outside the account, and members on their own word
     const account_devices = owner ? devices.accountGroups() : undefined;
     if (options.profile === "machine") {

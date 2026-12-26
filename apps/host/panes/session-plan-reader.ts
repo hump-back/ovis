@@ -1,10 +1,12 @@
+import { remember } from "../platform/remember.ts";
 import type { ConversationMetadata, PlanStep } from "../../../packages/protocol/protocol.ts";
 import { parseTodoAnswer, type TodoStatus } from "../../../packages/protocol/todos.ts";
 import { withoutPictureBytes } from "../agents/claude/claude-transcript.ts";
 import { contextOf, parseConversationMetadata } from "./conversation-metadata.ts";
 import { isContextClear } from "../agents/common/transcript-records.ts";
 import { claudeCommandEchoRecord, opensTurn } from "./transcript-turns.ts";
-import { plain, readLines, remember } from "../agents/claude/claude-subagent-files.ts";
+import { plain, readPiece } from "../agents/claude/claude-subagent-files.ts";
+import { PIECE } from "../platform/pieces.ts";
 
 /**
  * Claude: a task is taken when its tool call is answered without an error, with the id Claude
@@ -69,9 +71,9 @@ export function readPlan(source: PlanSource, path: string, budget = { left: PLAN
   return planState(source, path, budget).steps;
 }
 
-export function planState(source: PlanSource, path: string, budget: { left: number }): { steps: PlanStep[] | null; behind: boolean; metadata: ConversationMetadata | null } {
+export function planState(source: PlanSource, path: string, budget: { left: number }): { steps: PlanStep[] | null; behind: boolean; unread: number; metadata: ConversationMetadata | null } {
   const stat = plain(path);
-  if (stat === null) return { steps: null, behind: false, metadata: null };
+  if (stat === null) return { steps: null, behind: false, unread: 0, metadata: null };
   const key = `${source}\0${path}`;
   let state = reads.get(key);
   if (!state || state.id !== stat.id || state.offset > stat.size) {
@@ -83,8 +85,9 @@ export function planState(source: PlanSource, path: string, budget: { left: numb
   const readers = { "claude-transcript": claudeLine, "codex-transcript": codexLine, "omo-session": omoLine } satisfies Record<PlanSource, (read: Read, line: string) => void>;
   const each = (line: string) => { readers[source](read, line); contextLine(read, source, line); };
   read.behind = read.offset < stat.size;
-  while (read.offset < stat.size && budget.left > 0) {
-    const done = readLines(path, read.offset, stat, LINE_BUDGET, each, read.skipping);
+  // of what is left of a piece only what fits: a line may be longer, and is read as a piece of its own
+  while (read.offset < stat.size && (budget.left >= PIECE || stat.size - read.offset <= budget.left)) {
+    const done = readPiece(path, read.offset, stat, LINE_BUDGET, each, read.skipping);
     if (done.skipping && read.claude) read.claude = { since: null, forked: {}, last: null, count: 0, places: new Map(), figures: [] };
     if (done.failed) { read.behind = true; break; }
     const consumed = done.offset - read.offset;
@@ -95,7 +98,7 @@ export function planState(source: PlanSource, path: string, budget: { left: numb
     if (consumed === 0 || !done.more) break;
   }
   if (!read.behind) read.catching = false;
-  return { steps: read.catching || read.steps.size === 0 ? null : [...read.steps.values()].map((step) => ({ ...step, blocked_by: [...step.blocked_by] })), behind: read.behind, metadata: read.catching ? null : onBranch(read) };
+  return { steps: read.catching || read.steps.size === 0 ? null : [...read.steps.values()].map((step) => ({ ...step, blocked_by: [...step.blocked_by] })), behind: read.behind, unread: stat.size - read.offset, metadata: read.catching ? null : onBranch(read) };
 }
 
 function onBranch(read: Read): ConversationMetadata {

@@ -3,20 +3,16 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { accountDeviceId } from "../../../packages/crypto/account-records.ts";
-import { channelBinding } from "../../../packages/mux/relay-e2ee.ts";
-import { decodeFrame, encodeFrame, FrameType, LIMITS_V1, PAIR_SAS_FEATURE, SERVER_TIME_HEADER } from "../../../packages/mux/relay-mux.ts";
+import { decodeFrame, encodeFrame, FrameType, LIMITS_V1, SERVER_TIME_HEADER } from "../../../packages/mux/relay-mux.ts";
 import { MuxStreamError } from "../../../packages/mux/relay-mux-engine.ts";
-import { fromBase64Url, pairCommitment, pairDigits, randomPairNonce, toBase64Url } from "../../../packages/crypto/relay-pair-sas.ts";
 import type { MachineEvent } from "../../../packages/protocol/machines.ts";
 import { handleRequest } from "../routes/dispatch.ts";
 import { PairingRateLimitedError } from "../services/access/devices.ts";
 import { readDeviceRegistry } from "../services/access/device-registry.ts";
 import { machineEventsClock, machineEventsQueuedBytes } from "../routes/machine-api.ts";
-import { PortalService } from "../services/access/portal.ts";
 import { relayHeaders } from "./session-policy.ts";
 import { RELAY_ORIGIN } from "./clock.ts";
-import { bounded, deferred, relayAccountFixture, relayConnection, relayDevice, relayFixture, TestClock } from "./test-helpers.ts";
+import { bounded, deferred, relayConnection, relayDevice, relayFixture, TestClock } from "./test-helpers.ts";
 
 const fixtures: ReturnType<typeof relayFixture>[] = [];
 function fixture(serveOnly = false, accountOpensAll = false) {
@@ -41,34 +37,6 @@ it.each([false, true])("serves health through real protected channels and record
   const log = readFileSync(join(f.stateDir, "http-requests.jsonl"), "utf8");
   expect(log).toContain('"/api/health"');
   expect(log).not.toContain("not-logged");
-});
-
-it("names its relays in AUTH_OK to a phone that offered relay hints", async () => {
-  const f = fixture();
-  const device = await relayDevice(f);
-  const relays = ["wss://relay-ap.ovis.sh", "wss://relay.ovis.sh"];
-  const link = await relayConnection(f, { relayHints: () => relays });
-  expect((await link.auth(device, ["relay-hints"])).relays).toEqual(relays);
-  expect((await link.welcome).payload.features).toEqual([]);
-});
-
-it("admits a phone that requires relay hints from a PC that has them, and refuses it otherwise", async () => {
-  const f = fixture();
-  const device = await relayDevice(f);
-  const hinting = await relayConnection(f, { relayHints: () => ["wss://relay.ovis.sh"] });
-  expect((await hinting.auth(device, ["relay-hints"], ["relay-hints"])).relays).toEqual(["wss://relay.ovis.sh"]);
-  const plain = await relayConnection(f);
-  plain.mux.sendSession({ type: FrameType.HELLO, flags: 0, stream_id: 0,
-    payload: { protocol: "ovis-mux", versions: [1], features: ["relay-hints"], required_features: ["relay-hints"] } });
-  expect(await plain.serverError).toBe("unsupported_extension");
-});
-
-it("names no relays to a phone that did not offer relay hints", async () => {
-  const f = fixture();
-  const device = await relayDevice(f);
-  const link = await relayConnection(f, { relayHints: () => ["wss://relay-ap.ovis.sh", "wss://relay.ovis.sh"] });
-  const auth = await link.auth(device);
-  expect(auth).not.toHaveProperty("relays");
 });
 
 it.each([false, true])("keeps a renamed relay device admitted and still revokes its session (Step 2: %s)", async accountOpensAll => {
@@ -351,10 +319,6 @@ it("gives every page the same origin through the relay: the hosted shell's, the 
 
 it("drops forged headers on the encrypted wire and dispatches with synthetic origin", async () => {
   const f = fixture();
-  const portal = new PortalService({ stateDir: f.stateDir });
-  f.app.context.services.options.portal = portal;
-  const proof = spyOn(portal, "vouches").mockReturnValue(true);
-  const portalRole = spyOn(portal, "roleFor").mockReturnValue("drive");
   const device = await relayDevice(f, "watch");
   const handled = deferred<Request>();
   const link = await relayConnection(f, { dispatch: async (request, context) => {
@@ -362,48 +326,38 @@ it("drops forged headers on the encrypted wire and dispatches with synthetic ori
     handled.resolve(request);
     return handleRequest(request, context);
   } });
-  try {
-    expect(await link.auth(device)).toMatchObject({ device_id: device.id, role: "watch" });
-    // Inject after mux serialization but before encryption, bypassing the client's header filter.
-    link.transformClientFrame = (bytes) => {
-      const decoded = decodeFrame(bytes);
-      if (decoded.type !== FrameType.HTTP_OPEN) return bytes;
-      const metadata = new TextEncoder().encode(JSON.stringify({
-        ...decoded.payload,
-        headers: [["cookie", "forged"], ["origin", "https://evil.example"], ["authorization", "Bearer forged"],
-          ["host", "evil.example"], ["x-forwarded-for", "127.0.0.1"], ["tailscale-user-login", "owner@example.com"],
-          ["x-portal-proof", "valid-portal-proof"], ["x-portal-user", "owner"], ["x-portal-auth", "credential"]],
-      }));
-      const frame = new Uint8Array(8 + metadata.length);
-      frame.set(bytes.subarray(0, 8));
-      frame.set(metadata, 8);
-      return frame;
-    };
-    const response = await link.open("/api/health").response;
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
-      auth: { authenticated: true, via: "relay", role: "watch" },
-      security: { observed_ingress: "relay" },
-    });
-    const request = await bounded(handled.promise);
-    expect(request.headers.get("origin")).toBe(RELAY_ORIGIN);
-    expect(request.headers.get("sec-fetch-site")).toBe("same-origin");
-    for (const name of ["cookie", "authorization", "host", "x-forwarded-for", "tailscale-user-login",
-      "x-portal-proof", "x-portal-user", "x-portal-auth"]) {
-      expect(request.headers.has(name)).toBe(false);
-    }
-    const write = await link.open("/api/preferences", { method: "PUT" }).response;
-    expect(write.status).toBe(403);
-    expect(await write.json()).toMatchObject({ error: { code: "read_only" } });
-    expect(link.channel.securityMode()).toBe("protected");
-    expect(link.daemon.securityMode()).toBe("protected");
-    expect(proof).not.toHaveBeenCalled();
-    expect(portalRole).not.toHaveBeenCalled();
-  } finally {
-    proof.mockRestore();
-    portalRole.mockRestore();
-    await portal.shutdown();
+  expect(await link.auth(device)).toMatchObject({ device_id: device.id, role: "watch" });
+  // Inject after mux serialization but before encryption, bypassing the client's header filter.
+  link.transformClientFrame = (bytes) => {
+    const decoded = decodeFrame(bytes);
+    if (decoded.type !== FrameType.HTTP_OPEN) return bytes;
+    const metadata = new TextEncoder().encode(JSON.stringify({
+      ...decoded.payload,
+      headers: [["cookie", "forged"], ["origin", "https://evil.example"], ["authorization", "Bearer forged"],
+        ["host", "evil.example"], ["x-forwarded-for", "127.0.0.1"], ["tailscale-user-login", "owner@example.com"]],
+    }));
+    const frame = new Uint8Array(8 + metadata.length);
+    frame.set(bytes.subarray(0, 8));
+    frame.set(metadata, 8);
+    return frame;
+  };
+  const response = await link.open("/api/health").response;
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    auth: { authenticated: true, via: "relay", role: "watch" },
+    security: { observed_ingress: "relay" },
+  });
+  const request = await bounded(handled.promise);
+  expect(request.headers.get("origin")).toBe(RELAY_ORIGIN);
+  expect(request.headers.get("sec-fetch-site")).toBe("same-origin");
+  for (const name of ["cookie", "authorization", "host", "x-forwarded-for", "tailscale-user-login"]) {
+    expect(request.headers.has(name)).toBe(false);
   }
+  const write = await link.open("/api/preferences", { method: "PUT" }).response;
+  expect(write.status).toBe(403);
+  expect(await write.json()).toMatchObject({ error: { code: "read_only" } });
+  expect(link.channel.securityMode()).toBe("protected");
+  expect(link.daemon.securityMode()).toBe("protected");
 });
 
 it("pairs with a valid code and stores the relay public key before AUTH_OK", async () => {
@@ -551,56 +505,12 @@ it("flag off: the relay delivers a selected mux PING even when the session close
   } finally { policy.mockRestore(); }
 });
 
-it.each(["local", "remote"] as const)("digits approved on this PC survive another member losing authority; remote approval does not (%s)", async who => {
-  const { fixture: f, member } = await relayAccountFixture("drive", "acct_1", { accountOpensAll: false });
-  fixtures.push(f);
-  const { devices, relay: { approvals } } = f.app.context.services;
-  const serverId = "0123456789abcdef0123456789abcdef";
-  const keys = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
-  const publicKey = Buffer.from(await crypto.subtle.exportKey("spki", keys.publicKey)).toString("base64url");
-  const id = accountDeviceId(serverId, publicKey);
-  const label = "Returning phone";
-  const existing = devices.pairRelayApproved(label, publicKey, { path: "code", id });
-  if (!existing) throw new Error("Expected an existing device");
-  approvals.openWindow();
-
-  const link = await relayConnection(f, { serverId });
-  await link.hello([PAIR_SAS_FEATURE]);
-  const binding = channelBinding(link.channel);
-  if (!binding) throw new Error("Expected a SAS channel binding");
-  const phoneNonce = randomPairNonce();
-  const challenge = deferred<string>();
-  const admitted = deferred<string>();
-  link.onFrame = (frame) => {
-    if (frame.type === FrameType.PAIR_CHALLENGE) challenge.resolve(frame.payload.nonce);
-    if (frame.type === FrameType.AUTH_OK) admitted.resolve(frame.payload.device_id);
-  };
-  link.mux.sendSession({ type: FrameType.PAIR_REQUEST, flags: 0, stream_id: 0,
-    payload: { label, public_key: publicKey, commitment: toBase64Url(pairCommitment(binding, publicKey, phoneNonce)) } });
-  const pcNonce = fromBase64Url(await bounded(challenge.promise));
-  link.mux.sendSession({ type: FrameType.PAIR_REVEAL, flags: 0, stream_id: 0, payload: { nonce: toBase64Url(phoneNonce) } });
-  await link.flush();
-  const [prompt] = approvals.list();
-  if (!prompt) throw new Error("Expected a SAS pairing prompt");
-  const digits = pairDigits(binding, publicKey, phoneNonce, pcNonce);
-
-  if (who === "remote") {
-    expect(approvals.decideRemote(prompt.id, true, digits, { id: member.id, label: "Account phone", role: "drive" }))
-      .toEqual({ outcome: "decided", device_id: id });
-  } else expect(approvals.decide(prompt.id, true)).toBe(true);
-  devices.update(member.id, { role: "watch" });
-  link.mux.sendSession({ type: FrameType.PAIR_CONFIRM, flags: 0, stream_id: 0, payload: { confirmed: true } });
-  expect(await bounded(Promise.race([admitted.promise, link.serverError]))).toBe(who === "local" ? id : "auth_failed");
-  const reconnect = await relayConnection(f, { serverId });
-  expect((await reconnect.auth({ id, keys, publicKey })).device_id).toBe(id);
-});
-
-it("sends WELCOME behind the protected handshake, before HELLO, and still requires HELLO before AUTH", async () => {
+it("sends one authoritative WELCOME in response to HELLO, and requires HELLO before AUTH", async () => {
   const f = fixture();
   const device = await relayDevice(f);
   const link = await relayConnection(f);
   await link.flush();
-  expect(link.frames.map((frame) => frame.type)).toEqual([FrameType.WELCOME]);
+  expect(link.frames).toEqual([]);
   expect((await link.auth(device)).device_id).toBe(device.id);
   expect(link.frames.filter((frame) => frame.type === FrameType.WELCOME)).toHaveLength(1);
 
@@ -615,17 +525,12 @@ it("sends WELCOME behind the protected handshake, before HELLO, and still requir
   expect(await bounded(twice.serverError)).toBe("protocol_error");
 });
 
-it("sends no WELCOME before HELLO while a pairing window is open, so a phone from before provisional WELCOMEs can compare digits", async () => {
+it("refuses an app up to 0.5.17 that asks to pair without a code with auth_failed, before any WELCOME", async () => {
   const f = fixture();
-  f.app.context.services.relay.approvals.openWindow();
   const link = await relayConnection(f);
-  await link.flush();
-  expect(link.frames).toEqual([]);
-  let provisional = false;
-  link.onFrame = (frame) => { if (frame.type === FrameType.WELCOME && frame.payload.provisional) provisional = true; };
-  expect((await link.auth(await relayDevice(f))).device_id).toMatch(/^[0-9a-f]{16}$/);
-  expect(link.frames.filter((frame) => frame.type === FrameType.WELCOME)).toHaveLength(1);
-  expect(provisional).toBe(false);
+  link.mux.sendSession({ type: FrameType.HELLO, flags: 0, stream_id: 0, payload: { protocol: "ovis-mux", versions: [1], features: ["account", "pair-sas", "pair-intent-pc"], required_features: [] } });
+  expect(await bounded(link.serverError)).toBe("auth_failed");
+  expect(link.frames.map(({ type }) => type)).toEqual([FrameType.SESSION_ERROR]);
 });
 
 it("enforces the ten second setup deadline without a wall-clock sleep", async () => {
@@ -815,6 +720,15 @@ it("tells its clock only to a phone that offered to take it: an older phone refu
     const response = await link.open("/api/pane/conversation?pane_id=w1%3Ap1").response;
     expect([response.status, response.headers.get("etag"), response.headers.get("x-server-time")]).toEqual([304, 'W/"v1"', told]);
   }
+});
+
+it("tells what may be done with a file only to who asks the new API: an older phone refuses the header", async () => {
+  const f = fixture(), asked: (string | null)[] = [];
+  const link = await relayConnection(f, { dispatch: async (request) => { asked.push(request.headers.get("if-match")); return new Response(null, { status: 204, headers: { allow: "GET, PUT" } }); } });
+  await link.auth(await relayDevice(f));
+  const allows = async (path: string) => (await link.open(path, { headers: [["if-match", '"1"']] }).response).headers.get("allow");
+  expect([await allows("/v1/files?path=a.txt&pane=p"), await allows("/api/fs/file?path=a.txt")]).toEqual(["GET, PUT", null]);
+  expect(asked).toEqual(['"1"', '"1"']);
 });
 
 it("renders pages without an absolute page-media origin over the relay", async () => {

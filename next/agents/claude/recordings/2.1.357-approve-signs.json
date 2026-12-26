@@ -1,0 +1,23 @@
+{
+ "question": {
+  "text": "Do you want to proceed?",
+  "about": "Bash command\nWrite lines\n\ncat > a.txt <<EOF\none\n────────────\n╌╌╌╌╌╌╌╌╌╌╌╌\ntwo  ↑\n│ three\nEOF\n\nA here-document with an unquoted end marker can run commands of its own",
+  "command": "cat > a.txt <<EOF\none\n────────────\n╌╌╌╌╌╌╌╌╌╌╌╌\ntwo  ↑\n│ three\nEOF",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "No",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

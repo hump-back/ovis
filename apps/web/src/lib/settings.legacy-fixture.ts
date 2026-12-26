@@ -1,16 +1,16 @@
 /** Pinned from 82d556b9 apps/web/src/lib/settings.ts for old-tab migration tests. Never used by the app. */
-import { DEFAULT_KEY_BAR_ITEMS, migrateKeyBarItems, sanitizeKeyBarItems } from "./keyBar.ts";
+import { DEFAULT_KEY_BAR_ITEMS, migrateKeyBarItems, sanitizeKeyBarItems } from "../../../../packages/terminal/keyBar.ts";
 import { sanitizeShortcutOverrides } from "./shortcutBindings.ts";
 import { sanitizeFontFamily } from "./fontFamily.ts";
 import { sanitizeUiFontSize } from "./typography.ts";
-import { sanitizeKeyBarExtras } from "./keys.ts";
+import { sanitizeKeyBarExtras } from "../../../../packages/terminal/keys.ts";
 import { LANGUAGE_SETTINGS, type LanguageSetting } from "./i18n.ts";
-import { CHAT_WIDTHS, DICTATION_LANGUAGES, DIFF_STYLES, VOICE_BUTTONS, type Settings as ModelSettings, type ChatWidth, type DictationLanguage, type VoiceButton } from "./settings-model.ts";
+import { CHAT_WIDTHS, DIFF_STYLES, type Settings as ModelSettings, type ChatWidth } from "./settings-model.ts";
 import { QUICK_REPLIES_MAX, QUICK_REPLY_MAX_CHARS, USAGE_KEYS_MAX, TERMINAL_FONT_MIN, TERMINAL_FONT_MAX, TERMINAL_WHEEL_SPEED_MIN, TERMINAL_WHEEL_SPEED_MAX, CHAT_FONT_MIN, CHAT_FONT_MAX } from "./settings-sanitize.ts";
 // settings newer than this pin, kept apart from the lists below so two additions at once do not touch the same line
 type SharedSettings = Omit<ModelSettings, "showPullRequests">;
 type CurrentSettings = Omit<SharedSettings, "piApprovals" | "agentPermissions" | "agentModels" | "sidebarHideAgentsList" | "composerAttachLongPaste" | "usageSort" | "usageSource" | "pinnedTabs">;
-type Settings = Omit<CurrentSettings, "markdownStyle" | "phoneTabs" | "workingStyle" | "opencodeParentEnds" | "ompHeldFiles" | "restoreReplacedServer" | "restoreLostScreen" | "herdrPrefixKeys" | "darkTheme" | "lightTheme" | "customThemes" | "fileOpen" | "filesPanel" | "filesDocuments" | "webLinks" | "reuseExternalLinkTab" | "claudeLaunchMode" | "codexLaunchMode" | "claudeLaunchModel" | "claudeLaunchEffort" | "codexLaunchModel" | "codexLaunchEffort" | "followHerdrFocus" | "sidebarPeek" | "sidebarBackgroundWorkspaces" | "codexDrag" | "composerNewTabButton" | "composerArtifacts" | "composerPasteSend" | "composerBtw" | "uiFontFamily" | "terminalMirrorWrap" | "terminalDisplayMode" | "sidebarFilter" | "sidebarContext" | "sidebarAgentTree" | "sidebarLists" | "sidebarListSwitch" | "foldHelpers" | "pcLoad" | "historyPrompts" | "expandThinking" | "foldWork" | "chatRequestDetails" | "autoTabNames" | "voiceEngine" | "agentGroups" | "agentGroupSort" | "agentSort" | "terminalImages" | "terminalAttachButton" | "agentLocks" | "lockedAgents" | "terminalKeyboardOnRequest" | "terminalFoldKeyBar" | "keyBarCustomItems" | "keyBarOwnKeys" | "keyBarRevision" | "keyBarCustomStyle" | "chatKeyRow" | "terminalDoubleTapPaste" | "keyBarHaptics" | "terminalSecretField" | "markdownOutline" | "fileFontSize" | "fileFontBase" | "agentNamedGroups" | "agentGroupNames" | "agentGroupOf" | "editTextFiles" | "reopenFileOnReturn" | "terminalScrollbackMb" | "predictiveEcho" | "predictiveEchoUnderline" | "terminalRenderer"> & {
+type Settings = Omit<CurrentSettings, "markdownStyle" | "phoneTabs" | "workingStyle" | "opencodeParentEnds" | "ompHeldFiles" | "restoreLostScreen" | "herdrPrefixKeys" | "darkTheme" | "lightTheme" | "customThemes" | "fileOpen" | "filesDocuments" | "webLinks" | "reuseExternalLinkTab" | "claudeLaunchMode" | "codexLaunchMode" | "claudeLaunchModel" | "claudeLaunchEffort" | "codexLaunchModel" | "codexLaunchEffort" | "followHerdrFocus" | "sidebarPeek" | "sidebarBackgroundWorkspaces" | "codexDrag" | "composerNewTabButton" | "composerArtifacts" | "composerPasteSend" | "composerBtw" | "collie" | "uiFontFamily" | "terminalMirrorWrap" | "terminalDisplayMode" | "terminalLineHeight" | "sidebarFilter" | "sidebarContext" | "sidebarAgentTree" | "sidebarLists" | "sidebarListSwitch" | "foldHelpers" | "pcLoad" | "historyPrompts" | "expandThinking" | "foldWork" | "foldUpdates" | "showDelegatedTasks" | "chatRequestDetails" | "autoTabNames" | "agentGroups" | "agentGroupSort" | "agentSort" | "terminalImages" | "terminalAttachButton" | "agentLocks" | "lockedAgents" | "terminalKeyboardOnRequest" | "terminalFoldKeyBar" | "keyBarCustomItems" | "keyBarOwnKeys" | "keyBarRevision" | "keyBarCustomStyle" | "chatKeyRow" | "terminalDoubleTapPaste" | "keyBarHaptics" | "terminalSecretField" | "markdownOutline" | "fileFontSize" | "fileFontBase" | "agentNamedGroups" | "agentGroupNames" | "agentGroupOf" | "editTextFiles" | "reopenFileOnReturn" | "terminalScrollbackMb" | "predictiveEcho" | "predictiveEchoUnderline" | "terminalRenderer"> & {
   markdownWidth: "readable" | "full";
   alertInApp: boolean;
 };
@@ -60,10 +60,6 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultView: "auto",
   usageOrder: [],
   usageHidden: [],
-  voiceInput: "auto",
-  voiceLanguage: "auto",
-  voicePolishChat: true,
-  voicePolishTerminal: false,
   wrapCode: false,
   markdownWidth: "readable",
   diffStyle: "unified",
@@ -71,10 +67,6 @@ export const DEFAULT_SETTINGS: Settings = {
 function usageKeys(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return [...new Set(value.filter((key): key is string => typeof key === "string" && key.length > 0 && key.length <= 512))].slice(0, USAGE_KEYS_MAX);
-}
-function voiceButton(value: unknown): VoiceButton {
-  if (value === true) return "on";
-  return VOICE_BUTTONS.includes(value as VoiceButton) ? value as VoiceButton : DEFAULT_SETTINGS.voiceInput;
 }
 function clampFont(size: number): number {
   return Math.min(TERMINAL_FONT_MAX, Math.max(TERMINAL_FONT_MIN, Math.round(size)));
@@ -138,10 +130,6 @@ export function sanitizeSettings(raw: unknown): Settings {
     defaultView: record["defaultView"] === "chat" || record["defaultView"] === "terminal" || record["defaultView"] === "auto" ? record["defaultView"] : DEFAULT_SETTINGS.defaultView,
     usageOrder: usageKeys(record["usageOrder"]),
     usageHidden: usageKeys(record["usageHidden"]),
-    voiceInput: voiceButton(record["voiceInput"]),
-    voiceLanguage: DICTATION_LANGUAGES.includes(record["voiceLanguage"] as (typeof DICTATION_LANGUAGES)[number]) ? record["voiceLanguage"] as DictationLanguage : DEFAULT_SETTINGS.voiceLanguage,
-    voicePolishChat: typeof record["voicePolishChat"] === "boolean" ? record["voicePolishChat"] : DEFAULT_SETTINGS.voicePolishChat,
-    voicePolishTerminal: typeof record["voicePolishTerminal"] === "boolean" ? record["voicePolishTerminal"] : DEFAULT_SETTINGS.voicePolishTerminal,
     wrapCode: typeof record["wrapCode"] === "boolean" ? record["wrapCode"] : DEFAULT_SETTINGS.wrapCode,
     markdownWidth: MARKDOWN_WIDTHS.find((width) => width === record["markdownWidth"]) ?? DEFAULT_SETTINGS.markdownWidth,
     diffStyle: DIFF_STYLES.find((style) => style === record["diffStyle"]) ?? DEFAULT_SETTINGS.diffStyle,

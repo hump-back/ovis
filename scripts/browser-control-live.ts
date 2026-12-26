@@ -1,6 +1,7 @@
 // An agent drives a test page through the SDK on a stack of this run's own (a herdr-core and an Ovis host, the web
 // app in headless Chromium): the page runs in the host's agent browser, the app's panel shows it, the person
-// takes it over in the panel in the middle of the agent's scroll, and the control ends with the agent's pane.
+// takes it over in the panel in the middle of the agent's scroll, which neither acts on it nor reads it from then on,
+// and the control ends with the agent's pane.
 // It also times the terminal's key echo with the panel shown, while the agent is idle and while it drives the page,
 // the two taking turns round by round.
 //
@@ -95,10 +96,22 @@ const report = await withBrowser(undefined, (browser) => withScene({ browser, tr
   const paneB = panes.find((pane) => pane.tab_id === scene.tabB)!.pane_id;
   const { panel } = await sdk.browser.open(paneA, pageUrl);
   const { control, driver } = await sdk.browser.control(panel.id, paneA);
-  // the page's own log of what reached it, read through the control: a read is allowed while the person holds the page
+  // the page's own log of what reached it, read through the control: only the agent's while the person does not hold it
   const pageEvents = async (): Promise<{ type: string; trusted: boolean }[]> => {
     const { text } = await driver.read({ selector: "#events" });
     return text.split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line) as { type: string; trusted: boolean });
+  };
+  /** The person's click in the panel, on the page's #person box at its bottom right: the page is theirs. */
+  const personClicks = async (): Promise<void> => {
+    const box = await page.locator(".browser-control-page").boundingBox();
+    assert.ok(box !== null);
+    await page.mouse.click(box.x + box.width * (1_220 / 1_280), box.y + box.height * (770 / 800));
+  };
+  /** The person gives the page back, as the panel's button does: their side answers an Ovis window, which sends its page's Origin. */
+  const handBack = async (): Promise<void> => {
+    const answer = await fetch(`${stack.origin}/api/browser-panels/${panel.id}/control/hand-back`, { method: "POST", headers: { "x-herdr-machine": "1", origin: stack.origin } });
+    assert.equal(answer.status, 200);
+    await page.getByText("An agent is using this page").waitFor();
   };
 
   console.error("[b2] check: the control runs on this PC, in a profile of its own, on one page");
@@ -153,40 +166,37 @@ const report = await withBrowser(undefined, (browser) => withScene({ browser, tr
   const evidence = process.env["UI_EVIDENCE_DIR"];
   if (evidence) await page.screenshot({ path: `${evidence}/b2-panel-agent.png` });
 
-  console.error("[b2] check: the person takes over in the panel in the middle of the agent's scroll: no agent input reaches the page after it");
-  await check("the person takes over in the panel in the middle of the agent's scroll: no agent input reaches the page after it", async () => {
+  console.error("[b2] check: the person takes over in the panel in the middle of the agent's scroll: the agent neither acts on the page nor reads it from then on");
+  await check("the person takes over in the panel in the middle of the agent's scroll: the agent neither acts on the page nor reads it from then on", async () => {
     let paused = false;
-    let from = 0;
+    let heard: Awaited<ReturnType<typeof pageEvents>> = [];
     for (let attempt = 0; attempt < 3 && !paused; attempt++) {
       // each attempt starts with the agent holding the page, and counts only what reaches the page from then on
-      if ((await sdk.browser.controlState(panel.id)).control?.holder === "person") {
-        // as the panel does: the person's side answers an Ovis window, which sends its page's Origin
-        await fetch(`${stack.origin}/api/browser-panels/${panel.id}/control/hand-back`, { method: "POST", headers: { "x-herdr-machine": "1", origin: stack.origin } });
-      }
-      from = (await pageEvents()).length;
+      const from = (await pageEvents()).length;
       const before = await sdk.browser.controlState(panel.id);
-      const scrolling = driver.scroll(attempt % 2 === 0 ? 100_000 : -100_000).then(() => "finished", (error: unknown) => (error as { code?: string }).code ?? "failed");
+      const scrolling = code(driver.scroll(attempt % 2 === 0 ? 100_000 : -100_000));
       // the first frame the scroll draws: the agent is mid-scroll
       const started = await fetch(`${stack.origin}/api/browser-panels/${panel.id}/control?after=${before.seq}`, { headers: { "x-herdr-machine": "1" } }).then((response) => response.json() as Promise<{ seq: number }>);
       assert.ok(started.seq > before.seq);
-      const box = await page.locator(".browser-control-page").boundingBox();
-      assert.ok(box !== null);
-      // the page's #person box, at its bottom right
-      await page.mouse.click(box.x + box.width * (1_220 / 1_280), box.y + box.height * (770 / 800));
-      const refused = await scrolling === "browser_control_paused";
-      const heard = (await pageEvents()).slice(from);
+      await personClicks();
+      const refused = await scrolling;
+      await page.getByText("You have this page. The agent waits.").waitFor();
+      assert.deepEqual({
+        click: await code(driver.click("#go")), type: await code(driver.type("more", { selector: "#name" })),
+        read: await code(driver.read()), screenshot: await code(driver.screenshot()),
+      }, { click: "browser_control_paused", type: "browser_control_paused", read: "browser_control_paused", screenshot: "browser_control_paused" });
+      const told = await sdk.browser.controlState(panel.id);
+      assert.deepEqual([told.control?.holder, told.control?.url, told.control?.title], ["person", "", ""]);
+      // what reached the page meanwhile is read once the agent has it again
+      await handBack();
+      heard = (await pageEvents()).slice(from);
       const person = heard.findIndex((event) => event.type === "person");
       // refused part way: this attempt's own wheel steps reached the page before the person's click
-      paused = refused && person > 0 && heard.slice(0, person).some((event) => event.type === "wheel");
+      paused = refused === "browser_control_paused" && heard.slice(0, Math.max(person, 0)).some((event) => event.type === "wheel");
     }
     assert.ok(paused, "a scroll that had begun was refused part way");
-    await page.getByText("You have this page. The agent waits.").waitFor();
-    assert.equal(await code(driver.click("#go")), "browser_control_paused");
-    assert.equal(await code(driver.type("more", { selector: "#name" })), "browser_control_paused");
-    assert.equal((await sdk.browser.controlState(panel.id)).control?.holder, "person");
-    // read after the agent's refused click and type: nothing of the agent's reached the page since the person's click
-    const heard = (await pageEvents()).slice(from);
     assert.ok(heard.every((event) => event.trusted), "every event the page heard is trusted input");
+    // neither the rest of the scroll nor the refused click and typing reached the page after the person's click
     const at = heard.findIndex((event) => event.type === "person");
     const since = heard.slice(at + 1).filter((event) => event.type === "wheel" || event.type === "go" || event.type === "submit");
     assert.deepEqual(since, [], "agent input after the person's");
@@ -194,6 +204,7 @@ const report = await withBrowser(undefined, (browser) => withScene({ browser, tr
   });
   console.error("[b2] check: handed back from the panel, the agent drives again");
   await check("handed back from the panel, the agent drives again", async () => {
+    await personClicks();
     await page.getByRole("button", { name: "Let the agent continue" }).click();
     await page.getByText("An agent is using this page").waitFor();
     const clicks = async (): Promise<number> => Number(/clicks: (\d+)/.exec((await driver.read({ selector: "#top" })).text)?.[1] ?? NaN);
@@ -208,17 +219,14 @@ const report = await withBrowser(undefined, (browser) => withScene({ browser, tr
     slowRelease = Promise.withResolvers<void>();
     const loading = driver.navigate(`${pageUrl}slow`).then(() => "loaded", (error: unknown) => (error as { code?: string }).code ?? "failed");
     await slowAsked.promise;
-    const box = await page.locator(".browser-control-page").boundingBox();
-    assert.ok(box !== null);
     const answered = page.waitForResponse((response) => response.url().endsWith("/control/input"), { timeout: 15_000 }).then(() => "input", () => "no answer in 15 s");
-    await page.mouse.click(box.x + box.width * (1_220 / 1_280), box.y + box.height * (770 / 800));
+    await personClicks();
     // the order is the proof: the person's input is answered while the late server still holds its page
     const first = await answered;
     slowRelease.resolve();
     assert.equal(first, "input");
     assert.equal(await loading, "browser_control_paused");
-    await fetch(`${stack.origin}/api/browser-panels/${panel.id}/control/hand-back`, { method: "POST", headers: { "x-herdr-machine": "1", origin: stack.origin } });
-    await page.getByText("An agent is using this page").waitFor();
+    await handBack();
     await driver.navigate(pageUrl);
     return "the input answered while the server still held /slow; the agent's load answered paused";
   });

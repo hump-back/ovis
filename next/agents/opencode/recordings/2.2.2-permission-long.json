@@ -1,0 +1,28 @@
+{
+ "question": {
+  "text": "Permission required",
+  "about": "for i in 1 2 3 4 5 6 7 8 9 10 11 12\ndo\necho a\necho b\necho c\necho d\necho e\necho f",
+  "cut": true,
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Allow once",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Always allow",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "Reject",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

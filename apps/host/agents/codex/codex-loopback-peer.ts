@@ -1,4 +1,5 @@
 import { open } from "node:fs/promises";
+import { descriptorTargets, socketInodes } from "../../platform/unix-peer.ts";
 
 /** A numeric loopback endpoint as Linux writes it in the server's TCP table. */
 export function loopbackAddress(endpoint: string) {
@@ -10,13 +11,8 @@ export function loopbackAddress(endpoint: string) {
     : { table: "tcp6", address: `00000000000000000000000001000000:${port}` };
 }
 
-/** The listener and both directions of its sole connection, identified in one network namespace. */
-export async function codexLoopbackPeer(endpoint: string, pid: number, sockets: {
-  readonly server: ReadonlySet<string>;
-  readonly tui: ReadonlySet<string>;
-}): Promise<string | null> {
-  const target = loopbackAddress(endpoint);
-  if (!target) return null;
+/** The rows of the TCP table `pid` sees that `endpoint` belongs in, or null when it cannot be read whole. */
+async function tableRows(target: NonNullable<ReturnType<typeof loopbackAddress>>, pid: number): Promise<string[][] | null> {
   const file = await open(`/proc/${pid}/net/${target.table}`, "r");
   try {
     const buffer = Buffer.alloc(4 * 1024 * 1024);
@@ -27,13 +23,33 @@ export async function codexLoopbackPeer(endpoint: string, pid: number, sockets: 
       length += bytesRead;
     }
     if (length === buffer.length) return null;
-    const rows = buffer.toString("utf8", 0, length).trimEnd().split("\n").slice(1).map(line => line.trim().split(/\s+/));
-    const listeners = rows.filter(row => row[1] === target.address && row[3] === "0A");
-    const accepted = rows.filter(row => row[1] === target.address && row[3] === "01");
-    const clients = rows.filter(row => row[2] === target.address && row[3] === "01");
-    if (listeners.length !== 1 || accepted.length !== 1 || clients.length !== 1 || accepted[0]![2] !== clients[0]![1]) return null;
-    const listener = listeners[0]![9], connection = accepted[0]![9], client = clients[0]![9];
-    if (!listener || !connection || !client || !sockets.server.has(listener) || !sockets.server.has(connection) || !sockets.tui.has(client)) return null;
-    return `${listener}:${connection}:${client}`;
+    return buffer.toString("utf8", 0, length).trimEnd().split("\n").slice(1).map(line => line.trim().split(/\s+/));
   } finally { await file.close(); }
+}
+
+/** The one listener at `endpoint`, when `pid` has it open. */
+export async function loopbackListener(endpoint: string, pid: number): Promise<string | null> {
+  const target = loopbackAddress(endpoint);
+  const rows = target && await tableRows(target, pid);
+  const listeners = rows?.filter(row => row[1] === target!.address && row[3] === "0A") ?? [];
+  const listener = listeners[0]?.[9];
+  return listeners.length === 1 && listener !== undefined && socketInodes(descriptorTargets(pid) ?? new Map()).has(listener) ? listener : null;
+}
+
+/** The listener and both directions of its sole connection, identified in one network namespace. */
+export async function codexLoopbackPeer(endpoint: string, pid: number, sockets: {
+  readonly server: ReadonlySet<string>;
+  readonly tui: ReadonlySet<string>;
+}): Promise<string | null> {
+  const target = loopbackAddress(endpoint);
+  if (!target) return null;
+  const rows = await tableRows(target, pid);
+  if (!rows) return null;
+  const listeners = rows.filter(row => row[1] === target.address && row[3] === "0A");
+  const accepted = rows.filter(row => row[1] === target.address && row[3] === "01");
+  const clients = rows.filter(row => row[2] === target.address && row[3] === "01");
+  if (listeners.length !== 1 || accepted.length !== 1 || clients.length !== 1 || accepted[0]![2] !== clients[0]![1]) return null;
+  const listener = listeners[0]![9], connection = accepted[0]![9], client = clients[0]![9];
+  if (!listener || !connection || !client || !sockets.server.has(listener) || !sockets.server.has(connection) || !sockets.tui.has(client)) return null;
+  return `${listener}:${connection}:${client}`;
 }

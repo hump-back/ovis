@@ -15,7 +15,7 @@ const twoPcs = `(() => {
   let last = null;
   const roster = (original) => ["local", "work"].map((id) => {
     const machine = structuredClone(original.find((item) => item.id === "local"));
-    machine.id = id; machine.kind = id === "local" ? "local" : "ssh";
+    machine.id = id; machine.kind = id === "local" ? "local" : "address";
     machine.name = id === "local" ? "Laptop" : "Work PC";
     machine.state = "connected";
     return machine;

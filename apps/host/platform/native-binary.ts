@@ -23,12 +23,12 @@ function binaryDigest(installed: string): string {
 
 /**
  * Whether the installed binary is the one its record (`<binary>.json`, written by scripts/pty-sidecar.ts
- * install or the remote bundle's builder) vouches for: the same SHA-256, for the version in the
+ * install) vouches for: the same SHA-256, for the version in the
  * package.json beside the server (the compiled binary's own version). The record and the version are read on every call (both are small),
  * so a rewrite of either within one tick of the file clock still counts; only the binary's hash is
  * cached, so attaches do not hash it again.
  */
-export function installedBinaryDigest(installed: string, packageJson: string | null = COMPILED ? null : join(dirname(installed), "..", "package.json")): string | null {
+function installedBinaryDigest(installed: string, packageJson: string | null = COMPILED ? null : join(dirname(installed), "..", "package.json")): string | null {
   try {
     const record = JSON.parse(readFileSync(`${installed}.json`, "utf8")) as { sha256?: unknown; version?: unknown };
     const version = packageJson === null ? builtVersion : (JSON.parse(readFileSync(packageJson, "utf8")) as { version?: unknown }).version;
@@ -50,7 +50,7 @@ export function spawnErrorReason(error: unknown): string {
 }
 
 /**
- * Runs `argv` with no input and without the bridge token in at most `timeoutMs`:
+ * Runs `argv` with no input and without this server's token in at most `timeoutMs`:
  * a run past its time is killed with SIGKILL, since the binary (or one posing as it) may outlive
  * SIGTERM. Its exit code and first stderr line, or why it gave none.
  */

@@ -25,24 +25,8 @@
       "label": "Cursor"
     },
     {
-      "kind": "devin",
-      "label": "devin"
-    },
-    {
       "kind": "droid",
       "label": "droid"
-    },
-    {
-      "kind": "gjc",
-      "label": "Gajae Code"
-    },
-    {
-      "kind": "gemini",
-      "label": "Gemini CLI"
-    },
-    {
-      "kind": "copilot",
-      "label": "GitHub Copilot"
     },
     {
       "kind": "grok",
@@ -57,20 +41,8 @@
       "label": "kilo"
     },
     {
-      "kind": "kimi",
-      "label": "Kimi"
-    },
-    {
-      "kind": "kiro",
-      "label": "kiro"
-    },
-    {
       "kind": "maki",
       "label": "maki"
-    },
-    {
-      "kind": "muse",
-      "label": "muse"
     },
     {
       "kind": "omp",

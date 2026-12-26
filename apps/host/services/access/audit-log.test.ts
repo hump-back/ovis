@@ -2,11 +2,10 @@ import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Link } from "../../../../packages/fap-link/link.ts";
+import { isDone } from "../../../../next/server/terminals.ts";
 import type { Access } from "./access.ts";
-import { RETRY } from "../fap/ops.ts";
-import { bounded } from "../../relay/test-helpers.ts";
-import { AUDIT_FILE, AuditLog, auditActor, auditStatus, auditTail, auditedLink, firstWord, type AuditActor } from "./audit-log.ts";
+import { bounded } from "../../../../packages/protocol/time.test-helpers.ts";
+import { AUDIT_FILE, AuditLog, auditActor, auditStatus, auditTail, firstWord, type AuditActor } from "./audit-log.ts";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -17,18 +16,16 @@ const phone = { id: "0123456789abcdef", label: "Phone", role: "drive" as const }
 const relay: Access = { level: "full", via: "relay", role: "drive", device: phone };
 const local: Access = { level: "full", via: "local", role: "drive" };
 const facts = (access: Access, extra: Partial<Parameters<typeof auditActor>[0]> = {}) => ({
-  access, ownWindow: access.level === "full" && access.via === "local", bridge: false, vouchedPeer: false, address: null, node: null, headers: new Headers(), ...extra,
+  access, ownWindow: access.level === "full" && access.via === "local", address: null, node: null, headers: new Headers(), ...extra,
 });
 const phoneActor: AuditActor = { who: { via: "relay", device: phone.id, label: "Phone" } };
 
 describe("who a request is", () => {
   it("names a remote device, another PC and a program that names itself, and nobody for this PC's own window", () => {
     expect(auditActor(facts(relay))).toEqual(phoneActor);
-    expect(auditActor(facts(relay, { vouchedPeer: true }))).toEqual({ who: { via: "relay", device: phone.id, label: "Phone", pc: true } });
     expect(auditActor(facts({ level: "full", via: "tailscale", role: "drive", login: "me@example.com" }, { node: "laptop" })))
       .toEqual({ who: { via: "tailscale", login: "me@example.com", node: "laptop" } });
     expect(auditActor(facts({ level: "full", via: "token", role: "drive" }, { address: "192.168.1.7" }))).toEqual({ who: { via: "token", address: "192.168.1.7" } });
-    expect(auditActor(facts(local, { bridge: true }))).toEqual({ who: { via: "bridge" } });
     // the owner at this PC's own screen is not logged
     expect(auditActor(facts(local))).toBeNull();
     expect(auditActor(facts({ level: "none", reason: "token_required" }))).toBeNull();
@@ -97,22 +94,6 @@ describe("the remote action log", () => {
     for (const secret of ["opus-secret", "diary", "hunter2", "Password"]) expect(raw).not.toContain(secret);
   });
 
-  it("records the agent link's writes by op and thread, never the prompt", async () => {
-    const dir = stateDir();
-    const log = new AuditLog(dir);
-    const answers: Record<string, unknown> = { thread_send: { kind: "ok" }, thread_list: { kind: "ok", threads: [] }, thread_create: { kind: "error", error: { code: "device_unavailable", message: "no" } } };
-    const link = { call: async (op: string) => answers[op] } as unknown as Link;
-    const audited = auditedLink(link, log, phoneActor);
-    await audited.call("thread_send", { thread: "t-1", prompt: "my secret plan" });
-    await audited.call("thread_list", {});
-    await audited.call("thread_create", { harness: "codex", prompt: "another secret" });
-    expect(lines(dir).map(({ what, target, outcome }) => ({ what, target, outcome }))).toEqual([
-      { what: "fap thread_send", target: { thread: "t-1" }, outcome: "ok" },
-      { what: "fap thread_create", target: { command: "codex" }, outcome: "failed" },
-    ]);
-    expect(readFileSync(join(dir, AUDIT_FILE), "utf8")).not.toContain("secret");
-  });
-
   it("keeps its size bounded by rotating, and tails across the rotation", () => {
     const dir = stateDir();
     const log = new AuditLog(dir, { fileBytes: 600, files: 3 });
@@ -176,7 +157,7 @@ describe("what the log keeps of a command", () => {
     for (const token of ["ghp_abcdefghijklmnopqrstuvwxyz0123456789", "sk-live-abcdefghijklmnop", "xoxb-1234-5678-abcdef", "AKIAABCDEFGHIJKLMNOP", "eyJhbGciOiJIUzI1NiJ9.e30.x", "Zk3s9QpL2mN8vR4tY7uW1xA6cE0bH5jD"]) {
       expect(firstWord(`${token} --flag`)).toBe("[redacted]");
     }
-    for (const command of ["claude", "codex", "/model", "opencode", "gemini-cli"]) expect(firstWord(`${command} x`)).toBe(command);
+    for (const command of ["claude", "codex", "/model", "opencode", "prime-agent"]) expect(firstWord(`${command} x`)).toBe(command);
   });
 
   it("reads a quoted assignment whole, and skips what env's own options take", () => {
@@ -211,6 +192,21 @@ describe("a terminal connection's frames", () => {
     expect(lines(dir).map(({ what, outcome }) => [what, outcome])).toEqual([["ws insert", "refused"], ["ws submit", "refused"], ["ws take-over", "handled"], ["ws submit", "handled"]]);
   });
 
+  it("calls what is done with the page beside a pane by its name, typing and clicking there once for a pause", () => {
+    const dir = stateDir();
+    let now = 0;
+    const frames = new AuditLog(dir, { now: () => now }).frames(phoneActor);
+    for (const type of ["browser-open", "browser-input", "browser-input", "browser-give"] as const) frames({ type, pane_id: "w1:p1" }, false);
+    now = 61_000;
+    for (const type of ["browser-input", "browser-close"] as const) frames({ type, pane_id: "w1:p1", machine_id: "far" }, false);
+    for (const type of ["browser-take", "browser-input"] as const) frames({ type, pane_id: "w1:p2" }, false, true);
+    expect(lines(dir).map(({ what, target, outcome }) => [what, target, outcome])).toEqual([
+      ["ws browser-open", { pane: "w1:p1" }, "handled"], ["ws browser-input", { pane: "w1:p1" }, "handled"], ["ws browser-give", { pane: "w1:p1" }, "handled"],
+      ["ws browser-input", { pane: "w1:p1", pc: "far" }, "handled"], ["ws browser-close", { pane: "w1:p1", pc: "far" }, "handled"],
+      ["ws browser-take", { pane: "w1:p2" }, "refused"], ["ws browser-input", { pane: "w1:p2" }, "refused"],
+    ]);
+  });
+
   it("names a slash command only when its name is not all that was sent", () => {
     const dir = stateDir();
     const frames = new AuditLog(dir).frames(phoneActor);
@@ -231,13 +227,12 @@ describe("a terminal connection's frames", () => {
     expect(lines(dir).filter(({ target }) => (target as { pane: string }).pane === "w1:first")).toHaveLength(2);
   });
 
-  it("names no tool for a connection, whose tool is only the one that opened it", async () => {
+  it("names no tool for a connection, whose tool is only the one that opened it", () => {
     const dir = stateDir();
     const log = new AuditLog(dir);
-    const mcp: AuditActor = { who: { via: "local" }, client: "mcp:claude-code", tool: "agents.list" };
+    const mcp: AuditActor = { who: { via: "local" }, client: "mcp:claude-code", tool: "sessions.list" };
     log.frames(mcp)({ type: "take-over", pane_id: "w1:p1" }, false);
-    await auditedLink({ call: async () => ({ kind: "ok" }) } as unknown as Link, log, mcp).call("thread_send", { thread: "t-1" });
-    expect(lines(dir).map(({ client, tool }) => [client, tool])).toEqual([["mcp:claude-code", undefined], ["mcp:claude-code", undefined]]);
+    expect(lines(dir).map(({ client, tool }) => [client, tool])).toEqual([["mcp:claude-code", undefined]]);
   });
 });
 
@@ -254,6 +249,125 @@ describe("an approval", () => {
     expect(lines(dir).map(({ target }) => target)).toEqual([{ pane: "w1:p2", option: "1" }, { pane: "w1:p2", option: "0,2" }, { pane: "w1:p2" }]);
     const raw = readFileSync(join(dir, AUDIT_FILE), "utf8");
     for (const secret of ["my secret note", "typed answer"]) expect(raw).not.toContain(secret);
+  });
+});
+
+describe("the new screens", () => {
+  /** The lines that these leave: method, path, what the body says, and the answer. */
+  const left = async (...asked: [method: string, path: string, body?: unknown, status?: number][]) => {
+    const dir = stateDir(), log = new AuditLog(dir);
+    for (const [method, path, body, status = 200] of asked) {
+      const request = new Request(`https://pc.invalid${path}`, { method, ...body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) } });
+      const pending = log.beginRequest(phoneActor, request, new URL(request.url));
+      await request.text();
+      await pending?.end("/v1", status);
+    }
+    const raw = readFileSync(join(dir, AUDIT_FILE), "utf8");
+    for (const secret of ["hunter2", "my "]) expect(raw).not.toContain(secret);
+    return lines(dir).map(({ what, target, outcome }) => [what, target, outcome]);
+  };
+
+  it("say what was done and on which pane, and nothing that was written", async () => {
+    const start = { agent: "claude", words: "my plans hunter2" }, pane = "/v1/panes/w1%3Ap2", request = crypto.randomUUID();
+    expect(await left(
+      ["POST", `${pane}/message`, { request, text: "my diary hunter2", files: [], conversation: "c" }],
+      ["POST", `${pane}/answer`, { request, question: "q", options: ["1", "3"], text: "my note hunter2" }],
+      ["POST", `${pane}/answer`, { request, question: "q", options: [], text: "hunter2" }],
+      ["POST", `${pane}/answer`, { request, question: "q", options: ["7"], text: null, screen: "s" }],
+      ["POST", `${pane}/stop`, { request }],
+      ["POST", `${pane}/later`, { request, conversation: "c", entry: "e", text: "my plans hunter2" }],
+      ["POST", `${pane}/later`, { request, off: true }],
+      ["POST", `${pane}/now`, { request }],
+      ["POST", `${pane}/files?name=my hunter2.json`, { path: "/hunter2", command: "hunter2", do: "hunter" }],
+      // a file in pieces is one action
+      ["POST", `${pane}/pieces?name=my hunter2.json&of=hunter2-0&size=9`], ["POST", `${pane}/pieces?name=my hunter2.json&of=hunter2-0&at=00&size=9`, "my "], ["POST", `${pane}/pieces?name=my hunter2.json&of=hunter2-0&at=3&size=9`, "hunter"],
+      ["POST", "/v1/layout", { do: "split", pane: "w1:p2", to: "right" }],
+      ["POST", "/v1/layout", { do: "close", pane: "w1:p2" }],
+      ["POST", "/v1/layout", { do: "close_tab", tab: "w1:t1" }],
+      ["POST", "/v1/layout", { do: "close_workspace", workspace: "w1" }],
+      ["POST", "/v1/layout", { do: "name", pane: "w1:p2", name: "my hunter2" }],
+      ["POST", "/v1/layout", { do: "swap", pane: "w1:p2", with: "w1:p3" }],
+      ["POST", "/v1/layout", { do: "new_workspace", folder: "/home/me/shop", name: "my shop", start }],
+      ["POST", "/v1/layout", { do: "new_worktree", workspace: "w1", branch: "my-hunter2", start }, 409],
+      ["POST", "/v1/layout", { do: "delete_worktree", workspace: "w2", folder: "/home/me/shop-2", force: true }],
+      ["POST", "/v1/mute", { pane: "w1:p2", on: true }],
+      ["POST", "/v1/mute", { pane: "p", pc: "b1", on: false }],
+      ["POST", "/v1/pin", { pin: { kind: "pane", id: "w1:p2" }, on: true }],
+      ["POST", "/v1/pin", { pin: { kind: "workspace", id: "w2", pc: "b1" }, on: false }],
+      ["POST", "/v1/stopped", { restart: "x", do: "start", panes: ["w1:p2", "w1:p3"] }],
+    )).toEqual([
+      ["POST /v1/panes/:id/message", { pane: "w1:p2" }, "handled"],
+      ["POST /v1/panes/:id/answer", { pane: "w1:p2", option: "1,3" }, "handled"],
+      ["POST /v1/panes/:id/answer", { pane: "w1:p2" }, "handled"],
+      ["POST /v1/panes/:id/answer keys", { pane: "w1:p2" }, "handled"],
+      ["POST /v1/panes/:id/stop", { pane: "w1:p2" }, "handled"],
+      ["POST /v1/panes/:id/later", { pane: "w1:p2" }, "handled"],
+      ["POST /v1/panes/:id/later off", { pane: "w1:p2" }, "handled"],
+      ["POST /v1/panes/:id/now", { pane: "w1:p2" }, "handled"],
+      ["POST /v1/panes/:id/files", { pane: "w1:p2" }, "ok"],
+      ["POST /v1/panes/:id/pieces", { pane: "w1:p2" }, "ok"],
+      ["POST /v1/layout split", { pane: "w1:p2" }, "ok"],
+      ["POST /v1/layout close", { pane: "w1:p2" }, "ok"],
+      ["POST /v1/layout close_tab", { tab: "w1:t1" }, "ok"],
+      ["POST /v1/layout close_workspace", { workspace: "w1" }, "ok"],
+      ["POST /v1/layout name", { pane: "w1:p2" }, "ok"],
+      ["POST /v1/layout swap", { pane: "w1:p2", to_pane: "w1:p3" }, "ok"],
+      ["POST /v1/layout new_workspace", { cwd: "/home/me/shop", command: "claude" }, "ok"],
+      ["POST /v1/layout new_worktree", { workspace: "w1", command: "claude" }, "refused"],
+      ["POST /v1/layout delete_worktree", { workspace: "w2", cwd: "/home/me/shop-2" }, "ok"],
+      ["POST /v1/mute on", { pane: "w1:p2" }, "ok"],
+      ["POST /v1/mute off", { pane: "p", pc: "b1" }, "ok"],
+      ["POST /v1/pin on", { pane: "w1:p2" }, "ok"],
+      ["POST /v1/pin off", { workspace: "w2", pc: "b1" }, "ok"],
+      ["POST /v1/stopped start", { pane: "w1:p2,w1:p3" }, "handled"],
+    ]);
+  });
+
+  it("name the file that was read or written and the other PC, and leave out what a page does by itself", async () => {
+    expect(await left(
+      ["GET", "/v1/files?path=notes.md&pane=w1%3Ap2"],
+      // a page reads a change that is open again every few seconds
+      ["GET", "/v1/files?path=notes.md&pane=w1%3Ap2"],
+      ["PUT", "/v1/files?path=package.json&pane=w1%3Ap2", { path: "/hunter2", command: "hunter2" }, 204],
+      ["GET", "/v1/panes/p/changes?path=src/app.ts"],
+      ["POST", "/pc/b1/v1/panes/p/message", { request: "r", text: "hunter2", files: [] }],
+      ["POST", "/pc/b1/v1/layout", { do: "close", pane: "p" }, 502],
+      ["POST", "/v1/here"], ["POST", "/v1/look", { reader: "r", panes: [{ pane: "p" }] }], ["POST", "/v1/counts", {}], ["POST", "/v1/late", {}], ["POST", "/v1/panes/p/seen", { since: 1 }], ["POST", "/v1/panes/p/find", { words: "hunter2" }], ["POST", "/v1/panes/p/lines", { by: -1 }],
+      ["GET", "/v1/events"], ["GET", "/v1/panes/p/chat"], ["GET", "/v1/panes/p/changes"], ["GET", "/v1/panes/p/files?named=hunter2"],
+    )).toEqual([
+      ["GET /v1/files", { pane: "w1:p2", path: "notes.md" }, "ok"],
+      ["PUT /v1/files", { pane: "w1:p2", path: "package.json" }, "ok"],
+      ["GET /v1/panes/:id/changes", { pane: "p", path: "src/app.ts" }, "ok"],
+      ["POST /pc/:id/v1/panes/:id/message", { pane: "p", pc: "b1" }, "handled"],
+      ["POST /pc/:id/v1/layout close", { pane: "p", pc: "b1" }, "failed"],
+    ]);
+  });
+
+  it("say what the PC did, whatever else somebody wrote beside it", async () => {
+    const splits = { do: "split", pane: "w1:p2", to: "right" }, odd = { toString: 1, valueOf: 1 };
+    expect(await left(
+      ["POST", "/v1/layout?pane=decoy&path=/decoy", { ...splits, panes: ["decoy"], beside: "decoy", path: "/decoy", options: ["decoy"] }],
+      ["POST", "/v1/layout", { ...splits, panes: [odd], options: [odd] }],
+      ["POST", "/v1/layout", `\ufeff${JSON.stringify(splits)}`],
+      ["POST", "/v1/layout", JSON.stringify(splits) + " ".repeat(70_000)],
+      ["POST", "/v1/panes/p/answer", { do: "hunter2" }, 400],
+      ["POST", "/v1/constructor", {}, 404],
+    )).toEqual([
+      ...Array.from({ length: 3 }, () => ["POST /v1/layout split", { pane: "w1:p2" }, "ok"]),
+      ["POST /v1/layout (unread)", undefined, "ok"],
+      ["POST /v1/panes/:id/answer (unread)", { pane: "p" }, "refused"],
+      ["POST /v1/constructor", undefined, "refused"],
+    ]);
+    // a path that leads round about to a file still says which one, and each of them is there
+    const about = "/.".repeat(600), read = await left(["GET", `/v1/files?path=${about}/one.txt`], ["GET", `/v1/files?path=${about}/two.txt`]);
+    expect(read.map(([, target]) => (target as { path: string }).path.slice(-8))).toEqual(["/one.txt", "/two.txt"]);
+  });
+
+  it("know what a person did in a terminal from what comes by itself, also where both come at once", () => {
+    const done = (text: string) => isDone(Buffer.from(text));
+    const [focus, away, moves, wheel, press] = ["\x1b[I", "\x1b[O", "\x1b[<35;4;5M", "\x1b[<64;4;5M", "\x1b[<0;4;5M"] as const;
+    expect([focus, away, moves, wheel + wheel, focus + moves].map(done)).toEqual([false, false, false, false, false]);
+    expect([press, "a", "\x03", "\x1b[A", moves + "rm\r", wheel + press, "\x1b[?rm\r", "\x1b]1rm\r", "\x03[I"].map(done)).toEqual(Array.from({ length: 9 }, () => true));
   });
 });
 
@@ -292,51 +406,5 @@ describe("a request the log never holds up or changes", () => {
       ["DELETE /api/browser-panels/:id", { browser: "%E0%A4%A" }],
       ["POST /api/nope", undefined],
     ]);
-  });
-});
-
-describe("the agent link", () => {
-  const READ_OPS = ["thread_list", "thread_read", "thread_config_get", "sessions", "harnesses", "models", "fleet", "devices"];
-
-  it("logs every op that changes something, by what it changes and not by whether it may be retried, and no read", async () => {
-    const dir = stateDir();
-    const log = new AuditLog(dir);
-    const link = { call: async () => ({ kind: "ok" }) } as unknown as Link;
-    const audited = auditedLink(link, log, phoneActor);
-    const ops = [...Object.keys(RETRY), "thread_some_future_op"];
-    for (const op of ops) await audited.call(op, { thread: "t-1" });
-    expect(lines(dir).map(({ what }) => what)).toEqual(ops.filter((op) => !READ_OPS.includes(op)).map((op) => `fap ${op}`));
-    expect(lines(dir).map(({ what }) => what)).toContain("fap thread_config_set");
-  });
-
-  it("names a thread config change, its setting and a plain value, and a call that failed", async () => {
-    const dir = stateDir();
-    const log = new AuditLog(dir);
-    const link = { call: async (op: string) => { if (op === "thread_send") throw new Error("pipe closed"); return { kind: "ok" }; } } as unknown as Link;
-    const audited = auditedLink(link, log, phoneActor);
-    await audited.call("thread_config_set", { thread: "t-1", config_id: "auto_approve", value: true });
-    await audited.call("thread_config_set", { thread: "t-1", config_id: "sandbox_mode", value: "danger-full-access" });
-    await audited.call("thread_config_set", { thread: "t-1", config_id: "note", value: "a long free text that is not a plain name" });
-    for (const [config, value] of [["api_key", "ghp_abcdef1234567890abcdef1234567890abcd"], ["aws_secret", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"], ["password", "hunter2"]] as const) {
-      await audited.call("thread_config_set", { thread: "t-1", config_id: config, value });
-    }
-    await audited.call("thread_config_set", { thread: "t-1", config_id: "ghp_abcdef1234567890abcdef1234567890abcd", value: null });
-    await audited.call("request_answer", { thread: "t-1", option_id: "allow_always", comment: "my secret reason" });
-    await audited.call("request_answer", { thread: "t-1", option_id: "ghp_abcdef1234567890abcdef1234567890abcd" });
-    await expect(audited.call("thread_send", { thread: "t-1", prompt: "secret plan" })).rejects.toThrow("pipe closed");
-    expect(lines(dir).map(({ what, target, outcome }) => ({ what, target, outcome }))).toEqual([
-      { what: "fap thread_config_set", target: { thread: "t-1", config: "auto_approve", value: "true" }, outcome: "ok" },
-      { what: "fap thread_config_set", target: { thread: "t-1", config: "sandbox_mode", value: "danger-full-access" }, outcome: "ok" },
-      { what: "fap thread_config_set", target: { thread: "t-1", config: "note", value: "[redacted]" }, outcome: "ok" },
-      { what: "fap thread_config_set", target: { thread: "t-1", config: "api_key", value: "[redacted]" }, outcome: "ok" },
-      { what: "fap thread_config_set", target: { thread: "t-1", config: "aws_secret", value: "[redacted]" }, outcome: "ok" },
-      { what: "fap thread_config_set", target: { thread: "t-1", config: "password", value: "[redacted]" }, outcome: "ok" },
-      { what: "fap thread_config_set", target: { thread: "t-1", config: "[redacted]", value: "null" }, outcome: "ok" },
-      { what: "fap request_answer", target: { thread: "t-1", option: "allow_always" }, outcome: "ok" },
-      { what: "fap request_answer", target: { thread: "t-1", option: "[redacted]" }, outcome: "ok" },
-      { what: "fap thread_send", target: { thread: "t-1" }, outcome: "failed" },
-    ]);
-    const raw = readFileSync(join(dir, AUDIT_FILE), "utf8");
-    for (const secret of ["secret plan", "ghp_", "wJalrXUtnFEMI", "hunter2", "secret reason"]) expect(raw).not.toContain(secret);
   });
 });

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { withTempDir } from "../../../packages/protocol/fs-test-helpers.ts";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
@@ -47,6 +48,20 @@ describe.skipIf(process.platform === "win32")("AgentDetector", () => {
     expect(runsOf("claude")).toBe(2);
   });
 
+  it("keeps the full prerelease tag on probe() while state.version stays numeric", async () => {
+    const preBin = mkdtempSync(join(tmpdir(), "ovis-catalog-pre-"));
+    try {
+      writeFileSync(join(preBin, "codex"), "#!/bin/sh\necho 'codex-cli 0.181.0-alpha.3'\n");
+      chmodSync(join(preBin, "codex"), 0o755);
+      const detector = new AgentDetector({ home: emptyHome, locate: async (b) => Bun.which(b, { PATH: preBin }) });
+      const probed = await detector.probe(entry("codex"), "linux");
+      expect(probed.state.version).toBe("0.181.0");
+      expect((probed as { reportedVersion?: string | null }).reportedVersion).toBe("0.181.0-alpha.3");
+    } finally {
+      rmSync(preBin, { recursive: true, force: true });
+    }
+  });
+
   it("reads Antigravity auth mode afresh while keeping its version cached", async () => {
     const initialRuns = runsOf("agy");
     const dir = join(emptyHome, ".gemini", "antigravity-cli");
@@ -79,21 +94,21 @@ describe.skipIf(process.platform === "win32")("AgentDetector", () => {
   });
 
   it("reads the version again when the executable is replaced by another file of the same size and time", async () => {
-    stub("copilot", "echo 'copilot 0.10.0'");
-    const target = join(bin, "copilot");
+    stub("droid", "echo 'droid 0.10.0'");
+    const target = join(bin, "droid");
     utimesSync(target, 1_700_000_000, 1_700_000_000);
     const detector = new AgentDetector({ home: emptyHome, locate });
-    expect(await detector.state(entry("copilot"), "linux")).toMatchObject({ version: "0.10.0" });
+    expect(await detector.state(entry("droid"), "linux")).toMatchObject({ version: "0.10.0" });
     const before = statSync(target);
-    const next = join(bin, "copilot.next");
+    const next = join(bin, "droid.next");
     writeFileSync(next, readFileSync(target, "utf8").replace("0.10.0", "0.20.0"));
     chmodSync(next, 0o755);
     utimesSync(next, 1_700_000_000, 1_700_000_000);
     renameSync(next, target);
     const after = statSync(target);
     expect([after.size, after.mtimeMs]).toEqual([before.size, before.mtimeMs]);
-    expect(await detector.state(entry("copilot"), "linux")).toMatchObject({ version: "0.20.0" });
-    expect(runsOf("copilot")).toBe(2);
+    expect(await detector.state(entry("droid"), "linux")).toMatchObject({ version: "0.20.0" });
+    expect(runsOf("droid")).toBe(2);
   });
 
   it("runs one version flag for readers that ask at once", async () => {
@@ -142,9 +157,11 @@ describe.skipIf(process.platform === "win32")("AgentDetector", () => {
     // missing path, Node's version and all, and exits 127
     stub("opencode", `exec '${join(bin, "missing", "node", "v22.17.1", "bin", "opencode")}' "$@"`);
     stub("pi", "echo 'pi 1.2.3' >&2");
+    stub("claude", "echo 'claude 2.1.3'; echo 'cannot run target v3.1.1' >&2; exit 1");
     const detector = new AgentDetector({ home: emptyHome, locate });
     expect(await detector.state(entry("opencode"), "linux")).toEqual({ installed: true, binary: "opencode", on_path: true, version: null, version_error: "failed", meets_min_version: null });
     expect(await detector.state(entry("pi"), "linux")).toEqual({ installed: true, binary: "pi", on_path: true, version: null, version_error: "unreadable", meets_min_version: null });
+    expect(await detector.state(entry("claude"), "linux")).toMatchObject({ installed: true, version: null, version_error: "failed" });
   });
 
   it("asks a failed version flag again after a while, so an install repaired behind an unchanged wrapper shows", async () => {
@@ -162,22 +179,22 @@ describe.skipIf(process.platform === "win32")("AgentDetector", () => {
   });
 
   it("kills a version flag that hangs, and asks again only after a while", async () => {
-    stub("gjc", "exec sleep 10");
+    stub("qwen", "exec sleep 10");
     let now = 1_000;
     const detector = new AgentDetector({ home: emptyHome, locate, timeoutMs: 300, now: () => now });
-    expect(await detector.state(entry("gjc"), "linux")).toEqual({ installed: true, binary: "gjc", on_path: true, version: null, version_error: "timeout", meets_min_version: null });
-    await detector.state(entry("gjc"), "linux");
-    expect(runsOf("gjc")).toBe(1);
+    expect(await detector.state(entry("qwen"), "linux")).toEqual({ installed: true, binary: "qwen", on_path: true, version: null, version_error: "timeout", meets_min_version: null });
+    await detector.state(entry("qwen"), "linux");
+    expect(runsOf("qwen")).toBe(1);
     now += TIMEOUT_KEPT_MS;
-    await detector.state(entry("gjc"), "linux");
-    expect(runsOf("gjc")).toBe(2);
+    await detector.state(entry("qwen"), "linux");
+    expect(runsOf("qwen")).toBe(2);
   });
 
   it("reports an agent not on PATH as not installed, and runs nothing where its name proves nothing", async () => {
     const looked: string[] = [];
     const detector = new AgentDetector({ home: emptyHome, locate: async (binary) => { looked.push(binary); return locate(binary); } });
     expect(await detector.state(entry("grok"), "linux")).toEqual({ installed: false, binary: null, on_path: null, version: null, version_error: null, meets_min_version: null });
-    expect(await detector.state(entry("cmd"), "windows")).toEqual({ installed: null, binary: null, on_path: null, version: null, version_error: null, meets_min_version: null });
+    expect(await detector.state(entry("dsh-tui"), "windows")).toEqual({ installed: null, binary: null, on_path: null, version: null, version_error: null, meets_min_version: null });
     expect(looked).toEqual(["grok"]);
   });
 
@@ -205,12 +222,12 @@ describe.skipIf(process.platform === "win32")("AgentDetector", () => {
     try {
       // an interpreter only the login shell's PATH has, as nvm's node is for a server run as a service,
       // and an npm-style agent run by it through env
-      script(join(runtime, "ovis-fake-node"), "#!/bin/sh\necho 'cmd 1.88.2'\n");
-      script(join(agents, "cmd"), "#!/usr/bin/env ovis-fake-node\n");
+      script(join(runtime, "ovis-fake-node"), "#!/bin/sh\necho 'droid 1.88.2'\n");
+      script(join(agents, "droid"), "#!/usr/bin/env ovis-fake-node\n");
       const locateWithLogin = catalogLocator({ probe: async () => ({ path: `${agents}${delimiter}${runtime}` }), servicePath: () => "/usr/bin/nonexistent" });
-      expect(await new AgentDetector({ home: emptyHome, locate: locateWithLogin }).state(entry("cmd"), "linux")).toMatchObject({ installed: true, version: "1.88.2", version_error: null });
+      expect(await new AgentDetector({ home: emptyHome, locate: locateWithLogin }).state(entry("droid"), "linux")).toMatchObject({ installed: true, version: "1.88.2", version_error: null });
       // an interpreter beside the agent, as npm's global folder has node: found whatever the PATH
-      script(join(agents, "ovis-fake-node"), "#!/bin/sh\necho 'cmd 1.88.3'\n");
+      script(join(agents, "ovis-fake-node"), "#!/bin/sh\necho 'letta 1.88.3'\n");
       script(join(agents, "letta"), "#!/usr/bin/env ovis-fake-node\n");
       expect(await new AgentDetector({ home: emptyHome, locate: async (binary) => binary === "letta" ? join(agents, "letta") : null }).state(entry("letta"), "linux")).toMatchObject({ installed: true, version_error: null });
     } finally {
@@ -219,26 +236,21 @@ describe.skipIf(process.platform === "win32")("AgentDetector", () => {
     }
   });
 
-  it("finds an agent its installer put in its own folder, off PATH, and says so", async () => {
-    const home = mkdtempSync(join(tmpdir(), "ovis-catalog-home-"));
-    try {
-      const dir = join(home, ".pi", "agent", "bin");
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, "pi"), "#!/bin/sh\necho '1.4.0'\n");
-      chmodSync(join(dir, "pi"), 0o755);
-      const nowhere = async () => null;
-      const detector = new AgentDetector({ locate: nowhere, home });
-      const pi = { ...entry("pi"), detect: { ...entry("pi").detect, install_dirs: { linux: ["~/.pi/agent/bin"] } } };
-      expect(await detector.state(pi, "linux")).toEqual({ installed: true, binary: "pi", on_path: false, version: "1.4.0", version_error: null, meets_min_version: null });
-      expect(await detector.state(pi, "macos")).toMatchObject({ installed: false });
-      const windows = new AgentDetector({ locate: nowhere, home, env: { LOCALAPPDATA: home } });
-      const viaVariable = { ...pi, detect: { ...pi.detect, install_dirs: { linux: ["%LOCALAPPDATA%/.pi/agent/bin"] } } };
-      expect(await windows.state(viaVariable, "linux")).toMatchObject({ installed: true, on_path: false });
-      expect(await new AgentDetector({ locate: nowhere, home, env: {} }).state(viaVariable, "linux")).toMatchObject({ installed: false });
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
-  });
+  it("finds an agent its installer put in its own folder, off PATH, and says so", () => withTempDir("ovis-catalog-home-", async (home) => {
+    const dir = join(home, ".pi", "agent", "bin");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "pi"), "#!/bin/sh\necho '1.4.0'\n");
+    chmodSync(join(dir, "pi"), 0o755);
+    const nowhere = async () => null;
+    const detector = new AgentDetector({ locate: nowhere, home });
+    const pi = { ...entry("pi"), detect: { ...entry("pi").detect, install_dirs: { linux: ["~/.pi/agent/bin"] } } };
+    expect(await detector.state(pi, "linux")).toEqual({ installed: true, binary: "pi", on_path: false, version: "1.4.0", version_error: null, meets_min_version: null });
+    expect(await detector.state(pi, "macos")).toMatchObject({ installed: false });
+    const windows = new AgentDetector({ locate: nowhere, home, env: { LOCALAPPDATA: home } });
+    const viaVariable = { ...pi, detect: { ...pi.detect, install_dirs: { linux: ["%LOCALAPPDATA%/.pi/agent/bin"] } } };
+    expect(await windows.state(viaVariable, "linux")).toMatchObject({ installed: true, on_path: false });
+    expect(await new AgentDetector({ locate: nowhere, home, env: {} }).state(viaVariable, "linux")).toMatchObject({ installed: false });
+  }));
 
   it("never finds a binary through a relative, empty or '.' PATH entry, whatever the server's working folder", async () => {
     const cwd = process.cwd();
@@ -309,18 +321,13 @@ describe("versionSpawn", () => {
 });
 
 describe.skipIf(process.platform !== "win32")("runVersion on Windows", () => {
-  it("reads the version a .cmd shim prints, from a folder with a space in its name", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ovis catalog cmd "));
-    try {
-      const shim = join(dir, "agent.cmd");
-      // %~1: the first argument as the shim got it, cmd's quotes taken off (an npm shim hands %* to node, which does the same)
-      writeFileSync(shim, "@echo off\r\necho agent 4.5.6 %~1\r\n");
-      const run = await runVersion(shim, ["--version"], 10_000);
-      expect([run.timedOut, run.exitCode, run.stdout.trim()]).toEqual([false, 0, "agent 4.5.6 --version"]);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+  it("reads the version a .cmd shim prints, from a folder with a space in its name", () => withTempDir("ovis catalog cmd ", async (dir) => {
+    const shim = join(dir, "agent.cmd");
+    // %~1: the first argument as the shim got it, cmd's quotes taken off (an npm shim hands %* to node, which does the same)
+    writeFileSync(shim, "@echo off\r\necho agent 4.5.6 %~1\r\n");
+    const run = await runVersion(shim, ["--version"], 10_000);
+    expect([run.timedOut, run.exitCode, run.stdout.trim()]).toEqual([false, 0, "agent 4.5.6 --version"]);
+  }));
 });
 
 describe("catalogLocator.refresh", () => {
@@ -336,27 +343,22 @@ describe("catalogLocator.refresh", () => {
     expect(runs).toBe(2);
   });
 
-  it("answers a read a profile edit superseded with the newer read's PATH, the one searchPath reports", async () => {
-    const root = mkdtempSync(join(tmpdir(), "ovis-catalog-superseded-"));
-    try {
-      const old = join(root, "old"), agents = join(root, "agents"), runtime = join(root, "runtime");
-      for (const dir of [old, agents, runtime]) mkdirSync(dir);
-      for (const dir of [old, agents]) writeFileSync(join(dir, "claude"), "#!/bin/sh\n", { mode: 0o755 });
-      const first = Promise.withResolvers<LoginPathResult>();
-      const second = Promise.withResolvers<LoginPathResult>();
-      let revision = 0;
-      const probe: LoginPathProbe = Object.assign((_signal: AbortSignal, wanted?: number | null) => wanted === 0 ? first.promise : second.promise, { profileRevision: async () => revision });
-      const locate = catalogLocator({ probe, servicePath: () => "" });
-      const cold = locate("claude");
-      revision++;
-      const edited = locate("claude");
-      first.resolve({ path: old });
-      second.resolve({ path: `${agents}${delimiter}${runtime}` });
-      const newer = join(agents, "claude");
-      expect(await Promise.all([cold, edited])).toEqual([newer, newer]);
-      expect(locate.searchPath!()).toBe(`${agents}${delimiter}${runtime}`);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
+  it("answers a read a profile edit superseded with the newer read's PATH, the one searchPath reports", () => withTempDir("ovis-catalog-superseded-", async (root) => {
+    const old = join(root, "old"), agents = join(root, "agents"), runtime = join(root, "runtime");
+    for (const dir of [old, agents, runtime]) mkdirSync(dir);
+    for (const dir of [old, agents]) writeFileSync(join(dir, "claude"), "#!/bin/sh\n", { mode: 0o755 });
+    const first = Promise.withResolvers<LoginPathResult>();
+    const second = Promise.withResolvers<LoginPathResult>();
+    let revision = 0;
+    const probe: LoginPathProbe = Object.assign((_signal: AbortSignal, wanted?: number | null) => wanted === 0 ? first.promise : second.promise, { profileRevision: async () => revision });
+    const locate = catalogLocator({ probe, servicePath: () => "" });
+    const cold = locate("claude");
+    revision++;
+    const edited = locate("claude");
+    first.resolve({ path: old });
+    second.resolve({ path: `${agents}${delimiter}${runtime}` });
+    const newer = join(agents, "claude");
+    expect(await Promise.all([cold, edited])).toEqual([newer, newer]);
+    expect(locate.searchPath!()).toBe(`${agents}${delimiter}${runtime}`);
+  }));
 });

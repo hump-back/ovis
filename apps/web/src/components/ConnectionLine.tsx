@@ -3,7 +3,7 @@ import { SEOUL_RELAY } from "../../../../packages/protocol/relay-regions.ts";
 import { useT, type Translate } from "../lib/i18n.ts";
 import { StatusDot, type StatusDotState } from "./StatusDot.tsx";
 
-export const SLOW_MS = 100;
+const SLOW_MS = 100;
 
 export type LineState =
   /** `here`: a PC's own device list, where a device connected to another PC of the account is not connected */
@@ -15,8 +15,8 @@ export type LineState =
 
 const GLYPH: Record<LineState["kind"], StatusDotState> = { connected: "ready", answered: "ready", checking: "checking", offline: "offline" };
 
-/** A connection's way in words, for a row and for its node of the connection map: a relay by its place, never by its address. */
-export function routeWords(route: DeviceRoute, relay: string | undefined, t: Translate): string {
+/** A connection's way in words: a relay by its place, never by its address. */
+function routeWords(route: DeviceRoute, relay: string | undefined, t: Translate): string {
   return route === "lan" ? t("Same Wi-Fi, direct") : route === "tailscale" ? t("Tailscale, direct") : relay === SEOUL_RELAY ? t("Seoul relay") : t("Through the relay");
 }
 

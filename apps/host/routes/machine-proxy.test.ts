@@ -63,7 +63,7 @@ const remote = Bun.serve({
     if (path === "/api/pane/commands" || path === "/api/agent/commands") {
       commandsAsked.push(path);
       if (new URL(request.url).searchParams.get("pane_id") === "busy") return Response.json({ error: { code: "file_busy", message: "the skill folders did not answer in time" } }, { status: 503, headers: { "retry-after": "1" } });
-      return Response.json({ commands: [{ name: "deploy", description: "SECRET", source: "custom", id: "/work/.commandcode/commands/deploy.md" }] });
+      return Response.json({ commands: [{ name: "deploy", description: "SECRET", source: "custom", id: "/work/.claude/commands/deploy.md" }] });
     }
     if (path === "/api/pane/files" || path === "/api/plugin/action" || path === "/api/pane/docs") {
       filesAsked.push(path);
@@ -510,7 +510,6 @@ it("has no watching device hurry a disconnected PC's reconnect for its roster, n
     retryNow: (id: string) => { retried.push(id); },
     verifySourceBoot: async (id: string) => { verified.push(id); return { refused: "unverified" }; },
     list: () => [],
-    ownWindowDrives: () => false,
     trackTerminal: () => () => undefined,
   } as unknown as MachineManager;
   const roster = "http://127.0.0.1/api/machines/pc1/session";

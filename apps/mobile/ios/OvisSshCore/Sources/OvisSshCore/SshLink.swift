@@ -1,8 +1,7 @@
 import Foundation
 import NIOCore
 
-/// What the app does over a signed-in SshConnection, as Android's SshLink.java (which follows what Ovis on a PC
-/// does to add a PC over SSH): find the PC's own Ovis through its bridge descriptors, start an installed one,
+/// What the app does over a signed-in SshConnection, as Android's SshLink.java: find the PC's own Ovis through its bridge descriptors, start an installed one,
 /// install one with the official installer, add or take away this phone's key line, and check that a port
 /// answers as Ovis. Only an Ovis that serves its own app (not a bridge another PC's Ovis started) opens.
 public enum SshLink {

@@ -3,16 +3,17 @@
  * WebSocket, and the layout boxes happy-dom does not compute. Call terminalMountHarness() inside a describe: it opens
  * and closes the page around each test.
  */
+import { TestClock } from "../../../../packages/protocol/time.test-helpers.ts";
 import { SocketListeners } from "./socketListeners.fixture.ts";
 import { afterEach, beforeEach, spyOn } from "bun:test";
-import { act, createElement, type RefObject } from "react";
+import { act, createElement, type ReactNode, type RefObject } from "react";
 import { EMPTY_DRAFT } from "./draft.ts";
-import type { GhosttyFit, GhosttyTerminal } from "./ghostty/terminal.ts";
+import type { GhosttyFit, GhosttyTerminal } from "../../../../packages/terminal/ghostty/terminal.ts";
 import { FrameGate } from "./inputRow.ts";
-import { NO_STICKY_MODIFIERS } from "./keys.ts";
+import { NO_STICKY_MODIFIERS } from "../../../../packages/terminal/keys.ts";
 import { MachineSessionRegistry } from "./machineSession.ts";
 import { openPage, type Page } from "./page.fixture.ts";
-import { hyperlinkFilter } from "./terminalFileLinks.ts";
+import { hyperlinkFilter } from "../../../../packages/terminal/terminalSelection/fileLinks.ts";
 import { useTerminalMount, type TerminalMountDeps } from "./useTerminalMount.ts";
 
 export class FakeSocket extends SocketListeners {
@@ -132,13 +133,29 @@ export function dispatchTouch(target: EventTarget, type: "touchstart" | "touchmo
 }
 
 export function terminalMountHarness() {
-  const saved = new Map<string, PropertyDescriptor | undefined>();
   let page: Page;
   let sessions: MachineSessionRegistry;
   let fetchSpy: ReturnType<typeof spyOn> | null = null;
   let rafQueue: FrameRequestCallback[] = [];
   let narrowViewport = false;
   let resizeObservers: { callback: ResizeObserverCallback; targets: Set<Element> }[] = [];
+
+  // Only the selected page timers follow this clock. Ghostty's own write queue runs on real tasks.
+  function holdTimers(held: (delay: number) => boolean, start = 0) {
+    const clock = new TestClock(start);
+    const { window } = page;
+    const schedule = window.setTimeout.bind(window);
+    const cancel = window.clearTimeout.bind(window);
+    Object.defineProperties(window, {
+      setTimeout: { configurable: true, writable: true, value: (run: () => void, ms?: number) =>
+        ms !== undefined && held(ms) ? -clock.timers.setTimeout(run, ms) : schedule(run, ms) },
+      clearTimeout: { configurable: true, writable: true, value: (id: Parameters<typeof cancel>[0]) => {
+        if (typeof id === "number" && id < 0 && clock.tasks.delete(-id)) return;
+        cancel(id);
+      } },
+    });
+    return clock;
+  }
 
   const flushRaf = (): void => {
     const callbacks = rafQueue.splice(0);
@@ -181,18 +198,16 @@ export function terminalMountHarness() {
     Object.defineProperty(page.window.navigator, "platform", { configurable: true, value: "Linux" });
     Object.defineProperty(page.window.document, "visibilityState", { configurable: true, value: "visible" });
     Object.defineProperty(page.window.document, "hasFocus", { configurable: true, value: () => true });
-    for (const [key, value] of Object.entries({
+    page.setGlobals({
       WebSocket: FakeSocket,
       requestAnimationFrame: raf,
       cancelAnimationFrame: caf,
       localStorage: page.window.localStorage,
       sessionStorage: page.window.sessionStorage,
-      HTMLElement: page.window.HTMLElement,
       HTMLDivElement: page.window.HTMLDivElement,
       HTMLInputElement: page.window.HTMLInputElement,
       HTMLTextAreaElement: page.window.HTMLTextAreaElement,
-      Element: page.window.Element,
-      Node: page.window.Node,
+      NodeFilter: page.window.NodeFilter,
       Event: page.window.Event,
       CustomEvent: page.window.CustomEvent,
       KeyboardEvent: page.window.KeyboardEvent,
@@ -202,10 +217,7 @@ export function terminalMountHarness() {
       InputEvent: page.window.InputEvent,
       CompositionEvent: page.window.CompositionEvent,
       ResizeObserver: TrackedResizeObserver,
-    })) {
-      saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-      Object.defineProperty(globalThis, key, { configurable: true, value });
-    }
+    });
     const realFetch = globalThis.fetch;
     fetchSpy = spyOn(globalThis, "fetch").mockImplementation(((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -220,11 +232,6 @@ export function terminalMountHarness() {
     await page.close();
     fetchSpy?.mockRestore();
     fetchSpy = null;
-    for (const [key, descriptor] of saved) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else Reflect.deleteProperty(globalThis, key);
-    }
-    saved.clear();
   });
 
   const ref = <T,>(current: T): RefObject<T> => ({ current });
@@ -413,12 +420,13 @@ export function terminalMountHarness() {
       ...options.deps,
     };
 
-    function Harness() {
+    function Harness({ children }: { children?: ReactNode }) {
       useTerminalMount(deps);
-      return null;
+      return children ?? null;
     }
 
-    await page.render(createElement(Harness));
+    const renderWith = (children: ReactNode) => page.render(createElement(Harness, null, children));
+    await renderWith(null);
     const term = termRef.current!;
     const ws = FakeSocket.all.at(-1)!;
     term.element!.style.paddingLeft = `${screenOffsetLeft}px`;
@@ -467,8 +475,8 @@ export function terminalMountHarness() {
       flushRaf();
     };
 
-    return { host, box, screen, term, ws, deps, followCursorRef, receivePty, cellW, cellH, screenOffsetLeft };
+    return { host, box, screen, term, ws, deps, followCursorRef, receivePty, cellW, cellH, screenOffsetLeft, renderWith };
   }
 
-  return { mountTerminal, flushRaf, triggerResize, page: (): Page => page };
+  return { mountTerminal, flushRaf, triggerResize, holdTimers, page: (): Page => page };
 }

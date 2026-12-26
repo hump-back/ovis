@@ -12,18 +12,18 @@ const directory = () => { const dir = mkdtempSync(join(tmpdir(), "herdr-state-do
 
 describe("setAsideDamaged", () => {
   it("moves a file of NULs aside, bytes untouched, under a name a Windows file may have", () => {
-    const dir = directory(), path = join(dir, "machines.json");
+    const dir = directory(), path = join(dir, "address-pcs.json");
     const zeros = Buffer.alloc(353);
     writeFileSync(path, zeros);
     expect(readStateDocument(path)).toEqual({ kind: "malformed" });
     const aside = setAsideDamaged(path, new Date("2026-10-26T07:06:23.123Z"));
-    expect(basename(aside)).toBe("machines.json.corrupt-2026-10-26T07-06-23-123Z");
+    expect(basename(aside)).toBe("address-pcs.json.corrupt-2026-10-26T07-06-23-123Z");
     expect(readFileSync(aside)).toEqual(zeros);
     expect(readStateDocument(path)).toEqual({ kind: "missing" });
   });
 
   it("keeps every damaged copy: a later one never replaces an earlier one", () => {
-    const dir = directory(), path = join(dir, "machines.json");
+    const dir = directory(), path = join(dir, "address-pcs.json");
     writeFileSync(path, "first");
     setAsideDamaged(path, new Date("2026-10-24T01:00:00.000Z"));
     writeFileSync(path, "second");
@@ -34,7 +34,7 @@ describe("setAsideDamaged", () => {
   });
 
   it("never replaces an earlier copy set aside at the same moment", () => {
-    const dir = directory(), path = join(dir, "machines.json");
+    const dir = directory(), path = join(dir, "address-pcs.json");
     const now = new Date("2026-10-26T07:06:23.123Z");
     writeFileSync(path, "first");
     const first = setAsideDamaged(path, now);
@@ -49,7 +49,7 @@ describe("setAsideDamaged", () => {
   const withoutLinks = () => spyOn(fs, "linkSync").mockImplementation(() => { throw Object.assign(new Error("no links"), { code: "EPERM" }); });
 
   it("flushes a copy to disk before the damaged original goes", () => {
-    const dir = directory(), path = join(dir, "machines.json");
+    const dir = directory(), path = join(dir, "address-pcs.json");
     writeFileSync(path, "damaged");
     const steps: string[] = [];
     const links = withoutLinks();
@@ -68,23 +68,23 @@ describe("setAsideDamaged", () => {
       expect(readFileSync(aside, "utf8")).toBe("damaged");
       const synced = `fsync ${basename(aside)}`;
       expect(steps.indexOf(synced)).toBeGreaterThanOrEqual(0);
-      expect(steps.indexOf(synced)).toBeLessThan(steps.indexOf("unlink machines.json"));
+      expect(steps.indexOf(synced)).toBeLessThan(steps.indexOf("unlink address-pcs.json"));
     } finally { links.mockRestore(); open.mockRestore(); fsync.mockRestore(); unlink.mockRestore(); }
   });
 
   it("removes a copy that cannot be flushed, leaving the original where it was", () => {
-    const dir = directory(), path = join(dir, "machines.json");
+    const dir = directory(), path = join(dir, "address-pcs.json");
     writeFileSync(path, "damaged");
     const fsync = spyOn(fs, "fsyncSync").mockImplementation(() => { throw Object.assign(new Error("I/O error"), { code: "EIO" }); });
     try {
       expect(() => setAsideDamaged(path)).toThrow(/\(EIO\)$/);
-      expect(readdirSync(dir)).toEqual(["machines.json"]);
+      expect(readdirSync(dir)).toEqual(["address-pcs.json"]);
       expect(readFileSync(path, "utf8")).toBe("damaged");
     } finally { fsync.mockRestore(); }
   });
 
   it("removes a copy that cannot be made private, leaving the original where it was", () => {
-    const dir = directory(), path = join(dir, "machines.json");
+    const dir = directory(), path = join(dir, "address-pcs.json");
     writeFileSync(path, "damaged");
     const links = withoutLinks();
     const chmod = spyOn(fs, "chmodSync");
@@ -93,13 +93,13 @@ describe("setAsideDamaged", () => {
     }) as typeof fs.chmodSync);
     try {
       expect(() => setAsideDamaged(path)).toThrow(/\(EACCES\)$/);
-      expect(readdirSync(dir)).toEqual(["machines.json"]);
+      expect(readdirSync(dir)).toEqual(["address-pcs.json"]);
       expect(readFileSync(path, "utf8")).toBe("damaged");
     } finally { links.mockRestore(); chmod.mockRestore(); }
   });
 
   it("reports why the original could not be removed, even when the spare copy cannot be either", () => {
-    const dir = directory(), path = join(dir, "machines.json");
+    const dir = directory(), path = join(dir, "address-pcs.json");
     writeFileSync(path, "damaged");
     const unlink = spyOn(fs, "unlinkSync").mockImplementation(() => { throw Object.assign(new Error("busy"), { code: "EBUSY" }); });
     const rm = spyOn(fs, "rmSync").mockImplementation(() => { throw Object.assign(new Error("denied"), { code: "EACCES" }); });
@@ -111,7 +111,7 @@ describe("setAsideDamaged", () => {
 
   it("throws, naming the file and why, when it cannot be moved", () => {
     const dir = directory();
-    expect(() => setAsideDamaged(join(dir, "machines.json"))).toThrow(/^machines\.json is not JSON and cannot be set aside as machines\.json\.corrupt-\S+ \(ENOENT\)$/);
+    expect(() => setAsideDamaged(join(dir, "address-pcs.json"))).toThrow(/^address-pcs\.json is not JSON and cannot be set aside as address-pcs\.json\.corrupt-\S+ \(ENOENT\)$/);
     expect(readdirSync(dir)).toEqual([]);
   });
 });

@@ -3,6 +3,7 @@ package sh.ovis.app;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import android.content.SharedPreferences;
 import java.util.HashMap;
@@ -42,6 +43,14 @@ public class PCStoreForgetTest {
                 @Override public void apply() { values.clear(); values.putAll(next); }
             };
         }
+    }
+
+    @Test
+    public void tellsTheLastRelayPcOfAnOrigin() {
+        String a = "https://app.ovis.sh/s/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/", b = "https://app.ovis.sh/s/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/", nas = "http://192.168.0.5:7317";
+        assertFalse(PCStore.lastRelayPc(java.util.Arrays.asList(nas, b), a));
+        assertTrue(PCStore.lastRelayPc(java.util.Collections.singletonList(nas), a));
+        assertFalse(PCStore.lastRelayPc(java.util.Collections.emptyList(), nas));
     }
 
     @Test

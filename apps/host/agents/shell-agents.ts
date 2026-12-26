@@ -1,7 +1,5 @@
 /**
  * Agents started through the pane shell and identified by their foreground process.
- * herdr 0.9.5 knows the Gemini kind but can leave its Node process unlabeled,
- * so agent.start times out even when the CLI is ready.
  *
  * A Windows pane differs in three ways, each live-verified on a Windows PC (herdr 0.9.3):
  * - its shell is PowerShell or cmd: a quoted path alone is a string there, not a call;
@@ -12,15 +10,16 @@
 import { isAbsolute } from "node:path";
 import { HerdrError, paneProcessInfo } from "../herdr/client.ts";
 import { ovisWriter, admitted, inputController } from "../terminal/input-ledger.ts";
-import { agentDriver, HOST_SHELL_KINDS } from "./agent-driver.ts";
-import { plainPosixShell, quote, shellCommandLine } from "../platform/shell-quote.ts";
+import { SHELL_AGENT_KINDS } from "../../../packages/hc/agent-identity.ts";
+import { agentDriver } from "./agent-driver.ts";
+import { quote, shellCommandLine } from "../platform/shell-quote.ts";
 import { descendantArgv, windowsProcessTable } from "../platform/windows-processes.ts";
 import { isExecutableFile, loginShell, type LoginPathProbe, type LoginPathResult } from "../platform/login-shell.ts";
 import { defaultAgentPathProbe, paneShell } from "./common/shell-agent.ts";
 
 /** Only the fixed shell kinds may be discovered on PATH or started by typing. */
 export const SHELL_AGENTS: Readonly<Record<string, (argv: readonly string[]) => boolean>> = Object.freeze(
-  Object.fromEntries(HOST_SHELL_KINDS.map(kind => [kind, agentDriver(kind).launch.process])),
+  Object.fromEntries(SHELL_AGENT_KINDS.map(kind => [kind, agentDriver(kind).launch.process])),
 );
 
 export function isShellAgentKind(kind: string): boolean { return agentDriver(kind).launch.shell === true; }
@@ -176,23 +175,9 @@ export async function startShellAgent(kind: string, paneId: string, args: string
     }
     // through env(1), as the herdr-core adapter does: the shell's own `NAME=value` syntax differs between shells
     const env = options.env ? [shellCommandLine("posix", "/usr/bin/env", Object.entries(options.env).map(([name, value]) => `${name}=${value}`))] : [];
-    // the look at the shell runs once the pane's write gate admitted the line, held until it is typed: a typing lease's
-    // holder could start a program in that shell meanwhile (apps/host/terminal/input-ledger.ts)
-    await admitted(paneId, ovisWriter("agent"), async () => {
-      if (!launch.mod) return undefined;
-      // Looking up the executable can run a login shell. Read the pane after that wait, just before writing.
-      const info = await processInfo(paneId);
-      const shellPid = info?.shell_pid;
-      const processes = info?.foreground_processes ?? [];
-      const [front] = processes;
-      if (shellPid == null || shellPid !== info?.foreground_process_group_id || processes.length !== 1
-        || front?.pid !== shellPid || !plainPosixShell(front.argv ?? [])) {
-        throw new HerdrError("agent_pane_busy", `pane ${paneId} has no idle shell in front`);
-      }
-      return undefined;
     // ended by the Enter a person presses (CR), as the herdr-core adapter's own start line is: herdr-core reads a line
     // typed without it as a person's unsent draft, and holds every send behind it for up to a minute (`draft_wait`)
-    }, () => inputController.sendText(ovisWriter("agent"), paneId, `${[...env, command, ...args.map(quote)].join(" ")}\r`, { guard }));
+    await inputController.sendText(ovisWriter("agent"), paneId, `${[...env, command, ...args.map(quote)].join(" ")}\r`, { guard });
   } else {
     const executable = await (options.locator ?? servicePathOnly).executable(kind);
     if (!executable) throw new Error(`${kind} is not on this server's PATH`);

@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { testTerminal, type TestTerminal } from "./ghostty/testTerminal.test-support.ts";
+import { testTerminal, type TestTerminal } from "../../../../packages/terminal/ghostty/testTerminal.test-support.ts";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { FrameGate, inputRowState, readScreen, readScreenLines, readsInputRow, type InputRowState, type ScreenSnapshot } from "./inputRow.ts";
 import { drawsColour, screenFromAnsi, typedDraft } from "../../../../packages/protocol/input-row.ts";
+import { openCodeEditor } from "../../../../packages/protocol/opencode-input.ts";
 import { SCREEN_AUTO_RETURN, watchReturn } from "./terminalPeek.ts";
 
 const FIXTURES = join(import.meta.dir, "fixtures-input-rows");
@@ -14,24 +15,16 @@ const parse = (term: TestTerminal, data: string): Promise<void> => new Promise((
 const terminal = (cols: number, rows = 40) => testTerminal({ cols, rows });
 
 test("logical screen lines preserve spaces across wraps but not hard line breaks", async () => {
-  const term = await terminal(40, 5);
+  using term = await terminal(40, 5);
   const text = `${"a".repeat(39)} b`;
-  try {
-    await parse(term, `${text}\r\nnext`);
-    expect(readScreenLines(term.buffer.active, term.rows)).toEqual([text, "next", "", ""]);
-  } finally {
-    term.dispose();
-  }
+  await parse(term, `${text}\r\nnext`);
+  expect(readScreenLines(term.buffer.active, term.rows)).toEqual([text, "next", "", ""]);
 });
 
 test("logical screen lines reject a wrapped line clipped at the screen top", async () => {
-  const term = await terminal(40, 2);
-  try {
-    await parse(term, `${"a".repeat(81)}\r\nnext`);
-    expect(readScreenLines(term.buffer.active, term.rows)).toBeNull();
-  } finally {
-    term.dispose();
-  }
+  using term = await terminal(40, 2);
+  await parse(term, `${"a".repeat(81)}\r\nnext`);
+  expect(readScreenLines(term.buffer.active, term.rows)).toBeNull();
 });
 
 async function screenOf(text: string, cols: number): Promise<ScreenSnapshot> {
@@ -121,15 +114,6 @@ const EXPECTED: Record<string, Record<string, InputRowState>> = {
     // printed under the editor, which stays
     "hotkeys-open-119": "ready",
   },
-  gjc: {
-    "settings-idle-119": "ready", "settings-idle-40": "ready", "settings-open-119": "gone", "settings-open-40": "gone",
-    "settings-closed-119": "ready", "settings-closed-40": "ready",
-    "model-open-119": "gone", "model-open-40": "gone", "transcript-open-119": "gone", "transcript-open-40": "gone",
-    // /sessions keeps the empty box for 10 to 15 s before its list draws
-    "sessions-open-early-119": "ready", "sessions-open-loading10s-119": "ready", "sessions-closed-119": "ready",
-    "session-delete-after-first-enter-119": "draft",
-    "draft-empty-119": "ready", "draft-typed-119": "draft", "draft-slash-119": "draft",
-  },
   omo: {
     "draft-empty-119": "ready", "draft-typed-119": "draft", "draft-slash-119": "gone",
     "settings-idle-119": "ready", "settings-idle-40": "ready", "settings-open-119": "gone", "settings-open-40": "gone",
@@ -146,13 +130,6 @@ const EXPECTED: Record<string, Record<string, InputRowState>> = {
     "new-open-120": "covered", "new-open-40": "covered", "clear-open-120": "covered",
     // Escape puts `/palette` back in the row; /prompt hands the screen to $EDITOR
     "palette-closed-40": "draft", "prompt-open-120": "gone",
-  },
-  devin: {
-    "model-idle-119": "ready", "model-idle-40": "ready", "model-open-119": "gone", "model-open-40": "gone",
-    "model-closed-119": "ready", "model-closed-40": "ready",
-    // /btw's own field: a labelled top rule, `❭ Ask a /btw…`, `esc back to chat`
-    "btw-open-119": "gone", "btw-open-40": "gone", "btw-closed-119": "ready",
-    "config-open-119": "gone", "config-open-40": "gone",
   },
   agy: {
     "model-idle-119": "ready", "model-idle-40": "ready", "model-closed-119": "ready", "model-closed-40": "ready",
@@ -176,10 +153,14 @@ const EXPECTED: Record<string, Record<string, InputRowState>> = {
 
 describe("inputRowState on recorded screens", () => {
   for (const [agent, screens] of Object.entries(EXPECTED)) {
-    test(`${agent}: idle and closed are ready, an open screen is not`, async () => {
-      const found: Record<string, InputRowState | null> = {};
-      for (const name of Object.keys(screens)) found[name] = await recorded(agent, name);
-      expect(found).toEqual(screens);
+    test(`${agent}: Terminal and Chat recognize the recorded input rows`, async () => {
+      for (const [name, expected] of Object.entries(screens)) {
+        const file = `${name}.ansi`;
+        const text = readFileSync(join(FIXTURES, agent, file), "utf8");
+        const terminal = inputRowState(agent, await screenOf(text, columnsOf(file)));
+        const chat = inputRowState(agent, screenFromAnsi(text));
+        expect({ terminal, chat }, file).toEqual({ terminal: expected, chat: expected });
+      }
     });
   }
 
@@ -204,7 +185,7 @@ describe("inputRowState on recorded screens", () => {
     const claude = readdirSync(CLAUDE).filter((file) => file.startsWith("claude-") && file.endsWith(".txt"));
     const found = Object.fromEntries(await Promise.all(claude.map(async (file) =>
       [file, inputRowState("claude", await screenOf(readFileSync(join(CLAUDE, file), "utf8"), columnsOf(file)))] as const)));
-    const ready = ["claude-effort-2.1.311-set-120.txt", "claude-rewind-2.1.304-closed-40.txt", "claude-rewind-2.1.304-confirm-apple-esc-esc-120.txt", "claude-rewind-2.1.304-confirm-apple-esc-esc-40.txt"];
+    const ready = ["claude-effort-2.1.311-set-120.txt", "claude-preview-2.1.353-scrolled-110.txt", "claude-rewind-2.1.304-closed-40.txt", "claude-rewind-2.1.304-confirm-apple-esc-esc-120.txt", "claude-rewind-2.1.304-confirm-apple-esc-esc-40.txt"];
     expect(claude.length).toBeGreaterThan(10);
     for (const file of claude) expect([file, found[file]]).toEqual([file, ready.includes(file) ? "ready" : "gone"]);
   });
@@ -240,6 +221,43 @@ describe("inputRowState on recorded screens", () => {
     expect(inputRowState("codex", await ultra("composer-ultra-draft-100"))).toBe("draft");
     const swapped = readFileSync(join(FIXTURES, "codex", "permissions-open-120.ansi"), "utf8").replace("›", "»");
     expect(inputRowState("codex", await screenOf(swapped, 120))).toBe("gone");
+  });
+
+  test("Codex 0.179's composer is free under the hints that stand in for `? for shortcuts`, and under no other screen's", async () => {
+    const read = (name: string): string => readFileSync(join(FIXTURES, "codex-0.179.0", `${name}.ansi`), "utf8");
+    for (const [name, expected] of [
+      // an answer streams: `← for agents · esc to interrupt`
+      ["composer-streaming-120", "ready"],
+      // a narrow pane keeps `← for agents` alone
+      ["composer-empty-53", "ready"],
+      ["model-list-120", "gone"],
+    ] as const) {
+      expect(inputRowState("codex", await screenOf(read(name), columnsOf(`${name}.ansi`))), name).toBe(expected);
+      expect(inputRowState("codex", screenFromAnsi(read(name))), name).toBe(expected);
+      expect(typedDraft("codex", screenFromAnsi(read(name))), name).toBeFalse();
+    }
+    const titled = (title: string, row: string, ...hints: string[]): InputRowState | null =>
+      inputRowState("codex", screenFromAnsi([row, "", `  stub default · ~/work · ${title}`, ...hints].join("\n")));
+    const under = (row: string, ...hints: string[]): InputRowState | null => titled("a talk", row, ...hints);
+    const empty = "› \u001b[2mAsk Codex to do anything\u001b[0m";
+    // the narrowest rows leave one blank between the hint and the warnings, as recorded on Windows
+    expect(under(empty, "  ← for agents ⚠ 1 · f2")).toBe("ready");
+    expect(under(empty, "  ← for agents", "  ctrl+x to interrupt")).toBe("ready");
+    expect(under("› typed", "  tab to queue message · esc to interrupt")).toBe("draft");
+    // a draft whose first row is blank looks empty there: `esc to interrupt` stands over a draft too, and the talk's
+    // title, its first message, ends the row above in any words
+    expect(under("›", "  esc to interrupt")).toBe("covered");
+    for (const title of ["skills for agents", "UI for agents", "how to interrupt", "← for agents"]) {
+      expect(titled(title, "›\n  second row"), title).toBe("covered");
+      expect(titled(title, "›\n  second row", "  tab to queue message · esc to interrupt"), title).toBe("covered");
+      expect(titled(title, empty, "  reverse-i-search:"), title).toBe("covered");
+    }
+    // the search through earlier prompts takes what is typed
+    expect(under(empty, "  reverse-i-search:  enter accept · esc cancel")).toBe("gone");
+    expect(under(empty, "  reverse-i-search:")).toBe("covered");
+    // a question's hints, and its own text field, which would take the message as the answer
+    expect(under(empty, "  tab to add notes | enter to submit answer | esc to interrupt")).toBe("covered");
+    expect(under("  › \u001b[2mType your answer (optional)\u001b[0m", "  esc to interrupt")).toBe("gone");
   });
 
   test("a blank screen says nothing, and an agent without a recognizer is not read", async () => {
@@ -540,12 +558,6 @@ describe("recorded frame streams", () => {
     expect(watch("agy", frames)).toEqual({ armed: true, returnedAt: 4, manualAt: null });
   });
 
-  test("Devin /btw: its own field is no input row; the close is one frame", async () => {
-    const frames = await replay("devin", "btw-119");
-    expect(frames).toEqual(["ready", "draft", "gone", "ready"]);
-    expect(watch("devin", frames)).toEqual({ armed: true, returnedAt: 3, manualAt: null });
-  });
-
   test("Hermes: the empty row drawn between the echo and the screen arms nothing; only a covered row does", async () => {
     // every slash command: draft, the echo (gone), the empty row with its status bar for a moment, the screen
     const sequence = [
@@ -558,24 +570,17 @@ describe("recorded frame streams", () => {
     expect(watch("hermes", sequence.slice(0, 4))).toEqual({ armed: false, returnedAt: null, manualAt: null });
   });
 
-  test("gjc /sessions: the empty box it keeps while loading never arms", async () => {
-    const sequence = [await recorded("gjc", "sessions-open-early-119"), await recorded("gjc", "sessions-open-loading10s-119"), await recorded("gjc", "sessions-closed-119")];
-    expect(watch("gjc", sequence)).toEqual({ armed: false, returnedAt: null, manualAt: null });
-    const loaded = [...sequence.slice(0, 2), await recorded("gjc", "settings-open-119"), await recorded("gjc", "sessions-closed-119")];
-    expect(watch("gjc", loaded)).toEqual({ armed: true, returnedAt: 3, manualAt: null });
-  });
-
-  test("a phone peek's resize: herdr's reflowed frame of gjc's loading /sessions neither arms nor returns", async () => {
-    const loading = readFileSync(join(FIXTURES, "gjc", "sessions-open-loading10s-119.ansi"), "utf8").replace(/\r/g, "").split("\n").slice(0, 40);
+  test("a phone peek's resize: herdr's reflowed frame of OmO's idle screen neither arms nor returns", async () => {
+    const idle = readFileSync(join(FIXTURES, "omo", "settings-idle-119.ansi"), "utf8").replace(/\r/g, "").split("\n").slice(0, 40);
     // herdr's own frame for the new grid: the old screen, reflowed to 40 columns (its box cut at the borders)
     const old = await terminal(119);
-    await parse(old, loading.map((row, index) => `\u001b[${index + 1};1H${row}`).join(""));
+    await parse(old, idle.map((row, index) => `\u001b[${index + 1};1H${row}`).join(""));
     old.resize(40, 40);
     await parse(old, "");
     const reflowed = Array.from({ length: 40 }, (_, y) => old.buffer.active.getLine(old.buffer.active.baseY + y)!.translateToString(true));
     old.dispose();
-    expect(inputRowState("gjc", await screenOf(reflowed.join("\n"), 40))).toBe("gone");
-    const redrawn = readFileSync(join(FIXTURES, "gjc", "settings-closed-40.ansi"), "utf8").replace(/\r/g, "").split("\n").slice(0, 40);
+    expect(inputRowState("omo", await screenOf(reflowed.join("\n"), 40))).toBe("covered");
+    const redrawn = readFileSync(join(FIXTURES, "omo", "settings-closed-40.ansi"), "utf8").replace(/\r/g, "").split("\n").slice(0, 40);
     const frame = (rows: readonly string[]): string => `\u001b[?2026h\u001b[2J${rows.map((row, index) => `\u001b[${index + 1};1H${row}`).join("")}\u001b[?2026l`;
     const term = await terminal(119);
     const gate = new FrameGate();
@@ -584,17 +589,17 @@ describe("recorded frame streams", () => {
     const write = async (data: string): Promise<void> => {
       const stamp = gate.enqueue(data, true);
       await parse(term, data);
-      if (gate.settle(stamp, true) && !gate.reflowing) states.push(inputRowState("gjc", readScreen(term.buffer.active, term.cols, term.rows))!);
+      if (gate.settle(stamp, true) && !gate.reflowing) states.push(inputRowState("omo", readScreen(term.buffer.active, term.cols, term.rows))!);
     };
-    await write(frame(loading));
+    await write(frame(idle));
     gate.reflowed();
     term.resize(40, 40);
     await write(frame(reflowed));
     await write(frame(redrawn));
     term.dispose();
     expect(states).toEqual(["ready", "ready"]);
-    expect(watch("gjc", states)).toEqual({ armed: false, returnedAt: null, manualAt: null });
-    expect(watch("gjc", ["ready", "gone", "ready"])).toEqual({ armed: true, returnedAt: 2, manualAt: null });
+    expect(watch("omo", states)).toEqual({ armed: false, returnedAt: null, manualAt: null });
+    expect(watch("omo", ["ready", "gone", "ready"])).toEqual({ armed: true, returnedAt: 2, manualAt: null });
   });
 
   test("a screen that closes onto text in the row leaves the return to the reader", async () => {
@@ -612,27 +617,13 @@ describe("recorded frame streams", () => {
   });
 });
 
-describe("the chat send's read of the same screens (packages/protocol/input-row.ts)", () => {
-  const agents = readdirSync(FIXTURES).filter((name) => !name.includes(".") && name !== "codex-0.167.0");
-  const files = agents.flatMap((agent) => readdirSync(join(FIXTURES, agent)).filter((file) => file.endsWith(".ansi")).map((file) => [agent, file] as const));
-  test.each(files)("%s %s", async (agent, file) => {
-    const text = readFileSync(join(FIXTURES, agent, file), "utf8");
-    expect(inputRowState(agent, screenFromAnsi(text))).toBe(inputRowState(agent, await screenOf(text, columnsOf(file))));
-  });
-
+describe("the chat send's draft check", () => {
   const typed = (agent: string, file: string): boolean => typedDraft(agent, screenFromAnsi(readFileSync(join(FIXTURES, file), "utf8")));
 
-  test("text typed into the box is a draft; an empty box, a placeholder and a box not made out are not", () => {
-    expect(typed("pi", "pi/draft-typed-119.ansi")).toBeTrue();
-    expect(typed("omo", "omo/draft-typed-119.ansi")).toBeTrue();
+  test("Codex distinguishes drafts and mentions from the empty composer", () => {
     expect(typed("codex", "codex-0.167.0/composer-ultra-draft-100.ansi")).toBeTrue();
     expect(typed("codex", "codex/mention-closed-120.ansi")).toBeTrue();
-    expect(typed("pi", "pi/draft-empty-119.ansi")).toBeFalse();
-    expect(typed("omo", "omo/draft-empty-119.ansi")).toBeFalse();
     expect(typed("codex", "codex-0.167.0/composer-ultra-empty-100.ansi")).toBeFalse();
-    // their autocomplete moves the box out of its recorded place: not made out, so not refused
-    expect(typed("pi", "pi/draft-slash-119.ansi")).toBeFalse();
-    expect(typed("omo", "omo/draft-slash-119.ansi")).toBeFalse();
   });
 
   test("pi's editor drawn by pi-powerline-footer, its status bar above it, is read as pi's own", () => {
@@ -701,9 +692,10 @@ describe("the chat send's read of the same screens (packages/protocol/input-row.
   });
 
   test.each([
-    // `/mo` typed with the command list open: read with the list inside the box (muse), the box still whole (gjc, qwen,
-    // cline), or the box out of its place (dsh-tui)
-    ["gjc", true], ["muse", true], ["qwen", true], ["cline", true], ["dsh-tui", false],
+    // `/mo` stays in the box, or moves the box (pi, omo, dsh-tui).
+    ["qwen", true], ["cline", true], ["dsh-tui", false],
+    ["letta", true], ["maki", true], ["kilo", true], ["opencode", true],
+    ["pi", false], ["omo", false], ["omp", true],
   ])("%s, recorded in the agent lab: typed text is a draft, its empty box and placeholder are not", (agent, slash) => {
     expect(typed(agent, `${agent}/draft-typed-119.ansi`)).toBeTrue();
     expect(typed(agent, `${agent}/draft-empty-119.ansi`)).toBeFalse();
@@ -717,41 +709,8 @@ describe("the chat send's read of the same screens (packages/protocol/input-row.
     expect(typedDraft("qwen", screenFromAnsi(rows.join("\n")))).toBeTrue();
   });
 
-  test("a GJC draft wrapped onto a second row of its box is read whole by the draft check", () => {
-    const rows = readFileSync(join(FIXTURES, "gjc/draft-typed-119.ansi"), "utf8").split("\n");
-    const at = rows.findIndex((row) => row.includes("\u2502 \u001b") && row.includes(">"));
-    rows.splice(at + 1, 0, `\u2502   typed on the second row${" ".repeat(90)}\u2502\r`);
-    expect(typedDraft("gjc", screenFromAnsi(rows.join("\n")))).toBeTrue();
-  });
-
-  test("a GJC draft that starts with a blank line is read from its wrapped rows", () => {
-    const rows = readFileSync(join(FIXTURES, "gjc/draft-typed-119.ansi"), "utf8").replace("leftover draft", "").split("\n");
-    const at = rows.findIndex((row) => row.includes("\u2502 \u001b") && row.includes(">"));
-    rows.splice(at + 1, 0, `\u2502   typed on the second row${" ".repeat(90)}\u2502\r`);
-    expect(typedDraft("gjc", screenFromAnsi(rows.join("\n")))).toBeTrue();
-  });
-
-  test("a draft wrapped onto a second row of the box is read whole", () => {
-    const rows = readFileSync(join(FIXTURES, "muse/draft-typed-119.ansi"), "utf8").replace("leftover draft", "").split("\n");
-    const at = rows.findIndex((row) => row.includes("\u276f"));
-    rows.splice(at + 1, 0, "\u001b[38;2;204;211;219mtyped on the second row\u001b[0m\r");
-    expect(typedDraft("muse", screenFromAnsi(rows.join("\n")))).toBeTrue();
-  });
-
-  test.each([
-    // `/mo` typed: in the terminal's colour or the recorded typed colour (letta, maki, kilo), or drawn as a command (kimi, gemini)
-    ["letta", true], ["maki", true], ["kimi", false], ["gemini", false], ["kilo", true], ["opencode", true],
-  ])("%s, recorded in the agent lab: typed text is a draft, its empty box and placeholder are not", (agent, slash) => {
-    expect(typed(agent, `${agent}/draft-typed-119.ansi`)).toBeTrue();
-    expect(typed(agent, `${agent}/draft-empty-119.ansi`)).toBeFalse();
-    expect(typed(agent, `${agent}/draft-slash-119.ansi`)).toBe(slash);
-  });
-
-  test("omp 18.14's editor under its unframed status line: typed text, on one row or more, and `/mo` are a draft; its hint is not", () => {
-    expect(typed("omp", "omp/draft-typed-119.ansi")).toBeTrue();
+  test("omp 18.14 recognizes multiline drafts and ignores unfamiliar editor colours", () => {
     expect(typed("omp", "omp/draft-lines-119.ansi")).toBeTrue();
-    expect(typed("omp", "omp/draft-slash-119.ansi")).toBeTrue();
-    expect(typed("omp", "omp/draft-empty-119.ansi")).toBeFalse();
     // 18.8.7's framed editor reports no cells: never refused
     expect(typed("omp", "omp/settings-idle-119.ansi")).toBeFalse();
     const themed = readFileSync(join(FIXTURES, "omp/draft-typed-119.ansi"), "utf8").replace("\u001b[38;5;254mleftover", "\u001b[38;5;250mleftover");
@@ -771,6 +730,26 @@ describe("the chat send's read of the same screens (packages/protocol/input-row.
     expect(typed(agent, `${agent}/draft-session-typed-119.ansi`)).toBeTrue();
     expect(typed(agent, `${agent}/draft-session-empty-119.ansi`)).toBeFalse();
     expect(typed(agent, `${agent}/draft-session-slash-119.ansi`)).toBeTrue();
+  });
+
+  test("recognizes the 2.2.2 OpenCode draft both as ANSI and as a plain live frame", () => {
+    const ansi = readFileSync(join(FIXTURES, "opencode/draft-session-typed-120.ansi"), "utf8");
+    const screen = screenFromAnsi(ansi);
+    expect(typedDraft("opencode", screen)).toBeTrue();
+    expect(openCodeEditor(screen.rows.map(row => row.text))?.state).toBe("draft");
+  });
+
+  test("reads a framed OpenCode editor without relying on colours, and keeps hints separate from drafts", () => {
+    const editor = (...lines: string[]) => ["previous output", " ┃", ...lines.map(line => (" ┃  " + line).trimEnd()),
+      " ┃", " ┃  Build · Stub", " ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀", " ctrl+p commands"];
+    expect(openCodeEditor(editor(""))).toEqual({ state: "empty", model: "Build · Stub" });
+    expect(openCodeEditor(editor('Ask anything… "Fix a T'))?.state).toBe("hint");
+    expect(openCodeEditor(editor('Run a command… "pwd"'))?.state).toBe("hint");
+    expect(openCodeEditor(editor("first", "", "마지막"))?.state).toBe("draft");
+    expect(openCodeEditor(editor("draft", "", ""))?.state).toBe("draft");
+    expect(openCodeEditor(editor("draft").slice(2))).toBeNull();
+    expect(openCodeEditor(editor("draft").map(line => line === " ┃" ? "   ┃" : line))).toBeNull();
+    expect(openCodeEditor([" ┃  old message", " ╹▀▀▀▀▀▀▀▀▀▀"])).toBeNull();
   });
 
   test("Kilo's empty editor does not include the previous message across blank screen rows", () => {
@@ -796,9 +775,6 @@ describe("the chat send's read of the same screens (packages/protocol/input-row.
   });
 
   test("an agent that draws typed text in a colour of its own: only that colour, as recorded, is typed", () => {
-    const muse = readFileSync(join(FIXTURES, "muse/draft-typed-119.ansi"), "utf8");
-    expect(typedDraft("muse", screenFromAnsi(muse))).toBeTrue();
-    expect(typedDraft("muse", screenFromAnsi(muse.replaceAll("38;2;204;211;219m", "38;2;120;120;120m")))).toBeFalse();
     const cline = readFileSync(join(FIXTURES, "cline/draft-empty-119.ansi"), "utf8");
     expect(typedDraft("cline", screenFromAnsi(cline))).toBeFalse();
   });

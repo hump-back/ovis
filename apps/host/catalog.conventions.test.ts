@@ -9,9 +9,7 @@ import { HOME, files, ofRoles, read, under, within } from "../../scripts/source-
 import { parseSourceFile } from "../../scripts/ts-api.ts";
 
 // The top-level folders by role (scripts/ratchets/roots.json), so a move of one changes roots.json and nothing here.
-const { host, hc, web, shared, scripts, docs, tui } = HOME;
-// a path into the screen's own folder ("apps/tui/main.ts" once it moves), which is not an agent's /tui/ route
-const screenPath = (folder: string) => new RegExp(`(^|[^\\w/.-])(?:\\.\\.?/)*${folder.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/`, "g");
+const { host, hc, web, shared, scripts } = HOME;
 
 const registeredReaderIds = new Set(readers.map(({ id }) => id));
 const emptyContext = (home: string) => ({
@@ -44,11 +42,20 @@ function stripExpr(expression: ts.Expression): ts.Expression {
   return expression;
 }
 
+/** The names no source may declare, as written: any letter of an identifier may be a \u escape. */
+const FORBIDDEN_NAMES = ["unrepresentable", "TERMINAL_ONLY_COMMANDS"];
+const FORBIDDEN_NAME = new RegExp(FORBIDDEN_NAMES.join("|").replace(/\w/g, (letter) => {
+  const code = letter.charCodeAt(0).toString(16);
+  return `(?:${letter}|\\\\u(?:00${code}|\\{0*${code}\\}))`;
+}), "i");
+
 function forbiddenDeclarations(source: string, fileName?: string): string[] {
+  // a file that has neither name declares neither: parsing every source took a loaded runner past the test's limit
+  if (!FORBIDDEN_NAME.test(source)) return [];
   const violations: string[] = [];
   const checkBinding = (name: ts.BindingName): void => {
     if (ts.isIdentifier(name)) {
-      if (name.text === "unrepresentable" || name.text === "TERMINAL_ONLY_COMMANDS") {
+      if (FORBIDDEN_NAMES.includes(name.text)) {
         violations.push(name.text);
       }
     } else {
@@ -75,10 +82,10 @@ function forbiddenDeclarations(source: string, fileName?: string): string[] {
 const CODEX_APPROVALS = { file: `${host}/approvals/codex.ts`, names: new Set(["thread/resume", "turn/started", "turn/start"]) };
 const CODEX_OBSERVER = `${host}/agents/codex/codex-live.ts`;
 
-/** OpenCode's command route, only where commands sent as data call it (docs/agent-commands.md#commands-sent-as-data). */
+/** OpenCode's command route, only where commands sent as data call it (panes/command-data-send.ts). */
 const OPENCODE_COMMAND = { file: `${host}/agents/opencode/opencode-service.ts`, text: "/api/session/${}/command" };
 
-function forbiddenBoundaryLiterals(source: string, fileName?: string, screen = tui): string[] {
+function forbiddenBoundaryLiterals(source: string, fileName?: string): string[] {
   const violations: string[] = [];
   const visit = (node: ts.Node): void => {
     const text = ts.isStringLiteralLikeNode(node)
@@ -90,7 +97,7 @@ function forbiddenBoundaryLiterals(source: string, fileName?: string, screen = t
       && !(fileName === CODEX_OBSERVER && (text === "thread/resume" || text === "turn/started"))
       && !(fileName === OPENCODE_COMMAND.file && text === OPENCODE_COMMAND.text)) {
       if (
-        text.replace(screenPath(screen), "$1").includes("/tui/") ||
+        text.includes("/tui/") ||
         ["service.ensure", "turn/start", "thread/resume", "skill.invoke"].some((method) => text.includes(method)) ||
         /\/api\/session\/[^/]+\/command(?:[/?#]|$)/.test(text) ||
         // Only the terminal attachment may take over, after an explicit user request.
@@ -250,18 +257,14 @@ describe("agent command catalog conventions", () => {
       expect(
         violations,
         `${file} contains forbidden agent command literals: ${JSON.stringify(violations)}. ` +
-          "Send commands through the catalog and normal terminal submit path, not raw agent API calls " +
-          `(${docs}/agent-commands.md#the-three-contracts). Keep --takeover only in the user-requested terminal attachment path.`,
+          "Send commands through the catalog and normal terminal submit path, not raw agent API calls. " +
+          "Keep --takeover only in the user-requested terminal attachment path.",
       ).toEqual([]);
     }
   }, 60_000);
 
   it("finds a forbidden command route, not an unrelated route", () => {
     expect(forbiddenBoundaryLiterals('const route = "/tui/command";')).toEqual(["/tui/command"]);
-    expect(forbiddenBoundaryLiterals(`const entries = ["${HOME.tui}/main.ts", "/tui/command"];`, `${HOME.host}/platform/entries.ts`)).toEqual(["/tui/command"]);
-    expect(forbiddenBoundaryLiterals('const route = "/tui/command";', undefined, "moved/tui")).toEqual(["/tui/command"]);
-    expect(forbiddenBoundaryLiterals('const entries = ["moved/tui/main.ts", "../../moved/tui/x.ts"];', undefined, "moved/tui")).toEqual([]);
-    expect(forbiddenBoundaryLiterals('const route = "http://x/moved/tui/command";', undefined, "moved/tui")).toEqual(["http://x/moved/tui/command"]);
     expect(forbiddenBoundaryLiterals('const route = "/api/pane/prompt/answer";')).toEqual([]);
   });
 
@@ -298,6 +301,7 @@ describe("agent command catalog conventions", () => {
 
   it("finds forbidden variable declarations", () => {
     expect(forbiddenDeclarations("const unrepresentable = [];")).toEqual(["unrepresentable"]);
+    expect(forbiddenDeclarations("const un\\u0072epresentable = [], TERMINAL\\u{5F}ONLY_COMMANDS = [];")).toEqual(["unrepresentable", "TERMINAL_ONLY_COMMANDS"]);
   });
 
   it("finds a Bun spawn call but not a socket connection", () => {

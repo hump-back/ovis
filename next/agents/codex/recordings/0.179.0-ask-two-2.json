@@ -1,0 +1,25 @@
+{
+ "question": {
+  "text": "Which branch should this go to?",
+  "about": null,
+  "place": "2/2",
+  "many": false,
+  "write": true,
+  "prose": true,
+  "back": "left",
+  "options": [
+   {
+    "id": "1",
+    "label": "main",
+    "detail": "the default"
+   },
+   {
+    "id": "2",
+    "label": "next",
+    "detail": "the release"
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

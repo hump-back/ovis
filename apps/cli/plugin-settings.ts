@@ -1,6 +1,6 @@
 /**
  * Ovis's own settings files, as the plugin reads them: `env` and `.env` in its config dir. apps/cli/plugin.ts reads them
- * at import, and `ovis tui` reads them without that import (apps/cli/plugin-tui.ts).
+ * at import.
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -13,12 +13,6 @@ import { adoptLegacyEnv, RENAMED } from "../host/platform/legacy-env.ts";
 export const ENV_FILES = ["env", ".env"];
 export const PLUGIN_ID = "devswha.ovis";
 export const LEGACY_PLUGIN_ID = "devswha.herdr-web-ui";
-
-/** An installed launcher from before the app's first start after an upgrade has only its config directory. */
-export function desktopCommandRecord(env: Readonly<Record<string, string | undefined>>): string | undefined {
-  const config = env["HERDR_PLUGIN_CONFIG_DIR"];
-  return env["OVIS_DESKTOP_COMMAND_RECORD"] ?? (config && join(dirname(config), "desktop.json"));
-}
 
 /** the dir under its Ovis name, or under the name before the rename while only that one exists */
 export function ownDir(parent: string): string {

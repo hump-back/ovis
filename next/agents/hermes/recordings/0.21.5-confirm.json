@@ -1,0 +1,27 @@
+{
+ "question": {
+  "text": "/new — destroys conversation state",
+  "about": "This starts a fresh session.\nThe current conversation history will be discarded.",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Approve Once",
+    "detail": "proceed this time only"
+   },
+   {
+    "id": "2",
+    "label": "Always Approve",
+    "detail": "proceed and silence this prompt permanently"
+   },
+   {
+    "id": "3",
+    "label": "Cancel",
+    "detail": "keep current conversation"
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

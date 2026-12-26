@@ -29,7 +29,7 @@ function changeLine(t: Translate, locale: string, { kind, provider, at, device_n
 }
 
 /** The link to the steps for a provider account that another Ovis account holds, after the line that says so. */
-export function InUseSteps() {
+function InUseSteps() {
   const t = useT();
   return <ExternalLink kind="link" className="settings-link" href={IN_USE_HELP}>{t("See how")}</ExternalLink>;
 }
@@ -130,7 +130,7 @@ function untaken(shell: MethodsShell) {
   return outcome;
 }
 
-export function methodRefusalText(t: Translate, { action, provider, code, until }: Refusal, locale = "en-US"): string {
+function methodRefusalText(t: Translate, { action, provider, code, until }: Refusal, locale = "en-US"): string {
   const name = PROVIDER_NAMES[provider];
   if (code === "method_settling" && until !== undefined) return availableFrom(t, locale, until);
   switch (code) {

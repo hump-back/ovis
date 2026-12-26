@@ -7,6 +7,7 @@ import { composerDrafts } from "../lib/composerDraft.ts";
 import { normalizeComposerImageFile } from "../lib/composerImageMime.ts";
 import { useT } from "../lib/i18n.ts";
 import { imageLabel, labelsUpload, type BoxEdit, type ImageLabels } from "../lib/imageLabels.ts";
+import type { UploadWait } from "../lib/uploadWait.ts";
 import { uploadFailure } from "../lib/userError.ts";
 import type { Attachment, ComposerNote, PastedAttachmentNote } from "./ComposerAttachments.tsx";
 
@@ -37,6 +38,7 @@ export interface ComposerAttachmentsInput {
   setNote: Dispatch<SetStateAction<ComposerNote | null>>;
   readSelection: () => { start: number; end: number; direction?: "forward" | "backward" | "none" };
   onUploadImage: (file: File) => Promise<string>;
+  uploadWait: UploadWait;
 }
 
 /**
@@ -45,7 +47,7 @@ export interface ComposerAttachmentsInput {
  */
 export function useComposerAttachments({
   machineId, draftKey, images, drafted, setText, textRef, caretRef, setCaret, textareaRef, composingRef, mounted, announce, setNote,
-  readSelection, onUploadImage,
+  readSelection, onUploadImage, uploadWait,
 }: ComposerAttachmentsInput) {
   const t = useT();
 
@@ -190,6 +192,7 @@ export function useComposerAttachments({
     const moved = (position: number) => (position >= next.at ? position + next.length : position);
     const start = moved(selected.start);
     const end = selected.start < selected.end && selected.end === next.at ? selected.end : moved(selected.end);
+    uploadWait.follow(textRef.current, next.text);
     textRef.current = next.text;
     placesText.current = next.text;
     caretRef.current = start;

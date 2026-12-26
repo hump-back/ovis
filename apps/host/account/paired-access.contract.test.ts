@@ -19,22 +19,22 @@ async function peers() {
   return { ...pc, machines: core.machines, connect, account: await connect(device), paired: await connect(await relayDevice(fixture)) };
 }
 
-test("paired access: a listed device can reach an SSH machine through the PC", async () => {
+test("paired access: a listed device can reach another PC through the PC", async () => {
   const { account, paired, machines } = await peers();
   if (!machines) throw new Error("Missing machine manager");
   using remote = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
     return new URL(request.url).pathname === "/api/system" && request.headers.get("authorization") === "Bearer remote-key"
-      ? Response.json({ host: "ssh-test" }) : new Response(null, { status: 403 });
+      ? Response.json({ host: "other-test" }) : new Response(null, { status: 403 });
   } });
   const endpoint = spyOn(machines, "endpoint").mockImplementation(id =>
-    id === "ssh-remote" ? { url: remote.url.origin, token: "remote-key" } : undefined);
+    id === "other-remote" ? { url: remote.url.origin, token: "remote-key" } : undefined);
   const read = async (link: typeof paired) => {
-    const { status, body } = await ask(link, "/api/machines/ssh-remote/system");
+    const { status, body } = await ask(link, "/api/machines/other-remote/system");
     return { status, body };
   };
   try {
     const expected = await read(paired);
-    expect(expected).toEqual({ status: 200, body: { host: "ssh-test" } });
+    expect(expected).toEqual({ status: 200, body: { host: "other-test" } });
     expect(await read(account)).toEqual(expected);
   } finally { endpoint.mockRestore(); }
 });
@@ -44,10 +44,7 @@ test.each([
   ["POST", "/api/devices/tailnet-nodes/block", 403, "local_required"],
   ["POST", "/api/devices/revoke-all", 403, "local_required"],
   ["POST", "/api/devices/pair/start", 403, "account_required"],
-  ["POST", "/api/alerts/webhook", 400, "method_not_allowed"],
-  ["PUT", "/api/alerts/webhook", 400, "invalid_webhook"],
-  ["DELETE", "/api/alerts/webhook", 204, undefined],
-  ["GET", "/api/machines?verify_source_boot=ssh-remote", 404, "machine_not_found"],
+  ["GET", "/api/machines?verify_source_boot=other-remote", 404, "machine_not_found"],
 ] as const)("paired access: a listed device gets the same answer to %s %s", async (method, path, status, code) => {
   const { account, paired } = await peers();
   const result = async (link: typeof paired) => {
@@ -75,7 +72,7 @@ test("paired access: a listed device receives the same remote roster over /ws", 
   const local = machines?.list().find(machine => machine.id === "local");
   if (!machines || !local) throw new Error("Missing local machine");
   const subscription = spyOn(machines, "subscribe").mockImplementation(tell => {
-    tell({ type: "machines", machines: [local, { ...local, id: "ssh-remote", kind: "ssh" }] });
+    tell({ type: "machines", machines: [local, { ...local, id: "other-remote", kind: "address" }] });
     return () => {};
   });
   const roster = async (link: typeof paired) => {
@@ -86,8 +83,8 @@ test("paired access: a listed device receives the same remote roster over /ws", 
     return message.type === "machine-event" && message.event.type === "machines" && message.event.machines.map(machine => machine.id);
   };
   try {
-    expect(await roster(paired)).toEqual(["local", "ssh-remote"]);
-    expect(await roster(account)).toEqual(["local", "ssh-remote"]);
+    expect(await roster(paired)).toEqual(["local", "other-remote"]);
+    expect(await roster(account)).toEqual(["local", "other-remote"]);
   } finally { subscription.mockRestore(); }
 });
 

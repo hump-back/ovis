@@ -6,7 +6,7 @@
  *
  * A PC socket (control or data) offers the PC's public key, from which its `server_id` is derived,
  * and is no part of the room until it answers a challenge only the matching secret key can answer
- * (shared/relay-server-proof.ts): knowing a `server_id` is not enough to take a PC's place. A
+ * (packages/crypto/relay-server-proof.ts): knowing a `server_id` is not enough to take a PC's place. A
  * client holds one of a server's MAX_CLIENTS slots only once the PC has answered it (its data
  * socket sent a frame); until then it is one of at most MAX_PENDING, closed HANDSHAKE_MS after the
  * PC could have answered.
@@ -19,9 +19,8 @@
  * way and the time; never a frame, an address or a connection_id.
  */
 
-import { parsePairRequest, type PairSocketRequest } from "./pair-room.ts";
-import { SERVER_KEY_INVALID, SERVER_KEY_MISMATCH, SERVER_PROOF_CLOSE, SERVER_PROOF_MS, SERVER_PROOF_REQUIRED, deriveServerId, proofKey, serverChallenge, verifyServerProof } from "../../packages/crypto/relay-server-proof.ts";
-import { RELAY_CLIENTS_FULL, RELAY_NEW_SESSIONS_CLOSE, RELAY_NEW_SESSIONS_REFUSED, RELAY_OVER_CAP_CLOSE, RELAY_OVER_CAP_REFUSED, RELAY_PASS_CLOSE, RELAY_PASS_EXPIRED, RELAY_PASS_HEADER, RELAY_PASS_INVALID, RELAY_PASS_REQUIRED, RELAY_PASS_SKEW_S, RELAY_PENDING_FULL } from "../../packages/protocol/relay-pass.ts";
+import type { deriveServerId, proofKey, serverChallenge, verifyServerProof } from "../../packages/crypto/relay-server-proof.ts";
+import { RELAY_CLIENTS_FULL, RELAY_CONTROL_REPLACED, RELAY_NEW_SESSIONS_CLOSE, RELAY_NEW_SESSIONS_REFUSED, RELAY_PASS_CLOSE, RELAY_PASS_EXPIRED, RELAY_PASS_HEADER, RELAY_PASS_INVALID, RELAY_PASS_REQUIRED, RELAY_PASS_SKEW_S, RELAY_PENDING_FULL, SERVER_KEY_INVALID, SERVER_KEY_MISMATCH, SERVER_PROOF_CLOSE, SERVER_PROOF_MS, SERVER_PROOF_REQUIRED } from "../../packages/protocol/relay-pass.ts";
 import { checkPass, passMayHold, passMode, passNotice, type PassPolicy, type PassResult, type PassState } from "./pass.ts";
 import { IDLE_MS, KEEPALIVE_PING, KEEPALIVE_PONG, WIRE_VERSION, passRefusal } from "./room-wire.ts";
 
@@ -67,8 +66,6 @@ export const CLOSE = {
   RELAY_PASS: RELAY_PASS_CLOSE,
   /** a client the PC identified as a device new to it, while passes are enforced and the room's pass allows no new sessions (account limits); its other clients stay */
   NEW_SESSIONS: RELAY_NEW_SESSIONS_CLOSE,
-  /** a metered client session closed because its PC reached the relay's byte cap; control-channel sessions stay open */
-  OVER_CAP: RELAY_OVER_CAP_CLOSE,
 } as const;
 
 /** how long after its pass's expiry a room's PC sockets stay, for clocks that differ */
@@ -79,22 +76,15 @@ const RENEWAL_BYTES = 1024;
 const RENEWAL_GAP_MS = 60_000;
 
 export type Role = "control" | "data" | "client" | "warm";
-export type ClientChannel = "metered" | "control";
 export type Frame = string | ArrayBuffer | Uint8Array;
-
-export interface RoomMeter {
-  isOverCap(serverId: string, now: number): boolean;
-  charge(serverId: string, bytes: number, channel: ClientChannel, now: number): { readonly overCap: boolean; readonly controlOverflow: boolean };
-}
 
 /** what a socket is, kept with the socket itself so it survives a Durable Object's eviction */
 export interface SocketInfo {
   role: Role;
   connection_id: string | null;
   seen: number;
+  /** a client the PC has not answered: frames of it were taken, which a data socket that attaches later gets only from this instance's memory */
   buffered: boolean;
-  /** set only on client sockets opened with `?channel=control`, which stay open through a metered byte cap */
-  channel?: "control";
   /** ephemeral per-process hash of a pending client's source bucket for fair pending eviction; cleared on first PC answer */
   source?: string;
   answered?: true;
@@ -142,8 +132,6 @@ export interface SocketRequest {
   generation?: string;
   /** a PC socket's pass, checked by `admit` when the relay has a pass policy that is not off */
   pass?: PassResult;
-  /** optional client channel: `control` stays open past a metered byte cap (within its control bucket) */
-  channel?: ClientChannel;
   /** ephemeral per-process source tag passed by the adapter for source-fair pending eviction */
   source?: string;
 }
@@ -211,9 +199,7 @@ export function parseSocketRequest(url: URL): SocketRequest | { error: string } 
   const version = params.get("v");
   if (role === "client") {
     if (connectionId !== null) return { error: "the relay assigns a client's connection_id" };
-    const channel = params.get("channel");
-    if (channel !== null && channel !== "metered" && channel !== "control") return { error: "channel must be metered or control" };
-    return { server_id: serverId, role: "client", connection_id: null, version, ...(channel === "control" ? { channel } : {}) };
+    return { server_id: serverId, role: "client", connection_id: null, version };
   }
   if (role !== "server") return { error: "role must be server or client" };
   const proof = { proof: params.get("proof"), public_key: params.get("public_key") };
@@ -231,16 +217,16 @@ const text = (status: number, body: string, headers?: Record<string, string>) =>
   new Response(body, { status, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", ...headers } });
 
 /** `address` keys the per-address limiter only; it is never kept. */
-export async function admit(request: Request, address: string, limiters?: Limiters, policy?: PassPolicy): Promise<Response | SocketRequest | PairSocketRequest> {
+export async function admit(request: Request, address: string, limiters?: Limiters, policy?: PassPolicy): Promise<Response | SocketRequest> {
   const url = new URL(request.url);
   if (url.pathname === "/health") return request.method === "GET" || request.method === "HEAD" ? text(200, "ok") : text(405, "", { allow: "GET" });
-  if (url.pathname !== "/v1/ws" && url.pathname !== "/v1/pair") return text(404, "not found");
+  if (url.pathname !== "/v1/ws") return text(404, "not found");
   if (request.method !== "GET") return text(405, "", { allow: "GET" });
-  const socket = url.pathname === "/v1/pair" ? parsePairRequest(url) : parseSocketRequest(url);
+  const socket = parseSocketRequest(url);
   if ("error" in socket) return text(400, socket.error);
   if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return text(426, "expected a WebSocket upgrade", { upgrade: "websocket" });
-  // a PC socket's server_id: only those get the rescue below; a pairing host still counts against its address
-  const pcServerId = "kind" in socket || socket.role === "client" ? undefined : socket.server_id;
+  // a PC socket's server_id: only PC sockets get the per-PC budget rescue below
+  const pcServerId = socket.role === "client" ? undefined : socket.server_id;
   const header = request.headers.get(RELAY_PASS_HEADER);
   const tooMany = () => text(429, "too many connections", { "retry-after": "60" });
   let pass: PassResult | undefined;
@@ -257,10 +243,9 @@ export async function admit(request: Request, address: string, limiters?: Limite
       if (pass.state !== "ok" || !(await perPc.limit({ key: pcServerId })).success) return tooMany();
     }
   }
-  // otherwise checked after the limits, so a flood of requests costs no signature checks; a pairing host's pass, for the key it offers
-  const serverId = "kind" in socket ? socket.key?.server_id : pcServerId;
-  if (!policy || policy.mode === "off" || serverId === undefined) return socket;
-  return { ...socket, pass: pass ?? await checkPass(policy, header, serverId, Date.now()) };
+  // otherwise checked after the limits, so a flood of requests costs no signature checks
+  if (!policy || policy.mode === "off" || pcServerId === undefined) return socket;
+  return { ...socket, pass: pass ?? await checkPass(policy, header, pcServerId, Date.now()) };
 }
 
 /** A room's relay pass authorization: the latest expiry any of its proven PC sockets' passes gave, that pass's key id, and whether it allows no new client sessions. */
@@ -284,13 +269,20 @@ export interface RoomHost<S extends object> {
   now(): number;
   /** the relay pass policy and this room's authorization; without it every PC is let in, as before */
   pass?: RoomPass | undefined;
-  /** optional monthly per-PC byte quota and control-channel bucket (relay/meter.ts) */
-  meter?: RoomMeter;
+}
+
+/** What the room calls in the crypto modules: room.ts passes the real ones in, so that this file loads none (formal/relay-room.tla.ts runs it). */
+export interface RoomCrypto {
+  readonly deriveServerId: typeof deriveServerId;
+  readonly proofKey: typeof proofKey;
+  readonly serverChallenge: typeof serverChallenge;
+  readonly verifyServerProof: typeof verifyServerProof;
+  readonly checkPass: typeof checkPass;
+  /** a new connection_id or generation: 32 lowercase hex digits */
+  readonly randomHex: () => string;
 }
 
 interface Held { frames: Frame[]; bytes: number }
-
-const randomHex = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 
 function utf8Length(value: string): number {
   let length = 0;
@@ -308,14 +300,14 @@ const byteLength = (frame: Frame) => typeof frame === "string" ? utf8Length(fram
 /** a frame the platform may reuse once the handler returns, copied to be held */
 const own = (frame: Frame): Frame => typeof frame === "string" ? frame : frame instanceof Uint8Array ? frame.slice() : frame.slice(0);
 
-export class Room<S extends object> {
+export class RoomCore<S extends object> {
   private readonly held = new Map<string, Held>();
   private readonly ended = new WeakSet<S>();
   private readonly lastSeen = new WeakMap<S, number>();
   /** clients this instance closed because the frames held for them were lost (a Durable Object evicted mid-wait) */
   heldFramesLost = 0;
 
-  constructor(private readonly host: RoomHost<S>) {}
+  constructor(private readonly host: RoomHost<S>, private readonly crypto: RoomCrypto) {}
 
   private peers(proving = false): { socket: S; info: SocketInfo }[] {
     const out: { socket: S; info: SocketInfo }[] = [];
@@ -370,24 +362,24 @@ export class Room<S extends object> {
     this.finish(socket, info);
   }
 
-  open(socket: S, request: Pick<SocketRequest, "server_id" | "role" | "connection_id" | "version" | "proof" | "public_key" | "generation" | "pass" | "channel" | "source">): void {
+  open(socket: S, request: Pick<SocketRequest, "server_id" | "role" | "connection_id" | "version" | "proof" | "public_key" | "generation" | "pass" | "source">): void {
     if (request.version !== WIRE_VERSION) return this.end(socket, CLOSE.POLICY, "unsupported wire version");
     // the room wakes when enforcement begins, so sockets let in during grace do not outlive it
     const policy = this.host.pass?.policy;
     if (policy?.mode === "grace" && policy.enforceAt !== null && this.host.now() < policy.enforceAt) this.host.wake?.(policy.enforceAt);
-    if (request.role === "client") return this.openClient(socket, request.server_id, request.channel, request.source);
+    if (request.role === "client") return this.openClient(socket, request.server_id, request.source);
     const refused = passRefusal(request, this.host.pass?.policy, this.host.now());
     if (refused !== null) return this.end(socket, CLOSE.RELAY_PASS, refused);
     // a PC socket: nothing of the room until it proves it holds the key this server_id derives from
     if (request.proof !== "1") return this.end(socket, CLOSE.SERVER_PROOF, SERVER_PROOF_REQUIRED);
-    const key = proofKey(request.public_key);
-    if (!key || deriveServerId(key) !== request.server_id) return this.end(socket, CLOSE.SERVER_PROOF, SERVER_KEY_MISMATCH);
+    const key = this.crypto.proofKey(request.public_key);
+    if (!key || this.crypto.deriveServerId(key) !== request.server_id) return this.end(socket, CLOSE.SERVER_PROOF, SERVER_KEY_MISMATCH);
     const proving = this.peers(true).filter((peer) => peer.info.proof).sort((a, b) => a.info.proof!.expires - b.info.proof!.expires);
     // the oldest challenge gives way, so silent sockets cannot keep the PC itself from proving
     for (const peer of oldestToMakeRoom(proving, MAX_PROVING)) this.end(peer.socket, CLOSE.TRY_AGAIN, "too many server proofs pending");
     let challenge: ReturnType<typeof serverChallenge>;
     // a warm socket's proof covers its generation, carried where a data socket's covers its connection_id
-    try { challenge = serverChallenge(key, { server_id: request.server_id, role: request.role, connection_id: request.role === "warm" ? request.generation ?? null : request.connection_id }); }
+    try { challenge = this.crypto.serverChallenge(key, { server_id: request.server_id, role: request.role, connection_id: request.role === "warm" ? request.generation ?? null : request.connection_id }); }
     catch { return this.end(socket, CLOSE.SERVER_PROOF, SERVER_KEY_INVALID); } // a low-order X25519 point
     const now = this.host.now();
     const expires = now + SERVER_PROOF_MS;
@@ -399,11 +391,8 @@ export class Room<S extends object> {
     this.host.wake?.(expires);
   }
 
-  private openClient(socket: S, serverId: string, channel?: ClientChannel, source?: string): void {
+  private openClient(socket: S, serverId: string, source?: string): void {
     const now = this.host.now();
-    if (channel !== "control" && this.host.meter?.isOverCap(serverId, now)) {
-      return this.end(socket, CLOSE.OVER_CAP, RELAY_OVER_CAP_REFUSED);
-    }
     const peers = this.peers();
     const clients = peers.filter((peer) => peer.info.role === "client");
     const answered = clients.filter((peer) => peer.info.answered).length;
@@ -411,17 +400,24 @@ export class Room<S extends object> {
     // source-fair pending eviction: a noisy source displaces its own oldest waiting socket before anyone else's
     const waiting = clients.filter((peer) => !peer.info.answered).sort((a, b) => (a.info.arrived ?? a.info.seen) - (b.info.arrived ?? b.info.seen));
     for (const peer of pendingVictims(waiting, MAX_PENDING, source)) this.end(peer.socket, CLOSE.TRY_AGAIN, RELAY_PENDING_FULL);
-    const connectionId = randomHex();
-    const info: SocketInfo = { role: "client", connection_id: connectionId, seen: now, buffered: false, arrived: now, server_id: serverId, usage: { since: now, up: 0, down: 0 }, ...(channel === "control" ? { channel } : {}), ...(source !== undefined ? { source } : {}) };
+    // A device can arrive before the sleeping room's next idle check. Check the PC
+    // now so the extra time between alarms never makes a stale PC appear online.
+    let control = peers.find((peer) => peer.info.role === "control");
+    if (control && this.host.keepaliveAt && now >= this.idleDeadline(control.socket, control.info, false)) {
+      this.end(control.socket, CLOSE.GOING_AWAY, "idle");
+      control = undefined;
+    }
+    const connectionId = this.crypto.randomHex();
+    const info: SocketInfo = { role: "client", connection_id: connectionId, seen: now, buffered: false, arrived: now, server_id: serverId, usage: { since: now, up: 0, down: 0 }, ...(source !== undefined ? { source } : {}) };
     this.host.setInfo(socket, info);
     this.lastSeen.set(socket, now);
-    const controlled = peers.some((peer) => peer.info.role === "control");
+    const controlled = control !== undefined;
     this.setDeadline(socket, info, now + (controlled ? HANDSHAKE_MS : OFFLINE_WAIT_MS));
     const pass = this.host.pass;
     const notice = pass && pass.policy.mode !== "off" && !this.authorized(now) ? { relay_pass: passNotice(pass.policy, "missing") } : {};
     // whether a proven PC control socket is here now: what a client would otherwise learn only by waiting out OFFLINE_WAIT_MS
     this.host.send(socket, JSON.stringify({ type: "assigned", connection_id: connectionId, pc_online: controlled, ...notice }));
-    const generation = peers.find((peer) => peer.info.role === "control")?.info.generation;
+    const generation = control?.info.generation;
     let warm = generation ? peers.find((peer) => peer.info.role === "warm" && peer.info.generation === generation) : undefined;
     // one the PC stopped keeping alive may be gone on its side (half-open): the client is announced instead
     if (warm && now - Math.max(this.lastSeen.get(warm.socket) ?? warm.info.seen, this.host.keepaliveAt?.(warm.socket) ?? 0) >= WARM_QUIET_MS) {
@@ -458,9 +454,14 @@ export class Room<S extends object> {
   private authorized(now: number): boolean {
     const pass = this.host.pass;
     const auth = pass?.until() ?? null;
-    if (!pass || !auth || !pass.policy.keys.has(auth.kid)) return false;
+    return auth !== null && this.trusts(auth.kid) && now < auth.until + PASS_SKEW_MS;
+  }
+
+  /** Whether the relay still takes passes signed under `kid` for this server_id: a policy newer than the one that let a pass in may not. */
+  private trusts(kid: string): boolean {
+    const policy = this.host.pass?.policy;
     const serverId = this.serverId();
-    return (serverId === undefined || !pass.policy.revoked.has(serverId)) && now < auth.until + PASS_SKEW_MS;
+    return policy !== undefined && policy.keys.has(kid) && (serverId === undefined || !policy.revoked.has(serverId));
   }
 
   /** Whether passes are enforced now and the pass that authorizes the room allows no new client sessions. */
@@ -472,14 +473,15 @@ export class Room<S extends object> {
   /**
    * A proven PC socket's pass authorizes the room until its expiry, and says whether new client
    * sessions are allowed; an earlier expiry changes nothing while the saved one holds, so the pass
-   * issued last (which runs out last) decides, and of two issued the same second the stricter.
+   * issued last (which runs out last) decides, and of two issued the same second the stricter. One the
+   * relay takes no more never replaces one that holds.
    */
   private authorize(until: number, kid: string, noNew: boolean): void {
     const pass = this.host.pass;
     if (!pass) return;
     const current = pass.until();
     // one with the same expiry was issued the same second: the stricter of the two holds, whichever is proven last
-    if (current && this.authorized(this.host.now()) && (until < current.until || (until === current.until && (!noNew || current.noNew === true)))) return;
+    if (current && this.authorized(this.host.now()) && (!this.trusts(kid) || until < current.until || (until === current.until && (!noNew || current.noNew === true)))) return;
     pass.setUntil({ until, kid, ...(noNew ? { noNew: true as const } : {}) });
     this.host.wake?.(until + PASS_SKEW_MS);
   }
@@ -497,28 +499,10 @@ export class Room<S extends object> {
     this.renewing.add(socket);
     this.renewedAt.set(socket, now);
     try {
-      const result = await checkPass(pass.policy, text, info.server_id, now);
+      const result = await this.crypto.checkPass(pass.policy, text, info.server_id, now);
       if (this.ended.has(socket) || this.host.info(socket)?.role !== "control") return;
       if (result.state === "ok" && result.exp !== undefined && result.kid !== undefined) this.authorize(result.exp, result.kid, result.noNew === true);
     } finally { this.renewing.delete(socket); }
-  }
-
-  private meterFrame(clientSocket: S, clientInfo: SocketInfo, size: number, now: number): boolean {
-    const meter = this.host.meter;
-    const serverId = clientInfo.server_id ?? this.serverId();
-    if (!meter || serverId === undefined) return false;
-    const channel: ClientChannel = clientInfo.channel === "control" ? "control" : "metered";
-    const result = meter.charge(serverId, size, channel, now);
-    if (!result.overCap) return false;
-    // Close every metered client session in this room; keep PC control and well-behaved control-channel clients alive.
-    for (const peer of this.peers()) {
-      if (peer.info.role === "client" && peer.info.channel !== "control") this.end(peer.socket, CLOSE.OVER_CAP, RELAY_OVER_CAP_REFUSED);
-    }
-    if (channel === "control" && result.controlOverflow) {
-      this.end(clientSocket, CLOSE.OVER_CAP, RELAY_OVER_CAP_REFUSED);
-      return true;
-    }
-    return channel !== "control";
   }
 
   private attach(socket: S, info: SocketInfo): void {
@@ -526,15 +510,18 @@ export class Room<S extends object> {
     const peers = this.peers();
     if (info.pass_exp !== undefined && info.pass_kid !== undefined) this.authorize(info.pass_exp, info.pass_kid, info.pass_no_new === true);
     if (info.role === "control") {
-      for (const peer of peers) if (peer.info.role === "control") this.end(peer.socket, CLOSE.POLICY, "replaced by a newer control socket");
-      this.endWarm("replaced by a newer control socket");
-      const generation = randomHex();
+      for (const peer of peers) if (peer.info.role === "control") this.end(peer.socket, CLOSE.POLICY, RELAY_CONTROL_REPLACED);
+      this.endWarm(RELAY_CONTROL_REPLACED);
+      const generation = this.crypto.randomHex();
       this.host.setInfo(socket, { role: "control", connection_id: null, seen: now, buffered: false, server_id: info.server_id, usage: { since: now, up: 0, down: 0 }, generation });
       this.lastSeen.set(socket, now);
-      const waiting = peers.filter((peer) => peer.info.role === "client" && !peers.some((other) => other.info.role === "data" && other.info.connection_id === peer.info.connection_id));
-      for (const peer of waiting) this.setDeadline(peer.socket, peer.info, now + HANDSHAKE_MS);
+      const waiting = peers.filter((peer) => peer.info.role === "client" && !peer.info.answered);
+      const served = new Set(peers.map((peer) => peer.info.role === "data" ? peer.info.connection_id : null));
+      for (const peer of waiting) if (!served.has(peer.info.connection_id)) this.setDeadline(peer.socket, peer.info, now + HANDSHAKE_MS);
       const pass = this.host.pass;
       const notice = pass && pass.policy.mode !== "off" ? { relay_pass: passNotice(pass.policy, this.authorized(now) ? "ok" : info.pass_state ?? "missing") } : {};
+      // one with a data socket too: that may be a warm socket it got after the PC had given it up, half-open here. The PC opens
+      // a data socket for a client it does not serve, and passes over one it does
       this.host.send(socket, JSON.stringify({ type: "sync", connection_ids: waiting.map((peer) => peer.info.connection_id), warm: generation, ...notice }));
       return;
     }
@@ -550,15 +537,18 @@ export class Room<S extends object> {
     const connectionId = info.connection_id!;
     const client = peers.find((peer) => peer.info.role === "client" && peer.info.connection_id === connectionId);
     if (!client) return this.end(socket, CLOSE.GOING_AWAY, "client gone");
-    if (peers.some((peer) => peer.info.role === "data" && peer.info.connection_id === connectionId)) return this.end(socket, CLOSE.POLICY, "this client already has a data socket");
+    const before = peers.find((peer) => peer.info.role === "data" && peer.info.connection_id === connectionId);
+    if (before && client.info.answered) return this.end(socket, CLOSE.POLICY, "this client already has a data socket");
     this.host.setInfo(socket, { role: "data", connection_id: connectionId, seen: now, buffered: false });
     this.lastSeen.set(socket, now);
+    // the PC never answered on that one and opened this: the newest wins, as for control and warm sockets
+    if (before) this.end(before.socket, CLOSE.POLICY, "replaced by a newer data socket");
     const held = this.held.get(connectionId);
     this.held.delete(connectionId);
-    // the client's first frames were held by an instance that is gone (an evicted Durable Object)
-    if (client.info.buffered && !held) return this.lostHeld(client.socket);
+    // the client's first frames went to the socket before this one, or were held by an instance that is gone (an evicted Durable Object)
+    if (client.info.buffered && !held) return before ? this.end(client.socket, CLOSE.RESTART, "server gone") : this.lostHeld(client.socket);
     for (const frame of held?.frames ?? []) this.host.send(socket, frame);
-    this.setDeadline(client.socket, { ...client.info, buffered: false }, now + HANDSHAKE_MS);
+    this.setDeadline(client.socket, client.info, now + HANDSHAKE_MS);
   }
 
   /** A frame arrived on a socket: pass it on unread. */
@@ -568,12 +558,15 @@ export class Room<S extends object> {
     if (!info || info.ended) return;
     if (info.proof) {
       // the first frame of a PC socket is its answer, compared in constant time; anything else, or late, is refused
-      if (this.host.now() >= info.proof.expires || !verifyServerProof(frame, info.proof.expected)) return this.end(socket, CLOSE.SERVER_PROOF, "invalid or expired server proof");
-      // a pass that ran out while its socket proved lets it in only where another pass still holds
+      if (this.host.now() >= info.proof.expires || !this.crypto.verifyServerProof(frame, info.proof.expected)) return this.end(socket, CLOSE.SERVER_PROOF, "invalid or expired server proof");
+      // a pass that ran out while its socket proved, or that this room's policy takes no more (the Worker that checked it
+      // may have run an older one), lets it in only where another pass still holds
       const pass = this.host.pass;
       const now = this.host.now();
-      if (pass && passMode(pass.policy, now) === "enforce" && !(info.pass_exp !== undefined && now < info.pass_exp + PASS_SKEW_MS) && !this.authorized(now)) {
-        return this.end(socket, CLOSE.RELAY_PASS, info.pass_exp === undefined ? RELAY_PASS_REQUIRED : RELAY_PASS_EXPIRED);
+      const { pass_exp: until, pass_kid: kid } = info;
+      const trusted = kid !== undefined && this.trusts(kid);
+      if (pass && passMode(pass.policy, now) === "enforce" && !(trusted && until !== undefined && now < until + PASS_SKEW_MS) && !this.authorized(now)) {
+        return this.end(socket, CLOSE.RELAY_PASS, until === undefined ? RELAY_PASS_REQUIRED : trusted ? RELAY_PASS_EXPIRED : RELAY_PASS_INVALID);
       }
       return this.attach(socket, info);
     }
@@ -611,15 +604,15 @@ export class Room<S extends object> {
         this.host.setInfo(client.socket, { ...rest, answered: true, usage: { since: now, up: rest.usage?.up ?? 0, down: 0 } });
       }
       this.count(client.socket, "down", size, now);
-      if (this.meterFrame(client.socket, client.info, size, now)) return;
       this.host.send(client.socket, frame);
       return;
     }
     this.count(socket, "up", size, now);
-    // charged once, as it comes in: before the PC answers too, and a frame held for the PC is not charged again
-    if (this.meterFrame(socket, info, size, now)) return;
     const data = this.find("data", connectionId);
-    if (data) return this.host.send(data.socket, frame);
+    if (data) {
+      if (!info.answered && !info.buffered) this.host.setInfo(socket, { ...(this.host.info(socket) ?? info), buffered: true });
+      return this.host.send(data.socket, frame);
+    }
     // frames were held for this client by an instance that is gone: holding more would hand the PC a stream with a hole
     if (info.buffered && !this.held.has(connectionId)) return this.lostHeld(socket);
     const held = this.held.get(connectionId) ?? { frames: [], bytes: 0 };
@@ -655,7 +648,8 @@ export class Room<S extends object> {
       return;
     }
     const client = this.find("client", connectionId);
-    if (client) this.end(client.socket, CLOSE.RESTART, "server gone");
+    // one replaced by a newer data socket leaves its client to that one
+    if (client && !this.find("data", connectionId)) this.end(client.socket, CLOSE.RESTART, "server gone");
   }
 
   private pauseWaiting(): void {
@@ -669,10 +663,21 @@ export class Room<S extends object> {
     }
   }
 
+  private idleDeadline(socket: S, info: SocketInfo, standby: boolean): number {
+    const seen = this.lastSeen.get(socket);
+    const ping = this.host.keepaliveAt?.(socket) ?? 0;
+    if (seen !== undefined) return Math.max(seen, ping) + IDLE_MS;
+    // After eviction the saved frame time can lag by 30 s. A PC waiting alone can
+    // use the same margin on runtime pings. Apply it once, never to a client deadline.
+    return Math.max(info.seen + SEEN_WRITE_MS, standby ? ping + SEEN_WRITE_MS : ping) + IDLE_MS;
+  }
+
   sweep(): number | null {
     const now = this.host.now();
     let next: number | null = this.sweepPass(now);
-    for (const peer of this.peers(true)) {
+    const peers = this.peers(true);
+    const standby = peers.every(({ info }) => !info.proof && (info.role === "control" || info.role === "warm"));
+    for (const peer of peers) {
       if (this.ended.has(peer.socket)) continue;
       // a PC socket that has not answered its challenge, and a client the PC has not answered, close at their deadline whatever keepalives they send
       const due = peer.info.proof?.expires ?? peer.info.deadline;
@@ -681,16 +686,12 @@ export class Room<S extends object> {
         else this.end(peer.socket, CLOSE.TRY_AGAIN, this.peers().some((other) => other.info.role === "control") ? "the server did not answer in time" : "the server is not connected");
         continue;
       }
-      // without this instance's exact time (a Durable Object evicted since), the saved one may lag
-      // the last frame by up to SEEN_WRITE_MS: count from its latest possible time, so a socket is
-      // never closed sooner than IDLE_MS after its last frame (and at most SEEN_WRITE_MS later)
-      const sent = this.lastSeen.get(peer.socket) ?? peer.info.seen + SEEN_WRITE_MS;
-      const last = Math.max(sent, this.host.keepaliveAt?.(peer.socket) ?? 0);
-      if (now - last >= IDLE_MS) {
+      const idleAt = this.idleDeadline(peer.socket, peer.info, standby);
+      if (now >= idleAt) {
         this.end(peer.socket, CLOSE.GOING_AWAY, "idle");
         continue;
       }
-      next = Math.min(next ?? Infinity, last + IDLE_MS, due ?? Infinity);
+      next = Math.min(next ?? Infinity, idleAt, due ?? Infinity);
       // a PC's control socket wakes the room only here (its keepalive is answered without it)
       const info = this.host.info(peer.socket);
       const usage = info?.usage && this.report(info, info.usage, now, false);

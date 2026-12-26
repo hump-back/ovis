@@ -1,0 +1,29 @@
+import { useState } from "react";
+import type { Workspace } from "../../protocol/v1.ts";
+import { change } from "../layout.ts";
+import type { PcView } from "../pc.ts";
+import { panesOf } from "../pcs.ts";
+import { Sure } from "../sure.tsx";
+import { t } from "../words.ts";
+import { words } from "./menu-words.ts";
+import type { Layout } from "./tabs.tsx";
+
+/** Asks, and ends all that runs in a workspace, after that in those of its worktrees `under` it. */
+export function CloseWorkspace({ pc, workspace, layout, under = [], onClose }: { pc: PcView; workspace: Workspace; layout: Layout; under?: readonly Workspace[]; onClose: () => void }) {
+  const [sent, setSent] = useState(false), [failed, setFailed] = useState<string | null>(null);
+  const all = [...under, workspace], ends = all.flatMap((one) => panesOf(pc, one));
+  const close = async (): Promise<void> => {
+    if (sent) return;
+    setSent(true);
+    setFailed(null);
+    // those of the worktrees first: the PC keeps one that would take others with it unasked
+    for (const { id } of all) {
+      const outcome = await change(pc.address, { do: "close_workspace", workspace: id });
+      if ("pane" in outcome) continue;
+      setFailed("failed" in outcome ? outcome.failed : words.maybeClosed);
+      return setSent(false);
+    }
+    onClose();
+  };
+  return <Sure title={t.closeWhat(workspace.name)} text={[failed, under.length > 0 && words.withWorktrees(under.length), words.closesAll(ends.length), layout.unsent(ends.map(({ id }) => id))].filter(Boolean).join(" ")} yes={sent ? words.closing : t.close} busy={sent} act={() => void close()} onClose={onClose} />;
+}

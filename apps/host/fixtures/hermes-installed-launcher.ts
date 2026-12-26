@@ -49,3 +49,20 @@ if not os.environ.get('HERMES_HOME'):
 ${MODULE_AND_CLI}`;
 
 export const hermesLauncherArgv = ["/home/u/.hermes/tools/python/bin/python3", "-I", "-c", source] as const;
+
+const ROOT = "/home/u/.hermes/hermes-agent";
+/** A Python string literal with no single quote to escape, as `repr` writes the launcher: it holds single quotes only. */
+const literal = (text: string): string => text.includes("'") ? JSON.stringify(text) : `'${text.replaceAll("\n", "\\n")}'`;
+
+/**
+ * Hermes as it goes on in the same process at its first start after an update (hermes_cli/venv_sync.py
+ * `relaunch_command`): read from the 1.0.0, 1.0.6, 1.0.7 and 1.0.8 sources, which write the same command, and from
+ * 0.21.5, which sets no `_hermes_relaunched`. `script` is the entry script of an older install (a venv's `hermes`).
+ */
+export function hermesRelaunchedArgv(args: readonly string[] = [], { marked = true, script }: { marked?: boolean; script?: string } = {}): string[] {
+  const [python, isolate, inline, code] = hermesLauncherArgv;
+  const words = [script ?? "-c", ...args].map(literal).join(", ");
+  const start = `import sys, runpy; sys.path.insert(0, '${ROOT}'); sys.argv = [${words}]; ${marked ? "sys._hermes_relaunched = True; " : ""}`;
+  return script === undefined ? [python, isolate, isolate, inline, `${start}exec(${literal(code)})`]
+    : [python, isolate, inline, `${start}runpy.run_path('${script}', run_name='__main__')`];
+}

@@ -1,7 +1,7 @@
 import Foundation
 
 /// The shell commands the phone runs on a PC over SSH and how their answers are read: the same commands,
-/// byte for byte, as Android's SshLink.java (which follows apps/host/services/machines/remote-host.ts and apps/host/services/machines/pc-install.ts),
+/// byte for byte, as Android's SshLink.java,
 /// so a PC answers both apps alike.
 public enum SshCommands {
     public static let remotePath = "export PATH=\"$HOME/.local/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; "
@@ -93,7 +93,7 @@ public enum SshCommands {
         return command + " 2>&1; true"
     }
 
-    /// Adds `keyLine` to the account's authorized_keys once, as apps/host/services/machines/remote-host.ts authorizeKey does.
+    /// Adds `keyLine` to the account's authorized_keys once.
     public static func authorize(_ keyLine: String) throws -> String {
         guard keyLine.range(of: "^[A-Za-z0-9+/=:._@ -]+$", options: .regularExpression) != nil else {
             throw SshFailure("internal", "Unexpected characters in the key line")
@@ -119,7 +119,7 @@ public enum SshCommands {
             "chmod \"$m\" \"$t\"; mv \"$t\" \"$f\"; echo removed"
     }
 
-    /// One look at the machine before an install, as apps/host/services/machines/pc-install.ts PROBE.
+    /// One look at the machine before an install.
     public static let probe = remotePath +
         "printf 'os=%s\\narch=%s\\n' \"$(uname -s)\" \"$(uname -m)\"; " +
         "for tool in curl git tar unzip; do command -v \"$tool\" >/dev/null 2>&1 && printf 'has=%s\\n' \"$tool\"; done; " +
@@ -150,7 +150,7 @@ public enum SshCommands {
         return ""
     }
 
-    /// The official installer's run for one SSH command, as apps/host/services/machines/pc-install.ts installerRun: downloaded first,
+    /// The official installer's run for one SSH command: downloaded first,
     /// run with nothing on stdin, its exit status printed; a watcher stops the whole run once nobody reads (the
     /// phone gone), so an install whose phone left ends instead of running on unseen.
     public static let installerRun =

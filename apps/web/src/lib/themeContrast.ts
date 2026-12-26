@@ -3,7 +3,7 @@
  * WCAG 2.2 AA, 4.5:1 for text on the surfaces it sits on (1.4.3) — including `--status-working`,
  * `--status-blocked` and `--status-done`, which render as body and label text in chat, PRs, menus
  * and diffs as well as dots — and 3:1 for non-text graphical indicators such as `--status-idle`
- * and `--accent` (1.4.11), plus the floors DESIGN.md promises: `--notice` and the `--syntax-*`
+ * and `--accent` (1.4.11), plus Ovis's own 4.5:1 floors: `--notice` and the `--syntax-*`
  * colours on their surfaces, and a light row's ANSI colours on its `--term-bg`. The terminal's
  * default foreground is left out: xterm draws every cell with a minimum contrast ratio of its own.
  * The hosted relay app adds its own pairs: text on `--notice-tint`, its state glyphs (StatusDot)

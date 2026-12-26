@@ -1,6 +1,10 @@
 import { afterEach, expect, it } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, watch, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { createServer } from "node:net";
 import { join } from "node:path";
+import { HC_UPDATE_REQUIRED } from "../../packages/protocol/hc-version.ts";
+import { quietPort } from "../../scripts/quiet-port.ts";
 import { saveRuntime } from "./herdr-core/runtime-file.ts";
 import { launcherPaths } from "./services/updates/launcher-bin.ts";
 
@@ -27,7 +31,7 @@ function pc() {
   const home = join(dir, "home");
   for (const folder of [bin, home, join(dir, "run")]) mkdirSync(folder, { recursive: true, mode: 0o700 });
   symlinkSync(process.execPath, join(bin, "bun"));
-  const port = 20_000 + Math.floor(Math.random() * 40_000);
+  const port = quietPort();
   const env = {
     PATH: bin, HOME: home, SHELL: "/bin/sh", LANG: "C.UTF-8",
     XDG_CONFIG_HOME: join(home, ".config"), XDG_STATE_HOME: join(home, ".local", "state"), XDG_RUNTIME_DIR: join(dir, "run"),
@@ -38,10 +42,11 @@ function pc() {
 
 /**
  * The real server, run until it exits or says it listens: whether it refused to start. One that listens is stopped by its
- * own handle there, or, with `stay`, left running until the test ends.
+ * own handle there, or, with `stay`, left running until the test ends. `told`: what it says to the launcher that started it.
  */
-async function serve(env: Record<string, string>, { stay = false, preload = "" } = {}): Promise<{ code: number | null; listened: boolean; stderr: string }> {
-  const server = Bun.spawn([process.execPath, ...(preload ? ["--preload", preload] : []), join(import.meta.dir, "index.ts")], { env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+async function serve(env: Record<string, string>, { stay = false, preload = "", told }: { stay?: boolean; preload?: string; told?: unknown[] } = {}): Promise<{ code: number | null; listened: boolean; stderr: string }> {
+  const server = Bun.spawn([process.execPath, ...(preload ? ["--preload", preload] : []), join(import.meta.dir, "index.ts")], { env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    ...(told ? { ipc: (message: unknown) => { told.push(message); } } : {}) });
   started.push({ kill: async () => { server.kill(); await server.exited; } });
   const stderr = new Response(server.stderr).text();
   let said = "";
@@ -147,7 +152,7 @@ it.skipIf(process.platform === "win32")("exits, writing nothing through it, when
 // a launcher from before the rename hands on the old name of the state folder, which 0.4.x-0.5.16 left as a link to its
 // new one (#5776): an update from such an install failed its health check here
 it.skipIf(process.platform === "win32")("serves from the state folder when given the link its move left under the old name, and refuses any other link there", async () => {
-  const { dir, port, env } = pc();
+  const { dir, env } = pc();
   const next = join(env.XDG_CONFIG_HOME, "ovis");
   const legacy = join(env.XDG_CONFIG_HOME, "herdr-web-ui");
   mkdirSync(next, { recursive: true, mode: 0o700 });
@@ -159,7 +164,7 @@ it.skipIf(process.platform === "win32")("serves from the state folder when given
   expect(planted.stderr).toContain(`the state directory is a link: ${legacy}`);
   rmSync(legacy);
   symlinkSync(next, legacy);
-  const moved = await serve({ ...env, PORT: String(port + 1), OVIS_STATE_DIR: legacy }, { stay: true });
+  const moved = await serve({ ...env, PORT: String(quietPort()), OVIS_STATE_DIR: legacy }, { stay: true });
   // the account's recovery socket too, which a link was refused for (state_dir_unsafe)
   expect({ listened: moved.listened, recover: existsSync(join(next, "recover", "recover.sock")), target: readdirSync(target) }).toEqual({ listened: true, recover: true, target: [] });
 }, 90_000);
@@ -182,7 +187,7 @@ it.skipIf(process.platform === "win32")("exits, writing nothing anywhere, when t
 }, 90_000);
 
 it.skipIf(process.platform === "win32")("exits, making nothing, when XDG_CONFIG_HOME names the state folder with a `..`, and takes it unused or without one", async () => {
-  const { dir, env, port } = pc();
+  const { dir, env } = pc();
   const deep = join(dir, "a", "b");
   mkdirSync(deep, { recursive: true, mode: 0o700 });
   symlinkSync(deep, join(dir, "up"));
@@ -195,7 +200,7 @@ it.skipIf(process.platform === "win32")("exits, making nothing, when XDG_CONFIG_
   // OVIS_STATE_DIR names the folder: an XDG_CONFIG_HOME it does not use is not looked at
   const overridden = await serve({ ...env, XDG_CONFIG_HOME: `${join(dir, "up")}/../cfg` });
   // a symlinked ancestor with no `.` or `..` stays a good spelling
-  const linkedParent = await serve({ ...xdgOnly, PORT: String(port + 1), XDG_CONFIG_HOME: join(dir, "up", "cfg") });
+  const linkedParent = await serve({ ...xdgOnly, PORT: String(quietPort()), XDG_CONFIG_HOME: join(dir, "up", "cfg") });
   expect({ overridden: overridden.listened, override: existsSync(override), linkedParent: linkedParent.listened }).toEqual({ overridden: true, override: true, linkedParent: true });
 }, 90_000);
 
@@ -206,6 +211,33 @@ it.skipIf(process.platform === "win32")("exits, writing nothing, when herdr is c
   const run = await serve(env);
   expect({ code: run.code, listened: run.listened, entries: readdirSync(state) }).toEqual({ code: 1, listened: false, entries: [] });
   expect(run.stderr).toContain("Another Ovis owns this state directory");
+}, 90_000);
+
+// the launcher shows it in the app, where every admitted device reads it (supervisor.ts, crates/ovis-launcher)
+it.skipIf(process.platform === "win32")("tells the launcher that started it only a reason that names no path and no other server, and its console every one", async () => {
+  const { dir, bin, port, env, state } = pc();
+  mkdirSync(state, { mode: 0o700 });
+  savedCore(state, port);
+  writeFileSync(join(bin, "hc"), `#!/bin/sh\n[ "$1" = --version ] && echo 'hc 0.1.17'\n`, { mode: 0o700 });
+  const outdated: unknown[] = [];
+  const run = await serve(env, { told: outdated });
+  expect({ code: run.code, listened: run.listened, told: outdated }).toEqual({ code: 1, listened: false, told: [{ type: "start-refused", reason: HC_UPDATE_REQUIRED }] });
+  expect(run.stderr).toContain(`Ovis cannot start: ${HC_UPDATE_REQUIRED}\n`);
+  const other = createServer().listen(port, "127.0.0.1");
+  try {
+    await once(other, "listening");
+    const taken: unknown[] = [];
+    const refused = await serve({ ...env, OVIS_RUNTIME: "herdr" }, { told: taken });
+    expect(refused.stderr).toContain(`Ovis cannot listen on 127.0.0.1:${port}: the port is in use.`);
+    expect(taken).toEqual([]);
+  } finally { other.close(); }
+  const linked = join(dir, "linked");
+  symlinkSync(state, linked);
+  const folder: unknown[] = [];
+  const refused = await serve({ ...env, OVIS_STATE_DIR: linked, OVIS_RUNTIME: "herdr-core" }, { told: folder });
+  expect(refused.listened).toBe(false);
+  expect(refused.stderr).toContain(`the state directory is a link: ${linked}`);
+  expect(folder).toEqual([]);
 }, 90_000);
 
 /**
@@ -334,9 +366,9 @@ console.log = (...args) => {
 }, 90_000);
 
 it.skipIf(process.platform === "win32")("lets two servers that serve herdr share one state folder", async () => {
-  const { env, port } = pc();
+  const { env } = pc();
   const first = await serve(env, { stay: true });
-  const second = await serve({ ...env, PORT: String(port + 1) }, { stay: true });
+  const second = await serve({ ...env, PORT: String(quietPort()) }, { stay: true });
   expect({ first: first.listened, second: second.listened }).toEqual({ first: true, second: true });
 }, 90_000);
 

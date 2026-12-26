@@ -39,8 +39,6 @@ export interface CoreServer {
   pid: number;
   /** the state folder it serves from, resolved */
   state: string;
-  /** the desktop app's own server */
-  desktop: boolean;
   /** where to open it, once it listens */
   url: string | null;
 }
@@ -220,15 +218,15 @@ export function userFileLock(folder: string, file: string, acl: AclReader = aclR
 /** The record a server wrote, or null for anything else (none, a cleared one, one no Ovis writes). */
 export function parseServer(value: unknown): CoreServer | null {
   if (!isRecord(value)) return null;
-  const { pid, state, desktop, url } = value;
+  const { pid, state, url } = value;
   if (typeof pid !== "number" || typeof state !== "string") return null;
-  return { pid, state, desktop: desktop === true, url: typeof url === "string" ? url : null };
+  return { pid, state, url: typeof url === "string" ? url : null };
 }
 
 /** What a server that may not serve the core says: which Ovis holds it and where to open it, as far as its record says. */
 export function refusalText(holder: CoreServer | null, socket: string): string {
   if (holder === null) return `Another Ovis already serves this herdr-core (${socket}): close it to serve the core from this one, or open that one`;
-  const who = `${holder.desktop ? "the Ovis app" : "an Ovis server"} (pid ${holder.pid}, state folder ${holder.state})`;
+  const who = `an Ovis server (pid ${holder.pid}, state folder ${holder.state})`;
   return `Another Ovis already serves this herdr-core (${socket}): ${who}${holder.url ? `, open at ${holder.url}` : ""}. Close it to serve the core from this one, or open that one`;
 }
 

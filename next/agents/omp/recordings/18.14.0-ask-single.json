@@ -1,0 +1,28 @@
+{
+ "question": {
+  "text": "Which route should carry the fictional session?",
+  "about": null,
+  "many": false,
+  "write": false,
+  "prose": true,
+  "options": [
+   {
+    "id": "1",
+    "label": "Direct",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Relay",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "Other (type your own)",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

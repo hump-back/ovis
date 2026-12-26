@@ -4,7 +4,7 @@ import { ChevronRight, type LucideIcon } from "lucide-react";
 import { useT, type Translate } from "../lib/i18n.ts";
 import { callNative, hasNativeMethod, hasNativePlugin } from "../lib/nativeApp.ts";
 import { ACCOUNT_PROVIDERS } from "../../../../packages/account/store.ts";
-import { isLoopbackHost, tailnetHost } from "../lib/phone.ts";
+import { ANSWER_SECONDS, openFailure, parseAddress, publicHttp, signInCode, sshLogin, WEB_ADDRESS_RULES } from "../../../../packages/protocol/pc-address.ts";
 import { serverIdOfPath, serverScopePath } from "../lib/shellMode.ts";
 import { confirmOffline, navigatorOffline } from "../lib/useOffline.ts";
 
@@ -14,18 +14,10 @@ const SCANNER = "CapacitorBarcodeScanner";
 const SHELL = "HerdrShell";
 const SSH = "OvisSsh";
 
-const SSH_TARGET = /^(?:ssh:\/\/)?([^\s@/:]+)@([^\s@/:[\]]+|\[[0-9a-f:.]+\])(?::(\d{1,5}))?\/?$/i;
-
-/**
- * An SSH login typed where an address goes, `user@host` or `user@host:port` (or `ssh://` with them), as the app's own
- * SSH field reads it (apps/mobile/web/shell.js `sshOrAddress`): its text as `user@host[:port]`, or null for anything else.
- */
+/** An SSH login typed where an address goes (sshLogin), as `user@host[:port]`, or null for anything else. */
 export function sshTarget(text: string): string | null {
-  const found = SSH_TARGET.exec(text.trim());
-  if (found === null) return null;
-  const port = found[3] === undefined ? 22 : Number(found[3]);
-  if (port < 1 || port > 65535) return null;
-  return `${found[1]}@${found[2]}${port === 22 ? "" : `:${port}`}`;
+  const login = sshLogin(text);
+  return login && `${login.user}@${login.host}${login.port === 22 ? "" : `:${login.port}`}`;
 }
 
 /**
@@ -42,74 +34,37 @@ export function openSshSetup(target: string): Promise<unknown> {
   return callNative("HerdrShell", "openSshSetup", { target });
 }
 
-/**
- * An address typed as people write it: `my-pc.tailnet.ts.net`, `192.168.0.12:7421` or a whole URL. A bare IPv4
- * address gets http (a home network's Ovis has no certificate), any other name https; null for anything else.
- */
+/** An address typed as people write it, as the URL to open; null for anything else (parseAddress). */
 export function addressOf(text: string): URL | null {
-  let value = text.trim();
-  // a scheme without its slashes (`http:/pc.local`) is a typo, not a host named after the scheme
-  if (value === "" || /^[a-z][a-z0-9+.-]*:(?!\/\/|\d)/i.test(value)) return null;
-  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) value = (/^\d{1,3}(\.\d{1,3}){3}(:\d+)?([/?#]|$)/.test(value) ? "http://" : "https://") + value;
-  try {
-    const url = new URL(value);
-    return (url.protocol === "http:" || url.protocol === "https:") && url.hostname !== "" ? url : null;
-  } catch { return null; }
+  return parseAddress(text, WEB_ADDRESS_RULES);
 }
 
 /**
- * Whether `hostname` (a URL's) is this device, a home network's or a tailnet's, which opens only from inside it, judged by
- * the name alone (the phone app's own rule, apps/mobile/web/shell.js `homeHost`): a private or link-local IP, a Tailscale address,
- * a one-word name or a name under .local, .lan, .home.arpa or .internal. Any other name is a public server.
- */
-function homeHost(hostname: string): boolean {
-  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host.endsWith(".ts.net") || host.startsWith("fd7a:115c:a1e0:")) return true;
-  const ipv4 = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(host);
-  if (ipv4) {
-    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
-    return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
-  }
-  if (host.includes(":")) return /^f[cd]/.test(host) || /^fe[89ab]/.test(host);
-  return !host.includes(".") || /\.(local|lan|home\.arpa|internal)$/.test(host);
-}
-
-/**
- * Whether opening `url` would send a pairing code and everything typed across the internet unencrypted: plain http to a
- * host that does not look like this device's, a home network's or a tailnet's (the phone app's own rule, `publicHttp`).
- */
-export function publicHttp(url: URL): boolean {
-  return url.protocol === "http:" && !homeHost(url.hostname);
-}
-
-/** how long the Android app asks an address whether it is Ovis before it gives up (PCStore.ANSWER_SECONDS) */
-const ANSWER_SECONDS = 20;
-
-/**
- * Why the phone app could not open `url`, from the reason its check gave (`code`, Android's PCStore.check; apps/mobile/web/shell.js
- * `openFailure` says the same): nothing for a Cancel, otherwise what went wrong and what to do, with Tailscale's own hint
- * for an address that opens only while Tailscale is on. `message`: the app's own words, read only for a not-Ovis answer's
- * HTTP status, never shown.
+ * Why the phone app could not open `url`, from the reason its check gave (`code`, openFailure; apps/mobile/web/shell.js says
+ * the same): nothing for a Cancel, otherwise what went wrong and what to do, with a hint for a tailnet
+ * address. `message`: the app's own words, read only for a not-Ovis answer's HTTP status, never shown.
  */
 export function openFailureText(t: Translate, url: URL, code: string | undefined, message: string): string {
   const host = url.host;
-  const tailscale = tailnetHost(url.hostname.replace(/^\[|\]$/g, "")) ? ` ${t("This is a Tailscale address, and Tailscale may be off on this phone: turn it on in the Tailscale app.")}` : "";
-  switch (code) {
-    case "cancelled": return "";
-    case "not-ovis": return t("{host} answered{status}, but it is not Ovis: another web server, or herdr itself, which the app cannot open. Open the address Ovis shows under Settings → PCs & devices on the PC.", { host, status: /^HTTP \d{3}$/.test(message) ? ` (${message})` : "" });
-    case "refused": {
-      const said = t("{host} refused the connection: nothing listens there. Ovis has to run on the PC (herdr alone is not enough), and by default it listens only on the PC itself (127.0.0.1). Open the address Ovis shows under Settings → PCs & devices on the PC.", { host });
-      return isLoopbackHost(url.hostname) ? `${said} ${t("On a phone, localhost and 127.0.0.1 are the phone itself, not your PC.")}` : said;
+  const failure = openFailure(url, code, message, WEB_ADDRESS_RULES);
+  const said = (() => {
+    switch (failure.kind) {
+      case "cancelled": return "";
+      case "not-ovis": return t("{host} answered{status}, but it is not Ovis: another web server, or herdr itself, which the app cannot open. Open the address Ovis shows under Settings → PCs & devices on the PC.", { host, status: failure.status });
+      case "refused": return t("{host} refused the connection: nothing listens there. Ovis has to run on the PC (herdr alone is not enough), and by default it listens only on the PC itself (127.0.0.1). Open the address Ovis shows under Settings → PCs & devices on the PC.", { host });
+      case "timeout-home": return t("{host} did not answer within {seconds} seconds. The PC may be off, or out of this phone's reach: a home network address does not open over mobile data or another Wi-Fi, and a firewall on the PC can block the port.", { host, seconds: ANSWER_SECONDS });
+      case "timeout-public": return t("Nothing came back from {host} within {seconds} seconds. The server may be down, or this phone's connection (or a VPN on it) may not reach it.", { host, seconds: ANSWER_SECONDS });
+      case "unknown-host": return t("{name} was not found. Check the name, or open the address Ovis shows under Settings → PCs & devices on the PC.", { name: url.hostname });
+      // Android: no route to the host, or a network that cannot reach it (PCStore.failureKind)
+      case "no-answer": return t("This phone has no way to {host} right now: the PC may be off, or this phone's network (mobile data, another Wi-Fi, or a VPN) does not reach it.", { host });
+      // a reason this page does not know, or none: the app's own words are not the person's language, so none of them
+      case "other": return t("{host} could not be opened. Check the address, and that Ovis runs on that PC.", { host });
     }
-    case "timeout": return (homeHost(url.hostname)
-      ? t("{host} did not answer within {seconds} seconds. The PC may be off, or out of this phone's reach: a home network address does not open over mobile data or another Wi-Fi, and a firewall on the PC can block the port.", { host, seconds: ANSWER_SECONDS })
-      : t("Nothing came back from {host} within {seconds} seconds. The server may be down, or this phone's connection (or a VPN on it) may not reach it.", { host, seconds: ANSWER_SECONDS })) + tailscale;
-    case "unknown-host": return t("{name} was not found. Check the name, or open the address Ovis shows under Settings → PCs & devices on the PC.", { name: url.hostname }) + tailscale;
-    // Android: no route to the host, or a network that cannot reach it (PCStore.failureKind)
-    case "no-answer": return t("This phone has no way to {host} right now: the PC may be off, or this phone's network (mobile data, another Wi-Fi, or a VPN) does not reach it.", { host }) + tailscale;
-    // a reason this page does not know, or none: the app's own words are not the person's language, so none of them
-    case undefined:
-    default: return t("{host} could not be opened. Check the address, and that Ovis runs on that PC.", { host }) + tailscale;
+  })();
+  switch (failure.hint) {
+    case "tailscale": return `${said} ${t("If Tailscale is off on this phone, turn it on.")}`;
+    case "this-phone": return `${said} ${t("On a phone, localhost and 127.0.0.1 are the phone itself, not your PC.")}`;
+    case null: return said;
   }
 }
 
@@ -128,18 +83,6 @@ function pcPage(url: URL): string | null {
   const signIn = url.hash.startsWith("#sign-in=") && (ACCOUNT_PROVIDERS as readonly string[]).includes(url.hash.slice("#sign-in=".length));
   if (url.hash !== "" && !signIn && !url.hash.startsWith("#offer=")) return null;
   return url.origin + serverScopePath(serverId) + url.hash;
-}
-
-/** the user code of an account service's link page, as a PC's sign-in checks it (packages/account/deviceSignIn.ts) */
-const USER_CODE = /^[A-Z0-9-]{4,16}$/;
-
-/**
- * Whether `url` is an account service's link page with a sign-in's code, `/link?code=<code>` on any origin (the
- * service this build names, staging, or one it has none of): the QR code a PC shows while it signs in, which a
- * phone's camera opens, never a PC. The app's own page reads it the same way (apps/mobile/web/shell.js `signInCode`).
- */
-export function signInCode(url: URL): boolean {
-  return url.pathname === "/link" && [...url.searchParams.keys()].join() === "code" && USER_CODE.test(url.searchParams.get("code") ?? "");
 }
 
 /** One way to add a PC, as a card: its icon, what it is and where it takes the person. */
@@ -191,10 +134,15 @@ export type AddressOpen = ReturnType<typeof useAddressOpen>;
  */
 interface Attempt { readonly id: number; readonly host: string; readonly phase: "asking" | "opening"; readonly view: string }
 /**
- * What the last attempt ended on, shown where the attempt was: why it did not open, or Tailscale off on the phone; `other`,
+ * Why the last attempt failed and whether to offer Open Tailscale alongside that reason. `other` is
  * the same PC by another way it is saved by, offered by its host (OtherWayButton).
  */
-export type OpenOutcome = ({ readonly view: string; readonly kind: "error"; readonly text: string } | { readonly view: string; readonly kind: "tailscale-off" }) & { readonly other?: OtherWay };
+export interface OpenOutcome {
+  readonly view: string;
+  readonly kind: "error" | "tailscale-hint";
+  readonly text: string;
+  readonly other?: OtherWay;
+}
 /** Another way the same PC is saved by, which a failed or refused open offers: its way's tag, the host it opens, and what it does. */
 export interface OtherWay { readonly way: string; readonly host: string; readonly run: () => void }
 
@@ -287,14 +235,24 @@ export function useAddressOpen(view = "page") {
   useEffect(() => () => { choiceGeneration.current++; }, []);
   const failed = (cause: unknown): void => { setError(cause instanceof Error ? cause.message : String(cause)); };
   /** The app's open of `url`, as attempt `id`, where the app has it, until its deadline; what it ends on is said only while `id` is still the screen's. */
-  const openNow = (url: URL, id: number, other: OtherWay | undefined): void => {
+  const openNow = (url: URL, id: number, other: OtherWay | undefined, missingInterface = false): void => {
     const more = other === undefined ? {} : { other };
     if (!hasNativeMethod(SHELL, "open")) { setAttempt(null); setOutcome({ view, kind: "error", text: t("This app cannot open a PC by its address. Update the Ovis app.") }); return; }
+    const failure = (offline: boolean, code: string | undefined, message: string): OpenOutcome => {
+      if (offline) return { view, kind: "error", text: offlineOpenText(t) };
+      const text = openFailureText(t, url, code, message);
+      // with no Tailscale interface a refusal may be another machine's (a carrier uses 100.64/10 too), so it offers Tailscale as well
+      if (missingInterface && code === "refused") return { view, kind: "tailscale-hint", text: `${text} ${t("If this phone can't reach the PC, try turning on Tailscale.")}`, ...more };
+      const unreachable = code === "unknown-host" || code === "no-answer" || code === "timeout";
+      return { view, kind: missingInterface && unreachable ? "tailscale-hint" : "error", text, ...more };
+    };
     // fixed wait: an open the app never answers (no cancelOpen to stop it) holds the screen no longer than the app's own check would
     const deadline = setTimeout(() => {
       if (attempt?.id !== id) return;
       stopAttempt();
-      void confirmOffline().then((offline) => setOutcome(offline ? { view, kind: "error", text: offlineOpenText(t) } : { view, kind: "error", text: openFailureText(t, url, "timeout", ""), ...more }));
+      void confirmOffline().then((offline) => {
+        if (attempts === id) setOutcome(failure(offline, "timeout", ""));
+      });
     }, OPEN_WAIT_MS);
     void callNative(SHELL, "open", { url: url.href, check: true }).then(() => undefined, async (cause: unknown) => {
       if (attempt?.id !== id) return;
@@ -302,7 +260,7 @@ export function useAddressOpen(view = "page") {
       if (code === "cancelled") return;
       // the network went away under the open: that is why, whatever the address answered
       const offline = await confirmOffline();
-      setOutcome(offline ? { view, kind: "error", text: offlineOpenText(t) } : { view, kind: "error", text: openFailureText(t, url, code, cause instanceof Error ? cause.message : String(cause)), ...more });
+      if (attempt?.id === id) setOutcome(failure(offline, code, cause instanceof Error ? cause.message : String(cause)));
     }).finally(() => {
       clearTimeout(deadline);
       if (attempt?.id === id) setAttempt(null);
@@ -314,10 +272,11 @@ export function useAddressOpen(view = "page") {
    * link of another origin is refused; a PC's own address opens (a public http one only after a warning): the phone app
    * checks it is Ovis first (HerdrShell.open, apps/mobile/web/connect.js), a browser goes there; anything else says so. In the app
    * one opens at a time: while one opens, another tap waits; one still asking about Tailscale gives way to the new one.
-   * `askTailscale`: a saved Tailscale PC, which asks the app first whether Tailscale is on. With no network on this
+   * `askTailscale`: ask about the interface to guide a failed open. Another VPN can route a saved Tailscale address
+   * without exposing a Tailscale interface, so always try the address. With no network on this
    * device nothing opens, and it says so (offlineOpenText), never why the address did not answer: while the device says
    * so, the account service is asked first (confirmOffline), and an answer goes on with this same open. `other`: the
-   * same PC by another way it is saved by, which an open that fails or is refused (Tailscale off) offers by name.
+   * same PC by another way it is saved by, which a failed open offers by name.
    */
   const take = (url: URL | null, options: { readonly askTailscale?: boolean; readonly other?: OtherWay; readonly pairingLink?: boolean } = {}): void => {
     const current = ++choiceGeneration.current;
@@ -358,13 +317,12 @@ export function useAddressOpen(view = "page") {
     if (!ask) { openNow(url, id, options.other); return; }
     void tailscaleOn().then((on) => {
       if (attempt?.id !== id) return;
-      if (!on) { setAttempt(null); setOutcome({ view, kind: "tailscale-off", ...(options.other ? { other: options.other } : {}) }); return; }
       // the network went away while the app was asked: this attempt ends there, opening nothing
       void confirmOffline().then((offline) => {
         if (attempt?.id !== id) return;
         if (offline) { setAttempt(null); setOutcome({ view, kind: "error", text: offlineOpenText(t) }); return; }
         setAttempt({ id, host: url.host, phase: "opening", view });
-        openNow(url, id, options.other);
+        openNow(url, id, options.other, !on);
       });
     });
   };
@@ -385,8 +343,7 @@ export function OpenError({ open }: { readonly open: AddressOpen }) {
  * The connect screen's attempt, in a pane (`view`): the host being opened, in every pane on screen, with Cancel where it
  * can be stopped (one still asking about Tailscale always; one opening only where the app has cancelOpen); or why the
  * last one did not open, in the pane it was started from (`anyView`: a phone, one pane on screen at a time, says it in
- * whichever that is), a Tailscale-off outcome as the Tailscale-off card. Every place that starts an open draws its end
- * here, so none ends in nothing: an open, the card, or a line.
+ * whichever that is). A Tailscale hint offers Open Tailscale alongside the reason.
  */
 export function OpenStatus({ view, anyView = false }: { readonly view: string; readonly anyView?: boolean }) {
   const t = useT();
@@ -406,16 +363,16 @@ export function OpenStatus({ view, anyView = false }: { readonly view: string; r
       <OtherWayButton way={ended.other.way} host={ended.other.host} onClick={() => { const run = ended.other?.run; clearOutcome(); run?.(); }} />
     </div>
   );
-  return <>{ended.kind === "error" ? <p className="account-error" role="alert">{ended.text}</p> : <TailscaleOff />}{other}</>;
+  return <>{ended.kind === "error" ? <p className="account-error" role="alert">{ended.text}</p> : <TailscaleOff text={ended.text} />}{other}</>;
 }
 
-/** With Tailscale off on the phone a Tailscale address opens nothing: one line and Open Tailscale, where the app has it. */
-export function TailscaleOff() {
+/** Open Tailscale, where the app has it, alongside the address check's failure or a hint on the Tailscale tab. */
+export function TailscaleOff({ text }: { readonly text: string }) {
   const t = useT();
   const [error, setError] = useState<string | null>(null);
   return (
     <div className="connect-tailscale-off flex flex-col gap-3 [&>.relay-shell-copy]:m-0" role="alert" data-tailscale-off="">
-      <p className="relay-shell-copy m-0 text-md leading-[var(--lh-base)] text-text-dim text-pretty">{t("Turn on Tailscale to connect")}</p>
+      <p className="relay-shell-copy m-0 text-md leading-[var(--lh-base)] text-text-dim text-pretty">{text}</p>
       {hasNativeMethod(SHELL, "openTailscale") && <button type="button" className="btn btn-primary" onClick={() => { setError(null); callNative(SHELL, "openTailscale").catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause))); }}>{t("Open Tailscale")}</button>}
       {error !== null && <p className="account-error">{error}</p>}
     </div>

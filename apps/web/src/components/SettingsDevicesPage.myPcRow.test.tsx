@@ -11,13 +11,17 @@ import { SettingsProvider } from "../lib/settings.ts";
 import { DEVICES_CHANGED_EVENT } from "../lib/useRelay.ts";
 import { DevicesPanel } from "./DevicesPanel.tsx";
 import { memoryAccountStore } from "../../../../packages/account/store.ts";
+import type { AccountPcsSource } from "../lib/account/useAccountPcs.ts";
+import { installOtherPcs, otherPcId, OtherPcs } from "../lib/relay/otherPcs.ts";
+import { indexedDeviceStore, SAVED_PCS_CHANGED_EVENT } from "../lib/relay/device.ts";
+import { MemoryDeviceStore, testOffer } from "../lib/relay/device.fixture.ts";
+import { readRemovals } from "../lib/relay/removedPcs.ts";
 import { PagePcs } from "./PagePcs.tsx";
 import { MyPcRow, MyPcRows } from "./SettingsDevicesPage.tsx";
 
-const ssh = { id: "box", kind: "ssh", name: "Box", enabled: true, state: "connected", snapshot: null, error: null, action_required: null, server_id: "c".repeat(32) } as unknown as Machine;
+const box = { id: "box", kind: "address", name: "Box", enabled: true, state: "connected", snapshot: null, error: null, server_id: "c".repeat(32) } as unknown as Machine;
 
 let page: Page;
-let htmlElement: PropertyDescriptor | undefined;
 
 beforeEach(() => {
   page = openPage();
@@ -30,19 +34,15 @@ beforeEach(() => {
   Object.defineProperty(page.window.HTMLElement.prototype, "getBoundingClientRect", {
     configurable: true, value: () => new page.window.DOMRect(0, 0, 200, 24),
   });
-  htmlElement = Object.getOwnPropertyDescriptor(globalThis, "HTMLElement");
-  Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: page.window.HTMLElement });
 });
 
 afterEach(async () => {
   jest.useRealTimers();
   await page.close();
-  if (htmlElement) Object.defineProperty(globalThis, "HTMLElement", htmlElement);
-  else Reflect.deleteProperty(globalThis, "HTMLElement");
 });
 
-const draw = async (props: { outside?: boolean; removable?: boolean; onRemove?: () => void } = {}) => {
-  await page.render(createElement(SettingsProvider, null, createElement("ul", null, createElement(MyPcRow, { machine: ssh, outside: props.outside ?? false, items: props.removable === false ? [] : [{ id: "remove", label: "Remove PC…", icon: Trash2, run: props.onRemove ?? (() => {}) }] }))));
+const draw = async (props: { removable?: boolean; onRemove?: () => void } = {}) => {
+  await page.render(createElement(SettingsProvider, null, createElement("ul", null, createElement(MyPcRow, { machine: box, items: props.removable === false ? [] : [{ id: "remove", label: "Remove PC…", icon: Trash2, run: props.onRemove ?? (() => {}) }] }))));
   return page.one<HTMLLIElement>("li.devices-row");
 };
 const items = () => [...document.querySelectorAll<HTMLElement>("[data-item]")];
@@ -50,15 +50,8 @@ const pointer = (type: string, target: Element) => act(async () => {
   target.dispatchEvent(new page.window.PointerEvent(type, { bubbles: true, cancelable: true, pointerType: "touch", clientX: 20, clientY: 10 }) as unknown as Event);
 });
 
-it("names an SSH PC's way, and marks one the account does not list with a tag that says how to bring it in", async () => {
-  const row = await draw({ outside: true });
-  expect(row.querySelector(".devices-kind")!.textContent).toBe("SSH");
-  const tag = row.querySelector<HTMLButtonElement>(".devices-kind.is-outside")!;
-  expect(row.querySelector(".devices-outside-why")).toBeNull();
-  await act(async () => { tag.click(); });
-  expect([tag.getAttribute("aria-expanded"), row.querySelector(".devices-outside-why") !== null]).toEqual(["true", true]);
-  await page.render(null);
-  expect((await draw({ outside: false })).querySelector(".is-outside")).toBeNull();
+it("names the way a PC was added", async () => {
+  expect((await draw()).querySelector(".devices-kind")!.textContent).toBe("Address");
 });
 
 it("offers Remove PC from the row's menu button, which the keyboard and a screen reader reach, and runs it", async () => {
@@ -71,6 +64,41 @@ it("offers Remove PC from the row's menu button, which the keyboard and a screen
   expect(items().map((item) => item.dataset["item"])).toEqual(["remove"]);
   await act(async () => { items()[0]!.click(); });
   expect(removed).toHaveBeenCalledTimes(1);
+});
+
+it("keeps a pairing replaced in another window while Remove PC was awaiting confirmation", async () => {
+  const store = new MemoryDeviceStore();
+  const offer = testOffer();
+  const id = offer.server_id;
+  const machine = { ...box, id: otherPcId(id), kind: "relay" as const, server_id: id };
+  const first = { ...offer, device_id: "device", public_spki: "first", private_key: {} as CryptoKey, label: "Box" };
+  store.devices.set(id, first);
+  const list = spyOn(indexedDeviceStore, "list").mockImplementation(() => store.list());
+  const remove = spyOn(indexedDeviceStore, "remove").mockImplementation((server) => store.remove(server));
+  const removeRow = spyOn(indexedDeviceStore, "removeRow").mockImplementation((...args) => store.removeRow(...args));
+  const request = async () => {
+    await act(async () => { page.one<HTMLButtonElement>(".devices-row-menu").click(); });
+    await act(async () => { items().find(item => item.dataset["item"] === "remove")!.click(); });
+  };
+  const confirm = () => act(async () => {
+    [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find(button => button.textContent === "Remove PC")!.click();
+  });
+  try {
+    await page.render(<SettingsProvider><MyPcRows machines={[machine]} accountPcs={null} onAccountChanged={() => {}} relayKey="" watching={false} /></SettingsProvider>);
+    await request();
+    const replacement = { ...first, public_spki: "second" };
+    store.devices.set(id, replacement);
+    await act(async () => { page.window.dispatchEvent(new page.window.Event(SAVED_PCS_CHANGED_EVENT)); });
+    await confirm();
+    expect(await store.get(id)).toBe(replacement);
+    await request();
+    await confirm();
+    expect(await store.get(id)).toBeUndefined();
+  } finally {
+    removeRow.mockRestore();
+    remove.mockRestore();
+    list.mockRestore();
+  }
 });
 
 it("opens the menu on a held touch, keeps the lift's click, and runs an item that is itself held", async () => {
@@ -96,19 +124,19 @@ it("opens the menu on a held touch, keeps the lift's click, and runs an item tha
 
 it("tells this PC, a PC it reaches and the account's PCs of one name apart by the start of their relay IDs", async () => {
   const machines = spyOn(Api, "fetchMachines").mockResolvedValue([]);
-  const here = { ...ssh, id: "local", kind: "local", name: "Desk", server_id: `0105${"a".repeat(28)}` } as Machine;
-  const reached = { ...ssh, name: "Desk", server_id: `29c6${"b".repeat(28)}` } as Machine;
+  const here = { ...box, id: "local", kind: "local", name: "Desk", server_id: `0105${"a".repeat(28)}` } as Machine;
+  const reached = { ...box, name: "Desk", server_id: `29c6${"b".repeat(28)}` } as Machine;
   const listed = (server_id: string, name: string): MyPc => ({ server_id, name, offline: false, outdated: false, last_seen_at: null, added_at: null, listed: true, joined: true, paired: false, linked: false });
   const pcs = [listed(`77ab${"c".repeat(28)}`, "desk"), listed("d".repeat(32), "Laptop")];
-  const source = { store: memoryAccountStore(), account: async () => "acct", list: async () => ({ account: "acct", pcs: pcs.map(pc => ({ ...pc, server_public_key: "key", relay: "wss://relay.example" })) }), admit: async () => {} };
+  const source: AccountPcsSource = { store: memoryAccountStore(), account: async () => "acct", list: async () => ({ account: "acct", pcs }) };
   const savedFetch = globalThis.fetch;
   globalThis.fetch = Object.assign(async () => Response.json({ account: "acct", phase: "online", blocked: null, pcs: [] }), { preconnect: savedFetch.preconnect });
   try {
-    await page.render(<SettingsProvider><PagePcs shown machines={[here, reached]} onAdded={() => {}} accountSource={source}>
-      <MyPcRows machines={[here, reached]} accountPcs={pcs} accountReachable={false} onAccountChanged={() => {}} relayKey="" watching={false} onSetup={() => {}} />
+    await page.render(<SettingsProvider><PagePcs shown machines={[here, reached]} accountSource={source}>
+      <MyPcRows machines={[here, reached]} accountPcs={pcs} onAccountChanged={() => {}} relayKey="" watching={false} />
     </PagePcs></SettingsProvider>);
   } finally { globalThis.fetch = savedFetch; }
-  expect([...document.querySelectorAll(".settings-label")].map((label) => label.textContent)).toEqual(["Desk · 0105This PC", "Desk · 29c6SSH", "desk · 77abPC", "LaptopPC"]);
+  expect([...document.querySelectorAll(".settings-label")].map((label) => label.textContent)).toEqual(["Desk · 0105This PC", "Desk · 29c6Address", "desk · 77abPC", "LaptopPC"]);
   // Remove PC's confirm names the row's PC with its tail too
   await act(async () => { document.querySelector<HTMLButtonElement>(".devices-row-menu")!.click(); });
   await act(async () => { items().find((item) => item.dataset["item"] === "remove")!.click(); });
@@ -116,37 +144,51 @@ it("tells this PC, a PC it reaches and the account's PCs of one name apart by th
   machines.mockRestore();
 });
 
-it("keeps the remaining twin's name tail when the other twin becomes a removed desktop link", async () => {
-  const twins = ["ecf4", "e3ec"].map(tail => ({ ...ssh, id: `account-${tail.padEnd(32, "a")}`, kind: "relay" as const, name: "Twin", server_id: tail.padEnd(32, "a") }));
+it("keeps the remaining twin's name tail when the other twin is removed here", async () => {
+  const twins = ["ecf4", "e3ec"].map(tail => ({ ...box, id: `account-${tail.padEnd(32, "a")}`, kind: "relay" as const, name: "Twin", server_id: tail.padEnd(32, "a") }));
   const [first, second] = twins;
   if (!first || !second) throw new Error("Missing fixture twins");
   const current = [first];
   const fetched = spyOn(Api, "fetchMachines").mockResolvedValue(current);
   const noop = () => {};
-  const desktop = { account: "acct", pcs: twins, status: new Map(), failures: new Map(), accountOff: new Set<string>(), signInAgain: null, recheck: noop, restore: noop, remove: noop, fallbackFor: () => false };
+  const directory: MyPc[] = twins.map((twin) => ({
+    server_id: twin.server_id, name: twin.name, offline: false, outdated: false, last_seen_at: null, added_at: null,
+    listed: true, joined: true, paired: false, linked: false, accountOpen: true, join: { server_public_key: "key", relay: "wss://relay.example" },
+  }));
+  const source: AccountPcsSource = { store: memoryAccountStore(), account: async () => "acct", list: async () => ({ account: "acct", pcs: directory, browserSignInId: "signin-1" }) };
+  const others = new OtherPcs({ hidden: () => false, onVisibility: () => noop, setTimeout: () => noop, storage: null, foldKey: (key) => key, open: async () => { throw Error("not opened"); }, events: () => noop });
+  const health = spyOn(Api, "fetchBridgeHealth").mockRejectedValue(new Error("not asked here"));
+  installOtherPcs(others);
   try {
     page.window.localStorage.setItem("ovis:removed-pcs", JSON.stringify([{ server_id: second.server_id, why: "here", account: "acct", at: 1 }]));
-    await page.render(<SettingsProvider><PagePcs shown machines={current} desktop={desktop}>
-      <MyPcRows machines={current} accountPcs={null} accountReachable={false} onAccountChanged={noop} relayKey="" watching={false} onSetup={noop} />
+    await page.render(<SettingsProvider><PagePcs shown browserDrive machines={current} accountSource={source}>
+      <MyPcRows machines={current} accountPcs={null} onAccountChanged={noop} relayKey="" watching={false} />
     </PagePcs></SettingsProvider>);
     const rows = [...page.container.querySelectorAll(".my-pcs .devices-row")];
     expect(rows.map(row => [row.querySelector(".settings-label")?.firstChild?.textContent,
       row.querySelector(".relay-shell-pc-tail")?.textContent])).toEqual([["Twin", " · ecf4"], ["Twin", " · e3ec"]]);
     expect(page.one(".my-pcs [data-pc-state='removed'] .relay-shell-pc-tail").textContent).toBe(" · e3ec");
-  } finally { fetched.mockRestore(); }
+  } finally {
+    await page.render(null);
+    installOtherPcs(null);
+    health.mockRestore();
+    fetched.mockRestore();
+    page.window.localStorage.removeItem("ovis:removed-pcs");
+    readRemovals();
+  }
 });
 
 it("puts the device list's Check now at the end of this PC's own row, on the line of its name, and on no line of its own", async () => {
   const machines = spyOn(Api, "fetchMachines").mockResolvedValue([]);
   const reads: { check: boolean; answer(devices: PairedDevice[]): void }[] = [];
   const devices = spyOn(Api, "fetchDevices").mockImplementation((check = false) => new Promise<PairedDevice[]>((answer) => { reads.push({ check, answer }); }));
-  const here = { ...ssh, id: "local", kind: "local", name: "Desk" } as Machine;
+  const here = { ...box, id: "local", kind: "local", name: "Desk" } as Machine;
   const browser: PairedDevice = { id: "browser", label: "Chrome (Windows)", role: "drive", created_at: "2026-12-01T00:00:00Z", last_seen_at: null, current: false };
   const phone: PairedDevice = { ...browser, id: "phone", label: "Pixel 9", via_relay: true };
   // as the page wires them (DevicesPage): this PC's row hands over its end, and the list under it puts Check now there
   function Page() {
     const [slot, setSlot] = useState<HTMLDivElement | null>(null);
-    return createElement(MyPcRows, { machines: [here], accountPcs: null, accountReachable: true, onAccountChanged: () => {}, relayKey: "", watching: false, onSetup: () => {}, selfAction: setSlot },
+    return createElement(MyPcRows, { machines: [here], accountPcs: null, onAccountChanged: () => {}, relayKey: "", watching: false, selfAction: setSlot },
       createElement(DevicesPanel, { auth: null, checkSlot: slot }));
   }
   /** every Check now on the page, by the row it is in */

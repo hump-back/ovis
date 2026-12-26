@@ -43,11 +43,10 @@ export function grokCancellable(rows: readonly string[]): boolean {
 }
 
 /**
- * Agents whose interrupt is Escape pressed twice: one press only arms it ("esc again to interrupt" in Kilo 7.8,
- * "esc twice to interrupt" in Devin 3000.12), or does nothing (maki), and Devin's single Escape moves the running
- * command to a background shell instead. Measured in the agent lab, 2026-11-12.
+ * Agents whose interrupt is Escape pressed twice: one press only arms it ("esc again to interrupt" in Kilo 7.8)
+ * or does nothing (maki). Measured in the agent lab, 2026-11-12.
  */
-const DOUBLE_ESCAPE_AGENTS: ReadonlySet<string> = new Set(["devin", "kilo", "maki"]);
+const DOUBLE_ESCAPE_AGENTS: ReadonlySet<string> = new Set(["kilo", "maki"]);
 
 /** The gap Chat's Stop leaves between the two Escapes, well inside the window each of those agents gives the second. */
 export const DOUBLE_ESCAPE_GAP_MS = 150;

@@ -1,29 +1,30 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { InstalledNotes, UpdateNotes, UpdateRequest, UpdateStatus } from "../../../../packages/protocol/update.ts";
 import { ApiError } from "@ovis/sdk/host";
 import { fetchInstalledNotes, fetchUpdateNotes, fetchUpdateStatus, requestUpdate } from "./api.ts";
-import { installedUpdate, notesOffer, notesRetryDelay, notesUnboundDelay, offeredNotes, reloadedPairs, reloadPair, reloadReason, rememberReload } from "./updateNotes.ts";
+import { forgetReloadsTo, installedUpdate, notesOffer, notesRetryDelay, notesUnboundDelay, offeredNotes, reloadedPairs, reloadPair, reloadReason, rememberReload } from "./updateNotes.ts";
 import { usePageVisible } from "./visibility.ts";
+import { useServerStatus } from "./useServerStatus.ts";
 import { lazyChunkFailed, onLazyChunkFailure } from "./lazyChunk.ts";
 import { appShell } from "./appShell.ts";
+import { setPageBehind } from "./pageBehind.ts";
 import { shellMode } from "./shellMode.ts";
 
 declare const __APP_REVISION__: string | null;
 
 export function useUpdates(enabled: boolean) {
-  const [status, setStatus] = useState<UpdateStatus | null>(null);
+  const delay = useMemo(() => (status: UpdateStatus | null) => status === null ? 2_000 : status.phase === "idle" && !status.available ? 30_000 : 2_000, []);
+  const [answers, setAnswers] = useState(true);
+  const onError = useCallback(() => { setAnswers(false); }, []);
+  const onSuccess = useCallback(() => { setAnswers(true); }, []);
+  const { status, setStatus, mounted, refresh } = useServerStatus({ read: fetchUpdateStatus, delay, enabled, onError, onSuccess });
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-  const [refresh, setRefresh] = useState(0);
-  // the component's own lifetime, not the poll's: a page hidden while the request is on its way
-  // (a phone app sent to the background) stops the poll, and the answer must still land, or
-  // the buttons stay disabled until the next sign-in
-  const mounted = useRef(false);
+  const visible = usePageVisible();
   useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
+    if (!enabled) { setPending(false); setError(null); setErrorCode(null); }
+  }, [enabled, visible]);
   const [chunkFailed, setChunkFailed] = useState(lazyChunkFailed);
   useEffect(() => {
     let asked = 0;
@@ -31,30 +32,11 @@ export function useUpdates(enabled: boolean) {
       setChunkFailed(true);
       if (!enabled || Date.now() - asked < 5000) return;
       asked = Date.now();
-      setRefresh(value => value + 1);
+      refresh();
     });
     setChunkFailed(lazyChunkFailed());
     return stop;
   }, [enabled]);
-  const visible = usePageVisible();
-  useEffect(() => {
-    if (!enabled) { setStatus(null); setPending(false); setError(null); setErrorCode(null); return; }
-    if (!visible) return;
-    let timer: ReturnType<typeof setTimeout>;
-    let stopped = false;
-    async function poll() {
-      let delay = 2000;
-      try {
-        const next = await fetchUpdateStatus();
-        if (!stopped) setStatus((previous) => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
-        if (next.phase === "idle" && !next.available) delay = 30_000;
-      } catch {}
-      if (!stopped) timer = setTimeout(() => void poll(), delay);
-    }
-    void poll();
-    return () => { stopped = true; clearTimeout(timer); };
-  }, [enabled, refresh, visible]);
-
   const [fetched, setFetched] = useState<UpdateNotes | null>(null);
   const offer = enabled ? notesOffer(status) : null;
   const revision = offer === null ? null : status?.latest_revision ?? null;
@@ -120,7 +102,7 @@ export function useUpdates(enabled: boolean) {
       await requestUpdate(next);
       if (mounted.current) {
         setStatus(previous => previous ? { ...previous, phase: "checking", error: null } : previous);
-        setRefresh(value => value + 1);
+        refresh();
       }
     } catch (err) {
       if (mounted.current) {
@@ -132,13 +114,24 @@ export function useUpdates(enabled: boolean) {
   const failure = updateFailure(errorCode, status);
   const busy = pending || status?.phase === "checking" || status?.phase === "building" || status?.phase === "restarting";
   const appRevision = typeof __APP_REVISION__ === "string" ? __APP_REVISION__ : null;
-  const reason = reloadReason(appRevision, status, busy, chunkFailed, appShell() !== null || shellMode() === "relay");
+  const shellCopy = appShell() !== null || shellMode() === "relay";
+  const reason = reloadReason(appRevision, status, busy, chunkFailed, shellCopy);
+  // asked without `busy`: a check for the next release does not bring this page's files back. Not while the PC does not
+  // answer: a reload would bring no page at all then, and the connection is what to look at
+  const behind = answers && reloadReason(appRevision, status, false, chunkFailed, shellCopy) === "updated";
+  useEffect(() => { setPageBehind(behind); return () => setPageBehind(false); }, [behind]);
   const pair = reloadPair(appRevision, status);
   // read once: this page is what the last reload brought up
   const [reloaded] = useState(() => {
     const storage = deviceStorage();
     try { return storage === null ? [] : reloadedPairs(storage); } catch (error) { console.warn("Ovis: the reloads this device asked for could not be read", error); return []; }
   });
+  const current = appRevision !== null && status?.current_revision === appRevision ? appRevision : null;
+  useEffect(() => {
+    const storage = current === null ? null : deviceStorage();
+    if (storage === null || current === null) return;
+    try { forgetReloadsTo(storage, current); } catch (error) { console.warn("Ovis: a reload stays remembered, so its line may not come after an update made once more", error); }
+  }, [current]);
   // only "updated" is remembered: a part that failed to load is asked again each time, as no revision says it is fixed
   const remembered = reason === "updated" && pair !== null && reloaded.includes(pair);
   const reload = remembered ? (chunkFailed ? "incomplete" : null) : reason;

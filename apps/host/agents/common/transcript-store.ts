@@ -1,38 +1,10 @@
-import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { constants, closeSync, fstatSync, lstatSync, openSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 
 /** Whether `path` lies strictly inside `root` (or equals `root` when `allowEqual` is true). */
-export function isPathInside(root: string, path: string, allowEqual = false): boolean {
+function isPathInside(root: string, path: string, allowEqual = false): boolean {
   const child = relative(root, path);
   return (allowEqual ? true : child !== "") && child !== ".." && !child.startsWith(`..${sep}`) && !isAbsolute(child);
-}
-
-/** Fields of Linux `/proc/<pid>/stat` after `(comm)`, or null when unreadable. */
-export function readProcStatFields(pid: number): string[] | null {
-  try {
-    const text = readFileSync(`/proc/${pid}/stat`, "utf8");
-    const close = text.lastIndexOf(") ");
-    return close < 0 ? null : text.slice(close + 2).split(" ");
-  } catch { return null; }
-}
-
-/** Inserts or refreshes `key` in a bounded Map, evicting the oldest entry past `max`. */
-export function lruSet<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
-  map.delete(key);
-  map.set(key, value);
-  if (map.size > max) map.delete(map.keys().next().value!);
-}
-
-/** All values passed to `--name value` or `--name=value` in `argv` before `--`. */
-export function flagValues(argv: readonly string[], name: string): string[] {
-  const values: string[] = [];
-  for (let i = 1; i < argv.length; i++) {
-    const word = argv[i]!;
-    if (word === "--") break;
-    if (word === name) values.push(argv[++i] ?? "");
-    else if (word.startsWith(`${name}=`)) values.push(word.slice(name.length + 1));
-  }
-  return values;
 }
 
 /** A canonical regular JSONL file inside the canonical session store, never a link out or FIFO. */

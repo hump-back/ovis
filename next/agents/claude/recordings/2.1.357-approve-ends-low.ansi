@@ -1,0 +1,12 @@
+ [2m│ [0m"${D:?}/${f:?}.jsonl" or use a literal
+ [2m│ [0mpath)
+ [38;5;220m⚠ Claude Code will automatically block this[39m
+[38;5;220m request in 1:48, to avoid holding up an[39m
+[38;5;220m unattended session[39m
+
+
+[38;5;220m [39mDo you want to proceed?
+ [38;5;153m❯ [38;5;248m1. [38;5;153mYes[39m
+[38;5;153m   [38;5;248m2. [39mNo
+ [38;5;220m↑ 15 more lines[39m
+[38;5;220m [38;5;248mtab to amend · esc to cancel[39m

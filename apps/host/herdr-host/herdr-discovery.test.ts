@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { chosenHerdrSocketStatus, discoverHerdrSessions, parseFoundHerdrSessions, profileGroups, throwawayPath } from "./herdr-discovery.ts";
+import { chosenHerdrSocketStatus, discoverPinnableHerdrSessions, type HerdrDiscoveryHost, profileGroups, throwawayPath } from "./herdr-discovery.ts";
 import { harmlessGroups } from "../platform/harmless-groups.ts";
 
 const roots: string[] = [];
@@ -27,6 +27,12 @@ function listening(socket: string) {
   mkdirSync(dirname(socket), { recursive: true });
   listeners.push(Bun.listen({ unix: socket, socket: { data() {} } }));
 }
+/** the sessions discovery finds for a host whose folders are all this account's own */
+async function sessions(host: HerdrDiscoveryHost) {
+  const found = await discoverPinnableHerdrSessions(host);
+  expect(found.refused).toBeNull();
+  return found.sessions;
+}
 
 describe("running herdr discovery", () => {
   it.each([
@@ -41,9 +47,9 @@ describe("running herdr discovery", () => {
     mkdirSync(join(f.procRoot, "100"));
     writeFileSync(join(f.procRoot, "100/cmdline"), [binary, ...flags, "server", ""].join("\0"));
     writeFileSync(join(f.procRoot, "100/environ"), `HOME=${f.home}\0XDG_CONFIG_HOME=${xdg}\0`);
-    expect(await discoverHerdrSessions(f)).toEqual([{ socket_path: socket, ...(session ? { session } : {}), label: session ?? "Default session" }]);
+    expect(await sessions(f)).toEqual([{ socket_path: socket, ...(session ? { session } : {}), label: session ?? "Default session" }]);
     writeFileSync(join(f.procRoot, "100/cmdline"), [binary, ...flags, "terminal", "attach", "server", ""].join("\0"));
-    expect(await discoverHerdrSessions(f)).toEqual([]);
+    expect(await sessions(f)).toEqual([]);
   });
 
   it("confines proc unix candidates even when HOME is the account home", async () => {
@@ -56,10 +62,10 @@ describe("running herdr discovery", () => {
 0000000000000000: 00000002 00000000 00010000 0001 01 4242 ${socket}
 0000000000000000: 00000002 00000000 00000000 0001 03 4243 ${join(outside, "other/herdr.sock")}
 `);
-    expect(await discoverHerdrSessions(f)).toEqual([]);
+    expect(await sessions(f)).toEqual([]);
     // An explicit XDG root authorizes only its herdr directory, including paths containing spaces.
-    expect(await discoverHerdrSessions({ ...f, xdg: outside })).toEqual([{ socket_path: socket, session: "work", label: "work" }]);
-    expect(await discoverHerdrSessions({ ...f, home: join(f.home, "sandbox") })).toEqual([]);
+    expect(await sessions({ ...f, xdg: outside })).toEqual([{ socket_path: socket, session: "work", label: "work" }]);
+    expect(await sessions({ ...f, home: join(f.home, "sandbox") })).toEqual([]);
   });
 
   it("accepts a real listening socket on this platform", async () => {
@@ -67,13 +73,13 @@ describe("running herdr discovery", () => {
     const socket = join(home, ".config/herdr/sessions/work/herdr.sock"); listening(socket);
     const host = { home, platform: process.platform, uid: process.getuid?.() };
     expect(await chosenHerdrSocketStatus(socket, host)).toBe("usable");
-    expect(await discoverHerdrSessions(host)).toEqual([{ socket_path: socket, session: "work", label: "work" }]);
+    expect(await sessions(host)).toEqual([{ socket_path: socket, session: "work", label: "work" }]);
   });
 
   it("keeps configured sessions when proc is unavailable", async () => {
     const f = fixture();
     const socket = join(f.home, ".config/herdr/herdr.sock"); listening(socket);
-    expect(await discoverHerdrSessions({ ...f, procRoot: join(f.home, "missing") })).toEqual([{ socket_path: socket, label: "Default session" }]);
+    expect(await sessions({ ...f, procRoot: join(f.home, "missing") })).toEqual([{ socket_path: socket, label: "Default session" }]);
   });
 
   it("never offers socket or parent symlinks even inside an allowed root", async () => {
@@ -82,9 +88,7 @@ describe("running herdr discovery", () => {
     symlinkSync(actual, join(f.home, ".config/herdr/herdr.sock"));
     const named = join(f.home, ".config/herdr/sessions/real/herdr.sock"); listening(named);
     symlinkSync(dirname(named), join(f.home, ".config/herdr/sessions/alias"));
-    const found = await discoverHerdrSessions(f);
-    expect(found).toEqual([{ socket_path: named, session: "real", label: "real" }]);
-    expect(parseFoundHerdrSessions(found)).toEqual(found);
+    expect(await sessions(f)).toEqual([{ socket_path: named, session: "real", label: "real" }]);
   });
 
   it("accepts only a server process with matching HOME as authority for desktop XDG", async () => {
@@ -93,9 +97,9 @@ describe("running herdr discovery", () => {
     mkdirSync(join(f.procRoot, "100"));
     writeFileSync(join(f.procRoot, "100/cmdline"), "/usr/bin/herdr-real\0server\0");
     writeFileSync(join(f.procRoot, "100/environ"), `HOME=${f.home}\0XDG_CONFIG_HOME=${outside.home}\0`);
-    expect(await discoverHerdrSessions(f)).toEqual([{ socket_path: socket, label: "Default session" }]);
+    expect(await sessions(f)).toEqual([{ socket_path: socket, label: "Default session" }]);
     writeFileSync(join(f.procRoot, "100/environ"), `HOME=${outside.home}\0XDG_CONFIG_HOME=${outside.home}\0`);
-    expect(await discoverHerdrSessions(f)).toEqual([]);
+    expect(await sessions(f)).toEqual([]);
   });
 
   it("never lists this app's test sessions or a session under a throwaway config root", async () => {
@@ -110,22 +114,22 @@ describe("running herdr discovery", () => {
       writeFileSync(join(f.procRoot, `${100 + i}/cmdline`), ["/usr/local/bin/herdr", "--session", session, "server", ""].join("\0"));
       writeFileSync(join(f.procRoot, `${100 + i}/environ`), `HOME=${f.home}\0XDG_CONFIG_HOME=${xdg}\0TMPDIR=${tmp}\0`);
     }
-    expect(await discoverHerdrSessions(f)).toEqual([work]);
+    expect(await sessions(f)).toEqual([work]);
     // nor when the throwaway root is the scanner's own
-    expect(await discoverHerdrSessions({ ...f, xdg: roots[0][1], procRoot: join(f.home, "missing") })).toEqual([work]);
+    expect(await sessions({ ...f, xdg: roots[0][1], procRoot: join(f.home, "missing") })).toEqual([work]);
     // nor a root in another process's own TMPDIR that the scanner reaches as its own
-    expect(await discoverHerdrSessions({ ...f, xdg: roots[1][1] })).toEqual([work]);
+    expect(await sessions({ ...f, xdg: roots[1][1] })).toEqual([work]);
     // nor a test session behind a linked herdr folder
     const linked = fixture();
     listening(join(linked.home, "dotfiles/herdr-config/sessions/ovis-test/herdr.sock"));
     mkdirSync(join(linked.home, ".config"));
     symlinkSync(join(linked.home, "dotfiles/herdr-config"), join(linked.home, ".config/herdr"));
-    expect(await discoverHerdrSessions(linked)).toEqual([]);
+    expect(await sessions(linked)).toEqual([]);
     // a config root named sessions holds the default socket, not a session called herdr
     const named = fixture();
     const xdg = join(named.home, "sessions");
     listening(join(xdg, "herdr/herdr.sock"));
-    expect(await discoverHerdrSessions({ ...named, xdg })).toEqual([{ socket_path: join(xdg, "herdr/herdr.sock"), label: "Default session" }]);
+    expect(await sessions({ ...named, xdg })).toEqual([{ socket_path: join(xdg, "herdr/herdr.sock"), label: "Default session" }]);
     // another program's TMPDIR hides nothing; a herdr server's does, whatever order they are listed in
     const order = fixture();
     const other = tempRoot("hd-other-");
@@ -137,13 +141,9 @@ describe("running herdr discovery", () => {
       writeFileSync(join(order.procRoot, pid, "cmdline"), [...args, ""].join("\0"));
       writeFileSync(join(order.procRoot, pid, "environ"), environ);
     }
-    expect(await discoverHerdrSessions(order)).toEqual([{ socket_path: join(order.home, ".config/herdr/sessions/work/herdr.sock"), session: "work", label: "work" }]);
-    const listed = ["ovis-test", "ovis-test-gate", "check-873df7"].map((session) => ({ socket_path: `/h/.config/herdr/sessions/${session}/herdr.sock`, session, label: session }));
-    const cached = { socket_path: "/h/.cache/ovis-tmp/trial/config/herdr/sessions/work/herdr.sock", session: "work", label: "work" };
-    const temp = { socket_path: "/tmp/x/config/herdr/herdr.sock", label: "Default session" };
-    const kept = { ...work, socket_path: "/h/.config/herdr/sessions/work/herdr.sock" };
-    const unnamed = { socket_path: "/h/.config/herdr/sessions/ovis-test/herdr.sock", label: "Default session" };
-    expect(parseFoundHerdrSessions([kept, ...listed, cached, temp, unnamed], "/h")).toEqual([kept]);
+    expect(await sessions(order)).toEqual([{ socket_path: join(order.home, ".config/herdr/sessions/work/herdr.sock"), session: "work", label: "work" }]);
+    // under the account's cache folder or a temp folder, and nowhere else
+    expect(["/h/.cache/ovis-tmp/trial/config/herdr/herdr.sock", "/tmp/x/config/herdr/herdr.sock", "/h/.config/herdr/herdr.sock"].map((path) => throwawayPath(path, "/h"))).toEqual([true, true, false]);
     // a temp folder named with . or .. is the folder it names; its sibling is not inside it
     expect(throwawayPath("/srv/scratch/trial/herdr/herdr.sock", "/h", "/srv/scratch/.")).toBe(true);
     expect(throwawayPath("/srv/scratch/trial/herdr/herdr.sock", "/h", "/srv/x/../scratch")).toBe(true);
@@ -157,7 +157,7 @@ describe("running herdr discovery", () => {
     const socket = join(xdg, "herdr/sessions/work/herdr.sock"); listening(socket);
     const processList = Bun.spawn([process.execPath, "-e", `console.log(${JSON.stringify(`/usr/local/bin/herdr-real --session work server HOME=${home} XDG_CONFIG_HOME=${xdg} USER=fixture`)})`], { env: process.env, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
     const ps = spyOn(Bun, "spawn").mockReturnValue(processList);
-    try { expect(await discoverHerdrSessions({ ...f, home, platform: "darwin" })).toEqual([{ socket_path: socket, session: "work", label: "work" }]); }
+    try { expect(await sessions({ ...f, home, platform: "darwin" })).toEqual([{ socket_path: socket, session: "work", label: "work" }]); }
     finally { ps.mockRestore(); }
   });
 
@@ -166,7 +166,7 @@ describe("running herdr discovery", () => {
     for (let i = 0; i < 260; i++) listening(join(f.home, `.config/herdr/sessions/s${i}/herdr.sock`));
     const release = Promise.withResolvers<boolean>();
     let calls = 0;
-    const discovery = discoverHerdrSessions({ ...f, probe: () => { calls++; if (calls === 256) release.resolve(true); return release.promise; } });
+    const discovery = sessions({ ...f, probe: () => { calls++; if (calls === 256) release.resolve(true); return release.promise; } });
     const deadline = setTimeout(() => release.reject(new Error(`only ${calls} probes started; expected 256 in parallel`)), 1500);
     try { expect(await discovery).toHaveLength(256); expect(calls).toBe(256); }
     finally { clearTimeout(deadline); release.resolve(false); }
@@ -176,7 +176,7 @@ describe("running herdr discovery", () => {
     const f = fixture();
     const stalled = join(f.home, ".config/herdr/herdr.sock"), live = join(f.home, ".config/herdr/sessions/work/herdr.sock");
     listening(stalled); listening(live);
-    const discovery = discoverHerdrSessions({ ...f, probe: (socket) => socket === stalled ? new Promise(() => {}) : Promise.resolve(true) });
+    const discovery = sessions({ ...f, probe: (socket) => socket === stalled ? new Promise(() => {}) : Promise.resolve(true) });
     let deadline: ReturnType<typeof setTimeout>;
     try { expect(await Promise.race([discovery, new Promise((_, reject) => { deadline = setTimeout(() => reject(new Error("discovery never bounded the probe")), 2500); })])).toEqual([{ socket_path: live, session: "work", label: "work" }]); }
     finally { clearTimeout(deadline!); }
@@ -186,7 +186,7 @@ describe("running herdr discovery", () => {
     const f = fixture();
     const xdg = join(f.home, "inherited-xdg");
     listening(join(xdg, "herdr/herdr.sock"));
-    expect(await discoverHerdrSessions({ ...f, xdg, uid: f.uid + 1 })).toEqual([]);
+    expect(await sessions({ ...f, xdg, uid: f.uid + 1 })).toEqual([]);
   });
 
   it("rejects a symlink escaping HOME and the configured XDG root", async () => {
@@ -195,14 +195,14 @@ describe("running herdr discovery", () => {
     listening(socket);
     const link = join(f.home, ".config/herdr/herdr.sock");
     mkdirSync(dirname(link), { recursive: true }); symlinkSync(socket, link);
-    expect(await discoverHerdrSessions(f)).toEqual([]);
+    expect(await sessions(f)).toEqual([]);
   });
 
   it("does not offer a permission-denied socket", async () => {
     const f = fixture();
     const socket = join(f.home, ".config/herdr/herdr.sock");
     listening(socket); chmodSync(socket, 0);
-    try { expect(await discoverHerdrSessions(f)).toEqual([]); }
+    try { expect(await sessions(f)).toEqual([]); }
     finally { chmodSync(socket, 0o600); }
   });
 
@@ -214,7 +214,7 @@ describe("running herdr discovery", () => {
     mkdirSync(join(f.procRoot, "100"));
     writeFileSync(join(f.procRoot, "100/cmdline"), "/usr/bin/herdr\0--session\0work\0server\0");
     writeFileSync(join(f.procRoot, "100/environ"), `HOME=${f.home}\0XDG_CONFIG_HOME=${xdg}\0`);
-    expect(await discoverHerdrSessions(f)).toEqual([{ socket_path: socket, session: "work", label: "work" }]);
+    expect(await sessions(f)).toEqual([{ socket_path: socket, session: "work", label: "work" }]);
   });
 
   it("deduplicates live default and named sockets and ignores stale files", async () => {
@@ -225,7 +225,7 @@ describe("running herdr discovery", () => {
     listening(socket); listening(named);
     mkdirSync(join(xdg, "herdr/sessions/stale"), { recursive: true });
     writeFileSync(join(xdg, "herdr/sessions/stale/herdr.sock"), "stale");
-    expect(await discoverHerdrSessions({ ...f, xdg })).toEqual([
+    expect(await sessions({ ...f, xdg })).toEqual([
       { socket_path: socket, label: "Default session" },
       { socket_path: named, session: "qa", label: "qa" },
     ]);
@@ -239,9 +239,9 @@ describe("running herdr discovery", () => {
     writeFileSync(join(f.procRoot, "100/cmdline"), "/usr/bin/herdr\0status\0server\0");
     writeFileSync(join(f.procRoot, "100/status"), `Name:\therdr\nUid:\t${f.uid}\t${f.uid}\t${f.uid}\t${f.uid}\n`);
     writeFileSync(join(f.procRoot, "100/environ"), `HOME=${f.home}\0XDG_CONFIG_HOME=${xdg}\0`);
-    expect(await discoverHerdrSessions(f)).toEqual([]);
+    expect(await sessions(f)).toEqual([]);
     writeFileSync(join(f.procRoot, "100/cmdline"), "/usr/bin/herdr\0server\0");
-    expect(await discoverHerdrSessions({ ...f, uid: f.uid + 1 })).toEqual([]);
+    expect(await sessions({ ...f, uid: f.uid + 1 })).toEqual([]);
   });
 });
 

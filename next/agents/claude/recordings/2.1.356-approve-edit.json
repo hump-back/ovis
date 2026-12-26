@@ -1,0 +1,27 @@
+{
+ "question": {
+  "text": "Do you want to make this edit to cart.ts?",
+  "about": "Edit file\nsrc/cart.ts\n\n1  export interface Item { name: string; price: number; count: number }\n2\n3  export function total(items: Item[]): number {\n4 -  let sum = 0;\n4 +  let sum = 0; // 90851\n5    for (const item of items) {\n6      sum += item.price * item.count;\n7    }",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "No",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

@@ -1,0 +1,23 @@
+{
+ "question": {
+  "text": "Do you want to proceed?",
+  "about": "Bash command\nWrite the notes, then empty the output folder\n\ncat > notes.txt <<EOF\nFirst part of the notes\n\nSecond part of the notes\nEOF\n\nrm -rf dist\n\nA here-document with an unquoted end marker can run commands of its own\nRule Bash(rm:*) from command line arguments says to ask.\n/permissions to update rules",
+  "command": "cat > notes.txt <<EOF\nFirst part of the notes\n\nSecond part of the notes\nEOF\n\nrm -rf dist",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "No",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

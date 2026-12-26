@@ -126,8 +126,8 @@ export async function endShells(core: PreviousMoveCore, targets: readonly ShellT
  * environment), reached straight over its socket, which never starts a core as `hc connect` does. When no explicit
  * socket `at` is given, no hc program found is no core (none was there to build a move's terminals, and a move could
  * not build there either), and the test session's refusal of the user's own core is treated the same way. When an
- * explicit held socket `at` IS given (e.g. a desktop import's core), query that socket directly even if the hc binary
- * disappeared, so live imported terminals are never hidden. No socket, or nobody listening on it, is no core and so no
+ * explicit held socket `at` IS given (the core a move reserved), query that socket directly even if the hc binary
+ * disappeared, so live moved terminals are never hidden. No socket, or nobody listening on it, is no core and so no
  * terminals; any other failure is a core that could not be asked.
  */
 export function hcPreviousMoveCore(): PreviousMoveCore {

@@ -1,0 +1,28 @@
+{
+ "question": {
+  "text": "Which **database** should the shop use?\n\n- It must run on one machine\n- It must keep backups",
+  "about": null,
+  "place": "1/2",
+  "many": false,
+  "write": true,
+  "prose": true,
+  "given": {
+   "options": [],
+   "text": "mongo, please"
+  },
+  "options": [
+   {
+    "id": "1",
+    "label": "Postgres (Recommended)",
+    "detail": "The team runs it."
+   },
+   {
+    "id": "2",
+    "label": "SQLite",
+    "detail": "One file."
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

@@ -3,7 +3,7 @@ import { launchedAgents } from "./launched-agents.ts";
 import { agentDriver } from "../agents/agent-driver.ts";
 import { usesLocalCodexStatusLine } from "../agents/codex/codex-resume-argv.ts";
 import { ensureCodexThreadIdOnce } from "../agents/codex/codex-statusline-setup.ts";
-import { shellAgentExecutable, startShellAgent, type ShellAgentLocator } from "../agents/shell-agents.ts";
+import { startShellAgent, type ShellAgentLocator } from "../agents/shell-agents.ts";
 import { HerdrError, paneGet, sessionSnapshot } from "../herdr/client.ts";
 import { ovisWriter, inputController } from "../terminal/input-ledger.ts";
 import { requestFault } from "../herdr/worded-errors.ts";
@@ -40,6 +40,9 @@ export function useApprovalHub(hub: ApprovalHub | null, probe: Probe = async () 
   approvals = hub === null ? null : { hub, probe, codex: process.env["OVIS_CODEX_APP_SERVER"] === "1" ? codex : null };
 }
 
+/** ApprovalHub.launchedAs; never without a hub, or for a launch that got no hook. */
+export const launchedAs = (paneId: string, argv: readonly string[]): boolean => approvals?.hub.launchedAs(paneId, argv) ?? false;
+
 let aliasOf: (kind: string) => Promise<string | null> = async () => null;
 
 /** Where a kind found only as an alias of the user's interactive shell is read, as the file it names (AgentDetector.aliasTarget). */
@@ -58,13 +61,10 @@ export async function agentLaunch(paneId: string, agent: AgentPayload, launched?
   let resumeLock: ResumeLock | undefined;
   try {
     const plain = agent.args as string[] | undefined;
-    // The core adapter can already start the npm launcher without waiting for a Gemini label.
-    const shell = launch.shell && !(kind === "gemini" && capabilities().launcher);
-    const mod = launch.shell && launch.mod;
-    const coreCmd = mod && capabilities().launcher;
+    const shell = launch.shell;
     // another machine of the core: its path would be this PC's, and its start is never seen there (no pids)
     if (shell && hcMachine() !== null) return { agent_started: false, error: { code: "other_machine", message: `${kind} starts only on the PC that runs Ovis` } };
-    if (shell && !coreCmd && options.socket !== undefined) return { agent_started: false, error: { code: "agent_pane_unsupported", message: `${kind} starts only in the herdr this server serves` } };
+    if (shell && options.socket !== undefined) return { agent_started: false, error: { code: "agent_pane_unsupported", message: `${kind} starts only in the herdr this server serves` } };
     const { socket, guard } = options;
     const checkRuntime = () => { if (guard && !guard()) throw new HerdrError("cancelled", "herdr changed before the agent could start"); };
     checkRuntime();
@@ -72,9 +72,6 @@ export async function agentLaunch(paneId: string, agent: AgentPayload, launched?
     const resume = session && !options.resumeLock?.matches(kind, session) ? await beginPersonResume(kind, session, () => sessionSnapshot(socket)) : null;
     if (resume && "error" in resume) return resume;
     resumeLock = resume?.lock;
-    const coreCmdProgram = !coreCmd ? null
-      : locator === undefined ? shellAgentExecutable(kind, options.platform) : await locator.executable(kind);
-    if (coreCmd && coreCmdProgram === null) return { agent_started: false, error: { code: "agent_start_failed", message: `${kind} is not on this server's PATH or its login shell's` } };
     // an agent another machine of the core starts could not reach this PC's hub
     // a Claude's status line is the one its project's settings set, above the user's (apps/host/approvals/claude.ts)
     const local = hcMachine() === null;
@@ -82,9 +79,9 @@ export async function agentLaunch(paneId: string, agent: AgentPayload, launched?
     const platform = options.platform ?? process.platform;
     const needsApproval = approvals !== null && approvals.hub.handles(kind) && local;
     const needsCodexLauncher = !shell && !launch.shell && Boolean(launch.program) && Boolean(approvals?.codex) && hasLauncher && local && platform !== "win32";
-    const needsAlias = (!shell || coreCmd) && !mod && coreCmdProgram === null && hasLauncher && local;
+    const needsAlias = !shell && hasLauncher && local;
     const given = typeof agent.name === "string" && agent.name.length > 0 ? agent.name : null;
-    const needsPreSnapshot = (!shell || coreCmd) && given === null && !hasLauncher;
+    const needsPreSnapshot = !shell && given === null && !hasLauncher;
     let probePromise: ReturnType<Probe> | undefined;
     const readProbe = (): ReturnType<Probe> => probePromise ??= approvals!.probe(kind);
     const paneCwd = (): Promise<string | null> => {
@@ -92,7 +89,7 @@ export async function agentLaunch(paneId: string, agent: AgentPayload, launched?
       if (options.cwd !== undefined) return Promise.resolve(options.cwd);
       return paneGet(paneId, socket).then((pane) => pane.cwd ?? null, () => null);
     };
-    const [probe, cwd, preAliased, preSnapshot] = await Promise.all([
+    const [probe, cwd, aliased, preSnapshot] = await Promise.all([
       needsApproval || needsCodexLauncher ? readProbe() : Promise.resolve(null),
       needsApproval ? paneCwd() : Promise.resolve(null),
       needsAlias ? aliasOf(kind) : Promise.resolve(null),
@@ -100,12 +97,10 @@ export async function agentLaunch(paneId: string, agent: AgentPayload, launched?
     ]);
     let args = plain;
     if (needsApproval) {
-      const cmdPath = hasLauncher && platform !== "win32" ? probe?.executable : null;
       checkRuntime();
-      args = approvals!.hub.launchArgs(kind, paneId, plain, !mod || cmdPath ? probe?.version ?? null : null, cwd);
-      if (mod && cmdPath) launcher = mod(approvals!.hub, paneId, cmdPath, args, plain);
+      args = approvals!.hub.launchArgs(kind, paneId, plain, probe?.version ?? null, cwd);
     }
-    if (shell && !coreCmd) {
+    if (shell) {
       checkRuntime();
       const shellOptions = { ...(locator && { locator }), guard };
       const start = (params: string[] | undefined) => startShellAgent(kind, paneId, params, shellOptions);
@@ -117,16 +112,16 @@ export async function agentLaunch(paneId: string, agent: AgentPayload, launched?
       const startArgs = !launch.shell && launch.args && args ? launch.args(kind, args, { platform: options.platform, dir: options.settingsDir }) : args;
       // an agent only an alias names (#3727) starts by that file where the start line quotes the name, which no shell
       // expands as an alias; herdr types the name as it is. Without the Codex launcher, which starts `codex` by name.
-      const aliased = launcher === undefined && coreCmdProgram === null && hasLauncher && local
-        ? (needsAlias ? preAliased : await aliasOf(kind))
-        : null;
       if (needsCodexLauncher && aliased === null && !launch.shell && launch.program && approvals?.codex) {
         const version = (probe ?? await readProbe())?.version ?? null;
         checkRuntime();
         launcher = launch.program(approvals.codex, paneId, startArgs, version);
       }
-      // a Command Code started with the Ovis mod runs through its launcher (cmdLauncher) above
-      const executable = launcher?.program ?? coreCmdProgram ?? undefined;
+      // a Claude Code only its native install has (not on the pane's PATH) starts by that file, as an alias does
+      const native = launch.file && aliased === null && launcher === undefined && hasLauncher && local
+        ? await launch.file.toStart({ platform, ...(options.home !== undefined && { home: options.home }) })
+        : null;
+      const executable = launcher?.program;
       if (kind === "codex" && options.codexStatuslineHome && local && socket === undefined && !executable && !aliased
         && (platform === "linux" || platform === "darwin") && usesLocalCodexStatusLine(startArgs ?? [])) {
         checkRuntime();
@@ -154,7 +149,7 @@ export async function agentLaunch(paneId: string, agent: AgentPayload, launched?
             paneId,
             ...(startArgs === undefined ? {} : { args: startArgs }),
             ...(executable === undefined ? {} : { program: executable }),
-            ...(aliased === null ? {} : { agentProgram: aliased }),
+            ...(aliased === null && native === null ? {} : { agentProgram: aliased ?? native! }),
             timeoutMs: 60_000,
           }, socket, guard);
           break;

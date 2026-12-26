@@ -3,7 +3,6 @@ import type { RelayOffer } from "../../../../../packages/mux/relay-offer.ts";
 import { dropKnownPcs, keepKnownPcs } from "../account/knownPcs.ts";
 import { myPcs } from "../account/myPcs.ts";
 import { trySignInKey } from "../account/signInKey.ts";
-import { desktopAccount, desktopSignIn, DesktopSignInNotWanted } from "../account/desktop.ts";
 import { accountNow, AccountService, indexedAccountService } from "../../../../../packages/account/service.ts";
 import { AccountServiceError, accountProvidersOf, offeredProviders, sameSignIn, shellAccountServiceOf, SignedOutError, type DirectoryPc } from "../../../../../packages/account/service-wire.ts";
 import { indexedAccountStore } from "../../../../../packages/account/store.ts";
@@ -33,6 +32,8 @@ export { ADMISSION_WAIT_MS, LINK_RETRY_MAX_MS } from "./enrollOwned.ts";
 export { FRESH_KEY_WAIT_MS } from "./accountRefresh.ts";
 
 const DIRECTORY_REFRESH_MS = 60_000;
+/** A read of the account's PCs that got no answer ends as a failed one: a page waits less (ACCOUNT_READ_WAIT_MS), and its Try again asks anew only once this one ended. */
+const DIRECTORY_READ_MS = 20_000;
 /**
  * `consent`: whose account the pairing was confirmed for. `signal`: the pairing in front of the person was cancelled.
  * From then on the enrollment sends nothing more to the PC or the account service and writes nothing: every step
@@ -73,11 +74,9 @@ export function createAccountController(mount: RelayShellMount, view: {
 }) {
   const store = mount.store ?? indexedDeviceStore;
   const accountStore = mount.accountStore ?? indexedAccountStore;
-  // the desktop app's own window signs in through the app (desktop.ts), on a PC's page of its server as on its own page
-  const bridge = desktopAccount();
-  // a sign-in again in place: the phone app's sheet, or the desktop app's system browser; elsewhere the page leaves for it
-  const signsInInPlace = (): boolean => nativeSignInAvailable() || bridge !== null;
-  const accountService = mount.accountService === undefined ? bridge?.service ?? shellAccountServiceOf(document, window.location.origin, nativeSignInAvailable()) : mount.accountService;
+  // a sign-in again in place: the phone app's sheet; elsewhere the page leaves for it
+  const signsInInPlace = (): boolean => nativeSignInAvailable();
+  const accountService = mount.accountService === undefined ? shellAccountServiceOf(document, window.location.origin, nativeSignInAvailable()) : mount.accountService;
   const providers = mount.accountProviders ?? accountProvidersOf(document);
   const account = mount.accountStore === undefined && mount.accountFetch === undefined ? indexedAccountService
     : new AccountService({ store: accountStore, ...(mount.accountFetch ? { fetch: mount.accountFetch } : {}) });
@@ -145,7 +144,7 @@ export function createAccountController(mount: RelayShellMount, view: {
   // property of `state` reads or writes the variable here at the moment the read uses it
   const refreshPorts: RefreshPorts = {
     store: { list: () => store.list() }, enabled: accountService !== null,
-    session: () => account.session(), listPcs: (session) => account.forSignIn(session).listPcs(),
+    session: () => account.session(), listPcs: (session) => account.forSignIn(session).listPcs(AbortSignal.timeout(DIRECTORY_READ_MS)),
     signInKey: () => accountStore.get("signin_key"), accountKey: () => accountStore.key(),
     sendQueuedAdds: (signedIn) => sendQueuedAdds({ service: account, store: accountStore, account: signedIn }),
     view: { active: () => view.active(), outdated: () => view.outdated() }, changed, cancelRegistration,
@@ -284,7 +283,7 @@ export function createAccountController(mount: RelayShellMount, view: {
   };
 
   /**
-   * The phone app's (or the desktop app's) sign-in again in place, for an action that wants a sign-in from the last ten minutes: with the method
+   * The phone app's sign-in again in place, for an action that wants a sign-in from the last ten minutes: with the method
    * `from` used, and stored in its place only while `from` is still the stored sign-in and `current()` holds, and only
    * for the same account. `refused`: the refusal that asked for it, thrown again once the action was called off.
    */
@@ -294,8 +293,7 @@ export function createAccountController(mount: RelayShellMount, view: {
     if (stored === undefined || !sameSignIn(stored, from)) throw new SignedOutError();
     // the sheet's sign-in is not stored by the sheet: only below, once the action is still on and its sign-in still the
     // one stored, so a sign-out or another sign-in while the sheet was open is neither undone nor acted on
-    const again = nativeSignInAvailable() || bridge === null ? await nativeSignIn(from.provider, { store: holdingSessionStore(accountStore), service, purpose })
-      : await desktopSignIn(from.provider, bridge, holdingSessionStore(accountStore), purpose);
+    const again = await nativeSignIn(from.provider, { store: holdingSessionStore(accountStore), service, purpose });
     if (!current()) throw refused;
     if (again.account !== from.account) throw new AnotherAccountError();
     if (!await installSignInAgain(accountStore, from, again, current)) throw new SignedOutError();
@@ -522,7 +520,7 @@ export function createAccountController(mount: RelayShellMount, view: {
   };
   /**
    * Registers this sign-in's device key with a bounded, sign-in-owned retry record assigned BEFORE awaiting so
-   * ordinary sign-ins (native, desktop, OAuth) and freshSignIn recover identically after a pre-storage timeout or error.
+   * ordinary sign-ins (native, OAuth) and freshSignIn recover identically after a pre-storage timeout or error.
    */
   const registerSignIn = (session: AccountSession): Promise<SignInKey | null> => {
     const retry = session.sign_in_id !== undefined ? { session, attempts: 0 } : undefined;
@@ -555,16 +553,10 @@ export function createAccountController(mount: RelayShellMount, view: {
         if (pairing === undefined) await registerSignIn(session);
         await refresh(true, false, pairing === undefined ? session : undefined);
       }, (error: unknown) => error instanceof SignInNotWanted ? unwanted() : Promise.reject(error));
-    // the desktop app's window: the system browser, through the app, as its own page signs in
-    const desktop = (from: NonNullable<typeof bridge>): Promise<void> => desktopSignIn(provider, from, accountStore, context.purpose, wanted).then(async (session) => {
-      if (pairing === undefined) await registerSignIn(session);
-      await refresh(true, false, pairing === undefined ? session : undefined);
-    }, (error: unknown) => error instanceof DesktopSignInNotWanted ? unwanted() : Promise.reject(error));
     const inPlace = (run: () => Promise<void>): Promise<void> => wanted === undefined ? run() : Promise.resolve(wanted()).then((go) => go ? run() : unwanted());
     // a press starts as before; a start that asks `wanted` waits on it before it starts, and again before the page (or
     // the app's sheet) leaves for the provider (the link entry, shell.tsx)
     const start = (): Promise<void> => nativeSignInAvailable() ? inPlace(native)
-      : bridge !== null ? inPlace(() => desktop(bridge))
       : beginSignIn(provider, { store: accountStore, service: accountService, redirectUri: `${window.location.origin}/`, purpose: context.purpose,
         ...(pairing ? { pairing } : {}), ...(pc ? { pc } : {}), ...(everywhere ? { signOutEverywhere: everywhere } : {}) })
         .then(async (url) => wanted === undefined || await wanted() ? openSignIn(url) : unwanted());
@@ -723,16 +715,6 @@ export function createAccountController(mount: RelayShellMount, view: {
 
   /** The sign-in stored now, read for nothing but to tell whether it is the one a confirm before a reload named (shell.tsx). */
   const stored = async (): Promise<AccountSession | undefined> => accountService === null ? undefined : await account.session().catch(() => undefined);
-  /**
-   * One-shot, cancellable directory lookup for a saved-PC relay hint: forwards `signal` straight to `listPcs(signal)`
-   * without occupying the controller's `reading` slot so a stalled hint lookup never blocks Retry or refresh.
-   */
-  const lookupDirectory = async (signal: AbortSignal): Promise<readonly DirectoryPc[]> => {
-    if (accountService === null || signal.aborted) return [];
-    const session = await account.session();
-    if (session === undefined || signal.aborted) return [];
-    return account.forSignIn(session).listPcs(signal);
-  };
   /** The providers the account service offers now (`GET /v1/providers`), read once; the build's list when it does not answer. */
   let answer: Promise<{ readonly providers: readonly AccountProvider[]; readonly listed: readonly AccountProvider[] }> | undefined;
   const answered = () => answer ??= accountService === null ? Promise.resolve({ providers, listed: providers })
@@ -742,7 +724,7 @@ export function createAccountController(mount: RelayShellMount, view: {
   const listedNow = (): Promise<readonly AccountProvider[]> => answered().then((said) => said.listed);
   return { dispose, get state() { return accountView; }, get directory() { return directory; },
     get openKey() { return accountView?.kind === "signed-in" && listedFor?.epoch === generation ? listedFor.openKey : null; },
-     get signedInAs() { return accountView?.kind === "signed-in" ? shownFor : undefined; }, /** a tapped ring of the account is answered on this page (account/doorbell.ts) */ get ringing() { return ringing; }, enabled: accountService !== null, providers, offered: offeredNow, listed: listedNow, load, refresh, refreshNow, redraw, reread, lookupDirectory, stored, signIn, signInAgain, signOut, leave, deleteAccount, signOutEverywhere, freshSignIn, prepare, enroll, cancelEnrollment, armRefresh,
+     get signedInAs() { return accountView?.kind === "signed-in" ? shownFor : undefined; }, /** a tapped ring of the account is answered on this page (account/doorbell.ts) */ get ringing() { return ringing; }, enabled: accountService !== null, providers, offered: offeredNow, listed: listedNow, load, refresh, refreshNow, redraw, reread, stored, signIn, signInAgain, signOut, leave, deleteAccount, signOutEverywhere, freshSignIn, prepare, enroll, cancelEnrollment, armRefresh,
     methods: methods.methods, addMethod: (provider: AccountProvider, shown: AccountSession, pc?: string) => methods.addMethod(provider, shown, pc === undefined ? undefined : { pc }), removeMethod: methods.removeMethod, signInAgainForMethod: methods.signInAgain,
     get methodsChange() { return methods.last; } };
 }

@@ -1,14 +1,12 @@
 import type { Root } from "react-dom/client";
 import type { RelayOffer } from "../../../../../packages/mux/relay-offer.ts";
-import type { PairApprover } from "../../../../../packages/mux/relay-mux.ts";
 import type { TelemetryOpenWay } from "../../../../../packages/protocol/telemetry.ts";
-import type { MyPc } from "../account/myPcs.ts";
 import type { createAccountController, PairingConsent } from "./accountController.ts";
 import type { nativeDirectSocket, nativeDirectTailnet } from "./directSocket.ts";
 import type { RelayDevice, SavedDevice, ShellDeviceStore } from "./device.ts";
-import type { createPcSweep } from "./pcSweep.ts";
+import type { createPcSweep } from "./pcSweepOpen.ts";
 import type { PcFinding, ProbeTarget } from "./pcStatus.ts";
-import type { Attempt, RelayShellMount, RelayShellState, SheetJoin, ShellEntry } from "./shellState.ts";
+import type { AccountView, Attempt, RelayShellMount, RelayShellState, ShellEntry } from "./shellState.ts";
 import type { openRelayTransport, RelayTransport } from "./transport.ts";
 import type { createUpdateFlow } from "./updateFlow.ts";
 
@@ -31,6 +29,8 @@ export interface ShellPorts {
   readonly store: ShellDeviceStore;
   readonly sweep: ReturnType<typeof createPcSweep>;
   readonly label: string;
+  /** this copy of the client's own version */
+  readonly shellVersion: string;
   readonly open: typeof openRelayTransport;
   readonly countOpen: (way: TelemetryOpenWay) => void;
   readonly navigate: (path: string) => void;
@@ -49,37 +49,38 @@ export interface ShellPorts {
   readonly frontUp: () => boolean;
   readonly launchStays: () => boolean;
   readonly keepSaved: () => void;
+  /** the account as a page draws it, a read that did not answer in time said (shell.tsx) */
+  readonly accountDrawn: () => AccountView | null;
+  /** this PC's page with no way in left: the sign-in, or what the account lists */
+  readonly noWayIn: () => void;
+  /** an attempt begins (NetworkRetry) */
+  readonly began: () => void;
   readonly accountProbeTargets: () => readonly ProbeTarget[];
-  readonly syncRelayHints: (devices: readonly RelayDevice[]) => void;
-  readonly keepRelayHint: (device: SavedDevice, hint?: string) => void;
   readonly registerPending: (serverId: string) => void;
   readonly codeLapsed: (offer: RelayOffer) => boolean;
   readonly askNewScan: (offer: RelayOffer) => void;
-  readonly confirmOf: (offer: RelayOffer) => Confirm;
   readonly readAgain: (offer: RelayOffer, after: (now: Confirm) => void, asked?: Confirm) => void;
   readonly consentOf: (attempt: Attempt) => PairingConsent;
-  readonly pair: (consent?: PairingConsent, addIfMissing?: boolean) => void;
   readonly cancelAttempt: () => void;
-  readonly rowToJoin: (serverId: string) => MyPc | undefined;
-  readonly joinAtOnce: (pc: MyPc, leaving?: boolean) => Promise<boolean>;
-  readonly joinPc: (pc: Pick<MyPc, "server_id" | "join"> & { readonly name?: string | undefined }, options: { confirmed?: true; typed?: true; sheet: "new" | "join"; alone?: true; pairingFallback?: true }) => Promise<void>;
   readonly waitForPcRead: (attempt: Attempt, key: NonNullable<Attempt["accountOpen"]>) => Promise<void>;
   // what one part answers for another, which the shell hands on
   readonly connect: (attempt: Attempt) => Promise<void>;
   readonly failed: (error: unknown, attempt: Attempt) => Promise<void>;
-  readonly forgetRow: (attempt: Attempt) => Promise<void>;
+  readonly forgetRow: (attempt: Attempt) => Promise<boolean>;
   readonly endpointOf: (offer: RelayOffer) => string;
-  readonly findDirectoryHint: (attempt: Attempt) => Promise<string | undefined> | undefined;
   readonly moveAway: (from: RelayTransport) => Promise<void>;
   // the shell's variables a part reads only
   readonly accountRead: boolean;
   readonly launchResumed: boolean;
   readonly launching: boolean;
   readonly signedInNow: boolean;
-  readonly sheetJoin: SheetJoin | null;
   readonly entries: number;
+  /** whether the person went on (Cancel, a link) since the front page came up: it opens no PC by itself then */
+  readonly frontMoved: boolean;
   readonly shown: RelayShellState | null;
   // the shell's variables a part writes
+  /** the account did not answer the last wait for it: pages go on with what they have until a read lands */
+  accountUnanswered: boolean;
   entry: ShellEntry;
   left: boolean;
   last: Attempt | null;
@@ -87,21 +88,17 @@ export interface ShellPorts {
   shell: Root | null;
   transport: RelayTransport | null;
   opening: AbortController | null;
-  hintAbort: AbortController | null;
   frontSteps: AbortController | null;
   holdTimer: ReturnType<typeof setTimeout> | undefined;
-  comparison: { name: string | null; digits: string; matched: () => void; typed: boolean; alone?: true; approveOn?: PairApprover } | null;
-  challenge: number;
   ownOffline: { readonly id: string; readonly finding: PcFinding } | null;
   openedBy: TelemetryOpenWay | null;
-  directoryHintRead: { readonly attempt: Attempt; readonly result: Promise<string | undefined> } | undefined;
   lastPc: string | null;
   launched: boolean;
   accountLaunch: boolean;
   accountTried: boolean;
   launchCard: RelayShellState | null;
-  launchSaved: readonly string[];
-  launchOfflineSaved: readonly RelayDevice[];
+  /** the PCs the launch asked, saved here or the account's: what `noneOnline` speaks of (saidOff) */
+  launchAsked: readonly string[];
   noneOnline: boolean;
   waitingPc: boolean;
   waitingPcName: string | null;

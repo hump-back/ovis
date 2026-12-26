@@ -13,17 +13,20 @@ public enum Alert {
         public let workspace: String?
         public let endpoint: String?
         public let serverId: String?
+        /// What it is about (packages/protocol/notify-policy.ts AlertKind), for the page that closes it once that is over.
+        public let kind: String?
 
-        public init(pane: String?, machine: String? = nil, workspace: String? = nil, endpoint: String? = nil, serverId: String? = nil) {
+        public init(pane: String?, machine: String? = nil, workspace: String? = nil, endpoint: String? = nil, serverId: String? = nil, kind: String? = nil) {
             self.pane = pane
             self.machine = machine
             self.workspace = workspace
             self.endpoint = endpoint
             self.serverId = serverId
+            self.kind = kind
         }
 
         enum CodingKeys: String, CodingKey {
-            case pane = "pane_id", machine = "machine_id", workspace = "workspace_id", endpoint, serverId = "server_id"
+            case pane = "pane_id", machine = "machine_id", workspace = "workspace_id", endpoint, serverId = "server_id", kind
         }
     }
 
@@ -77,6 +80,13 @@ public enum Alert {
               saved.contains(scope) else { return nil }
         guard stored == scope || (!scoped(stored) && Home.sameOrigin(URL(string: stored), shell)) else { return nil }
         return Link(pc: scope, address: scope + "#" + query, selection: selection)
+    }
+
+    /// `link` for an alert whose PC several pages lead to (`pages`, OvisPushCore's PcSlots, the last used first): the
+    /// current PC where it is among them, else the first that is still saved. `ids`: the relay ID each page's PC said it has.
+    public static func link(saved: [String], pages: [String], alert: Payload, shell: URL?, ids: [String: String], current: String?) -> Link? {
+        let links = pages.compactMap { link(saved: saved, stored: $0, alert: alert, shell: shell, knownServerId: ids[$0]) }
+        return links.first { $0.pc == current } ?? links.first
     }
 
     /// Whether the page on screen is handed the alert's pane, nothing loaded: `shown`, the address of the page that is

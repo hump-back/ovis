@@ -48,6 +48,24 @@ final class AlertTests: XCTestCase {
         XCTAssertNil(link(["https://app.ovis.sh"], "https://app.ovis.sh", nil))
     }
 
+    func testAnAlertOpensByAPageThatLeadsToItsPc() {
+        let tailnet = "https://desk.tail1e211e.ts.net", other = "fedcba9876543210fedcba9876543210"
+        let otherScope = "https://app.ovis.sh/s/\(other)/"
+        let saved = [otherScope, scope, tailnet, home], ids = [tailnet: id, home: other]
+        func pc(_ saved: [String], _ pages: [String], current: String? = nil) -> String? {
+            Alert.link(saved: saved, pages: pages, alert: .init(pane: "w1:p1", serverId: id), shell: hosted, ids: ids, current: current)?.pc
+        }
+        // the last used, or the one the app shows now
+        XCTAssertEqual(pc(saved, [scope, tailnet]), scope)
+        XCTAssertEqual(pc(saved, [scope, tailnet], current: tailnet), tailnet)
+        // a page the person removed is passed over
+        XCTAssertEqual(pc([otherScope, tailnet], [scope, tailnet]), tailnet)
+        // a page that said it is another PC never gets it, nor does another relay PC's scope, nor an unknown address
+        XCTAssertNil(pc(saved, [home]))
+        XCTAssertNil(pc(saved, [otherScope]))
+        XCTAssertNil(pc(saved, []))
+    }
+
     func testARelayIdAloneDoesNotIdentifyTheAlertsPc() {
         XCTAssertNil(link([scope], nil, id))
         XCTAssertNil(link([inAppScope], nil, id, shell: inApp))

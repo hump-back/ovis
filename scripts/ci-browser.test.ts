@@ -177,7 +177,7 @@ describe("browser lane", () => {
     const { text, code, evidence } = await lane();
     expect(code).toBe(0);
     expect(rows(text).map((row) => row.script)).toEqual(["scripts/demo-build.ts", ...serialBrowserScripts()]);
-    expect(rows(text).map((row) => row.script)).toContain("scripts/copilot-chat-browser-qa.ts");
+    expect(rows(text).map((row) => row.script)).toContain("scripts/grok-chat-browser-qa.ts");
     expect(rows(text).every((row) => row.code === 0 && row.seconds >= 0)).toBe(true);
     expect(evidence).toBe(false);
     expect(text).not.toMatch(/EVIDENCE=.+/);
@@ -213,7 +213,7 @@ describe("browser lane", () => {
 
 const MANUAL_BROWSER_SCRIPTS = [
   "scripts/pc-add-guidance-regression.ts", // requires UI_EVIDENCE_DIR; run for the localized PC-add captures
-  "scripts/android-ime-regression.ts", // an Android emulator over ADB (docs/terminal-input.md)
+  "scripts/android-ime-regression.ts", // an Android emulator over ADB
   "scripts/chat-browser-qa.ts",
   "scripts/font-swap-demo-regression.ts",
   "scripts/keyboard-viewport-demo-regression.ts",
@@ -221,7 +221,7 @@ const MANUAL_BROWSER_SCRIPTS = [
   "scripts/output-browser-qa.ts",
   "scripts/predict-echo-regression.ts", // a real hc (OVIS_HC_BIN), which the browser lane does not install
   "scripts/skill-activity-browser-qa.ts",
-  "scripts/update-browser-qa.ts", // a private Git remote and install (docs/app-updates.md)
+  "scripts/update-browser-qa.ts", // a private Git remote and install
   "scripts/windows-terminal-browser-qa.ts", // native Windows: .github/workflows/windows-terminal-qa.yml
 ];
 

@@ -23,11 +23,12 @@ web server on port `7317` and never replaces herdr, its sessions or the user's o
 ## 1. Check prerequisites
 
 ```bash
-herdr --version      # 0.9.0 or newer, where herdr is installed
+herdr --version      # 0.9.3 or newer, where herdr is installed
 herdr status server  # whether the herdr server runs
+hc --version         # 0.1.23 or newer, where herdr-core is installed
 ```
 
-- Supported platforms: Linux x64 and arm64, macOS, Windows x64. Windows uses the [screen mirror](docs/remote-pcs.md#windows-pcs) and has no Rust PTY host. Other platforms (Alpine, 32-bit ARM) have no build.
+- Supported platforms: Linux x64 and arm64, macOS, Windows x64. Windows uses the screen mirror and has no Rust PTY host. Other platforms (Alpine, 32-bit ARM) have no build.
 - herdr missing: on Linux or macOS with no herdr and no earlier Ovis plugin, the installer in step 2
   sets up herdr-core instead and needs no herdr (with the Herdr app, its herdr-core where it answers; the
   Herdr app with no answering herdr-core takes herdr and never makes it download herdr-core). Otherwise, and on Windows unless herdr-core is
@@ -196,8 +197,13 @@ service configuration.
 curl -s http://127.0.0.1:7317/api/health
 ```
 
-Success is JSON with `"ok":true` and a `herdr` object, for example
-`{"ok":true,"herdr":{"version":"0.9.0","protocol":...},"auth":{"required":false,...},...}`.
+Look for `"ok":true` and the running server's `herdr` object, for example
+`{"ok":true,"herdr":{"version":"0.9.3","protocol":22},"auth":{"required":false,...},...}`.
+
+Check `herdr.version` before reporting success. When `herdr.runtime` is `"herdr-core"`, require
+herdr-core 0.1.23 or newer. Otherwise require herdr 0.9.3 or newer. The command on disk may be
+newer than the running server. If the server is older, leave it running and ask the user to
+update the runtime and restart it when their sessions can be interrupted. Then check again.
 
 - Connection refused: the server is not running. Run `ovis status`. What herdr's actions said is
   listed by `herdr plugin log list`; the server's own log is `server.log` in the state directory herdr
@@ -254,7 +260,7 @@ address is open to anyone who reaches it; the server warns on startup. A token s
 plain `http://` is readable by anyone on the network path: prefer HTTPS (Tailscale or a
 TLS-terminating proxy) for any address others can reach.
 
-Other PCs over SSH are added in Ovis (Settings → PCs & devices → **Add a connection**), not by an install step here.
+Other PCs are added in Ovis (Settings → PCs & devices → **Add a connection**), not by an install step here.
 
 The other settings (`HOST`, `PORT`, `HERDR_SOCKET`, `OVIS_STATE_DIR` and the rest) are in the
 [user guide](docs/guide.md#configuration). Keep `OVIS_STATE_DIR` (`~/.config/ovis`) across reinstalls:

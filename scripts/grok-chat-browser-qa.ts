@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { appendFileSync, chmodSync, copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { herdrRpc, sessionSnapshot } from "../apps/host/herdr/client.ts";
-import { waitUntil } from "./browser-page.ts";
+import { waitForFirstLoad, waitUntil } from "./browser-page.ts";
 import { SLEEP } from "./fixtures/sleep.ts";
 import { withLiveBrowser } from "./live-browser-harness.ts";
 
@@ -37,10 +37,11 @@ await withLiveBrowser({
     timeoutMs: 12_000,
     storage: { [`ovis:view:${pane}`]: "chat" },
     url: `${origin}/?pane=${encodeURIComponent(pane)}`,
+    waitForLive: true,
     checkErrors: true,
   }, async ({ page }) => {
     const log = page.locator(`.pane-frame[data-layout-pane="${pane}"]`).getByRole("log");
-    await log.getByText("Fictional Grok answer.", { exact: true }).waitFor();
+    await waitForFirstLoad(log.getByText("Fictional Grok answer.", { exact: true }));
     const head = log.locator(".work-block-head");
     if (await head.getAttribute("aria-expanded") !== "true") await head.click();
     await log.locator(".work-row-head").click();

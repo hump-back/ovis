@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createElement, type RefObject } from "react";
 import { openPage, type Page } from "./page.fixture.ts";
-import type { GhosttyTerminal } from "./ghostty/terminal.ts";
-import { SETTLE_FALLBACK_MS } from "./ghostty/settledCursor.ts";
+import type { GhosttyTerminal } from "../../../../packages/terminal/ghostty/terminal.ts";
+import { SETTLE_FALLBACK_MS } from "../../../../packages/terminal/ghostty/settledCursor.ts";
 import { usePanelLift } from "./usePanelLift.ts";
 
 describe("usePanelLift", () => {

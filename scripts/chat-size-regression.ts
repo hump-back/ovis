@@ -14,7 +14,7 @@ import { openLens } from "./header-lens.ts";
 
 const NO_RESIZE_WAIT_MS = 400;
 
-type Frame = { dir: "in" | "out"; type: string; keep_size?: boolean; pane_id?: string; cols?: number; rows?: number; text?: string };
+type Frame = { dir: "in" | "out"; type: string; keep_size?: boolean; pane_id?: string; cols?: number; rows?: number; text?: string; at?: number };
 const framesOf = (page: Page) => page.evaluate(() => (window as unknown as { frames_: Frame[] }).frames_);
 
 function setPageFocus(page: Page, focused: boolean): Promise<void> {
@@ -54,13 +54,22 @@ async function withSizeScope(tempPrefix: string, run: (scope: SizeScope) => Prom
 }
 
 /**
- * Installs the page clock and pauses it. The pause time is read from the page, plus a margin for the
- * round trip: the installed clock follows the page's real time, which can already be past a time
- * taken here, and pausing at a past time throws (#766).
+ * Pauses an already-installed page clock without racing the page's real time: fixing the clock at
+ * the page's current time first keeps it from advancing across the Playwright round trip, so
+ * pauseAt() never sees a past timestamp even on a loaded runner, and setSystemTime() restores
+ * advancing behaviour for subsequent runFor() calls.
  */
+async function freezeClock(page: Page): Promise<void> {
+  const at = await page.evaluate(() => Date.now());
+  await page.clock.setFixedTime(at);
+  await page.clock.pauseAt(at);
+  await page.clock.setSystemTime(at);
+}
+
+/** Installs the page clock and pauses it at the page's current time. */
 async function pauseClock(page: Page): Promise<void> {
   await page.clock.install();
-  await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1_000);
+  await freezeClock(page);
 }
 
 async function stopHolder(holder: PtySession): Promise<void> {
@@ -115,7 +124,7 @@ async function openRecording(browser: Browser, contexts: BrowserContext[], origi
   contexts.push(context);
   await context.addInitScript((stored) => {
     localStorage.setItem("ovis:settings", JSON.stringify(stored));
-    const frames: { dir: "in" | "out"; type: string; keep_size?: boolean; pane_id?: string; cols?: number; rows?: number; text?: string }[] = [];
+    const frames: { dir: "in" | "out"; type: string; keep_size?: boolean; pane_id?: string; cols?: number; rows?: number; text?: string; at?: number }[] = [];
     (window as unknown as { frames_: typeof frames }).frames_ = frames;
     const Native = window.WebSocket;
     class Recording extends Native {
@@ -126,7 +135,7 @@ async function openRecording(browser: Browser, contexts: BrowserContext[], origi
         this.addEventListener("message", (event) => { try { const frame = JSON.parse(String(event.data)); frames.push({ dir: "in", type: frame.type, ...(frame.type === "pane-geometry" ? { cols: frame.cols, rows: frame.rows } : {}) }); } catch {} });
         this.addEventListener("close", () => frames.push({ dir: "in", type: "socket-closed" }));
       }
-      override send(data: string): void { try { const frame = JSON.parse(data); frames.push({ dir: "out", type: frame.type, keep_size: frame.keep_size, ...(frame.type === "detach" ? { pane_id: frame.pane_id } : {}), ...(frame.type === "resize" ? { cols: frame.cols, rows: frame.rows } : {}), ...(frame.type === "input" ? { text: frame.text } : {}) }); } catch {} super.send(data); }
+      override send(data: string): void { try { const frame = JSON.parse(data); frames.push({ dir: "out", type: frame.type, keep_size: frame.keep_size, ...(frame.type === "detach" ? { pane_id: frame.pane_id } : {}), ...(frame.type === "resize" ? { cols: frame.cols, rows: frame.rows } : {}), ...(frame.type === "input" ? { text: frame.text } : {}), ...(frame.type === "release-size" ? { at: Date.now() } : {}) }); } catch {} super.send(data); }
     }
     Object.assign(window, { WebSocket: Recording });
   }, settings);
@@ -223,16 +232,18 @@ export async function checkChatKeepsTerminalSize(browser: Browser, origin: strin
       }
       socket.addEventListener("message", receive);
     }, desktopSize.split(" ").map(Number));
-    const chatAt = Date.now();
     await openLens(phone, "chat", "tap");
     const restoredAt = await desktop.evaluate(() => (window as unknown as { gridRestored_: Promise<number> }).gridRestored_);
-    assert.ok(restoredAt - chatAt <= 1_000, "phone Chat restores the visible desktop grid within 1 s");
-    // pane-geometry announces the resize before the sidecar applies it to herdr's pty.
-    // Read shell replies within the same 1 s budget, rather than racing the sidecar once.
+    // From the phone's own release: on a busy runner the tap before it can take a second by itself.
+    const releasedAt = (await framesOf(phone)).findLast((f) => f.dir === "out" && f.type === "release-size")?.at;
+    assert.ok(releasedAt !== undefined, "phone Chat releases its grid");
+    assert.ok(restoredAt - releasedAt <= 1_000, "phone Chat restores the visible desktop grid within 1 s");
+    // pane-geometry announces the resize before the sidecar applies it to herdr's pty, and the shell's answer takes a
+    // while of its own: it is asked until it tells the new size.
     let restoredSize = "";
-    while (Date.now() < chatAt + 1_000 && restoredSize !== desktopSize) restoredSize = await size();
+    const restoreDeadline = Date.now() + 10_000;
+    while (Date.now() < restoreDeadline && restoredSize !== desktopSize) restoredSize = await size();
     assert.equal(restoredSize, desktopSize, "the unfocused desktop's grid is restored in the real pty");
-    assert.ok(Date.now() - chatAt <= 1_000, "the real pty restores the desktop grid within 1 s");
     console.log(`PASS phone Chat restores the visible unfocused desktop's ${desktopSize}`);
     await openLens(phone, "terminal", "tap");
     let reclaimedSize = "";
@@ -379,7 +390,8 @@ export async function checkBackgroundTabKeepsTerminalSize(browser: Browser, orig
     const desktop = await open({ viewport: { width: 1280, height: 800 } }, { terminalFontFamily: "ovis-test-no-such-font" });
     await attached(desktop);
     const desktopSize = await size();
-    const phone = await open({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    // the phone stays attached throughout the desktop's background checks rather than timing out on its own idle timer
+    const phone = await open({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }, { releasePaneAway: false });
     await attached(phone);
     const deadline = Date.now() + 10_000;
     let phoneSize = desktopSize;
@@ -510,13 +522,16 @@ export async function checkInactiveAttachLifecycle(browser: Browser, origin: str
         const reconnect = scenario.endsWith("reconnect");
         const legacy = scenario.startsWith("legacy-");
         const watchFirst = fresh && !legacy && scenario !== "mirrored-mount";
-        const queuePane = queueScenario ? (await createPaneWorkspace(scenario, `ovis-test-${scenario}`)).root_pane : null;
-        const first = queuePane?.pane_id ?? panes[0]!;
-        const firstTerminal = queuePane?.terminal_id ?? terminals.get(first)!;
+        // the page of the scenario before can still size the pane it had, after it has closed
+        const ownPane = queueScenario || watchFirst ? (await createPaneWorkspace(scenario, `ovis-test-${scenario}`)).root_pane : null;
+        const first = ownPane?.pane_id ?? panes[0]!;
+        const firstTerminal = ownPane?.terminal_id ?? terminals.get(first)!;
+        // one asker a scenario: each new one numbers its questions from 1 and would find an earlier one's answer
+        const firstSize = shellSize(first);
         if (watchFirst) {
           await paneSendText(first, "stty cols 140 rows 40");
           await paneSendKeys(first, ["Enter"]);
-          assert.equal(await shellSize(first)(), "40 140");
+          assert.equal(await firstSize(), "40 140");
         }
         if (queueScenario) {
           const profile = join(root, scenario);
@@ -710,7 +725,7 @@ export async function checkInactiveAttachLifecycle(browser: Browser, origin: str
           // window on, the tab lets go of the pane after 10 s without typing or a click in it, and the key that
           // takes it back reaches the pane, once, through the new attach. Off, nothing changes.
           await attached(page);
-          await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1_000);
+          await freezeClock(page);
           await page.clock.runFor(6_000);
           const idlePage = page;
           const detaches = async () => (await framesOf(idlePage)).filter((f) => f.dir === "out" && f.type === "detach").length;
@@ -764,7 +779,8 @@ export async function checkInactiveAttachLifecycle(browser: Browser, origin: str
           if (scenario === "idle") {
             assert.deepEqual(await typedOut(), [], "nothing is typed before the attach takes input");
             await readyComes();
-            await waitUntil(() => existsSync(proof), "the line typed into the idle tab ran", 10_000);
+            // the shell makes the file before echo writes it: the line has run once its newline is there
+            await waitUntil(() => existsSync(proof) && readFileSync(proof, "utf8").endsWith("\n"), "the line typed into the idle tab ran", 10_000);
             assert.equal(readFileSync(proof, "utf8"), "typed-once\n", "the line typed into the idle tab ran, its first key included");
             assert.equal((await typedOut()).join(""), `${line}\r`, "every key went to the pane once, in order");
             assert.deepEqual((await framesOf(page)).slice(start).filter((f) => f.dir === "out" && f.type === "attach").map((f) => f.keep_size ?? false), [false],
@@ -837,7 +853,7 @@ export async function checkInactiveAttachLifecycle(browser: Browser, origin: str
           await viewing(scenario === "hidden-mount");
           assert.deepEqual(await sent(page), [], "an out-of-use mount watches without ever acquiring an attach");
           assert.equal(attachRunning(firstTerminal), false, "watching must not start a sidecar");
-          assert.equal(await shellSize(first)(), "40 140", "watching preserves the real size, not the layout rectangle");
+          assert.equal(await firstSize(), "40 140", "watching preserves the real size, not the layout rectangle");
           if (scenario === "key-resume") {
             await page.locator(".xterm-helper-textarea").dispatchEvent("keydown", { key: "Shift", code: "ShiftLeft", bubbles: true });
             await attached(page);
@@ -846,7 +862,7 @@ export async function checkInactiveAttachLifecycle(browser: Browser, origin: str
             await page.locator(".terminal-banner", { hasText: "View only while you use another window" }).waitFor();
             await viewing(scenario === "hidden-mount");
             assert.deepEqual(await sent(page), [], "a background reload never acquires an attach");
-            assert.equal(await shellSize(first)(), "40 140");
+            assert.equal(await firstSize(), "40 140");
             await page.evaluate(() => {
               Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
               Object.defineProperty(document, "hasFocus", { configurable: true, value: () => true });

@@ -552,6 +552,21 @@ describe("pi-ask bridge extension", () => {
       expect(session.calls).toEqual([]);
     });
 
+    it("applies a change only in the session it names, and one that names none, as an older Ovis sends, in the current one", async () => {
+      const { path, session } = await serve([sonnet, mini], sonnet);
+      const here = "/sessions/one.jsonl", elsewhere = "/sessions/two.jsonl";
+
+      for (const pick of [{ effort: "high" }, { model: "openai/gpt-mini" }, { effort: "no such level" }, { model: "no/such" }]) {
+        expect(await change(path, { pid: 4242, ...pick, sessionFile: elsewhere })).toMatchObject({ status: 409, body: { ok: false, error: "wrong_session" } });
+      }
+      for (const sessionFile of [null, 3, { file: here }]) expect(await change(path, { pid: 4242, effort: "high", sessionFile })).toMatchObject({ status: 400, body: { error: "invalid_request" } });
+      expect([session.calls, session.renders]).toEqual([[], 0]);
+
+      expect((await change(path, { pid: 4242, effort: "high", sessionFile: here })).body).toMatchObject({ ok: true, state: { thinkingLevel: "high" } });
+      expect((await change(path, { pid: 4242, effort: "low" })).body).toMatchObject({ ok: true, state: { thinkingLevel: "low" } });
+      expect(session.calls).toEqual(["effort:high", "effort:low"]);
+    });
+
     it("answers the composer's model API through Ovis's pi driver, from pi's state after each change", async () => {
       const { path, session } = await serve([sonnet, mini], sonnet, new Set(["anthropic"]));
       const control = piModelControl("pane-4242", async () => ({ pid: 4242, socket: path, still: async () => true }));

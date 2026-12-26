@@ -1,7 +1,9 @@
 import { MIN_SERVER_VERSION, MuxProtocolError } from "../../../../../packages/mux/relay-mux.ts";
+import { withServer } from "../../../../../packages/mux/relay-channel.ts";
 import type { UpdateStatus } from "../../../../../packages/protocol/update.ts";
 import { fetchUpdateStatus, requestUpdate } from "../api.ts";
 import { appShell, type AppShell } from "../appShell.ts";
+import { setReady } from "../nextShell.ts";
 import { requestFreshShell } from "../shellMode.ts";
 import { setTransport } from "../transport.ts";
 import { relaySkew, reloadOnce } from "./skew.ts";
@@ -99,6 +101,7 @@ export async function loadObservedVersions(store: RelayDeviceStore = indexedDevi
 
 export async function forgetSavedPc(serverId: string, store: RelayDeviceStore = indexedDeviceStore): Promise<void> {
   await store.remove(serverId);
+  setReady(serverId);
   const versions = new Map(observed);
   versions.delete(serverId);
   observed = versions;
@@ -122,7 +125,7 @@ export function createUpdateFlow(shellVersion: string, view: {
     const skew = relaySkew({ server, shellVersion, bundled: app !== null });
     if (skew === "protocol-mismatch") {
       opened.close();
-      await failed(new MuxProtocolError("unsupported_version", `The PC speaks relay protocol ${server.relayProtocol}`), attempt);
+      await failed(withServer(new MuxProtocolError("unsupported_version", `The PC speaks relay protocol ${server.relayProtocol}`), server), attempt);
       return;
     }
     const version = { version: server.version, outdated: skew === "pc-outdated" };

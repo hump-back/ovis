@@ -8,14 +8,11 @@ import { AttachmentTooLargeError, assertAttachable } from "../lib/api.ts";
 import { canReadClipboardFiles, canReadClipboardText, clipboardReadRefusal, readClipboardContent } from "../lib/clipboard.ts";
 import { useT } from "../lib/i18n.ts";
 import { CONTROL_CHARACTER, plainError } from "../lib/paneTerminalShared.ts";
-import { useSettings } from "../lib/settings.ts";
-import { MicButton, VoiceRecordingPill, useDictation } from "./VoiceInput.tsx";
 
 export interface TerminalInputProps {
   owner: string;
-  active?: boolean;
   onComposing?: (active: boolean) => void;
-  /** a masked prompt is on screen now, read at once: what the keyboard commits, a paste or a dictation then is not
+  /** a masked prompt is on screen now, read at once: what the keyboard commits or a paste then is not
    * written to the draft, though React has not swapped the row for the masked field yet (apps/web/src/AGENTS.md) */
   secretUp?: () => boolean;
   connected: boolean;
@@ -26,9 +23,10 @@ export interface TerminalInputProps {
    * connection; null while the pane cannot take one. A different answer cancels the paste. */
   pasteTarget?: () => string | null;
   onPasting?: (active: boolean) => void;
-  onDictating?: (active: boolean) => void;
   uploadFile?: (file: Blob) => Promise<string>;
   attach?: boolean;
+  /** the attach button opened the file picker */
+  onAttach?: () => void;
   onFocus?: () => void;
   keyboardHeld?: boolean;
   keyControls?: ReactNode;
@@ -58,7 +56,7 @@ interface SendAttempt {
  * keyboard's own editing and goes to the pane whole, then Enter. Autocorrect and spell-check stay
  * off, as in the composer: they would swap a flag, path or branch name for a dictionary word.
  */
-export function TerminalInput({ owner, active = true, connected, onSend, onEnter, onInsert, pasteTarget, onPasting, onDictating, uploadFile, attach = false, onComposing, secretUp, onFocus, keyboardHeld = false, keyControls, ref }: TerminalInputProps) {
+export function TerminalInput({ owner, connected, onSend, onEnter, onInsert, pasteTarget, onPasting, uploadFile, attach = false, onAttach, onComposing, secretUp, onFocus, keyboardHeld = false, keyControls, ref }: TerminalInputProps) {
   const t = useT();
   const text = useSyncExternalStore(subscribeTerminalDraft, () => readTerminalDraft(owner));
   const setText = useCallback((value: string | ((previous: string) => string)) => {
@@ -81,31 +79,6 @@ export function TerminalInput({ owner, active = true, connected, onSend, onEnter
   const box = useRef<HTMLTextAreaElement>(null);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const textRef = useRef(text);
-  textRef.current = text;
-  const { settings } = useSettings();
-  const dictation = useDictation({
-    mode: "terminal",
-    onDictating,
-    active,
-    connected,
-    polish: settings.voicePolishTerminal,
-    box,
-    read: () => textRef.current,
-    write: (value, caret) => {
-      if (secretUp?.()) return;
-      textRef.current = value;
-      setText(value);
-      requestAnimationFrame(() => {
-        const element = box.current;
-        if (!element) return;
-        element.selectionStart = element.selectionEnd = caret;
-        // without focus the browser does not follow the caret: a wrapped dictation's end would stay hidden
-        if (caret === element.value.length) element.scrollTop = element.scrollHeight;
-      });
-    },
-    onNote: setNote,
-  });
 
   // A Send tapped while the keyboard still composes the last word (Gboard composes every word,
   // CJK IMEs an open syllable) finishes that word and sends once it commits. The button keeps
@@ -183,16 +156,13 @@ export function TerminalInput({ owner, active = true, connected, onSend, onEnter
     }
     const sent = onSend(draft);
     if (sent === false) { setNote(t("Not sent: the terminal is disconnected.")); return; }
-    // a polish that lands before the acknowledgement would read as text typed meanwhile, and
-    // leave the sent command in the line
-    dictation.forget();
     setTerminalDraftSending(owner, true);
     void sent.then((result) => {
       if (result === true) {
         acknowledgeTerminalDraft(owner);
       } else setNote(result);
     }).catch(() => setNote(t("Not confirmed. Check the terminal before sending again."))).finally(() => { setTerminalDraftSending(owner, false); });
-  }, [awaitCommit, clearPendingSend, connected, dictation.forget, onEnter, onSend, owner, t]);
+  }, [awaitCommit, clearPendingSend, connected, onEnter, onSend, owner, t]);
   sendRef.current = send;
 
   /**
@@ -213,13 +183,12 @@ export function TerminalInput({ owner, active = true, connected, onSend, onEnter
     if (/[\r\n]/.test(draft)) { setNote(t("Insert takes one line. Send several lines, or insert them one at a time.")); return; }
     const sent = onInsert(draft);
     if (sent === false) { setNote(t("Not inserted: the terminal is disconnected.")); return; }
-    dictation.forget();
     setTerminalDraftSending(owner, true);
     void sent.then((result) => {
       if (result === true) acknowledgeTerminalDraft(owner);
       else setNote(result);
     }).catch(() => setNote(t("Not confirmed: the terminal did not confirm the text. Check it before inserting again."))).finally(() => { setTerminalDraftSending(owner, false); });
-  }, [clearPendingSend, connected, dictation.forget, onInsert, owner, t]);
+  }, [clearPendingSend, connected, onInsert, owner, t]);
 
   /**
    * A paste into the line waits on something (the clipboard's answer, an upload), so what it is for
@@ -342,6 +311,7 @@ export function TerminalInput({ owner, active = true, connected, onSend, onEnter
     const target = pasteTarget?.() ?? null;
     if (target === null) { setNote(t("Not pasted: the terminal is not ready.")); return; }
     pickedFor.current = { target, version: terminalDraftVersion(owner) };
+    onAttach?.();
     picker.current?.click();
   };
   const onPicked = (files: File[]): void => {
@@ -442,7 +412,7 @@ export function TerminalInput({ owner, active = true, connected, onSend, onEnter
   const rows = Math.min(MAX_ROWS, Math.max(wrappedRows, text.split("\n").length));
   const fieldId = useId();
   return (
-    <div className={`terminal-input${dictation.shown ? " has-voice" : ""}${keyControls ? " has-key-controls" : ""}`}>
+    <div className={`terminal-input${keyControls ? " has-key-controls" : ""}`}>
       <label className="terminal-input-label" htmlFor={fieldId}>{t("Input line")}</label>
       <textarea
         ref={box}
@@ -482,7 +452,6 @@ export function TerminalInput({ owner, active = true, connected, onSend, onEnter
         onPaste={onPaste}
         onFocus={onFocus}
       />
-      {dictation.shown && <MicButton dictation={dictation} className="terminal-input-mic" />}
       <span className="terminal-input-actions">
         {keyControls}
         {attach && uploadFile !== undefined && <>
@@ -538,7 +507,6 @@ export function TerminalInput({ owner, active = true, connected, onSend, onEnter
       </span>
       {pending !== null && note === null && <p className="terminal-input-note is-pending" role="status">{pending}</p>}
       {note !== null && <p className="terminal-input-note" role="alert">{note}</p>}
-      {dictation.shown && <VoiceRecordingPill dictation={dictation} align="end" />}
     </div>
   );
 }

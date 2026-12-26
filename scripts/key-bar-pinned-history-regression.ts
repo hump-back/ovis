@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import type { BrowserContext, CDPSession, Locator, Page } from "playwright-core";
-import { KEY_BAR_FULL_ITEMS, KEY_BAR_LEAN_ITEMS, type KeyBarItem } from "../apps/web/src/lib/keyBar.ts";
+import { KEY_BAR_FULL_ITEMS, KEY_BAR_LEAN_ITEMS, type KeyBarItem } from "../packages/terminal/keyBar.ts";
 import panes from "../apps/web/site/demo/fixtures/panes.json";
 import terminalFixture from "../apps/web/site/demo/fixtures/terminal.json";
 import { withDemoBrowser } from "./demo-browser.ts";
 import { shownRows } from "./shown-rows.ts";
 
-// The phone key bar's pinned mic and keyboard control beside the row that scrolls, the History key and
+// The phone key bar's pinned keyboard control beside the row that scrolls, the History key and
 // a text key of the person's own, on the disposable demo (loopback only, no herdr, no real terminal).
 const evidence = process.env.UI_EVIDENCE_DIR || null;
 
@@ -99,7 +99,7 @@ await withDemoBrowser({ tempPrefix: "herdr-key-bar-pinned-history-", afterTransp
     await send.waitFor();
     assert.equal(await bar.locator('.key-bar-pinned-start .key[data-key="keyboard"]').count(), 1, "the keyboard control is pinned at the start");
     assert.equal(await bar.locator('.key-bar-pinned-end .key[data-key="send"]').count(), 1, "the Send key is pinned at the end");
-    assert.equal(await row.locator('[data-key="keyboard"], [data-key="send"], .key-bar-mic').count(), 0, "neither pinned control scrolls with the row");
+    assert.equal(await row.locator('[data-key="keyboard"], [data-key="send"]').count(), 0, "neither pinned control scrolls with the row");
     const toggle = row.getByRole("button", { name: "Input line", exact: true });
     const field = page.locator(".terminal-input-text");
     const beforeToggle = await framesOf(page);
@@ -195,13 +195,17 @@ await withDemoBrowser({ tempPrefix: "herdr-key-bar-pinned-history-", afterTransp
     const line = panel.getByRole("button", { name: "Put echo round2 in the input line", exact: true });
     await line.waitFor();
     if (evidence) await page.screenshot({ path: `${evidence}/key-bar-history-panel-360.png` });
-    const beforeRecall = (await framesOf(page)).length;
-    await line.tap();
     const field = page.locator(".terminal-input-text");
-    await field.waitFor();
+    const recall = async (expected: string) => {
+      await line.tap();
+      await field.waitFor();
+      await page.waitForFunction((value) => document.querySelector<HTMLTextAreaElement>(".terminal-input-text")?.value === value, expected, { timeout: 5_000 });
+      // History places the caret on the next frame. Let it finish before fill selects the old text for replacement.
+      await settled(page);
+    };
+    const beforeRecall = (await framesOf(page)).length;
+    await recall("echo round2");
     assert.equal(await page.locator('.key-bar .key[data-key="send"]').count(), 0, "the key bar hides its pinned Send key while the input line is open");
-    await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>(".terminal-input-text")?.value === "echo round2", undefined, { timeout: 5_000 });
-    await settled(page);
     assert.deepEqual((await framesOf(page)).slice(beforeRecall), [], "a recalled line is put in the input line, never sent");
     console.log("PASS History lists a line typed and sent, and puts it back into the input line unsent");
     await page.getByRole("button", { name: "Send to the terminal", exact: true }).tap();
@@ -213,7 +217,7 @@ await withDemoBrowser({ tempPrefix: "herdr-key-bar-pinned-history-", afterTransp
     const toggle = row.getByRole("button", { name: "Input line", exact: true });
     for (const action of ["Send to the terminal", "Insert text without Enter"]) {
       await history.tap();
-      await line.tap();
+      await recall("echo round2");
       await field.fill("echo previous");
       await page.evaluate(() => { window.holdLineResult = true; });
       await page.getByRole("button", { name: action, exact: true }).tap();
@@ -221,8 +225,9 @@ await withDemoBrowser({ tempPrefix: "herdr-key-bar-pinned-history-", afterTransp
       await toggle.tap();
       await field.waitFor({ state: "detached" });
       await history.tap();
-      await line.tap();
+      await recall("echo previous echo round2");
       await field.fill("echo next");
+      assert.equal(await field.inputValue(), "echo next", "the new recall was replaced before the old result arrived");
       await page.evaluate(() => window.releaseLineResult!());
       await page.waitForFunction(() => document.querySelector(".terminal-input-send:disabled") === null);
       assert.equal(await toggle.getAttribute("aria-pressed"), "true", `a delayed ${action} result keeps the new recall open`);

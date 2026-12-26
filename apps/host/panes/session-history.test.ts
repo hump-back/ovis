@@ -23,14 +23,13 @@ const WINDOWS = process.platform === "win32";
 const CWD = WINDOWS ? "C:\\work\\project" : "/work/project";
 const ID = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
 const FOLDERS: Partial<Record<SessionHistoryAgent, string>> = WINDOWS
-  ? { claude: "C--work-project", pi: "--C--work-project--", omo: "--C--work-project--", omp: "--C--work-project--", gjc: "--C--work-project--", grok: "C%3A%5Cwork%5Cproject" }
-  : { claude: "-work-project", pi: "--work-project--", omo: "--work-project--", omp: "--work-project--", gjc: "--work-project--", cmd: "work-project", grok: "%2Fwork%2Fproject" };
+  ? { claude: "C--work-project", pi: "--C--work-project--", omo: "--C--work-project--", omp: "--C--work-project--", grok: "C%3A%5Cwork%5Cproject" }
+  : { claude: "-work-project", pi: "--work-project--", omo: "--work-project--", omp: "--work-project--", grok: "%2Fwork%2Fproject" };
 const EXPECTED: Record<SessionHistoryAgent, [string, string]> = {
-  claude: [ID(2), ID(1)], codex: [ID(2), ID(1)], pi: [ID(2), ID(1)], omp: [ID(2), ID(1)], gjc: [ID(2), ID(1)], cmd: [ID(2), ID(1)],
+  claude: [ID(2), ID(1)], codex: [ID(2), ID(1)], pi: [ID(2), ID(1)], omp: [ID(2), ID(1)],
   omo: [ID(2), ID(1)], grok: [ID(2), ID(1)], agy: [ID(2), ID(1)],
   opencode: ["ses_fixture0002", "ses_fixture0001"],
   hermes: ["20261002_090000_fx0002", "20261001_090000_fx0001"],
-  devin: ["fixture-0002", "fixture-0001"],
 };
 
 const root = mkdtempSync(join(tmpdir(), "ovis-session-history-"));
@@ -77,8 +76,7 @@ const piStore = (home: string) => join(home, ".pi", "agent", "sessions", FOLDERS
 
 describe("listSessions", () => {
   for (const agent of SESSION_HISTORY_AGENTS) {
-    // Command Code's slug keeps a Windows drive's colon, which no Windows folder name may hold
-    it.skipIf(agent === "cmd" && WINDOWS)(`lists ${agent}'s own sessions of the folder, newest first, with its resume command`, async () => {
+    it(`lists ${agent}'s own sessions of the folder, newest first, with its resume command`, async () => {
       const home = newHome();
       install(agent, home);
       const rows = await listSessions(agent, CWD, { home, env: {} });
@@ -181,7 +179,9 @@ describe("listSessions", () => {
     expect(rows.map((row) => [row.id, row.firstMessage, row.resume?.argv])).toEqual([...eligible].reverse()
       .map((fixture) => [String(fixture.payload.id), fixture.name, ["codex", "resume", String(fixture.payload.id)]]));
     for (const fixture of rolloutHeaders.cases) {
-      expect([fixture.name, codexRolloutPath(join(day, fixture.file), join(home, ".codex")) !== null]).toEqual([fixture.name, fixture.interactive]);
+      const path = join(day, fixture.file);
+      expect([fixture.name, codexRolloutPath(path, join(home, ".codex"))])
+        .toEqual([fixture.name, fixture.interactive ? realpathSync(path) : null]);
     }
     expect(reads.files).toBe(rolloutHeaders.cases.length);
   });
@@ -201,7 +201,7 @@ describe("listSessions", () => {
     expect(listSessions("codex", CWD, { home, env: {} })).toEqual([]);
   });
 
-  it("refuses an explicit null identity in live and history alike", () => {
+  it("rechecks the source and refuses null identities in live and history alike (#1592)", () => {
     const home = newHome();
     const day = join(home, ".codex", "sessions", "2026", "10", "20");
     mkdirSync(day, { recursive: true });
@@ -212,7 +212,10 @@ describe("listSessions", () => {
       writeFileSync(path, `${JSON.stringify({ type: "session_meta", payload })}\n`);
       return [codexRolloutPath(path, join(home, ".codex")) !== null, listSessions("codex", CWD, { home, env: {} }).map((row) => row.resume?.argv)];
     };
-    expect(eligible(base)).toEqual([true, [["codex", "resume", thread]]]);
+    for (const source of ["cli", "vscode"]) {
+      expect(eligible({ ...base, source })).toEqual([true, [["codex", "resume", thread]]]);
+      expect(eligible({ ...base, source: "exec" })).toEqual([false, []]);
+    }
     expect(eligible({ ...base, session_id: null })).toEqual([false, []]);
     expect(eligible({ ...base, id: null })).toEqual([false, []]);
   });
@@ -831,20 +834,6 @@ describe("listSessions", () => {
     return { seen, opendir, lstat: (path: string) => { seen.lstats++; return lstatSync(path); } };
   };
 
-  it(`walks at most ${MAX_WALK} entries of a folder, entries passed over included, and times at most ${MAX_ENTRIES}`, () => {
-    const home = newHome();
-    const project = join(home, ".claude", "projects", claudeProjectDir(CWD));
-    mkdirSync(project, { recursive: true });
-    for (let n = 0; n < MAX_ENTRIES + 4000; n++) mkdirSync(join(project, `folder-${n}`));
-    for (let n = 0; n < 10; n++) writeFileSync(join(project, `${n.toString(16).padStart(8, "0")}-0000-4000-8000-000000000000.jsonl`), "");
-    const { seen, opendir, lstat } = walking();
-    try { listSessions("claude", CWD, { home, env: {}, opendir, lstat }); }
-    finally { rmSync(home, { recursive: true, force: true }); }
-    expect(seen.walked).toBeGreaterThan(MAX_ENTRIES);
-    expect(seen.walked).toBeLessThanOrEqual(MAX_WALK);
-    expect(seen.lstats).toBeLessThanOrEqual(MAX_ENTRIES);
-  }, 60_000);
-
   it(`counts every lstat a Grok session folder takes within the ${MAX_ENTRIES} timed`, () => {
     const home = newHome();
     const group = join(home, ".grok", "sessions", FOLDERS.grok!);
@@ -862,7 +851,7 @@ describe("listSessions", () => {
     expect(seen.walked).toBeLessThanOrEqual(MAX_WALK);
   }, 60_000);
 
-  it("keeps the newest 50 of 16,000 Claude sessions with their per-session folders", () => {
+  it("keeps the newest 50 of 16,000 Claude sessions before and after adding per-session folders", () => {
     const home = newHome();
     const project = join(home, ".claude", "projects", claudeProjectDir(CWD));
     mkdirSync(project, { recursive: true });
@@ -875,11 +864,19 @@ describe("listSessions", () => {
         writeFileSync(path, `${JSON.stringify({ type: "user", cwd: CWD, message: { role: "user", content: `prompt ${n}` } })}\n`);
         const at = (n * 7919) % count;
         utimesSync(path, 1_790_000_000 + at, 1_790_000_000 + at);
-        mkdirSync(join(project, id));
         written.push({ id, at });
       }
       const newest = written.sort((a, b) => b.at - a.at).slice(0, MAX_ROWS).map((entry) => entry.id);
       expect(listSessions("claude", CWD, { home, env: {} }).map((row) => row.id)).toEqual(newest);
+
+      // Claude keeps subagent folders beside the files. They count toward the walk limit
+      // but must not use up the file budget or displace newer sessions (#1497, #1499).
+      for (const { id } of written) mkdirSync(join(project, id));
+      const { seen, opendir, lstat } = walking();
+      expect(listSessions("claude", CWD, { home, env: {}, opendir, lstat }).map((row) => row.id)).toEqual(newest);
+      expect(seen.walked).toBeGreaterThan(MAX_ENTRIES);
+      expect(seen.walked).toBeLessThanOrEqual(MAX_WALK);
+      expect(seen.lstats).toBeLessThanOrEqual(MAX_ENTRIES);
     } finally { rmSync(home, { recursive: true, force: true }); }
   }, 240_000);
 
@@ -931,27 +928,6 @@ describe("listSessions", () => {
     const newest = written.sort((a, b) => b.at - a.at).slice(0, MAX_ROWS).map((entry) => entry.id);
     expect(listSessions("claude", CWD, { home, env: {} }).map((row) => row.id)).toEqual(newest);
   });
-
-  for (const [count, folders] of [[2500, true], [5000, false]] as const) {
-    it(`keeps the newest ${MAX_ROWS} of ${count} Claude sessions${folders ? " with their per-session folders" : ""}, whatever the readdir order`, () => {
-      const home = newHome();
-      const project = join(home, ".claude", "projects", claudeProjectDir(CWD));
-      mkdirSync(project, { recursive: true });
-      const written: { id: string; at: number }[] = [];
-      for (let n = 0; n < count; n++) {
-        const id = `${n.toString(16).padStart(8, "0")}-0000-4000-8000-000000000000`;
-        const path = join(project, `${id}.jsonl`);
-        writeFileSync(path, `${JSON.stringify({ type: "user", cwd: CWD, message: { role: "user", content: `prompt ${n}` } })}\n`);
-        const at = (n * 7919) % count;
-        utimesSync(path, 1_790_000_000 + at, 1_790_000_000 + at);
-        // Claude keeps a folder of subagent transcripts beside a session
-        if (folders) mkdirSync(join(project, id));
-        written.push({ id, at });
-      }
-      const newest = written.sort((a, b) => b.at - a.at).slice(0, MAX_ROWS).map((entry) => entry.id);
-      expect(listSessions("claude", CWD, { home, env: {} }).map((row) => row.id)).toEqual(newest);
-    }, 30_000);
-  }
 
   it("checks the Grok session written last first, by its files' times rather than its folder's", () => {
     const home = newHome();
@@ -1136,23 +1112,21 @@ describe("listSessions", () => {
     expect(resolved.sort()).toEqual([cwd, home, shortTemp].sort());
   });
 
-  for (const [agent, store] of [["omp", ".omp"], ["gjc", ".gjc"]] as const) {
-    it.skipIf(!SYMLINKS || WINDOWS)(`lists ${agent}'s session recorded under the canonical folder of a cwd reached through a link`, () => {
-      const home = newHome();
-      // macOS's /var -> /private/var: the pane names the link, the agent records the folder it resolves to
-      const privateVar = join(root, `private-${homes}`, "var");
-      mkdirSync(join(privateVar, "project"), { recursive: true });
-      const link = join(root, `var-${homes}`);
-      symlinkSync(privateVar, link, "dir");
-      const canonical = join(privateVar, "project");
-      const folder = join(home, store, "agent", "sessions", `--${canonical.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`);
-      mkdirSync(folder, { recursive: true });
-      writeFileSync(join(folder, "linked.jsonl"), piHeader(ID(9), canonical) + piPrompt("linked prompt"));
-      const options = { home, env: {}, tmpdir: join(root, "no-temp-scope") };
-      expect(listSessions(agent, canonical, options).map((row) => row.id)).toEqual([ID(9)]);
-      expect(listSessions(agent, join(link, "project"), options).map((row) => row.id)).toEqual([ID(9)]);
-    });
-  }
+  it.skipIf(!SYMLINKS || WINDOWS)("lists omp's session recorded under the canonical folder of a cwd reached through a link", () => {
+    const home = newHome();
+    // macOS's /var -> /private/var: the pane names the link, the agent records the folder it resolves to
+    const privateVar = join(root, `private-${homes}`, "var");
+    mkdirSync(join(privateVar, "project"), { recursive: true });
+    const link = join(root, `var-${homes}`);
+    symlinkSync(privateVar, link, "dir");
+    const canonical = join(privateVar, "project");
+    const folder = join(home, ".omp", "agent", "sessions", `--${canonical.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "linked.jsonl"), piHeader(ID(9), canonical) + piPrompt("linked prompt"));
+    const options = { home, env: {}, tmpdir: join(root, "no-temp-scope") };
+    expect(listSessions("omp", canonical, options).map((row) => row.id)).toEqual([ID(9)]);
+    expect(listSessions("omp", join(link, "project"), options).map((row) => row.id)).toEqual([ID(9)]);
+  });
 
   it("lists a pi session only in a layout version pi documents", async () => {
     const home = newHome();

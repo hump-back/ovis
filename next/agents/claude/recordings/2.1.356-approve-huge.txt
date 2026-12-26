@@ -1,0 +1,40 @@
+ │   touch part-40 && \
+ │   touch part-41 && \
+ │   touch part-42 && \
+ │   touch part-43 && \
+ │   touch part-44 && \
+ │   touch part-45 && \
+ │   touch part-46 && \
+ │   touch part-47 && \
+ │   touch part-48 && \
+ │   touch part-49 && \
+ │   touch part-50 && \
+ │   touch part-51 && \
+ │   touch part-52 && \
+ │   touch part-53 && \
+ │   touch part-54 && \
+ │   touch part-55 && \
+ │   touch part-56 && \
+ │   touch part-57 && \
+ │   touch part-58 && \
+ │   touch part-59 && \
+ │   touch part-60 && \
+ │   touch part-61 && \
+ │   touch part-62 && \
+ │   touch part-63 && \
+ │   touch part-64 && \
+ │   touch part-65 && \
+ │   touch part-66 && \
+ │   touch part-67 && \
+ │   touch part-68 && \
+ │   touch part-69
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for touch part-0 *, touch part-1 *, touch part-2 *, touch part-3 *, and touch part-4 *
+      commands in /home/user/work/storefront
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+ ↑ 45 more lines
+ tab to amend · esc to cancel

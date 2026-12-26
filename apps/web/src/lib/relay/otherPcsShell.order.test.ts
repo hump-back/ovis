@@ -10,8 +10,7 @@ import { RelayTransport } from "./transport.ts";
 import { displayFinding, keepFinding } from "./keptPcFacts.ts";
 import { pcRow } from "./pcRow.ts";
 import { pcSession } from "./pcSession.ts";
-import { bounded } from "../../../../host/relay/test-helpers.ts";
-import { MACHINE_ACTIONS_QUERY } from "../../../../../packages/protocol/machines.ts";
+import { within } from "../../../../../packages/mux/relay-carrier.test-helpers.ts";
 
 class FakeSocket extends EventTarget implements WebSocketLike {
   readonly CONNECTING = 0;
@@ -53,7 +52,7 @@ async function withTree(run: (tree: { socket: FakeSocket; pcs: ReturnType<typeof
   class Transport extends RelayTransport {
     override get route() { return route; }
     override fetch(input: RequestInfo | URL) {
-      if (String(input) === `/api/machines?${MACHINE_ACTIONS_QUERY}`) { requested.resolve(); return full.promise; }
+      if (String(input) === "/api/machines") { requested.resolve(); return full.promise; }
       return Promise.resolve(Response.json({}));
     }
   }
@@ -66,7 +65,7 @@ async function withTree(run: (tree: { socket: FakeSocket; pcs: ReturnType<typeof
     }));
     pcs.setCandidates([{ ...offer, name: "Desk" }]);
     pcs.setInUse(otherPcId(serverId));
-    await bounded(socketOpened.promise);
+    await within(socketOpened.promise, "the socket to open");
     socket.tell({ type: "features", features: ["machine-events"] });
     socket.tell({ type: "machine-event", event: { type: "machines", machines: [desk] } });
     await run({ socket, pcs, requested: requested.promise, full, assigned: online => assigned?.(online) });
@@ -82,7 +81,7 @@ it("does not roll back pane status when a sidebar row's full recovery answers af
   const status = () => pcs.rows()[0]?.snapshot?.panes[0]?.agent_status;
   const { agents: _agents, ...compact } = snapshot;
   socket.tell({ type: "machine-event", event: { type: "machines", machines: [{ ...desk, snapshot: { ...compact, agent_refs: [{ pane_id: "missing" }] } }] } });
-  await bounded(requested);
+  await within(requested, "the roster request");
   socket.tell({ type: "machine-event", event: { type: "machine-message", machine_id: "local",
     message: { type: "pane-status", pane_id: "p1", agent_status: "done" } } });
   expect(status()).toBe("done");

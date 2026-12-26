@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { join } from "node:path";
-import { POSIX_REGISTRATIONS } from "./remote-host.ts";
+import { POSIX_REGISTRATIONS } from "./registry-checks.ts";
 
 const mobile = join(import.meta.dir, "../../../mobile");
 
@@ -10,7 +10,7 @@ async function literal(file: string, declaration: string): Promise<string | unde
   return line?.trimStart().slice(declaration.length).replace(/;$/, "");
 }
 
-describe("the phone apps read a PC's bridge registry with the script Ovis on a PC reads it with", () => {
+describe("the phone apps read a PC's bridge registry with the server's script", () => {
   // a JSON string literal is a Java and a Swift literal of the same text while the text is printable ASCII and newlines
   const expected = JSON.stringify(POSIX_REGISTRATIONS);
 

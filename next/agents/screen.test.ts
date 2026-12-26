@@ -1,0 +1,37 @@
+import { expect, it } from "bun:test";
+import { sameQuestion } from "./index.ts";
+import { asProse, paragraphs } from "./screen.ts";
+
+/** As a terminal shows `text` at `columns`, with the room its program leaves at the left. */
+const drawn = (text: string, columns: number): string[] => text.split("\n").flatMap((line) => {
+  const rows = [""];
+  for (const word of line.split(" ")) if (rows.at(-1) && rows.at(-1)!.length + 1 + word.length > columns) rows.push(word); else rows.push([rows.pop(), word].filter(Boolean).join(" "));
+  return rows.map((row) => row && `  ${row}`);
+});
+
+it("reads what an agent asks alike at every width of its pane", () => {
+  const text = "The shop runs on one small machine - it has little room - and nobody looks after it.\n\n- Where should it keep what is sold, a file or a server that the team has?\n- Who may read it?\n\n1. Say so - in a word\n2. Then I begin";
+  // a point behind a line that fills its row to the end can be the rest of that
+  const flat = (words: string): string => words.replace(/\s+/g, " ");
+  for (let columns = 30; columns <= 130; columns++) {
+    const read = asProse(paragraphs(drawn(text, columns)), columns);
+    expect(flat(read)).toBe(flat(text));
+    expect(read.split("\n\n")[0]).not.toContain("\n");
+  }
+  expect(asProse(paragraphs(drawn(text, 60)), 60)).toBe(text);
+});
+
+it("leaves the lines of code and what stands under a point of a list where they are", () => {
+  const text = "Which one?\n\n```sql\ndelete from carts;\n\nselect 1;\n```\nIt goes at once.\n\n- one\n  - under it";
+  expect(asProse(paragraphs(text.split("\n")), 60)).toBe(text);
+});
+
+it("keeps a heading, the rows of a table and the points of a list apart, also behind a line that fills its row", () => {
+  const text = "## Choose\nWhich one?\n| Name | Rows |\n| --- | --- |\n| carts | 12 |\n\n- the carts and all that is in them\n- the bills";
+  for (const columns of [36, 37, 60]) expect(asProse(paragraphs(drawn(text, columns)), columns)).toBe(text);
+});
+
+it("takes two that read the same for two where another part of the words is the command", () => {
+  const asks = (command: string) => ({ text: "Do you want to proceed?", about: "Bash command\nEmpty it\n\nls dist\n\nrm -rf dist", command, many: false, write: false, options: [{ id: "1", label: "Yes", detail: null }] });
+  expect([sameQuestion(asks("ls dist"), asks("ls dist")), sameQuestion(asks("ls dist"), asks("ls dist\n\nrm -rf dist"))]).toEqual([true, false]);
+});

@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import * as fs from "node:fs";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Socket } from "bun";
-import { bridgeRegistry, descriptorLive, ensureBridgeRegistry, legacyRegistry, loopbackRelay, registerBridge, RELAY_CLIENT_AHEAD_BYTES, relayTarget, stillChecked, type BridgeDescriptor } from "./bridge.ts";
-import { homeUnsafe, registryUnsafe } from "./machine-setup.ts";
+import { bridgeRegistry, descriptorLive, ensureBridgeRegistry, legacyRegistry, loopbackRelay, registerBridge, RELAY_CLIENT_AHEAD_BYTES, relayTarget, stillChecked, systemTools, type BridgeDescriptor } from "./bridge.ts";
+import { shellQuote } from "../access/machine-security.ts";
+import { homeUnsafe, registryUnsafe, toolMissing } from "./registry-checks.ts";
 import { guardLibrary, guardPath, OwnerGuardReleaseFailed } from "../../platform/owner-guard.ts";
 import { readProcessBirth } from "../../platform/process-owner.ts";
 import { claimStateFolder } from "../../platform/state-folder.ts";
@@ -43,10 +45,10 @@ const read = () => JSON.parse(readFileSync(path, "utf8")) as BridgeDescriptor;
 
 describe("bridge registration", () => {
   it("registers its PID with a birth and a generation", () => {
-    const registration = registerBridge(4242, "new-token", { path });
+    const registration = registerBridge(4242, { path });
     expect(registration.registered).toBe(true);
     const registered = read();
-    expect(registered).toMatchObject({ port: 4242, token: "new-token", pid: process.pid, birth: { platform: process.platform } });
+    expect(registered).toMatchObject({ port: 4242, pid: process.pid, birth: { platform: process.platform } });
     expect(registered.generation).toBeString();
     expect(descriptorLive(registered)).toBe(true);
     registration.close();
@@ -57,7 +59,7 @@ describe("bridge registration", () => {
   it("replaces a descriptor whose PID another process now holds", () => {
     const reused = other();
     writeFileSync(path, descriptor({ pid: reused.pid, generation: "crashed", birth: earlierBirth }));
-    registerBridge(4242, "new-token", { path });
+    registerBridge(4242, { path });
     expect(read()).toMatchObject({ port: 4242, pid: process.pid });
     expect(alive(reused.pid)).toBe(true);
   });
@@ -69,7 +71,7 @@ describe("bridge registration", () => {
     const refused = refusing(reused.pid);
     try {
       writeFileSync(path, descriptor({ pid: reused.pid, generation: "crashed", birth: earlierBirth }));
-      expect(registerBridge(4242, "new-token", { path }).registered).toBe(true);
+      expect(registerBridge(4242, { path }).registered).toBe(true);
       expect(read()).toMatchObject({ port: 4242, pid: process.pid });
       // a bridge runs as this user, which may always signal it: outside Windows, a refused probe
       // names someone else's process even under its recorded birth or an older version's PID-only
@@ -78,7 +80,7 @@ describe("bridge registration", () => {
       for (const fields of [{ birth: reading.birth }, {}]) {
         writeFileSync(path, descriptor({ pid: reused.pid, generation: "refused", ...fields }));
         expect(descriptorLive(read())).toBe(windows);
-        expect(registerBridge(4243, "next-token", { path }).registered).toBe(!windows);
+        expect(registerBridge(4243, { path }).registered).toBe(!windows);
         expect(read().pid).toBe(windows ? reused.pid : process.pid);
       }
     } finally { refused.mockRestore(); }
@@ -91,7 +93,7 @@ describe("bridge registration", () => {
     if (reading.state !== "identified") throw new Error(`no birth for ${bridge.pid}`);
     for (const text of [descriptor({ pid: bridge.pid, generation: "live", birth: reading.birth }), descriptor({ pid: bridge.pid })]) {
       writeFileSync(path, text);
-      const registration = registerBridge(4242, "new-token", { path });
+      const registration = registerBridge(4242, { path });
       expect(registration.registered).toBe(false);
       expect(readFileSync(path, "utf8")).toBe(text);
       registration.close();
@@ -101,12 +103,12 @@ describe("bridge registration", () => {
 
   it("keeps a live bridge's descriptor whose recorded birth is malformed", () => {
     // regression: a missing, numeric or empty birth once read as another process's, and the live
-    // bridge's descriptor and credential were overwritten
+    // bridge's descriptor was overwritten
     const bridge = other();
     for (const birth of [{ platform: process.platform }, { platform: process.platform, value: 7 }, { platform: process.platform, value: "" }, { platform: process.platform, value: "an earlier process" }, null]) {
       const text = descriptor({ pid: bridge.pid, generation: "live", birth: birth as never });
       writeFileSync(path, text);
-      const registration = registerBridge(4242, "new-token", { path });
+      const registration = registerBridge(4242, { path });
       expect(readFileSync(path, "utf8")).toBe(text);
       expect(descriptorLive(JSON.parse(text))).toBe(true);
       registration.close();
@@ -121,7 +123,7 @@ describe("bridge registration", () => {
     if (reading.state !== "identified") throw new Error(`no birth for ${bridge.pid}`);
     for (const replacement of [descriptor({ pid: bridge.pid, generation: "won", birth: reading.birth }), descriptor({ pid: reused.pid, generation: "other", birth: earlierBirth })]) {
       writeFileSync(path, descriptor({ pid: reused.pid, generation: "crashed", birth: earlierBirth }));
-      const registration = registerBridge(4242, "new-token", { path, sampled() { writeFileSync(path, replacement); } });
+      const registration = registerBridge(4242, { path, sampled() { writeFileSync(path, replacement); } });
       expect(registration.registered).toBe(false);
       expect(readFileSync(path, "utf8")).toBe(replacement);
       registration.close();
@@ -131,7 +133,7 @@ describe("bridge registration", () => {
   });
 
   it("does not remove another generation's descriptor on close", () => {
-    const registration = registerBridge(4242, "new-token", { path });
+    const registration = registerBridge(4242, { path });
     const later = JSON.stringify({ ...read(), generation: "a later registration" });
     writeFileSync(path, later);
     registration.close();
@@ -148,19 +150,18 @@ describe("bridge registration", () => {
     const logged = spyOn(console, "error").mockImplementation(() => {});
     try {
       fail();
-      expect(() => registerBridge(4242, "new-token", { path })).toThrow(OwnerGuardReleaseFailed);
+      expect(() => registerBridge(4242, { path })).toThrow(OwnerGuardReleaseFailed);
       restore();
       rmSync(path);
-      const registration = registerBridge(4242, "new-token", { path });
+      const registration = registerBridge(4242, { path });
       fail();
       registration.close();
       expect(String(logged.mock.calls[0]?.[0])).toStartWith(`The bridge descriptor ${path} may have been left in place: ${guardPath(path)} was not released cleanly: unlocking failed`);
-      expect(String(logged.mock.calls[0]?.[0])).not.toContain("new-token");
     } finally {
       restore();
       logged.mockRestore();
     }
-    registerBridge(4243, "next-token", { path }).close();
+    registerBridge(4243, { path }).close();
   });
 
   it("fails closed when the guard is unavailable", () => {
@@ -172,7 +173,7 @@ describe("bridge registration", () => {
     guardLibrary.path = join(root, "missing-libc.so.6");
     let message = "";
     try {
-      const registration = registerBridge(4242, "new-token", { path });
+      const registration = registerBridge(4242, { path });
       expect(registration.registered).toBe(false);
       registration.close();
       message = String(logged.mock.calls[0]?.[0]);
@@ -183,7 +184,6 @@ describe("bridge registration", () => {
     expect(readFileSync(path, "utf8")).toBe(stale);
     expect(message).toStartWith(`This bridge was not registered (descriptor ${path}): the file lock could not be loaded`);
     expect(message).not.toContain("old-bridge-secret");
-    expect(message).not.toContain("new-token");
   });
 });
 
@@ -209,11 +209,11 @@ describe("the bridges' folders", () => {
   it("registers where this app reads it and in full where older apps read it (0600 each), and removes both on close", () => {
     const { path: strict, legacyPath } = paths();
     mkdirSync(dirname(strict), { recursive: true });
-    const registration = registerBridge(4242, "new-token", { path: strict, legacyPath });
+    const registration = registerBridge(4242, { path: strict, legacyPath });
     expect(registration.registered).toBe(true);
     if (process.platform !== "win32") expect([mode(strict), mode(legacyPath)]).toEqual([0o600, 0o600]);
     expect(readFileSync(legacyPath, "utf8")).toBe(readFileSync(strict, "utf8"));
-    expect(JSON.parse(readFileSync(strict, "utf8"))).toMatchObject({ port: 4242, token: "new-token", pid: process.pid });
+    expect(JSON.parse(readFileSync(strict, "utf8"))).toMatchObject({ port: 4242, pid: process.pid });
     registration.close();
     expect([existsSync(strict), existsSync(legacyPath)]).toEqual([false, false]);
   });
@@ -245,6 +245,142 @@ describe("the bridges' folders", () => {
     expect(existsSync(join(home, ".ovis", "bridges"))).toBe(false);
   });
 
+  it.skipIf(process.platform !== "linux")("registers in a home folder on an NFSv4 mount held by its owner and mode (#7569)", () => {
+    const home = join(root, "home"), tools = join(root, "tools");
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    chmodSync(home, 0o755);
+    mkdirSync(tools);
+    writeFileSync(join(tools, "awk"), "#!/bin/sh\necho nfs4\n", { mode: 0o755 });
+    const path = `${tools}:/usr/bin:/bin`;
+    expect(ensureBridgeRegistry(join(home, ".ovis", "bridges"), path).folders).toHaveLength(3);
+    chmodSync(home, 0o775);
+    expect(() => ensureBridgeRegistry(join(home, ".ovis", "bridges"), path)).toThrow(homeUnsafe(realpathSync(home)));
+  });
+
+  // an NFS server may number files past 2^63: stat(1) prints that number unsigned, a bigint stat gives it as negative (#4089)
+  it.skipIf(process.platform !== "linux")("takes a folder whose inode is past 2^63 for the one it checked", () => {
+    const home = realpathSync(root), bridges = join(home, ".ovis", "bridges"), tools = join(root, "tools");
+    mkdirSync(bridges, { recursive: true, mode: 0o700 });
+    mkdirSync(tools);
+    const folders = [home, join(home, ".ovis"), bridges], high = 1n << 63n;
+    for (const folder of folders) chmodSync(folder, 0o700);
+    const answers = folders.map((folder) => { const at = fs.lstatSync(folder, { bigint: true }); return `${shellQuote(folder)}) echo "${at.dev}:${at.ino + high} 700 ${at.uid}";;`; });
+    writeFileSync(join(tools, "stat"), `#!/bin/sh\nfor last in "$@"; do :; done\ncase "$last" in ${answers.join(" ")} *) exec /usr/bin/stat "$@";; esac\n`, { mode: 0o755 });
+    const signed = (stats: unknown) => { const seen = stats as { ino: bigint }; if (typeof seen.ino === "bigint") seen.ino = BigInt.asIntN(64, seen.ino + high); return stats; };
+    const lstat = fs.lstatSync, fstat = fs.fstatSync;
+    const spies = [
+      spyOn(fs, "lstatSync").mockImplementation(((path: fs.PathLike, options?: fs.StatSyncOptions) => signed(lstat(path, options))) as typeof fs.lstatSync),
+      spyOn(fs, "fstatSync").mockImplementation(((fd: number, options?: fs.StatSyncOptions) => signed(fstat(fd, options))) as typeof fs.fstatSync),
+    ];
+    try { expect(ensureBridgeRegistry(bridges, `${tools}:/usr/bin:/bin`).folders.map(({ path }) => path)).toEqual(folders); }
+    finally { for (const spy of spies) spy.mockRestore(); }
+  });
+
+  /**
+   * A fake root laid out as NixOS lays out its commands (#7044): /bin holds only sh and /usr/bin only env, and `commands`,
+   * each a link to this PC's own, are in /run/current-system/sw/bin, reached as there: /run/current-system links to the
+   * system in /nix/store (root:nixbld 1775), whose sw links to the folder holding bin. Absolute links where `absolute`, as
+   * NixOS makes them, which only the check's own walk follows inside this root; relative ones otherwise, which a shell
+   * handed /run/current-system/sw/bin follows inside it too. NixOS itself is not run.
+   */
+  function nixos(commands: readonly string[], absolute = false) {
+    const fake = join(root, absolute ? "nixos-absolute" : "nixos"), store = join(fake, "nix", "store");
+    const system = join(store, "a-nixos-system"), bin = join(store, "b-system-path", "bin");
+    const dirs = [join(fake, "run"), join(fake, "usr", "bin"), join(fake, "bin"), system, bin];
+    for (const dir of dirs) mkdirSync(dir, { recursive: true });
+    // as root makes them, whatever this test's umask
+    for (const dir of [fake, join(fake, "usr"), join(fake, "nix"), dirname(bin), ...dirs]) chmodSync(dir, 0o755);
+    chmodSync(store, 0o1775);
+    symlinkSync(absolute ? "/nix/store/a-nixos-system" : "../nix/store/a-nixos-system", join(fake, "run", "current-system"));
+    symlinkSync(absolute ? "/nix/store/b-system-path" : "../b-system-path", join(system, "sw"));
+    symlinkSync("/bin/sh", join(fake, "bin", "sh"));
+    symlinkSync(Bun.which("env")!, join(fake, "usr", "bin", "env"));
+    for (const command of commands) symlinkSync(Bun.which(command)!, join(bin, command));
+    return { fake, system, bin };
+  }
+  /** that PC's lstat: every step this test made root's, but `foreign`, another account's */
+  const asRoot = (foreign?: string) => (path: string) => {
+    const { uid, mode } = lstatSync(path);
+    return { uid: path === foreign ? 4242 : uid === process.getuid!() ? 0 : uid, mode };
+  };
+  /** Bun.spawnSync as on that PC: each folder a PATH names looked up in `fake`, but a folder of this test's own (under `root`) */
+  function spawnOn(fake: string) {
+    const spawn = Bun.spawnSync.bind(Bun);
+    return spyOn(Bun, "spawnSync").mockImplementation(((command: string[], options: { env: Record<string, string> }) =>
+      spawn(command, { ...options, env: { ...options.env, PATH: options.env["PATH"]!.split(":").map((dir) => dir.startsWith(root) ? dir : join(fake, dir)).join(":") } })) as unknown as typeof Bun.spawnSync);
+  }
+  /** the check's PATH once NixOS's folder holds */
+  const linked = "/usr/bin:/bin:/run/current-system/sw/bin";
+  /** every command the check runs, as it names them when none can be found */
+  const everyCommand = process.platform === "darwin" ? "id, stat, awk, ls, mkdir" : "id, stat, mkdir";
+
+  it.skipIf(process.platform === "win32")("finds the system's own commands where NixOS keeps them, through links only root may change", () => {
+    const home = join(root, "home"), bridges = join(home, ".ovis", "bridges");
+    mkdirSync(home, { mode: 0o700 });
+    const { fake } = nixos(["id", "stat", "awk", "ls", "mkdir"]);
+    // named by its link path; NixOS's absolute links followed from that PC's own root
+    expect([systemTools(fake, asRoot()), systemTools(nixos([], true).fake, asRoot())]).toEqual([linked, linked]);
+    const spawned = spawnOn(fake);
+    try { ensureBridgeRegistry(bridges, linked); } finally { spawned.mockRestore(); }
+    expect([mode(join(home, ".ovis")), mode(bridges)]).toEqual([0o700, 0o700]);
+  });
+
+  it.skipIf(process.platform === "win32")("leaves out NixOS's folder when another account could change a step to it, and names the commands it then cannot find", () => {
+    const home = join(root, "home"), bridges = join(home, ".ovis", "bridges");
+    mkdirSync(home, { mode: 0o700 });
+    const { fake, system, bin } = nixos(["id", "stat", "awk", "ls", "mkdir"]);
+    const spawned = spawnOn(fake);
+    const leftOut = (lstat: ReturnType<typeof asRoot>) => {
+      const tools = systemTools(fake, lstat);
+      expect(tools).toBe("/usr/bin:/bin");
+      expect(() => ensureBridgeRegistry(bridges, tools)).toThrow(toolMissing(everyCommand));
+    };
+    try {
+      // a step others may write; one its group may; the folder itself group-writable, even sticky as /nix/store is
+      for (const [step, wider] of [[join(fake, "run"), 0o757], [system, 0o775], [bin, 0o1775]] as const) {
+        chmodSync(step, wider);
+        leftOut(asRoot());
+        chmodSync(step, 0o755);
+      }
+      // a link on the way, or the folder, another account's
+      for (const foreign of [join(fake, "run", "current-system"), join(system, "sw"), bin]) leftOut(asRoot(foreign));
+    } finally { spawned.mockRestore(); }
+    expect(systemTools(fake, asRoot())).toBe(linked);
+  });
+
+  it.skipIf(process.platform === "win32")("says which command it cannot find, never taking one from this server's PATH, and runs unregistered", () => {
+    const home = join(root, "home"), bridges = join(home, ".ovis", "bridges"), own = join(root, "own-path");
+    mkdirSync(home, { mode: 0o700 });
+    mkdirSync(own);
+    symlinkSync(Bun.which("stat")!, join(own, "stat"));
+    const { fake } = nixos(["id", "awk", "ls", "mkdir"]);
+    const tools = systemTools(fake, asRoot());
+    let spawned = spawnOn(fake);
+    const said = spyOn(console, "error").mockImplementation(() => {});
+    const before = process.env["PATH"]!;
+    process.env["PATH"] = `${own}:${before}`;
+    try {
+      expect(() => ensureBridgeRegistry(bridges, tools)).toThrow(toolMissing("stat"));
+      expect(existsSync(join(home, ".ovis"))).toBe(false);
+      // a server's own registration checks with the PATH systemTools picks on this PC, each folder of it looked up in a
+      // root that holds no command, so every command is missing whichever PATH that is
+      spawned.mockRestore();
+      spawned = spawnOn(join(root, "no-commands"));
+      expect(registerBridge(4242, { registry: bridges }).registered).toBe(false);
+      expect(said).toHaveBeenCalledWith(`This bridge was not registered: ${toolMissing(everyCommand)}`);
+    } finally { process.env["PATH"] = before; said.mockRestore(); spawned.mockRestore(); }
+  });
+
+  it.skipIf(process.platform === "win32")("tells a home folder others could change as that when only ls or mkdir is missing", () => {
+    const home = join(root, "home");
+    mkdirSync(home, { mode: 0o700 });
+    chmodSync(home, 0o775);
+    const { fake } = nixos(["id", "stat", "awk"]);
+    const spawned = spawnOn(fake);
+    try { expect(() => ensureBridgeRegistry(join(home, ".ovis", "bridges"), systemTools(fake, asRoot()))).toThrow(homeUnsafe(realpathSync(home))); }
+    finally { spawned.mockRestore(); }
+  });
+
   it.skipIf(process.platform === "win32")("writes nothing into a bridges folder swapped after its check, the registration's guard included", () => {
     const home = join(root, "home"), bridges = join(home, ".ovis", "bridges");
     mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -256,7 +392,7 @@ describe("the bridges' folders", () => {
     rmSync(bridges, { recursive: true });
     renameSync(`${bridges}-checked`, bridges);
     // the same swap between the check and the write, as registerBridge meets it
-    const registration = registerBridge(4242, "new-token", { registry: bridges, legacyPath: join(root, "old", "socket.json"), sampled: swap });
+    const registration = registerBridge(4242, { registry: bridges, legacyPath: join(root, "old", "socket.json"), sampled: swap });
     expect(registration.registered).toBe(false);
     expect([readdirSync(bridges), readdirSync(`${bridges}-checked`)]).toEqual([[], []]);
   });
@@ -270,10 +406,10 @@ describe("the bridges' folders", () => {
     // the temporary names an older writer used, each a link to another file
     symlinkSync(victim, `${strict}.${process.pid}.tmp`);
     symlinkSync(victim, `${legacyPath}.${process.pid}.tmp`);
-    const registration = registerBridge(4242, "new-token", { path: strict, legacyPath });
+    const registration = registerBridge(4242, { path: strict, legacyPath });
     expect(readFileSync(victim, "utf8")).toBe("untouched");
     expect([lstatSync(strict).isFile(), lstatSync(legacyPath).isFile()]).toEqual([true, true]);
-    expect(JSON.parse(readFileSync(strict, "utf8"))).toMatchObject({ token: "new-token" });
+    expect(JSON.parse(readFileSync(strict, "utf8"))).toMatchObject({ port: 4242 });
     registration.close();
   });
 
@@ -286,9 +422,9 @@ describe("the bridges' folders", () => {
     mkdirSync(dirname(legacyPath), { recursive: true });
     const entry = descriptor({ pid: older.pid, birth: reading.birth });
     writeFileSync(legacyPath, entry, { mode: 0o600 });
-    const registration = registerBridge(4242, "new-token", { path: strict, legacyPath });
+    const registration = registerBridge(4242, { path: strict, legacyPath });
     expect(registration.registered).toBe(true);
-    expect(JSON.parse(readFileSync(strict, "utf8"))).toMatchObject({ port: 4242, token: "new-token", pid: process.pid });
+    expect(JSON.parse(readFileSync(strict, "utf8"))).toMatchObject({ port: 4242, pid: process.pid });
     expect([readFileSync(legacyPath, "utf8"), alive(older.pid)]).toEqual([entry, true]);
     registration.close();
     expect(readFileSync(legacyPath, "utf8")).toBe(entry);
@@ -311,8 +447,8 @@ describe("the bridges' folders", () => {
     const entry = liveEntry();
     writeFileSync(victim, entry);
     symlinkSync(victim, legacyPath);
-    const registration = registerBridge(4242, "new-token", { path: strict, legacyPath });
-    expect([lstatSync(legacyPath).isFile(), JSON.parse(readFileSync(legacyPath, "utf8")).token, readFileSync(victim, "utf8")]).toEqual([true, "new-token", entry]);
+    const registration = registerBridge(4242, { path: strict, legacyPath });
+    expect([lstatSync(legacyPath).isFile(), JSON.parse(readFileSync(legacyPath, "utf8")).port, readFileSync(victim, "utf8")]).toEqual([true, 4242, entry]);
     registration.close();
     expect(existsSync(legacyPath)).toBe(false);
   });
@@ -323,8 +459,8 @@ describe("the bridges' folders", () => {
     mkdirSync(dirname(legacyPath), { recursive: true });
     // a live bridge's entry, padded past what is read of one
     writeFileSync(legacyPath, liveEntry() + " ".repeat(16 * 1024), { mode: 0o600 });
-    const registration = registerBridge(4242, "new-token", { path: strict, legacyPath });
-    expect(JSON.parse(readFileSync(legacyPath, "utf8")).token).toBe("new-token");
+    const registration = registerBridge(4242, { path: strict, legacyPath });
+    expect(JSON.parse(readFileSync(legacyPath, "utf8")).port).toBe(4242);
     registration.close();
   });
 
@@ -335,7 +471,7 @@ describe("the bridges' folders", () => {
     expect(Bun.spawnSync(["mkfifo", legacyPath]).exitCode).toBe(0);
     // a process of its own: a read that waits on the FIFO would hold this one
     const script = `const { registerBridge } = await import(${JSON.stringify(join(import.meta.dir, "bridge.ts"))});
-const r = registerBridge(4242, "new-token", { path: ${JSON.stringify(strict)}, legacyPath: ${JSON.stringify(legacyPath)} });
+const r = registerBridge(4242, { path: ${JSON.stringify(strict)}, legacyPath: ${JSON.stringify(legacyPath)} });
 console.log(JSON.stringify({ registered: r.registered }));
 r.close();
 process.exit(0);`;
@@ -363,7 +499,7 @@ process.exit(0);`;
       return operation === 8 && at === held ? -1 : calls.flock(fd, operation);
     } });
     try {
-      const registration = registerBridge(4242, "new-token", { path: strict, legacyPath });
+      const registration = registerBridge(4242, { path: strict, legacyPath });
       expect(registration.registered).toBe(true);
       expect(said.mock.calls.some((call) => String(call[0]).includes("was not let go of cleanly"))).toBe(true);
       registration.close();
@@ -386,7 +522,7 @@ process.exit(0);`;
     const moveLink = () => { rmSync(link); symlinkSync(elsewhere, link); };
     try {
       // the link moved to another folder after the hold was checked, before anything is written
-      const registration = registerBridge(4242, "new-token", { path: strict, legacyPath, stateHold, sampled: moveLink });
+      const registration = registerBridge(4242, { path: strict, legacyPath, stateHold, sampled: moveLink });
       expect(registration.registered).toBe(true);
       expect(readdirSync(join(elsewhere, "bridges"))).toEqual([]);
       // Linux writes through the folder held; elsewhere the entry is skipped, the folder being no longer the one held
@@ -401,8 +537,8 @@ process.exit(0);`;
     const { path: strict, legacyPath } = paths();
     mkdirSync(dirname(legacyPath), { recursive: true });
     writeFileSync(legacyPath, descriptor({ pid: other().pid, generation: "crashed", birth: earlierBirth }), { mode: 0o600 });
-    const registration = registerBridge(4242, "new-token", { path: strict, legacyPath });
-    expect(JSON.parse(readFileSync(legacyPath, "utf8"))).toMatchObject({ port: 4242, token: "new-token", pid: process.pid });
+    const registration = registerBridge(4242, { path: strict, legacyPath });
+    expect(JSON.parse(readFileSync(legacyPath, "utf8"))).toMatchObject({ port: 4242, pid: process.pid });
     registration.close();
   });
 });
@@ -429,7 +565,7 @@ describe("loopback relay", () => {
     stops.push(() => server.stop(true));
     const port = relayTo(server.port!);
     expect(port).not.toBe(server.port);
-    expect(await (await fetch(`http://127.0.0.1:${port}/api/bridge`, { headers: { authorization: "Bearer t" } })).text()).toBe("GET Bearer t");
+    expect(await (await fetch(`http://127.0.0.1:${port}/api/health`, { headers: { authorization: "Bearer t" } })).text()).toBe("GET Bearer t");
     expect((await (await fetch(`http://127.0.0.1:${port}/big`)).text()).length).toBe(big.length);
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
     const echoed = new Promise<string>((resolve, reject) => { ws.onmessage = (event) => resolve(String(event.data)); ws.onerror = () => reject(new Error("WebSocket failed")); });

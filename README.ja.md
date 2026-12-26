@@ -14,7 +14,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-666666?labelColor=333333" alt="MIT license"></a>
   <a href="https://github.com/ovis-sh/ovis/releases/latest"><img src="https://img.shields.io/github/v/release/ovis-sh/ovis?label=release&labelColor=333333&color=666666" alt="Latest release"></a>
   <a href="https://github.com/ovis-sh/ovis/stargazers"><img src="https://img.shields.io/github/stars/ovis-sh/ovis?labelColor=333333&color=666666&logo=github" alt="GitHub stars"></a>
-  <a href="https://github.com/herdrdev/herdr"><img src="https://img.shields.io/badge/herdr-0.9.0%2B-666666?labelColor=333333" alt="herdr 0.9.0+"></a>
+  <a href="https://github.com/herdrdev/herdr"><img src="https://img.shields.io/badge/herdr-0.9.3%2B-666666?labelColor=333333" alt="herdr 0.9.3+"></a>
 </p>
 
 <p align="center">
@@ -37,8 +37,6 @@ Ovis は、エージェントが作業しているコンピューター上で動
 
 ## インストール
 
-**デスクトップアプリ：** [Mac](https://ovis.sh/Ovis-mac-arm64.dmg)（[Intel](https://ovis.sh/Ovis-mac-x64.dmg)）· [Windows](https://ovis.sh/Ovis-win-x64.exe) · [Linux](https://ovis.sh/Ovis-linux-x64.deb)（[すべてのビルド](docs/guide.md#the-desktop-app)）。ほかに何も要りません。ターミナルは、このアプリが独自に起動したものだけが表示されます。herdr や Herdr アプリですでに使っているターミナルを見るには、デスクトップアプリではなく下のコマンドでインストールしてください。
-
 **ターミナルから、** 3 ステップで：
 
 1. **インストール：** Linux か macOS では `curl -fsSL https://ovis.sh/install.sh | sh`、Windows では PowerShell で `irm https://ovis.sh/install.ps1 | iex`。
@@ -51,11 +49,11 @@ Ovis は、エージェントが作業しているコンピューター上で動
 
 ## どこからでも自分の PC へ
 
-GitHub、Google、Apple のいずれかで Ovis アカウントにサインインすると（最初のサインインでアカウントができます）、アカウントに入っているコンピューターがほかのデバイスに表示されます。Mac・Windows・Linux のデスクトップアプリ、iPhone と Android のアプリ、そして [app.ovis.sh](https://app.ovis.sh) を開いた任意のブラウザです。アプリはコンピューターと同じ Wi-Fi や Tailscale にあれば直接つながり、そうでないときとブラウザではエンドツーエンドで暗号化された Ovis リレーを通ります。ネットワーク側の設定はいりません。[アカウントのしくみ →](docs/guide.md#through-an-account)
+GitHub、Google、Apple のいずれかで Ovis アカウントにサインインすると（最初のサインインでアカウントができます）、アカウントに入っているコンピューターがほかのデバイスに表示されます。iPhone と Android のアプリ、そして [app.ovis.sh](https://app.ovis.sh) を開いた任意のブラウザです。アプリはコンピューターと同じ Wi-Fi や Tailscale にあれば直接つながり、そうでないときとブラウザではエンドツーエンドで暗号化された Ovis リレーを通ります。ネットワーク側の設定はいりません。[アカウントのしくみ →](docs/guide.md#through-an-account)
 
 - **コンピューターを追加。** そのコンピューターで **設定 → PCとデバイス → 接続を追加 → Ovis リレー** を開き、サインインして **このPCをアカウントに追加** を選びます（リレーも一緒にオンになります）。
 - **スマートフォンやほかのデバイスを追加。** そのデバイスで同じアカウントにサインインし、コンピューターを開きます。承認は不要で、サインインがそのまま鍵になります。なくしたデバイスは **設定 → PCとデバイス → アカウント管理 → デバイス → 切断** で、すべてのコンピューターから外せます。
-- **アカウントなしで。** Tailscale、同じ Wi-Fi、SSH でも使えます。スマートフォンでは **PC を接続** の **Tailscale** または **SSH** タブ、デスクトップでは **接続を追加 → Tailscale** または **SSH** を選びます。Android アプリは SSH でコンピューターに直接つなぎ、そこに Ovis をインストールすることもできます。[リモート PC →](docs/remote-pcs.md)
+- **アカウントなしで。** Tailscale、同じ Wi-Fi、SSH でも使えます。スマートフォンでは **PC を接続** の **Tailscale** または **SSH** タブ、デスクトップでは **接続を追加 → アドレス** を選びます。Android アプリは SSH でコンピューターに直接つなぎ、そこに Ovis をインストールすることもできます。[リモート PC →](docs/guide.md#remote-pcs)
 
 ## 機能
 
@@ -64,8 +62,7 @@ GitHub、Google、Apple のいずれかで Ovis アカウントにサインイ�
 - **プッシュ通知。** アプリを閉じていても届きます。
 - **本物のターミナルをワンクリックで。** スマートフォンにはキーバー付き。
 - **どこからでも新しいエージェントを開始。** 選んだフォルダーで、デスクトップからでもスマートフォンからでも。
-- **すべてのワークスペースをひとつのリストに。** リレーや SSH でつないだ自分の別の PC も。
-- **好きなブラウザでリンクを開く。** デスクトップアプリでは、選んだブラウザでウェブリンクを開けます（**設定 → チャット → ファイル**）。
+- **すべてのワークスペースをひとつのリストに。** リレーやアドレスでつないだ自分の別の PC も。
 
 [すべての機能 →](docs/guide.md#features)
 
@@ -84,7 +81,7 @@ GitHub、Google、Apple のいずれかで Ovis アカウントにサインイ�
 
 ## ドキュメント
 
-- **[ユーザーガイド](docs/guide.md)：** [クイックスタート](docs/guide.md#quick-start) · [対応エージェント](docs/guide.md#supported-agents) · [スマートフォン](docs/guide.md#on-your-phone) · [リモート PC](docs/remote-pcs.md) · [ターミナル画面（`ovis tui`）](docs/tui.md) · [設定](docs/guide.md#configuration) · [よくある質問](docs/guide.md#faq)
+- **[ユーザーガイド](docs/guide.md)：** [クイックスタート](docs/guide.md#quick-start) · [対応エージェント](docs/guide.md#supported-agents) · [スマートフォン](docs/guide.md#on-your-phone) · [リモート PC](docs/guide.md#remote-pcs) · [設定](docs/guide.md#configuration) · [よくある質問](docs/guide.md#faq)
 - **[INSTALL.md](INSTALL.md)：** 1 行のインストールを手順を追って説明しています。
 - **[コーディングエージェントで PC をセットアップ](docs/agent-setup.md)：** 貼り付ける 1 文と、エージェントが Ovis をインストールして PC をアカウントに追加するときに従う[スキル](skills/ovis-setup/SKILL.md)。
 - **[Ovis ワークスペーススキル](skills/ovis-workspace/SKILL.md)：** Ovis のターミナル内のエージェントが `ovis sdk call` で自分のペインを見つけ、開いているものを一覧し、タブを開いてペインを分割します。あなたが開いたタブには触れません。
@@ -94,7 +91,7 @@ GitHub、Google、Apple のいずれかで Ovis アカウントにサインイ�
 
 ## コントリビュート
 
-セットアップとチェックの手順は [CONTRIBUTING.md](CONTRIBUTING.md) にあります。[開発ドキュメント](docs/development.md)、[DESIGN.md](DESIGN.md)、[SECURITY.md](SECURITY.md) も参照してください。コーディングエージェントは、インストールを手伝うときは [INSTALL.md](INSTALL.md) に、PC をセットアップしてアカウントに追加するときは [ovis-setup スキル](skills/ovis-setup/SKILL.md)に従います。
+セットアップとチェックの手順は [CONTRIBUTING.md](CONTRIBUTING.md) にあります。[開発ドキュメント](docs/development.md)、[SECURITY.md](SECURITY.md) も参照してください。コーディングエージェントは、インストールを手伝うときは [INSTALL.md](INSTALL.md) に、PC をセットアップしてアカウントに追加するときは [ovis-setup スキル](skills/ovis-setup/SKILL.md)に従います。
 
 ## 謝辞
 

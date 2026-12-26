@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tempFolders } from "../../../../packages/protocol/fs-test-helpers.ts";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { UsageLoginFollowed, UsageLoginPrompt } from "../../../../packages/protocol/usage-login.ts";
 import type { UsageReport } from "../../../../packages/protocol/protocol.ts";
@@ -13,16 +13,15 @@ import { UsageLoginService } from "./usage-login.ts";
 import { UsageService, USAGE_PROVIDERS } from "./usage.ts";
 import { FRESH_MS, type UsageContext, type UsageProvider } from "./usage-read.ts";
 
-const roots: string[] = [];
+const newDir = tempFolders("ovis-account-list-");
 const servers: ReturnType<typeof createServer>[] = [];
 afterEach(async () => {
   for (const server of servers.splice(0)) await server.stop();
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  newDir.removeAll();
 });
 
 function fixture() {
-  const root = mkdtempSync(join(tmpdir(), "ovis-account-list-"));
-  roots.push(root);
+  const root = newDir();
   const bin = join(root, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "claude"), `#!${process.execPath}
@@ -204,8 +203,7 @@ it("sets a damaged removed-accounts list aside instead of failing the usage repo
 });
 
 it("tells what depends on the removed list of a removal written before its guard failed to let go (#3426)", async () => {
-  const state = mkdtempSync(join(tmpdir(), "ovis-account-list-"));
-  roots.push(state);
+  const state = newDir();
   let told = 0;
   const listed = { id: "claude", key: "claude:work", account: "work", plan: null, windows: [], problem: null, checked_at: null } as const;
   const list = new UsageAccountList(state, { report: async () => ({ server_time: "", providers: [listed] }) }, () => { told++; });
@@ -221,8 +219,7 @@ it("tells what depends on the removed list of a removal written before its guard
 });
 
 it("stops looking up a provider's sign-ins once its accounts are hidden in Settings or removed from Ovis", async () => {
-  const root = mkdtempSync(join(tmpdir(), "ovis-account-list-"));
-  roots.push(root);
+  const root = newDir();
   let now = 1_000;
   let searches = 0;
   const copilot: UsageProvider = {
@@ -257,8 +254,7 @@ it("stops looking up a provider's sign-ins once its accounts are hidden in Setti
 });
 
 it("reads usage after a Settings change only with Plan limits on, and only once an account is shown again", async () => {
-  const root = mkdtempSync(join(tmpdir(), "ovis-account-list-"));
-  roots.push(root);
+  const root = newDir();
   let now = 1_000;
   let searches = 0;
   let searched = Promise.withResolvers<void>();
@@ -301,8 +297,7 @@ it("reads usage after a Settings change only with Plan limits on, and only once 
 });
 
 it("keeps a legacy removed Grok slot key removed after upgrade and restores it cleanly", async () => {
-  const root = mkdtempSync(join(tmpdir(), "ovis-account-list-"));
-  roots.push(root);
+  const root = newDir();
   const stateDir = join(root, "state");
   mkdirSync(stateDir, { recursive: true });
   writeFileSync(join(stateDir, "usage-removed.json"), JSON.stringify({ accounts: ["grok:default"] }));
@@ -328,8 +323,7 @@ it("keeps a legacy removed Grok slot key removed after upgrade and restores it c
 });
 
 it("keeps a legacy removed workspace-only Codex key removed across sibling and future homes when restoring one home", async () => {
-  const root = mkdtempSync(join(tmpdir(), "ovis-account-list-"));
-  roots.push(root);
+  const root = newDir();
   const stateDir = join(root, "state");
   mkdirSync(stateDir, { recursive: true });
   writeFileSync(join(stateDir, "usage-removed.json"), JSON.stringify({ accounts: ["codex:ws-shared"] }));
@@ -385,9 +379,8 @@ it("keeps a legacy removed workspace-only Codex key removed across sibling and f
   expect(afterRemoveAgain.report.removed?.map((a) => a.key)).toEqual([placeA, placeB, placeC]);
 });
 
-it("marks peer eligibility unreliable across restarts and routine removals until the corrupt backup is cleared", async () => {
-  const root = mkdtempSync(join(tmpdir(), "ovis-account-list-"));
-  roots.push(root);
+it("marks the removed list unreliable across restarts and routine removals until the corrupt backup is cleared", async () => {
+  const root = newDir();
   const stateDir = join(root, "state");
   mkdirSync(stateDir, { recursive: true });
   writeFileSync(join(stateDir, "usage-removed.json"), "{not-json");
@@ -411,7 +404,7 @@ it("marks peer eligibility unreliable across restarts and routine removals until
   };
   const first = new UsageAccountList(stateDir, stub);
   const r1 = await first.reportWithStatus();
-  // Local recovery still lists the accounts, while peer sync eligibility stays unreliable
+  // Local recovery still lists the accounts, while the removed list stays unreliable
   expect(r1.report.providers.map((a) => a.key)).toEqual(["claude:acct-1", "claude:acct-2"]);
   expect(r1.removedReadable).toBe(false);
   expect(first.peerExcludedKeys()).toBeNull();
@@ -419,7 +412,6 @@ it("marks peer eligibility unreliable across restarts and routine removals until
   // Even after a server restart (fresh instance seeing missing usage-removed.json + .corrupt-* backup), stays unreliable
   const restarted = new UsageAccountList(stateDir, stub);
   expect((await restarted.reportWithStatus()).removedReadable).toBe(false);
-  expect(restarted.cachedReportWithStatus().removedReadable).toBe(false);
   expect(restarted.peerExcludedKeys()).toBeNull();
 
   // Removing an unrelated account writes a valid usage-removed.json, yet corruption protection MUST stay active
@@ -436,7 +428,7 @@ it("marks peer eligibility unreliable across restarts and routine removals until
   expect((await restartedAfterDelete.reportWithStatus()).removedReadable).toBe(false);
   expect(restartedAfterDelete.peerExcludedKeys()).toBeNull();
 
-  // Only explicitly clearing the quarantined .corrupt-* backup restores peer reliability
+  // Only explicitly clearing the quarantined .corrupt-* backup makes the list reliable again
   const backups = readdirSync(stateDir).filter((name) => name.startsWith("usage-removed.json.corrupt-"));
   expect(backups.length).toBeGreaterThan(0);
   for (const name of backups) rmSync(join(stateDir, name));

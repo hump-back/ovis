@@ -1,12 +1,11 @@
 import { describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer as listen, type AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { assetsRoot, COMPILED, ENTRIES, entryCommand, ROOT, serverRoot, threadEntry, type EntryName } from "./entries.ts";
 import { launcherAction } from "../herdr-host/windows-herdr-start.ts";
 import { withTempDir } from "../../../packages/protocol/fs-test-helpers.ts";
+import { quietPort } from "../../../scripts/quiet-port.ts";
 
 const root = join(import.meta.dir, "../../..");
 
@@ -40,56 +39,25 @@ describe("server entries", () => {
     expect((await main([])).code).toBe(2);
   });
 
-  it("prints the usage for -h or --help instead of running the entry, so serve exits without listening", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ovis-entry-help-"));
-    const probe = listen();
-    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
-    const port = (probe.address() as AddressInfo).port;
-    await new Promise<void>((resolve) => probe.close(() => resolve()));
+  it("prints the usage for -h or --help instead of running the entry, so serve exits without listening", () => withTempDir("ovis-entry-help-", async (dir) => {
+    const port = quietPort();
     // were the entry to run, it would serve this throwaway state and home, and reach no herdr
     const isolated = { HOST: "127.0.0.1", PORT: String(port), HOME: dir, USERPROFILE: dir, OVIS_STATE_DIR: dir, HERDR_SOCKET: join(dir, "none.sock"), HERDR_SOCKET_PATH: join(dir, "none.sock") };
-    try {
-      for (const args of [["serve", "--help"], ["serve", "-h"], ["serve", "--desktop-owner-fd", "3", "--help"], ["machine", "--help"]]) {
-        const { code, stdout, stderr } = await main(args, isolated, 10_000);
-        expect([args, code]).toEqual([args, 0]);
-        expect(stdout).toContain("usage: ovis-server <");
-        expect(stdout + stderr).not.toContain("Ovis listening");
-      }
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  }, 60_000);
+    for (const args of [["serve", "--help"], ["serve", "-h"], ["machine", "--help"]]) {
+      const { code, stdout, stderr } = await main(args, isolated, 10_000);
+      expect([args, code]).toEqual([args, 0]);
+      expect(stdout).toContain("usage: ovis-server <");
+      expect(stdout + stderr).not.toContain("Ovis listening");
+    }
+  }), 60_000);
 
   it("leaves -h and --help to the entries that answer them with their own usage", async () => {
     for (const help of ["--help", "-h"]) {
-      const { code, stdout } = await main(["remote", help]);
+      const { code, stdout } = await main(["sdk", help]);
       expect([help, code]).toEqual([help, 0]);
-      expect(stdout).toContain("usage: ovis-server remote [--discover");
+      expect(stdout).toContain("Usage: ovis sdk <command> [arguments]");
     }
   });
-
-  it.skipIf(process.platform === "win32")("hands askpass a prompt of -h or --help as the prompt, not as a request for the usage", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ovis-askpass-help-"));
-    const prompts: string[] = [];
-    const responder = listen((socket) => {
-      let line = "";
-      socket.on("data", (chunk) => {
-        line += chunk;
-        if (!line.includes("\n")) return;
-        prompts.push(JSON.parse(line).prompt);
-        socket.end(JSON.stringify({ answer: "the answer" }) + "\n");
-      });
-    });
-    await new Promise<void>((resolve) => responder.listen(join(dir, "ask.sock"), resolve));
-    try {
-      for (const prompt of ["--help", "-h"]) {
-        const { code, stdout } = await main(["askpass", prompt], { HERDR_ASKPASS_SOCKET: join(dir, "ask.sock"), HERDR_ASKPASS_TOKEN: "t" }, 10_000);
-        expect([prompt, code, stdout]).toEqual([prompt, 0, "the answer\n"]);
-      }
-      expect(prompts).toEqual(["--help", "-h"]);
-    } finally {
-      await new Promise<void>((resolve) => responder.close(() => resolve()));
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }, 30_000);
 
   it("refuses an argument serve does not take, before it starts", async () => {
     await withTempDir("ovis-serve-argument-", async (dir) => {
@@ -122,15 +90,15 @@ describe("server entries", () => {
     const names = reached.map((file) => file.slice(root.length + 1));
     expect(names).toContain("apps/host/platform/entries.ts");
     expect(names.filter((file) => !/\.(ts|mjs|js)$/.test(file))).toEqual([]);
-    for (const entry of ["apps/host/index.ts", "apps/host/managed.ts", "apps/host/remote-entry.ts", "apps/cli/plugin.ts"]) expect(names).not.toContain(entry);
+    for (const entry of ["apps/host/index.ts", "apps/host/managed.ts", "apps/cli/plugin.ts"]) expect(names).not.toContain(entry);
   });
 
   it("starts each entry by its name in the compiled binary, never by a file", () => {
     for (const name of Object.keys(ENTRIES) as EntryName[]) expect(entryCommand(name, "/elsewhere", true)).toEqual([process.execPath, name]);
   });
 
-  it("serves every entry the installers, bundles and Windows task name", () => {
-    expect(Object.keys(ENTRIES).sort()).toEqual(["approval-hook", "askpass", "codex-shell", "codex-view", "core-free", "launch-plan", "machine", "managed", "plugin", "remote", "serve", "supervisor", "tui", "windows-launch"]);
+  it("serves every entry the installers and Windows task name", () => {
+    expect(Object.keys(ENTRIES).sort()).toEqual(["approval-hook", "codex-shell", "codex-view", "launch-plan", "machine", "managed", "plugin", "serve", "supervisor", "windows-launch"]);
   });
 
   it("roots the server in its checkout from source and in the binary's folder when compiled", () => {
@@ -158,29 +126,7 @@ describe("server entries", () => {
     expect(await child.exited).toBe(0);
   }));
 
-  it("hands an entry the arguments after its name, where it reads them from source", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ovis-entry-argv-"));
-    const socket = join(dir, "ask.sock");
-    const asked = Promise.withResolvers<string>();
-    const server = listen((connection) => {
-      let text = "";
-      connection.on("data", (chunk) => {
-        text += chunk;
-        if (!text.includes("\n")) return;
-        asked.resolve((JSON.parse(text) as { prompt: string }).prompt);
-        connection.end(JSON.stringify({ answer: "fixture answer" }) + "\n");
-      });
-    });
-    try {
-      await new Promise<void>((resolve) => server.listen(socket, resolve));
-      const { code, stdout } = await main(["askpass", "Password for fixture:"], { HERDR_ASKPASS_SOCKET: socket, HERDR_ASKPASS_TOKEN: "t" });
-      expect(await asked.promise).toBe("Password for fixture:");
-      expect(stdout).toBe("fixture answer\n");
-      expect(code).toBe(0);
-    } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }
-  });
-
-  it("runs the Windows desktop launcher file the scheduled task names", async () => withTempDir("ovis-windows-launch-", async (dir) => {
+  it("runs the Windows desktop launcher file the scheduled task names, its first argument", async () => withTempDir("ovis-windows-launch-", async (dir) => {
     writeFileSync(join(dir, "launch.json"), JSON.stringify({ said: "launched" }));
     writeFileSync(join(dir, "start.ts"), `import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

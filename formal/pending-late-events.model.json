@@ -1,0 +1,84 @@
+{
+  "target": "apps/host/panes/pending-input.ts",
+  "slow": true,
+  "mutants": [
+    {
+      "name": "a-late-event-counts-for-the-new-turn",
+      "before": "    this.toldNow(paneId);\n    this.statuses.set(paneId, status);\n    const gate",
+      "after": "    this.status(paneId, status);\n    const gate",
+      "breaks": "queueWaitsForTurnEvidence"
+    },
+    {
+      "name": "an-older-look-ends-the-wait",
+      "before": "    if (gate.looking) { gate[gate.looking.evidence ? \"wants\" : \"marks\"] = true; delete gate.looking; }\n",
+      "after": "",
+      "breaks": "queueWaitsForTurnEvidence"
+    },
+    {
+      "name": "a-look-of-an-earlier-enter-counts",
+      "before": "    if (!gate?.looking || gate.looking !== look) return;\n    const { evidence, told } = gate.looking;\n",
+      "after": "    if (!gate?.committed) return;\n    const evidence = !gate.sending, told = 0;\n",
+      "breaks": "queueWaitsForTurnEvidence"
+    },
+    {
+      "name": "a-rest-under-the-same-count-ends-the-wait",
+      "before": "const moved = mark !== null && gate.mark !== undefined && mark !== gate.mark;",
+      "after": "const moved = true;",
+      "breaks": "queueWaitsForTurnEvidence"
+    },
+    {
+      "name": "an-overtaken-look-is-not-taken-again",
+      "before": "    if (gate.looking) { gate[gate.looking.evidence ? \"wants\" : \"marks\"] = true; delete gate.looking; }\n",
+      "after": "    delete gate.looking;\n",
+      "breaks": "queueGoesOn"
+    },
+    {
+      "name": "a-turn-too-short-for-a-look-is-not-seen",
+      "before": "const moved = mark !== null && gate.mark !== undefined && mark !== gate.mark;",
+      "after": "const moved = false;",
+      "breaks": "queueGoesOn"
+    },
+    {
+      "name": "an-answer-from-before-the-enter-counts",
+      "before": "    if (!evidence) return;\n",
+      "after": "",
+      "breaks": "queueWaitsForTurnEvidence"
+    },
+    {
+      "name": "work-read-before-the-enter-is-the-mark",
+      "before": "(isAgentAtRest(status) || (gate.restart === \"interruption\" && mark !== null))",
+      "after": "(isAgentAtRest(status) || mark !== null)",
+      "breaks": "queueWaitsForTurnEvidence"
+    },
+    {
+      "name": "a-turn-told-over-before-the-enter-is-not-looked-for",
+      "before": "    if (gate.sawWorking && status !== \"working\") { gate.wants = true; gate.told = [{ status, at: this.now() }]; }\n",
+      "after": "",
+      "breaks": "queueGoesOn"
+    },
+    {
+      "name": "a-look-without-an-answer-is-thrown-away",
+      "before": "    const told = gate.told ?? [];\n    gate.byEvents = true;\n",
+      "after": "    const told = gate.told ?? [];\n    if (told.length >= 0) return;\n    gate.byEvents = true;\n",
+      "breaks": "queueGoesOn"
+    },
+    {
+      "name": "what-was-told-before-a-look-without-an-answer-is-lost",
+      "before": "    for (const { status, at } of told) if (!gate.completed) this.evidence(paneId, status, at);\n",
+      "after": "",
+      "breaks": "queueGoesOn"
+    },
+    {
+      "name": "a-rest-ovis-finds-behind-a-late-one-is-no-news",
+      "before": "    if (status === \"working\" && !gate.wants) this.statuses.set(paneId, status);\n",
+      "after": "",
+      "breaks": "queueGoesOn"
+    },
+    {
+      "name": "the-start-timeout-does-not-wait-for-a-look",
+      "before": "const looks = gate.wants || gate.looking ? LOOK_TIMEOUT_MS : 0;",
+      "after": "const looks = 0;",
+      "breaks": "nothingHeldForALook"
+    }
+  ]
+}

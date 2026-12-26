@@ -4,8 +4,7 @@
  * SHA-256, then `herdr-core` copied into ~/.local/bin, with `hc` linked beside it only when no `hc`
  * is there. No sudo, and nothing of herdr's TUI is touched.
  *
- * Unlike that installer, the version and its checksums are pinned here (the desktop app carries the
- * same hc: apps/desktop/scripts/runtimes.ts), so a click never runs whatever the release server
+ * Unlike that installer, the version and its checksums are pinned here, so a click never runs whatever the release server
  * hands out that day. Nothing already installed is replaced: a `herdr-core` in ~/.local/bin, even
  * one that does not answer, refuses the install. A failure leaves ~/.local/bin as it was.
  */
@@ -74,15 +73,10 @@ export async function installHc(options: InstallHcOptions): Promise<InstalledHc>
   const work = mkdtempSync(join(tmpdir(), "ovis-hc-"));
   let mark: string;
   try {
-    // unzipped here: GNU tar would need a gzip on the PATH
-    writeFileSync(join(work, "hc.tar"), Bun.gunzipSync(archive));
-    // the member named, nothing else: the archive's other files are its license and notices
-    // a service's PATH may be bare: tar is in /usr/bin on every Linux and macOS
-    const tarBin = Bun.which("tar", { PATH: env["PATH"] ?? "" }) ?? "/usr/bin/tar";
-    const tar = Bun.spawn([tarBin, "-xf", join(work, "hc.tar"), "-C", work, "herdr-core"], { stdin: "ignore", stdout: "ignore", stderr: "pipe", env });
-    const [code, stderr] = await Promise.all([tar.exited, new Response(tar.stderr).text()]);
-    if (code !== 0) throw new Error(`unpacking herdr-core failed: ${stderr.trim() || `tar exited ${code}`}`);
+    // Extract just the pinned executable. A service can have an empty PATH.
+    const count = await new Bun.Archive(archive).extract(work, { glob: "herdr-core" });
     const unpacked = join(work, "herdr-core");
+    if (count !== 1 || !lstatSync(unpacked).isFile()) throw new Error("unpacking herdr-core failed: expected one herdr-core file");
     chmodSync(unpacked, 0o755);
     // `--version` is the only hc command that never starts a core
     const answered = (version: string | null) => `it answered ${version === null ? "nothing" : `hc ${version}`}`;

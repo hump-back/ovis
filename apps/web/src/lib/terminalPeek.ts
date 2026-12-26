@@ -51,8 +51,7 @@ const NONE: ReadonlySet<string> = new Set();
  * The agents whose chat comes back by itself, from their screens, and after which commands: those
  * whose recording (2026-10-22, each at 119 or 120 and at 40 columns, opened, then closed with Escape
  * or `q`) hid the input row while open and drew it back empty when closed. An allow list, so a
- * command that prints and keeps the row (Codex /status, omp /plan, pi /hotkeys, gjc /hotkeys, Devin
- * /mcp…), one that hands off to $EDITOR (Hermes /prompt, agy /open), one whose close leaves text in
+ * command that prints and keeps the row (Codex /status, omp /plan, pi /hotkeys…), one that hands off to $EDITOR (Hermes /prompt, agy /open), one whose close leaves text in
  * the row (Hermes /palette, Grok /model, Codex /mention), Codex's /side and /btw (their side thread
  * draws a composer of its own) and every unrecorded command come back by hand.
  * - Codex 0.163.0: `/cd` with a folder it does not trust shows the trust screen; a trusted one only
@@ -61,8 +60,8 @@ const NONE: ReadonlySet<string> = new Set();
  *   screen opens: only a covered row (a picker over it, a confirmation in its place) arms it.
  * - agy's and Grok's panels and omp's /context at 119 columns leave the row drawn under the screen:
  *   a covered row arms these too.
- * - omp's bare /switch and gjc's bare /model were recorded too, but Chat answers them with its own
- *   model card (apps/host/skills): they never reach the terminal, so they are not listed.
+ * - omp's bare /switch was recorded too, but Chat answers it with its own
+ *   model card (apps/host/skills): it never reaches the terminal, so it is not listed.
  * OpenCode is not here: only its home screen was recorded, not the in-session layout its screens
  * open over.
  */
@@ -78,22 +77,12 @@ export const SCREEN_AUTO_RETURN: Readonly<Record<string, ScreenReturn>> = {
     arm: GONE_OR_COVERED,
   },
   pi: { bare: new Set(["settings", "tree", "resume", "scoped-models"]), withArguments: NONE, arm: GONE },
-  gjc: {
-    bare: new Set(["settings", "theme", "tree", "resume", "sessions", "transcript", "routing"]),
-    withArguments: NONE,
-    arm: GONE,
-  },
   omo: {
     bare: new Set(["settings", "tree", "thinking", "scoped-models", "favorite-models", "sessions", "resume", "rename", "share", "trust"]),
     withArguments: NONE,
     arm: GONE,
   },
   hermes: { bare: new Set(["model", "reload-mcp", "new", "reset", "clear"]), withArguments: NONE, arm: new Set(["covered"]) },
-  devin: {
-    bare: new Set(["model", "models", "config", "resume", "theme", "shortcuts", "mode", "btw"]),
-    withArguments: NONE,
-    arm: GONE,
-  },
   agy: {
     bare: new Set(["model", "resume", "config", "permissions", "mcp", "skills", "usage", "context", "help", "tasks", "rewind", "artifact",
       "codesearch", "diff", "changelog"]),

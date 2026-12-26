@@ -1,3 +1,9 @@
+/**
+ * Taps Gboard's on-screen keys over ADB and compares the bytes a herdr workspace of its own receives with what a plain
+ * textarea gets. The caller starts and stops the emulator: 1080x2400 at 420 dpi, Chrome's command line enabled, Gboard on
+ * Korean two-bulsik with its language model downloaded (a textarea that shows only single jamo is a setup failure).
+ * ANDROID_IME_SERIAL=emulator-5580 [ANDROID_ADB=<adb>] [UI_EVIDENCE_DIR=<folder>] bun scripts/android-ime-regression.ts
+ */
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

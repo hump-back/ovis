@@ -1,24 +1,20 @@
 /**
- * Byte ceilings for what another PC's bridge (or the bundle release) answers. A timeout bounds
+ * Byte ceilings for what another PC's server answers. A timeout bounds
  * how long an answer may take, not how much of it is held, so every buffered answer is read
  * through `readCapped`: its bytes are counted as they arrive and the stream is cancelled at the
  * first byte past the ceiling, before anything is decoded. These are the sizes this app supports
- * for each answer, not a guess at what a bridge will send.
+ * for each answer, not a guess at what a PC will send.
  */
 const KiB = 1024;
 const MiB = 1024 * KiB;
 export const REMOTE_LIMITS = {
-  bridgeIdentity: 64 * KiB,
   bridgeError: 8 * KiB,
   health: 64 * KiB,
   ownUpdates: 64 * KiB,
-  bundleManifest: MiB,
   sessionSnapshot: 64 * MiB,
   proxy: 64 * MiB,
   /** a watching device's pane/prompt, parsed here so its hidden fields can be removed */
   watchedPrompt: MiB,
-  /** another PC's GET /api/usage?local=1 answer for peer-PC usage synchronization */
-  usage: 256 * KiB,
 } as const;
 
 /** Fixed messages: neither carries the URL, the token or any of the answer. */

@@ -1,38 +1,18 @@
-import { afterEach, beforeEach, expect, it, mock, spyOn } from "bun:test";
+import { afterEach, beforeEach, expect, it, mock } from "bun:test";
 import { act } from "react";
-import { openPage, type Page } from "../lib/page.fixture.ts";
+import type { Page } from "../lib/page.fixture.ts";
+import { openComposerPage } from "./Composer.fixture.ts";
 import { Composer, type ComposerProps } from "./Composer.tsx";
-import * as settingsModule from "../lib/settings.ts";
-import { DEFAULT_SETTINGS } from "../lib/settings-model.ts";
-import * as commandsModule from "../lib/usePaneCommands.ts";
-import * as usageModule from "../lib/usage.ts";
-import * as voiceModule from "./VoiceInput.tsx";
-import * as facesModule from "../lib/fontFaces.ts";
+import { submitNote } from "../lib/compose.ts";
 import { composerDrafts } from "../lib/composerDraft.ts";
-import { paneLifetimes } from "../lib/paneLifetime.ts";
 
 const pane = "card-note-pane", draftKey = `ovis:composer-draft:${pane}`;
-const globals = ["requestAnimationFrame", "cancelAnimationFrame", "ResizeObserver"];
-const saved = new Map<string, PropertyDescriptor | undefined>();
 const CARD = "Type 1–2 to choose…";
 const REFUSAL = "Choose one of the options above: type 1–2.";
 let page: Page;
 
 beforeEach(() => {
-  page = openPage("https://ovis.test/");
-  for (const key of globals) saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-  Object.defineProperty(globalThis, "requestAnimationFrame", { configurable: true, value: () => 1 });
-  Object.defineProperty(globalThis, "cancelAnimationFrame", { configurable: true, value: () => {} });
-  Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: page.window.ResizeObserver });
-  const data = new Map<string, string>();
-  spyOn(paneLifetimes.paneStorage, "getItem").mockImplementation((key) => data.get(key) ?? null);
-  spyOn(paneLifetimes.paneStorage, "setItem").mockImplementation((key, value) => { data.set(key, value); });
-  spyOn(paneLifetimes.paneStorage, "removeItem").mockImplementation((key) => { data.delete(key); });
-  spyOn(settingsModule, "useSettings").mockImplementation(() => ({ settings: { ...DEFAULT_SETTINGS, showUsage: false }, resolvedLanguage: "en" }) as ReturnType<typeof settingsModule.useSettings>);
-  spyOn(commandsModule, "usePaneCommands").mockReturnValue([]);
-  spyOn(usageModule, "useUsage").mockReturnValue({ report: null } as ReturnType<typeof usageModule.useUsage>);
-  spyOn(facesModule, "useFacesArrived").mockReturnValue(0);
-  spyOn(voiceModule, "useDictation").mockReturnValue({ shown: false, voice: { state: "idle" }, forget() {} } as unknown as ReturnType<typeof voiceModule.useDictation>);
+  page = openComposerPage();
   composerDrafts.set(draftKey, "", "replace");
 });
 
@@ -40,11 +20,6 @@ afterEach(async () => {
   await page.close();
   composerDrafts.set(draftKey, "", "replace");
   mock.restore();
-  for (const [key, descriptor] of saved) {
-    if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-    else Reflect.deleteProperty(globalThis, key);
-  }
-  saved.clear();
 });
 
 const props = (card: string | null, result: ReturnType<ComposerProps["onSend"]>): ComposerProps =>
@@ -135,4 +110,87 @@ it("keeps a note that was there before the card opened when the card goes", asyn
   await page.render(<Composer {...props("card-1", "The agent is busy.")} />);
   await page.render(<Composer {...props(null, "The agent is busy.")} />);
   expect(shownNote()).toBe("The agent is busy.");
+});
+
+const BLOCKED = submitNote("agent_blocked", "");
+const status = (agentStatus: ComposerProps["agentStatus"], result: string = BLOCKED): ComposerProps => ({ ...props(null, result), agentStatus });
+
+it("drops the refusal of a message to a waiting agent once the agent is at rest, and keeps the message", async () => {
+  for (const after of ["done", "idle"] as const) {
+    await page.render(<Composer {...status("blocked")} />);
+    await send("also run the tests");
+    expect(shownNote()).toBe(BLOCKED);
+    // answered in the terminal, or on another device
+    await page.render(<Composer {...status("working")} />);
+    await page.render(<Composer {...status(after)} />);
+    expect(shownNote()).toBeNull();
+    expect(page.one<HTMLTextAreaElement>("textarea.composer-text").value).toBe("also run the tests");
+  }
+});
+
+// the PC reads a pane `working` under a question it can make no card of, and still refuses a message there
+it("keeps it while the pane reads working, which a question left to the terminal does too", async () => {
+  await page.render(<Composer {...status("blocked")} />);
+  await send("also run the tests");
+  await page.render(<Composer {...status("working")} />);
+  expect(shownNote()).toBe(BLOCKED);
+});
+
+it("keeps the refusal of an agent that reads at rest until it has worked, a lost status between aside", async () => {
+  await page.render(<Composer {...status("done")} />);
+  await send("also run the tests");
+  for (const still of ["idle", undefined, "unknown", "done"] as const) {
+    await page.render(<Composer {...status(still)} />);
+    expect(shownNote()).toBe(BLOCKED);
+  }
+  await page.render(<Composer {...status("working")} />);
+  await page.render(<Composer {...status("done")} />);
+  expect(shownNote()).toBeNull();
+});
+
+it("keeps it while the agent waits, and while the status is not known", async () => {
+  await page.render(<Composer {...status("blocked")} />);
+  await send("also run the tests");
+  await page.render(<Composer {...status(undefined)} />);
+  expect(shownNote()).toBe(BLOCKED);
+  await page.render(<Composer {...status("blocked")} />);
+  expect(shownNote()).toBe(BLOCKED);
+  await page.render(<Composer {...status("done")} />);
+  expect(shownNote()).toBeNull();
+});
+
+it("keeps it while the pane's status reads unknown, which says nothing about the prompt in the terminal", async () => {
+  await page.render(<Composer {...status("blocked")} />);
+  await send("also run the tests");
+  await page.render(<Composer {...status("unknown")} />);
+  expect(shownNote()).toBe(BLOCKED);
+  await page.render(<Composer {...status("blocked")} />);
+  expect(shownNote()).toBe(BLOCKED);
+  await page.render(<Composer {...status("unknown")} />);
+  await page.render(<Composer {...status("done")} />);
+  expect(shownNote()).toBeNull();
+});
+
+it("shows no refusal that comes back after the wait it is about ended, and shows the next send's", async () => {
+  let answer: (result: string) => void = () => {};
+  const later = new Promise<string>((done) => { answer = done; });
+  const at = (agentStatus: ComposerProps["agentStatus"], result: ReturnType<ComposerProps["onSend"]>): ComposerProps => ({ ...props(null, result), agentStatus });
+  await page.render(<Composer {...at("blocked", later)} />);
+  await send("also run the tests");
+  await page.render(<Composer {...at("working", later)} />);
+  await page.render(<Composer {...at("done", later)} />);
+  await act(async () => { answer(BLOCKED); await later; });
+  expect(shownNote()).toBeNull();
+  expect(page.one<HTMLTextAreaElement>("textarea.composer-text").value).toBe("also run the tests");
+  await page.render(<Composer {...at("done", BLOCKED)} />);
+  await send("also run the tests");
+  expect(shownNote()).toBe(BLOCKED);
+});
+
+it("keeps any other refusal when the agent waits no more", async () => {
+  const other = submitNote("submit_timeout", "");
+  await page.render(<Composer {...status("blocked", other)} />);
+  await send("also run the tests");
+  await page.render(<Composer {...status("done", other)} />);
+  expect(shownNote()).toBe(other);
 });

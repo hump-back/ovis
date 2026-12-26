@@ -1,0 +1,19 @@
+{
+ "question": {
+  "text": "Submit these answers?",
+  "sends": true,
+  "many": false,
+  "write": false,
+  "about": "Database: Postgres (Recommended)\nParts: (not answered)\nReview: (not answered)",
+  "options": [
+   {
+    "id": "1",
+    "label": "Submit",
+    "detail": null
+   }
+  ],
+  "back": "left"
+ },
+ "input": null,
+ "suggestion": null
+}

@@ -31,9 +31,6 @@
     "**/*test-helpers.ts",
     "**/*.fixture.ts",
     "package.json",
-    "desktop-command-listener.ts",
-    "desktop-process.ts",
-    "gjc-native.ts",
     "user-home.ts"
   ]
 }

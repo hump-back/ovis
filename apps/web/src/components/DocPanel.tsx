@@ -3,16 +3,21 @@
  * opened so far. PaneCanvas draws the panel's frame beside its pane and sizes it; the viewers are the app's own file
  * and diff viewers and its browser panel, drawn without a frame of their own.
  *
+ * A list (components/PanelListView.tsx) gives it what to show: what is pressed there joins the tabs. With no document
+ * open the list is all of the panel; over a document it hangs at the panel's right, under the document's own bar, and
+ * goes with the first thing pressed in it, with Escape and with a press anywhere else, so the document has the whole
+ * panel and the pane keeps its width.
+ *
  * A tab opened once stays mounted while another is in front, so coming back to it finds its place; one never in front
- * since the page loaded reads nothing. A tab that takes another file (the pane's next file reuses it) draws a viewer
- * of its own for that file: what the last one had read says nothing of this one. A file tab asks the PC about its file again when the window comes back or the
+ * since the page loaded reads nothing. A file tab asks the PC about its file again when the window comes back or the
  * PC reconnects, and reads it again only when the answer turned (a file gone, refused, or back): a file that merely
- * changed waits for Reload, so reading is not thrown back to the top.
+ * changed waits for Reload, so reading is not thrown back to the top. A file whose request was lost is asked about by
+ * itself until the PC answers.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { FileDiff, Globe, RotateCw, X } from "lucide-react";
+import { Ellipsis, FileDiff, Globe, X } from "lucide-react";
 
-import type { HerdrPane } from "../../../../packages/protocol/protocol.ts";
+import type { HerdrPane, RepoDiffFile } from "../../../../packages/protocol/protocol.ts";
 import { paneStorageId } from "../../../../packages/protocol/machines.ts";
 import { noteBlock, noteBlockWord } from "../lib/diffLineNotes.ts";
 import { docPanels, type DiffDocument, type DocPanel as Panel, type DocTab, type FileDocument, type WebDocument } from "../lib/docPanels.ts";
@@ -20,23 +25,30 @@ import { fileFailure } from "../lib/fileFailure.ts";
 import { fileLineTarget, pathParts } from "../lib/filePaths.ts";
 import { useT } from "../lib/i18n.ts";
 import { useMachineApi, useMachineId } from "../lib/machineContext.tsx";
-import { paneInput } from "../lib/paneCanvas.ts";
+import { focusPaneInput } from "../lib/paneCanvas.ts";
 import { usePaneObserving } from "../lib/paneObserving.ts";
-import type { RepoDiffTarget } from "../lib/repoDiff.ts";
+import { useChatReadOnly } from "../lib/chatReadOnly.ts";
+import { panelLists, type PanelList } from "../lib/panelLists.ts";
+import type { RepoComparison, RepoDiffTarget } from "../lib/repoDiff.ts";
 import { pageLabel, shownAddress } from "../lib/webPanel.ts";
 import { wheelSideways } from "../lib/wheelSideways.ts";
 import { BrowserPanelNotice } from "./BrowserPanelFacts.tsx";
 import { FileGlyph } from "./FileGlyph.tsx";
 import { LazySurface } from "./LazySurface.tsx";
 import { FileViewer, RepoDiffViewer } from "./lazyViewers.ts";
+import { PANEL_TOOL, PanelListView } from "./PanelListView.tsx";
 import { displayPaneTitle } from "./SidebarParts.tsx";
 import { cn } from "./ui/cn.ts";
+import { UiMenu, UiMenuContent, UiMenuItem, UiMenuTrigger } from "./ui/Menu.tsx";
 import { UiTabs, UiTabsList, UiTabsPanel, UiTabsTab } from "./ui/Tabs.tsx";
 import { WebPanelTabContext } from "./WebPanel.tsx";
 
 export interface DocPanelProps {
   pane: HerdrPane;
-  panel: Panel;
+  /** null while the panel holds a list and no document */
+  panel: Panel | null;
+  /** the list that stands open in the panel */
+  list?: PanelList | null;
   /** false while the pane's tab is kept behind another: its viewers keep their place and take no keys */
   shown: boolean;
   /** this browser drives the PC, so a text file can be edited (FileViewer `editable`) */
@@ -45,9 +57,16 @@ export interface DocPanelProps {
   watching: boolean;
   reachable: boolean;
   machineName: string;
-  /** a file asked for from inside the panel (a link in a document, a diff's Open file): it goes where Open files sends one opened from the pane */
-  onOpenFile: (path: string) => void;
-  /** a tab's file is no text after all (a picture, a PDF, a folder named like one): it is shown in a popup, where such files go */
+  /**
+   * a file asked for from inside the panel (its list, a link in a document, a diff's Open file): it goes where Open
+   * files sends one opened from the pane. `listed`: the PC listed it as a file, whatever its name says
+   */
+  onOpenFile: (path: string, listed?: boolean) => void;
+  /** a change pressed in the list of them: it goes where a file does */
+  onOpenDiff?: ((comparison: RepoComparison, file: RepoDiffFile) => void) | undefined;
+  /** Settings → GitHub → Show pull requests: the list has the branch's own */
+  pullRequests?: boolean;
+  /** a tab found a folder named like a file: it is shown in a popup, where folders go */
   onPopup: (path: string) => void;
   /**
    * What stands in a tab that shows a page of the pane's PC: the browser panel of the pane's tab
@@ -57,11 +76,6 @@ export interface DocPanelProps {
    */
   renderPage?: ((doc: WebDocument, close: () => void, inView: boolean) => ReactNode) | undefined;
 }
-
-const HEAD_BUTTON = "icon-button doc-panel-action flex-none w-[var(--pointer-target)] h-[var(--pointer-target)] rounded-sm text-inherit [&_svg]:w-[var(--icon-size-sm)] [&_svg]:h-[var(--icon-size-sm)] pointer-coarse:w-[var(--touch-target)] pointer-coarse:h-[var(--touch-target)]";
-
-/** Over the tab primitive's own look (ui/Tabs.tsx), which is a settings row's: a tab here is a name in the panel's title row. */
-const TAB_CLASS = "doc-panel-tab [&.doc-panel-tab]:flex [&.doc-panel-tab]:flex-auto [&.doc-panel-tab]:justify-start [&.doc-panel-tab]:gap-[var(--space-1)] [&.doc-panel-tab]:min-w-0 [&.doc-panel-tab]:h-full [&.doc-panel-tab]:px-[var(--space-1)] [&.doc-panel-tab]:rounded-sm [&.doc-panel-tab]:text-[length:inherit] [&.doc-panel-tab]:text-inherit [&.doc-panel-tab]:font-[var(--fw-regular)] [&.doc-panel-tab]:hover:bg-transparent [&.doc-panel-tab]:hover:text-inherit [&.doc-panel-tab]:aria-selected:bg-transparent [&.doc-panel-tab]:aria-selected:text-inherit [&.doc-panel-tab]:aria-selected:font-[var(--fw-selected)] [&.doc-panel-tab]:focus-visible:outline-offset-[var(--ring-inset-offset)]";
 
 const nameOf = ({ doc }: DocTab, machineId: string): string => {
   if (doc.kind === "web") return pageLabel(shownAddress(doc.url, machineId, window.location));
@@ -75,15 +89,21 @@ function PageTab({ reloads, children }: { reloads: number; children: ReactNode }
   return <WebPanelTabContext.Provider value={place}>{children}</WebPanelTabContext.Provider>;
 }
 
-interface FileTabProps { pane: HerdrPane; tab: DocTab; doc: FileDocument; shown: boolean; editable: boolean; reachable: boolean; revision: number; onReload: () => void; onClose: () => void; onOpenFile: (path: string) => void; onPopup: (path: string) => void }
+/** how long a file the PC could not be reached for waits for its next question, doubled each time */
+const LOST_ASK_MS = 2_000;
+const LOST_ASK_MAX_MS = 30_000;
 
-function FileTab({ pane, tab, doc, shown, editable, reachable, revision, onReload, onClose, onOpenFile, onPopup }: FileTabProps) {
+interface FileTabProps { pane: HerdrPane; tab: DocTab; doc: FileDocument; shown: boolean; editable: boolean; reachable: boolean; revision: number; onReload: () => void; onClose: () => void; onCloseAll: () => void; onOpenFile: (path: string) => void; onPopup: (path: string) => void }
+
+function FileTab({ pane, tab, doc, shown, editable, reachable, revision, onReload, onClose, onCloseAll, onOpenFile, onPopup }: FileTabProps) {
   const machineId = useMachineId();
   const { fetchFileInfo } = useMachineApi();
   // what the viewer last said of the file: "read", or why it could not read it; null while it is still opening
   const answer = useRef<string | null>(null);
   const reload = useRef(onReload);
   reload.current = onReload;
+  // the PC stays connected when one request is lost, so nothing else says that the file can be read again
+  const lost = useRef<{ asked: number; at: number; again: () => void }>({ asked: 0, at: 0, again: () => {} });
   const cut = useRef(false);
   if (!reachable) cut.current = true;
   const path = fileLineTarget(doc.path).path;
@@ -91,33 +111,49 @@ function FileTab({ pane, tab, doc, shown, editable, reachable, revision, onReloa
     if (!shown || !reachable) return;
     let live = true;
     let asking = false;
+    let timer: number | undefined;
+    const again = (): void => {
+      window.clearTimeout(timer);
+      if (answer.current !== "offline") return;
+      const loss = lost.current, now = Date.now();
+      // a loss long after the last one is another one
+      if (now - loss.at > 2 * LOST_ASK_MAX_MS) loss.asked = 0;
+      loss.at = now;
+      // Check again may have brought the file back meanwhile
+      timer = window.setTimeout(() => { if (answer.current === "offline") ask(); }, Math.min(LOST_ASK_MAX_MS, LOST_ASK_MS * 2 ** loss.asked++));
+    };
     const ask = (): void => {
       if (asking || document.visibilityState !== "visible") return;
       asking = true;
       void fetchFileInfo(path, pane.pane_id).then(() => "read", (reason: unknown) => fileFailure(reason)).then((next) => {
         asking = false;
         // nothing said yet: the viewer is still opening, and shows what it finds itself
-        if (!live || answer.current === null || next === answer.current) return;
+        if (!live || answer.current === null) return;
+        if (next === answer.current) return again();
         answer.current = next;
         reload.current();
       });
     };
+    lost.current.again = again;
     window.addEventListener("focus", ask);
     document.addEventListener("visibilitychange", ask);
     if (cut.current) {
       cut.current = false;
+      lost.current.asked = 0;
       ask();
-    }
+    } else again();
     return () => {
       live = false;
+      window.clearTimeout(timer);
+      lost.current.again = () => {};
       window.removeEventListener("focus", ask);
       document.removeEventListener("visibilitychange", ask);
     };
   }, [shown, reachable, fetchFileInfo, path, pane.pane_id]);
-  return <FileViewer pane path={doc.path} paneId={pane.pane_id} onClose={onClose} onOpen={onOpenFile} keyboardActive={shown} editable={editable} revision={revision}
+  return <FileViewer pane path={doc.path} paneId={pane.pane_id} onClose={onClose} onOpen={onOpenFile} keyboardActive={shown} editable={editable} revision={revision} onReload={onReload} onCloseAll={onCloseAll}
     onLocated={(found) => { answer.current = "read"; docPanels.located(machineId, pane, tab.id, found); }}
-    onFailure={(failure) => { answer.current = failure; }}
-    onKind={(kind) => { if (kind === "popup") { onClose(); onPopup(doc.path); } }} />;
+    onFailure={(failure) => { answer.current = failure; lost.current.again(); }}
+    onKind={(kind) => { if (kind === "folder") { onClose(); onPopup(doc.path); } }} />;
 }
 
 interface DiffTabProps { pane: HerdrPane; doc: DiffDocument; shown: boolean; watching: boolean; reachable: boolean; machineName: string; revision: number; onClose: () => void; onOpenFile: (path: string) => void }
@@ -126,6 +162,7 @@ function DiffTab({ pane, doc, shown, watching, reachable, machineName, revision,
   const t = useT();
   const machineId = useMachineId();
   const observing = usePaneObserving(paneStorageId(machineId, pane.pane_id));
+  const readOnly = useChatReadOnly(machineId, pane.pane_id, pane.agent ?? null, reachable);
   const { directory, scope, base, head, path, oldPath } = doc;
   const root = doc.comparison?.repository_root, headOid = doc.comparison?.head_oid, baseOid = doc.comparison?.base_oid, mergeBase = doc.comparison?.merge_base_oid;
   // by what the document says, not by the object: a record read again from storage (another window wrote one) is a
@@ -134,15 +171,37 @@ function DiffTab({ pane, doc, shown, watching, reachable, machineName, revision,
     machineId, paneId: pane.pane_id, directory, scope, base, head, path, oldPath,
     comparison: root === undefined || headOid === undefined || baseOid === undefined || mergeBase === undefined ? null : { repository_root: root, head_oid: headOid, base_oid: baseOid, merge_base_oid: mergeBase },
   }), [machineId, pane.pane_id, directory, scope, base, head, path, oldPath, root, headOid, baseOid, mergeBase]);
-  const block = noteBlock({ paneId: pane.pane_id, pane, terminal: doc.terminal, watching, observing: observing === "watching", mounted: observing !== "unknown", reachable });
+  const block = noteBlock({ paneId: pane.pane_id, pane: doc.origin === undefined ? pane : undefined, terminal: doc.terminal, watching, observing: observing === "watching", mounted: observing !== "unknown", reachable, readOnly });
   return <RepoDiffViewer pane target={target} onClose={onClose} onOpenFile={onOpenFile} keyboardActive={shown} revision={revision}
-    note={{ machine: machineName, blocked: block === null ? null : noteBlockWord(t, block) }} />;
+    note={{ machine: machineName, blocked: block === null ? null : noteBlockWord(t, block), origin: doc.origin }} />;
 }
 
-export function DocPanel({ pane, panel, shown, editable, watching, reachable, machineName, onOpenFile, onPopup, renderPage }: DocPanelProps) {
+/**
+ * The second press of a double-click on a list's row lands in the document that has just opened under the pointer. It
+ * selects no word there and presses nothing: the double-click was for the row. The first press that repeats none ends it.
+ */
+function dropRepeatedPress(): void {
+  const ended = new AbortController();
+  const drop = (event: MouseEvent): void => {
+    if (event.detail < 2) { if (event.type === "mousedown") ended.abort(); return; }
+    event.preventDefault();
+    if (event.type === "click") event.stopPropagation();
+  };
+  for (const type of ["mousedown", "click"] as const) window.addEventListener(type, drop, { capture: true, signal: ended.signal });
+}
+
+const NO_TABS: readonly DocTab[] = [];
+const frontTab = (frame: Element | null | undefined): HTMLElement | null => frame?.querySelector<HTMLElement>(".doc-panel-item.is-active .doc-panel-tab") ?? null;
+
+export function DocPanel({ pane, panel, list: openList = null, shown, editable, watching, reachable, machineName, onOpenFile, onOpenDiff, pullRequests = false, onPopup, renderPage }: DocPanelProps) {
   const t = useT();
   const machineId = useMachineId();
+  const tabs = panel?.tabs ?? NO_TABS;
+  const front = panel?.active ?? "";
   const head = useRef<HTMLDivElement>(null);
+  // a list opened once keeps its folders, its filter and its place while it is shut
+  const [listed, setListed] = useState(openList !== null);
+  if (openList !== null && !listed) setListed(true);
   // more tabs than the row has room for scroll sideways, as the header's tabs do, and the one in front stays in view
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -151,66 +210,141 @@ export function DocPanel({ pane, panel, shown, editable, watching, reachable, ma
   }, []);
   useLayoutEffect(() => {
     const row = list.current;
-    const front = row?.querySelector(".doc-panel-item.is-active");
-    if (!row || !front) return;
+    const item = row?.querySelector(".doc-panel-item.is-active");
+    if (!row || !item) return;
     // the row alone is moved: scrollIntoView would move every box around it that can scroll
-    const box = row.getBoundingClientRect(), at = front.getBoundingClientRect();
+    const box = row.getBoundingClientRect(), at = item.getBoundingClientRect();
     if (at.left < box.left) row.scrollLeft -= box.left - at.left;
     else if (at.right > box.right) row.scrollLeft += at.right - box.right;
-  }, [panel.active, panel.tabs.length]);
-  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set([panel.active]));
-  if (!opened.has(panel.active)) setOpened(new Set([...opened, panel.active]));
+  }, [front, tabs.length]);
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set([front]));
+  if (!opened.has(front)) setOpened(new Set([...opened, front]));
   const [revisions, setRevisions] = useState<ReadonlyMap<string, number>>(() => new Map());
   const reload = useCallback((tabId: string) => setRevisions((current) => new Map(current).set(tabId, (current.get(tabId) ?? 0) + 1)), []);
-  const active = panel.tabs.find((tab) => tab.id === panel.active) ?? panel.tabs[0];
-  const several = panel.tabs.length > 1;
+  const active = tabs.find((tab) => tab.id === front) ?? tabs[0];
 
-  /** The keyboard goes back to the pane when the part of the panel that held it closes, never to the page. */
-  const closing = (close: () => void): void => {
+  /** The keyboard goes back to the pane when the part of the panel that held it closes, never to the page; to the tab in front where `keyed` asks for the document. */
+  const closing = (close: () => void, keyed = false, after = (settle: () => void): void => { requestAnimationFrame(settle); }): void => {
     const frame = head.current?.closest(".doc-panel");
     const canvas = frame?.closest(".pane-canvas");
-    const held = frame?.contains(document.activeElement) === true;
+    // a menu of the panel is drawn elsewhere, and what it closes takes the menu's own button along
+    const held = frame?.contains(document.activeElement) === true || document.activeElement?.closest("[role=menu]") != null;
     close();
-    if (!held || window.matchMedia("(pointer: coarse)").matches) return;
-    requestAnimationFrame(() => {
-      if (document.activeElement !== null && document.activeElement !== document.body) return;
-      paneInput(canvas?.querySelector(`.pane-frame[data-layout-pane="${CSS.escape(pane.pane_id)}"]`) ?? null)?.focus({ preventScroll: true });
+    if (!held) return;
+    after(() => {
+      const now = document.activeElement;
+      // a part of the panel that was only hidden may hold the focus still
+      const left = now === null || now === document.body || (now instanceof HTMLElement && frame?.contains(now) === true && (now.offsetParent === null || now.closest("[inert], [hidden]") !== null));
+      if (!left) return;
+      const tab = keyed ? frontTab(frame) : null;
+      if (tab !== null) tab.focus({ preventScroll: true });
+      else if (canvas) focusPaneInput(canvas, pane.pane_id);
     });
   };
+  const closeList = (keyed = false): void => closing(() => panelLists.show(machineId, pane, null), keyed);
+  // what was pressed in the list, until the panel holds it: the list has then done its work, and the keyboard goes to
+  // the new tab after a press with the keys
+  const pressed = useRef<{ keyed: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const press = pressed.current;
+    pressed.current = null;
+    if (press !== null && tabs.length > 0) closeList(press.keyed);
+  }, [panel]);
+  const openListed = (keyed: boolean, open: () => void): void => {
+    if (!keyed) dropRepeatedPress();
+    const before = docPanels.snapshot();
+    pressed.current = { keyed };
+    open();
+    if (docPanels.snapshot() !== before) return;
+    // the tab in front was pressed, or it opened elsewhere
+    pressed.current = null;
+    if (tabs.length > 0) closeList(keyed);
+  };
+  const over = shown && openList !== null && tabs.length > 0;
+  const inList = useRef(false);
+  useEffect(() => {
+    if (!over) return;
+    inList.current = false;
+    const shut = (): void => panelLists.show(machineId, pane, null);
+    const onPress = (event: PointerEvent): void => {
+      // React tells of a press in the list's own menu too, which is drawn elsewhere; the header's button shuts the list
+      // itself, for the selected pane's alone
+      const at = event.target instanceof Element ? event.target : null;
+      const own = inList.current || at?.closest<HTMLElement>(".header-files-button")?.dataset["listOf"] === paneStorageId(machineId, pane.pane_id);
+      inList.current = false;
+      if (own) return;
+      if (at === null || event.button !== 0 || head.current?.closest(".doc-panel")?.contains(at) !== true) return shut();
+      // the document's text takes no keyboard: the pane has it back once the press ended, and what it selected stays
+      closing(shut, false, (settle) => {
+        const ended = new AbortController();
+        document.addEventListener("pointerup", () => {
+          ended.abort();
+          requestAnimationFrame(() => { if (window.getSelection()?.isCollapsed !== false) settle(); });
+        }, { signal: ended.signal });
+        for (const lost of ["pointercancel", "pointerdown"]) document.addEventListener(lost, () => ended.abort(), { signal: ended.signal });
+      });
+    };
+    // a press in a page or a PDF is told to its frame alone
+    const onLeave = (): void => { if (document.activeElement instanceof HTMLIFrameElement) shut(); };
+    document.addEventListener("pointerdown", onPress);
+    window.addEventListener("blur", onLeave);
+    return () => {
+      document.removeEventListener("pointerdown", onPress);
+      window.removeEventListener("blur", onLeave);
+    };
+  }, [over, machineId, pane.pane_id, pane.terminal_id]);
+  const held = useMemo(() => new Set(tabs.flatMap(({ doc }) => doc.kind !== "file" ? [] : [doc.path, ...(doc.from === undefined ? [] : [doc.from])].map((path) => fileLineTarget(path).path))), [tabs]);
   const closeTab = (tabId: string): void => closing(() => docPanels.closeTab(machineId, pane, tabId));
-  const reloadWord = active?.doc.kind === "diff" ? t("Refresh changes") : active?.doc.kind === "web" ? t("Reload page") : t("Reload file");
+
+  // the list knows a file by the path it was pressed at, which the PC may have named otherwise since (`from`)
+  const current = active?.doc.kind === "file" ? fileLineTarget(active.doc.from?.startsWith("/") ? active.doc.from : active.doc.path).path : null;
+  const closeAll = (): void => closing(() => { panelLists.show(machineId, pane, null); docPanels.close(machineId, pane); });
 
   return (
-    <UiTabs className="doc-panel-tabs flex-auto min-w-0 min-h-0" value={panel.active} onValueChange={(next) => { if (typeof next === "string") docPanels.activate(machineId, pane, next); }}>
-      <div ref={head} className="doc-panel-head">
-        <UiTabsList ref={list} className="doc-panel-list flex-auto min-w-0 overflow-x-auto overflow-y-hidden overscroll-x-contain [scrollbar-width:none] [&.doc-panel-list]:gap-[var(--space-half)]" aria-label={t("Documents beside {name}", { name: displayPaneTitle(pane) })}>
-          {panel.tabs.map((tab) => {
+    <UiTabs className="doc-panel-tabs flex-auto min-w-0 min-h-0" value={panel?.active ?? null} onValueChange={(next) => { if (typeof next === "string") docPanels.activate(machineId, pane, next); }}>
+      <div ref={head} className="doc-panel-head bg-surface-chrome" hidden={tabs.length === 0}>
+        <UiTabsList ref={list} variant="chrome" className="doc-panel-list flex-auto" aria-label={t("Documents beside {name}", { name: displayPaneTitle(pane) })}>
+          {tabs.map((tab) => {
             const name = nameOf(tab, machineId);
-            const selected = tab.id === panel.active;
-            return <div key={tab.id} className={cn("doc-panel-item", several && "is-tabbed", selected && "is-active")}>
-              <UiTabsTab value={tab.id} className={TAB_CLASS} title={tab.doc.kind === "diff" ? t("Changes to {name}", { name: tab.doc.path }) : tab.doc.kind === "web" ? shownAddress(tab.doc.url, machineId, window.location) : tab.doc.path}>
+            const selected = tab.id === front;
+            return <div key={tab.id} className={cn("doc-panel-item", selected && "is-active")}>
+              <UiTabsTab value={tab.id} variant="chrome" className="doc-panel-tab" title={tab.doc.kind === "diff" ? t("Changes to {name}", { name: tab.doc.path }) : tab.doc.kind === "web" ? shownAddress(tab.doc.url, machineId, window.location) : tab.doc.path}>
                 {tab.doc.kind === "diff" ? <FileDiff aria-hidden="true" className="doc-panel-glyph" /> : tab.doc.kind === "web" ? <Globe aria-hidden="true" className="doc-panel-glyph" /> : <FileGlyph name={name} className="doc-panel-glyph" />}
-                <span className={cn("doc-panel-name", several && tab.reused && "italic")}>{name}</span>
+                <span className="doc-panel-name">{name}</span>
               </UiTabsTab>
-              {several && <button type="button" className={cn(HEAD_BUTTON, "doc-panel-tab-close")} aria-label={t("Close {name}", { name })} title={t("Close {name}", { name })} onClick={() => closeTab(tab.id)}><X aria-hidden="true" /></button>}
+              <button type="button" className={cn(PANEL_TOOL, "doc-panel-tab-close")} aria-label={t("Close {name}", { name })} title={t("Close {name}", { name })} onClick={() => closeTab(tab.id)}><X aria-hidden="true" /></button>
             </div>;
           })}
         </UiTabsList>
-        {active && <button type="button" className={HEAD_BUTTON} aria-label={reloadWord} title={reloadWord} onClick={() => reload(active.id)}><RotateCw aria-hidden="true" /></button>}
-        <button type="button" className={cn(HEAD_BUTTON, "doc-panel-close")} aria-label={t("Close documents")} title={t("Close documents")} onClick={() => closing(() => docPanels.close(machineId, pane))}><X aria-hidden="true" /></button>
+        {/* a file's own bar has these in its menu (FileViewer) */}
+        {active && active.doc.kind !== "file" && <UiMenu>
+          <UiMenuTrigger className={PANEL_TOOL} aria-label={t("More")} title={t("More")}><Ellipsis aria-hidden="true" /></UiMenuTrigger>
+          <UiMenuContent aria-label={t("More")}>
+            <UiMenuItem onClick={() => reload(active.id)}>{active.doc.kind === "diff" ? t("Refresh changes") : t("Reload page")}</UiMenuItem>
+            <UiMenuItem onClick={closeAll}>{t("Close all")}</UiMenuItem>
+          </UiMenuContent>
+        </UiMenu>}
       </div>
-      {panel.tabs.map((tab) => (
+      <div className="doc-panel-body">
+        {listed && <div className={cn("doc-panel-list-column", tabs.length === 0 ? "is-alone" : "is-over")} hidden={openList === null} onPointerDownCapture={() => { inList.current = true; }}>
+          <PanelListView pane={pane} list={openList} shown={shown} reachable={reachable} watching={watching} pullRequests={pullRequests} machineName={machineName} current={current} held={held} closeButton={tabs.length === 0}
+            onOpenFile={(path, keyed) => openListed(keyed, () => onOpenFile(path, true))} onOpenDiff={(comparison, file) => openListed(false, () => onOpenDiff?.(comparison, file))} onClose={() => closeList()} />
+        </div>}
+        <div className="doc-panel-content" hidden={tabs.length === 0}>
+      {tabs.map((tab) => (
         <UiTabsPanel key={tab.id} value={tab.id} keepMounted className="doc-panel-view flex-auto min-w-0 min-h-0 flex flex-col [&[hidden]]:hidden">
           {opened.has(tab.id) && tab.doc.kind === "web" && <PageTab reloads={revisions.get(tab.id) ?? 0}>
-            {renderPage?.(tab.doc, () => closeTab(tab.id), shown && tab.id === panel.active) ?? <BrowserPanelNotice address={nameOf(tab, machineId)} pc={machineName} failure="browser_wrong_pc" onRetry={() => reload(tab.id)} />}
+            {renderPage?.(tab.doc, () => closeTab(tab.id), shown && tab.id === front) ?? <BrowserPanelNotice address={nameOf(tab, machineId)} pc={machineName} failure="browser_not_web" onRetry={() => reload(tab.id)} />}
           </PageTab>}
           {opened.has(tab.id) && tab.doc.kind !== "web" && <LazySurface mode="pane" onClose={() => closeTab(tab.id)} resetKey={tab.id}>
             {tab.doc.kind === "file"
-              ? <FileTab key={fileLineTarget(tab.doc.from ?? tab.doc.path).path} pane={pane} tab={tab} doc={tab.doc} shown={shown && tab.id === panel.active} editable={editable} reachable={reachable} revision={revisions.get(tab.id) ?? 0} onReload={() => reload(tab.id)} onClose={() => closeTab(tab.id)} onOpenFile={onOpenFile} onPopup={onPopup} />
-              : <DiffTab pane={pane} doc={tab.doc} shown={shown && tab.id === panel.active} watching={watching} reachable={reachable} machineName={machineName} revision={revisions.get(tab.id) ?? 0} onClose={() => closeTab(tab.id)} onOpenFile={onOpenFile} />}
+              ? <FileTab key={fileLineTarget(tab.doc.from ?? tab.doc.path).path} pane={pane} tab={tab} doc={tab.doc} shown={shown && tab.id === front} editable={editable} reachable={reachable} revision={revisions.get(tab.id) ?? 0} onReload={() => reload(tab.id)} onClose={() => closeTab(tab.id)} onCloseAll={closeAll} onOpenFile={onOpenFile} onPopup={onPopup} />
+              : <DiffTab pane={pane} doc={tab.doc} shown={shown && tab.id === front} watching={watching} reachable={reachable} machineName={machineName} revision={revisions.get(tab.id) ?? 0} onClose={() => closeTab(tab.id)} onOpenFile={onOpenFile} />}
           </LazySurface>}
         </UiTabsPanel>
       ))}
+        </div>
+      </div>
     </UiTabs>
   );
 }

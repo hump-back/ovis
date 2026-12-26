@@ -67,7 +67,7 @@ async function hosted(open: () => Promise<OtherPcTransport>, kept: (pc: string) 
     function Hosted() {
       const rows = useSyncExternalStore(current.subscribe, current.rows);
       return <PagePcs shown><MachineSidebar machines={[...rows]} actions={actions} selectedMachineId="local" selectedPaneId={null}
-        activity={{ seqs: () => new Map(), status: () => undefined }} onSelect={noop} onNew={noop} onSetup={noop} onUsageLogin={noop} /></PagePcs>;
+        activity={{ seqs: () => new Map(), status: () => undefined }} onSelect={noop} onNew={noop} onUsageLogin={noop} /></PagePcs>;
     }
     await page.render(null);
     await page.render(<SettingsProvider><Hosted /></SettingsProvider>);

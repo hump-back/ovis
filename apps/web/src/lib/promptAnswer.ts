@@ -67,6 +67,9 @@ export function answerFromText(prompt: InteractivePrompt, text: string): TypedAn
     return valid.includes(index) ? index : null;
   };
   const typed = (): TypedAnswer | null => prompt.custom_option_index !== null ? { custom_text: value } : null;
+  // a Codex queued question takes an answer of several lines as it is; a row's name is one line, and
+  // matching it after line breaks were read as spaces would send an option for what was typed
+  if (prompt.agent === "codex" && prompt.queued !== undefined && value.includes("\n")) return typed();
   const words = promptWords(prompt);
   /** `literal`: only a row's own name counts, not words that merely look like one (a typed row number, which `1` beside rows `I` and `l` still is) */
   const nameOf = (said: string, literal = false): number | null | undefined => {
@@ -84,19 +87,7 @@ export function answerFromText(prompt: InteractivePrompt, text: string): TypedAn
     // an option's own words first: a translated label never takes the words another option shows
     // an omp card in Markdown is named by the words it shows alone (optionName, as the card draws them):
     // its raw Markdown may be another option's words (`*main*` beside `` `*main*` ``)
-    if (prompt.text_format === "markdown") {
-      const exact = (shown: string): boolean => spaced(shown) === lower;
-      const terminalName = (index: number): string => {
-        const name = optionName(prompt, prompt.options[index]!);
-        return name.recommended ? `${name.words} (Recommended)` : name.words;
-      };
-      const ambiguous = valid.filter((index) => exact(optionName(prompt, prompt.options[index]!).words) || exact(terminalName(index)));
-      if (ambiguous.length > 1) return null;
-      const shown = only((index) => optionName(prompt, prompt.options[index]!).words, exact);
-      if (shown !== undefined) return shown;
-      // gjc's recommended row as its terminal draws it, with the ` (Recommended)` the card shows as a tag (apps/host/panes/gjc-ask.ts)
-      return only(terminalName, exact);
-    }
+    if (prompt.text_format === "markdown") return only((index) => optionName(prompt, prompt.options[index]!).words, (shown) => spaced(shown) === lower);
     const own = only((index) => prompt.options[index]!.label);
     return own !== undefined ? own : only((index) => words.label(index));
   };

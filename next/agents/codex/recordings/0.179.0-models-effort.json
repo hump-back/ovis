@@ -1,0 +1,42 @@
+{
+ "question": {
+  "text": "Select Reasoning Level for GPT-6.3-Astra",
+  "about": null,
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Low (default)",
+    "detail": "Fast responses with lighter reasoning"
+   },
+   {
+    "id": "2",
+    "label": "Medium",
+    "detail": "Balances speed and reasoning depth for everyday tasks"
+   },
+   {
+    "id": "3",
+    "label": "High",
+    "detail": "Greater reasoning depth for complex problems"
+   },
+   {
+    "id": "4",
+    "label": "Extra high",
+    "detail": "Extra high reasoning depth for complex problems"
+   },
+   {
+    "id": "5",
+    "label": "Persistent",
+    "detail": "Keep working on long-running tasks"
+   },
+   {
+    "id": "6",
+    "label": "More reasoning… (current)",
+    "detail": "Max and Ultra consume usage limits faster"
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

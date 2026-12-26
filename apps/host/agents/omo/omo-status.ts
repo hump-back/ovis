@@ -41,6 +41,8 @@ import { omoAsksAfter } from "../common/omo-ask.ts";
 import { omoDetachedAfter } from "../common/omo-detached.ts";
 import { NO_JOBS, omoJobsAfter } from "../common/omo-jobs.ts";
 import { OMO_RUNNING, omoStateDir, type OmoStateOptions } from "./omo-state-dir.ts";
+import type { HerdrPane, SessionSnapshot } from "../../../../packages/protocol/protocol.ts";
+import { noteReportsAnswered } from "../../herdr/report-clock.ts";
 import { processAlive } from "../../platform/process-start.ts";
 export { processAlive };
 export type { OmoRest, OmoStatus } from "../common/line-status.ts";
@@ -138,4 +140,17 @@ export function createOmoStatus(deps: Omit<OmoStatusDeps, OmoOwn> & Partial<Pick
     background: deps.background ?? omoBackgroundTasks,
     moveBackground: deps.moveBackground ?? deps.background ?? ((cwd) => readTasks(cwd, processAlive, {}, true)),
   });
+}
+
+/** A herdr snapshot with OmO's panes under their own status, or herdr's own answer once the read is no longer the current one. */
+export async function readOmoSnapshot(snapshot: OmoStatusDeps["snapshot"], omo: OmoStatus, current?: () => boolean): Promise<SessionSnapshot> {
+  const raw = noteReportsAnswered(await snapshot());
+  if (current?.() === false) return raw;
+  await omo.refresh(raw.panes);
+  return current?.() === false ? raw : omo.apply(raw);
+}
+
+/** Provider labels cannot revoke native OmO; only discovery can. */
+export function leftOmo(omo: OmoStatus, pane: Pick<HerdrPane, "pane_id" | "agent">): boolean {
+  return !omo.runs(pane.pane_id) && omo.named(pane.pane_id, pane.agent ?? null);
 }

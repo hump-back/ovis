@@ -1,0 +1,109 @@
+{
+ "entries": [
+  {
+   "id": "2083.0",
+   "type": "user",
+   "at": 1798043151567,
+   "text": "hello 안녕",
+   "files": []
+  },
+  {
+   "id": "3700.0",
+   "type": "text",
+   "at": 1798043151587,
+   "text": "Understood: hello 안녕"
+  },
+  {
+   "id": "5226.0",
+   "type": "user",
+   "at": 1798043153773,
+   "text": "esc 1",
+   "files": []
+  },
+  {
+   "id": "6819.0",
+   "type": "text",
+   "at": 1798043153791,
+   "text": "Here it comes."
+  },
+  {
+   "type": "tool",
+   "id": "7485.0",
+   "at": 1798043153792,
+   "name": "exec_command",
+   "summary": "touch probe-1 && echo done",
+   "ok": true,
+   "detail": true
+  },
+  {
+   "id": "9782.0",
+   "type": "text",
+   "at": 1798043155693,
+   "text": "Result was: \"Chunk ID: 993784\\nWall time: 0.0000 seconds\\nProcess exited with code 0\\nOriginal token count: 2\\nOutput:\\ndone\\n\""
+  },
+  {
+   "id": "12181.0",
+   "type": "user",
+   "at": 1798043157606,
+   "text": "! echo from the shell",
+   "files": []
+  },
+  {
+   "id": "12181.1",
+   "type": "note",
+   "at": 1798043157606,
+   "text": "from the shell",
+   "of": "output"
+  },
+  {
+   "id": "13704.0",
+   "type": "user",
+   "at": 1798043159380,
+   "text": "slow 1",
+   "files": []
+  },
+  {
+   "id": "14932.0",
+   "type": "note",
+   "at": 1798043160571,
+   "text": "Conversation interrupted",
+   "of": "stop"
+  },
+  {
+   "id": "15731.0",
+   "type": "user",
+   "at": 1798043162186,
+   "text": "a wrong turn",
+   "files": []
+  },
+  {
+   "id": "17350.0",
+   "type": "text",
+   "at": 1798043162204,
+   "text": "Understood: a wrong turn"
+  }
+ ],
+ "shown": [
+  "hello 안녕",
+  "Understood: hello 안녕",
+  "esc 1",
+  "Here it comes.",
+  "touch probe-1 && echo done",
+  "Result was: \"Chunk ID: 993784\\nWall time: 0.0000 seconds\\nProcess exited with code 0\\nOriginal token count: 2\\nOutput:\\ndone\\n\"",
+  "! echo from the shell",
+  "slow 1",
+  "a wrong turn",
+  "Understood: a wrong turn"
+ ],
+ "before": null,
+ "after": "19094",
+ "runs": {
+  "plans": false,
+  "over": true,
+  "context": {
+   "used": 41520,
+   "window": 258400
+  }
+ },
+ "over": true
+}

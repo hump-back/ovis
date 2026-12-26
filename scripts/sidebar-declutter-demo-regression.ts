@@ -20,7 +20,7 @@ const patch = `(() => {
   let last = null;
   const roster = (original) => (params.get("pcs") === "2" ? ["local", "work"] : ["local"]).map((id) => {
     const machine = structuredClone(original.find((item) => item.id === "local"));
-    if (params.get("pcs") === "2") { machine.id = id; machine.kind = id === "local" ? "local" : "ssh"; machine.name = id === "local" ? "Laptop" : "Work PC"; }
+    if (params.get("pcs") === "2") { machine.id = id; machine.kind = id === "local" ? "local" : "address"; machine.name = id === "local" ? "Laptop" : "Work PC"; }
     if (id === "local" && params.has("offline")) { machine.state = "disconnected"; machine.error = null; }
     if (params.has("flat")) for (const workspace of machine.snapshot?.workspaces ?? []) delete workspace.worktree;
     return machine;
@@ -251,7 +251,7 @@ async function twoPcs(browser: Browser, scene: Scene): Promise<void> {
       assert.equal((await page.locator(".machine-list .machine-name").innerText()).trim(), "Work PC", "a lone PC that is not the Host keeps its name");
       const menu = await openPcMenu(page.locator(".machine-list .machine-header"), scene.phone ? "hold" : "right-click");
       assert.equal((await pcMenuItems(menu))[0], "new", "and its menu, New workspace first");
-      assert.ok((await menu.locator(".menu-item, .row-sheet-item").allInnerTexts()).some((label) => label.trim() === "Reconnect / setup"), "the menu lists the PC's actions");
+      assert.ok((await menu.locator(".menu-item, .row-sheet-item").allInnerTexts()).some((label) => label.trim() === "Remove PC…"), "the menu lists the PC's actions");
       assert.equal(await menu.getByText("Hide on this device", { exact: true }).count(), 0, "and no Hide on this device for the last PC shown");
       await page.keyboard.press("Escape");
       await menu.waitFor({ state: "detached" });

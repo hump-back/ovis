@@ -13,6 +13,7 @@ import { useSettingsSelector } from "../lib/settingsSelectors.ts";
 import { usePhoneSheetBack } from "../lib/sheetHistory.ts";
 import { PaneShownContext } from "../lib/paneSubmitContext.ts";
 import { ExternalLink } from "../lib/externalLink.ts";
+import { tally, usageCounters, useShownCount } from "../lib/usageCounters.ts";
 import type { AgentStatus, ClaudeArtifact } from "../../../../packages/protocol/protocol.ts";
 
 /**
@@ -62,6 +63,8 @@ function ArtifactsChip({ paneId, status }: { paneId: string; status: AgentStatus
   useEffect(() => { if (!paneShown) setOpen(false); }, [paneShown]);
   useEffect(() => { setOpen(false); }, [paneId, machineId]);
 
+  useShownCount("composer_artifacts", artifacts.length > 0 && paneShown, machineId);
+
   if (artifacts.length === 0) return null;
   const name = t(artifacts.length === 1 ? "{n} artifact" : "{n} artifacts", { n: artifacts.length });
   const now = Date.now();
@@ -75,6 +78,7 @@ function ArtifactsChip({ paneId, status }: { paneId: string; status: AgentStatus
           details.cancel();
           return;
         }
+        if (nextOpen) tally(() => usageCounters.paneUse("composer_artifacts", machineId));
         setOpen(nextOpen);
       }}
       onClose={() => setOpen(false)}

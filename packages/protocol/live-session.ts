@@ -55,3 +55,40 @@ export function sessionBinding(pane: Occupant & Pick<PaneInfo, "pane_id">, lifet
       !session.source || session.source === OPENCODE_LAST_SEEN_SOURCE || !validSessionSelection(session)) return null;
   return JSON.stringify([lifetime, pane.pane_id, paneSessionKey(pane)]);
 }
+
+/**
+ * Whether two bindings name one Claude Code or Codex session in one terminal. Its selection is new after any look that
+ * missed it, so that alone is no other conversation. Pi's is its branch, and one session file holds every branch.
+ */
+export function sameBoundSession(a: string, b: string): boolean {
+  const session = (binding: string): string | null => {
+    try {
+      const [lifetime, pane, occupant] = JSON.parse(binding) as [string, string, string];
+      const [terminal, , key] = JSON.parse(occupant) as [string, string, string];
+      const [agent, kind, , value] = JSON.parse(key) as string[];
+      return agent === "claude" || agent === "codex" ? JSON.stringify([lifetime, pane, terminal, agent, kind, value]) : null;
+    } catch { return null; }
+  };
+  const first = session(a);
+  return first !== null && first === session(b);
+}
+
+/** The agents whose selection is a conversation of its own: Pi's is its branch. */
+const BRANCHED: Readonly<Record<string, boolean>> = { pi: true };
+
+/**
+ * The conversation a sessionBinding names, for what outlives one send: without the pane ID, which a move changes, and the
+ * selection, which a host restart makes anew. A Pi branch stays: another branch of its file is another conversation.
+ */
+export function boundConversation(binding: string): string {
+  const [, , key] = JSON.parse(binding) as [string, string, string];
+  return keyedConversation(key)!;
+}
+
+/** The conversation a paneSessionKey names, as boundConversation says it; null while the host names none for the pane. */
+export function keyedConversation(key: string): string | null {
+  const [terminal, agent, session] = JSON.parse(key) as [string, string, string | null];
+  if (session === null) return null;
+  const [, kind, , value, selection] = JSON.parse(session) as string[];
+  return JSON.stringify([terminal, agent, kind, value, ...(BRANCHED[agent] ? [selection] : [])]);
+}

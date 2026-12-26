@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { GhosttyEngine } from "./engine.ts";
 import { ENGINE_ENUMS, ENGINE_FIELDS, ENGINE_FUNCTIONS, GhosttyModule, readTypeLayout, type GhosttyExports } from "./module.ts";
-import type { EngineEffect, EngineOptions, GhosttyRun, WrittenColor } from "./types.ts";
+import type { EngineOptions, GhosttyRun, WrittenColor } from "./types.ts";
 
 const repo = join(import.meta.dir, "../..");
 const wasmPath = join(import.meta.dir, "ghostty-vt.wasm");
@@ -40,14 +40,13 @@ function placeText(exports: GhosttyExports, value: string): number {
 function screenEngine(cols: number, rows: number, options: Partial<EngineOptions> = {}, module = shared) {
   const replies: string[] = [];
   const holds: boolean[] = [];
-  const effects: EngineEffect[] = [];
   const engine = new GhosttyEngine(module, cols, rows, {
     widths: "core",
     images: false,
-    events: { onReply: (bytes) => replies.push(text(bytes)), onHold: (held) => holds.push(held), onEffect: (effect) => effects.push(effect) },
+    events: { onReply: (bytes) => replies.push(text(bytes)), onHold: (held) => holds.push(held) },
     ...options,
   });
-  return { engine, replies, holds, effects };
+  return { engine, replies, holds };
 }
 
 /** every row as frameAll draws it, in the colours the program wrote */
@@ -87,7 +86,12 @@ describe("packages/ghostty-wasm engine", () => {
       const rows = new Map<number, string>();
       expect(engine.frame((y, runs) => rows.set(y, rowText(runs)))).toBe(true);
       expect(rows.get(0)).toBe("hello");
-      expect(engine.cursor()).toEqual({ visible: true, x: 5, y: 0, style: 1 });
+      expect(engine.cursor()).toEqual({ visible: true, blinking: false, x: 5, y: 0, style: 1 });
+      for (const [shape, blinking] of [[1, true], [2, false]] as const) {
+        engine.write(bytesOf(`\x1b[${shape} q`));
+        expect(engine.frame(() => {})).toBe(true);
+        expect(engine.cursor()).toEqual({ visible: true, blinking, x: 5, y: 0, style: 1 });
+      }
     } finally {
       engine.dispose();
     }
@@ -109,15 +113,14 @@ describe("packages/ghostty-wasm engine", () => {
     const second = new GhosttyModule(instantiate());
     const layout = readTypeLayout(first.exports);
     expect(readTypeLayout(second.exports)).toBe(layout);
-    expect(second.keys).toBe(first.keys);
 
     // frozen all the way down: a write through one module throws and the other still reads what the module reported
-    const enter = first.keys["ENTER"]!;
+    const lines = layout.types["GhosttyTerminalOption"]!.values!["SCROLLBACK_MAX_LINES"]!;
     const wideLsb = layout.types["GhosttyCell"]!.bits!["wide"]!.lsb;
-    expect(() => { (first.keys as Record<string, number>)["ENTER"] = enter + 1; }).toThrow(TypeError);
-    expect(() => { delete layout.types["GhosttyKey"]; }).toThrow(TypeError);
+    expect(() => { layout.types["GhosttyTerminalOption"]!.values!["SCROLLBACK_MAX_LINES"] = lines + 1; }).toThrow(TypeError);
+    expect(() => { delete layout.types["GhosttyTerminalOption"]; }).toThrow(TypeError);
     expect(() => { layout.types["GhosttyCell"]!.bits!["wide"]!.lsb = wideLsb + 1; }).toThrow(TypeError);
-    expect(second.keys["ENTER"]).toBe(enter);
+    expect(second.enums.GhosttyTerminalOption.SCROLLBACK_MAX_LINES).toBe(lines);
     expect(readTypeLayout(second.exports).types["GhosttyCell"]!.bits!["wide"]!.lsb).toBe(wideLsb);
 
     // a module whose layout text differs gets a layout of its own, and that text too is parsed once for every module made from it
@@ -165,7 +168,7 @@ describe("packages/ghostty-wasm engine", () => {
       const { engine } = screenEngine(20, 6);
       try {
         for (const chunk of chunks) engine.write(chunk);
-        return JSON.stringify({ rows: [...screenRows(engine)], cursor: engine.cursorState(), modes: engine.modes() });
+        return JSON.stringify({ rows: [...screenRows(engine)], cursor: engine.cursor(), modes: engine.modes() });
       } finally {
         engine.dispose();
       }
@@ -190,7 +193,7 @@ describe("packages/ghostty-wasm engine", () => {
       expect(rows.get(2)).toEqual([{ x: 0, cells: Array(20).fill({ text: " ", wide: false }), fg: null, bg: 2, flags: 0 }]);
       expect(rowText(rows.get(3)!)).toBe("wrapping text past t");
       expect(rowText(rows.get(4)!)).toBe("he edge");
-      expect(engine.cursorState()).toEqual({ visible: true, x: 1, y: 1, style: "bar", blinking: true, wideTail: true });
+      expect(engine.cursor()).toEqual({ visible: true, blinking: true, x: 1, y: 1, style: 0 });
       expect(engine.modes()).toEqual({
         altScreen: false, mouse: "button", mouseFormat: "sgr", bracketedPaste: true, kittyFlags: 1, focusReports: false,
         syncOutput: false, appCursor: false, appKeypad: false, altScroll: true, win32Input: true, screens: 0,
@@ -200,30 +203,11 @@ describe("packages/ghostty-wasm engine", () => {
     }
   });
 
-  it("engine replies only through onReply", () => {
+  it("engine replies through onReply", () => {
     const { engine, replies } = screenEngine(80, 24);
     try {
       engine.write(bytesOf("\x1b[6n"));
       expect(replies).toEqual(["\x1b[1;1R"]);
-      engine.write(bytesOf("\x1b[?1000h\x1b[?1006h\x1b[?2004h"));
-      expect(text(engine.encodeKey({ key: "A", text: "a", unshifted: "a" }))).toBe("a");
-      expect(text(engine.encodeMouse({ action: "press", button: "left", col: 0, row: 0 }))).toBe("\x1b[<0;1;1M");
-      expect(text(engine.encodePaste("one\ntwo\nthree"))).toBe("\x1b[200~one\ntwo\nthree\x1b[201~");
-      expect(replies).toEqual(["\x1b[1;1R"]);
-    } finally {
-      engine.dispose();
-    }
-  });
-
-  it("engine effects", () => {
-    const { engine, replies, effects } = screenEngine(20, 4);
-    try {
-      engine.write(bytesOf("\x07\x1b]52;c;aGVsbG8=\x07\x1b]52;c;?\x07"));
-      expect(effects).toEqual([
-        { type: "bell" },
-        { type: "clipboardWrite", location: "standard", contents: [{ mime: "text/plain", data: bytesOf("hello") }] },
-      ]);
-      expect(replies).toEqual([]);
     } finally {
       engine.dispose();
     }
@@ -235,8 +219,7 @@ describe("packages/ghostty-wasm engine", () => {
       replies.length = 0;
       engine.write(bytesOf("\x1b[18t\x1b]10;?\x07"));
       const rows = [...screenRows(engine)].map(([y, runs]) => `${y}:${rowText(runs)}`);
-      const mouse = text(engine.encodeMouse({ action: "press", button: "left", col: 79, row: 23 }));
-      return JSON.stringify({ replies: [...replies], modes: engine.modes(), cursor: engine.cursorState(), history: engine.history(), rows, mouse });
+      return JSON.stringify({ replies: [...replies], modes: engine.modes(), cursor: engine.cursor(), history: engine.history(), rows });
     };
     const paletteEntry = (): string => {
       replies.length = 0;
@@ -251,7 +234,7 @@ describe("packages/ghostty-wasm engine", () => {
       expect(paletteEntry()).toBe(entry);
       engine.write(bytesOf("hello\r\nworld\x1b[?1000h\x1b[?1006h"));
       const before = state();
-      expect(JSON.parse(before)).toMatchObject({ replies: ["\x1b[8;24;80t", "\x1b]10;rgb:0101/0202/0303\x07"], mouse: "\x1b[<0;80;24M" });
+      expect(JSON.parse(before)).toMatchObject({ replies: ["\x1b[8;24;80t", "\x1b]10;rgb:0101/0202/0303\x07"] });
 
       for (const [cols, rows] of [[0, 0], [0, 24], [80, 0]] as const) {
         expect(message(() => engine.resize(cols, rows, 8, 16))).toBe("ghostty-vt: resize failed (-2)");
@@ -361,7 +344,6 @@ describe("packages/ghostty-wasm engine", () => {
     });
     // the input buffer the engine has (64 kB) is still its own
     expect(freed).not.toContain(64 * 1024);
-    expect(message(() => tight.engine.encodePaste(big))).toBe(`ghostty-vt: no memory for a paste (${2 << 20} bytes)`);
     expect(message(() => tight.engine.search(big))).toBe(`ghostty-vt: no memory for a search needle (${2 << 20} bytes)`);
     tight.engine.write(bytesOf(" ok\x1b[6n"));
     expect(rowText(screenRows(tight.engine).get(0)!)).toBe("hello ok");
@@ -383,9 +365,6 @@ describe("packages/ghostty-wasm engine", () => {
     choosy.engine.write(bytesOf(`${longGrapheme}\r\nneedle needle\x1b[?2004h`));
     refuse = () => true;
     expect(message(() => choosy.engine.frameAll(() => {}))).toStartWith("ghostty-vt: no memory for a grapheme");
-    const pasted = "p".repeat(200);
-    refuse = (len) => len > pasted.length;
-    expect(message(() => choosy.engine.encodePaste(pasted))).toStartWith("ghostty-vt: no memory for an encoded input");
     const needle = "needle";
     refuse = (len) => len !== needle.length;
     expect(message(() => choosy.engine.search(needle))).toStartWith("ghostty-vt: no memory for the search matches");
@@ -393,7 +372,6 @@ describe("packages/ghostty-wasm engine", () => {
     // the module keeps fewer marks than were written
     expect(rowText(screenRows(choosy.engine).get(0)!)).toStartWith("e\u0301\u0301");
     expect(choosy.engine.search(needle)).toHaveLength(2);
-    expect(text(choosy.engine.encodePaste(pasted))).toBe(`\x1b[200~${pasted}\x1b[201~`);
     choosy.engine.dispose();
 
     // a callback that threw during a call the module refused: the call's own error is reported, and only once
@@ -422,73 +400,6 @@ describe("packages/ghostty-wasm engine", () => {
     expect(rowText(screenRows(held.engine).get(0)!)).toBe("AB");
     expect(capturing.trap).toBeNull();
     held.engine.dispose();
-  });
-
-  it("engine key table", () => {
-    const table: [setup: string, key: Parameters<GhosttyEngine["encodeKey"]>[0], bytes: string][] = [
-      ["", { key: "C", mods: { ctrl: true }, text: "c", unshifted: "c" }, "\x03"],
-      ["", { key: "A", mods: { alt: true }, text: "a", unshifted: "a" }, "\x1ba"],
-      ["", { key: "TAB", mods: { shift: true } }, "\x1b[Z"],
-      ["", { key: "TAB", text: "\t" }, "\t"],
-      ["", { key: "ENTER", text: "\r" }, "\r"],
-      ["", { key: "I", mods: { ctrl: true }, text: "i", unshifted: "i" }, "\t"],
-      ["", { key: "M", mods: { ctrl: true }, text: "m", unshifted: "m" }, "\r"],
-      ["", { key: "A", mods: { ctrl: true, shift: true }, text: "A", unshifted: "a" }, "\x01"],
-      ["", { key: "A", text: "한" }, "한"],
-      ["", { key: "ARROW_UP" }, "\x1b[A"],
-      ["", { key: "BACKSPACE" }, "\x7f"],
-      ["", { key: "ESCAPE" }, "\x1b"],
-      ["", { key: "SHIFT_LEFT", mods: { shift: true } }, ""],
-      ["", { key: "A", text: "a", unshifted: "a", action: "release" }, ""],
-      ["\x1b[?1h", { key: "ARROW_UP" }, "\x1bOA"],
-      ["\x1b[>1u", { key: "A", mods: { ctrl: true, shift: true }, text: "A", unshifted: "a" }, "\x1b[97;6u"],
-      ["\x1b[>1u", { key: "I", mods: { ctrl: true }, text: "i", unshifted: "i" }, "\x1b[105;5u"],
-      ["\x1b[>1u", { key: "ESCAPE" }, "\x1b[27u"],
-      ["\x1b[>4;2m", { key: "I", mods: { ctrl: true }, text: "i", unshifted: "i" }, "\x1b[27;5;105~"],
-    ];
-    const rows = table.map(([setup, key]) => {
-      const { engine } = screenEngine(80, 24);
-      try {
-        engine.write(bytesOf(setup));
-        return [setup, key, text(engine.encodeKey(key))];
-      } finally {
-        engine.dispose();
-      }
-    });
-    expect(rows).toEqual(table);
-  });
-
-  it("engine mouse follows the program", () => {
-    const { engine, replies } = screenEngine(80, 24);
-    try {
-      expect(text(engine.encodeMouse({ action: "press", button: "left", col: 3, row: 2 }))).toBe("");
-      engine.write(bytesOf("\x1b[?1002h\x1b[?1006h"));
-      expect(engine.modes()).toMatchObject({ mouse: "button", mouseFormat: "sgr" });
-      expect(text(engine.encodeMouse({ action: "press", button: "left", col: 3, row: 2 }))).toBe("\x1b[<0;4;3M");
-      expect(text(engine.encodeMouse({ action: "motion", button: "left", col: 5, row: 2 }))).toBe("\x1b[<32;6;3M");
-      expect(text(engine.encodeMouse({ action: "release", button: "left", col: 5, row: 2 }))).toBe("\x1b[<0;6;3m");
-      expect(text(engine.encodeMouse({ action: "motion", col: 7, row: 2 }))).toBe("");
-      expect(text(engine.encodeMouse({ action: "press", button: "wheelUp", mods: { ctrl: true }, col: 0, row: 0 }))).toBe("\x1b[<80;1;1M");
-      engine.write(bytesOf("\x1b[?1002l\x1b[?1006l"));
-      expect(engine.modes()).toMatchObject({ mouse: "none", mouseFormat: "x10" });
-      expect(text(engine.encodeMouse({ action: "press", button: "left", col: 3, row: 2 }))).toBe("");
-      expect(replies).toEqual([]);
-    } finally {
-      engine.dispose();
-    }
-  });
-
-  it("engine paste", () => {
-    const { engine } = screenEngine(80, 24);
-    try {
-      expect(text(engine.encodePaste("one\ntwo\n\nthree"))).toBe("one\rtwo\r\rthree");
-      engine.write(bytesOf("\x1b[?2004h"));
-      expect(text(engine.encodePaste("a\x1b[201~b"))).toBe("\x1b[200~a [201~b\x1b[201~");
-      expect(text(engine.encodePaste("one\ntwo\nthree"))).toBe("\x1b[200~one\ntwo\nthree\x1b[201~");
-      expect(text(engine.encodePaste(""))).toBe("\x1b[200~\x1b[201~");
-    } finally {
-      engine.dispose();
-    }
   });
 
   it("engine hold", () => {
@@ -521,89 +432,39 @@ describe("packages/ghostty-wasm engine", () => {
     }
   });
 
-  it("frame identity follows the captured screen across holds and screen round trips", () => {
+  it("a held frame shows the captured screen across screen round trips", () => {
     const { engine } = screenEngine(20, 3);
     try {
       engine.write(bytesOf("MAIN"));
       expect(rowText(screenRows(engine).get(0)!)).toBe("MAIN");
-      expect(engine.frameScreen()).toMatchObject({ altScreen: false, screens: 0 });
       // The hold captures main, while the live terminal enters alternate.
       engine.write(bytesOf("\x1b[?2026h\x1b[?1049h\x1b[HALT"));
       expect(engine.modes()).toMatchObject({ altScreen: true, screens: 1 });
       expect(rowText(screenRows(engine).get(0)!)).toBe("MAIN");
-      expect(engine.frameScreen()).toMatchObject({ altScreen: false, screens: 0 });
       engine.write(bytesOf("\x1b[?2026l"));
       expect(rowText(screenRows(engine).get(0)!)).toBe("ALT");
-      expect(engine.frameScreen()).toMatchObject({ altScreen: true, screens: 1 });
       // A new hold captures a newer screen even when no frame was requested between holds.
       engine.write(bytesOf("\x1b[?1049l\x1b[?2026h\x1b[?1049h\x1b[HNEW"));
       expect(rowText(screenRows(engine).get(0)!)).toBe("MAIN");
-      expect(engine.frameScreen()).toMatchObject({ altScreen: false, screens: 2 });
       engine.releaseHold();
       expect(rowText(screenRows(engine).get(0)!)).toBe("NEW");
-      expect(engine.frameScreen()).toMatchObject({ altScreen: true, screens: 3 });
     } finally {
       engine.dispose();
     }
   });
 
-  it("a reply callback failure does not detach a held frame from its captured identity", () => {
+  it("a reply callback failure keeps the held frame", () => {
     const { engine } = screenEngine(20, 3, { events: { onReply: () => { throw new Error("reply failed"); } } });
     try {
       engine.write(bytesOf("MAIN"));
       screenRows(engine);
       expect(() => engine.write(bytesOf("\x1b[?1049h\x1b[HALT\x1b[6n\x1b[?2026h\x1b[?1049l"))).toThrow("reply failed");
       expect(rowText(screenRows(engine).get(0)!)).toBe("ALT");
-      expect(engine.frameScreen()).toMatchObject({ altScreen: true, screens: 1 });
       expect(engine.modes()).toMatchObject({ altScreen: false, screens: 2 });
     } finally {
       engine.dispose();
     }
   });
-
-  for (const [change, current] of [["\r\nBBBB", "AAAA"], ["\rBBBB", "BBBB"]] as const) it(`frame-bound text refuses a held snapshot captured inside a write before ${JSON.stringify(change)}`, () => {
-    const { engine } = screenEngine(20, 3);
-    try {
-      engine.write(bytesOf("one\r\ntwo\r\nAAAA"));
-      engine.write(bytesOf(`\x1b[?2026h${change}`));
-      expect(rowText(screenRows(engine).get(2)!)).toBe("AAAA");
-      const frame = engine.frameScreen();
-      if (!frame) throw new Error("the held frame has no identity");
-      const selected = { start: { x: 0, y: 2 }, end: { x: 3, y: 2 } };
-      expect(engine.textOf(selected, frame.contentVersion)).toBe("");
-      engine.releaseHold();
-      screenRows(engine);
-      const shown = engine.frameScreen();
-      if (!shown) throw new Error("the released frame has no identity");
-      expect(engine.textOf(selected, shown.contentVersion)).toBe(current);
-      if (change.startsWith("\r\n")) expect(engine.textOf({ start: { x: 0, y: 3 }, end: { x: 3, y: 3 } }, shown.contentVersion)).toBe("BBBB");
-    } finally {
-      engine.dispose();
-    }
-  });
-
-  for (const change of ["write", "resize", "mode", "scrollback"] as const) {
-    it(`frame-bound text refuses a snapshot after ${change} can change its contents`, () => {
-      const { engine } = screenEngine(20, 3);
-      try {
-        engine.write(bytesOf("AAAA"));
-        screenRows(engine);
-        const frame = engine.frameScreen();
-        if (!frame) throw new Error("the frame has no identity");
-        const selected = { start: { x: 0, y: 0 }, end: { x: 3, y: 0 } };
-        expect(engine.textOf(selected, frame.contentVersion)).toBe("AAAA");
-        switch (change) {
-          case "write": engine.write(bytesOf("\rBBBB")); break;
-          case "resize": engine.resize(10, 4, 8, 16); break;
-          case "mode": engine.setMode(3, true); break;
-          case "scrollback": engine.setScrollbackBytes(0); break;
-        }
-        expect(engine.textOf(selected, frame.contentVersion)).toBe("");
-      } finally {
-        engine.dispose();
-      }
-    });
-  }
 
   it("engine core widths", () => {
     const family = bytesOf("ABC👨‍👩‍👧XYZ");
@@ -612,11 +473,11 @@ describe("packages/ghostty-wasm engine", () => {
       try {
         engine.write(family);
         engine.frame(() => {});
-        const before = engine.cursorState().x;
+        const before = engine.cursor().x;
         engine.reset();
         engine.write(family);
         engine.frame(() => {});
-        return [before, engine.cursorState().x];
+        return [before, engine.cursor().x];
       } finally {
         engine.dispose();
       }
@@ -778,37 +639,17 @@ describe("packages/ghostty-wasm engine", () => {
     }
   });
 
-  it("rowContinues distinguishes soft wraps, hard breaks and absent kept rows", () => {
-    const { engine } = screenEngine(8, 2, { scrollbackBytes: 1_000_000 });
-    try {
-      engine.write(bytesOf("0123456789\r\n01234567\r\n89"));
-      expect(engine.rowContinues(-1)).toBeNull();
-      expect(engine.rowContinues(0)).toBe(false);
-      expect(engine.rowContinues(1)).toBe(true);
-      expect(engine.rowContinues(2)).toBe(false);
-      expect(engine.rowContinues(3)).toBe(false);
-      expect(engine.rowContinues(4)).toBeNull();
-    } finally {
-      engine.dispose();
-    }
-  });
-
   it("engine history", () => {
     const { engine } = screenEngine(80, 6, { scrollbackBytes: 1_000_000 });
     try {
       engine.write(bytesOf(Array.from({ length: 40 }, (_, i) => `line ${String(i).padStart(2, "0")} end`).join("\r\n")));
       expect(engine.history()).toEqual({ scrollback: 34, total: 40, viewportTop: 34 });
       expect(engine.textOf({ start: { x: 0, y: 0 }, end: { x: 79, y: 1 } })).toBe("line 00 end\nline 01 end");
-      expect(engine.lineAt({ x: 3, y: 39 })).toEqual({ start: { x: 0, y: 39 }, end: { x: 10, y: 39 } });
-      expect(engine.wordAt({ x: 6, y: 7 })).toEqual({ start: { x: 5, y: 7 }, end: { x: 6, y: 7 } });
-      expect(engine.wordAt({ x: 70, y: 7 })).toBeNull();
       expect(engine.search("line 07")).toEqual([{ start: { x: 0, y: 7 }, end: { x: 6, y: 7 } }]);
-      expect(engine.searchStep("older")).toEqual({ start: { x: 0, y: 7 }, end: { x: 6, y: 7 } });
-      const scrolled = engine.history().viewportTop;
-      expect(scrolled).toBeLessThanOrEqual(7);
-      expect(rowText(screenRows(engine).get(7 - scrolled)!)).toBe("line 07 end");
+      engine.scrollFromBottom(27);
+      expect(engine.history().viewportTop).toBe(7);
+      expect(rowText(screenRows(engine).get(0)!)).toBe("line 07 end");
       expect(engine.search("absent")).toEqual([]);
-      expect(engine.searchStep("newer")).toBeNull();
       engine.scrollFromBottom(0);
       expect(engine.history().viewportTop).toBe(34);
     } finally {
@@ -851,7 +692,7 @@ describe("packages/ghostty-wasm engine", () => {
     expect(module.trap).toBe(trap as WebAssembly.RuntimeError);
     for (const refusal of [
       thrown(() => first.engine.modes()),
-      thrown(() => second.engine.encodePaste("x")),
+      thrown(() => second.engine.history()),
       thrown(() => new GhosttyEngine(module, 20, 4, { widths: "core", images: false })),
     ]) {
       expect(refusal).toBeInstanceOf(Error);
@@ -985,15 +826,13 @@ describe("a screen engine's size, slot and hold", () => {
     expect(freed).toBe(2);
   });
 
-  it("answers a size report and bounds the mouse by the grid a program switched to, not the size it was given", () => {
+  it("answers a size report by the grid a program switched to, not the size it was given", () => {
     const { engine, replies } = screenEngine(80, 24);
-    const click = () => text(engine.encodeMouse({ action: "press", button: "left", col: 100, row: 0 }));
     engine.resize(80, 24, 8, 16);
-    engine.write(bytesOf("\x1b[?40h\x1b[?3h\x1b[?1000h\x1b[?1006h\x1b[18t"));
-    expect({ replies, click: click() }).toEqual({ replies: ["\x1b[8;24;132t"], click: "\x1b[<0;101;1M" });
-    // back to 80 columns: column 101 is off the grid again
+    engine.write(bytesOf("\x1b[?40h\x1b[?3h\x1b[18t"));
+    expect(replies).toEqual(["\x1b[8;24;132t"]);
     engine.write(bytesOf("\x1b[?3l\x1b[18t"));
-    expect({ replies, click: click() }).toEqual({ replies: ["\x1b[8;24;132t", "\x1b[8;24;80t"], click: "" });
+    expect(replies).toEqual(["\x1b[8;24;132t", "\x1b[8;24;80t"]);
     engine.dispose();
   });
 
@@ -1066,7 +905,7 @@ describe("a screen engine's size, slot and hold", () => {
   });
 });
 
-describe("the engine's row reading, search and key encoding", () => {
+describe("the engine's row reading and search", () => {
   const palette = Array.from({ length: 256 }, (_, i) => [i, 255 - i, 7] as const);
   const runsOf = (runs: GhosttyRun<unknown>[]) => runs.map((run) => [run.x, run.cells.map((cell) => cell.text).join(""), run.fg, run.bg, run.flags]);
 
@@ -1139,47 +978,55 @@ describe("the engine's row reading, search and key encoding", () => {
     }
   });
 
-  it("search lists matches newest first, steps through them both ways and wraps, and an empty needle ends it", () => {
+  it("printed shows the same screen in an empty engine, its cursor and its links too, and no history", () => {
+    const scenes = [
+      `${"an old line\r\n".repeat(40)}$ ls\r\nREADME.md  src\r\n$ `,
+      "\x1b[31mred\x1b[0m \x1b[1;38;5;208morange\x1b[0m \x1b[38;2;10;200;30;48;2;40;40;60mtrue\x1b[0m\r\n\x1b[7minverse \x1b[27m \x1b[4:3;58;2;255;0;0mcurly\x1b[0m \x1b[2;3;9mfaint\x1b[0m",
+      `한글이 있는 줄 🎉👨\u200d👩\u200d👧 끝\r\n\x1b[42m   \x1b[0m 배경\r\n${"가".repeat(50)}`,
+      "\x1b[48;5;236m\x1b[K box \x1b[0m\r\n\x1b[48;5;236m\x1b[K\x1b[0m\x1b[10;20Hfar away\x1b[2;3H",
+      `${"0123456789".repeat(9)}\r\nend`,
+      "before\x1b[?1049h\x1b[2J\x1b[3;5H\x1b[33mTUI\x1b[0m\x1b[12;1H──\x1b[5;9H\x1b[?25l",
+      "\x1b]8;;https://a.example\x1b\\a link\x1b]8;;\x1b\\ and after it",
+      "\x1b[?2004h\x1b[?1h> ",
+    ];
+    for (const scene of scenes) {
+      const { engine } = screenEngine(40, 14, { scrollbackBytes: 1_000_000 }), { engine: other } = screenEngine(40, 14);
+      try {
+        engine.write(bytesOf(scene));
+        other.write(bytesOf(engine.printed()));
+        const shown = (of: GhosttyEngine) => {
+          const links = Array.from({ length: 14 }, (_, y) => [...of.rowText(of.history().scrollback + y)!.hyperlinks]);
+          return { rows: screenRows(of), links, cursor: of.screenCursor(), shown: of.cursorShown(), typed: [of.bracketedPaste(), of.modes().appCursor] };
+        };
+        expect(shown(other)).toEqual(shown(engine));
+        expect(other.history().scrollback).toBe(0);
+      } finally {
+        engine.dispose();
+        other.dispose();
+      }
+    }
+  });
+
+  it("search lists matches newest first, and an empty needle ends it", () => {
     const { engine } = screenEngine(20, 3, { scrollbackBytes: 1_000_000 });
     const at = (y: number, x: number) => ({ start: { x, y }, end: { x: x + 2, y } });
     try {
-      expect(engine.searchStep("older")).toBeNull();
       engine.write(bytesOf("abc x abc\r\n\r\nabc"));
       expect(engine.search("abc")).toEqual([at(2, 0), at(0, 6), at(0, 0)]);
-      expect(["older", "older", "older", "older", "newer", "newer"].map((toward) => engine.searchStep(toward as "older" | "newer")))
-        .toEqual([at(2, 0), at(0, 6), at(0, 0), at(2, 0), at(0, 0), at(0, 6)]);
       expect(engine.search("")).toEqual([]);
-      expect(engine.searchStep("older")).toBeNull();
-      expect(engine.lineAt({ x: 0, y: 1 })).toBeNull();
-      expect(engine.wordAt({ x: 0, y: 50 })).toBeNull();
       expect(engine.textOf({ start: { x: 0, y: 50 }, end: { x: 3, y: 50 } })).toBe("");
     } finally {
       engine.dispose();
     }
   });
 
-  it("encodeKey refuses a key the module has no name for and text past its scratch room", () => {
-    const { engine } = screenEngine(20, 3);
-    try {
-      expect(message(() => engine.encodeKey({ key: "NOPE" }))).toBe("ghostty-vt: no key NOPE");
-      expect(message(() => engine.encodeKey({ key: "A", text: "x".repeat(113) }))).toBe("ghostty-vt: key text of 113 bytes");
-      expect(message(() => engine.encodeKey({ key: "A", text: "x".repeat(112) }))).toBe("returned");
-    } finally {
-      engine.dispose();
-    }
-  });
-
-  it("a trap inside a frame, a row read, a search or an encode marks a screen engine's module, never the browser's", () => {
+  it("a trap inside a frame, a row read, a search or a text read marks a screen engine's module, never the browser's", () => {
     const cases: [keyof GhosttyExports, (engine: GhosttyEngine) => unknown][] = [
       ["ghostty_render_state_row_iterator_next_dirty", (engine) => engine.frame(() => {})],
       ["ghostty_grid_ref_cell", (engine) => engine.rowCells(0)],
       ["ghostty_grid_ref_cell", (engine) => engine.rowText(0)],
       ["ghostty_search_run", (engine) => engine.search("abc")],
       ["ghostty_terminal_selection_format_alloc", (engine) => engine.textOf({ start: { x: 0, y: 0 }, end: { x: 2, y: 0 } })],
-      ["ghostty_terminal_select_word", (engine) => engine.wordAt({ x: 0, y: 0 })],
-      ["ghostty_key_encoder_encode", (engine) => engine.encodeKey({ key: "A", text: "a" })],
-      ["ghostty_mouse_encoder_encode", (engine) => engine.encodeMouse({ action: "press", button: "left", col: 0, row: 0 })],
-      ["ghostty_paste_encode", (engine) => engine.encodePaste("a")],
     ];
     const trapping = (name: keyof GhosttyExports) =>
       new GhosttyModule({ ...(instantiate().exports as unknown as GhosttyExports), [name]: () => { throw new WebAssembly.RuntimeError("unreachable"); } });
@@ -1199,5 +1046,53 @@ describe("the engine's row reading, search and key encoding", () => {
       };
     });
     expect(seen).toEqual(cases.map(([name]) => ({ name, trap: true, marked: true, by: true, browserTrap: true, browserMarked: false })));
+  });
+
+  it("cursor move onto a page whose style table is full keeps an open OSC 8 hyperlink alive without corrupting memory", () => {
+    const module = new GhosttyModule(instantiate());
+    const { engine } = screenEngine(10, 3, { scrollbackBytes: 10_000_000 }, module);
+    const { engine: peerA } = screenEngine(10, 3, { scrollbackBytes: 10_000_000 }, module);
+    const { engine: peerB } = screenEngine(10, 3, { scrollbackBytes: 10_000_000 }, module);
+    try {
+      // Populate the 32-byte hyperlink size-class freelist so freeing a null pointer on an unpatched
+      // ReleaseSmall build visibly writes the freelist head into low linear memory (bytes 28..31).
+      engine.write(bytesOf("\x1b]8;id=a;https://a.example\x1b\\"));
+      peerA.write(bytesOf("\x1b]8;id=b;https://b.example\x1b\\"));
+      peerB.write(bytesOf("\x1b]8;id=c;https://c.example\x1b\\"));
+      engine.write(bytesOf("\x1b]8;;\x1b\\"));
+      peerA.write(bytesOf("\x1b]8;;\x1b\\"));
+      peerB.write(bytesOf("\x1b]8;;\x1b\\"));
+
+      // Fill the first page's 128-slot style set (103 distinct non-default styles with load factor 0.8125),
+      // then scroll across the 4223-row page boundary onto a second page while row 1 of the viewport stays on page 1.
+      let setup = "";
+      for (let i = 1; i <= 103; i++) setup += `\x1b[48;2;0;0;${i}mx`;
+      setup += `\x1b[0m${"\r\n".repeat(4223 - 10)}`;
+      engine.write(bytesOf(setup));
+
+      const lowBefore = [...new Uint8Array(module.exports.memory.buffer, 0, 64)];
+      // Move back onto the full page with both a non-default style and an open OSC 8 hyperlink:
+      // style migration replaces the destination page; the hyperlink must survive and close cleanly.
+      engine.write(bytesOf("\x1b[1m\x1b]8;id=keep;https://example.com/5296\x1b\\\x1b[1;1Hy\x1b]8;;\x1b\\z\x1b[0m"));
+      const lowAfter = [...new Uint8Array(module.exports.memory.buffer, 0, 64)];
+
+      expect(module.trap).toBeNull();
+      expect(lowAfter).toEqual(lowBefore);
+      const top = engine.history().total - 3;
+      const row = engine.rowText(top);
+      expect(row && { codes: [...row.codes].slice(0, 3), hyperlinks: [...row.hyperlinks] }).toEqual({
+        codes: [121, 122, 0],
+        hyperlinks: [[0, "https://example.com/5296"]],
+      });
+      const cells = engine.rowCells(top);
+      expect(cells?.slice(0, 2).map((cell) => ({ text: cell.text, flags: cell.flags }))).toEqual([
+        { text: "y", flags: 1 },
+        { text: "z", flags: 1 },
+      ]);
+    } finally {
+      peerB.dispose();
+      peerA.dispose();
+      engine.dispose();
+    }
   });
 });

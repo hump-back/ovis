@@ -15,8 +15,8 @@
  *   agent browser's own profile on that PC (browser-control.ts), never the person's browser profile.
  * - `owners`: the tabs that hold it open, each by the pane it stands beside. `placement: "pane"`: in that pane's own
  *   panel, as an agent placed it; without it, where the window's Open files setting puts a page. Closing it for a tab
- *   lets go of that tab alone; once no tab holds it, the panel is gone and so is what the server kept open for it (an
- *   SSH PC's port forward). Nothing else is ended: the server the page comes from and the tab's panes run on.
+ *   lets go of that tab alone; once no tab holds it, the panel is gone. Nothing else is ended: the server the
+ *   page comes from and the tab's panes run on.
  */
 
 import { LOCAL_MACHINE } from "./machines.ts";
@@ -34,11 +34,9 @@ import { LOCAL_MACHINE } from "./machines.ts";
  * of the Ovis that keeps it alone: a window keeps such a panel apart from its own server's (`pcPanels`).
  */
 export const BROWSER_PANELS_PATH = "/api/browser-panels";
-/**
- * The panels one PC keeps, and the ports of an SSH PC the server forwards at once
- * (apps/host/services/machines/port-forward.ts): one number, since each panel of an SSH PC needs a port of its own
- * at most. A panel past it is refused (`browser_panels_full`); none is shown at the cost of another one's port.
- */
+/** The pane an SDK caller opens a page for, wherever it puts that. A header, as an Ovis of before refuses a body with a field it does not know. */
+export const FOR_PANE_HEADER = "x-ovis-for-pane";
+/** The panels one PC keeps. A panel past it is refused (`browser_panels_full`). */
 export const MAX_PANELS_PER_PC = 8;
 const MAX_URL_LENGTH = 2048;
 
@@ -87,9 +85,8 @@ export interface OpenBrowserPanelRequest {
 export interface BrowserPanelOpened { panel: BrowserPanel }
 
 /**
- * POST /api/browser-panels/<id>/display: the address the asking window frames. A page of this PC keeps its own
- * address, which a window on another device reads under the name it reached this PC by; a page of an SSH PC is
- * the port this server forwards to it on its own loopback, which only a window on this PC reaches.
+ * POST /api/browser-panels/<id>/display: the address the asking window frames. It is the page's own
+ * address, which a window on another device reads under the name it reached this PC by.
  */
 export interface BrowserPanelDisplay { url: string }
 
@@ -99,20 +96,17 @@ export interface BrowserPanelClosed { panel: BrowserPanel | null }
 /** Why the server will not open, show or close a panel, each with the status it answers. */
 export const BROWSER_REFUSALS = {
   browser_not_web: { status: 400, message: "A browser panel opens an http or https address, without a user name or password in it." },
-  browser_wrong_pc: { status: 400, message: "A page of a PC connected over SSH opens at the address that PC serves it on, its localhost and a port. Other sites open on this PC." },
   browser_profile_not_shared: { status: 403, message: "A browser panel uses the profile of the browser that shows it. No other profile is shared with it." },
   browser_panel_closed: { status: 404, message: "This browser panel is closed." },
   browser_panels_full: { status: 409, message: `This PC keeps at most ${MAX_PANELS_PER_PC} browser panels. Close one first.` },
-  browser_pc_unsupported: { status: 501, message: "Browser panels show pages of this PC and of PCs connected over SSH." },
+  browser_pc_unsupported: { status: 501, message: "Browser panels show pages of this PC." },
   browser_relay_unsupported: { status: 501, message: "A page on a PC's localhost cannot be shown through the relay. Open Ovis at the PC's own address." },
-  browser_viewer_elsewhere: { status: 501, message: "A page on an SSH PC is forwarded to this PC's own localhost. Open Ovis on this PC to see it." },
-  browser_forward_failed: { status: 502, message: "Ovis could not open an SSH port forward to this page." },
   browser_control_unavailable: { status: 501, message: "An agent can drive a page of this PC only, in a Chrome, Chromium, Edge or Brave installed on it." },
   browser_control_not_yours: { status: 403, message: "The key is not this control's." },
   browser_control_elsewhere: { status: 403, message: "An agent drives a page from this PC itself: on its own loopback, not forwarded and not through the relay." },
   browser_control_person_only: { status: 403, message: "Only the person, in the panel of an Ovis window, can use the page or hand it back." },
   browser_control_held: { status: 409, message: "Another agent drives this page. It is free once that agent ends its control or its pane closes." },
-  browser_control_paused: { status: 409, message: "The person is using this page. Wait until they hand it back, then read the page again." },
+  browser_control_paused: { status: 409, message: "The person has this page: you can neither act on it nor read it now. Wait until browser.state says that the agent holds it again, then read the page before you act." },
   browser_control_ended: { status: 404, message: "This control has ended: its pane, its tab's hold on the panel or the panel is gone. Start a new one." },
   browser_action_failed: { status: 422, message: "The page did not do it." },
 } as const satisfies Record<string, { status: number; message: string }>;
@@ -140,18 +134,6 @@ export function browserPanelUrl(given: string): string | null {
 
 /** Whether a panel's page is one its PC serves on its own localhost, which a window frames; any other is a site. */
 export const isLocalhostPage = (url: string): boolean => isLoopbackHost(new URL(url).hostname);
-
-export function browserPanelPort(url: string): number {
-  const { port, protocol } = new URL(url);
-  return port === "" ? (protocol === "https:" ? 443 : 80) : Number(port);
-}
-
-export function forwardedPanelUrl(url: string, host: string, port: number): string {
-  const at = new URL(url);
-  at.hostname = host;
-  at.port = String(port);
-  return at.href;
-}
 
 /** A PC's roster as far as a panel's owners read it; `lifetime` is its `herdr_lifetime`, absent where none is proven. */
 export interface BrowserPanelRoster {
@@ -182,8 +164,7 @@ export function ownersLeft(owners: readonly BrowserPanelOwner[], lifetime: strin
 
 /**
  * A paired PC's own list (its `GET /api/browser-panels`) as a window of the hub knows that PC: its own pages, `local`
- * there, under its machine ID here. A panel it keeps for a PC of its own (an SSH PC of that PC's) is left out: only a
- * window of that PC's own Ovis reaches the port it forwards.
+ * there, under its machine ID here. A panel it keeps for a PC of its own is left out.
  */
 export function pcPanels(machineId: string, listed: readonly BrowserPanel[]): BrowserPanel[] {
   return listed.flatMap((panel) => panel.machine_id === LOCAL_MACHINE ? [{ ...panel, machine_id: machineId }] : []);

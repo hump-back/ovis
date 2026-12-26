@@ -1,0 +1,185 @@
+{
+ "entries": [
+  {
+   "id": "0.0",
+   "type": "user",
+   "at": 1798042744162,
+   "text": "hello 안녕",
+   "files": []
+  },
+  {
+   "id": "614.0",
+   "type": "text",
+   "at": 1798042744197,
+   "text": "Understood: hello 안녕",
+   "ends": true
+  },
+  {
+   "id": "1855.0",
+   "type": "user",
+   "at": 1798042745691,
+   "text": "bash 1",
+   "files": []
+  },
+  {
+   "id": "2497.0",
+   "type": "text",
+   "at": 1798042745706,
+   "text": "Here it comes."
+  },
+  {
+   "type": "tool",
+   "id": "3302.0",
+   "at": 1798042745709,
+   "name": "Bash",
+   "summary": "Make a probe file",
+   "says": true,
+   "ok": true,
+   "detail": true
+  },
+  {
+   "id": "5015.0",
+   "type": "text",
+   "at": 1798042746664,
+   "text": "Result was: \"done\"",
+   "ends": true
+  },
+  {
+   "id": "6252.0",
+   "type": "user",
+   "at": 1798042748189,
+   "text": "bash 2",
+   "files": []
+  },
+  {
+   "id": "6894.0",
+   "type": "text",
+   "at": 1798042748204,
+   "text": "Here it comes."
+  },
+  {
+   "type": "tool",
+   "id": "7699.0",
+   "at": 1798042748205,
+   "name": "Bash",
+   "summary": "Make a probe file",
+   "says": true,
+   "ok": false,
+   "detail": true
+  },
+  {
+   "id": "9561.0",
+   "type": "note",
+   "at": 1798042749113,
+   "text": "Request interrupted by user for tool use",
+   "of": "stop"
+  },
+  {
+   "id": "10140.0",
+   "type": "user",
+   "at": 1798042750348,
+   "text": "slow one",
+   "files": []
+  },
+  {
+   "id": "10784.0",
+   "type": "text",
+   "at": 1798042750365,
+   "text": "Result was: \"The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.\"",
+   "ends": true
+  },
+  {
+   "id": "12242.0",
+   "type": "user",
+   "at": 1798042751355,
+   "text": "queued words",
+   "files": []
+  },
+  {
+   "id": "12890.0",
+   "type": "text",
+   "at": 1798042751375,
+   "text": "Understood: queued words",
+   "ends": true
+  },
+  {
+   "id": "14131.0",
+   "type": "user",
+   "at": 1798042766653,
+   "text": "! echo from the shell",
+   "files": []
+  },
+  {
+   "id": "14633.0",
+   "type": "note",
+   "at": 1798042766670,
+   "text": "from the shell",
+   "of": "output"
+  },
+  {
+   "id": "15281.0",
+   "type": "text",
+   "at": 1798042766687,
+   "text": "Understood: queued words",
+   "ends": true
+  },
+  {
+   "id": "16522.0",
+   "type": "note",
+   "at": 1798042770693,
+   "text": "Unknown command: /compact-not-there",
+   "of": "output"
+  },
+  {
+   "id": "16980.0",
+   "type": "note",
+   "at": 1798042770693,
+   "text": "Args from unknown skill: x"
+  },
+  {
+   "id": "21205.0",
+   "type": "user",
+   "at": 1798042778779,
+   "text": "the right turn",
+   "files": []
+  },
+  {
+   "id": "21855.0",
+   "type": "text",
+   "at": 1798042778795,
+   "text": "Understood: the right turn",
+   "ends": true
+  }
+ ],
+ "shown": [
+  "hello 안녕",
+  "Understood: hello 안녕",
+  "bash 1",
+  "Here it comes.",
+  "touch probe-1 && echo done",
+  "Result was: \"done\"",
+  "bash 2",
+  "Here it comes.",
+  "touch probe-1 && echo done",
+  "slow one",
+  "Result was: \"The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.\"",
+  "queued words",
+  "Understood: queued words",
+  "! echo from the shell",
+  "Understood: queued words",
+  "the right turn",
+  "Understood: the right turn"
+ ],
+ "before": null,
+ "after": "23098",
+ "runs": {
+  "plans": false,
+  "model": {
+   "id": "claude-opus-5-6",
+   "name": "Opus 5.6"
+  },
+  "effort": "medium",
+  "context": null
+ },
+ "over": true
+}

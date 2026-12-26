@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { Plus, X } from "lucide-react";
 
-import { isKeyBarText, KEY_BAR_KEYS, KEY_BAR_LABEL_MAX, KEY_BAR_STEPS_MAX, KEY_BAR_TEXT_MAX, keyBarInputSequence, keyBarItemId, keyBarItemLabel, keyBarLabel, type KeyBarItem, type KeyBarStep } from "../lib/keyBar.ts";
-import { NO_STICKY_MODIFIERS, type StickyModifiers } from "../lib/keys.ts";
+import { isKeyBarText, KEY_BAR_KEYS, KEY_BAR_LABEL_MAX, KEY_BAR_STEPS_MAX, KEY_BAR_TEXT_MAX, keyBarInputSequence, keyBarItemId, keyBarItemLabel, keyBarLabel, type KeyBarItem, type KeyBarStep } from "../../../../packages/terminal/keyBar.ts";
+import { NO_STICKY_MODIFIERS, type StickyModifiers } from "../../../../packages/terminal/keys.ts";
 import { useT } from "../lib/i18n.ts";
 import { Segmented, Toggle } from "./SettingsControls.tsx";
 

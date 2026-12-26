@@ -1,11 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import type { AgentStatus, HerdrPane, SessionSnapshot } from "../../../../packages/protocol/protocol.ts";
+import type { Machine } from "../../../../packages/protocol/machines.ts";
 import machines from "../../site/demo/fixtures/machines.json";
 import { activityOrder, isSeenDone, liveSeqs, newSeqMemory, shownStatus, stateSeqs } from "./sidebarOrder.ts";
 import { DEFAULT_SETTINGS } from "./settings-model.ts";
 import { sanitizeSettings } from "./settings-sanitize.ts";
 import { oldestFirst } from "./agentRoster.ts";
-import { applyPaneStatus } from "./snapshot.ts";
+import { advanceStateStamps, changeTimes, reportedSince, stateLooks, stateSince, type SeenStamps } from "./agentStateSince.ts";
+import { knownStatus } from "./status.ts";
 
 const template = machines.machines[0]!.snapshot!;
 const pane = (id: string, agent_status: AgentStatus, finish_id?: number): HerdrPane =>
@@ -17,28 +19,55 @@ const snap = (statuses: Record<string, AgentStatus>, seqs: Record<string, number
 });
 
 describe("activity counters, independent of opened finishes", () => {
-  it("uses a Copilot sample for the badge without replacing an approval, background wait or unread finish", () => {
-    const show = (raw: AgentStatus, busy: boolean, waiting?: true) =>
-      shownStatus({ ...pane("p", raw), copilot_processing: busy, ...(waiting ? { background_wait: waiting } : {}) }, null);
-    expect(show("idle", true)).toBe("working");
-    expect(show("working", false)).toBe("idle");
-    expect(show("done", false)).toBe("done");
-    expect(show("blocked", true)).toBe("blocked");
-    expect(show("idle", true, true)).toBe("waiting");
+  it("dates only a verified state and never an unknown or malformed report", () => {
+    const reported = { ...pane("p", "idle"), agent: "codex", core_status_time: { state: "idle", status_ms: 100 } };
+    expect(reportedSince(reported, "idle")).toBe(100);
+    expect(reportedSince({ ...reported, agent_status: "paused" }, "idle")).toBeNull();
+    expect(reportedSince({ ...reported, core_status_time: { state: "paused", status_ms: 100 } }, "idle")).toBeNull();
+    expect(reportedSince({ ...reported, core_status_time: { state: "idle", status_ms: -1 } }, "idle")).toBeNull();
+    const paused = shownStatus({ ...reported, agent_status: "paused" }, null);
+    expect(paused).toBe("paused");
+    expect(knownStatus(paused)).toBe("unknown");
   });
-  it("shows new Copilot work from a status event before the next roster snapshot", () => {
-    const idle = { ...pane("p", "idle"), agent: "copilot", copilot_processing: false };
-    const current = { ...template, panes: [idle] };
-    expect(shownStatus(idle, null)).toBe("idle");
-    const updated = applyPaneStatus(current, "p", "working");
-    expect(shownStatus(updated.panes[0]!, null)).toBe("working");
+
+  it("does not date an idle interval back to when a report first went missing", () => {
+    const machine: Machine = { id: "local", name: "Local", kind: "local", enabled: true, state: "connected", error: null,
+      snapshot: snap({ p: "working" }, { p: 5 }) };
+    let seen: SeenStamps = { stamps: {}, last: new Map() };
+    const date = (status: AgentStatus, at: number) => {
+      seen = advanceStateStamps(seen, stateLooks([machine], () => status), at);
+      return stateSince(seen.stamps, "local", "p", machine.snapshot!.panes[0]!.terminal_id, "idle");
+    };
+    expect(date("working", 1)).toBeNull();
+    expect(date("idle", 5)).toBe(5);
+    expect(date("unknown", 10)).toBeNull();
+    expect(date("paused", 15)).toBeNull();
+    expect(date("idle", 20)).toBe(20);
   });
-  it("shows verified work after the preceding Copilot finish was read, but preserves an unread finish", () => {
-    const finished = { ...pane("p", "done", 2), copilot_processing: true };
-    expect(shownStatus(finished, { p: 1 })).toBe("done");
-    expect(shownStatus(finished, { p: 2 })).toBe("working");
-    expect(shownStatus({ ...finished, copilot_processing: false }, { p: 2 })).toBe("idle");
+
+  it("keeps a state's age through a missing report but never lends it to a reopened conversation", () => {
+    const snapshot = snap({ p: "working" }, { p: 5 });
+    const machine: Machine = { id: "local", name: "Local", kind: "local", enabled: true, state: "connected", error: null, snapshot };
+    const row = snapshot.panes[0]!;
+    row.agent = "codex";
+    const session = { agent: "codex", kind: "id", value: "thread", source: "hook", selection: "first-visit" };
+    let seen: SeenStamps = { stamps: {}, last: new Map() };
+    const look = (at: number) => {
+      seen = advanceStateStamps(seen, stateLooks([machine], () => row.agent_status), at);
+      return stateSince(seen.stamps, "local", "p", row.terminal_id, "idle");
+    };
+    row.agent_session = session;
+    expect(look(1)).toBeNull();
+    row.agent_status = "idle";
+    expect(look(10)).toBe(10);
+    expect(JSON.stringify(seen.stamps)).not.toContain("first-visit");
+    row.agent_session = null;
+    expect(look(20)).toBe(10);
+    row.agent_session = { ...session, selection: "next-visit" };
+    expect(look(30)).toBeNull();
+    expect(look(40)).toBeNull();
   });
+
   it("ignores absent, nonnumeric and nonfinite counters", () => {
     const snapshot = snap({}, { valid: 7, text: 1, missing: 1, infinite: Infinity, nan: NaN });
     Object.assign(snapshot.agents[1]!, { state_change_seq: "9" });
@@ -95,6 +124,20 @@ describe("activity counters, independent of opened finishes", () => {
     const memory = newSeqMemory();
     liveSeqs(snap({ a: "idle", shell: "unknown" }, { a: 5 }), memory);
     expect([...liveSeqs(snap({ a: "idle", shell: "working", c: "done" }, { a: 5, c: 7 }), memory)]).toEqual([["a", 5], ["c", 7]]);
+  });
+
+  it("dates a row by the core's time for its state, else by the server's", () => {
+    const rows: HerdrPane[] = [
+      // finished long ago and opened just now: only the server saw a change
+      { ...pane("opened", "idle"), changed_at: 900, core_status_time: { state: "done", status_ms: 100 } },
+      { ...pane("recent", "idle"), changed_at: 200, core_status_time: { state: "idle", status_ms: 800 } },
+      { ...pane("undated", "idle") },
+      { ...pane("server", "idle"), changed_at: 500 },
+      // a report of another state than the row's dates nothing
+      { ...pane("stale", "working"), changed_at: 600, core_status_time: { state: "idle", status_ms: 950 } },
+      { ...pane("failed", "idle"), turn_failed: true, changed_at: 300, core_status_time: { state: "idle", status_ms: 990 } },
+    ];
+    expect([...changeTimes(rows)]).toEqual([["opened", 100], ["recent", 800], ["server", 500], ["stale", 600], ["failed", 300]]);
   });
 
   it("ranks blocked first, then raw recency, with stable ties", () => {

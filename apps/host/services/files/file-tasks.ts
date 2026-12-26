@@ -10,9 +10,10 @@ import type { ClaudeTasksOperation } from "../../agents/claude/claude-task-scan.
 import { paneCommands } from "../../panes/command-catalog.ts";
 import type { CommandsOperation } from "../../panes/commands.ts";
 import type { RecordTailOperation } from "../../panes/record-cards.ts";
-import { type LettaOutputOperation, lettaToolOutputIn } from "../../agents/letta/letta.ts";
 import type { FileOpName } from "../../platform/file-pool.ts";
 import { readWindowsRawHandle, type Held } from "../../platform/held-open.ts";
+import { windowsLockedFiles, type WindowsLockedFilesOperation } from "../../platform/windows-locked-files.ts";
+import { windowsFileUsers, type WindowsFileUsersOperation } from "../../platform/windows-restart-manager.ts";
 import {
   describeWithin,
   fileInfo,
@@ -44,13 +45,13 @@ import { FileSafetyError, openVerifiedAbsolute, openVerifiedPath, serializeRefus
 import type { EditableText } from "../../../../packages/protocol/files.ts";
 
 const CLAUDE_TASKS_READ_MS = 10_000;
-const LETTA_OUTPUT_READ_MS = 10_000;
 
 type Operations =
   | InfoOperation | NamedOperation | WithinOperation | DescribeOperation | WalkOperation | DocumentsOperation
-  | AgyCatalogOperation | GrokHistoryOperation | RecordTailOperation | AgyPendingOperation | HermesPendingOperation | LettaOutputOperation
+  | AgyCatalogOperation | GrokHistoryOperation | RecordTailOperation | AgyPendingOperation | HermesPendingOperation
   | ClaudeTasksOperation | CommandsOperation | RenderOperation | OpenOperation | TextReadOperation
-  | VerifiedStatOperation | VerifiedOpenOperation | ReadWinHandleOperation;
+  | VerifiedStatOperation | VerifiedOpenOperation | ReadWinHandleOperation | WindowsFileUsersOperation
+  | WindowsLockedFilesOperation;
 
 type OperationsByName = { [Operation in Operations as Operation["request"]["op"]]: Operation };
 type RequestByName = { [Name in keyof OperationsByName]: OperationsByName[Name]["request"] };
@@ -80,12 +81,11 @@ const handlers: FileTaskHandlers = {
   "describe": (task) => describeWithin(task.path, task.folder, task.opened, scopeToPolicy(task)),
   "walk": (task) => walkFiles(task.cwd),
   "documents": (task) => readMarkdownDocuments(task.cwd, task.paths, task.budgetMs),
-  "grok-history": (task) => grokUnifiedHistory(task.path),
+  "grok-history": (task) => grokUnifiedHistory(task.path, task.page, task.historyId),
   "agy-catalog": (task) => agyCatalogRows(task.path),
   "record-tail": (task) => recordTail(task.path),
   "agy-pending": (task) => agyPendingSteps(task.path),
   "hermes-pending": (task) => hermesPendingMessages(task.path, task.session),
-  "letta-output": (task) => lettaToolOutputIn(task.path, task.ref, task.file, task.max, task.budgetMs ?? LETTA_OUTPUT_READ_MS),
   "claude-tasks": (task) => wholeClaudeSubagents(task.path, task.live, Date.now(), task.since, Date.now() + CLAUDE_TASKS_READ_MS, Date.now, task.history ?? null),
   "commands": (task) => paneCommands(task.agent, task.cwd, task.home, task.roots, task.version, task.serverEnv),
   "render": (task) => render(task.path, task.media, task.within ?? null, task),
@@ -94,6 +94,8 @@ const handlers: FileTaskHandlers = {
   "stat-verified": (task) => statVerified(task.path, task.root, scopeToPolicy(task)),
   "open-verified": (task) => openVerified(task.path, task.root, task.get, task.render, task.download, task.media, task.opened, task.openedWin, task.fastDiskMs ?? FAST_DISK_MS, task),
   "read-win-handle": (task) => readWinHandle(task.handle, task.position, task.length),
+  "windows-file-users": (task) => windowsFileUsers(task.paths),
+  "windows-locked-files": (task) => windowsLockedFiles(task.path),
 };
 
 export function runFileTask<Name extends FileOpName>(task: FileTask<Name>): ResultByName[Name] {

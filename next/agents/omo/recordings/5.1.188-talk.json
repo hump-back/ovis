@@ -1,0 +1,79 @@
+{
+ "entries": [
+  {
+   "id": "988.0",
+   "type": "user",
+   "at": 1798046913533,
+   "text": "call ask_user_question {\"questions\":[{\"question\":\"Which route should carry the parcels of the shop when the bridge is closed for the winter and nobody can cross?\",\"header\":\"Route\",\"multiSelect\":false,\"options\":[{\"label\":\"Over the mountain pass that is open in the summer only and by day\",\"description\":\"It takes three days longer than by the bridge, but nothing has to be loaded twice on the way\"},{\"label\":\"Boat\",\"description\":\"Slow\"}]}],\"waitForAnswer\":false}",
+   "files": []
+  },
+  {
+   "id": "1972.0",
+   "type": "text",
+   "at": 1798046913549,
+   "text": "Here it comes."
+  },
+  {
+   "type": "tool",
+   "id": "1972.1",
+   "at": 1798046913549,
+   "name": "ask_user_question",
+   "summary": "Which route should carry the parcels of the shop when the bridge is closed for the winter and nobody can cross?",
+   "ok": true,
+   "detail": true
+  },
+  {
+   "id": "3556.0",
+   "type": "text",
+   "at": 1798046913639,
+   "text": "Result was: \"Question accepted; the answer will arrive as a user message.\"",
+   "ends": true
+  },
+  {
+   "id": "3984.0",
+   "type": "user",
+   "at": 1798046917601,
+   "text": "Route: by sea",
+   "files": []
+  },
+  {
+   "id": "4470.0",
+   "type": "text",
+   "at": 1798046940000,
+   "text": "By sea, then.",
+   "ends": true
+  },
+  {
+   "id": "4648.0",
+   "type": "note",
+   "at": 1798046940000,
+   "text": "Goal continues: Carry the parcels & count them"
+  },
+  {
+   "id": "4923.0",
+   "type": "note",
+   "at": 1798046940000,
+   "text": "Twelve parcels.",
+   "of": "task",
+   "title": "count"
+  }
+ ],
+ "shown": [
+  "call ask_user_question {\"questions\":[{\"question\":\"Which route should carry the parcels of the shop when the bridge is closed for the winter and nobody can cross?\",\"header\":\"Route\",\"multiSelect\":false,\"options\":[{\"label\":\"Over the mountain pass that is open in the summer only and by day\",\"description\":\"It takes three days longer than by the bridge, but nothing has to be loaded twice on the way\"},{\"label\":\"Boat\",\"description\":\"Slow\"}]}],\"waitForAnswer\":false}",
+  "Here it comes.",
+  "Which route should carry the parcels of the shop when the bridge is closed for the winter and nobody can cross?",
+  "Result was: \"Question accepted; the answer will arrive as a user message.\"",
+  "Route: by sea",
+  "By sea, then."
+ ],
+ "before": null,
+ "after": "5271",
+ "runs": {
+  "model": {
+   "id": "stub/stub-small",
+   "name": "stub-small"
+  },
+  "effort": "medium"
+ },
+ "over": true
+}

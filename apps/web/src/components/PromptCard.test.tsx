@@ -131,12 +131,12 @@ describe("an omp Ask card in the agent's own Markdown (#1644)", () => {
   it("wraps mixed inline code and text inside a single option title span so flex gap stays off inline fragments", () => {
     const mixed: InteractivePrompt = {
       ...ask,
-      options: [{ label: "Run `git status`. Now", description: null, recommended: true }],
+      options: [{ label: "Run `git status`. Now", description: null }],
       custom_option_index: 1,
     };
     const html = render(mixed, ["en"]);
     expect(html).toMatch(
-      /<span class="prompt-card-option-label[^"]*"><span class="prompt-card-option-title[^"]*"><span>Run <\/span><code>git status<\/code><span>\. Now<\/span><\/span> <span class="prompt-card-tag[^"]*">Recommended<\/span><\/span>/,
+      /<span class="prompt-card-option-label[^"]*"><span class="prompt-card-option-title[^"]*"><span>Run <\/span><code>git status<\/code><span>\. Now<\/span><\/span>/,
     );
   });
 
@@ -169,7 +169,10 @@ describe("a form whose questions the agent's own keys move between", () => {
       const html = render(form, [language]);
       expect(html).toMatch(/class="btn btn-ghost prompt-card-next\b/);
       expect(html).toContain(translate(language, "Next"));
-      expect([...html.matchAll(/class="prompt-card-step-button\b/g)]).toHaveLength(2);
+      const steps = [...html.matchAll(/class="(prompt-card-step-button\b[^"]*)"/g)].map((match) => match[1]!);
+      expect(steps).toHaveLength(2);
+      // as every other control under a finger
+      for (const step of steps) expect(step).toContain("[@media(pointer:coarse)]:min-h-[var(--touch-target)]");
       expect(html).not.toContain("prompt-card-back");
     }
   });

@@ -1,9 +1,11 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
+import * as fs from "node:fs";
 import { appendFileSync, chmodSync, readFileSync, writeFileSync } from "node:fs";
 import type { HerdrPane, PaneContext, PlanSummary } from "../../../packages/protocol/protocol.ts";
 import { transcriptPage } from "./transcript-pages.ts";
-import { paneAfterStatus } from "../services/machines/machines.ts";
+import { paneAfterStatus } from "../../../packages/protocol/pane-status.ts";
 import type { ServedStatus } from "../approvals/codex-status.ts";
+import { piece } from "../platform/pieces.ts";
 import { readPlan, SessionPlans } from "./session-plan.ts";
 import { at, claude, file } from "./session-plan.fixture.ts";
 
@@ -334,7 +336,7 @@ describe("SessionPlans", () => {
     plans.poll();
     expect(plans.contextOf("p1")).toEqual({ used: 30_000, window: 200_000 });
     f.add({ type: "user", uuid: "u2", parentUuid: null, message: { role: "user", content: [{ type: "text", text: "again" }, { type: "image", source: { type: "base64", media_type: "image/png", data: `iVBORw0KGgo${"A".repeat(9 * 1024 * 1024)}` } }] } });
-    plans.poll();
+    while (plans.poll());
     expect(transcriptPage("claude-transcript", f.path).metadata.context).toBeUndefined();
     expect(plans.contextOf("p1")).toBeNull();
     f.add({ type: "assistant", uuid: "a2", parentUuid: "u2", message: { role: "assistant", model: "claude-opus-5-5", content: [], usage: { input_tokens: 12_000 } } });
@@ -428,6 +430,47 @@ describe("SessionPlans", () => {
     expect(changes).toEqual([]);
   });
 
+  it("starts a fresh lookup immediately for a new selection and ignores the old reply", async () => {
+    const first = Promise.withResolvers<string>();
+    const next = file("next.jsonl");
+    next.add({ timestamp: at(1), type: "event_msg", payload: { type: "token_count", info: { model_context_window: 200_000, last_token_usage: { total_tokens: 400 } } } });
+    const selected = (selection: string): HerdrPane => ({
+      ...pane("p", "codex"), terminal_id: "term", agent_session: { agent: "codex", source: "hook", kind: "id", value: "thread", selection },
+    });
+    const plans = new SessionPlans({
+      claudePath: () => null, onChange: () => {},
+      codexPath: async pane => pane.agent_session?.selection === "first" ? first.promise : next.path,
+    });
+    const old = plans.ensure(selected("first"), true);
+    await plans.refresh([selected("second")]);
+    try {
+      plans.poll();
+      expect(plans.contextOf("p")).toEqual({ used: 400, window: 200_000 });
+      expect(plans.known(selected("first"))).toBe(false);
+      expect(plans.known({ ...selected("second"), terminal_id: "another" })).toBe(false);
+    } finally { first.resolve(file("old.jsonl").path); await old; }
+    plans.poll();
+    expect(plans.known(selected("second"))).toBe(true);
+    expect(plans.contextOf("p")).toEqual({ used: 400, window: 200_000 });
+  });
+
+  it("does not revive a plan after closing and reopening the same session under the same pane id", async () => {
+    const first = Promise.withResolvers<string>();
+    const task = pane("p", "codex");
+    let reads = 0;
+    const plans = new SessionPlans({
+      claudePath: () => null, onChange: () => {},
+      codexPath: async () => ++reads === 1 ? first.promise : null,
+    });
+    const old = plans.ensure(task, true);
+    plans.forget("p");
+    await plans.refresh([task]);
+    first.resolve(file("gone.jsonl").path);
+    await old;
+    expect(reads).toBe(2);
+    expect(plans.known(task)).toBe(false);
+  });
+
   it("keeps a lookup a request asked for, for a pane the last snapshot had not seen yet", async () => {
     const f = file("rollout.jsonl");
     const plans = new SessionPlans({ claudePath: () => null, codexPath: async () => f.path, onChange: () => {} });
@@ -482,7 +525,7 @@ describe("SessionPlans", () => {
     expect(changes).toEqual([{ done: 0, total: 1, current: null }]);
   });
 
-  it("reads at most its budget in one poll, and the rest at the next; a request in between reads none of it", () => {
+  it("reads a piece in one poll and says that there is more; a request in between reads none of it", () => {
     const big = claude();
     big.create("Far");
     big.add({ type: "user", timestamp: at(2), message: { role: "user", content: "x".repeat(33 * 1024 * 1024) } });
@@ -490,12 +533,68 @@ describe("SessionPlans", () => {
     const changes: (PlanSummary | null)[] = [];
     const plans = new SessionPlans({ claudePath: () => big.path, codexPath: async () => null, onChange: (_id, summary) => changes.push(summary) });
     void plans.refresh([pane("p1", "claude")]);
-    plans.poll();
+    expect(plans.poll()).toBe(true);
     expect(changes).toEqual([]);
     expect(plans.planOf(pane("p1", "claude"))).toBeNull();
-    plans.poll();
+    while (plans.poll());
     expect(changes).toEqual([{ done: 0, total: 2, current: null }]);
     expect(plans.planOf(pane("p1", "claude"))?.map((step) => step.label)).toEqual(["Far", "Near"]);
+  });
+
+  /** Plans of records of some MiB, which are told as they are read. */
+  function long(...mib: number[]) {
+    const records = mib.map((size) => {
+      const one = claude();
+      one.create("Far");
+      for (let n = 0; n < size * 10; n++) one.add({ type: "user", timestamp: at(2), message: { role: "user", content: "x".repeat(100 * 1024) } });
+      one.create("Near", 3);
+      return one;
+    });
+    const changes: string[] = [];
+    let told = (): void => {};
+    const plans = new SessionPlans({ claudePath: (id) => records[Number(id.slice(1))]!.path, codexPath: async () => null, onChange: (id, summary) => { changes.push(`${id} ${summary?.total}`); told(); }, pollMs: 20 });
+    void plans.refresh(records.map((_, n) => pane(`p${n}`, "claude", `${n}`)));
+    return { records, changes, plans, until: (wanted: string) => new Promise<void>((resolve) => { told = () => { if (changes.includes(wanted)) resolve(); }; told(); }) };
+  }
+
+  it("reads all of long transcripts at one tick, the shortest first, a piece at a time with a rest after each", async () => {
+    const { plans, changes, until } = long(6, 1, 3), read = fs.readSync;
+    let bytes = 0, most = 0, all = 0;
+    using _reads = spyOn(fs, "readSync").mockImplementation(((...of: Parameters<typeof read>) => { const n = read(...of); bytes += n; all += n; most = Math.max(most, bytes); return n; }) as typeof read);
+    let on = true;
+    const others = () => { bytes = 0; if (on) setImmediate(others); };
+    setImmediate(others);
+    try {
+      plans.start();
+      await until("p0 2");
+    } finally { plans.stop(); on = false; }
+    expect(changes).toEqual(["p1 2", "p2 2", "p0 2"]);
+    expect(all).toBeGreaterThan(9 * 1024 * 1024);
+    expect(most).toBeLessThan(1024 * 1024);
+  });
+
+  it("tells what is new of the others while a long one is read, and nothing after stop()", async () => {
+    const { records, plans, changes, until } = long(40, 0);
+    try {
+      plans.start();
+      await until("p1 2");
+      records[1]!.create("New", 4);
+      await until("p1 3");
+    } finally { plans.stop(); }
+    using reads = spyOn(fs, "readSync");
+    // whoever still read would have had its turn many times
+    for (let turn = 0; turn < 50; turn++) await piece(() => undefined);
+    expect(reads).not.toHaveBeenCalled();
+    expect(changes).toEqual(["p1 2", "p1 3"]);
+  });
+
+  it("looks at all that have a little new at once, and stands in no line for that", () => {
+    const { records, plans, changes } = long(0, 0, 0);
+    plans.poll();
+    for (const record of records) record.create("New", 4);
+    changes.length = 0;
+    expect(plans.poll()).toBe(false);
+    expect(changes).toEqual(["p0 3", "p1 3", "p2 3"]);
   });
 
   it("does not start new codex path lookups after stop()", async () => {

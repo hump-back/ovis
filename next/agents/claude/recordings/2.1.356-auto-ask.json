@@ -1,0 +1,23 @@
+{
+ "question": {
+  "text": "Do you want to proceed?",
+  "about": "Bash command\nRun the test suite\n\ntouch probe-741939 && npm test --silent\n\nAuto mode can't check actions in this session, so this one needs your approval",
+  "command": "touch probe-741939 && npm test --silent",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "No",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Yes",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

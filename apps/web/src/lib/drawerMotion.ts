@@ -7,12 +7,6 @@ export const DRAWER_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
 const SETTLE_MIN_MS = 90;
 const SETTLE_MAX_MS = 240;
 
-export function prefersReducedMotion(): boolean {
-  return typeof window !== "undefined"
-    && typeof window.matchMedia === "function"
-    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-
 /** Exponentially smooths instantaneous pointer speed (px/ms) to suppress single-frame timestamp jitter. */
 export function smoothVelocity(previous: number, instant: number): number {
   return previous === 0 ? instant : previous * 0.35 + instant * 0.65;

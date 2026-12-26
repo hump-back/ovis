@@ -1,0 +1,486 @@
+/** Records an agent keeps as a file of JSON values, one per line, only ever added to: the entries, read from its end. */
+import { constants } from "node:fs";
+import { type FileHandle, open, stat } from "node:fs/promises";
+import { isAbsolute } from "node:path";
+import type { Entry, Runs, Step, Task } from "../protocol/v1.ts";
+import type { About, Picture, Records, Stretch } from "./agent.ts";
+import { breathe } from "./breathe.ts";
+import { isUndone, linesOf } from "./lines.ts";
+import { isSaid, shownOf, summaryOf } from "./summary.ts";
+import { beginsTurn, begunIn, Work } from "./work.ts";
+
+export type Json = Record<string, any>;
+type Without<Kind, Key extends string> = Kind extends unknown ? Omit<Kind, Key> : never;
+type Tool = Extract<Entry, { type: "tool" }>;
+
+/** What one line of a record tells: an entry, a call of a tool, or the answer to an earlier call. */
+export type Told =
+  // `during`: it begins no turn, as one got it on its way or nothing is done for it. `call`: a call that is told as its words
+  // `same`: the id of a note that several lines tell, each time the whole of it as known by then: it is one entry
+  | Without<Exclude<Entry, Tool | { type: "files" }>, "id" | "pictures"> & { during?: true; call?: string; same?: string; pictures?: Picture[] }
+  /**
+   * `edits`: the files it changes if it goes well: the path of each, or `{ added: path }`, `{ deleted: path }` or
+   * `{ changed: path }` where that is told, with what became of its lines as linesOf takes it. Only whole paths among
+   * them count, as nobody knows the folder of the others. `apart`: nobody
+   * waits for what it starts, as a server. `until`: that is over by then, also where nothing says so. `hands`: what the person
+   * gets to read if it goes well.
+   */
+  | { type: "call"; call: string; at: number | null; name: string; input: Json; edits?: unknown[] | undefined; apart?: boolean | undefined; until?: number | undefined; hands?: string | undefined }
+  /**
+   * `background`: it started this, which goes on until it is told as `ended`. `makes`: that is a new helper with a
+   * conversation of its own, and not only one it wrote to. `edits`: what it says it changed, in place of
+   * what was asked for; or only that this was a file that was not there before.
+   */
+  | { type: "answer"; call: string; ok: boolean | null; text: string; pictures?: Picture[]; background?: string | undefined; makes?: boolean; /** The agent stopped until others have something to say to it. */ waits?: true; edits?: unknown[] | "added" | undefined }
+  /** It started these too. `by`: only where this call is one of that name, as the same is told of others that start nothing. */
+  | { type: "began"; at: number | null; tasks: { id: string; title: string }[]; by?: { call: string; name: string } }
+  | { type: "edited"; edits: unknown[] }
+  /** Something of this call went wrong, or of the last one that is open, whatever its answer says of itself. */
+  | { type: "failed"; what: string }
+  /** The turn ends here. One that does not say so ends with the next message. */
+  | { type: "over" }
+  /** Its model is asked something, which may stand nowhere else in what is told: where the turn was over one begins. */
+  | { type: "asked" }
+  /** That, or all of it, and how, where not well. */
+  | { type: "ended"; background: string | null; at?: number | null; how?: Exclude<Task["state"], "runs"> | undefined; /** Only a timer that rang: one that comes back goes on. */ rang?: true }
+  /** All of its plan. */
+  | { type: "plan"; at: number | null; steps: Pick<Step, "title" | "state">[] }
+  /** What is new of one step; `state` null takes it out. */
+  | { type: "step"; at: number | null; step: string; title?: string | undefined; state?: Step["state"] | null | undefined }
+  /** It goes on by itself at this time. */
+  | { type: "wakes"; at: number }
+  /** It goes on by itself again and again, or once at some time, until it is told `off`. */
+  | { type: "schedule"; id: string; at: number | null; off?: true }
+  /** A person's words wait in its own queue, or are `out` of it again; null: something else, or it does not say what. */
+  | { type: "queued"; at: number | null; text: string | null; out?: true }
+  /** What it runs from here on. */
+  | { type: "runs"; runs: Runs };
+
+/**
+ * Where a line stands in its conversation, for programs that go back to an earlier message and on from there in the same
+ * file; or that the message `without` is out from here on, with all that came after it.
+ */
+export type Place = { id: string; parent: string | null; prompt: boolean } | { without: string };
+
+/** What a note is beside its words. */
+export type NoteKind = Pick<Extract<Told, { type: "note" }>, "of" | "title" | "ended" | "failed" | "limit">;
+
+/** The kinds of picture that every browser draws and that are nothing else. */
+const DRAWN = /^image\/(?:png|jpeg|gif|webp)$/;
+/** The pictures among the parts of a message or of what a tool answered, in the ways the programs write them. */
+export function picturesOf(content: unknown): { pictures?: Picture[] } {
+  const pictures = (Array.isArray(content) ? content as Json[] : []).flatMap((part): Picture[] => {
+    const { type, data } = part?.["source"] ?? part ?? {}, url: unknown = part?.["image_url"], kind = part?.["source"]?.media_type ?? part?.["mimeType"];
+    if (type !== "base64" && part?.["type"] !== "image" && part?.["type"] !== "input_image") return [];
+    if (typeof url === "string") { const [head, of] = /^data:([\w/+.-]+);base64,/.exec(url.slice(0, 100)) ?? []; return head && DRAWN.test(of!) ? [{ type: of!, data: url.slice(head.length) }] : []; }
+    return typeof data === "string" && DRAWN.test(kind) ? [{ type: kind, data }] : [];
+  });
+  return pictures.length > 0 ? { pictures } : {};
+}
+
+/** A picture that is told without its kind, by how its bytes begin; none where that is no picture a browser draws. */
+const BEGINS = { iVBORw0KGgo: "image/png", "/9j/": "image/jpeg", R0lGOD: "image/gif", UklGR: "image/webp" };
+export const pictureOf = (data: unknown): { pictures?: Picture[] } => { const [, type] = typeof data === "string" ? Object.entries(BEGINS).find(([head]) => data.startsWith(head)) ?? [] : []; return type ? { pictures: [{ type, data: data as string }] } : {}; };
+
+/** How a task in the background ended, where that was not well. */
+export const endedOf = (status: unknown): Pick<NoteKind, "ended"> =>
+  status === "completed" ? {} : { ended: status === "failed" || status === "error" ? "failed" : "cancelled" };
+
+const STEP: Readonly<Record<string, Step["state"] | null>> = { pending: "open", blocked: "open", in_progress: "now", completed: "done", done: "done", deleted: null, dropped: null, abandoned: null, cancelled: null, skipped: null, failed: null };
+/** How a step stands, by the programs' own words: null where it is out of the plan. */
+export const stepIs = (status: unknown): Step["state"] | null | undefined => STEP[String(status)];
+/** All of a plan, as each program names the title of a step. */
+export const planOf = (at: number | null, steps: unknown, title: string): Told[] => Array.isArray(steps) ? [{ type: "plan", at, steps: (steps as Json[]).flatMap((step) => {
+  const state = stepIs(step?.["status"]) === undefined ? "open" : stepIs(step["status"]), words = step?.[title];
+  return state && typeof words === "string" && words.trim() ? [{ title: words.trim(), state }] : [];
+}) }] : [];
+
+export interface Line { at: number; end: number; value: Json }
+
+/** A page is made of whole windows of the file, the first of this size, until it has so many entries. */
+const WINDOW = 256 * 1024;
+/** So much is read at once at most, where more is to be looked through. */
+const WIDE = 16 * WINDOW;
+/** So far back at most the beginning of a turn is looked for: pictures make few lines of many bytes. */
+const LONG = 64 * WINDOW;
+export const PAGE = 40;
+
+/** The whole lines that begin between two bytes. The last line may still be being written: it is no line yet. */
+async function linesIn(file: FileHandle, from: number, to: number): Promise<Line[]> {
+  const start = Math.max(0, from - 1);
+  const { buffer } = await file.read(Buffer.alloc(to - start), 0, to - start, start);
+  const lines: Line[] = [];
+  let at = from === 0 ? 0 : buffer.indexOf(10) + 1;
+  if (from > 0 && at === 0) return lines;
+  for (let end; (end = buffer.indexOf(10, at)) >= 0; at = end + 1) {
+    const turn = breathe();
+    if (turn) await turn;
+    let value: unknown;
+    try { value = JSON.parse(buffer.toString("utf8", at, end)); } catch { /* a line cut by a crash */ }
+    if (value && typeof value === "object") lines.push({ at: start + at, end: start + end + 1, value });
+  }
+  return lines;
+}
+
+/**
+ * The lines of the conversation as it stands: where somebody went back to an earlier message, those after it are out.
+ * null where a line from `since` on went back to one that is not among these from `since` on.
+ */
+function standing(lines: readonly Line[], place: (line: Json) => Place | null, since: number): Line[] | null {
+  interface Step { line: Line; before: Step | null }
+  const steps = new Map<string, Step>();
+  let step: Step | null = null, last: string | undefined;
+  for (const line of lines) {
+    const here = place(line.value);
+    if (here && "without" in here) {
+      const first = steps.get(here.without);
+      if (line.at >= since && !(first?.before && first.line.at >= since)) return null;
+      if (first) step = first.before;
+      last = undefined;
+      continue;
+    }
+    if (here?.prompt && last !== undefined && here.parent !== last) {
+      const back: Step | null | undefined = here.parent === null ? null : steps.get(here.parent);
+      if (line.at >= since && !(back && back.line.at >= since)) return null;
+      if (back !== undefined) step = back;
+    }
+    step = { line, before: step };
+    // a message of several lines begins with its first
+    if (!here || here.id === last) continue;
+    last = here.id;
+    steps.set(last, step);
+  }
+  const kept: Line[] = [];
+  for (; step; step = step.before) kept.push(step.line);
+  return kept.reverse();
+}
+
+/** Where the lines begin whose answers all have their calls among them, so that no page parts the two. */
+export function closed(lines: readonly Line[], tell: (line: Json) => Told[]): number {
+  const told = lines.map(({ value }) => tell(value));
+  let start = 0;
+  for (;;) {
+    const calls = new Set(told.slice(start).flat().flatMap((item) => item.type !== "answer" && "call" in item ? [item.call] : []));
+    const loose = told.findLastIndex((items, at) => at >= start && items.some((item) => item.type === "answer" && !calls.has(item.call)));
+    if (loose < 0) return start;
+    start = loose + 1;
+  }
+}
+
+/**
+ * What herdr-core types into an agent's line by itself: the report or the task of another terminal (`<hc from="t7 review">…</hc>`),
+ * or its own word on terminals that cannot report, a line each. null for everything else, as somebody may quote one.
+ * A report may hold such tags itself, so several of which one names a sender are none.
+ */
+export function typedByCore(text: string): Pick<Extract<Told, { type: "note" }>, "of" | "title" | "text">[] | null {
+  const notes: { from: string | undefined; text: string }[] = [];
+  let depth = 0, begins = 0, after = 0, from: string | undefined;
+  for (const { 0: all, 1: closes, 2: about = "", index } of text.matchAll(/<(\/?)hc(\s[^<>]*)?>/g)) {
+    if (closes ? --depth > 0 : depth++ > 0) continue;
+    if (depth < 0 || (!closes && text.slice(after, index).trim())) return null;
+    if (closes) notes.push({ from, text: text.slice(begins, index).trim() });
+    else from = /\sfrom="([^"]*)"/.exec(about)?.[1]?.trim();
+    begins = after = index + all.length;
+  }
+  if (depth !== 0 || text.slice(after).trim() || notes.length === 0 || notes.some((note) => !note.text) || (notes.length > 1 && notes.some((note) => note.from))) return null;
+  return notes.map((note) => ({ of: "session", title: note.from || "herdr-core", text: note.text }));
+}
+
+/** A file of a patch, as `edits` has it, with what is told of its `lines`. One that moved is gone from where it was. */
+export const patched = (what: unknown, path: unknown, moved?: unknown, lines?: { patch?: unknown; all?: unknown }): unknown[] =>
+  /^(?:add|added|create)$/.test(String(what)) ? [{ added: path, ...lines }] : /^deleted?$/.test(String(what)) ? [{ deleted: path, ...lines }] : moved && moved !== path ? [{ deleted: path }, { added: moved }] : [{ changed: path, ...lines }];
+
+/** A command that opens a pull request, and not one that only looks for such words. */
+const OPENS = /(?:^!?|[\n;&|(])[ \t]*(?:\w+=\S*[ \t]+)*gh(?:[ \t]+(?:-R|--repo)[ \t=]\S+)?[ \t]+pr[ \t]+create\b/;
+/** What stands in quotes is no command: `rg 'a|gh pr create'`. */
+const isOpening = (line: string): boolean => OPENS.test(line.replace(/'[^'\n]*'|"(?:\\.|[^"\\\n])*"/g, "''"));
+const opens = ({ command }: Json): boolean => { const line: unknown = Array.isArray(command) ? command.at(-1) : command; return typeof line === "string" && isOpening(line); };
+
+/** The files a turn changes, taken together over what its lines tell one after the other. */
+class Edits {
+  /** By path, whether there was such a file before the turn, whether there is one now, and its edits. */
+  #files = new Map<string, { was: boolean; is: boolean; edits: Json[] }>();
+  #calls = new Map<string, unknown[]>();
+  /** `whole`: it is told the turn from its beginning on. Else nobody knows how its files were before. */
+  constructor(private whole: boolean) {}
+
+  /** Where a turn ends, what it changed; null before that, and where it changed nothing. */
+  take(item: Told): Pick<Extract<Entry, { type: "files" }>, "changed" | "added" | "deleted" | "lines"> | null {
+    if (item.type === "call" && item.edits) this.#calls.set(item.call, item.edits);
+    const asked = item.type === "answer" && this.#calls.get(item.call) || [];
+    const edits = item.type === "edited" ? item.edits : item.type !== "answer" || item.ok === false ? [] : item.edits === "added" ? asked.map((added) => ({ added })) : item.edits ?? asked;
+    // a program may give the same id to a later call
+    if (item.type === "answer") this.#calls.delete(item.call);
+    for (const edit of edits as (Json | string | undefined)[]) {
+      const { added, deleted, changed }: Json = Object(edit), path: unknown = added ?? deleted ?? changed ?? edit, last = this.#files.get(path as string);
+      if (typeof path === "string" && isAbsolute(path)) this.#files.set(path, { was: last?.was ?? !added, is: !deleted, edits: [...last?.edits ?? [], Object(edit)] });
+    }
+    if (!isEnd(item)) return null;
+    const files = [...this.#files].filter(([, { was, is }]) => was || is).map(([path, file]) => ({ path, ...file, lines: this.whole ? linesOf(file.edits) : null })).filter(({ was, is, edits, lines }) => !(this.whole && was && is && isUndone(edits, lines)));
+    const added = files.filter(({ was }) => !was).map(({ path }) => path), deleted = files.filter(({ is }) => !is).map(({ path }) => path), lines = files.map(({ lines }) => lines);
+    this.whole = true;
+    this.#files.clear();
+    this.#calls.clear();
+    return files.length > 0 ? { changed: files.map(({ path }) => path), ...added.length > 0 && { added }, ...deleted.length > 0 && { deleted }, ...lines.some(Boolean) && { lines } } : null;
+  }
+}
+const isEnd = (item: Told): boolean => item.type === "over" || beginsTurn(item);
+/** Whether a turn ends in these lines: only then does it matter what the ones before tell of it. */
+const endsIn = (lines: readonly Line[], tell: (line: Json) => Told[]): boolean => lines.some(({ value }) => tell(value).some(isEnd));
+
+/** What the lines before some others tell of the turn that ends in those. `whole`: from its beginning on, and not only from as far back as was looked for that. */
+interface Earlier { told: readonly Told[]; whole: boolean }
+const NOTHING: Earlier = { told: [], whole: true };
+
+/** What the rows before these tell of the turn that ends in them, for an agent with a database. */
+export function rowsBefore(lines: readonly Line[], tell: (line: Json) => Told[], rows: (from: number, to: number, most: number) => Line[], { files }: { files?: boolean }): Earlier | null {
+  if (!files) return null;
+  if (!endsIn(lines, tell)) return NOTHING;
+  for (let most = 20; ; most *= 5) {
+    const before = rows(0, lines[0]!.at, most), told = before.flatMap(({ value }) => tell(value)), whole = before.length < most || told.some(isEnd);
+    if (whole || most > 10_000) return { told, whole };
+  }
+}
+
+/**
+ * The entries these lines tell. `earlier`: what the lines before them tell of the turn that they go on with; null where
+ * nobody asks for the files.
+ */
+export function stretch(lines: readonly Line[], tell: (line: Json) => Told[], before: string | null, end: number, earlier: Earlier | null): Stretch {
+  const entries: Entry[] = [], shown: string[] = [], opened: NonNullable<Stretch["opened"]> = [];
+  const open = new Map<string, { entry: Tool; line: number; opens: boolean; hands: string | undefined; failed?: true }>();
+  let ran: { at: number } | null = null, runs: Runs | undefined;
+  const waits: string[] = [], leaves = (text: string): void => { const at = waits.indexOf(text); if (at >= 0) waits.splice(at, 1); };
+  const edits = new Edits(earlier?.whole ?? false);
+  for (const item of earlier?.told ?? []) edits.take(item);
+  for (const line of lines) {
+    // only by the line itself: whoever reads on from here has none of the entries before it
+    let words: Extract<Entry, { type: "text" }> | null = null;
+    for (const [index, item] of tell(line.value).entries()) {
+      const id = `${line.at}.${index}`, changed = edits.take(item);
+      if (earlier && changed) entries.push({ type: "files", id: `${line.at}.${index}f`, at: entries.at(-1)?.at ?? null, ...changed });
+      if (item.type === "over" && words) words.ends = true;
+      if (item.type === "queued" && item.text) if (item.out) leaves(item.text); else waits.push(item.text);
+      if (item.type === "failed") { const asked = open.get(item.what) ?? [...open.values()].at(-1); if (asked) asked.failed = true; continue; }
+      if (item.type === "over" || item.type === "asked" || item.type === "edited" || item.type === "ended" || item.type === "wakes" || item.type === "schedule" || item.type === "queued" || item.type === "began" || item.type === "plan" || item.type === "step") continue;
+      // its place is there before its words are
+      if (item.type === "text" && !item.text.trim() && !item.pictures) continue;
+      if (item.type === "answer") {
+        const asked = open.get(item.call);
+        if (asked) Object.assign(asked.entry, { ok: asked.failed ? false : item.ok }, item.pictures && { pictures: item.pictures.length });
+        if (asked?.opens) opened.push({ at: asked.entry.at, text: item.text });
+        if (asked?.hands && item.ok) entries.push({ type: "text", id: `${id}h`, at: asked.entry.at, text: asked.hands, update: true, hands: true });
+        open.delete(item.call);
+      } else if (item.type === "runs") {
+        runs = { ...runs, ...item.runs };
+      } else if (item.type === "call") {
+        const summary = summaryOf(item), entry: Tool = { type: "tool", id, at: item.at, name: item.name, summary, ...isSaid(item, summary) && { says: true }, ok: null, detail: true };
+        entries.push(entry);
+        words = null;
+        open.set(item.call, { entry, line: line.at, opens: opens(item.input), hands: item.hands });
+        shown.push(shownOf(item.input) ?? "");
+      } else {
+        const { during: _during, call: _call, same, pictures, ...said } = item, entry = { ...said, ...pictures && { pictures: pictures.length } }, told = same === undefined ? -1 : entries.findIndex((known) => known.id === same);
+        if (told >= 0) { entries[told] = { id: same!, ...entry }; continue; }
+        // it begins a turn as a person's words do, and is drawn as what it is
+        const notes = entry.type === "user" && !entry.pictures ? typedByCore(entry.text) : null;
+        const own: Entry = { id: same ?? id, ...entry };
+        entries.push(...notes?.map((note, n): Entry => ({ type: "note", id: n ? `${id}n${n}` : id, at: entry.at, ...note })) ?? [own]);
+        words = own.type === "text" ? own : null;
+        // a person ran it in the agent's own shell, which may answer much later
+        if (ran && entry.type === "note" && entry.of === "output") opened.push({ at: entry.at, text: entry.text });
+        ran = entry.type === "user" && entry.text.startsWith("!") && isOpening(entry.text) ? line : null;
+        if (entry.type === "user" || entry.type === "text") shown.push(...entry.text.split("\n"));
+        // a call that a message follows was given up
+        if (entry.type === "user") { open.clear(); leaves(entry.text); }
+      }
+    }
+  }
+  const waiting = Math.min(end, ran?.at ?? end, ...[...open.values()].map(({ line }) => line));
+  // what waits stands lowest on the screen before it is said here. Few lines of it, as its agent may have ended with it since
+  return { entries, shown: [...shown, ...waits.slice(-3).map((text) => text.split("\n")[0]!)].filter(Boolean), before, after: String(waiting), ...runs && { runs }, ...opened.length > 0 && { opened } };
+}
+
+/** How far a record was followed, how large it was then, and what it told: `far` where all of it was read, or as much of its end as somebody looks through. */
+interface Followed { work: Work; end: number; size: number; far: boolean }
+/** So many are followed at most: one that is dropped is read anew from where its last turn began. */
+const FOLLOWED = 200;
+/** What a record tells from where its last turn began, if that is not too far back. `far`: whoever follows it reads all of it, a piece at a time. */
+async function started(file: FileHandle, size: number, tell: (line: Json) => Told[], steers: boolean, far: boolean): Promise<Followed> {
+  if (far) { const end = Math.max(0, size - LONG); return { work: new Work(end === 0, steers), end, size, far }; }
+  let told: Told[] = [], end: number | undefined, start = size;
+  for (let window = WINDOW, to = size; start > Math.max(0, size - LONG) && !begunIn(told, steers); window = Math.min(window * 4, WIDE)) {
+    start = Math.max(0, start - window);
+    const lines = await linesIn(file, start, to);
+    end ??= lines.at(-1)?.end;
+    told = [...lines.flatMap(({ value }) => tell(value)), ...told];
+    // the line in whose midst this began comes whole with the next ones
+    to = lines[0]?.at ?? to;
+  }
+  const work = new Work(start === 0, steers);
+  for (const item of told) work.take(item);
+  return { work, end: end ?? start, size, far };
+}
+
+export async function reading<Result>(record: string, read: (file: FileHandle, size: number) => Promise<Result>): Promise<Result> {
+  // whoever reads a pipe waits for somebody who writes
+  await using file = await open(record, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  const own = await file.stat();
+  if (!own.isFile()) throw new Error("This is no ordinary file");
+  return await read(file, own.size);
+}
+/** What a record has got since this `end`; without that its last lines, as far back as one is `wanted`. */
+export const newestOf = (record: string, end: number | undefined, wanted: (line: Json) => boolean): Promise<Line[]> => reading(record, async (file, size) => {
+  if (end !== undefined && end <= size) return await linesIn(file, end, size);
+  for (let window = WINDOW / 4; ; window *= 4) {
+    const start = Math.max(0, size - window), lines = await linesIn(file, start, size);
+    if (start === 0 || window >= LONG || lines.some(({ value }) => wanted(value))) return lines;
+  }
+});
+/** All of a small file beside a record. */
+export const beside = (path: string): Promise<string> => reading(path, async (file, size) => { if (size > 1_000_000) throw new Error("This is too large"); return await file.readFile("utf8"); });
+
+/** `about`: what the first and the last lines of a file say of it. Without a title it is called by the first words of the person's. */
+export function jsonlRecords({ of, tell: told, place: placed = () => null, about = () => null, steers = false, copied }: {
+  of: Records["of"]; /** Its lines do not say of a message that it got in on the way of a turn. */ steers?: boolean; tell: (line: Json) => Told[]; place?: (line: Json) => Place | null;
+  about?: (record: string, lines: readonly Json[]) => Promise<Named | null> | Named | null;
+  /** By the first line of a record, whether another one is of a conversation that it was given a copy of, before its own lines. */
+  copied?: (first: Json, line: Json) => boolean;
+}): Omit<Records, "work"> & { work(record: string, far?: boolean): Promise<Work> } {
+  /** A line of a shape that is not known tells nothing, and keeps nobody from reading the others. */
+  const tell = (line: Json): Told[] => { try { return told(line); } catch { return []; } };
+  const place = (line: Json): Place | null => { try { return placed(line); } catch { return null; } };
+  /** By record, where its own lines begin. */
+  const begins = new Map<string, number>();
+  const beginOf = async (record: string, file: FileHandle, size: number): Promise<number> => {
+    if (!copied || begins.has(record)) return begins.get(record) ?? 0;
+    let first: Json | undefined, at = 0;
+    for (let window = WINDOW / 4; at < size;) {
+      const lines = await linesIn(file, at, Math.min(size, at + window));
+      first ??= lines[0]?.value;
+      const own = lines.find(({ value }) => !copied(first!, value));
+      if (own) {
+        if (begins.size > FOLLOWED) begins.clear();
+        begins.set(record, own.at);
+        return own.at;
+      }
+      // a line that is longer than this, or is still being written
+      if (lines.length > 0) [at, window] = [lines.at(-1)!.end, WINDOW]; else if (at + window >= size) break; else window *= 4;
+    }
+    return at;
+  };
+  /** What the lines before `lines` tell of the turn that ends in them. */
+  const begun = async (file: FileHandle, begin: number, lines: readonly Line[], { files }: { files?: boolean }): Promise<Earlier | null> => {
+    if (!files) return null;
+    if (!endsIn(lines, tell)) return NOTHING;
+    const at = lines[0]!.at;
+    let told: Told[] = [], start = at;
+    for (let window = WINDOW / 4, to = at; start > Math.max(begin, at - LONG) && !told.some(isEnd); window *= 4) {
+      start = Math.max(begin, to - window);
+      const more = await linesIn(file, start, to);
+      told = [...more.flatMap(({ value }) => tell(value)), ...told];
+      // the line in whose midst this began comes whole with the next ones
+      to = more[0]?.at ?? to;
+    }
+    return { told, whole: start === begin || told.some(isEnd) };
+  };
+  /** What an entry was told as, and for a call the answer to it, if there is one. */
+  const found = (record: string, entry: string): Promise<{ item: Told | undefined; answer?: Extract<Told, { type: "answer" }> }> => reading(record, async (file, size) => {
+    const [at, index] = entry.split(".").map(Number) as [number, number];
+    let item: Told | undefined;
+    for (let from = at, window = WINDOW; from < size;) {
+      const lines = await linesIn(file, from, Math.min(size, from + window));
+      for (const { value } of lines) {
+        const told = tell(value);
+        item ??= told[index];
+        if (item?.type !== "call") return { item };
+        const { call } = item, answer = told.find((item) => item.type === "answer" && item.call === call);
+        if (answer?.type === "answer") return { item, answer };
+      }
+      if (from + window >= size) break;
+      if (lines.length > 0) from = lines.at(-1)!.end; else window *= 4;
+    }
+    return { item };
+  });
+  /** By record, how far it was followed: whoever asks meanwhile waits, as the lines come once and in their order. */
+  const followed = new Map<string, Promise<Followed>>();
+  const follow = async (file: FileHandle, size: number, last: Followed | undefined, far: boolean): Promise<Followed> => {
+    // nothing new, though its end may be no whole line yet
+    if (last?.size === size && (last.far || !far)) return last;
+    const now = last && (last.far || !far) && last.end <= size && size - last.end <= LONG ? last : await started(file, size, tell, steers, far || last?.far === true);
+    now.size = size;
+    for (let window = WINDOW; now.end < size;) {
+      const lines = await linesIn(file, now.end, Math.min(size, now.end + window));
+      for (const { value } of lines) for (const item of tell(value)) now.work.take(item);
+      // a line that is longer than this, or is still being written
+      if (lines.length > 0) now.end = lines.at(-1)!.end; else if (now.end + window >= size) break; else window *= 4;
+    }
+    return now;
+  };
+  return {
+    of,
+    async work(record, far = false) {
+      const last = followed.get(record), now = (async () => { const before = await last?.catch(() => undefined); return await reading(record, (file, size) => follow(file, size, before, far)); })();
+      // the one asked for last stands last
+      followed.delete(record);
+      followed.set(record, now);
+      if (followed.size > FOLLOWED) followed.delete(followed.keys().next().value!);
+      return (await now).work;
+    },
+    read: (record, from = {}) => reading(record, async (file, size) => {
+      const begin = await beginOf(record, file, size);
+      if ("after" in from) {
+        const after = Number(from.after);
+        if (after > size) return null;
+        // the line before is needed to see that somebody went back
+        let window = WINDOW, near = await linesIn(file, Math.max(0, after - window), size);
+        while (window < after && !near.some(({ at }) => at < after)) near = await linesIn(file, Math.max(0, after - (window *= 4)), size);
+        const lines = standing(near, place, after);
+        const next = lines?.filter(({ at }) => at >= Math.max(after, begin));
+        return next ? stretch(next, tell, null, near.at(-1)?.end ?? after, await begun(file, begin, next, from)) : null;
+      }
+      const end = from.before === undefined ? size : Number(from.before);
+      for (let window = WINDOW; ; window *= 4) {
+        const start = Math.max(begin, end - window), whole = start === begin;
+        const all = await linesIn(file, start, end), lines = standing(all, place, whole ? Infinity : 0);
+        // somebody went back to a line before these
+        if (!lines) continue;
+        const first = whole ? 0 : closed(lines, tell);
+        const cut = whole ? null : String(first > 0 ? lines[first - 1]!.end : lines[0]?.at ?? start);
+        const own = lines.slice(first), read = (earlier: Earlier | null): Stretch => stretch(own, tell, cut, all.at(-1)?.end ?? start, earlier);
+        if (whole) return read(from.files ? NOTHING : null);
+        if (read(null).entries.length >= PAGE) return read(await begun(file, begin, own, from));
+      }
+    }),
+    detail: async (record, entry) => {
+      const { item, answer } = await found(record, entry);
+      return item?.type === "call" ? { given: item.input, answer: answer?.text ?? null } : null;
+    },
+    picture: async (record, entry, n) => {
+      const { item, answer } = await found(record, entry), { pictures } = answer ?? (item && "pictures" in item ? item : {});
+      return pictures?.[n] ?? null;
+    },
+    // it only grows
+    mark: async (record) => String((await stat(record)).size),
+    about: (record) => reading(record, async (file, size) => {
+      // a picture in the first message makes one long line of it
+      for (let first = WINDOW; ; first *= 4) {
+        const head = await linesIn(file, 0, Math.min(size, first)), tail = size > first ? await linesIn(file, Math.max(first, size - WINDOW), size) : [];
+        const lines = [...head, ...tail].map(({ value }) => value), known = await about(record, lines);
+        const said = known && !known.title ? lines.flatMap(tell).flatMap((item) => item.type === "user" ? typedByCore(item.text)?.[0]!.text ?? item.text : []) : [];
+        // a command that somebody began with says nothing of what it is about
+        const named = known && (known.title || said.find((text) => !/^[/!]/.test(text))), title = named || said[0];
+        if (known && title && (named || first >= Math.min(size, WIDE))) return { ...known, title: titled(title), at: (await file.stat()).mtimeMs };
+        if (first >= Math.min(size, WIDE)) return null;
+      }
+    }),
+  };
+}
+
+export type Named = Omit<About, "title" | "at"> & { title?: string | null | undefined };
+
+/** What a program put between tags of its own. */
+export const unescaped = (text: string): string => text.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&#39;", "'").replaceAll("&amp;", "&");
+
+/** A title in one line, as long as one is read. */
+export const titled = (text: string): string => text.trim().replace(/\s+/g, " ").slice(0, 200);

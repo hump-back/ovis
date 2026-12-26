@@ -1,5 +1,8 @@
 import { expect, it, spyOn } from "bun:test";
 import type { HerdrPane } from "../../../packages/protocol/protocol.ts";
+import * as claudeSessions from "../agents/claude/claude-sessions.ts";
+import { foregroundChoice } from "../agents/claude/claude-selection.ts";
+import * as herdr from "../herdr/client.ts";
 import { PendingInputs } from "../panes/pending-input.ts";
 import { claude, collectorSnapshot, handlers, useStatusFixtures } from "./status.fake.ts";
 
@@ -15,7 +18,7 @@ const { hub } = useStatusFixtures();
 function traced() {
   const trace: string[] = [];
   const pending = new PendingInputs<unknown, unknown>(() => {});
-  for (const method of ["baseline", "status", "forget"] as const) {
+  for (const method of ["baseline", "status", "heard", "forget"] as const) {
     const original = (pending[method] as (...args: unknown[]) => unknown).bind(pending);
     spyOn(pending, method).mockImplementation(((...args: unknown[]) => { trace.push(`pending.${method} ${args.slice(0, 3).join(" ")}`); return original(...args); }) as never);
   }
@@ -44,24 +47,24 @@ const shown = (panes: readonly { pane_id: string; agent?: string | null; agent_s
 
 it("learns each pane's agent from every read, client, delivery or collector, and forgets a pane a read no longer shows", async () => {
   const { h, trace, during } = traced();
+  h.herdrSays(pane("w1:p1", "cline", "idle"));
+  expect(shown((await h.status.clientSnapshot()).panes)).toEqual([["w1:p1", "cline", "idle"]]);
   h.herdrSays(pane("w1:p1", "codex", "idle"));
-  expect(shown((await h.status.clientSnapshot()).panes)).toEqual([["w1:p1", "codex", "idle"]]);
-  h.herdrSays(pane("w1:p1", "cmd", "idle"));
-  expect(shown((await h.status.deliverySnapshot()).panes)).toEqual([["w1:p1", "cmd", "idle"]]);
-  // a known cmd pane hears its mod's turn
-  expect(during(() => h.status.hookTurn("w1:p1", "cmd", { turn: "began", prompt: null }))).toEqual(["frame pane-status w1:p1 working", "alert working"]);
+  expect(shown((await h.status.deliverySnapshot()).panes)).toEqual([["w1:p1", "codex", "idle"]]);
+  // a known codex pane hears its server's turn
+  expect(during(() => h.status.hookTurn("w1:p1", "codex", { turn: "ended", prompt: null, failed: true }))).toEqual(["frame pane-status w1:p1 idle", "alert idle"]);
   h.herdrSays();
   expect((await h.status.clientSnapshot()).panes).toEqual([]);
-  // the read that no longer showed the pane forgot its agent: the mod's next report for that ID is nobody's
-  expect(during(() => h.status.hookTurn("w1:p1", "cmd", { turn: "ended", prompt: null }))).toEqual([]);
+  // the read that no longer showed the pane forgot its agent: the server's next report for that ID is nobody's
+  expect(during(() => h.status.hookTurn("w1:p1", "codex", { turn: "began", prompt: null }))).toEqual([]);
   h.herdrSays(pane("w1:p2", "codex", "working"));
   expect(shown((await collectorSnapshot()).panes as HerdrPane[])).toEqual([["w1:p2", "codex", "working"]]);
-  expect(trace.filter((step) => step.startsWith("hook-agent"))).toEqual(["hook-agent w1:p1 codex", "hook-agent w1:p1 cmd", "hook-agent w1:p2 codex"]);
+  expect(trace.filter((step) => step.startsWith("hook-agent"))).toEqual(["hook-agent w1:p1 cline", "hook-agent w1:p1 codex", "hook-agent w1:p2 codex"]);
 });
 
 it("learns nothing from a read a pane closed under, nor goes on with a read the hub stopped under, and learns the pane again from the next read", async () => {
   const { h, trace } = traced();
-  const refreshes = spyOn(h.status.gjc, "refresh");
+  const refreshes = spyOn(h.status.letta, "refresh");
   h.herdrSays(pane("w1:p2", "codex", "working"));
   const answerClosed = await h.heldSnapshot();
   expect(trace).toEqual([]);
@@ -78,6 +81,48 @@ it("learns nothing from a read a pane closed under, nor goes on with a read the 
   expect({ steps: trace.length, refreshes: refreshes.mock.calls.length }).toEqual(before);
 });
 
+// one roster serves every pane's checks: a send into Pi was refused as "Claude selection changed"
+it("gives the roster of every pane when another read of one Claude overtakes the roster's own", async () => {
+  const { h } = traced();
+  h.herdrSays(pane("w1:p1", "claude", "idle"), pane("w1:p2", "pi", "idle"));
+  spyOn(herdr, "paneProcessInfo").mockImplementation(async (paneId) => ({ pane_id: paneId, shell_pid: 1, foreground_processes: [{ pid: 41001, name: "claude", argv: ["claude"] }] }));
+  const reached = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  spyOn(claudeSessions, "claudeForegroundSession").mockResolvedValue("B")
+    .mockImplementationOnce(async () => { reached.resolve(); await release.promise; return "A"; });
+  const roster = h.status.clientSnapshot();
+  await reached.promise;
+  expect((await foregroundChoice("w1:p1"))?.value).toBe("B");
+  release.resolve();
+  expect((await roster).panes.map((read) => [read.pane_id, read.agent_session?.value])).toEqual([["w1:p1", "B"], ["w1:p2", undefined]]);
+});
+
+// Herdr's own name for a session is another key than the one Ovis reads beside it: a send that saw one and then the other
+// was refused as "terminal or agent session changed"
+it.each(["herdr's answer", "its look at the Claude"])("names a Claude's session as every read does when a newer read is taken in before %s", async (late) => {
+  const { h } = traced();
+  h.herdrSays(pane("w1:p1", "claude", "idle"));
+  spyOn(herdr, "paneProcessInfo").mockResolvedValue({ pane_id: "w1:p1", shell_pid: 1, foreground_processes: [{ pid: 41001, name: "claude", argv: ["claude"] }] });
+  const record = spyOn(claudeSessions, "claudeForegroundSession").mockResolvedValue("A");
+  let answer: () => Promise<{ panes: HerdrPane[] }>;
+  if (late === "herdr's answer") answer = await h.heldSnapshot();
+  else {
+    const looking = Promise.withResolvers<void>(), look = Promise.withResolvers<void>();
+    record.mockImplementationOnce(async () => { looking.resolve(); await look.promise; return "A"; });
+    const read = h.status.clientSnapshot();
+    await looking.promise;
+    answer = () => { look.resolve(); return read; };
+  }
+  // the newer read has told the hub its panes and still reads their transcripts: it is no answer for the older one yet
+  const accepted = Promise.withResolvers<void>(), polled = Promise.withResolvers<void>();
+  spyOn(h.status.claudeAgents, "pollAsync").mockImplementationOnce(async () => { accepted.resolve(); await polled.promise; });
+  const newer = h.status.clientSnapshot();
+  await accepted.promise;
+  const older = (await answer()).panes[0]?.agent_session;
+  polled.resolve();
+  expect(older).toMatchObject({ source: "ovis:claude", value: "A" });
+  expect(older).toEqual((await newer).panes[0]?.agent_session);
+});
+
 it("answers each collector event with the queue's gate, at the snapshot's own time, before its drain, in the order the events came", async () => {
   const { h, during } = traced();
   const [p1, p2] = [pane("w1:p1", "claude", "idle", "t1"), pane("w1:p2", "codex", "working", "t2")];
@@ -86,7 +131,7 @@ it("answers each collector event with the queue's gate, at the snapshot's own ti
   expect(during(() => handlers.onBaseline([p1, p2], new Set(["w1:p2"]), 1111))).toEqual(["pending.baseline w1:p1 idle 1111", "drain w1:p1"]);
   // the collector tells newly found agents once
   expect([handlers.onReconciled([p1, p2] as never, true), handlers.onReconciled([p1, p2] as never, true)]).toEqual([true, false]);
-  expect(during(() => handlers.onStatus("w1:p1", "working", "claude"))).toEqual(["hook-agent w1:p1 claude", "pending.status w1:p1 working", "drain w1:p1", "frame pane-status w1:p1 working", "alert working"]);
+  expect(during(() => handlers.onStatus("w1:p1", "working", "claude"))).toEqual(["hook-agent w1:p1 claude", "pending.heard w1:p1 working", "drain w1:p1", "frame pane-status w1:p1 working", "alert working"]);
   // a resync drains a pane with a newer event too, and gives its gate only the panes without one
   expect(during(() => handlers.onResync([{ ...p1, agent_status: "idle" }, { ...p2, agent_status: "idle" }] as never, new Set(["w1:p2"]), 2222)))
     .toEqual(["pending.baseline w1:p1 done 2222", "drain w1:p1", "drain w1:p2"]);

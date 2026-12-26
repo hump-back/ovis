@@ -1,10 +1,11 @@
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it, spyOn } from "bun:test";
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "./index.ts";
 import { herdrRpc, paneSendText, paneSendKeys } from "./herdr/client.ts";
 import { OUTPUT_HARD_BYTES, OUTPUT_HIGH_BYTES, OUTPUT_STALL_MS } from "./terminal/output-window.ts";
+import { AttachStartupProbes } from "./terminal/attach-output.ts";
 import { OUTPUT_STALLED_CLOSE_CODE } from "../../packages/protocol/terminal-flow.ts";
 import type { ClientMessage, ServerMessage } from "../../packages/protocol/protocol.ts";
 
@@ -529,6 +530,8 @@ describe("herdr's attach-time terminal queries", () => {
     chmodSync(path, 0o755);
     const previous = process.env["OVIS_HERDR_BIN"];
     process.env["OVIS_HERDR_BIN"] = path;
+    // the shim waits 5 s for the answer, however late a busy machine starts it, where herdr waits 250 ms
+    using _inTime = spyOn(AttachStartupProbes.prototype, "inTime").mockReturnValue(true);
     try {
       const paneId = await pane();
       const first = await connect(paneId);

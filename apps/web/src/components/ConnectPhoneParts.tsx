@@ -134,6 +134,17 @@ export interface SharedCode { code: PairingCode | null; wanted: boolean }
 /** the newest code request of any opening: the server keeps one pending code, so an older answer is a dead code */
 let latestPairRequest = 0;
 
+/** The code for another PC, which has no camera: it is pasted there, and that PC reaches this one from any network then. */
+function CopyForPc({ code }: { code: string }) {
+  const t = useT(), [copied, setCopied] = useState(false);
+  return (
+    <div className="flex flex-col items-start gap-2">
+      <button type="button" className="btn" onClick={() => void copyText(code).then(setCopied)}><Copy aria-hidden="true" />{t("Copy it for another PC")}</button>
+      {copied && <p className="settings-hint" role="status">{t("Copied. On the other PC, paste it under Add a connection → Address.")}</p>}
+    </div>
+  );
+}
+
 /**
  * `shared`: the code this dialog's view before this one showed. A view made on a press (never one that starts by itself)
  * takes it while it is good instead of asking for another, which would end it (the PC keeps one pending code) after it
@@ -164,10 +175,12 @@ export function CodeRoute({ pairUrl, startAtOnce, shared, phone = false, compact
       // a QR code shown alone (the relay tab's) is never shown here as digits; the PC's one pending code is now that
       // one, so the code this showed is gone
       const next = detail.qrOnly === true ? null : detail;
+      // the relay's QR code announces the code this shows again, without what the PC gave with it for another PC
+      const known = (shown: PairingCode | null): PairingCode | null => next && shown?.code === next.code ? { ...shown, ...next } : next;
       // read before the shared code is written: digits this dialog never asked for stay off it, whoever made them
       const asked = wanted.current || shared?.current.wanted === true;
-      if (shared) shared.current = { ...shared.current, code: next };
-      setCode(asked ? next : null);
+      if (shared) shared.current = { ...shared.current, code: known(shared.current.code) };
+      setCode((shown) => asked ? known(shown) : null);
     };
     window.addEventListener(PAIRING_CODE_EVENT, onCode);
     return () => window.removeEventListener(PAIRING_CODE_EVENT, onCode);
@@ -231,6 +244,7 @@ export function CodeRoute({ pairUrl, startAtOnce, shared, phone = false, compact
         code={code?.code ?? null} shown={code === null ? null : spaced} codeLabel={t("Pairing code")} busy={busy}
         qrNote={busy || code !== null ? undefined : t("This code expired.")}
         onRefresh={() => void pair()} />
+      {code?.for_pc !== undefined && <CopyForPc key={code.for_pc} code={code.for_pc} />}
       {error !== null && <p className="settings-hint" role="alert">{error}</p>}
     </div>
   );
@@ -244,7 +258,7 @@ export function CodeRoute({ pairUrl, startAtOnce, shared, phone = false, compact
       ) : phone ? (
         <div className="devices-pairing devices-pairing-phone flex flex-col items-start gap-2 p-4 bg-elevated border border-border rounded-md [&_.settings-label]:block [&_.phone-actions]:mt-3" role="status">
           <p className="settings-label">{t("On the other device, enter this code")}</p>
-          <p className="devices-code devices-code-large m-0 font-mono text-[length:calc(var(--fs-pairing)*1.25)] font-semibold tracking-[0.12em] text-text-strong">{spaced}</p>
+          <p className="devices-code devices-code-large m-0 font-mono text-[length:calc(var(--fs-pairing)*1.25)] font-semibold tracking-[var(--tracking-code)] text-text-strong">{spaced}</p>
           <p className="settings-description">{t("Open the app's address on that device and enter it.")} {t("Expires in {time}.", { time: left })}</p>
           {qrValue !== null ? <ShareLink url={qrValue} copyLabel={t("Copy link")}>{newCode}</ShareLink> : <div className="phone-actions flex gap-2">{newCode}</div>}
           {qrValue !== null && <QrReveal value={qrValue} label={t("QR code that pairs a phone with code {code}", { code: code.code })} hint={t("Scan it with the other device's camera.")} />}
@@ -254,7 +268,7 @@ export function CodeRoute({ pairUrl, startAtOnce, shared, phone = false, compact
           {qrValue !== null && <QrCode value={qrValue} label={t("QR code that pairs a phone with code {code}", { code: code.code })} />}
           <div>
             <p className="settings-label">{t("On the other device, enter this code")}</p>
-            <p className="devices-code mt-1 mb-2 mx-0 font-mono text-pairing font-semibold tracking-[0.12em] text-text-strong">{spaced}</p>
+            <p className="devices-code mt-1 mb-2 mx-0 font-mono text-pairing font-semibold tracking-[var(--tracking-code)] text-text-strong">{spaced}</p>
             <p className="settings-description">
               {t(qrValue !== null ? "Or scan the QR code: it opens the app with the code filled in." : "Open the app's address on that device and enter it.")} {t("Expires in {time}.", { time: left })}
             </p>

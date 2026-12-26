@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,6 +12,7 @@ import * as herdr from "../../herdr/client.ts";
 import { ConversationUnavailable, HistoryChanged, paneConversation } from "../../panes/conversation.ts";
 import { forgetTranscriptState } from "../../panes/transcript-state.ts";
 import { resolveGrokStore } from "./grok-store.ts";
+import { grokUnifiedPage } from "./grok-unified.ts";
 
 const session = capture.manifest.sessionId;
 const pane: HerdrPane = {
@@ -116,4 +118,93 @@ test.skipIf(process.platform !== "linux")("Chat follows only the foreground Grok
     forgetTranscriptState();
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+/** A protobuf message of length-delimited fields, as Grok writes its blobs. */
+function message(...parts: [number, string | Uint8Array][]): Buffer {
+  const varint = (value: number): number[] => value < 128 ? [value] : [(value & 127) | 128, ...varint(value >>> 7)];
+  return Buffer.concat(parts.flatMap(([number, value]) => {
+    const bytes = Buffer.from(value);
+    return [Buffer.from([...varint(number << 3 | 2), ...varint(bytes.length)]), bytes];
+  }));
+}
+
+/** A session.sqlite whose turns answer "ask <n>" with `sizes[n]` bytes each. */
+function longStore(sizes: number[]) {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "grok-long-")));
+  const path = join(home, session, "session.sqlite");
+  mkdirSync(dirname(path));
+  const db = new Database(path);
+  db.exec(`CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);
+    CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);`);
+  const put = (bytes: Buffer): Buffer => {
+    const id = createHash("sha256").update(bytes).digest();
+    db.run("INSERT INTO cursorDiskKV VALUES (?, ?)", ["agentKv:blob:" + id.toString("hex"), bytes]);
+    return id;
+  };
+  const ids: Buffer[] = [];
+  const root = () => db.run("INSERT INTO ItemTable VALUES (?, ?)", ["agentHost:sessionManifest",
+    JSON.stringify({ ...capture.manifest, latestRootBlobIdHex: put(message(...ids.map((id): [number, Buffer] => [8, id]))).toString("hex") })]);
+  const add = (size: number) => {
+    const prompt = put(message([1, `ask ${ids.length}`]));
+    const reply = put(message([1, message([1, `reply ${ids.length} `.padEnd(size, "x")])]));
+    ids.push(put(message([1, message([1, prompt], [2, reply])])));
+  };
+  sizes.forEach(add);
+  root();
+  const asks = (turns: { role: string; parts: unknown[] }[]) => turns.filter((turn) => turn.role === "user").map((turn) => (turn.parts[0] as { text: string }).text);
+  return { path, db, ids, add, root, asks, [Symbol.dispose]() { db.close(); rmSync(home, { recursive: true, force: true }); } };
+}
+const MIB = 1024 * 1024;
+const numbered = (from: number, to: number) => Array.from({ length: to - from }, (_, index) => `ask ${from + index}`);
+
+test("a conversation larger than the read limit pages from its newest turn to its first (#6617)", async () => {
+  using store = longStore(Array.from({ length: 40 }, () => MIB));
+  const seen: string[] = [];
+  const small = await grokUnifiedPage(store.path, { prompts: 1 });
+  expect(store.asks(small.turns)).toEqual(["ask 39"]);
+  let before: string | undefined;
+  for (let page = 0; page < 10; page++) {
+    const answer = await grokUnifiedPage(store.path, { before });
+    const words = answer.turns.reduce((sum, turn) => sum + JSON.stringify(turn.parts).length, 0);
+    expect(words).toBeLessThanOrEqual(16 * MIB);
+    expect(answer.turns.length).toBeGreaterThanOrEqual(20);
+    seen.unshift(...store.asks(answer.turns));
+    if (answer.cursor === null) break;
+    before = answer.cursor;
+  }
+  expect(seen).toEqual(numbered(0, 40));
+});
+
+test("a poll that holds more than the limit is answered with the newest turns that fit, and `since` ends an older page (#6617)", async () => {
+  using store = longStore(Array.from({ length: 40 }, () => MIB));
+  const newest = await grokUnifiedPage(store.path, {});
+  const older = await grokUnifiedPage(store.path, { before: newest.cursor! });
+  const held = await grokUnifiedPage(store.path, { from: older.cursor! });
+  expect(held.cursor).toBe(newest.cursor);
+  expect(store.asks(held.turns)).toEqual(store.asks(newest.turns));
+  store.add(10);
+  store.root();
+  const grown = await grokUnifiedPage(store.path, { from: newest.cursor! });
+  expect(store.asks(grown.turns).at(-1)).toBe("ask 40");
+  expect(grown.version).not.toBe(newest.version);
+  const last = await grokUnifiedPage(store.path, { prompts: 1 });
+  const gap = await grokUnifiedPage(store.path, { before: last.cursor!, since: newest.cursor! });
+  expect(store.asks(gap.turns)).toEqual(store.asks(newest.turns));
+  expect(gap.cursor).toBe(newest.cursor);
+});
+
+test("one turn larger than the limit leaves the newer ones readable, and a changed turn ends its cursors (#6617)", async () => {
+  using store = longStore([10, 17 * MIB, 10, 10]);
+  const newest = await grokUnifiedPage(store.path, {});
+  expect(store.asks(newest.turns)).toEqual(["ask 2", "ask 3"]);
+  expect(await grokUnifiedPage(store.path, { before: newest.cursor! }).catch((error: unknown) => error)).toBeInstanceOf(ConversationUnavailable);
+  store.ids.splice(1, 1);
+  store.root();
+  expect(await grokUnifiedPage(store.path, { before: newest.cursor! }).catch((error: unknown) => error)).toBeInstanceOf(HistoryChanged);
+  expect(store.asks((await grokUnifiedPage(store.path, {})).turns)).toEqual(["ask 0", "ask 2", "ask 3"]);
+  // a turn that is named and not there is no limit reached: nothing is shown as if it were whole
+  store.ids[0] = Buffer.alloc(32, 1);
+  store.root();
+  expect(await grokUnifiedPage(store.path, {}).catch((error: unknown) => error)).toBeInstanceOf(ConversationUnavailable);
 });

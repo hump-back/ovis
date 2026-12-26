@@ -1,6 +1,5 @@
 import { describe, expect, it } from "bun:test";
 import { FakeAccountService, WEB_REDIRECT } from "../../../../../packages/mux/account-service-fake.ts";
-import { desktopSignIn, DesktopSignInNotWanted } from "./desktop.ts";
 import { startDeviceSignIn } from "../../../../../packages/account/deviceSignIn.ts";
 import { AccountService } from "../../../../../packages/account/service.ts";
 import { offeredProviders, parseAccountLimits, SignedOutError } from "../../../../../packages/account/service-wire.ts";
@@ -154,44 +153,6 @@ describe("sign-in methods", () => {
     await expect(service.addMethod("google", () => redirectSignIn(fake, "google", memoryAccountStore()))).rejects.toMatchObject({ code: "invalid_answer" });
     expect(await store.get("session")).toEqual(before);
     expect(fake.requests.filter((request) => request === "POST /v1/signout")).toHaveLength(1);
-  });
-
-  it("adds a method from the desktop app through its loopback return, redeemed with the account's token", async () => {
-    const fake = new FakeAccountService();
-    fake.signInAs("github", "acct_1");
-    const store = memoryAccountStore();
-    const bridge = {
-      service: SERVICE,
-      start: async () => "http://127.0.0.1:4567/callback",
-      open: async (url: string) => new URL((await fake.fetch(url)).headers.get("location") ?? "").search.slice(1),
-    };
-    const real = globalThis.fetch;
-    globalThis.fetch = Object.assign(fake.fetch, { preconnect: real.preconnect });
-    try {
-      const before = await desktopSignIn("github", bridge, store);
-      if (before.sign_in_id === undefined) throw new Error("the desktop sign-in has no id");
-      const key = await store.key();
-      const oldKey = { key, account: before.account, sign_in_id: before.sign_in_id, no: fake.registerSessionKey(before.access_token, key.public_spki, "Desktop") };
-      await store.set("signin_key", oldKey);
-      const service = new AccountService({ store, fetch: fake.fetch, lock: memoryLock() });
-      const after = await service.addMethod("google", (token, bearer) => desktopSignIn("google", bridge, store, { linkToken: token, bearer }));
-      expect(after).toMatchObject({ account: "acct_1", provider: "google" });
-      expect(after.sign_in_id).not.toBe(before.sign_in_id);
-      expect((await fake.fetch(`${SERVICE}/v1/pcs`, { headers: { authorization: `Bearer ${before.access_token}` } })).status).toBe(401);
-      expect(await store.get("signin_key")).toEqual(oldKey);
-    } finally {
-      globalThis.fetch = real;
-    }
-  });
-
-
-  it("opens no provider page for a desktop sign-in no longer wanted, and keeps no pending record of it", async () => {
-    const store = memoryAccountStore();
-    const opened: string[] = [];
-    const bridge = { service: SERVICE, start: async () => "http://127.0.0.1:4567/callback", open: async (url: string) => { opened.push(url); return ""; } };
-    await expect(desktopSignIn("github", bridge, store, undefined, async () => false)).rejects.toBeInstanceOf(DesktopSignInNotWanted);
-    expect(opened).toEqual([]);
-    expect(Object.keys(await store.get("pending") ?? {})).toEqual([]);
   });
 
   it("redeems a link only with the very sign-in that asked for it, not another sign-in of the same account", async () => {

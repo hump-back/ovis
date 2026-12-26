@@ -6,24 +6,12 @@ import { SkillIgnore } from "../agents/common/skill-ignore.ts";
 import { userHome } from "../../../packages/protocol/user-home.ts";
 import type { CommandForm, SlashCommand } from "../../../packages/protocol/protocol.ts";
 
-export const BARE_NONE: CommandForm[] = [{ match: "bare", interaction: "none" }];
-
 export const formMap = (names: readonly string[], form: CommandForm[]): Record<string, CommandForm[]> =>
   Object.fromEntries(names.map((name) => [name, form]));
-
-export const stringList = (value: unknown, nonEmpty = false): string[] =>
-  Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && (!nonEmpty || item !== "")) : [];
-
-export const expandHome = (path: string, home: string): string =>
-  path === "~" ? home : path.startsWith("~/") ? join(home, path.slice(2)) : path;
 
 export const isDirectory = (path: string): boolean => {
   try { return statSync(path).isDirectory(); } catch { return false; }
 };
-
-export function readJsoncObject(path: string, bounded = false): Record<string, unknown> {
-  try { return plainObject(parseJsonc(bounded ? readConfigText(path) : readFileSync(path, "utf8"))); } catch { return {}; }
-}
 
 export interface WalkRules {
   readonly depth: "one" | "recursive";
@@ -31,9 +19,6 @@ export interface WalkRules {
   readonly ignoreFiles: boolean;
   readonly requireDescription: boolean;
   readonly skipNames?: ((name: string) => boolean) | undefined;
-  /** Look on below a folder whose SKILL.md was loaded, for skills nested in it (Letta's discovery does). */
-  readonly belowSkills?: boolean;
-  readonly uniqueFolders?: boolean;
   readonly budget?: WalkBudget;
 }
 export interface WalkBudget {
@@ -58,13 +43,32 @@ export function canonicalFile(path: string): string {
 // left unclosed (a file cut at 64 KiB) was retried at every split of them, quadratic in its length.
 const FRONTMATTER = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---(?:\s*\r?\n|$)/;
 
-function parseFrontmatter(markdown: string): Readonly<Record<string, unknown>> | null {
-  const header = markdown.match(FRONTMATTER)?.[1];
+interface FrontmatterParts {
+  readonly header: string;
+  readonly body: string;
+}
+
+function splitFrontmatter(markdown: string): FrontmatterParts | null {
+  const match = FRONTMATTER.exec(markdown);
+  return match ? { header: match[1] ?? "", body: markdown.slice(match[0].length) } : null;
+}
+
+function parseFrontmatterHeader(header: string): Readonly<Record<string, unknown>> | null {
   if (!header) return null;
   try {
     const fields: unknown = Bun.YAML.parse(header);
     return typeof fields === "object" && fields !== null && !Array.isArray(fields) ? Object.fromEntries(Object.entries(fields)) : null;
   } catch { return null; }
+}
+
+function parseFrontmatter(markdown: string): Readonly<Record<string, unknown>> | null {
+  const parts = splitFrontmatter(markdown);
+  return parts ? parseFrontmatterHeader(parts.header) : null;
+}
+
+/** Return the exact raw text after a valid frontmatter block, without normalizing line endings. */
+export function bodyWithoutFrontmatter(markdown: string): string {
+  return splitFrontmatter(markdown)?.body ?? markdown;
 }
 
 // Discovery runs on the server's one thread for every menu: a skill file is read only up to this
@@ -121,7 +125,7 @@ export function readFrontmatter(path: string, budget?: WalkBudget): Readonly<Rec
   }
   try {
     const fd = openRegular(path);
-    let markdown = "";
+    let header: string | undefined;
     try {
       const buffer = Buffer.alloc(MAX_SKILL_BYTES);
       let length = 0;
@@ -129,12 +133,13 @@ export function readFrontmatter(path: string, budget?: WalkBudget): Readonly<Rec
         const count = readSync(fd, buffer, length, Math.min(8192, buffer.length - length), null);
         if (count === 0) break;
         length += count;
-        markdown = buffer.subarray(0, length).toString("utf8");
+        const markdown = buffer.subarray(0, length).toString("utf8");
         if (!markdown.startsWith("---") && !markdown.startsWith("\uFEFF---")) return null;
-        if (/\r?\n---(?:\s*\r?\n|$)/.test(markdown)) break;
+        header = FRONTMATTER.exec(markdown)?.[1];
+        if (header !== undefined) break;
       }
     } finally { closeSync(fd); }
-    return parseFrontmatter(markdown);
+    return header === undefined ? null : parseFrontmatterHeader(header);
   } catch { return null; }
 }
 
@@ -143,22 +148,22 @@ export function readFrontmatter(path: string, budget?: WalkBudget): Readonly<Rec
  * line by line, so a header YAML refuses still yields its description line.
  */
 export function description(markdown: string): string {
-  const frontmatter = markdown.match(FRONTMATTER);
-  const found = parseFrontmatter(markdown)?.description;
-  const raw = frontmatter?.[1]?.match(/^description:[ \t]*(.+?)\s*$/m)?.[1]?.trim();
+  const frontmatter = splitFrontmatter(markdown);
+  const found = frontmatter ? parseFrontmatterHeader(frontmatter.header)?.description : undefined;
+  const raw = frontmatter?.header.match(/^description:[ \t]*(.+?)\s*$/m)?.[1]?.trim();
   // a block scalar's indicator alone is no description: its text is on the lines below it
   const line = raw && !/^[>|][-+]?\d?$/.test(raw) ? raw.replace(/^(["'])(.*)\1$/, "$2") : undefined;
   // YAML takes ` #` in a plain value as a comment (`Issue #102 ...` reads as `Issue`); the line
   // as written is what the person meant there, and what the line-reading loaders showed before
   if (typeof found === "string" && found.trim()) return line && !/^["']/.test(raw!) && line.length > found.trim().length && line.startsWith(found.trim()) ? line : found.trim();
   if (line) return line;
-  const body = frontmatter ? markdown.slice(frontmatter[0].length) : markdown;
+  const body = frontmatter?.body ?? markdown;
   return body.split(/\r?\n/).find((line) => line.trim().length > 0)?.trim() ?? "";
 }
 
 function skillName(markdown: string, directory: string): string {
-  const frontmatter = markdown.match(FRONTMATTER);
-  const named = frontmatter?.[1]?.match(/^name:\s*(.+?)\s*$/m)?.[1]?.trim().replace(/^(["'])(.*)\1$/, "$2");
+  const header = splitFrontmatter(markdown)?.header;
+  const named = header?.match(/^name:\s*(.+?)\s*$/m)?.[1]?.trim().replace(/^(["'])(.*)\1$/, "$2");
   return named && /^[\p{L}\p{N}_:-]+$/u.test(named) ? named : directory;
 }
 export function walkSkills(root: string, rules: WalkRules): WalkedSkill[] {
@@ -172,7 +177,6 @@ export function* walkSkillSteps(root: string, rules: WalkRules): Generator<Walke
   if (budget.folders <= 0 || budget.entries <= 0 || budget.reads <= 0) return;
   const ignore = new SkillIgnore();
   const ancestors = new Set<string>();
-  const visited = rules.uniqueFolders ? new Set<string>() : null;
   const load = (path: string): WalkedSkill | null => {
     const fields = readFrontmatter(path, budget) ?? {};
     if (rules.requireDescription && (typeof fields.description !== "string" || !fields.description.trim())) return null;
@@ -221,7 +225,7 @@ export function* walkSkillSteps(root: string, rules: WalkRules): Generator<Walke
     budget.folders -= 1;
     let canonical: string;
     try { canonical = realpathSync(directory); } catch { return; }
-    if (ancestors.has(canonical) || visited?.has(canonical)) return;
+    if (ancestors.has(canonical)) return;
     ancestors.add(canonical);
     try {
       const prefix = relative(root, directory).split(sep).join("/");
@@ -243,14 +247,11 @@ export function* walkSkillSteps(root: string, rules: WalkRules): Generator<Walke
       if (entries.some((entry) => entry.name === "SKILL.md") && !ignore.ignores(relative(root, declared).split(sep).join("/"))) {
         try {
           if (statSync(declared).isFile()) {
-            const skill = load(declared);
-            if (rules.requireDescription && skill && typeof skill.fields.name === "string" && skill.fields.name) visited?.add(canonical);
-            yield skill;
-            if (!rules.belowSkills) return;
+            yield load(declared);
+            return;
           }
         } catch {}
       }
-      visited?.add(canonical);
       for (const entry of entries) {
         if (budget.reads <= 0) break;
         if (entry.name.startsWith(".") || entry.name === "node_modules" || rules.skipNames?.(entry.name)) continue;
@@ -300,12 +301,9 @@ export function customCommands(root: string, source: SlashCommand["source"], bud
   return result;
 }
 
-/** `sortByName` matches Node's UTF-8-byte-sorted readdir, with the same depth-first traversal. */
-export function* customCommandSteps(root: string, source: SlashCommand["source"], budget = createWalkBudget(), include?: (fields: Readonly<Record<string, unknown>>) => boolean, sortByName = false): Generator<SlashCommand | null> {
+export function* customCommandSteps(root: string, source: SlashCommand["source"], budget = createWalkBudget(), include?: (fields: Readonly<Record<string, unknown>>) => boolean): Generator<SlashCommand | null> {
   if (budget.folders <= 0 || budget.entries <= 0 || budget.reads <= 0) return;
-  // A linked folder is followed wherever it points, outside `root` too, on purpose: Command Code's own
-  // loader does the same (1.84.0 loadCommandsFromDirectory stats each entry and has no root check), so
-  // it runs those commands, and its menu lists what it runs.
+  // A linked folder is followed wherever it points, outside `root` too, on purpose.
   const ancestors = new Set<string>();
   function* visit(directory: string): Generator<SlashCommand | null> {
     yield null;
@@ -322,8 +320,6 @@ export function* customCommandSteps(root: string, source: SlashCommand["source"]
         if (error instanceof Error && "code" in error && error.code === "ENOTDIR") return;
         throw error;
       }
-      if (sortByName) found = found.map((entry) => ({ entry, bytes: Buffer.from(entry.name) }))
-        .sort((left, right) => Buffer.compare(left.bytes, right.bytes)).map(({ entry }) => entry);
       const entries = found.slice(0, budget.entries);
       budget.entries -= found.length;
       for (let index = 0; index < entries.length; index++) yield null;

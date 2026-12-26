@@ -1,15 +1,16 @@
 /**
  * What only a real Windows PC can show: its process table as PowerShell answers it, and a
  * session store on its own file system with its own path rules. Everything else about the
- * Windows branches is tested with rows and paths handed in (gjc-runtime.test.ts); these run
- * on the Windows runners of reusable CI and the remote-bundle workflow (#271).
+ * Windows branches is tested with rows and paths handed in (omo.test.ts); these run
+ * on the Windows runners of reusable CI (#271).
  */
 import { afterEach, expect, it, mock, spyOn } from "bun:test";
+import { withTempDir } from "../../../../packages/protocol/fs-test-helpers.ts";
 import * as nodeFs from "node:fs";
-import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { dlopen, FFIType } from "bun:ffi";
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { rm } from "node:fs/promises";
 
 import { forgetClaudeSessions } from "../../agents/claude/claude-store.ts";
@@ -17,18 +18,18 @@ import { claudeProcessSession, processClaudeConfigDir } from "../../agents/claud
 import { agentStartArgs } from "../../agents/claude/claude-settings-file.ts";
 import { Database } from "bun:sqlite";
 
+import { processAlive } from "../../platform/process-start.ts";
 import { directoryKey, sameDirectory } from "../../platform/directory-key.ts";
-import { gjcSessionFile, storeRelative } from "../../agents/common/held-transcript.ts";
-import { descendantArgv, windowsProcessTable } from "../../platform/windows-processes.ts";
-import { windowsBridgeFiles, windowsHost } from "./remote-host.ts";
+import { ompSessionFile, storeRelative } from "../../agents/common/held-transcript.ts";
+import { descendantArgv, windowsProcessStarted, windowsProcessTable } from "../../platform/windows-processes.ts";
 import { bridgeRegistry, descriptorPath, ensureBridgeRegistry, legacyRegistry, registerBridge } from "./bridge.ts";
-import { stopRegisteredBridge } from "./bridge-proof.ts";
-import { registryUnsafe } from "./machine-setup.ts";
-import type { SshConnection } from "./ssh.ts";
+import { registryUnsafe } from "./registry-checks.ts";
 import { psQuote } from "../../platform/powershell.ts";
+import { startLine } from "../../herdr-core/core-wire-parts.ts";
 import { powershellNativeArgs, shellCommandLine } from "../../platform/shell-quote.ts";
-import { REMOTE_BUNDLE_VERSION } from "../../../../packages/protocol/machines.ts";
-import { isAgyProcessName, windowsHolders } from "../../agents/agy/agy-store.ts";
+import { isAgyProcessName } from "../../agents/agy/agy-store.ts";
+import { windowsLockedFilesAsync } from "../../platform/windows-locked-files.ts";
+import { windowsFileUsersAsync } from "../../platform/windows-restart-manager.ts";
 import { ancestorsToRepoRoot } from "../../skills/walk.ts";
 import { startInteractiveWindowsHerdr } from "../../herdr-host/windows-herdr-start.ts";
 import * as ts from "typescript/ast";
@@ -108,6 +109,7 @@ it("waits past a half-written result until the whole file is renamed into place 
 });
 
 // A hosted Windows runner can take more than bun's default 5 s on any native call (#2104).
+// Parsing this whole native-only file with TypeScript can itself exceed Bun's default 5 s on a busy runner.
 it("gives every Windows-only case a budget sized for a busy hosted runner (#2104)", () => {
   const file = parseSourceFile(import.meta.path, readFileSync(import.meta.path, "utf8"));
   const cases: { name: string; budget: number | undefined }[] = [];
@@ -121,7 +123,7 @@ it("gives every Windows-only case a budget sized for a busy hosted runner (#2104
   visit(file);
   expect(cases.length).toBeGreaterThan(10);
   expect(cases.filter(({ budget }) => budget === undefined || budget < 30_000)).toEqual([]);
-});
+}, 30_000);
 
 it.skipIf(!onWindows)("waits when Windows accepts an interactive task without running it, but rejects a failed launcher", async () => {
   const root = mkdtempSync(join(tmpdir(), "ovis-desktop-not-run-"));
@@ -286,20 +288,43 @@ it.skipIf(!onWindows)("stops skill discovery at the user's home whatever its let
   }
 }, 30_000);
 
-it.skipIf(!onWindows)("finds this process holding an open file through Restart Manager, then observes its release", () => {
+it.skipIf(!onWindows)("finds this process holding an open file through Restart Manager, then observes its release", async () => {
   const root = mkdtempSync(join(tmpdir(), "herdr-agy-native-"));
   const path = join(root, "conversation.lock");
   let fd: number | undefined;
   try {
     fd = openSync(path, "w+");
-    expect(windowsHolders(path)).toContain(process.pid);
+    expect((await windowsFileUsersAsync([path]))?.map(({ pid }) => pid)).toContain(process.pid);
     closeSync(fd);
     fd = undefined;
-    const after = windowsHolders(path);
+    const after = await windowsFileUsersAsync([path]);
     expect(after).not.toBeNull();
-    expect(after!).not.toContain(process.pid);
+    expect(after!.map(({ pid }) => pid)).not.toContain(process.pid);
   } finally {
     if (fd !== undefined) closeSync(fd);
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it.skipIf(!onWindows)("tells a file somebody locked, as Codex locks a thread's, from one that is only open", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ovis-locked-native-"));
+  const kernel = dlopen("kernel32.dll", {
+    CreateFileW: { args: [FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr], returns: FFIType.ptr },
+    LockFileEx: { args: [FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.u32, FFIType.u32, FFIType.ptr], returns: FFIType.i32 },
+    CloseHandle: { args: [FFIType.ptr], returns: FFIType.i32 },
+  });
+  const path = join(root, "thread.lock");
+  writeFileSync(path, "");
+  const whole = 0xffffffff, exclusive = 3; // LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, as Rust's File::try_lock
+  const handle = kernel.symbols.CreateFileW(Buffer.from(`${path}\0`, "utf16le"), 0xc0000000, 7, null, 3, 0x80, null);
+  try {
+    expect(await windowsLockedFilesAsync(root)).toEqual([]);
+    expect(kernel.symbols.LockFileEx(handle, exclusive, 0, whole, whole, Buffer.alloc(32))).toBe(1);
+    expect(await windowsLockedFilesAsync(root)).toEqual([{ name: "thread.lock", changed: lstatSync(path).ctimeMs }]);
+    kernel.symbols.CloseHandle(handle);
+    expect(await windowsLockedFilesAsync(root)).toEqual([]);
+  } finally {
+    kernel.close();
     rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);
@@ -312,20 +337,17 @@ it.skipIf(!onWindows)("recognizes Windows Agy executable names and full paths re
   expect(isAgyProcessName("C:\\Programs\\agyx.exe")).toBe(false);
 }, 30_000);
 
-it.skipIf(!onWindows)("reads this account's own profile folder as Windows sets it, read-only entries included, and refuses a write right for another SID", async () => {
+it.skipIf(!onWindows)("takes this account's own profile folder as Windows sets it, read-only entries included, and refuses a write right for another SID", async () => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "ovis-bridge-profile-")));
-  const run = (script: string) => Bun.$`powershell -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(script, "utf16le").toString("base64")}`.env(asSshSession(home)).nothrow().text();
-  const read = () => windowsHost.descriptors({ runPowerShell: run } as unknown as SshConnection).then((found) => found.length, (error: Error) => error.message);
   // a read-only entry for an AppContainer capability, as on every real profile folder
   const capability = "S-1-15-3-65536-599108337-2355189375-1353122160-3480128286-3345335107-485756383-4087318168-230526575";
   try {
     const bridges = join(home, ".ovis", "bridges");
     ensureBridgeRegistry(bridges);
-    writeFileSync(join(bridges, "a1.json"), JSON.stringify({ port: 1, token: "a".repeat(64), socket_path: "a" }));
     await Bun.$`icacls ${home} /grant ${`*${capability}:(RX)`}`.quiet();
-    expect(await read()).toBe(1);
+    expect(ensureBridgeRegistry(bridges).folders.map(({ path }) => path)).toEqual([home, join(home, ".ovis"), bridges]);
     await Bun.$`icacls ${home} /grant ${`*${capability}:(W)`}`.quiet();
-    expect(await read()).toContain(`at ${home} `);
+    expect(() => ensureBridgeRegistry(bridges)).toThrow(registryUnsafe(home));
   } finally {
     await rm(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
@@ -340,55 +362,21 @@ function asSshSession(home: string): Record<string, string | undefined> {
   return { ...rest, USERPROFILE: home };
 }
 
-it.skipIf(!onWindows)("reads the old folder's registrations only as regular files, 16 KiB and a byte at most each, and only of the sockets asked for", async () => {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), "ovis-bridge-legacy-")));
-  let said = "";
-  const run = async (script: string) => (said = await Bun.$`powershell -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(script, "utf16le").toString("base64")}`.env(asSshSession(home)).nothrow().text());
-  try {
-    const legacy = join(home, ".config", "herdr-web-ui", "bridges");
-    mkdirSync(legacy, { recursive: true });
-    const name = (socket: string) => `${createHash("sha256").update(socket).digest("hex")}.json`;
-    writeFileSync(join(legacy, name("a")), JSON.stringify({ port: 1, token: "a".repeat(64), socket_path: "a" }));
-    writeFileSync(join(legacy, name("big")), "x".repeat(20_000));
-    writeFileSync(join(home, "elsewhere.json"), JSON.stringify({ port: 2, token: "b".repeat(64), socket_path: "linked" }));
-    symlinkSync(join(home, "elsewhere.json"), join(legacy, name("linked")), "file");
-    // one of a socket not asked for is never read
-    writeFileSync(join(legacy, name("other")), JSON.stringify({ port: 3, token: "c".repeat(64), socket_path: "other" }));
-    const found = await windowsHost.legacyDescriptors({ runPowerShell: run } as unknown as SshConnection, ["a", "big", "linked"]);
-    expect(found.map((descriptor) => descriptor.socket_path)).toEqual(["a"]);
-    expect(said.includes(name("other"))).toBe(false);
-    const sizes = said.split(/\r?\n/).filter((line) => line.startsWith("BODY ")).map((line) => Buffer.from(line.slice(line.lastIndexOf(" ") + 1), "base64").byteLength);
-    expect(Math.max(...sizes)).toBeLessThanOrEqual(16 * 1024 + 1);
-  } finally {
-    await rm(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-  }
-}, 30_000);
-
-it.skipIf(!onWindows)("starts a bridge only into a bridges folder of the account's own, writing nothing into one that is not (#6427)", async () => {
+it.skipIf(!onWindows)("refuses a ~\\.ovis\\bridges that is a junction, writing nothing where it points (#6427)", async () => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "ovis-bridge-start-")));
-  const run = (script: string) => Bun.$`powershell -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(script, "utf16le").toString("base64")}`.env(asSshSession(home)).nothrow().text();
-  const start = () => windowsHost.start({ runPowerShell: run } as unknown as SshConnection, { session: undefined, herdrPath: "C:\\none\\herdr.exe", inspection: { home, platform: "win32-x64", runtimeDir: join(home, "no-runtime") }, headless: true } as never).then(() => "started", (error: Error) => error.message);
   try {
-    const elsewhere = join(home, "elsewhere");
+    const elsewhere = join(home, "elsewhere"), bridges = join(home, ".ovis", "bridges");
     mkdirSync(join(home, ".ovis"), { recursive: true });
     mkdirSync(elsewhere);
-    symlinkSync(elsewhere, join(home, ".ovis", "bridges"), "junction");
-    expect(await start()).toContain(`at ${join(home, ".ovis", "bridges")} `);
+    symlinkSync(elsewhere, bridges, "junction");
+    expect(() => ensureBridgeRegistry(bridges)).toThrow(registryUnsafe(bridges));
     expect(readdirSync(elsewhere)).toEqual([]);
-    rmSync(join(home, ".ovis", "bridges"));
-    // one another account may read
-    const bridges = join(home, ".ovis", "bridges");
-    mkdirSync(bridges);
-    const guest = (await run("(Get-LocalUser | Where-Object { $_.SID.Value -like '*-501' }).SID.Value")).trim();
-    await Bun.$`icacls ${bridges} /grant ${`*${guest}:(R)`}`.quiet();
-    expect(await start()).toContain(`at ${bridges} `);
-    expect(readdirSync(bridges)).toEqual([]);
   } finally {
     await rm(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 }, 30_000);
 
-it.skipIf(!onWindows)("holds the profile folder and ~\\.ovis to the rule the app reads them with, creating nothing below one another account may change", async () => {
+it.skipIf(!onWindows)("holds the profile folder and ~\\.ovis to one rule, creating nothing below one another account may change", async () => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "ovis-bridge-parents-")));
   const guest = (await Bun.$`powershell -NoProfile -NonInteractive -Command ${"(Get-LocalUser | Where-Object { $_.SID.Value -like '*-501' }).SID.Value"}`.env(asSshSession(home)).text()).trim();
   try {
@@ -405,15 +393,13 @@ it.skipIf(!onWindows)("holds the profile folder and ~\\.ovis to the rule the app
   }
 }, 30_000);
 
-it.skipIf(!onWindows)("refuses a ~\\.ovis\\bridges that is a file, reading nothing there and leaving it unchanged", async () => {
+it.skipIf(!onWindows)("refuses a ~\\.ovis\\bridges that is a file, leaving it unchanged", async () => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "ovis-bridge-file-")));
-  const run = (script: string) => Bun.$`powershell -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(script, "utf16le").toString("base64")}`.env(asSshSession(home)).nothrow().text();
   try {
     const bridges = join(home, ".ovis", "bridges");
     mkdirSync(join(home, ".ovis"));
     writeFileSync(bridges, "not a folder");
     expect(() => ensureBridgeRegistry(bridges)).toThrow(registryUnsafe(bridges));
-    expect(await windowsHost.descriptors({ runPowerShell: run } as unknown as SshConnection).then(() => "read", (error: Error) => error.message)).toBe(registryUnsafe(bridges));
     expect(readFileSync(bridges, "utf8")).toBe("not a folder");
   } finally {
     await rm(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
@@ -451,8 +437,9 @@ it.skipIf(!onWindows)("replaces every entry of a bridges folder that was there b
   }
 }, 30_000);
 
-it.skipIf(!onWindows)("reads a registry whose Windows PowerShell cannot load the Security module (a PowerShell 7 module path first)", async () => {
+it.skipIf(!onWindows)("makes the bridges folder where the Security module cannot load in Windows PowerShell (a PowerShell 7 module path first)", async () => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "ovis-bridge-nosecurity-")));
+  const before = process.env["PSModulePath"];
   // a Microsoft.PowerShell.Security that only PowerShell 7 can load, first on the module path: Windows PowerShell finds
   // Get-Acl there and cannot load it, as it does with PowerShell 7's own modules first (a pwsh session's children)
   const modules = join(home, "pwsh-modules"), security = join(modules, "Microsoft.PowerShell.Security");
@@ -463,12 +450,11 @@ it.skipIf(!onWindows)("reads a registry whose Windows PowerShell cannot load the
   try {
     // the module stand-in does what the hosted runner's did: Get-Acl cannot load
     expect(await run("try { $null = Get-Acl -LiteralPath $env:USERPROFILE; 'loaded' } catch { 'not loaded' }")).toContain("not loaded");
-    const bridges = join(home, ".ovis", "bridges");
-    ensureBridgeRegistry(bridges);
-    writeFileSync(join(bridges, "a1.json"), JSON.stringify({ port: 1, token: "a".repeat(64), socket_path: "a" }));
-    const found = await windowsHost.descriptors({ runPowerShell: run } as unknown as SshConnection).then((list) => list.length, (error: Error) => error.message);
-    expect(found).toBe(1);
+    process.env["PSModulePath"] = `${modules};${machine}`;
+    ensureBridgeRegistry(join(home, ".ovis", "bridges"));
+    expect(readdirSync(join(home, ".ovis"))).toEqual(["bridges"]);
   } finally {
+    if (before === undefined) delete process.env["PSModulePath"]; else process.env["PSModulePath"] = before;
     await rm(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 }, 30_000);
@@ -497,7 +483,7 @@ it.skipIf(!onWindows)("registers in ~\\.ovis\\bridges when the legacy folder's l
   try {
     // the lookup does fail here, or this proves nothing
     expect(() => legacyRegistry()).toThrow("EACCES");
-    const registration = registerBridge(4242, "f".repeat(64));
+    const registration = registerBridge(4242);
     const said = { registered: registration.registered, strict: existsSync(descriptorPath()), copy: existsSync(join(legacy, "bridges")), skipped: warned.mock.calls.some((call) => String(call[0]).includes("entry for older apps is not written")) };
     registration.close();
     expect(said).toEqual({ registered: true, strict: true, copy: false, skipped: true });
@@ -511,34 +497,12 @@ it.skipIf(!onWindows)("registers in ~\\.ovis\\bridges when the legacy folder's l
   }
 }, 30_000);
 
-it.skipIf(!onWindows)("refuses a bridges folder or a registration another account may read", async () => {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), "ovis-bridge-readable-")));
-  const run = (script: string) => Bun.$`powershell -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(script, "utf16le").toString("base64")}`.env(asSshSession(home)).nothrow().text();
-  const read = () => windowsHost.descriptors({ runPowerShell: run } as unknown as SshConnection).then((found) => found.length, (error: Error) => error.message);
-  const guest = (await run("(Get-LocalUser | Where-Object { $_.SID.Value -like '*-501' }).SID.Value")).trim();
-  try {
-    const bridges = join(home, ".ovis", "bridges"), file = join(bridges, "a1.json");
-    ensureBridgeRegistry(bridges);
-    writeFileSync(file, JSON.stringify({ port: 1, token: "a".repeat(64), socket_path: "a" }));
-    expect(await read()).toBe(1);
-    // the path as PowerShell lists it: a profile with a short (8.3) name, as a hosted runner's, comes back in its long form,
-    // so it is matched from the test's own folder down
-    await Bun.$`icacls ${file} /grant ${`*${guest}:(R)`}`.quiet();
-    expect(await read()).toContain(`${join(basename(home), ".ovis", "bridges", "a1.json")} is a link`);
-    await Bun.$`icacls ${file} /remove:g ${`*${guest}`}`.quiet();
-    await Bun.$`icacls ${bridges} /grant ${`*${guest}:(R)`}`.quiet();
-    expect(await read()).toContain(`${join(basename(home), ".ovis", "bridges")} is a link`);
-  } finally {
-    await rm(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-  }
-}, 30_000);
-
 it.skipIf(!onWindows)("creates the bridges' folder with a DACL of this account, SYSTEM and Administrators alone, inheritance removed", async () => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "ovis-bridge-dacl-")));
   try {
     const dir = join(home, ".ovis", "bridges");
     ensureBridgeRegistry(dir);
-    // read through .NET, as the app reads it: no module, whatever the parent's module path (a hosted runner's steps run under pwsh)
+    // read through .NET, as the check reads it: no module, whatever the parent's module path (a hosted runner's steps run under pwsh)
     const me = (await Bun.$`powershell -NoProfile -Command ${"[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"}`.text()).trim();
     const read = `$a = (New-Object IO.DirectoryInfo '${dir}').GetAccessControl(); Write-Output ('protected=' + $a.AreAccessRulesProtected); $a.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { Write-Output ($_.IdentityReference.Value + ' ' + $_.AccessControlType + ' ' + $_.IsInherited) }`;
     const lines = (await Bun.$`powershell -NoProfile -Command ${read}`.text()).trim().split(/\r?\n/).map((line) => line.trim());
@@ -568,161 +532,6 @@ it.skipIf(!onWindows)("keeps the older releases' bridges in the migration juncti
   }
 }, 30_000);
 
-/**
- * `script`'s output from Windows PowerShell, started as an SSH host starts it: from PowerShell 7 (the CI step) the
- * child would inherit its module path, and Windows PowerShell then cannot load its own modules (Get-FileHash). A
- * failure says its exit code and both streams.
- */
-async function windowsPowerShell(script: string): Promise<string> {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toLowerCase() !== "psmodulepath"));
-  // no progress, as over SSH (ssh.ts): over a pipe PowerShell 5 writes it to stderr as CLIXML, where it buries what failed
-  const encoded = Buffer.from(`$ProgressPreference = 'SilentlyContinue'; ${script}`, "utf16le").toString("base64");
-  const child = Bun.spawn(["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], { stdout: "pipe", stderr: "pipe", env });
-  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-  if (code !== 0) throw new Error(`powershell.exe exited with ${code}\nstdout: ${stdout}\nstderr: ${stderr}`);
-  return stdout;
-}
-
-/**
- * Removes a fixture folder once Windows lets go of it, within `ms`. A process the test started can still be exiting
- * and hold its executable, its log or its folder; nothing waits for that process. Bun's rm takes `maxRetries` but
- * never reads it (bun 1.4.2, apps/web/src/runtime/node/node_fs.rs: the options parser keeps it, and `rm` deletes the tree once),
- * so the retry is here, on the codes Node's rm retries.
- */
-async function removeFixture(path: string, ms: number): Promise<void> {
-  const removeBy = Date.now() + ms;
-  for (;;) {
-    try { await rm(path, { recursive: true, force: true }); return; }
-    catch (error) {
-      if (!["EBUSY", "ENOTEMPTY", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "") || Date.now() >= removeBy) throw error;
-      await Bun.sleep(25);
-    }
-  }
-}
-
-for (const migrated of [false, true]) {
-  it.skipIf(!onWindows)(`writes the Windows bridge launcher and reads startup status with migration junction=${migrated}`, async () => {
-    const home = realpathSync(mkdtempSync(join(tmpdir(), "ovis-registry-native-")));
-    const legacy = join(home, ".config", "herdr-web-ui");
-    const target = migrated ? join(home, "physical [%TEMP%] registry's folder") : legacy;
-    // a bridge registers, logs and reports in ~\.ovis\bridges; the folder older releases used (behind its migration
-    // junction or not) stays where it is, and nothing of the launcher goes through it
-    const oldRegistry = join(target, "bridges");
-    const registry = join(home, ".ovis", "bridges");
-    const session = migrated ? "web-qa" : undefined;
-    const files = windowsBridgeFiles(session);
-    const runPowerShell = async (script: string) =>
-      (await windowsPowerShell(`[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false; $env:USERPROFILE=${psQuote(home)}; $env:APPDATA=${psQuote(home)}; $env:LOCALAPPDATA=${psQuote(home)}; $env:XDG_CONFIG_HOME=''; ${script}`)).replaceAll("\r\n", "\n").trim();
-    const ssh = { runPowerShell } as unknown as SshConnection;
-    const failures: unknown[] = [];
-    try {
-      mkdirSync(oldRegistry, { recursive: true });
-      ensureBridgeRegistry(registry);
-      if (migrated) {
-        mkdirSync(join(home, ".config"));
-        symlinkSync(target, legacy, "junction");
-      }
-      const inspection = await windowsHost.inspect(ssh, session);
-      expect(inspection.registryDir).toBe(registry);
-      const descriptor = { pid: 2147483647, port: 1, token: "fixture", socket_path: "C:\\Users\\홍길동\\herdr.sock", bridge_protocol: 1, bundle_version: REMOTE_BUNDLE_VERSION, birth: { platform: "win32", value: "1" } };
-      // UTF-8 without a BOM, as the bridge writes it: a non-ASCII profile must read back unchanged (#3852)
-      writeFileSync(join(registry, "fixture[1].json"), JSON.stringify(descriptor));
-      expect(await windowsHost.descriptors(ssh)).toEqual([descriptor]);
-      expect((await windowsHost.inspect(ssh, session)).descriptors).toEqual([descriptor]);
-      // one read from the folder older releases used is never stopped from here, and nothing there is removed, though no
-      // process holds its pid either
-      const oldEntry = join(oldRegistry, `${createHash("sha256").update(descriptor.socket_path).digest("hex")}.json`);
-      writeFileSync(oldEntry, JSON.stringify(descriptor));
-      expect(await stopRegisteredBridge(ssh, "windows", { ...descriptor, legacy: true }, "win32-x64")).toBe(false);
-      expect(existsSync(oldEntry)).toBe(true);
-      // no process holds that pid: the bridge is gone, and the registration it could not withdraw goes too, from
-      // ~\.ovis\bridges alone
-      expect(await stopRegisteredBridge(ssh, "windows", descriptor, "win32-x64")).toBe(true);
-      expect([existsSync(join(registry, "fixture[1].json")), existsSync(oldEntry)]).toEqual([false, true]);
-      mkdirSync(inspection.runtimeDir, { recursive: true });
-      const standIn = join(home, "stand-in.ts");
-      const startedPath = join(home, "started.json");
-      writeFileSync(standIn, `import { renameSync, writeFileSync, writeSync } from "node:fs";
-writeSync(1, "bridge log line\\n");
-writeFileSync(${JSON.stringify(`${startedPath}.tmp`)}, JSON.stringify({ session: process.env.HERDR_REMOTE_SESSION ?? "", cwd: process.cwd(), entry: process.argv[2] }));
-renameSync(${JSON.stringify(`${startedPath}.tmp`)}, ${JSON.stringify(startedPath)});
-`);
-      expect(Bun.spawnSync([process.execPath, "build", "--compile", standIn, "--outfile", join(inspection.runtimeDir, "ovis-server.exe")], { stdout: "ignore", stderr: "inherit" }).exitCode).toBe(0);
-      writeFileSync(join(registry, files.status), "interactive_failed: stale attempt");
-      // what the started bridge leaves, watched before the start; not its launcher's process, which can be gone before
-      // anything looks it up
-      const started = watchJson<{ session: string; cwd: string; entry: string }>(home, startedPath, 30_000);
-      try {
-        await windowsHost.start(ssh, { session, herdrPath: "C:\\herdr.exe", inspection });
-        const result = await started.result.catch((error: unknown) => {
-          let log: string;
-          try { log = readFileSync(join(registry, files.log), "utf8"); } catch (readError) { log = `not read: ${(readError as Error).message}`; }
-          throw new Error(`${(error as Error).message}\nbridge log: ${log}`, { cause: error });
-        });
-        expect(result).toEqual({ session: session ?? "", cwd: home, entry: "remote" });
-      } finally { await started.close(); }
-      const launcher = readFileSync(join(registry, files.launcher), "utf8");
-      expect(launcher.startsWith("@echo off\r\n")).toBe(true);
-      expect(launcher).toContain(`set "HERDR_REMOTE_SESSION=${session ?? ""}"`);
-      // the log goes beside the launcher, in the registry's resolved folder: over SSH cmd.exe cannot open a path
-      // through the migration junction, and then never runs Bun (release QA 7c)
-      expect(launcher.toLowerCase()).not.toContain(legacy.toLowerCase());
-      expect(readFileSync(join(registry, files.log), "utf8")).toContain("bridge log line");
-      expect(existsSync(join(registry, files.status))).toBe(false);
-      writeFileSync(join(registry, files.status), "interactive_failed: this attempt");
-      expect(await windowsHost.startupNotice(ssh, session)).toBe("this attempt");
-    } catch (error) { failures.push(error); }
-    try {
-      if (migrated && existsSync(legacy)) await runPowerShell(`[IO.Directory]::Delete(${psQuote(legacy)})`);
-      // The launcher and the stand-in may still be exiting once started.json is there, holding the log or the
-      // executable: 20 s, no less than the 15 s the old test waited for the launcher before removing the folder.
-      await removeFixture(home, 20_000);
-    } catch (error) { failures.push(error); }
-    if (failures.length === 1) throw failures[0];
-    if (failures.length > 1) throw new AggregateError(failures, "Bridge start test and cleanup failed");
-    // the steps before the wait for started.json on a busy runner, its 30 s, and the 20 s removal
-  }, 90_000);
-}
-
-it.skipIf(!onWindows)("installs with native tar when PATH shadows tar, and preserves the runtime after bad extraction", async () => {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), "herdr-bundle-native-")));
-  const before = process.env["OVIS_BUNDLE_MANIFEST"];
-  const runtime = join(home, "herdr-web-ui", `remote-v${REMOTE_BUNDLE_VERSION}`);
-  const runPowerShell = async (script: string) =>
-    (await windowsPowerShell(`$env:LOCALAPPDATA=${psQuote(home)}; $env:PATH=${psQuote(join(home, "shadow"))}+';'+$env:PATH; ${script}`)).trim();
-  const ssh = { runPowerShell, upload: async (source: string, destination: string) => copyFileSync(source, destination) } as unknown as SshConnection;
-  try {
-    // the bundle's server, compiled as the bundle's is: the install runs `ovis-server.exe remote --help` and refuses a
-    // runtime it does not answer with exit 0; any other command fails
-    mkdirSync(join(home, "input"), { recursive: true });
-    const standIn = join(home, "stand-in.ts");
-    writeFileSync(standIn, `process.exit(process.argv[2] === "remote" && process.argv[3] === "--help" && process.argv.length === 4 ? 0 : 2);`);
-    expect(Bun.spawnSync([process.execPath, "build", "--compile", standIn, "--outfile", join(home, "input", "ovis-server.exe")], { stdout: "ignore", stderr: "inherit" }).exitCode).toBe(0);
-    mkdirSync(join(home, "shadow"));
-    // An invalid executable first on PATH must never handle this archive.
-    writeFileSync(join(home, "shadow", "tar.exe"), "not a Windows executable");
-    await runPowerShell(`& "$env:SystemRoot\\System32\\tar.exe" -czf ${psQuote(join(home, "bundle.tgz"))} -C ${psQuote(join(home, "input"))} .; if ($LASTEXITCODE -ne 0) { throw 'fixture archive failed' }`);
-    const manifest = join(home, "manifest.json");
-    const writeManifest = async () => writeFileSync(manifest, JSON.stringify({ version: REMOTE_BUNDLE_VERSION, assets: { "win32-x64": { url: "bundle.tgz", sha256: createHash("sha256").update(new Uint8Array(await Bun.file(join(home, "bundle.tgz")).arrayBuffer())).digest("hex") } } }));
-    await writeManifest();
-    process.env["OVIS_BUNDLE_MANIFEST"] = manifest;
-    await windowsHost.installBundle(ssh, "win32-x64", AbortSignal.timeout(60_000));
-    expect(existsSync(join(runtime, "ovis-server.exe"))).toBe(true);
-    const target = realpathSync(runtime);
-    writeFileSync(join(home, "bundle.tgz"), "invalid archive with a valid manifest checksum");
-    await writeManifest();
-    await expect(windowsHost.installBundle(ssh, "win32-x64", AbortSignal.timeout(60_000))).rejects.toThrow();
-    expect(realpathSync(runtime)).toBe(target);
-    expect(existsSync(join(home, "herdr-web-ui", "install.lock"))).toBe(false);
-    expect(existsSync(join(home, "herdr-web-ui", `install.${process.pid}`))).toBe(false);
-  } finally {
-    if (before === undefined) delete process.env["OVIS_BUNDLE_MANIFEST"]; else process.env["OVIS_BUNDLE_MANIFEST"] = before;
-    // Remove the junction separately: the immutable release is cleaned with the fixture.
-    if (existsSync(runtime)) await runPowerShell(`[IO.Directory]::Delete(${psQuote(runtime)})`);
-    rmSync(home, { recursive: true, force: true });
-  }
-}, 120_000);
-
 it.skipIf(!onWindows)("reads this PC's process table: this process, its parent, when it started and what it runs", async () => {
   const rows = await windowsProcessTable(30_000);
   const self = rows.find((row) => row.pid === process.pid);
@@ -735,49 +544,45 @@ it.skipIf(!onWindows)("reads this PC's process table: this process, its parent, 
   expect(descendantArgv(rows, process.ppid).some((argv) => (argv[0] ?? "").toLowerCase() === (self!.path ?? "").toLowerCase())).toBe(true);
 }, 40_000);
 
-it.skipIf(!onWindows)("keeps a session file inside its store on a real Windows file system", () => {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), "herdr-gjc-native-")));
-  try {
-    const root = join(home, ".gjc", "agent", "sessions");
-    const store = join(root, "v2-project");
-    mkdirSync(join(store, "2026-10-01_session"), { recursive: true });
-    const session = join(store, "2026-10-01_session.jsonl");
-    writeFileSync(session, "{}\n");
-    writeFileSync(join(store, "2026-10-01_session", "task.jsonl"), "{}\n");
-    expect(root).toContain("\\");
-    expect(gjcSessionFile(root, session)).toBe(session);
-    // the drive letter's case is not another place, and a subagent's file stands for its session
-    const lower = session[0]!.toLowerCase() + session.slice(1);
-    const upper = session[0]!.toUpperCase() + session.slice(1);
-    expect(gjcSessionFile(root, lower)).toBe(lower);
-    expect(gjcSessionFile(root, upper)).toBe(upper);
-    expect(gjcSessionFile(root, join(store, "2026-10-01_session", "task.jsonl"))).toBe(session);
-    expect(storeRelative(root, session)).toEqual(["v2-project", "2026-10-01_session.jsonl"]);
-    for (const outside of [`${root}-evil\\v2-project\\session.jsonl`, `${root}\\..\\sessions-evil\\v2-project\\session.jsonl`, `\\\\server\\share\\session.jsonl`, root]) {
-      expect(storeRelative(root, outside)).toBeNull();
-      expect(gjcSessionFile(root, outside)).toBeNull();
-    }
-  } finally { rmSync(home, { recursive: true, force: true }); }
-}, 30_000);
+it.skipIf(!onWindows)("keeps a session file inside its store on a real Windows file system", () => withTempDir("herdr-omp-native-", (rawFolder) => {
+  const home = realpathSync(rawFolder);
+  const root = join(home, ".omp", "agent", "sessions");
+  const store = join(root, "v2-project");
+  mkdirSync(join(store, "2026-10-01_session"), { recursive: true });
+  const session = join(store, "2026-10-01_session.jsonl");
+  writeFileSync(session, "{}\n");
+  writeFileSync(join(store, "2026-10-01_session", "task.jsonl"), "{}\n");
+  expect(root).toContain("\\");
+  expect(ompSessionFile(root, session)).toBe(session);
+  // the drive letter's case is not another place, and a subagent's file stands for its session
+  const lower = session[0]!.toLowerCase() + session.slice(1);
+  const upper = session[0]!.toUpperCase() + session.slice(1);
+  expect(ompSessionFile(root, lower)).toBe(lower);
+  expect(ompSessionFile(root, upper)).toBe(upper);
+  expect(ompSessionFile(root, join(store, "2026-10-01_session", "task.jsonl"))).toBe(session);
+  expect(storeRelative(root, session)).toEqual(["v2-project", "2026-10-01_session.jsonl"]);
+  for (const outside of [`${root}-evil\\v2-project\\session.jsonl`, `${root}\\..\\sessions-evil\\v2-project\\session.jsonl`, `\\\\server\\share\\session.jsonl`, root]) {
+    expect(storeRelative(root, outside)).toBeNull();
+    expect(ompSessionFile(root, outside)).toBeNull();
+  }
+}), 30_000);
 
-it.skipIf(!onWindows)("reads a Codex rollout path stored with the \\\\?\\ prefix, and still keeps it inside the store", () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "herdr-codex-native-")));
-  try {
-    const home = join(root, "With Spaces", ".codex");
-    const day = join(home, "sessions", "2026", "10", "05");
-    mkdirSync(day, { recursive: true });
-    const path = join(day, "rollout.jsonl");
-    writeFileSync(path, JSON.stringify({ type: "session_meta", payload: { source: "cli", thread_source: "user" } }));
-    const outside = join(root, "other.jsonl");
-    writeFileSync(outside, JSON.stringify({ type: "session_meta", payload: { source: "cli", thread_source: "user" } }));
-    // as Codex on Windows writes `threads.rollout_path`
-    expect(codexRolloutPath(`\\\\?\\${path}`, home)).toBe(path);
-    expect(codexRolloutPath(path, home)).toBe(path);
-    expect(codexRolloutPath(`\\\\?\\${outside}`, home)).toBeNull();
-    // raw `..` segments (join would fold them) that climb from the store to `outside`, which exists
-    expect(codexRolloutPath(`\\\\?\\${home}\\sessions\\..\\..\\..\\other.jsonl`, home)).toBeNull();
-  } finally { rmSync(root, { recursive: true, force: true }); }
-}, 30_000);
+it.skipIf(!onWindows)("reads a Codex rollout path stored with the \\\\?\\ prefix, and still keeps it inside the store", () => withTempDir("herdr-codex-native-", (rawFolder) => {
+  const root = realpathSync(rawFolder);
+  const home = join(root, "With Spaces", ".codex");
+  const day = join(home, "sessions", "2026", "10", "05");
+  mkdirSync(day, { recursive: true });
+  const path = join(day, "rollout.jsonl");
+  writeFileSync(path, JSON.stringify({ type: "session_meta", payload: { source: "cli", thread_source: "user" } }));
+  const outside = join(root, "other.jsonl");
+  writeFileSync(outside, JSON.stringify({ type: "session_meta", payload: { source: "cli", thread_source: "user" } }));
+  // as Codex on Windows writes `threads.rollout_path`
+  expect(codexRolloutPath(`\\\\?\\${path}`, home)).toBe(path);
+  expect(codexRolloutPath(path, home)).toBe(path);
+  expect(codexRolloutPath(`\\\\?\\${outside}`, home)).toBeNull();
+  // raw `..` segments (join would fold them) that climb from the store to `outside`, which exists
+  expect(codexRolloutPath(`\\\\?\\${home}\\sessions\\..\\..\\..\\other.jsonl`, home)).toBeNull();
+}), 30_000);
 
 it.skipIf(!onWindows)("finds Codex's thread under the on-disk casing when herdr reports another spelling of the directory (#740)", () => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "herdr-codex-cwd-")));
@@ -848,7 +653,7 @@ it.skipIf(!onWindows)("gives Claude Code a settings file whose path an npm insta
     writeFileSync(shim, `\uFEFF& ${psQuote(process.execPath)} ${psQuote(program)} $args\n`);
     // herdr's launch of a PowerShell script, once with the file's path and once with the JSON itself
     const script = [path, json].map((value) => `& ${psQuote(shim)} '--settings' ${psQuote(value)}`).join("\n");
-    // as in the bundle install case: started from PowerShell 7, its module path would come along
+    // started from PowerShell 7, its module path would come along, and Windows PowerShell then cannot load its own modules
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toLowerCase() !== "psmodulepath"));
     const child = Bun.spawn(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { stdout: "ignore", stderr: "pipe", env });
     const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
@@ -862,53 +667,95 @@ it.skipIf(!onWindows)("gives Claude Code a settings file whose path an npm insta
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 30_000);
 
-it.skipIf(!onWindows)("runs nothing an argument holds when herdr-core's PowerShell start reaches a .cmd agent, and passes what it lets through intact (#3084, #3092)", async () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "ovis-cmd-agent-")));
-  try {
-    const seen = join(root, "argv.jsonl");
-    const program = join(root, "argv.ts");
-    writeFileSync(program, `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(seen)}, JSON.stringify(process.argv.slice(2)) + "\\n");\n`);
-    // npm's cmd-shim around this Bun, a shim reaching it through `call`, which reads the line once more,
-    // and one doing so with delayed expansion on
-    const npm = join(root, "npm");
-    const called = join(root, "call");
-    const delayed = join(root, "delayed");
-    for (const dir of [npm, called, delayed]) mkdirSync(dir);
-    writeFileSync(join(npm, "claude.cmd"), ["@ECHO off", "GOTO start", ":find_dp0", "SET dp0=%~dp0", "EXIT /b", ":start", "SETLOCAL", "CALL :find_dp0", `SET "_prog=${process.execPath}"`,
-      `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "${program}" %*`, ""].join("\r\n"));
-    writeFileSync(join(called, "claude.cmd"), `@call "${join(npm, "claude.cmd")}" %*\r\n`);
-    writeFileSync(join(delayed, "claude.cmd"), `@setlocal EnableDelayedExpansion\r\n@call "${join(npm, "claude.cmd")}" %*\r\n`);
-    const settings = "C:\\Users\\R&D\\AppData\\Local\\ovis\\claude settings\\a.json";
-    const passed = [["--settings", settings], ["a & echo x> pwned"], ["a | echo x> pwned"], ["a > pwned"], ["a < b > pwned"]];
-    const cases = [...passed, ['x"', "a & echo x> pwned & rem"], ['"', " & echo x> pwned & rem "], ["--append-system-prompt", 'a 12" screen', "--settings", settings],
-      ["a&cd>pwned"], ["a ^& echo x> pwned"], ["a & echo %OS%> pwned"], ["a & !OS!"], ["!Q!", "a & echo x> pwned & rem"]];
-    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !["path", "psmodulepath"].includes(name.toLowerCase())));
-    const shells = ["powershell", ...(Bun.which("pwsh") ? ["pwsh"] as const : [])] as const;
-    const letThrough: { shell: string; started: string[][] }[] = [];
-    for (const shell of shells) {
-      for (const dir of [npm, called, delayed]) {
-        const lines: string[] = [];
-        const started: string[][] = [];
-        for (const args of cases) {
-          let line: string;
-          try { line = shellCommandLine("powershell", "claude", powershellNativeArgs(shell, args)); }
-          catch { continue; }
-          lines.push(line);
-          started.push(args);
-        }
-        rmSync(seen, { force: true });
-        // typed as the start types it: `& 'claude' …`, the name found on the PATH
-        const child = Bun.spawn([`${shell}.exe`, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(lines.join("\n"), "utf16le").toString("base64")],
-          { cwd: root, stdout: "ignore", stderr: "pipe", env: { ...env, Q: '"', Path: `${dir};${process.env["Path"] ?? process.env["PATH"] ?? ""}` } });
-        const [stderr] = await Promise.all([new Response(child.stderr).text(), child.exited]);
-        const runs = existsSync(seen) ? readFileSync(seen, "utf8").trim().split(/\r?\n/).map((text) => JSON.parse(text) as string[]) : [];
-        // nothing ran but the agent, which got each argument as it was
-        expect({ shell, dir, ran: readdirSync(root).filter((name) => name.startsWith("pwned")) }).toEqual({ shell, dir, ran: [] });
-        expect({ shell, dir, runs, stderr: runs.length === started.length ? "" : stderr }).toEqual({ shell, dir, runs: started, stderr: "" });
-        if (dir === npm) letThrough.push({ shell, started });
+it.skipIf(!onWindows)("starts the claude a PowerShell profile adds to the PATH, and the native file only where there is none", () => withTempDir("ovis-claude-file-", async (rawFolder) => {
+  const root = realpathSync(rawFolder);
+  const profileBin = join(root, "profile bin");
+  const file = join(root, "O'Neil", "claude.cmd");
+  for (const [path, says] of [[join(profileBin, "claude.cmd"), "name"], [file, "file"]] as const) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `@echo ${says} %*\r\n`);
+  }
+  const system = join(process.env["SystemRoot"] ?? "C:\\Windows", "System32");
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !["path", "psmodulepath"].includes(name.toLowerCase())));
+  const run = async (shell: "powershell" | "pwsh", profile: string) => {
+    const line = startLine(shell, "claude", ["--model", "a b"], file).trimEnd();
+    const child = Bun.spawn([Bun.which(shell)!, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(`${profile}\n${line}`, "utf16le").toString("base64")],
+      { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...env, Path: system } });
+    const [stdout, stderr] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    return stdout.trim() || stderr;
+  };
+  for (const shell of ["powershell", ...(Bun.which("pwsh") ? ["pwsh"] as const : [])] as const) {
+    expect({ shell, ran: await run(shell, `$env:Path += ';' + ${psQuote(profileBin)}`) }).toEqual({ shell, ran: 'name --model "a b"' });
+    expect({ shell, ran: await run(shell, "") }).toEqual({ shell, ran: 'file --model "a b"' });
+  }
+}), 120_000);
+
+it.skipIf(!onWindows)("runs nothing an argument holds when herdr-core's PowerShell start reaches a .cmd agent, and passes what it lets through intact (#3084, #3092)", () => withTempDir("ovis-cmd-agent-", async (rawFolder) => {
+  const root = realpathSync(rawFolder);
+  const seen = join(root, "argv.jsonl");
+  const program = join(root, "argv.ts");
+  writeFileSync(program, `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(seen)}, JSON.stringify(process.argv.slice(2)) + "\\n");\n`);
+  // npm's cmd-shim around this Bun, a shim reaching it through `call`, which reads the line once more,
+  // and one doing so with delayed expansion on
+  const npm = join(root, "npm");
+  const called = join(root, "call");
+  const delayed = join(root, "delayed");
+  for (const dir of [npm, called, delayed]) mkdirSync(dir);
+  writeFileSync(join(npm, "claude.cmd"), ["@ECHO off", "GOTO start", ":find_dp0", "SET dp0=%~dp0", "EXIT /b", ":start", "SETLOCAL", "CALL :find_dp0", `SET "_prog=${process.execPath}"`,
+    `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "${program}" %*`, ""].join("\r\n"));
+  writeFileSync(join(called, "claude.cmd"), `@call "${join(npm, "claude.cmd")}" %*\r\n`);
+  writeFileSync(join(delayed, "claude.cmd"), `@setlocal EnableDelayedExpansion\r\n@call "${join(npm, "claude.cmd")}" %*\r\n`);
+  const settings = "C:\\Users\\R&D\\AppData\\Local\\ovis\\claude settings\\a.json";
+  const passed = [["--settings", settings], ["a & echo x> pwned"], ["a | echo x> pwned"], ["a > pwned"], ["a < b > pwned"]];
+  const cases = [...passed, ['x"', "a & echo x> pwned & rem"], ['"', " & echo x> pwned & rem "], ["--append-system-prompt", 'a 12" screen', "--settings", settings],
+    ["a&cd>pwned"], ["a ^& echo x> pwned"], ["a & echo %OS%> pwned"], ["a & !OS!"], ["!Q!", "a & echo x> pwned & rem"]];
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !["path", "psmodulepath"].includes(name.toLowerCase())));
+  const shells = ["powershell", ...(Bun.which("pwsh") ? ["pwsh"] as const : [])] as const;
+  const letThrough: { shell: string; started: string[][] }[] = [];
+  for (const shell of shells) {
+    for (const dir of [npm, called, delayed]) {
+      const lines: string[] = [];
+      const started: string[][] = [];
+      for (const args of cases) {
+        let line: string;
+        try { line = shellCommandLine("powershell", "claude", powershellNativeArgs(shell, args)); }
+        catch { continue; }
+        lines.push(line);
+        started.push(args);
       }
+      rmSync(seen, { force: true });
+      // typed as the start types it: `& 'claude' …`, the name found on the PATH
+      const child = Bun.spawn([`${shell}.exe`, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(lines.join("\n"), "utf16le").toString("base64")],
+        { cwd: root, stdout: "ignore", stderr: "pipe", env: { ...env, Q: '"', Path: `${dir};${process.env["Path"] ?? process.env["PATH"] ?? ""}` } });
+      const [stderr] = await Promise.all([new Response(child.stderr).text(), child.exited]);
+      const runs = existsSync(seen) ? readFileSync(seen, "utf8").trim().split(/\r?\n/).map((text) => JSON.parse(text) as string[]) : [];
+      // nothing ran but the agent, which got each argument as it was
+      expect({ shell, dir, ran: readdirSync(root).filter((name) => name.startsWith("pwned")) }).toEqual({ shell, dir, ran: [] });
+      expect({ shell, dir, runs, stderr: runs.length === started.length ? "" : stderr }).toEqual({ shell, dir, runs: started, stderr: "" });
+      if (dir === npm) letThrough.push({ shell, started });
     }
-    // the start lets through each one cmd reads as text, and no other
-    expect(letThrough).toEqual(shells.map((shell) => ({ shell, started: passed })));
-  } finally { rmSync(root, { recursive: true, force: true }); }
-}, 120_000);
+  }
+  // the start lets through each one cmd reads as text, and no other
+  expect(letThrough).toEqual(shells.map((shell) => ({ shell, started: passed })));
+}), 120_000);
+
+it.skipIf(!onWindows)("tells a process that ended from a running one while its handle is held, when its start can still be read (#7428)", async () => {
+  const kernel = dlopen(join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "kernel32.dll"), {
+    OpenProcess: { args: [FFIType.u32, FFIType.i32, FFIType.u32], returns: FFIType.i64 },
+    CloseHandle: { args: [FFIType.i64], returns: FFIType.i32 },
+  });
+  const child = Bun.spawn([process.execPath, "-e", "await Bun.stdin.text()"], { stdin: "pipe", stdout: "ignore", stderr: "ignore" });
+  // PROCESS_QUERY_LIMITED_INFORMATION
+  const handle = kernel.symbols.OpenProcess(0x1000, 0, child.pid);
+  try {
+    const started = windowsProcessStarted(child.pid);
+    expect({ held: handle !== 0n, started: typeof started, alive: processAlive(child.pid) }).toEqual({ held: true, started: "number", alive: true });
+    await child.stdin.end();
+    await child.exited;
+    expect({ started: windowsProcessStarted(child.pid), alive: processAlive(child.pid) }).toEqual({ started, alive: false });
+  } finally {
+    child.kill();
+    kernel.symbols.CloseHandle(handle);
+    kernel.close();
+  }
+}, 30_000);

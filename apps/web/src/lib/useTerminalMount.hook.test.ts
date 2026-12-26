@@ -2,17 +2,29 @@ import { describe, expect, it, spyOn } from "bun:test";
 import { readFileSync } from "node:fs";
 import { act } from "react";
 import { SUPPORTED_AGENT_KINDS } from "../../../../packages/protocol/supported-agents.ts";
-import { SETTLE_FALLBACK_MS } from "./ghostty/settledCursor.ts";
-import { viewRows } from "./terminalScreen.ts";
+import { SETTLE_FALLBACK_MS } from "../../../../packages/terminal/ghostty/settledCursor.ts";
+import { viewRows } from "../../../../packages/terminal/terminalScreen.ts";
 import { dispatchTouch, PANE, terminalMountHarness, type LayoutBox } from "./useTerminalMount.fixture.ts";
 import { predictionStatus } from "./predictionStatus.ts";
+import { PTY_ACK_QUIET_MS } from "./ws.ts";
 import { beginLayoutResize } from "./resizeHold.ts";
 
 describe("useTerminalMount pane geometry", () => {
-  const { mountTerminal } = terminalMountHarness();
+  const { mountTerminal, holdTimers } = terminalMountHarness();
+
+  // Coalesce all writes in the burst, even when parsing them takes several turns of a busy event loop.
+  function quietAck() {
+    const clock = holdTimers(ms => ms === PTY_ACK_QUIET_MS);
+    return (frames: readonly { type: string }[]) => {
+      clock.advance(PTY_ACK_QUIET_MS - 1);
+      expect(frames.some(frame => frame.type === "pty-ack")).toBe(false);
+      clock.advance(1);
+    };
+  }
 
   it("delivers compressed bytes through the mount and acknowledges the parsed frame before plain echo", async () => {
     const { term, ws, receivePty } = await mountTerminal({ cols: 80, rows: 24 });
+    const flushAck = quietAck();
     const write = spyOn(term, "write");
     const data = new TextEncoder().encode("progress\r".repeat(80) + "\x1b[2K한글 ");
     const flow = { stream_id: "stream", offset: data.length };
@@ -20,6 +32,7 @@ describe("useTerminalMount pane geometry", () => {
       ws.receive({ type: "pty-data", pane_id: PANE, data: "", zstd: Buffer.from(Bun.zstdCompressSync(data)).toString("base64"), flow });
       expect(ws.sent.some((message) => message.type === "pty-ack")).toBe(false);
       await new Promise<void>((resolve) => term.write("", resolve));
+      flushAck(ws.sent);
       expect(ws.sent.filter((message) => message.type === "pty-ack")).toEqual([{ type: "pty-ack", pane_id: PANE, ...flow }]);
       await receivePty("$");
       expect(term.buffer.active.getLine(0)?.translateToString(true)).toBe("한글 $");
@@ -51,6 +64,7 @@ describe("useTerminalMount pane geometry", () => {
 
   it.each([80, 100])("settles only fresh output after a queued observer resize and a return or promotion to %d columns", async (cols) => {
     const { term, ws, deps } = await mountTerminal({ cols: 80, rows: 24, deps: { observeRef: { current: true } } });
+    const flushAck = quietAck();
     const settled: [number, boolean][] = [];
     deps.onInputRowFrameRef.current = () => settled.push([viewRows(term).cursorX, deps.frameGateRef.current.reflowing]);
     const geometry = (cols: number) => ws.receive({ type: "pane-geometry", pane_id: PANE, cols, rows: 24 });
@@ -78,7 +92,8 @@ describe("useTerminalMount pane geometry", () => {
       geometry(cols);
       paint(5);
     });
-    expect(ws.sent.filter(frame => frame.type === "pty-ack").map(frame => frame.offset)).toEqual([1, 2, 3, 4, 5]);
+    flushAck(ws.sent);
+    expect(ws.sent.filter(frame => frame.type === "pty-ack").map(frame => frame.offset)).toEqual([5]);
     expect(settled).toEqual([[3, true], [4, false]]);
   });
 
@@ -409,10 +424,7 @@ describe("useTerminalMount follow-cursor typing re-engagement (#3329)", () => {
     // the commit's deferred send, then the frame it asks for
     term.flushCommits();
     flushRaf();
-    // what a folded view shows: its rows and what is drawn over them (the rows' renderer, .ghostty-layer, is hidden)
-    const shown = () => [...host.querySelectorAll<HTMLElement>(".terminal-fold, .composition-echo")]
-      .filter((element) => element.style.display !== "none").map((element) => element.textContent ?? "").join("");
-    expect(shown()).toContain("\ud55c");
+    expect(host.querySelector(".terminal-fold")!.textContent).toContain("\ud55c");
   });
 
   it("scrolls the native mobile scroller back to bottom on typing and IME composition while leaving focus and DA replies scrolled up", async () => {
@@ -717,14 +729,19 @@ describe("desktop wheel travel in a mouse-reporting terminal", () => {
 
   const up = "\x1b[<64;5;3M";
   const down = "\x1b[<65;5;3M";
-  for (const agent of [...SUPPORTED_AGENT_KINDS, "gentle-shell"]) for (const terminalHistory of [false, true]) {
-    const reports = terminalHistory && ["codex", "claude", "pi", "gentle-shell"].includes(agent) ? 3 : 1;
-    it(`scrolls ${agent} on ${terminalHistory ? "herdr-core" : "herdr"} at the selected speed without scaling touch steps`, async () => {
-      const { wheel, deps } = await fullscreen(agent, terminalHistory);
-      expect(wheel(-120)).toBe(up.repeat(reports));
-      deps.wheelStateRef.current.speed = 2;
-      expect(wheel(120)).toBe(down.repeat(reports * 2));
-      expect(wheel(-1, { deltaMode: 1 }, false)).toBe(up);
+  for (const terminalHistory of [false, true]) {
+    it(`scrolls each agent on ${terminalHistory ? "herdr-core" : "herdr"} at the selected speed without scaling touch steps`, async () => {
+      const { wheel, deps } = await fullscreen("claude", terminalHistory);
+      // A pane can change agents without remounting its terminal.
+      for (const agent of [...SUPPORTED_AGENT_KINDS, "gentle-shell"]) {
+        deps.agentRef.current = agent;
+        const reports = terminalHistory && ["codex", "claude", "pi", "gentle-shell"].includes(agent) ? 3 : 1;
+        expect(wheel(-120), agent).toBe(up.repeat(reports));
+        deps.wheelStateRef.current.speed = 2;
+        expect(wheel(120), agent).toBe(down.repeat(reports * 2));
+        expect(wheel(-1, { deltaMode: 1 }, false), agent).toBe(up);
+        deps.wheelStateRef.current.speed = 1;
+      }
     });
   }
 
@@ -788,7 +805,7 @@ describe("a committed syllable held in a writable fixed pane across folding", ()
   const { mountTerminal, flushRaf } = terminalMountHarness();
 
   for (const mode of ["off", "always"] as const) {
-    it(`draws it once, in the rows or over the folded rows, as wrapping goes on, off and on before its echo (predictive echo ${mode})`, async () => {
+    it(`draws it in the rows, folded or not, as wrapping goes on, off and on before its echo (predictive echo ${mode})`, async () => {
       const { host, term, deps, followCursorRef, receivePty } = await mountTerminal({
         fixed: true, mirrorWrap: false, cols: 120, rows: 20, deps: { predictiveEchoRef: { current: { mode, underline: true } } },
       });
@@ -804,24 +821,18 @@ describe("a committed syllable held in a writable fixed pane across folding", ()
       fire("compositionend");
       term.flushCommits();
       flushRaf();
-      const echo = host.querySelector<HTMLElement>(".composition-echo")!;
-      // what each layer shows: the rows' renderer, the folded rows, and the held text's own view over them
       const shown = () => ({
         grid: host.querySelector(".ghostty-row")?.textContent?.trimEnd(),
         folded: host.querySelector(".terminal-fold-row")?.textContent?.trimEnd() ?? null,
-        overlay: echo.style.display === "none" ? "" : echo.textContent,
       });
-      expect(shown()).toEqual({ grid: "$ \ud55c", folded: null, overlay: "" });
-      fold(true);
-      expect(shown()).toEqual({ grid: "$ \ud55c", folded: "$", overlay: "\ud55c" });
-      // back to the grid as it is, with no resize or scroll: the rows draw it, and the view over them no more
-      fold(false);
-      expect(shown()).toEqual({ grid: "$ \ud55c", folded: null, overlay: "" });
-      fold(true);
-      expect(shown().overlay).toBe("\ud55c");
+      expect(shown()).toEqual({ grid: "$ \ud55c", folded: null });
+      for (const on of [true, false, true]) {
+        fold(on);
+        expect(shown()).toEqual({ grid: "$ \ud55c", folded: on ? "$ \ud55c" : null });
+      }
       await receivePty("\ud55c");
       flushRaf();
-      expect(shown()).toEqual({ grid: "$ \ud55c", folded: "$ \ud55c", overlay: "" });
+      expect(shown()).toEqual({ grid: "$ \ud55c", folded: "$ \ud55c" });
     });
   }
 });
@@ -924,6 +935,86 @@ describe("useTerminalMount deferred layout resize refit", () => {
     }
   });
 
+  it("preserves a user pan made during the resize settle window on an adopted grid, while still re-following a pre-resize pan", async () => {
+    const observers: ResizeObserverCallback[] = [];
+    const OriginalResizeObserver = globalThis.ResizeObserver;
+    class CapturingResizeObserver {
+      private readonly cb: ResizeObserverCallback;
+      constructor(cb: ResizeObserverCallback) { this.cb = cb; }
+      observe(): void { observers.push(this.cb); }
+      unobserve(): void {}
+      disconnect(): void {
+        const idx = observers.indexOf(this.cb);
+        if (idx !== -1) observers.splice(idx, 1);
+      }
+    }
+    Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: CapturingResizeObserver });
+    const timers = new Map<number, () => void>();
+    let nextTimerId = 1;
+    const origSetTimeout = window.setTimeout;
+    const origClearTimeout = window.clearTimeout;
+    let interceptTimers = false;
+    Object.defineProperty(window, "setTimeout", {
+      configurable: true,
+      value: (fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+        if (!interceptTimers) return Reflect.apply(origSetTimeout, window, [fn, delay, ...args]);
+        const id = nextTimerId++;
+        timers.set(id, () => fn(...args));
+        return id;
+      },
+    });
+    Object.defineProperty(window, "clearTimeout", {
+      configurable: true,
+      value: (id?: number) => {
+        if (id !== undefined && timers.delete(id)) return;
+        origClearTimeout.call(window, id);
+      },
+    });
+    try {
+      const { host, followCursorRef, receivePty } = await mountTerminal({ fixed: true, mirrorWrap: false, cols: 120, rows: 50 });
+      await receivePty("\x1b[26;1H$ ");
+      const trackedTop = host.scrollTop;
+      expect(trackedTop).toBeGreaterThan(0);
+
+      const fireResize = () => {
+        for (const cb of [...observers]) cb([], {} as ResizeObserver);
+      };
+      const flushTimers = () => {
+        while (timers.size > 0) {
+          const pending = [...timers.entries()];
+          timers.clear();
+          for (const [, run] of pending) run();
+        }
+      };
+
+      interceptTimers = true;
+
+      // 1) Resize schedules a settle timer; font refit calls followCursorRef, then user pans before timer fires.
+      fireResize();
+      followCursorRef.current();
+      expect(host.scrollTop).toBe(trackedTop);
+      dispatchTouch(host, "touchstart", 200, 200, 100);
+      dispatchTouch(host, "touchmove", 200, 500, 120);
+      dispatchTouch(host, "touchend", 200, 500, 140);
+      expect(host.scrollTop).toBe(0);
+
+      // Pending settle timer fires later and new PTY output arrives: user's post-resize pan stays intact.
+      flushTimers();
+      expect(host.scrollTop).toBe(0);
+      await receivePty("Q");
+      expect(host.scrollTop).toBe(0);
+
+      // 2) A subsequent host resize while already panned still brings the cursor back into view on settle.
+      fireResize();
+      flushTimers();
+      expect(host.scrollTop).toBe(trackedTop);
+    } finally {
+      Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: OriginalResizeObserver });
+      Object.defineProperty(window, "setTimeout", { configurable: true, value: origSetTimeout });
+      Object.defineProperty(window, "clearTimeout", { configurable: true, value: origClearTimeout });
+    }
+  });
+
   it("pans sideways in original-width display mode and folds rows in wrap-to-screen mode without resizing the PTY", async () => {
     const { host, box, ws, followCursorRef, receivePty, deps } = await mountTerminal({
       keepWidth: true,
@@ -963,5 +1054,17 @@ describe("useTerminalMount deferred layout resize refit", () => {
     expect(host.hasAttribute("data-folded")).toBe(true);
     expect(host.scrollLeft).toBe(0);
     expect(ws.sent.some((frame) => frame.type === "resize")).toBe(false);
+  });
+
+  it("mounts GhosttyTerminal with default lineHeight scale, cursorBlink enabled, and scrollback 0", async () => {
+    const { term } = await mountTerminal({ cols: 80, rows: 24 });
+    expect(term.options.scrollback).toBe(0);
+    expect(term.options.cursorBlink).toBe(true);
+    expect(term.options.lineHeight).toBe(1.1);
+
+    const custom = await mountTerminal({ cols: 80, rows: 24, deps: { terminalLineHeight: 1.35 } });
+    expect(custom.term.options.lineHeight).toBe(1.35);
+    custom.deps.fitRef.current?.fit();
+    expect(custom.term.options.lineHeight).toBe(1.35);
   });
 });

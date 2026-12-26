@@ -6,7 +6,7 @@
  * first ready turn through its pending path (apps/host/core/pending.ts). Either way the request is the
  * one send: nothing is typed by this page afterwards.
  */
-import type { CreateTabRequest, CreateWorkspaceRequest, WorkspaceCreated } from "../../../../packages/protocol/protocol.ts";
+import type { CreateTabRequest, CreateWorkspaceRequest, WorktreeOpened, WorkspaceCreated } from "../../../../packages/protocol/protocol.ts";
 import type { LaunchModes } from "./agentLaunchMode.ts";
 import { firstPromptDelivery, launchAgent, launchCapabilities, launchChoiceFault } from "./agentLaunchMode.ts";
 
@@ -44,7 +44,7 @@ export function firstMessageOf(launch: NewSessionLaunch): string | null {
 }
 
 export interface NewSessionTarget {
-  tab: { workspaceId: string; cwd: string | null } | null;
+  tab: { workspaceId: string; cwd: string | null; collie?: boolean } | null;
   directory: string;
   name: string;
 }
@@ -58,7 +58,7 @@ export function createRequest(target: NewSessionTarget, launch: Exclude<NewSessi
   const message = text === null ? {} : { first_message: text, ...(connection === null ? {} : { first_message_connection: connection }) };
   const label = target.name.trim() || null;
   return target.tab
-    ? { workspace_id: target.tab.workspaceId, cwd: target.tab.cwd, label, agent: launch.agent, ...message }
+    ? { workspace_id: target.tab.workspaceId, cwd: target.tab.cwd, label, agent: launch.agent, ...message, ...(target.tab.collie ? { collie: true } : {}) }
     : { cwd: target.directory.trim() || null, label, agent: launch.agent, ...message };
 }
 
@@ -69,9 +69,9 @@ export function startNewSession<T>(guard: { run: <R>(task: () => Promise<R>) => 
 
 export type FirstMessageOutcome = { kind: "none" } | { kind: "queued" } | { kind: "not_queued"; error: { code: string; message: string } | null };
 
-export function firstMessageOutcome(request: CreateWorkspaceRequest, result: WorkspaceCreated): FirstMessageOutcome {
+export function firstMessageOutcome(request: CreateWorkspaceRequest, result: WorkspaceCreated | WorktreeOpened): FirstMessageOutcome {
   if (typeof request.first_message !== "string" || !result.agent_started) return { kind: "none" };
   const answer = result.first_message;
-  if (answer && "id" in answer) return { kind: "queued" };
+  if (answer && "id" in answer && answer.id) return { kind: "queued" };
   return { kind: "not_queued", error: answer && "error" in answer ? answer.error : null };
 }

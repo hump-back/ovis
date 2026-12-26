@@ -10,7 +10,7 @@ import { MachineManager } from "./machines.ts";
 import type { PushService } from "../notify/push-payload.ts";
 
 // Changing what runs on this PC's PCs is the owner's, from any device he paired (relay included): never an open-LAN
-// visitor's, a Portal visitor's or a watching device's.
+// visitor's or a watching device's.
 const base: AccessInput = { loopback: true, forwarded: false, funnel: false, tailscaleLogin: null, forwardedFor: null, host: null, tokenMatched: false, device: null, owner: null, tagged: false,
   soleLogin: null, dnsName: null, tailnetIp: null, serveOnly: false, tokenConfigured: false, gated: false };
 const drive = { id: "d1", label: "Phone", role: "drive" as const };
@@ -24,10 +24,9 @@ describe("who may update every PC", () => {
     expect(owner({ loopback: true, tailscaleLogin: "me@x.com", owner: "me@x.com", forwardedFor: "100.64.0.9" })).toBe(true);
     expect(owner({ relayPeer: { ...drive } as NonNullable<AccessInput["relayPeer"]> })).toBe(true);
   });
-  it("is never an open-LAN visitor (nothing paired), a Portal visitor, or a device that only watches", () => {
+  it("is never an open-LAN visitor (nothing paired) or a device that only watches", () => {
     expect(owner({ loopback: false })).toBe(false);
     expect(owner({ loopback: false, device: { ...drive, role: "watch" }, gated: true })).toBe(false);
-    expect(owner({ portal: { proven: true, user: "guest", auth: "credential", role: "drive" } })).toBe(false);
     expect(owner({ relayPeer: { ...drive, role: "watch" } as NonNullable<AccessInput["relayPeer"]> })).toBe(false);
   });
 });
@@ -67,6 +66,6 @@ describe("the update routes", () => {
     expect((await post({})).status).toBe(202);
     const as = (path: string, method: string, body: unknown) => fetch(`http://127.0.0.1:${open.port}/api/machines/${path}`, { method, headers: { "x-herdr-machine": "1", "x-herdr-update": "1", "content-type": "application/json", "x-forwarded-for": "192.168.0.20" }, body: JSON.stringify(body) });
     expect((await as("00000000-0000-4000-8000-000000000001", "PATCH", { enabled: true })).status).toBe(403);
-    expect((await as("setup/no-such-job", "POST", { action: "approve" })).status).toBe(403);
+    expect((await as("address", "POST", { address: "https://pc.invalid", code: "123456" })).status).toBe(403);
   });
 });
