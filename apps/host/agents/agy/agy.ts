@@ -695,7 +695,8 @@ export function parseAgyTranscript(text: string, path?: string): ConversationTur
         const tool = record(call), input = record(tool.args);
         if (typeof tool.name !== "string") { malformedCall = true; continue; }
         const mapped = { ...input, command: input.CommandLine, file_path: input.Path ?? input.AbsolutePath ?? input.TargetFile };
-        const part: ToolPart = { kind: "tool", name: tool.name, summary: toolSummary(tool.name, mapped), input: JSON.stringify(input), output: "" };
+        const summary = typeof input.toolSummary === "string" ? input.toolSummary.trim() : "";
+        const part: ToolPart = { kind: "tool", name: tool.name, summary: summary ? summary.slice(0, 120) : toolSummary(tool.name, mapped), input: JSON.stringify(input), output: "" };
         // the ledger ties no output step to its call, so a read stays requested
         const skill = tool.name === "read_file" ? skillDocument(input.Path) : null;
         if (skill) part.skill = { ...skill, status: "requested" };

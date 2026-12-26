@@ -1,3 +1,4 @@
+import { agyInputMatches } from "../../../../packages/protocol/agy-input.ts";
 import type { Machine } from "../../../../packages/protocol/machines.ts";
 import type { ConversationResponse, ConversationTurn } from "../../../../packages/protocol/protocol.ts";
 import { composerMessage } from "./compose.ts";
@@ -45,8 +46,8 @@ export const WAITING_HINT_MS = 5_000;
 const said = (text: string): string => text.replace(/\r\n?/gu, "\n").split("\n").map((line) => line.trimEnd()).join("\n").trim();
 
 /**
- * Pi records a tab as four spaces (apps/host/agents/pi/pi-delivery.ts piRecordText). The other agents keep it, so
- * only a Pi transcript is read this way: elsewhere "a\tb" and "a    b" stay two messages.
+ * Pi reads tabs as four spaces on both sides (apps/host/agents/pi/pi-delivery.ts piRecordText).
+ * Agy can expand them on paste, so its one-way comparison lives in agyInputMatches.
  */
 const piSaid = (text: string): string => said(text.replace(/\t/gu, "    "));
 
@@ -56,7 +57,7 @@ const piSaid = (text: string): string => said(text.replace(/\t/gu, "    "));
  */
 const PRIVATE_USE = /[\u{E000}-\u{F8FF}\u{F0000}-\u{FFFFD}\u{100000}-\u{10FFFD}]/gu;
 const agySaid = (text: string): string => said(text.replace(PRIVATE_USE, ""));
-/** Every agent's reading at once: Pi's tabs and Agy's dropped icons. */
+/** All spellings a paste could take, including expanded tabs and dropped icons. */
 const widestSaid = (text: string): string => piSaid(text.replace(PRIVATE_USE, ""));
 
 const saidIn = (source: ConversationResponse["source"] | undefined): (text: string) => string => source === "pi-transcript" ? piSaid : source === "agy-transcript" ? agySaid : said;
@@ -99,10 +100,15 @@ const turnSaid = (parts: Turn["parts"], words: (text: string) => string): string
 
 const keySaid = (key: string): string => turnSaid((JSON.parse(key.slice(0, key.lastIndexOf(":"))) as [Turn["ts"], Turn["parts"]])[1], widestSaid);
 
-function turnMatches(send: WaitingSend, turn: Turn, key: string, answeredAt: number, last: boolean, words: (text: string) => string): boolean {
+function matchesRecorded(source: ConversationResponse["source"] | undefined, sent: string, recorded: string): boolean {
+  return source === "agy-transcript" ? agyInputMatches(sent, recorded) : sent === recorded;
+}
+
+function turnMatches(send: WaitingSend, turn: Turn, key: string, answeredAt: number, last: boolean, source?: ConversationResponse["source"]): boolean {
   const at = turnTime(turn);
   if (turn.role !== "user" || !Number.isFinite(at) || !newerThanSend(send, at, key, answeredAt, last)) return false;
-  return turnSaid(turn.parts, words) === words(send.text);
+  const words = saidIn(source);
+  return matchesRecorded(source, words(send.text), turnSaid(turn.parts, words));
 }
 
 interface WaitingPane {
@@ -122,6 +128,13 @@ let nextId = 0;
 export const waitingKey = (machineId: string, paneId: string): string => `${machineId}:${paneId}`;
 
 interface UserTurn { turn: Turn; key: string; answeredAt: number; last: boolean }
+
+function userTurnKey(turn: Turn, occurrences: Map<string, number>): string {
+  const identity = JSON.stringify([turn.ts, turn.parts]);
+  const occurrence = occurrences.get(identity) ?? 0;
+  occurrences.set(identity, occurrence + 1);
+  return `${identity}:${occurrence}`;
+}
 
 export interface WaitingPage {
   readonly turns: readonly Turn[];
@@ -147,10 +160,7 @@ function indexTurns(turns: readonly Turn[], candidates: UserTurn[] | null, previ
   for (let index = 0; index < turns.length; index++) {
     const turn = turns[index]!;
     if (turn.role !== "user") continue;
-    const identity = JSON.stringify([turn.ts, turn.parts]);
-    const occurrence = occurrences.get(identity) ?? 0;
-    occurrences.set(identity, occurrence + 1);
-    const key = `${identity}:${occurrence}`;
+    const key = userTurnKey(turn, occurrences);
     keys.add(key);
     if (candidates && laterTimes) candidates.push({ turn, key, answeredAt: laterTimes[index]!, last: index === turns.length - 1 });
   }
@@ -345,9 +355,8 @@ export function settleWaitingSends(key: string, turns: readonly Turn[], now = Da
   const settled = new Set<WaitingSend>();
   let matched: Map<WaitingSend, Turn> | undefined;
   const order = [...pane.sends.filter((send) => send.unanswered !== true), ...pane.sends.filter((send) => send.unanswered === true)];
-  const words = saidIn(source);
   for (const send of order) {
-    const match = candidates.find((candidate) => !pane.claimed.has(candidate.key) && turnMatches(send, candidate.turn, candidate.key, candidate.answeredAt, candidate.last, words));
+    const match = candidates.find((candidate) => !pane.claimed.has(candidate.key) && turnMatches(send, candidate.turn, candidate.key, candidate.answeredAt, candidate.last, source));
     if (!match) continue;
     pane.claimed.add(match.key);
     settled.add(send);
@@ -368,13 +377,24 @@ const ROW_WORDS = 30;
  * (`sending_at`, the PC's own clock). None whose words another row or waiting send of the pane has too.
  */
 export function shownRow(key: string, rows: readonly PendingMessageView[], turns: readonly Turn[], source?: ConversationResponse["source"]): string | undefined {
-  const words = saidIn(source), rowSaid = (row: PendingMessageView): string => words(composerMessage(row.text));
+  const words = saidIn(source);
+  // Two sends can produce the same Agy record. Guard against both spellings,
+  // but match an actual receipt only in the direction of the paste.
+  const possible = source === "agy-transcript" ? widestSaid : words;
   return rows.find((row) => {
     if (row.serverOwned || row.state !== "uncertain" || row.sending_at === undefined) return false;
-    const text = rowSaid(row), from = Date.parse(row.sending_at);
-    return Array.from(text).length >= ROW_WORDS && !rows.some((other) => other !== row && rowSaid(other) === text)
-      && ![...currentWaitingSends(key), ...(restoredSends.get(key) ?? []).map(({ send }) => send)].some((send) => words(send.text) === text)
-      && turns.some((turn) => turn.role === "user" && turnTime(turn) >= from && turnSaid(turn.parts, words) === text);
+    const text = words(composerMessage(row.text)), from = Date.parse(row.sending_at);
+    const shared = possible === words ? text : possible(text);
+    if (Array.from(text).length < ROW_WORDS || rows.some((other) => other !== row && possible(composerMessage(other.text)) === shared)) return false;
+    const pending = [...currentWaitingSends(key), ...(restoredSends.get(key) ?? []).map(({ send }) => send)];
+    if (pending.some((send) => possible(send.text) === shared)) return false;
+    // settleWaitingSends runs first. The same expanded turn cannot also prove
+    // the uncertain copy, even when both sends landed in the same second.
+    const claimed = source === "agy-transcript" ? waiting.get(key)?.claimed : undefined;
+    const occurrences = claimed?.size ? new Map<string, number>() : undefined;
+    return turns.some((turn) => turn.role === "user" && turnTime(turn) >= from
+      && matchesRecorded(source, text, turnSaid(turn.parts, words))
+      && (!occurrences || !claimed?.has(userTurnKey(turn, occurrences))));
   })?.id;
 }
 

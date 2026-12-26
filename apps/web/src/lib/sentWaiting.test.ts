@@ -49,7 +49,7 @@ describe("waiting sends", () => {
     ] as const) expect(leftWaiting([sent], shown), shown).toEqual([sent]);
   });
 
-  it("matches a tab-expanded paste once and only in a Pi transcript (#4333)", () => {
+  it("matches a tab-expanded paste once in a Pi transcript (#4333)", () => {
     for (const text of ["compare A\tB", "1\t22\t333\t한\t글\t👋\t4\t5"]) {
       const recorded = text.replaceAll("\t", "    ");
       expect(leftWaiting([text], recorded, "pi-transcript")).toEqual([]);
@@ -64,7 +64,39 @@ describe("waiting sends", () => {
     const pasted = "\uE0A0 \uF113 main \u2262 ?26 \u{F0C8E} & adb devices -l";
     expect(leftWaiting([pasted], "  main \u2262 ?26  & adb devices -l", "agy-transcript")).toEqual([]);
     expect(leftWaiting([pasted], "  main \u2262 ?26  & adb devices -l", "claude-transcript")).toEqual([pasted]);
-    expect(leftWaiting(["compare A\tB"], "compare A    B", "agy-transcript")).toEqual(["compare A\tB"]);
+  });
+
+  it("settles an Agy table paste once when its tabs became four spaces", () => {
+    const sent = "> 순번\t검토\t대기 중\n확인\n\n다음 줄";
+    const recorded = sent.replaceAll("\t", "    ");
+    expect(leftWaiting([sent], recorded, "agy-transcript")).toEqual([]);
+    expect(leftWaiting([sent], sent, "agy-transcript")).toEqual([]);
+    expect(leftWaiting([sent, sent], recorded, "agy-transcript")).toEqual([sent]);
+    expect(leftWaiting([sent, recorded], recorded, "agy-transcript")).toEqual([recorded]);
+    expect(leftWaiting([recorded], sent, "agy-transcript")).toEqual([recorded]);
+    expect(leftWaiting([sent], recorded, "claude-transcript")).toEqual([sent]);
+    for (const other of [sent.replace("\t", "    "), recorded.replace("    ", "   "), recorded.replace("    ", "     "),
+      recorded.replace("\n\n", "\n"), recorded + "!"]) {
+      expect(leftWaiting([sent], other, "agy-transcript")).toEqual([sent]);
+    }
+  });
+
+  it("does not settle an Agy paste from an older turn or a repeated read of its receipt", () => {
+    const sent = "A\tB";
+    const older = user("A    B", pc);
+    const fresh = user("A    B", second);
+    const read = (turns: ConversationTurn[]) => settleWaitingSends(key, turns, second + 500, true, "agy-transcript");
+    read([older]);
+    const after = stampedBaseline(waitingBaseline(key), new Date(second + 100).toISOString());
+    rememberWaitingSend(key, sent, second + 100, after);
+    rememberWaitingSend(key, sent, second + 200, after);
+    read([older, user("A    B", pc + 1000)]);
+    expect(currentWaitingSends(key)).toHaveLength(2);
+    read([older, fresh, assistant("ok")]);
+    read([older, fresh, assistant("ok")]);
+    expect(currentWaitingSends(key)).toHaveLength(1);
+    read([older, fresh, user("A    B", second + 1000)]);
+    expect(currentWaitingSends(key)).toHaveLength(0);
   });
 
   it("keeps neither empty messages nor commands in the waiting list", () => {

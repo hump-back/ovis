@@ -678,6 +678,20 @@ export const THUMB_WAYS: Ways = {
     await until(() => path(page) === "/next/");
   } },
 
+  "the box to write in keeps clear of a phone's home bar, and sideways leaves that to the line below it": { async walk({ page, open }) {
+    await open("/next/pane/pay/chat");
+    const form = page.locator(".composer form"), foot = page.locator(".pane > footer");
+    await see(form);
+    const bottom = async (): Promise<number> => { const box = (await form.boundingBox())!; return box.y + box.height; };
+    const own = page.context().browser()!.browserType().name() === "chromium" ? await page.context().newCDPSession(page) : null, HOME = own ? 34 : 0;
+    await own?.send("Emulation.setSafeAreaInsetsOverride", { insets: { bottom: HOME, bottomMax: HOME } });
+    const { height } = page.viewportSize()!;
+    await until(async () => height - await bottom() >= HOME + 8);
+    await page.setViewportSize({ width: 874, height: 402 });
+    await see(foot);
+    await until(async () => { const under = (await foot.boundingBox())!.y - await bottom(); return under >= 8 && under <= 24; });
+  } },
+
   "nothing inside the list adds horizontal safe-area padding on a phone held sideways": { size: { width: 874, height: 402 }, async walk({ page, pc, open }) {
     pc.gone("question:q1");
     pc.notices = { open: "10.0.0.1:7421", devices: [], version: { id: "v9", name: "9.0.0" } };

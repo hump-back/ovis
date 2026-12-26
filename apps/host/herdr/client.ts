@@ -1,3 +1,4 @@
+import { submitRpc } from "../platform/submit-timing.ts";
 import { ConnectionDiagnostics, transportFailureCode } from "../platform/connection-diagnostics.ts";
 import type {
   AgentIntegration,
@@ -143,6 +144,7 @@ export async function herdrRpc(
     throw error;
   } finally {
     pendingRpcs--;
+    submitRpc(method, started);
   }
 }
 
@@ -563,9 +565,9 @@ export type ProcessInfo = PaneProcessInfo & { other_machine?: true; far?: PanePr
  * The pane's shell and foreground processes, or undefined when herdr names none. Always by
  * `pane_id`: given `target`, herdr silently answers for the focused pane. Rejects as herdrRpc does.
  */
-export async function paneProcessInfo(paneId: string, socketPath?: string): Promise<ProcessInfo | undefined> {
+export async function paneProcessInfo(paneId: string, socketPath?: string, timeoutMs?: number): Promise<ProcessInfo | undefined> {
   const askedAt = Date.now();
-  const info = (await herdrRpc("pane.process_info", { pane_id: paneId }, socketPath)).process_info;
+  const info = (await herdrRpc("pane.process_info", { pane_id: paneId }, socketPath, timeoutMs)).process_info;
   if (info) processInfoAsks.set(info, askedAt);
   return info;
 }

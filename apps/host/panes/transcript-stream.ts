@@ -1,3 +1,4 @@
+import { costlyClaude, rememberTranscript } from "./transcript-retention.ts";
 import { remember } from "../platform/remember.ts";
 import { createHash, randomUUID, type Hash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync, type Stats } from "node:fs";
@@ -52,6 +53,18 @@ export interface TranscriptStream {
 // In-place rewrites keep the inode.
 export interface TranscriptRevision { identity: string; size: number; changed: string; generation: string; hash?: Hash | undefined; hashed: number; prefix?: { digest: string; at: number } | undefined; forced?: true }
 const PREFIX_BYTES = 64 * 1024;
+// A retained boundary must not outlive its rewrite detector. At most the
+// existing 32 boundary entries can qualify, well below the upstream history cap.
+function rememberRevision(path: string, next: TranscriptRevision): void {
+  transcriptRevisions.delete(path);
+  transcriptRevisions.set(path, next);
+  if (transcriptRevisions.size <= HISTORY_IDS_KEPT) return;
+  for (const candidate of transcriptRevisions.keys()) {
+    if (costlyClaude(clearScans.get(candidate))) continue;
+    transcriptRevisions.delete(candidate);
+    break;
+  }
+}
 type RevisionStat = { dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number };
 function transcriptGeneration(path: string, stat: RevisionStat, read = true): string {
   const reads = revisionReads;
@@ -72,7 +85,7 @@ function transcriptGeneration(path: string, stat: RevisionStat, read = true): st
     next = reads.verifiable ? { ...next, generation: randomUUID(), forced: true } : { ...next, generation: randomUUID(), hash: undefined, hashed: 0, prefix: undefined };
   }
   if (read) uncheckedGrowths.delete(path);
-  remember(transcriptRevisions, path, next, HISTORY_IDS_KEPT);
+  rememberRevision(path, next);
   return next.generation ? `-${next.generation}` : "";
 }
 
@@ -125,7 +138,7 @@ async function settleTranscriptRevision({ path, live }: RevisionTarget, authoriz
     const { previous, next } = await finishAsync(transcriptRevisionSteps(path, stat, true, function* () { return file; }));
     const after = await handle.stat();
     if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs) return;
-    if (transcriptRevisions.get(path) === previous && (live?.() ?? true)) remember(transcriptRevisions, path, next, HISTORY_IDS_KEPT);
+    if (transcriptRevisions.get(path) === previous && (live?.() ?? true)) rememberRevision(path, next);
   } catch {} finally { await handle.close().catch(() => {}); }
 }
 
@@ -758,7 +771,7 @@ function copyScan({ branch, claude, pictures, ...rest }: BoundaryScan): Boundary
 export function keepScan(path: string, stream: TranscriptStream): void {
   const unkept = stream.unkept;
   if (unkept === undefined || clearScans.get(path) !== unkept.previous || unkept.previous?.scanned !== unkept.previousScanned) return;
-  remember(clearScans, path, unkept.scan, 32);
+  rememberTranscript(clearScans, path, unkept.scan, 32, (_, candidate) => candidate);
   stream.published = { scan: unkept.scan, through: unkept.scan.scanned };
   delete stream.unkept;
 }
@@ -893,7 +906,7 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
   stream.pictureBytes = scan.pictures && { ...scan.pictures.bytes };
   const kept = () => clearScans.get(path) === previous && previous?.scanned === previousScanned;
   if (!apart || (from === undefined && kept() && (stream.current === undefined || ((yield* stream.current()) && kept())))) {
-    remember(clearScans, path, scan, 32);
+    rememberTranscript(clearScans, path, scan, 32, (_, candidate) => candidate);
     if (apart) stream.published = { scan, through: scan.scanned };
   } else stream.unkept = { scan, previous, previousScanned };
   stream.floor = !skipping && carry.length > 0 && isClear(carry) ? stream.length - carry.length : scan.floor;

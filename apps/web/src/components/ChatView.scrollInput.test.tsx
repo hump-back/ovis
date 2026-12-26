@@ -3,6 +3,7 @@ import { act, createElement, Fragment, useLayoutEffect, type ComponentProps } fr
 import { openPage, type Page } from "../lib/page.fixture.ts";
 
 import * as i18n from "../lib/i18n.ts";
+import { fetchPaneConversation } from "../lib/api.ts";
 import { paneStorageId } from "../../../../packages/protocol/machines.ts";
 import { readChatPosition } from "../lib/chatScrollMemory.ts";
 import type { ConversationDeltaFrame } from "../lib/conversationStream.ts";
@@ -1586,6 +1587,54 @@ const drawn = (check: () => boolean) => new Promise<void>((resolve) => {
   observer.observe(page.container as unknown as Node, { subtree: true, childList: true, characterData: true });
 });
 const olderButton = () => page.container.querySelector<HTMLButtonElement>(".chat-older");
+
+test.each(["return at bottom", "return then scroll", "live update"])("a moving newest page keeps the reader's position on %s", async (mode) => {
+  await loadChatTimeline();
+  const paneId = `newest-${mode}`;
+  const cached = mode !== "live update", skipBackfill = mode === "return at bottom";
+  if (mode === "return then scroll") scroller.scrollTop = scroller.scrollHeight;
+  else drawAllRows();
+  const newest = Promise.withResolvers<Response>();
+  const older: (string | null)[] = [];
+  let reads = 0;
+  fetchSpy.mockImplementation(Object.assign(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), "http://localhost/");
+    if (!url.pathname.endsWith("pane/conversation")) return Response.json({ commands: [], prompt: null, outcomes: [] });
+    if (url.searchParams.has("before")) {
+      older.push(url.searchParams.get("since"));
+      return Response.json({ source: "agy-transcript", history_id: paneId, cursor: "c1", turns: OLDEST_PAGE });
+    }
+    if (++reads === 1) return Response.json({ source: "agy-transcript", history_id: paneId, cursor: "c1", turns: OLDEST_PAGE }, { headers: { etag: '"preview"' } });
+    return newest.promise;
+  }, { preconnect: globalThis.fetch.preconnect }));
+  if (cached) await fetchPaneConversation(paneId, "local", { prompts: 10 });
+  const render = (key: number) => page.render(<SettingsProvider><ChatView paneId={paneId} refreshKey={key} connected ended={false} agent="agy" agentStatus="idle" /></SettingsProvider>);
+  await render(0);
+  expect(page.container.textContent).toContain("Oldest answer");
+  if (!cached) await render(1);
+  if (mode === "return then scroll") {
+    await act(async () => { scroll(); });
+    await act(async () => {
+      box().dispatchEvent(new page.window.WheelEvent("wheel", { deltaY: -500, bubbles: true }) as unknown as Event);
+      scroller.scrollTop = 700;
+      scroll();
+    });
+    expect(jumps()).toHaveLength(1);
+  }
+  await act(async () => {
+    newest.resolve(Response.json({ source: "agy-transcript", history_id: paneId, cursor: "c2", turns: NEWEST_PAGE }, { headers: { etag: '"newest"' } }));
+  });
+  expect(reads).toBe(2);
+  expect(page.container.textContent).toContain("Newest answer");
+  expect(older).toEqual(skipBackfill ? [] : ["c1"]);
+  if (mode === "return then scroll") expect(scroller.scrollTop).toBe(700);
+  if (skipBackfill) {
+    expect(page.container.textContent).not.toContain("Oldest answer");
+    await act(async () => { olderButton()?.click(); });
+    expect(older).toEqual([null]);
+  }
+  expect(page.container.textContent).toContain("Oldest answer");
+});
 
 async function mountHistory(paneId: string, cursor: string | null, virtual = false) {
   if (virtual) {

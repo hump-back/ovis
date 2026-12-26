@@ -47,6 +47,8 @@ import { herdrSkillAttachIo, type PromptPiece, type SkillAttachIo, typeWithSkill
 import type { MessageWriter, createPendingDelivery, PendingItem, PendingLease, PendingOwner, SubmitReply } from "./pending.ts";
 
 const AGY_SEND_NOW_QUEUED_MESSAGE = "Agy did not show this message to send now. If Agy queued it, it sends it when it is ready.";
+// Keep only the pane id and input count for a late proof. No socket, lease or write authority.
+const onlyAgyPasteAndEnter = (paneId: string, before: number) => () => inputLedger.inputMark(paneId) === before + 2;
 /**
  * `agent_blocked` for one of Codex's own screens (dialogs/codex.ts codexOwnScreenOpen). herdr reports Codex at rest
  * under it and says nothing when it closes. So a queued message refused for it is held with this reason, for its
@@ -279,6 +281,7 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
       // Count from before the editor check. Only our paste may reach the pane through
       // Enter, including while hc is acknowledging the paste's channel close.
       const beforeAgyPaste = firstAgy ? inputLedger.inputMark(paneId) : undefined;
+      const lateAgyProof = interruptWorkingCodex && context.identity.agent === "agy" ? onlyAgyPasteAndEnter(paneId, inputLedger.inputMark(paneId)) : undefined;
       const draft = firstAgy ? await agyInputEmpty(paneId, context.screen) !== true : input === "draft";
       if (draft) throw new InputDraftError(null, context.identity, null, AGENT_INPUT_DRAFT_MESSAGE);
       if (native && context.working && input === "unknown") return { ok: false, code: "native_queue_unavailable" };
@@ -646,6 +649,13 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
       }
       if (unconfirmed) {
         watch?.cancel();
+        // Agy can go idle before it flushes this Enter's USER_INPUT. Keep the original error until a
+        // single exact record proves this row. The write-error and changed-target paths never opt in.
+        if (agyAnchor && !agyAnchor.rejected && agyAnchor.matched === undefined && lateAgyProof?.()
+          && allowed() && agyVisit(paneId) === agyAnchor.visit) {
+          agyAnchor.lateInputUnchanged = lateAgyProof;
+          row.agyReceipt?.(agyAnchor, closeMention(sent));
+        }
         return { ok: false, code: "submit_changed", message: "Pending-message delivery could not be confirmed. Check the terminal before sending again.", keepTurnGate: true };
       }
       // Enter went in, but agy still works and showed no queued row of it to send now: it may hold the message in its

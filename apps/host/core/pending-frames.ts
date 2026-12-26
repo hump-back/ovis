@@ -1,3 +1,4 @@
+import { submitLaneEntered, submitOutcome, timedSubmit } from "../platform/submit-timing.ts";
 /**
  * The frames a page sends about its pending messages (pending.ts): a message sent to wait for the agent or typed at
  * once, Send now, Discard and Edit, and a held copy sent again. It reads the delivery's state through the values
@@ -142,6 +143,7 @@ export function createPendingFrames({ messageWriter, captureTarget, options, cli
       // the code-owned name of the check behind the refusal being answered, for the log line only
       let refusedCheck: string | undefined;
       const result = (ok: boolean, code?: string, text?: string, accepted?: PendingMessage, draft?: string | null, box?: string | null, typedNow = false, sendingAt?: string) => {
+        submitOutcome(ok ? (accepted ? "queued" : "accepted") : uncertain ? "uncertain" : "refused");
         countRuntime(ok ? "submit_accepted" : "submit_refused");
         if (!ok && code) logSubmitRefused(code, refusedCheck, message.queue_agent !== undefined && isQueueAgent(message.queue_agent) ? message.queue_agent : undefined, message.delivery === "queue" || message.delivery === "hold" ? message.delivery : "now");
         if (ok && personConnection(client.data)) tasks.onPersonSent?.(message.pane_id);
@@ -427,7 +429,7 @@ export function createPendingFrames({ messageWriter, captureTarget, options, cli
           const reply = previous ?? book.run(message.id, fingerprint, () => {
             // The request book defers its task. Another input can take the lane before this turn is registered.
             const canRecover = cold && !laneBusy(message.pane_id);
-            return serialize(message.pane_id, () => enqueue(canRecover))
+            return serialize(message.pane_id, () => { submitLaneEntered(); return enqueue(canRecover); })
               .catch((error): SubmitReply => ({ ok: false, ...pendingFault(error, options.herdrFailure) }));
           });
           const answer = await reply;
@@ -469,6 +471,7 @@ export function createPendingFrames({ messageWriter, captureTarget, options, cli
           return { action: message.withheld, identity: held.identity, pasted: held.pasted };
         };
         const dispatch = async (heldAgy?: string, heldPi?: PendingIdentity, heldChat?: CodexChat) => {
+          submitLaneEntered();
           const originalPi = message.resend_id === undefined ? undefined : pending.resendPi(message.resend_id) ?? heldPi;
           // a held receipt alone (its sender's record gone) is known only here; this send arrived when its frame came
           submitted?.into(originalPi);
@@ -823,5 +826,7 @@ export function createPendingFrames({ messageWriter, captureTarget, options, cli
       return;
     },
   };
+  const { submit } = pendingFrames;
+  pendingFrames.submit = (client, message) => timedSubmit(() => submit(client, message));
   return pendingFrames;
 }

@@ -88,18 +88,18 @@ const loseOnce = (page: Page, path: string): Promise<void> => page.evaluate((pat
 /** What the rings of agents at work look like, by the pixels of the page: neither engine tells which step of a moving picture it shows. */
 function ringsOf(page: Page) {
   /** Of each sign that nothing lies over, which of its pixels are rather of the theme's colour for it than of the ground, and how far the nearest is from that. */
-  const looks = async (signs: Locator): Promise<{ shape: string; off: number; colour: number[] }[]> => {
+  const looks = async (signs: Locator, name = "--working"): Promise<{ shape: string; off: number; colour: number[] }[]> => {
     const places = () => signs.evaluateAll((all) => all.flatMap((sign) => { const { x, y, width, height } = sign.getBoundingClientRect(); return document.elementFromPoint(x + width / 2, y + height / 2) === sign ? [{ x, y, width, height }] : []; }));
     let boxes = await places(), png = "";
     // a row may just go to another place
     await until(async () => { const had = JSON.stringify(boxes); png = (await page.screenshot()).toString("base64"); boxes = await places(); return JSON.stringify(boxes) === had; });
-    return page.evaluate(async ({ png, boxes }) => {
+    return page.evaluate(async ({ png, boxes, name }) => {
       const image = new Image(), canvas = document.createElement("canvas"), ink = canvas.getContext("2d", { willReadFrequently: true })!;
       image.src = `data:image/png;base64,${png}`;
       await image.decode();
       [canvas.width, canvas.height] = [image.width, image.height];
       ink.drawImage(image, 0, 0);
-      ink.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--working");
+      ink.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(name);
       ink.fillRect(0, 0, 1, 1);
       const own = [...ink.getImageData(0, 0, 1, 1).data.slice(0, 3)];
       return boxes.map(({ x, y, width, height }) => {
@@ -107,13 +107,13 @@ function ringsOf(page: Page) {
         const off = (one: number[], other: number[]): number => Math.max(...one.map((part, i) => Math.abs(part - other[i]!)));
         return { shape: pixels.map((one) => off(one, own) < off(one, pixels[0]!) ? "#" : ".").join(""), off: Math.min(...pixels.map((one) => off(one, own))), colour: own };
       });
-    }, { png, boxes });
+    }, { png, boxes, name });
   };
   /** What they look like in more than a turn: at no even distance, which could meet the same step each time. */
-  const pictures = async (signs: Locator): Promise<Set<string>> => {
+  const pictures = async (signs: Locator, name?: string): Promise<Set<string>> => {
     const seen = new Set<string>();
     for (let i = 0; i < 8; i += 1) {
-      const now = await looks(signs);
+      const now = await looks(signs, name);
       ok(now.length > 0 && now.every(({ off }) => off < 30), `not all in the colour of the theme: ${now.map(({ off }) => off).join()}`);
       equal(new Set(now.map(({ shape }) => shape)).size, 1, `not as one: ${now.map(({ shape }) => shape).join(" ")}`);
       seen.add(now[0]!.shape);
@@ -1312,6 +1312,22 @@ export const WAYS: Ways = {
     // the chat's and not the terminal's, each once
     equal(asked.filter((path) => /\/(?:face|markdown)-.*\.js$/.test(path)).length, 2);
   } }])),
+
+  "a page opened at a chat asks for what the device kept of it before what draws it is here": { async walk({ page, pc, open }) {
+    await page.addInitScript(`{
+      const { get } = IDBObjectStore.prototype;
+      globalThis.askedFor = [];
+      // what is kept anew looks first at what stands there, as part of its writing
+      IDBObjectStore.prototype.get = function (key) { if (this.transaction.mode === "readonly") askedFor.push(key); return get.call(this, key); };
+    }`);
+    const face = pc.hold(/\/face-/), opened = open();
+    await until(() => page.evaluate<boolean>("globalThis.askedFor?.includes('chat:|pay') === true").catch(() => false));
+    face();
+    await opened;
+    await see(page.locator(".chat .row"));
+    // and it is asked for once
+    equal(await page.evaluate("askedFor.filter((key) => key === 'chat:|pay').length"), 1);
+  } },
 
   "a part that an update took away is said to be missing, and comes with the new page": { async walk({ page, pc, open }) {
     pc.lacks = /\/face-/;
@@ -7396,11 +7412,11 @@ export const WAYS: Ways = {
     await until(async () => (stands = await pictures(working)).size === 1);
     for (const id of ["pay", "export", "count"]) pc.change(id, { status: "working", background: true });
     await until(async () => await background.count() > 2);
-    const whole = await pictures(background);
+    const whole = await pictures(background, "--behind");
     equal(whole.size, 1);
     ok(![...whole].some((one) => stands.has(one)));
     await page.emulateMedia({ reducedMotion: "no-preference" });
-    deepEqual(await pictures(background), whole);
+    deepEqual(await pictures(background, "--behind"), whole);
   } },
 
   "the ring of an agent at work turns in the colour of a theme that somebody brought along too, however that is written, and as no mask, which costs WebKit twice as much": { async walk({ page, pc, open }) {

@@ -1,3 +1,4 @@
+import { submitLookup } from "../platform/submit-timing.ts";
 /**
  * Messages a connection sends to wait for the agent: queued for its next turn, or held for the
  * sender's Send now. On transport loss a fully accepted automatic follow-up can keep its own grant
@@ -168,7 +169,7 @@ const PI_EXTENSION_MISSING = { code: "input_not_ready", message: "The web UI's p
 const TYPED_WHILE_WAITING = { code: "typed_while_waiting", message: "Something was typed in this terminal while omp was starting. Check its input line there, then send this message" };
 const FIRST_MESSAGE_RECEIPTS = 8;
 
-export function createPendingDelivery({ options, clients, devices, attachments, sight, serialize, laneBusy = () => true, lastTyped, typedInto = () => 0, launchedAs = () => false, captureLifetime, submitText, authorizeSocket, clientSnapshot, omo, queueHeld = () => false, cardWaiting = () => false, SUBMIT_DEADLINE_MS, SUBMIT_DELAY_MS, TYPED_SETTLE_MS }: {
+export function createPendingDelivery({ options, clients, devices, attachments, sight, serialize, laneBusy = () => true, lastTyped, typedInto = () => 0, launchedAs = () => false, captureLifetime, submitText, authorizeSocket, clientSnapshot, deliveryPane, omo, queueHeld = () => false, cardWaiting = () => false, SUBMIT_DEADLINE_MS, SUBMIT_DELAY_MS, TYPED_SETTLE_MS }: {
   options: { pendingStartTimeoutMs?: number; piReceiptLimit?: number; submitDeadlineMs?: number; submitDelayMs?: number; ompReportPollMs?: number; ompStartupMs?: number; claudeDialogPollMs?: number; claudeStartPollMs?: number; claudeStartMs?: number; openCodeStateDir?: string; codexHome?: string;
     currentLifetime?: () => string | undefined; codexServers?: Pick<CodexServers, "steerTarget">; stateDir?: string; herdrFailure?: HerdrFailureView;
     telemetry?: { readonly host: Pick<HostUse, "queue"> } };
@@ -186,6 +187,7 @@ export function createPendingDelivery({ options, clients, devices, attachments, 
   submitText: ReturnType<typeof createSubmitText>;
   authorizeSocket: (client: Client) => void;
   clientSnapshot: () => Promise<SessionSnapshot>;
+  deliveryPane?: (id: string) => Promise<HerdrPane | undefined>;
   omo: Pick<OmoStatus, "sessionOf">;
   queueHeld?: (paneId: string, fresh: boolean) => boolean;
   cardWaiting?: (paneId: string) => boolean;
@@ -705,9 +707,13 @@ export function createPendingDelivery({ options, clients, devices, attachments, 
     /** the process, as the last read shows it, here or on the pane's own PC, is the agent's own program (runsAgentProgram); a holder record alone is no proof */
     recognized: boolean;
     held: { pid: number; started: number | null } | null }> {
+    const lookupStart = performance.now();
     const asked = reportClock();
-    const pane = (await clientSnapshot()).panes.find((candidate) => candidate.pane_id === paneId);
+    // A failed optional read is never authority to send. Resolve through the full delivery projection.
+    const targeted = deliveryPane && !pinned?.piSession ? await deliveryPane(paneId).catch(() => undefined) : undefined;
+    const pane = targeted ?? (await clientSnapshot()).panes.find((candidate) => candidate.pane_id === paneId);
     if (!pane) throw new HerdrError("pane_not_found", `pane ${paneId} not found`);
+    submitLookup(pane.agent, !!targeted, lookupStart);
     const base = pendingIdentity(pane);
     // this snapshot is a read of herdr's report too, counted from herdr's answer (pi-target.ts)
     base.reportRead = snapshotRead(pane.agent_session ?? null, asked);

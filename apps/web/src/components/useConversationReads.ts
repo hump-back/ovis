@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { loadChatTimeline, loadedChatTimeline } from "./chatTimelineLoader.ts";
 import { applyConversationDelta, needsLiveStreamSync, reconcileLiveStreamOverlay } from "../lib/conversationStream.ts";
 import { conversationFinishEvidence } from "../lib/panePresentation.ts";
@@ -29,6 +29,9 @@ export function useConversationReads({
   setState, showAnswer, showAnswerDetails, slotsHistory, state, stickToBottom, validatedPresentation,
   visible, wasConnected, workStatus, workStatusRef
 }: Pick<ChatViewScope, "activity" | "agent" | "agentSession" | "agentStatus" | "autoTabNames" | "burnUnclaimedSyntheticSlot" | "canAnnounce" | "canAnnounceRef" | "connected" | "conversationPushes" | "conversationRefresh" | "covered" | "dropOlder" | "ended" | "enteredMoves" | "fetchPaneConversation" | "fetchPaneTranscript" | "finishRef" | "firstReplyKey" | "heldFrom" | "history" | "invalidationKey" | "lastAnswer" | "liveStreamRef" | "loadingOlder" | "machineId" | "moveMade" | "navigated" | "newestFailed" | "olderCount" | "olderGeneration" | "onConversationDelta" | "onConversationWatch" | "onTerminalOutput" | "outcomesNow" | "pagePrompts" | "pagingAway" | "paneId" | "pollKey" | "presentationKey" | "presentationRef" | "refreshKey" | "renderedState" | "restoring" | "screenRead" | "seenConnected" | "seenInvalidation" | "seenSession" | "seenStatus" | "setAway" | "setError" | "setErrorStatus" | "setFailures" | "setReadPendingWaits" | "readPending" | "setHistoryId" | "setHistoryMove" | "setLiveStream" | "setLoaded" | "setNewMessages" | "setOlder" | "setOlderState" | "setPollKey" | "setPrompt" | "setPromptPollKey" | "setReadPresentation" | "setReplyRead" | "setState" | "showAnswer" | "showAnswerDetails" | "slotsHistory" | "state" | "stickToBottom" | "validatedPresentation" | "visible" | "wasConnected" | "workStatus" | "workStatusRef">): void {
+  // Only a preview from useShownConversation can precede this pane's first successful read.
+  const firstRead = useRef(true);
+  useEffect(() => { firstRead.current = true; }, [machineId, paneId]);
   useEffect(() => {
     const seen = seenStatus.current;
     seenStatus.current = { pane: paneId, status: agentStatus };
@@ -107,6 +110,8 @@ export function useConversationReads({
           }
         }
         if (cancelled || generation !== olderGeneration.current) return;
+        const replacingPreview = firstRead.current && previousAnswer !== undefined;
+        firstRead.current = false;
         if (conversation !== previousAnswer) validatedPresentation.current = readKey;
         // a tab herdr still names by its number takes its label from the first message (#2019)
         if (autoTabNames.current) learnFromConversation(machineId, paneId, conversation);
@@ -170,16 +175,29 @@ export function useConversationReads({
         const previous = lastAnswer.current;
         const held = heldFrom.current ?? (previous?.source !== "scrollback" && previous?.history_id === conversation.history_id ? previous?.cursor : undefined);
         let moved: ConversationTurn[] = [];
-        // a pending run ends only with a read that is whole: a newest page whose gap read is pending is still pending
-        if (held !== undefined && conversation.source !== "scrollback" && typeof conversation.cursor === "string" && conversation.cursor !== held) {
-          const between = await turnsBetween(held, conversation.cursor, signal);
+        const cursor = conversation.cursor;
+        const shifted = held !== undefined && conversation.source !== "scrollback" && typeof cursor === "string" && cursor !== held;
+        // An old preview at the bottom is not a scroll anchor. A busy tab can have advanced
+        // many pages since that preview. Let Earlier messages load them on demand. Keep the
+        // bridge for a live update, a saved position, or a reader who has already scrolled.
+        if (shifted && replacingPreview && previous === previousAnswer && previous.history_id !== undefined && conversation.turns.length > 0
+          && previous.source === conversation.source && heldFrom.current === null && olderCount.current === 0
+          && !loadingOlder.current && !pagingAway.current && stickToBottom.current && restoring.current === null
+          && liveStreamRef.current === null && firstReplyKey.current === null) {
+          // The preview and the new window may have the same row count but entirely
+          // different turns. Allocate fresh row keys without resetting older-page state.
+          slotsHistory.current = null;
+          readPending.end();
+        } else if (shifted) {
+          // A pending gap read keeps the entire run pending until the page is whole.
+          const between = await turnsBetween(held, cursor, signal);
           if (cancelled || generation !== olderGeneration.current) return;
           readPending.end();
           if (between === null) {
             dropOlder(); setState(EMPTY_STATE); setLoaded(false); forgetWaitingBaseline(waitingKey(machineId, paneId)); renderedState.current = null; lastAnswer.current = null;
             setPollKey((key) => key + 1); return;
           }
-          else { moved = between; heldFrom.current = conversation.cursor; }
+          else { moved = between; heldFrom.current = cursor; }
         } else readPending.end();
         if (moved.length > 0) {
           olderCount.current += moved.length;

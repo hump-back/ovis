@@ -45,6 +45,44 @@ it("takes no turn but the user's, of exactly these words, from when the PC began
   expect(shown(turn(LONG, -1), turn(`${LONG} now`, 400), { ...turn(LONG, 400), ts: null }, { ...turn(LONG, 400), role: "assistant" })).toBeUndefined();
 });
 
+const table = "> Step\tStatus\tTime\n\n" + LONG;
+const expanded = table.replaceAll("\t", "    ");
+const agyShown = (text: string): string | undefined => shownRow(key, pendingMessages.read(owner), [turn(text, 400)], "agy-transcript");
+
+it("matches a lost Agy paste only after all its tabs expand, or literally", () => {
+  lose(sending("a", table));
+  expect(agyShown(expanded)).toBe("a");
+  expect(agyShown(table)).toBe("a");
+  expect(agyShown(table.replace("\t", "    "))).toBeUndefined();
+  expect(shown(turn(expanded, 400))).toBeUndefined();
+});
+
+it("never treats a tab in an Agy record as a send of spaces", () => {
+  lose(sending("a", expanded));
+  expect(agyShown(table)).toBeUndefined();
+});
+
+it("does not count extra Agy spaces toward the thirty-character minimum", () => {
+  const short = "x".repeat(27) + "\ty";
+  lose(sending("a", short));
+  expect(agyShown(short.replace("\t", "    "))).toBeUndefined();
+});
+
+it("keeps both uncertain rows when a tabbed paste and a spaced paste could share a receipt", () => {
+  lose(sending("a", table), sending("b", expanded, 100));
+  expect(agyShown(expanded)).toBeUndefined();
+});
+
+it.each([[table, expanded], [expanded, table]])("keeps a lost Agy row while either spelling is waiting", (lost, other) => {
+  lose(sending("a", lost));
+  rememberWaitingSend(key, other, Date.now(), stampedBaseline(null, at(200)));
+  expect(agyShown(expanded)).toBeUndefined();
+  const recorded = turn(expanded, 400);
+  settleWaitingSends(key, [recorded], Date.now(), true, "agy-transcript");
+  expect(agyShown(expanded)).toBeUndefined();
+  expect(shownRow(key, pendingMessages.read(owner), [recorded, recorded], "agy-transcript")).toBe("a");
+});
+
 it.each([["yes", undefined], ["x".repeat(29), undefined], [`  ${"x".repeat(29)}  \n`, undefined], ["🙂".repeat(29), undefined], ["x".repeat(30), "a"]])("keeps the row of a message under 30 characters: %j", (text, found) => {
   lose(sending("a", text));
   expect(shown(turn(text, 400))).toBe(found);

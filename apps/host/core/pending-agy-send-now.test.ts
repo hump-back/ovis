@@ -9,8 +9,10 @@ import { tempFolders } from "../../../packages/protocol/fs-test-helpers.ts";
 import { join } from "node:path";
 import * as agyStore from "../agents/agy/agy-store.ts";
 import * as herdr from "../herdr/client.ts";
+import { handOver } from "../herdr/channel.ts";
 import * as agy from "../panes/agy-selection.ts";
 import * as processStart from "../platform/process-start.ts";
+import { inputLedger, typingOf } from "../terminal/input-ledger.ts";
 import { connectionData } from "./connections.ts";
 import { createPendingDelivery, FIRST_MESSAGE_OWNER } from "./pending.ts";
 
@@ -30,12 +32,22 @@ function pane() {
   const on: { keys?: ((keys: string[]) => void) | undefined; read?: (count: number) => void } = {};
   let reads = 0;
   spyOn(processStart, "processStartedAtAsync").mockImplementation(async () => 1000);
+  spyOn(herdr, "agentGet").mockRejectedValue(new herdr.HerdrError("connect_failed", "no live agent in this fixture"));
   spyOn(herdr, "paneProcessInfo").mockImplementation(async () => ({ pane_id: "p", shell_pid: 41000, foreground_processes: [{ pid: 41001, name: "agy", argv: ["agy"] }] }) as Awaited<ReturnType<typeof herdr.paneProcessInfo>>);
   spyOn(herdr, "paneRead").mockImplementation(async () => { on.read?.(++reads); return { text: now.screen } as Awaited<ReturnType<typeof herdr.paneRead>>; });
   // as herdrRpc does: the guard is asked right before the write, and a refused write sends nothing
   const refused = (guard?: () => boolean): void => { if (guard && !guard()) throw new herdr.HerdrError("cancelled", "the write was withheld"); };
-  spyOn(herdr, "paneSendText").mockImplementation(async (_pane, text, _socket, guard) => { refused(guard); typed.push(text.replace("\u001b[200~", "paste:").replace("\u001b[201~", "")); });
-  spyOn(herdr, "paneSendKeys").mockImplementation(async (_pane, keys, _socket, guard) => { refused(guard); typed.push(keys.join(",")); on.keys?.(keys); });
+  spyOn(herdr, "paneSendText").mockImplementation(async (_pane, text, _socket, guard, _confirm, _automatic, hand) => {
+    refused(guard);
+    if (hand) handOver(hand, () => true);
+    typed.push(text.replace("\u001b[200~", "paste:").replace("\u001b[201~", ""));
+  });
+  spyOn(herdr, "paneSendKeys").mockImplementation(async (_pane, keys, _socket, guard, _confirm, _automatic, hand) => {
+    refused(guard);
+    if (hand) handOver(hand, () => true);
+    typed.push(keys.join(","));
+    on.keys?.(keys);
+  });
   const page = { data: connectionData({ deviceId: undefined, readOnly: false }), getBufferedAmount: () => 0, send: () => 1 };
   const { serialize, settled } = serialLane();
   const delivery = createPendingDelivery({
@@ -133,6 +145,26 @@ describe("Send now on a working agy (#4325)", () => {
     expect(d.results.at(-1)).toEqual({ ok: true });
     expect(d.rows()).toEqual([]);
     expect(d.typed).toEqual([`paste:${text}`, "Enter"]);
+  });
+
+  it("claims the tab-expanded receipt of a table paste without another key", async () => {
+    const sent = "> A\tB\t한글\n\ncontinue";
+    const recorded = sent.replaceAll("\t", "    ");
+    const { d, store, path } = receipt(input(recorded));
+    d.resolve.mockResolvedValue(store);
+    d.event("working");
+    await d.queue(sent);
+    d.on.keys = (keys) => {
+      if (keys.includes("Enter")) {
+        appendFileSync(path, input(recorded, 1));
+        d.now.screen = agyScreen([queuedRow(recorded)]);
+      }
+    };
+    await d.sendNow(sent);
+    await d.settled();
+    expect(d.results.at(-1)).toEqual({ ok: true });
+    expect(d.rows()).toEqual([]);
+    expect(d.typed).toEqual(["paste:" + sent, "Enter"]);
   });
 
   it.each(["race", "partial"])("does not press Alt+M on a stale queue row while the receipt changes (%s)", async (mode) => {
@@ -439,6 +471,113 @@ describe("Send now on a working agy (#4325)", () => {
     expect(d.typed).toEqual(["paste:X", "Enter"]);
     expect(d.results.at(-1)).toEqual({ ok: true });
     expect(d.rows()).toEqual([]);
+  });
+
+  it.each(["before Enter", "after Enter"])("settles the original uncertain row on a late exact receipt when Agy finishes %s", async (when) => {
+    const { d, store, path } = receipt(input("X"));
+    d.event("working");
+    await d.queue("X");
+    const [row] = d.delivery.pending.list(d.page as never, "p") as Row[];
+    d.resolve.mockImplementation(async () => {
+      if (when === "before Enter") d.now.status = "idle";
+      return store;
+    });
+    d.queuesOnEnter("X", "done");
+    await d.sendNow("X");
+    await d.settled();
+    expect(d.results.at(-1)).toEqual({ ok: false, code: "submit_changed" });
+    expect(d.rows()).toEqual(["X uncertain"]);
+    const record = input("<USER_REQUEST>\nX\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>", 1);
+    appendFileSync(path, record.slice(0, -1));
+    await d.transcriptChanged();
+    expect(d.rows()).toEqual(["X uncertain"]);
+    appendFileSync(path, "\n");
+    await d.transcriptChanged();
+    await d.transcriptChanged();
+    expect(d.rows()).toEqual([]);
+    expect(d.delivery.pending.outcome(d.page as never, "p", row!.id)).toBe("consumed");
+    expect(d.typed).toEqual(["paste:X", "Enter"]);
+  });
+
+  it("replays a delayed exact receipt only to the original browser after reconnect, without another Enter", async () => {
+    const { d, store, path } = receipt();
+    const token = crypto.randomUUID();
+    d.page.data.attached.set("p", { keepSize: false, receiptResumeId: token });
+    d.resolve.mockResolvedValue(store);
+    d.event("working");
+    await d.queue("X");
+    const [row] = d.delivery.pending.list(d.page as never, "p") as Row[];
+    d.queuesOnEnter("X", "done");
+    await d.sendNow("X");
+    await d.settled();
+    expect(d.rows()).toEqual(["X uncertain"]);
+    d.delivery.closeConnection(d.page as never);
+    const resume = (id: string, readOnly = false) => {
+      const removed: unknown[] = [];
+      const successor = {
+        data: connectionData({ deviceId: undefined, readOnly }), getBufferedAmount: () => 0,
+        send(raw: string) {
+          const frame = JSON.parse(raw);
+          if (frame.type === "pending-messages") removed.push(...(frame.removed ?? []));
+          return 1;
+        },
+      };
+      successor.data.attached.set("p", { keepSize: false, receiptResumeId: id });
+      d.delivery.attached(successor as never, "p");
+      return removed;
+    };
+    expect(resume(token)).toEqual([]);
+    await d.settled();
+    appendFileSync(path, input("X"));
+    await d.transcriptChanged();
+    expect(resume(crypto.randomUUID())).toEqual([]);
+    expect(resume(token, true)).toEqual([]);
+    expect(resume(token)).toEqual([{ id: row!.id, outcome: "consumed", resumed: true }]);
+    await d.settled();
+    expect(d.typed).toEqual(["paste:X", "Enter"]);
+  });
+
+  it.each(["merged", "duplicate", "other input", "typing", "new owner", "no anchor"])("leaves a late receipt unconfirmed with %s", async (mode) => {
+    const { d, store, path } = receipt();
+    d.event("working");
+    await d.queue("X");
+    if (mode !== "no anchor") d.resolve.mockResolvedValue(store);
+    d.queuesOnEnter("X", "done");
+    await d.sendNow("X");
+    await d.settled();
+    expect(d.results.at(-1)).toEqual({ ok: false, code: "submit_changed" });
+    if (mode === "typing") inputLedger.record("p", typingOf("another device"));
+    d.resolve.mockResolvedValue(mode === "new owner" ? { ...store, started: "2000" } : store);
+    appendFileSync(path, mode === "merged" ? input("<USER_REQUEST>\nX\nextra\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>")
+      : mode === "duplicate" ? input("X") + input("X", 1)
+      : mode === "other input" ? input("Y") + input("X", 1) : input("X"));
+    await d.transcriptChanged();
+    d.resolve.mockResolvedValue(store);
+    appendFileSync(path, input("X", 2));
+    await d.transcriptChanged();
+    expect(d.rows()).toEqual(["X uncertain"]);
+    expect(d.typed).toEqual(["paste:X", "Enter"]);
+  });
+
+  it("does not assign a delayed input to either of two overlapping uncertain Enters", async () => {
+    const { d, store, path } = receipt();
+    d.resolve.mockResolvedValue(store);
+    d.event("working");
+    await d.queue("X");
+    await d.queue("X");
+    const rows = d.delivery.pending.list(d.page as never, "p") as Row[];
+    for (const [at, row] of rows.entries()) {
+      d.now.status = "working";
+      d.now.screen = agyScreen([]);
+      d.queuesOnEnter("X", "done");
+      await d.delivery.pendingFrames["pending-action"](d.page as never, { type: "pending-action", id: 200 + at, pane_id: "p", pending_id: row.id, action: "steer" } as never);
+      await d.settled();
+      expect(d.results.at(-1)).toEqual({ ok: false, code: "submit_changed" });
+    }
+    appendFileSync(path, input("X"));
+    await d.transcriptChanged();
+    expect(d.rows()).toEqual(["X uncertain", "X uncertain"]);
+    expect(d.typed).toEqual(["paste:X", "Enter", "paste:X", "Enter"]);
   });
 
   it("keeps Send now unconfirmed when Agy goes to done without a receipt", async () => {

@@ -123,6 +123,34 @@ describe("mounted", () => {
     page.render(settings ? createElement(SettingsProvider, { children: element }) : element);
   const clocks = (): number => page.container.querySelectorAll(".chat-sent-late").length;
 
+  test("replaces a late Agy quote with one recorded bubble after the terminal expanded its tabs", async () => {
+    const key = waitingKey("local", "agy-quote");
+    const text = "> 단계\t상태\t완료\n인용 확인\n\n다음 요청";
+    const turn: ConversationTurn = { role: "user", ts: new Date(at + 1000).toISOString(),
+      parts: [{ kind: "text", text: text.replaceAll("\t", "    ") }] };
+    function Chat({ received }: { received: boolean }) {
+      const sends = useWaitingSends("local", "agy-quote", true);
+      useLayoutEffect(() => {
+        if (received) settleWaitingSends(key, [turn], Date.now(), true, "agy-transcript");
+      }, [received]);
+      return <ChatPaneContext.Provider value="agy-quote">
+        {received && <Turn paneId="agy-quote" turn={turn} rowKey="turn:1" live={false} waiting={false} showThinking={false} />}
+        <SentWaitingList sends={sends} paneKey={key} agent="agy" />
+      </ChatPaneContext.Provider>;
+    }
+    try {
+      rememberWaitingSend(key, text, at);
+      await mount(<Chat received={false} />);
+      act(() => { jest.advanceTimersByTime(WAITING_HINT_MS); });
+      expect(clocks()).toBe(1);
+      await mount(<Chat received />);
+      expect(page.container.querySelectorAll(".chat-bubble")).toHaveLength(1);
+      expect(page.container.querySelectorAll("blockquote")).toHaveLength(1);
+      expect(page.container.textContent?.match(/다음 요청/gu)).toHaveLength(1);
+      expect(clocks()).toBe(0);
+    } finally { act(() => { forgetWaitingSends(key); }); }
+  });
+
   test("brings the clock in at five seconds, on its own timer", async () => {
     await mount(createElement(SentWaitingList, { sends: [send] }));
     act(() => { jest.advanceTimersByTime(WAITING_HINT_MS - 1); });

@@ -350,6 +350,25 @@ it("summarizes ask_question and Path-based file tool calls", () => {
   });
 });
 
+it("prefers a native tool summary without changing the original arguments", () => {
+  const calls = [
+    { name: "run_command", args: { CommandLine: "git status", toolSummary: " Inspect working tree " } },
+    { name: "run_command", args: { CommandLine: "git log -1" } },
+    { name: "run_command", args: { CommandLine: "git diff", toolSummary: "  " } },
+    { name: "run_command", args: { CommandLine: "git branch --list", toolSummary: 42 } },
+    { name: "edit_file", args: { TargetFile: "/repo/app.ts", toolSummary: "x".repeat(140) } },
+    { name: "read_file", args: { Path: "/repo/app.ts" } },
+  ];
+  const turns = parseAgyTranscript(JSON.stringify({
+    step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", content: "", tool_calls: calls,
+  }));
+  const tools = turns[0]?.parts.filter((part) => part.kind === "tool");
+  expect(tools?.map((part) => part.summary)).toEqual([
+    "Inspect working tree", "git log -1", "git diff", "git branch --list", "x".repeat(120), "/repo/app.ts",
+  ]);
+  expect(tools?.map((part) => JSON.parse(part.input))).toEqual(calls.map((call) => call.args));
+});
+
 it("pairs consecutive GENERIC results onto matching planner tool calls without extra Tool output rows, and falls back on count or index mismatch", () => {
   const step = (step_index: number, type: string, content = "", extra: Record<string, unknown> = {}) =>
     JSON.stringify({ step_index, type, status: "DONE", created_at: "2026-11-22T10:00:00Z", content, ...extra });

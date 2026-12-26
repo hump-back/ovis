@@ -2,7 +2,7 @@ import { Chat, Detail, entriesIn, type Entry, type Runs, type Task } from "../..
 import { fetch } from "../way.ts";
 import { caughtUp, isLate, keep, kept, keptUnder } from "../kept.ts";
 import { within } from "../outbox.ts";
-import { askedAhead, chatAt } from "./ahead.ts";
+import { askedAhead, chatAt, keptAs } from "./ahead.ts";
 import type { Words } from "../writing.ts";
 
 /** What is known of a pane's conversation. */
@@ -57,7 +57,7 @@ export interface Apart {
  */
 const KEPT_ENTRIES = 50, KEPT_ABOVE = 20, KEPT_LEFT = 2_000, KEPT_CHATS = 20;
 const leftKey = (key: string): string => `${key}|left`;
-interface Kept { at?: number; form?: number; view: ChatView }
+export interface Kept { at?: number; form?: number; view: ChatView }
 type LeftOf = (conversation: string | null) => string | boolean | undefined;
 /** A chat as this page showed it last, with the names of its entries and what its agent wrote. */
 interface Lately { view: ChatView; names: Map<string, string>; words: Words | undefined; cuts: Map<string, string | null>; keptFrom: { id: string | null; apart: string | null }; isLeft?: LeftOf | undefined; at: number }
@@ -134,7 +134,8 @@ export class ChatReader {
       }
       this.#show(keepAll ? here.view : endOf(here.view));
     }
-    const before = here ? undefined : kept<Kept>(this.#key).then(async (end) => {
+    const ahead = askedAhead(this.at);
+    const before = here ? undefined : (ahead?.kept ?? kept<Kept>(this.#key)).then(async (end) => {
       const keepAll = end && isLeft?.(end.view.conversation), left = keepAll ? await kept<Kept>(leftKey(this.#key)) : undefined;
       // that may be of an earlier conversation
       const hasLeft = left?.view.conversation === end?.view.conversation, before = hasLeft ? left : end;
@@ -150,11 +151,10 @@ export class ChatReader {
         this.#keptFrom.apart = view.apart?.entries[0]?.id ?? null;
       }
     }).catch(() => {});
-    const ahead = askedAhead(this.at);
     if (!ahead) return;
     let over = false;
     // what the device kept has more, and is only carried on
-    const early = Promise.all([ahead, before]).then(([said]) => {
+    const early = Promise.all([ahead.told, before]).then(([said]) => {
       const chat = Chat.safeParse(said).data;
       if (chat && !over && !this.#view) {
         this.#at = Date.now();
@@ -330,7 +330,7 @@ export class ChatReader {
     return { from, conversation, entries, before, after, runs: { ...same, over: undefined, ...runs }, program, waits, queue, now, later, task, round: (this.#view?.round ?? 0) + 1 };
   }
 
-  get #key(): string { return `chat:${this.address}|${this.pane}`; }
+  get #key(): string { return keptAs(this.address, this.pane); }
 
   #turn(ask: () => Promise<void>): Promise<void> {
     const turn = this.#last.then(ask).catch((error: unknown) => { console.warn(error); this.#fail(true); });

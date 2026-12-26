@@ -1,3 +1,4 @@
+import { compactPage, compactStarts, rememberTranscript } from "./transcript-retention.ts";
 import { remember } from "../platform/remember.ts";
 import { createHash } from "node:crypto";
 import { fstatSync, statSync } from "node:fs";
@@ -97,10 +98,12 @@ export interface SettledTurns {
   catalogs?: string | undefined;
 }
 
-function rememberPage<T extends { source: RecognizedConversation["source"] }>(map: Map<string, T>, key: string, value: T, limit: number): void {
+function rememberPage<T extends { source: RecognizedConversation["source"] }>(map: Map<string, T>, key: string, value: T, limit: number, pages = false): void {
   map.delete(key);
   if (value.source === "pi-transcript" && !withinRetentionBudget(value, PI_PAGE_CACHE_BYTES)) return;
-  remember(map, key, value, limit);
+  if (pages) rememberTranscript(map, key, value, limit, (name, item) =>
+    item.source === "claude-transcript" && name.includes("\0from:") ? clearScans.get(name.slice(0, name.indexOf("\0"))) : undefined, compactPage);
+  else remember(map, key, value, limit);
   const piKeys = [...map].filter(([, item]) => item.source === "pi-transcript").map(([key]) => key);
   while (piKeys.length > 4) map.delete(piKeys.shift()!);
 }
@@ -128,7 +131,8 @@ function newestPage(path: string, stream: TranscriptStream, source: StreamSource
   }
   const stale = scan.starts.findIndex((offset) => offset >= from);
   if (stale !== 0) scan.starts.splice(0, stale === -1 ? scan.starts.length : stale);
-  remember(liveScans, path, scan, 32);
+  rememberTranscript(liveScans, path, scan, 32, (file, item) =>
+    item.source === "claude-transcript" ? clearScans.get(file) : undefined, compactStarts);
   const starts = pending.length > 0 ? [...scan.starts, ...pending] : scan.starts;
   const start = starts.length > prompts ? starts[starts.length - prompts] : from === stream.floor ? stream.floor : starts[0];
   return start === undefined ? null : { start, starts };
@@ -471,6 +475,6 @@ function transcriptPageRead(source: StreamSource, path: string, page: Conversati
   cache.delete(key);
   const leaf = projection && "leaf" in projection ? projection.leaf : undefined;
   const abandoned = source === "pi-transcript" ? piAbandonedTurns(path, stat.size, leaf) ?? undefined : undefined;
-  rememberPage(cache, key, { source, signature, turns, metadata, cursor, abandoned }, 32);
+  rememberPage(cache, key, { source, signature, turns, metadata, cursor, abandoned }, 32, true);
   return { source, turns, metadata, cursor, abandoned, history_id: stream.id, version, ...size };
 }

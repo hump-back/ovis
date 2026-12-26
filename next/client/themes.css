@@ -4,11 +4,12 @@
  * the client is one of these names; a theme touches nothing else. The other four are palettes.css's. --code is this client's
  * own: a box of code has no line around it, so its ground is told from the page's in every theme (themes.test.ts). So is
  * --working, which was blue: an agent at work is amber, the colour of --notice, and a little darker where words need it.
+ * --behind has that blue: only work in the background is left.
  */
 :root {
   color-scheme: dark;
   --bg: #15171b; --chrome: #111316; --panel: #1b1e24; --raised: #22262e; --pop: var(--raised); --hover: #2b303a; --box: #22262e; --input: #181b20; --well: #17191e; --frame: #22252a; --line: #2d323d; --line-strong: #404756; --edge: #858d9e; --hair: #f4f7fb1a;
-  --hair-strong: #f4f7fb38; --text: #e3e7ee; --dim: #98a1b2; --strong: #f4f7fb; --accent: #5b9cf6; --accent-soft: #5b9cf629; --primary: #eef2f7; --on-primary: #15171b; --working: #e5c07b; --blocked: #f89299;
+  --hair-strong: #f4f7fb38; --text: #e3e7ee; --dim: #98a1b2; --strong: #f4f7fb; --accent: #5b9cf6; --accent-soft: #5b9cf629; --primary: #eef2f7; --on-primary: #15171b; --working: #e5c07b; --behind: #7bb4ff; --blocked: #f89299;
   --done: #6fd195; --notice: #e5c07b; --working-soft: #e5c07b24; --blocked-soft: #f8929924; --done-soft: #6fd19524; --notice-soft: #e5c07b24; --merged: #c695e8; --merged-soft: #c695e824; --bubble: #25282c; --bubble-line: #555a64; --tab: #27292d; --row: #2b303a; --row-hover: #1e2128;
   --key: #e3e7ee17; --pill: #2b303a94; --scrim: #00000099; --code: #22252a; --code-word: #232832; --s-function: #7bb4ff; --s-keyword: #f89299; --s-string: #7ec699; --s-number: #e5c07b;
   --s-type: #6ec2cc; --s-variable: #e3e7ee; --s-meta: #c695e8; --shadow-card: 0 4px 16px #00000059; --shadow-menu: 0 12px 32px -4px #00000073, 0 4px 12px -2px #00000047, inset 0 1px 0 #f4f7fb12;
@@ -21,7 +22,7 @@
 [data-theme="light"] {
   color-scheme: light;
   --bg: #fbfcfd; --chrome: #e1e6ee; --panel: #f3f5f8; --raised: #eaeef4; --pop: var(--input); --hover: #e1e6ee; --box: #fdfdfe; --input: #ffffff; --well: #eaecef; --frame: #f3f5f8; --line: #d8dee7; --line-strong: #bcc5d3; --edge: #6c7584; --hair: #0f13181c;
-  --hair-strong: #0f13183d; --text: #1d2229; --dim: #555f6e; --strong: #0f1318; --accent: #2f6feb; --accent-soft: #2f6feb1a; --primary: #1d2229; --on-primary: #fbfcfd; --working: #855200; --blocked: #a71e27;
+  --hair-strong: #0f13183d; --text: #1d2229; --dim: #555f6e; --strong: #0f1318; --accent: #2f6feb; --accent-soft: #2f6feb1a; --primary: #1d2229; --on-primary: #fbfcfd; --working: #855200; --behind: #154eb8; --blocked: #a71e27;
   --done: #176335; --notice: #855200; --working-soft: #8552001f; --blocked-soft: #a71e271f; --done-soft: #1763351f; --notice-soft: #8552001f; --merged: #783eb0; --merged-soft: #783eb01f; --bubble: #e9ebec; --bubble-line: #afb5bd; --tab: #fdfdfe; --row: #fdfdfe; --row-hover: #0f13180f;
   --key: #1d222917; --pill: #e1e6ee94; --scrim: #1a1c1f59; --code: #eaecef; --code-word: #e6ebf4; --s-function: #1d5dd0; --s-keyword: #a71e27; --s-string: #176335; --s-number: #855200;
   --s-type: #0f6a74; --s-variable: #2d3540; --s-meta: #783eb0; --shadow-card: 0 4px 16px #0000000d; --shadow-menu: 0 12px 32px -4px #2820161f, 0 4px 10px -2px #2820160f, inset 0 1px 0 #ffffffe6;

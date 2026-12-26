@@ -4,6 +4,8 @@ import { findLastIndex, plainLines, SOLID_RULE_RE } from "../../dialogs/shared.t
 const working = /^[·✢✳✶✻✽*] \S.*…(?: \(.*\))?$/u;
 const queue = /^  ⎿ +Queued · ctrl\+enter to send now$/u;
 const tool = /^(?:[\w.:/-]+|\S.* \(MCP\))\(/u;
+// A collapsed shell group can lose its bullet during redraw. A wrapped line of prose is not a group.
+const shellGroup = /^(?:Running \d+ shell commands?(?:…|\.\.\.)|Ran \d+ shell commands?)$/u;
 const cjk = /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}]/u;
 /** The pill Claude's fullscreen view draws over its last row while scrolled up: "Jump to bottom · fn+↓ to scroll", "1 new message (ctrl+end) ↓" */
 const scrolledPill = /(?:^|\s{2,})(?:Jump to bottom · \S+ to scroll|\d+ new messages? \(\S+\) ↓)$/u;
@@ -13,6 +15,9 @@ function above(rows: string[], end: number): number {
   while (index >= 0 && !rows[index]) index--;
   return index;
 }
+
+// Background completions can wrap over several terminal rows before the input box.
+const backgroundCommandEnd = /(?:^|\n)Background command(?: "[\s\S]*?")?\s+completed\s+\(exit\s+code\s+-?\d+\)(?=\n|$)/u;
 
 /** The reply being drawn, including an earlier prefix only when the viewport overlaps it. */
 export function claudePreviewScreen(screen: string, previous?: string): string | null {
@@ -45,19 +50,19 @@ export function claudePreviewScreen(screen: string, previous?: string): string |
     if (start >= end) return null;
   }
   const first = scrolled ? rows[start]!.slice(2) : /^[●⏺]\s+(.+)$/u.exec(rows[start]!)?.[1];
-  if (!first || tool.test(first) || /^\s*⎿/u.test(first)) return null;
+  if (!first || tool.test(first) || shellGroup.test(first) || /^\s*⎿/u.test(first)) return null;
   const width = rows[bottom]!.length;
   let text = first;
   let anchorEnd = 0;
   for (let i = start + 1; i <= end; i++) {
     const line = rows[i]!.slice(2);
-    if (/^\s*⎿/u.test(line)) return null;
     const before = rows[i - 1]!;
+    if (/^\s*⎿/u.test(line) || (!before && shellGroup.test(line))) return null;
     const wrapped = cjk.test(before.at(-1) ?? "") && cjk.test(line[0] ?? "") && Bun.stringWidth(before) >= width - 1;
     text += wrapped ? line : "\n" + line;
     if (scrolled && !anchorEnd && line.trim()) anchorEnd = text.length;
   }
-  if (/\(ctrl\+o\s+to\s+expand\)/iu.test(text)) return null;
+  if (/\(ctrl\+o\s+to\s+expand\)/iu.test(text) || backgroundCommandEnd.test(text)) return null;
   if (!scrolled) return text;
   if (!previous || !anchorEnd) return null;
   // Claude rewraps earlier words as it scrolls. Replacing each newline with one space preserves offsets.

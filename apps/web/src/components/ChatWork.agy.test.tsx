@@ -56,15 +56,22 @@ describe("Antigravity tool inputs and media thumbnails in ChatWork", () => {
         {
           kind: "tool",
           name: "edit_file",
-          summary: "/repo/src/app.ts",
-          input: JSON.stringify({ TargetFile: "/repo/src/app.ts", Target: "const a = 1;", Replacement: "const a = 2;" }),
+          summary: "Update app default",
+          input: JSON.stringify({ TargetFile: "/repo/src/app.ts", Target: "const a = 1;", Replacement: "const a = 2;", toolSummary: "Update app default" }),
           output: "",
         },
         {
           kind: "tool",
           name: "run_command",
-          summary: "cat /repo/README.md",
+          summary: "Read README",
           input: JSON.stringify({ CommandLine: "cat /repo/README.md", toolSummary: "Read README" }),
+          output: "",
+        },
+        {
+          kind: "tool",
+          name: "run_command",
+          summary: "git status",
+          input: JSON.stringify({ CommandLine: "git status" }),
           output: "",
         },
       ],
@@ -77,11 +84,20 @@ describe("Antigravity tool inputs and media thumbnails in ChatWork", () => {
     await act(async () => { groupToggle!.click(); });
 
     const rowButtons = [...page.container.querySelectorAll<HTMLButtonElement>(".work-row-head")];
-    expect(rowButtons.length).toBe(4);
+    expect(rowButtons.length).toBe(5);
+    expect(rowButtons[2]?.querySelector(".work-row-name")).toBeNull();
+    expect(rowButtons[2]?.textContent).toContain("Update app default");
+    expect(rowButtons[2]?.textContent).not.toContain("/repo/src/app.ts");
+    expect(rowButtons[3]?.querySelector(".work-row-name")).toBeNull();
+    expect(rowButtons[3]?.textContent).toContain("Read README");
+    expect(rowButtons[3]?.textContent).not.toContain("cat /repo/README.md");
+    expect(rowButtons[4]?.querySelector(".work-row-name")?.textContent).toBe("run_command");
+    expect(rowButtons[4]?.textContent).toContain("git status");
     for (const btn of rowButtons) {
       await act(async () => { btn.click(); });
     }
 
+    expect(page.container.querySelector(".chat-cmd-head pre")?.textContent).toBe("cat /repo/README.md");
     const fileRows = [...page.container.querySelectorAll<HTMLElement>(".chat-tool-file")];
     expect(fileRows.map((el) => el.textContent)).toEqual([
       "/repo/src/app.ts:10-25",
@@ -107,6 +123,22 @@ describe("Antigravity tool inputs and media thumbnails in ChatWork", () => {
     expect(page.container.textContent).toContain("const a = 1;");
     expect(page.container.textContent).toContain("const a = 2;");
     expect(page.container.textContent).toContain("Read README");
+  });
+
+  it("shows the summary alone in the folded live work group", async () => {
+    const turn: ConversationTurn = {
+      role: "assistant",
+      ts: null,
+      parts: [{
+        kind: "tool",
+        name: "run_command",
+        summary: "Inspect working tree",
+        input: JSON.stringify({ CommandLine: "git status", toolSummary: "Inspect working tree" }),
+        output: "",
+      }],
+    };
+    await page.render(<SettingsProvider><Turn {...turnProps(turn)} live foldWork /></SettingsProvider>);
+    expect(page.container.querySelector(".work-block-active-text")?.textContent).toBe("Inspect working tree");
   });
 
   it("displays agy-media thumbnails on the collapsed work row and inside the expanded tool row", async () => {

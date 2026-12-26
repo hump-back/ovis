@@ -1,3 +1,4 @@
+import { readDeliveryPane } from "./delivery-pane.ts";
 import type { SshCandidatesOptions } from "../services/machines/ssh-candidates.ts";
 import { isAgentAtRest, isAgentBusy } from "../../../packages/protocol/agent-status.ts";
 import { statusViews, type StatusDetails } from "./status-views.ts";
@@ -520,6 +521,16 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
     options, lifetime, remoteHc, completions, roster, lettaTitled, lettaRests, turns, codexTurnOver, claudeLate, failedRests: raw => views.failedRests(raw),
     sameLettaApproval, lettaChanged: (id, status, rest) => trackedChanged("letta", id, status, true, rest), hearClaude, get agy() { return agy; }, restingClaude,
     get stopped() { return stopped; }, get codex() { return codex; }, get opencodeAgents() { return opencodeAgents; }, get omo() { return omo; }, get letta() { return letta; }, get ownStatus() { return ownStatus; }, get claudeEnds() { return claudeEnds; }, get claudeAgents() { return claudeAgents; }, get plans() { return plans; }, get taskAgents() { return taskAgents; },
+  };
+  const deliveryPane = async (id: string): Promise<HerdrPane | undefined> => {
+    if (process.platform !== "linux" || capabilities().runtime !== "herdr") return;
+    const pane = await readDeliveryPane({
+      roster, lifetime, remoteHc, get stopped() { return stopped; },
+      guarded: row => ownStatus.wraps(id) || ownStatus.tracks(id) || completions.current(id) === "blocked"
+        || resting(id, row.agent, row.agent_status) !== row.agent_status
+        || launchedAgents.starting(id),
+    }, id);
+    return pane && views.withDetails(pane);
   };
   const rawSnapshot = (current?: () => boolean): Promise<SessionSnapshot> => readRawSnapshot(snapshotHub, current);
   const { clientSnapshot, passiveSnapshot, deliverySnapshot } = sessions.snapshots({
@@ -1164,6 +1175,6 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
     /** Of what runs in the pane now, from what is kept: nothing is read for it. */
     contextOf: (paneId: string): PaneContext | null => { const pane = roster.pane(paneId); return pane && roster.change(pane) === null ? views.contextOf(pane) : null; },
     get cards() { return cards; },
-    cardTick, clientSnapshot, passiveSnapshot, deliverySnapshot, currentHerdrLifetime, queueHeld, countVisit, machines, broadcastAll, logPushError, collector: tracked, hookTurn, contextChanged, codexLooks: () => codex.looks(),
+    cardTick, clientSnapshot, passiveSnapshot, deliverySnapshot, deliveryPane, currentHerdrLifetime, queueHeld, countVisit, machines, broadcastAll, logPushError, collector: tracked, hookTurn, contextChanged, codexLooks: () => codex.looks(),
     agyLooks: () => agy.settled() };
 }

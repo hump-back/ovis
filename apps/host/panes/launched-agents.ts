@@ -61,6 +61,9 @@ export class LaunchedAgents {
     if (this.started.get(paneId) === previous) this.started.delete(paneId);
   }
 
+  /** Delivery checks cannot advance startup with a cached status. */
+  starting(paneId: string): boolean { return this.panes.has(paneId); }
+
   notBegun(paneId: string, status: AgentStatus | undefined, now = Date.now()): { source: RecognizedConversation["source"]; historyId: string } | null {
     const launch = this.panes.get(paneId);
     if (launch === undefined) return null;

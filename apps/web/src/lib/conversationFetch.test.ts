@@ -203,6 +203,77 @@ describe("conversation polling", () => {
     expect(sent.at(-1)).toBe("\"v\"");
   });
 
+  it("keeps 32 small chats through changing held cursors, counting each newest body once", async () => {
+    const panes = Array.from({ length: 32 }, (_, i) => `return:p${i}`);
+    named("local", Object.fromEntries(panes.map((id) => [id, id])));
+    let bodies = 0, validations = 0;
+    // Charge the full 64 MiB across the latest answers without allocating large mock payloads.
+    const bytes = String(CONVERSATION_ANSWERS_BYTES / panes.length);
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      const params = new URL(url, "http://fixture").searchParams;
+      const pane = params.get("pane_id")!;
+      const cursor = params.get("from") ?? "latest";
+      const etag = `"${pane}-${cursor}"`;
+      if (new Headers(init?.headers).get("if-none-match") === etag) {
+        validations++;
+        return new Response(null, { status: 304, headers: { etag } });
+      }
+      bodies++;
+      return Response.json({ source: "agy-transcript", history_id: pane, cursor, turns: [] }, { headers: { etag, "content-length": bytes } });
+    }) as typeof fetch;
+    const latest = new Map<string, ConversationResponse>();
+    for (const pane of panes) {
+      await fetchPaneConversation(pane, "local", { prompts: 10, from: "earlier" });
+      latest.set(pane, await fetchPaneConversation(pane, "local", { prompts: 10, from: "latest" }));
+    }
+    for (const pane of panes) {
+      expect(peekPaneConversation(pane, "local", 10)).toBe(latest.get(pane));
+      prefetchPaneConversation(pane, "local", 10);
+      const read = await fetchPaneConversation(pane, "local", { prompts: 10, fresh: true, history_id: pane });
+      expect(read).toEqual(latest.get(pane)!);
+      expect(read).not.toBe(latest.get(pane));
+    }
+    expect(bodies).toBe(64);
+    expect(validations).toBe(32);
+  });
+
+  it("validates only the last held cursor and removes a superseded preview even without a new ETag", async () => {
+    const tags: (string | null)[] = [];
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      const cursor = new URL(url, "http://fixture").searchParams.get("from");
+      const tag = new Headers(init?.headers).get("if-none-match");
+      tags.push(tag);
+      if (tag) return new Response(null, { status: 304 });
+      const body = { source: "claude-transcript", history_id: "a", cursor, turns: [] };
+      return cursor === "uncached" ? Response.json(body) : Response.json(body, { headers: { etag: `"${cursor}"` } });
+    }) as typeof fetch;
+    const read = (from: string) => fetchPaneConversation("return:held", "local", { prompts: 10, from });
+    const first = await read("c1");
+    expect(await read("c1")).toBe(first);
+    await read("c2");
+    await read("c1");
+    await read("uncached");
+    expect(tags).toEqual([null, '"c1"', null, null, null]);
+    expect(peekPaneConversation("return:held", "local", 10)).toBeUndefined();
+  });
+
+  it("refreshes recency on display and never re-inserts an evicted page on a late 304", async () => {
+    const pending = Promise.withResolvers<Response>();
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => new Headers(init?.headers).has("if-none-match")
+      ? pending.promise
+      : Response.json({ source: "codex-transcript", turns: [] }, { headers: { etag: '"page"' } })) as typeof fetch;
+    const visible = await fetchPaneConversation("return:visible");
+    const old = await fetchPaneConversation("return:late");
+    const inFlight = fetchPaneConversation("return:late");
+    for (let i = 2; i < CONVERSATION_ANSWERS_KEPT; i++) await fetchPaneConversation(`return:lru-${i}`);
+    expect(peekPaneConversation("return:visible")).toBe(visible);
+    await fetchPaneConversation("return:overflow");
+    pending.resolve(new Response(null, { status: 304 }));
+    expect(await inFlight).toBe(old);
+    expect(peekPaneConversation("return:visible")).toBe(visible);
+    expect(peekPaneConversation("return:late")).toBeUndefined();
+  });
+
   it("gives up the oldest answers when they outgrow the byte budget, not only when there are too many", async () => {
     const asked = new Map<string, string | null>();
     const filler = "x".repeat(CONVERSATION_ANSWER_MAX_BYTES / 2 - 64 * 1024);

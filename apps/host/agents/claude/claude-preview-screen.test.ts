@@ -38,6 +38,18 @@ describe("Claude Code reply preview", () => {
     expect(claudePreviewScreen(screen)).toBe("Amberlake opens beside a long and quiet valley where the westbound train pauses every morning. The first platform\nlooks out over fresh water, narrow footpaths, and the farms on the opposite bank.");
   });
 
+  it.each(["Running 1 shell command…", "Running 2 shell commands...", "Ran 1 shell command"])("ignores the shell status with or without its bullet: %s", (group) => {
+    expect(claudePreviewScreen(wide("● Starting the check.", "", "● " + group))).toBeNull();
+    expect(claudePreviewScreen(wide("● Starting the check.", "", "  " + group))).toBeNull();
+  });
+
+  it("keeps prose about running shell commands", () => {
+    expect(claudePreviewScreen(wide("● Running 1 shell command is enough.", "  I ran 2 shell commands.")))
+      .toBe("Running 1 shell command is enough.\nI ran 2 shell commands.");
+    expect(claudePreviewScreen(wide("● I will begin by", "  Running 1 shell command…")))
+      .toBe("I will begin by\nRunning 1 shell command…");
+  });
+
   it("separates queued prompts, including wrapped ones, from the reply", () => {
     const screen = wide("● Current answer", "  still arriving", "", "❯ My follow-up", "  wraps here", queued)
       .replace("\n❯\n", "\n❯ Press up to edit queued messages\n");
@@ -75,6 +87,19 @@ describe("Claude Code reply preview", () => {
     const screen = ["⏺ First paragraph", "", "  Second paragraph", "    indented", "",
       rule, "❯ draft", "  ● More draft text", rule, footer].join("\r\n");
     expect(claudePreviewScreen(screen)).toBe("First paragraph\n\nSecond paragraph\n  indented");
+  });
+
+  it("keeps a sentence discussing a background completion", () => {
+    expect(claudePreviewScreen(wide("● Background command completed (exit code 0), so the result is ready.")))
+      .toBe("Background command completed (exit code 0), so the result is ready.");
+  });
+
+  it.each([
+    ["a background command completion notice", '● Background command "Isolated notification fixture" completed (exit code 0)'],
+    ["a wrapped background command notice", '● Background command "Waiting for the next\n  fixture" completed (exit code 0)'],
+    ["an indented completion without a name", "● Earlier\n\n  Background command completed (exit code 1)"],
+  ])("ignores %s", (_reason, rows) => {
+    expect(claudePreviewScreen(wide(rows))).toBeNull();
   });
 
   it.each([

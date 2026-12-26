@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { appendFile, mkdir, mkdtemp, readFile, rename, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, open, readFile, rename, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -54,6 +54,22 @@ describe("Agy's native Enter receipt", () => {
     expect(await agyDeliveryAccepted(pane, anchor, text)).toBe(false);
   });
 
+  it("accepts only literal input or Agy's complete, one-way tab expansion", async () => {
+    const sent = "> A\tB\t한글\n\ncontinue";
+    const recorded = sent.replaceAll("\t", "    ");
+    for (const [input, got, accepted] of [
+      [sent, recorded, true], [sent, sent, true], [recorded, sent, false],
+      [sent, sent.replace("\t", "    "), false], [sent, recorded.replace("    ", "   "), false],
+      [sent, recorded.replace("\n\n", "\n"), false], [sent, recorded + " ", false],
+    ] as const) {
+      const log = await ledger();
+      const anchor = await log.capture();
+      await appendFile(log.path, record(1, { content: envelope(got) }));
+      expect(await agyDeliveryAccepted(pane, anchor, input)).toBe(accepted);
+      expect(anchor.matched).toBe(accepted ? 1 : undefined);
+    }
+  });
+
   it("keeps an unchanged native receipt provable on repeated probes but rejects a same-size rewrite", async () => {
     const log = await ledger();
     const anchor = await log.capture();
@@ -70,6 +86,8 @@ describe("Agy's native Enter receipt", () => {
     ["unfinished input", { status: "RUNNING" }],
     ["scrollback-shaped response", { type: "PLANNER_RESPONSE" }],
     ["different user text", { content: "another request" }],
+    ["a combined prompt", { content: envelope(text + "\nextra") }],
+    ["the submitted prompt at the end of another one", { content: envelope("extra\n" + text) }],
     ["non-text input", { content: { text } }],
   ] as const)("does not accept %s", async (_name, values) => {
     const log = await ledger();
@@ -278,9 +296,56 @@ describe("Agy's native Enter receipt", () => {
     expect(await agyDeliveryAccepted(pane, anchor, text)).toBe(false);
   });
 
-  it("refuses an oversized but otherwise complete pre-Enter ledger", async () => {
+  it("verifies the entire 34 MiB prefix and rejects an interior edit despite an identical tail", async () => {
+    const log = await ledger("");
+    // Every row is smaller than Agy's line limit. The final record fits the bounded step probe.
+    const mib = 1024 * 1024;
+    const payload = "a".repeat(mib);
+    for (let step = 0; step < 34; step++) {
+      const overhead = Buffer.byteLength(record(step, { type: "GENERIC", content: "" }));
+      await appendFile(log.path, record(step, { type: "GENERIC", content: payload.slice(overhead) }));
+    }
+    await appendFile(log.path, record(34, { type: "PLANNER_RESPONSE" }));
+    const anchor = await log.capture();
+    expect(anchor.size).toBeGreaterThan(34 * mib);
+    checkAgyDeliveryStart(anchor);
+    await appendFile(log.path, record(35, { content: envelope(text) }));
+    expect(await agyDeliveryAccepted(pane, anchor, text)).toBe(true);
+    const changed = await open(log.path, "r+");
+    try { await changed.write(Buffer.from("b"), 0, 1, 17 * mib + 256); } finally { await changed.close(); }
+    expect(await agyDeliveryAccepted(pane, anchor, text)).toBe(false);
+    expect(anchor.rejected).toBe(true);
+  });
+
+  it("refuses an oversized pre-Enter record even with a short last step", async () => {
     await ledger(record(0, { type: "GENERIC", content: "x".repeat(16 * 1024 * 1024) }) + record(1));
     expect(await captureAgyDelivery(pane)).toBeNull();
+  });
+
+  it("logs only an opt-in reason for an unreadable capture and the first missed probe", async () => {
+    const saved = process.env.OVIS_AGY_DELIVERY_DIAGNOSTICS;
+    const log = await ledger();
+    const info = spyOn(console, "info").mockImplementation(() => {});
+    try {
+      delete process.env.OVIS_AGY_DELIVERY_DIAGNOSTICS;
+      log.visit.mockReturnValueOnce(undefined);
+      expect(await captureAgyDelivery(pane)).toBeNull();
+      expect(info).not.toHaveBeenCalled();
+      process.env.OVIS_AGY_DELIVERY_DIAGNOSTICS = "1";
+      const anchor = await log.capture();
+      await appendFile(log.path, record(1).slice(0, -1));
+      expect(await captureAgyDelivery(pane)).toBeNull();
+      let clock = Date.now();
+      spyOn(Date, "now").mockImplementation(() => (clock += 300));
+      for (let i = 0; i < 2; i++) expect(await agyDeliveryAccepted(pane, anchor, text)).toBe(false);
+      expect(info.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
+        { time: expect.any(String), event: "agy.receipt.unavailable", phase: "capture", check: "boundary" },
+        { time: expect.any(String), event: "agy.receipt.unavailable", phase: "probe", check: "deadline" },
+      ]);
+    } finally {
+      if (saved === undefined) delete process.env.OVIS_AGY_DELIVERY_DIAGNOSTICS;
+      else process.env.OVIS_AGY_DELIVERY_DIAGNOSTICS = saved;
+    }
   });
 
   it("refuses a nonregular final path", async () => {

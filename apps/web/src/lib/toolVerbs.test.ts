@@ -85,6 +85,13 @@ describe("toolVerb", () => {
 describe("isToolNarration", () => {
   const part = (name: string, input: unknown) => ({ name, input: JSON.stringify(input) });
 
+  it("recognizes only the displayed text of an Antigravity tool summary", () => {
+    const call = part("run_command", { CommandLine: "git log", toolSummary: "  " + "x".repeat(140) });
+    expect(isToolNarration(call, "x".repeat(120))).toBe(true);
+    expect(isToolNarration(call, "git log")).toBe(false);
+    expect(isToolNarration(part("Bash", { command: "pwd", toolSummary: "Check location" }), "pwd")).toBe(false);
+  });
+
   it("knows the agent's own sentence about a call from its command or path", () => {
     expect(isToolNarration(part("eval", { code: "await check()", summary: "Run the checks" }), "Run the checks")).toBe(true);
     expect(isToolNarration(part("Bash", { command: "bun test", description: " Run the unit tests " }), "Run the unit tests")).toBe(true);
