@@ -4,8 +4,8 @@ set -euo pipefail
 stack=.github/patch-stack
 mode=${1:-}
 case $mode in
-  ""|--agy-only|--terminal-only) ;;
-  *) echo "Usage: $0 [--agy-only|--terminal-only]" >&2; exit 2 ;;
+  ""|--agy-only|--terminal-only|--chat-only) ;;
+  *) echo "Usage: $0 [--agy-only|--terminal-only|--chat-only]" >&2; exit 2 ;;
 esac
 if [[ -z $mode ]]; then
   python3 -B "$stack/hermes/test_bridge.py"
@@ -28,9 +28,14 @@ git read-tree --prefix=.github/workflows/ HEAD:.github/workflows
 local_phase=false
 seen=" "
 while read -r id pin equivalent extra; do
-  [[ $id =~ ^([0-9]+|usage-source|hermes-tool|usage-labels|agy-multi-account|dsh-host|hermes-redraw|dsh-summary|tui-model-picker|send-block-diagnostics)$ ]] || exit 1
+  chat=false
+  case $id in
+    agy-paged|host-discovery-limit|claude-process-reuse) chat=true ;;
+    usage-source|hermes-tool|usage-labels|agy-multi-account|dsh-host|hermes-redraw|dsh-summary|tui-model-picker|send-block-diagnostics) ;;
+    *) [[ $id =~ ^[0-9]+$ ]] || exit 1 ;;
+  esac
   if [[ -n $equivalent ]]; then
-    [[ ( $id =~ ^[0-9]+$ || $id == agy-multi-account || $id == tui-model-picker ) && $equivalent =~ ^[0-9a-f]{40}$ ]] || exit 1
+    [[ ( $id =~ ^[0-9]+$ || $id == agy-multi-account || $id == tui-model-picker || $chat == true ) && $equivalent =~ ^[0-9a-f]{40}$ ]] || exit 1
   fi
   [[ -z $extra ]] || exit 1
   [[ $seen != *" $id "* ]] || { echo "::error::Repeated patch $id"; exit 1; }
@@ -45,11 +50,13 @@ while read -r id pin equivalent extra; do
   test -s "$patch"
   case "$mode:$id" in
     :*|--agy-only:agy-multi-account|--agy-only:usage-labels|--terminal-only:tui-model-picker|--terminal-only:send-block-diagnostics) ;;
+    --chat-only:*) [[ $chat == true ]] || continue ;;
     *) continue ;;
   esac
   if [[ -n $equivalent ]]; then
     included=$(gh api "repos/$upstream/compare/$equivalent...$base" --jq .status)
     if [[ $included == ahead || $included == identical ]]; then
+      if [[ $chat == true ]]; then echo "${id//-/_}=equivalent" >> "$GITHUB_OUTPUT"; fi
       echo "- $id covered by upstream $equivalent" | tee -a "$GITHUB_STEP_SUMMARY"
       continue
     fi
@@ -72,11 +79,24 @@ while read -r id pin equivalent extra; do
   reverse_args=(--cached --reverse --check)
   case $id in
     agy-multi-account|tui-model-picker|send-block-diagnostics) reverse_args+=(--exclude='*.test.ts' --exclude='*.test.tsx') ;;
+    agy-paged|host-discovery-limit|claude-process-reuse)
+      # Match implementation hunks even if surrounding lines or test fixtures moved.
+      reverse_args+=(-C1 --ignore-space-change --exclude='*.test.ts' --exclude='*/test-reader.py') ;;
   esac
   if git apply "${reverse_args[@]}" "$patch" 2>/dev/null; then
+    if [[ $chat == true ]]; then echo "${id//-/_}=present" >> "$GITHUB_OUTPUT"; fi
     echo "- $id already present" | tee -a "$GITHUB_STEP_SUMMARY"
   else
     git apply --cached --whitespace=error "$patch" || { echo "::error::Cannot apply $id"; exit 1; }
+    if [[ $chat == true ]]; then
+      git apply "${reverse_args[@]}" "$patch" 2>/dev/null || { echo "::error::Replay check failed for $id"; exit 1; }
+      # Replaying an inserted block must not succeed a second time.
+      if git apply --cached --check --exclude='*.test.ts' --exclude='*/test-reader.py' "$patch" 2>/dev/null; then
+        echo "::error::Duplicate runtime changes possible for $id"
+        exit 1
+      fi
+    fi
+    if [[ $chat == true ]]; then echo "${id//-/_}=applied" >> "$GITHUB_OUTPUT"; fi
     echo "- $id applied ($pin)" | tee -a "$GITHUB_STEP_SUMMARY"
   fi
 done < "$stack/series"

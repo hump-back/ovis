@@ -64,3 +64,15 @@ The separate `send-block-diagnostics` patch stays in the stack and must carry th
 host code moves. It adds code-owned `check` values to `submit.refused` for regular and Send now refusals. It does
 not write message text, drafts, pane IDs, or session data to the log. It does not change any refusal conditions.
 The terminal verification job checks both patches even when an unrelated patch blocks the full series.
+
+### Large AGY histories and pane switching
+
+Keep the following changes independent so that upstream can absorb each one separately.
+
+- `agy-paged` reads recent history through a read-only SQLite companion on native Linux x64 builds. Keep `bin/ovis-agy-reader` with the source-built server. The build needs a C compiler, sqlite3.h and libsqlite3.so.0. Cross builds and standalone releases retain the snapshot fallback.
+- `host-discovery-limit` bounds background TUI discovery to six concurrent probes and a shared ten-second budget. A server switch cancels queued probes.
+- `claude-process-reuse` shares process information within one pane check. The checks before and after reading remain separate. Missing evidence requires a fresh lookup.
+
+The `verify-chat` job checks these patches against upstream on their own. The combined job repeats the checks with all fork changes. Both verify the Linux server and its reader while the local reader implementation is in use.
+
+The stack tests for all runtime hunks before applying a patch, independently of upstream test filenames. A partially applied patch that conflicts stops publication. For a different implementation, verify equivalent behavior and record its full upstream commit SHA as the third field of that patch's `local` line. The next run checks ancestry before skipping it. When replacing the reader, update the native checks for the new implementation as well. A verified branch update does not deploy a server.

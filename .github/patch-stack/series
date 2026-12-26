@@ -16,3 +16,6 @@ hermes-redraw local
 dsh-summary local
 tui-model-picker local
 send-block-diagnostics local
+agy-paged local
+host-discovery-limit local
+claude-process-reuse local

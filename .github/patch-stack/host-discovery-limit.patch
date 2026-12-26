@@ -1,0 +1,199 @@
+diff --git a/apps/host/agents/omo/omo.ts b/apps/host/agents/omo/omo.ts
+index 9b470b2..ca4322d 100644
+--- a/apps/host/agents/omo/omo.ts
++++ b/apps/host/agents/omo/omo.ts
+@@ -5,7 +5,8 @@ import { uptime } from "node:os";
+ import { isAbsolute, join, relative, resolve, sep } from "node:path";
+ import type { HerdrPane } from "../../../../packages/protocol/protocol.ts";
+ import type { PaneProcessInfo } from "../../../../packages/protocol/runtime-api.ts";
+-import { paneProcessInfo, snapshotProcessInfo } from "../../herdr/client.ts";
++import { HerdrError, herdrSocketPath, paneProcessInfo, snapshotProcessInfo } from "../../herdr/client.ts";
++import { capabilities } from "../../runtime/capabilities.ts";
+ import { recentProcessTable } from "../common/agent-processes.ts";
+ import { processAlive, processStartedAt, processStartedAtAsync } from "../../platform/process-start.ts";
+ import { descendantProcesses, freshWindowsProcessTableEntry, tryWindowsProcessTable, windowsTableWatermark, type ProcessRow } from "../../platform/windows-processes.ts";
+@@ -710,9 +711,57 @@ export async function omoTranscriptForPane(paneId: string, cwd: string, panes: H
+   return (await omoSessionForPane(paneId, cwd, panes, home)).path;
+ }
+ 
+-export async function omoPanes(panes: HerdrPane[], home = userHome()): Promise<Map<string, { path: string | null; startedAt: number | null }>> {
++// Only passive discovery on classic herdr competes for these slots. Concurrent scans
++// share the limit, and a completed RPC hands its slot directly to the oldest waiter.
++const DISCOVERY_LIMIT = 6;
++let discovering = 0;
++const discoveryWaiters: (() => void)[] = [];
++
++async function discoveryInfo(pane: HerdrPane, socket: string | null, active: () => boolean): Promise<ProcessInfo> {
++  const known = snapshotProcessInfo(pane);
++  if (socket === null || known !== undefined) return processInfo(pane.pane_id, known);
++  if (discovering < DISCOVERY_LIMIT) discovering++;
++  else await new Promise<void>(resolve => discoveryWaiters.push(resolve));
++  try {
++    // An old scan may have waited across a runtime switch. Never ask the new server about it.
++    if (!active() || capabilities().runtime !== "herdr" || herdrSocketPath() !== socket) return null;
++    return await processInfo(pane.pane_id);
++  } finally {
++    const next = discoveryWaiters.shift();
++    if (next) next();
++    else discovering--;
++  }
++}
++
++// A 10s outage must not cost another full RPC timeout per group of six.
++// Reject an incomplete scan so OmoStatus keeps old evidence until its next complete read.
++async function discoveryInfos(panes: HerdrPane[], current: () => boolean, timeoutMs: number) {
++  const socket = capabilities().runtime === "herdr" ? herdrSocketPath() : null;
++  let closed = false;
++  const expires = performance.now() + timeoutMs;
++  const active = () => !closed && performance.now() < expires && current();
++  const reads = Promise.all(panes.map(async pane => [pane.pane_id, await discoveryInfo(pane, socket, active)] as const));
++  if (socket === null) return new Map(await reads);
++  let timer: ReturnType<typeof setTimeout> | undefined;
++  try {
++    const deadline = new Promise<never>((_, reject) => {
++      timer = setTimeout(() => reject(new HerdrError("timeout", "OmO discovery timed out")), timeoutMs);
++    });
++    const entries = await Promise.race([reads, deadline]);
++    if (performance.now() >= expires) throw new HerdrError("timeout", "OmO discovery timed out");
++    if (!active() || capabilities().runtime !== "herdr" || herdrSocketPath() !== socket) {
++      throw new HerdrError("cancelled", "OmO discovery no longer belongs to this runtime");
++    }
++    return new Map(entries);
++  } finally {
++    closed = true;
++    clearTimeout(timer);
++  }
++}
++
++export async function omoPanes(panes: HerdrPane[], home = userHome(), current: () => boolean = () => true, timeoutMs = 10_000): Promise<Map<string, { path: string | null; startedAt: number | null }>> {
+   const candidates = panes;
+-  const infos = new Map(await Promise.all(candidates.map(async (pane) => [pane.pane_id, await processInfo(pane.pane_id, snapshotProcessInfo(pane))] as const)));
++  const infos = await discoveryInfos(candidates, current, timeoutMs);
+   const startOf = await processStarts(infos.values());
+   const resolved = candidates.map((pane) => resolvePaneRuntime(pane, infos.get(pane.pane_id) ?? null, home, processEnviron, startOf));
+   const found = new Map<string, { path: string | null; startedAt: number | null }>();
+diff --git a/apps/host/agents/omo/omo-discovery.test.ts b/apps/host/agents/omo/omo-discovery.test.ts
+new file mode 100644
+index 0000000..0815960
+--- /dev/null
++++ b/apps/host/agents/omo/omo-discovery.test.ts
+@@ -0,0 +1,106 @@
++import { expect, it, spyOn } from "bun:test";
++import { withTempDir } from "../../../../packages/protocol/fs-test-helpers.ts";
++import type { HerdrPane } from "../../../../packages/protocol/protocol.ts";
++import * as client from "../../herdr/client.ts";
++import * as processEnv from "../../platform/process-env.ts";
++import * as processStart from "../../platform/process-start.ts";
++import * as runtime from "../../runtime/capabilities.ts";
++import * as processes from "../common/agent-processes.ts";
++import { omoPanes, processInfo } from "./omo.ts";
++
++function panes(prefix: string, count: number, cwd: string): HerdrPane[] {
++  return Array.from({ length: count }, (_, i) => ({ pane_id: prefix + i, cwd } as HerdrPane));
++}
++
++it("shares six classic discovery slots across scans, releasing failures and keeping pane order", () =>
++  withTempDir("omo-discovery-", async home => {
++    using _runtime = spyOn(runtime, "capabilities").mockReturnValue(runtime.HERDR);
++    using _table = spyOn(processes, "recentProcessTable").mockResolvedValue([]);
++    using _env = spyOn(processEnv, "processEnviron").mockReturnValue(null);
++    using _starts = spyOn(processStart, "processStartedAtAsync").mockResolvedValue(null);
++    const slow = Promise.withResolvers<void>();
++    const calls: string[] = [];
++    let active = 0, peak = 0;
++    using _info = spyOn(client, "paneProcessInfo").mockImplementation(async pane_id => {
++      calls.push(pane_id);
++      peak = Math.max(peak, ++active);
++      try {
++        if (pane_id === "a0") await slow.promise;
++        else await Promise.resolve();
++        if (pane_id === "a1") throw new Error("pane gone");
++        // Use synthetic PIDs above the kernel's pid_max.
++        const pid = 2 ** 22 + calls.indexOf(pane_id);
++        return { pane_id, foreground_processes: [{ pid, name: "omo", argv: ["omo"], cwd: home }] };
++      } finally { active--; }
++    });
++    const a = panes("a", 13, home), b = panes("b", 7, home);
++    const first = omoPanes(a, home);
++    const second = omoPanes(b, home);
++    try {
++      // The slowest request of the first scan must not hold up another scan.
++      expect([...(await second).keys()]).toEqual(b.map(pane => pane.pane_id));
++      expect(peak).toBe(6);
++      expect(calls).toEqual([...a, ...b].map(pane => pane.pane_id));
++    } finally {
++      slow.resolve();
++      await first;
++    }
++    expect([...(await first).keys()]).toEqual(a.filter(pane => pane.pane_id !== "a1").map(pane => pane.pane_id));
++  }));
++
++it("keeps direct lookups, snapshot evidence and core discovery outside the classic queue", () =>
++  withTempDir("omo-direct-", async home => {
++    using current = spyOn(runtime, "capabilities").mockReturnValue(runtime.HERDR);
++    using _table = spyOn(processes, "recentProcessTable").mockResolvedValue([]);
++    using _known = spyOn(client, "snapshotProcessInfo").mockImplementation(pane =>
++      pane.pane_id === "known0" ? { pane_id: pane.pane_id, foreground_processes: [] } : undefined);
++    const release = Promise.withResolvers<void>();
++    const calls: string[] = [];
++    using _info = spyOn(client, "paneProcessInfo").mockImplementation(async pane_id => {
++      calls.push(pane_id);
++      await release.promise;
++      return { pane_id, foreground_processes: [] };
++    });
++    const classic = panes("classic", 8, home), core = panes("core", 9, home);
++    const scan = omoPanes(classic, home);
++    const direct = processInfo("direct");
++    expect((await omoPanes(panes("known", 1, home), home)).size).toBe(0);
++    current.mockReturnValue(runtime.HERDR_CORE);
++    const coreScan = omoPanes(core, home);
++    const expected = [...classic.slice(0, 6).map(p => p.pane_id), "direct", ...core.map(p => p.pane_id)];
++    const before = calls.slice();
++    release.resolve();
++    await expect(scan).rejects.toMatchObject({ code: "cancelled" });
++    await Promise.all([direct, coreScan]);
++    expect(before).toEqual(expected);
++    // Waiting requests from the old classic snapshot never reach the new runtime.
++    expect(calls).toEqual(expected);
++  }));
++
++it("abandons queued work on timeout or a new herdr at the same path, and recovers all slots", () =>
++  withTempDir("omo-retire-", async home => {
++    using _runtime = spyOn(runtime, "capabilities").mockReturnValue(runtime.HERDR);
++    const calls: string[] = [];
++    let release = Promise.withResolvers<void>();
++    using _info = spyOn(client, "paneProcessInfo").mockImplementation(async pane_id => {
++      calls.push(pane_id);
++      await release.promise;
++      return { pane_id, foreground_processes: [] };
++    });
++    const group = panes("old", 24, home);
++    const overdue = omoPanes(group, home, () => true, 15);
++    try {
++      await expect(overdue).rejects.toMatchObject({ code: "timeout" });
++    } finally { release.resolve(); }
++    await Bun.sleep(0);
++    expect(calls).toHaveLength(6);
++    release = Promise.withResolvers<void>();
++    let current = true;
++    const replaced = omoPanes(group, home, () => current);
++    current = false;
++    release.resolve();
++    await expect(replaced).rejects.toMatchObject({ code: "cancelled" });
++    expect(calls).toHaveLength(12);
++    await omoPanes(panes("fresh", 8, home), home);
++    expect(calls.slice(12)).toEqual(panes("fresh", 8, home).map(p => p.pane_id));
++  }));
+diff --git a/apps/host/core/status.ts b/apps/host/core/status.ts
+index c044937..af0d659 100644
+--- a/apps/host/core/status.ts
++++ b/apps/host/core/status.ts
+@@ -193,7 +193,7 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
+   lifetime.register(usageLogin, login => login.forgetPanes());
+   const remoteHc = hcMachine() !== null;
+   let omo: OmoStatus = lifetime.store(current => createOmoStatus({
+-    discover: (panes) => remoteHc ? Promise.resolve(new Map()) : omoPanes(panes),
++    discover: (panes) => remoteHc ? Promise.resolve(new Map()) : omoPanes(panes, undefined, () => !stopped && current()),
+     snapshot: sessionSnapshot,
+     onChange: (paneId, derived, background, turn, rest) => { if (current()) trackedChanged("omo", paneId, derived, turn, rest, background); },
+     onFound: (paneId, again) => { if (!current()) return; completions.adopt(paneId, "omo", OMO_ALIASES); if (!again) waits.forget(paneId); },

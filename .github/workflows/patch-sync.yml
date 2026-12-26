@@ -36,6 +36,13 @@ jobs:
           git show HEAD:.github/patch-stack/check.sh > "$RUNNER_TEMP/check.sh"
           bun install --frozen-lockfile
           bash "$RUNNER_TEMP/check.sh"
+      - name: Verify chat in the combined stack
+        env:
+          AGY_PAGING_PATCH: ${{ steps.prepare.outputs.agy_paged }}
+          DISCOVERY_PATCH: ${{ steps.prepare.outputs.host_discovery_limit }}
+        run: |
+          git show HEAD:.github/patch-stack/check-chat.sh > "$RUNNER_TEMP/check-chat.sh"
+          bash "$RUNNER_TEMP/check-chat.sh"
   verify-local:
     name: verify-${{ matrix.family }}
     if: github.repository == 'hump-back/ovis' && github.ref == 'refs/heads/main'
@@ -44,7 +51,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        family: [agy, terminal]
+        family: [agy, terminal, chat]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -72,6 +79,14 @@ jobs:
         run: |
           bun test apps/web/src/components/ComposerModel.test.tsx apps/web/src/components/ComposerModelPill.test.tsx
           bun test apps/host/platform/connection-diagnostics.test.ts apps/host/core/claude-dialog-send.test.ts apps/host/core/pending-dispatch-seam.test.ts apps/host/core/pending-birth-guard.test.ts
+      - name: Verify AGY paging, discovery limits and Claude process reuse
+        if: matrix.family == 'chat'
+        env:
+          AGY_PAGING_PATCH: ${{ steps.prepare.outputs.agy_paged }}
+          DISCOVERY_PATCH: ${{ steps.prepare.outputs.host_discovery_limit }}
+        run: |
+          git show HEAD:.github/patch-stack/check-chat.sh > "$RUNNER_TEMP/check-chat.sh"
+          bash "$RUNNER_TEMP/check-chat.sh"
   publish:
     needs: [verify, verify-local]
     runs-on: ubuntu-24.04

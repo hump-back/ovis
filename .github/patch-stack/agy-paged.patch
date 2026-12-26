@@ -1,0 +1,970 @@
+diff --git a/apps/host/agents/agy/agy.ts b/apps/host/agents/agy/agy.ts
+index 6e71760..04b1ba9 100644
+--- a/apps/host/agents/agy/agy.ts
++++ b/apps/host/agents/agy/agy.ts
+@@ -11,6 +11,7 @@ import { readAgyTask, type AgyTaskState } from "./agy-task-ledger.ts";
+ import { imageType, MAX_IMAGE_BYTES } from "../common/codex-images.ts";
+ import { ConversationReadPending } from "../common/conversation-shared.ts";
+ import { HISTORY_IDS_KEPT, LEDGER_BASE, LEDGERS_KEPT } from "../common/history-kept.ts";
++import { AGY_READER, readAgyPages } from "./agy-page-reader.ts";
+ import { readSqliteSnapshot, type SnapshotCache } from "../../platform/sqlite-snapshot.ts";
+ import type { AgyPendingStep } from "../../dialogs/agy-record.ts";
+ import { FileBusyError, fileTask, type FileOperation } from "../../platform/file-pool.ts";
+@@ -34,7 +35,7 @@ const record = (value: unknown): Record<string, unknown> => value !== null && ty
+ export class AgyUnavailable extends Error { constructor() { super("Agy history is unavailable"); } }
+ interface StepModel { model: string; reasoning_effort: string | null; source: "settings" | "planner" }
+ interface Step { index: number; start: number; end: number; type: string; status: string; digest: string; activity?: "working" | "idle" | undefined; model?: StepModel | undefined; compact?: true | undefined }
+-interface Index { identity: string; size: number; changed: string; scanned: number; prefix: Hash; revision: string; steps: Step[]; visible: Step[]; retired: Set<number>; resume?: LeftIndex | undefined }
++interface Index { physical: Step[]; ambiguous: boolean; origin: number; base: number; identity: string; size: number; changed: string; scanned: number; prefix: Hash; revision: string; steps: Step[]; visible: Step[]; retired: Set<number>; resume?: LeftIndex | undefined }
+ const indexes = new Map<string, Index>();
+ /**
+  * What an index let go from memory leaves behind: the state no file holds (the revision, which steps were shown, which
+@@ -42,12 +43,12 @@ const indexes = new Map<string, Index>();
+  * of the bytes it stands for. The next index of that file takes it up once it has read the same bytes (resumeIndex),
+  * and goes on as if it had never been let go.
+  */
+-interface LeftIndex { identity: string; scanned: number; digest: string; steps: Float64Array; visible: Float64Array; retired: number[]; revision: string }
++interface LeftIndex { origin: number; base: number; identity: string; scanned: number; digest: string; steps: Float64Array; visible: Float64Array; retired: number[]; revision: string }
+ const leftIndexes = new Map<string, LeftIndex>();
+ 
+ // an index let go before it has read as far as the one it takes over from still stands for that one
+ const leaveIndex = (index: Index): LeftIndex => index.resume ?? {
+-  identity: index.identity, scanned: index.scanned, digest: index.prefix.copy().digest("hex"),
++  origin: index.origin, base: index.base, identity: index.identity, scanned: index.scanned, digest: index.prefix.copy().digest("hex"),
+   steps: Float64Array.from(index.steps, (step) => step.start), visible: Float64Array.from(index.visible, (step) => step.start), retired: [...index.retired], revision: index.revision,
+ };
+ 
+@@ -106,7 +107,10 @@ function readAgyDatabase<T>(dbPath: string, read: (db: Database) => T, cache: Sn
+   for (let tries = 1; ; tries++) {
+     let before: { files: string; content: string };
+     try { before = stamp(); } catch { throw new AgyUnavailable(); }
+-    try { return readSqliteSnapshot(dbPath, read, cache, CATALOG_BYTES, beforeOpen, copy); }
++    try {
++      if (AGY_READER) return readAgyPages(AGY_READER, dbPath, cache, beforeOpen, copy === "always" ? "pending" : "catalog");
++      return readSqliteSnapshot(dbPath, read, cache, CATALOG_BYTES, beforeOpen, copy);
++    }
+     catch {
+       let rewritten = false;
+       try { const after = stamp(); rewritten = after.files === before.files && after.content !== before.content; } catch {}
+@@ -203,7 +207,7 @@ export async function agyCatalogOffThread(path: string): Promise<{ indices: Set<
+   return { indices: new Set(rows.indices), stopped: rows.stopped };
+ }
+ 
+-export interface AgyProjection { segments: { start: number; end: number }[]; promptStarts: number[]; revision: string; indices: number[]; activity: "working" | "idle"; model: string | null; reasoning_effort: string | null }
++export interface AgyProjection { base: number; segments: { start: number; end: number }[]; promptStarts: number[]; revision: string; indices: number[]; activity: "working" | "idle"; model: string | null; reasoning_effort: string | null }
+ const SETTINGS_OPEN = "<USER_SETTINGS_CHANGE>";
+ const SETTINGS_CLOSE = "</USER_SETTINGS_CHANGE>";
+ // display names hold dots (`Gemini 3.8 Flash (High)`): the value ends at the sentence's period
+@@ -245,6 +249,27 @@ function stepModel(value: Record<string, unknown>): StepModel | undefined {
+ 
+ const readLedger = promisify(readFd);
+ 
++// AGY pages are indexed from the newest complete lines. Leave a line of overlap at a block
++// boundary, including when one tool result is itself larger than the requested window.
++const INITIAL_BYTES = 512 * 1024;
++function lineBoundary(fd: number, end: number, bytes: number): number {
++  const start = end - bytes;
++  if (start <= 0) return 0;
++  const buf = Buffer.alloc(64 * 1024);
++  for (let at = start; at > 0;) {
++    const n = Math.min(buf.length, at);
++    at -= n;
++    if (readSync(fd, buf, 0, n, at) !== n) throw new ConversationReadPending();
++    const newline = buf.subarray(0, n).lastIndexOf(10);
++    if (newline >= 0) return at + newline + 1;
++    if (start - at > MAX_LINE) throw new AgyUnavailable();
++  }
++  return 0;
++}
++
++export interface AgyPageRequest { prompts: number; before?: string | undefined }
++
++
+ /** A ledger that is not the one agyScanOnce went by (it changed during the prefix's check, or since the index let go before): it is read again. */
+ class LedgerMoved extends Error {}
+ const AGY_SCAN_TRIES = 4;
+@@ -287,7 +312,7 @@ async function agyScanOnce(path: string, fd: number): Promise<Index> {
+     // through the held descriptor, in chunks off the server thread's synchronous I/O path.
+     const prefix = createHash("sha256");
+     const bytes = Buffer.alloc(256 * 1024);
+-    for (let at = 0; at < index.scanned;) {
++    for (let at = index.origin; at < index.scanned;) {
+       const length = Math.min(bytes.length, index.scanned - at);
+       const { bytesRead } = await readLedger(fd, bytes, 0, length, at);
+       if (bytesRead === 0) throw new ConversationReadPending();
+@@ -301,16 +326,41 @@ async function agyScanOnce(path: string, fd: number): Promise<Index> {
+   }
+   if (!index || rewritten || index.identity !== identity || stat.size < index.size || (stat.size === index.size && changed !== index.changed)) {
+     const left = rewritten ? undefined : index === undefined ? leftIndexes.get(path) : leaveIndex(index);
+-    index = { identity, size: stat.size, changed, scanned: 0, prefix: createHash("sha256"), revision: randomUUID(), steps: [], visible: [], retired: new Set() };
+-    if (left?.identity === identity && left.scanned <= stat.size) index.resume = left;
++    const resume = left?.identity === identity && left.scanned <= stat.size ? left : undefined;
++    const origin = resume?.origin ?? lineBoundary(fd, stat.size, INITIAL_BYTES);
++    index = { physical: [], ambiguous: false, origin, base: resume?.base ?? origin, identity, size: stat.size, changed, scanned: origin, prefix: createHash("sha256"), revision: randomUUID(), steps: [], visible: [], retired: new Set() };
++    index.resume = resume;
+     resumeIndex(path, index);
+   }
+   index.size = stat.size; index.changed = changed;
+   keepIndex(path, index);
++  scanLines(path, fd, index, stat.size);
++  return index;
++}
++
++// Retain compact rows in file order, not their contents. An old timer can repeat a step
++// before the current window. Never mistake that for a rewind and discard the intervening turns.
++function foldStep(index: Index, step: Step): void {
++  if (index.physical.length >= MAX_ENTRIES) throw new AgyUnavailable();
++  index.physical.push(step);
++  if (step.index <= (index.steps.at(-1)?.index ?? -1)) {
++    const held = findStep(index.steps, step.index);
++    if (held && held.digest === step.digest && !index.retired.has(held.start)
++      && index.resume?.steps.includes(step.start) !== true) return;
++    if (index.origin > 0 && step.index < index.steps[0]!.index) {
++      index.ambiguous = true;
++      return;
++    }
++    while (index.steps.length && index.steps.at(-1)!.index >= step.index) index.steps.pop();
++  }
++  index.steps.push(step);
++}
++
++function scanLines(path: string, fd: number, index: Index, size: number): void {
+   let position = index.scanned;
+   let carry: Buffer[] = [];
+   let carried = 0;
+-  const end = Math.min(stat.size, position + SCAN_BYTES);
++  const end = Math.min(size, position + SCAN_BYTES);
+   while (position < end) {
+     const chunk = Buffer.alloc(Math.min(64 * 1024, end - position));
+     const read = readSync(fd, chunk, 0, chunk.length, position);
+@@ -328,35 +378,20 @@ async function agyScanOnce(path: string, fd: number): Promise<Index> {
+       const value = entry(line);
+       const number = value.step_index as number;
+       const digest = hash(line);
+-      const backwards = index.steps.length > 0 && number <= index.steps.at(-1)!.index;
+-      // When a scheduled task fires, Agy writes that task's original record again, byte for byte, before the
+-      // steps it wakes. A line that repeats a step the ledger still holds changes nothing and replaces nothing.
+-      // One that differs, or whose first line a rewind retired, replays the suffix as any backward index does.
+-      const held = backwards ? findStep(index.steps, number) : undefined;
+-      // What a rewind had retired is not known yet while an index let go is read again: a line it had as a step of its
+-      // own replaced the earlier one.
+-      const repeated = held !== undefined && held.digest === digest && !index.retired.has(held.start)
+-        && index.resume?.steps.includes(lineStart) !== true;
+-      if (!repeated) {
+-        if (backwards) {
+-          while (index.steps.length && index.steps.at(-1)!.index >= number) index.steps.pop();
+-        }
+-        // DONE completes an exported step, not the turn. In the native 1.3.3 trace,
+-        // a planner response with tools continues work; its tool-free answer ends it.
+-        // Reasoning is exported after the planner finishes, so it cannot prove Thinking.
+-        // A tool the person denied fails its step with Agy's own words, and Agy 1.5.19 ends the turn there.
+-        // A bare `/compact` is answered by its checkpoint alone; with a message, Agy carries on after it.
+-        const compact = value.type === "USER_INPUT" && typeof value.content === "string" && agyEnvelope(value.content)?.request.trim() === "/compact" ? true : undefined;
+-        const activity = value.status === "ERROR" ? (typeof value.error === "string" && value.error.includes(": user denied permission ") ? "idle" : undefined)
+-          : value.status !== "DONE" ? undefined
+-          : value.type === "CHECKPOINT" ? (index.steps.at(-1)?.compact ? "idle" : undefined)
+-          : value.type === "USER_INPUT" ? "working"
+-          : value.type === "PLANNER_RESPONSE"
+-            ? (Array.isArray(value.tool_calls) && value.tool_calls.length > 0) || typeof value.content !== "string" || !value.content.trim() ? "working" : "idle"
+-            : undefined;
+-        index.steps.push({ index: number, start: lineStart, end: lineEnd, type: value.type as string, status: String(value.status ?? ""), digest, activity, model: stepModel(value), compact });
+-        if (index.steps.length > MAX_ENTRIES) throw new AgyUnavailable();
+-      }
++      // DONE completes an exported step, not the turn. In the native 1.3.3 trace,
++      // a planner response with tools continues work; its tool-free answer ends it.
++      // Reasoning is exported after the planner finishes, so it cannot prove Thinking.
++      // A tool the person denied fails its step with Agy's own words, and Agy 1.5.19 ends the turn there.
++      // A bare `/compact` is answered by its checkpoint alone; with a message, Agy carries on after it.
++      const compact = value.type === "USER_INPUT" && typeof value.content === "string" && agyEnvelope(value.content)?.request.trim() === "/compact" ? true : undefined;
++      const activity = value.status === "ERROR" ? (typeof value.error === "string" && value.error.includes(": user denied permission ") ? "idle" : undefined)
++        : value.status !== "DONE" ? undefined
++        : value.type === "CHECKPOINT" ? (index.steps.at(-1)?.compact ? "idle" : undefined)
++        : value.type === "USER_INPUT" ? "working"
++        : value.type === "PLANNER_RESPONSE"
++          ? (Array.isArray(value.tool_calls) && value.tool_calls.length > 0) || typeof value.content !== "string" || !value.content.trim() ? "working" : "idle"
++          : undefined;
++      foldStep(index, { index: number, start: lineStart, end: lineEnd, type: value.type as string, status: String(value.status ?? ""), digest, activity, model: stepModel(value), compact });
+       index.prefix.update(rawLine);
+       index.scanned = lineEnd;
+       resumeIndex(path, index);
+@@ -366,14 +401,13 @@ async function agyScanOnce(path: string, fd: number): Promise<Index> {
+     if (carried > MAX_LINE) throw new AgyUnavailable();
+     position += read;
+   }
+-  if (position < stat.size) throw new AgyUnavailable();
++  if (position < size) throw new AgyUnavailable();
+   // read to its end without coming to where the index let go had ended: not that ledger any more
+   if (index.resume !== undefined) dropResumed(path);
+-  return index;
+ }
+ 
+ /** The scanned steps the catalog keeps, read after the scan as Agy writes the ledger first. */
+-function agyReduce(index: Index, { indices: catalog, stopped }: { indices: Set<number>; stopped: number | null }): AgyProjection {
++function agyReduce(index: Index, { indices: catalog, stopped }: { indices: Set<number>; stopped: number | null }, olderThan?: number): AgyProjection {
+   // Native idle rewind updates the DB before any replacement ledger lines arrive.
+   // DB-only steps are normal; equality or a strict prefix would reject healthy logs.
+   const physicalStarts = new Set(index.steps.map((step) => step.start));
+@@ -381,7 +415,20 @@ function agyReduce(index: Index, { indices: catalog, stopped }: { indices: Set<n
+   for (const step of index.visible) if (!catalog.has(step.index) && physicalStarts.has(step.start)) index.retired.add(step.start);
+   const retained = index.steps.filter((step) => catalog.has(step.index) && !index.retired.has(step.start));
+   const visible = retained.at(-1)?.status !== "DONE" ? retained.slice(0, -1) : retained;
+-  if (index.visible.some((step, at) => visible[at]?.start !== step.start || visible[at]?.end !== step.end)) index.revision = randomUUID();
++  // Leave every published cursor at the same logical offset when inserting an older block.
++  let added = 0;
++  if (olderThan !== undefined) {
++    for (const step of visible) {
++      if (step.start >= olderThan) break;
++      index.base -= step.end - step.start;
++      added++;
++    }
++  }
++  if (index.base < 0 || index.visible.some((step, at) => visible[at + added]?.start !== step.start
++    || visible[at + added]?.end !== step.end || visible[at + added]?.digest !== step.digest)) {
++    index.revision = randomUUID();
++    index.base = index.origin;
++  }
+   index.visible = visible;
+   const segments: AgyProjection["segments"] = [];
+   const promptStarts: number[] = [], indices: number[] = [];
+@@ -418,7 +465,46 @@ function agyReduce(index: Index, { indices: catalog, stopped }: { indices: Set<n
+   // the database's last step is a stopped reply, never exported: its turn is over. A cancelled background command has
+   // the same status but a ledger line (`RUNNING`), and Agy carries on past it. A line a rewind dropped is no such line.
+   if (stopped !== null && !retained.some((step) => step.index === stopped)) activity = "idle";
+-  return { segments, promptStarts, revision: index.revision, indices, activity, model, reasoning_effort };
++  return { base: index.base, segments, promptStarts, revision: index.revision, indices, activity, model, reasoning_effort };
++}
++
++// A cursor is local to a revision. Do not allow an invalid request to force an unbounded scan.
++function needsOlder(projection: AgyProjection, request: AgyPageRequest): boolean {
++  let end = Infinity;
++  if (request.before !== undefined) {
++    const split = request.before.lastIndexOf(":");
++    if (split <= 0 || !request.before.slice(0, split).includes("-agy-" + projection.revision)) return false;
++    end = Number(request.before.slice(split + 1)) - projection.base;
++    if (!Number.isSafeInteger(end) || end < 0) return false;
++  }
++  return projection.promptStarts.filter(start => start < end).length <= request.prompts;
++}
++
++async function extendHistory(path: string, fd: number, index: Index, budget: number, catalog: Awaited<ReturnType<typeof agyCatalogOffThread>>) {
++  const origin = lineBoundary(fd, index.origin, Math.min(8 * 1024 * 1024, Math.max(INITIAL_BYTES, index.size - index.origin)));
++  if (index.origin - origin > budget) throw new AgyUnavailable();
++  const expanded: Index = { ...index, origin, physical: [], ambiguous: false, steps: [], retired: new Set(index.retired),
++    scanned: origin, prefix: createHash("sha256") };
++  // Read the earlier lines, then fold the existing suffix in physical order. This is important
++  // for timer repeats and rewinds whose original step is in the block we just uncovered.
++  scanLines(path, fd, expanded, index.origin);
++  const buf = Buffer.alloc(256 * 1024);
++  const check = createHash("sha256");
++  for (let at = index.origin; at < index.scanned;) {
++    const n = Math.min(buf.length, index.scanned - at);
++    const got = await readLedger(fd, buf, 0, n, at);
++    if (got.bytesRead !== n) throw new ConversationReadPending();
++    check.update(buf.subarray(0, n));
++    expanded.prefix.update(buf.subarray(0, n));
++    at += n;
++  }
++  const pinned = fstatSync(fd);
++  if (pinned.size !== index.size || pinned.mtimeMs + ":" + pinned.ctimeMs !== index.changed
++    || check.digest("hex") !== index.prefix.copy().digest("hex")) throw new ConversationReadPending();
++  for (const step of index.physical) foldStep(expanded, step);
++  expanded.scanned = index.scanned;
++  const projection = agyReduce(expanded, catalog, index.origin);
++  return { index: expanded, projection };
+ }
+ 
+ const historyReads = new Map<string, Promise<unknown>>();
+@@ -427,25 +513,35 @@ const historyReads = new Map<string, Promise<unknown>>();
+  * With `authorized`, only that file at its originally canonical path is read. A replacement
+  * file or a link is pending, for the next read to authorize afresh.
+  */
+-export function withAgyHistory<T>(path: string, read: (projection: AgyProjection, fd: number) => T, authorized?: { dev: number; ino: number }): Promise<T> {
+-  const run = (historyReads.get(path) ?? Promise.resolve()).then(() => agyHistoryRead(path, read, authorized), () => agyHistoryRead(path, read, authorized));
++export function withAgyHistory<T>(path: string, read: (projection: AgyProjection, fd: number) => T, authorized?: { dev: number; ino: number }, request?: AgyPageRequest): Promise<T> {
++  const run = (historyReads.get(path) ?? Promise.resolve()).then(() => agyHistoryRead(path, read, authorized, request), () => agyHistoryRead(path, read, authorized, request));
+   const settled = run.then(() => {}, () => {});
+   historyReads.set(path, settled);
+   void settled.then(() => { if (historyReads.get(path) === settled) historyReads.delete(path); });
+   return run;
+ }
+ 
+-async function agyHistoryRead<T>(path: string, read: (projection: AgyProjection, fd: number) => T, authorized?: { dev: number; ino: number }): Promise<T> {
++async function agyHistoryRead<T>(path: string, read: (projection: AgyProjection, fd: number) => T, authorized?: { dev: number; ino: number }, request?: AgyPageRequest): Promise<T> {
+   const fd = openSync(path, "r");
+   try {
+     const before = fstatSync(fd);
+     if (authorized !== undefined && (before.dev !== authorized.dev || before.ino !== authorized.ino)) throw new ConversationReadPending();
+     if (realpathSync(path) !== path) throw authorized !== undefined ? new ConversationReadPending() : new AgyUnavailable();
+-    const index = await agyScan(path, fd);
++    let index = await agyScan(path, fd);
+     const catalog = await agyCatalogOffThread(path);
+     // written again: the scan made it heavier, and another conversation's read may have let it go meanwhile
+     keepIndex(path, index);
+-    const projection = agyReduce(index, catalog);
++    let projection = agyReduce(index, catalog);
++    // Never expand a tool read or an image lookup just because it has no page size.
++    // Keep widening work per request bounded even for a session with no prompts.
++    let budget = SCAN_BYTES;
++    while (index.origin > 0 && (index.ambiguous || (request && needsOlder(projection, request)))) {
++      if (budget <= 0) throw new AgyUnavailable();
++      const previous = index.origin;
++      ({ index, projection } = await extendHistory(path, fd, index, budget, catalog));
++      budget -= previous - index.origin;
++      keepIndex(path, index);
++    }
+     const result = read(projection, fd);
+     const current = await agyCatalogOffThread(path);
+     if (realpathSync(path) !== path) throw authorized !== undefined ? new ConversationReadPending() : new AgyUnavailable();
+diff --git a/apps/host/agents/agy/agy.test.ts b/apps/host/agents/agy/agy.test.ts
+index d267987..7053326 100644
+--- a/apps/host/agents/agy/agy.test.ts
++++ b/apps/host/agents/agy/agy.test.ts
+@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameS
+ import { tmpdir } from "node:os";
+ import { dirname, join } from "node:path";
+ import { pathToFileURL } from "node:url";
++import { AGY_READER } from "./agy-page-reader.ts";
+ import { AGY_CATALOG_BYTES, AGY_MEDIA_REF, AgyUnavailable, agyCatalog, agyDatabasePath, agyImage, forgetAgyState, parseAgyTranscript, withAgyHistory } from "./agy.ts";
+ import { LEDGERS_KEPT } from "../common/history-kept.ts";
+ 
+@@ -77,7 +78,7 @@ it.each([
+   ["database", AGY_CATALOG_BYTES + 1, 0],
+   ["WAL", 8192, AGY_CATALOG_BYTES + 1],
+   ["combined", AGY_CATALOG_BYTES / 2, AGY_CATALOG_BYTES / 2 + 1],
+-] as const)("rejects an oversized %s before copying the catalog", (_name, dbBytes, walBytes) => {
++] as const)("never copies an oversized %s and reads it only with the pager", (_name, dbBytes, walBytes) => {
+   const dir = realpathSync(mkdtempSync(join(tmpdir(), "agy-catalog-limit-")));
+   try {
+     const transcript = join(dir, "brain", "session", ".system_generated", "logs", "transcript_full.jsonl");
+@@ -90,7 +91,8 @@ it.each([
+       truncateSync(`${dbPath}-wal`, walBytes);
+       using reads = spyOn(fs, "readSync");
+       using writes = spyOn(fs, "writeFileSync").mockImplementation(() => { throw new Error("unexpected snapshot write"); });
+-      expect(() => agyCatalog(transcript)).toThrow(AgyUnavailable);
++      if (AGY_READER) expect([...agyCatalog(transcript)]).toEqual([0]);
++      else expect(() => agyCatalog(transcript)).toThrow(AgyUnavailable);
+       expect(reads).toHaveBeenCalledTimes(1);
+       expect(reads.mock.calls[0]?.[1].byteLength).toBe(20);
+       expect(writes).not.toHaveBeenCalled();
+@@ -166,7 +168,8 @@ it("reads a long session's live WAL catalog past 32 MiB and copies it again only
+   expect(agyCatalog(transcript).size).toBe(34);
+   writes.mockClear();
+   expect(agyCatalog(transcript).size).toBe(34);
+-  expect(writes).toHaveBeenCalled();
++  if (AGY_READER) expect(writes).not.toHaveBeenCalled();
++  else expect(writes).toHaveBeenCalled();
+   now += 2500;
+   expect(agyCatalog(transcript).size).toBe(34);
+   now += 60_000;
+@@ -176,7 +179,8 @@ it("reads a long session's live WAL catalog past 32 MiB and copies it again only
+   await abandonedWal(dbPath, "INSERT INTO steps(idx, payload) VALUES (34, NULL);");
+   now = changed() + 100;
+   expect(agyCatalog(transcript).has(34)).toBe(true);
+-  expect(writes).toHaveBeenCalled();
++  if (AGY_READER) expect(writes).not.toHaveBeenCalled();
++  else expect(writes).toHaveBeenCalled();
+   await abandonedWal(dbPath, "INSERT INTO steps(idx, payload) VALUES (35, NULL);");
+   now = changed() + 2500;
+   expect(agyCatalog(transcript).has(35)).toBe(true);
+diff --git a/apps/host/agents/agy/agy-page-reader.ts b/apps/host/agents/agy/agy-page-reader.ts
+new file mode 100644
+index 0000000..8263bfc
+--- /dev/null
++++ b/apps/host/agents/agy/agy-page-reader.ts
+@@ -0,0 +1,66 @@
++/** Private SQLite pager. Neither SQLite nor its WAL recovery ever gets a writable agent file. */
++import { existsSync, closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, type BigIntStats } from "node:fs";
++import { dirname, join, isAbsolute } from "node:path";
++import type { SnapshotCache } from "../../platform/sqlite-snapshot.ts";
++import { SnapshotUnavailable } from "../../platform/sqlite-snapshot.ts";
++
++// Explicit opt-in for builds with the companion reader. Never search the pane's PATH.
++const bundled = join(dirname(process.execPath), "bin", "ovis-agy-reader");
++export const AGY_READER = process.platform !== "linux" ? undefined
++  : process.execPath.endsWith("/ovis-server") ? (existsSync(bundled) ? bundled : undefined)
++  : process.env.OVIS_AGY_READER;
++const stamp = (s: BigIntStats) => [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(":");
++const inspect = (p: string) => lstatSync(p, { bigint: true, throwIfNoEntry: false });
++
++export function readAgyPages<T>(exe: string, path: string, cache: SnapshotCache<T> | null,
++  beforeOpen?: () => void, op: "catalog" | "pending" = "catalog"): T {
++  if (!isAbsolute(exe) || realpathSync(path) !== path) throw new SnapshotUnavailable();
++  const pinned: { path: string; fd: number; stat: BigIntStats }[] = [];
++  const missing: string[] = [];
++  const began = Date.now();
++  const pin = (p: string, optional = false) => {
++    if (optional && !inspect(p)) { missing.push(p); return undefined; }
++    const fd = openSync(p, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
++    try {
++      const stat = fstatSync(fd, { bigint: true });
++      if (!stat.isFile()) throw new SnapshotUnavailable();
++      pinned.push({ path: p, fd, stat });
++      return fd;
++    } catch (e) { closeSync(fd); throw e; }
++  };
++  try {
++    const db = pin(path)!;
++    const header = Buffer.alloc(20);
++    const headerBytes = readSync(db, header, 0, 20, 0);
++    const wal = pin(path + "-wal", true);
++    const shm = pin(path + "-shm", true);
++    if (inspect(path + "-journal")) throw new SnapshotUnavailable();
++    missing.push(path + "-journal");
++    const useWal = wal !== undefined && (op === "pending" || (shm !== undefined && header[18] === 2 && header[19] === 2));
++    beforeOpen?.();
++    if (headerBytes !== 20) throw new SnapshotUnavailable();
++    const key = "paged:" + pinned.map(p => p.path.slice(path.length) + ":" + stamp(p.stat)).join("|");
++    const cached = cache?.get(key);
++    let value = cached;
++    if (value === undefined) {
++      const result = Bun.spawnSync([exe, op, useWal ? "wal" : "main"], {
++        stdio: useWal ? ["ignore", "pipe", "ignore", db, wal] : ["ignore", "pipe", "ignore", db],
++        env: { LC_ALL: "C" }, timeout: 8000, maxBuffer: 20 * 1024 * 1024,
++      });
++      if (result.exitCode !== 0) throw new SnapshotUnavailable();
++      value = JSON.parse(result.stdout.toString(), op === "pending"
++        ? (k: string, v: unknown) => k === "payload" && typeof v === "string" ? Buffer.from(v, "hex") : v
++        : undefined) as T;
++    }
++    // The VFS uses a private index and takes no locks on the live DB. A race invalidates even a cache hit.
++    for (const p of pinned) {
++      const current = inspect(p.path);
++      if (!current || stamp(current) !== stamp(p.stat) || stamp(fstatSync(p.fd, { bigint: true })) !== stamp(p.stat)
++        || realpathSync(p.path) !== p.path) throw new SnapshotUnavailable();
++    }
++    if (missing.some(p => inspect(p) !== undefined)) throw new SnapshotUnavailable();
++    if (cached === undefined && pinned.every(p => began - Number(p.stat.mtimeNs / 1000000n) >= 2000
++      && began - Number(p.stat.ctimeNs / 1000000n) >= 2000)) cache?.set(key, value);
++    return value;
++  } finally { for (const p of pinned) closeSync(p.fd); }
++}
+diff --git a/apps/host/agents/agy/agy-window.test.ts b/apps/host/agents/agy/agy-window.test.ts
+new file mode 100644
+index 0000000..243d8aa
+--- /dev/null
++++ b/apps/host/agents/agy/agy-window.test.ts
+@@ -0,0 +1,100 @@
++import { expect, it } from "bun:test";
++import { Database } from "bun:sqlite";
++import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
++import { dirname, join } from "node:path";
++import { withTempDir } from "../../../../packages/protocol/fs-test-helpers.ts";
++import { HistoryChanged } from "../common/conversation-shared.ts";
++import { agyTranscriptPage } from "../../panes/transcript-pages.ts";
++import { agyDatabasePath, agyToolOutput, forgetAgyState } from "./agy.ts";
++
++const count = 400;
++const next = 2 * count;
++const prompts = Array.from({ length: count }, (_, i) => `question ${i}`);
++const step = (step_index: number, type: string, content: string, extra = {}) =>
++  JSON.stringify({ step_index, type, status: "DONE", content, ...extra }) + "\n";
++type Page = Awaited<ReturnType<typeof agyTranscriptPage>>;
++const questions = (page: Page) => page.turns.flatMap(t => t.role === "user" && t.parts[0]?.kind === "text" ? [t.parts[0].text] : []);
++
++function ledger(run: (path: string, db: Database) => Promise<void>, prefix = "") {
++  return withTempDir("agy-window-", async dir => {
++    const path = join(realpathSync(dir), "brain", "session", ".system_generated", "logs", "transcript_full.jsonl");
++    const catalog = agyDatabasePath(path);
++    mkdirSync(dirname(path), { recursive: true });
++    mkdirSync(dirname(catalog), { recursive: true });
++    const db = new Database(catalog);
++    try {
++      db.exec("PRAGMA journal_mode=WAL; CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER DEFAULT 3); CREATE INDEX idx_steps_status ON steps(status)");
++      const insert = db.query("INSERT INTO steps(idx) VALUES (?)");
++      db.transaction(() => { for (let n = 0; n < next; n++) insert.run(n); })();
++      const body = "x".repeat(12 * 1024);
++      writeFileSync(path, prefix + prompts.map((q, i) =>
++        step(2 * i, "USER_INPUT", q) + step(2 * i + 1, "PLANNER_RESPONSE", `answer ${i} ${body}`)).join(""));
++      await run(path, db);
++    } finally { db.close(); forgetAgyState(path); }
++  });
++}
++
++it("opens recent AGY turns despite an unreadable old prefix", () => ledger(async path => {
++  const page = await agyTranscriptPage(path, { prompts: 3 });
++  expect(questions(page)).toEqual(prompts.slice(-3));
++  expect(page.cursor).toBeTruthy();
++}, "malformed old record\n"));
++
++it("pages across AGY windows exactly once and keeps older cursors and live tool outputs usable", () => ledger(async (path, db) => {
++  const size = 31;
++  const latest = await agyTranscriptPage(path, { prompts: size });
++  expect(questions(latest)).toEqual(prompts.slice(-size));
++  const result = "tool result\n".repeat(600);
++  db.exec(`INSERT INTO steps(idx) VALUES (${next}),(${next + 1}),(${next + 2})`);
++  appendFileSync(path, step(next, "USER_INPUT", "new") + step(next + 1, "PLANNER_RESPONSE", "", {
++    tool_calls: [{ name: "run_command", args: { CommandLine: "pwd" } }],
++  }) + step(next + 2, "GENERIC", result));
++  const live = await agyTranscriptPage(path, { from: latest.cursor!, prompts: size + 1 });
++  expect(live.history_id).toBe(latest.history_id);
++  expect(questions(live)).toEqual([...prompts.slice(-size), "new"]);
++  const tool = live.turns.at(-1)?.parts.find(part => part.kind === "tool");
++  expect(tool).toMatchObject({ name: "run_command", summary: "pwd" });
++  expect(tool?.output_ref).toBeTruthy();
++  let cursor = latest.cursor;
++  for (let end = count - size; end > 0; end -= size) {
++    expect(cursor).toBeTruthy();
++    const page = await agyTranscriptPage(path, { before: cursor!, prompts: size });
++    expect(page.history_id).toBe(latest.history_id);
++    expect(questions(page)).toEqual(prompts.slice(Math.max(0, end - size), end));
++    expect(page.turns.length).toBe(2 * Math.min(end, size));
++    cursor = page.cursor;
++  }
++  expect(cursor).toBeNull();
++  const refreshed = await agyTranscriptPage(path, { from: latest.cursor!, prompts: size + 1 });
++  expect(questions(refreshed)).toEqual(questions(live));
++  expect(refreshed.cursor).toBe(latest.cursor);
++  expect(await agyToolOutput(path, tool!.output_ref!)).toBe(result);
++}));
++
++it("retires rewound AGY steps even if the catalog reuses their numbers before the new lines arrive", () => ledger(async (path, db) => {
++  const read = () => agyTranscriptPage(path, { prompts: 3 });
++  const first = await read();
++  db.exec(`DELETE FROM steps WHERE idx >= ${next - 2}`);
++  const rewound = await read();
++  expect(rewound.history_id).not.toBe(first.history_id);
++  expect(questions(rewound)).toEqual(prompts.slice(-4, -1));
++  const stale = await agyTranscriptPage(path, { before: first.cursor! }).catch((error: unknown) => error);
++  expect(stale).toBeInstanceOf(HistoryChanged);
++  db.exec(`INSERT INTO steps(idx) VALUES (${next - 2}),(${next - 1})`);
++  expect(questions(await read())).toEqual(questions(rewound));
++  appendFileSync(path, step(next - 2, "USER_INPUT", prompts.at(-1)!) + step(next - 1, "PLANNER_RESPONSE", "replacement"));
++  const replaced = await read();
++  expect(questions(replaced)).toEqual(prompts.slice(-3));
++  expect(replaced.turns.at(-1)?.parts[0]).toMatchObject({ kind: "text", text: "replacement" });
++}));
++
++it("keeps recent turns when a timer repeats a row from before the window", () => ledger(async (path, db) => {
++  const page = await agyTranscriptPage(path, { prompts: 3 });
++  db.exec(`INSERT INTO steps(idx) VALUES (${next})`);
++  appendFileSync(path, step(0, "USER_INPUT", prompts[0]!) + step(next, "PLANNER_RESPONSE", "timer"));
++  const fresh = await agyTranscriptPage(path, { prompts: 3 });
++  expect(fresh.history_id).toBe(page.history_id);
++  expect(questions(fresh)).toEqual(prompts.slice(-3));
++  forgetAgyState(path);
++  expect(questions(await agyTranscriptPage(path, { prompts: 3 }))).toEqual(prompts.slice(-3));
++}));
+diff --git a/apps/host/agents/agy/native/agy-reader.c b/apps/host/agents/agy/native/agy-reader.c
+new file mode 100644
+index 0000000..a487770
+--- /dev/null
++++ b/apps/host/agents/agy/native/agy-reader.c
+@@ -0,0 +1,204 @@
++// Read exactly one AGY catalog or approval list from descriptors pinned by the caller.
++// fd 3 = database, fd 4 = WAL (only with "wal"). No filesystem names enter SQLite.
++// SQLite builds its private WAL index in memory under exclusive locking. Locks below are
++// virtual: the caller MUST discard results if the set of files or their stamps changed.
++#define _POSIX_C_SOURCE 200809L
++#define _FILE_OFFSET_BITS 64
++#include <sqlite3.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++typedef struct { int fd; sqlite3_int64 size; } Input;
++typedef struct {
++  Input db, wal;
++  sqlite3_int64 budget;
++} Reader;
++typedef struct {
++  sqlite3_file base;
++  Input input;
++  Reader *reader;
++} File;
++
++static int pin(Input *input, int fd) {
++  struct stat st;
++  if ((fcntl(fd, F_GETFL) & O_ACCMODE) != O_RDONLY || fstat(fd, &st) || !S_ISREG(st.st_mode)) return 0;
++  input->fd = fd;
++  input->size = st.st_size;
++  return 1;
++}
++
++static int read_at(sqlite3_file *raw, void *ptr, int amount, sqlite3_int64 offset) {
++  File *file = (File *)raw;
++  if (offset < 0 || amount < 0 || amount > file->reader->budget) return SQLITE_IOERR_READ;
++  file->reader->budget -= amount;
++  unsigned char *p = ptr;
++  while (amount > 0) {
++    sqlite3_int64 left = file->input.size - offset;
++    if (left <= 0) {
++      memset(p, 0, (size_t)amount);
++      return SQLITE_IOERR_SHORT_READ;
++    }
++    ssize_t n = pread(file->input.fd, p, (size_t)(left < amount ? left : amount), offset);
++    if (n < 0 && errno == EINTR) continue;
++    if (n <= 0) return SQLITE_IOERR_READ;
++    p += n;
++    amount -= (int)n;
++    offset += n;
++  }
++  return SQLITE_OK;
++}
++
++static int size_of(sqlite3_file *f, sqlite3_int64 *n) { *n = ((File *)f)->input.size; return SQLITE_OK; }
++static int release(sqlite3_file *f) { f->pMethods = NULL; return SQLITE_OK; }
++static int lock_private(sqlite3_file *f, int mode) { (void)f; (void)mode; return SQLITE_OK; }
++static int no_owner(sqlite3_file *f, int *held) { (void)f; *held = 0; return SQLITE_OK; }
++static int sector(sqlite3_file *f) { (void)f; return 4096; }
++static int flags(sqlite3_file *f) { (void)f; return 0; }
++static int control(sqlite3_file *f, int op, void *p) { (void)f; (void)op; (void)p; return SQLITE_NOTFOUND; }
++static int no_write(sqlite3_file *f, const void *p, int n, sqlite3_int64 at) {
++  (void)f; (void)p; (void)n; (void)at; return SQLITE_READONLY;
++}
++static int no_resize(sqlite3_file *f, sqlite3_int64 n) { (void)f; (void)n; return SQLITE_READONLY; }
++static int no_sync(sqlite3_file *f, int mode) { (void)f; (void)mode; return SQLITE_READONLY; }
++static const sqlite3_io_methods methods = {
++  .iVersion = 1, .xClose = release, .xRead = read_at, .xWrite = no_write,
++  .xTruncate = no_resize, .xSync = no_sync, .xFileSize = size_of,
++  .xLock = lock_private, .xUnlock = lock_private, .xCheckReservedLock = no_owner,
++  .xFileControl = control, .xSectorSize = sector, .xDeviceCharacteristics = flags
++};
++static int open_input(sqlite3_vfs *v, const char *name, sqlite3_file *raw, int mode, int *out) {
++  File *f = (File *)raw;
++  Reader *reader = v->pAppData;
++  raw->pMethods = NULL;
++  if (name && !strcmp(name, "/agy") && (mode & SQLITE_OPEN_MAIN_DB)) f->input = reader->db;
++  // A checkpointed database can remain in WAL mode after both sidecars disappear.
++  // The virtual empty WAL returns only short reads, never an open on the host.
++  else if (name && !strcmp(name, "/agy-wal") && (mode & SQLITE_OPEN_WAL)) f->input = reader->wal;
++  else return SQLITE_CANTOPEN;
++  f->reader = reader;
++  raw->pMethods = &methods;
++  if (out) *out = SQLITE_OPEN_READONLY;
++  return SQLITE_OK;
++}
++static int no_delete(sqlite3_vfs *v, const char *name, int sync) {
++  (void)v; (void)name; (void)sync; return SQLITE_READONLY;
++}
++static int exists(sqlite3_vfs *v, const char *name, int mode, int *out) {
++  Reader *reader = v->pAppData;
++  *out = mode != SQLITE_ACCESS_READWRITE && (!strcmp(name, "/agy") ||
++    (!strcmp(name, "/agy-wal") && reader->wal.fd == 4 && reader->wal.size > 0));
++  return SQLITE_OK;
++}
++static int fullpath(sqlite3_vfs *v, const char *name, int n, char *out) {
++  (void)v;
++  if (strcmp(name, "/agy") || n < 5) return SQLITE_CANTOPEN;
++  memcpy(out, "/agy", 5);
++  return SQLITE_OK;
++}
++
++static sqlite3_stmt *query(sqlite3 *db, const char *sql) {
++  sqlite3_stmt *stmt = NULL;
++  return sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK ? stmt : NULL;
++}
++static int valid_idx(sqlite3_stmt *stmt) {
++  if (sqlite3_column_type(stmt, 0) != SQLITE_INTEGER) return 0;
++  sqlite3_int64 x = sqlite3_column_int64(stmt, 0);
++  return x >= 0 && x <= 9007199254740991LL;
++}
++
++static int catalog(sqlite3 *db) {
++  // idx is the rowid in AGY. Its small status index already holds both requested fields.
++  sqlite3_stmt *stmt = query(db, "SELECT idx,status FROM steps INDEXED BY idx_steps_status ORDER BY idx LIMIT 1000001");
++  if (!stmt) stmt = query(db, "SELECT idx,status FROM steps ORDER BY idx LIMIT 1000001");
++  if (!stmt) return 0;
++  sqlite3_int64 last = -1;
++  int stopped = 0, n = 0, rc;
++  printf("{\"indices\":[");
++  while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
++    if (++n > 1000000 || !valid_idx(stmt)) break;
++    sqlite3_int64 idx = sqlite3_column_int64(stmt, 0);
++    if (idx <= last) break;
++    printf("%s%lld", n == 1 ? "" : ",", (long long)idx);
++    last = idx;
++    stopped = sqlite3_column_type(stmt, 1) == SQLITE_INTEGER && sqlite3_column_int64(stmt, 1) == 6;
++  }
++  sqlite3_finalize(stmt);
++  if (rc != SQLITE_DONE) return 0;
++  if (n && !stopped) {
++    stmt = query(db, "SELECT 1 FROM pragma_table_info('steps') WHERE name='step_type'");
++    if (!stmt) return 0;
++    rc = sqlite3_step(stmt);
++    sqlite3_finalize(stmt);
++    if (rc == SQLITE_ROW) {
++      stmt = query(db, "SELECT step_type FROM steps WHERE idx=?");
++      if (!stmt) return 0;
++      sqlite3_bind_int64(stmt, 1, last);
++      rc = sqlite3_step(stmt);
++      stopped = rc == SQLITE_ROW && sqlite3_column_type(stmt, 0) == SQLITE_INTEGER && sqlite3_column_int64(stmt, 0) == 17;
++      sqlite3_finalize(stmt);
++      if (rc != SQLITE_ROW) return 0;
++    } else if (rc != SQLITE_DONE) return 0;
++  }
++  if (stopped) printf("],\"stopped\":%lld}\n", (long long)last);
++  else puts("],\"stopped\":null}");
++  return 1;
++}
++
++static int pending(sqlite3 *db) {
++  sqlite3_stmt *stmt = query(db, "SELECT idx,step_payload FROM steps INDEXED BY idx_steps_status WHERE status=9 AND step_type=132 LIMIT 8");
++  if (!stmt) stmt = query(db, "SELECT idx,step_payload FROM steps WHERE status=9 AND step_type=132 LIMIT 8");
++  if (!stmt) return 0;
++  int n = 0, rc, budget = 4 * 1024 * 1024;
++  putchar('[');
++  while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
++    if (!valid_idx(stmt)) break;
++    int blob = sqlite3_column_type(stmt, 1) == SQLITE_BLOB;
++    int len = blob ? sqlite3_column_bytes(stmt, 1) : 0;
++    if (len > budget) break;
++    budget -= len;
++    const unsigned char *bytes = blob ? sqlite3_column_blob(stmt, 1) : NULL;
++    if ((len && !bytes) || sqlite3_errcode(db) == SQLITE_NOMEM) break;
++    printf("%s{\"idx\":%lld,\"payload\":\"", n++ ? "," : "", (long long)sqlite3_column_int64(stmt, 0));
++    for (int i = 0; i < len; i++) printf("%02x", (unsigned)bytes[i]);
++    printf("\"}");
++  }
++  sqlite3_finalize(stmt);
++  if (rc != SQLITE_DONE) return 0;
++  puts("]");
++  return 1;
++}
++
++int main(int argc, char **argv) {
++  Reader reader = { .budget = 512LL * 1024 * 1024 };
++  if (argc != 3 || (strcmp(argv[1], "catalog") && strcmp(argv[1], "pending")) ||
++      (strcmp(argv[2], "wal") && strcmp(argv[2], "main")) || !pin(&reader.db, 3) ||
++      (!strcmp(argv[2], "wal") && !pin(&reader.wal, 4))) return 2;
++  sqlite3_vfs *system = sqlite3_vfs_find(NULL);
++  if (!system) return 3;
++  sqlite3_vfs vfs = {
++    .iVersion = 1, .szOsFile = sizeof(File), .mxPathname = 128, .zName = "agy-read", .pAppData = &reader,
++    .xOpen = open_input, .xDelete = no_delete, .xAccess = exists, .xFullPathname = fullpath,
++    .xRandomness = system->xRandomness, .xSleep = system->xSleep, .xCurrentTime = system->xCurrentTime
++  };
++  if (sqlite3_vfs_register(&vfs, 0) != SQLITE_OK) return 3;
++  sqlite3 *db = NULL;
++  int ok = sqlite3_open_v2("/agy", &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_PRIVATECACHE, vfs.zName) == SQLITE_OK;
++  if (ok) {
++    sqlite3_limit(db, SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024);
++    ok = sqlite3_exec(db, "PRAGMA locking_mode=EXCLUSIVE; PRAGMA trusted_schema=OFF;"
++      "PRAGMA temp_store=MEMORY; PRAGMA query_only=ON; BEGIN", NULL, NULL, NULL) == SQLITE_OK;
++  }
++  if (ok) {
++    sqlite3_stmt *stmt = query(db, "SELECT 1 FROM pragma_table_list WHERE schema='main' AND name='steps' AND type='table'");
++    ok = stmt && sqlite3_step(stmt) == SQLITE_ROW;
++    sqlite3_finalize(stmt);
++  }
++  if (ok) ok = !strcmp(argv[1], "catalog") ? catalog(db) : pending(db);
++  sqlite3_close(db);
++  sqlite3_vfs_unregister(&vfs);
++  return ok && fflush(stdout) == 0 ? 0 : 1;
++}
+diff --git a/apps/host/agents/agy/native/test-reader.py b/apps/host/agents/agy/native/test-reader.py
+new file mode 100644
+index 0000000..458b207
+--- /dev/null
++++ b/apps/host/agents/agy/native/test-reader.py
+@@ -0,0 +1,80 @@
++"""Run python3 test-reader.py /path/to/agy-reader. Only disposable, local SQLite files."""
++import json
++from pathlib import Path
++import sqlite3
++import subprocess
++import sys
++import tempfile
++
++exe = sys.argv[1]
++
++
++def run(path, op="catalog", *, wal=True, expect=True):
++    # The shell's only purpose here is to pin descriptors 3 and 4 for the child.
++    command = 'exec 3<"$1"'
++    if wal:
++        command += ' 4<"$1-wal"'
++    command += '; shift; exec "$@"'
++    result = subprocess.run(
++        ["/bin/sh", "-c", command, "test", path, exe, op, "wal" if wal else "main"],
++        capture_output=True, timeout=15,
++    )
++    if not expect:
++        assert result.returncode > 0
++        return
++    assert result.returncode == 0, (op, wal, result.returncode, result.stderr)
++    return json.loads(result.stdout)
++
++
++def stamps(root):
++    return {entry.name: (entry.stat().st_size, entry.stat().st_mtime_ns, entry.stat().st_ctime_ns)
++            for entry in Path(root).iterdir()}
++
++
++with tempfile.TemporaryDirectory() as root:
++    path = Path(root) / "catalog.db"
++    db = sqlite3.connect(path)
++    db.executescript("""
++        CREATE TABLE steps (idx INTEGER PRIMARY KEY, status INTEGER, step_type INTEGER, step_payload BLOB);
++        CREATE INDEX idx_steps_status ON steps(status);
++        INSERT INTO steps VALUES(0,2,1,NULL);
++    """)
++    assert run(path, wal=False) == dict(indices=[0], stopped=None)
++    db.executescript("""
++        PRAGMA journal_mode=WAL;
++        PRAGMA wal_autocheckpoint=0;
++        INSERT INTO steps VALUES(2,9,132,x'00FEFC');
++        INSERT INTO steps VALUES(3,2,17,NULL);
++    """)
++    before = stamps(root)
++    assert run(path, wal=False) == dict(indices=[0], stopped=None)
++    assert run(path) == dict(indices=[0, 2, 3], stopped=3)
++    assert run(path, op="pending") == [dict(idx=2, payload="00fefc")]
++    assert stamps(root) == before
++    db.execute("DELETE FROM steps WHERE idx>=2")
++    assert run(path) == dict(indices=[0, 2, 3], stopped=3)
++    db.commit()
++    assert run(path) == dict(indices=[0], stopped=None)
++    db.executescript("INSERT INTO steps VALUES (1,6,2,NULL); PRAGMA wal_checkpoint(TRUNCATE);")
++    assert run(path) == dict(indices=[0, 1], stopped=1)
++    db.close()
++    before = stamps(root)
++    assert run(path, wal=False) == dict(indices=[0, 1], stopped=1)
++    assert stamps(root) == before
++
++    # AGY's older schema lacks both step_type and a covering index. Include WAL-only schema and rows.
++    path = Path(root) / "legacy.db"
++    db = sqlite3.connect(path)
++    db.executescript("""
++        PRAGMA journal_mode=WAL;
++        CREATE TABLE steps (idx INTEGER PRIMARY KEY, status INTEGER);
++        WITH RECURSIVE numbers(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM numbers WHERE n<100001)
++        INSERT INTO steps SELECT n,3 FROM numbers;
++    """)
++    assert run(path) == dict(indices=list(range(100002)), stopped=None)
++    db.executescript("INSERT INTO steps VALUES(-1,3);")
++    run(path, expect=False)
++    db.executescript("DROP TABLE steps; CREATE VIEW steps AS SELECT 1 AS idx, 3 AS status;")
++    run(path, expect=False)
++    db.close()
++    print("WAL, checkpoint, read-only, legacy, long history and invalid schema checks passed")
+diff --git a/apps/host/panes/conversation.ts b/apps/host/panes/conversation.ts
+index 4eb57e6..7a8349e 100644
+--- a/apps/host/panes/conversation.ts
++++ b/apps/host/panes/conversation.ts
+@@ -48,6 +48,7 @@ import { finish } from "../agents/common/codex-images.ts";
+ import { opencodeDatabasePath, opencodeFreshSession, opencodeReadKey, opencodeToolOutput } from "../agents/opencode/opencode.ts";
+ import { grokUnifiedPage } from "../agents/grok/grok-unified.ts";
+ import { grokProjection, grokToolOutput } from "../agents/grok/grok.ts";
++import { AGY_READER } from "../agents/agy/agy-page-reader.ts";
+ import { AGY_CATALOG_BYTES, agyDatabasePath, agyToolOutput } from "../agents/agy/agy.ts";
+ import { agyFreshSession, sameAgyStore } from "../agents/agy/agy-store.ts";
+ import { agyShownStore } from "../agents/agy/agy-windows-reading.ts";
+@@ -359,7 +360,7 @@ async function readPaneConversation(paneId: string, codexHome?: string, page: Co
+           writing ||= age >= 0 && age < AGY_WRITE_RACE_MS;
+         } catch {}
+       }
+-      if (!writing || bytes > AGY_CATALOG_BYTES) throw error;
++      if (!writing || (!AGY_READER && bytes > AGY_CATALOG_BYTES)) throw error;
+       const fresh = await sessionSnapshot().catch(() => null);
+       const pane = fresh?.panes.find((candidate) => candidate.pane_id === paneId);
+       if (!live() || pane === undefined) throw new ConversationUnavailable("no_session_id");
+diff --git a/apps/host/panes/transcript-pages.ts b/apps/host/panes/transcript-pages.ts
+index 9528fc6..9f94467 100644
+--- a/apps/host/panes/transcript-pages.ts
++++ b/apps/host/panes/transcript-pages.ts
+@@ -6,7 +6,7 @@ import { defaultCodexHome, readRange } from "../agents/codex/codex.ts";
+ import { ompBlobStore } from "../agents/omp/omp.ts";
+ import { transcriptReader } from "../agents/agent-driver.ts";
+ import { collectSubagentIds, type StreamReader } from "../agents/agent-transcript.ts";
+-import { withAgyHistory, type AgyProjection } from "../agents/agy/agy.ts";
++import { agyDatabasePath, withAgyHistory, type AgyProjection } from "../agents/agy/agy.ts";
+ import { FileBusyError } from "../platform/file-pool.ts";
+ import { withinRetentionBudget } from "../platform/retention-budget.ts";
+ import { piAbandonedTurns } from "../agents/pi/pi-tree.ts";
+@@ -346,7 +346,28 @@ export function transcriptPage(source: Exclude<StreamSource, "agy-transcript">,
+   return readBound([], () => transcriptPageRead(source, path, page, codexHome, selection, undefined, piAgentDir));
+ }
+ 
++// One client may refresh a card while another refreshes exactly the same page. Share only
++// overlapping requests with the same file stamps, history and authorization. No settled page
++// is reused here. Every caller still checks its own pane binding on return.
++const agyReads = new Map<string, Promise<RecognizedConversation>>();
+ export async function agyTranscriptPage(path: string, page: ConversationPage = {}, codexHome?: string, authorized?: { dev: number; ino: number }): Promise<RecognizedConversation> {
++  let key: string;
++  try {
++    const db = agyDatabasePath(path);
++    const stamps = [path, db, db + "-wal", db + "-shm"].map(file => {
++      const st = statSync(file, { bigint: true, throwIfNoEntry: false });
++      return st && [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(":");
++    });
++    key = JSON.stringify([path, page, codexHome, authorized?.dev, authorized?.ino, stamps]);
++  } catch { return readAgyPage(path, page, codexHome, authorized); }
++  const pending = agyReads.get(key);
++  if (pending) return structuredClone(await pending);
++  const read = readAgyPage(path, page, codexHome, authorized);
++  agyReads.set(key, read);
++  try { return await read; } finally { agyReads.delete(key); }
++}
++
++async function readAgyPage(path: string, page: ConversationPage = {}, codexHome?: string, authorized?: { dev: number; ino: number }): Promise<RecognizedConversation> {
+   try {
+     return await withAgyHistory(path, (projection, fd) => {
+       const read = transcriptPageRead("agy-transcript", path, page, codexHome, projection, fd);
+@@ -360,7 +381,7 @@ export async function agyTranscriptPage(path: string, page: ConversationPage = {
+         // a stopped reply ends the turn in the database alone, the ledger unchanged: the version must still move
+         version: answerVersion(read.version, `${model}\0${reasoning_effort}\0${projection.activity}`),
+       };
+-    }, authorized);
++    }, authorized, { prompts: pagePrompts(page), before: page.before });
+   }
+   catch (error) {
+     // every file thread busy: worth another try soon (http.ts answers 503); another file than the
+diff --git a/apps/host/panes/transcript-stream.ts b/apps/host/panes/transcript-stream.ts
+index 0729a33..fb3bfa7 100644
+--- a/apps/host/panes/transcript-stream.ts
++++ b/apps/host/panes/transcript-stream.ts
+@@ -383,7 +383,8 @@ export function transcriptStream(source: StreamSource, path: string, stat: { dev
+     : branch !== null ? branch.map((segment) => ({ path, start: segment.start, end: segment.end }))
+     : [{ path, start: 0, end: stat.size }];
+   const files: TranscriptStream["files"] = [];
+-  let stream = 0;
++  const base = agy?.base ?? 0;
++  let stream = base;
+   for (const segment of segments) {
+     const end = segment.path === path ? Math.min(segment.end, stat.size) : segment.end;
+     const length = end - segment.start;
+@@ -410,7 +411,7 @@ export function transcriptStream(source: StreamSource, path: string, stat: { dev
+     chain = earlier.length === 0 ? "" : `-${createHash("sha256").update(earlier.join("\n")).digest("base64url").slice(0, 10)}`;
+   }
+   const version = streamVersion(source, stat);
+-  return { id: streamId(stat, `${chain}${transcriptGeneration(path, stat, !leased)}`), files, length: stream, floor: 0, promptStarts: grok?.promptStarts ?? agy?.promptStarts, fd, version };
++  return { id: streamId(stat, `${chain}${transcriptGeneration(path, stat, !leased)}`), files, length: stream, floor: base, promptStarts: grok?.promptStarts ?? agy?.promptStarts.map(at => at + base), fd, version };
+ }
+ 
+ const streamId = (file: { dev: number; ino: number }, rest: string): string => `${file.dev.toString(36)}-${file.ino.toString(36)}${rest}`;
+diff --git a/scripts/server-artifact.ts b/scripts/server-artifact.ts
+index 092fa69..861d4e1 100644
+--- a/scripts/server-artifact.ts
++++ b/scripts/server-artifact.ts
+@@ -1,6 +1,6 @@
+ import { createHash } from "node:crypto";
+ import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+-import { basename, join, resolve } from "node:path";
++import { basename, dirname, join, resolve } from "node:path";
+ import { buildPiIntegration } from "./install-pi-integration.ts";
+ import { binaryName, type ServerPlatform } from "./server-manifest.ts";
+ 
+@@ -46,6 +46,20 @@ export async function buildBinary(platform: ServerPlatform, outfile: string, ent
+   ], { cwd: root, env: process.env, stdin: "ignore", stdout: "inherit", stderr: "inherit" });
+   const code = await build.exited;
+   if (code !== 0) throw new Error(`bun build --compile for ${platform} exited with ${code}`);
++  // Native Linux source builds ship the read-only SQLite pager beside the server.
++  // Cross builds and the upstream standalone release (with embedded tunnel) stay unchanged.
++  if (platform === "linux-x64" && process.platform === "linux" && process.arch === "x64"
++    && entry === "apps/cli/main.ts" && carried.length === 0 && basename(outfile) === binaryName(platform)) {
++    const dir = join(dirname(resolve(root, outfile)), "bin");
++    mkdirSync(dir, { recursive: true });
++    const reader = join(dir, "ovis-agy-reader");
++    const compiler = Bun.which(process.env.CC || "cc");
++    if (!compiler) throw new Error("Building ovis-agy-reader requires a C compiler (cc or CC)");
++    const compile = Bun.spawn([compiler, "-std=c11", "-O2", "apps/host/agents/agy/native/agy-reader.c", "-l:libsqlite3.so.0", "-o", reader],
++      { cwd: root, env: process.env, stdin: "ignore", stdout: "inherit", stderr: "inherit" });
++    if (await compile.exited !== 0) throw new Error("Could not build ovis-agy-reader. Install libsqlite3-dev or provide sqlite3.h via C_INCLUDE_PATH and libsqlite3.so.0.");
++    chmodSync(reader, 0o755);
++  }
+ }
+ 
+ async function integrations(dir: string): Promise<void> {
