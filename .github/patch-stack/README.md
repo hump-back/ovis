@@ -6,7 +6,7 @@ The fork's main branch holds the reviewed series and CI. The [workflow](https://
 
 Each run starts from upstream source and retains the fork's workflow definitions. It applies the saved diffs in series order. PRs merged into upstream main and changes already present are skipped. Closed but unmerged PRs stay in the series. The numbered patches include #7120–#7124. Their reviewed changes are applied before the fork-only differences. A merged PR is skipped only after its merge commit is confirmed in the fetched main. If main moves during a run, rerun against the new base.
 
-Keep the six local patches relative to the tree **after** all numbered patches. Do not restore the old combined sidebar-menu or hermes-wait patches. When refreshing, compare the final candidate with the previous verified tree to check that local features survive. A conflict stops publication.
+Keep the local patches relative to the tree **after** all numbered patches. Do not restore the old combined sidebar-menu or hermes-wait patches. When refreshing, compare the final candidate with the previous verified tree to check that local features survive. A conflict stops publication.
 
 For changed PR heads, review the new diff against its merge base, refresh the numbered patch and head SHA in series together, then dispatch again. Resolve conflicts in the saved patches against the new base in order. Review test paths in check.sh when upstream moves suites.
 
@@ -16,7 +16,10 @@ The usage-source patch keeps device readings separate, avoids local fallback on 
 
 The Hermes tool patch provides a 90-second display fallback from the latest tool call in an open chat. It never sends input or changes agent controls.
 
-The usage-labels patch adds a Linux agy-pro wrapper with a separate ~/.agy-homes/pro home and extends the CLI labels from #7123.
+The agy-multi-account patch reads the default CLI profile and discovers additional profiles under `~/.agy-homes/`.
+It queries each profile independently with the installed AGY CLI. Exact upstream implementation matches skip the local patch even when upstream carries different tests. For an independently implemented equivalent, verify that it covers those profiles and add its upstream commit SHA as the third field of the `agy-multi-account` series entry. The runner verifies that the commit is included in the fetched upstream base before skipping.
+The AGY verification job checks the same two AGY entries against clean upstream even when another patch blocks the full series.
+The usage-labels patch remains a separate fork-only tier override.
 Optional host-only tier overrides live in `$OVIS_STATE_DIR/antigravity-plans.json`
 (default `~/.config/ovis`, file mode 0600). Map lowercase emails to confirmed tiers,
 for example `{"user@example.com":"pro"}`. Update manually on subscription changes.

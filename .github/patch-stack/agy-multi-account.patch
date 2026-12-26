@@ -1,0 +1,278 @@
+diff --git a/apps/host/services/usage/usage-antigravity.ts b/apps/host/services/usage/usage-antigravity.ts
+index a2f5f3d..23d051b 100644
+--- a/apps/host/services/usage/usage-antigravity.ts
++++ b/apps/host/services/usage/usage-antigravity.ts
+@@ -1,9 +1,9 @@
+-import { statSync } from "node:fs";
+-import { join } from "node:path";
++import { realpathSync, statSync } from "node:fs";
++import { basename, join } from "node:path";
+ import { meetsMinVersion, parseVersion } from "../../../../packages/protocol/agent-catalog.ts";
+ import { antigravityAuthMode } from "../../panes/agent-catalog-detect.ts";
+ import type { UsageWindow } from "../../../../packages/protocol/protocol.ts";
+-import { type UsageContext, type UsageProvider, UsageFailed, record, text, number, percent, parseJson, isoTime } from "./usage-read.ts";
++import { type UsageContext, type UsageProvider, UsageFailed, siblingDirs, record, text, number, percent, parseJson, isoTime } from "./usage-read.ts";
+ 
+ // ---- Antigravity (Google's Gemini and third-party model quota): its own CLI's `/usage` ----
+ // Antigravity's terms let other software run its unmodified CLI, not use its sign-in outside it
+@@ -42,7 +42,7 @@ function antigravityWindows(groups: unknown): UsageWindow[] {
+   return windows;
+ }
+ 
+-export async function antigravityUsesApiKey(ctx: UsageContext): Promise<boolean> {
++async function antigravityUsesApiKey(ctx: UsageContext): Promise<boolean> {
+   return await antigravityAuthMode(ctx.home, ctx.env["ANTIGRAVITY_APP_DATA_DIR"]) === "gemini-api-key";
+ }
+ 
+@@ -82,16 +82,63 @@ const antigravityRuns = new WeakMap<UsageContext, ReturnType<typeof runAntigravi
+ const antigravityMisses = new WeakMap<UsageContext, number>();
+ const ANTIGRAVITY_MISSES_KEPT = 3;
+ 
++const profileContexts = new WeakMap<UsageContext, Map<string, UsageContext>>();
++
++function profileContext(parent: UsageContext, home: string): UsageContext {
++  let profiles = profileContexts.get(parent);
++  if (!profiles) profileContexts.set(parent, profiles = new Map());
++  const existing = profiles.get(home);
++  if (existing) return existing;
++  const env = {
++    HOME: home,
++    ...(parent.platform === "win32" ? { USERPROFILE: home } : {}),
++    ANTIGRAVITY_APP_DATA_DIR: join(home, ".gemini", "antigravity-cli"),
++    XDG_CONFIG_HOME: join(home, ".config"),
++    XDG_CACHE_HOME: join(home, ".cache"),
++    XDG_DATA_HOME: join(home, ".local", "share"),
++    XDG_STATE_HOME: join(home, ".local", "state"),
++  };
++  const profile: UsageContext = {
++    ...parent,
++    home,
++    env: { ...parent.env, ...env },
++    run: (argv, timeoutMs, signal) => parent.run(argv, timeoutMs, signal, env),
++  };
++  profiles.set(home, profile);
++  return profile;
++}
++
+ export const antigravity: UsageProvider = {
+   id: "antigravity",
+-  // the CLI holds its sign-in: one place stands for it where the CLI keeps its data (only that the folder exists is
+-  // looked at), named by no account, its token a constant and never a credential. One set to a Gemini API key never
+-  // asks (UsageService.collect)
+   async signIns(ctx) {
+-    try { statSync(ctx.env["ANTIGRAVITY_APP_DATA_DIR"] || join(ctx.home, ".gemini", "antigravity-cli")); } catch { return []; }
+-    return [{ source: "cli", token: "agy-cli", expiresAt: null }];
++    const homes = siblingDirs(join(ctx.home, ".agy-homes"), "");
++    const profiles = [ctx, ...homes.map((home) => profileContext(ctx, home))];
++    const seen = new Set<string>();
++    const signIns = await Promise.all(profiles.map(async (profile) => {
++      const dataDir = profile.env["ANTIGRAVITY_APP_DATA_DIR"] || join(profile.home, ".gemini", "antigravity-cli");
++      try {
++        const directory = realpathSync(dataDir);
++        if (!statSync(directory).isDirectory() || seen.has(directory)) return null;
++        seen.add(directory);
++      } catch { return null; }
++      if (await antigravityUsesApiKey(profile)) {
++        antigravityMisses.delete(profile);
++        return null;
++      }
++      const alternate = profile !== ctx;
++      const source = alternate ? `cli-profile:${basename(profile.home)}` : "cli";
++      // Synthetic holder for a CLI-owned sign-in. The account label comes from login --status.
++      return { source, token: `agy-${source}`, expiresAt: null, ...(alternate ? { antigravityHome: profile.home } : {}) };
++    }));
++    const cached = profileContexts.get(ctx);
++    if (cached) {
++      const present = new Set(homes);
++      for (const home of cached.keys()) if (!present.has(home)) cached.delete(home);
++    }
++    return signIns.filter((signIn) => signIn !== null);
+   },
+-  async read(ctx) {
++  async read(parent, signIn) {
++    const ctx = signIn.antigravityHome === undefined ? parent : profileContext(parent, signIn.antigravityHome);
+     let run = antigravityRuns.get(ctx);
+     if (!run) {
+       run = runAntigravityUsage(ctx);
+@@ -121,5 +168,6 @@ export const antigravity: UsageProvider = {
+   },
+   forget(ctx) {
+     antigravityMisses.delete(ctx);
++    for (const profile of profileContexts.get(ctx)?.values() ?? []) antigravityMisses.delete(profile);
+   },
+ };
+diff --git a/apps/host/services/usage/usage-read.ts b/apps/host/services/usage/usage-read.ts
+index 33992bd..aef5c2a 100644
+--- a/apps/host/services/usage/usage-read.ts
++++ b/apps/host/services/usage/usage-read.ts
+@@ -17,7 +17,7 @@ export interface UsageContext {
+   platform: NodeJS.Platform;
+   fetch(url: string, init: RequestInit): Promise<Response>;
+   keychain(service: string, account?: string): Promise<KeychainRead>;
+-  run(argv: string[], timeoutMs?: number, signal?: AbortSignal): Promise<string | null>;
++  run(argv: string[], timeoutMs?: number, signal?: AbortSignal, env?: Record<string, string>): Promise<string | null>;
+   has(command: string): boolean;
+   now(): number;
+ }
+@@ -42,6 +42,8 @@ export interface SignIn {
+   account?: Account | null | undefined;
+   /** Copilot: found only through the GitHub CLI, never signed in to Copilot in an editor */
+   cliOnly?: boolean;
++  /** Antigravity: the alternate HOME for this CLI profile. */
++  antigravityHome?: string;
+   /** Copilot: named editor accounts to match when an older CLI cannot identify its token */
+   editorAccounts?: string[];
+   /**
+diff --git a/apps/host/services/usage/usage-system.ts b/apps/host/services/usage/usage-system.ts
+index b3789bf..0f5fe09 100644
+--- a/apps/host/services/usage/usage-system.ts
++++ b/apps/host/services/usage/usage-system.ts
+@@ -143,12 +143,12 @@ export function systemUsageContext(): UsageContext {
+     platform: process.platform,
+     fetch: (url, init) => fetch(url, init),
+     keychain: readKeychain,
+-    async run(argv, timeoutMs = COMMAND_TIMEOUT_MS, signal) {
++    async run(argv, timeoutMs = COMMAND_TIMEOUT_MS, signal, env) {
+       if (argv[0] !== "agy") return runCommand(argv, timeoutMs);
+       const executable = await detector.executable("agy", agyDirs, platform);
+       if (executable === null || !isAbsolute(executable) || signal?.aborted) return null;
+       const path = detector.commandPath(executable).split(delimiter).filter(isAbsolute).join(delimiter);
+-      const { stdout, exitCode, timedOut } = await captureAgentCommand(executable, argv.slice(1), { timeoutMs, path, signal, stdoutBytes: MAX_READ_BYTES + 1 });
++      const { stdout, exitCode, timedOut } = await captureAgentCommand(executable, argv.slice(1), { timeoutMs, path, signal, env, stdoutBytes: MAX_READ_BYTES + 1 });
+       return !timedOut && exitCode === 0 && Buffer.byteLength(stdout) <= MAX_READ_BYTES ? stdout.trim() : null;
+     },
+     has: (command) => Bun.which(command) !== null,
+diff --git a/apps/host/services/usage/usage.test.ts b/apps/host/services/usage/usage.test.ts
+index ea074c4..dffb88b 100644
+--- a/apps/host/services/usage/usage.test.ts
++++ b/apps/host/services/usage/usage.test.ts
+@@ -1192,6 +1192,45 @@ describe("providers", () => {
+   const agyData = () => mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
+   const agyUsage = (buckets: object[]) => JSON.stringify({ status: "SUCCESS", command: { data: { groups: [{ buckets }] } } });
+ 
++  it("discovers alternate Antigravity homes and refreshes their profile roster independently", async () => {
++    agyData();
++    const workHome = join(home, ".agy-homes", "work");
++    const workData = join(workHome, ".gemini", "antigravity-cli");
++    mkdirSync(join(home, ".agy-homes", "empty"), { recursive: true });
++    const ctx = context();
++    const asked: string[] = [];
++    ctx.run = async (argv, _timeout, _signal, env) => {
++      const alternate = env !== undefined;
++      if (alternate) {
++        expect(env.HOME).toBe(workHome);
++        expect(env.ANTIGRAVITY_APP_DATA_DIR).toBe(workData);
++        expect(env.XDG_CONFIG_HOME).toBe(join(workHome, ".config"));
++      }
++      if (argv[1] === "--version") return "1.6.1";
++      if (argv[1] === "login") return `Signed in as ${alternate ? "work" : "personal"}@example.com (Google OAuth).`;
++      asked.push(alternate ? "work" : "personal");
++      return agyUsage([{ id: "gemini-weekly", remaining_fraction: alternate ? 0.25 : 0.75 }]);
++    };
++    const service = new UsageService(ctx, only("antigravity"));
++    const [initial] = (await service.report()).providers;
++    mkdirSync(workData, { recursive: true });
++    const [personal, work] = (await service.report()).providers;
++    expect(personal).toMatchObject({ key: initial!.key, account: "personal@example.com", windows: [{ used_percent: 25 }] });
++    expect(work).toMatchObject({ account: "work@example.com", windows: [{ used_percent: 75 }] });
++    expect(work!.key).not.toBe(personal!.key);
++    expect(asked).toEqual(["personal", "work"]);
++
++    write(join(home, ".gemini", "antigravity-cli", "settings.json"), { modelProvider: "gemini" });
++    expect((await service.report()).providers).toEqual([work!]);
++    expect(asked).toEqual(["personal", "work"]);
++
++    write(join(workData, "settings.json"), { modelProvider: "gemini" });
++    expect((await service.report()).providers).toEqual([]);
++    write(join(workData, "settings.json"), {});
++    expect((await service.report()).providers).toEqual([work!]);
++    expect(asked).toEqual(["personal", "work", "work"]);
++  });
++
+   it("uses only the Antigravity CLI status email as a label and keeps the same local key", async () => {
+     agyData();
+     commands.set(AGY_VERSION.join(" "), "1.6.1");
+diff --git a/apps/host/services/usage/usage.ts b/apps/host/services/usage/usage.ts
+index ae6e020..dddd614 100644
+--- a/apps/host/services/usage/usage.ts
++++ b/apps/host/services/usage/usage.ts
+@@ -30,7 +30,7 @@ import { codex, codexSignIn } from "./usage-codex.ts";
+ import { cursor } from "./usage-cursor.ts";
+ import { copilot } from "./usage-copilot.ts";
+ import { grok } from "./usage-grok.ts";
+-import { antigravity, antigravityUsesApiKey } from "./usage-antigravity.ts";
++import { antigravity } from "./usage-antigravity.ts";
+ import { opencode } from "./usage-opencode.ts";
+ import { systemUsageContext } from "./usage-system.ts";
+ 
+@@ -189,10 +189,7 @@ export class UsageService {
+ 
+   private async collect(refresh: boolean): Promise<UsageReport> {
+     const now = this.ctx.now();
+-    // The configured mode must win over a fresh or hidden OAuth reading, not only over discovery.
+-    const apiKey = this.providers.some((provider) => provider.id === "antigravity") && await antigravityUsesApiKey(this.ctx);
+-    if (apiKey) this.invalidate("antigravity");
+-    const providers = apiKey ? this.providers.filter((provider) => provider.id !== "antigravity") : this.providers;
++    const providers = this.providers;
+     const skipped = expandSkipped(this.skipped());
+     const exempt = new Set(this.legacyExempt());
+     // an account shown again is looked up and read anew now, its provider's last search no longer standing for it;
+@@ -222,7 +219,7 @@ export class UsageService {
+         const entry = this.entries.get(source);
+         return entry?.usage ? [entry] : [];
+       });
+-      return entries.length > 0 && entries.every((entry) => this.isSkippedEntry(entry.usage, entry.legacyKey, skipped, exempt))
++      return provider !== antigravity && entries.length > 0 && entries.every((entry) => this.isSkippedEntry(entry.usage, entry.legacyKey, skipped, exempt))
+         ? entries.map((entry) => entry.usage!)
+         : this.collectProvider(provider, now, refresh);
+     }));
+@@ -287,11 +284,16 @@ export class UsageService {
+     const search = this.searches.get(provider.id);
+     const forced = refresh && search !== undefined && now - search.readAt >= MIN_REFRESH_MS;
+     const usages = (sources: readonly string[]) => sources.map((source) => this.entries.get(source)?.usage ?? null).filter((usage): usage is ProviderUsage => usage !== null);
+-    if (search && now < search.nextAt && !forced) return usages(search.sources);
+-
+-    let found: Found[];
++    // A profile switched to API-key mode must disappear even while its OAuth reading is fresh or hidden.
++    const checkProfiles = provider === antigravity;
++    let found: Found[] = [];
+     let searched = true;
+-    try { found = await provider.signIns(this.ctx); } catch { found = []; searched = false; }
++    if (checkProfiles || !search || now >= search.nextAt || forced) {
++      try { found = await provider.signIns(this.ctx); } catch { searched = false; }
++    }
++    const sameSources = !checkProfiles || (found.length === search?.sources.length
++      && found.every((signIn, index) => search.sources[index] === `${provider.id}|${signIn.source}`));
++    if (search && now < search.nextAt && !forced && sameSources) return usages(search.sources);
+     const tokens = new Set<string>();
+     found = found.filter((signIn) => "locked" in signIn || (!tokens.has(signIn.token) && Boolean(tokens.add(signIn.token))));
+     // a hidden account its sign-in names keeps its last reading wherever it is found now, so its credentials are not used (#3333)
+@@ -369,7 +371,7 @@ export class UsageService {
+         if (!source.startsWith(`${provider.id}|`) || read.some(([found]) => found === source)) continue;
+         const key = entry.usage?.key;
+         const entrySkipped = this.isSkippedEntry(entry.usage, entry.legacyKey, this.lastSkipped, this.lastExempt);
+-        if (key !== undefined && entrySkipped && !named.has(key) && entry.gone !== true) {
++        if (!checkProfiles && key !== undefined && entrySkipped && !named.has(key) && entry.gone !== true) {
+           named.add(key);
+           entry.gone = true;
+           continue;
+@@ -554,7 +556,7 @@ function accountKey(id: UsageProviderId, account: Account | null | undefined, so
+ /**
+  * Opaque identity hash shared by rows that meter the same quota pool across sources (e.g. a local
+  * CLI sign-in and a connected hub credential). Codex requires both a normalized email and a ChatGPT
+- * workspace id (`chatgpt_account_id`) so two workspaces under one email never merge; Claude matches
++ * workspace id (`chatgpt_account_id`) so two workspaces under one email never merge; Claude and Antigravity match
+  * on a normalized email. Returns null when no verified cross-source identity is available.
+  */
+ export function sameAccountTag(id: UsageProviderId, email: string | null | undefined, workspace: string | null | undefined = null): string | null {
+@@ -565,8 +567,8 @@ export function sameAccountTag(id: UsageProviderId, email: string | null | undef
+     if (!normalizedWorkspace) return null;
+     return createHash("sha256").update(`codex\0${normalizedEmail}\0${normalizedWorkspace}`).digest("hex").slice(0, 16);
+   }
+-  if (id === "claude") {
+-    return createHash("sha256").update(`claude\0${normalizedEmail}`).digest("hex").slice(0, 16);
++  if (id === "claude" || id === "antigravity") {
++    return createHash("sha256").update(`${id}\0${normalizedEmail}`).digest("hex").slice(0, 16);
+   }
+   return null;
+ }

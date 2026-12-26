@@ -2,9 +2,15 @@
 # Run from the fork's main checkout. Build the Git tree without executing candidate code.
 set -euo pipefail
 stack=.github/patch-stack
-python3 -B "$stack/hermes/test_bridge.py"
-bash -n "$stack/dsh/herdr-dsh"
-python3 -B "$stack/dsh/test_install.py"
+case ${1:-} in
+  ""|--agy-only) ;;
+  *) echo "Usage: $0 [--agy-only]" >&2; exit 2 ;;
+esac
+if [[ ${1:-} != --agy-only ]]; then
+  python3 -B "$stack/hermes/test_bridge.py"
+  bash -n "$stack/dsh/herdr-dsh"
+  python3 -B "$stack/dsh/test_install.py"
+fi
 upstream=ovis-sh/ovis
 git fetch --quiet --no-tags --depth=1 "https://github.com/$upstream.git" refs/heads/main
 base=$(git rev-parse 'FETCH_HEAD^{commit}')
@@ -20,8 +26,9 @@ git read-tree --prefix=.github/workflows/ HEAD:.github/workflows
 # A public patch may be skipped after merging. Keep all local deltas last.
 local_phase=false
 seen=" "
-while read -r id pin; do
-  [[ $id =~ ^([0-9]+|usage-source|hermes-tool|usage-labels|dsh-host|hermes-redraw|dsh-summary)$ ]] || exit 1
+while read -r id pin equivalent extra; do
+  [[ $id =~ ^([0-9]+|usage-source|hermes-tool|usage-labels|agy-multi-account|dsh-host|hermes-redraw|dsh-summary)$ ]] || exit 1
+  [[ -z $extra && ( -z $equivalent || ( $id == agy-multi-account && $equivalent =~ ^[0-9a-f]{40}$ ) ) ]] || exit 1
   [[ $seen != *" $id "* ]] || { echo "::error::Repeated patch $id"; exit 1; }
   seen+="$id "
   if [[ $id =~ ^[0-9]+$ ]]; then
@@ -32,6 +39,16 @@ while read -r id pin; do
   fi
   patch="$stack/$id.patch"
   test -s "$patch"
+  if [[ ${1:-} == --agy-only && $id != agy-multi-account && $id != usage-labels ]]; then
+    continue
+  fi
+  if [[ -n $equivalent ]]; then
+    included=$(gh api "repos/$upstream/compare/$equivalent...$base" --jq .status)
+    if [[ $included == ahead || $included == identical ]]; then
+      echo "- $id covered by upstream $equivalent" | tee -a "$GITHUB_STEP_SUMMARY"
+      continue
+    fi
+  fi
   if [[ $pin != local ]]; then
     metadata=$(gh api "repos/$upstream/pulls/$id")
     if [[ $(jq -r .merged <<<"$metadata") == true ]]; then
@@ -46,7 +63,10 @@ while read -r id pin; do
       exit 1
     }
   fi
-  if git apply --cached --reverse --check "$patch" 2>/dev/null; then
+  # Upstream can carry the AGY implementation alongside its own test suite.
+  reverse_args=(--cached --reverse --check)
+  if [[ $id == agy-multi-account ]]; then reverse_args+=(--exclude='*.test.ts'); fi
+  if git apply "${reverse_args[@]}" "$patch" 2>/dev/null; then
     echo "- $id already present" | tee -a "$GITHUB_STEP_SUMMARY"
   else
     git apply --cached --whitespace=error "$patch" || { echo "::error::Cannot apply $id"; exit 1; }
