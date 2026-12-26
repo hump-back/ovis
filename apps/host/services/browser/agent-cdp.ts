@@ -18,8 +18,8 @@
  *   other interceptions (a request held back is held for the person too), cookie writes, `Storage`, `IO` but the PDF
  *   streams this connection's own `Page.printToPDF` was given, `Tracing` (the whole browser's), `Debugger` (a page
  *   paused for good), `Security` and CSP bypass;
- * - a view of another size (`Emulation.setDeviceMetricsOverride`): the panel draws the page, and maps the person's
- *   clicks, at CONTROL_VIEWPORT.
+ * - a view of another size (`Emulation.setDeviceMetricsOverride`): the page has that of the window which shows it to the
+ *   person, or CONTROL_VIEWPORT.
  *
  * The person comes first, as with the actions of browser-control.ts: once they take the page, the connection tells
  * nothing of it (pause). Every command is answered with an error that names `browser_control_paused`, the ones under way
@@ -133,10 +133,10 @@ function scrubbed(method: string, params: Record<string, unknown>): Record<strin
   return kept;
 }
 
-const VIEW = `The page keeps its ${CONTROL_VIEWPORT.width}x${CONTROL_VIEWPORT.height} view: the person's panel draws it, and takes their clicks, at that size.`;
+const VIEW = `A tool does not size the page. It is ${CONTROL_VIEWPORT.width}x${CONTROL_VIEWPORT.height}, or as large as the window that shows it to the person.`;
 /**
- * Whether a device metrics override keeps the page's CSS view as the panel draws it: the same size (0 leaves the
- * window's, which is that size), no page scale and no clip. Its pixel density and `mobile` change no coordinate.
+ * Whether a device metrics override leaves the page the CSS view it has with no window that shows it: the same size (0 is
+ * the browser's, which is that size), no page scale and no clip. Its pixel density and `mobile` change no coordinate.
  */
 const sameView = ({ width, height, scale, viewport }: Record<string, unknown>): boolean =>
   (width === 0 || width === CONTROL_VIEWPORT.width) && (height === 0 || height === CONTROL_VIEWPORT.height) && (scale === undefined || scale === 1) && viewport === undefined;

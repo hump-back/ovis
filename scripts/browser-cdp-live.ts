@@ -206,7 +206,7 @@ const report = await withBrowser(undefined, (browser) => withScene({ browser, tr
     assert.match(await failure(session.send("Fetch.enable")), /wasn't found/);
     await session.detach();
     assert.equal(site.context().pages().length, 1);
-    // the panel draws the page, and maps the person's clicks, at 1280x800: no other size
+    // no window shows the page: it is 1280x800, and no other size is a tool's to set
     assert.match(await failure(site.setViewportSize({ width: 800, height: 600 })), /1280x800/);
   });
 

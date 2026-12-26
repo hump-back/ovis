@@ -1,5 +1,6 @@
-import { expect, it } from "bun:test";
+import { expect, it, spyOn } from "bun:test";
 import { join } from "node:path";
+import type { BrowserInput, BrowserWord } from "../../../next/protocol/v1.ts";
 import { HcConnection } from "../../../packages/hc/connection.ts";
 import { FakeHcCore } from "../../../packages/hc/core.fake.ts";
 import { KEY_HEADER, type ControlFrame, type ControlState } from "../../../packages/protocol/browser-control.ts";
@@ -12,7 +13,7 @@ import { startCoreWire } from "../herdr-core/core-wire.ts";
 import { withTestServer } from "../server-test-helpers.ts";
 import { BrowserControls } from "../services/browser/browser-control.ts";
 import type { ControlledPage } from "../services/browser/headless-page.ts";
-import { fakeWire } from "../services/browser/page-wire.test-helpers.ts";
+import { fakePage } from "../services/browser/page-wire.test-helpers.ts";
 import { handleRequest, type ServerContext } from "./dispatch.ts";
 
 interface Served {
@@ -214,13 +215,7 @@ const code = ({ status, body }: Answer): string => `${status} ${(body["error"] a
 it("drives a panel's page for the agent of its tab with the key alone, gives it to the person on their input, and ends it with the panel", () =>
   served(async ({ origin, token, context, sdk }) => {
     const sent: string[] = [];
-    const page = (): ControlledPage => ({
-      targetId: "target-1", wire: fakeWire("target-1").wire, url: () => PAGE, title: () => "App",
-      navigate: async () => undefined, evaluate: async () => ({ url: PAGE, title: "App", text: "", cut: false, elements: [] }),
-      click: async (x, y) => { sent.push(`click ${x},${y}`); }, type: async (text) => { sent.push(`type ${text}`); },
-      press: async (key) => { sent.push(`press ${key}`); }, scroll: async (dx, dy) => { sent.push(`scroll ${dx},${dy}`); },
-      screenshot: async () => "", close: () => { sent.push("closed"); },
-    });
+    const page = (): ControlledPage => fakePage(PAGE, (line) => sent.push(line), { view: async () => undefined, navigate: async () => undefined });
     const { browserPanels, core } = context.services;
     const controls = new BrowserControls({ panels: browserPanels!, machines: () => core.machines!.list(), localSnapshot: core.passiveSnapshot, openPage: async () => page() });
     const asked: ServerContext = { ...context, requestIP: () => ({ address: "127.0.0.1" }), services: { ...context.services, browserControls: controls } };
@@ -311,12 +306,7 @@ const click = { method: "POST", body: { input: { kind: "click", x: 1, y: 1 } } }
 async function controlled({ origin, token, context, sdk }: Served) {
   const navigated: string[] = [];
   let frame: ((shown: ControlFrame) => void) | null = null;
-  const page = (): ControlledPage => ({
-    targetId: "target-1", wire: fakeWire("target-1").wire, url: () => PAGE, title: () => "App",
-    navigate: async (to) => { navigated.push(to); }, evaluate: async () => ({ url: PAGE, title: "App", text: "", cut: false, elements: [] }),
-    click: async () => undefined, type: async () => undefined, press: async () => undefined, scroll: async () => undefined,
-    screenshot: async () => "", close: () => undefined,
-  });
+  const page = (): ControlledPage => fakePage(PAGE, () => undefined, { navigate: async (to) => { navigated.push(to); } });
   const { browserPanels, core } = context.services;
   const controls = new BrowserControls({ panels: browserPanels!, machines: () => core.machines!.list(), localSnapshot: core.passiveSnapshot,
     openPage: async ({ onFrame }) => { frame = onFrame; return page(); } });
@@ -447,4 +437,69 @@ it("lets no agent hand back or close a page the person holds; their window does 
     const next = await server.sdk.browser.open("t1", PAGE);
     await call(`${BROWSER_PANELS_PATH}/${next.panel.id}/control`, {}, { method: "POST", body: { pane_id: "t1" } });
     expect(code(await close(next.panel.id, {}))).toBe("200 ok");
+  }));
+
+const ROOM = "viewer=v&width=700&height=500&sharpness=2";
+
+it("shows the page beside a pane on a line of its own to a person's window alone, who opens, takes and uses it there; one that only watches hears of it", () =>
+  served(async ({ origin, token, context }) => {
+    const { devices, browserControls, auditLog } = context.services, controls = browserControls!;
+    const sent: string[] = [], logged: [type: string, pane: unknown, failed: boolean, watching: boolean | undefined][] = [];
+    let frame: ((shown: ControlFrame) => void) | null = null;
+    controls["options"].openPage = async ({ onFrame }) => { frame = onFrame; return fakePage(PAGE, (line) => sent.push(line)); };
+    const recorder = spyOn(auditLog, "frames").mockImplementation(() => (message, failed, watching) => { logged.push([message.type, "pane_id" in message ? message.pane_id : null, failed, watching]); });
+    const signed = (role: "drive" | "watch"): string => {
+      const { token } = devices.pair(devices.startPairing().code, role, role)!;
+      // the first device counts from its first request on, and one that was paired before that does not
+      devices.match(token);
+      return `Device ${token}`;
+    };
+    /** The line as somebody has it, null where they are not let in. */
+    const line = async (headers: Record<string, string>, query = ROOM) => {
+      const words: BrowserWord[] = [], pictures: number[] = [], opened = Promise.withResolvers<boolean>();
+      const socket = new WebSocket(`${origin.replace("http", "ws")}/v1/panes/t1/browser?${query}`, { headers } as never);
+      socket.binaryType = "arraybuffer";
+      socket.onopen = () => opened.resolve(true);
+      socket.onerror = () => opened.resolve(false);
+      socket.onmessage = ({ data }) => { if (typeof data === "string") words.push(JSON.parse(data) as BrowserWord); else pictures.push((data as ArrayBuffer).byteLength); };
+      /** waits, for at most 5 s, until it is so */
+      const heard = async (so: () => boolean): Promise<void> => {
+        for (let tries = 0; tries < 500 && !so(); tries++) await Bun.sleep(10);
+      };
+      return await opened.promise ? { words, pictures, heard, says: (word: BrowserInput) => socket.send(JSON.stringify(word)), close: () => socket.close() } : null;
+    };
+    const [phone, viewer] = [signed("drive"), signed("watch")];
+    // whoever is not signed in or of another page, an agent of this PC, a program that says it is one, and a window that does not say with what room
+    for (const [headers, query] of [
+      [{ origin }, ROOM], [{ origin: "https://elsewhere.example", authorization: phone }, ROOM], [{ authorization: `Bearer ${token}` }, ROOM],
+      [{ origin, authorization: `Bearer ${token}`, "x-ovis-client": "sdk" }, ROOM], [{ origin, authorization: phone }, "viewer=v"],
+    ] as const) expect([headers, query, await line(headers, query)]).toEqual([headers, query, null]);
+
+    const mine = (await line({ origin, authorization: phone }))!, watches = (await line({ origin, authorization: viewer }))!;
+    await mine.heard(() => mine.words.length === 1 && watches.words.length === 1);
+    expect([mine.words, watches.words]).toEqual([[{ type: "page", uses: true, page: null }], [{ type: "page", uses: false, page: null }]]);
+    mine.says({ type: "open", url: PAGE });
+    const page = { loading: false, back: false, forward: false, taken: true, driven: false };
+    await mine.heard(() => frame !== null && mine.words.length > 2);
+    expect(mine.words.at(-1)).toEqual({ type: "page", uses: true, page: { ...page, url: PAGE, title: "App" } });
+    frame!({ data: `data:image/jpeg;base64,${Buffer.from("a picture").toString("base64")}`, width: 700, height: 500 });
+    await mine.heard(() => mine.pictures.length === 1);
+    expect(mine.pictures).toEqual([9]);
+    mine.says({ type: "pointer", do: "move", x: 0.5, y: 0.5, buttons: 0 });
+    mine.says({ type: "wheel", x: 0.5, y: 0.5, across: 0, down: 120 });
+    mine.says({ type: "text", text: "hunter2" });
+    // it asks for nothing of its own there: what it says is not done, and goes into the log as that
+    watches.says({ type: "text", text: "not mine" });
+    watches.says({ type: "take" });
+    mine.says({ type: "give" });
+    await mine.heard(() => logged.length === 5);
+    expect(sent.filter((line) => !line.startsWith("view "))).toEqual([`go ${PAGE}`, "scroll 0,120", "type hunter2"]);
+    expect(new Set(sent.filter((line) => line.startsWith("view ")))).toEqual(new Set(["view 700x500@2"]));
+    const told = watches.words.filter((word) => word.type === "page" && word.page?.taken === true);
+    expect([told.at(-1), JSON.stringify(told).includes("localhost"), watches.pictures]).toEqual([{ type: "page", uses: false, page }, false, []]);
+    expect(logged.filter(([, , , watching]) => watching !== true)).toEqual([["browser-open", "t1", false, false], ["browser-input", "t1", false, false], ["browser-give", "t1", false, false]]);
+    expect(logged.filter(([, , , watching]) => watching === true)).toEqual([["browser-input", "t1", false, true], ["browser-take", "t1", false, true]]);
+    recorder.mockRestore();
+    mine.close();
+    watches.close();
   }));

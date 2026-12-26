@@ -192,6 +192,21 @@ describe("a terminal connection's frames", () => {
     expect(lines(dir).map(({ what, outcome }) => [what, outcome])).toEqual([["ws insert", "refused"], ["ws submit", "refused"], ["ws take-over", "handled"], ["ws submit", "handled"]]);
   });
 
+  it("calls what is done with the page beside a pane by its name, typing and clicking there once for a pause", () => {
+    const dir = stateDir();
+    let now = 0;
+    const frames = new AuditLog(dir, { now: () => now }).frames(phoneActor);
+    for (const type of ["browser-open", "browser-input", "browser-input", "browser-give"] as const) frames({ type, pane_id: "w1:p1" }, false);
+    now = 61_000;
+    for (const type of ["browser-input", "browser-close"] as const) frames({ type, pane_id: "w1:p1", machine_id: "far" }, false);
+    for (const type of ["browser-take", "browser-input"] as const) frames({ type, pane_id: "w1:p2" }, false, true);
+    expect(lines(dir).map(({ what, target, outcome }) => [what, target, outcome])).toEqual([
+      ["ws browser-open", { pane: "w1:p1" }, "handled"], ["ws browser-input", { pane: "w1:p1" }, "handled"], ["ws browser-give", { pane: "w1:p1" }, "handled"],
+      ["ws browser-input", { pane: "w1:p1", pc: "far" }, "handled"], ["ws browser-close", { pane: "w1:p1", pc: "far" }, "handled"],
+      ["ws browser-take", { pane: "w1:p2" }, "refused"], ["ws browser-input", { pane: "w1:p2" }, "refused"],
+    ]);
+  });
+
   it("names a slash command only when its name is not all that was sent", () => {
     const dir = stateDir();
     const frames = new AuditLog(dir).frames(phoneActor);

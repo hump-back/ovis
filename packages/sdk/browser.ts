@@ -39,9 +39,9 @@ export interface ControlOptions extends BrowserPanelOptions {
  * Where a tool that speaks the Chrome DevTools Protocol connects to the controlled page, on this PC's loopback:
  * `chromium.connectOverCDP(cdp.url, { headers: cdp.headers })` in Playwright. The connection sees one browser holding
  * this one page; its cookie reads are refused (a script it runs in the page sees what `document.cookie` shows), it
- * sends no file, opens no other page and keeps the page's 1280x800 view. While the person holds the page every command
- * fails with `browser_control_paused`, a read too, and no event comes. It closes once the page is the agent's again, to
- * be connected anew, and when the control ends.
+ * sends no file, opens no other page and does not size this one: it is 1280x800, or as large as the window that shows it
+ * to the person. While the person holds the page every command fails with `browser_control_paused`, a read too, and no
+ * event comes. It closes once the page is the agent's again, to be connected anew, and when the control ends.
  */
 export interface BrowserCdp {
   readonly url: string;
@@ -66,7 +66,7 @@ export interface BrowserDriver {
   navigate(url: string, options?: BrowserPanelOptions): Promise<ActionResult>;
   /** The page's text and its clickable or typable elements, each with a selector for `click` and `type`. */
   read(options?: BrowserPanelOptions & { readonly selector?: string | undefined }): Promise<PageRead>;
-  /** Clicks the element a selector names, or the point `{ x, y }` of the page (CSS pixels of its 1280x800 view). */
+  /** Clicks the element a selector names, or the point `{ x, y }` of the page as the latest `screenshot` shows it. */
   click(target: string | { readonly x: number; readonly y: number }, options?: BrowserPanelOptions): Promise<ActionResult>;
   /** Types into the focused element, or into the one `selector` names after clicking it; `submit` presses Enter after. */
   type(text: string, options?: BrowserPanelOptions & { readonly selector?: string | undefined; readonly submit?: boolean | undefined }): Promise<ActionResult>;

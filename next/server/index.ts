@@ -10,6 +10,7 @@ import { cutsOf, mayClose } from "./closing.ts";
 import { agentOf } from "../agents/index.ts";
 import { Alerts, type Source } from "./alerts.ts";
 import { Asides } from "./aside.ts";
+import { Browsers, type Pages } from "./browser.ts";
 import { Refusal } from "./ask.ts";
 import { Chats } from "./chats.ts";
 import { type Begins, BY_CHANGE, type Counts, delivered, isPressed } from "./counts.ts";
@@ -82,6 +83,8 @@ export interface Host {
   context?(pane: string): Context | undefined;
   /** The page that the pane's agent drives, or else the one it opened last, while it is open. */
   page?(pane: string): Pane["page"];
+  /** The pages beside the panes, where this PC has a browser for them. */
+  pages?: Pages | undefined;
   typed(pane: string): void;
   seen(pane: string): void;
   /** What tells one run of the runtime from the next, where it is known now. */
@@ -135,14 +138,15 @@ const BY_GIT = [["no_commits", /invalid reference: HEAD$/m], ["bad_branch", /is 
 const HOSTS = { "content-type": "text/html; charset=utf-8", "content-security-policy": PAGE_POLICY, [NO_CONNECTION[0]]: NO_CONNECTION[1], "cache-control": "no-cache", "x-content-type-options": "nosniff", "cross-origin-resource-policy": "same-origin" };
 /** What is read or written on this PC's own disk. */
 const DISK = /^\/v1\/(?:worktrees|files|load|limits|updates|panes\/[^/]+\/(?:files|pieces|changes|commands|model))$/;
-const PANE = /^\/v1\/panes\/([^/]+)\/(?:(answer|message|stop|now|later|files|pieces|seen|terminal|find|lines|commands|changes|model|aside|writing|work|view)|chat(?:\/([^/]+)(?:\/(\d+))?)?)$/;
+const PANE = /^\/v1\/panes\/([^/]+)\/(?:(answer|message|stop|now|later|files|pieces|seen|terminal|browser|find|lines|commands|changes|model|aside|writing|work|view)|chat(?:\/([^/]+)(?:\/(\d+))?)?)$/;
 
 /**
  * The new Ovis on this PC. The old host serves it at its own port and decides who gets in (apps/host/routes/next-routes.ts).
  * `folder` is where it keeps what must outlive it; without one nothing does. Alerts need it and the `host`.
  */
-export function createNext(runtime: Runtime, folder: string | null = null, host: Host | null = null, chats = new Chats(runtime), questions = new Questions(runtime, chats), list = new List(runtime, runtime.elsewhere ?? hostname(), 1_000, chats, questions, new Rests(runtime, chats, folder && join(folder, "next-seen.json")), folder && host ? new Limits(folder, () => host.usage() ?? list.wantsLimits ? host.hidden() : null, () => host.order()) : null, host ? (pane) => ({ ...host.muted(pane) && { quiet: true }, finish: host.finish(pane), parent: host.starter?.(pane), context: host.context?.(pane), page: host.page?.(pane) }) : undefined, host ? () => ({ run: host.run(), server: host.server(), others: host.others(), usage: host.usage(), stopped: host.stopped?.offers(), settings: host.settings?.(), pins: host.pins?.all() }) : undefined, () => host?.pulls?.() ?? true)): Next {
+export function createNext(runtime: Runtime, folder: string | null = null, host: Host | null = null, chats = new Chats(runtime), questions = new Questions(runtime, chats), list = new List(runtime, runtime.elsewhere ?? hostname(), 1_000, chats, questions, new Rests(runtime, chats, folder && join(folder, "next-seen.json")), folder && host ? new Limits(folder, () => host.usage() ?? list.wantsLimits ? host.hidden() : null, () => host.order()) : null, host ? (pane) => ({ ...host.muted(pane) && { quiet: true }, finish: host.finish(pane), parent: host.starter?.(pane), context: host.context?.(pane), page: host.page?.(pane) }) : undefined, host ? () => ({ run: host.run(), server: host.server(), others: host.others(), usage: host.usage(), stopped: host.stopped?.offers(), settings: host.settings?.(), pins: host.pins?.all(), ...host.pages && { browses: true } }) : undefined, () => host?.pulls?.() ?? true)): Next {
   const counts = host?.counts, files = new Files([...folder ? [folder] : [], ...host?.kept ?? []]);
+  const browsers = host?.pages && new Browsers(host.pages);
   const writing = new Writing(runtime, chats, list);
   const pieces = new Pieces(join(folder ?? join(tmpdir(), "ovis"), "next-pieces"));
   const asides = new Asides(chats), named = new Named(files.closed);
@@ -454,7 +458,8 @@ export function createNext(runtime: Runtime, folder: string | null = null, host:
     socket({ pathname, searchParams }, types, until, owner = null) {
       if (pathname === "/v1/events") return carried(() => news(searchParams, until, owner, types));
       const [, pane, what] = PANE.exec(pathname) ?? [];
-      return what === "terminal" ? terminals.connect(decodeURIComponent(pane!), searchParams, types, until) : null;
+      return what === "terminal" ? terminals.connect(decodeURIComponent(pane!), searchParams, types, until)
+        : what === "browser" ? browsers?.connect(decodeURIComponent(pane!), searchParams, types, until) ?? null : null;
     },
     async fetch(request, until, owner = null, types = true) {
       const { pathname, searchParams } = new URL(request.url);
@@ -507,7 +512,8 @@ export function createNext(runtime: Runtime, folder: string | null = null, host:
       }
       const [found, id, what, entry, n] = PANE.exec(pathname) ?? [];
       if (!found) return failure(404, "not_found", `There is no ${pathname}`);
-      if (what === "terminal") return failure(426, "upgrade_required", "This is a WebSocket, whose address says who looks and with what room");
+      if (what === "browser" && !browsers) return failure(404, "not_found", "No web pages are shown on this PC");
+      if (what === "terminal" || what === "browser") return failure(426, "upgrade_required", "This is a WebSocket, whose address says who looks and with what room");
       const pane = decodeURIComponent(id!);
       if (what === "changes") return use("GET") ?? changed(pane, searchParams);
       if (n !== undefined) return use("GET") ?? picture(request, pane, entry!, Number(n), searchParams);

@@ -48,7 +48,9 @@ anywhere.
   - `ws <frame>`: a terminal connection's frame: `input`, `keys` and `insert` when typing starts, then once more after
     each pause of a minute, plus `submit`, `secret`, `take-over` and `pending-action`. The new screens have a connection
     for each terminal, which leaves `ws input` when somebody types or clicks there and `ws take-over` when it takes the
-    terminal from another program, with its pane.
+    terminal from another program, with its pane. They have another one for the web page beside a pane: it leaves
+    `ws browser-input` in the same way, and `ws browser-open`, `ws browser-take`, `ws browser-give` and
+    `ws browser-close` each time, with the pane and without the page's address.
   - `GET /ws`: a connection opened.
 - `target`: the ids and paths the action named (`pane`, `to_pane`, `tab`, `workspace`, `path`, `cwd`, `pc`, `browser`,
   `thread`, `plugin`, `action`, and `option`: the option an approval chose, by index or id, never text typed with it).
@@ -92,7 +94,7 @@ variables, tokens, or any request field outside the target list above.
   (`apps/host/routes/dispatch.ts`) writes one line after the route answers. Approvals, files, browser control, new
   terminals, tabs and splits, and sends to agents are routes, so they pass here.
 - **Terminal connections:** the upgrade (`apps/host/routes/machine-routes.ts`) hands the connection its recorder, and
-  the frame dispatcher (`apps/host/core/socket.ts`) calls it after each frame's handler. Those of the new screens are
-  heard in `apps/host/routes/next-routes.ts`.
+  the frame dispatcher (`apps/host/core/socket.ts`) calls it after each frame's handler. Those of the new screens, and
+  their connections for web pages, are heard in `apps/host/routes/next-routes.ts`.
 - **MCP and SDK:** `createHttpTransport({ client })` sends `x-ovis-client` and `x-ovis-tool`. `ovis mcp` sets them from
   the MCP client's `initialize` and each `tools/call`. A client without a name the log can hold is sent as `sdk`.

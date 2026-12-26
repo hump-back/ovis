@@ -15,6 +15,9 @@ Identify your own pane with the workspace skill first.
    another pane, `{"tabId":"ID"}` beside the focused pane of a tab. A split or tab made this way is yours (step 7
    closes it). The answer's `panel.id`, `tabId` and `paneId` say where it stands. A page opens on this PC, never
    on another PC.
+
+   A page the person opened beside your pane and left to you is there already: `browser.list` names it, with your
+   tab among its `owners`. Open nothing then, and go on in it as they left it: step 2 with its `id`.
 2. **Start driving it.**
 
    ```sh
@@ -89,10 +92,10 @@ await browser.close(); // ends this connection only: the page and your control s
 OVIS_CDP_URL='CDP_URL' OVIS_BROWSER_KEY='KEY' node drive.mjs
 ```
 
-The one page there is the panel's, at 1280x800. A new page, another size, cookie reads and file uploads are
-refused. While the person holds the page every command fails with `browser_control_paused`, reads too, and a new
-connection is refused with it: stop, and do step 4. No event comes meanwhile, so a wait for one alone, such as
-`page.waitForURL`, says nothing until the connection closes.
+The one page there is the panel's. It is 1280x800, or as large as the window that shows it to the person. A new
+page, another size, cookie reads and file uploads are refused. While the person holds the page every command fails
+with `browser_control_paused`, reads too, and a new connection is refused with it: stop, and do step 4. No event
+comes meanwhile, so a wait for one alone, such as `page.waitForURL`, says nothing until the connection closes.
 
 The connection closes once the page is yours again, and when your control ends (`Target page, context or browser has
 been closed`): `browser.state` says which. Connect again in the first case, read the page, and set again what your

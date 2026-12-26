@@ -1,9 +1,10 @@
-import { type AlertDevice, type Notices, type Way, WayKey } from "../../../next/protocol/v1.ts";
+import { type AlertDevice, BrowserInput, type Notices, type Way, WayKey } from "../../../next/protocol/v1.ts";
 import { isDone, type Wired } from "../../../next/server/terminals.ts";
+import { BROWSER_REFUSALS } from "../../../packages/protocol/browser-panel.ts";
 import { type AlertPrefs, isAlertLanguage } from "../../../packages/protocol/notify-policy.ts";
 import { jsonResponse, setRequestRoute } from "../platform/http.ts";
 import { connectionData } from "../core/index.ts";
-import { type FrameRecorder } from "../services/access/audit-log.ts";
+import type { FrameRecorder, PageFrame } from "../services/access/audit-log.ts";
 import { nextPath } from "../services/access/auth.ts";
 import { lanExposed } from "../services/access/access.ts";
 import { type DeviceStore, streamKeys } from "../services/access/devices.ts";
@@ -13,6 +14,7 @@ import { sameOrigin } from "../services/access/machine-security.ts";
 import { passOn, passOnSocket } from "../services/machines/next-pcs.ts";
 import type { RelayStatus } from "../../../packages/protocol/protocol.ts";
 import { relayNoticeFromStatus, type RelayNoticeKind } from "../../../packages/protocol/relay-notice.ts";
+import { personCaller } from "./browser-routes.ts";
 import { waitingJoins } from "./machine-pairing-events.ts";
 import { NO_ROUTE, type RouteAnswer, type RouteRequest } from "./route-request.ts";
 import { TUNNEL } from "./tunnel.ts";
@@ -39,14 +41,15 @@ export function nextRoutes(route: RouteRequest): RouteAnswer | Promise<RouteAnsw
   if (path === null) return NO_ROUTE;
   const pc = pathname === path ? null : pathname.split("/")[2]!;
   setRequestRoute(pc === null ? "/v1" : "/pc/:id/v1");
-  const until = permissions.streamLifetime(devices), owner = permissions.alertOwner === undefined ? OPEN : permissions.alertOwner;
+  const until = permissions.streamLifetime(devices), owner = permissions.alertOwner === undefined ? OPEN : permissions.alertOwner, [, pane, line] = LINE.exec(path) ?? [];
   // only `upgrade` knows whether it can be one: what comes through the relay has no header that says so
   const relay = pc === null ? next.socket(url, !permissions.readOnly, until, owner)
-    : machines && lookedAt(path) ? passOnSocket(machines, pc, path + url.search, permissions.readOnly) : null;
+    : machines && line ? passOnSocket(machines, pc, path + url.search, permissions.readOnly) : null;
   // nor does another page draw a file of another PC, which cannot see who asks
   if ((relay || pc !== null) && !sameOrigin(request)) return failure(403, "invalid_origin", "Another page asks for this");
-  const looked = relay && actor && lookedAt(path);
-  const wired = looked ? heard(relay, ctx.services.auditLog.frames(actor), { pane_id: decoded(looked), ...pc === null ? {} : { machine_id: pc } }, url.searchParams.has("take"), permissions.readOnly || url.searchParams.has("watches")) : relay;
+  // an agent of this PC would see there what a person does in the page they took from it: one that forges a window's request is not told apart
+  if (relay && line === "browser" && !personCaller(route, { device: pc === null })) return failure(403, "browser_control_person_only", BROWSER_REFUSALS.browser_control_person_only.message);
+  const wired = relay && actor && pane ? heard(relay, line === "browser", ctx.services.auditLog.frames(actor), { pane_id: decoded(pane), ...pc === null ? {} : { machine_id: pc } }, url.searchParams.has("take"), permissions.readOnly || url.searchParams.has("watches")) : relay;
   if (wired && ctx.upgrade(request, { data: connectionData({ relay: wired, ...permissions.terminalGrant() }) })) return undefined;
   ctx.timeout(request, 60);
   if (pc !== null) {
@@ -111,16 +114,32 @@ async function way({ request, ctx: { services: { tunnel }, peer }, access }: Rou
 }
 
 const failure = (status: number, code: string, message: string): Response => jsonResponse({ error: { code, message } }, status);
-/** The pane whose terminal the socket at `path` is of. */
-const lookedAt = (path: string): string | undefined => /^\/v1\/panes\/([^/]+)\/terminal$/.exec(path)?.[1];
+/** Whose terminal a socket is of, or whose web page. */
+const LINE = /^\/v1\/panes\/([^/]+)\/(terminal|browser)$/;
 
-/** The same connection, and the log of remote actions hears that somebody types there or takes the terminal, not what. */
-function heard(relay: Wired, record: FrameRecorder, where: { pane_id: string; machine_id?: string }, takes: boolean, watches: boolean): Wired {
+/** What somebody does with a web page by this message, as the log of remote actions calls it. */
+function pageDone(message: string | Uint8Array): PageFrame["type"] | undefined {
+  let said: unknown;
+  try { said = typeof message === "string" && JSON.parse(message); } catch { return undefined; }
+  const word = BrowserInput.safeParse(said).data;
+  switch (word?.type) {
+    case undefined: case "size": case "seen": case "there": case "wheel": return undefined;
+    case "open": case "take": case "give": case "close": return `browser-${word.type}`;
+    // a mouse on its way over it is no action, as on a terminal
+    case "pointer": return word.do === "move" ? undefined : "browser-input";
+    case "back": case "forward": case "reload": case "key": case "text": case "composing": return "browser-input";
+  }
+}
+
+/** The same connection, and the log of remote actions hears that somebody types there or takes the terminal, or what they do with a `page`: not what is written. */
+function heard(relay: Wired, page: boolean, record: FrameRecorder, where: { pane_id: string; machine_id?: string }, takes: boolean, watches: boolean): Wired {
   return {
-    bind(wire) { relay.bind(wire); if (takes && !watches) record({ type: "take-over", ...where }, false); },
+    bind(wire) { relay.bind(wire); if (!page && takes && !watches) record({ type: "take-over", ...where }, false); },
     message(message) {
       relay.message(message);
-      if (typeof message !== "string" && isDone(message)) record({ type: "input", ...where, text: "" }, false, watches);
+      const type = page ? pageDone(message) : undefined;
+      if (type) record({ type, ...where }, false, watches);
+      if (!page && typeof message !== "string" && isDone(message)) record({ type: "input", ...where, text: "" }, false, watches);
     },
     close: (code) => relay.close(code),
   };

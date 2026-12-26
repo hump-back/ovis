@@ -440,6 +440,76 @@ export const ViewerWord = z.discriminatedUnion("type", [
 ]);
 export type ViewerWord = z.infer<typeof ViewerWord>;
 
+/** The room a window has for a web page: a side of it in pixels as a page counts them, and how many of the screen's own go into one of them across. Also as an address says it. */
+const side = z.coerce.number().check(z.int(), z.gte(1), z.lte(4_000)), sharpness = z.coerce.number().check(z.gte(0.1), z.lte(10));
+
+/**
+ * What opens the WebSocket /v1/panes/:pane/browser, in its address: the web page beside the pane, in a browser on the PC
+ * that has none of the person's own sign-ins. The pane's agent has it, or a person, never both. Each binary frame on it is
+ * a picture of what the page shows, a JPEG, in place of the one before. Text frames are the words below. It is for a window
+ * of Ovis, and refuses an agent; a program on the PC that forges a window's request is not told apart from one.
+ *
+ *   viewer    as with a terminal: one whose connection was lost keeps its place for a while
+ *   width, height, sharpness  the room it has. The page gets that of the window which was opened last, or used last. Any
+ *             other one shows all of it all the same, smaller or larger. With no window left the agent has 1280 by 800
+ *   watches   whoever looks may do no more than that, though the PC may that passes it on
+ */
+export const BrowserQuery = z.object({ viewer: id, width: side, height: side, sharpness, watches: z.optional(z.literal("1")) });
+export type BrowserQuery = z.input<typeof BrowserQuery>;
+
+/**
+ * What the server says there.
+ *
+ *   page    the first word, and again whenever it is another one: the page as it is now, null where the pane has none.
+ *           `url` is "" until it has come to its first address. `taken`: a person has it until they give it back, and no
+ *           agent can do anything there or see it. `driven`: an agent has it otherwise; without that nobody does.
+ *           `uses`: whether this device may use it. One that may only watch gets no picture, nor, while a person has the
+ *           page, its `url` and its `title`
+ *   failed  what this viewer asked for last could not be done: no `browser` starts on the PC, it is `full`, as it keeps
+ *           only so many pages at a time, that is no `address` of a web page, or the page or its pane is `gone`. Or it is
+ *           `stuck`: the page has not answered for so long, and so much waits for it, that nothing more is taken just now
+ */
+export const BrowserWord = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("page"), uses: z.boolean(), page: z.nullable(z.object({ url: z.optional(z.string()), title: z.optional(z.string()), loading: z.boolean(), back: z.boolean(), forward: z.boolean(), taken: z.boolean(), driven: z.boolean() })) }),
+  z.object({ type: z.literal("failed"), why: word(["browser", "full", "address", "gone", "stuck", "failed"], "failed") }),
+]);
+export type BrowserWord = z.infer<typeof BrowserWord>;
+
+/**
+ * What a viewer says there. In a page that no person has, only `take` and `close` do something.
+ *
+ *   open      goes to that address, in a page of its own where the pane has none: that one a person has from its beginning
+ *   take      a person has the page from now on. What its agent does just then ends there
+ *   give      its agent has it back. One that a person opened is offered to the agents of the PC, and goes on as it is
+ *   close     the page ends, whoever has it
+ *   pointer   the mouse, at that part of the picture from its left and its top. `buttons` are down by then; `button` went
+ *             down or up, as one of so many `clicks` in a row. All of it as a browser tells it
+ *   wheel     at that part of the picture, so many pixels of the page `across` and `down`
+ *   key       by its `key`, its `code` and its `number` (`keyCode`), as a browser tells them. `held` with it: without what
+ *             only made another letter of it, as AltGr does. `command` is the key for shortcuts, ⌘ on a Mac and else Ctrl,
+ *             whichever this PC has. `again`: it is down still
+ *   composing what somebody writes with an input method, as it is so far; "" where they give it up. `text` ends it
+ *   text      as it was written with one, or pasted
+ *   size      the room there is now
+ *   seen      how many pictures of this connection it has shown. Two at most are on their way at a time, and the next one
+ *             is the newest there is by then
+ *   there     asks a PC that has been quiet for long whether it is there: `page` is the answer
+ */
+const part = z.number().check(z.gte(0), z.lte(1)), far = z.number().check(z.gte(-10_000), z.lte(10_000)), held = z.optional(z.array(z.enum(["alt", "ctrl", "shift", "command"])).check(z.maxLength(4)));
+const named = z.string().check(z.minLength(1), z.maxLength(32));
+export const BrowserInput = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("open"), url: z.string().check(z.minLength(1), z.maxLength(2_048)) }),
+  z.object({ type: z.enum(["take", "give", "close", "back", "forward", "reload"]) }),
+  z.object({ type: z.literal("pointer"), do: z.enum(["move", "down", "up"]), x: part, y: part, button: z._default(z.int().check(z.gte(0), z.lte(4)), 0), buttons: z.int().check(z.gte(0), z.lte(31)), clicks: z._default(z.int().check(z.gte(0), z.lte(1_000)), 0), held }),
+  z.object({ type: z.literal("wheel"), x: part, y: part, across: far, down: far, held }),
+  z.object({ type: z.literal("key"), do: z.enum(["down", "up"]), key: named, code: z.string().check(z.maxLength(32)), number: z.int().check(z.gte(0), z.lte(255)), held, again: z.optional(z.literal(true)) }),
+  z.object({ type: z.enum(["text", "composing"]), text: z.string().check(z.maxLength(100_000)) }),
+  z.object({ type: z.literal("size"), width: side, height: side, sharpness }),
+  z.object({ type: z.literal("seen"), frames: z.int() }),
+  z.object({ type: z.literal("there") }),
+]);
+export type BrowserInput = z.input<typeof BrowserInput>;
+
 /**
  * GET /v1/files?path=&pane=: a folder's entries as this in JSON, a file as its bytes with its `ETag`, no file as JSON; a
  * path that begins nowhere is from the folder of the pane. `Allow` names PUT where the file may be edited from this pane.

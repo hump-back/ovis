@@ -1021,7 +1021,7 @@ export const MENU_WAYS: Ways = {
     await page.keyboard.press("Escape");
     await until(() => pc.typed.length === 1);
     await open("/next/pane/pay/terminal");
-    await page.locator(".terminal").click();
+    await page.locator("section.terminal").click();
     await rests();
     await page.keyboard.press("Escape");
     await until(() => terminal.typed === "\x1b");

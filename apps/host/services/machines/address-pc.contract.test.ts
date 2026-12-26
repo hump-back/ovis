@@ -284,11 +284,13 @@ it("ends a socket whose sends pile up before that PC opened it, by count as well
   const forward = openAddressPcForward(`http://127.0.0.1:${upstream.port}`, "fictional-device-token-0123456789", () => {});
   cleanup.push(() => forward.close());
   const RuntimeSocket = WebSocket as unknown as new (url: string, options: { headers: Record<string, string> }) => WebSocket;
-  const socket = new RuntimeSocket(`${forward.endpoint.url.replace("http:", "ws:")}/ws`, { headers: { authorization: `Bearer ${forward.endpoint.token}` } });
-  const closed = deferred<number>();
-  socket.onclose = (event) => closed.resolve(event.code);
-  socket.onopen = () => { for (let i = 0; i < 1100; i++) socket.send(""); };
-  expect(await bounded(closed.promise)).toBe(1009);
+  for (const [message, times] of [["", 100_000], [new Uint8Array(6 * 1024 * 1024), 5]] as const) {
+    const socket = new RuntimeSocket(`${forward.endpoint.url.replace("http:", "ws:")}/ws`, { headers: { authorization: `Bearer ${forward.endpoint.token}` } });
+    const closed = deferred<number>();
+    socket.onclose = (event) => closed.resolve(event.code);
+    socket.onopen = () => { for (let i = 0; i < times; i++) socket.send(message); };
+    expect(await bounded(closed.promise)).toBe(1009);
+  }
 });
 
 it("gives up on a token file that is gone or holds no token, and tries again after any other read failure", () => {

@@ -431,7 +431,7 @@ describe("ending", () => {
 });
 
 describe("review round 1", () => {
-  it("keeps the page's 1280x800 view, which the panel draws and takes the person's input at: another size is refused, the same goes through", async () => {
+  it("leaves the page its 1280x800 view: another size is refused, the same goes through", async () => {
     const { fake, call, attach } = connection();
     const session = await attach();
     for (const params of [{ width: 800, height: 600, deviceScaleFactor: 1, mobile: false }, { width: 1280, height: 600, deviceScaleFactor: 1, mobile: false }, { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false, scale: 2 }]) {

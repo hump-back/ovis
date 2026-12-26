@@ -11,6 +11,7 @@ import { jsonResponse } from "../../platform/http.ts";
 import { authenticatedWebSocket } from "../../platform/remote-websocket.ts";
 import { socketHandler } from "../../platform/socket-handler.ts";
 import { FILE_POLICY } from "../files/file-view.ts";
+import { INPUT_HARD_BYTES, MESSAGE_BYTES } from "./address-pc.ts";
 import type { MachineManager } from "./machines.ts";
 
 const fail = (status: number, code: string, message: string): Response => jsonResponse({ error: { code, message } }, status);
@@ -113,9 +114,15 @@ const pick = (headers: Headers, names: readonly string[]): Headers => new Header
 
 /** What a connection is closed with that its viewer is done with, and one that was lost: the viewer opens it again. */
 const DONE = 1000, LOST = 4000, AGAIN = 1012;
+/** So long the other PC has for its first word. */
+const OPENS_MS = 15_000;
 
-/** The WebSocket of a terminal on another PC, or null while that PC is off. Who `watches` types nothing there, takes it from nobody and does not size it. */
-export function passOnSocket(machines: Pick<MachineManager, "endpoint">, id: string, path: string, watches: boolean): Wired | null {
+/**
+ * The WebSocket of a terminal on another PC, or of the page beside one, or null while that PC is off. Who `watches` types
+ * nothing there, takes it from nobody and does not size it. One that does not come to its first word, or on which far too
+ * much waits for that PC, is lost with all that waits: the viewer opens it again, and a terminal says then what was typed.
+ */
+export function passOnSocket(machines: Pick<MachineManager, "endpoint">, id: string, path: string, watches: boolean, opensMs = OPENS_MS): Wired | null {
   const there = machines.endpoint(id);
   if (!there) return null;
   const url = new URL(there.url.replace(/^http/, "ws") + path);
@@ -125,26 +132,46 @@ export function passOnSocket(machines: Pick<MachineManager, "endpoint">, id: str
     // there all who come from here may type: under the name of one who does, it would go on in their place
     url.searchParams.set("viewer", `watches ${url.searchParams.get("viewer")}`);
   }
-  let far: WebSocket | undefined;
-  /** What came before the other end was open. */
-  const early: (string | Uint8Array<ArrayBuffer>)[] = [];
+  let far: WebSocket & { terminate(): void } | undefined, opening: ReturnType<typeof setTimeout> | undefined, lost = (): void => undefined;
+  /** What came before the other end was open, and how much that is. */
+  let early: (string | Uint8Array<ArrayBuffer>)[] = [], waits = 0;
   return {
     bind(wire) {
-      const lost = (): void => { wire.close(AGAIN); far?.close(); };
-      far = authenticatedWebSocket(url.href, there.token);
+      lost = () => {
+        clearTimeout(opening);
+        early = [];
+        wire.close(AGAIN);
+        // `close` would keep what waits until that PC has taken all of it
+        far?.terminate();
+      };
+      opening = setTimeout(lost, opensMs);
+      far = authenticatedWebSocket(url.href, there.token) as WebSocket & { terminate(): void };
       far.binaryType = "arraybuffer";
       far.onopen = socketHandler(() => { for (const message of early.splice(0)) far!.send(message); }, lost);
-      far.onmessage = socketHandler(({ data }: MessageEvent<string | ArrayBuffer>) => void wire.send(typeof data === "string" ? data : new Uint8Array(data)), lost);
-      far.onclose = socketHandler(({ code }: CloseEvent) => wire.close(code === DONE ? DONE : AGAIN), lost);
+      far.onmessage = socketHandler(({ data }: MessageEvent<string | ArrayBuffer>) => {
+        clearTimeout(opening);
+        wire.send(typeof data === "string" ? data : new Uint8Array(data));
+      }, lost);
+      far.onclose = socketHandler(({ code }: CloseEvent) => {
+        clearTimeout(opening);
+        wire.close(code === DONE ? DONE : AGAIN);
+      }, lost);
     },
     message(message) {
       if (watches && !looks(message)) return;
+      const opens = far?.readyState === WebSocket.CONNECTING;
+      if (!far || (!opens && far.readyState !== WebSocket.OPEN)) return;
+      if ((opens ? waits : far.bufferedAmount) > INPUT_HARD_BYTES) return lost();
       // the connection it came on may write its next message over this one; `slice` of a Buffer is no copy
       const own = typeof message === "string" ? message : new Uint8Array(message);
-      if (far?.readyState === WebSocket.CONNECTING) early.push(own);
-      else if (far?.readyState === WebSocket.OPEN) far.send(own);
+      if (!opens) return far.send(own);
+      early.push(own);
+      waits += own.length + MESSAGE_BYTES;
     },
-    close(code) { far?.close(code === undefined ? LOST : DONE); },
+    close(code) {
+      clearTimeout(opening);
+      far?.close(code === undefined ? LOST : DONE);
+    },
   };
 }
 

@@ -1,11 +1,41 @@
 /**
- * A page's DevTools Protocol as an agent's connection meets it (headless-page.ts PageWire), for tests of agent-cdp.ts
- * and of the controls that hand it out. It records each call sent on, each call cancelled and each session opened and
+ * A page as its controls meet it (headless-page.ts ControlledPage), for tests of what drives one: `fakePage`.
+ *
+ * And its DevTools Protocol as an agent's connection meets it (PageWire), for tests of agent-cdp.ts
+ * and of the controls that hand it out: `fakeWire`. It records each call sent on, each call cancelled and each session opened and
  * ended; each call is answered at once with its method, unless `hold` keeps its answer back, and `event` plays an event
  * of the browser to whoever listens. `holdAttach` keeps the next session, once it was `asked` for, from opening until
  * `open` is called; `failAttach` makes the next one fail. `stops` counts the pages on their way that were stopped.
  */
-import type { CdpEvent, CdpReply, PageWire } from "./headless-page.ts";
+import { CONTROL_VIEWPORT } from "../../../../packages/protocol/browser-control.ts";
+import type { CdpEvent, CdpReply, ControlledPage, InputCall, PageView, PageWire } from "./headless-page.ts";
+
+/** Input as a test reads it, one line for each thing done: `click 5,6`, `scroll 0,120`, `type hi`, `press Enter`. */
+export const inputLines = (calls: readonly InputCall[]): string[] => calls.flatMap(([method, params]) => {
+  const { type = method, x, y, deltaX, deltaY, key, text } = params as Record<string, string | number>;
+  switch (type) {
+    case "mousePressed": return [`click ${x},${y}`];
+    case "mouseWheel": return [`scroll ${deltaX},${deltaY}`];
+    case "keyDown": case "rawKeyDown": return [`press ${key}`];
+    case "Input.insertText": return [`type ${text}`];
+    // the mouse on its way there, and what was pressed let go
+    default: return [];
+  }
+});
+
+/** A page of `url` that does nothing but tell `sent` what it was given to do, but for what `given` has it do. */
+export function fakePage(url: string, sent: (line: string) => void, given: Partial<ControlledPage> = {}): ControlledPage {
+  let view: PageView | null = null;
+  const size = () => ({ width: (view ?? CONTROL_VIEWPORT).width, height: (view ?? CONTROL_VIEWPORT).height });
+  return {
+    targetId: "target-1", wire: fakeWire("target-1").wire, url: () => url, title: () => "App", way: () => ({ loading: false, back: false, forward: false }), size,
+    view: async (next) => { view = next; sent(next === null ? "view its own" : `view ${next.width}x${next.height}@${next.sharpness}`); },
+    input: async (calls) => { for (const line of inputLines(calls)) sent(line); },
+    go: async (to) => sent(typeof to === "string" ? to : `go ${to.url}`), navigate: async (to) => sent(`navigate ${to}`), look: async () => undefined,
+    evaluate: async () => ({ url, title: "App", text: "", cut: false, elements: [] }), screenshot: async () => ({ data: "", ...size() }), close: () => sent("closed"),
+    ...given,
+  };
+}
 
 export interface Forwarded { method: string; params: Record<string, unknown>; sessionId: string }
 

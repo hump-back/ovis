@@ -175,11 +175,14 @@ const READS = new Set(["/api/fs/file", "/api/fs/text", "/api/workspace/diff/file
 const MUTATING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const BROWSER_PANEL = /^\/api\/browser-panels\/([^/]+)/;
 
+/** What somebody does with the web page beside a pane in the new screens (next/protocol/v1.ts BrowserInput): never where it goes, or what is written there. */
+export interface PageFrame { type: `browser-${"input" | "open" | "take" | "give" | "close"}`; pane_id: string; machine_id?: string }
 /** The frames of a connection that act on a pane; the typing ones are logged once per pause. */
-const TYPING = new Set(["input", "keys", "insert"]);
-const FRAMES = new Set([...TYPING, "submit", "secret", "take-over", "pending-action"]);
+const TYPING = new Set(["input", "keys", "insert", "browser-input"]);
+const PAGES = ["browser-open", "browser-take", "browser-give", "browser-close"];
+const FRAMES = new Set([...TYPING, ...PAGES, "submit", "secret", "take-over", "pending-action"]);
 /** the frames a connection that may only watch (observe mode) is refused at once (core/input.ts) */
-const OBSERVE_REFUSES = new Set([...TYPING, "submit", "secret"]);
+const OBSERVE_REFUSES = new Set([...TYPING, ...PAGES, "submit", "secret"]);
 /** the panes a connection's typing is remembered for, the least recently typed let go first */
 const TYPING_PANES = 256;
 
@@ -402,7 +405,7 @@ export class AuditLog {
   }
 }
 
-export type FrameRecorder = (message: ClientMessage, failed: boolean, observing?: boolean) => void;
+export type FrameRecorder = (message: ClientMessage | PageFrame, failed: boolean, observing?: boolean) => void;
 
 const withoutTool = ({ tool: _tool, ...actor }: AuditActor): AuditActor => actor;
 /** The recorder of each terminal connection another party opened, by the data object its upgrade passed. */

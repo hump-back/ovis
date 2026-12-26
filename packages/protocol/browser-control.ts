@@ -40,7 +40,7 @@
  * this PC itself, with the key in KEY_HEADER and no Origin. The connection sees one browser holding one page, the
  * control's, on a session of its own beside the server's (apps/host/services/browser/agent-cdp.ts): its cookie reads
  * are refused and network events reach it without cookies (a script it runs in the page sees what `document.cookie`
- * shows), it sends no file, opens no other page and keeps the page's CONTROL_VIEWPORT. While the person holds the page
+ * shows), it sends no file, opens no other page and does not size the one it has. While the person holds the page
  * every command is answered with an error naming `browser_control_paused`, the ones under way included, no event comes
  * and a new connection is refused. It closes once the page is the agent's again, as what the tool knew of the page is
  * old by then and it connects anew, and when the control ends.
@@ -64,8 +64,12 @@ export const KEY_HEADER = "x-ovis-browser-key";
 export const PERSON_HOLD_MS = 10_000;
 /** How long a read with `after` waits for a change before it answers with what is there. */
 export const CONTROL_WAIT_MS = 25_000;
-/** The page's own size, in CSS pixels, in the headless browser. */
+/**
+ * The page's own size in the headless browser, in CSS pixels. While a window of the new screens shows the page it has that
+ * window's, up to MOST_VIEWPORT; today's panel shows it as large as it is, and names its points as if it had its own.
+ */
 export const CONTROL_VIEWPORT = { width: 1280, height: 800 } as const;
+export const MOST_VIEWPORT = { width: 4_000, height: 4_000 } as const;
 
 export const MAX_READ_TEXT = 20_000;
 export const MAX_READ_ELEMENTS = 200;
@@ -176,7 +180,7 @@ export type ActionResult =
   | { kind: "screenshot"; mime: "image/png"; data: string }
   | { kind: "done"; url: string; title: string };
 
-/** The person's input in the panel, in the page's own CSS pixels. */
+/** The person's input in the panel, as on a page of CONTROL_VIEWPORT. */
 export type PersonInput =
   | { kind: "click"; x: number; y: number }
   | { kind: "scroll"; dx: number; dy: number }
@@ -190,8 +194,8 @@ export const NAMED_KEYS = ["Enter", "Tab", "Space", "Backspace", "Delete", "Esca
 export const ONE_CHARACTER = /^.$/su;
 const isKey = (key: unknown): key is string => typeof key === "string" && ((NAMED_KEYS as readonly string[]).includes(key) || ONE_CHARACTER.test(key));
 const isText = (value: unknown, max: number): value is string => typeof value === "string" && value.length > 0 && value.length <= max;
-const isPoint = (x: unknown, y: unknown): boolean =>
-  typeof x === "number" && typeof y === "number" && Number.isFinite(x) && Number.isFinite(y) && x >= 0 && y >= 0 && x < CONTROL_VIEWPORT.width && y < CONTROL_VIEWPORT.height;
+const isPoint = (x: unknown, y: unknown, { width, height }: { width: number; height: number }): boolean =>
+  typeof x === "number" && typeof y === "number" && Number.isFinite(x) && Number.isFinite(y) && x >= 0 && y >= 0 && x < width && y < height;
 const isDelta = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 100_000;
 const isSelector = (value: unknown): value is string => isText(value, MAX_SELECTOR);
 const record = (value: unknown): Record<string, unknown> | null => typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -210,7 +214,7 @@ export function agentAction(value: unknown): AgentAction | null {
       return action["selector"] === undefined ? { kind: "read" } : { kind: "read", selector: action["selector"] as string };
     case "click":
       if (only(action, ["kind", "selector"]) && isSelector(action["selector"])) return { kind: "click", selector: action["selector"] };
-      return only(action, ["kind", "x", "y"]) && isPoint(action["x"], action["y"]) ? { kind: "click", x: action["x"] as number, y: action["y"] as number } : null;
+      return only(action, ["kind", "x", "y"]) && isPoint(action["x"], action["y"], MOST_VIEWPORT) ? { kind: "click", x: action["x"] as number, y: action["y"] as number } : null;
     case "type": {
       const { text, selector, submit } = action;
       if (!only(action, ["kind", "text", "selector", "submit"]) || !isText(text, MAX_TYPED_TEXT) || (selector !== undefined && !isSelector(selector)) || (submit !== undefined && typeof submit !== "boolean")) return null;
@@ -230,7 +234,7 @@ export function agentAction(value: unknown): AgentAction | null {
 export function personInput(value: unknown): PersonInput | null {
   const input = record(value);
   switch (input?.["kind"]) {
-    case "click": return only(input, ["kind", "x", "y"]) && isPoint(input["x"], input["y"]) ? { kind: "click", x: input["x"] as number, y: input["y"] as number } : null;
+    case "click": return only(input, ["kind", "x", "y"]) && isPoint(input["x"], input["y"], CONTROL_VIEWPORT) ? { kind: "click", x: input["x"] as number, y: input["y"] as number } : null;
     case "scroll": return only(input, ["kind", "dx", "dy"]) && isDelta(input["dx"]) && isDelta(input["dy"]) ? { kind: "scroll", dx: input["dx"], dy: input["dy"] } : null;
     case "press": return only(input, ["kind", "key"]) && isKey(input["key"]) ? { kind: "press", key: input["key"] } : null;
     case "text": return only(input, ["kind", "text"]) && isText(input["text"], MAX_TYPED_TEXT) ? { kind: "text", text: input["text"] } : null;

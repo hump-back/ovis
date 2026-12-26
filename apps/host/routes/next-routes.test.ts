@@ -100,12 +100,22 @@ it("tells its news over a WebSocket too, a part for each message, to who is sign
   expect(await look("r")).toBe(404);
 }));
 
-it("connects a phone that comes through the relay to a terminal", async () => {
+it("connects a phone that comes through the relay to a terminal, and to the page beside it", async () => {
   const fixture = relayFixture();
   try {
     const phone = await relayConnection(fixture, { websocket: fixture.app.context.services.core.socketHandlers });
     await phone.auth(await relayDevice(fixture));
     const said: unknown = await phone.openSocket("/v1/panes/p/terminal?viewer=v&columns=80&rows=24").until(() => true);
     expect(said).toEqual({ type: "here", mark: expect.any(String), typed: null, goes_on: false, types: true });
+    const page: unknown = await phone.openSocket("/v1/panes/p/browser?viewer=v&width=390&height=700&sharpness=2.5").until(() => true);
+    expect(page).toEqual({ type: "page", uses: true, page: null });
   } finally { await fixture.close(); }
 });
+
+it("says in words that a line is one, and that a PC without a browser of its own shows no page", () => withTestServer({ token: "secret", machines: false }, async ({ port }) => {
+  const ask = async (what: string): Promise<unknown[]> => {
+    const answer = await fetch(`http://127.0.0.1:${port}/v1/panes/p/${what}`, { headers: { authorization: "Bearer secret" } });
+    return [answer.status, ((await answer.json()) as { error: { code: string } }).error.code];
+  };
+  expect([await ask("terminal"), await ask("browser")]).toEqual([[426, "upgrade_required"], [404, "not_found"]]);
+}));

@@ -156,6 +156,21 @@ describe("opening a panel", () => {
     await refused(panels.open({ machineId: "local", paneId: "w1:p1", url: `http://localhost:${past}/` }), "browser_panels_full");
     expect((await panels.open({ machineId: "local", paneId: "w1:p2", url: "http://localhost:3000/" })).owners).toHaveLength(2);
   }));
+
+  it("counts a page that no list names yet among them, until it is given up; its panel comes in its place", () => withTempDir("ovis-panels-", async (dir) => {
+    const panels = registry(dir, here());
+    const open = (port: number, id?: string) => panels.open({ machineId: "local", paneId: "w1:p1", url: `http://localhost:${port}/`, id });
+    const [first, second] = [panels.reserve(), panels.reserve()];
+    expect(panels.list()).toEqual([]);
+    for (let n = 2; n < MAX_PANELS_PER_PC; n++) await open(3000 + n);
+    await refused(open(4000), "browser_panels_full");
+    await refused(() => panels.reserve(), "browser_panels_full");
+    expect((await open(4000, first)).id).toBe(first);
+    await refused(open(4001), "browser_panels_full");
+    panels.release(second);
+    await open(4001);
+    expect(panels.list()).toHaveLength(MAX_PANELS_PER_PC);
+  }));
 });
 
 describe("where a window frames the page", () => {

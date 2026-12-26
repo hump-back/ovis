@@ -267,8 +267,10 @@ other site opens on this PC and is drawn by the agent browser while an agent dri
 `browser.control` starts driving the page for an agent in a pane of this PC, from this PC itself; the panel shows
 what the agent does, and the person's input there makes the page theirs. While they hold it the agent can neither act on
 the page nor read it: every call fails with `browser_control_paused`, one that was under way too, and `browser.state`
-says who holds the page and nothing of what is on it. The agent browser keeps one profile in Ovis's state folder, so
-sign-ins last from one control to the next; `fresh` gives a control an empty profile of its own.
+says who holds the page and nothing of what is on it. That keeps out whoever asks as an agent does: a program on this PC
+that forges a window's request, on the new screens' connection to the page too, is not told apart from a window. The agent
+browser keeps one profile in Ovis's state folder, so sign-ins last from one control to the next; `fresh` gives a control
+an empty profile of its own.
 
 ```sh
 ovis sdk call browser.open --input '{"paneId":"w1:p1","url":"https://example.com/","place":"split"}'
@@ -281,9 +283,10 @@ that takes the control's key in the `x-ovis-browser-key` header, for Playwright'
 `chromium.connectOverCDP(url, { headers })` and other tools that speak it (`driver.cdp` in the SDK, with the header
 filled in). The tool sees one browser that holds that one page: its cookie reads are refused and the cookies requests
 carry are left out of the network events it hears (a script it runs in the page still sees what `document.cookie`
-shows), it sends no file, opens no other page and keeps the page's 1280x800 view. While the person holds the page every
-command fails with `browser_control_paused`, reads too, and no event comes. The connection closes once the page is the
-agent's again, and the tool connects anew; it also closes when the control ends.
+shows), it sends no file, opens no other page and does not size this one: it is 1280x800, or as large as the window that
+shows it to the person. While the person holds the page every command fails with `browser_control_paused`, reads too, and
+no event comes. The connection closes once the page is the agent's again, and the tool connects anew; it also closes when
+the control ends.
 
 The ovis-workspace skill's [browser guide](../skills/ovis-workspace/references/browser.md) walks an agent through it, refusals included.
 Ovis installs that skill for the agents on its PC and keeps it current with the running version

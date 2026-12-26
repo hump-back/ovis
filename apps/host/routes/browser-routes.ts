@@ -71,8 +71,8 @@ async function control(route: RouteRequest, controls: BrowserControls, id: strin
       const after = url.searchParams.get("after");
       const seq = after === null ? undefined : Number(after);
       if (seq !== undefined && !Number.isSafeInteger(seq)) return fail("invalid_query", "after is a whole number", 400);
-      const state = await controls.state(id, seq, request.signal, agentCaller(route));
-      // a device that only watches sees who holds the page and what was done, never the page
+      // a device that only watches sees who holds the page and what was done, never the page, nor where it is while a person holds it
+      const state = await controls.state(id, seq, request.signal, agentCaller(route) || permissions.readOnly);
       const framed = url.searchParams.get("frame") !== "0" && !permissions.readOnly;
       return jsonResponse((framed ? state : { ...state, frame: null }) satisfies ControlState, 200, NO_STORE);
     }
@@ -146,7 +146,8 @@ async function answer(route: RouteRequest, panels: BrowserPanels, controls: Brow
   if (method !== "DELETE") return fail("method_not_allowed", "Use GET or DELETE", 405);
   if (controls?.heldByPerson(id) === true && agentCaller(route)) throw new BrowserPanelRefused("browser_control_paused");
   const closed = panels.close(id, url.searchParams.get("tab_id") ?? undefined);
-  // the tab that let go may be the one its agent drives from, and a panel no tab holds has no page to drive
+  // a panel no tab holds has no page to drive, one a person took included; the tab that let go may be the one its agent drives from
+  if (closed === null) controls?.close(id);
   controls?.observe();
   return jsonResponse({ panel: closed } satisfies BrowserPanelClosed, 200, NO_STORE);
 }

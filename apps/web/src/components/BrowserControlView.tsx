@@ -42,6 +42,8 @@ export function BrowserControlView({ state, onInput, onHandBack }: BrowserContro
   const { control, frame } = state;
   if (control === null) return null;
   const person = control.holder === "person";
+  // a window of the new screens may have given the page another size
+  const { width, height } = frame ?? CONTROL_VIEWPORT;
   const at = (event: { clientX: number; clientY: number; currentTarget: Element }): { x: number; y: number } => {
     const box = event.currentTarget.getBoundingClientRect();
     const clamp = (value: number, size: number): number => Math.min(Math.max(Math.round(value), 0), size - 1);
@@ -98,7 +100,7 @@ export function BrowserControlView({ state, onInput, onHandBack }: BrowserContro
         {person && <button type="button" className="btn browser-control-back ms-auto min-w-0 max-w-full" onClick={onHandBack}><span className="min-w-0 truncate">{t("Let the agent continue")}</span></button>}
       </div>
       <div className="browser-control-page relative w-full flex-none cursor-default overflow-hidden bg-[var(--pdf-page)] focus-within:[outline:var(--ring)]" data-remote-keys=""
-        style={{ aspectRatio: `${CONTROL_VIEWPORT.width} / ${CONTROL_VIEWPORT.height}` }}
+        style={{ aspectRatio: `${width} / ${height}` }}
         onPointerDown={onPointerDown} onWheel={onWheel}>
         <textarea ref={typing} className="absolute top-0 left-0 h-px w-px resize-none overflow-hidden border-0 p-0 opacity-0" aria-label={t("The agent's page. Click, scroll or type here to take it over.")}
           autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
