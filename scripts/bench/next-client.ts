@@ -1,0 +1,267 @@
+// `bun scripts/bench/next-client.ts [--runs 10] [--surface desktop|phone] [--input usual|heavy] [--only start|actions|terminal] [--dist <folder>] [--out <file>]` measures what the page of the new screens (next/client) does
+// for what people do most, built as a PC serves it (`bun run build`), in Chromium against the scripted PCs of next/ways.
+// The PC and the page share one clock, so a time goes from the moment the PC said something, or somebody pressed, to the
+// start of the frame after the one that shows it. Beside it stand the main thread's work and how often the page was laid out.
+// `--dist` names another build: two of them are compared by turns on one machine, as its other work changes from minute to minute.
+import { gzipSync } from "node:zlib";
+import { writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { type Browser, type CDPSession, chromium, type Page } from "playwright-core";
+import type { Entity, Entry } from "../../next/protocol/v1.ts";
+import { type ScriptedPc, serve } from "../../next/ways/server.ts";
+import { shop, talk } from "../../next/ways/shop.ts";
+import { appContext } from "../app-context.ts";
+import { load1, readCommit, readMachine, repo } from "./machine.ts";
+import { summarize, type Summary } from "./stats.ts";
+
+declare global {
+  interface Window {
+    /** When the frame after the one that brought `text` into the page began, on the clock both sides share. */
+    __shown(text: string): Promise<number>;
+  }
+}
+
+const WARMUP = 3, WAIT_MS = 10_000;
+/** The page has come to rest once its main thread worked less than this between two looks. */
+const REST_TASK_MS = 5;
+/** `slow`: so many times slower than this machine, as a phone is. */
+const SURFACES = [{ name: "desktop", size: { width: 1440, height: 900 }, touch: false, slow: 1 }, { name: "phone", size: { width: 390, height: 844 }, touch: true, slow: 4 }] as const;
+type Surface = (typeof SURFACES)[number];
+/** Entries of the conversation and panes beside it: a usual day, and a long one. */
+const INPUTS = [{ name: "usual", entries: 40, panes: 0 }, { name: "heavy", entries: 2_000, panes: 100 }] as const;
+type Input = (typeof INPUTS)[number];
+
+export interface Row {
+  readonly path: string; readonly surface: string; readonly input: string;
+  readonly ms: Summary;
+  /** The main thread's tasks, and those of them that ran scripts. */
+  readonly taskMs?: Summary; readonly scriptMs?: Summary;
+  readonly layouts?: Summary; readonly styles?: Summary;
+  /** What the page asked the PC for. */
+  readonly requests?: Summary;
+}
+interface Cost { task: number; script: number; layouts: number; styles: number; requests: number }
+interface Scene { page: Page; pc: ScriptedPc; cdp: CDPSession; surface: Surface; input: Input; runs: number; rows: Row[] }
+
+const clock = (): number => performance.timeOrigin + performance.now();
+
+/** Runs in the page before its own scripts. Only what changed is looked through, so the looking costs the page next to nothing. */
+function install(): void {
+  window.__shown = (text) => new Promise((resolve, reject) => {
+    const over = setTimeout(() => { watch.disconnect(); reject(new Error(`"${text}" did not show`)); }, 10_000);
+    const watch = new MutationObserver((records) => {
+      if (!records.some(({ target, addedNodes }) => (target.nodeType === Node.TEXT_NODE && target.textContent?.includes(text)) || [...addedNodes].some((node) => node.textContent?.includes(text)))) return;
+      watch.disconnect();
+      clearTimeout(over);
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.timeOrigin + performance.now())));
+    });
+    watch.observe(document, { subtree: true, childList: true, characterData: true });
+  });
+}
+
+async function costOf(cdp: CDPSession, pc: ScriptedPc): Promise<Cost> {
+  const { metrics } = await cdp.send("Performance.getMetrics"), of = (name: string): number => metrics.find((metric) => metric.name === name)?.value ?? 0;
+  return { task: of("TaskDuration") * 1_000, script: of("ScriptDuration") * 1_000, layouts: of("LayoutCount"), styles: of("RecalcStyleCount"), requests: pc.came.length };
+}
+
+/** What comes after the first picture is over: later parts of the page are loaded, and nothing is drawn any more. */
+async function rested(cdp: CDPSession, pc: ScriptedPc): Promise<void> {
+  const deadline = Date.now() + WAIT_MS;
+  for (let last = -Infinity, now = 0; now - last > REST_TASK_MS; [last, now] = [now, (await costOf(cdp, pc)).task]) {
+    if (Date.now() > deadline) throw new Error("the page does not come to rest");
+    await Bun.sleep(100);
+  }
+}
+
+/** Takes `act` again and again; it answers how long it took. */
+async function measure({ cdp, pc, surface, input, runs, rows }: Scene, path: string, act: (round: number) => Promise<number>): Promise<void> {
+  const ms: number[] = [], costs: Cost[] = [];
+  for (let round = 0; round < WARMUP + runs; round++) {
+    const before = await costOf(cdp, pc), took = await act(round), after = await costOf(cdp, pc);
+    if (round < WARMUP) continue;
+    ms.push(took);
+    costs.push({ task: after.task - before.task, script: after.script - before.script, layouts: after.layouts - before.layouts, styles: after.styles - before.styles, requests: after.requests - before.requests });
+  }
+  const of = (name: keyof Cost): Summary => summarize(costs.map((cost) => cost[name]));
+  rows.push({ path, surface: surface.name, input: input.name, ms: summarize(ms), taskMs: of("task"), scriptMs: of("script"), layouts: of("layouts"), styles: of("styles"), requests: of("requests") });
+}
+
+/** The PC says something in `tell`, and the page shows `text` for it. */
+async function toldUntil(page: Page, text: string, tell: () => void): Promise<number> {
+  // the page looks out for it before it is told
+  const shown = await page.evaluateHandle((text) => ({ at: window.__shown(text) }), text), began = clock();
+  tell();
+  const at = await shown.evaluate(({ at }) => at);
+  await shown.dispose();
+  return at - began;
+}
+
+const entriesOf = (many: number, who: string): Entry[] => talk(...Array.from({ length: many }, (_, at) => at % 2
+  ? { type: "text" as const, text: `${who} ${at}: the **door** is looked at.\n\n- its lock\n- its \`key\`\n\n\`\`\`ts\nconst door = open(${at});\n\`\`\`` }
+  : { type: "user" as const, text: `${who} ${at}: look at the door` }));
+
+function shopOf({ entries, panes }: Input): Map<string, ScriptedPc> {
+  const pcs = shop(), pc = pcs.get("")!, own = pc.entities.get("pc");
+  if (own?.kind !== "pc") throw new Error("the scripted shop has no PC");
+  pc.gone("question:q1");
+  pc.chats.set("pay", entriesOf(entries, "pay"));
+  pc.chats.set("export", entriesOf(entries, "export"));
+  const ids = Array.from({ length: panes }, (_, at) => `more${at}`);
+  if (panes) pc.put({ ...own, workspaces: [...own.workspaces, "more"] }, { kind: "workspace", id: "more", name: "more", panes: ids, tabs: ids.map((id) => `${id}-tab`) },
+    ...ids.flatMap((id, at): Entity[] => [{ kind: "tab", id: `${id}-tab`, name: null, shape: { pane: id }, alone: null }, { kind: "pane", id, agent: { id: "codex", name: "Codex" }, status: "idle", title: `More work ${at}`, folder: "/home/me/shop", since: Date.now() - at * 60_000 }]));
+  return pcs;
+}
+
+/** Opens a page of its own at `path`; it is ready once `text` shows. */
+async function opened(browser: Browser, { size, touch, slow }: Surface, url: string, text: string) {
+  const context = await appContext(browser, { viewport: size, hasTouch: touch, isMobile: touch });
+  await context.addInitScript(install);
+  const page = await context.newPage(), cdp = await context.newCDPSession(page);
+  page.setDefaultTimeout(WAIT_MS);
+  await cdp.send("Performance.enable");
+  if (slow > 1) await cdp.send("Emulation.setCPUThrottlingRate", { rate: slow });
+  await page.goto(url, { waitUntil: "commit" });
+  const shows = await page.evaluate(async (text) => {
+    const at = document.body?.textContent?.includes(text) ? performance.timeOrigin + performance.now() : await window.__shown(text);
+    const first = performance.getEntriesByName("first-contentful-paint")[0]?.startTime ?? await new Promise<number>((resolve) => { new PerformanceObserver((list) => { for (const entry of list.getEntriesByName("first-contentful-paint")) resolve(entry.startTime); }).observe({ type: "paint", buffered: true }); });
+    return { all: at - performance.timeOrigin, first };
+  }, text);
+  return { context, page, cdp, shows };
+}
+
+async function start(browser: Browser, pc: ScriptedPc, surface: Surface, input: Input, origin: string, runs: number, rows: Row[]): Promise<void> {
+  const first: number[] = [], all: number[] = [], task: number[] = [], script: number[] = [], requests: number[] = [];
+  for (let round = -1; round < runs; round++) {
+    const came = pc.came.length, { context, cdp, shows } = await opened(browser, surface, `${origin}/next/pane/pay`, `pay ${input.entries - 1}:`), cost = await costOf(cdp, pc);
+    await context.close();
+    if (round < 0) continue;
+    first.push(shows.first);
+    all.push(shows.all);
+    task.push(cost.task);
+    script.push(cost.script);
+    requests.push(cost.requests - came);
+  }
+  rows.push({ path: "start: first picture", surface: surface.name, input: input.name, ms: summarize(first) });
+  rows.push({ path: "start: the chat shows", surface: surface.name, input: input.name, ms: summarize(all), taskMs: summarize(task), scriptMs: summarize(script), requests: summarize(requests) });
+}
+
+async function actions(scene: Scene): Promise<void> {
+  const { page, pc, cdp, input, surface } = scene;
+  await rested(cdp, pc);
+  await measure(scene, "chat: a new answer shows", (round) => {
+    const text = `News ${round} of the door`;
+    return toldUntil(page, text, () => pc.say("pay", { ...talk({ type: "text", text })[0]!, id: `news${round}` }));
+  });
+  await measure(scene, "chat: the agent writes on", (round) => {
+    const words = `word${round}-`;
+    return toldUntil(page, words, () => pc.writes("pay", `The door ${Array.from({ length: round + 1 }, (_, at) => `word${at}-`).join(" ")}`));
+  });
+  pc.forgets("pay");
+  const line = page.locator(".composer [role=combobox]").first();
+  await line.focus();
+  await measure(scene, "message box: a letter", async (round) => {
+    const letter = "abcdefghijklmnopqrstuvwxyz"[round % 26]!, wanted = await line.inputValue() + letter;
+    // the page listens before the key is pressed
+    const typed = await line.evaluateHandle((box, wanted) => ({ took: new Promise<number>((resolve, reject) => {
+      const over = setTimeout(() => reject(new Error("no key came")), 10_000);
+      addEventListener("keydown", ({ timeStamp }) => requestAnimationFrame(() => requestAnimationFrame(() => {
+        clearTimeout(over);
+        const { value } = box as HTMLTextAreaElement;
+        if (value === wanted) resolve(performance.now() - timeStamp); else reject(new Error(`the box has "${value}" and not "${wanted}"`));
+      })), { once: true, capture: true });
+    }) }), wanted);
+    await page.keyboard.press(letter);
+    const took = await typed.evaluate(({ took }) => took);
+    await typed.dispose();
+    return took;
+  });
+  if (surface.name === "desktop") {
+    await measure(scene, "list: a pane changes its title", (round) => {
+      const title = `Title ${round} here`;
+      return toldUntil(page, title, () => pc.change("retry", { title }));
+    });
+    // the list leads to the face of a pane that was open last, and to the terminal of one that never was
+    for (const [pane, words] of [["export", `export ${input.entries - 1}:`], ["pay", "News"]] as const) {
+      await page.evaluate((to) => { history.pushState(null, "", to); dispatchEvent(new PopStateEvent("popstate")); }, `/next/pane/${pane}`);
+      await page.getByRole("log").getByText(words).last().waitFor();
+    }
+    await rested(cdp, pc);
+    await measure(scene, "list: to another chat", (round) => {
+      const [pane, last] = round % 2 ? ["pay", "News"] : ["export", `export ${input.entries - 1}:`];
+      return page.evaluate(async ({ pane, last }) => {
+        const links = [...document.querySelectorAll<HTMLAnchorElement>("a[href^='/next/pane/']")], link = links.find((one) => one.pathname === `/next/pane/${pane}` && one.checkVisibility());
+        if (!link) throw new Error(`nothing leads to ${pane}, only to ${links.map((one) => one.pathname).join()}`);
+        const began = performance.now();
+        link.click();
+        while (!document.querySelector("[role=log]")?.textContent?.includes(last)) {
+          if (performance.now() - began > 10_000) throw new Error(`the chat with "${last}" did not show at ${location.pathname}, but ${[...document.querySelectorAll("[role=log]")].map((log) => `"${log.textContent?.slice(-80)}"`).join(" and ") || "no chat"}`);
+          await new Promise((next) => requestAnimationFrame(next));
+        }
+        return await new Promise<number>((resolve) => requestAnimationFrame(() => resolve(performance.now() - began)));
+      }, { pane, last });
+    });
+  }
+}
+
+async function terminal(scene: Scene): Promise<void> {
+  const { page, pc } = scene, printed = pc.terminal("pay"), lines = "The quick brown fox looks at the door of the shop and at its lock once more.".padEnd(80, ".");
+  await measure(scene, "terminal: a line shows", (round) => toldUntil(page, `line-${round}-end`, () => printed.print(`line-${round}-end\r\n`)));
+  await measure(scene, "terminal: 1 MB is printed", (round) => toldUntil(page, `flood-${round}-end`, () => {
+    for (let part = 0; part < 128; part++) printed.print(`${lines}\r\n`.repeat(100));
+    printed.print(`flood-${round}-end\r\n`);
+  }));
+}
+
+/** What a page fetches before it shows anything, packed as it is sent: as the walks weigh it (next/ways/run.ts), without its words. */
+async function firstLoad(dist: string): Promise<number> {
+  const page = await Bun.file(join(dist, "next/index.html")).text();
+  const files = [...page.matchAll(/<(?:script|link rel="(?:stylesheet|modulepreload)")[^>]*(?:src|href)="([^"]+)"/g)].map(([, path]) => path!);
+  const sizes = await Promise.all(files.map(async (path) => gzipSync(await Bun.file(join(dist, path)).bytes()).length));
+  return sizes.reduce((sum, size) => sum + size, gzipSync(page).length);
+}
+
+/** Which build it was: the folder says little, and the commit is that of this script. A file is named for what is in it. */
+async function buildOf(dist: string): Promise<{ folder: string; entry: string }> {
+  const entry = /\/(index-[^"/]+\.js)"/.exec(await Bun.file(join(dist, "next/index.html")).text())?.[1];
+  if (entry === undefined) throw new Error(`${dist} has no build of the new screens`);
+  return { folder: dist, entry };
+}
+
+async function main(): Promise<void> {
+  const { values } = parseArgs({ options: { runs: { type: "string", default: "10" }, surface: { type: "string" }, input: { type: "string" }, only: { type: "string" }, dist: { type: "string", default: join(repo, "dist") }, out: { type: "string" } } });
+  const dist = resolve(values.dist);
+  const surfaces = SURFACES.filter(({ name }) => (values.surface ?? name) === name), inputs = INPUTS.filter(({ name }) => (values.input ?? name) === name);
+  if (surfaces.length === 0 || inputs.length === 0) throw new Error("--surface is desktop or phone, --input is usual or heavy");
+  const runs = Number(values.runs);
+  if (!Number.isInteger(runs) || runs < 1) throw new Error(`--runs takes a positive whole number, not ${values.runs}`);
+  if (!["start", "actions", "terminal", undefined].includes(values.only)) throw new Error("--only is start, actions or terminal");
+  const build = await buildOf(dist), before = load1(), rows: Row[] = [], failed: { surface: string; input: string; what: string; reason: string }[] = [];
+  const browser = await chromium.launch(process.env["CHROME_PATH"] ? { executablePath: process.env["CHROME_PATH"] } : {});
+  try {
+    for (const surface of surfaces) for (const input of inputs) {
+      for (const [what, path, text, act] of [["start", "", "", null], ["actions", "/next/pane/pay", `pay ${input.entries - 1}:`, actions], ["terminal", "/next/pane/pay/terminal", "ready-to-go", terminal]] as const) {
+        if ((values.only ?? what) !== what) continue;
+        const pcs = shopOf(input), pc = pcs.get("")!, server = serve(() => pcs, dist), origin = server.url.origin;
+        pc.terminal("pay").print("ready-to-go\r\n");
+        console.error(`[bench] ${what} ${surface.name} ${input.name}: ${Math.round(performance.now() / 1_000)} s`);
+        try {
+          if (act === null) { await start(browser, pc, surface, input, origin, runs, rows); continue; }
+          const { context, page, cdp } = await opened(browser, surface, origin + path, text);
+          try { await act({ page, pc, cdp, surface, input, runs, rows }); } finally { await context.close(); }
+        } catch (error) {
+          failed.push({ surface: surface.name, input: input.name, what, reason: error instanceof Error ? error.message : String(error) });
+        } finally { await server.stop(true); }
+      }
+    }
+  } finally { await browser.close(); }
+  const result = { schema: 1, commit: readCommit(), build, machine: readMachine(), load1: { before, after: load1() }, runs, firstLoadBytes: await firstLoad(dist), rows, failed };
+  if (values.out) writeFileSync(values.out, `${JSON.stringify(result, null, 2)}\n`);
+  console.log(`<<<NEXT_CLIENT_BENCH\n${JSON.stringify(result)}\nNEXT_CLIENT_BENCH>>>`);
+  for (const { path, surface, input, ms, taskMs, scriptMs, layouts, styles, requests } of rows) console.log(`${path.padEnd(32)} ${surface.padEnd(8)} ${input.padEnd(6)} min ${ms.min} median ${ms.median} ms${taskMs ? `, tasks ${taskMs.min}/${taskMs.median} ms, scripts ${scriptMs?.median} ms` : ""}${layouts ? `, ${layouts.median} layouts, ${styles?.median} styles` : ""}${requests ? `, ${requests.median} requests` : ""}`);
+  console.log(`first load ${result.firstLoadBytes} bytes, build ${build.entry}`);
+  for (const { surface, input, what, reason } of failed) console.log(`FAILED ${what} ${surface} ${input}: ${reason}`);
+  if (failed.length > 0) process.exitCode = 1;
+}
+
+if (import.meta.main) await main();
