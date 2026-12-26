@@ -193,14 +193,14 @@ export function useReading(scroller: RefObject<HTMLElement | null>, content: Ref
       if (isSame && to < Math.min(at, end) - 2) hold(); else if (!isSame || end !== last) toFoot(rest);
       return true;
     }
-    const isWide = now.width > 0 && box.clientWidth > 0 && box.clientWidth !== now.width, page = pageHeight(), isHigh = page !== now.page;
+    const isWide = now.width > 0 && box.clientWidth > 0 && box.clientWidth !== now.width, page = pageSize(), isHigh = page.height !== now.page.height, isBeside = isWide && !isHigh && page.width === now.page.width;
     if (isWide || isHigh) {
       const turn = turns.current && performance.now() < turns.current.until && turns.current.from.row.isConnected ? turns.current : null;
       // a phone that is turned may tell of its height and its width one after the other: what was read before both is what is read.
       // Where they come at once, a height from before them was that of a keyboard. And once a width has come, what is held stands right, and goes on with what grows
-      const from = turn && !turn.wide && !(isWide && isHigh) ? turn.from : { ...now }, wide = isWide || turn?.wide === true;
-      // and once both are told, the next one is that of a keyboard again
-      turns.current = wide && isHigh ? null : { from, wide, until: performance.now() + TURNS_MS };
+      const from = turn && !turn.wide && !isBeside && !(isWide && isHigh) ? turn.from : { ...now }, wide = isWide || turn?.wide === true;
+      // and once both are told, the next one is that of a keyboard again. What only stands beside the chat has turned nothing
+      if (!isBeside) turns.current = wide && isHigh ? null : { from, wide, until: performance.now() + TURNS_MS };
       now.page = page;
       // width changed (turned phone, narrower window, box opened beside): hold the block at the upper edge instead of shifting with the foot
       if (wide && from.row.isConnected) {
@@ -404,8 +404,8 @@ function placeOf(row: Element, below: number): Place | undefined {
 interface Span { element: Element; until?: Element | undefined }
 /** One inside a held row standing at the upper edge of the box: `offset` below that edge, or `part` of its own height where it begins above it. */
 interface Block extends Span { offset: number; part: number }
-/** `went`: somebody has scrolled since, and it is not noted yet where to. `page`: how high all of the page was. */
-interface Holding { row: Element; top: number; foot: number; at: number; last: number; nameless: boolean; went: boolean; width: number; page: number; block: Block }
+/** `went`: somebody has scrolled since, and it is not noted yet where to. `page`: the size that all of the page had. */
+interface Holding { row: Element; top: number; foot: number; at: number; last: number; nameless: boolean; went: boolean; width: number; page: { width: number; height: number }; block: Block }
 const isInline = (element: Element): boolean => /^(?:inline|contents)/.test(getComputedStyle(element).display);
 /** What inside `root` stands at `edge`: descends into containers and stops at leaf blocks (paragraphs, headings, table rows, code figures), and at a container's own words. */
 function blockAt(root: Element, edge: number): Span {
@@ -439,7 +439,7 @@ const blockIn = (box: HTMLElement, row: Element): Block => {
   return { ...span, offset, part: offset < 0 && height > 0 ? Math.min(1, -offset / height) : 0 };
 };
 /** A row as it stands there now. */
-const heldIn = (box: HTMLElement, row: Element): Holding => ({ row, top: topOf(row), foot: footOf(box), at: box.scrollTop, last: lastOf(box), nameless: isWritten(row), went: false, width: box.clientWidth, page: pageHeight(), block: blockIn(box, row) });
+const heldIn = (box: HTMLElement, row: Element): Holding => ({ row, top: topOf(row), foot: footOf(box), at: box.scrollTop, last: lastOf(box), nameless: isWritten(row), went: false, width: box.clientWidth, page: pageSize(), block: blockIn(box, row) });
 
 /** Where a row stands in the window, also while its pane is on its way there. Below the name of who speaks, which comes over it once what was before it is here. */
 const topOf = (row: Element): number => { const who = row.firstElementChild; return (who?.hasAttribute("data-who") ? who.nextElementSibling ?? row : row).getBoundingClientRect().top - offBy(row); };
@@ -447,7 +447,7 @@ const topOf = (row: Element): number => { const who = row.firstElementChild; ret
 const footOf = (box: Element): number => box.getBoundingClientRect().bottom - offBy(box);
 
 /** A keyboard and a turn change it, and not what stands around the box. */
-const pageHeight = (): number => document.getElementById("root")!.clientHeight;
+const pageSize = (): { width: number; height: number } => { const { clientWidth: width, clientHeight: height } = document.getElementById("root")!; return { width, height }; };
 
 /** How far the box can be scrolled now: one that hangs back to the beginning, one that stands on to its end. */
 const lastOf = (box: HTMLElement): number => HANGS ? box.clientHeight - box.scrollHeight : box.scrollHeight - box.clientHeight;

@@ -6218,12 +6218,13 @@ export const WAYS: Ways = {
       await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
       await until(async () => Math.abs(await offsetOf()) <= 6).catch(async () => { throw new Error(`Point 15 stood at ${await offsetOf()} px, ${width} px wide`); });
     }
-    /** The page gets these sizes some pictures after each other, as a busy browser tells of them. */
-    const gets = (...sizes: { width?: number; height?: number }[]): Promise<void> => page.evaluate(async (sizes) => {
-      for (const { width, height } of sizes) {
+    /** The page gets these sizes some pictures after each other, as a busy browser tells of them. `beside`: so much narrower is the chat alone. */
+    const gets = (...sizes: { width?: number; height?: number; beside?: number }[]): Promise<void> => page.evaluate(async (sizes) => {
+      for (const { width, height, beside } of sizes) {
         const { style } = document.getElementById("root")!;
         if (width) style.width = `${width}px`;
         if (height) style.height = `${height}px`;
+        if (beside !== undefined) document.querySelector<HTMLElement>(".chat")!.style.marginRight = `${beside}px`;
         for (let i = 0; i < 3; i += 1) await new Promise(requestAnimationFrame);
       }
     }, sizes);
@@ -6237,6 +6238,13 @@ export const WAYS: Ways = {
     await Bun.sleep(1_200);
     await gets({ height: 844 });
     await stays("a turn and then a keyboard");
+    // what opens beside the chat is no turn, so that a keyboard after it is a keyboard
+    await gets({ beside: 100 }, { height: 544 });
+    await Bun.sleep(1_200);
+    await gets({ height: 844 });
+    await stays("a box beside the chat and then a keyboard");
+    await gets({ beside: 0 });
+    await stays("a box beside the chat that closed");
     // nor is one that has just gone
     await gets({ width: 600, height: 390 });
     await stays("a keyboard that went and then a turn");
