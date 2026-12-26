@@ -52,3 +52,15 @@ The hermes-redraw patch rechecks the visible composer after 80 ms and 160 ms onl
 
 ### DSH work rows
 The dsh-summary patch renders the description from the call, falling back to command or file targets. DSH tests cover malformed arguments and patch targets.
+
+### TUI model picker and send refusals
+
+The `tui-model-picker` patch retains the terminal action for the same pane and agent while model controls reload.
+The stack skips it when the runtime diff is already present. For an independently implemented equivalent, verify the
+terminal action survives session changes and failed reads, then pin its upstream commit in the third field of the
+`tui-model-picker` entry in `series`. The stack verifies that the pinned commit is included in the fetched base.
+
+The separate `send-block-diagnostics` patch stays in the stack and must carry the refusal labels forward when the
+host code moves. It adds code-owned `check` values to `submit.refused` for regular and Send now refusals. It does
+not write message text, drafts, pane IDs, or session data to the log. It does not change any refusal conditions.
+The terminal verification job checks both patches even when an unrelated patch blocks the full series.

@@ -36,10 +36,15 @@ jobs:
           git show HEAD:.github/patch-stack/check.sh > "$RUNNER_TEMP/check.sh"
           bun install --frozen-lockfile
           bash "$RUNNER_TEMP/check.sh"
-  verify-agy:
+  verify-local:
+    name: verify-${{ matrix.family }}
     if: github.repository == 'hump-back/ovis' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [agy, terminal]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -47,20 +52,28 @@ jobs:
       - id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash .github/patch-stack/prepare.sh --agy-only
-      - name: Check out the AGY candidate
+        run: bash .github/patch-stack/prepare.sh --${{ matrix.family }}-only
+      - name: Check out the local patch candidate
         run: |
           git read-tree --reset -u "${{ steps.prepare.outputs.tree }}"
           echo "BUN_VERSION=$(node -p 'require("./package.json").packageManager.split("@")[1]')" >> "$GITHUB_ENV"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
       - name: Verify usage collection and grouping
+        if: matrix.family == 'agy'
+        run: bun test apps/host/services/usage/usage.test.ts apps/web/src/lib/usage.test.ts
+      - name: Verify terminal controls and send refusals
+        if: matrix.family == 'terminal'
+        env:
+          HERDR_TEST_MODE: unit
         run: |
-          bun install --frozen-lockfile
-          bun test apps/host/services/usage/usage.test.ts apps/web/src/lib/usage.test.ts
+          bun test apps/web/src/components/ComposerModel.test.tsx apps/web/src/components/ComposerModelPill.test.tsx
+          bun test apps/host/platform/connection-diagnostics.test.ts apps/host/core/claude-dialog-send.test.ts apps/host/core/pending-dispatch-seam.test.ts apps/host/core/pending-birth-guard.test.ts
   publish:
-    needs: [verify, verify-agy]
+    needs: [verify, verify-local]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

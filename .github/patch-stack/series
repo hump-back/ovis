@@ -14,3 +14,5 @@ usage-labels local
 dsh-host local
 hermes-redraw local
 dsh-summary local
+tui-model-picker local
+send-block-diagnostics local

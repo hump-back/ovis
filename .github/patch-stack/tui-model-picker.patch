@@ -1,0 +1,97 @@
+diff --git a/apps/web/src/components/ComposerModel.test.tsx b/apps/web/src/components/ComposerModel.test.tsx
+index 00d99e4f9..1e2558bbf 100644
+--- a/apps/web/src/components/ComposerModel.test.tsx
++++ b/apps/web/src/components/ComposerModel.test.tsx
+@@ -637,6 +637,42 @@ describe("the composer's model switch", () => {
+     expect([opened, postAttempts, menu()]).toEqual([1, 0, null]);
+   });
+ 
++  it.each(["claude", "agy", "omp"])("keeps %s's terminal action while the same pane reports a new session", async (kind) => {
++    takesChange = false;
++    noControl = { code: "model_in_terminal", message: "pick one in its terminal with /model" };
++    let opened = 0;
++    const render = (target: string) => page.render(<SettingsProvider><PaneTerminalContext value={() => { opened++; }}>
++      <Pill kind={kind} status="idle" target={target} />
++    </PaneTerminalContext></SettingsProvider>);
++    await render("session-1");
++    await until(() => switches() === 1);
++    await press(pill());
++    await until(() => menu() !== null);
++    const pending = Promise.withResolvers<void>();
++    readHolds = pending.promise;
++    try {
++      await render("session-2");
++      expect(switches()).toBe(1);
++      await press(all(".composer-model-terminal")[0]);
++      expect([opened, postAttempts, menu()]).toEqual([1, 0, null]);
++    } finally {
++      await act(async () => pending.resolve());
++    }
++  });
++
++  it("keeps the terminal action when refreshing its availability fails", async () => {
++    takesChange = false;
++    noControl = { code: "model_in_terminal", message: "pick one in its terminal with /model" };
++    await page.render(<SettingsProvider><Pill kind="claude" status="idle" /></SettingsProvider>);
++    await until(() => switches() === 1);
++    const before = reads;
++    takesChange = true;
++    breaks = true;
++    await press(pill());
++    await until(() => reads > before);
++    expect(menu()?.textContent).toContain("pick one in its terminal");
++  });
++
+   it("reads again as a panel that sent the pick to the agent's terminal opens, and lists what the agent lists by then", async () => {
+     takesChange = false;
+     noControl = { code: "model_in_terminal", message: "pick one in its terminal" };
+diff --git a/apps/web/src/lib/usePaneModel.ts b/apps/web/src/lib/usePaneModel.ts
+index 832f3ef8a..6ae0d7b8b 100644
+--- a/apps/web/src/lib/usePaneModel.ts
++++ b/apps/web/src/lib/usePaneModel.ts
+@@ -52,6 +52,7 @@ export function usePaneModel(paneId: string, agent: string | null, metadata: Con
+   const key = paneKey(paneId, machine);
+   const session = sessionNow(key);
+   const scope = JSON.stringify([machine, paneId, session, agent, target, enabled]);
++  const terminalScope = enabled && agent !== null ? JSON.stringify([machine, paneId, agent]) : null;
+   const { fetchPaneModel, changePaneModel } = useMachineApi();
+   const t = useT();
+   const [view, setView] = useState(EMPTY);
+@@ -65,6 +66,7 @@ export function usePaneModel(paneId: string, agent: string | null, metadata: Con
+   const reading = useRef<AbortController | null>(null);
+   const writing = useRef<PendingChange | null>(null);
+   const active = useRef(scope);
++  const activeTerminal = useRef(terminalScope);
+ 
+   const forgetWrite = useCallback(() => {
+     if (writing.current) window.clearTimeout(writing.current.timer);
+@@ -73,13 +75,16 @@ export function usePaneModel(paneId: string, agent: string | null, metadata: Con
+ 
+   useLayoutEffect(() => {
+     active.current = scope;
+-    setView(EMPTY);
++    // Model choices and writes belong to the conversation. Opening the same pane's terminal does not.
++    const sameTerminal = terminalScope !== null && activeTerminal.current === terminalScope;
++    activeTerminal.current = terminalScope;
++    setView((v) => sameTerminal && v.trouble?.kind === "terminal" ? { ...EMPTY, trouble: v.trouble } : EMPTY);
+     return () => {
+       active.current = "";
+       reading.current?.abort();
+       forgetWrite();
+     };
+-  }, [scope, forgetWrite]);
++  }, [scope, terminalScope, forgetWrite]);
+ 
+   useLayoutEffect(() => {
+     if (writing.current) writing.current.reportChanged = true;
+@@ -102,8 +107,8 @@ export function usePaneModel(paneId: string, agent: string | null, metadata: Con
+         if (controller.signal.aborted) return;
+         const failure = readTrouble(error);
+         if (failure?.kind === "unread") {
+-          // A transient failure cannot revoke a previously successful read.
+-          setView((v) => v.state ? v : { ...v, trouble: failure });
++          // A temporary read failure does not invalidate a confirmed terminal action or model list.
++          setView((v) => v.state || v.trouble?.kind === "terminal" ? v : { ...v, trouble: failure });
+         } else {
+           forgetWrite();
+           setView({ ...EMPTY, trouble: failure });

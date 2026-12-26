@@ -1,0 +1,172 @@
+diff --git a/apps/host/core/claude-dialog-send.test.ts b/apps/host/core/claude-dialog-send.test.ts
+index e24d6a9e0..1815993d8 100644
+--- a/apps/host/core/claude-dialog-send.test.ts
++++ b/apps/host/core/claude-dialog-send.test.ts
+@@ -189,7 +189,7 @@ it.skipIf(!linux)("refuses a Chat send while Claude's PID record says it waits o
+     await foregroundChoice("w:p1");
+     const refused = await submit()("w:p1", "hello from chat", "hello from chat", Date.now()).catch((error: unknown) => error);
+     expect(refused, waitingFor).toBeInstanceOf(HerdrError);
+-    expect((refused as HerdrError).code, waitingFor).toBe("agent_blocked");
++    expect(refused, waitingFor).toMatchObject({ code: "agent_blocked", check: "claude-reported-dialog-without-input" });
+     expect(typed(), waitingFor).toEqual([]);
+   }
+ });
+diff --git a/apps/host/core/claude-live-box.ts b/apps/host/core/claude-live-box.ts
+index 5fb528c55..4745ca383 100644
+--- a/apps/host/core/claude-live-box.ts
++++ b/apps/host/core/claude-live-box.ts
+@@ -180,7 +180,10 @@ export async function claudeDialogClosed(paneId: string): Promise<boolean> {
+  * says nothing when it closes, so a queued message refused for it is tried again once the dialog has closed.
+  */
+ export class ClaudeDialogRefusal extends HerdrError {
+-  constructor(message: string) { super("agent_blocked", message); }
++  constructor(message: string) {
++    super("agent_blocked", message);
++    withCheck(this, "claude-reported-dialog-without-input");
++  }
+ }
+ 
+ /** How often a queued message refused for a Claude dialog reads the screen again. */
+@@ -270,7 +273,9 @@ async function visibleClaudePrompt(paneId: string, screen: string): Promise<bool
+ export const claudeNotReady = (): HerdrError => new HerdrError("agent_not_ready", "Wait for Claude to finish starting before sending.");
+ 
+ export async function claudeInputFault(pane: HerdrPane): Promise<HerdrError | undefined> {
+-  if (pane.agent_status === "blocked") return new HerdrError("agent_blocked", "Claude is waiting for an answer in the terminal.");
++  if (pane.agent_status === "blocked") {
++    return withCheck(new HerdrError("agent_blocked", "Claude is waiting for an answer in the terminal."), "claude-pane-status-blocked");
++  }
+   if (pane.agent_status === "working" || isAgentAtRest(pane.agent_status)) return undefined;
+   // Claude 2.1.284 and 2.1.286 can leave hc at unknown even after drawing their input box.
+   if (pane.agent_status === "unknown" && capabilities().agents === "reported") {
+diff --git a/apps/host/core/composer.ts b/apps/host/core/composer.ts
+index e1800a40d..5831378c2 100644
+--- a/apps/host/core/composer.ts
++++ b/apps/host/core/composer.ts
+@@ -651,7 +651,9 @@ export function createSubmitText({ currentLifetime, options, lastTyped, attachme
+             }
+             reads = await claudeBoxReads(paneId);
+             refuseClearOverCard(paneId, reads[0], attachments.get(paneId)?.cols);
+-            if (current.agent_status === "blocked") throw new HerdrError("agent_blocked", CLEAR_BLOCKED_MESSAGE);
++            if (current.agent_status === "blocked") {
++              throw withCheck(new HerdrError("agent_blocked", CLEAR_BLOCKED_MESSAGE), "blocked-before-clearing-draft");
++            }
+             if (current.agent_status !== "working" && !isAgentAtRest(current.agent_status)) {
+               throw new HerdrError("agent_not_ready", "The agent's current input state is not known");
+             }
+@@ -826,7 +828,7 @@ export function createSubmitText({ currentLifetime, options, lastTyped, attachme
+             const live = screen !== undefined && maskedPromptAtAnyWidth(Bun.stripANSI(screen)) ? null
+               : (await paneRead({ paneId, source: "detection", format: "text" })).text;
+             if (live === null || maskedPromptAtAnyWidth(live)) {
+-              throw new HerdrError("agent_blocked", "The terminal is waiting for masked input; answer it with the secret-input form first");
++              throw withCheck(new HerdrError("agent_blocked", "The terminal is waiting for masked input; answer it with the secret-input form first"), "masked-input-before-write");
+             }
+             // Once this send has begun, its own text belongs in the editor.
+             if (!typed) checkOpenCodeDraft(live, expected);
+@@ -839,7 +841,9 @@ export function createSubmitText({ currentLifetime, options, lastTyped, attachme
+             if (now.agent !== expected.agent || now.terminalId !== expected.terminalId || now.session !== expected.session) {
+               throw withCheck(new HerdrError("pending_target_changed", "The pane's terminal or agent session changed; nothing more was typed"), "typing-target-changed");
+             }
+-            if (current.agent_status === "blocked") throw new HerdrError("agent_blocked", "The agent is waiting for an answer in the terminal");
++            if (current.agent_status === "blocked") {
++              throw withCheck(new HerdrError("agent_blocked", "The agent is waiting for an answer in the terminal"), "agent-status-blocked-before-write");
++            }
+             await noMaskedPrompt();
+           };
+           const watch = startOpenCodeWatch(pane, command, options.openCodeStateDir);
+@@ -953,7 +957,8 @@ export function createSubmitText({ currentLifetime, options, lastTyped, attachme
+               look = says;
+               if (says === "ready") return true;
+               const hidden = box === "waits" || box === "foreign" || box === "none";
+-              refused = noStatus && hidden ? claudeNotReady() : new HerdrError("agent_blocked", "Check Claude's input in the terminal.");
++              refused = noStatus && hidden ? claudeNotReady()
++                : withCheck(new HerdrError("agent_blocked", "Check Claude's input in the terminal."), "claude-input-not-ready-before-write");
+               return false;
+             }).catch(() => false);
+           };
+diff --git a/apps/host/core/pending-dispatch.ts b/apps/host/core/pending-dispatch.ts
+index b39cbb0b6..3244f2fff 100644
+--- a/apps/host/core/pending-dispatch.ts
++++ b/apps/host/core/pending-dispatch.ts
+@@ -197,7 +197,7 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
+       // a message for an agent alone (#511) is typed only as the immediate path would: never into no agent, and never
+       // past Codex's collapsed question queue, as Codex may exit before the write
+       if (agentOnly && !context.agentInFront) throw noAgent();
+-      if (agentOnly && context.collapsed) throw new HerdrError("agent_blocked", "The agent is waiting for an answer in the terminal");
++      if (agentOnly && context.collapsed) throw withCheck(new HerdrError("agent_blocked", "The agent is waiting for an answer in the terminal"), "pending-collapsed-question-before-paste");
+       const agent = context.identity.agent;
+       const native = queue === "native" && isQueueAgent(agent);
+       const sent = closeBackslash(context.identity.agent, modelSwitchText(context.identity.agent, text));
+@@ -391,7 +391,7 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
+         // the skill-accept key goes on a screen read after revalidate: no masked prompt on it, and still the bound process
+         const beforeKey = async (screen: string): Promise<void> => {
+           if (maskedPrompt(Bun.stripANSI(screen), lease.cols())) {
+-            throw new HerdrError("agent_blocked", "The terminal is waiting for masked input; answer it with the secret-input form first");
++            throw withCheck(new HerdrError("agent_blocked", "The terminal is waiting for masked input; answer it with the secret-input form first"), "pending-masked-input-before-paste");
+           }
+           await noMaskedPrompt(paneId, lease.cols(), identity);
+         };
+@@ -469,7 +469,7 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
+       }
+       // its Enter only into the agent it was pasted for, never once the shell is in front or Codex's queue collapsed
+       if (agentOnly && !beforeEnter.agentInFront) enterRefused(noAgent());
+-      if (agentOnly && beforeEnter.collapsed) enterRefused(new HerdrError("agent_blocked", "The agent is waiting for an answer in the terminal"));
++      if (agentOnly && beforeEnter.collapsed) enterRefused(withCheck(new HerdrError("agent_blocked", "The agent is waiting for an answer in the terminal"), "pending-collapsed-question-before-enter"));
+       await noMaskedPrompt(paneId, lease.cols(), identity, beforeEnter.pane).catch(enterRefused);
+       // a turn Claude resumed by itself since the paste (a /loop wakeup, a scheduled task, a background task's notice,
+       // #3494) holds the queue whatever herdr reads the pane as: read from the transcript after the last of those reads,
+diff --git a/apps/host/core/pending-frames.ts b/apps/host/core/pending-frames.ts
+index a8a3779ed..9feb97842 100644
+--- a/apps/host/core/pending-frames.ts
++++ b/apps/host/core/pending-frames.ts
+@@ -725,7 +725,12 @@ export function createPendingFrames({ messageWriter, captureTarget, options, cli
+         delete reply.check;
+         return reply.code === LAUNCH_GONE.code && message.launch_ended !== true ? { ...reply, code: TARGET_CHANGED.code } : reply;
+       };
+-      const result = (reply: SubmitReply) => send(client, { type: "pending-result", id: message.id, pane_id: message.pane_id, pending_id: message.pending_id, ...known(reply) });
++      const result = (reply: SubmitReply) => {
++        if (message.action === "steer" && !reply.ok && reply.code === "agent_blocked") {
++          logSubmitRefused(reply.code, reply.check, undefined, "send-now");
++        }
++        send(client, { type: "pending-result", id: message.id, pane_id: message.pane_id, pending_id: message.pending_id, ...known(reply) });
++      };
+       if (!Number.isSafeInteger(message.id) || typeof message.pane_id !== "string" || !message.pane_id
+         || typeof message.pending_id !== "string" || !message.pending_id || !["steer", "discard"].includes(message.action)) {
+         result({ ok: false, code: "invalid_pending_action", message: "Use steer or discard with a pending-message id" }); return;
+diff --git a/apps/host/core/pending.ts b/apps/host/core/pending.ts
+index c05566eec..2bd6676ac 100644
+--- a/apps/host/core/pending.ts
++++ b/apps/host/core/pending.ts
+@@ -877,7 +877,7 @@ export function createPendingDelivery({ options, clients, devices, attachments,
+     }
+     const screen = (await paneRead({ paneId, source: "detection", format: "text" })).text;
+     if (maskedPrompt(screen, cols)) {
+-      throw new HerdrError("agent_blocked", "The terminal is waiting for masked input; answer it with the secret-input form first");
++      throw withCheck(new HerdrError("agent_blocked", "The terminal is waiting for masked input; answer it with the secret-input form first"), "pending-masked-input-at-inspection");
+     }
+     const own = pinned?.agent === "codex" ? codexScreenRefusal(screen, parseInteractivePrompt("codex", screen, null, true, [], null), "unknown") : null;
+     if (own !== null) throw own;
+@@ -941,7 +941,7 @@ export function createPendingDelivery({ options, clients, devices, attachments,
+     // menu or password prompt at the bottom (apps/host/panes/prompt.ts liveScreen)
+     const screen = (await paneRead({ paneId, source: "detection", format: "text" })).text;
+     if (maskedPrompt(screen, lease.cols())) {
+-      throw new HerdrError("agent_blocked", "The terminal is waiting for masked input; answer it with the secret-input form first");
++      throw withCheck(new HerdrError("agent_blocked", "The terminal is waiting for masked input; answer it with the secret-input form first"), "pending-masked-input-at-delivery");
+     }
+     const collapsed = current.agent === "codex" && codexQuestionsCollapsed(screen);
+     // a message Claude Code holds for its invisible characters is a card to answer first, also once its hint has gone.
+@@ -962,8 +962,13 @@ export function createPendingDelivery({ options, clients, devices, attachments,
+         || (waits && prompt !== null && waitingKindOf(prompt) !== undefined && !registry.waits(current.agent ?? "", screen)));
+     if (own !== null && !waitingCard) throw own;
+     if (current.agent && pane.agent_status !== "blocked" && !waitingCard && agentPickerWaits(current.agent, screen)) throw agentPickerRefusal();
+-    if (current.agent && ((!waitingCard && (waits || registry.waits(current.agent, screen, isAgentAtRest(pane.agent_status)))) || (pane.agent_status === "blocked" && !collapsed))) {
+-      throw new HerdrError("agent_blocked", "The agent is waiting for an answer in the terminal");
++    if (current.agent) {
++      const waitingOnScreen = !waitingCard && (waits || registry.waits(current.agent, screen, isAgentAtRest(pane.agent_status)));
++      const blockedStatus = pane.agent_status === "blocked" && !collapsed;
++      if (waitingOnScreen || blockedStatus) {
++        const check = waitingOnScreen ? (waits ? "pending-prompt-card" : "pending-waiting-screen") : "pending-pane-status-blocked";
++        throw withCheck(new HerdrError("agent_blocked", "The agent is waiting for an answer in the terminal"), check);
++      }
+     }
+     if (current.agent && pane.agent_status !== "working" && !isAgentAtRest(pane.agent_status) && !collapsed && !waitingCard) {
+       throw new HerdrError("agent_not_ready", "The agent's current input state is not known");
