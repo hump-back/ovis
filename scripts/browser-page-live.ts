@@ -99,6 +99,7 @@ const told = (type: string): Heard[] => heard.filter((one) => one.type === type)
 // ---- a window, as the line knows one
 
 interface Room { width: number; height: number; sharpness: number }
+const STEPS = 8;
 const sizeOf = (jpeg: Uint8Array): [number, number] => {
   for (let at = 2; jpeg[at] === 0xff; at += 2 + (jpeg[at + 2]! << 8 | jpeg[at + 3]!)) if (jpeg[at + 1]! >= 0xc0 && jpeg[at + 1]! <= 0xc2) return [jpeg[at + 7]! << 8 | jpeg[at + 8]!, jpeg[at + 5]! << 8 | jpeg[at + 6]!];
   return [0, 0];
@@ -135,13 +136,17 @@ async function look(origin: string, path: string, room: Room, { slow = 0, watche
         says({ type: "pointer", do: "up", ...point(x, y), button, buttons: 0, clicks: click });
       }
     },
-    drag(from: [number, number], to: [number, number]): void {
+    /** As slowly as a hand does. */
+    async drag(from: [number, number], to: [number, number]): Promise<void> {
       says({ type: "pointer", do: "down", ...point(...from), button: 0, buttons: 1, clicks: 1 });
-      for (let step = 1; step <= 5; step++) says({ type: "pointer", do: "move", ...point(from[0] + (to[0] - from[0]) * step / 5, from[1] + (to[1] - from[1]) * step / 5), buttons: 1 });
+      for (let step = 1; step <= STEPS; step++) {
+        says({ type: "pointer", do: "move", ...point(from[0] + (to[0] - from[0]) * step / STEPS, from[1] + (to[1] - from[1]) * step / STEPS), buttons: 1 });
+        await Bun.sleep(40);
+      }
       says({ type: "pointer", do: "up", ...point(...to), button: 0, buttons: 0, clicks: 1 });
     },
-    key(key: string, code: string, number: number, held?: ("alt" | "ctrl" | "shift" | "command")[]): void {
-      for (const doing of ["down", "up"] as const) says({ type: "key", do: doing, key, code, number, ...held && { held } });
+    key(key: string, code: string, number: number, held?: ("alt" | "ctrl" | "shift" | "command")[], more: { mac?: true } = {}): void {
+      for (const doing of ["down", "up"] as const) says({ type: "key", do: doing, key, code, number, ...held && { held }, ...more });
     },
   };
 }
@@ -171,7 +176,7 @@ async function uses(way: string, origin: string, path: string): Promise<Window> 
     window.says({ type: "text", text: "한" });
     for (const text of ["ㄱ", "그", "글"]) window.says({ type: "composing", text });
     window.says({ type: "text", text: "글" });
-    await until("the name is written", () => told("value").at(-1)?.text === "한글");
+    await until("the name is written", () => told("value").at(-1)?.text === "한글" && told("compositionend").length === 2);
     assert.deepEqual(told("click").map(({ id, at, trusted, room }) => ({ id, at, trusted, room })), [{ id: "name", at: [100, 35], trusted: true, room: [700, 500, 2] }]);
     assert.deepEqual([told("compositionstart").length, told("compositionend").map(({ text }) => text)], [2, ["한", "글"]]);
     // the next field by its key, and what is pasted there
@@ -199,19 +204,67 @@ async function uses(way: string, origin: string, path: string): Promise<Window> 
     await until("the note is written", () => told("value").at(-1)?.text === "a\nD");
     return `pasted "two\\nlines": ${JSON.stringify(pasted)}`;
   });
+  await check(`${way}: whoever has a Mac goes by the word, to the ends of a line and back as they do there`, async () => {
+    const mac = (key: string, number: number, by: "alt" | "command", code = key): void => window.key(key, code, number, [by], { mac: true }), write = (text: string): void => window.says({ type: "text", text });
+    const becomes = (text: string): Promise<void> => until(text, () => told("value").at(-1)?.text === text);
+    window.press(100, 35);
+    mac("a", 65, "command", "KeyA");
+    write("one two three four");
+    mac("Backspace", 8, "alt");
+    await becomes("one two three ");
+    mac("ArrowLeft", 37, "alt");
+    write("a");
+    await becomes("one two athree ");
+    mac("Backspace", 8, "command");
+    await becomes("three ");
+    mac("ArrowRight", 39, "command");
+    write("b");
+    mac("ArrowLeft", 37, "command");
+    write("c");
+    await becomes("cthree b");
+    mac("z", 90, "command", "KeyZ");
+    await becomes("three b");
+  });
   await check(`${way}: they press twice, with the other button, drag over words, and scroll`, async () => {
     window.press(30, 310, { clicks: 2 });
     await until("the word is chosen", () => told("selected").at(-1)?.text?.trim() === "one");
     window.press(30, 310, { button: 2 });
     await until("the other button is heard", () => told("contextmenu").length === 1);
     // from the last of them: to press on the one that is chosen would begin to carry it away
-    window.drag([110, 310], [22, 310]);
+    await window.drag([110, 310], [22, 310]);
     await until("the words are chosen", () => told("selected").at(-1)?.text?.startsWith("one two") === true);
     window.says({ type: "wheel", x: 0.5, y: 0.5, across: 0, down: 240 });
     await until("it has scrolled", () => told("scroll").at(-1)?.text === "240");
     window.says({ type: "wheel", x: 0.5, y: 0.5, across: 0, down: -240 });
     await until("it is back at its top", () => told("scroll").at(-1)?.text === "0");
     assert.deepEqual(told("dblclick").map(({ id }) => id), ["words"]);
+    assert.ok(told("scroll")[0]!.n > told("selected").at(-1)!.n, "the page scrolled by itself as words in its lower half were marked");
+  });
+  await check(`${way}: what they marked is told to them as they copy it, and the mouse has the shape of what is under it`, async () => {
+    let copies = 0;
+    const copied = async (): Promise<string | null> => {
+      const n = copies += 1, answer = (): BrowserWord | undefined => window.words.find((word) => word.type === "copied" && word.n === n);
+      window.says({ type: "copy", n });
+      await until("what is marked", () => answer() !== undefined);
+      const word = answer();
+      return word?.type === "copied" ? word.text : null;
+    };
+    window.press(30, 310, { clicks: 2 });
+    assert.equal((await copied())?.trim(), "one");
+    window.press(100, 140);
+    window.key("a", "KeyA", 65, ["command"]);
+    assert.equal(await copied(), "a\nD");
+    // a browser gives no password away, not even to whoever wrote it
+    window.press(100, 75);
+    window.key("a", "KeyA", 65, ["command"]);
+    assert.equal(await copied(), "");
+    const shapes: (string | undefined)[] = [];
+    for (const [x, y, shape] of [[30, 350, "pointer"], [100, 35, "text"], [600, 450, undefined]] as const) {
+      window.says({ type: "pointer", do: "move", x: x / ROOM.width, y: y / ROOM.height, buttons: 0 });
+      await window.is(`the mouse over ${x}, ${y}`, (page) => page.shape === shape);
+      shapes.push(window.page()?.shape);
+    }
+    return shapes.map((shape) => shape ?? "the usual one").join(", ");
   });
   await check(`${way}: they follow a link, go back and on again, and their input waits for no page on its way`, async () => {
     window.press(30, 350);

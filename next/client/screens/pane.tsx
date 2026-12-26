@@ -5,7 +5,7 @@ import { panesIn } from "../../protocol/shape.ts";
 import type { Pane } from "../../protocol/v1.ts";
 import { AlertButton, useAlerts } from "../alert-switch.tsx";
 import { fixed, linkToFile } from "../box/first.ts";
-import { BOX_SIZE, change, NO_PAGE, placeOf, useOpen, withOpen } from "../box/open.ts";
+import { BOX_SIZE, BROWSER, change, placeOf, useOpen, withOpen } from "../box/open.ts";
 import { useChanges } from "../box/use-changes.ts";
 import { Awaited } from "../awaited.tsx";
 import { copyTold } from "../copy.ts";
@@ -22,7 +22,7 @@ import icon from "../icon.png?no-inline";
 import { useAwake } from "../awake.ts";
 import { Mark, SMALL, TOOL, useNarrow, useRoomy, useUpdates } from "../parts.tsx";
 import type { PcView } from "../pc.ts";
-import { faceOf, isAway, isOn, lastLooked, linkTo, linkToNew, needs, ownOf, paneOf, tabsOf, waitingAfter, workspacesOf } from "../pcs.ts";
+import { faceOf, isAway, isHeld, isOn, lastLooked, linkTo, linkToNew, needs, ownOf, paneOf, tabsOf, waitingAfter, workspacesOf } from "../pcs.ts";
 import { pullChoices, PullFoot } from "../pull.tsx";
 import { standOf } from "../read.ts";
 import { recall, remember } from "../remember.ts";
@@ -115,8 +115,8 @@ export function PaneScreen(props: ScreenProps) {
   const workspace = pc && pane && workspacesOf(pc).find(({ panes }) => panes.includes(pane.id)), pulls = workspace?.pulls;
   const home = pc && workspace ? `${pc.address}|${workspace.id}` : "", kept = useOpen(home), busy = useRef(new Set<number>()), loaded = useBoxes(!narrow), boxFailed = useBoxes.useFailed(), noBoxes = useRef(false);
   if (boxFailed) noBoxes.current = true;
-  // a device that may only watch is given no files: what it had open comes back once it may, and what somebody writes in one stays. What a helper says is of its own pane alone
-  const open = kept.filter(({ id, at, pane }) => at.startsWith("helper/") ? paneOf(pc!, pane) : !pc?.watch || !/^(?:file\/|changes$)/.test(at) || busy.current.has(id));
+  // a device that may only watch is given no files: what it had open comes back once it may, and what somebody writes in one stays. What a helper says is of its own pane alone, and so is the page in the browser of the PC
+  const open = kept.filter(({ id, at, pane }) => at.startsWith("helper/") || at === BROWSER ? paneOf(pc!, pane) || at === BROWSER && isHeld(pc!, pane) : !pc?.watch || !/^(?:file\/|changes$)/.test(at) || busy.current.has(id));
   /** On a PC a link to a box of this workspace opens it beside, and the address stays. */
   function openBeside(event: MouseEvent): void {
     const link = (event.target as Element).closest<HTMLAnchorElement>(`a[href^='${HOME}/']`), place = link && placeOf(screenAt(link.href));
@@ -174,7 +174,7 @@ export function PaneScreen(props: ScreenProps) {
       ...!roomy && alerts.can ? [{ icon: alerts.icon, label: t.alerts, hint: t.alertsNow(alerts.is), act: alerts.turn }] : [],
       // the list's search field is gone while folded
       ...!narrow && folded ? [{ icon: Search, label: t.search, keys: written("search"), act: () => press("search") }] : [],
-      { icon: Globe, label: t.webPage, href: linkTo(pc, pane.id, `web/${NO_PAGE}`) },
+      { icon: Globe, label: t.webPage, href: linkTo(pc, pane.id, BROWSER) },
       ...workspace && !pc.watch ? [{ icon: Bot, label: t.newAgentTab, href: linkToNew(pc, workspace.id) }] : [],
       { icon: Link, label: t.copyLink, act: () => void copyTold(location.href, "link") },
       // from then on this device stays with those

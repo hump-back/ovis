@@ -2,11 +2,12 @@ import { ChevronLeft } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { Awaited } from "../awaited.tsx";
 import { fixed } from "../box/first.ts";
-import { change, placeOf, withOpen } from "../box/open.ts";
+import { BROWSER, change, placeOf, withOpen } from "../box/open.ts";
 import { cameFrom, go } from "../go.ts";
 import type { ScreenProps } from "../main.tsx";
 import { TOOL, useNarrow } from "../parts.tsx";
-import { linkTo, paneOf, workspacesOf } from "../pcs.ts";
+import { goneOf, linkTo, paneOf, pcOf, workspacesOf } from "../pcs.ts";
+import { touch } from "../settings.ts";
 import { HOME } from "../way.ts";
 import { None } from "../why.tsx";
 import { t } from "../words.ts";
@@ -14,8 +15,9 @@ import { useBoxes } from "./pane.tsx";
 
 /** The box that its address names: alone on a phone, and on a PC beside its pane, whose address it then takes. */
 export function BoxScreen({ pcs, at, path, covered }: ScreenProps) {
-  const pc = pcs.find(({ address }) => address === at["pc"]), pane = pc && paneOf(pc, at["pane"]!);
-  const place = placeOf(HOME + path), boxes = useBoxes(), narrow = useNarrow();
+  const pc = pcs.find(({ address }) => address === at["pc"]), place = placeOf(HOME + path), boxes = useBoxes(), narrow = useNarrow();
+  // a person may have the page of a pane that is gone, by which alone it is found then
+  const isGone = pc?.connection === "live" && !paneOf(pc, at["pane"]!), pane = pc && (paneOf(pc, at["pane"]!) ?? (isGone && place?.at === BROWSER && pcOf(pc)?.browses && !pc.watch && !touch ? goneOf(at["pane"]!) : undefined));
   // the file it was opened for, wherever the pane goes: a save must not reach one of the same name in its next folder.
   // Where the pane is now is known only of a PC that is connected
   const there = place && pane && fixed(pane, place.at), whole = there === place?.at || pc?.connection === "live" ? there : undefined;
@@ -32,6 +34,6 @@ export function BoxScreen({ pcs, at, path, covered }: ScreenProps) {
   if (!place || !pc || !pane || !boxes || beside) return <main className="grid h-full place-items-center bg-panel p-8 text-center text-dim">{!place ? t.gone : pc && pane ? <Awaited part={useBoxes} /> : <span><None pcs={pcs} pc={pc} /></span>}</main>;
   // back to what was there before: the chat, or the folder it was opened from
   return <main className="h-full min-w-0 bg-panel wide:pt-safe"><boxes.Box pc={pc} pane={pane} at={whole ?? place.at} covered={covered} ends={{
-    before: <a className={`back ${TOOL}`} href={cameFrom() ?? linkTo(pc, pane.id)} aria-label={t.back} title={t.back}><ChevronLeft size={20} /></a>, show: (at) => { if (!covered) go(linkTo(pc, pane.id, at), true); },
+    before: <a className={`back ${TOOL}`} href={cameFrom() ?? (isGone ? `${HOME}/` : linkTo(pc, pane.id))} aria-label={t.back} title={t.back}><ChevronLeft size={20} /></a>, show: (at) => { if (!covered) go(linkTo(pc, pane.id, at), true); },
   }} /></main>;
 }

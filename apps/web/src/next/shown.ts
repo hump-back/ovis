@@ -31,7 +31,7 @@ interface Named { readonly server_id: string; readonly name: string | null }
 /** Which PCs the new client shows, each under the address `/pc/<server id>`. `page` is the one the page belongs to, and leads; null where that one has served the page, and stands at no address. */
 export class Shown<Page extends string | null = string> {
   readonly #changed = new Set<() => void>();
-  readonly #causes = new Map<string, Reached["cause"]>();
+  readonly #causes = new Map<string, Pick<Reached, "cause" | "relayed">>();
   readonly #again = new Map<string, () => void>();
   #named: readonly Named[];
   #list: readonly Reached[];
@@ -52,9 +52,9 @@ export class Shown<Page extends string | null = string> {
     if (this.#tell()) remember(SHOWN, pcs);
   }
 
-  /** Why one is not reached now; undefined once it is, or where nobody knows. */
-  because(serverId: string, cause: Reached["cause"]): void {
-    this.#causes.set(serverId, cause);
+  /** Why one is not reached now; undefined once it is, or where nobody knows. And whether what it sends goes through a relay then. */
+  because(serverId: string, cause: Reached["cause"], relayed = false): void {
+    this.#causes.set(serverId, { ...cause && { cause }, ...relayed && { relayed } });
     this.#tell();
   }
 
@@ -66,10 +66,10 @@ export class Shown<Page extends string | null = string> {
     return true;
   }
 
-  #helps(serverId: string): Pick<Reached, "cause" | "again"> {
-    const again = this.#again.get(serverId) ?? (() => { this.again(serverId); }), cause = this.#causes.get(serverId);
+  #helps(serverId: string): Pick<Reached, "cause" | "again" | "relayed"> {
+    const again = this.#again.get(serverId) ?? (() => { this.again(serverId); });
     this.#again.set(serverId, again);
-    return { ...cause && { cause }, again };
+    return { ...this.#causes.get(serverId), again };
   }
 
   #of(pcs: readonly Named[]): readonly Reached[] {

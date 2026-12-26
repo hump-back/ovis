@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { Event, type Pane } from "../protocol/v1.ts";
 import { arrange, stateOf } from "./core.ts";
 import { appLayout as layoutOf, ownLayout } from "./core-layout.ts";
-import { createNext } from "./index.ts";
+import { createNext, type Host } from "./index.ts";
 import { List } from "./list.ts";
 import { Pulls } from "./pulls.ts";
 import type { Rests } from "./rests.ts";
@@ -237,6 +237,26 @@ it("ends the stream with the right to read it", async () => {
   endRight();
   expect(await reader.read()).toEqual({ done: true, value: undefined });
   expect(released).toBe(true);
+});
+
+it("tells everybody that a person has a page whose pane is gone, and what it is only to who asks for that", async () => {
+  const page = { id: "bp_1", pane: "w9:p9", url: "https://example.com/account", title: "My account" }, left = [page];
+  const pages = { of: () => null, left: () => left, listen: () => {}, size: async () => {}, does: async () => undefined };
+  const host = { usage: () => false, hidden: () => null, order: () => [], kept: [], run: () => undefined, access: () => "all", finish: () => undefined, muted: () => false, mute() {}, typed() {}, seen() {}, server: () => undefined, others: () => [], ask: async () => new Response(), pages } as unknown as Host;
+  const next = createNext(fake({ reading }), null, host), told = async (types: boolean): Promise<string> => {
+    const reader = (await next.fetch(new Request("http://pc/v1/events"), undefined, null, types))!.body!.getReader(), first = new TextDecoder().decode((await reader.read()).value);
+    await reader.cancel();
+    return first;
+  };
+  for (const types of [true, false]) {
+    const first = await told(types);
+    expect(first).toContain('"browses":true,"pages":[{"id":"bp_1","pane":"w9:p9"}]');
+    expect(first).not.toMatch(/example\.com|My account/);
+  }
+  const ask = async (method: string) => { const answer = (await next.fetch(new Request("http://pc/v1/pages", { method })))!; return [answer.status, answer.ok && await answer.json()]; };
+  expect([await ask("POST"), await ask("GET")]).toEqual([[200, { pages: [{ id: "bp_1", url: page.url, title: page.title }] }], [405, false]]);
+  left.length = 0;
+  expect(await told(true)).not.toContain('"pages"');
 });
 
 it("tells a device that may only look that it is one", async () => {

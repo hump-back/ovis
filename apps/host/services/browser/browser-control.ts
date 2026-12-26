@@ -200,11 +200,20 @@ export class BrowserControls {
     return this.local()?.snapshot?.panes.find((candidate) => sameAgent(agent, agentIn(candidate)));
   }
 
-  /** Whether the panel or the agent's pane is gone from this PC's roster. A roster not read counts as still there. */
-  private agentLeft(control: Control): boolean {
-    if (this.panelLeft(control)) return true;
+  /** Whether the pane is gone from this PC's roster. A roster not read counts as still there. */
+  private paneLeft(control: Control): boolean {
     const local = this.local();
     return local?.state === "connected" && local.snapshot !== null && this.paneOf(control) === undefined;
+  }
+
+  /** Whether the panel or the agent's pane is gone. */
+  private agentLeft(control: Control): boolean {
+    return this.panelLeft(control) || this.paneLeft(control);
+  }
+
+  /** The pages that a person has though their pane is gone: beside no other one is any of them found. */
+  left(): { id: string; pane: string; page: ControlledPage | null }[] {
+    return [...this.controls.values()].flatMap((control) => taken(control) && this.paneLeft(control) ? [{ id: control.panelId, pane: control.agent.pane_id, page: control.page }] : []);
   }
 
   /**
@@ -322,9 +331,11 @@ export class BrowserControls {
     await (await this.open(control)).go({ url: control.opened ?? url });
   }
 
-  /** The page beside the pane: the one a person has there, though that pane may be gone, else the newest its agent drives, else the newest left there without one. */
+  /** The page beside the pane: the one a person has there, though that pane may be gone, else the newest its agent drives, else the newest left there without one. One that a person has is found by its own ID too. */
   private at(paneId: string): Control | undefined {
     if (this.controls.size === 0) return undefined;
+    const itself = this.controls.get(paneId);
+    if (itself && taken(itself)) return itself;
     const pane = this.local()?.snapshot?.panes.find(({ pane_id }) => pane_id === paneId);
     const there = this.newest().filter((control) => pane === undefined ? taken(control) && control.agent.pane_id === paneId : sameAgent(control.agent, agentIn(pane)));
     return there.find(taken) ?? there.find(({ keyHash, kind }) => keyHash !== null && kind === (pane?.agent ?? undefined)) ?? there.find(({ keyHash }) => keyHash === null);
@@ -598,6 +609,8 @@ export class BrowserControls {
     this.hold(control, this.now() + PERSON_HOLD_MS);
     // a click sent before Chrome has handed over a wheel overtakes it
     await control.sent;
+    // given back while it waited for that, or left alone for longer than their hold, the page is the agent's again
+    if (!control.ended && !this.heldByPerson(panelId)) throw new ActionFailed("The page was given back before it took the input.");
     const { width, height } = page.size();
     try {
       switch (input.kind) {

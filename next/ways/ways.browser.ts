@@ -1,0 +1,506 @@
+import { deepEqual, equal, ok } from "node:assert/strict";
+import type { Locator, Page } from "playwright-core";
+import type { BrowserInput, Pc } from "../protocol/v1.ts";
+import type { ScriptedBrowser } from "./browser.ts";
+import type { ScriptedPc } from "./server.ts";
+import { box, gone, see, until, type Ways } from "./ways.ts";
+import { DEVICES, type } from "./ways.typing.ts";
+
+const PC = { size: { width: 1440, height: 900 }, device: { platform: "Linux x86_64", touch: 0 } };
+const SITE = "https://jobs.example.com/apply", PLACE = "/next/pane/pay/web/-";
+
+/** The keys that go to the page, and what shows it. */
+const field = (page: Page): Locator => page.getByRole("textbox", { name: /^The page\. What you type goes there/ });
+const picture = (page: Page): Locator => page.locator("canvas[role=img]");
+const button = (page: Page, name: string): Locator => page.getByRole("button", { name, exact: true });
+const address = (page: Page): Locator => page.getByRole("textbox", { name: "Address", exact: true });
+/** What is typed goes to the page. */
+const typesThere = async (page: Page): Promise<void> => { await until(async () => await field(page).evaluate((field) => field === field.ownerDocument.activeElement)); };
+
+/** This PC shows its web pages, as each does whose Ovis is not older. */
+const browses = (pc: ScriptedPc): void => pc.put({ ...pc.entities.get("pc") as Pc, browses: true });
+/** A picture of a page, as large as that, as the PC sends one. */
+async function shot(page: Page, { width, height, colour = "#2f6f4e" }: { width: number; height: number; colour?: string }): Promise<Buffer> {
+  const other = await page.context().newPage();
+  await other.setViewportSize({ width, height });
+  await other.setContent(`<body style="margin:0;height:100vh;background:${colour};color:#fff;font:600 32px sans-serif"><p style="margin:0;padding:24px">Apply here</p></body>`);
+  const jpeg = await other.screenshot({ type: "jpeg", quality: 90 });
+  await other.close();
+  return jpeg;
+}
+/** The agent of a pane has a page there, and is at work on it. */
+async function atWork(page: Page, pc: ScriptedPc, pane = "pay"): Promise<ScriptedBrowser> {
+  const browser = pc.browser(pane);
+  browses(pc);
+  pc.gone("question:q1");
+  browser.put({ url: SITE, title: "Apply for the job", driven: true, back: true });
+  browser.draw(await shot(page, { width: 600, height: 800 }));
+  pc.change(pane, { status: "working", since: Date.now(), page: { url: SITE, at: Date.now(), driven: pane } });
+  return browser;
+}
+/** It is drawn in the room that somebody has for it, as soon as that stays the same. */
+async function fills(page: Page, browser: ScriptedBrowser, colour?: string): Promise<Room> {
+  let room = "";
+  await until(async () => { const was = room; room = browser.rooms.at(-1) ?? ""; await Bun.sleep(150); return room !== "" && room === was; });
+  const [width, height, sharpness] = room.split(/[x@]/).map(Number) as [number, number, number], round = (side: number): number => Math.round(side * sharpness);
+  browser.draw(await shot(page, { width: round(width), height: round(height), ...colour && { colour } }));
+  await until(() => picture(page).evaluate((canvas, width) => (canvas as unknown as { width: number }).width === width, round(width)));
+  return { width, height, sharpness };
+}
+interface Room { width: number; height: number; sharpness: number }
+/** Where a part of the picture is, from its left and its top. */
+async function within(page: Page): Promise<(across: number, down: number) => [number, number]> {
+  const { x, y, width, height } = (await picture(page).boundingBox())!;
+  return (across, down) => [x + across * width, y + down * height];
+}
+/** Whether this was done there since it was asked last, in short, and nothing else. */
+function news(browser: ScriptedBrowser): (...all: string[]) => Promise<void> {
+  let from = 0;
+  const short = (word: BrowserInput): string => {
+    const held = "held" in word && word.held?.length ? `${word.held.join("+")}+` : "";
+    if (word.type === "key") return `${word.do} ${word.mac ? "mac " : ""}${held}${word.key}`;
+    if (word.type === "pointer") return `${word.do} ${held}${word.x.toFixed(2)},${word.y.toFixed(2)} ${word.button} of ${word.buttons} x${word.clicks}`;
+    if (word.type === "wheel") return `wheel ${held}${word.across},${word.down}`;
+    if (word.type === "text" || word.type === "composing") return `${word.type} ${word.text}`;
+    return word.type;
+  };
+  return async (...all) => {
+    await until(() => browser.did.length >= from + all.length).catch(() => {});
+    deepEqual(browser.did.slice(from).map(short), all);
+    from = browser.did.length;
+  };
+}
+
+/** What a field of the page has in the end, as its browser writes there what comes. */
+function lineOf(did: ScriptedBrowser["did"]): string {
+  let line = "", open = "";
+  for (const word of did) {
+    if (word.type === "composing") open = word.text;
+    if (word.type === "text") { line += word.text; open = ""; }
+    if (word.type !== "key" || word.do === "up") continue;
+    // in the midst of a word it would be written where nobody meant it
+    if (open) throw new Error(`${word.key} came while ${open} was still being written`);
+    line = word.key === "Backspace" ? Array.from(line).slice(0, -1).join("") : line + (word.key === "Enter" ? "⏎" : /^.$/u.test(word.key) ? word.key : "");
+  }
+  return line + open;
+}
+
+export const BROWSER_WAYS: Ways = {
+  // the keyboards of computers, as they were recorded: the page gets the line that a terminal gets
+  ...Object.fromEntries(["Mac Safari", "Desktop Chrome"].flatMap((name) => {
+    const { types, on, device } = DEVICES[name]!;
+    return Object.entries(types).filter(([, [steps]]) => !steps.some((step) => typeof step === "string" ? step.includes("+") : "mark" in step)).map(([what, [steps, line]]) => [`a web page beside a chat: typed there on ${name}: ${what}`, {
+      on, device, size: PC.size,
+      walk: async ({ page, pc, open }) => {
+        const browser = await atWork(page, pc);
+        browser.put({ taken: true });
+        await open(PLACE);
+        await see(picture(page));
+        await page.mouse.click(...(await within(page))(0.5, 0.5));
+        await typesThere(page);
+        const { length } = browser.did;
+        await type(page, steps, field(page));
+        await until(() => lineOf(browser.did.slice(length)) === line).catch(() => {});
+        // nothing more comes after it, also once the keyboard goes elsewhere
+        await page.waitForTimeout(200);
+        await address(page).focus();
+        await page.waitForTimeout(50);
+        equal(lineOf(browser.did.slice(length)), line);
+      },
+    } satisfies Ways[string]]);
+  })),
+
+  "a web page beside a chat: a person takes it over from the agent, what they press and type goes there, and they give it back": { ...PC, async walk({ page, pc, open }) {
+    const browser = await atWork(page, pc), did = news(browser);
+    await open();
+    await see(page.getByText("Using a browser"));
+    await page.getByRole("link", { name: "Show it" }).click();
+    await see(picture(page));
+    await see(page.getByText("Claude Code is using it"));
+    // the chat stays beside it, and has nothing more to say of that until the box is closed: then the line leads there again
+    await see(box(page));
+    equal(new URL(page.url()).pathname, "/next/pane/pay");
+    await until(async () => await page.getByText("Using a browser").count() === 0);
+    await button(page, "Close").last().click();
+    await page.getByRole("link", { name: "Show it" }).click();
+    await see(picture(page));
+    // the agent has it: a press there takes nothing, and leads to what does
+    await fills(page, browser);
+    await page.mouse.click(...(await within(page))(0.5, 0.5));
+    await until(() => button(page, "Take over").evaluate((button) => button === button.ownerDocument.activeElement));
+    await page.keyboard.type("x");
+    await page.mouse.wheel(0, 100);
+    await did();
+    equal(await address(page).getAttribute("readonly"), "");
+    await button(page, "Take over").click();
+    await see(page.getByText("You have this page"));
+    await see(page.getByText("Claude Code cannot see it meanwhile"));
+    await typesThere(page);
+    await did("take");
+    const room = await fills(page, browser), at = await within(page);
+    // it has had this size from the beginning: for another one a page may close what is open there
+    equal(new Set(browser.rooms).size, 1);
+    // it is drawn dot by dot, over all of its box
+    deepEqual(await picture(page).evaluate((canvas) => { const { width, height } = canvas.getBoundingClientRect(), box = canvas.parentElement!; return [width, height, box.clientWidth, box.clientHeight]; }), [room.width, room.height, room.width, room.height]);
+    await page.mouse.move(...at(0.25, 0.25));
+    await page.mouse.click(...at(0.25, 0.5));
+    await did("move 0.25,0.25 0 of 0 x0", "move 0.25,0.50 0 of 0 x0", "down 0.25,0.50 0 of 1 x1", "up 0.25,0.50 0 of 0 x1");
+    // the field that has the keyboard is where the mouse was pressed, and takes nothing from it
+    await page.mouse.dblclick(...at(0.25, 0.5));
+    await did("move 0.25,0.50 0 of 0 x0", "down 0.25,0.50 0 of 1 x1", "up 0.25,0.50 0 of 0 x1", "down 0.25,0.50 0 of 1 x2", "up 0.25,0.50 0 of 0 x2");
+    await page.keyboard.type("a 1");
+    for (const key of ["Shift+B", "Enter", "Control+a"]) await page.keyboard.press(key);
+    await did("down a", "up a", "down  ", "up  ", "down 1", "up 1", "down shift+Shift", "down shift+B", "up shift+B", "up Shift", "down Enter", "up Enter", "down command+Control", "down command+a", "up command+a", "up Control");
+    await page.mouse.wheel(0, 240);
+    await did("wheel 0,240");
+    browser.put({ shape: "pointer" });
+    await until(async () => await picture(page).evaluate((canvas) => getComputedStyle(canvas).cursor) === "pointer");
+    await button(page, "Give back").click();
+    await see(page.getByText("Claude Code is using it"));
+    await page.keyboard.type("y");
+    await page.mouse.click(...at(0.5, 0.5));
+    await did("give");
+  } },
+
+  "a web page beside a chat: what is marked there comes into the clipboard, and a text goes there only as a key pastes it": { ...PC, async walk({ page, pc, open }) {
+    // where a page may write there at once, as over https, and where only a press lets it
+    await page.addInitScript(() => {
+      const took: string[] = [];
+      Object.assign(globalThis, { took });
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+        write: async ([item]: ClipboardItem[]) => { took.push(await (await item!.getType("text/plain")).text()); }, writeText: async (text: string) => { took.push(text); },
+      } });
+    });
+    const took = (): Promise<string[]> => page.evaluate("took"), browser = await atWork(page, pc), did = news(browser);
+    browser.put({ taken: true });
+    await open(PLACE);
+    await fills(page, browser);
+    await page.mouse.click(...(await within(page))(0.5, 0.5));
+    await typesThere(page);
+    await did("move 0.50,0.50 0 of 0 x0", "down 0.50,0.50 0 of 1 x1", "up 0.50,0.50 0 of 0 x1");
+    browser.marked = "한빛소프트\nPayments";
+    await page.keyboard.press("Control+c");
+    await until(async () => (await took()).length === 1);
+    // it is read before the page is told of the key, which may take it away
+    await did("down command+Control", "copy", "down command+c", "up command+c", "up Control");
+    browser.marked = "cut";
+    await page.keyboard.press("Control+x");
+    await until(async () => (await took()).length === 2);
+    await did("down command+Control", "copy", "down command+x", "up command+x", "up Control");
+    // with nothing marked the clipboard keeps what it has, as in any browser
+    browser.marked = "";
+    await page.keyboard.press("Control+c");
+    await did("down command+Control", "copy", "down command+c", "up command+c", "up Control");
+    browser.marked = null;
+    await page.keyboard.press("Control+c");
+    await see(page.getByText("Not copied: too long, or in a part of another site"));
+    await did("down command+Control", "copy", "down command+c", "up command+c", "up Control");
+    deepEqual(await took(), ["한빛소프트\nPayments", "cut"]);
+    // the browser pastes what this says, and not what all pages of the machine share
+    const has = (text: string): Promise<void> => page.evaluate((text) => { const data = new DataTransfer(); data.setData("text/plain", text); Object.assign(globalThis, { data }); }, text);
+    await page.evaluate(`addEventListener("paste", (event) => { Object.defineProperty(event, "clipboardData", { value: data }); }, true)`);
+    await has("여러 줄\n둘째 줄");
+    await page.keyboard.press("Control+v");
+    await did("down command+Control", "text 여러 줄\n둘째 줄", "up Control");
+    // it goes nowhere by itself: Linux pastes with the middle button of a mouse too
+    await page.evaluate(`document.activeElement.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true }))`);
+    await page.keyboard.press("a");
+    await did("down a", "up a");
+    await has("가".repeat(500_001));
+    await page.keyboard.press("Control+v");
+    await see(page.getByText("Too long to paste"));
+    await did("down command+Control", "up Control");
+  } },
+
+  "a web page beside a chat: a Mac's keys go there as such, and lead back, on and to the address as in its own browsers": { size: PC.size, device: { platform: "MacIntel", touch: 0 }, async walk({ page, pc, open }) {
+    const browser = await atWork(page, pc), did = news(browser);
+    browser.put({ taken: true, forward: true });
+    await open(PLACE);
+    await fills(page, browser);
+    await page.mouse.click(...(await within(page))(0.5, 0.5));
+    await typesThere(page);
+    await did("move 0.50,0.50 0 of 0 x0", "down 0.50,0.50 0 of 1 x1", "up 0.50,0.50 0 of 0 x1");
+    await page.keyboard.press("Alt+Backspace");
+    await did("down mac alt+Alt", "down mac alt+Backspace", "up alt+Backspace", "up Alt");
+    // it says nothing of a key that comes up while ⌘ is down
+    await page.keyboard.down("Meta");
+    await page.keyboard.down("ArrowLeft");
+    await page.keyboard.up("Meta");
+    await did("down mac command+ArrowLeft", "up ArrowLeft");
+    await page.keyboard.up("ArrowLeft");
+    for (const [key, what] of [["Meta+[", "back"], ["Meta+]", "forward"], ["Meta+r", "reload"]] as const) {
+      await page.keyboard.press(key);
+      await did(what);
+    }
+    await page.keyboard.press("Meta+l");
+    await until(() => address(page).evaluate((field) => field === field.ownerDocument.activeElement));
+    await did();
+  } },
+
+  "a web page beside a chat: where none is open the box asks where to go, and shows a site in the browser of the PC and a page that PC serves as it is": { ...PC, async walk({ page, pc, open }) {
+    using served = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("<h1>Payments</h1>", { headers: { "content-type": "text/html" } }) });
+    const browser = pc.browser("pay"), did = news(browser), field = address(page);
+    browses(pc);
+    pc.gone("question:q1");
+    await open(PLACE);
+    await see(page.getByText("No page is open here yet"));
+    await see(page.getByText("A page that Claude Code opens shows here, too."));
+    // nothing to press but where to write
+    equal(await button(page, "Previous page").count() + await button(page, "Load again").count() + await button(page, "Take over").count(), 0);
+    await field.fill("what now");
+    await page.keyboard.press("Enter");
+    await see(page.getByText("This is no address of a web page. One is example.com."));
+    await did();
+    await field.fill("example.com/apply");
+    await page.keyboard.press("Enter");
+    await did("open");
+    deepEqual(browser.did[0], { type: "open", url: "https://example.com/apply" });
+    // it is theirs from its beginning, and what they type goes there
+    await see(page.getByText("You opened this page"));
+    await typesThere(page);
+    equal(await field.inputValue(), "example.com/apply");
+    browser.put({ title: "Apply", back: true });
+    await see(page.getByRole("heading", { name: "Apply" }));
+    await fills(page, browser);
+    await button(page, "Previous page").click();
+    await did("back");
+    await typesThere(page);
+    equal(await button(page, "Next page").isDisabled(), true);
+    // the address again, all of it marked
+    await page.keyboard.press("Control+l");
+    await until(() => field.evaluate((field) => { const { selectionStart, selectionEnd, value } = field as unknown as { selectionStart: number; selectionEnd: number; value: string }; return value === "https://example.com/apply" && selectionStart === 0 && selectionEnd === value.length; }));
+    await page.keyboard.press("Escape");
+    await typesThere(page);
+    await did("down command+Control", "up Control");
+    // the PC could not do it
+    browser.stands = true;
+    for (const [why, words] of [["address", "This is no address of a web page. One is example.com."], ["full", "That PC has as many pages open as it can. Close one first."], ["stuck", "The page does not answer, so nothing more is sent to it just now."]] as const) {
+      browser.say({ type: "failed", why });
+      await see(page.getByText(words));
+    }
+    // what they named was a file, and the page stays: so does its address, but not before it has begun to go, also where it still loaded what was there
+    for (const loading of [false, true]) {
+      browser.put({ loading });
+      await field.fill("example.com/cv.zip");
+      await page.keyboard.press("Enter");
+      await did("open");
+      browser.put({ loading: false });
+      await page.waitForTimeout(100);
+      equal(await field.inputValue(), "example.com/cv.zip");
+      for (const loading of [true, false]) browser.put({ loading });
+      await until(async () => await field.inputValue() === "example.com/apply");
+    }
+    // nobody else would have it back: it ends with its box
+    browser.stands = false;
+    await button(page, "Hand it to Claude Code").click();
+    await see(page.getByText("Nobody uses it now"));
+    await button(page, "Close page").click();
+    await see(page.getByText("No page is open here yet"));
+    await field.fill(`localhost:${served.port}`);
+    await page.keyboard.press("Enter");
+    await see(page.frameLocator("iframe").getByRole("heading", { name: "Payments" }));
+  } },
+
+  "a web page beside a chat: its box says whether the agent is at work there, and to close it ends no page but one's own": { ...PC, async walk({ page, pc, open }) {
+    const browser = await atWork(page, pc), did = news(browser), status = page.getByRole("region", { name: "Apply for the job" }).getByRole("status");
+    await open(PLACE);
+    await see(status.getByText("Claude Code is using it"));
+    // its turn is over: the page is still its own, and nothing happens there
+    pc.change("pay", { status: "idle" });
+    await see(page.getByText("Claude Code was using it"));
+    await button(page, "Take over").click();
+    await see(page.getByText("You have this page"));
+    await button(page, "Close").last().click();
+    await gone(picture(page));
+    await did("take");
+    // of a terminal without an agent nobody would have it back
+    const own = pc.browser("log"), done = news(own);
+    own.put({ url: SITE, title: "Mine", taken: true });
+    own.draw(await shot(page, { width: 600, height: 800 }));
+    await open("/next/pane/log/web/-");
+    await see(picture(page));
+    equal(await page.getByText("You opened this page").count(), 0);
+    await button(page, "Close").last().click();
+    await done("close");
+  } },
+
+  "a web page beside a chat: without a connection the box says so and sends nothing, and then it goes on in the same place": { ...PC, async walk({ page, pc, open }) {
+    const browser = await atWork(page, pc), did = news(browser), lost = page.getByText("Connection lost. Coming back…");
+    browser.put({ taken: true });
+    await open(PLACE);
+    await fills(page, browser);
+    await page.mouse.click(...(await within(page))(0.5, 0.5));
+    await did("move 0.50,0.50 0 of 0 x0", "down 0.50,0.50 0 of 1 x1", "up 0.50,0.50 0 of 0 x1");
+    equal(await lost.count(), 0);
+    pc.off = true;
+    pc.cut();
+    await see(lost);
+    // what it looked like last stays, and what is done now would come late
+    await see(picture(page));
+    await page.keyboard.type("late");
+    equal(await button(page, "Give back").isDisabled(), true);
+    pc.off = false;
+    await gone(lost);
+    await page.keyboard.type("x");
+    await did("down x", "up x");
+    // an address may have gone with the connection: the box names the page that it shows. One that is typed now goes out once there is another
+    const goesTo = async (to: string): Promise<void> => { await address(page).fill(to); await page.keyboard.press("Enter"); };
+    browser.stands = true;
+    await goesTo("example.com/gone");
+    await did("open");
+    equal(await address(page).inputValue(), "example.com/gone");
+    pc.off = true;
+    pc.cut();
+    await see(lost);
+    equal(await address(page).inputValue(), "jobs.example.com/apply");
+    await goesTo("example.com/waits");
+    equal(await address(page).inputValue(), "example.com/waits");
+    pc.off = browser.stands = false;
+    await did("open");
+    deepEqual(browser.did.at(-1), { type: "open", url: "https://example.com/waits" });
+    await gone(lost);
+    equal(await address(page).inputValue(), "example.com/waits");
+    // nor does it name another page that has come since, and that it was shown nothing of
+    await fills(page, browser);
+    browser.put({ url: `${SITE}/sent`, title: "Sent" });
+    await until(async () => await address(page).inputValue() === "jobs.example.com/apply/sent");
+    pc.off = true;
+    pc.cut();
+    await see(lost);
+    equal(await address(page).inputValue(), "example.com/waits");
+    equal(await page.getByRole("heading", { name: "Sent" }).count(), 0);
+    pc.off = false;
+    await see(page.getByRole("heading", { name: "Sent" }));
+    // the PC knows who comes back, and the page keeps its size
+    equal(new Set(browser.viewers).size, 1);
+    equal(new Set(browser.rooms).size, 1);
+    // of what comes, all is said to be shown, and nothing twice
+    await fills(page, browser, "#7a2f2f");
+    await until(() => browser.seen === 2);
+  } },
+
+  "a web page beside a chat: one that a person has once its terminal is closed is named in the list, and leads to it from any device": { ...PC, async walk({ page, pc, open }) {
+    const browser = pc.browser("page1"), did = news(browser);
+    browser.put({ url: SITE, title: "Apply for the job", driven: true, taken: true });
+    browser.draw(await shot(page, { width: 600, height: 800 }));
+    pc.held = [{ id: "page1", url: SITE, title: "Apply for the job" }];
+    pc.put({ ...pc.entities.get("pc") as Pc, browses: true, pages: [{ id: "page1", pane: "gone" }] });
+    await open("/next/pane/pay");
+    const row = page.getByRole("link", { name: "Apply for the job" });
+    await see(row);
+    await see(row.getByText("jobs.example.com"));
+    await row.click();
+    const its = async (): Promise<void> => {
+      await see(picture(page));
+      await see(page.getByText("The terminal it was opened from is closed"));
+      equal(new URL(page.url()).pathname, "/next/pane/page1/web/-");
+      // there is no agent any more to give it back to
+      equal(await button(page, "Give back").count(), 0);
+    };
+    await its();
+    await page.reload();
+    await its();
+    await page.mouse.click(...(await within(page))(0.5, 0.5));
+    await page.keyboard.type("a");
+    await did("move 0.50,0.50 0 of 0 x0", "down 0.50,0.50 0 of 1 x1", "up 0.50,0.50 0 of 0 x1", "down a", "up a");
+    await button(page, "Close page").click();
+    await did("close");
+    pc.put({ ...pc.entities.get("pc") as Pc, pages: undefined });
+    await see(page.getByText("This page is closed."));
+    equal(await address(page).count(), 0);
+    await gone(row);
+    // who only watches is told of none
+    pc.watch = true;
+    pc.put({ ...pc.entities.get("pc") as Pc, pages: [{ id: "page1", pane: "gone" }] });
+    await open("/next/pane/pay");
+    await see(page.locator(".agents").getByRole("link", { name: "결제 중복 막기" }));
+    equal(await page.getByRole("link", { name: /Apply|jobs|Web page/ }).count(), 0);
+  } },
+
+  "a web page beside a chat: what a page is that a person has still is told in the list once its PC is there, and anew as they come from it": { ...PC, async walk({ page, pcs, open }) {
+    const mini = pcs.get("mini")!, row = (name: string): Locator => page.getByRole("link", { name });
+    mini.held = [{ id: "page1", url: SITE, title: "Apply for the job" }];
+    mini.put({ ...mini.entities.get("pc") as Pc, browses: true, pages: [{ id: "page1", pane: "gone" }] });
+    await open("/next/pane/pay");
+    await see(row("Apply for the job"));
+    mini.off = true;
+    mini.cut();
+    await page.reload();
+    await see(row("Web page"));
+    mini.off = false;
+    await see(row("Apply for the job"));
+    await row("Apply for the job").click();
+    await until(() => new URL(page.url()).pathname === "/next/pc/mini/pane/page1/web/-");
+    mini.held = [{ id: "page1", url: "https://jobs.example.com/thanks", title: "Thank you" }];
+    await page.locator(".agents").getByRole("link", { name: "결제 중복 막기" }).click();
+    await see(row("Thank you"));
+  } },
+
+  "a web page beside a chat: a PC with an older Ovis says that it shows none, and a device that only watches keeps what it had": { ...PC, async walk({ page, pc, open }) {
+    const asks = page.getByRole("textbox", { name: "Address on this PC" }), menu = async (): Promise<void> => {
+      await page.getByRole("button", { name: "More", exact: true }).first().click();
+      await page.getByRole("menuitem", { name: "Web page" }).click();
+    };
+    pc.gone("question:q1");
+    await open("/next/pc/mini/pane/flag");
+    await menu();
+    await see(page.getByText("The Ovis of 맥미니 is too old to show web pages here. Update it there first."));
+    // this one still shows what it serves itself
+    await open("/next/pane/pay");
+    await menu();
+    await see(asks);
+    browses(pc);
+    await see(page.getByText("No page is open here yet"));
+    // whoever opened it is about to say where to go
+    await open("/next/pane/export");
+    await menu();
+    await until(() => address(page).evaluate((field) => field === field.ownerDocument.activeElement));
+    pc.watch = true;
+    await open("/next/pane/export/web/-");
+    await see(asks);
+    equal(pc.browser("export").did.length, 0);
+  } },
+
+  "a web page beside a chat: a site has room to stand in a narrow box, and the page follows the box and the screen": { ...PC, on: "chromium", async walk({ page, pc, open }) {
+    // Chromium tells no page that its screen is another one where that is only played
+    await page.addInitScript(`{ const real = matchMedia; globalThis.matchMedia = (query) => query.includes("resolution") ? globalThis.screened = Object.assign(new EventTarget(), { media: query }) : real(query); }`);
+    const browser = await atWork(page, pc), last = async (what: RegExp): Promise<void> => { await until(() => what.test(browser.rooms.at(-1)!)); };
+    browser.put({ taken: true });
+    await open(PLACE);
+    const wide = await fills(page, browser);
+    ok(wide.width > 500 && wide.sharpness === 1);
+    // so narrow that it is shown smaller, and not made narrower
+    await page.setViewportSize({ width: 1060, height: 900 });
+    await last(/^500x/);
+    const narrow = await fills(page, browser), side = await picture(page).evaluate((canvas) => canvas.parentElement!.clientWidth);
+    ok(side < 500 && Math.abs(narrow.sharpness - side / 500) < 0.001);
+    const { width } = (await picture(page).boundingBox())!;
+    ok(Math.abs(width - side) <= 1, `${width} of ${side}`);
+    // where it was pressed, the page is told as a part of it, however large it is shown; and a wheel goes as far there as on the screen
+    const did = news(browser);
+    await page.mouse.click(...(await within(page))(0.5, 0.25));
+    await did("move 0.50,0.25 0 of 0 x0", "down 0.50,0.25 0 of 1 x1", "up 0.50,0.25 0 of 0 x1");
+    await page.mouse.wheel(0, 100);
+    await until(() => browser.did.at(-1)?.type === "wheel");
+    equal(Math.round((browser.did.at(-1) as { down: number }).down), Math.round(100 * 500 / side));
+    // as sharp as the screen, and no sharper than anybody sees
+    const screen = await page.context().newCDPSession(page), goes = async (deviceScaleFactor: number): Promise<void> => { await screen.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor, mobile: false }); await page.evaluate("screened.dispatchEvent(new Event('change'))"); };
+    for (const [dots, sharpness] of [[1.5, 1.5], [3, 2], [1, 1]] as const) {
+      await goes(dots);
+      await last(new RegExp(`^${wide.width}x${wide.height}@${sharpness}$`));
+    }
+  } },
+
+  "a web page beside a chat: through a relay it comes no sharper than it is quick, and sharp again once the PC is reached directly": { ...PC, on: "chromium", async walk({ page, pc, open }) {
+    await page.addInitScript(`{ let own = { address: "", id: null, name: "", relayed: true }, tell = () => {};
+      globalThis.ovisWay = (near) => ({ ...near, pcs: { list: () => [own], follow: (changed) => { tell = changed; } } });
+      globalThis.reached = () => { own = { ...own, relayed: undefined }; tell(); }; }`);
+    const browser = await atWork(page, pc), screen = await page.context().newCDPSession(page);
+    await screen.send("Emulation.setDeviceMetricsOverride", { ...PC.size, deviceScaleFactor: 2, mobile: false });
+    await open(PLACE);
+    await see(picture(page));
+    deepEqual(browser.rooms.map((room) => room.split("@")[1]), ["1"]);
+    await page.evaluate("reached()");
+    await until(() => browser.rooms.at(-1)!.endsWith("@2"));
+  } },
+};

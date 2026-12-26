@@ -5,7 +5,8 @@ import { statuslineRefusal, type AgentCatalogResponse, type AgentModelsResponse,
 import { panesIn } from "../protocol/shape.ts";
 import { NO_CONNECTION, PAGE_HOST, PAGE_POLICY } from "../protocol/page.ts";
 import { Find, type Found, type Lined, Lines } from "../protocol/old-lines.ts";
-import { Again, type Agents, type AgentUpdate, type AgentUpdates, type AlertKey, Answer, type AsideAnswer, type AsideQuestion, type Begun, Change, type Cuts, type Changed, type Changes, type Chat, type Commands, type Conversations, type Counting, type Detail, type Entity, type Entry, type Event, type Failure, type Finds, type Folder, isSaid, keyOf, Late, Later, limitIn, type Load, Look, Message, type ModelChange, type Models, Mute, type NamedFiles, type Notices, type Pane, type Pc, type Pin, type Piece, PinChange, type Question, type Receipt, RunAgentUpdate, type Runs, type Shape, type Tab, type Task, Told, type Work, type Workspace, type Worktrees, type Writing, type Viewing as OfView } from "../protocol/v1.ts";
+import { Again, type Agents, type AgentUpdate, type AgentUpdates, type AlertKey, Answer, type AsideAnswer, type AsideQuestion, type Begun, Change, type Cuts, type Changed, type Changes, type Chat, type Commands, type Conversations, type Counting, type Detail, type Entity, type Entry, type Event, type Failure, type Finds, type Folder, type HeldPages, isSaid, keyOf, Late, Later, limitIn, type Load, Look, Message, type ModelChange, type Models, Mute, type NamedFiles, type Notices, type Pane, type Pc, type Pin, type Piece, PinChange, type Question, type Receipt, RunAgentUpdate, type Runs, type Shape, type Tab, type Task, Told, type Work, type Workspace, type Worktrees, type Writing, type Viewing as OfView } from "../protocol/v1.ts";
+import { type Browsing, ScriptedBrowser } from "./browser.ts";
 import { ScriptedTerminal, type Viewing } from "./terminal.ts";
 import { accessOf, createDevicesState, handleDevicesApi } from "./server-devices.ts";
 
@@ -22,6 +23,9 @@ export class ScriptedPc {
   readonly chats = new Map<string, Entry[]>();
   readonly details = new Map<string, Detail>();
   readonly #terminals = new Map<string, ScriptedTerminal>();
+  readonly #browsers = new Map<string, ScriptedBrowser>();
+  /** What its web pages are that a person has though their panes are gone (`Pc.pages`). */
+  held: HeldPages["pages"] = [];
   commands: Commands["commands"] = [];
   /** By pane, what goes on beside the answer, and how often somebody asked. */
   readonly work = new Map<string, Work>();
@@ -317,10 +321,17 @@ export class ScriptedPc {
     return terminal;
   }
 
+  /** The web page beside a pane, or one that a person has though its pane is gone. */
+  browser(pane: string): ScriptedBrowser {
+    const browser = this.#browsers.get(pane) ?? new ScriptedBrowser();
+    this.#browsers.set(pane, browser);
+    return browser;
+  }
+
   /** Every open connection ends, as in a tunnel; `off` keeps new ones out. */
   cut(): void {
     for (const reader of [...this.#readers]) reader.end();
-    for (const terminal of this.#terminals.values()) terminal.cut();
+    for (const one of [...this.#terminals.values(), ...this.#browsers.values()]) one.cut();
   }
 
   async fetch(request: Request, path: string, query: URLSearchParams, behind: ReadonlyMap<string, ScriptedPc>): Promise<Response> {
@@ -401,6 +412,7 @@ export class ScriptedPc {
       return this.loseNext > 0 ? (this.loseNext -= 1, Response.json({ error: { code: "machine_unavailable", message: "The connection to the PC was interrupted" } }, { status: 502 })) : made;
     }
     if (path === "/v1/page") return this.pageHost();
+    if (path === "/v1/pages") return Response.json({ pages: this.held } satisfies HeldPages);
     if (path === "/v1/files") return this.#file(request, query);
     const [, id, what, entry] = /^\/v1\/panes\/([^/]+)\/(answer|message|stop|now|files|pieces|chat|commands|aside|seen|changes|model|later|find|work|lines|view)(?:\/(.+))?$/.exec(path) ?? [];
     if (!what) return new Response(null, { status: 404 });
@@ -699,7 +711,7 @@ export function serve(pcs: () => ReadonlyMap<string, ScriptedPc>, dist: string, 
     // as a PC serves it (apps/host/routes/static.ts): one that opens the new screens first says so in it, and no script that stands in the page itself runs
     return new Response(first ? now.replace("</title>", `</title><meta name="${FIRST}" content="1" />`) : now, { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": "script-src 'self' 'wasm-unsafe-eval'" } });
   };
-  return Bun.serve<Viewing | Telling>({
+  return Bun.serve<Viewing | Browsing | Telling>({
     port, hostname: "127.0.0.1", idleTimeout: 0,
     async fetch(request, server) {
       const { pathname, search, searchParams } = new URL(request.url);
@@ -707,8 +719,8 @@ export function serve(pcs: () => ReadonlyMap<string, ScriptedPc>, dist: string, 
       const [, other, path] = /^(?:\/pc\/([^/]+))?(\/v1\/.*)$/.exec(pathname) ?? [];
       // whoever is out gets in to none of the PCs behind this one either, by no way
       if (path && pcs().get("")!.dev.signedOut && !pcs().get("")!.off) return Response.json({ error: { code: "token_required", message: "Sign in to use this PC" } }, { status: 401 });
-      const looksAt = /^\/v1\/panes\/([^/]+)\/terminal$/.exec(path ?? "")?.[1], pc = looksAt && pcs().get(other ?? "");
-      if (pc) return !pc.off && server.upgrade(request, { data: { terminal: pc.terminal(decodeURIComponent(looksAt)), query: searchParams } }) ? undefined : new Response(null, { status: 502 });
+      const [, looksAt, what] = /^\/v1\/panes\/([^/]+)\/(terminal|browser)$/.exec(path ?? "") ?? [], pc = looksAt && pcs().get(other ?? ""), pane = decodeURIComponent(looksAt ?? "");
+      if (pc) return !pc.off && server.upgrade(request, { data: { ...what === "browser" ? { browser: pc.browser(pane) } : { terminal: pc.terminal(pane) }, query: searchParams } }) ? undefined : new Response(null, { status: 502 });
       // an Ovis from before these screens answers with its page whatever it does not know
       if (path && pcs().get("")!.old) return new Response("<!doctype html>", { headers: { "content-type": "text/html" } });
       const news = path === "/v1/events" && request.headers.has("upgrade") ? pcs().get(other ?? "") : undefined;
@@ -860,9 +872,9 @@ export function serve(pcs: () => ReadonlyMap<string, ScriptedPc>, dist: string, 
       return pathname.startsWith("/next") ? await page() : new Response(null, { status: 404 });
     },
     websocket: {
-      open: (wire) => { if (isLook(wire)) wire.data.terminal.open(wire); else void (wire.data as Telling).tell(wire); },
-      message: (wire, message) => { if (isLook(wire)) wire.data.terminal.message(wire, message); },
-      close: (wire) => { if (isLook(wire)) wire.data.terminal.close(wire); else (wire.data as Telling).over(); },
+      open: (wire) => { if (isLook(wire)) wire.data.terminal.open(wire); else if (isBrowsing(wire)) wire.data.browser.open(wire); else void (wire.data as Telling).tell(wire); },
+      message: (wire, message) => { if (isLook(wire)) wire.data.terminal.message(wire, message); else if (isBrowsing(wire)) wire.data.browser.message(wire, message); },
+      close: (wire) => { if (isLook(wire)) wire.data.terminal.close(wire); else if (isBrowsing(wire)) wire.data.browser.close(wire); else (wire.data as Telling).over(); },
     },
   });
 }
@@ -877,4 +889,5 @@ function telling(answer: Response): Telling {
   };
 }
 
-const isLook = (wire: Bun.ServerWebSocket<Viewing | Telling>): wire is Bun.ServerWebSocket<Viewing> => "terminal" in wire.data;
+type Any = Bun.ServerWebSocket<Viewing | Browsing | Telling>;
+const isLook = (wire: Any): wire is Bun.ServerWebSocket<Viewing> => "terminal" in wire.data, isBrowsing = (wire: Any): wire is Bun.ServerWebSocket<Browsing> => "browser" in wire.data;

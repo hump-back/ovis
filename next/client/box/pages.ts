@@ -1,5 +1,7 @@
 /** `localhost` as this PC's own servers are named, on whatever port. */
 const LOOPBACK = /^(?:localhost|.+\.localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\])$/i;
+/** The PC takes no longer address (`BrowserInput` in next/protocol/v1.ts). */
+const MOST_LONG = 2_048;
 type App = Pick<Location, "protocol" | "hostname" | "origin">;
 
 // every word of code in a chat is asked about, and what a browser throws takes long
@@ -15,6 +17,20 @@ export function isLocalPage(href: string): boolean {
 export function pageTyped(text: string): string | null {
   const typed = text.trim(), whole = /^https?:\/\//i.test(typed) ? typed : /^:?\d{1,5}(?:[/?#]|$)/.test(typed) ? `http://localhost:${typed.replace(/^:/, "")}` : `http://${typed}`;
   return isLocalPage(whole) ? read(whole)!.href : null;
+}
+
+/** What somebody types for any web page: one of this PC, a whole address, or the name of a site, which has a point in it. */
+export function siteTyped(text: string): string | null {
+  const typed = text.trim(), href = pageTyped(typed) ?? siteOf(typed);
+  // a letter of another script takes nine there
+  return href && href.length <= MOST_LONG ? href : null;
+}
+function siteOf(typed: string): string | null {
+  const whole = /^https?:\/\//i.test(typed), url = read(whole ? typed : `https://${typed}`), name = url?.hostname ?? "";
+  if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password || !(whole || /[^.]\.[^.]/.test(name) || url.port || name.startsWith("["))) return null;
+  // hardly any server at home, which goes by a number or a port, has a certificate
+  if (!whole && (/^[\d.]+$|^\[/.test(name) || url.port)) url.protocol = "http:";
+  return url.href;
 }
 
 /**

@@ -13,8 +13,8 @@
  * front of it, and it is closed with the page. An agent's own DevTools Protocol connection (agent-cdp.ts) gets sessions
  * of its own on its page (PageWire), beside the one the server draws the panel's frames on.
  *
- * A page is CONTROL_VIEWPORT large, or as large and as sharp as the window that shows it (`view`). Its scripts, and what a
- * tool reads of it, count CSS pixels all the same, while Chrome draws it, and takes input to it, in the dots of that window.
+ * A page is CONTROL_VIEWPORT large, or as large and as sharp as it is shown to a person (`view`). For that each has a
+ * window of its own in Chrome, on a headless screen of its own, which is made as sharp as theirs.
  *
  * Chrome's sandbox stays on. Where it cannot start (a container, a distribution that restricts user namespaces), the
  * control is refused unless the person running Ovis set OVIS_BROWSER_NO_SANDBOX=1.
@@ -187,18 +187,18 @@ export function pressed(name: string): InputCall[] {
   const key = { key: name === "Space" ? " " : name, ...named, ...(keyCode === undefined ? {} : { windowsVirtualKeyCode: keyCode }) };
   return [["Input.dispatchKeyEvent", { type: text === undefined ? "rawKeyDown" : "keyDown", ...key, ...(text === undefined ? {} : { text, unmodifiedText: text }) }], ["Input.dispatchKeyEvent", { type: "keyUp", ...key }]];
 }
-/** A call's points where a page's pixel is `dots` of its picture, in which Chrome takes them; those of a drag alone it takes in the page's own. */
+/** A call's points where Chrome shows a page `dots` times its size, and takes them so; those of a drag alone it takes in the page's own. */
 function inDots(method: string, params: Record<string, unknown>, dots: number): Record<string, unknown> {
   if (dots === 1 || !method.startsWith("Input.") || method === "Input.dispatchDragEvent") return params;
   const point = <Part extends Record<string, unknown>>({ x, y, ...rest }: Part): Record<string, unknown> => ({ ...rest, ...(typeof x === "number" ? { x: x * dots } : {}), ...(typeof y === "number" ? { y: y * dots } : {}) });
   const { touchPoints } = params;
   return { ...point(params), ...(Array.isArray(touchPoints) ? { touchPoints: touchPoints.map(point) } : {}) };
 }
-/** The size of a JPEG by its header, `1280x800`. */
-function sizeOf(data: string): string | null {
+/** The width and height of a JPEG by its header. */
+function sizeOf(data: string): [number, number] | null {
   const header = Buffer.from(data.slice(0, 2_048), "base64");
   for (let at = 2; at + 9 <= header.length && header[at] === 0xff; at += 2 + header.readUInt16BE(at + 2)) {
-    if (header[at + 1]! >= 0xc0 && header[at + 1]! <= 0xc2) return `${header.readUInt16BE(at + 7)}x${header.readUInt16BE(at + 5)}`;
+    if (header[at + 1]! >= 0xc0 && header[at + 1]! <= 0xc2) return [header.readUInt16BE(at + 7), header.readUInt16BE(at + 5)];
   }
   return null;
 }
@@ -338,6 +338,8 @@ interface Running {
   readonly pipe: Pipe;
   readonly gone: Promise<void>;
   readonly exits: Set<() => void>;
+  /** the spots beside its own screen where a page's is, or null where it has none for them */
+  readonly spots: Set<number> | null;
   /** asks it to close, and kills it if it has not within CLOSE_WAIT_MS */
   close(): void;
 }
@@ -387,6 +389,8 @@ async function startBrowser(profile: string): Promise<Running> {
     "--disable-extensions", "--disable-background-networking", "--disable-sync", "--disable-component-update", "--mute-audio",
     // every agent's page stays a page in front, whatever windows it opens: none of its input or drawing is held back
     "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "--disable-background-timer-throttling",
+    // each page has a window (openTab), and nobody sees the buttons and the menu for which Chrome runs a page of its own in each
+    "--disable-features=WebUIReloadButton,WebUIOmniboxPopup",
     `--window-size=${CONTROL_VIEWPORT.width},${CONTROL_VIEWPORT.height}`,
     // On Linux Chrome asks the desktop keyring for the key it locks cookies with, and starts no request until it has an
     // answer: a keyring that is locked, or that no one can unlock on a PC with no screen, held every page at about:blank
@@ -411,6 +415,7 @@ async function startBrowser(profile: string): Promise<Running> {
   const saidAll = new Promise<void>((resolve) => { if (child.stderr) child.stderr.once("end", () => resolve()); else resolve(); });
   const pipe = new Pipe(output as Writable, input as Readable);
   const exits = new Set<() => void>();
+  let spots: Set<number> | null = new Set();
   let closing = false;
   let ended = false;
   void gone.then(() => {
@@ -447,21 +452,27 @@ async function startBrowser(profile: string): Promise<Running> {
       throw new Error(theirs === null ? "the browser ended as it started" : `another browser has the agent profile (its lock ${join(profile, PROFILE_LOCK)} reads ${theirs})`);
     }
     await pipe.call("Target.setDiscoverTargets", { discover: true });
+    // a headless shell leaves an agent's picture of a page unanswered that is on another screen than its first
+    if (String((await pipe.call("Browser.getVersion"))["product"]).startsWith("Headless")) spots = null;
   } catch (error) {
     close();
     await gone;
     throw error;
   }
-  return { pipe, gone, exits, close };
+  return { pipe, gone, exits, spots, close };
 }
 
-/** A tab of the running browser for one control; `released` is told once it is closed. */
-async function openTab(running: Running, { onFrame, onChange, onExit }: PageEvents, fresh: boolean, released: () => void): Promise<ControlledPage> {
+/** A page of the running browser for one control; `released` is told once it is closed. */
+async function openTab(running: Running, { onFrame, onChange, onExit }: PageEvents, fresh: boolean, mac: boolean, released: () => void): Promise<ControlledPage> {
   const { pipe } = running;
   const offs: (() => void)[] = [];
   /** the windows the page opened, and theirs: closed with it */
   const opened = new Set<string>();
   let context: string | undefined;
+  let screenId: string | undefined;
+  let spot = 1;
+  while (running.spots?.has(spot)) spot += 1;
+  running.spots?.add(spot);
   let targetId = "";
   let sessionId = "";
   let closed = false;
@@ -471,12 +482,17 @@ async function openTab(running: Running, { onFrame, onChange, onExit }: PageEven
     closed = true;
     running.exits.delete(exit);
     for (const off of offs) off();
-    for (const id of [...opened, ...(targetId === "" ? [] : [targetId])]) void pipe.call("Target.closeTarget", { targetId: id }).catch(() => undefined);
-    if (context !== undefined) void pipe.call("Target.disposeBrowserContext", { browserContextId: context }).catch(() => undefined);
+    const ends = (method: string, params: Record<string, unknown>) => pipe.call(method, params).catch(() => undefined);
+    const windows = [...opened, ...(targetId === "" ? [] : [targetId])].map((id) => ends("Target.closeTarget", { targetId: id }));
+    if (context !== undefined) windows.push(ends("Target.disposeBrowserContext", { browserContextId: context }));
+    void Promise.all(windows).then(() => screenId === undefined ? undefined : ends("Emulation.removeScreen", { screenId })).then(() => running.spots?.delete(spot));
   };
   try {
     if (fresh) context = (await pipe.call("Target.createBrowserContext"))["browserContextId"] as string;
-    targetId = (await pipe.call("Target.createTarget", { url: "about:blank", ...(context === undefined ? {} : { browserContextId: context }) }))["targetId"] as string;
+    // one without a screen of its own, as before Chrome 141, is a tab
+    const at = { left: spot * CONTROL_VIEWPORT.width, top: 0, ...CONTROL_VIEWPORT };
+    screenId = running.spots === null ? undefined : await pipe.call("Emulation.addScreen", at).then(({ screenInfo }) => (screenInfo as { id: string }).id, () => undefined);
+    targetId = (await pipe.call("Target.createTarget", { url: "about:blank", ...(screenId === undefined ? {} : { newWindow: true, ...at }), ...(context === undefined ? {} : { browserContextId: context }) }))["targetId"] as string;
     // a window the page opens comes in front of it; the agent's page is brought back, as the one it drives
     offs.push(pipe.on("Target.targetCreated", (params) => {
       const info = params["targetInfo"] as { targetId: string; type: string; openerId?: string };
@@ -526,22 +542,26 @@ async function openTab(running: Running, { onFrame, onChange, onExit }: PageEven
     };
     /** how the page is drawn by now, and how it is to be once all before that have had their turn */
     let view = OWN_VIEW, wanted = OWN_VIEW;
-    /** a Chrome that does not know how to draw a page sharper draws it as it always does */
-    let sharp = true;
+    /** how sharp its screen is, and whether it can be sharper: from Chrome 147 on */
+    let ratio = 1, sharp = screenId !== undefined;
+    const plain = (): void => {
+      sharp = false;
+      void inTurn(setView);
+    };
     /** Takes effect at once: no turn waits until it is `done`, which Chrome says with the next page where one is on its way. */
     const setView = (next = view): { done: Promise<unknown> } => {
-      view = sharp || next === OWN_VIEW ? next : { ...next, sharpness: 1 };
-      const { width, height, sharpness } = view, plain = { width, height, deviceScaleFactor: 1, mobile: false };
-      const metrics = (params: Record<string, unknown>) => does("Emulation.setDeviceMetricsOverride", params).catch(() => undefined);
-      if (sharpness === 1) return { done: metrics(plain) };
-      // the density alone would reach the page and not its frames, which have the size of what Chrome shows the page in
+      view = sharp || next.sharpness <= 1 ? next : { ...next, sharpness: 1 };
+      const { width, height, sharpness } = view, before = ratio;
+      // The screen is as sharp, or on a Mac, where that is a whole number, sharper, and the page shown smaller on it. Shown
+      // larger than it is, on a screen less sharp, it is as sharp too, but Chrome takes the mouse to be further down then
+      // while words are marked, and scrolls there by itself
+      ratio = mac ? Math.ceil(sharpness) : Math.max(1, sharpness);
+      const scale = sharpness / ratio, metrics = { width, height, deviceScaleFactor: sharpness, mobile: false };
+      if (ratio !== before) void pipe.call("Emulation.updateScreen", { screenId, width: Math.round(CONTROL_VIEWPORT.width * ratio), height: Math.round(CONTROL_VIEWPORT.height * ratio), devicePixelRatio: ratio }).catch(() => { ratio = 1; if (sharp) plain(); });
       return { done: Promise.all([
-        metrics({ ...plain, deviceScaleFactor: sharpness, scale: sharpness, dontSetVisibleSize: true }),
-        does("Emulation.setVisibleSize", { width: Math.round(width * sharpness), height: Math.round(height * sharpness) }).catch(() => {
-          sharp = false;
-          void inTurn(setView);
-        }),
-      ]) };
+        does("Emulation.setDeviceMetricsOverride", scale === 1 ? metrics : { ...metrics, scale, dontSetVisibleSize: true }),
+        ...(scale === 1 ? [] : [does("Emulation.setVisibleSize", { width: Math.round(width * scale), height: Math.round(height * scale) })]),
+      ]).catch(() => undefined) };
     };
     /** a picture as `asked` would have it by its turn, and how large the page is in it */
     const taken = (asked: () => Record<string, unknown> | Promise<Record<string, unknown>>) => inTurn(async () => {
@@ -614,8 +634,13 @@ async function openTab(running: Running, { onFrame, onChange, onExit }: PageEven
       onFrame({ data: `data:image/jpeg;base64,${data}`, width, height });
       soon();
     };
-    /** Whether a picture is of the size a window gave the page: as that changes, and as a tool takes a picture of its own, others come between. */
-    const fits = (data: string): boolean => view === OWN_VIEW || sizeOf(data) === `${Math.round(view.width * view.sharpness)}x${Math.round(view.height * view.sharpness)}`;
+    /** Whether a picture is of the size a window gave the page, up to a dot: as that changes, and as a tool takes a picture of its own, others come between. */
+    const fits = (data: string): boolean => {
+      const [width, height] = sizeOf(data) ?? [0, 0], is = (dots: number, pixels: number): boolean => Math.abs(dots - pixels * view.sharpness) < 2;
+      return view === OWN_VIEW || (is(width, view.width) && is(height, view.height));
+    };
+    /** how many in a row were not, though the page has long had that size */
+    let astray = 0;
     /** the frames that wait for their acknowledgement, and whether Chrome may have dropped what it drew after them */
     let waiting = 0;
     let crowded = false;
@@ -629,8 +654,17 @@ async function openTab(running: Running, { onFrame, onChange, onExit }: PageEven
     const catchUp = (): void => {
       crowded = false;
       const before = last;
+      let had = view;
       patience = Math.min(2 * patience, MOST_REST_MS);
-      void taken(() => FRAME).then(({ data }) => { if (last === before && fits(data)) show(data); }, () => undefined);
+      void taken(() => { had = view; return FRAME; }).then(({ data }) => {
+        if (had !== view) return;
+        astray = fits(data) ? 0 : astray + 1;
+        if (!astray) { if (last === before) show(data); return; }
+        // a Chrome that took it and yet draws the page no sharper
+        if (astray > 1 && view.sharpness > 1) plain();
+        crowded = true;
+        rests();
+      }, () => undefined);
     };
     const rests = (): void => {
       clearTimeout(rest);
@@ -687,7 +721,7 @@ async function openTab(running: Running, { onFrame, onChange, onExit }: PageEven
           answer({ result: {} });
           return () => undefined;
         }
-        if (method !== "Page.captureScreenshot" || !tools.has(session)) return pipe.forward(method, inDots(method, params, view.sharpness), session, answer);
+        if (method !== "Page.captureScreenshot" || !tools.has(session)) return pipe.forward(method, inDots(method, params, view.sharpness / ratio), session, answer);
         // heard to its end though nobody waits for it any more
         let waits = true;
         const hear = (reply: CdpReply): void => { if (waits) answer(reply); };
@@ -723,7 +757,7 @@ async function openTab(running: Running, { onFrame, onChange, onExit }: PageEven
         await done;
       },
       async input(calls, waitMs) {
-        await Promise.all(calls.map(([method, params]) => does(method, inDots(method, params, view.sharpness), waitMs)));
+        await Promise.all(calls.map(([method, params]) => does(method, inDots(method, params, view.sharpness / ratio), waitMs)));
       },
       async go(to) {
         if (typeof to === "object") return does("Page.navigate", { url: to.url });
@@ -783,7 +817,7 @@ export class AgentBrowser {
   /** the pages open or being opened, in whichever browser */
   private pages = 0;
 
-  constructor(private readonly profile: string) {}
+  constructor(private readonly profile: string, /** whose Chrome has screens of a whole number of dots to a pixel alone */ private readonly mac = process.platform === "darwin") {}
 
   private running(): Promise<Running> {
     if (this.current === null) {
@@ -806,7 +840,7 @@ export class AgentBrowser {
   readonly openPage: OpenPage = async (events, options) => {
     this.pages += 1;
     try {
-      return await openTab(await this.running(), events, options?.fresh === true, () => this.release());
+      return await openTab(await this.running(), events, options?.fresh === true, this.mac, () => this.release());
     } catch (error) {
       this.release();
       throw error;

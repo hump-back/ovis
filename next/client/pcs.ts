@@ -130,6 +130,10 @@ export const todays = ({ id, own }: Pane): string => own ?? id;
 
 export const pcOf = ({ entities }: PcView): Pc | undefined => entities.get("pc") as Pc | undefined;
 export const paneOf = ({ entities }: PcView, id: string): Pane | undefined => entities.get(`pane:${id}`) as Pane | undefined;
+/** Whether a person has the web page of that pane still, though it is gone itself. */
+export const isHeld = (pc: PcView, pane: string): boolean => pcOf(pc)?.pages?.some((page) => page.pane === pane) ?? false;
+/** Stands for a pane that is gone, where such a page is shown. */
+export const goneOf = (id: string): Pane => ({ kind: "pane", id, agent: null, status: "unknown", title: "", folder: "" });
 /** The id by which the pane is told that herdr itself has as `own`, where that is another one: it went to another workspace. */
 export const toldBy = ({ entities }: PcView, own: string): string | undefined => [...entities.values()].find((entity): entity is Pane => entity.kind === "pane" && entity.own === own)?.id;
 export const panesOf = (pc: PcView, workspace: Workspace): Pane[] => workspace.panes.flatMap((id) => paneOf(pc, id) ?? []);

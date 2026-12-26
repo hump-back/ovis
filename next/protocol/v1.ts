@@ -464,14 +464,18 @@ export type BrowserQuery = z.input<typeof BrowserQuery>;
  *           `url` is "" until it has come to its first address. `taken`: a person has it until they give it back, and no
  *           agent can do anything there or see it. `driven`: an agent has it otherwise; without that nobody does.
  *           `uses`: whether this device may use it. One that may only watch gets no picture, nor, while a person has the
- *           page, its `url` and its `title`
+ *           page, its `url` and its `title`. `shape`: of the mouse where that was last in a page that a person has, as CSS
+ *           names it (`cursor`); without it the usual one
  *   failed  what this viewer asked for last could not be done: no `browser` starts on the PC, it is `full`, as it keeps
  *           only so many pages at a time, that is no `address` of a web page, or the page or its pane is `gone`. Or it is
  *           `stuck`: the page has not answered for so long, and so much waits for it, that nothing more is taken just now
+ *   copied  the answer to the `copy` with its number `n`: "" where nothing is marked, null where that could not be read, as it
+ *           is longer than a `text` may be or stands in a frame of another site
  */
 export const BrowserWord = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("page"), uses: z.boolean(), page: z.nullable(z.object({ url: z.optional(z.string()), title: z.optional(z.string()), loading: z.boolean(), back: z.boolean(), forward: z.boolean(), taken: z.boolean(), driven: z.boolean() })) }),
+  z.object({ type: z.literal("page"), uses: z.boolean(), page: z.nullable(z.object({ url: z.optional(z.string()), title: z.optional(z.string()), loading: z.boolean(), back: z.boolean(), forward: z.boolean(), taken: z.boolean(), driven: z.boolean(), shape: z.optional(z.string()) })) }),
   z.object({ type: z.literal("failed"), why: word(["browser", "full", "address", "gone", "stuck", "failed"], "failed") }),
+  z.object({ type: z.literal("copied"), n: z.int(), text: z.nullable(z.string()) }),
 ]);
 export type BrowserWord = z.infer<typeof BrowserWord>;
 
@@ -487,9 +491,12 @@ export type BrowserWord = z.infer<typeof BrowserWord>;
  *   wheel     at that part of the picture, so many pixels of the page `across` and `down`
  *   key       by its `key`, its `code` and its `number` (`keyCode`), as a browser tells them. `held` with it: without what
  *             only made another letter of it, as AltGr does. `command` is the key for shortcuts, ⌘ on a Mac and else Ctrl,
- *             whichever this PC has. `again`: it is down still
+ *             whichever this PC has. `mac`: on the keyboard of a Mac, where ⌘ and ⌥ do something else with an arrow or
+ *             Backspace than Ctrl and Alt do elsewhere. `again`: it is down still
  *   composing what somebody writes with an input method, as it is so far; "" where they give it up. `text` ends it
  *   text      as it was written with one, or pasted
+ *   copy      asks for the text that is marked there, by a number `n` of its own. What is done after it waits for that: it is
+ *             read before it is cut
  *   size      the room there is now
  *   seen      how many pictures of this connection it has shown. Two at most are on their way at a time, and the next one
  *             is the newest there is by then
@@ -500,15 +507,23 @@ const named = z.string().check(z.minLength(1), z.maxLength(32));
 export const BrowserInput = z.discriminatedUnion("type", [
   z.object({ type: z.literal("open"), url: z.string().check(z.minLength(1), z.maxLength(2_048)) }),
   z.object({ type: z.enum(["take", "give", "close", "back", "forward", "reload"]) }),
+  z.object({ type: z.literal("copy"), n: z.int() }),
   z.object({ type: z.literal("pointer"), do: z.enum(["move", "down", "up"]), x: part, y: part, button: z._default(z.int().check(z.gte(0), z.lte(4)), 0), buttons: z.int().check(z.gte(0), z.lte(31)), clicks: z._default(z.int().check(z.gte(0), z.lte(1_000)), 0), held }),
   z.object({ type: z.literal("wheel"), x: part, y: part, across: far, down: far, held }),
-  z.object({ type: z.literal("key"), do: z.enum(["down", "up"]), key: named, code: z.string().check(z.maxLength(32)), number: z.int().check(z.gte(0), z.lte(255)), held, again: z.optional(z.literal(true)) }),
+  z.object({ type: z.literal("key"), do: z.enum(["down", "up"]), key: named, code: z.string().check(z.maxLength(32)), number: z.int().check(z.gte(0), z.lte(255)), held, mac: z.optional(z.literal(true)), again: z.optional(z.literal(true)) }),
   z.object({ type: z.enum(["text", "composing"]), text: z.string().check(z.maxLength(100_000)) }),
   z.object({ type: z.literal("size"), width: side, height: side, sharpness }),
   z.object({ type: z.literal("seen"), frames: z.int() }),
   z.object({ type: z.literal("there") }),
 ]);
 export type BrowserInput = z.input<typeof BrowserInput>;
+
+/**
+ * POST /v1/pages: what the pages of `Pc.pages` are, for whoever may use them. A browser says of a POST which page asks, and
+ * without that this one is refused, as the line above is: an agent of the PC is told nothing of a page that a person has.
+ */
+export const HeldPages = z.object({ pages: z.array(z.object({ id, url: z.string(), title: z.string() })) });
+export type HeldPages = z.infer<typeof HeldPages>;
 
 /**
  * GET /v1/files?path=&pane=: a folder's entries as this in JSON, a file as its bytes with its `ETag`, no file as JSON; a

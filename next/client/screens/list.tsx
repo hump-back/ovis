@@ -16,7 +16,7 @@ import { PullMark } from "../pull.tsx";
 import { standOf } from "../read.ts";
 import { oldName, recall, remember } from "../remember.ts";
 import { Restarted } from "../restarted.tsx";
-import { saved } from "../settings.ts";
+import { saved, touch } from "../settings.ts";
 import sheep from "../sheep.svg?no-inline";
 import { use, used } from "../used.ts";
 import { choosePc, FIRST_HERE, HOME, isOwn, PAGE, settingsAt, today } from "../way.ts";
@@ -37,6 +37,7 @@ const NEW_HERE = FIRST_HERE && KNOWS_EARLIER && recall("ovis:next-told") === nul
 
 /** What a right click and a resting finger have for a row, what is left of the accounts, and the line at the foot; main.tsx fetches them after the list, also while that is folded: after an update they are gone, and that line says so. */
 export const useListMenu = later(() => import("./list-menu.tsx")), useUsage = later(() => import("../usage.tsx")), useNotice = later(() => import("../notice.tsx"));
+const useHeldPages = later(() => import("./held-pages.tsx"));
 
 /** A row that opens something, and is lit while that is open. */
 const OPENS = "hover:bg-row-hover aria-[current]:bg-row aria-[current]:font-semibold aria-[current]:text-strong";
@@ -126,6 +127,8 @@ export function List({ pcs: all, outbox, drafts, read, chosen, covered, hide }: 
     const fit = (other: Workspace): boolean => placesOf(pc, other).length > 0, left = under.filter(fit);
     return left.length > 0 || fit(workspace) ? [{ workspace, under: left }] : [];
   };
+  /** A person has pages there still whose panes are gone. A phone shows none of any, and who looks for something looks for no page. */
+  const holds = (pc: PcView): boolean => !word && !touch && !pc.watch && (pcOf(pc)?.pages?.length ?? 0) > 0, pages = useHeldPages(pcs.some(holds));
   const trees = pcs.map((pc) => ({ pc, branches: pinnedFirst(branchesOf(pc), pinnedOn(pc)).flatMap((branch) => fitsOf(pc, branch)) })), nothing = trees.every(({ branches }) => branches.length === 0);
 
   const groupOf = groupIn(statusOf), given: Given = { statusOf, chosen, sent, menuOf: ({ pc, pane }) => menuOf("agent", pc, pane.id), asks: menu !== null }, pinned = pins.flatMap(({ on, kind, id }) => kind === "pane" ? everyone.filter(({ pc, pane }) => pc === on && todays(pane) === id).map(keyOf) : []);
@@ -180,13 +183,13 @@ export function List({ pcs: all, outbox, drafts, read, chosen, covered, hide }: 
       </div>
       <div ref={part} {...tree && over} className="flex min-h-0 flex-1 basis-0 flex-col" style={height && agents && tree !== "alone" ? { flex: `0 1 ${height}px` } : undefined}>
         <div className={`scrolls min-h-0 flex-1 pb-2 pl-2 ${tree && held ? "[overflow-anchor:none]" : ""}`}>
-          {(word || !many) && nothing && pcs.some((pc) => pc.seen !== null && (word || !isOn(pc) || !pcOf(pc)?.problem)) && <p className="p-2 text-dim">{word ? t.nothingFound : t.nothingOpen}</p>}
+          {(word || !many) && nothing && !pcs.some(holds) && pcs.some((pc) => pc.seen !== null && (word || !isOn(pc) || !pcOf(pc)?.problem)) && <p className="p-2 text-dim">{word ? t.nothingFound : t.nothingOpen}</p>}
           {!word && !many && nothing && plus && <a className={`${ROW} ${OPENS} min-h-7 touch:min-h-11`} href={`${HOME}/new`}><span className={SIGN}><Plus size={16} className="text-dim" /></span>{t.newWork}</a>}
           {trees.map(({ pc, branches: there }) => {
             const as = tree && heldIn(pc, there), branches = standing(pc, there, as);
             // as it was folded in the old client, until somebody turns it here
             const shut = many && !word && !isOpen(`pc:${pc.address}`, recall(`ovis:pc-collapsed:${PAGE === null ? "" : `${PAGE}:`}${pc.id ?? "local"}`) !== "1"), way = pc.id === null ? t.host : t.ways[pc.way ?? ""], Arrow = shut ? ChevronRight : ChevronDown;
-            return (branches.length > 0 || (many && !word)) && <section key={pc.address} data-away={isOwn(pc.address) ? undefined : ""} className="pc not-first:pt-1" aria-label={many ? pc.name : undefined}>
+            return (branches.length > 0 || (many && !word) || holds(pc)) && <section key={pc.address} data-away={isOwn(pc.address) ? undefined : ""} className="pc not-first:pt-1" aria-label={many ? pc.name : undefined}>
               {many && <h3 className={`group/pc relative ${isAway(all, pc) ? "opacity-70" : ""}`} data-menu={menuOf("pc", pc)}><button type="button" className={`${ROW} ${SMALL} min-h-6.5 hover:bg-row-hover touch:min-h-11 ${pc === on && chosen !== undefined ? "text-text" : "text-dim"}`} aria-expanded={!shut} onClick={() => fold(`pc:${pc.address}`, shut)}>
                 <span className={SIGN}><Monitor size={14} className="text-dim" /></span><span className="min-w-0 truncate">{pc.name}</span>
                 {way && <small className="flex-none text-[1em] text-faint">{way}</small>}
@@ -194,7 +197,7 @@ export function List({ pcs: all, outbox, drafts, read, chosen, covered, hide }: 
                 <span className="ml-auto flex flex-none items-center gap-2 pl-7 text-dim touch:pl-11"><i role="img" aria-label={t.connection[isOn(pc) ? "live" : pc.connection]} className={`size-1.75 rounded-full ${isOn(pc) ? "bg-done" : pc.connection === "connecting" ? "bg-notice" : "bg-line-strong"}`} /><Arrow size={14} className="-mx-px" /></span></button>
                 {isOn(pc) && canBegin(all, pc) && <a className={`${BUTTON} absolute inset-y-0 right-8.5 my-auto text-dim opacity-0 group-focus-within/pc:opacity-100 group-hover/pc:opacity-100 touch:opacity-100`} href={`${HOME}${pc.address}/new`} aria-label={`${t.newWork} · ${pc.name}`} title={t.newWork}><Plus size={14} /></a>}</h3>}
               {pc.id !== null && why && <why.Whereabouts pc={pc} away={isAway(all, pc)} watch={own.watch} />}
-              {!shut && branches.length === 0 && isOn(pc) && !pcOf(pc)?.problem && <p className={`pb-1 pl-8 text-faint ${SMALL}`}>{t.nothingOpen}</p>}
+              {!shut && branches.length === 0 && !holds(pc) && isOn(pc) && !pcOf(pc)?.problem && <p className={`pb-1 pl-8 text-faint ${SMALL}`}>{t.nothingOpen}</p>}
               {!shut && <ul className={isOn(pc) ? "" : "opacity-60"}>{branches.map(({ workspace, under }) => {
                 const open = word !== "" || isUnfolded(pc, workspace), isHere = (other: Workspace): boolean => other.panes.some((pane) => chosen === `${pc.address}|${pane}`);
                 // the one that is open beside the list stays in sight
@@ -210,6 +213,7 @@ export function List({ pcs: all, outbox, drafts, read, chosen, covered, hide }: 
                     : shown.length > 0 && <ul>{shown.map((other) => <li key={other.id} ref={joins} className={TREE}>{row(pc, other, [], "under")}</li>)}</ul>}
                 </li>;
               })}</ul>}
+              {!shut && pages && holds(pc) && <pages.HeldPages {...{ pc, chosen }} look={OPENS} />}
             </section>;
           })}
         </div>
