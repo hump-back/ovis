@@ -1,7 +1,8 @@
 /**
- * Scripts an agent's control runs inside the page (browser-control.ts), as source text: the host is typed without the
- * DOM, and these see nothing of the host. Each is one expression for the DevTools Protocol's Runtime.evaluate, with
- * its arguments as JSON, and answers JSON. scripts/browser-control-live.ts runs them in a real Chrome.
+ * Scripts that run inside the page, for an agent's control of it (browser-control.ts) and for a person who has it
+ * (next-pages.ts), as source text: the host is typed without the DOM, and these see nothing of the host. Each is one
+ * expression for the DevTools Protocol's Runtime.evaluate, with its arguments as JSON, and answers JSON.
+ * scripts/browser-control-live.ts and scripts/browser-page-live.ts run them in a real Chrome.
  */
 import { MAX_SELECTOR } from "../../../../packages/protocol/browser-control.ts";
 
@@ -67,4 +68,59 @@ export const findElementScript = (selector: string): string => `(() => {
   const top = document.elementFromPoint(x, y);
   if (top === null || (top !== element && !element.contains(top))) return { error: "covered" };
   return { x, y, name: nameOf(element) };
+})()`;
+
+/**
+ * The text that is marked in the page, as a copy of it would have it: a page that writes a copy itself, as an editor does,
+ * is asked for that. null where it has more than `most` characters, or stands in a frame of another site.
+ */
+export const markedScript = (most: number): string => `(() => {
+  let view = window, at = document.activeElement;
+  for (;;) {
+    if (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+    else if (at?.localName === "iframe" || at?.localName === "frame") {
+      if (!at.contentDocument) return null;
+      view = at.contentWindow;
+      at = view.document.activeElement;
+    } else break;
+  }
+  const marks = view.getSelection(), from = marks.rangeCount ? marks.getRangeAt(0).startContainer : null;
+  const field = at?.localName === "input" || at?.localName === "textarea" ? at : null;
+  if (field?.type === "password") return "";
+  const copy = new view.ClipboardEvent("copy", { bubbles: true, cancelable: true, composed: true, clipboardData: new view.DataTransfer() });
+  (field ?? (from?.nodeType === 1 ? from : from?.parentElement) ?? view.document.body).dispatchEvent(copy);
+  const text = \`\${copy.defaultPrevented ? copy.clipboardData.getData("text/plain") : marks}\`;
+  return text.length > ${most} ? null : text;
+})()`;
+
+/**
+ * What the mouse looks like at a point of the page, as CSS names it: where the page leaves that to the browser, over text
+ * that can be marked it is the one for text.
+ */
+export const shapeScript = (x: number, y: number): string => `(() => {
+  let view = window, root = document, x = ${x}, y = ${y}, at = null;
+  const shadowRoots = [];
+  for (;;) {
+    const hit = root.elementFromPoint(x, y);
+    if (!hit || hit === at) break;
+    at = hit;
+    if (hit.shadowRoot) shadowRoots.push(root = hit.shadowRoot);
+    else if (hit.localName === "iframe" && hit.contentDocument) {
+      const { left, top } = hit.getBoundingClientRect();
+      x -= left + hit.clientLeft;
+      y -= top + hit.clientTop;
+      view = hit.contentWindow;
+      root = view.document;
+    } else break;
+  }
+  if (!at) return "default";
+  const { cursor, userSelect } = view.getComputedStyle(at), named = \`\${cursor}\`.split(",").at(-1).trim();
+  if (named !== "auto") return named.length > 20 ? "default" : named;
+  if (at.isContentEditable) return "text";
+  const { offsetNode: node, offset: n } = view.document.caretPositionFromPoint?.(x, y, { shadowRoots }) ?? {};
+  if (userSelect === "none" || node?.nodeType !== 3 || !at.contains(node)) return "default";
+  const letters = view.document.createRange();
+  letters.setStart(node, Math.max(0, n - 1));
+  letters.setEnd(node, Math.min(node.length, n + 1));
+  return [...letters.getClientRects()].some(({ left, right, top, bottom }) => x >= left && x <= right && y >= top && y <= bottom) ? "text" : "default";
 })()`;

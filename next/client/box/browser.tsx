@@ -1,0 +1,161 @@
+import { ArrowLeft, ArrowRight, Globe, Hand, Lock, RotateCw } from "lucide-react";
+import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { tell } from "../copied.ts";
+import { copy } from "../copy.ts";
+import { MAC } from "../keys.ts";
+import { StatusSign } from "../parts.tsx";
+import { paneOf } from "../pcs.ts";
+import { write } from "../terminal/place.ts";
+import { isRelayed, SERVED } from "../way.ts";
+import { drives } from "./browser-input.ts";
+import { type Act, BrowserLine, type Room } from "./browser-line.ts";
+import { t } from "./browser-words.ts";
+import { type BoxProps, Frame, Note, TOOL } from "./frame.tsx";
+import { wanted } from "./open.ts";
+import { reached, siteTyped } from "./pages.ts";
+
+/** A page has so many pixels across at least, in which a usual site can stand: a narrower box shows it smaller. */
+const LEAST_PX = 500, MOST_PX = 4_000;
+/** Sharper than this nobody sees a page. Through a relay every picture would come late for it. */
+const SHARPEST = 2, SHARPEST_RELAYED = 1;
+
+/** So many pixels of the page go into one of the box. */
+const into = (box: HTMLElement): number => Math.max(1, LEAST_PX / (box.clientWidth || 1));
+function roomIn(box: HTMLElement, sharpest: number): Room {
+  const by = into(box), side = (pixels: number): number => Math.max(1, Math.min(MOST_PX, Math.floor(pixels * by + 0.01)));
+  return { width: side(box.clientWidth), height: side(box.clientHeight), sharpness: Math.max(0.1, Math.min(sharpest, devicePixelRatio / by)) };
+}
+/** Shows all of the picture, as large as there is room. One that is as large as it was asked for is shown dot by dot: over the fraction of one it would blur. */
+function fit(picture: HTMLCanvasElement, box: HTMLElement): void {
+  const { width, height } = picture, fits = Math.min(box.clientWidth * devicePixelRatio / width, box.clientHeight * devicePixelRatio / height), by = Math.abs(fits - 1) * Math.max(width, height) < 2 ? 1 : fits;
+  Object.assign(picture.style, { width: `${width * by / devicePixelRatio}px`, height: `${height * by / devicePixelRatio}px` });
+}
+
+const say = (what: Parameters<typeof tell>[0]): void => { void import("../copied.ts").then(({ tell }) => tell(what), () => {}); };
+
+/** The two rows over a page are as high from the first moment, and whatever stands in them: for another size of its own a page may close what somebody has open there. */
+const BAR = "flex h-10 flex-none items-center gap-0.5 border-b border-hair px-1.5", ROW = "flex h-10.25 flex-none items-center gap-2 border-b border-hair px-3 text-xs/tight";
+const BUTTON = "flex h-7 flex-none items-center rounded-md px-2.5 text-xs font-semibold disabled:opacity-50", PLAIN = "border border-hair-strong bg-key text-text hover:text-strong", FIRST = "bg-primary text-on-primary hover:opacity-90";
+
+/** Who has the page, and what the person can do about that. */
+function Whose({ sign, says, more, asks, children }: { sign?: ReactNode; says: string; more?: string | undefined; /** The page waits for them. */ asks?: boolean; children: ReactNode }) {
+  return <div className={`${ROW} ${asks ? "bg-blocked-soft" : ""}`}>
+    {sign}<p role="status" className="min-w-0 flex-1" title={[says, more].filter(Boolean).join("\n")}><span className="block truncate font-medium text-strong">{says}</span>{more && <span className="block truncate text-dim">{more}</span>}</p>{children}
+  </div>;
+}
+
+/** The address of the page, or where somebody writes another one. `goes` is null while they may not, and says whether it is one. */
+function Address({ url, goes, wrong, changes, input, back }: { url: string; goes: ((typed: string) => boolean) | null; wrong: boolean; /** Told that they write another one. */ changes: () => void; input: RefObject<HTMLInputElement | null>; /** Escape leads there. */ back: () => void }) {
+  const [typed, setTyped] = useState<string | null>(null), writes = typed !== null;
+  // all of it is marked: whoever comes here mostly writes another one
+  useLayoutEffect(() => { if (writes) input.current!.select(); }, [writes]);
+  return <form className="mx-1 min-w-0 flex-1" onSubmit={(event) => { event.preventDefault(); if (goes?.(typed ?? "")) setTyped(null); }}>
+    <label className="flex h-7 items-center gap-1.5 rounded-md border border-hair-strong bg-panel px-2 font-mono text-xs text-text focus-within:border-accent">
+      {!writes && url.startsWith("https:") && <Lock size={11} className="flex-none text-dim" aria-hidden />}
+      <input ref={input} className="h-full min-w-0 flex-1 truncate bg-transparent outline-none placeholder:text-faint" aria-label={t.address} placeholder={t.addressSuch} inputMode="url" autoCapitalize="off" autoCorrect="off" autoComplete="off" spellCheck={false}
+        value={typed ?? url.replace(/^https?:\/\//i, "").replace(/\/$/, "")} readOnly={!goes} aria-invalid={wrong || undefined}
+        // where it was pressed would take the mark off again
+        onMouseDown={(event) => { if (goes && !writes) { event.preventDefault(); event.currentTarget.focus(); } }} onFocus={() => { if (goes) setTyped(url); }} onBlur={() => { setTyped(null); if (wrong) changes(); }}
+        onChange={({ target }) => { setTyped(target.value); changes(); }} onKeyDown={(event) => { if (event.key === "Escape" && !event.nativeEvent.isComposing) { event.stopPropagation(); event.currentTarget.blur(); back(); } }} />
+    </label>
+  </form>;
+}
+
+/** The web page beside a pane, in the browser of its PC: its agent uses it, or a person, who can take it over, use it with their mouse and keys as in any browser, and give it back. */
+export function Browser({ pc, pane, ends }: BoxProps) {
+  const [line] = useState(() => new BrowserLine(`${pc.address}/v1/panes/${encodeURIComponent(pane.id)}/browser`)), { page, sent, uses, drawn, lost, failed } = useSyncExternalStore(line.subscribe, line.now);
+  const box = useRef<HTMLDivElement>(null), picture = useRef<HTMLCanvasElement>(null), field = useRef<HTMLTextAreaElement>(null), address = useRef<HTMLInputElement>(null), take = useRef<HTMLButtonElement>(null);
+  const sharpest = isRelayed(pc.address) ? SHARPEST_RELAYED : SHARPEST, mine = uses && page?.taken === true;
+  const agent = pane.agent?.name, /** Its turn is over: it has the page still, and does nothing there. */ rests = pane.status === "idle" || pane.status === "done", /** Its pane is gone, and a person has it still. */ isLeft = !paneOf(pc, pane.id);
+  /** What the page is, or without a connection what it was as it was drawn last: it may have gone on since. */
+  const is = lost && drawn && drawn.url !== page?.url ? drawn : page, url = sent ?? is?.url ?? "";
+
+  /** Puts what is marked there into the clipboard, whose place the browser holds until it has come; with nothing marked it keeps what it has. */
+  async function copies(): Promise<void> {
+    const coming = line.copied(), late = coming.then((text) => text || Promise.reject(new Error("nothing marked")));
+    try { return await write(late); } catch { /* it has none, as without https, or does not allow it: once more when the text is here */ }
+    const text = await coming, had = document.activeElement === field.current;
+    if (text === "") return;
+    if (text === null || !await copy(text)) say(text === null ? "unread" : "not");
+    if (had) field.current?.focus({ preventScroll: true });
+  }
+  // what is still held down comes up before the connection ends
+  useLayoutEffect(() => drives(picture.current!, field.current!, {
+    say: (word) => { const { page, uses } = line.now(); return uses && page?.taken === true && line.say(word); },
+    ask: line.ask, leave: () => address.current!.focus(), copy: () => void copies(), tooLong: () => say("long"), scale: () => into(box.current!),
+  }), [line]);
+  useLayoutEffect(() => line.start(roomIn(box.current!, sharpest), (image) => {
+    const { width, height } = image, canvas = picture.current!;
+    // a new size empties it
+    if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
+    canvas.getContext("2d", { alpha: false })!.drawImage(image, 0, 0);
+    fit(canvas, box.current!);
+  }), [line]);
+  useLayoutEffect(() => {
+    const over = new AbortController(), resized = (): void => {
+      if (box.current!.clientWidth === 0) return;
+      line.size(roomIn(box.current!, sharpest));
+      fit(picture.current!, box.current!);
+    }, sizes = new ResizeObserver(resized);
+    sizes.observe(box.current!);
+    // the window may go to a screen that is sharper
+    const follow = (): void => { matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener("change", () => { resized(); follow(); }, { once: true, signal: over.signal }); };
+    follow();
+    return () => { over.abort(); sizes.disconnect(); };
+  }, [line, sharpest]);
+
+  /** The keyboard goes to the page once the person has it, where they asked for that here. */
+  const wants = useRef(false), toPage = (): void => { if (mine) field.current!.focus({ preventScroll: true }); else wants.current = true; };
+  useLayoutEffect(() => { if (mine && wants.current) { wants.current = false; toPage(); } }, [mine]);
+  // whoever opens an empty one is about to write where to go, or has said so in the box before. A page that is there stays
+  const place = `${pc.address}|${pane.id}`, [goes] = useState(() => wanted.get(place)), first = useRef(true);
+  useEffect(() => { wanted.delete(place); }, []);
+  useEffect(() => {
+    if (page === undefined || !first.current) return;
+    first.current = false;
+    if (page === null && goes) open(goes);
+    else if (page === null && !isLeft && !document.activeElement?.matches("input, textarea, [contenteditable]")) address.current!.focus();
+  }, [page]);
+
+  function open(typed: string): boolean {
+    const url = siteTyped(typed);
+    if (!url) line.fails("address");
+    // one that this PC serves is shown in these screens as it is, where the browser allows that
+    else if (page === null && SERVED && pc.address === "" && reached(url, location)?.framed) ends.show(`web/${encodeURIComponent(url)}`);
+    else {
+      toPage();
+      line.ask({ type: "open", url });
+    }
+    return url !== null;
+  }
+  const press = (type: Act, focus = false) => (): void => { if (focus) toPage(); line.ask({ type }); };
+  const act = (label: string, type: Act, look = PLAIN) => <button key={type} ref={type === "take" ? take : undefined} type="button" disabled={lost} className={`${BUTTON} ${look}`} onClick={press(type, type === "take")}>{label}</button>;
+
+  const name = is?.title || url.replace(/^https?:\/\//i, "").replace(/\/.*$/s, "") || t.webPage;
+  // nobody else would have it back
+  const own = mine && !page.driven && !agent;
+  useEffect(() => { ends.leaves?.(own ? () => line.ask({ type: "close" }) : null); return () => ends.leaves?.(null); }, [own]);
+  return <Frame icon={Globe} name={name} {...ends}>
+    {page === undefined && <><div className={BAR} /><div className={ROW} /></>}
+    {uses && page !== undefined && !(isLeft && !page) && <div className={BAR}>
+      {page && ([[ArrowLeft, t.pageBack, "back", page.back], [ArrowRight, t.pageForward, "forward", page.forward], [RotateCw, t.reload, "reload", true]] as const).map(([Icon, label, type, can]) => <button key={type} type="button" className={`${TOOL} disabled:pointer-events-none disabled:opacity-40`} aria-label={label} title={label} disabled={!mine || lost || !can} onClick={press(type, true)}>
+        <Icon size={15} className={type === "reload" && page.loading ? "animate-spin" : ""} /></button>)}
+      <Address url={url} goes={mine || page === null ? open : null} wrong={failed === "address"} changes={() => line.fails(null)} input={address} back={toPage} />
+    </div>}
+    {uses && page && (isLeft ? <Whose says={t.terminalClosed}>{act(t.closePage, "close")}</Whose>
+      : mine && page.driven ? <Whose asks sign={<Hand size={15} className="flex-none text-blocked" aria-hidden />} says={page.reason ? `“${page.reason}”` : t.youHave} more={t.cannotSee(agent ?? t.anAgent)}>{act(page.reason ? t.handDone : t.giveBack, "give", FIRST)}</Whose>
+      : mine ? agent && <Whose says={t.youOpened}>{act(t.handTo(agent), "give")}</Whose>
+      : page.driven ? <Whose sign={!rests && <StatusSign status={pane.status} background={pane.background} />} says={t[rests ? "used" : "uses"](agent ?? t.anAgent)}>{act(t.takeOver, "take")}</Whose>
+      : <Whose says={t.nobodyUses} more={agent && t.goesOn(agent)}>{act(t.closePage, "close")}{act(t.useIt, "take")}</Whose>)}
+    {/* where it was pressed, nothing happens before they have it: the button that gives it to them says so */}
+    <div ref={box} className="relative flex min-h-0 flex-1 flex-col overflow-hidden" onMouseDown={() => { if (!mine) take.current?.focus(); }}>
+      <canvas ref={picture} role="img" aria-label={name} className={`mx-auto flex-none ${drawn && page ? "" : "hidden"}`} style={{ cursor: mine && page.shape || "default" }} />
+      {/* it stands where the mouse is, which is not its own */}
+      <textarea ref={field} disabled={!mine} aria-label={t.keysGoThere(MAC ? "⌘L" : "Ctrl+L")} autoCapitalize="off" autoCorrect="off" autoComplete="off" spellCheck={false} className="peer pointer-events-none absolute top-0 left-0 size-px resize-none overflow-hidden opacity-0" />
+      <i aria-hidden className="pointer-events-none absolute inset-0 border border-accent opacity-0 peer-focus:opacity-60" />
+      {/* over the page: with a room of its own it would give that another size each time */}
+      <p role="status" className="pointer-events-none absolute inset-x-0 top-0 border-b border-hair bg-chrome px-3 py-2 text-xs text-dim empty:hidden">{lost ? t.lost : failed && t.failed[failed]}</p>
+      {!uses ? <Note>{t.onlyWatches}</Note> : page === null ? <Note>{isLeft ? t.pageClosed : <><b className="font-semibold text-strong">{t.noPage}</b><br />{t.opensOn(pc.name)}{agent && <><br />{t.showsToo(agent)}</>}</>}</Note> : !drawn && <Note>{t.opening}</Note>}
+    </div>
+  </Frame>;
+}

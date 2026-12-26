@@ -84,6 +84,7 @@ export const CALLS: Record<string, Args | string> = {
   "browser.display": async ({ need }) => [await need("panel")], "browser.controlState": async ({ need }) => [await need("panel")],
   "browser.startControl": async ({ names, need }) => [await need("panel"), names.claude], "browser.act": async ({ need }) => [await need("panel"), "made-up", { kind: "read" }],
   "browser.input": async ({ need }) => [await need("panel"), { kind: "text", text: "wool" }], "browser.handBack": async ({ need }) => [await need("panel")],
+  "browser.handOver": async ({ need }) => [await need("panel"), "made-up", "Sign in, please"],
   "browser.endControl": async ({ need }) => [await need("panel"), "made-up"], "browser.close": async ({ need }) => [await need("panel")],
   readPage: "asks nothing itself",
 

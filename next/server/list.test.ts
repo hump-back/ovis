@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { Event, type Pane } from "../protocol/v1.ts";
 import { arrange, stateOf } from "./core.ts";
 import { appLayout as layoutOf, ownLayout } from "./core-layout.ts";
-import { createNext } from "./index.ts";
+import { createNext, type Host } from "./index.ts";
 import { List } from "./list.ts";
 import { Pulls } from "./pulls.ts";
 import type { Rests } from "./rests.ts";
@@ -105,6 +105,30 @@ it("tells a late word that an agent's work was seen from one about its last work
   held.reading = now(9);
   await list.refresh();
   expect([await list.seen("p", 5), await list.seen("p", 9)]).toEqual([false, true]);
+});
+
+it("shows an agent that handed a page over as one that waits, whatever its turn does, until it has that back", async () => {
+  const works = { ...reading, panes: [{ ...reading.panes[0]!, since: 3 }] }, now: { reading: Reading | null } = { reading: works }, handed = { at: 7, reason: "Check it, then press Apply" };
+  let waits = true;
+  const runtime: Runtime = { ...fake(now), state: async () => null, screen: async () => "", history: async () => "", running: async () => ({ folder: "/", session: null, processes: [] }) };
+  const list = new List(runtime, "desk", 1_000, undefined, undefined, undefined, null, () => waits ? { handed } : {}), events: Event[] = [];
+  const end = await list.listen((event) => events.push(event)), shown = () => (list.all() as Event & { type: "all" }).entities.find(({ kind }) => kind === "pane") as Pane;
+  const is = (more: Partial<Found>): Promise<void> => { now.reading = { ...works, panes: [{ ...works.panes[0]!, ...more }], marks: new Map([["p", JSON.stringify(more)]]) }; return list.refresh(); };
+  expect(shown()).toMatchObject({ status: "blocked", since: 7, handed });
+  // whoever writes to it is told how it is
+  expect(list.pane("p")?.status).toBe("working");
+  // its turn ends, and nobody hears that it has finished
+  await is({ status: "done", since: 9, failed: true });
+  expect([events.length, list.pane("p")?.status, shown().status, shown().failed]).toEqual([1, "done", "blocked", undefined]);
+  // what it asks on its screen as well it asks since then
+  await is({ status: "blocked", since: 12 });
+  expect(shown()).toMatchObject({ status: "blocked", since: 12, handed });
+  await is({ status: "done", since: 9 });
+  // it has the page back while the runtime does not answer
+  [now.reading, waits] = [null, false];
+  await list.refresh();
+  expect([shown().status, shown().since, shown().handed]).toEqual(["done", 9, undefined]);
+  end();
 });
 
 it("shows the question of an agent that has just started, while the runtime does not know yet that it waits", async () => {
@@ -237,6 +261,26 @@ it("ends the stream with the right to read it", async () => {
   endRight();
   expect(await reader.read()).toEqual({ done: true, value: undefined });
   expect(released).toBe(true);
+});
+
+it("tells everybody that a person has a page whose pane is gone, and what it is only to who asks for that", async () => {
+  const page = { id: "bp_1", pane: "w9:p9", url: "https://example.com/account", title: "My account" }, left = [page];
+  const pages = { of: () => null, left: () => left, listen: () => {}, size: async () => {}, does: async () => undefined };
+  const host = { usage: () => false, hidden: () => null, order: () => [], kept: [], run: () => undefined, access: () => "all", finish: () => undefined, muted: () => false, mute() {}, typed() {}, seen() {}, server: () => undefined, others: () => [], ask: async () => new Response(), pages } as unknown as Host;
+  const next = createNext(fake({ reading }), null, host), told = async (types: boolean): Promise<string> => {
+    const reader = (await next.fetch(new Request("http://pc/v1/events"), undefined, null, types))!.body!.getReader(), first = new TextDecoder().decode((await reader.read()).value);
+    await reader.cancel();
+    return first;
+  };
+  for (const types of [true, false]) {
+    const first = await told(types);
+    expect(first).toContain('"browses":true,"pages":[{"id":"bp_1","pane":"w9:p9"}]');
+    expect(first).not.toMatch(/example\.com|My account/);
+  }
+  const ask = async (method: string) => { const answer = (await next.fetch(new Request("http://pc/v1/pages", { method })))!; return [answer.status, answer.ok && await answer.json()]; };
+  expect([await ask("POST"), await ask("GET")]).toEqual([[200, { pages: [{ id: "bp_1", url: page.url, title: page.title }] }], [405, false]]);
+  left.length = 0;
+  expect(await told(true)).not.toContain('"pages"');
 });
 
 it("tells a device that may only look that it is one", async () => {

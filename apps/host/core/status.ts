@@ -97,7 +97,7 @@ const CARD_UNWATCHED_EVERY = 3;
 /** how long after it came to rest a screen is still looked at (pane-rests.ts): two rounds of the panes nobody watches */
 const CARD_RESTED_MS = 2 * CARD_UNWATCHED_EVERY * CARD_READ_MS;
 
-export function createStatusHub<Owner, Lease>({ options, sessions, devices, preferences, clients, present, pending, drainPending, holdPendingPane, paneMoved, observed, paneGone: paneEnded, workers, usage, usageLogin, collies, asking }: {
+export function createStatusHub<Owner, Lease>({ options, sessions, devices, preferences, clients, present, pending, drainPending, holdPendingPane, paneMoved, observed, paneGone: paneEnded, workers, usage, usageLogin, collies, asking, handedOver }: {
   options: {
     stateDir?: string;
     codexHome?: string;
@@ -147,6 +147,8 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
   collies?: Pick<CollieBook, "marked"> | undefined;
   /** whether a question card of the agent in this terminal waits for the person (asks.ts) */
   asking?: (terminal: string) => boolean;
+  /** what the pane's agent asks its person to do in a web page that it handed over, for as long as it waits for that (browser-control.ts `askedBy`) */
+  handedOver?: ((paneId: string) => string | undefined) | undefined;
 }) {
   const { lifetime, currentHerdrLifetime } = sessions;
   /** Until when a page of the new client counts as in use: it has no socket here, and says so again and again (`/v1/here`). */
@@ -193,7 +195,7 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
   lifetime.register(usageLogin, login => login.forgetPanes());
   const remoteHc = hcMachine() !== null;
   let omo: OmoStatus = lifetime.store(current => createOmoStatus({
-    discover: (panes) => remoteHc ? Promise.resolve(new Map()) : omoPanes(panes),
+    discover: (panes) => remoteHc ? Promise.resolve(new Map()) : omoPanes(panes, undefined, () => !stopped && current()),
     snapshot: sessionSnapshot,
     onChange: (paneId, derived, background, turn, rest) => { if (current()) trackedChanged("omo", paneId, derived, turn, rest, background); },
     onFound: (paneId, again) => { if (!current()) return; completions.adopt(paneId, "omo", OMO_ALIASES); if (!again) waits.forget(paneId); },
@@ -238,7 +240,7 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
   const cardsReadOn = (pane: HerdrPane): boolean => rests.reads(pane);
   const alert = lifetime.register(createPaneAlert({
     push, logPushError: (error) => { logPushError(error); }, display: (paneId, status) => failures.display(paneId, status), cards: () => cards,
-    asking: (paneId) => { const occupant = roster.finishOwner(paneId); return !!occupant?.agent && asking?.(occupant.terminal_id) === true; },
+    asking: (paneId) => { const occupant = roster.finishOwner(paneId); return !!occupant?.agent && (asking?.(occupant.terminal_id) === true || handedOver?.(paneId) !== undefined); },
   }), told => told.reset());
   /** Before a pane's address goes: push must not take a question carried there to the new one, where no read would end it. */
   const uncarry = (paneId: string): void => {
@@ -507,7 +509,7 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
   };
   // Bind the read-only view to this runtime's plan, card and activity trackers.
   let views: ReturnType<typeof statusViews> = lifetime.store(() => statusViews({
-    roster, completions, finishes, failures, backgroundOf, waitingOn, resting, plans, cards,
+    roster, completions, finishes, failures, backgroundOf, waitingOn, resting, plans, cards, handedOver: id => handedOver?.(id),
     hookContext: (id, agent) => options.hookContextOf?.(id, agent),
     named: raw => ownStatus.apply(raw),
     reportedOnly: () => capabilities().agents === "reported",
@@ -752,6 +754,13 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
   /** A question card began to wait in the pane, or stopped (asks.ts). A pane that ended took its question along, and its end is told. */
   function askChanged(paneId: string, waiting: boolean): void {
     if (roster.finishOwner(paneId)) alert.askChanged(paneId, waiting, alertStatus(completions.current(paneId) ?? roster.pane(paneId)?.agent_status ?? "unknown", waitingOn(paneId)));
+  }
+  /** The pane's agent handed a web page over to its person, or such a wait ended (`handedOver`): shown and alerted as one that asks. */
+  function handedChanged(paneId: string, waiting: boolean): void {
+    broadcastAll(paneStatus(paneId, completions.current(paneId) ?? roster.pane(paneId)?.agent_status ?? "unknown"));
+    askChanged(paneId, waiting);
+    // the rows say what it asks from the next snapshot
+    broadcastAll({ type: "session-changed" });
   }
   /** never two reads at once: a slow read skips a tick rather than pile up */
   let cardReading: Promise<void> | null = null;
@@ -1145,7 +1154,7 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
     if (local && shown && present.size > 0) workers?.seen(finish.pane);
     push.finishRead(finish.pane, { shown, marked: local && capabilities().seen === "label" }, finish.pc);
   }
-  return { push, finishRead, inUse: (): boolean => present.size > 0, usedTill: (time: number): void => { usedUntil = time; }, lostAt: (): number => holderLostAt, atWork, finishAlertChanged, askChanged,
+  return { push, finishRead, inUse: (): boolean => present.size > 0, usedTill: (time: number): void => { usedUntil = time; }, lostAt: (): number => holderLostAt, atWork, finishAlertChanged, askChanged, handedChanged,
     get omo() { return omo; },
     get letta() { return letta; },
     get claudeAgents() { return claudeAgents; },

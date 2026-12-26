@@ -49,8 +49,8 @@ anywhere.
     each pause of a minute, plus `submit`, `secret`, `take-over` and `pending-action`. The new screens have a connection
     for each terminal, which leaves `ws input` when somebody types or clicks there and `ws take-over` when it takes the
     terminal from another program, with its pane. They have another one for the web page beside a pane: it leaves
-    `ws browser-input` in the same way, and `ws browser-open`, `ws browser-take`, `ws browser-give` and
-    `ws browser-close` each time, with the pane and without the page's address.
+    `ws browser-input` in the same way, also when somebody copies there, and `ws browser-open`, `ws browser-take`,
+    `ws browser-give` and `ws browser-close` each time, with the pane and without the page's address.
   - `GET /ws`: a connection opened.
 - `target`: the ids and paths the action named (`pane`, `to_pane`, `tab`, `workspace`, `path`, `cwd`, `pc`, `browser`,
   `thread`, `plugin`, `action`, and `option`: the option an approval chose, by index or id, never text typed with it).

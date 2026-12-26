@@ -272,10 +272,25 @@ that forges a window's request, on the new screens' connection to the page too, 
 browser keeps one profile in Ovis's state folder, so sign-ins last from one control to the next; `fresh` gives a control
 an empty profile of its own.
 
+`browser.hand_over` gives the page to the person for what is theirs to do there, with a `reason`: one line of plain text of
+up to 160 characters, without an address. The page is theirs as if they had taken it, until they give it back or close it.
+Meanwhile the agent's pane waits for them as with a question: in the list, in its count and in their devices' alerts, which
+show the reason and never the page's address or title. Where Ovis knows no agent in that pane, as beside a script, only the
+pane itself shows it. `ovis sdk follow PANEL_ID` waits for the page without a limit, and in a program `browser.state` with
+`after`, the `seq` of the last answer, for up to 25 seconds: while the person has the page nothing is told of what they do
+there, not even that something changed.
+
+An agent is told to hand over each sign-in, code and password, and the last press that pays, sends an application, posts or
+deletes. Whoever would rather leave that last press to the agents turns off **I press the last button myself** in the
+Permissions settings of the new Ovis, for this PC: `browser.control` then answers in its `handOver` that it is the agent's.
+That is a rule the agents are told, not a lock: Ovis does not know which press pays, and stops none.
+
 ```sh
 ovis sdk call browser.open --input '{"paneId":"w1:p1","url":"https://example.com/","place":"split"}'
 ovis sdk call browser.control --input '{"panelId":"bp_...","paneId":"w1:p1"}'
 ovis sdk call browser.read --input '{"panelId":"bp_...","controlKey":"..."}'
+ovis sdk call browser.hand_over --input '{"panelId":"bp_...","controlKey":"...","reason":"Sign in, please"}'
+ovis sdk follow bp_...
 ```
 
 The `browser.control` answer's `cdp` is the same page's Chrome DevTools Protocol, a WebSocket on this PC's loopback
@@ -320,7 +335,8 @@ ovis sdk follow TASK_ID ANOTHER_TASK_ID
 ```
 
 It returns when one of them reports, ends, or shows a prompt it has not named yet, with one short text per task and the
-next step. It has no time limit unless you pass `--timeout <seconds>`. It keeps nothing, so a run that was cut off is only run
+next step. The ID of a [web page's panel](#open-and-drive-a-web-page) among them waits until the person gives that page back
+or closes it. It has no time limit unless you pass `--timeout <seconds>`. It keeps nothing, so a run that was cut off is only run
 again. The command it prints for the next wait has a mark on each ID that was told (`ID:mark`), so a prompt that is still
 open does not end the next wait at once. A plain ID is always told again, never missed.
 

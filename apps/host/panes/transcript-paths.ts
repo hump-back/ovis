@@ -408,7 +408,12 @@ export async function resolveTranscript(pane: HerdrPane, cwd: string, codexHome?
     else if (await paneCodexProcess(paneId, processInfo ?? null) !== null) agent = "codex";
   }
   if ((agent === "dsh" || agent === "dsh-tui") && known === undefined) known = (await paneProcessInfo(paneId).catch(() => undefined)) ?? null;
-  if (await paneRunsOmo(paneId, known)) {
+  // Classic herdr names the whole foreground job. Let Claude use this resolution's OmO probe
+  // too. Keep `known` intact for the fallback below and fetch afresh on the post-read check.
+  const probe = agent === "claude" && known === undefined && process.platform !== "win32" && capabilities().foreground === "job"
+    ? (await paneProcessInfo(paneId).catch(() => undefined)) ?? null
+    : known;
+  if (await paneRunsOmo(paneId, probe)) {
     const found = await omoTranscriptPath(paneId, cwd, panes);
     return { source: "omo-transcript", path: found.path, ...(found.identity === undefined ? {} : { omoFile: found.identity }) };
   }
@@ -470,7 +475,9 @@ export async function resolveTranscript(pane: HerdrPane, cwd: string, codexHome?
     if (agent === "claude") {
       const proofs = new Map<string, string>();
       let store: string | undefined;
-      const path = await claudeTranscriptPath(paneId, [cwd, pane.foreground_cwd], undefined, known, proofs, undefined, (dir) => { store = dir; });
+      // On a missing, incomplete or misdirected reply, Claude still makes its own lookup.
+      const processes = probe?.pane_id === paneId && probe.foreground_processes?.length ? probe : known;
+      const path = await claudeTranscriptPath(paneId, [cwd, pane.foreground_cwd], undefined, processes, proofs, undefined, (dir) => { store = dir; });
       const claudeFile = proofs.get(path);
       return { source: "claude-transcript", path, ...(claudeFile === undefined ? {} : { claudeFile }), ...(store === undefined ? {} : { claudeStore: store }) };
     }

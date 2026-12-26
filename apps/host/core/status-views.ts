@@ -24,14 +24,17 @@ interface ViewSources {
   transcriptFailed(pane: PaneReport): boolean;
   backgroundOf(id: string): number;
   waitingOn(id: string): boolean;
+  /** what its agent asks its person to do in a web page that it handed over, for as long as it waits for that */
+  handedOver(id: string): string | undefined;
   hookContext(id: string, agent: string | null | undefined): PaneContext | null | undefined;
 }
 
 /**
  * Keep the different consumers of a roster explicit. The active reader settles
  * a turn before adding details. A passive reader may consult the last result
- * but never settles it. Only display reads and frames include screen cards
- * and hook failures. There is no queue or terminal I/O in this module.
+ * but never settles it. Only display reads and frames include screen cards,
+ * hook failures and pages that wait for their person. There is no queue or
+ * terminal I/O in this module.
  */
 export function statusViews(source: ViewSources) {
   const { roster, completions, finishes, failures } = source;
@@ -110,12 +113,25 @@ export function statusViews(source: ViewSources) {
       ...snapshot,
       panes: snapshot.panes.map(pane => failed(pane) ? { ...pane, agent_status: "idle", turn_failed: true as const } : pane),
     } : snapshot;
-    const shown = source.cards.apply(visible, applies);
+    const shown = withPages(source.cards.apply(visible, applies));
     return shown === snapshot ? shown : alignStatusRows(shown);
   }
 
+  /** One that handed a page over waits for its person, whatever its turn does; what it asks on its screen comes first. */
+  function withPages(snapshot: SessionSnapshot): SessionSnapshot {
+    const asked = new Map(snapshot.panes.flatMap(({ pane_id: id, agent_status: status }) => { const reason = status === "blocked" ? undefined : source.handedOver(id); return reason === undefined ? [] : [[id, reason] as const]; }));
+    if (asked.size === 0) return snapshot;
+    return { ...snapshot, panes: snapshot.panes.map((pane) => {
+      const reason = asked.get(pane.pane_id);
+      if (reason === undefined) return pane;
+      const { turn_failed: _failure, ...rest } = pane;
+      // in quotes, as an older client shows it as it is: these are its agent's words, not those of Ovis
+      return { ...rest, agent_status: "blocked", agent_message: `“${reason}”` };
+    }) };
+  }
+
   function frame(id: string, status: AgentStatus, finish: ReturnType<Finishes["status"]>, about?: StatusDetails): PaneStatusMessage {
-    const shown = source.cards.status(id, failures.display(id, status));
+    const shown = source.handedOver(id) === undefined ? source.cards.status(id, failures.display(id, status)) : "blocked";
     const failed = shown === "idle" && (failures.tracked(id, "frame") || failures.told(id));
     const finishAlert = source.finishes.owners?.alertOf(id);
     return {

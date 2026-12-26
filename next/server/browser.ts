@@ -19,7 +19,8 @@ export interface Beside {
 
 /** What somebody does with a page, and does not only say of themselves. */
 export type Deed = Exclude<z.output<typeof BrowserInput>, { type: "size" | "seen" | "there" }>;
-type Why = Extract<BrowserWord, { type: "failed" }>["why"];
+/** What whoever did it is told of that: why it could not be done, or what they copied. */
+export type Answer = Exclude<BrowserWord, { type: "page" }>;
 
 /**
  * The web pages beside the panes. The host has their browser, and keeps to it who may do what there: an agent, or a person.
@@ -27,12 +28,14 @@ type Why = Extract<BrowserWord, { type: "failed" }>["why"];
  */
 export interface Pages {
   of(pane: string): Beside | null;
+  /** Those that a person has though their pane is gone: `of` finds each by its own id too. */
+  left(): { id: string; pane: string; url: string; title: string }[];
   /** Hears of each change of any of them. */
   listen(changed: () => void): void;
   /** Gives a page the room of a window, or takes that back. */
   size(page: string, room: Room | null): Promise<void>;
-  /** Does it as a person, and answers why it could not, where it could not. */
-  does(pane: string, deed: Deed): Promise<Why | undefined>;
+  /** Does it as a person, and answers what there is to say of that. */
+  does(pane: string, deed: Deed): Promise<Answer | undefined>;
 }
 
 /** A viewer whose connection was lost keeps its place so long, and with it the size it gave the page. */
@@ -222,18 +225,18 @@ export class Browsers {
 
   #do(viewer: Viewer, deed: Deed, letters = 0): void {
     const { pane, wire, down } = viewer, page = this.pages.of(pane)?.id ?? pane, does = () => this.pages.does(pane, deed);
-    const failed = (why?: Why): void => { if (why) wire?.send(JSON.stringify({ type: "failed", why } satisfies BrowserWord)); };
+    const tell = (answer?: Answer): void => { if (answer) wire?.send(JSON.stringify(answer)); };
     // whoever has it next has no button down
     if (deed.type === "give") for (const one of this.#viewers.values()) if (this.pages.of(one.pane)?.id === page) this.#letGo(one);
     // these ask nothing of the page's browser
-    if (deed.type === "take" || deed.type === "give" || deed.type === "close") return void does().then(failed);
+    if (deed.type === "take" || deed.type === "give" || deed.type === "close") return void does().then(tell);
     const way = this.#way(deed.type === "open" || deed.type === "back" || deed.type === "forward" || deed.type === "reload" ? "goes" : "does", page);
     if (deed.type === "wheel") return way.move("wheel", (across, down) => this.pages.does(pane, { ...deed, across, down }), deed.across, deed.down);
     if (deed.type === "pointer" && deed.do === "move") return way.move("mouse", does);
     // a button that is down comes up, however much waits
-    if (!(deed.type === "pointer" && deed.do === "up" && down.delete(deed.button)) && !way.takes(letters)) return failed("stuck");
+    if (!(deed.type === "pointer" && deed.do === "up" && down.delete(deed.button)) && !way.takes(letters)) return tell({ type: "failed", why: "stuck" });
     if (deed.type === "pointer" && deed.do === "down") down.add(deed.button);
-    void way.go(does, letters).then(failed);
+    void way.go(does, letters).then(tell);
   }
 
   /** The buttons that it holds down come up, and press nothing: not on what they went down on, but outside of the page. */
@@ -260,7 +263,7 @@ export class Browsers {
   #tell(viewer: Viewer, again = false): void {
     const { wire, uses, waits } = viewer, beside = this.pages.of(viewer.pane), picture = beside?.picture;
     if (!wire) return;
-    const page = beside && (beside.held && !uses ? { ...beside.page, url: undefined, title: undefined } : beside.page);
+    const page = beside && (uses ? beside.page : { ...beside.page, pictured: undefined, ...beside.held && { url: undefined, title: undefined, shape: undefined } });
     const told = JSON.stringify({ type: "page", uses, page } satisfies BrowserWord);
     if (again || told !== viewer.told) wire.send(told);
     viewer.told = told;

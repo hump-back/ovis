@@ -1,5 +1,5 @@
 import { Dialog } from "@base-ui/react/dialog";
-import { ArrowUpDown, BookOpen, Bot, Box, CalendarClock, Check, ChevronDown, Compass, Download, Gauge, History, Lock, type LucideIcon, MessageSquare, MessagesSquare, Monitor, MousePointer2, Plus, RotateCw, ShieldOff, SignalHigh, SquareTerminal, Tags, Users, X } from "lucide-react";
+import { ArrowUpDown, BookOpen, Bot, Box, CalendarClock, Check, ChevronDown, Compass, Download, Gauge, Hand, History, Lock, type LucideIcon, MessageSquare, MessagesSquare, Monitor, MousePointer2, Plus, RotateCw, ShieldOff, SignalHigh, SquareTerminal, Tags, Users, X } from "lucide-react";
 import { type ComponentProps, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { UPDATE_HEADER } from "../protocol/preferences.ts";
 import { AGENT_PERMISSIONS, agentDisplayName, ALL_USAGE_MACHINES, CLAUDE_LAUNCH_MODES, CODEX_LAUNCH_MODES, MIN_HC_VERSION, MODEL_ALIASES, MODEL_NAME, modelCapability, PERMISSION_ON, skipPermission, SUPPORTED_AGENT_KINDS, supportedHcVersion, type AgentCatalogResponse, type AgentCatalogRow, type AgentIntegration, type AgentModelsResponse, type AgentSkillsChange, type AgentSkillsResponse, type RuntimeHealth, type RuntimeName, type StatuslineState } from "../protocol/settings-agents.ts";
@@ -227,6 +227,7 @@ function PermissionsPage({ own, watchOnly, w }: { own: PcView; watchOnly: boolea
       })}
       {failed && <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs text-blocked" role="alert"><span>{w.agents.catalogFailed}</span><button type="button" className={BTN} onClick={recheck}>{w.tryAgain}</button></div>}
     </Card>
+    {pcOf(own)?.browses && <Card title={w.permissions.pages}><SwitchRow icon={Hand} label={w.permissions.pressLast} note={w.permissions.pressLastNote} help={w.permissions.pressLastDesc} usual checked={sharedValue("pressLastMyself") !== false} disabled={disabled} onChange={(v) => set("pressLastMyself", v, own)} /></Card>}
     {confirming && <Confirm title={w.permissions.skipAll} body={w.permissions.skipAllBody} confirmLabel={w.apply} cancelLabel={w.cancel} onConfirm={() => { skipAll(); setConfirming(false); }} onClose={() => setConfirming(false)} />}
   </>;
 }

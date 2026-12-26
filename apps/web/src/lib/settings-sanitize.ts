@@ -100,6 +100,7 @@ export function sanitizeSettings(raw: unknown): Settings {
     opencodeParentEnds: typeof record["opencodeParentEnds"] === "boolean" ? record["opencodeParentEnds"] : DEFAULT_SETTINGS.opencodeParentEnds,
     ompHeldFiles: typeof record["ompHeldFiles"] === "boolean" ? record["ompHeldFiles"] : DEFAULT_SETTINGS.ompHeldFiles,
     restoreLostScreen: typeof record["restoreLostScreen"] === "boolean" ? record["restoreLostScreen"] : DEFAULT_SETTINGS.restoreLostScreen,
+    pressLastMyself: typeof record["pressLastMyself"] === "boolean" ? record["pressLastMyself"] : DEFAULT_SETTINGS.pressLastMyself,
     lockedAgents: Array.isArray(record["lockedAgents"])
       ? [...new Set(record["lockedAgents"].filter((key): key is string => typeof key === "string" && key.length > 0))].slice(0, MAX_PINS)
       : [...DEFAULT_SETTINGS.lockedAgents],

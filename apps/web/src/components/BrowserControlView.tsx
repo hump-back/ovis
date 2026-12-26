@@ -31,6 +31,7 @@ function said(t: Translate, action: ControlAction): string {
     case "screenshot": return t("Took a screenshot");
     case "take-over": return t("You took over the page");
     case "hand-back": return t("You handed the page back");
+    case "hand-over": return t("The agent handed you the page: “{reason}”", { reason: action.reason ?? "" });
   }
 }
 

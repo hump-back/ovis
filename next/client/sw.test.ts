@@ -105,6 +105,10 @@ it("opens the pane in the window that is there, and never in one of today's Ovis
   await tap(2);
   await tap(2, "0");
   expect([pages[1]!.heard.at(-1), asked.at(-1)?.path]).toEqual([{ open: "/next/pc/b/pane/a" }, "/pc/b/v1/panes/a/answer"]);
+  // and one for a page that an agent handed over in that page
+  await push({ kind: "call", language: "en", tag: "b a", mark: "page 1", pc: "b", pane: "a", title: "Apply", text: "“Press Apply”", page: true });
+  await tap(shown.length - 1);
+  expect(pages[1]!.heard.at(-1)).toEqual({ open: "/next/pc/b/pane/a/web/-" });
 });
 
 it("tells the PC the new address a browser gave this device, with the wishes it had, and nothing where alerts are off", async () => {

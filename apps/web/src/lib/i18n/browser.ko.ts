@@ -35,6 +35,7 @@ export const BROWSER_KO: Record<string, string> = {
   "Took a screenshot": "스크린샷 찍음",
   "You took over the page": "페이지를 넘겨받았습니다",
   "You handed the page back": "페이지를 에이전트에게 돌려줬습니다",
+  "The agent handed you the page: “{reason}”": "에이전트가 페이지를 넘겨줬습니다: “{reason}”",
   "You have this page. The agent waits.": "지금은 내가 이 페이지를 쓰는 중입니다. 에이전트는 기다립니다.",
   "An agent is using this page": "에이전트가 이 페이지를 쓰는 중입니다",
   "Let the agent continue": "에이전트에게 돌려주기",

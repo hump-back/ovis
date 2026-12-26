@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import { KEY_HEADER } from "../protocol/browser-control.ts";
+import { HAND_OVER, KEY_HEADER } from "../protocol/browser-control.ts";
 import type { PromptAnswer } from "../protocol/pane-prompt.ts";
 import type { UsageProviderId } from "../protocol/usage.ts";
 import { OvisError } from "./errors.ts";
@@ -588,7 +588,7 @@ export async function invokeSurface(
     case "browser.close":
       return { panel: await target.browser.close(args.panelId, { tabId: args.tabId, signal }) };
     case "browser.control": {
-      const { control, driver } = await target.browser.control(args.panelId, args.paneId, {
+      const { control, driver, lastPress } = await target.browser.control(args.panelId, args.paneId, {
         fresh: args.fresh,
         signal,
       });
@@ -597,10 +597,12 @@ export async function invokeSurface(
         control,
         controlKey: driver.key,
         ...(driver.cdp === null ? {} : { cdp: { url: driver.cdp.url, header: KEY_HEADER } }),
+        // in words: whoever drives a page need not have read the guide
+        ...(lastPress === undefined ? {} : { handOver: HAND_OVER[lastPress] }),
       };
     }
     case "browser.state":
-      return target.browser.controlState(args.panelId, { signal });
+      return target.browser.controlState(args.panelId, { after: args.after, signal });
     case "browser.navigate":
     case "browser.read":
     case "browser.click":
@@ -608,6 +610,7 @@ export async function invokeSurface(
     case "browser.press":
     case "browser.scroll":
     case "browser.screenshot":
+    case "browser.hand_over":
     case "browser.end": {
       const driver = target.browser.driver(args.panelId, args.controlKey);
       switch (toolName) {
@@ -632,6 +635,7 @@ export async function invokeSurface(
         case "browser.press": return driver.press(args.key, { signal });
         case "browser.scroll": return driver.scroll(args.dy, { dx: args.dx, signal });
         case "browser.screenshot": return driver.screenshot({ signal });
+        case "browser.hand_over": return { control: await driver.handOver(args.reason, { signal }), wait: `ovis sdk follow ${args.panelId}` };
         case "browser.end":
           await driver.end({ signal });
           return { ended: true };

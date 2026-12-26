@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { plain } from "./plain.ts";
+import { onlyForPage, plain } from "./plain.ts";
 import type { Question } from "./v1.ts";
 
 const asking = (labels: string[], more: Partial<Question> = {}): Question =>
@@ -15,6 +15,11 @@ test("only a yes for this once and a no are plain", () => {
   expect(plain(asking(["Yes", "No"], { write: true }))).toBeNull();
   expect(plain(asking(["Yes", "No"], { about: null }))).toBeNull();
   expect(plain(asking([], { options: [{ id: "1", label: "Yes", detail: "Always allow git push" }, { id: "2", label: "No", detail: null }] }))).toBeNull();
+});
+
+test("a pane waits for a page alone where it does so since that was handed over, and not where it names no time", () => {
+  const handed = { at: 5 };
+  expect([{ since: 5, handed }, { since: 7, handed }, { handed }, { since: 5 }, {}].map(onlyForPage)).toEqual([true, false, false, false, false]);
 });
 
 test("what the agents really asked: the yes grants once, wherever one is found", async () => {

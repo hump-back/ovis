@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { buildPiIntegration } from "./install-pi-integration.ts";
 import { binaryName, type ServerPlatform } from "./server-manifest.ts";
 
@@ -46,6 +46,20 @@ export async function buildBinary(platform: ServerPlatform, outfile: string, ent
   ], { cwd: root, env: process.env, stdin: "ignore", stdout: "inherit", stderr: "inherit" });
   const code = await build.exited;
   if (code !== 0) throw new Error(`bun build --compile for ${platform} exited with ${code}`);
+  // Native Linux source builds ship the read-only SQLite pager beside the server.
+  // Cross builds and the upstream standalone release (with embedded tunnel) stay unchanged.
+  if (platform === "linux-x64" && process.platform === "linux" && process.arch === "x64"
+    && entry === "apps/cli/main.ts" && carried.length === 0 && basename(outfile) === binaryName(platform)) {
+    const dir = join(dirname(resolve(root, outfile)), "bin");
+    mkdirSync(dir, { recursive: true });
+    const reader = join(dir, "ovis-agy-reader");
+    const compiler = Bun.which(process.env.CC || "cc");
+    if (!compiler) throw new Error("Building ovis-agy-reader requires a C compiler (cc or CC)");
+    const compile = Bun.spawn([compiler, "-std=c11", "-O2", "apps/host/agents/agy/native/agy-reader.c", "-l:libsqlite3.so.0", "-o", reader],
+      { cwd: root, env: process.env, stdin: "ignore", stdout: "inherit", stderr: "inherit" });
+    if (await compile.exited !== 0) throw new Error("Could not build ovis-agy-reader. Install libsqlite3-dev or provide sqlite3.h via C_INCLUDE_PATH and libsqlite3.so.0.");
+    chmodSync(reader, 0o755);
+  }
 }
 
 async function integrations(dir: string): Promise<void> {

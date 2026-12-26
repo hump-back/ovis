@@ -439,6 +439,29 @@ it("lets no agent hand back or close a page the person holds; their window does 
     expect(code(await close(next.panel.id, {}))).toBe("200 ok");
   }));
 
+it("takes a page that its agent hands over with a reason from that agent alone, and tells why to whoever reads who has it", () =>
+  served(async (server) => {
+    const { context } = server;
+    const { at, call } = await controlled(server), { devices } = context.services;
+    const { key } = (await call(at, {}, { method: "POST", body: { pane_id: "t1" } })).body as { key: string };
+    const over = (who: Who, body: unknown, by = key) => call(`${at}/hand-over`, who, { method: "POST", body, key: by }), please = { reason: "Sign in, please" };
+    expect(await Promise.all([over(relay, please), over({ address: "100.64.0.7" }, please), over({}, please, "not-the-key"), call(`${at}/hand-over`, {}, { method: "GET", key })]).then((all) => all.map(code)))
+      .toEqual(["403 browser_control_elsewhere", "403 browser_control_elsewhere", "403 browser_control_not_yours", "405 method_not_allowed"]);
+    // one line of plain words, and none that says where the page is
+    for (const reason of [undefined, 1, "", " \n ", "a".repeat(161), "Sign in at https://bank.test/reset?token=1", "See www.bank.test", "\u001b[31mSign in", "At https:\u200b//bank.test", "See w\u00adww\u2060.bank.test", "\u200b\u3164"]) {
+      expect([reason, code(await over({}, { reason }))]).toEqual([reason, "400 invalid_body"]);
+    }
+    expect(code(await over({}, { ...please, url: PAGE }))).toBe("400 invalid_body");
+    // what does not show is taken out: what turns the words around, and what only a machine would read
+    expect((await over({}, { reason: " \u202eSign\u200b in,\n  please\u{e0041}\ufe0f " })).body["control"]).toMatchObject({ holder: "person", url: "", title: "", last_action: { by: "agent", kind: "hand-over", ...please } });
+    expect(code(await over({}, please))).toBe("409 browser_control_paused");
+
+    const watcher = devices.pair(devices.startPairing().code, "Viewer", "watch")!;
+    for (const who of [{}, { window: true }, relay, { auth: `Device ${watcher.token}` }]) expect((await call(at, who)).body["control"]).toMatchObject({ holder: "person", last_action: please });
+    expect(code(await call(`${at}/hand-back`, { window: true }, { method: "POST" }))).toBe("200 ok");
+    expect((await call(at, {})).body["control"]).toMatchObject({ holder: "agent", url: PAGE });
+  }));
+
 const ROOM = "viewer=v&width=700&height=500&sharpness=2";
 
 it("shows the page beside a pane on a line of its own to a person's window alone, who opens, takes and uses it there; one that only watches hears of it", () =>

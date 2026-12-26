@@ -5,7 +5,8 @@ import { uptime } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { HerdrPane } from "../../../../packages/protocol/protocol.ts";
 import type { PaneProcessInfo } from "../../../../packages/protocol/runtime-api.ts";
-import { paneProcessInfo, snapshotProcessInfo } from "../../herdr/client.ts";
+import { HerdrError, herdrSocketPath, paneProcessInfo, snapshotProcessInfo } from "../../herdr/client.ts";
+import { capabilities } from "../../runtime/capabilities.ts";
 import { recentProcessTable } from "../common/agent-processes.ts";
 import { processAlive, processStartedAt, processStartedAtAsync } from "../../platform/process-start.ts";
 import { descendantProcesses, freshWindowsProcessTableEntry, tryWindowsProcessTable, windowsTableWatermark, type ProcessRow } from "../../platform/windows-processes.ts";
@@ -710,9 +711,57 @@ export async function omoTranscriptForPane(paneId: string, cwd: string, panes: H
   return (await omoSessionForPane(paneId, cwd, panes, home)).path;
 }
 
-export async function omoPanes(panes: HerdrPane[], home = userHome()): Promise<Map<string, { path: string | null; startedAt: number | null }>> {
+// Only passive discovery on classic herdr competes for these slots. Concurrent scans
+// share the limit, and a completed RPC hands its slot directly to the oldest waiter.
+const DISCOVERY_LIMIT = 6;
+let discovering = 0;
+const discoveryWaiters: (() => void)[] = [];
+
+async function discoveryInfo(pane: HerdrPane, socket: string | null, active: () => boolean): Promise<ProcessInfo> {
+  const known = snapshotProcessInfo(pane);
+  if (socket === null || known !== undefined) return processInfo(pane.pane_id, known);
+  if (discovering < DISCOVERY_LIMIT) discovering++;
+  else await new Promise<void>(resolve => discoveryWaiters.push(resolve));
+  try {
+    // An old scan may have waited across a runtime switch. Never ask the new server about it.
+    if (!active() || capabilities().runtime !== "herdr" || herdrSocketPath() !== socket) return null;
+    return await processInfo(pane.pane_id);
+  } finally {
+    const next = discoveryWaiters.shift();
+    if (next) next();
+    else discovering--;
+  }
+}
+
+// A 10s outage must not cost another full RPC timeout per group of six.
+// Reject an incomplete scan so OmoStatus keeps old evidence until its next complete read.
+async function discoveryInfos(panes: HerdrPane[], current: () => boolean, timeoutMs: number) {
+  const socket = capabilities().runtime === "herdr" ? herdrSocketPath() : null;
+  let closed = false;
+  const expires = performance.now() + timeoutMs;
+  const active = () => !closed && performance.now() < expires && current();
+  const reads = Promise.all(panes.map(async pane => [pane.pane_id, await discoveryInfo(pane, socket, active)] as const));
+  if (socket === null) return new Map(await reads);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new HerdrError("timeout", "OmO discovery timed out")), timeoutMs);
+    });
+    const entries = await Promise.race([reads, deadline]);
+    if (performance.now() >= expires) throw new HerdrError("timeout", "OmO discovery timed out");
+    if (!active() || capabilities().runtime !== "herdr" || herdrSocketPath() !== socket) {
+      throw new HerdrError("cancelled", "OmO discovery no longer belongs to this runtime");
+    }
+    return new Map(entries);
+  } finally {
+    closed = true;
+    clearTimeout(timer);
+  }
+}
+
+export async function omoPanes(panes: HerdrPane[], home = userHome(), current: () => boolean = () => true, timeoutMs = 10_000): Promise<Map<string, { path: string | null; startedAt: number | null }>> {
   const candidates = panes;
-  const infos = new Map(await Promise.all(candidates.map(async (pane) => [pane.pane_id, await processInfo(pane.pane_id, snapshotProcessInfo(pane))] as const)));
+  const infos = await discoveryInfos(candidates, current, timeoutMs);
   const startOf = await processStarts(infos.values());
   const resolved = candidates.map((pane) => resolvePaneRuntime(pane, infos.get(pane.pane_id) ?? null, home, processEnviron, startOf));
   const found = new Map<string, { path: string | null; startedAt: number | null }>();

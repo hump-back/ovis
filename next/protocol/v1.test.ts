@@ -68,12 +68,12 @@ it("tells the limit a chat ends with, past what its program notes, and none afte
 it("takes what is done with a page only within its bounds, and tells of it what a newer PC tells, but for a word it does not know", () => {
   const reads = (word: object): boolean => v1.BrowserInput.safeParse(word).success, held = ["alt", "ctrl", "shift", "command"], room = { width: 700, height: 800, sharpness: 1.25 };
   const pointer = { type: "pointer", do: "down", x: 0, y: 1, buttons: 1 }, wheel = { type: "wheel", x: 0, y: 0, across: 0, down: -10_000 }, key = { type: "key", do: "down", key: "a", code: "KeyA", number: 65 };
-  for (const word of [{ type: "open", url: "example.com" }, ...["take", "give", "close", "back", "forward", "reload", "there"].map((type) => ({ type })), pointer, { ...pointer, button: 4, clicks: 3, held }, wheel, key, { ...key, held, again: true }, { ...key, code: "" }, { type: "text", text: "" }, { type: "composing", text: "ㅎ" }, { type: "size", ...room }, { type: "seen", frames: 3 }]) expect([word, reads(word)]).toEqual([word, true]);
+  for (const word of [{ type: "open", url: "example.com" }, ...["take", "give", "close", "back", "forward", "reload", "there"].map((type) => ({ type })), pointer, { ...pointer, button: 4, clicks: 3, held }, wheel, key, { ...key, held, mac: true, again: true }, { ...key, code: "" }, { type: "text", text: "" }, { type: "composing", text: "ㅎ" }, { type: "copy", n: 1 }, { type: "size", ...room }, { type: "seen", frames: 3 }]) expect([word, reads(word)]).toEqual([word, true]);
   for (const word of [
     {}, { type: "evaluate", script: "1" }, { type: "open" }, { type: "open", url: "" }, { type: "open", url: "a".repeat(2_049) },
     { ...pointer, x: -0.1 }, { ...pointer, y: 1.1 }, { ...pointer, x: "0" }, { ...pointer, x: Infinity }, { ...pointer, do: "drag" }, { ...pointer, button: 5 }, { ...pointer, buttons: 32 }, { ...pointer, clicks: 0.5 }, { ...pointer, held: [...held, "alt"] }, { ...pointer, held: ["hyper"] },
     { ...wheel, down: -10_001 }, { ...wheel, across: NaN }, { ...key, key: "" }, { ...key, key: "a".repeat(33) }, { ...key, code: "a".repeat(33) }, { ...key, number: 256 }, { ...key, again: false },
-    { type: "text", text: "a".repeat(100_001) }, { type: "composing" }, { type: "size", ...room, width: 4_001 }, { type: "size", ...room, height: 0 }, { type: "size", ...room, sharpness: 0 }, { type: "seen", frames: 0.5 },
+    { type: "text", text: "a".repeat(100_001) }, { type: "composing" }, { type: "copy" }, { type: "size", ...room, width: 4_001 }, { type: "size", ...room, height: 0 }, { type: "size", ...room, sharpness: 0 }, { type: "seen", frames: 0.5 },
   ]) expect([word, reads(word)]).toEqual([word, false]);
   // an address says it all in letters
   expect(v1.BrowserQuery.parse({ viewer: "v", width: "700", height: "800", sharpness: "1.25", more: "1" })).toEqual({ viewer: "v", ...room });

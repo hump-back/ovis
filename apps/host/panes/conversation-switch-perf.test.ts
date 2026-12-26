@@ -27,7 +27,7 @@ afterEach(() => {
 });
 
 describe("conversation switch optimizations", () => {
-  it("skips agentGet for snapshot Claude panes and avoids a 2nd paneTranscript on unchanged reads", async () => {
+  it("checks Claude before and after each read, sharing a TUI process lookup only within each check", async () => {
     const home = tempDir("ovis-conv-perf-");
     const prevHome = process.env["HOME"];
     const prevConfig = process.env["CLAUDE_CONFIG_DIR"];
@@ -57,13 +57,19 @@ describe("conversation switch optimizations", () => {
 
     let snapshotCalls = 0;
     let agentGetCalls = 0;
+    const processChecks: number[] = [];
+    let failOnce = false;
     const snapshot = spyOn(herdr, "sessionSnapshot").mockImplementation(async () => {
       snapshotCalls += 1;
       return { panes: [pane], agents: [] } as unknown as SessionSnapshot;
     });
     const rpc = spyOn(herdr, "herdrRpc").mockImplementation(async (method: string) => {
       if (method === "agent.get") agentGetCalls += 1;
-      return { process_info: { foreground_processes: [] } } as never;
+      if (method === "pane.process_info") {
+        processChecks.push(snapshotCalls);
+        if (failOnce) { failOnce = false; throw new Error("process info unavailable"); }
+      }
+      return { process_info: { pane_id: pane.pane_id, foreground_processes: [{ pid: 2147483600, name: "launcher", argv: ["launcher"] }] } } as never;
     });
     process.env["HOME"] = home;
     process.env["CLAUDE_CONFIG_DIR"] = configDir;
@@ -72,6 +78,7 @@ describe("conversation switch optimizations", () => {
       const first = await paneConversation(pane.pane_id);
       expect(first.source).toBe("claude-transcript");
       expect(agentGetCalls).toBe(0);
+      if (process.platform !== "win32") expect(processChecks).toEqual([1, 2]);
 
       // Warm / unchanged repeat read still rechecks pane binding while skipping agent.get completely.
       const before = snapshotCalls;
@@ -79,6 +86,13 @@ describe("conversation switch optimizations", () => {
       expect(second.version).toBe(first.version);
       expect(snapshotCalls - before).toBe(2);
       expect(agentGetCalls).toBe(0);
+      if (process.platform !== "win32") {
+        expect(processChecks).toEqual([1, 2, 3, 4]);
+        // A failed OmO probe has no evidence to reuse. Claude must still ask for itself.
+        failOnce = true;
+        expect((await paneConversation(pane.pane_id)).version).toBe(first.version);
+        expect(processChecks.slice(4)).toEqual([5, 5, 6]);
+      }
     } finally {
       snapshot.mockRestore();
       rpc.mockRestore();

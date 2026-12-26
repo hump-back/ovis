@@ -1,0 +1,231 @@
+import { type BrowserInput, type BrowserQuery, BrowserWord } from "../../protocol/v1.ts";
+import { uuid } from "../outbox.ts";
+import { openSocket } from "../way.ts";
+
+type Said<T extends BrowserWord["type"]> = Extract<BrowserWord, { type: T }>;
+export type Page = NonNullable<Said<"page">["page"]>;
+/** The room there is for a page: its sides as the page counts them, and how many dots of the screen go into one. */
+export type Room = Omit<Extract<BrowserInput, { type: "size" }>, "type">;
+/** What a person does with the page as a whole. */
+export type Act = "take" | "give" | "close" | "back" | "forward" | "reload";
+export type Ask = { type: Act } | { type: "open"; url: string };
+
+/** What a person is shown of the page beside a pane, and of the connection. */
+export interface Shown {
+  /** undefined until the PC has said it, null where there is none. */
+  page: Page | null | undefined;
+  /** Where somebody sent it from here, until it has left the place where it was, or rests there after all: what they named may be a file, and no page. No longer than the connection that this was said on: it may not have come there. */
+  sent: string | null;
+  /** Whether this device may use it, and is shown it. */
+  uses: boolean;
+  /** What it was as the picture came that is shown of it, null where there is none. */
+  drawn: Page | null;
+  /** There is no connection, and not only for a moment. */
+  lost: boolean;
+  failed: Said<"failed">["why"] | null;
+}
+
+/** As a terminal's connection has it (terminal/connection.ts): the PC is asked after so long without a word, and has so long to answer. */
+const RETRY_MS = [0, 500, 1_000, 2_000, 4_000], ASK_MS = 7_000, SEE_MS = 2_000, QUIET_MS = 5_000, AWAY_MS = 5_000;
+/** A new connection mostly stands before anybody could read that the last one is lost. */
+const LOST_MS = 1_000;
+/** The PC says within a second what is marked (next-pages.ts), and Safari holds the place in the clipboard for two. */
+const COPIED_MS = 1_700;
+
+/** The web page beside one pane, over every connection it takes to show it. What is done while there is none is worth nothing later, and goes nowhere. */
+export class BrowserLine {
+  readonly #viewer = uuid();
+  readonly #changed = new Set<() => void>();
+  #shown: Shown = { page: undefined, sent: null, uses: true, drawn: null, lost: false, failed: null };
+  #draw: (picture: ImageBitmap) => void = () => {};
+  /** The room there is, and what of it the PC was told. */
+  #room: Room = { width: 1, height: 1, sharpness: 1 };
+  #told = this.#room;
+
+  #socket: WebSocket | null = null;
+  /** When the PC said its first word on this connection; before that it is told nothing. */
+  #greeted: number | null = null;
+  #spoke = 0;
+  #tries = 0;
+  #hidden = 0;
+  #retry: ReturnType<typeof setTimeout> | undefined;
+  #quiet: ReturnType<typeof setTimeout> | undefined;
+  #losing: ReturnType<typeof setTimeout> | undefined;
+  /** Asked for before there was a connection: the one thing that waits for it. */
+  #wants: Ask | null = null;
+  /** Where the page was as it was sent elsewhere, whether it has rested there, and whether it has begun to go since: it may only load on what was there. */
+  #left = { url: "", rested: false, goes: false };
+  /** Who waits for what is marked, by the number that was asked with, and the last one of these: each goes with its answer. */
+  readonly #copies = new Map<number, (text: string | null) => void>();
+  #asked = 0;
+
+  /** Pictures that came on this connection, and the newest one that nobody was shown yet. */
+  #came = 0;
+  #next: { bytes: ArrayBuffer; of: Page | null } | null = null;
+  #painting = false;
+  /** Another one once the page is: a picture that was still being read is of the one before. */
+  #round = 0;
+
+  constructor(private readonly url: string) {}
+
+  readonly now = (): Shown => this.#shown;
+  readonly subscribe = (changed: () => void): (() => void) => {
+    this.#changed.add(changed);
+    return () => { this.#changed.delete(changed); };
+  };
+
+  /** Shows the page with `draw` until what this returns is called. */
+  start(room: Room, draw: (picture: ImageBitmap) => void): () => void {
+    const over = new AbortController(), { signal } = over;
+    this.#room = room;
+    this.#draw = draw;
+    window.addEventListener("online", this.#anew, { signal });
+    document.addEventListener("visibilitychange", this.#look, { signal });
+    const asking = setInterval(() => { if (!document.hidden && this.#quiet === undefined && Date.now() - this.#spoke > ASK_MS && this.say({ type: "there" })) this.#listen(QUIET_MS); }, SEE_MS);
+    this.#connect();
+    return () => {
+      over.abort();
+      clearInterval(asking);
+      for (const timer of [this.#retry, this.#losing]) clearTimeout(timer);
+      this.#losing = undefined;
+      // there is nowhere to draw one any more that is still being read
+      this.#round += 1;
+      const socket = this.#socket;
+      this.#over();
+      // it is told that nobody comes back: else the page keeps the size of this window for a while
+      socket?.close(1000);
+    };
+  }
+
+  /** The room is another one. */
+  size(room: Room): void {
+    this.#room = room;
+    const { width, height, sharpness } = this.#told;
+    if ((width !== room.width || height !== room.height || sharpness !== room.sharpness) && this.say({ type: "size", ...room })) this.#told = room;
+  }
+
+  /** Whether it could be said now. */
+  readonly say = (word: BrowserInput): boolean => {
+    if (this.#greeted === null || this.#socket?.readyState !== WebSocket.OPEN) return false;
+    // whoever goes on has read what became of the one before. That the page does not answer stands until it does
+    if ((word.type === "pointer" || word.type === "key") && word.do === "down" && this.#shown.failed !== "stuck") this.fails(null);
+    this.#socket.send(JSON.stringify(word));
+    return true;
+  };
+  /** Says so itself of what it was not asked for, or null that this is read. */
+  readonly fails = (failed: Shown["failed"]): void => this.#show({ failed });
+  readonly ask = (what: Ask): void => {
+    this.fails(null);
+    const said = this.say(what), { page } = this.#shown;
+    if (what.type !== "open") return;
+    this.#wants = said ? null : what;
+    this.#left = { url: page?.url ?? "", rested: page?.loading === false, goes: false };
+    this.#show({ sent: what.url });
+  };
+  /** The text that is marked in the page: "" where none is, null where it could not be read. */
+  readonly copied = (): Promise<string | null> => new Promise((give) => {
+    const n = this.#asked += 1;
+    if (!this.say({ type: "copy", n })) return give(null);
+    const late = setTimeout(() => this.#copies.get(n)?.(null), COPIED_MS);
+    this.#copies.set(n, (text) => { clearTimeout(late); this.#copies.delete(n); give(text); });
+  });
+
+  #connect = (): void => {
+    clearTimeout(this.#retry);
+    const before = this.#socket, { width, height, sharpness } = this.#told = this.#room;
+    this.#over();
+    const socket = this.#socket = openSocket(`${this.url}?${new URLSearchParams({ viewer: this.#viewer, width: String(width), height: String(height), sharpness: String(sharpness) } satisfies BrowserQuery)}`);
+    socket.binaryType = "arraybuffer";
+    // the new one takes its place there, and the page keeps its size meanwhile
+    before?.close();
+    this.#listen(2 * QUIET_MS);
+    // the first one is opened, and not lost
+    if (this.#shown.page !== undefined) this.#late();
+    socket.onmessage = ({ data }: MessageEvent<string | ArrayBuffer>) => { if (this.#socket === socket) this.#hear(data); };
+    socket.onclose = () => { if (this.#socket === socket) this.#lose(); };
+  };
+  #anew = (): void => { this.#tries = 0; this.#connect(); };
+  #look = (): void => {
+    if (document.hidden) this.#hidden = Date.now();
+    else if (this.#greeted === null || Date.now() - this.#hidden > AWAY_MS) this.#anew();
+    else void this.#paint();
+  };
+
+  /** Nothing more is heard on this connection. */
+  #over(): void {
+    this.#socket = this.#greeted = this.#next = null;
+    this.#came = 0;
+    clearTimeout(this.#quiet);
+    this.#quiet = undefined;
+    for (const give of this.#copies.values()) give(null);
+    if (!this.#wants) this.#show({ sent: null });
+  }
+  #lose(): void {
+    const socket = this.#socket, stood = this.#greeted !== null && Date.now() - this.#greeted > AWAY_MS;
+    this.#over();
+    socket?.close();
+    this.#late();
+    if (stood) this.#tries = 0;
+    this.#retry = setTimeout(this.#connect, RETRY_MS[Math.min(this.#tries++, RETRY_MS.length - 1)]);
+  }
+  #late(): void { this.#losing ??= setTimeout(() => this.#show({ lost: true }), LOST_MS); }
+  /** The PC is to say something by then. */
+  #listen(within: number): void { this.#quiet = setTimeout(() => this.#lose(), within); }
+
+  #hear(data: string | ArrayBuffer): void {
+    this.#spoke = Date.now();
+    clearTimeout(this.#quiet);
+    this.#quiet = undefined;
+    if (typeof data !== "string") {
+      const { page } = this.#shown;
+      this.#came += 1;
+      this.#next = { bytes: data, of: page ? { ...page, ...page.pictured !== undefined && { url: page.pictured, title: undefined } } : null };
+      void this.#paint();
+      return;
+    }
+    const word = BrowserWord.safeParse(JSON.parse(data)).data;
+    if (word?.type === "copied") this.#copies.get(word.n)?.(word.text);
+    if (word?.type === "failed") this.#show({ failed: word.why });
+    if (word?.type !== "page") return;
+    clearTimeout(this.#losing);
+    this.#losing = undefined;
+    if (!word.page) { this.#round += 1; this.#next = null; }
+    this.#show({ page: word.page, uses: word.uses, lost: false, ...!word.page && { drawn: null }, ...word.page && this.#hasLeft(word.page) && { sent: null } });
+    if (this.#greeted !== null) return;
+    this.#greeted = Date.now();
+    this.size(this.#room);
+    if (this.#wants) this.ask(this.#wants);
+  }
+  #hasLeft({ url, loading }: Page): boolean {
+    const left = this.#left;
+    if (url !== left.url || (left.goes && !loading)) return true;
+    left.goes = left.rested && loading;
+    left.rested ||= !loading;
+    return false;
+  }
+
+  /** Draws the newest picture, one at a time: those that came while one was read are passed over. On a page that nobody sees none is drawn, and the PC sends no more until it hears that one was. */
+  async #paint(): Promise<void> {
+    if (this.#painting) return;
+    this.#painting = true;
+    for (let next = this.#next; next && !document.hidden; next = this.#next) {
+      const socket = this.#socket, frames = this.#came, round = this.#round;
+      this.#next = null;
+      const picture = await createImageBitmap(new Blob([next.bytes], { type: "image/jpeg" })).catch(() => null);
+      if (picture && round === this.#round) {
+        this.#draw(picture);
+        // it answers again
+        this.#show({ drawn: next.of, ...this.#shown.failed === "stuck" && { failed: null } });
+      }
+      picture?.close();
+      if (socket === this.#socket) this.say({ type: "seen", frames });
+    }
+    this.#painting = false;
+  }
+
+  #show(shown: Partial<Shown>): void {
+    if (Object.entries(shown).every(([name, value]) => this.#shown[name as keyof Shown] === value)) return;
+    this.#shown = { ...this.#shown, ...shown };
+    for (const changed of this.#changed) changed();
+  }
+}

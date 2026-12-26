@@ -19,10 +19,14 @@ it("looks at every agent in a tab as it is now, and names what weighs most", asy
   expect(await close([pane("a", "idle"), pane("b", "blocked"), pane("c", "working")])).toBe("works");
   expect(await close([pane("a", "unknown"), pane("b", "blocked")])).toBe("asks");
   expect(await close([pane("a", "working", { background: true })])).toBe("goes_on");
+  // it waits for a page that a person has, with its turn over
+  expect(await close([pane("a", "done", { handed: { at: 1, reason: "Sign in" } })])).toBe("asks");
   expect(await close([pane("a", "idle")], true)).toBe("unknown");
-  // it was told something while its record was read
-  const busy = [pane("a", "idle")];
-  expect(await why(mayClose({ do: "close_tab", tab: "t", resting: true }, {} as Runtime, listOf(busy), { closes: async () => { busy[0] = pane("a", "working"); return quiet.closes(); } }))).toBe("unknown");
+  // it was told something while its record was read, or handed a page over
+  for (const now of [pane("a", "working"), pane("a", "idle", { handed: { at: 1, reason: "Sign in" } })]) {
+    const busy = [pane("a", "idle")];
+    expect(await why(mayClose({ do: "close_tab", tab: "t", resting: true }, {} as Runtime, listOf(busy), { closes: async () => { busy[0] = now; return quiet.closes(); } }))).toBe("unknown");
+  }
   // somebody was asked
   expect(await why(mayClose({ do: "close_tab", tab: "t" }, {} as Runtime, listOf([pane("c", "working")]), quiet))).toBeUndefined();
 });

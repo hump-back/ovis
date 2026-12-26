@@ -7,7 +7,7 @@ import { remember } from "./remember.ts";
  * A PC this device reaches by itself. `id` is what today's Ovis keeps of it on this device under; null for the one the page belongs to. `name` is what somebody called it on this device or for their account; empty: as it calls itself.
  * `cause`: why it is not reached just now, where that is known: the PC is not there, no relay was reached, newer windows of this device have its place there, or something else, which today's Ovis tells. `again` tries it at once, where one try after another waits longer.
  */
-export interface Reached { readonly address: string; readonly id: string | null; readonly name: string; readonly server?: string; readonly cause?: "pc" | "relay" | "places" | "other" | undefined; readonly again?: (() => void) | undefined }
+export interface Reached { readonly address: string; readonly id: string | null; readonly name: string; readonly server?: string; readonly cause?: "pc" | "relay" | "places" | "other" | undefined; readonly again?: (() => void) | undefined; /** What it sends goes through a relay just now, which is slower. */ readonly relayed?: true }
 
 /**
  * The way from this client to its PCs, and the only one: whatever asks a PC for something goes through here. On a page
@@ -145,6 +145,8 @@ export const ownAddress = (): string => reached?.list()[0]?.address ?? "";
 export const isOwn = (address: string): boolean => address === ownAddress();
 /** Whether this device reaches the PC at `address` by itself. */
 export const isReached = (address: string): boolean => reached?.list().some((pc) => pc.address === address) ?? address === "";
+/** Whether what the PC at `address` sends goes through a relay, its own or that of the PC it stands behind. */
+export const isRelayed = (address: string): boolean => reached?.list().filter((pc) => address === pc.address || address.startsWith(`${pc.address}/pc/`)).sort((a, b) => b.address.length - a.address.length)[0]?.relayed ?? false;
 /** Whether the PC at `address` stands behind one that is not asked for others here: the page of that one shows it, and what is kept of it is not forgotten here. */
 export const isElsewhere = (address: string): boolean => reached?.list().some((pc) => pc.id !== null && address.startsWith(`${pc.address}/`)) ?? false;
 /** The address of the PC that the path of a screen begins with. One that this device reaches by itself may have another behind it. */

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { createHostClient } from "@ovis/sdk/host";
 import { BROWSER_REFUSALS, type BrowserPanel, type BrowserRefusal } from "../protocol/browser-panel.ts";
-import { KEY_HEADER } from "../protocol/browser-control.ts";
+import { KEY_HEADER, NO_REASON } from "../protocol/browser-control.ts";
 import { createNativeClient } from "./core.ts";
 import { createOvisClient } from "./index.ts";
 import { invokeSurface } from "./surface.ts";
@@ -207,6 +207,35 @@ describe("client.browser control", () => {
     expect(await invokeSurface(client, "browser.control", { panelId: PANEL.id, paneId: "w1:p1" })).toEqual({ control: CONTROL, controlKey: "k-secret", cdp });
     // a server that offers none
     expect(await invokeSurface(client, "browser.control", { panelId: PANEL.id, paneId: "w1:p1" })).toEqual({ control: CONTROL, controlKey: "k-2" });
+  });
+
+  it("hands the page over with a reason in plain words, and is told who does the last press as it starts", async () => {
+    const held = { ...CONTROL, holder: "person", url: "", title: "", last_action: { by: "agent", kind: "hand-over", reason: "Sign in, please", at: 2 } };
+    const { calls, browser, transport } = wire(
+      Response.json({ control: CONTROL, key: "k-secret", last_press: "agent" }), Response.json({ control: held }), Response.json({ seq: 7, control: held, frame: null }),
+      Response.json({ control: CONTROL, key: "k-2", last_press: "person" }), Response.json({ control: CONTROL, key: "k-3", last_press: "agent" }), Response.json({ control: held }), Response.json({ seq: 9, control: CONTROL, frame: null }),
+    );
+    const { driver, lastPress } = await browser.control(PANEL.id, "w1:p1");
+    expect(lastPress).toBe("agent");
+    // that start alone says it, by the PC whose page it is: the settings of another one are not to be read from here
+    expect("lastPress" in createNativeClient({ transport }, "desk").browser).toBe(false);
+    for (const reason of ["", "a".repeat(161), "Sign in at https://bank.test/", "At https:\u200b//bank.test/", "one\u0007"]) await expect(driver.handOver(reason)).rejects.toMatchObject({ kind: "usage", code: "invalid_arguments", message: NO_REASON });
+    expect(await driver.handOver(" Sign in,\n please ")).toEqual(held as never);
+    expect((await driver.state({ after: 6 })).seq).toBe(7);
+
+    await using client = createOvisClient({ transport });
+    const start = () => invokeSurface(client, "browser.control", { panelId: PANEL.id, paneId: "w1:p1" }) as Promise<{ handOver: string }>;
+    const [mine, theirs] = [(await start()).handOver, (await start()).handOver];
+    for (const rule of [mine, theirs]) expect(rule).toMatch(/browser\.hand_over.*sign-in, code and password/);
+    expect([mine, theirs].map((rule) => /The last press .* is yours/.test(rule))).toEqual([false, true]);
+    expect(await invokeSurface(client, "browser.hand_over", { panelId: PANEL.id, controlKey: "k-3", reason: "Sign in, please" })).toEqual({ control: held, wait: `ovis sdk follow ${PANEL.id}` });
+    expect(await invokeSurface(client, "browser.state", { panelId: PANEL.id, after: 8 })).toMatchObject({ seq: 9 });
+    await expect(invokeSurface(client, "browser.hand_over", { panelId: PANEL.id, controlKey: "k-3", reason: "Sign in" }, { readOnly: true })).rejects.toMatchObject({ code: "read_only" });
+    const at = `/api/browser-panels/${PANEL.id}/control`, started = { path: at, method: "POST", body: { pane_id: "w1:p1" }, key: null };
+    expect(calls).toEqual([
+      started, { path: `${at}/hand-over`, method: "POST", body: { reason: "Sign in, please" }, key: "k-secret" }, { path: `${at}?after=6&frame=0`, method: "GET", body: undefined, key: null },
+      started, started, { path: `${at}/hand-over`, method: "POST", body: { reason: "Sign in, please" }, key: "k-3" }, { path: `${at}?after=8&frame=0`, method: "GET", body: undefined, key: null },
+    ]);
   });
 
   it("passes a refusal on under its own code", async () => {

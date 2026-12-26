@@ -1,6 +1,7 @@
 /**
  * `ovis sdk follow TASK_ID...`: the one way an agent waits for the tasks it handed out. It returns when a task reports,
  * ends, or shows a prompt it has not named yet, and says in one short text per task what happened and what to do next.
+ * It waits for a page that the person has too, by its panel's ID: until they give it back, or it is closed.
  *
  * It keeps nothing. Every round reads the tasks as they are now, so a run that was cut off is only run again: what
  * happened between is still there to be told. What a run told is a mark on that ID in the command it prints for the next
@@ -8,6 +9,7 @@
  * told again, never missed.
  */
 import { createHash } from "node:crypto";
+import type { ControlState } from "../../packages/protocol/browser-control.ts";
 import { LOCAL_MACHINE } from "../../packages/protocol/machines.ts";
 import { taskNeedsAttention, TASK_WAIT_MS, type NativeTask } from "../../packages/protocol/native-task.ts";
 import type { InteractivePrompt } from "../../packages/protocol/pane-prompt.ts";
@@ -57,13 +59,16 @@ const SUMMARY_CHARS = 700;
 
 const UUID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const FOLLOWED = new RegExp(`^(${UUID})(?::([pr])([0-9a-z]{1,12})(?:-([0-9a-f]{8}))?|:([re]))?$`, "i");
+/** The ID of a page's panel. */
+const isPage = (id: string): boolean => /^bp_[\w-]{5,61}$/.test(id);
 
-/** `TASK_ID` or `TASK_ID:mark`, as the last run printed it. */
+/** `TASK_ID` or `TASK_ID:mark`, as the last run printed it, or a page's `PANEL_ID`. */
 export function parseFollowed(text: string): Followed {
+  if (isPage(text)) return { id: text, told: null };
   const match = FOLLOWED.exec(text);
   if (!match) {
-    throw new OvisError({ kind: "usage", code: "invalid_arguments", message: `"${text}" is no task ID.`,
-      hint: "Pass the id of each task (tasks.start and tasks.assign return it, tasks.list has them all), or the command the last run printed." });
+    throw new OvisError({ kind: "usage", code: "invalid_arguments", message: `"${text}" is the ID of no task and no page.`,
+      hint: "Pass the id of each task (tasks.start and tasks.assign return it, tasks.list has them all) and the panelId of each page, or the command the last run printed." });
   }
   const [, id, kind, at, card, bare] = match;
   return { id: id!.toLowerCase(), told: kind ? { kind: kind.toLowerCase() === "p" ? "prompt" : "restart", at: parseInt(at!, 36), card: card ?? null }
@@ -78,7 +83,7 @@ function marked({ id, told }: Followed): string {
 
 /** What a round found of one task. `news` with no `told`: nothing more can come of it, and it leaves the next command. */
 type Seen =
-  | { readonly kind: "runs"; readonly told: Told | null; readonly held: boolean; readonly where: string }
+  | { readonly kind: "runs"; readonly told: Told | null; readonly held: boolean; readonly where: string; /** of a page, the state that was read */ readonly seq?: number }
   | { readonly kind: "news"; readonly text: string; readonly told: Told | null }
   | { readonly kind: "over"; readonly told: Told };
 
@@ -150,8 +155,7 @@ function reportOf(task: NativeTask): string {
 
 const hashOf = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 8);
 
-function cardOf(card: InteractivePrompt | null): string {
-  if (!card) return "Ovis cannot read it: look at its tab.";
+function cardOf(card: InteractivePrompt): string {
   const body = card.body?.trim() ?? "";
   const words = [card.question || card.title, body.length > 300 ? `${body.slice(0, 300)}…` : body, ...card.options.map((option, at) => `${at + 1}. ${option.label}`)];
   return quoted(words.filter((line) => line.trim()).join("\n"));
@@ -181,7 +185,9 @@ class Follow {
   }
 
   async run(): Promise<number> {
-    this.options.stderr(`Following ${this.followed.length} ${this.followed.length === 1 ? "task" : "tasks"}. If this is cut off, run the same command again: nothing is missed.\n`);
+    const pages = this.followed.filter(({ id }) => isPage(id)).length;
+    const what = [[this.followed.length - pages, "task"], [pages, "page"]].flatMap(([many, name]) => many ? [`${many} ${name}${many === 1 ? "" : "s"}`] : []);
+    this.options.stderr(`Following ${what.join(" and ")}. If this is cut off, run the same command again: nothing is missed.\n`);
     try {
       for (;;) {
         if (this.signal.aborted) throw new OvisError({ kind: "timeout", code: "aborted", message: "The wait was stopped." });
@@ -222,12 +228,12 @@ class Follow {
 
   /** Reads every task as it is now. True once something was told; otherwise it waits for a change, or the next look. */
   private async round(client: OvisClient): Promise<boolean> {
-    const tasks = new Map((await this.read((signal) => client.tasks.list({ signal }))).map((task) => [task.id, task]));
+    const tasks = new Map(this.followed.every(({ id }) => isPage(id)) ? [] : (await this.read((signal) => client.tasks.list({ signal }))).map((task) => [task.id, task]));
     const seen: { readonly id: string; readonly seen: Seen }[] = [];
     // the panes of the workers whose turn Ovis lost in its restart: read once for all of them
     const roster = this.followed.some(({ id, told }) => told?.kind === "restart" && lostInRestart(tasks.get(id)))
       ? await this.read((signal) => client.sessions.list({ signal })) : [];
-    for (const { id, told } of this.followed) seen.push({ id, seen: await this.look(client, tasks.get(id), id, told, roster) });
+    for (const { id, told } of this.followed) seen.push({ id, seen: isPage(id) ? await this.page(client, id) : await this.look(client, tasks.get(id), id, told, roster) });
     this.down = undefined;
     // what each reads now goes on from here: a prompt that was answered is forgotten
     this.followed = seen.map(({ id, seen: { told } }) => ({ id, told }));
@@ -253,6 +259,22 @@ class Follow {
     return `wait again with${this.options.flags ? " this and the flags of this run" : ""}:\novis sdk follow ${tasks.map(marked).join(" ")}`;
   }
 
+  /** A page that the person has, until it is this agent's again or there is none. Nothing of it is a mark: what it is stays so, and is told again. */
+  private async page(client: OvisClient, id: string): Promise<Seen> {
+    const over = (text: string): Seen => ({ kind: "news", told: null, text: `Page ${id} ${text}` });
+    let state: ControlState;
+    try {
+      state = await this.read((signal) => client.browser.controlState(id, { signal }));
+    } catch (error) {
+      if (toOvisError(error).code !== "browser_panel_closed") throw error;
+      return over("was closed, and your control of it is over.\nNext: open no other one for the same thing. Ask the person what they want, if you cannot tell.");
+    }
+    const { control, seq } = state;
+    if (!control) return over(`is under nobody's control any more: Ovis was restarted, or its browser ended.\nNext: start a new control (browser.control) if the task still needs the page. It opens anew, and what was typed there is gone.`);
+    if (control.holder === "person") return { kind: "runs", told: null, held: true, seq, where: "(the person has it)" };
+    return over("is yours again.\nNext: read it (browser.read) before you act: the person has used it meanwhile.");
+  }
+
   private async look(client: OvisClient, task: NativeTask | undefined, id: string, told: Told | null, roster: Awaited<ReturnType<OvisClient["sessions"]["list"]>>): Promise<Seen> {
     if (!task) {
       return { kind: "news", told: null, text: `Task ${id} has no record on this Ovis.\nNext: check the ID and the PC with \`ovis sdk call tasks.list\`. A record goes 24 hours after its last change.` };
@@ -271,17 +293,14 @@ class Follow {
   /** A task that waits for its worker's person. Told once for each asking: the task's change and the card name it. */
   private async asks(client: OvisClient, task: NativeTask, told: Told | null, where: string): Promise<Seen> {
     const before = told?.kind === "prompt" && told.at === task.updatedAt ? told : null;
-    const card = task.to ? await this.read((signal) => prompt(client, task.to!, signal)) : null;
-    const key = card && hashOf(card.id);
+    const asked = task.to ? await this.read((signal) => askedIn(client, task.to!, signal)) : null;
+    const key = asked?.key ?? null;
     if (before && (key === null || key === before.card)) return { kind: "runs", told: before, held: false, where: `${where}, still asks` };
     // a card is drawn a moment after its pane says that it asks
-    if (!card && !before && task.state !== "opening" && !this.stays(task.id, `card:${task.updatedAt}`, CARD_MS)) return { kind: "runs", told, held: false, where };
-    const unsent = task.state === "opening";
-    const what = unsent
-      ? `is not sent yet: its new tab asks its person something first (${task.reason ?? "no reason given"}).`
-      : "asks its person something:";
+    if (!asked && !before && task.state !== "opening" && !this.stays(task.id, `card:${task.updatedAt}`, CARD_MS)) return { kind: "runs", told, held: false, where };
+    const unsent = task.state === "opening" ? `is not sent yet: its new tab asks its person something first (${task.reason ?? "no reason given"}).` : undefined;
     return { kind: "news", told: { kind: "prompt", at: task.updatedAt, card: key },
-      text: `${nameOf(task)} ${what}\n${cardOf(card)}\nNext: \`ovis sdk guide orchestration\` says who answers it.${unsent ? " The task is sent by itself after that: do not start it again." : ""}` };
+      text: `${nameOf(task)} ${askingOf(asked, unsent)}${unsent ? " The task is sent by itself after that: do not start it again." : ""}` };
   }
 
   /**
@@ -302,11 +321,11 @@ class Follow {
     if (row && status === "blocked") {
       // read before the card: a prompt that comes between the two is told again, never missed
       const at = await this.read((signal) => paneChange(client, row.paneId, signal));
-      const card = await this.read((signal) => prompt(client, row.paneId, signal));
-      const key = card && hashOf(card.id);
+      const asked = await this.read((signal) => askedIn(client, row.paneId, signal));
+      const key = asked?.key ?? null;
       if (at === told.at ? key === null || key === told.card : key === null && !this.stays(task.id, `card:${at}`, CARD_MS)) return { kind: "runs", told, held: false, where: `${where}, asks` };
       return { kind: "news", told: { kind: "restart", at, card: key },
-        text: `${nameOf(task)} asks its person something:\n${cardOf(card)}\nNext: \`ovis sdk guide orchestration\` says who answers it.` };
+        text: `${nameOf(task)} ${askingOf(asked)}` };
     }
     const rests = status === "idle" || status === "done" || status === "failed";
     if (status === "gone" ? !this.stays(task.id, "gone", GONE_MS) : !rests || !this.stays(task.id, "rest", REST_MS)) {
@@ -332,15 +351,15 @@ class Follow {
     const signal = AbortSignal.any([this.signal, over.signal]);
     const held = seen.filter((each) => each.seen.kind === "runs" && each.seen.held);
     const looks = held.length > FOLLOW_WAITS || seen.some((each) => each.seen.kind === "runs" && !each.seen.held);
-    const waits: Promise<unknown>[] = held.slice(0, FOLLOW_WAITS).map(({ id }) => client.tasks.wait(id, { signal }));
+    const waits: Promise<unknown>[] = held.slice(0, FOLLOW_WAITS).map(({ id, seen }) => seen.kind === "runs" && seen.seq !== undefined ? client.browser.controlState(id, { after: seen.seq, signal }) : client.tasks.wait(id, { signal }));
     // the host ends each wait itself: one that does not come back went down with its link
     waits.push(this.pause(Math.min(looks ? FOLLOW_LOOK_MS : TASK_WAIT_MS + ANSWER_MS, Math.max(0, this.until - this.now())), signal));
     try {
       await Promise.race(waits);
     } catch (error) {
       const { kind, code } = toOvisError(error);
-      // no place among the host's readers, or a record that went meanwhile: the next round reads them all
-      if (kind !== "busy" && code !== "task_missing") throw error;
+      // no place among the host's readers, or a record or a page that went meanwhile: the next round reads them all
+      if (kind !== "busy" && code !== "task_missing" && code !== "browser_panel_closed") throw error;
       await this.pause(FOLLOW_LOOK_MS, this.signal);
     } finally {
       over.abort();
@@ -352,9 +371,26 @@ class Follow {
 
 const lostInRestart = (task: NativeTask | undefined): boolean => !!task && !task.report && !running.has(task.state) && task.reason === "host_restarted";
 
-/** The card on the worker's screen, or null while none can be read. A host that went away is seen by the next round. */
-async function prompt(client: OvisClient, paneId: string, signal: AbortSignal): Promise<InteractivePrompt | null> {
-  try { return (await client.sessions.get(paneId).prompt({ signal })).prompt; } catch { return null; }
+/** What a worker asks its person: the card on its screen, or a web page that it handed over. `key` tells it from the next one. */
+type Asked = { readonly key: string; readonly card: InteractivePrompt } | { readonly key: string; readonly reason: string };
+
+/** null while neither can be read. A host that went away is seen by the next round. */
+async function askedIn(client: OvisClient, paneId: string, signal: AbortSignal): Promise<Asked | null> {
+  try {
+    const { prompt: card } = await client.sessions.get(paneId).prompt({ signal });
+    if (card) return { key: hashOf(card.id), card };
+    // its page may stand beside another pane, or in a tab of its own: only the control says whose it is
+    for (const { id } of await client.browser.list({ signal })) {
+      const { control } = await client.browser.controlState(id, { signal }), last = control?.last_action;
+      if (control?.holder === "person" && control.agent.pane_id === paneId && last?.kind === "hand-over") return { key: hashOf(`${id} ${last.at}`), reason: last.reason ?? "" };
+    }
+  } catch { /* told as one that cannot be read */ }
+  return null;
+}
+
+function askingOf(asked: Asked | null, unsent?: string): string {
+  if (asked && "reason" in asked) return `waits for its person in a web page that it handed over to them:\n${quoted(asked.reason)}\nNext: only they can use that page. Go on with the rest.`;
+  return `${unsent ?? "asks its person something:"}\n${asked ? cardOf(asked.card) : "Ovis cannot read it: look at its tab."}\nNext: \`ovis sdk guide orchestration\` says who answers it.`;
 }
 
 /** When the host last saw the status of a pane of this PC change, which it keeps through its own restart. 0: it names no time. */

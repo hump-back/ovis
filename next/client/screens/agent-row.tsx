@@ -35,7 +35,7 @@ export function useRows(given: Given): Rows {
 
 /** What it waits for, in a few lines. */
 function asksOf({ pc, pane }: Place): string {
-  const asks = pc.connection === "live" ? questionIn(pc, pane.id) : undefined, text = [asks?.text, asks?.about].filter(Boolean).join("\n");
+  const asks = pc.connection === "live" ? questionIn(pc, pane.id) : undefined, text = [asks?.text, asks?.about].filter(Boolean).join("\n") || (pane.handed ? `“${pane.handed.reason}”` : "");
   return text.length > 300 ? `${text.slice(0, 299)}…` : text;
 }
 

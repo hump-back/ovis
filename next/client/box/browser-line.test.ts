@@ -1,0 +1,266 @@
+import { afterAll, afterEach, beforeEach, expect, it, jest } from "bun:test";
+import type { BrowserInput, BrowserWord } from "../../protocol/v1.ts";
+import { BrowserLine, type Page } from "./browser-line.ts";
+
+/** What the PC does with a new connection: greets it, lets it stand, or does not take it. */
+let does: "greets" | "waits" | "refuses", sockets: Socket[], drawn: string[], /** The pictures that take no room any more. */ closed: string[], reads: (() => void)[] | null, line: BrowserLine, stop: (() => void) | null;
+const PAGE: Page = { url: "https://example.com/", title: "Example", loading: false, back: false, forward: false, taken: true, driven: false };
+
+/** The connection of the browser, with the PC behind it. */
+class Socket {
+  static readonly OPEN = 1;
+  readyState = 1;
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  readonly heard: BrowserInput[] = [];
+  /** What it was closed with here; null while it stands. */
+  closed: number | undefined | null = null;
+  readonly asked: URLSearchParams;
+  constructor(url: string) {
+    this.asked = new URL(url).searchParams;
+    sockets.push(this);
+    setTimeout(() => { if (does === "greets") this.says({ type: "page", uses: true, page: PAGE }); if (does === "refuses") this.cut(); });
+  }
+  says(word: BrowserWord): void { if (this.readyState === 1) this.onmessage?.({ data: JSON.stringify(word) }); }
+  shows(name: string): void { this.onmessage?.({ data: new TextEncoder().encode(name).buffer }); }
+  send(said: string): void { this.heard.push(JSON.parse(said) as BrowserInput); }
+  close(code?: number): void { this.closed ??= code; this.readyState = 3; }
+  cut(): void { this.readyState = 3; this.onclose?.(); }
+}
+const last = (): Socket => sockets.at(-1)!;
+/** So long goes by, and all that comes of it. */
+async function after(ms: number): Promise<void> {
+  for (let gone = 0; gone <= ms; gone += 50) { jest.advanceTimersByTime(gone > 0 ? 50 : 1); for (let turn = 0; turn < 20; turn += 1) await Promise.resolve(); }
+}
+
+const before = ["window", "document", "location", "WebSocket", "createImageBitmap"].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+beforeEach(async () => {
+  jest.useFakeTimers();
+  [does, sockets, drawn, closed, reads] = ["greets", [], [], [], null];
+  Object.assign(globalThis, {
+    window: new EventTarget(), document: Object.assign(new EventTarget(), { hidden: false }), location: { origin: "http://desk.test" }, WebSocket: Socket,
+    // the name of a picture stands in it
+    createImageBitmap: async (picture: Blob) => { const name = await picture.text(); if (reads) await new Promise<void>((done) => { reads!.push(done); }); return { name, close: () => { closed.push(name); } }; },
+  });
+  line = new BrowserLine("/v1/panes/p/browser");
+  stop = line.start({ width: 600, height: 700, sharpness: 2 }, (picture) => { drawn.push((picture as unknown as { name: string }).name); });
+  await after(0);
+});
+afterEach(() => { stop?.(); jest.useRealTimers(); });
+// what was not there is not there again: another file asks for that
+afterAll(() => { for (const [name, was] of before) if (was) Object.defineProperty(globalThis, name, was); else Reflect.deleteProperty(globalThis, name); });
+/** Blobs are read by the machine and not by the clock. */
+const until = async (is: () => boolean): Promise<void> => { for (let turn = 0; turn < 2_000 && !is(); turn += 1) await new Promise((done) => { setImmediate(done); }); };
+const hides = (hidden: boolean): void => { Object.assign(document, { hidden }); document.dispatchEvent(new Event("visibilitychange")); };
+
+it("sends an address that was asked for before the PC was there once it is, and nothing else that was done without it", async () => {
+  stop!();
+  does = "waits";
+  stop = line.start({ width: 600, height: 700, sharpness: 2 }, () => {});
+  line.ask({ type: "open", url: "https://example.com/" });
+  line.ask({ type: "reload" });
+  expect(line.say({ type: "text", text: "late" })).toBe(false);
+  expect(await line.copied()).toBeNull();
+  line.size({ width: 500, height: 700, sharpness: 2 });
+  last().says({ type: "page", uses: true, page: null });
+  expect(last().heard).toEqual([{ type: "size", width: 500, height: 700, sharpness: 2 }, { type: "open", url: "https://example.com/" }]);
+  // the same room is no news
+  line.size({ width: 500, height: 700, sharpness: 2 });
+  expect(last().heard.length).toBe(2);
+});
+
+it("names where the page was sent until it has left, or rests there after all, and no longer than the connection that this went out on", async () => {
+  const to = "https://example.com/next", opens = (): void => line.ask({ type: "open", url: to }), says = (page: Partial<Page>): void => last().says({ type: "page", uses: true, page: { ...PAGE, ...page } });
+  opens();
+  says({ loading: true });
+  expect(line.now().sent).toBe(to);
+  says({ url: to, loading: true });
+  expect(line.now().sent).toBeNull();
+  // it still loaded what was there, and then a file came
+  says({ loading: true });
+  opens();
+  says({ loading: false });
+  expect(line.now().sent).toBe(to);
+  says({ loading: true });
+  says({ loading: false });
+  expect(line.now().sent).toBeNull();
+  // it may not have come there, also where nobody reads that the connection was lost
+  opens();
+  last().cut();
+  expect(line.now().sent).toBeNull();
+  await after(100);
+  expect([sockets.length, line.now().lost, line.now().sent]).toEqual([2, false, null]);
+  // the one that waits for a connection goes out on it, wherever the page is by then
+  does = "refuses";
+  last().cut();
+  opens();
+  await after(5_000);
+  expect(line.now()).toMatchObject({ lost: true, page: PAGE, sent: to });
+  does = "waits";
+  await after(4_000);
+  says({ url: "https://example.com/other" });
+  expect([last().heard, line.now().sent]).toEqual([[{ type: "open", url: to }], to]);
+  last().cut();
+  expect(line.now().sent).toBeNull();
+});
+
+it("comes back by itself as the same viewer, and calls the connection lost only where that takes longer than a moment", async () => {
+  does = "waits";
+  last().cut();
+  await after(900);
+  expect([sockets.length, line.now().lost]).toEqual([2, false]);
+  last().says({ type: "page", uses: true, page: PAGE });
+  await after(3_000);
+  expect(line.now().lost).toBe(false);
+  // the PC is off: it is asked less and less often
+  does = "refuses";
+  await after(3_000);
+  last().cut();
+  await after(20_000);
+  expect(line.now()).toMatchObject({ lost: true, page: PAGE });
+  expect(sockets.length).toBeLessThan(11);
+  does = "greets";
+  await after(4_000);
+  expect(line.now().lost).toBe(false);
+  expect(new Set(sockets.map(({ asked }) => asked.get("viewer"))).size).toBe(1);
+  // one that greets and ends each time is not asked without end
+  const { length } = sockets;
+  for (let gone = 0; gone < 20_000; gone += 50) { last().cut(); await after(50); }
+  expect(sockets.length - length).toBeLessThan(11);
+});
+
+it("asks a PC that has said nothing for long whether it is there, and takes it for gone where it does not answer", async () => {
+  await after(9_000);
+  expect(last().heard).toEqual([{ type: "there" }]);
+  last().says({ type: "page", uses: true, page: PAGE });
+  await after(5_000);
+  expect(sockets.length).toBe(1);
+  await after(9_000);
+  expect(sockets.length).toBe(2);
+  expect(sockets[0]!.closed).toBeUndefined();
+});
+
+it("is told that somebody leaves, and not of a connection that another one follows", async () => {
+  window.dispatchEvent(new Event("online"));
+  expect([sockets.length, sockets[0]!.closed]).toEqual([2, undefined]);
+  // what still comes on the one before is nothing any more
+  sockets[0]!.says({ type: "failed", why: "gone" });
+  expect(line.now().failed).toBeNull();
+  await after(0);
+  stop!();
+  stop = null;
+  expect(last().closed).toBe(1000);
+  await after(20_000);
+  expect(sockets.length).toBe(2);
+});
+
+it("draws the newest picture, passes over those that came while one was read, and says how many there were", async () => {
+  reads = [];
+  for (const name of ["one", "two", "three"]) last().shows(name);
+  await until(() => reads!.length === 1);
+  reads.shift()!();
+  await until(() => reads!.length === 1);
+  expect([drawn, last().heard, line.now().drawn]).toEqual([["one"], [{ type: "seen", frames: 1 }], PAGE]);
+  reads.shift()!();
+  await until(() => drawn.length === 2);
+  await after(0);
+  expect([drawn, last().heard]).toEqual([["one", "three"], [{ type: "seen", frames: 1 }, { type: "seen", frames: 3 }]]);
+  // one of a page that is gone by now
+  last().shows("late");
+  await until(() => reads!.length === 1);
+  last().says({ type: "page", uses: true, page: null });
+  reads.shift()!();
+  await until(() => last().heard.length === 3);
+  expect([drawn.length, line.now().drawn]).toEqual([2, null]);
+  // that the page has another address by now takes none back: it may draw nothing after that
+  last().says({ type: "page", uses: true, page: PAGE });
+  last().shows("item");
+  await until(() => reads!.length === 1);
+  last().says({ type: "page", uses: true, page: { ...PAGE, url: "https://example.com/item" } });
+  reads.shift()!();
+  await until(() => last().heard.length === 4);
+  // but it is known where it was then
+  expect([drawn.at(-1), line.now().drawn]).toEqual(["item", PAGE]);
+  // nor is one that waited there while the page went on a picture of where it is now
+  last().says({ type: "page", uses: true, page: { ...PAGE, url: "https://example.com/next", title: "Next", pictured: PAGE.url } });
+  last().shows("behind");
+  await until(() => reads!.length === 1);
+  reads.shift()!();
+  await until(() => last().heard.length === 5);
+  expect([drawn.at(-1), line.now().page?.url, line.now().drawn]).toEqual(["behind", "https://example.com/next", { ...PAGE, title: undefined, pictured: PAGE.url }]);
+  // or of one that nobody shows any more
+  last().shows("last");
+  await until(() => reads!.length === 1);
+  const { length } = closed;
+  stop!();
+  stop = null;
+  reads.shift()!();
+  await until(() => closed.length > length);
+  expect([drawn.length, closed.at(-1)]).toEqual([4, "last"]);
+});
+
+it("draws nothing where nobody sees it, and has a new connection when somebody comes back after long", async () => {
+  hides(true);
+  last().shows("one");
+  await after(1_000);
+  expect([drawn, last().heard]).toEqual([[], []]);
+  hides(false);
+  await until(() => drawn.length === 1);
+  await after(0);
+  expect([sockets.length, last().heard]).toEqual([1, [{ type: "seen", frames: 1 }]]);
+  hides(true);
+  await after(60_000);
+  hides(false);
+  expect(sockets.length).toBe(2);
+});
+
+it("gives each copy its own answer, and none where the PC says nothing or cannot", async () => {
+  const [one, two] = [line.copied(), line.copied()];
+  expect(last().heard).toEqual([{ type: "copy", n: 1 }, { type: "copy", n: 2 }]);
+  last().says({ type: "copied", n: 1, text: "one" });
+  last().says({ type: "copied", n: 2, text: "" });
+  expect([await one, await two]).toEqual(["one", ""]);
+  const late = line.copied();
+  await after(1_700);
+  expect(await late).toBeNull();
+  // it comes after all, and is not that of the next one; nor is it that one's end where something else cannot be done
+  const next = line.copied();
+  last().says({ type: "copied", n: 3, text: "late" });
+  last().says({ type: "failed", why: "stuck" });
+  last().says({ type: "copied", n: 4, text: "next" });
+  expect(await next).toBe("next");
+  const lost = line.copied();
+  last().cut();
+  expect(await lost).toBeNull();
+});
+
+it("waits for no copy any more once it has its answer, or its box goes", async () => {
+  const timers = jest.getTimerCount(), answered = line.copied();
+  expect(jest.getTimerCount()).toBe(timers + 1);
+  last().says({ type: "copied", n: 1, text: "one" });
+  expect([await answered, jest.getTimerCount()]).toEqual(["one", timers]);
+  const left = line.copied();
+  stop!();
+  stop = null;
+  expect([await left, jest.getTimerCount()]).toEqual([null, 0]);
+});
+
+it("says what could not be done until somebody goes on, and that the page does not answer until it does", async () => {
+  const press = { type: "key", do: "down", key: "a", code: "KeyA", number: 65 } as const;
+  last().says({ type: "failed", why: "full" });
+  expect(line.now().failed).toBe("full");
+  line.say({ type: "pointer", do: "move", x: 0, y: 0, buttons: 0 });
+  expect(line.now().failed).toBe("full");
+  line.say(press);
+  expect(line.now().failed).toBeNull();
+  last().says({ type: "failed", why: "failed" });
+  line.ask({ type: "reload" });
+  expect(line.now().failed).toBeNull();
+  last().says({ type: "failed", why: "stuck" });
+  line.say(press);
+  expect(line.now().failed).toBe("stuck");
+  last().shows("one");
+  await until(() => drawn.length === 1);
+  await after(0);
+  expect(line.now().failed).toBeNull();
+});

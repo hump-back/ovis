@@ -1,0 +1,44 @@
+import { language } from "../words.ts";
+import { t as all } from "./words.ts";
+
+/** The words of a web page in the browser of a PC, fetched with it. */
+const en = {
+  address: "Address", addressSuch: "example.com or localhost:5173", pageBack: "Previous page", pageForward: "Next page", anAgent: "An agent",
+  uses: (agent: string) => `${agent} is using it`, used: (agent: string) => `${agent} was using it`, takeOver: "Take over",
+  youHave: "You have this page", cannotSee: (agent: string) => `${agent} cannot see it meanwhile`, giveBack: "Give back", handDone: "Done",
+  youOpened: "You opened this page", handTo: (agent: string) => `Hand it to ${agent}`,
+  nobodyUses: "Nobody uses it now", goesOn: (agent: string) => `Ask in the chat, and ${agent} goes on with it`, useIt: "Use it", closePage: "Close page",
+  terminalClosed: "The terminal it was opened from is closed",
+  noPage: "No page is open here yet", opensOn: (pc: string) => `Type an address above, and it opens in the browser of ${pc}.`, showsToo: (agent: string) => `A page that ${agent} opens shows here, too.`,
+  pageClosed: "This page is closed.", onlyWatches: "This device may only watch, and is not shown the page.",
+  keysGoThere: (key: string) => `The page. What you type goes there, and ${key} leads to its address`,
+  lost: "Connection lost. Coming back…",
+  failed: {
+    browser: "No browser started there. Check that Chrome, Edge or Brave is installed on that PC.", full: "That PC has as many pages open as it can. Close one first.", address: "This is no address of a web page. One is example.com.",
+    gone: "The page was closed.", stuck: "The page does not answer, so nothing more is sent to it just now.", failed: "That did not work. Try again.",
+  },
+};
+type Words = typeof en;
+
+/** Whether a name ends in a consonant as Korean says it, which the word behind it goes by: of the agents' English names hardly one does. */
+const closes = (name: string): boolean => { const last = name.charCodeAt(name.length - 1) - 0xac00; return last >= 0 && last < 11_172 ? last % 28 > 0 : /(?:cline|copilot)$/i.test(name); };
+const does = (name: string): string => name + (closes(name) ? "이" : "가"), is = (name: string): string => name + (closes(name) ? "은" : "는");
+
+const ko: Words = {
+  address: "주소", addressSuch: "example.com 또는 localhost:5173", pageBack: "이전 페이지", pageForward: "다음 페이지", anAgent: "에이전트",
+  uses: (agent) => `${does(agent)} 쓰는 중`, used: (agent) => `${does(agent)} 쓰던 페이지예요`, takeOver: "넘겨받기",
+  youHave: "내가 쓰고 있어요", cannotSee: (agent) => `그동안 ${is(agent)} 이 화면을 보지 못해요`, giveBack: "돌려주기", handDone: "다 했어요",
+  youOpened: "내가 연 페이지예요", handTo: (agent) => `${agent}에게 맡기기`,
+  nobodyUses: "지금은 아무도 안 써요", goesOn: (agent) => `대화에서 시키면 ${does(agent)} 이어서 써요`, useIt: "직접 쓰기", closePage: "페이지 닫기",
+  terminalClosed: "이 페이지를 연 터미널은 닫혔어요",
+  noPage: "아직 열린 페이지가 없어요", opensOn: (pc) => `위에 주소를 적으면 ${pc}의 브라우저에서 열려요.`, showsToo: (agent) => `${does(agent)} 여는 페이지도 여기에 보여요.`,
+  pageClosed: "닫힌 페이지예요.", onlyWatches: "이 기기는 보기만 할 수 있어서 페이지를 보여 주지 않아요.",
+  keysGoThere: (key) => `페이지. 누르는 키는 페이지로 가고, ${key}은 주소로 가요`,
+  lost: "연결이 끊겼어요. 다시 잇는 중…",
+  failed: {
+    browser: "그 PC에서 브라우저를 시작하지 못했어요. Chrome, Edge, Brave 중 하나가 설치되어 있는지 확인해 주세요.", full: "그 PC에서 열 수 있는 페이지를 다 썼어요. 먼저 다른 페이지를 닫아 주세요.", address: "웹 페이지의 주소가 아니에요. 예: example.com",
+    gone: "페이지가 닫혔어요.", stuck: "페이지가 대답하지 않아서 지금은 더 보내지 않아요.", failed: "하지 못했어요. 다시 해 보세요.",
+  },
+};
+
+export const t = { ...all, ...language === "ko" ? ko : en };

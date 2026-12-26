@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { Item } from "./news.ts";
+import { type Item, waits } from "./news.ts";
 import { language } from "./words.ts";
 
 const WORDS = {
@@ -25,7 +25,7 @@ export function say(words: string): void {
 }
 
 /** Something happened in a pane nobody looks at. */
-export const tell = ({ pane, question }: Item, where: string): void => say(WORDS[question ? "asks" : pane.failed ? "failed" : "done"](pane.title, where));
+export const tell = (item: Item, where: string): void => say(WORDS[waits(item) ? "asks" : item.pane.failed ? "failed" : "done"](item.pane.title, where));
 
 /** What Ovis has a screen reader say by itself. `aria-live` on the element: an open dialog hides all else of the page from it, but not this. */
 export const Spoken = () => <div className="sr-only" aria-live="polite">{useSyncExternalStore(listen, () => lines).map(({ n, words }) => <p key={n}>{words}</p>)}</div>;

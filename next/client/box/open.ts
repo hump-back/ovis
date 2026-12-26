@@ -7,8 +7,10 @@ import { HOME } from "../way.ts";
  * Behind a `;` stands how a text wrote the name of the file.
  */
 export interface Place { pane: string; at: string }
-/** What stands for a page in an address while somebody is about to name one. */
-export const NO_PAGE = "-";
+/** What stands for a page in an address where none is named: a computer shows the one in the browser of the PC there, and any other device asks which one. */
+export const NO_PAGE = "-", BROWSER = `web/${NO_PAGE}`;
+/** Where the browser of a PC is to go as its box comes, by `address|pane`: somebody asked for it in the box before that. */
+export const wanted = new Map<string, string>();
 /** A box beside a pane, on a PC. `was`: what stood in it before, the last one last. */
 export interface Open extends Place { id: number; pinned?: boolean; was: readonly Place[] }
 

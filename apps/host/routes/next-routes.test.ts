@@ -112,6 +112,15 @@ it("connects a phone that comes through the relay to a terminal, and to the page
   } finally { await fixture.close(); }
 });
 
+it("tells what the pages are that a person has to a window of Ovis alone, and to no program that asks for them", () => withTestServer({ token: "secret", machines: false }, async ({ port }) => {
+  const ask = (headers: Record<string, string>, method = "POST") => fetch(`http://127.0.0.1:${port}/v1/pages`, { method, headers: { authorization: "Bearer secret", ...headers } }).then(async (answer) => [answer.status, await answer.json()] as const);
+  const window = { origin: `http://127.0.0.1:${port}` };
+  expect(await ask({})).toMatchObject([403, { error: { code: "browser_control_person_only" } }]);
+  expect((await ask({ origin: "https://elsewhere.example" }))[0]).toBe(403);
+  expect(await ask(window)).toEqual([200, { pages: [] }]);
+  expect((await ask(window, "PUT"))[0]).toBe(405);
+}));
+
 it("says in words that a line is one, and that a PC without a browser of its own shows no page", () => withTestServer({ token: "secret", machines: false }, async ({ port }) => {
   const ask = async (what: string): Promise<unknown[]> => {
     const answer = await fetch(`http://127.0.0.1:${port}/v1/panes/p/${what}`, { headers: { authorization: "Bearer secret" } });

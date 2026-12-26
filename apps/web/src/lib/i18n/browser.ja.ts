@@ -35,6 +35,7 @@ export const BROWSER_JA: Record<string, string> = {
   "Took a screenshot": "スクリーンショットを撮りました",
   "You took over the page": "ページを引き継ぎました",
   "You handed the page back": "ページをエージェントに戻しました",
+  "The agent handed you the page: “{reason}”": "エージェントがページを渡しました: 「{reason}」",
   "You have this page. The agent waits.": "このページは今あなたが使っています。エージェントは待機中です。",
   "An agent is using this page": "エージェントがこのページを使っています",
   "Let the agent continue": "エージェントに戻す",

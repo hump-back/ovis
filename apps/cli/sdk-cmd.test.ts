@@ -5,6 +5,7 @@ import {
   type OvisClient,
   type OvisClientHttpOptions,
 } from "../../packages/sdk/index.ts";
+import { HAND_OVER } from "../../packages/protocol/browser-control.ts";
 import { EXPECTED_PASSIVE_READ_ONLY_TOOLS, makeFakeClient } from "../../packages/sdk/client.fixture.ts";
 import { mcpHelp } from "./mcp-server.ts";
 import { parseCommand } from "./plugin-cli.ts";
@@ -185,12 +186,27 @@ describe("ovis sdk CLI", () => {
     }
   });
 
-  it("serves the seven bundled workspace guides without opening a connection or reading a caller's path", async () => {
-    const topics = ["sdk", "agents", "machines", "orchestration", "worktrees", "browser", "recovery"];
+  it("ends the guide on web pages with what the person has set on this PC, where its Ovis says so", async () => {
+    let settings: Record<string, unknown> | null = null;
+    const guide = async () => (await runCaptured(["guide", "browser"], { createClient: makeFakeFetchClient((url) => {
+      if (!settings || new URL(url).pathname !== "/api/preferences") throw new TypeError("nobody answers");
+      return Response.json({ revision: 1, settings });
+    }) })).stdout;
+    const alone = await guide();
+    expect(alone).toContain("browser.hand_over");
+    settings = {};
+    const theirs = await guide();
+    expect([theirs.startsWith(alone), theirs.slice(alone.length)]).toEqual([true, `\n### On this PC\n\n${HAND_OVER.person}\n`]);
+    settings = { pressLastMyself: false };
+    expect((await guide()).slice(alone.length)).toContain("The last press that pays, sends an application, posts or deletes is yours on this PC");
+  });
+
+  it("serves the seven bundled workspace guides without a connection, and reads no caller's path", async () => {
+    const topics = ["sdk", "agents", "machines", "orchestration", "worktrees", "browser", "recovery"], createClient = () => { throw new Error("there is none"); };
     const help = await runCaptured(["guide"]);
     for (const topic of topics) {
       expect(help.stdout).toContain(topic);
-      const result = await runCaptured(["guide", topic]);
+      const result = await runCaptured(["guide", topic], { createClient });
       expect(result.code).toBe(0);
       expect(result.stdout).toContain("# ");
     }
