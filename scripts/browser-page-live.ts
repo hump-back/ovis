@@ -282,9 +282,11 @@ async function uses(way: string, origin: string, path: string): Promise<Window> 
     const took = Date.now() - from;
     slow.resolve();
     slow = Promise.withResolvers();
+    const before = window.words.length, refused = () => window.words.slice(before).find(({ type }) => type === "failed");
     window.says({ type: "open", url: "file:///etc/passwd" });
-    await until("why not", () => window.words.at(-1)?.type === "failed");
-    assert.deepEqual(window.words.at(-1), { type: "failed", why: "address" });
+    // the first picture of the page may be told of right behind it
+    await until("why not", () => refused() !== undefined);
+    assert.deepEqual(refused(), { type: "failed", why: "address" });
     return `another page came in ${took} ms while one was on its way that does not come`;
   });
   return window;

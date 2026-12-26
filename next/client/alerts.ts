@@ -1,7 +1,7 @@
 import type { AlertDevice, AlertKey } from "../protocol/v1.ts";
 import { within } from "./outbox.ts";
 import { recall, remember } from "./remember.ts";
-import { alertsOf, alertsOff, refresh, setAlerts, settings } from "./settings.ts";
+import { alertsOf, alertsOff, refresh, setAlerts, settings, touch } from "./settings.ts";
 import { fetch, SERVED, troubled } from "./way.ts";
 import { language } from "./words.ts";
 import { worker } from "./worker.ts";
@@ -61,7 +61,7 @@ async function subscribe(): Promise<boolean> {
     // what the browser or the PC refuses is known from now on, also where somebody turned them on long ago
     subscription ??= await pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }).catch((error: unknown) => { remember(FAILED, "push"); throw error; });
     const { endpoint, keys } = subscription.toJSON();
-    const device = { endpoint: endpoint!, keys: { p256dh: keys!["p256dh"]!, auth: keys!["auth"]! }, language, wishes: wishes(), ...TAKES_BACK ? { over: true } : {} } satisfies AlertDevice;
+    const device = { endpoint: endpoint!, keys: { p256dh: keys!["p256dh"]!, auth: keys!["auth"]! }, language, wishes: wishes(), ...TAKES_BACK ? { over: true } : {}, ...touch ? {} : { pages: true } } satisfies AlertDevice;
     const { ok, status } = await fetch(where(), { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(device), signal: within(READY_MS) });
     if (ok) {
       remember(FAILED, null);

@@ -14,6 +14,15 @@ const control: ControlState["control"] = {
   url: "https://example.com/", title: "Example", last_action: null, started_at: 1,
 };
 
+it("says what the agent asks where it handed the page over, and gives it back with the same button as ever", async () => {
+  let back = 0;
+  const held: ControlState["control"] = { ...control!, holder: "person", last_action: { by: "agent", kind: "hand-over", reason: "Check it, then press Apply", at: 1 } };
+  await page.render(<SettingsProvider><BrowserControlView state={{ seq: 1, control: held, frame: null }} onInput={() => undefined} onHandBack={() => { back += 1; }} /></SettingsProvider>);
+  expect(page.one(".browser-control-action").textContent).toBe("The agent handed you the page: “Check it, then press Apply”");
+  await act(async () => { page.one(".browser-control-back").click(); });
+  expect(back).toBe(1);
+});
+
 it("draws the page in its own proportions, as a window of the new screens may have given it others, and presses where it is pressed", async () => {
   const inputs: PersonInput[] = [];
   const shown = async (frame: ControlFrame | null): Promise<HTMLElement> => {

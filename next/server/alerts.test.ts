@@ -372,6 +372,47 @@ it("asks for a permission or for a word, as each device wishes", async () => {
   expect([texts(both), texts(words)]).toEqual([2, 1]);
 });
 
+it("calls for a page that an agent handed over, with the way there on a computer and a word that it waits at one elsewhere, until it is given back", async () => {
+  const ovis = await start(pane("working")), handed = { at: Date.now(), reason: "Check it, then press Apply" }, waits = pane("blocked", { since: handed.at, handed });
+  access = (owner) => owner === "w" ? "watch" : "all";
+  const computer = await subscribe(ovis, "computer", { pages: true }), phone = await subscribe(ovis, "phone", { language: "ko" }), watcher = await subscribe(ovis, "watcher", { pages: true }, "w");
+  const off = await subscribe(ovis, "off", { wishes: { questions: false, finished: "always", failed: true } });
+  put(waits);
+  await pass(8);
+  expect(computer).toEqual([]);
+  // also once its turn is over, which the list does not tell
+  put({ ...waits, title: "Fix the shop" });
+  await pass(4);
+  const call = { kind: "call", language: "en", tag: "p", mark: `page ${handed.at}`, pane: "p", title: "Fix the shop", text: "“Check it, then press Apply”" } as const;
+  expect([computer, phone, watcher, off]).toEqual([[{ ...call, page: true }], [{ ...call, language: "ko", text: "“Check it, then press Apply”\n컴퓨터에서 할 수 있어요." }], [call], []]);
+  // it asks something on its screen as well, and still waits for the page once that is answered
+  put(pane("blocked", { handed }), question());
+  await pass(12);
+  tell({ type: "change", put: [waits], gone: ["question:q1"] });
+  await pass(12);
+  expect(computer.map((alert) => [alert.kind, alert.mark === call.mark])).toEqual([["call", true], ["over", true], ["call", false], ["over", false], ["call", true]]);
+  // told already over a new start, and taken back as the agent has it again
+  await start(waits);
+  await pass(60);
+  expect(computer).toHaveLength(5);
+  put(pane("working"));
+  await pass(60);
+  expect(computer.slice(5)).toEqual([{ kind: "over", language: "en", tag: "p", mark: call.mark }]);
+  expect(off).toEqual([]);
+  // another one
+  put(pane("blocked", { since: 1, handed: { at: 1, reason: "Sign in" } }));
+  await pass(12);
+  expect(computer.at(-1)).toMatchObject({ text: "“Sign in”", page: true });
+  // its turn ended meanwhile: one that goes on once it has the page back tells nothing of that, and one that does not is told of as any that finished
+  for (const goesOn of [true, false]) {
+    put(pane("done", { since: 2 }));
+    await pass(5);
+    if (goesOn) put(pane("working"));
+    await pass(6);
+    expect(off.map(({ kind }) => kind)).toEqual(goesOn ? [] : ["call"]);
+  }
+});
+
 it("calls for a question of a newer PC that is made otherwise, with no buttons, and for all else there", async () => {
   const ovis = await start(pane("blocked"), { ...question(), options: { from: 0, to: 10 } } as unknown as Question), heard = await subscribe(ovis, "phone");
   put(pane("blocked", { id: "o" }), { ...question({ id: "q2", pane: "o" }), options: [{ id: "1", says: "Yes" }] } as unknown as Question);

@@ -51,7 +51,7 @@ export interface Sending {
 }
 
 export interface DelegationPorts {
-  /** the pane shows a card that waits for its person (an approval or a question) */
+  /** the pane shows a card that waits for its person (an approval or a question), or a web page does that its agent handed over */
   waiting(paneId: string): boolean;
   /**
    * Sends `text` to `paneId` through the existing guarded Chat send, bound to `binding`, under `id` as its command key,

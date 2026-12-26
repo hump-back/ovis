@@ -162,7 +162,8 @@ it("lets a device that only watches hear of the page, with no picture of it, and
     says({ type: "size", ...room(100) });
     says({ type: "open", url: "https://example.com/" });
     await is({ held: true, page: { ...PAGE, taken: true, shape: "pointer" }, picture: picture() });
-    await is({ held: false, page: PAGE });
+    // the last picture is still of where the person was
+    await is({ held: false, page: { ...PAGE, pictured: "https://example.com/of-the-person" } });
     const { url: _, title: __, ...rest } = PAGE;
     expect(words).toEqual([{ type: "page", uses: false, page: PAGE }, { type: "page", uses: false, page: { ...rest, taken: true } }, { type: "page", uses: false, page: PAGE }]);
     expect(pictures).toEqual([]);

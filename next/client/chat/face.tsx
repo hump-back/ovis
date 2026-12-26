@@ -109,7 +109,7 @@ export function Chat({ pc, pane, outbox, drafts, front, behind, covered, offer }
     all.push(drafts.of(draftKey));
     drafts.put(draftKey, { text: all.map(({ text }) => text).filter(Boolean).join("\n"), files: all.flatMap(({ files }) => files) });
   };
-  const opened = useOpened(pane.page !== undefined);
+  const opened = useOpened((pane.handed ?? pane.page) !== undefined);
   const last = question && answerTo(sent, address, question), taken = last?.state === "delivered" ? last.request : undefined;
   // one that was taken before the question came up: somebody has come back to it since
   const [came, setCame] = useState({ question: question?.id, past: taken });
@@ -127,7 +127,7 @@ export function Chat({ pc, pane, outbox, drafts, front, behind, covered, offer }
       {/* one can still answer and write, and sees what did not go */}
       <Held of={conversation} instead={(again, error) => <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-safe-4 pb-2"><Broken again={again} error={error} />{rowsOf([], sent.filter((one) => isOpen(one) || isTrouble(one)), { resting: false, thinking: false }).map((row) => <RowView key={row.id} row={row} reader={reader} act={act} />)}</div>}><Limits.Provider value={limits}><ChatBox ref={chat} reader={reader} pc={pc} pane={now} sent={sent} carded={question?.id} act={act} drafts={pc.watch || !pane.agent ? null : drafts} draftKey={draftKey} front={front} inSight={seen} offer={offer} /></Limits.Provider></Held>
       {question && <Card key={question.id} address={address} question={question} behind={behind} sent={answered} drafts={drafts} answer={answer} watch={pc.watch} terminal={terminal} />}
-      {pane.page && pane.agent && opened && <opened.Opened key={pane.page.at} pc={pc} pane={pane.id} page={pane.page} />}
+      {opened && pane.agent && (pane.handed ? <opened.Handed pc={pc} pane={pane} /> : pane.page && <opened.Opened key={pane.page.at} pc={pc} pane={pane.id} page={pane.page} />)}
       {pc.watch && <p className="flex-none px-safe-4 pt-1 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] text-center text-sm text-dim">{t.onlyWatches}</p>}
       {/* a dialog that only the terminal can answer leaves nothing to write */}
       {!pc.watch && pane.agent && (!question || question.write || question.options.length > 0) && <Composer address={address} pane={now} front={front} seen={seen} live={connected} earlier={place && (() => import("../new.tsx").then(({ earlierOf }) => earlierOf(pc, place, pane)).catch(() => null))} unsaid={unsaid} drafts={drafts} draftKey={draftKey} model={model} asked={question && { question, answered, answer }} conversation={() => reader.end().conversation}

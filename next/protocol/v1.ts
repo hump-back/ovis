@@ -463,6 +463,8 @@ export type BrowserQuery = z.input<typeof BrowserQuery>;
  *   page    the first word, and again whenever it is another one: the page as it is now, null where the pane has none.
  *           `url` is "" until it has come to its first address. `taken`: a person has it until they give it back, and no
  *           agent can do anything there or see it. `driven`: an agent has it otherwise; without that nobody does.
+ *           `reason`: what that agent asks the person to do there, in words of its own, as it handed the page over.
+ *           `pictured`: the address that the pictures after this word are still of, where the page has another one by now
  *           `uses`: whether this device may use it. One that may only watch gets no picture, nor, while a person has the
  *           page, its `url` and its `title`. `shape`: of the mouse where that was last in a page that a person has, as CSS
  *           names it (`cursor`); without it the usual one
@@ -473,7 +475,7 @@ export type BrowserQuery = z.input<typeof BrowserQuery>;
  *           is longer than a `text` may be or stands in a frame of another site
  */
 export const BrowserWord = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("page"), uses: z.boolean(), page: z.nullable(z.object({ url: z.optional(z.string()), title: z.optional(z.string()), loading: z.boolean(), back: z.boolean(), forward: z.boolean(), taken: z.boolean(), driven: z.boolean(), shape: z.optional(z.string()) })) }),
+  z.object({ type: z.literal("page"), uses: z.boolean(), page: z.nullable(z.object({ url: z.optional(z.string()), title: z.optional(z.string()), pictured: z.optional(z.string()), loading: z.boolean(), back: z.boolean(), forward: z.boolean(), taken: z.boolean(), driven: z.boolean(), reason: z.optional(z.string()), shape: z.optional(z.string()) })) }),
   z.object({ type: z.literal("failed"), why: word(["browser", "full", "address", "gone", "stuck", "failed"], "failed") }),
   z.object({ type: z.literal("copied"), n: z.int(), text: z.nullable(z.string()) }),
 ]);
@@ -671,19 +673,21 @@ export type AlertKey = z.infer<typeof AlertKey>;
 /**
  * PUT /v1/alerts, what the browser's PushSubscription has, and again whenever something of it changes. 410: its push
  * service has given this address up, subscribe anew. DELETE /v1/alerts?endpoint= ends it. `over`: the device takes an alert back
- * when it is told that it is over; one that must show whatever it is sent leaves this out.
+ * when it is told that it is over; one that must show whatever it is sent leaves this out. `pages`: a person can use the page beside
+ * a pane on it.
  */
-export const AlertDevice = z.object({ endpoint: z.string(), keys: z.object({ p256dh: z.string(), auth: z.string() }), language, wishes: AlertWishes, over: z.optional(z.boolean()) });
+export const AlertDevice = z.object({ endpoint: z.string(), keys: z.object({ p256dh: z.string(), auth: z.string() }), language, wishes: AlertWishes, over: z.optional(z.boolean()), pages: z.optional(z.boolean()) });
 export type AlertDevice = z.infer<typeof AlertDevice>;
 
 /**
  * What a push carries, readable for the device alone. `call` replaces the one with the same `tag`. `pc`: its pane is on
  * that one of `Pc.others`. Its `buttons` answer the `question` with one option each, as by POST /v1/panes/:pane/answer;
- * there are some only where the text says all that it is about. `over` takes back the call with this `tag` and `mark`, as
- * it was answered elsewhere. `language` is for the device's own words.
+ * there are some only where the text says all that it is about. `page`: it waits in the page beside the pane, which its agent
+ * handed over. `over` takes back the call with this `tag` and `mark`, as it was answered elsewhere. `language` is for the
+ * device's own words.
  */
 export const Alert = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("call"), language, tag: z.string(), mark: z.string(), pc: z.optional(id), pane: id, title: z.string(), text: z.string(), question: z.optional(id), buttons: z.optional(z.array(z.object({ option: id, label: z.string() }))), since: z.optional(z.number()) }),
+  z.object({ kind: z.literal("call"), language, tag: z.string(), mark: z.string(), pc: z.optional(id), pane: id, title: z.string(), text: z.string(), question: z.optional(id), page: z.optional(z.literal(true)), buttons: z.optional(z.array(z.object({ option: id, label: z.string() }))), since: z.optional(z.number()) }),
   z.object({ kind: z.literal("over"), language, tag: z.string(), mark: z.string() }),
 ]);
 export type Alert = z.infer<typeof Alert>;

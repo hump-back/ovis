@@ -192,6 +192,8 @@ export const linkTo = (pc: PcView, pane: string, face = faceOf(pc, pane)): strin
 /** Whether new work can be begun on a PC from this device. */
 export const canBegin = (pcs: readonly PcView[], pc: PcView): boolean => !ownOf(pcs).watch && !pc.watch && !isSaid(pc);
 export const linkToNew = (pc: PcView, workspace: string): string => `${HOME}${pc.address}/new/${encodeURIComponent(workspace)}`;
+/** Whether somebody can use the web pages beside the panes of that PC on this device. */
+export const showsPages = (pc: PcView): boolean => !touch && !pc.watch && pcOf(pc)?.browses === true;
 /** Its agent waits for an answer, though it may go on meanwhile. */
 export const needs = ({ status, asks }: Pane): boolean => status === "blocked" || !!asks;
 /** How many agents go no further until somebody looks, as the title and the icon of the app say it: one that asks, and one whose turn failed. */

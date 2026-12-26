@@ -6,8 +6,7 @@ import { BROWSER, change, placeOf, withOpen } from "../box/open.ts";
 import { cameFrom, go } from "../go.ts";
 import type { ScreenProps } from "../main.tsx";
 import { TOOL, useNarrow } from "../parts.tsx";
-import { goneOf, linkTo, paneOf, pcOf, workspacesOf } from "../pcs.ts";
-import { touch } from "../settings.ts";
+import { goneOf, linkTo, paneOf, showsPages, workspacesOf } from "../pcs.ts";
 import { HOME } from "../way.ts";
 import { None } from "../why.tsx";
 import { t } from "../words.ts";
@@ -17,7 +16,7 @@ import { useBoxes } from "./pane.tsx";
 export function BoxScreen({ pcs, at, path, covered }: ScreenProps) {
   const pc = pcs.find(({ address }) => address === at["pc"]), place = placeOf(HOME + path), boxes = useBoxes(), narrow = useNarrow();
   // a person may have the page of a pane that is gone, by which alone it is found then
-  const isGone = pc?.connection === "live" && !paneOf(pc, at["pane"]!), pane = pc && (paneOf(pc, at["pane"]!) ?? (isGone && place?.at === BROWSER && pcOf(pc)?.browses && !pc.watch && !touch ? goneOf(at["pane"]!) : undefined));
+  const isGone = pc?.connection === "live" && !paneOf(pc, at["pane"]!), pane = pc && (paneOf(pc, at["pane"]!) ?? (isGone && place?.at === BROWSER && showsPages(pc) ? goneOf(at["pane"]!) : undefined));
   // the file it was opened for, wherever the pane goes: a save must not reach one of the same name in its next folder.
   // Where the pane is now is known only of a PC that is connected
   const there = place && pane && fixed(pane, place.at), whole = there === place?.at || pc?.connection === "live" ? there : undefined;

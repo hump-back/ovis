@@ -14,13 +14,14 @@
  *   reaches another tab: one control is one page (`target_id`).
  * - `agent`: the pane that started it. Only the key that start returned drives it (the server keeps its sha256).
  * - `holder`: who has the page now. `person` from the moment the person uses the page in the panel until they hand it
- *   back or leave it alone for `PERSON_HOLD_MS`, or from the moment they take it until they hand it back, however long
- *   that is. Meanwhile the agent can neither act on the page nor learn what is on it: its actions, reads and
- *   screenshots are refused (`browser_control_paused`), the ones under way included, and none is queued for later.
+ *   back or leave it alone for `PERSON_HOLD_MS`, or from the moment they take it, or the agent hands it over with a
+ *   reason, until they hand it back, however long that is. Meanwhile the agent can neither act on the page nor learn
+ *   what is on it: its actions, reads and screenshots are refused (`browser_control_paused`), the ones under way
+ *   included, and none is queued for later.
  * The control ends with that pane, with the panel, or when the agent ends it. One agent drives a page at a time.
  *
  * Who may do what:
- * - The agent's side (start, act, end) is answered only for a caller on this PC: its own loopback, not forwarded,
+ * - The agent's side (start, act, hand-over, end) is answered only for a caller on this PC: its own loopback, not forwarded,
  *   not through the relay (`browser_control_elsewhere`), as agents run here. The pane it names is taken at its word,
  *   as everywhere in Ovis; the key ties every later action to the start.
  * - The page may be any web page: `navigate` takes any http(s) address without a user name or password
@@ -31,8 +32,9 @@
  *   that drives this PC, through the relay or over the network too, sees the page's frames and may take it over, as it
  *   may type into its terminals; a device that only watches sees who holds the page and what was done, never the page.
  * - While the person holds the page, a caller that may be an agent (one that names an SDK caller, or a program on this
- *   PC that is no window) reads of the control who holds it and since when, with no address, title or frame. No agent
- *   ends the control, starts a new one or closes the panel then (`browser_control_paused`).
+ *   PC that is no window) reads of the control who holds it and since when, with no address, title or frame, and a read
+ *   that waits is not answered by what they do there. No agent ends the control, starts a new one or closes the panel
+ *   then (`browser_control_paused`).
  *
  * The agent may also speak the Chrome DevTools Protocol to its page, for a tool that drives a browser by it
  * (Playwright's `connectOverCDP`): the start answers `cdp`, a WebSocket address on this PC's loopback, a listener of
@@ -56,6 +58,8 @@ export const CONTROL_SEGMENT = "control";
 export const ACT_SEGMENT = "act";
 /** `<panel>/control/input`: the person's input in the panel; the page is theirs from then on. */
 export const INPUT_SEGMENT = "input";
+/** `<panel>/control/hand-over`: the agent gives the page to the person, `{ reason }`, with the key in KEY_HEADER. */
+export const HAND_OVER_SEGMENT = "hand-over";
 /** `<panel>/control/hand-back`: the person gives the page back to the agent. */
 export const HAND_BACK_SEGMENT = "hand-back";
 export const KEY_HEADER = "x-ovis-browser-key";
@@ -76,6 +80,7 @@ export const MAX_READ_ELEMENTS = 200;
 export const MAX_TYPED_TEXT = 4_096;
 /** the longest selector `click`, `type` and `read` take; a read names no element by a longer one */
 export const MAX_SELECTOR = 1_000;
+export const MAX_REASON = 160;
 
 export type ControlHolder = "agent" | "person";
 
@@ -88,10 +93,12 @@ export interface ControlAgent {
 /** What was last done to the page, and by whom: the panel says it. Typed text is never repeated, only its length. */
 export interface ControlAction {
   by: ControlHolder;
-  kind: "navigate" | "read" | "click" | "type" | "press" | "scroll" | "screenshot" | "take-over" | "hand-back";
+  kind: "navigate" | "read" | "click" | "type" | "press" | "scroll" | "screenshot" | "take-over" | "hand-over" | "hand-back";
   /** the element clicked or typed into, as the page names it (its label or text), or the address opened */
   target?: string;
   chars?: number;
+  /** why the agent handed the page over, in its own words (`handOverReason`) */
+  reason?: string;
   at: number;
 }
 
@@ -122,7 +129,10 @@ export interface ControlFrame {
   height: number;
 }
 
-/** GET `<panel>/control`: `seq` grows with every change of the control, its frame included. */
+/**
+ * GET `<panel>/control`: `seq` grows with every change of the control, its frame included. To an agent, and a device that
+ * only watches, it stands still while a person holds the page.
+ */
 export interface ControlState {
   seq: number;
   control: BrowserControl | null;
@@ -139,7 +149,15 @@ export interface ControlStarted {
   key: string;
   /** the page's own DevTools Protocol; absent where the server could not listen for it */
   cdp?: ControlCdp;
+  /** who does the last press (HAND_OVER), as the person has set it for this PC; absent from an Ovis that takes no hand-over yet */
+  last_press?: ControlHolder;
 }
+
+/** What the agent is told to hand over, by who does the last press on this PC. It is a rule for the agent, and no lock. */
+export const HAND_OVER: Readonly<Record<ControlHolder, string>> = {
+  person: "Hand the page to the person (browser.hand_over) for the last press that pays, sends an application, posts or deletes, also where the task asks for just that, and for each sign-in, code and password unless they told you otherwise.",
+  agent: "Hand the page to the person (browser.hand_over) for each sign-in, code and password unless they told you otherwise. The last press that pays, sends an application, posts or deletes is yours on this PC: they have set it so.",
+};
 
 /** `ws://127.0.0.1:<port>/cdp/<panel>`: the page's DevTools Protocol, for the key sent in `header` (KEY_HEADER). */
 export interface ControlCdp { url: string; header: typeof KEY_HEADER }
@@ -203,6 +221,15 @@ const only = (value: Record<string, unknown>, keys: readonly string[]): boolean 
 
 /** An address the agent may open: any web page, as a panel's page is (browserPanelUrl). */
 export const controlUrl = (given: unknown): string | null => typeof given === "string" ? browserPanelUrl(given) : null;
+
+/** Why an agent hands its page over, as one line of plain text. The devices' alerts carry it too, and are not to say where the page is. */
+export function handOverReason(given: unknown): string | null {
+  // what does not show is taken out first: it hides an address from the check below, or turns what follows around
+  const reason = typeof given === "string" ? given.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").replace(/\s+/gu, " ").trim() : "";
+  return isText(reason, MAX_REASON) && !/\p{Cc}|:\/\/|\bwww\./iu.test(reason) ? reason : null;
+}
+
+export const NO_REASON = `A page is handed over with a reason: what the person is to do there, in up to ${MAX_REASON} characters of plain text and without an address.`;
 
 /** The action as the wire carries it, or null for anything else. */
 export function agentAction(value: unknown): AgentAction | null {

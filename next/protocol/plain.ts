@@ -34,5 +34,7 @@ export function grants(labels: readonly string[]): (Grant | null)[] {
   // a bare yes means this once where another one keeps allowing, and says nothing by itself
   return said.map((grant) => grant !== "yes" ? grant : said.includes("always") ? "once" : null);
 }
+/** Whether a pane that is `blocked` waits only for the page that its agent handed over: its screen asks nothing. */
+export const onlyForPage = ({ since, handed }: { readonly since?: number | undefined; readonly handed?: { readonly at: number } | undefined }): boolean => handed !== undefined && since === handed.at;
 /** Not only what to do: whether it may. */
 export const asksToAllow = ({ options }: Pick<Asked, "options">): boolean => grants(options.map(({ label }) => label)).includes("deny");

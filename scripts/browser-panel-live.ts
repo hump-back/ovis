@@ -1,6 +1,7 @@
 // The web page beside a pane as a person has it in the new screens: a stack of this run's own, a real Chrome that has the
 // pages, and another one that shows the built client. An agent opens a page and works in it; the person sees it, takes
-// it over, writes Korean in it with an input method, copies and pastes, and gives it back. They open a site themselves,
+// it over, writes Korean in it with an input method, copies and pastes, and gives it back. It hands the page to them with
+// a reason and waits, wherever they are and also once its turn is over, until they have done it. They open a site themselves,
 // and find a page again that they had when its terminal was closed. browser-page-live.ts has the line between the two.
 // Then it times what they feel: from a key to the picture that shows it.
 //
@@ -8,6 +9,7 @@
 //
 // Prints one JSON report; exits 1 when a check fails. UI_EVIDENCE_DIR keeps pictures of the screen.
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import type { Locator, Page } from "playwright-core";
 import { createOvisClient } from "../packages/sdk/index.ts";
 import { appContext } from "./app-context.ts";
@@ -98,20 +100,31 @@ const name = (page: Page): Promise<{ dark: number; open: number }> => picture(pa
 /** The picture has a dot of it for each dot of the screen, over all of its box. */
 const sharp = (page: Page): Promise<boolean> => picture(page).evaluate((canvas) => { const { width, height, clientWidth, clientHeight, parentElement } = canvas as HTMLCanvasElement; return clientWidth === parentElement!.clientWidth && clientHeight === parentElement!.clientHeight && width === Math.round(clientWidth * devicePixelRatio) && height === Math.round(clientHeight * devicePixelRatio); });
 
+/** `ovis sdk follow` of a page, as an agent waits for it: what it says once it ends, and whether it has. */
+function follows(origin: string, panel: string): { ended(): boolean; says: Promise<string> } {
+  const run = Bun.spawn([process.execPath, join(import.meta.dir, "../apps/cli/main.ts"), "sdk", "follow", panel], { env: { ...process.env, OVIS_URL: origin }, stdout: "pipe", stderr: "inherit" });
+  return { ended: () => run.exitCode !== null, says: new Response(run.stdout).text() };
+}
+
 const report = await withBrowser(undefined, (browser) => withLiveStack("panel", async (hub) => {
   const context = await appContext(browser, { ...SCREEN, permissions: ["clipboard-read", "clipboard-write"] }), page = await context.newPage(), faults: string[] = [];
   page.on("pageerror", (error) => faults.push(String(error)));
   const paneOf = async (label: string): Promise<string> => (await hub.post<{ pane_id: string }>("/api/workspace/create", { cwd: hub.home, label, agent: null })).pane_id;
   const pane = await paneOf("apply"), other = await paneOf("other"), screenOf = (pane: string): string => `${hub.origin}/next/pane/${encodeURIComponent(pane)}/web/-`;
   const sdk = createOvisClient({ url: hub.origin });
-  let driver!: Awaited<ReturnType<typeof sdk.browser.control>>["driver"];
+  let driver!: Awaited<ReturnType<typeof sdk.browser.control>>["driver"], id = "", asked = 0;
 
   await check("the page an agent works in shows beside its pane, as sharp as the screen, with who has it", async () => {
+    // a program in the pane says of itself that it is an agent, and at work until a key ends its turn
+    await Bun.write(join(hub.home, "agent.js"), String.raw`const say = (state) => process.stdout.write("\x1b]7501;state=" + state + ":app=claude-code\x1b\\"); say("working"); process.stdin.once("data", () => { say("idle"); console.log("its turn is over"); }); setInterval(() => {}, 1000);`);
+    await sdk.terminals.get(pane).send(`'${process.execPath}' agent.js`, { key: "enter" });
+    await until("the agent is there", async () => (await sdk.terminals.list()).some(({ pane_id, agent }) => pane_id === pane && agent === "claude"));
     const opened = await sdk.browser.open(pane, at("/"));
-    ({ driver } = await sdk.browser.control(opened.panel.id, pane));
+    ({ id } = opened.panel);
+    ({ driver } = await sdk.browser.control(id, pane));
     await page.goto(screenOf(pane));
     await picture(page).waitFor();
-    await page.getByText("에이전트가 쓰는 중").waitFor();
+    await page.getByText("Claude Code가 쓰는 중").waitFor();
     await until("a picture of its size", () => sharp(page));
     await driver.click("#go");
     await until("the agent's press", () => last("click")?.id === "go");
@@ -206,9 +219,54 @@ const report = await withBrowser(undefined, (browser) => withLiveStack("panel", 
   });
   await check("given back, the agent goes on in it with what they wrote", async () => {
     await button(page, "돌려주기").click();
-    await page.getByText("에이전트가 쓰는 중").waitFor();
+    await page.getByText("Claude Code가 쓰는 중").waitFor();
     assert.ok((await driver.read()).elements.some(({ selector }) => selector === "#name"));
     await driver.press("Escape");
+  });
+  await check("a page that the agent hands over waits for the person who is at another pane, also once its turn is over", async () => {
+    const terminal = sdk.terminals.get(pane), group = page.locator(".agents h3", { hasText: /^응답 필요\s*1$/ }), note = page.getByRole("region", { name: "다른 패널의 소식" }), done = page.locator(".agents h3", { hasText: /^완료/ });
+    await page.goto(`${hub.origin}/next/pane/${encodeURIComponent(other)}`);
+    await page.locator(".agents h3", { hasText: /^작업 중\s*1$/ }).waitFor();
+    const from = performance.now();
+    await driver.handOver("확인하고 지원하기를 눌러 주세요");
+    await note.getByText("“확인하고 지원하기를 눌러 주세요”").waitFor();
+    asked = performance.now() - from;
+    await group.waitFor();
+    await saveEvidence(page, evidence, "live-asked.png");
+    await terminal.keys(["enter"]);
+    await until("its turn is over", async () => /^its turn is over/m.test((await terminal.read()).text));
+    // the news of that has come once something later has
+    await paneOf("later");
+    await page.getByRole("link", { name: "later" }).first().waitFor();
+    assert.equal(await group.count(), 1);
+    assert.equal(await done.count(), 0);
+  });
+  await check("the person does what it asks for there and says so, and only then it hears of the page again", async () => {
+    const waits = follows(hub.origin, id), { seq } = await sdk.browser.controlState(id), hears = sdk.browser.controlState(id, { after: seq });
+    let heardOf = false;
+    void hears.then(() => { heardOf = true; });
+    const note = page.getByRole("region", { name: "다른 패널의 소식" });
+    // a press on what came only now is not taken for one that was meant, and the note says so for as long
+    await until("the note takes a press", async () => await note.locator("a[aria-disabled]").count() === 0);
+    await note.getByRole("link", { name: "보기" }).click();
+    await page.getByText("그동안 Claude Code는 이 화면을 보지 못해요").waitFor();
+    await until("a picture of its size", () => sharp(page));
+    await saveEvidence(page, evidence, "live-your-turn.png");
+    await page.mouse.click(...await on(page, 100, 150));
+    await page.keyboard.type("done by hand", { delay: 30 });
+    await until("the words are there", () => last("value")?.text === "done by hand");
+    await page.mouse.click(...await on(page, 100, 330));
+    await until("the last press", () => last("click")?.id === "go");
+    await assert.rejects(driver.read());
+    assert.deepEqual([heardOf, waits.ended()], [false, false]);
+    await button(page, "다 했어요").click();
+    const from = performance.now(), { control } = await hears, after = Math.round(performance.now() - from);
+    assert.equal(control?.holder, "agent");
+    const says = await waits.says;
+    assert.match(says, /is yours again/);
+    await until("nothing waits there any more", async () => await page.locator(".agents h3", { hasText: /^응답 필요/ }).count() === 0);
+    await driver.press("Escape");
+    return `asked for ${Math.round(asked)} ms after the call; heard ${after} ms after the press: ${says.trim().split("\n")[0]}`;
   });
   await check("the person opens a site themselves, goes back and on, and it ends with its box", async () => {
     await page.goto(screenOf(other));

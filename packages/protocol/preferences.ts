@@ -13,9 +13,12 @@ export const SHARED_SETTING_KEYS = [
   "usageGlance", "usageSort", "usageSource", "usageOrder", "usageHidden", "claudeLaunchMode", "codexLaunchMode",
   "claudeLaunchModel", "claudeLaunchEffort", "codexLaunchModel", "codexLaunchEffort",
   "piApprovals", "agentPermissions", "agentModels",
-  "restoreLostScreen",
+  "restoreLostScreen", "pressLastMyself",
 ] as const;
 export type SharedSettingKey = (typeof SHARED_SETTING_KEYS)[number];
+
+/** Who does the last press on a web page (browser-control.ts HAND_OVER): the person, until they leave it to the agents. */
+export const lastPressOf = ({ pressLastMyself }: SharedPreferences["settings"]): "person" | "agent" => pressLastMyself === false ? "agent" : "person";
 
 export interface SharedPreferences {
   /** 0 until a browser first writes; each write adds one */

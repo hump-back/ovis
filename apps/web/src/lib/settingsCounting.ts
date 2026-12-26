@@ -22,6 +22,7 @@ export const NOT_COUNTED: Readonly<Record<Exclude<keyof Settings, TelemetrySetti
   lockedAgents: "a list that empties as panes close, so it is never kept: the agent_lock counter says it is used",
   pinnedTabs: "a list that empties as tabs close, so it is never kept: the tab_pin counter says it is used",
   agentGroupOf: "a list that empties as panes close, so it is never kept: the agent_group counter says it is used",
+  pressLastMyself: "a rule for the agents that only the new screens have a row for; to count it takes a new list",
 };
 
 /** What the defaults of this device depend on: a setting at the value the device would have by itself is not changed. */

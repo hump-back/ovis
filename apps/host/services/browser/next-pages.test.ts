@@ -1,4 +1,4 @@
-import { expect, it } from "bun:test";
+import { expect, it, jest } from "bun:test";
 import { join } from "node:path";
 import type { Deed, Pages } from "../../../../next/server/browser.ts";
 import type { ControlFrame } from "../../../../packages/protocol/browser-control.ts";
@@ -108,6 +108,11 @@ it("shows the page beside a pane as it is, its picture once for all, and one tha
   expect(pages.of("w1:p1")!.picture).toBe(picture);
   draws("two");
   expect(Buffer.from(pages.of("w1:p1")!.picture!).toString()).toBe("two");
+  // it goes on, and this one is still of where it was, until the next
+  expect(await why(pages, { type: "open", url: `${SITE}next` })).toBeUndefined();
+  expect(pages.of("w1:p1")!.page).toMatchObject({ url: `${SITE}next`, pictured: SITE });
+  draws("three");
+  expect(pages.of("w1:p1")!.page.pictured).toBeUndefined();
 }));
 
 it("does in a page a person took what they do there, and in one its agent has nothing but take or close it", () => withTempDir("ovis-pages-", async (dir) => {
@@ -144,6 +149,18 @@ it("is done with what a person asks of a page only once its browser has taken it
   resolve();
   await Promise.all(all);
   expect(over).toHaveLength(5);
+}));
+
+it("says what an agent asks the person to do in a page that it handed over, until it has that back", () => withTempDir("ovis-pages-", async (dir) => {
+  const { panels, controls, pages } = await pcOf(dir);
+  const { id } = await panels.open({ machineId: "local", paneId: "w1:p1", url: SITE }), { key } = await controls.start(id, "w1:p1");
+  await controls.handOver(id, key, "Check it, then press Apply");
+  expect(pages.of("w1:p1")).toMatchObject({ held: true, page: { taken: true, driven: true, reason: "Check it, then press Apply" } });
+  await why(pages, { type: "give" });
+  expect(pages.of("w1:p1")!.page).toMatchObject({ taken: false, driven: true, reason: undefined });
+  // one that a person takes by themselves has none
+  await why(pages, { type: "take" });
+  expect(pages.of("w1:p1")!.page).toMatchObject({ taken: true, reason: undefined });
 }));
 
 it("says why it could not", () => withTempDir("ovis-pages-", async (dir) => {
@@ -227,6 +244,37 @@ it("tells what the mouse looks like where it was last, and asks the page for tha
     await answers(says);
     expect([shape(), changes]).toEqual([is, told]);
   }
+}));
+
+it("asks what the mouse looks like no more once nobody shows the page, or has it", () => withTempDir("ovis-pages-", async (dir) => {
+  let asked = 0, says: (shape: unknown) => void = () => {};
+  const { pages, controls } = await pcOf(dir, async () => fakePage(SITE, () => undefined, { evaluate: () => new Promise((done) => { asked += 1; says = done; }) }));
+  await why(pages, { type: "open", url: SITE });
+  const { id } = pages.of("w1:p1")!, shape = () => pages.of("w1:p1")?.page.shape;
+  jest.useFakeTimers();
+  try {
+    for (const ends of [() => pages.size(id, null), () => why(pages, { type: "give" }), () => why(pages, { type: "close" })]) {
+      controls.take(id);
+      const before = asked, timers = jest.getTimerCount();
+      for (const x of [0.1, 0.2]) await why(pages, { ...pointer, do: "move", x });
+      says("pointer");
+      await turns();
+      // the second place is asked for a moment later
+      expect([shape(), jest.getTimerCount() - timers]).toEqual(["pointer", 1]);
+      await ends();
+      expect([shape(), jest.getTimerCount() - timers]).toEqual([undefined, 0]);
+      jest.advanceTimersByTime(1_000);
+      await turns();
+      expect(asked).toBe(before + 1);
+    }
+    // nor does it count what the page says of it only then
+    await why(pages, { type: "open", url: SITE });
+    await why(pages, { ...pointer, do: "move" });
+    await pages.size(pages.of("w1:p1")!.id, null);
+    says("text");
+    await turns();
+    expect([shape(), jest.getTimerCount()]).toEqual([undefined, 0]);
+  } finally { jest.useRealTimers(); }
 }));
 
 it("names those that a person has though their pane is gone", () => withTempDir("ovis-pages-", async (dir) => {

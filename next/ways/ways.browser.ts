@@ -3,7 +3,8 @@ import type { Locator, Page } from "playwright-core";
 import type { BrowserInput, Pc } from "../protocol/v1.ts";
 import type { ScriptedBrowser } from "./browser.ts";
 import type { ScriptedPc } from "./server.ts";
-import { box, gone, see, until, type Ways } from "./ways.ts";
+import { push } from "./shop.ts";
+import { box, gone, see, tap, until, type Ways } from "./ways.ts";
 import { DEVICES, type } from "./ways.typing.ts";
 
 const PC = { size: { width: 1440, height: 900 }, device: { platform: "Linux x86_64", touch: 0 } };
@@ -38,6 +39,26 @@ async function atWork(page: Page, pc: ScriptedPc, pane = "pay"): Promise<Scripte
   pc.change(pane, { status: "working", since: Date.now(), page: { url: SITE, at: Date.now(), driven: pane } });
   return browser;
 }
+/** That agent hands its page over, and says why; and has it back. */
+function handsOver(pc: ScriptedPc, browser: ScriptedBrowser, reason: string, pane = "pay"): void {
+  const at = Date.now();
+  browser.put({ taken: true, reason });
+  pc.change(pane, { status: "blocked", since: at, handed: { at, reason } });
+}
+function hasBack(pc: ScriptedPc, browser: ScriptedBrowser, pane = "pay"): void {
+  browser.put({ taken: false, reason: undefined });
+  pc.change(pane, { status: "working", since: Date.now(), handed: undefined });
+}
+const REASON = "Check it, then press Apply", quoted = `“${REASON}”`, AT_COMPUTER = "You can do this at a computer.";
+/** What a pane that nobody looks at says over the one that is there, and what a chat says of its web page. */
+const note = (page: Page): Locator => page.getByRole("region", { name: "News from other panes" }), line = (page: Page): Locator => page.locator(".opened");
+/** Goes with the mouse where that note leads, once it takes a press: it takes none before it can have been read. */
+async function view(page: Page): Promise<void> {
+  await until(async () => await note(page).locator("a[aria-disabled]").count() === 0);
+  await note(page).getByRole("link", { name: "View", exact: true }).click();
+}
+const waits = (page: Page): Locator => page.locator(".agents h3", { hasText: /^Needs you\s*1/ });
+
 /** It is drawn in the room that somebody has for it, as soon as that stays the same. */
 async function fills(page: Page, browser: ScriptedBrowser, colour?: string): Promise<Room> {
   let room = "";
@@ -299,6 +320,168 @@ export const BROWSER_WAYS: Ways = {
     await field.fill(`localhost:${served.port}`);
     await page.keyboard.press("Enter");
     await see(page.frameLocator("iframe").getByRole("heading", { name: "Payments" }));
+  } },
+
+  "a web page beside a chat: an agent that hands its page over waits for an answer wherever somebody is, until they are done there": { ...PC, async walk({ page, pc, open }) {
+    const browser = await atWork(page, pc), did = news(browser);
+    await open("/next/pane/export");
+    await see(page.locator(".agents").getByRole("link", { name: "결제 중복 막기" }));
+    equal(await waits(page).count(), 0);
+    handsOver(pc, browser, REASON);
+    await see(waits(page));
+    await see(note(page).getByText(quoted));
+    equal(await note(page).getByText(AT_COMPUTER).count(), 0);
+    await see(page.locator(".agents").getByRole("link", { name: /결제 중복 막기/ }).and(page.locator(`[title*="${quoted}"]`)));
+    // what its screen asks comes first, and then the page is told again, which waits still
+    pc.put(push("q2"));
+    await see(note(page).getByText("Do you want to proceed?"));
+    await gone(note(page).getByText(quoted));
+    pc.gone("question:q2");
+    await see(note(page).getByText(quoted));
+    // it leads into the page, which stands beside its chat and says all of it by itself
+    await view(page);
+    await see(picture(page));
+    const box = page.getByRole("region", { name: "Apply for the job" });
+    await see(box.getByRole("status").getByText(quoted));
+    await see(box.getByText("Claude Code cannot see it meanwhile"));
+    equal(await button(page, "Give back").count(), 0);
+    equal(await line(page).count(), 0);
+    await gone(note(page));
+    // without the box the terminal says so, and the chat, as long as it waits
+    await button(page, "Close").last().click();
+    await see(page.getByRole("status").getByText(quoted));
+    equal(await line(page).count(), 0);
+    await page.getByRole("link", { name: "Chat", exact: true }).first().click();
+    await see(line(page).getByText(quoted));
+    equal(await line(page).getByRole("button").count(), 0);
+    await line(page).getByRole("link", { name: "Show it" }).click();
+    await see(picture(page));
+    await did();
+    await button(page, "Done").click();
+    await did("give");
+    await gone(box.getByText(quoted));
+    hasBack(pc, browser);
+    await see(box.getByText("Claude Code is using it"));
+    await gone(waits(page));
+    // one that somebody takes by themselves has nobody's reason
+    await button(page, "Take over").click();
+    await see(box.getByText("You have this page"));
+    await see(button(page, "Give back"));
+    equal(await waits(page).count(), 0);
+  } },
+
+  "a web page beside a chat: over the terminal of its agent it says so too, and what is typed there goes to the terminal": { ...PC, async walk({ page, pc, open }) {
+    const browser = await atWork(page, pc), terminal = pc.terminal("pay"), reason = page.getByRole("status").getByText(quoted);
+    terminal.print("$ ");
+    await open("/next/pane/pay/terminal");
+    await until(() => terminal.opened > 0);
+    handsOver(pc, browser, REASON);
+    await see(reason);
+    // its screen asks nothing: an Enter goes there as ever
+    await page.locator(".face, main").first().waitFor();
+    await page.keyboard.type("go on");
+    await page.keyboard.press("Enter");
+    await until(() => terminal.typed === "go on\r");
+    await see(page.getByRole("link", { name: "Show it" }));
+    await page.getByRole("button", { name: "Dismiss", exact: true }).click();
+    await gone(reason);
+    // the next one is another
+    hasBack(pc, browser);
+    await Bun.sleep(5);
+    handsOver(pc, browser, "And sign here");
+    await see(page.getByText("“And sign here”"));
+    await page.getByRole("link", { name: "Show it" }).click();
+    await see(picture(page));
+    await gone(page.getByRole("link", { name: "Show it" }));
+  } },
+
+  "a web page beside a chat: a phone says that one which waits does so at a computer, and leads to nothing it cannot show": { size: { width: 390, height: 760 }, device: { platform: "iPhone", touch: 5 }, async walk({ page, pc, open }) {
+    const browser = await atWork(page, pc);
+    await open("/next/pane/export");
+    await see(page.getByRole("heading", { name: "내보내기 버튼" }));
+    handsOver(pc, browser, REASON);
+    await see(note(page).getByText(quoted));
+    await see(note(page).getByText(AT_COMPUTER));
+    await tap(note(page).getByRole("link", { name: "View", exact: true }));
+    await until(() => new URL(page.url()).pathname === "/next/pane/pay");
+    await see(line(page).getByText(quoted));
+    await see(line(page).getByText(AT_COMPUTER));
+    equal(await page.getByRole("link", { name: "Show it" }).count(), 0);
+    equal(await page.evaluate("document.documentElement.scrollWidth <= innerWidth"), true);
+    await page.getByRole("link", { name: /^Back/ }).tap();
+    await see(waits(page));
+    // somebody did it at a computer
+    hasBack(pc, browser);
+    await gone(waits(page));
+    equal(browser.viewers.length, 0);
+  } },
+
+  "a web page beside a chat: who may only watch reads what an agent asks for there, and is sent nowhere for it": { ...PC, async walk({ page, pc, open }) {
+    const browser = await atWork(page, pc);
+    pc.watch = true;
+    await open("/next/pane/export");
+    await see(page.locator(".agents").getByRole("link", { name: "결제 중복 막기" }));
+    handsOver(pc, browser, REASON);
+    await see(note(page).getByText(quoted));
+    await view(page);
+    await see(line(page).getByText(quoted));
+    equal(await line(page).getByRole("link").count(), 0);
+    equal(await page.getByText(AT_COMPUTER).count(), 0);
+  } },
+
+  "a web page beside a chat: what only another PC reaches opens in the browser of that PC, unless a page is there": { ...PC, async walk({ page, pcs, open }) {
+    const mini = pcs.get("mini")!, browser = mini.browser("flag"), url = "http://localhost:5173/", at = `/next/pc/mini/pane/flag/web/${encodeURIComponent(url)}`, opens = button(page, "Open it in the browser of 맥미니"), only = page.getByText("Only 맥미니 itself reaches this page.");
+    await open(at);
+    await see(only);
+    // the Ovis there is older
+    equal(await opens.count(), 0);
+    browses(mini);
+    await opens.click();
+    await until(() => browser.did.length > 0);
+    deepEqual(browser.did, [{ type: "open", url }]);
+    await until(async () => await address(page).inputValue() === "localhost:5173");
+    // it is asked for once: whoever closes that page is asked where to go
+    browser.put(null);
+    await see(page.getByText("No page is open here yet"));
+    await button(page, "Close").last().click();
+    await gone(address(page));
+    await open("/next/pc/mini/pane/flag/web/-");
+    await see(page.getByText("No page is open here yet"));
+    // one that somebody has there is not sent away
+    browser.put({ url: SITE, title: "Mine", taken: true });
+    await open(at);
+    await opens.click();
+    await until(async () => await address(page).inputValue() === "jobs.example.com/apply");
+    equal(browser.did.length, 1);
+    // nor does it say so where the agent has a page
+    mini.change("flag", { page: { url: SITE, at: 1, driven: "flag" } });
+    await open(at);
+    await see(only);
+    equal(await opens.count(), 0);
+  } },
+
+  "the last press on a web page is the person's until they say otherwise in the settings, of a PC that shows such a page": { ...PC, async walk({ page, pc, open }) {
+    const row = page.getByRole("switch", { name: "I press the last button myself" }), here = page.getByRole("switch", { name: "OpenCode · Run without asking" });
+    pc.gone("question:q1");
+    await open("/next/settings/permissions");
+    await see(here);
+    equal(await row.count(), 0);
+    browses(pc);
+    await see(row);
+    equal(await row.isChecked(), true);
+    // in sight at all times, and not only beside the mouse
+    ok((await page.getByText("This is a rule the agents are told, not a lock.").boundingBox())!.width > 100);
+    await row.click();
+    await until(() => pc.preferences["pressLastMyself"] === false);
+    equal(await row.isChecked(), false);
+    // another device turns it on again, and it stands here as it is while these settings are open
+    await fetch(new URL("/api/preferences", page.url()), { method: "PUT", body: JSON.stringify({ settings: { pressLastMyself: true } }) });
+    await until(() => row.isChecked());
+    // who may only watch changes nothing
+    pc.watch = true;
+    await page.reload();
+    await see(row);
+    equal(await row.isDisabled(), true);
   } },
 
   "a web page beside a chat: its box says whether the agent is at work there, and to close it ends no page but one's own": { ...PC, async walk({ page, pc, open }) {

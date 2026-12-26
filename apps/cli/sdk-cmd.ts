@@ -11,6 +11,7 @@ import {
   createOvisClient,
   getSurfaceEntry,
   isSurfaceEntryReadOnly,
+  requestJson,
   toOvisError,
   toSafeErrorPayload,
   type HttpTransportOptions,
@@ -19,6 +20,8 @@ import {
   type OvisSurfaceEntry,
   type OvisWebSocketLike,
 } from "../../packages/sdk/index.ts";
+import { HAND_OVER } from "../../packages/protocol/browser-control.ts";
+import { lastPressOf, type SharedPreferences } from "../../packages/protocol/preferences.ts";
 import { networkForbidden } from "../../packages/sdk/transport.ts";
 import { DEFAULT_OVIS_URL, sdkHelp } from "./sdk-help.ts";
 import { exitAfterOutput } from "./cli-output.ts";
@@ -909,6 +912,17 @@ async function handleFollow(args: readonly string[], deps: SdkCommandDeps, stdou
     timeoutMs, flags: Object.keys(flags).length > 0 || timeoutMs !== undefined, signal: deps.signal });
 }
 
+/** What the person has set on this PC for an agent in a web page. The guide stands without it where no Ovis says so soon: a control's start tells it. */
+async function handedOverHere(deps: SdkCommandDeps): Promise<string> {
+  try {
+    const client = await commandClient({}, deps, { name: "ovis-sdk", tool: "browser.state" }, 0);
+    try {
+      const { settings } = await requestJson<SharedPreferences>(client.transport, "/api/preferences", { cache: "no-store", signal: AbortSignal.timeout(2_000) });
+      return `\n### On this PC\n\n${HAND_OVER[lastPressOf(settings)]}\n`;
+    } finally { await client.close(); }
+  } catch { return ""; }
+}
+
 /** Executes `ovis sdk <subcommand> [args...]` and returns the process exit code. */
 export async function runSdkCommand(
   argv: readonly string[],
@@ -937,6 +951,7 @@ export async function runSdkCommand(
         const content = rest.length === 1 ? guides.get(rest[0]!) : undefined;
         if (!content) throw new OvisError({ kind: "usage", code: "unknown_guide", message: sdkHelp("guide") });
         stdout(content);
+        if (rest[0] === "browser") stdout(await handedOverHere(deps));
         return 0;
       }
       case "list":

@@ -78,8 +78,8 @@ async function inTime<T>(given: Promise<T>, ms: number): Promise<T> {
   try { return await Promise.race([given, late]); } finally { clearTimeout(timer); }
 }
 
-/** What is known of the mouse in a page: its shape, where it is to be asked for next, and whether it is too early for that. */
-interface Mouse { shape?: string | undefined; at?: readonly [x: number, y: number] | undefined; asked?: boolean }
+/** What is known of the mouse in a page: its shape, where it is to be asked for next, and until when it is too early for that. */
+interface Mouse { shape?: string | undefined; at?: readonly [x: number, y: number] | undefined; asked?: boolean; again?: ReturnType<typeof setTimeout> }
 
 /** The empty page that every one begins as has no name. Its title stays for a while once the address of the first one is told. */
 const named = (name = ""): string => name === "about:blank" ? "" : name;
@@ -105,17 +105,25 @@ export function nextPages(controls: BrowserControls): Pages {
     if (mouse.asked) { mouse.at = at; return; }
     mouse.asked = true;
     const said = await inTime(page.evaluate(shapeScript(...at)), SAYS_MS).catch(() => undefined);
+    if (mice.get(page) !== mouse) return;
     const shape = typeof said === "string" && /^[a-z-]{1,20}$/.test(said) && said !== "default" ? said : undefined;
     if (shape !== mouse.shape) {
       mouse.shape = shape;
       changed();
     }
-    setTimeout(() => {
+    mouse.again = setTimeout(() => {
       const next = mouse.at;
       mouse.asked = false;
       mouse.at = undefined;
       if (next) void look(page, next);
     }, LOOKS_MS);
+  }
+  /** Nobody has a mouse there any more. */
+  function leaves(id: string): void {
+    const page = controls.takenBy(id);
+    if (!page) return;
+    clearTimeout(mice.get(page)?.again);
+    mice.delete(page);
   }
   /** What is marked in the page once all that was sent to it before is there. */
   function copied(page: ControlledPage): Promise<string | null> {
@@ -131,8 +139,8 @@ export function nextPages(controls: BrowserControls): Pages {
     const id = controls.beside(pane)?.id ?? "", page = controls.takenBy(id);
     switch (deed.type) {
       case "take": controls.take(id); return;
-      case "give": controls.handBack(id); return;
-      case "close": controls.close(id); return;
+      case "give": leaves(id); controls.handBack(id); return;
+      case "close": leaves(id); controls.close(id); return;
       case "back": case "forward": case "reload": await page?.go(deed.type); return;
       case "copy": return { type: "copied", n: deed.n, text: page ? await copied(page) : null };
       case "pointer": case "wheel": case "key": case "text": case "composing":
@@ -150,16 +158,20 @@ export function nextPages(controls: BrowserControls): Pages {
     of(pane) {
       const beside = controls.beside(pane);
       if (!beside) return null;
-      const { id, page, frame, taken, held, driven } = beside;
+      const { id, page, frame, drawnAt, taken, held, driven, reason } = beside, { url, title } = nameOf(page);
+      const pictured = drawnAt === undefined || named(drawnAt) === url ? undefined : named(drawnAt);
       // one that is being opened is on its way
-      return { id, held, page: { ...nameOf(page), ...page?.way() ?? { loading: true, back: false, forward: false }, taken, driven, shape: taken && page ? mice.get(page)?.shape : undefined }, picture: frame && bytes(frame) };
+      return { id, held, page: { url, title, pictured, ...page?.way() ?? { loading: true, back: false, forward: false }, taken, driven, reason, shape: taken && page ? mice.get(page)?.shape : undefined }, picture: frame && bytes(frame) };
     },
     left: () => controls.left().map(({ id, pane, page }) => ({ id, pane, ...nameOf(page) })),
     listen(hear) {
       changed = hear;
       controls.listen(hear);
     },
-    size: (page, room) => controls.resize(page, room),
+    size(page, room) {
+      if (!room) leaves(page);
+      return controls.resize(page, room);
+    },
     does: (pane, deed) => done(pane, deed).catch((error: unknown) => ({ type: "failed", why: error instanceof BrowserPanelRefused ? WHY[error.code] ?? "failed" : "failed" })),
   };
 }

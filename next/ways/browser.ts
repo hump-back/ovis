@@ -67,7 +67,7 @@ export class ScriptedBrowser {
     this.did.push(word);
     if (word.type === "copy") wire.send(JSON.stringify({ type: "copied", n: word.n, text: this.marked } satisfies BrowserWord));
     if (this.stands) return;
-    if (word.type === "take" || word.type === "give") this.put({ taken: word.type === "take" });
+    if (word.type === "take" || word.type === "give") this.put({ taken: word.type === "take", reason: word.type === "take" ? this.page?.reason : undefined });
     if (word.type === "open") this.put({ url: word.url, title: "", ...!this.page && { taken: true } });
     if (word.type === "close") this.put(null);
   }

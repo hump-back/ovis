@@ -5,8 +5,10 @@ import type { PcView } from "./pc.ts";
 import { isAway, isOn, type Pcs, paneOf, pcOf, questionIn, workspacesOf } from "./pcs.ts";
 import { alertsOf, settings, subscribeSettings } from "./settings.ts";
 
-/** Something somebody is told of a pane they do not look at: its question, or else that it finished or stopped on an error. */
+/** Something somebody is told of a pane they do not look at: its question, the page it handed over, or else that it finished or stopped on an error. */
 export interface Item { key: string; address: string; pane: Pane; question: Question | undefined }
+/** Whether it waits for somebody. */
+export const waits = ({ question, pane }: Pick<Item, "question" | "pane">): boolean => (question ?? pane.handed) !== undefined;
 
 /** Finished work is told of where it took this long, for somebody who wants to hear only of that. */
 const LONG_MS = 60_000;
@@ -95,7 +97,7 @@ export class News {
     for (const item of [...came, ...views.flatMap((view) => view.twin ? [] : this.#hear(view))]) {
       if (this.#sees(item) || !now(item)) continue;
       // who waits for an answer comes before what is done, but never in the place of what somebody reads
-      const done = item.question ? items.findIndex(({ question }, i) => i > 0 && !question) : -1;
+      const done = waits(item) ? items.findIndex((one, i) => i > 0 && !waits(one)) : -1;
       items.splice(done < 0 ? items.length : done, 0, item);
     }
     this.#set(items);
@@ -114,20 +116,22 @@ export class News {
       const question = questions.get(pane.id), rest = restOf(pane), before = all?.get(pane.id), busy = question !== undefined || pane.status === "working" || pane.status === "blocked";
       // kept while it rests: the PC may learn only later when the turn really ended
       const working = busy ? before?.busy ? before.working : pane.status === "working" ? pane.since ?? null : null : rest && before ? before.working : null;
-      const asked = question && `${address}|${question.id}`;
+      const page = pane.handed && `${address}|${pane.id} page ${pane.handed.at}`, asked = question ? `${address}|${question.id}` : page;
+      // what its screen asks comes first, and the page that waits is told again after that
+      if (question && page) for (const told of [this.#asked, this.#said]) told.delete(page);
       const isNew = (told: Known["told"] | undefined): boolean => rest !== null && (told === null || (rest === "failed" && told === "done"));
       const news = asked ? !this.#asked.has(asked) && wantsQuestion(question) : isNew(before?.told) && wantsRest(pane, working);
       const aloud = asked ? !this.#said.has(asked) && wantsQuestion(question, alertsOf) : isNew(before?.said) && wantsRest(pane, null, alertsOf);
       // one that cannot be read yet may turn out to ask for something they do want to hear of
-      if (asked && (first || news || question.options.length > 0)) this.#asked.add(asked);
-      if (asked && (first || aloud || question.options.length > 0)) this.#said.add(asked);
+      if (asked && (first || news || question?.options.length !== 0)) this.#asked.add(asked);
+      if (asked && (first || aloud || question?.options.length !== 0)) this.#said.add(asked);
       const tells = (news: boolean, told: Known["told"] | undefined): Known["told"] => rest && (first || told === undefined ? "failed" : news || pane.finish === "told" ? rest : told);
       known.set(pane.id, { busy, working, told: tells(news, before?.told), said: tells(aloud, before?.said) });
       if ((!news && !aloud) || first || pane.quiet || silent) continue;
       const key = asked ?? `${address}|${pane.id} ${rest} ${pane.since}`, shown = !document.hidden && `${address}|${pane.id}` === this.#looked;
       if (aloud && !old && !this.#sees({ key, address, pane, question })) this.say({ key, address, pane, question }, [workspacesOf(view).find(({ panes }) => panes.includes(pane.id))?.name, this.pcs.views().length > 1 && view.name].filter(Boolean).join(" · "));
       if (!news) continue;
-      if (!shown || document.hasFocus()) void this.#sound()?.then((loaded) => { loaded?.sound(question || pane.failed ? "question" : "done", key, shown, question !== undefined || pane.since !== undefined); });
+      if (!shown || document.hasFocus()) void this.#sound()?.then((loaded) => { loaded?.sound(asked || pane.failed ? "question" : "done", key, shown, asked !== undefined || pane.since !== undefined); });
       if (!old) found.push({ key, address, pane, question });
       else this.unseen?.({ key, address, pane, question });
     }
@@ -141,9 +145,10 @@ export class News {
     if (!view || sent?.state === "delivered") return null;
     if (view.connection !== "live") return away && !sent ? null : item;
     const pane = paneOf(view, item.pane.id), question = pane && questionIn(view, pane.id);
-    if (!pane || (item.question ? question?.id !== item.question.id : restOf(pane) !== restOf(item.pane))) return sent ? item : null;
+    // where its screen asks something too, that comes first
+    if (!pane || (item.question ? question?.id !== item.question.id : item.pane.handed ? question || pane.handed?.at !== item.pane.handed.at : restOf(pane) !== restOf(item.pane))) return sent ? item : null;
     // muted meanwhile, or readable only now and of a kind they do not want to hear of
-    if (!sent && (pane.quiet || (item.question && question && !wantsQuestion(question)))) return null;
+    if (!sent && (pane.quiet || (waits(item) && !wantsQuestion(question)))) return null;
     return pane === item.pane && question === item.question ? item : { ...item, pane, question: item.question && question };
   }
 
@@ -154,7 +159,7 @@ export class News {
   }
 }
 
-const wantsQuestion = (question: Question, alerts = settings.alerts): boolean => alerts?.[asksToAllow(question) ? "permission" : "question"] === true;
+const wantsQuestion = (question: Question | undefined, alerts = settings.alerts): boolean => alerts?.[question && asksToAllow(question) ? "permission" : "question"] === true;
 
 /** Work whose beginning nobody saw counts as long. */
 function wantsRest({ failed, since, finish }: Pane, working: number | null, alerts = settings.alerts): boolean {

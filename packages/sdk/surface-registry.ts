@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ASK_CHOICES_MAX, ASK_LABEL_MAX, ASK_QUESTION_MAX, ASK_WHY_MAX } from "../protocol/ask.ts";
+import { MAX_REASON } from "../protocol/browser-control.ts";
 import { JOB_WAIT_MS } from "../protocol/machine-jobs.ts";
 import { EXEC_MAX_SECONDS } from "../protocol/machine-exec.ts";
 import { TASK_AGENTS, TASK_ARTIFACT_MAX, TASK_REPORT_MAX, TASK_WAIT_MS } from "../protocol/native-task.ts";
@@ -847,7 +848,7 @@ const SURFACE_SPECS = [
     name: "browser.control",
     category: "browser",
     access: "write",
-    description: "Start driving a browser panel's page as the agent in paneId (a pane of this PC), from this PC, in the agent browser's own profile (sign-ins kept) or, with fresh, an empty one gone with the control. Returns the control, its key and cdp: the page's DevTools Protocol address on this PC's loopback, for Playwright's connectOverCDP with the key in the header cdp.header.",
+    description: "Start driving a browser panel's page as the agent in paneId (a pane of this PC), from this PC, in the agent browser's own profile (sign-ins kept) or, with fresh, an empty one gone with the control. Returns the control, its key, cdp: the page's DevTools Protocol address on this PC's loopback, for Playwright's connectOverCDP with the key in the header cdp.header, and handOver: what stays the person's to do on this PC.",
     schema: z.strictObject({
       panelId: PANEL_ID,
       paneId: NON_EMPTY,
@@ -859,8 +860,11 @@ const SURFACE_SPECS = [
     category: "browser",
     access: "read",
     readOnly: true,
-    description: "Read a browser panel's control: who holds the page (agent or person), its address and title (empty while the person holds it), and the last action. No image: use browser.screenshot.",
-    schema: z.strictObject({ panelId: PANEL_ID }),
+    description: "Read a browser panel's control: who holds the page (agent or person), its address and title (empty while the person holds it), and the last action. No image: use browser.screenshot. With after, it answers once that has changed, or within half a minute. In a shell, `ovis sdk follow PANEL_ID` waits for the page without a limit.",
+    schema: z.strictObject({
+      panelId: PANEL_ID,
+      after: z.int().min(0).optional().meta({ description: "The seq of an earlier answer. While the person holds the page, only that they no longer do is a change." }),
+    }),
   },
   {
     name: "browser.navigate",
@@ -933,6 +937,16 @@ const SURFACE_SPECS = [
     access: "write",
     description: "Take a PNG of the controlled page's view (base64 in data).",
     schema: BROWSER_DRIVER_SCHEMA,
+  },
+  {
+    name: "browser.hand_over",
+    category: "browser",
+    access: "write",
+    description: "Give the controlled page to the person for what is theirs to do: a sign-in, a code, a password, the last press that pays, sends an application, posts or deletes. They are told on their devices. You can neither act on the page nor read it until they give it back: then wait with the shell command `ovis sdk follow PANEL_ID`, or browser.state with after.",
+    schema: z.strictObject({
+      ...BROWSER_DRIVER_FIELDS,
+      reason: NON_EMPTY.max(MAX_REASON).meta({ description: "What the person is to do, in their language: one line of plain text, without an address. Their alerts show it." }),
+    }),
   },
   {
     name: "browser.end",

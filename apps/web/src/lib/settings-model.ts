@@ -88,6 +88,8 @@ export interface Settings {
   ompHeldFiles: boolean;
   /** hc 0.1.23's restore_screen: a terminal hc brings back after a loss shows the screen it lost (apps/host/herdr-core/restore-screen.ts) */
   restoreLostScreen: boolean;
+  /** an agent is told to hand a web page over for the last press that pays, sends, posts or deletes (packages/protocol/browser-control.ts HAND_OVER); the new screens have its row */
+  pressLastMyself: boolean;
   lockedAgents: string[];
   /** the tabs every browser of the server draws pinned, by key (lib/tabPins.ts) */
   pinnedTabs: string[];
@@ -283,6 +285,7 @@ export const DEFAULT_SETTINGS: Settings = {
   opencodeParentEnds: false,
   ompHeldFiles: false,
   restoreLostScreen: false,
+  pressLastMyself: true,
   lockedAgents: [],
   pinnedTabs: [],
   agentNamedGroups: false,

@@ -208,7 +208,7 @@ const tapped = async ({ since }) => since !== undefined && fetch("/v1/alerts/ope
 let taps = 0;
 async function open(alert) {
   const tap = ++taps;
-  const there = alert.pane ? `/next${behind(alert)}/pane/${encodeURIComponent(alert.pane)}${alert.ws ? `?ws=${encodeURIComponent(alert.ws)}` : ""}` : PAGE, all = await windows();
+  const there = alert.pane ? `/next${behind(alert)}/pane/${encodeURIComponent(alert.pane)}${alert.page ? "/web/-" : ""}${alert.ws ? `?ws=${encodeURIComponent(alert.ws)}` : ""}` : PAGE, all = await windows();
   const window = all.find(({ focused }) => focused) ?? all[0];
   if (!window) return self.clients.openWindow(there);
   // before it is in front, for a phone may refuse that; and after, for a page that slept did not hear it

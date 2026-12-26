@@ -59,6 +59,8 @@ type CoreOptions = Parameters<typeof createTerminalRegistry>[0]["options"] & Con
     attachHeldRetryMs?: number;
     /** has the new screens of this Ovis let go of a pane they hold: whether they did (next/server/terminals.ts) */
     giveWay?: (paneId: string) => Promise<boolean>;
+    /** what the pane's agent asks its person to do in a web page that it handed over, for as long as it waits for that (browser-control.ts `askedBy`) */
+    handedOver?: (paneId: string) => string | undefined;
     attachRelookupForMs?: number;
     attachHoldMs?: number | undefined;
     accountOpensAll?: boolean;
@@ -167,7 +169,7 @@ export function createCore({ options, shellAgents, devices, preferences, usage, 
     gone: (paneId) => paneGet(paneId).then(() => false, (error: unknown) => error instanceof HerdrError && error.code === "pane_not_found"),
   });
   const delegations = new DelegationBook({
-    waiting: (paneId) => status.cards.waiting(paneId),
+    waiting: (paneId) => status.cards.waiting(paneId) || options.handedOver?.(paneId) !== undefined,
     send: sendAsPage,
     publish: (frame) => { nativeTasks.observe(frame.delegations, (id) => delegations.ending(id)); workers.tasks(frame.delegations); status.broadcastAll(frame); },
     now: () => Date.now(),
@@ -184,13 +186,14 @@ export function createCore({ options, shellAgents, devices, preferences, usage, 
   const status = createStatusHub({ options, sessions, devices, preferences, clients, present, pending, drainPending, holdPendingPane, usage, usageLogin, collies,
     // a journal that cannot be read must not cost an alert
     asking: (terminal) => { try { return asks.waitsIn(terminal); } catch { return false; } },
+    handedOver: options.handedOver,
     // the messages first: the old ID's terminal closing holds what it still leases
     paneMoved: (from, to) => { movePendingPane(from, to); paneMoved(from, to); },
     observed: (message) => { delegations.observe(message); asks.observe(message); workers.observe(message); started.observe(message); },
     paneGone: (paneId) => { delegations.paneGone(paneId); void asks.settle(); workers.left(paneId); started.gone(paneId); }, workers });
   // the hub's one herdr lifetime: a pane ID the herdr before used names no pane of the next one
   sessions.lifetime.onReplace(() => { watchedOpenCode = new OpenCodePromptState(); watchedOmp = new Map(); promptWatch.replaced(); delegations.runtimeReplaced(); asks.runtimeReplaced(); workers.clear(); started.clear(); });
-  const { push, finishRead, inUse, usedTill, lostAt, currentHerdrLifetime, countVisit, machines, broadcastAll, logPushError, collector, hookTurn, contextChanged, contextOf } = status;
+  const { push, finishRead, inUse, usedTill, lostAt, currentHerdrLifetime, countVisit, machines, broadcastAll, logPushError, collector, hookTurn, contextChanged, contextOf, handedChanged } = status;
   function batchUntilReadStarts(read: () => Promise<SessionSnapshot>) {
     let queued: Promise<SessionSnapshot> | undefined;
     return () => queued ??= setImmediate().then(() => {
@@ -249,7 +252,7 @@ export function createCore({ options, shellAgents, devices, preferences, usage, 
 
   return {
     readPaneServices: () => { sessions.lifetime.observe(); return status; },
-    sessions, agents, delegations, workers, started, asks, nativeTasks, jobs, collies, sidecar, serialize, settleAfterTyping, personTyped, push, finishRead, inUse, usedTill, lostAt, logPushError, clientSnapshot, passiveSnapshot, machines, broadcastAll, collector, websocket, contextOf, countVisit, queueFirstMessage, askFirstMessage, hookTurn,
+    sessions, agents, delegations, workers, started, asks, nativeTasks, jobs, collies, sidecar, serialize, settleAfterTyping, personTyped, push, finishRead, inUse, usedTill, lostAt, logPushError, clientSnapshot, passiveSnapshot, machines, broadcastAll, collector, websocket, contextOf, countVisit, queueFirstMessage, askFirstMessage, hookTurn, handedChanged,
     /**
      * Readies an agent's input box before typing a command (such as Claude Code's `/model` switch).
      */

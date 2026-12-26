@@ -55,7 +55,7 @@ export class BrowserLine {
   #wants: Ask | null = null;
   /** Where the page was as it was sent elsewhere, whether it has rested there, and whether it has begun to go since: it may only load on what was there. */
   #left = { url: "", rested: false, goes: false };
-  /** Who waits for what is marked, by the number that was asked with, and the last one of these. */
+  /** Who waits for what is marked, by the number that was asked with, and the last one of these: each goes with its answer. */
   readonly #copies = new Map<number, (text: string | null) => void>();
   #asked = 0;
 
@@ -126,8 +126,8 @@ export class BrowserLine {
   readonly copied = (): Promise<string | null> => new Promise((give) => {
     const n = this.#asked += 1;
     if (!this.say({ type: "copy", n })) return give(null);
-    this.#copies.set(n, give);
-    setTimeout(() => { give(null); this.#copies.delete(n); }, COPIED_MS);
+    const late = setTimeout(() => this.#copies.get(n)?.(null), COPIED_MS);
+    this.#copies.set(n, (text) => { clearTimeout(late); this.#copies.delete(n); give(text); });
   });
 
   #connect = (): void => {
@@ -177,8 +177,9 @@ export class BrowserLine {
     clearTimeout(this.#quiet);
     this.#quiet = undefined;
     if (typeof data !== "string") {
+      const { page } = this.#shown;
       this.#came += 1;
-      this.#next = { bytes: data, of: this.#shown.page ?? null };
+      this.#next = { bytes: data, of: page ? { ...page, ...page.pictured !== undefined && { url: page.pictured, title: undefined } } : null };
       void this.#paint();
       return;
     }

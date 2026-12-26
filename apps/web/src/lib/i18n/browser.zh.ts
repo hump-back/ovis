@@ -35,6 +35,7 @@ export const BROWSER_ZH: Record<string, string> = {
   "Took a screenshot": "截取了屏幕",
   "You took over the page": "你接管了页面",
   "You handed the page back": "你把页面交还给了智能体",
+  "The agent handed you the page: “{reason}”": "智能体把页面交给了你：“{reason}”",
   "You have this page. The agent waits.": "现在由你使用此页面，智能体在等待。",
   "An agent is using this page": "智能体正在使用此页面",
   "Let the agent continue": "交还给智能体",

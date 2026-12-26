@@ -3,7 +3,7 @@ import {
   type BrowserPanel, type BrowserPanelClosed, type BrowserPanelDisplay, type BrowserPanelList, type BrowserPanelOpened, type OpenBrowserPanelRequest,
 } from "../protocol/browser-panel.ts";
 import {
-  ACT_SEGMENT, CONTROL_SEGMENT, HAND_BACK_SEGMENT, INPUT_SEGMENT, KEY_HEADER,
+  ACT_SEGMENT, CONTROL_SEGMENT, HAND_BACK_SEGMENT, HAND_OVER_SEGMENT, INPUT_SEGMENT, KEY_HEADER,
   type ActionResult, type AgentAction, type BrowserControl, type ControlStarted, type ControlState, type PersonInput,
 } from "../protocol/browser-control.ts";
 import type { SdkCallName } from "./calls.ts";
@@ -59,6 +59,9 @@ export function browserRequests(ask: Ask, base: string = BROWSER_PANELS_PATH) {
     },
     async act(id: string, key: string, action: AgentAction, signal?: AbortSignal): Promise<ActionResult> {
       return (await ask<{ result: ActionResult }>(one(id, `/${CONTROL_SEGMENT}/${ACT_SEGMENT}`), post({ action }, { [KEY_HEADER]: key }, signal), `browser.${action.kind}`)).result;
+    },
+    async handOver(id: string, key: string, reason: string, signal?: AbortSignal): Promise<BrowserControl> {
+      return (await ask<{ control: BrowserControl }>(one(id, `/${CONTROL_SEGMENT}/${HAND_OVER_SEGMENT}`), post({ reason }, { [KEY_HEADER]: key }, signal), "browser.hand_over")).control;
     },
     async endControl(id: string, key: string, signal?: AbortSignal): Promise<void> {
       await ask<unknown>(one(id, `/${CONTROL_SEGMENT}`), { method: "DELETE", headers: { ...FROM_APP, [KEY_HEADER]: key }, ...(signal && { signal }) }, "browser.end");

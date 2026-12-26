@@ -1,13 +1,14 @@
 import { ExternalLink, Globe, RotateCw } from "lucide-react";
 import { useState } from "react";
 import { Awaited } from "../awaited.tsx";
+import { useBesideIt } from "../handed.ts";
 import { later } from "../later.ts";
-import { pcOf } from "../pcs.ts";
+import { pcOf, showsPages } from "../pcs.ts";
 import { touch } from "../settings.ts";
 import { SERVED } from "../way.ts";
 import { t } from "./words.ts";
 import { type BoxProps, Frame, Note, TOOL } from "./frame.tsx";
-import { NO_PAGE } from "./open.ts";
+import { BROWSER, NO_PAGE, wanted } from "./open.ts";
 import { pageTyped, reached } from "./pages.ts";
 
 const useBrowser = later(() => import("./browser.tsx"));
@@ -19,7 +20,7 @@ function BrowserBox(given: BoxProps) {
 
 /** A page that a program on the PC serves, such as the site an agent works on; and where none is named, on a computer the one in the PC's browser. */
 export function WebBox({ at, ...given }: BoxProps & { at: string }) {
-  const { pc, ends } = given, [loads, setLoads] = useState(0), [typed, setTyped] = useState(""), [wrong, setWrong] = useState(false);
+  const { pc, pane, ends } = given, beside = useBesideIt(pc, pane.id), [loads, setLoads] = useState(0), [typed, setTyped] = useState(""), [wrong, setWrong] = useState(false);
   // the servers of another PC are not reached from here
   const name = at === NO_PAGE ? t.webPage : at.replace(/^https?:\/\//i, "").replace(/\/$/, ""), near = SERVED && pc.address === "";
   if (at === NO_PAGE && !touch && !pc.watch) {
@@ -33,12 +34,14 @@ export function WebBox({ at, ...given }: BoxProps & { at: string }) {
     </form>
   </Frame>;
   const page = near ? reached(at, location) : null;
+  // the browser of the PC reaches it, where no page of the agent's is in its place
+  const inBrowser = showsPages(pc) && !beside && !pane.page?.driven && <button type="button" className="mx-auto mt-3 block text-accent" onClick={() => { wanted.set(`${pc.address}|${pane.id}`, at); ends.show(BROWSER); }}>{t.inBrowserOf(pc.name)}</button>;
   const alone = page && <a href={page.url} target="_blank" rel="noreferrer" className="text-accent">{t.openAlone}</a>;
   return <Frame icon={Globe} name={name} {...ends} tools={page && <>
     {page.framed && <button type="button" className={TOOL} aria-label={t.reload} title={t.reload} onClick={() => setLoads(loads + 1)}><RotateCw size={16} /></button>}
     <a className={TOOL} href={page.url} target="_blank" rel="noreferrer" aria-label={t.openAlone} title={t.openAlone}><ExternalLink size={16} /></a>
   </>}>
     {page?.framed ? <iframe key={loads} className="min-h-0 w-full flex-1 bg-[#fff]" src={page.url} title={name} sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads" />
-      : <Note>{page ? <>{t.notFramed}<br />{alone}</> : near ? t.onlyLocalPages : t.onOtherPc(pc.name)}</Note>}
+      : <Note>{page ? <>{t.notFramed}<br />{alone}</> : near ? t.onlyLocalPages : t.onOtherPc(pc.name)}{inBrowser}</Note>}
   </Frame>;
 }
