@@ -1,0 +1,440 @@
+diff --git a/apps/host/agents/agy/agy-delivery.test.ts b/apps/host/agents/agy/agy-delivery.test.ts
+index 3f34d2f4f..0176c83e4 100644
+--- a/apps/host/agents/agy/agy-delivery.test.ts
++++ b/apps/host/agents/agy/agy-delivery.test.ts
+@@ -1,5 +1,5 @@
+ import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
+-import { appendFile, mkdir, mkdtemp, readFile, rename, rm, symlink, truncate, writeFile } from "node:fs/promises";
++import { appendFile, mkdir, mkdtemp, open, readFile, rename, rm, symlink, truncate, writeFile } from "node:fs/promises";
+ import { spawnSync } from "node:child_process";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+@@ -70,6 +70,8 @@ describe("Agy's native Enter receipt", () => {
+     ["unfinished input", { status: "RUNNING" }],
+     ["scrollback-shaped response", { type: "PLANNER_RESPONSE" }],
+     ["different user text", { content: "another request" }],
++    ["a combined prompt", { content: envelope(text + "\nextra") }],
++    ["the submitted prompt at the end of another one", { content: envelope("extra\n" + text) }],
+     ["non-text input", { content: { text } }],
+   ] as const)("does not accept %s", async (_name, values) => {
+     const log = await ledger();
+@@ -278,11 +280,58 @@ describe("Agy's native Enter receipt", () => {
+     expect(await agyDeliveryAccepted(pane, anchor, text)).toBe(false);
+   });
+ 
+-  it("refuses an oversized but otherwise complete pre-Enter ledger", async () => {
++  it("verifies the entire 34 MiB prefix and rejects an interior edit despite an identical tail", async () => {
++    const log = await ledger("");
++    // Every row is smaller than Agy's line limit. The final record fits the bounded step probe.
++    const mib = 1024 * 1024;
++    const payload = "a".repeat(mib);
++    for (let step = 0; step < 34; step++) {
++      const overhead = Buffer.byteLength(record(step, { type: "GENERIC", content: "" }));
++      await appendFile(log.path, record(step, { type: "GENERIC", content: payload.slice(overhead) }));
++    }
++    await appendFile(log.path, record(34, { type: "PLANNER_RESPONSE" }));
++    const anchor = await log.capture();
++    expect(anchor.size).toBeGreaterThan(34 * mib);
++    checkAgyDeliveryStart(anchor);
++    await appendFile(log.path, record(35, { content: envelope(text) }));
++    expect(await agyDeliveryAccepted(pane, anchor, text)).toBe(true);
++    const changed = await open(log.path, "r+");
++    try { await changed.write(Buffer.from("b"), 0, 1, 17 * mib + 256); } finally { await changed.close(); }
++    expect(await agyDeliveryAccepted(pane, anchor, text)).toBe(false);
++    expect(anchor.rejected).toBe(true);
++  });
++
++  it("refuses an oversized pre-Enter record even with a short last step", async () => {
+     await ledger(record(0, { type: "GENERIC", content: "x".repeat(16 * 1024 * 1024) }) + record(1));
+     expect(await captureAgyDelivery(pane)).toBeNull();
+   });
+ 
++  it("logs only an opt-in reason for an unreadable capture and the first missed probe", async () => {
++    const saved = process.env.OVIS_AGY_DELIVERY_DIAGNOSTICS;
++    const log = await ledger();
++    const info = spyOn(console, "info").mockImplementation(() => {});
++    try {
++      delete process.env.OVIS_AGY_DELIVERY_DIAGNOSTICS;
++      log.visit.mockReturnValueOnce(undefined);
++      expect(await captureAgyDelivery(pane)).toBeNull();
++      expect(info).not.toHaveBeenCalled();
++      process.env.OVIS_AGY_DELIVERY_DIAGNOSTICS = "1";
++      const anchor = await log.capture();
++      await appendFile(log.path, record(1).slice(0, -1));
++      expect(await captureAgyDelivery(pane)).toBeNull();
++      let clock = Date.now();
++      spyOn(Date, "now").mockImplementation(() => (clock += 300));
++      for (let i = 0; i < 2; i++) expect(await agyDeliveryAccepted(pane, anchor, text)).toBe(false);
++      expect(info.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
++        { time: expect.any(String), event: "agy.receipt.unavailable", phase: "capture", check: "boundary" },
++        { time: expect.any(String), event: "agy.receipt.unavailable", phase: "probe", check: "deadline" },
++      ]);
++    } finally {
++      if (saved === undefined) delete process.env.OVIS_AGY_DELIVERY_DIAGNOSTICS;
++      else process.env.OVIS_AGY_DELIVERY_DIAGNOSTICS = saved;
++    }
++  });
++
+   it("refuses a nonregular final path", async () => {
+     const log = await ledger();
+     await rm(log.path);
+diff --git a/apps/host/agents/agy/agy-delivery.ts b/apps/host/agents/agy/agy-delivery.ts
+index 7f92b78fc..499e721d2 100644
+--- a/apps/host/agents/agy/agy-delivery.ts
++++ b/apps/host/agents/agy/agy-delivery.ts
+@@ -5,7 +5,8 @@ import type { HerdrPane } from "../../../../packages/protocol/protocol.ts";
+ import { agyUserText } from "./agy.ts";
+ import { agyVisit, resolveAgyStore, sameAgyStore, type AgyStore } from "./agy-store.ts";
+ 
+-const MAX_PREFIX_BYTES = 16 * 1024 * 1024;
++const MAX_LINE_BYTES = 16 * 1024 * 1024; // same per-record limit as agy.ts
++const PREFIX_CHUNK_BYTES = 512 * 1024;
+ const MAX_APPEND_BYTES = 512 * 1024;
+ const MAX_LINES = 2048;
+ const TAIL_BYTES = 64 * 1024;
+@@ -37,14 +38,26 @@ export interface AgyDeliveryAnchor {
+   enter?: number;
+   /** The step of the input that proved this send. */
+   matched?: number;
++  /** An Enter left unconfirmed on idle needs a lone receipt, with no intervening Ovis input. */
++  lateInputUnchanged?: () => boolean;
+ }
+ 
+ /** A read that could not be made, unlike a ledger that proves another input, process or file. */
+ class AgyReceiptUnreadable extends Error {}
++class AgyReceiptDeadline extends AgyReceiptUnreadable {}
++class AgyLineTooLong extends Error {}
++// Opt-in, one reason per failed capture or first unreadable probe. Never include an exception,
++// path, user text, pane or session identity. A diagnostic must not change the delivery outcome.
++function unavailable(phase: "capture" | "probe", check: "owner" | "file" | "boundary" | "changed" | "line-size" | "deadline" | "read"): null {
++  if (process.env.OVIS_AGY_DELIVERY_DIAGNOSTICS === "1") {
++    try { console.info(JSON.stringify({ time: new Date().toISOString(), event: "agy.receipt.unavailable", phase, check })); } catch {}
++  }
++  return null;
++}
+ const TRANSIENT_CODES = new Set(["EAGAIN", "EWOULDBLOCK", "EINTR", "EIO", "EBUSY", "EMFILE", "ENFILE", "ENOMEM", "ETIMEDOUT"]);
+ const unreadable = (error: unknown): boolean => error instanceof AgyReceiptUnreadable
+   || (error instanceof Error && TRANSIENT_CODES.has(String((error as NodeJS.ErrnoException).code)));
+-const inTime = (deadline: number): void => { if (Date.now() >= deadline) throw new AgyReceiptUnreadable("Agy receipt read expired"); };
++const inTime = (deadline: number): void => { if (Date.now() >= deadline) throw new AgyReceiptDeadline("Agy receipt read expired"); };
+ const sameFile = (a: BigIntStats, b: BigIntStats): boolean => a.isFile() && b.isFile() && a.dev === b.dev && a.ino === b.ino;
+ const unchanged = (a: BigIntStats, b: BigIntStats): boolean => sameFile(a, b) && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+ 
+@@ -62,9 +75,23 @@ async function bytesAt(file: FileHandle, start: number, length: number, deadline
+ 
+ async function prefixAt(file: FileHandle, size: number, deadline: number): Promise<Hash> {
+   const hash = createHash("sha256");
+-  for (let offset = 0; offset < size; offset += TAIL_BYTES) {
+-    hash.update(await bytesAt(file, offset, Math.min(TAIL_BYTES, size - offset), deadline));
++  // An append can hide edits anywhere in the old bytes. Read them all, with a single
++  // fixed-size buffer and the same deadline at capture and verification. Never sample.
++  const buffer = Buffer.allocUnsafe(Math.min(size, PREFIX_CHUNK_BYTES));
++  let trailing = 0;
++  for (let offset = 0; offset < size;) {
++    inTime(deadline);
++    const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, size - offset), offset);
++    if (bytesRead === 0) throw new AgyReceiptUnreadable("Short Agy receipt read");
++    const bytes = buffer.subarray(0, bytesRead);
++    // A chunk is smaller than one allowed row. Only a row spanning chunks can exceed it.
++    const first = bytes.indexOf(10);
++    if (trailing + (first < 0 ? bytesRead : first) > MAX_LINE_BYTES) throw new AgyLineTooLong();
++    trailing = first < 0 ? trailing + bytesRead : bytesRead - bytes.lastIndexOf(10) - 1;
++    hash.update(bytes);
++    offset += bytesRead;
+   }
++  inTime(deadline);
+   return hash;
+ }
+ 
+@@ -111,28 +138,30 @@ export async function captureAgyDelivery(pane: HerdrPane): Promise<AgyDeliveryAn
+     const store = await resolveAgyStore(pane);
+     const visit = agyVisit(pane.pane_id);
+     inTime(deadline);
+-    if (!store || visit === undefined) return null;
++    if (!store || visit === undefined) return unavailable("capture", "owner");
+     file = await open(store.path, READ_FLAGS);
+     const before = await file.stat({ bigint: true });
+-    if (!before.isFile() || before.size > BigInt(MAX_PREFIX_BYTES)) return null;
++    if (!before.isFile() || before.size > BigInt(Number.MAX_SAFE_INTEGER - MAX_APPEND_BYTES)) return unavailable("capture", "file");
+     const size = Number(before.size);
+     const start = Math.max(0, size - TAIL_BYTES);
+     const tail = await bytesAt(file, start, size - start, deadline);
+-    if (size > 0 && tail.at(-1) !== 10) return null;
++    if (size > 0 && tail.at(-1) !== 10) return unavailable("capture", "boundary");
+     const last = tail.subarray(0, Math.max(0, tail.length - 1));
+     const newline = last.lastIndexOf(10);
+     // A last record extending beyond the bounded tail has no known step boundary.
+-    if (start > 0 && newline < 0) return null;
++    if (start > 0 && newline < 0) return unavailable("capture", "boundary");
+     const step = size === 0 ? -1 : entry(utf8.decode(last.subarray(newline + 1))).step_index as number;
+-    // Hash the entire bounded prefix, including its boundary tail: old interior edits must fail too.
++    // Include the boundary tail in the full prefix digest.
+     const prefix = (await prefixAt(file, size, deadline)).digest("hex");
+-    if (!sameAgyStore(store, await resolveAgyStore(pane))) return null;
+-    if (!unchanged(before, await file.stat({ bigint: true })) || !unchanged(before, await lstat(store.path, { bigint: true }))) return null;
++    if (!sameAgyStore(store, await resolveAgyStore(pane))) return unavailable("capture", "owner");
++    if (!unchanged(before, await file.stat({ bigint: true })) || !unchanged(before, await lstat(store.path, { bigint: true }))) return unavailable("capture", "changed");
+     inTime(deadline);
+-    if (agyVisit(pane.pane_id) !== visit) return null;
++    if (agyVisit(pane.pane_id) !== visit) return unavailable("capture", "owner");
+     return { store: { ...store }, visit, file: before, size, prefix, step,
+       observedSize: size, observedPrefix: prefix, rejected: false, at, unreadable: 0, order };
+-  } catch { return null; }
++  } catch (error) {
++    return unavailable("capture", error instanceof AgyReceiptDeadline ? "deadline" : error instanceof AgyLineTooLong ? "line-size" : "read");
++  }
+   finally { await file?.close().catch(() => {}); }
+ }
+ 
+@@ -214,8 +243,12 @@ export async function agyDeliveryAccepted(pane: Pick<HerdrPane, "agent" | "pane_
+       const value = entry(line);
+       if ((value.step_index as number) <= step) throw new Error("Agy steps rewound");
+       step = value.step_index as number;
+-      if (value.type !== "USER_INPUT" || claimed?.has(step)) continue;
+-      if (++users > 1 && claimed) continue;
++      if (value.type !== "USER_INPUT") continue;
++      if (claimed?.has(step)) {
++        if (anchor.lateInputUnchanged) throw new Error("Agy input already claimed");
++        continue;
++      }
++      if (++users > 1 && claimed && !anchor.lateInputUnchanged) continue;
+       // An input written before the Enter is another client's, even after the write guard let agy's own steps pass.
+       // So is one agy stamped before the capture, to the second (as Codex's and Pi's receipts compare their stamps).
+       // agy stamps every step it records: an input whose stamp is missing or does not parse proves nothing.
+@@ -230,7 +263,10 @@ export async function agyDeliveryAccepted(pane: Pick<HerdrPane, "agent" | "pane_
+   } catch (error) {
+     // A read that could not be made proves nothing: the receipt waits for the next one, a bounded number of times.
+     // A store that could not be resolved is not one of them: agy-store has then ended the visit (resolveAgyStore).
+-    if (unreadable(error) && ++anchor.unreadable <= MAX_UNREADABLE) return false;
++    if (unreadable(error)) {
++      if (++anchor.unreadable === 1) unavailable("probe", error instanceof AgyReceiptDeadline ? "deadline" : "read");
++      if (anchor.unreadable <= MAX_UNREADABLE) return false;
++    }
+     anchor.rejected = true;
+     return false;
+   }
+@@ -238,9 +274,8 @@ export async function agyDeliveryAccepted(pane: Pick<HerdrPane, "agent" | "pane_
+ }
+ 
+ /**
+- * Send now rows whose Enter agy took without a queued row to send at once (`agy_send_now_queued`): agy records an input
+- * it takes during a tool call only when the call ends (#6898). Each waits, in send order, for the first input after its
+- * Enter that no earlier send took: one record confirms one row, never its text alone.
++ * Agy can record a queued input only after its tool call ends (#6898), or after the pane first appears idle.
++ * Queued sends claim records in send order. A send left unconfirmed on idle requires one unambiguous input alone.
+  */
+ export class AgyDeliveries<T> {
+   private readonly panes = new Map<string, { waiting: { anchor: AgyDeliveryAnchor; text: string; value: T }[]; claimed: Set<number> }>();
+@@ -259,6 +294,8 @@ export class AgyDeliveries<T> {
+       entry = undefined;
+     }
+     if (anchor.matched !== undefined) { entry?.claimed.add(anchor.matched); return; }
++    // An earlier outstanding Enter can still be the source of a matching input.
++    if (anchor.lateInputUnchanged && entry?.waiting.length) return;
+     if (anchor.rejected || (entry?.waiting.length ?? 0) >= MAX_WAITING) return;
+     if (!entry) this.panes.set(pane, entry = { waiting: [], claimed: new Set() });
+     entry.waiting.push({ anchor, text, value });
+@@ -281,11 +318,12 @@ export class AgyDeliveries<T> {
+     if (!entry) return [];
+     const confirmed: T[] = [];
+     for (const receipt of [...entry.waiting]) {
+-      const accepted = held(receipt.value) && await agyDeliveryAccepted({ pane_id: pane, agent: "agy" }, receipt.anchor, receipt.text, entry.claimed);
++      const eligible = () => held(receipt.value) && receipt.anchor.lateInputUnchanged?.() !== false;
++      const accepted = eligible() && await agyDeliveryAccepted({ pane_id: pane, agent: "agy" }, receipt.anchor, receipt.text, entry.claimed);
+       // The pane may end during the read: nothing is confirmed after that. Agy records inputs in order, so a send
+       // whose record is not read yet (or could not be read) keeps the later ones waiting behind it.
+       if (this.panes.get(pane) !== entry) return [];
+-      const live = held(receipt.value);
++      const live = eligible();
+       if (live && accepted === true) {
+         entry.claimed.add(receipt.anchor.matched!);
+         confirmed.push(receipt.value);
+diff --git a/apps/host/core/pending-agy-send-now.test.ts b/apps/host/core/pending-agy-send-now.test.ts
+index bd893ee2f..9fd885cde 100644
+--- a/apps/host/core/pending-agy-send-now.test.ts
++++ b/apps/host/core/pending-agy-send-now.test.ts
+@@ -9,8 +9,10 @@ import { tempFolders } from "../../../packages/protocol/fs-test-helpers.ts";
+ import { join } from "node:path";
+ import * as agyStore from "../agents/agy/agy-store.ts";
+ import * as herdr from "../herdr/client.ts";
++import { handOver } from "../herdr/channel.ts";
+ import * as agy from "../panes/agy-selection.ts";
+ import * as processStart from "../platform/process-start.ts";
++import { inputLedger, typingOf } from "../terminal/input-ledger.ts";
+ import { connectionData } from "./connections.ts";
+ import { createPendingDelivery, FIRST_MESSAGE_OWNER } from "./pending.ts";
+ 
+@@ -30,12 +32,22 @@ function pane() {
+   const on: { keys?: ((keys: string[]) => void) | undefined; read?: (count: number) => void } = {};
+   let reads = 0;
+   spyOn(processStart, "processStartedAtAsync").mockImplementation(async () => 1000);
++  spyOn(herdr, "agentGet").mockRejectedValue(new herdr.HerdrError("connect_failed", "no live agent in this fixture"));
+   spyOn(herdr, "paneProcessInfo").mockImplementation(async () => ({ pane_id: "p", shell_pid: 41000, foreground_processes: [{ pid: 41001, name: "agy", argv: ["agy"] }] }) as Awaited<ReturnType<typeof herdr.paneProcessInfo>>);
+   spyOn(herdr, "paneRead").mockImplementation(async () => { on.read?.(++reads); return { text: now.screen } as Awaited<ReturnType<typeof herdr.paneRead>>; });
+   // as herdrRpc does: the guard is asked right before the write, and a refused write sends nothing
+   const refused = (guard?: () => boolean): void => { if (guard && !guard()) throw new herdr.HerdrError("cancelled", "the write was withheld"); };
+-  spyOn(herdr, "paneSendText").mockImplementation(async (_pane, text, _socket, guard) => { refused(guard); typed.push(text.replace("\u001b[200~", "paste:").replace("\u001b[201~", "")); });
+-  spyOn(herdr, "paneSendKeys").mockImplementation(async (_pane, keys, _socket, guard) => { refused(guard); typed.push(keys.join(",")); on.keys?.(keys); });
++  spyOn(herdr, "paneSendText").mockImplementation(async (_pane, text, _socket, guard, _confirm, _automatic, hand) => {
++    refused(guard);
++    if (hand) handOver(hand, () => true);
++    typed.push(text.replace("\u001b[200~", "paste:").replace("\u001b[201~", ""));
++  });
++  spyOn(herdr, "paneSendKeys").mockImplementation(async (_pane, keys, _socket, guard, _confirm, _automatic, hand) => {
++    refused(guard);
++    if (hand) handOver(hand, () => true);
++    typed.push(keys.join(","));
++    on.keys?.(keys);
++  });
+   const page = { data: connectionData({ deviceId: undefined, readOnly: false }), getBufferedAmount: () => 0, send: () => 1 };
+   const { serialize, settled } = serialLane();
+   const delivery = createPendingDelivery({
+@@ -441,6 +453,113 @@ describe("Send now on a working agy (#4325)", () => {
+     expect(d.rows()).toEqual([]);
+   });
+ 
++  it.each(["before Enter", "after Enter"])("settles the original uncertain row on a late exact receipt when Agy finishes %s", async (when) => {
++    const { d, store, path } = receipt(input("X"));
++    d.event("working");
++    await d.queue("X");
++    const [row] = d.delivery.pending.list(d.page as never, "p") as Row[];
++    d.resolve.mockImplementation(async () => {
++      if (when === "before Enter") d.now.status = "idle";
++      return store;
++    });
++    d.queuesOnEnter("X", "done");
++    await d.sendNow("X");
++    await d.settled();
++    expect(d.results.at(-1)).toEqual({ ok: false, code: "submit_changed" });
++    expect(d.rows()).toEqual(["X uncertain"]);
++    const record = input("<USER_REQUEST>\nX\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>", 1);
++    appendFileSync(path, record.slice(0, -1));
++    await d.transcriptChanged();
++    expect(d.rows()).toEqual(["X uncertain"]);
++    appendFileSync(path, "\n");
++    await d.transcriptChanged();
++    await d.transcriptChanged();
++    expect(d.rows()).toEqual([]);
++    expect(d.delivery.pending.outcome(d.page as never, "p", row!.id)).toBe("consumed");
++    expect(d.typed).toEqual(["paste:X", "Enter"]);
++  });
++
++  it("replays a delayed exact receipt only to the original browser after reconnect, without another Enter", async () => {
++    const { d, store, path } = receipt();
++    const token = crypto.randomUUID();
++    d.page.data.attached.set("p", { keepSize: false, receiptResumeId: token });
++    d.resolve.mockResolvedValue(store);
++    d.event("working");
++    await d.queue("X");
++    const [row] = d.delivery.pending.list(d.page as never, "p") as Row[];
++    d.queuesOnEnter("X", "done");
++    await d.sendNow("X");
++    await d.settled();
++    expect(d.rows()).toEqual(["X uncertain"]);
++    d.delivery.closeConnection(d.page as never);
++    const resume = (id: string, readOnly = false) => {
++      const removed: unknown[] = [];
++      const successor = {
++        data: connectionData({ deviceId: undefined, readOnly }), getBufferedAmount: () => 0,
++        send(raw: string) {
++          const frame = JSON.parse(raw);
++          if (frame.type === "pending-messages") removed.push(...(frame.removed ?? []));
++          return 1;
++        },
++      };
++      successor.data.attached.set("p", { keepSize: false, receiptResumeId: id });
++      d.delivery.attached(successor as never, "p");
++      return removed;
++    };
++    expect(resume(token)).toEqual([]);
++    await d.settled();
++    appendFileSync(path, input("X"));
++    await d.transcriptChanged();
++    expect(resume(crypto.randomUUID())).toEqual([]);
++    expect(resume(token, true)).toEqual([]);
++    expect(resume(token)).toEqual([{ id: row!.id, outcome: "consumed", resumed: true }]);
++    await d.settled();
++    expect(d.typed).toEqual(["paste:X", "Enter"]);
++  });
++
++  it.each(["merged", "duplicate", "other input", "typing", "new owner", "no anchor"])("leaves a late receipt unconfirmed with %s", async (mode) => {
++    const { d, store, path } = receipt();
++    d.event("working");
++    await d.queue("X");
++    if (mode !== "no anchor") d.resolve.mockResolvedValue(store);
++    d.queuesOnEnter("X", "done");
++    await d.sendNow("X");
++    await d.settled();
++    expect(d.results.at(-1)).toEqual({ ok: false, code: "submit_changed" });
++    if (mode === "typing") inputLedger.record("p", typingOf("another device"));
++    d.resolve.mockResolvedValue(mode === "new owner" ? { ...store, started: "2000" } : store);
++    appendFileSync(path, mode === "merged" ? input("<USER_REQUEST>\nX\nextra\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>")
++      : mode === "duplicate" ? input("X") + input("X", 1)
++      : mode === "other input" ? input("Y") + input("X", 1) : input("X"));
++    await d.transcriptChanged();
++    d.resolve.mockResolvedValue(store);
++    appendFileSync(path, input("X", 2));
++    await d.transcriptChanged();
++    expect(d.rows()).toEqual(["X uncertain"]);
++    expect(d.typed).toEqual(["paste:X", "Enter"]);
++  });
++
++  it("does not assign a delayed input to either of two overlapping uncertain Enters", async () => {
++    const { d, store, path } = receipt();
++    d.resolve.mockResolvedValue(store);
++    d.event("working");
++    await d.queue("X");
++    await d.queue("X");
++    const rows = d.delivery.pending.list(d.page as never, "p") as Row[];
++    for (const [at, row] of rows.entries()) {
++      d.now.status = "working";
++      d.now.screen = agyScreen([]);
++      d.queuesOnEnter("X", "done");
++      await d.delivery.pendingFrames["pending-action"](d.page as never, { type: "pending-action", id: 200 + at, pane_id: "p", pending_id: row.id, action: "steer" } as never);
++      await d.settled();
++      expect(d.results.at(-1)).toEqual({ ok: false, code: "submit_changed" });
++    }
++    appendFileSync(path, input("X"));
++    await d.transcriptChanged();
++    expect(d.rows()).toEqual(["X uncertain", "X uncertain"]);
++    expect(d.typed).toEqual(["paste:X", "Enter", "paste:X", "Enter"]);
++  });
++
+   it("keeps Send now unconfirmed when Agy goes to done without a receipt", async () => {
+     const d = pane();
+     d.event("working");
+diff --git a/apps/host/core/pending-dispatch.ts b/apps/host/core/pending-dispatch.ts
+index b39cbb0b6..1f325ed7f 100644
+--- a/apps/host/core/pending-dispatch.ts
++++ b/apps/host/core/pending-dispatch.ts
+@@ -47,6 +47,8 @@ import { herdrSkillAttachIo, type PromptPiece, type SkillAttachIo, typeWithSkill
+ import type { MessageWriter, createPendingDelivery, PendingItem, PendingLease, PendingOwner, SubmitReply } from "./pending.ts";
+ 
+ const AGY_SEND_NOW_QUEUED_MESSAGE = "Agy did not show this message to send now. If Agy queued it, it sends it when it is ready.";
++// Keep only the pane id and input count for a late proof. No socket, lease or write authority.
++const onlyAgyPasteAndEnter = (paneId: string, before: number) => () => inputLedger.inputMark(paneId) === before + 2;
+ /**
+  * `agent_blocked` for one of Codex's own screens (dialogs/codex.ts codexOwnScreenOpen). herdr reports Codex at rest
+  * under it and says nothing when it closes. So a queued message refused for it is held with this reason, for its
+@@ -279,6 +281,7 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
+       // Count from before the editor check. Only our paste may reach the pane through
+       // Enter, including while hc is acknowledging the paste's channel close.
+       const beforeAgyPaste = firstAgy ? inputLedger.inputMark(paneId) : undefined;
++      const lateAgyProof = interruptWorkingCodex && context.identity.agent === "agy" ? onlyAgyPasteAndEnter(paneId, inputLedger.inputMark(paneId)) : undefined;
+       const draft = firstAgy ? await agyInputEmpty(paneId, context.screen) !== true : input === "draft";
+       if (draft) throw new InputDraftError(null, context.identity, null, AGENT_INPUT_DRAFT_MESSAGE);
+       if (native && context.working && input === "unknown") return { ok: false, code: "native_queue_unavailable" };
+@@ -646,6 +649,13 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
+       }
+       if (unconfirmed) {
+         watch?.cancel();
++        // Agy can go idle before it flushes this Enter's USER_INPUT. Keep the original error until a
++        // single exact record proves this row. The write-error and changed-target paths never opt in.
++        if (agyAnchor && !agyAnchor.rejected && agyAnchor.matched === undefined && lateAgyProof?.()
++          && allowed() && agyVisit(paneId) === agyAnchor.visit) {
++          agyAnchor.lateInputUnchanged = lateAgyProof;
++          row.agyReceipt?.(agyAnchor, closeMention(sent));
++        }
+         return { ok: false, code: "submit_changed", message: "Pending-message delivery could not be confirmed. Check the terminal before sending again.", keepTurnGate: true };
+       }
+       // Enter went in, but agy still works and showed no queued row of it to send now: it may hold the message in its

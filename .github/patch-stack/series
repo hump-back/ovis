@@ -19,3 +19,14 @@ send-block-diagnostics local
 agy-paged local
 host-discovery-limit local
 claude-process-reuse local
+claude-shell-preview local
+claude-background-notice local
+agy-native-summary local
+agy-delivery-proof local
+pane-delivery-scope local
+submit-timing local
+transcript-retention local
+web-cache local
+web-reopen local
+agy-model-label local
+agy-tab-echo local

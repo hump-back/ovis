@@ -1,0 +1,225 @@
+diff --git a/apps/web/src/lib/api.ts b/apps/web/src/lib/api.ts
+index e326cd388..5ca95499d 100644
+--- a/apps/web/src/lib/api.ts
++++ b/apps/web/src/lib/api.ts
+@@ -116,13 +116,15 @@ export type ConversationPageQuery = ConversationPage & {
+ };
+ 
+ /**
+- * The last answer per newest-page conversation URL and its ETag. The chat reads it again on
++ * The last answer per pane and page size, and its ETag. The chat reads it again on
+  * every transcript push (at most every 2s), every send and status edge, and a 10s backstop
+  * (2s without pushes),
+  * and a newest page can be megabytes: an unchanged one comes back as a bodyless 304,
+  * and the chat gets the very same object back, which tells it nothing changed.
+  */
+ interface ConversationAnswer {
++  /** Exact URL that returned this page. A held read also supplies the ordinary newest page on a remount. */
++  url: string;
+   etag: string;
+   body: ConversationResponse;
+   bytes: number;
+@@ -130,9 +132,11 @@ interface ConversationAnswer {
+   session: string | undefined;
+ }
+ 
++// A changing `from` holds the start of the newest page, not another page to keep.
++// Key both reads by the plain URL so they share a single LRU slot and byte charge.
+ const conversationAnswers = new Map<string, ConversationAnswer>();
+-export const CONVERSATION_ANSWERS_KEPT = 24;
+-/** …and this much of them: enough for the panes of ten open tabs at the default page size. */
++export const CONVERSATION_ANSWERS_KEPT = 64;
++/** Small chats can outnumber large ones without growing the body budget. */
+ export const CONVERSATION_ANSWERS_BYTES = 64 * 1024 * 1024;
+ export const CONVERSATION_ANSWER_MAX_BYTES = 8 * 1024 * 1024;
+ const pinnedConversations = new Set<string>();
+@@ -193,11 +197,22 @@ export function paneSessionsMoving(machineId: string): void {
+   for (const [url, pressed] of pressReads) if (pressed.pane.startsWith(paneKey("", machineId))) pressReads.delete(url);
+ }
+ 
+-function currentAnswer(url: string, pane: string): ConversationAnswer | undefined {
+-  const answer = conversationAnswers.get(url);
+-  if (answer === undefined || answer.session === sessionNow(pane)) return answer;
+-  conversationAnswers.delete(url);
+-  return undefined;
++function currentAnswer(key: string, pane: string, url = key): ConversationAnswer | undefined {
++  const answer = conversationAnswers.get(key);
++  if (answer === undefined) return undefined;
++  if (answer.session !== sessionNow(pane)) {
++    conversationAnswers.delete(key);
++    return undefined;
++  }
++  // A held URL must never send a validator for a different starting cursor.
++  return url === key || url === answer.url ? answer : undefined;
++}
++
++function touchAnswer(key: string, answer: ConversationAnswer): void {
++  // An in-flight 304 may have lost its slot to eviction or a rejected history.
++  if (conversationAnswers.get(key) !== answer) return;
++  conversationAnswers.delete(key);
++  conversationAnswers.set(key, answer);
+ }
+ 
+ export function pinPaneConversation(paneId: string, machineId = "local"): void {
+@@ -209,10 +224,13 @@ export function unpinPaneConversation(paneId: string, machineId = "local"): void
+ }
+ 
+ export function peekPaneConversation(paneId: string, machineId = "local", prompts?: number): ConversationResponse | undefined {
+-  const answer = conversationAnswers.get(conversationUrl(paneId, machineId, prompts === undefined ? {} : { prompts }));
++  const key = conversationUrl(paneId, machineId, prompts === undefined ? {} : { prompts });
++  const answer = conversationAnswers.get(key);
++  if (!answer || answer.session !== sessionNow(paneKey(paneId, machineId))) return undefined;
+   // A replacement Grok process can inherit the same terminal key while only the host knows its session.
+-  if (answer?.body.source === "grok-transcript" && !namesSession(paneId, machineId)) return undefined;
+-  return answer?.session === sessionNow(paneKey(paneId, machineId)) ? answer?.body : undefined;
++  if (answer.body.source === "grok-transcript" && !namesSession(paneId, machineId)) return undefined;
++  touchAnswer(key, answer);
++  return answer.body;
+ }
+ 
+ interface PressRead { at: number; pane: string; session: string | undefined; controller: AbortController; read: Promise<ConversationResponse>; answer?: ConversationResponse }
+@@ -268,11 +286,10 @@ async function readPaneConversation(paneId: string, machineId: string, page: Con
+       finally { page.signal?.removeEventListener("abort", abort); }
+     }
+   }
+-  const plain = polled && page.from !== undefined ? conversationUrl(paneId, machineId, page.prompts === undefined ? {} : { prompts: page.prompts }) : undefined;
++  const key = polled && page.from !== undefined ? conversationUrl(paneId, machineId, { prompts: page.prompts }) : url;
+   const read = ++newestReads;
+-  if (polled) lastNewestRead.set(url, read);
+-  if (plain !== undefined) lastNewestRead.set(plain, read);
+-  const known = polled ? currentAnswer(url, pane) : undefined;
++  if (polled) lastNewestRead.set(key, read);
++  const known = polled ? currentAnswer(key, pane, url) : undefined;
+   const { response, body } = await withChatReadDeadline(async (signal) => {
+     const response = await host.panes.readPage(url, { signal, historyId: page.history_id, etag: known?.etag });
+     const received = performance.now(), receivedWall = Date.now();
+@@ -285,39 +302,30 @@ async function readPaneConversation(paneId: string, machineId: string, page: Con
+     observeWaitingClock(waitingKey(machineId, paneId), response.headers.get("x-server-time") ?? body.server_time, received, receivedWall);
+     return { response, body };
+   }, chatReadDeadlineMs(machineId), page.signal).catch((cause: unknown) => {
+-    if (polled && lastNewestRead.get(url) === read) lastNewestRead.delete(url);
+-    if (plain !== undefined && lastNewestRead.get(plain) === read) lastNewestRead.delete(plain);
++    if (polled && lastNewestRead.get(key) === read) lastNewestRead.delete(key);
+     if (cause instanceof ApiError && cause.status === 409 && sessionNow(pane) === session) {
+       for (const [cached, answer] of conversationAnswers) if (cached === url || answer.pane === pane) conversationAnswers.delete(cached);
+     }
+     throw cause;
+   });
+-  const ownsPlain = plain !== undefined && lastNewestRead.get(plain) === read;
+-  if (ownsPlain) lastNewestRead.delete(plain);
+-  const ownsUrl = polled && lastNewestRead.get(url) === read;
+-  if (ownsUrl) lastNewestRead.delete(url);
++  const ownsSlot = polled && lastNewestRead.get(key) === read;
++  if (ownsSlot) lastNewestRead.delete(key);
+   if (page.signal?.aborted) throw page.signal.reason ?? new DOMException("The read was cancelled.", "AbortError");
+   if (codex !== currentCodexTarget(paneId, machineId)) throw new DOMException("The Codex conversation changed.", "AbortError");
+   if (sessionNow(pane) !== session) return polled && !retried ? readPaneConversation(paneId, machineId, { prompts: page.prompts, fresh: true, signal: page.signal }, true) : body;
+-  if (polled && !ownsUrl) return response.status === 304 && page.fresh ? { ...body } : body;
++  if (polled && !ownsSlot) return response.status === 304 && page.fresh ? { ...body } : body;
+   if (response.status === 304 && known) {
+-    conversationAnswers.delete(url);
+-    conversationAnswers.set(url, known);
++    touchAnswer(key, known);
+     return page.fresh ? { ...known.body } : body;
+   }
+   const etag = response.headers.get("etag");
+   if (!polled) return body;
+-  conversationAnswers.delete(url);
++  conversationAnswers.delete(key);
+   if (etag !== null) {
+     const bytes = conversationAnswerBytes(body, response.headers.get("content-length"), response.headers.get("content-encoding"));
+     if (bytes <= CONVERSATION_ANSWER_MAX_BYTES) {
+-      const answer = { etag, body, bytes, pane, session };
+-      conversationAnswers.set(url, answer);
+-      if (plain !== undefined && ownsPlain) {
+-        conversationAnswers.delete(plain);
+-        conversationAnswers.set(plain, answer);
+-      }
+-      trimConversationAnswers(url);
++      conversationAnswers.set(key, { url, etag, body, bytes, pane, session });
++      trimConversationAnswers(key);
+     }
+   }
+   return body;
+diff --git a/apps/web/src/lib/conversationFetch.test.ts b/apps/web/src/lib/conversationFetch.test.ts
+index 7a2d45ed7..b2ecc860e 100644
+--- a/apps/web/src/lib/conversationFetch.test.ts
++++ b/apps/web/src/lib/conversationFetch.test.ts
+@@ -203,6 +203,77 @@ describe("conversation polling", () => {
+     expect(sent.at(-1)).toBe("\"v\"");
+   });
+ 
++  it("keeps 32 small chats through changing held cursors, counting each newest body once", async () => {
++    const panes = Array.from({ length: 32 }, (_, i) => `return:p${i}`);
++    named("local", Object.fromEntries(panes.map((id) => [id, id])));
++    let bodies = 0, validations = 0;
++    // Charge the full 64 MiB across the latest answers without allocating large mock payloads.
++    const bytes = String(CONVERSATION_ANSWERS_BYTES / panes.length);
++    globalThis.fetch = (async (url: string, init?: RequestInit) => {
++      const params = new URL(url, "http://fixture").searchParams;
++      const pane = params.get("pane_id")!;
++      const cursor = params.get("from") ?? "latest";
++      const etag = `"${pane}-${cursor}"`;
++      if (new Headers(init?.headers).get("if-none-match") === etag) {
++        validations++;
++        return new Response(null, { status: 304, headers: { etag } });
++      }
++      bodies++;
++      return Response.json({ source: "agy-transcript", history_id: pane, cursor, turns: [] }, { headers: { etag, "content-length": bytes } });
++    }) as typeof fetch;
++    const latest = new Map<string, ConversationResponse>();
++    for (const pane of panes) {
++      await fetchPaneConversation(pane, "local", { prompts: 10, from: "earlier" });
++      latest.set(pane, await fetchPaneConversation(pane, "local", { prompts: 10, from: "latest" }));
++    }
++    for (const pane of panes) {
++      expect(peekPaneConversation(pane, "local", 10)).toBe(latest.get(pane));
++      prefetchPaneConversation(pane, "local", 10);
++      const read = await fetchPaneConversation(pane, "local", { prompts: 10, fresh: true, history_id: pane });
++      expect(read).toEqual(latest.get(pane)!);
++      expect(read).not.toBe(latest.get(pane));
++    }
++    expect(bodies).toBe(64);
++    expect(validations).toBe(32);
++  });
++
++  it("validates only the last held cursor and removes a superseded preview even without a new ETag", async () => {
++    const tags: (string | null)[] = [];
++    globalThis.fetch = (async (url: string, init?: RequestInit) => {
++      const cursor = new URL(url, "http://fixture").searchParams.get("from");
++      const tag = new Headers(init?.headers).get("if-none-match");
++      tags.push(tag);
++      if (tag) return new Response(null, { status: 304 });
++      const body = { source: "claude-transcript", history_id: "a", cursor, turns: [] };
++      return cursor === "uncached" ? Response.json(body) : Response.json(body, { headers: { etag: `"${cursor}"` } });
++    }) as typeof fetch;
++    const read = (from: string) => fetchPaneConversation("return:held", "local", { prompts: 10, from });
++    const first = await read("c1");
++    expect(await read("c1")).toBe(first);
++    await read("c2");
++    await read("c1");
++    await read("uncached");
++    expect(tags).toEqual([null, '"c1"', null, null, null]);
++    expect(peekPaneConversation("return:held", "local", 10)).toBeUndefined();
++  });
++
++  it("refreshes recency on display and never re-inserts an evicted page on a late 304", async () => {
++    const pending = Promise.withResolvers<Response>();
++    globalThis.fetch = (async (_url: string, init?: RequestInit) => new Headers(init?.headers).has("if-none-match")
++      ? pending.promise
++      : Response.json({ source: "codex-transcript", turns: [] }, { headers: { etag: '"page"' } })) as typeof fetch;
++    const visible = await fetchPaneConversation("return:visible");
++    const old = await fetchPaneConversation("return:late");
++    const inFlight = fetchPaneConversation("return:late");
++    for (let i = 2; i < CONVERSATION_ANSWERS_KEPT; i++) await fetchPaneConversation(`return:lru-${i}`);
++    expect(peekPaneConversation("return:visible")).toBe(visible);
++    await fetchPaneConversation("return:overflow");
++    pending.resolve(new Response(null, { status: 304 }));
++    expect(await inFlight).toBe(old);
++    expect(peekPaneConversation("return:visible")).toBe(visible);
++    expect(peekPaneConversation("return:late")).toBeUndefined();
++  });
++
+   it("gives up the oldest answers when they outgrow the byte budget, not only when there are too many", async () => {
+     const asked = new Map<string, string | null>();
+     const filler = "x".repeat(CONVERSATION_ANSWER_MAX_BYTES / 2 - 64 * 1024);

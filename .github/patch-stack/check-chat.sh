@@ -34,3 +34,20 @@ suites=("./$agy/agy.test.ts")
 if [[ -s $agy/agy-window.test.ts ]]; then suites+=("./$agy/agy-window.test.ts"); fi
 bun test "${suites[@]}"
 bun test ./apps/host/panes/conversation.test.ts -t 'Agy native ledger through shared paging'
+
+# Keep the host and DOM suites in separate processes: mocked modules must not
+# leak between callers. These paths also exercise the upstream fallbacks.
+for suite in \
+  apps/host/agents/claude/claude-preview-screen.test.ts \
+  apps/host/agents/common/start-screen.test.ts \
+  apps/host/agents/agy/agy-delivery.test.ts \
+  apps/host/core/pending-agy-send-now.test.ts \
+  apps/web/src/components/{ChatWork.agy,SentWaiting,ChatView.scrollInput}.test.tsx \
+  apps/web/src/lib/{toolVerbs,sentWaiting,sentWaiting.rows,conversationFetch}.test.ts; do
+  test -s "$suite"
+  bun test "./$suite"
+done
+# Standalone fork suites can retire with a differently implemented equivalent.
+for suite in apps/host/core/delivery-pane.test.ts apps/host/platform/submit-timing.test.ts apps/host/panes/transcript-retention.test.ts; do
+  if [[ -s $suite ]]; then bun test "./$suite"; fi
+done

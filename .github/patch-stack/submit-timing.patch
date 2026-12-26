@@ -1,0 +1,177 @@
+diff --git a/apps/host/core/pending-frames.ts b/apps/host/core/pending-frames.ts
+index a8a3779ed..fefc490ae 100644
+--- a/apps/host/core/pending-frames.ts
++++ b/apps/host/core/pending-frames.ts
+@@ -1,3 +1,4 @@
++import { submitLaneEntered, submitOutcome, timedSubmit } from "../platform/submit-timing.ts";
+ /**
+  * The frames a page sends about its pending messages (pending.ts): a message sent to wait for the agent or typed at
+  * once, Send now, Discard and Edit, and a held copy sent again. It reads the delivery's state through the values
+@@ -142,6 +143,7 @@ export function createPendingFrames({ messageWriter, captureTarget, options, cli
+       // the code-owned name of the check behind the refusal being answered, for the log line only
+       let refusedCheck: string | undefined;
+       const result = (ok: boolean, code?: string, text?: string, accepted?: PendingMessage, draft?: string | null, box?: string | null, typedNow = false, sendingAt?: string) => {
++        submitOutcome(ok ? (accepted ? "queued" : "accepted") : uncertain ? "uncertain" : "refused");
+         countRuntime(ok ? "submit_accepted" : "submit_refused");
+         if (!ok && code) logSubmitRefused(code, refusedCheck, message.queue_agent !== undefined && isQueueAgent(message.queue_agent) ? message.queue_agent : undefined, message.delivery === "queue" || message.delivery === "hold" ? message.delivery : "now");
+         if (ok && personConnection(client.data)) tasks.onPersonSent?.(message.pane_id);
+@@ -427,7 +429,7 @@ export function createPendingFrames({ messageWriter, captureTarget, options, cli
+           const reply = previous ?? book.run(message.id, fingerprint, () => {
+             // The request book defers its task. Another input can take the lane before this turn is registered.
+             const canRecover = cold && !laneBusy(message.pane_id);
+-            return serialize(message.pane_id, () => enqueue(canRecover))
++            return serialize(message.pane_id, () => { submitLaneEntered(); return enqueue(canRecover); })
+               .catch((error): SubmitReply => ({ ok: false, ...pendingFault(error, options.herdrFailure) }));
+           });
+           const answer = await reply;
+@@ -469,6 +471,7 @@ export function createPendingFrames({ messageWriter, captureTarget, options, cli
+           return { action: message.withheld, identity: held.identity, pasted: held.pasted };
+         };
+         const dispatch = async (heldAgy?: string, heldPi?: PendingIdentity, heldChat?: CodexChat) => {
++          submitLaneEntered();
+           const originalPi = message.resend_id === undefined ? undefined : pending.resendPi(message.resend_id) ?? heldPi;
+           // a held receipt alone (its sender's record gone) is known only here; this send arrived when its frame came
+           submitted?.into(originalPi);
+@@ -818,5 +821,7 @@ export function createPendingFrames({ messageWriter, captureTarget, options, cli
+       return;
+     },
+   };
++  const { submit } = pendingFrames;
++  pendingFrames.submit = (client, message) => timedSubmit(() => submit(client, message));
+   return pendingFrames;
+ }
+diff --git a/apps/host/core/pending.ts b/apps/host/core/pending.ts
+index a0a154e68..f745902d1 100644
+--- a/apps/host/core/pending.ts
++++ b/apps/host/core/pending.ts
+@@ -1,3 +1,4 @@
++import { submitLookup } from "../platform/submit-timing.ts";
+ /**
+  * Messages a connection sends to wait for the agent: queued for its next turn, or held for the
+  * sender's Send now. On transport loss a fully accepted automatic follow-up can keep its own grant
+@@ -706,11 +707,13 @@ export function createPendingDelivery({ options, clients, devices, attachments,
+     /** the process, as the last read shows it, here or on the pane's own PC, is the agent's own program (runsAgentProgram); a holder record alone is no proof */
+     recognized: boolean;
+     held: { pid: number; started: number | null } | null }> {
++    const lookupStart = performance.now();
+     const asked = reportClock();
+     // A failed optional read is never authority to send. Resolve through the full delivery projection.
+     const targeted = deliveryPane && !pinned?.piSession ? await deliveryPane(paneId).catch(() => undefined) : undefined;
+     const pane = targeted ?? (await clientSnapshot()).panes.find((candidate) => candidate.pane_id === paneId);
+     if (!pane) throw new HerdrError("pane_not_found", `pane ${paneId} not found`);
++    submitLookup(pane.agent, !!targeted, lookupStart);
+     const base = pendingIdentity(pane);
+     // this snapshot is a read of herdr's report too, counted from herdr's answer (pi-target.ts)
+     base.reportRead = snapshotRead(pane.agent_session ?? null, asked);
+diff --git a/apps/host/herdr/client.ts b/apps/host/herdr/client.ts
+index 015f84010..05b98bf5e 100644
+--- a/apps/host/herdr/client.ts
++++ b/apps/host/herdr/client.ts
+@@ -1,3 +1,4 @@
++import { submitRpc } from "../platform/submit-timing.ts";
+ import { ConnectionDiagnostics, transportFailureCode } from "../platform/connection-diagnostics.ts";
+ import type {
+   AgentIntegration,
+@@ -143,6 +144,7 @@ export async function herdrRpc(
+     throw error;
+   } finally {
+     pendingRpcs--;
++    submitRpc(method, started);
+   }
+ }
+ 
+diff --git a/apps/host/platform/submit-timing.test.ts b/apps/host/platform/submit-timing.test.ts
+new file mode 100644
+index 000000000..e34c5333f
+--- /dev/null
++++ b/apps/host/platform/submit-timing.test.ts
+@@ -0,0 +1,16 @@
++import { expect, it } from "bun:test";
++import { submitLaneEntered, submitLookup, submitOutcome, timedSubmit } from "./submit-timing.ts";
++
++it("scopes anonymous submit measurements to each concurrent request", async () => {
++  const records: unknown[] = [];
++  await Promise.all(["agy", "unlisted-private-name"].map(name => timedSubmit(async () => {
++    submitLaneEntered();
++    await Bun.sleep(1);
++    submitLookup(name, name === "agy", performance.now());
++    submitOutcome("accepted");
++  }, row => records.push(row))));
++  expect(records).toHaveLength(2);
++  expect(records).toContainEqual(expect.objectContaining({ agent: "agy", counts: { target: 1 } }));
++  expect(records).toContainEqual(expect.objectContaining({ agent: "other", counts: { roster: 1 } }));
++  expect(JSON.stringify(records)).not.toContain("private-name");
++});
+diff --git a/apps/host/platform/submit-timing.ts b/apps/host/platform/submit-timing.ts
+new file mode 100644
+index 000000000..92623404f
+--- /dev/null
++++ b/apps/host/platform/submit-timing.ts
+@@ -0,0 +1,67 @@
++import { AsyncLocalStorage } from "node:async_hooks";
++
++// Only the host interval, from submit receipt until its handler settles. Timers can overlap
++// (especially during discovery), so summed RPC times are not a wall-clock breakdown.
++type Metric = "process" | "snapshot" | "get" | "screen" | "write" | "other" | "roster" | "target";
++type Timing = {
++  event: "submit.timing";
++  agent?: "agy" | "claude" | "codex" | "other";
++  outcome?: "accepted" | "queued" | "refused" | "uncertain";
++  lane_ms?: number;
++  counts: Partial<Record<Metric, number>>;
++  sum_ms: Partial<Record<Metric, number>>;
++};
++
++const enabled = process.env.OVIS_SUBMIT_TIMING === "1";
++const timings = new AsyncLocalStorage<{ start: number; record?: Timing }>();
++
++export function timedSubmit<T>(run: () => Promise<T>, sink?: (record: Timing & { elapsed_ms: number }) => void): Promise<T> {
++  if (!enabled && !sink) return run();
++  const start = performance.now();
++  const record: Timing = { event: "submit.timing", counts: {}, sum_ms: {} };
++  const scope: { start: number; record?: Timing } = { start, record };
++  return timings.run(scope, async () => {
++    try { return await run(); }
++    finally {
++      // Background timers spawned during a submit must not record later traffic.
++      const data = { ...record, elapsed_ms: Math.round(performance.now() - start) };
++      delete scope.record;
++      try {
++        if (sink) sink(data);
++        else console.info(JSON.stringify({ time: new Date().toISOString(), ...data }));
++      } catch { /* Observability must not change a submit. */ }
++    }
++  });
++}
++
++export function submitLaneEntered(): void {
++  const scope = timings.getStore();
++  if (scope?.record) scope.record.lane_ms ??= Math.round(performance.now() - scope.start);
++}
++
++export function submitOutcome(outcome: Timing["outcome"] & string): void {
++  const record = timings.getStore()?.record;
++  if (record) record.outcome = outcome;
++}
++
++function add(record: Timing, key: Metric, since: number): void {
++  record.counts[key] = (record.counts[key] ?? 0) + 1;
++  record.sum_ms[key] = (record.sum_ms[key] ?? 0) + Math.round(performance.now() - since);
++}
++
++export function submitLookup(agent: string | null | undefined, direct: boolean, since: number): void {
++  const record = timings.getStore()?.record;
++  if (!record) return;
++  record.agent ??= agent === "agy" || agent === "claude" || agent === "codex" ? agent : "other";
++  add(record, direct ? "target" : "roster", since);
++}
++
++export function submitRpc(method: string, since: number): void {
++  if (!enabled) return;
++  const record = timings.getStore()?.record;
++  if (!record) return;
++  const key = method === "pane.process_info" ? "process" : method === "session.snapshot" ? "snapshot"
++    : method === "pane.get" ? "get" : method === "pane.read" ? "screen"
++    : ["agent.prompt", "pane.send_text", "pane.send_keys"].includes(method) ? "write" : "other";
++  add(record, key, since);
++}

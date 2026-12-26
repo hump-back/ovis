@@ -1,0 +1,31 @@
+diff --git a/apps/host/agents/claude/claude-preview-screen.test.ts b/apps/host/agents/claude/claude-preview-screen.test.ts
+index fa2b72fb9..7d6234c8a 100644
+--- a/apps/host/agents/claude/claude-preview-screen.test.ts
++++ b/apps/host/agents/claude/claude-preview-screen.test.ts
+@@ -51,6 +51,13 @@ describe("Claude Code reply preview", () => {
+     expect(claudePreviewScreen(screen)).toBe("Amberlake opens beside a long and quiet valley where the westbound train pauses every morning. The first platform\nlooks out over fresh water, narrow footpaths, and the farms on the opposite bank.");
+   });
+ 
++  it("ignores the three-dot shell status without losing wrapped prose", () => {
++    const group = "Running 2 shell commands...";
++    expect(claudePreviewScreen(wide("● Starting the check.", "", "● " + group))).toBeNull();
++    expect(claudePreviewScreen(wide("● Starting the check.", "", "  " + group))).toBeNull();
++    expect(claudePreviewScreen(wide("● I will begin by", "  " + group))).toBe("I will begin by\n" + group);
++  });
++
+   it("separates queued prompts, including wrapped ones, from the reply", () => {
+     const screen = wide("● Current answer", "  still arriving", "", "❯ My follow-up", "  wraps here", queued)
+       .replace("\n❯\n", "\n❯ Press up to edit queued messages\n");
+diff --git a/apps/host/agents/claude/claude-preview-screen.ts b/apps/host/agents/claude/claude-preview-screen.ts
+index f98e8b56b..893504c3c 100644
+--- a/apps/host/agents/claude/claude-preview-screen.ts
++++ b/apps/host/agents/claude/claude-preview-screen.ts
+@@ -9,7 +9,7 @@ const tool = /^(?:[\w.:/-]+|\S.* \(MCP\))\(/u;
+  * then "Read 1 file, ran 4 shell commands". Its dot blinks while it runs, so every other frame draws it indented
+  * like one more paragraph of the reply above.
+  */
+-const toolGroup = /^(?:[A-Z][a-z]+ing\b.*…(?: · (?:\d+[hms] ?)+)?|(?:Ran|Read|Searched for|Edited|Listed|Created|Called) (?:\d+|an?) [a-z][^.!?:]*)$/u;
++const toolGroup = /^(?:Running \d+ shell commands?\.\.\.|[A-Z][a-z]+ing\b.*…(?: · (?:\d+[hms] ?)+)?|(?:Ran|Read|Searched for|Edited|Listed|Created|Called) (?:\d+|an?) [a-z][^.!?:]*)$/u;
+ const cjk = /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}]/u;
+ /** The pill Claude's fullscreen view draws over its last row while scrolled up: "Jump to bottom · fn+↓ to scroll", "1 new message (ctrl+end) ↓" */
+ const scrolledPill = /(?:^|\s{2,})(?:Jump to bottom · \S+ to scroll|\d+ new messages? \(\S+\) ↓)$/u;

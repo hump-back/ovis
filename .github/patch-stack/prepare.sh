@@ -27,10 +27,15 @@ git read-tree --prefix=.github/workflows/ HEAD:.github/workflows
 # A public patch may be skipped after merging. Keep all local deltas last.
 local_phase=false
 seen=" "
+runtime_match=(-C1 --ignore-space-change --exclude='*.test.ts' --exclude='*.test.tsx')
+: > "$temp/recheck"
 while read -r id pin equivalent extra; do
   chat=false
+  chat_regression=false
   case $id in
     agy-paged|host-discovery-limit|claude-process-reuse) chat=true ;;
+    claude-shell-preview|claude-background-notice|agy-native-summary|agy-delivery-proof|pane-delivery-scope|submit-timing|\
+    transcript-retention|web-cache|web-reopen|agy-model-label|agy-tab-echo) chat=true; chat_regression=true ;;
     usage-source|hermes-tool|usage-labels|agy-multi-account|dsh-host|hermes-redraw|dsh-summary|tui-model-picker|send-block-diagnostics) ;;
     *) [[ $id =~ ^[0-9]+$ ]] || exit 1 ;;
   esac
@@ -83,6 +88,23 @@ while read -r id pin equivalent extra; do
       # Match implementation hunks even if surrounding lines or test fixtures moved.
       reverse_args+=(-C1 --ignore-space-change --exclude='*.test.ts' --exclude='*/test-reader.py') ;;
   esac
+  if [[ $chat_regression == true ]]; then
+    reverse_args+=("${runtime_match[@]}")
+    # A reviewed upstream implementation covers grouped tool activity but misses
+    # ASCII dots. Keep only the missing case. Background notices are independent.
+    if [[ $id == claude-shell-preview ]]; then
+      preview=$(git show :apps/host/agents/claude/claude-preview-screen.ts)
+      if grep -q '^const toolGroup =' <<<"$preview"; then
+        grep -Fqx '  if (toolGroup.test((rows[end] ?? "").slice(2)) && (/^[●⏺] /u.test(rows[end]!) || !rows[end - 1])) return null;' <<<"$preview" || {
+          echo "::error::Unknown Claude group filter. Review the upstream implementation."
+          exit 1
+        }
+        patch="$stack/claude-shell-ascii.patch"
+        echo "- $id upstream group filter detected, checking only ASCII dots" >> "$GITHUB_STEP_SUMMARY"
+      fi
+    fi
+    echo "$patch" >> "$temp/recheck"
+  fi
   if git apply "${reverse_args[@]}" "$patch" 2>/dev/null; then
     if [[ $chat == true ]]; then echo "${id//-/_}=present" >> "$GITHUB_OUTPUT"; fi
     echo "- $id already present" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -91,7 +113,7 @@ while read -r id pin equivalent extra; do
     if [[ $chat == true ]]; then
       git apply "${reverse_args[@]}" "$patch" 2>/dev/null || { echo "::error::Replay check failed for $id"; exit 1; }
       # Replaying an inserted block must not succeed a second time.
-      if git apply --cached --check --exclude='*.test.ts' --exclude='*/test-reader.py' "$patch" 2>/dev/null; then
+      if git apply --cached --check --exclude='*.test.ts' --exclude='*.test.tsx' --exclude='*/test-reader.py' "$patch" 2>/dev/null; then
         echo "::error::Duplicate runtime changes possible for $id"
         exit 1
       fi
@@ -100,6 +122,14 @@ while read -r id pin equivalent extra; do
     echo "- $id applied ($pin)" | tee -a "$GITHUB_STEP_SUMMARY"
   fi
 done < "$stack/series"
+# Verify the final combined tree too. A later patch touching the same file must
+# not undo an earlier change or prevent its detection during the next sync.
+while read -r patch; do
+  git apply --cached --reverse --check "${runtime_match[@]}" "$patch" 2>/dev/null || {
+    echo "::error::Combined tree no longer matches $patch"
+    exit 1
+  }
+done < "$temp/recheck"
 tree=$(git write-tree)
 test "$(git rev-parse "$tree:.github/workflows")" = "$(git rev-parse HEAD:.github/workflows)"
 echo "tree=$tree" >>"$GITHUB_OUTPUT"

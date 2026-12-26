@@ -1,0 +1,299 @@
+diff --git a/apps/host/core/delivery-pane.test.ts b/apps/host/core/delivery-pane.test.ts
+new file mode 100644
+index 000000000..5913ff35f
+--- /dev/null
++++ b/apps/host/core/delivery-pane.test.ts
+@@ -0,0 +1,98 @@
++import { afterEach, expect, it, mock, spyOn } from "bun:test";
++import type { HerdrPane } from "../../../packages/protocol/protocol.ts";
++import type { ProcessInfo } from "../herdr/client.ts";
++import * as herdr from "../herdr/client.ts";
++import { HerdrLifetime } from "../herdr-host/herdr-lifetime.ts";
++import { StatusRoster } from "./status-roster.ts";
++import { readDeliveryPane } from "./delivery-pane.ts";
++import { attachedQueue } from "./pending.fake.ts";
++import * as selection from "../panes/agy-selection.ts";
++import * as agyStore from "../agents/agy/agy-store.ts";
++import * as processStart from "../platform/process-start.ts";
++
++afterEach(() => mock.restore());
++
++function example(agent = "agy") {
++  const pane: HerdrPane = { pane_id: "p", terminal_id: "terminal", agent, agent_status: "idle", focused: false, revision: 1, tab_id: "t", workspace_id: "w" };
++  const roster = new StatusRoster(() => {}, () => null);
++  const session = { socket: "initial" };
++  const lifetime = new HerdrLifetime(() => session.socket);
++  const source = { roster, lifetime, stopped: false, remoteHc: false, guarded: () => false };
++  const others = Array.from({ length: 79 }, (_, i) => ({ ...pane, pane_id: String(i) }));
++  const accept = () => roster.accept([...others, { ...pane }], roster.beginRead());
++  accept();
++  const info: ProcessInfo = { pane_id: "p", shell_pid: 40000, foreground_processes: [{ pid: 41001, name: agent, argv: [agent] }] };
++  const read = {
++    get: mock(async (_id: string) => ({ ...pane })),
++    processes: mock(async (_id: string) => info),
++    select: mock(async () => pane),
++  };
++  return { pane, source, session, info, read, accept, resolve: () => readDeliveryPane(source, "p", read) };
++}
++
++it("one fresh native report leaves all 79 unrelated occupants alone", async () => {
++  for (const kind of ["agy", "claude", "codex"]) {
++    const x = example(kind);
++    if (kind === "claude") {
++      x.pane.agent_session = { agent: "claude", source: "ovis", kind: "id", value: "one", selection: "one" };
++      x.accept();
++    }
++    if (kind === "agy") x.info.foreground_processes![0] = { pid: 41001, name: "antigravity", argv: ["/opt/bin/antigravity"] };
++    x.pane.revision++;
++    expect((await x.resolve())?.revision).toBe(2);
++    expect(x.read.get.mock.calls.map(([id]) => id)).toEqual(["p"]);
++    expect(x.read.processes.mock.calls.map(([id]) => id)).toEqual(["p"]);
++    expect(x.source.roster.all()).toHaveLength(80);
++    expect(x.source.roster.pane("p")?.revision).toBe(1);
++  }
++});
++
++it("delegates ambiguous, new, busy and changed visits to the complete status path", async () => {
++  type Fixture = ReturnType<typeof example>;
++  const cases: ((x: Fixture) => void)[] = [
++    x => { x.source.guarded = () => true; }, x => { x.source.stopped = true; },
++    x => { x.source.remoteHc = true; }, x => { x.pane.terminal_id = "replacement"; },
++    x => { x.pane.agent_status = "blocked"; }, x => { x.pane.agent_status = "working"; },
++    x => { x.pane.agent = "claude"; }, x => { x.pane.pane_id = "other"; },
++    x => { x.pane.agent_session = { agent: "agy", kind: "id", source: "other", value: "replacement" }; },
++    x => { x.info.pane_id = "other"; }, x => { x.info.other_machine = true; },
++    x => { x.info.foreground_processes = []; }, x => { x.info.shell_pid = 41001; },
++    x => { x.info.foreground_processes!.push({ pid: 41002, name: "shell" }); },
++    x => { x.info.foreground_processes![0] = { pid: 41001, name: "bash", argv: ["bash"] }; },
++    x => { x.read.processes.mockImplementation(async () => { x.session.socket = "new"; return x.info; }); },
++    x => { x.read.processes.mockImplementation(async () => { x.source.roster.close("p"); return x.info; }); },
++    x => { x.read.processes.mockImplementation(async () => { x.accept(); return x.info; }); },
++    x => { x.read.processes.mockImplementation(async () => { x.source.roster.event("p", "agy", Date.now()); return x.info; }); },
++  ];
++  for (const change of cases) {
++    const x = example();
++    change(x);
++    expect(await x.resolve()).toBeUndefined();
++  }
++  expect(await example("claude").resolve()).toBeUndefined();
++  expect(await example("pi").resolve()).toBeUndefined();
++});
++
++it("uses the fresh row in the submit lane and keeps the full lookup on ambiguity or a failed optional read", async () => {
++  const x = example();
++  spyOn(herdr, "agentGet").mockRejectedValue(new herdr.HerdrError("connect_failed", "synthetic agent"));
++  spyOn(herdr, "paneProcessInfo").mockResolvedValue(x.info);
++  spyOn(agyStore, "agyVisit").mockReturnValue("v");
++  spyOn(selection, "agySelection").mockResolvedValue("v");
++  spyOn(processStart, "processStartedAtAsync").mockResolvedValue(1000);
++  for (const mode of ["native", "ambiguous", "error"]) {
++    const all = mock(() => x.pane);
++    const submitText = mock(async () => {});
++    const { delivery, owner } = attachedQueue(all, () => {}, {
++      submitText, deliveryPane: async () => {
++        if (mode === "error") throw new Error("no single-pane result");
++        return mode === "native" ? x.resolve() : undefined;
++      },
++    });
++    try {
++      await delivery.pendingFrames.submit(owner, { type: "submit", id: 1, pane_id: "p", text: "example", payload: "example" });
++      expect(submitText).toHaveBeenCalledTimes(1);
++      expect(all).toHaveBeenCalledTimes(mode === "native" ? 0 : 1);
++    } finally { delivery.stopPending(); }
++  }
++});
+diff --git a/apps/host/core/delivery-pane.ts b/apps/host/core/delivery-pane.ts
+new file mode 100644
+index 000000000..d4c073ec4
+--- /dev/null
++++ b/apps/host/core/delivery-pane.ts
+@@ -0,0 +1,68 @@
++import { isAgentAtRest } from "../../../packages/protocol/agent-status.ts";
++import { agentSessionKey } from "../../../packages/protocol/live-session.ts";
++import type { HerdrPane } from "../../../packages/protocol/protocol.ts";
++import { userHome } from "../../../packages/protocol/user-home.ts";
++import { isAgyProcessName } from "../agents/agy/agy-store.ts";
++import { selectedClaudePane } from "../agents/claude/claude-selection.ts";
++import { isClaudeProcess } from "../agents/claude/claude-sessions.ts";
++import { omoProcessIdentity } from "../agents/omo/omo.ts";
++import { paneGet, paneProcessInfo } from "../herdr/client.ts";
++import { agentProcesses } from "../panes/transcript-paths.ts";
++import type { RawSnapshotHub } from "./status-raw-snapshot.ts";
++
++type Source = Pick<RawSnapshotHub, "lifetime" | "roster" | "stopped" | "remoteHc"> & {
++  guarded: (pane: HerdrPane) => boolean;
++};
++
++// The optional lookup must not add two default 10s waits to an unresponsive host.
++// Use actual socket deadlines, so no abandoned read can publish a later selection.
++const LOOKUP_MS = 750;
++const reads = { get: paneGet, processes: paneProcessInfo, select: selectedClaudePane };
++
++/**
++ * A delivery needs a fresh report, not a refresh of every other terminal. This is a read-only
++ * projection for stable native TUI jobs. Never feed one row to roster.accept, completions or
++ * discovery: a partial roster there would retire the other sessions. Undefined requests the
++ * ordinary full projection, including its wrapper detection and busy/rest reconciliation.
++ * The writer still checks the foreground, birth, session, live prompt and paste/Enter guards.
++ */
++export async function readDeliveryPane(source: Source, id: string, read = reads): Promise<HerdrPane | undefined> {
++  if (source.stopped || source.remoteHc) return;
++  const { current, identity } = source.lifetime.checkpoint();
++  const { roster } = source;
++  const prior = roster.pane(id);
++  if (!identity || !prior?.terminal_id || source.guarded(prior)) return;
++  const agent = prior.agent;
++  if (agent !== "agy" && agent !== "claude" && agent !== "codex") return;
++  const stable = (pane: HerdrPane) => isAgentAtRest(pane.agent_status)
++    || (agent === "agy" && pane.agent_status === "working");
++  if (!stable(prior) || roster.agent(id) !== agent) return;
++  const order = roster.beginRead();
++  const valid = () => !source.stopped && current() && roster.current(order, id) && roster.pane(id) === prior;
++  const deadline = performance.now() + LOOKUP_MS;
++  // These are independent, read-only hints. Keep the separate, ordered owner
++  // checks around process birth and actual delivery in currentIdentity.
++  const [raw, info] = await Promise.all([
++    read.get(id, undefined, LOOKUP_MS),
++    read.processes(id, undefined, LOOKUP_MS),
++  ]);
++  if (!valid() || raw.pane_id !== id || raw.terminal_id !== prior.terminal_id || raw.agent !== agent
++      || !stable(raw) || isAgentAtRest(prior.agent_status) !== isAgentAtRest(raw.agent_status)) return;
++  const front = info?.foreground_processes;
++  if (performance.now() > deadline || !info || info.other_machine || info.pane_id !== id || front?.length !== 1) return;
++  const job = front[0]!;
++  if (job.pid === info.shell_pid || !job.argv?.[0] || !Number.isSafeInteger(job.pid) || job.pid <= 0) return;
++  const native = agent === "agy" ? isAgyProcessName(job.name)
++    : agent === "claude" ? isClaudeProcess({ name: job.name, argv: job.argv, argv0: job.argv0 ?? undefined })
++    : agentProcesses(front, agent).length === 1;
++  if (!native) return;
++  // Same native OmO check as resolvePaneRuntime on Linux, including a holder without an argv label.
++  if (omoProcessIdentity(job, raw.foreground_cwd || raw.cwd || "", userHome())) return;
++  const pane = agent === "claude" ? await read.select(raw, info) : raw;
++  if (!valid() || roster.change(pane) !== null || source.guarded(pane)
++      || (agent === "claude" && !pane.agent_session?.selection)
++      || agentSessionKey(prior.agent_session) !== agentSessionKey(pane.agent_session)
++      || agentSessionKey(roster.session(id)) !== agentSessionKey(pane.agent_session)
++      || (pane.agent_session && pane.agent_session.agent !== agent)) return;
++  return pane;
++}
+diff --git a/apps/host/core/pending.fake.ts b/apps/host/core/pending.fake.ts
+index 91f36af7b..7f61ad73a 100644
+--- a/apps/host/core/pending.fake.ts
++++ b/apps/host/core/pending.fake.ts
+@@ -31,7 +31,7 @@ export function attachedFacts(cols = 120) {
+ }
+ 
+ type Delivery = Parameters<typeof createPendingDelivery>[0];
+-type AttachedOptions = Partial<Pick<Delivery, "options" | "attachments" | "authorizeSocket" | "queueHeld" | "cardWaiting" | "submitText" | "omo" | "clientSnapshot" | "laneBusy">> & {
++type AttachedOptions = Partial<Pick<Delivery, "options" | "attachments" | "authorizeSocket" | "queueHeld" | "cardWaiting" | "submitText" | "omo" | "clientSnapshot" | "deliveryPane" | "laneBusy">> & {
+   paneId?: string;
+   deadline?: number;
+   facts?: ReturnType<typeof attachedFacts>;
+diff --git a/apps/host/core/pending.ts b/apps/host/core/pending.ts
+index c05566eec..a0a154e68 100644
+--- a/apps/host/core/pending.ts
++++ b/apps/host/core/pending.ts
+@@ -168,7 +168,7 @@ const PI_EXTENSION_MISSING = { code: "input_not_ready", message: "The web UI's p
+ const TYPED_WHILE_WAITING = { code: "typed_while_waiting", message: "Something was typed in this terminal while omp was starting. Check its input line there, then send this message" };
+ const FIRST_MESSAGE_RECEIPTS = 8;
+ 
+-export function createPendingDelivery({ options, clients, devices, attachments, sight, serialize, laneBusy = () => true, lastTyped, typedInto = () => 0, launchedAs = () => false, captureLifetime, submitText, authorizeSocket, clientSnapshot, omo, queueHeld = () => false, cardWaiting = () => false, SUBMIT_DEADLINE_MS, SUBMIT_DELAY_MS, TYPED_SETTLE_MS }: {
++export function createPendingDelivery({ options, clients, devices, attachments, sight, serialize, laneBusy = () => true, lastTyped, typedInto = () => 0, launchedAs = () => false, captureLifetime, submitText, authorizeSocket, clientSnapshot, deliveryPane, omo, queueHeld = () => false, cardWaiting = () => false, SUBMIT_DEADLINE_MS, SUBMIT_DELAY_MS, TYPED_SETTLE_MS }: {
+   options: { pendingStartTimeoutMs?: number; piReceiptLimit?: number; submitDeadlineMs?: number; submitDelayMs?: number; ompReportPollMs?: number; ompStartupMs?: number; claudeDialogPollMs?: number; claudeStartPollMs?: number; claudeStartMs?: number; openCodeStateDir?: string; codexHome?: string;
+     currentLifetime?: () => string | undefined; codexServers?: Pick<CodexServers, "steerTarget">; stateDir?: string; herdrFailure?: HerdrFailureView;
+     telemetry?: { readonly host: Pick<HostUse, "queue"> } };
+@@ -186,6 +186,7 @@ export function createPendingDelivery({ options, clients, devices, attachments,
+   submitText: ReturnType<typeof createSubmitText>;
+   authorizeSocket: (client: Client) => void;
+   clientSnapshot: () => Promise<SessionSnapshot>;
++  deliveryPane?: (id: string) => Promise<HerdrPane | undefined>;
+   omo: Pick<OmoStatus, "sessionOf">;
+   queueHeld?: (paneId: string, fresh: boolean) => boolean;
+   cardWaiting?: (paneId: string) => boolean;
+@@ -706,7 +707,9 @@ export function createPendingDelivery({ options, clients, devices, attachments,
+     recognized: boolean;
+     held: { pid: number; started: number | null } | null }> {
+     const asked = reportClock();
+-    const pane = (await clientSnapshot()).panes.find((candidate) => candidate.pane_id === paneId);
++    // A failed optional read is never authority to send. Resolve through the full delivery projection.
++    const targeted = deliveryPane && !pinned?.piSession ? await deliveryPane(paneId).catch(() => undefined) : undefined;
++    const pane = targeted ?? (await clientSnapshot()).panes.find((candidate) => candidate.pane_id === paneId);
+     if (!pane) throw new HerdrError("pane_not_found", `pane ${paneId} not found`);
+     const base = pendingIdentity(pane);
+     // this snapshot is a read of herdr's report too, counted from herdr's answer (pi-target.ts)
+diff --git a/apps/host/core/server-core.ts b/apps/host/core/server-core.ts
+index 4896dd09c..189bbbdb0 100644
+--- a/apps/host/core/server-core.ts
++++ b/apps/host/core/server-core.ts
+@@ -105,6 +105,7 @@ export function createCore({ options, shellAgents, devices, preferences, usage,
+     clients, devices, attachments, sight, serialize, laneBusy, lastTyped, typedInto, terminalAttach,
+     authorizeSocket: client => authorizeSocket(client),
+     deliverySnapshot: () => status.deliverySnapshot(),
++    deliveryPane: id => status.deliveryPane(id),
+     omo: { sessionOf: paneId => status.omo.sessionOf(paneId) },
+     queueHeld: (paneId, fresh) => status.queueHeld(paneId, fresh),
+     cardWaiting: paneId => status.cards.waiting(paneId),
+diff --git a/apps/host/core/status.ts b/apps/host/core/status.ts
+index aa6a24a8b..f049b8fde 100644
+--- a/apps/host/core/status.ts
++++ b/apps/host/core/status.ts
+@@ -1,3 +1,4 @@
++import { readDeliveryPane } from "./delivery-pane.ts";
+ import type { SshCandidatesOptions } from "../services/machines/ssh-candidates.ts";
+ import { isAgentAtRest, isAgentBusy } from "../../../packages/protocol/agent-status.ts";
+ import { statusViews, type StatusDetails } from "./status-views.ts";
+@@ -521,6 +522,16 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
+     sameLettaApproval, lettaChanged: (id, status, rest) => trackedChanged("letta", id, status, true, rest), hearClaude, get agy() { return agy; }, restingClaude,
+     get stopped() { return stopped; }, get codex() { return codex; }, get opencodeAgents() { return opencodeAgents; }, get omo() { return omo; }, get letta() { return letta; }, get ownStatus() { return ownStatus; }, get claudeEnds() { return claudeEnds; }, get claudeAgents() { return claudeAgents; }, get plans() { return plans; }, get taskAgents() { return taskAgents; },
+   };
++  const deliveryPane = async (id: string): Promise<HerdrPane | undefined> => {
++    if (process.platform !== "linux" || capabilities().runtime !== "herdr") return;
++    const pane = await readDeliveryPane({
++      roster, lifetime, remoteHc, get stopped() { return stopped; },
++      guarded: row => ownStatus.wraps(id) || ownStatus.tracks(id) || completions.current(id) === "blocked"
++        || resting(id, row.agent, row.agent_status) !== row.agent_status
++        || launchedAgents.starting(id),
++    }, id);
++    return pane && views.withDetails(pane);
++  };
+   const rawSnapshot = (current?: () => boolean): Promise<SessionSnapshot> => readRawSnapshot(snapshotHub, current);
+   const { clientSnapshot, passiveSnapshot, deliverySnapshot } = sessions.snapshots({
+     get stopped() { return stopped; },
+@@ -1164,6 +1175,6 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
+     /** Of what runs in the pane now, from what is kept: nothing is read for it. */
+     contextOf: (paneId: string): PaneContext | null => { const pane = roster.pane(paneId); return pane && roster.change(pane) === null ? views.contextOf(pane) : null; },
+     get cards() { return cards; },
+-    cardTick, clientSnapshot, passiveSnapshot, deliverySnapshot, currentHerdrLifetime, queueHeld, countVisit, machines, broadcastAll, logPushError, collector: tracked, hookTurn, contextChanged, codexLooks: () => codex.looks(),
++    cardTick, clientSnapshot, passiveSnapshot, deliverySnapshot, deliveryPane, currentHerdrLifetime, queueHeld, countVisit, machines, broadcastAll, logPushError, collector: tracked, hookTurn, contextChanged, codexLooks: () => codex.looks(),
+     agyLooks: () => agy.settled() };
+ }
+diff --git a/apps/host/herdr/client.ts b/apps/host/herdr/client.ts
+index 6b47f109e..015f84010 100644
+--- a/apps/host/herdr/client.ts
++++ b/apps/host/herdr/client.ts
+@@ -563,9 +563,9 @@ export type ProcessInfo = PaneProcessInfo & { other_machine?: true; far?: PanePr
+  * The pane's shell and foreground processes, or undefined when herdr names none. Always by
+  * `pane_id`: given `target`, herdr silently answers for the focused pane. Rejects as herdrRpc does.
+  */
+-export async function paneProcessInfo(paneId: string, socketPath?: string): Promise<ProcessInfo | undefined> {
++export async function paneProcessInfo(paneId: string, socketPath?: string, timeoutMs?: number): Promise<ProcessInfo | undefined> {
+   const askedAt = Date.now();
+-  const info = (await herdrRpc("pane.process_info", { pane_id: paneId }, socketPath)).process_info;
++  const info = (await herdrRpc("pane.process_info", { pane_id: paneId }, socketPath, timeoutMs)).process_info;
+   if (info) processInfoAsks.set(info, askedAt);
+   return info;
+ }
+diff --git a/apps/host/panes/launched-agents.ts b/apps/host/panes/launched-agents.ts
+index 15a04ee3e..a6085791e 100644
+--- a/apps/host/panes/launched-agents.ts
++++ b/apps/host/panes/launched-agents.ts
+@@ -61,6 +61,9 @@ export class LaunchedAgents {
+     if (this.started.get(paneId) === previous) this.started.delete(paneId);
+   }
+ 
++  /** Delivery checks cannot advance startup with a cached status. */
++  starting(paneId: string): boolean { return this.panes.has(paneId); }
++
+   notBegun(paneId: string, status: AgentStatus | undefined, now = Date.now()): { source: RecognizedConversation["source"]; historyId: string } | null {
+     const launch = this.panes.get(paneId);
+     if (launch === undefined) return null;

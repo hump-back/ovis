@@ -1,0 +1,325 @@
+diff --git a/apps/host/panes/transcript-pages.ts b/apps/host/panes/transcript-pages.ts
+index 63c131be4..13ec05a0f 100644
+--- a/apps/host/panes/transcript-pages.ts
++++ b/apps/host/panes/transcript-pages.ts
+@@ -1,3 +1,4 @@
++import { compactPage, compactStarts, rememberTranscript } from "./transcript-retention.ts";
+ import { remember } from "../platform/remember.ts";
+ import { createHash } from "node:crypto";
+ import { fstatSync, statSync } from "node:fs";
+@@ -97,10 +98,12 @@ export interface SettledTurns {
+   catalogs?: string | undefined;
+ }
+ 
+-function rememberPage<T extends { source: RecognizedConversation["source"] }>(map: Map<string, T>, key: string, value: T, limit: number): void {
++function rememberPage<T extends { source: RecognizedConversation["source"] }>(map: Map<string, T>, key: string, value: T, limit: number, pages = false): void {
+   map.delete(key);
+   if (value.source === "pi-transcript" && !withinRetentionBudget(value, PI_PAGE_CACHE_BYTES)) return;
+-  remember(map, key, value, limit);
++  if (pages) rememberTranscript(map, key, value, limit, (name, item) =>
++    item.source === "claude-transcript" && name.includes("\0from:") ? clearScans.get(name.slice(0, name.indexOf("\0"))) : undefined, compactPage);
++  else remember(map, key, value, limit);
+   const piKeys = [...map].filter(([, item]) => item.source === "pi-transcript").map(([key]) => key);
+   while (piKeys.length > 4) map.delete(piKeys.shift()!);
+ }
+@@ -128,7 +131,8 @@ function newestPage(path: string, stream: TranscriptStream, source: StreamSource
+   }
+   const stale = scan.starts.findIndex((offset) => offset >= from);
+   if (stale !== 0) scan.starts.splice(0, stale === -1 ? scan.starts.length : stale);
+-  remember(liveScans, path, scan, 32);
++  rememberTranscript(liveScans, path, scan, 32, (file, item) =>
++    item.source === "claude-transcript" ? clearScans.get(file) : undefined, compactStarts);
+   const starts = pending.length > 0 ? [...scan.starts, ...pending] : scan.starts;
+   const start = starts.length > prompts ? starts[starts.length - prompts] : from === stream.floor ? stream.floor : starts[0];
+   return start === undefined ? null : { start, starts };
+@@ -446,6 +450,6 @@ function transcriptPageRead(source: StreamSource, path: string, page: Conversati
+   cache.delete(key);
+   const leaf = projection && "leaf" in projection ? projection.leaf : undefined;
+   const abandoned = source === "pi-transcript" ? piAbandonedTurns(path, stat.size, leaf) ?? undefined : undefined;
+-  rememberPage(cache, key, { source, signature, turns, metadata, cursor, abandoned }, 32);
++  rememberPage(cache, key, { source, signature, turns, metadata, cursor, abandoned }, 32, true);
+   return { source, turns, metadata, cursor, abandoned, history_id: stream.id, version, ...size };
+ }
+diff --git a/apps/host/panes/transcript-retention.test.ts b/apps/host/panes/transcript-retention.test.ts
+new file mode 100644
+index 000000000..596efe8d5
+--- /dev/null
++++ b/apps/host/panes/transcript-retention.test.ts
+@@ -0,0 +1,130 @@
++import { afterEach, expect, it, spyOn } from "bun:test";
++import * as fs from "node:fs";
++import { join } from "node:path";
++import { withTempDir } from "../../../packages/protocol/fs-test-helpers.ts";
++import { HISTORY_IDS_KEPT } from "../agents/common/history-kept.ts";
++import { HistoryChanged } from "../agents/common/conversation-shared.ts";
++import { transcriptPage } from "./transcript-pages.ts";
++import { cache, clearScans, forgetPaneTranscriptState, forgetTranscriptState, liveScans, rememberPaneRead, transcriptRevisions } from "./transcript-state.ts";
++import { compactPage, compactStarts, costlyClaude } from "./transcript-retention.ts";
++
++afterEach(forgetTranscriptState);
++const source = "claude-transcript";
++const padding = (mib: number) => (JSON.stringify({ type: "progress", data: "x".repeat(32 * 1024) }) + "\n").repeat(32 * mib);
++const turn = (id: number, parent: string | null, text: string) =>
++  JSON.stringify({ type: "user", uuid: "u" + id, parentUuid: parent, message: { role: "user", content: text } }) + "\n" +
++  JSON.stringify({ type: "assistant", uuid: "a" + id, parentUuid: "u" + id, message: { role: "assistant", content: [{ type: "text", text: "reply " + id }] } }) + "\n";
++const read = (path: string) => transcriptPage(source, path, { prompts: 1 });
++const texts = (page: ReturnType<typeof read>) => page.turns.flatMap(turn => turn.parts.flatMap(part => part.kind === "text" ? [part.text] : []));
++function churn(dir: string, count: number): void {
++  for (let i = 0; i < count; ++i) {
++    const path = join(dir, "other-" + i);
++    fs.writeFileSync(path, turn(i, null, "other"));
++    read(path);
++  }
++}
++
++it("reuses Claude's boundary, starts and page after 32 small logs, then reads only a small append", () => withTempDir("ovis-retain-", dir => {
++  const path = join(dir, "large");
++  fs.writeFileSync(path, padding(17) + turn(1, null, "first") + turn(2, "a1", "second"));
++  // macOS can update ctime shortly after a large write. Model an unchanged
++  // file for this eviction test only. The append and rewrite use real stamps.
++  const stat = fs.statSync, original = stat(path);
++  using _stamp = spyOn(fs, "statSync").mockImplementation(((...args: Parameters<typeof fs.statSync>) => {
++    const current = stat(...args);
++    if (args[0] === path && current?.size === original.size) Object.assign(current, { ctimeMs: original.ctimeMs });
++    return current;
++  }) as typeof fs.statSync);
++  const first = read(path);
++  expect(texts(first)).toEqual(["second", "reply 2"]);
++  const boundary = clearScans.get(path), starts = liveScans.get(path);
++  churn(dir, 32);
++  expect([clearScans.size, liveScans.size, cache.size]).toEqual([32, 32, 32]);
++  {
++    using reads = spyOn(fs, "readSync");
++    expect(read(path).turns).toBe(first.turns);
++    expect(clearScans.get(path)).toBe(boundary);
++    fs.appendFileSync(path, turn(3, "a2", "third"));
++    expect(texts(read(path))).toEqual(["third", "reply 3"]);
++    expect(liveScans.get(path)).toBe(starts);
++    expect(reads.mock.calls.reduce((sum, args) => sum + args[1].byteLength, 0)).toBeLessThan(512 * 1024);
++  }
++  expect(texts(transcriptPage(source, path, { before: first.cursor!, prompts: 1 }))).toEqual(["first", "reply 1"]);
++  rememberPaneRead("retained", path);
++  forgetPaneTranscriptState("retained");
++  expect([clearScans.has(path), liveScans.has(path), transcriptRevisions.has(path)]).toEqual([false, false, false]);
++  expect([...cache.keys()].some(key => key.startsWith(path + "\0"))).toBe(false);
++}));
++
++it("checks same-inode rewrites after revision churn and respects new forks and /clear", () => withTempDir("ovis-retain-", dir => {
++  const path = join(dir, "large");
++  const content = padding(5) + turn(1, null, "first") + turn(2, "a1", "second");
++  fs.writeFileSync(path, content);
++  const old = read(path);
++  churn(dir, HISTORY_IDS_KEPT + 6);
++  expect(transcriptRevisions.size).toBe(HISTORY_IDS_KEPT);
++  expect(transcriptRevisions.has(path)).toBe(true);
++  fs.writeFileSync(path, content.replace("first", "newer"));
++  fs.utimesSync(path, 1000, 1000);
++  expect(() => transcriptPage(source, path, { before: old.cursor! })).toThrow(HistoryChanged);
++  const changed = read(path);
++  expect(texts(transcriptPage(source, path, { before: changed.cursor! }))).toEqual(["newer", "reply 1"]);
++  fs.appendFileSync(path, turn(3, "a1", "branch"));
++  const fork = transcriptPage(source, path);
++  expect(texts(fork)).toEqual(["newer", "reply 1", "branch", "reply 3"]);
++  expect(() => transcriptPage(source, path, { before: changed.cursor! })).toThrow(HistoryChanged);
++  fs.appendFileSync(path, JSON.stringify({ type: "user", message: { role: "user", content: "<command-name>/clear</command-name>" } }) + "\n" + turn(4, null, "fresh"));
++  expect(texts(transcriptPage(source, path))).toEqual(["fresh", "reply 4"]);
++  fs.writeFileSync(path, turn(5, null, "truncated"));
++  expect(texts(read(path))).toEqual(["truncated", "reply 5"]);
++}));
++
++it("reserves at most four entries and gives oversized indexes or pages no preference", () => withTempDir("ovis-retain-", dir => {
++  const paths = Array.from({ length: 5 }, (_, index) => join(dir, "large-" + index));
++  const content = padding(4) + turn(1, null, "one");
++  for (const path of paths) {
++    fs.writeFileSync(path, content);
++    read(path);
++  }
++  churn(dir, 36);
++  expect(paths.map(path => clearScans.has(path))).toEqual([false, true, true, true, true]);
++  expect(paths.map(path => liveScans.has(path))).toEqual([false, true, true, true, true]);
++  const scan = clearScans.get(paths[1]!)!;
++  expect(costlyClaude({ ...scan, branch: { ...scan.branch!, ends: new Map([["x".repeat(16 * 1024 * 1024), 0]]) } })).toBe(false);
++  expect(compactStarts({ ...liveScans.get(paths[1]!)!, starts: Array(65536).fill(0) })).toBe(false);
++  expect(compactPage({ text: "x".repeat(2 * 1024 * 1024) })).toBe(false);
++}));
++
++it("shares the 32 MiB reserve across competing dense Claude indexes and prioritizes costly rescans", () => withTempDir("ovis-retain-", dir => {
++  // Match the index shape of a ~394 MiB history without any real messages or tool bodies.
++  const rows = Array.from({ length: 41611 }, (_, i) => {
++    const uuid = i.toString(16).padStart(36, "0");
++    return JSON.stringify(i < 14467
++      ? { uuid, type: "assistant", message: { role: "assistant", model: "fixture-model", content: [] }, effort: "high" }
++      : { uuid, type: "progress" });
++  });
++  const content = padding(5) + rows.join("\n") + "\n" + turn(1, "before-last", "latest");
++  const dense = ["old", "newer", "newest"].map(name => join(dir, name));
++  const opened = dense.map(path => {
++    fs.writeFileSync(path, content);
++    const page = read(path);
++    const scan = clearScans.get(path)!;
++    expect(scan.branch?.ends.size).toBe(41613);
++    expect(scan.claude?.model.length).toBe(14467);
++    expect(scan.claude?.effort.length).toBe(14467);
++    expect(costlyClaude(scan)).toBe(true);
++    return page;
++  });
++  // Even newer medium histories should not take every slot from the costly logs.
++  const medium = padding(4) + turn(1, null, "medium");
++  for (let i = 0; i < 5; ++i) {
++    const path = join(dir, "medium-" + i);
++    fs.writeFileSync(path, medium);
++    read(path);
++  }
++  churn(dir, 32);
++  // Each dense index costs ~14.5 MiB. Two fit, but not three.
++  expect(dense.map(path => clearScans.has(path))).toEqual([false, true, true]);
++  expect(dense.map(path => liveScans.has(path))).toEqual([false, true, true]);
++  expect(opened.map(page => [...cache.values()].some(entry => entry.turns === page.turns))).toEqual([false, true, true]);
++}));
+diff --git a/apps/host/panes/transcript-retention.ts b/apps/host/panes/transcript-retention.ts
+new file mode 100644
+index 000000000..565057903
+--- /dev/null
++++ b/apps/host/panes/transcript-retention.ts
+@@ -0,0 +1,77 @@
++import { withinRetentionBudget } from "../platform/retention-budget.ts";
++import type { clearScans } from "./transcript-state.ts";
++import type { LiveScan } from "./transcript-pages.ts";
++
++const MIB = 1024 * 1024;
++const INDEX_BUDGET = 32 * MIB;
++type BoundaryScan = NonNullable<ReturnType<typeof clearScans.get>>;
++const measured = new WeakMap<BoundaryScan, { scanned: number; through: number; bytes: number }>();
++
++// A cold Claude boundary check walks the entire log. Reserve at most four slots
++// *inside* the existing FIFO, sharing one index budget. Prefer costly rescans
++// (log size by powers of two), newest first within a band. A 15 MiB index can
++// now coexist with two 8 MiB ones without raising our total retention budget.
++export function rememberTranscript<T>(map: Map<string, T>, key: string, value: T, limit: number,
++  scanFor: (key: string, item: T) => BoundaryScan | undefined, compact?: (item: T) => boolean): void {
++  map.delete(key);
++  map.set(key, value);
++  if (map.size <= limit) return;
++  const oldest = map.keys().next().value!;
++  const first = map.get(oldest)!;
++  if (!costlyClaude(scanFor(oldest, first)) || (compact && !compact(first))) {
++    map.delete(oldest);
++    return;
++  }
++  const candidates: { key: string; band: number; bytes: number }[] = [];
++  for (const [name, item] of map) {
++    const scan = scanFor(name, item);
++    if (!scan || !costlyClaude(scan) || (compact && !compact(item))) continue;
++    candidates.push({ key: name, band: Math.floor(Math.log2(scan.scanned)), bytes: measured.get(scan)!.bytes });
++  }
++  let remaining = INDEX_BUDGET;
++  const keep = new Set<string>();
++  for (const candidate of candidates.reverse().sort((a, b) => b.band - a.band)) {
++    if (candidate.bytes > remaining) continue;
++    keep.add(candidate.key);
++    remaining -= candidate.bytes;
++    if (keep.size === 4) break;
++  }
++  for (const name of map.keys()) if (!keep.has(name)) { map.delete(name); break; }
++}
++
++// Account for the index, not the file. Include variable-length UUIDs, setting
++// lines and backing buffers. Measure only under eviction pressure, once per
++// scanned extent (a partial record can advance the picture digest alone).
++export function costlyClaude(scan: BoundaryScan | undefined): boolean {
++  if (scan?.source !== "claude-transcript" || scan.scanned < 4 * MIB || !scan.branch || !scan.pictures || !scan.claude) return false;
++  const { branch, pictures, claude, scanned } = scan;
++  const through = pictures.bytes.through;
++  const held = measured.get(scan);
++  if (held && held.scanned === scanned && held.through === through) return held.bytes <= INDEX_BUDGET;
++  let bytes = 4096 + 2 * (scan.id.length + scan.tail.length + (branch.last?.length ?? 0) + (pictures.vouched?.key.length ?? 0))
++    + branch.ends.size * 128 + branch.answers.length * 16 + branch.forks.length * 128 + (branch.echo?.line.size ?? 0) * 128
++    + (claude.model.length + claude.effort.length) * 128 + pictures.at.size * 192 + pictures.unread.length * 128
++    + pictures.unreadIds.length * 128 + pictures.unreadMarks * 4 + pictures.bytes.marks.length * 128
++    + pictures.bytes.pending.buffer.byteLength + pictures.loose.table.buffer.byteLength + pictures.loose.log.buffer.byteLength;
++  if (bytes <= INDEX_BUDGET) {
++    for (const id of branch.ends.keys()) bytes += 2 * id.length;
++    if (branch.echo) for (const id of branch.echo.line) bytes += 2 * id.length;
++    for (const id of pictures.at.keys()) bytes += 2 * id.length;
++    for (const rows of [claude.model, claude.effort]) for (const row of rows) bytes += 2 * row.line.length;
++  }
++  measured.set(scan, { scanned, through, bytes });
++  return bytes <= INDEX_BUDGET;
++}
++
++export function compactStarts(scan: LiveScan): boolean {
++  return 2048 + 16 * scan.starts.length + 2 * (scan.id.length + scan.tail.length + (scan.chain.parent?.length ?? 0)) <= MIB;
++}
++
++const pages = new WeakMap<object, boolean>();
++export function compactPage(value: object): boolean {
++  const held = pages.get(value);
++  if (held !== undefined) return held;
++  const fits = withinRetentionBudget(value, 4 * MIB);
++  pages.set(value, fits);
++  return fits;
++}
+diff --git a/apps/host/panes/transcript-stream.ts b/apps/host/panes/transcript-stream.ts
+index 06cf1ee13..d35a82b3d 100644
+--- a/apps/host/panes/transcript-stream.ts
++++ b/apps/host/panes/transcript-stream.ts
+@@ -1,3 +1,4 @@
++import { costlyClaude, rememberTranscript } from "./transcript-retention.ts";
+ import { remember } from "../platform/remember.ts";
+ import { createHash, randomUUID, type Hash } from "node:crypto";
+ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync, type Stats } from "node:fs";
+@@ -51,6 +52,18 @@ export interface TranscriptStream {
+ // In-place rewrites keep the inode.
+ export interface TranscriptRevision { identity: string; size: number; changed: string; generation: string; hash?: Hash | undefined; hashed: number; prefix?: { digest: string; at: number } | undefined; forced?: true }
+ const PREFIX_BYTES = 64 * 1024;
++// A retained boundary must not outlive its rewrite detector. At most the
++// existing 32 boundary entries can qualify, well below the upstream history cap.
++function rememberRevision(path: string, next: TranscriptRevision): void {
++  transcriptRevisions.delete(path);
++  transcriptRevisions.set(path, next);
++  if (transcriptRevisions.size <= HISTORY_IDS_KEPT) return;
++  for (const candidate of transcriptRevisions.keys()) {
++    if (costlyClaude(clearScans.get(candidate))) continue;
++    transcriptRevisions.delete(candidate);
++    break;
++  }
++}
+ type RevisionStat = { dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number };
+ function transcriptGeneration(path: string, stat: RevisionStat, read = true): string {
+   const reads = revisionReads;
+@@ -71,7 +84,7 @@ function transcriptGeneration(path: string, stat: RevisionStat, read = true): st
+     next = reads.verifiable ? { ...next, generation: randomUUID(), forced: true } : { ...next, generation: randomUUID(), hash: undefined, hashed: 0, prefix: undefined };
+   }
+   if (read) uncheckedGrowths.delete(path);
+-  remember(transcriptRevisions, path, next, HISTORY_IDS_KEPT);
++  rememberRevision(path, next);
+   return next.generation ? `-${next.generation}` : "";
+ }
+ 
+@@ -124,7 +137,7 @@ async function settleTranscriptRevision({ path, live }: RevisionTarget, authoriz
+     const { previous, next } = await finishAsync(transcriptRevisionSteps(path, stat, true, function* () { return file; }));
+     const after = await handle.stat();
+     if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs) return;
+-    if (transcriptRevisions.get(path) === previous && (live?.() ?? true)) remember(transcriptRevisions, path, next, HISTORY_IDS_KEPT);
++    if (transcriptRevisions.get(path) === previous && (live?.() ?? true)) rememberRevision(path, next);
+   } catch {} finally { await handle.close().catch(() => {}); }
+ }
+ 
+@@ -756,7 +769,7 @@ function copyScan({ branch, claude, pictures, ...rest }: BoundaryScan): Boundary
+ export function keepScan(path: string, stream: TranscriptStream): void {
+   const unkept = stream.unkept;
+   if (unkept === undefined || clearScans.get(path) !== unkept.previous || unkept.previous?.scanned !== unkept.previousScanned) return;
+-  remember(clearScans, path, unkept.scan, 32);
++  rememberTranscript(clearScans, path, unkept.scan, 32, (_, candidate) => candidate);
+   stream.published = { scan: unkept.scan, through: unkept.scan.scanned };
+   delete stream.unkept;
+ }
+@@ -890,7 +903,7 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
+   stream.pictureBytes = scan.pictures && { ...scan.pictures.bytes };
+   const kept = () => clearScans.get(path) === previous && previous?.scanned === previousScanned;
+   if (!apart || (from === undefined && kept() && (stream.current === undefined || ((yield* stream.current()) && kept())))) {
+-    remember(clearScans, path, scan, 32);
++    rememberTranscript(clearScans, path, scan, 32, (_, candidate) => candidate);
+     if (apart) stream.published = { scan, through: scan.scanned };
+   } else stream.unkept = { scan, previous, previousScanned };
+   stream.floor = !skipping && carry.length > 0 && isClear(carry) ? stream.length - carry.length : scan.floor;

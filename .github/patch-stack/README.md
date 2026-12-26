@@ -76,3 +76,35 @@ Keep the following changes independent so that upstream can absorb each one sepa
 The `verify-chat` job checks these patches against upstream on their own. The combined job repeats the checks with all fork changes. Both verify the Linux server and its reader while the local reader implementation is in use.
 
 The stack tests for all runtime hunks before applying a patch, independently of upstream test filenames. A partially applied patch that conflicts stops publication. For a different implementation, verify equivalent behavior and record its full upstream commit SHA as the third field of that patch's `local` line. The next run checks ancestry before skipping it. When replacing the reader, update the native checks for the new implementation as well. A verified branch update does not deploy a server.
+
+### Chat fixes from the source builds
+
+The remaining chat changes run on clean upstream in the chat lane and again after
+the numbered and local patches in the full lane. No public PR head is needed to
+keep a local entry alive.
+
+| Group | Independent entries |
+| --- | --- |
+| Claude preview | `claude-shell-preview`, `claude-background-notice` |
+| Antigravity native narration | `agy-native-summary` |
+| Delivery and retention | `agy-delivery-proof`, `pane-delivery-scope`, `submit-timing`, `transcript-retention`, `web-cache`, `web-reopen` |
+| Antigravity queue | `agy-model-label`, `agy-tab-echo` |
+
+Keep pane scope before optional timing, and delivery proof before tab reconciliation.
+The timing and AGY diagnostics are off by default. The native narration patch
+uses supplied text and keeps the existing fallback when there is none.
+
+The index check ignores test hunks and tolerates changes around the implementation.
+A matching runtime is marked present. A different upstream implementation can be
+marked equivalent with its reviewed upstream SHA in column three, subject to the
+same ancestry check as paging. For Ovis #7731's known group filter the stack
+selects only the missing three-dot variant. A different unreviewed group filter
+or an incomplete conflicting update stops publication. The final tree must still
+contain every detected or replayed runtime change.
+
+Before publishing a revision, run prepare.sh in a disposable clone with
+GITHUB_OUTPUT and GITHUB_STEP_SUMMARY pointing to new files, first with
+`--chat-only` and then without a filter. Check both trees using the scripts
+from the fork as in patch-sync.yml. Replaying against either already-patched
+source or its implementation without test edits should not add code. Keep
+diagnostics separate when upstream replaces the behavior they measure.

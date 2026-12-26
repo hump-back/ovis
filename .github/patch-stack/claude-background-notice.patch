@@ -1,0 +1,47 @@
+diff --git a/apps/host/agents/claude/claude-preview-screen.test.ts b/apps/host/agents/claude/claude-preview-screen.test.ts
+index f9e634c84..c17b681a7 100644
+--- a/apps/host/agents/claude/claude-preview-screen.test.ts
++++ b/apps/host/agents/claude/claude-preview-screen.test.ts
+@@ -77,6 +77,19 @@ describe("Claude Code reply preview", () => {
+     expect(claudePreviewScreen(screen)).toBe("First paragraph\n\nSecond paragraph\n  indented");
+   });
+ 
++  it("keeps a sentence discussing a background completion", () => {
++    expect(claudePreviewScreen(wide("● Background command completed (exit code 0), so the result is ready.")))
++      .toBe("Background command completed (exit code 0), so the result is ready.");
++  });
++
++  it.each([
++    ["a background command completion notice", '● Background command "Isolated notification fixture" completed (exit code 0)'],
++    ["a wrapped background command notice", '● Background command "Waiting for the next\n  fixture" completed (exit code 0)'],
++    ["an indented completion without a name", "● Earlier\n\n  Background command completed (exit code 1)"],
++  ])("ignores %s", (_reason, rows) => {
++    expect(claudePreviewScreen(wide(rows))).toBeNull();
++  });
++
+   it.each([
+     ["the beginning is scrolled away", "  only the end remains"],
+     ["unmarked prompt", "● Earlier\n❯ Just entered"],
+diff --git a/apps/host/agents/claude/claude-preview-screen.ts b/apps/host/agents/claude/claude-preview-screen.ts
+index aea8407e5..804802042 100644
+--- a/apps/host/agents/claude/claude-preview-screen.ts
++++ b/apps/host/agents/claude/claude-preview-screen.ts
+@@ -14,6 +14,9 @@ function above(rows: string[], end: number): number {
+   return index;
+ }
+ 
++// Background completions can wrap over several terminal rows before the input box.
++const backgroundCommandEnd = /(?:^|\n)Background command(?: "[\s\S]*?")?\s+completed\s+\(exit\s+code\s+-?\d+\)(?=\n|$)/u;
++
+ /** The reply being drawn, including an earlier prefix only when the viewport overlaps it. */
+ export function claudePreviewScreen(screen: string, previous?: string): string | null {
+   const rows = plainLines(screen, true);
+@@ -57,7 +60,7 @@ export function claudePreviewScreen(screen: string, previous?: string): string |
+     text += wrapped ? line : "\n" + line;
+     if (scrolled && !anchorEnd && line.trim()) anchorEnd = text.length;
+   }
+-  if (/\(ctrl\+o\s+to\s+expand\)/iu.test(text)) return null;
++  if (/\(ctrl\+o\s+to\s+expand\)/iu.test(text) || backgroundCommandEnd.test(text)) return null;
+   if (!scrolled) return text;
+   if (!previous || !anchorEnd) return null;
+   // Claude rewraps earlier words as it scrolls. Replacing each newline with one space preserves offsets.

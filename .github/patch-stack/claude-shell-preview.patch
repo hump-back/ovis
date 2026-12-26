@@ -1,0 +1,53 @@
+diff --git a/apps/host/agents/claude/claude-preview-screen.test.ts b/apps/host/agents/claude/claude-preview-screen.test.ts
+index f9e634c84..8e73ca2b1 100644
+--- a/apps/host/agents/claude/claude-preview-screen.test.ts
++++ b/apps/host/agents/claude/claude-preview-screen.test.ts
+@@ -38,6 +38,18 @@ describe("Claude Code reply preview", () => {
+     expect(claudePreviewScreen(screen)).toBe("Amberlake opens beside a long and quiet valley where the westbound train pauses every morning. The first platform\nlooks out over fresh water, narrow footpaths, and the farms on the opposite bank.");
+   });
+ 
++  it.each(["Running 1 shell command…", "Running 2 shell commands...", "Ran 1 shell command"])("ignores the shell status with or without its bullet: %s", (group) => {
++    expect(claudePreviewScreen(wide("● Starting the check.", "", "● " + group))).toBeNull();
++    expect(claudePreviewScreen(wide("● Starting the check.", "", "  " + group))).toBeNull();
++  });
++
++  it("keeps prose about running shell commands", () => {
++    expect(claudePreviewScreen(wide("● Running 1 shell command is enough.", "  I ran 2 shell commands.")))
++      .toBe("Running 1 shell command is enough.\nI ran 2 shell commands.");
++    expect(claudePreviewScreen(wide("● I will begin by", "  Running 1 shell command…")))
++      .toBe("I will begin by\nRunning 1 shell command…");
++  });
++
+   it("separates queued prompts, including wrapped ones, from the reply", () => {
+     const screen = wide("● Current answer", "  still arriving", "", "❯ My follow-up", "  wraps here", queued)
+       .replace("\n❯\n", "\n❯ Press up to edit queued messages\n");
+diff --git a/apps/host/agents/claude/claude-preview-screen.ts b/apps/host/agents/claude/claude-preview-screen.ts
+index aea8407e5..eaf29de67 100644
+--- a/apps/host/agents/claude/claude-preview-screen.ts
++++ b/apps/host/agents/claude/claude-preview-screen.ts
+@@ -4,6 +4,8 @@ import { findLastIndex, plainLines, SOLID_RULE_RE } from "../../dialogs/shared.t
+ const working = /^[·✢✳✶✻✽*] \S.*…(?: \(.*\))?$/u;
+ const queue = /^  ⎿ +Queued · ctrl\+enter to send now$/u;
+ const tool = /^(?:[\w.:/-]+|\S.* \(MCP\))\(/u;
++// A collapsed shell group can lose its bullet during redraw. A wrapped line of prose is not a group.
++const shellGroup = /^(?:Running \d+ shell commands?(?:…|\.\.\.)|Ran \d+ shell commands?)$/u;
+ const cjk = /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}]/u;
+ /** The pill Claude's fullscreen view draws over its last row while scrolled up: "Jump to bottom · fn+↓ to scroll", "1 new message (ctrl+end) ↓" */
+ const scrolledPill = /(?:^|\s{2,})(?:Jump to bottom · \S+ to scroll|\d+ new messages? \(\S+\) ↓)$/u;
+@@ -45,14 +47,14 @@ export function claudePreviewScreen(screen: string, previous?: string): string |
+     if (start >= end) return null;
+   }
+   const first = scrolled ? rows[start]!.slice(2) : /^[●⏺]\s+(.+)$/u.exec(rows[start]!)?.[1];
+-  if (!first || tool.test(first) || /^\s*⎿/u.test(first)) return null;
++  if (!first || tool.test(first) || shellGroup.test(first) || /^\s*⎿/u.test(first)) return null;
+   const width = rows[bottom]!.length;
+   let text = first;
+   let anchorEnd = 0;
+   for (let i = start + 1; i <= end; i++) {
+     const line = rows[i]!.slice(2);
+-    if (/^\s*⎿/u.test(line)) return null;
+     const before = rows[i - 1]!;
++    if (/^\s*⎿/u.test(line) || (!before && shellGroup.test(line))) return null;
+     const wrapped = cjk.test(before.at(-1) ?? "") && cjk.test(line[0] ?? "") && Bun.stringWidth(before) >= width - 1;
+     text += wrapped ? line : "\n" + line;
+     if (scrolled && !anchorEnd && line.trim()) anchorEnd = text.length;

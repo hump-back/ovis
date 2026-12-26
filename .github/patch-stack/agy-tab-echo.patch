@@ -1,0 +1,349 @@
+diff --git a/apps/host/agents/agy/agy-delivery.test.ts b/apps/host/agents/agy/agy-delivery.test.ts
+index 3f34d2f4f..d4c61c8e2 100644
+--- a/apps/host/agents/agy/agy-delivery.test.ts
++++ b/apps/host/agents/agy/agy-delivery.test.ts
+@@ -54,6 +54,22 @@ describe("Agy's native Enter receipt", () => {
+     expect(await agyDeliveryAccepted(pane, anchor, text)).toBe(false);
+   });
+ 
++  it("accepts only literal input or Agy's complete, one-way tab expansion", async () => {
++    const sent = "> A\tB\t한글\n\ncontinue";
++    const recorded = sent.replaceAll("\t", "    ");
++    for (const [input, got, accepted] of [
++      [sent, recorded, true], [sent, sent, true], [recorded, sent, false],
++      [sent, sent.replace("\t", "    "), false], [sent, recorded.replace("    ", "   "), false],
++      [sent, recorded.replace("\n\n", "\n"), false], [sent, recorded + " ", false],
++    ] as const) {
++      const log = await ledger();
++      const anchor = await log.capture();
++      await appendFile(log.path, record(1, { content: envelope(got) }));
++      expect(await agyDeliveryAccepted(pane, anchor, input)).toBe(accepted);
++      expect(anchor.matched).toBe(accepted ? 1 : undefined);
++    }
++  });
++
+   it("keeps an unchanged native receipt provable on repeated probes but rejects a same-size rewrite", async () => {
+     const log = await ledger();
+     const anchor = await log.capture();
+diff --git a/apps/host/agents/agy/agy-delivery.ts b/apps/host/agents/agy/agy-delivery.ts
+index 7f92b78fc..c1c3e7356 100644
+--- a/apps/host/agents/agy/agy-delivery.ts
++++ b/apps/host/agents/agy/agy-delivery.ts
+@@ -1,6 +1,7 @@
+ import { createHash, type Hash } from "node:crypto";
+ import { open, lstat, type FileHandle } from "node:fs/promises";
+ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, type BigIntStats } from "node:fs";
++import { agyInputMatches } from "../../../../packages/protocol/agy-input.ts";
+ import type { HerdrPane } from "../../../../packages/protocol/protocol.ts";
+ import { agyUserText } from "./agy.ts";
+ import { agyVisit, resolveAgyStore, sameAgyStore, type AgyStore } from "./agy-store.ts";
+@@ -222,7 +223,7 @@ export async function agyDeliveryAccepted(pane: Pick<HerdrPane, "agent" | "pane_
+       const stamped = typeof value.created_at === "string" ? Date.parse(value.created_at) : Number.NaN;
+       if (users > 1 || start < (anchor.enter ?? anchor.size) || !(stamped >= Math.floor(anchor.at / 1000) * 1000)
+         || value.source !== "USER_EXPLICIT" || value.status !== "DONE"
+-        || typeof value.content !== "string" || agyUserText(value.content) !== text) throw new Error("Ambiguous Agy user input");
++        || typeof value.content !== "string" || !agyInputMatches(text, agyUserText(value.content))) throw new Error("Ambiguous Agy user input");
+       matched = step;
+     }
+     if (matched !== undefined) anchor.matched = matched;
+diff --git a/apps/host/core/pending-agy-send-now.test.ts b/apps/host/core/pending-agy-send-now.test.ts
+index bd893ee2f..d4387e749 100644
+--- a/apps/host/core/pending-agy-send-now.test.ts
++++ b/apps/host/core/pending-agy-send-now.test.ts
+@@ -135,6 +135,26 @@ describe("Send now on a working agy (#4325)", () => {
+     expect(d.typed).toEqual([`paste:${text}`, "Enter"]);
+   });
+ 
++  it("claims the tab-expanded receipt of a table paste without another key", async () => {
++    const sent = "> A\tB\t한글\n\ncontinue";
++    const recorded = sent.replaceAll("\t", "    ");
++    const { d, store, path } = receipt(input(recorded));
++    d.resolve.mockResolvedValue(store);
++    d.event("working");
++    await d.queue(sent);
++    d.on.keys = (keys) => {
++      if (keys.includes("Enter")) {
++        appendFileSync(path, input(recorded, 1));
++        d.now.screen = agyScreen([queuedRow(recorded)]);
++      }
++    };
++    await d.sendNow(sent);
++    await d.settled();
++    expect(d.results.at(-1)).toEqual({ ok: true });
++    expect(d.rows()).toEqual([]);
++    expect(d.typed).toEqual(["paste:" + sent, "Enter"]);
++  });
++
+   it.each(["race", "partial"])("does not press Alt+M on a stale queue row while the receipt changes (%s)", async (mode) => {
+     const response = JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", content: "Checking." });
+     const { d, store, path } = receipt();
+diff --git a/apps/web/src/components/SentWaiting.test.tsx b/apps/web/src/components/SentWaiting.test.tsx
+index 5ef9574f3..4062e2135 100644
+--- a/apps/web/src/components/SentWaiting.test.tsx
++++ b/apps/web/src/components/SentWaiting.test.tsx
+@@ -123,6 +123,34 @@ describe("mounted", () => {
+     page.render(settings ? createElement(SettingsProvider, { children: element }) : element);
+   const clocks = (): number => page.container.querySelectorAll(".chat-sent-late").length;
+ 
++  test("replaces a late Agy quote with one recorded bubble after the terminal expanded its tabs", async () => {
++    const key = waitingKey("local", "agy-quote");
++    const text = "> 단계\t상태\t완료\n인용 확인\n\n다음 요청";
++    const turn: ConversationTurn = { role: "user", ts: new Date(at + 1000).toISOString(),
++      parts: [{ kind: "text", text: text.replaceAll("\t", "    ") }] };
++    function Chat({ received }: { received: boolean }) {
++      const sends = useWaitingSends("local", "agy-quote", true);
++      useLayoutEffect(() => {
++        if (received) settleWaitingSends(key, [turn], Date.now(), true, "agy-transcript");
++      }, [received]);
++      return <ChatPaneContext.Provider value="agy-quote">
++        {received && <Turn paneId="agy-quote" turn={turn} rowKey="turn:1" live={false} waiting={false} showThinking={false} />}
++        <SentWaitingList sends={sends} paneKey={key} agent="agy" />
++      </ChatPaneContext.Provider>;
++    }
++    try {
++      rememberWaitingSend(key, text, at);
++      await mount(<Chat received={false} />);
++      act(() => { jest.advanceTimersByTime(WAITING_HINT_MS); });
++      expect(clocks()).toBe(1);
++      await mount(<Chat received />);
++      expect(page.container.querySelectorAll(".chat-bubble")).toHaveLength(1);
++      expect(page.container.querySelectorAll("blockquote")).toHaveLength(1);
++      expect(page.container.textContent?.match(/다음 요청/gu)).toHaveLength(1);
++      expect(clocks()).toBe(0);
++    } finally { act(() => { forgetWaitingSends(key); }); }
++  });
++
+   test("brings the clock in at five seconds, on its own timer", async () => {
+     await mount(createElement(SentWaitingList, { sends: [send] }));
+     act(() => { jest.advanceTimersByTime(WAITING_HINT_MS - 1); });
+diff --git a/apps/web/src/lib/sentWaiting.rows.test.ts b/apps/web/src/lib/sentWaiting.rows.test.ts
+index 16bb0e6ba..ff4311d97 100644
+--- a/apps/web/src/lib/sentWaiting.rows.test.ts
++++ b/apps/web/src/lib/sentWaiting.rows.test.ts
+@@ -45,6 +45,44 @@ it("takes no turn but the user's, of exactly these words, from when the PC began
+   expect(shown(turn(LONG, -1), turn(`${LONG} now`, 400), { ...turn(LONG, 400), ts: null }, { ...turn(LONG, 400), role: "assistant" })).toBeUndefined();
+ });
+ 
++const table = "> Step\tStatus\tTime\n\n" + LONG;
++const expanded = table.replaceAll("\t", "    ");
++const agyShown = (text: string): string | undefined => shownRow(key, pendingMessages.read(owner), [turn(text, 400)], "agy-transcript");
++
++it("matches a lost Agy paste only after all its tabs expand, or literally", () => {
++  lose(sending("a", table));
++  expect(agyShown(expanded)).toBe("a");
++  expect(agyShown(table)).toBe("a");
++  expect(agyShown(table.replace("\t", "    "))).toBeUndefined();
++  expect(shown(turn(expanded, 400))).toBeUndefined();
++});
++
++it("never treats a tab in an Agy record as a send of spaces", () => {
++  lose(sending("a", expanded));
++  expect(agyShown(table)).toBeUndefined();
++});
++
++it("does not count extra Agy spaces toward the thirty-character minimum", () => {
++  const short = "x".repeat(27) + "\ty";
++  lose(sending("a", short));
++  expect(agyShown(short.replace("\t", "    "))).toBeUndefined();
++});
++
++it("keeps both uncertain rows when a tabbed paste and a spaced paste could share a receipt", () => {
++  lose(sending("a", table), sending("b", expanded, 100));
++  expect(agyShown(expanded)).toBeUndefined();
++});
++
++it.each([[table, expanded], [expanded, table]])("keeps a lost Agy row while either spelling is waiting", (lost, other) => {
++  lose(sending("a", lost));
++  rememberWaitingSend(key, other, Date.now(), stampedBaseline(null, at(200)));
++  expect(agyShown(expanded)).toBeUndefined();
++  const recorded = turn(expanded, 400);
++  settleWaitingSends(key, [recorded], Date.now(), true, "agy-transcript");
++  expect(agyShown(expanded)).toBeUndefined();
++  expect(shownRow(key, pendingMessages.read(owner), [recorded, recorded], "agy-transcript")).toBe("a");
++});
++
+ it.each([["yes", undefined], ["x".repeat(29), undefined], [`  ${"x".repeat(29)}  \n`, undefined], ["🙂".repeat(29), undefined], ["x".repeat(30), "a"]])("keeps the row of a message under 30 characters: %j", (text, found) => {
+   lose(sending("a", text));
+   expect(shown(turn(text, 400))).toBe(found);
+diff --git a/apps/web/src/lib/sentWaiting.test.ts b/apps/web/src/lib/sentWaiting.test.ts
+index 2f4b56ba2..55892f8ad 100644
+--- a/apps/web/src/lib/sentWaiting.test.ts
++++ b/apps/web/src/lib/sentWaiting.test.ts
+@@ -49,7 +49,7 @@ describe("waiting sends", () => {
+     ] as const) expect(leftWaiting([sent], shown), shown).toEqual([sent]);
+   });
+ 
+-  it("matches a tab-expanded paste once and only in a Pi transcript (#4333)", () => {
++  it("matches a tab-expanded paste once in a Pi transcript (#4333)", () => {
+     for (const text of ["compare A\tB", "1\t22\t333\t한\t글\t👋\t4\t5"]) {
+       const recorded = text.replaceAll("\t", "    ");
+       expect(leftWaiting([text], recorded, "pi-transcript")).toEqual([]);
+@@ -64,7 +64,39 @@ describe("waiting sends", () => {
+     const pasted = "\uE0A0 \uF113 main \u2262 ?26 \u{F0C8E} & adb devices -l";
+     expect(leftWaiting([pasted], "  main \u2262 ?26  & adb devices -l", "agy-transcript")).toEqual([]);
+     expect(leftWaiting([pasted], "  main \u2262 ?26  & adb devices -l", "claude-transcript")).toEqual([pasted]);
+-    expect(leftWaiting(["compare A\tB"], "compare A    B", "agy-transcript")).toEqual(["compare A\tB"]);
++  });
++
++  it("settles an Agy table paste once when its tabs became four spaces", () => {
++    const sent = "> 순번\t검토\t대기 중\n확인\n\n다음 줄";
++    const recorded = sent.replaceAll("\t", "    ");
++    expect(leftWaiting([sent], recorded, "agy-transcript")).toEqual([]);
++    expect(leftWaiting([sent], sent, "agy-transcript")).toEqual([]);
++    expect(leftWaiting([sent, sent], recorded, "agy-transcript")).toEqual([sent]);
++    expect(leftWaiting([sent, recorded], recorded, "agy-transcript")).toEqual([recorded]);
++    expect(leftWaiting([recorded], sent, "agy-transcript")).toEqual([recorded]);
++    expect(leftWaiting([sent], recorded, "claude-transcript")).toEqual([sent]);
++    for (const other of [sent.replace("\t", "    "), recorded.replace("    ", "   "), recorded.replace("    ", "     "),
++      recorded.replace("\n\n", "\n"), recorded + "!"]) {
++      expect(leftWaiting([sent], other, "agy-transcript")).toEqual([sent]);
++    }
++  });
++
++  it("does not settle an Agy paste from an older turn or a repeated read of its receipt", () => {
++    const sent = "A\tB";
++    const older = user("A    B", pc);
++    const fresh = user("A    B", second);
++    const read = (turns: ConversationTurn[]) => settleWaitingSends(key, turns, second + 500, true, "agy-transcript");
++    read([older]);
++    const after = stampedBaseline(waitingBaseline(key), new Date(second + 100).toISOString());
++    rememberWaitingSend(key, sent, second + 100, after);
++    rememberWaitingSend(key, sent, second + 200, after);
++    read([older, user("A    B", pc + 1000)]);
++    expect(currentWaitingSends(key)).toHaveLength(2);
++    read([older, fresh, assistant("ok")]);
++    read([older, fresh, assistant("ok")]);
++    expect(currentWaitingSends(key)).toHaveLength(1);
++    read([older, fresh, user("A    B", second + 1000)]);
++    expect(currentWaitingSends(key)).toHaveLength(0);
+   });
+ 
+   it("keeps neither empty messages nor commands in the waiting list", () => {
+diff --git a/apps/web/src/lib/sentWaiting.ts b/apps/web/src/lib/sentWaiting.ts
+index 6b94b02d2..bfe09fa15 100644
+--- a/apps/web/src/lib/sentWaiting.ts
++++ b/apps/web/src/lib/sentWaiting.ts
+@@ -1,3 +1,4 @@
++import { agyInputMatches } from "../../../../packages/protocol/agy-input.ts";
+ import type { Machine } from "../../../../packages/protocol/machines.ts";
+ import type { ConversationResponse, ConversationTurn } from "../../../../packages/protocol/protocol.ts";
+ import { composerMessage } from "./compose.ts";
+@@ -45,8 +46,8 @@ export const WAITING_HINT_MS = 5_000;
+ const said = (text: string): string => text.replace(/\r\n?/gu, "\n").split("\n").map((line) => line.trimEnd()).join("\n").trim();
+ 
+ /**
+- * Pi records a tab as four spaces (apps/host/agents/pi/pi-delivery.ts piRecordText). The other agents keep it, so
+- * only a Pi transcript is read this way: elsewhere "a\tb" and "a    b" stay two messages.
++ * Pi reads tabs as four spaces on both sides (apps/host/agents/pi/pi-delivery.ts piRecordText).
++ * Agy can expand them on paste, so its one-way comparison lives in agyInputMatches.
+  */
+ const piSaid = (text: string): string => said(text.replace(/\t/gu, "    "));
+ 
+@@ -56,7 +57,7 @@ const piSaid = (text: string): string => said(text.replace(/\t/gu, "    "));
+  */
+ const PRIVATE_USE = /[\u{E000}-\u{F8FF}\u{F0000}-\u{FFFFD}\u{100000}-\u{10FFFD}]/gu;
+ const agySaid = (text: string): string => said(text.replace(PRIVATE_USE, ""));
+-/** Every agent's reading at once: Pi's tabs and Agy's dropped icons. */
++/** All spellings a paste could take, including expanded tabs and dropped icons. */
+ const widestSaid = (text: string): string => piSaid(text.replace(PRIVATE_USE, ""));
+ 
+ const saidIn = (source: ConversationResponse["source"] | undefined): (text: string) => string => source === "pi-transcript" ? piSaid : source === "agy-transcript" ? agySaid : said;
+@@ -99,10 +100,15 @@ const turnSaid = (parts: Turn["parts"], words: (text: string) => string): string
+ 
+ const keySaid = (key: string): string => turnSaid((JSON.parse(key.slice(0, key.lastIndexOf(":"))) as [Turn["ts"], Turn["parts"]])[1], widestSaid);
+ 
+-function turnMatches(send: WaitingSend, turn: Turn, key: string, answeredAt: number, last: boolean, words: (text: string) => string): boolean {
++function matchesRecorded(source: ConversationResponse["source"] | undefined, sent: string, recorded: string): boolean {
++  return source === "agy-transcript" ? agyInputMatches(sent, recorded) : sent === recorded;
++}
++
++function turnMatches(send: WaitingSend, turn: Turn, key: string, answeredAt: number, last: boolean, source?: ConversationResponse["source"]): boolean {
+   const at = turnTime(turn);
+   if (turn.role !== "user" || !Number.isFinite(at) || !newerThanSend(send, at, key, answeredAt, last)) return false;
+-  return turnSaid(turn.parts, words) === words(send.text);
++  const words = saidIn(source);
++  return matchesRecorded(source, words(send.text), turnSaid(turn.parts, words));
+ }
+ 
+ interface WaitingPane {
+@@ -123,6 +129,13 @@ export const waitingKey = (machineId: string, paneId: string): string => `${mach
+ 
+ interface UserTurn { turn: Turn; key: string; answeredAt: number; last: boolean }
+ 
++function userTurnKey(turn: Turn, occurrences: Map<string, number>): string {
++  const identity = JSON.stringify([turn.ts, turn.parts]);
++  const occurrence = occurrences.get(identity) ?? 0;
++  occurrences.set(identity, occurrence + 1);
++  return `${identity}:${occurrence}`;
++}
++
+ export interface WaitingPage {
+   readonly turns: readonly Turn[];
+   readonly keys: ReadonlySet<string>;
+@@ -147,10 +160,7 @@ function indexTurns(turns: readonly Turn[], candidates: UserTurn[] | null, previ
+   for (let index = 0; index < turns.length; index++) {
+     const turn = turns[index]!;
+     if (turn.role !== "user") continue;
+-    const identity = JSON.stringify([turn.ts, turn.parts]);
+-    const occurrence = occurrences.get(identity) ?? 0;
+-    occurrences.set(identity, occurrence + 1);
+-    const key = `${identity}:${occurrence}`;
++    const key = userTurnKey(turn, occurrences);
+     keys.add(key);
+     if (candidates && laterTimes) candidates.push({ turn, key, answeredAt: laterTimes[index]!, last: index === turns.length - 1 });
+   }
+@@ -345,9 +355,8 @@ export function settleWaitingSends(key: string, turns: readonly Turn[], now = Da
+   const settled = new Set<WaitingSend>();
+   let matched: Map<WaitingSend, Turn> | undefined;
+   const order = [...pane.sends.filter((send) => send.unanswered !== true), ...pane.sends.filter((send) => send.unanswered === true)];
+-  const words = saidIn(source);
+   for (const send of order) {
+-    const match = candidates.find((candidate) => !pane.claimed.has(candidate.key) && turnMatches(send, candidate.turn, candidate.key, candidate.answeredAt, candidate.last, words));
++    const match = candidates.find((candidate) => !pane.claimed.has(candidate.key) && turnMatches(send, candidate.turn, candidate.key, candidate.answeredAt, candidate.last, source));
+     if (!match) continue;
+     pane.claimed.add(match.key);
+     settled.add(send);
+@@ -368,13 +377,24 @@ const ROW_WORDS = 30;
+  * (`sending_at`, the PC's own clock). None whose words another row or waiting send of the pane has too.
+  */
+ export function shownRow(key: string, rows: readonly PendingMessageView[], turns: readonly Turn[], source?: ConversationResponse["source"]): string | undefined {
+-  const words = saidIn(source), rowSaid = (row: PendingMessageView): string => words(composerMessage(row.text));
++  const words = saidIn(source);
++  // Two sends can produce the same Agy record. Guard against both spellings,
++  // but match an actual receipt only in the direction of the paste.
++  const possible = source === "agy-transcript" ? widestSaid : words;
+   return rows.find((row) => {
+     if (row.serverOwned || row.state !== "uncertain" || row.sending_at === undefined) return false;
+-    const text = rowSaid(row), from = Date.parse(row.sending_at);
+-    return Array.from(text).length >= ROW_WORDS && !rows.some((other) => other !== row && rowSaid(other) === text)
+-      && ![...currentWaitingSends(key), ...(restoredSends.get(key) ?? []).map(({ send }) => send)].some((send) => words(send.text) === text)
+-      && turns.some((turn) => turn.role === "user" && turnTime(turn) >= from && turnSaid(turn.parts, words) === text);
++    const text = words(composerMessage(row.text)), from = Date.parse(row.sending_at);
++    const shared = possible === words ? text : possible(text);
++    if (Array.from(text).length < ROW_WORDS || rows.some((other) => other !== row && possible(composerMessage(other.text)) === shared)) return false;
++    const pending = [...currentWaitingSends(key), ...(restoredSends.get(key) ?? []).map(({ send }) => send)];
++    if (pending.some((send) => possible(send.text) === shared)) return false;
++    // settleWaitingSends runs first. The same expanded turn cannot also prove
++    // the uncertain copy, even when both sends landed in the same second.
++    const claimed = source === "agy-transcript" ? waiting.get(key)?.claimed : undefined;
++    const occurrences = claimed?.size ? new Map<string, number>() : undefined;
++    return turns.some((turn) => turn.role === "user" && turnTime(turn) >= from
++      && matchesRecorded(source, text, turnSaid(turn.parts, words))
++      && (!occurrences || !claimed?.has(userTurnKey(turn, occurrences))));
+   })?.id;
+ }
+ 
+diff --git a/packages/protocol/agy-input.ts b/packages/protocol/agy-input.ts
+new file mode 100644
+index 000000000..29b661e37
+--- /dev/null
++++ b/packages/protocol/agy-input.ts
+@@ -0,0 +1,8 @@
++/**
++ * Agy can record a bracketed paste with every tab expanded to four spaces.
++ * Only project the sent text in that direction. A literal tab in the record
++ * cannot be explained by a send containing spaces. Never compact whitespace.
++ */
++export function agyInputMatches(sent: string, recorded: string): boolean {
++  return recorded === sent || (sent.includes("\t") && recorded === sent.replaceAll("\t", "    "));
++}
