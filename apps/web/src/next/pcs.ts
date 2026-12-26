@@ -2,13 +2,13 @@
 import "../lib/builtins.ts";
 import { SignedOutError } from "../../../../packages/account/service-wire.ts";
 import { ACCOUNT_SESSION_EVENT, indexedAccountStore, watchAccountWrites } from "../../../../packages/account/store.ts";
-import { browserCandidates, browserPcOpen } from "../lib/account/browserPcs.ts";
-import { type AccountListing, signedInAccount } from "../lib/account/useAccountPcs.ts";
+import { type AccountListing, signedInAccount } from "../lib/account/accountListing.ts";
+import { browserCandidates, browserPcOpen } from "../lib/account/browserPcOpen.ts";
 import { indexedDeviceStore, SAVED_PCS_CHANGED_EVENT, watchSavedDeviceWrites } from "../lib/relay/device.ts";
 import { LISTED } from "../lib/nextKept.ts";
 import { stillReady } from "../lib/nextShell.ts";
 import { nativeDirectSocket, nativeDirectTailnet } from "../lib/relay/directSocket.ts";
-import type { OtherPcCandidate, OtherPcsDeps, OtherPcTransport } from "../lib/relay/otherPcs.ts";
+import type { OpenOtherPc, OtherPcCandidate, OtherPcTransport } from "../lib/relay/otherPc.ts";
 import { PC_RECHECK_MS } from "../lib/relay/pcHub.ts";
 import { pcRefusal } from "../lib/relay/pcRefusals.ts";
 import { asEventStream } from "../lib/relay/relayStreams.ts";
@@ -64,7 +64,7 @@ export class PhonePc {
   readonly #closed = new AbortController();
   /** Who waits for its connection, told once there is none to wait for any more. */
   readonly #waits = new Set<() => void>();
-  readonly #open: OtherPcsDeps["open"];
+  readonly #open: OpenOtherPc;
 
   /** `told` hears of a PC that only today's screens can open: its Ovis is from before the new ones, or it does not let this device in. `because` hears whenever there is another cause why it is not reached, and whenever it is reached another way. */
   constructor(readonly candidate: OtherPcCandidate, private readonly told: () => void, open = opens, readonly because: () => void = () => {}) {

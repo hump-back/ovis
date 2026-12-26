@@ -1,7 +1,7 @@
 import { Select } from "@base-ui/react/select";
 import { Switch } from "@base-ui/react/switch";
 import { Tooltip } from "@base-ui/react/tooltip";
-import { Check, ChevronDown, ChevronRight, type LucideIcon, Minus, Plus, RotateCcw } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, ClipboardPaste, CornerDownLeft, History, type LucideIcon, Minus, Move, Paperclip, Plus, RotateCcw, TextCursorInput, TextQuote } from "lucide-react";
 import { createContext, type CSSProperties, isValidElement, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PcView } from "./pc.ts";
 import { isReached } from "./way.ts";
@@ -12,6 +12,9 @@ const PRESS = "inline-flex min-h-8.5 items-center justify-center gap-2 rounded-m
 export const BTN = `${PRESS} border-line bg-box text-strong shadow-control hover:bg-hover`, BTN_GHOST = `${PRESS} border-transparent text-text hover:bg-hover`, BTN_PRIMARY = `${PRESS} border-primary bg-primary text-on-primary hover:opacity-90`;
 const FIELD = "rounded-md border border-edge bg-input text-sm text-strong shadow-sunk disabled:opacity-50 touch:h-11";
 export const INPUT = `${FIELD} h-8.5 min-w-0 px-3 touch:text-field`;
+
+/** The signs on the key bar for what opens or does something there. */
+export const KEY_ICONS: Readonly<Record<string, LucideIcon>> = { arrows: Move, replies: TextQuote, history: History, direct: TextCursorInput, paste: ClipboardPaste, attach: Paperclip, send: CornerDownLeft };
 
 /** What is looked for in the settings, word by word: a row that says not all of them is not drawn (`.finds` hides what stands around it). */
 export const Sought = createContext<readonly string[]>([]), Words = createContext<SettingsWords | null>(null);
@@ -41,8 +44,8 @@ export function Row({ icon: Icon, mark = Icon && <Icon size={16} />, label, note
   const words = useContext(Sought), w = useContext(Words), [open, setOpen] = useState(false), under = `basis-full text-xs sheet:col-span-full sheet:text-sm ${mark ? "pl-6" : ""}`;
   if (words.length > 0 && !says(words, label, note, help, state, keywords)) return null;
   const told = still && w ? <><span className="block text-text">{still === "yet" ? w.old.notYetHelp : w.old.alwaysHelp}</span>{help}</> : help, tell = ({ target }: { target: EventTarget }): void => { if (told && !(target as Element).closest("a, button")) setOpen(!open); };
-  const beside = `flex min-w-0 items-center gap-2 ${wide ? "max-w-full flex-1 flex-wrap justify-end has-[>[role=radiogroup]]:flex-none sheet:col-span-full sheet:flex-none sheet:justify-start" : "flex-none"}`;
-  const row = <div data-row={still ?? ""} data-changed={undo ? "" : undefined} onClick={still && tell} className={`relative flex min-h-12.5 min-w-0 flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2 touch:min-h-14.5 touch:py-3 ${wide ? `[&:has(>*>[role=radiogroup])>:first-child]:min-w-14 [&:has(>*>[role=radiogroup])>:first-child]:flex-1 ${preview ? "sheet:grid sheet:grid-cols-[minmax(0,1fr)_auto]" : "sheet:flex-col sheet:flex-nowrap sheet:items-stretch"}` : ""}`}>
+  const beside = `flex min-w-0 items-center gap-2 ${wide ? "max-w-full flex-1 flex-wrap justify-end has-[>:is([role=radiogroup],[data-whole])]:flex-none sheet:col-span-full sheet:flex-none sheet:justify-start" : "flex-none"}`;
+  const row = <div data-row={still ?? ""} data-changed={undo ? "" : undefined} onClick={still && tell} className={`relative flex min-h-12.5 min-w-0 flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2 touch:min-h-14.5 touch:py-3 ${wide ? `[&:has(>*>:is([role=radiogroup],[data-whole]))>:first-child]:min-w-14 [&:has(>*>:is([role=radiogroup],[data-whole]))>:first-child]:flex-1 ${preview ? "sheet:grid sheet:grid-cols-[minmax(0,1fr)_auto]" : "sheet:flex-col sheet:flex-nowrap sheet:items-stretch"}` : ""}`}>
     <div className={`flex min-w-0 flex-col gap-0.5 ${wide ? "flex-none max-w-full" : "flex-1"}`} onClick={still ? undefined : tell}>
       <span className={`flex min-w-0 items-center text-sm font-medium sheet:text-base ${still ? "text-dim" : "text-strong"}`}>{mark && <span className="mr-2 grid size-4 flex-none place-items-center text-dim" aria-hidden="true">{mark}</span>}<span className="min-w-0 wrap-anywhere">{label}
           {still && w && <button type="button" aria-expanded={open} className="relative ml-2 inline-block rounded-full bg-raised px-2 py-0.5 text-2xs font-medium whitespace-nowrap text-dim touch:before:absolute touch:before:-inset-x-1 touch:before:-inset-y-3" onClick={() => setOpen(!open)}>{still === "yet" ? w.old.notYet : w.old.always}</button>}</span>
@@ -75,7 +78,7 @@ export function StillRow({ of, value, always = false, note, list = false, option
     {typeof value === "boolean" ? <Toggle label={one.label} checked={value} onChange={NOTHING} /> : list ? <Choice label={one.label} value={value} options={choices} onChange={NOTHING} /> : <Segmented label={one.label} value={value} options={choices} onChange={NOTHING} />}
   </Row>;
 }
-export function Choice({ label, value, disabled = false, stretch = false, icon: Icon, options, onChange }: { label: string; value: string; disabled?: boolean | undefined; stretch?: boolean; icon?: LucideIcon; options: readonly { value: string; label: string; /** The width counts with this alone, as long as it is not chosen. */ short?: string }[]; onChange: (value: string) => void }) {
+export function Choice({ label, value, disabled = false, stretch = false, icon: Icon, options, onChange }: { label: string; value: string; disabled?: boolean | undefined; stretch?: boolean; icon?: LucideIcon; options: readonly { value: string; label: string; disabled?: boolean; /** The width counts with this alone, as long as it is not chosen. */ short?: string }[]; onChange: (value: string) => void }) {
   const current = options.find((o) => o.value === value)?.label ?? value;
   return (
     <Select.Root value={value} items={options} disabled={disabled} onValueChange={(next) => { if (typeof next === "string") onChange(next); }}>
@@ -83,8 +86,8 @@ export function Choice({ label, value, disabled = false, stretch = false, icon: 
         {/* as wide as the longest of them, as a list of the browser is */}
         {Icon && <Icon size={16} className="flex-none text-dim" aria-hidden="true" />}<span className="grid min-w-0 flex-1"><span className="col-start-1 row-start-1 truncate"><Select.Value>{() => current}</Select.Value></span>{!stretch && options.map((o) => <span key={o.value} data-says={o.value === value ? o.label : o.short ?? o.label} className="invisible col-start-1 row-start-1 h-0 truncate before:content-[attr(data-says)]" aria-hidden="true" />)}</span><Select.Icon className="flex-none"><ChevronDown size={16} aria-hidden="true" /></Select.Icon>
       </Select.Trigger>
-      <Select.Portal><Select.Positioner sideOffset={4} alignItemWithTrigger={false} className="z-50"><Select.Popup className="min-w-40 overflow-y-auto rounded-lg border border-hair-strong bg-pop p-1 shadow-menu outline-none"><Select.List>
-        {options.map((opt) => <Select.Item key={opt.value} value={opt.value} className={`flex min-h-8.5 cursor-pointer items-center justify-between gap-2 rounded-sm px-2.5 text-sm outline-none data-highlighted:bg-hover touch:min-h-11 ${opt.value === value ? "font-semibold text-strong" : "text-text"}`}><Select.ItemText>{opt.label}</Select.ItemText><Select.ItemIndicator><Check size={14} className="text-accent" aria-hidden="true" /></Select.ItemIndicator></Select.Item>)}
+      <Select.Portal><Select.Positioner sideOffset={4} alignItemWithTrigger={false} className="z-50"><Select.Popup className="max-h-(--available-height) min-w-40 overflow-y-auto overscroll-contain rounded-lg border border-hair-strong bg-pop p-1 shadow-menu outline-none"><Select.List>
+        {options.map((opt) => <Select.Item key={opt.value} value={opt.value} disabled={opt.disabled} className={`flex min-h-8.5 cursor-pointer items-center justify-between gap-2 rounded-sm px-2.5 text-sm outline-none data-highlighted:bg-hover data-disabled:opacity-50 touch:min-h-11 ${opt.value === value ? "font-semibold text-strong" : "text-text"}`}><Select.ItemText>{opt.label}</Select.ItemText><Select.ItemIndicator><Check size={14} className="text-accent" aria-hidden="true" /></Select.ItemIndicator></Select.Item>)}
       </Select.List></Select.Popup></Select.Positioner></Select.Portal>
     </Select.Root>
   );
@@ -99,14 +102,14 @@ export function stepRadio(e: ReactKeyboardEvent<HTMLDivElement>): void {
 export const Segmented = <T extends string>({ label, value, disabled = false, options, onChange }: { label: string; value: T; disabled?: boolean | undefined; options: readonly { value: T; label: string; disabled?: boolean }[]; onChange: (value: T) => void }) => {
   const activeTab = options.some((o) => o.value === value && !disabled && !o.disabled) ? value : options.find((o) => !disabled && !o.disabled)?.value;
   const track = useRef<HTMLDivElement>(null), [across, setAcross] = useState(options.length), said = options.map((o) => o.label).join("\n");
-  // on a phone all stand in one row, or two in each, or each by itself: whichever has room for the longest
+  // on a phone all stand in one row, or in two, or two in each, or each by itself: whichever has room for the longest
   useLayoutEffect(() => {
     const all = track.current;
     if (!all) return;
     const count = all.children.length, faces = [...all.querySelectorAll<HTMLElement>(":scope > button > span")];
     const observer = new ResizeObserver(() => {
       const needs = Math.max(...faces.map((one) => one.offsetWidth)) + 8, room = all.clientWidth - 4, fits = (n: number): boolean => needs <= (room - (n - 1) * 2) / n;
-      setAcross(fits(count) ? count : fits(2) ? 2 : 1);
+      setAcross([count, Math.ceil(count / 2), 2].find(fits) ?? 1);
     });
     for (const one of [all, ...faces]) observer.observe(one);
     return () => observer.disconnect();

@@ -3,6 +3,7 @@ import { panesIn } from "../protocol/shape.ts";
 import type { Pane, Workspace } from "../protocol/v1.ts";
 import { go } from "./go.ts";
 import { useKey } from "./keys.ts";
+import { withListNow } from "./list-live.ts";
 import type { PcView } from "./pc.ts";
 import { isOn, linkTo, paneOf, panesOf, pinsIn, shownOf, tabsOf, workspacesOf } from "./pcs.ts";
 import type { Layout } from "./screens/tabs.tsx";
@@ -18,7 +19,7 @@ function stepIn<T>(all: readonly T[], at: number, by: -1 | 1): T | undefined {
 let walk: { rows: readonly string[]; at: string } | undefined;
 /** The links of the agents, as the list has them now; where it shows none, as the PCs tell of them. */
 function agentsNow(pcs: readonly PcView[]): string[] {
-  const drawn = [...document.querySelectorAll(".agents a[href*='/pane/']")].map((link) => link.getAttribute("href")!);
+  const drawn = withListNow(() => [...document.querySelectorAll(".agents a[href*='/pane/']")].map((link) => link.getAttribute("href")!));
   return drawn.length > 0 ? [...new Set(drawn)]
     : shownOf(pcs).filter(isOn).flatMap((pc) => workspacesOf(pc).flatMap((workspace) => panesOf(pc, workspace).filter(({ agent }) => agent).map(({ id }) => linkTo(pc, id))));
 }
@@ -33,7 +34,7 @@ export function Steps({ pcs, pc, workspace, pane, layout }: { pcs: readonly PcVi
     to(stepIn(all, all.indexOf(pane.id), by));
   };
   const toWorkspace = (by: -1 | 1) => (): void => {
-    const drawn = new Set([...document.querySelectorAll<HTMLElement>(".workspace [data-menu]")].map(({ dataset }) => dataset["menu"])), isDrawn = ({ id }: Workspace): boolean => drawn.has(`workspace:${pc.address}|${id}`);
+    const drawn = new Set(withListNow(() => [...document.querySelectorAll<HTMLElement>(".workspace [data-menu]")].map(({ dataset }) => dataset["menu"]))), isDrawn = ({ id }: Workspace): boolean => drawn.has(`workspace:${pc.address}|${id}`);
     const all = pinnedFirst(treeOf(workspacesOf(pc)), pinsIn(pcs).flatMap(({ on, kind, id }) => on === pc && kind === "workspace" ? [id] : [])).flatMap(({ workspace, under }) => [workspace, ...under]).filter((one) => panesOf(pc, one).length > 0)
       // one that is folded away is passed over, where there is a list
       .filter((one, _, all) => one === workspace || !all.some(isDrawn) || isDrawn(one));

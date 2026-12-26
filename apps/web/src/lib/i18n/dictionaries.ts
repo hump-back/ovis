@@ -1,10 +1,11 @@
 import type { Language } from "./language.ts";
+import { DICTIONARIES } from "./translate.ts";
 
 /**
- * The dictionaries a page has loaded (lib/i18n.ts reads them). Each language's comes on demand, so a page carries only
- * the one it shows; this module imports nothing else, so a test preload fills it without loading the app.
+ * Brings the dictionaries (translate.ts reads them). Each language's comes on demand, so a page carries only the one it
+ * shows; this module loads nothing of the app, so a test preload fills them without it.
  */
-export const DICTIONARIES: Partial<Record<Language, Record<string, string>>> = { en: {} };
+export { DICTIONARIES };
 
 const LOADERS: Record<Exclude<Language, "en">, () => Promise<Record<string, string>>> = {
   ko: () => import("../i18n.ko.ts").then((module) => module.KO),

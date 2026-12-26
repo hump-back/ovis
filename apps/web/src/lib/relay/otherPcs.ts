@@ -26,6 +26,8 @@ import { clearPcRemoved, pcRemoval, readRemovals } from "./removedPcs.ts";
 import { clearPcRefusal, onPcRefusals, pcRefusal, pcRefusals, refusePc } from "./pcRefusals.ts";
 import { SecurityOfferChangedError } from "./channel.ts";
 import { AccountOpenUnsupportedError } from "../../../../../packages/mux/relay-channel.ts";
+import { type OpenOtherPc, type OtherPcCandidate, otherPcId, otherPcServer, type OtherPcTransport } from "./otherPc.ts";
+export { type OtherPcCandidate, otherPcId, otherPcServer, type OtherPcTransport } from "./otherPc.ts";
 import { PAGE_SLOTS as MAX_OPEN, PC_RECHECK_MS as ACCOUNT_REREAD_MS, NO_ROSTER_MS, pcOpenSlots, pcRetryDelay, reofferOnEvidence, rosterUsable } from "./pcHub.ts";
 export { PAGE_SLOTS as MAX_OPEN, PC_RECHECK_MS as ACCOUNT_REREAD_MS, PAGE_RETRIES as RETRY_MS, NO_ROSTER_MS } from "./pcHub.ts";
 
@@ -52,40 +54,9 @@ class TooManyWindowsError extends Error {
   constructor() { super("other windows took this one's place at the PC"); this.name = "TooManyWindowsError"; }
 }
 
-const ID_PREFIX = "shell-pc-";
-
-/** The sidebar row of the paired PC `serverId`: an id no PC's own server gives a machine (theirs are its own words). */
-export function otherPcId(serverId: string): string {
-  return `${ID_PREFIX}${serverId}`;
-}
-
-/** The relay ID of the PC a row of this list stands for, or null for any other machine. */
-export function otherPcServer(machineId: string): string | null {
-  return machineId.startsWith(ID_PREFIX) && machineId.length > ID_PREFIX.length ? machineId.slice(ID_PREFIX.length) : null;
-}
-
 /** The name a header gives the PC `machineId`: its own, or none for a row of this list not drawn yet (its id is no name). */
 export function machineTitle(machine: { readonly name: string } | undefined, machineId: string): string {
   return machine?.name ?? (otherPcServer(machineId) === null ? machineId : "");
-}
-
-/** A PC this list may show: one of this device's pairings, with what the front page's check last found of it. */
-export interface OtherPcCandidate {
-  readonly server_id: string;
-  readonly name: string | null;
-  readonly relay: string;
-  /** the last finished check's finding object: a failed open is tried again only after a newer one that answered */
-  readonly check?: { readonly kind: string } | undefined;
-  /** On a PC-served page only this browser sign-in and this verified directory route can open the row. */
-  readonly browser?: { readonly account: string; readonly signInId: string; readonly serverPublicKey: string };
-  /** A browser-saved pairing in IndexedDB (migrated from legacy host relay-pcs or paired directly), opened without an account. */
-  readonly saved?: {
-    readonly deviceId?: string;
-    readonly publicSpki?: string;
-    readonly relay?: string;
-    readonly serverPublicKey: string;
-    readonly direct?: readonly string[] | undefined;
-  };
 }
 
 /**
@@ -107,16 +78,6 @@ export interface AccountOtherPc {
   readonly reason?: PcOpenReason;
 }
 
-/** A session to one PC: what routedTransport sends that PC's requests through. */
-export type OtherPcTransport = Transport & {
-  close(): void;
-  readonly role?: "watch" | "drive" | undefined;
-  readonly answeredRoute?: "relay" | "lan" | "tailscale" | undefined;
-  readonly activeRelay?: string | undefined;
-  readonly rttMs?: number | undefined;
-  onLatencyChange?(listener: () => void): () => void;
-};
-
 export interface OtherPcEvents {
   /** the PC's roster pushed, or read again (its own entry is this row's) */
   machines(machines: readonly Machine[]): void;
@@ -129,11 +90,7 @@ export interface OtherPcEvents {
 }
 
 export interface OtherPcsDeps {
-  /**
-   * Opens a session with this device's saved key for the PC; rejects when it cannot (off, revoked, gone). `fatal`: the
-   * PC turned this device away after it was in, so no later attempt can do better.
-   */
-  open(serverId: string, signal: AbortSignal, fatal: (error: Error) => void, candidate: OtherPcCandidate): Promise<OtherPcTransport>;
+  open: OpenOtherPc;
   /** subscribes to the PC's machine events over its session, for the row `machineId`; `read` asks that PC for its roster now */
   events(machineId: string, transport: OtherPcTransport, events: OtherPcEvents): (() => void) & { readonly read?: () => void };
   readonly hidden: () => boolean;

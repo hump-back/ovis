@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } f
 import { CornerDownLeft, FoldVertical, Hand, Keyboard, MessageSquareText, Paperclip, Vibrate } from "lucide-react";
 
 import { KEY_BAR_LAYOUT_ITEMS, keyBarFloats, keyBarItemId, keyBarItemLabel, keyBarLayoutOf, type KeyBarItem, type KeyBarLayout } from "../../../../packages/terminal/keyBar.ts";
-import { editKeyBar, keyBarEditRefusal, type KeyBarEdit } from "../lib/keyBarEdit.ts";
+import { editKeyBar, keyBarEditRefusal, type KeyBarEdit } from "../../../../packages/terminal/keyBarEdit.ts";
 import { storedSettings, useSettings } from "../lib/settings.ts";
 import { useT } from "../lib/i18n.ts";
 import { useMediaQuery } from "../lib/useMediaQuery.ts";

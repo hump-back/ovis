@@ -19,6 +19,7 @@ export const looks = ({ method = "GET" }: RequestInit): boolean => method === "G
 export function kept<T>(key: string): T | null {
   try { return JSON.parse(localStorage.getItem(key) ?? "null") as T | null; } catch { return null; }
 }
+export const fields = (value: unknown): Record<string, unknown> => typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
 export function remember(key: string, value: unknown): void {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* it is read again at the next start */ }
 }
@@ -76,7 +77,7 @@ export class Shown<Page extends string | null = string> {
     const page: string | null = this.page, own = pcs.find(({ server_id }) => server_id === page);
     return [
       page === null ? { address: "", id: null, name: "" } : { address: `/pc/${page}`, id: null, name: own?.name ?? "", server: page, ...this.#helps(page) },
-      // `shell-pc-…` is what today's Ovis keeps of another PC under (lib/relay/otherPcs.ts otherPcId)
+      // `shell-pc-…` is what today's Ovis keeps of another PC under (lib/relay/otherPc.ts otherPcId)
       ...pcs.filter((pc) => pc !== own).map(({ server_id, name }) => ({ address: `/pc/${server_id}`, id: `shell-pc-${server_id}`, name: name ?? "", server: server_id, ...this.#helps(server_id) })),
     ];
   }

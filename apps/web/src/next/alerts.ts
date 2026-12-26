@@ -1,36 +1,47 @@
+import type { AlertPrefs } from "../../../../packages/protocol/notify-policy.ts";
 import type { AgentStatus } from "../../../../packages/protocol/protocol.ts";
 import type { Way } from "../../../../next/client/way.ts";
 import type { Entity } from "../../../../next/protocol/v1.ts";
 import { readAlertFilters, withAlertFilters } from "../lib/alertFilters.ts";
 import { indexedAccountService } from "../../../../packages/account/service.ts";
 import { watchAccountDoorbell } from "../lib/account/doorbell.ts";
+import { LANGUAGE_SETTINGS, resolveLanguage } from "../lib/i18n/language.ts";
 import { alertIsOver, closeAlerts, refreshNotificationState } from "../lib/notifications.ts";
 import { ensurePushSubscription, heldPushSubscription, pushSupported, registerPendingPush, removeOtherPushSubscriptions, removePushSubscription } from "../lib/push.ts";
 import { indexedDeviceStore, indexedPendingPush } from "../lib/relay/device.ts";
 import { readPushHealth, refreshPushHealth } from "../lib/pushHealth.ts";
-import { alertPrefs, loadSettings } from "../lib/settings.ts";
+import { SETTINGS_STORAGE_KEY } from "../lib/settingsKey.ts";
 import { setTransport, type Transport } from "../lib/transport.ts";
+import { fields, kept } from "./shown.ts";
+
+const settings = (): Record<string, unknown> => fields(kept(SETTINGS_STORAGE_KEY));
+/** The switch and the wishes as today's settings have them (lib/settings.ts), those of the filters beside them. */
+const areOn = (): boolean => settings()["alertsOn"] !== false;
+export function wishes(): AlertPrefs {
+  const { alertInput, alertDone, language } = settings();
+  return withAlertFilters({ input: alertInput !== false, done: alertDone === "off" || alertDone === "always" ? alertDone : "long", language: resolveLanguage(LANGUAGE_SETTINGS.find((one) => one === language) ?? "system") }, readAlertFilters());
+}
 
 /** Whether this device's alerts are not as today's settings have them: the page of another PC may have ended them or turned them off since. */
-export const isAmiss = async (): Promise<boolean> => pushSupported() && !await heldPushSubscription() === loadSettings().alertsOn;
+export const isAmiss = async (): Promise<boolean> => pushSupported() && !await heldPushSubscription() === areOn();
 
 /** As today's page at its start, `serverId` where the page's worker may have been given a new address for that PC meanwhile: where this device's alerts go may have changed, or the PC may have lost it. What is asked for, and whether, is today's settings'. */
 export async function stayRegistered(serverId: string | null, pc: Transport): Promise<void> {
   setTransport(pc);
   // an app asks its phone first whether it may
   await refreshNotificationState();
-  const settings = loadSettings(), alerts = withAlertFilters(alertPrefs(settings), readAlertFilters());
-  if (serverId !== null) await registerPendingPush(serverId, indexedPendingPush, alerts, settings.alertsOn);
-  if (settings.alertsOn) { await ensurePushSubscription(alerts); return; }
+  const on = areOn(), alerts = wishes();
+  if (serverId !== null) await registerPendingPush(serverId, indexedPendingPush, alerts, on);
+  if (on) { await ensurePushSubscription(alerts); return; }
   // turned off on the page of another PC, which could not tell this one
   await removePushSubscription();
-  await removeOtherPushSubscriptions(() => !loadSettings().alertsOn);
+  await removeOtherPushSubscriptions(() => !areOn());
 }
 
 /** What today's line tells of them, for the one of the new screens. */
 export async function troubled(pc: Transport): ReturnType<NonNullable<Way["troubled"]>> {
   setTransport(pc);
-  await refreshPushHealth(loadSettings().alertsOn);
+  await refreshPushHealth(areOn());
   const { checked, health: { problem } } = readPushHealth();
   if (!checked) return undefined;
   // who said no to the phone knows that

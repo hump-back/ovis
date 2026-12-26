@@ -1,4 +1,4 @@
-import type { OtherPcTransport } from "../lib/relay/otherPcs.ts";
+import type { OtherPcTransport } from "../lib/relay/otherPc.ts";
 
 /**
  * A WebSocket to a PC that is reached only in a moment: right after a start, or after the phone was in a pocket. `open`

@@ -117,16 +117,17 @@ export function SignIn({ agent, account, done, close }: { agent: string; account
     } catch (error) { setMoving(false); setFailed(error instanceof Refused ? error.message : t.signInFailed); }
   };
   const send = async (field: HTMLInputElement): Promise<void> => {
+    const { value } = field;
+    // nothing keeps it, also where it is not known whether it came
+    field.value = "";
     setSending(true);
     setWrong(null);
     try {
       Object.assign(code.current, { taken: false, looks: 0 });
-      await ask("/code", { login: run.login, code: field.value.trim() });
+      await ask("/code", { login: run.login, code: value.trim() });
       code.current.sent = true;
       setSent(true);
     } catch (error) { setWrong(error instanceof Refused ? error.message : t.codeFailed); }
-    // nothing keeps it, also where it is not known whether it came
-    field.value = "";
     setSending(false);
   };
 

@@ -2,12 +2,14 @@ import type { Way } from "../../../../next/client/way.ts";
 import { nextHome } from "../lib/nextShell.ts";
 import type { Saved } from "./files.ts";
 import type { PhonePc, PhonePcs } from "./pcs.ts";
-import { inNativeApp } from "../lib/nativeApp.ts";
-import { currentSurface } from "../lib/telemetrySurface.ts";
+import { inAndroidApp, inNativeApp } from "../lib/nativeApp.ts";
 import { reserveTab } from "../lib/externalLink.ts";
 import { ready } from "./ready.ts";
 import { ITSELF, says, type Shown, until } from "./shown.ts";
 import { LateSocket } from "./socket.ts";
+
+// Chrome is not to offer by itself, in a bar over the page, to install it
+window.addEventListener("beforeinstallprompt", (event) => { event.preventDefault(); });
 
 /** How long an address that a tab was given stays, for a browser that begins to read it only later. */
 const HELD_MS = 60_000;
@@ -67,7 +69,7 @@ export function nextWay(shown: Shown, load: Promise<PhonePcs>): Way {
   return {
     ...reach(load, shown.page),
     home: nextHome(shown.page),
-    ...inNativeApp() ? { app: currentSurface() } : {},
+    ...inNativeApp() ? { app: inAndroidApp() ? "android-app" : "ios-app" } : {},
     served: false,
     page: shown.page,
     drawsIn: `/s/${shown.page}/~render`,

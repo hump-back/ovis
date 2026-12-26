@@ -2,7 +2,7 @@ import { Ellipsis } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Pane, Status, Workspace } from "../../protocol/v1.ts";
 import { isTrouble, type Sent } from "../outbox.ts";
-import { StatusSign } from "../parts.tsx";
+import { StatusSign, useSigns } from "../parts.tsx";
 import type { PcView } from "../pc.ts";
 import { t } from "../words.ts";
 
@@ -38,9 +38,11 @@ export const Behind = ({ lit, time, children }: { lit: boolean; time?: string | 
 export const troubleIn = (sent: readonly Sent[], { pc, pane }: Place): boolean => sent.some((item) => item.address === pc.address && item.pane === pane.id && isTrouble(item));
 export const openIn = (sent: readonly Sent[], { pc, pane }: Place): boolean => sent.some((item) => item.address === pc.address && item.pane === pane.id && item.state === "waiting");
 
-export function State({ place, status, sent }: { place: Place; status: Status; sent: readonly Sent[] }): ReactNode {
+/** `said`: the heading it stands under says already that it needs somebody. */
+export function State({ place, status, sent, said = false }: { place: Place; status: Status; sent: readonly Sent[]; said?: boolean }): ReactNode {
+  const pill = useSigns() === "herdr" && status === "blocked" && !place.pane.failed && !said;
   if (troubleIn(sent, place)) return <small className={`flex-none text-blocked ${SMALL}`}>{t.notHandedOver}</small>;
   if (openIn(sent, place)) return <small className={`flex-none ${SMALL}`}>{t.unsent}</small>;
   // nobody tells the status of a plain terminal
-  return place.pane.agent && <span className="grid w-3 flex-none place-items-center"><StatusSign status={status} failed={place.pane.failed} background={place.pane.background} /></span>;
+  return place.pane.agent && <span className={`grid flex-none place-items-center ${pill ? "" : "w-3"}`}><StatusSign pill={pill} status={status} failed={place.pane.failed} background={place.pane.background} /></span>;
 }

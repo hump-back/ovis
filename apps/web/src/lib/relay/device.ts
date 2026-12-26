@@ -1,6 +1,5 @@
 import type { RelayOffer } from "../../../../../packages/mux/relay-offer.ts";
 import { getDevice as getSharedDevice, type RelayDevice, type RelayDeviceStore as SharedRelayDeviceStore } from "../../../../../packages/mux/relay-device.ts";
-import type { PendingPush, PendingPushStore } from "../push.ts";
 
 export { base64url, ServerIdentityChangedError, sign } from "../../../../../packages/mux/relay-device.ts";
 export type { RelayDevice } from "../../../../../packages/mux/relay-device.ts";
@@ -29,6 +28,17 @@ export interface ShellDeviceStore extends RelayDeviceStore {
    * `null` for `deviceId`: a pairing that never finished, and only while it still has not. True when it forgot it.
    */
   removeRow(serverId: string, deviceId: string | null, publicSpki?: string | null): Promise<boolean>;
+}
+
+export interface PendingPush {
+  readonly server_id: string;
+  readonly subscription: PushSubscriptionJSON;
+  readonly old_endpoint: string | null;
+}
+
+export interface PendingPushStore {
+  get(serverId: string): Promise<PendingPush | undefined>;
+  clear(serverId: string, endpoint: string): Promise<void>;
 }
 
 export function enrollmentOf(device: RelayDevice, account?: string): EnrollmentState | undefined {

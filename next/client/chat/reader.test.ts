@@ -1,4 +1,4 @@
-import { expect, it } from "bun:test";
+import { expect, it, setSystemTime } from "bun:test";
 import type { Entry } from "../../protocol/v1.ts";
 import { ChatReader, type ChatView, keptView, met } from "./reader.ts";
 import { rowsOf, steady } from "./rows.ts";
@@ -395,4 +395,146 @@ it("keeps the apart slice and its cursors when the reading place is only in apar
     await settled();
     expect(saved.at(-1)!.apart?.entries[0]!.id).toBe("e50");
   } finally { globalThis.fetch = fetched; }
+});
+
+/** A PC whose answers wait until each is let go; one tells what was there as it was asked. */
+function slowPc() {
+  const fetched = globalThis.fetch, answers: PromiseWithResolvers<void>[] = [], entries: object[] = [], now = { isGone: false };
+  globalThis.fetch = Object.assign(async () => {
+    const turn = Promise.withResolvers<void>(), had = [...entries];
+    answers.push(turn);
+    await turn.promise;
+    if (now.isGone) throw new Error("The PC is gone");
+    return Response.json({ from: "record", conversation: "c", fresh: true, entries: had, before: null, after: "1", helper: "h" });
+  }, { preconnect: fetched.preconnect });
+  return {
+    now, answers,
+    says: (id: string): void => { entries.push({ type: "text", id, at: 1, text: id }); },
+    asked: async (many: number): Promise<void> => { for (let i = 0; i < 100 && answers.length < many; i++) await Promise.resolve(); expect(answers).toHaveLength(many); },
+    [Symbol.dispose]: () => { globalThis.fetch = fetched; },
+  };
+}
+
+it("reads once more for all who ask while it reads, and misses nothing that came since", async () => {
+  using pc = slowPc();
+  const reader = new ChatReader("", "p", "h"), ids = (): string[] => reader.view()!.entries.map(({ id }) => id), first = reader.read();
+  await pc.asked(1);
+  const more = ["a", "b", "c"].map((id) => { pc.says(id); return reader.read(); });
+  pc.answers[0]!.resolve();
+  await first;
+  // the first one was asked for before they came: more is to be read
+  expect([ids(), reader.told(), reader.asked()]).toEqual([[], 1, 4]);
+  await pc.asked(2);
+  // one that has begun may miss what comes now
+  pc.says("d");
+  const last = reader.read();
+  pc.answers[1]!.resolve();
+  await Promise.all(more);
+  expect([ids(), reader.told(), reader.asked()]).toEqual([["a", "b", "c"], 4, 5]);
+  await pc.asked(3);
+  pc.answers[2]!.resolve();
+  await last;
+  expect([ids(), reader.told(), reader.asked()]).toEqual([["a", "b", "c", "d"], 5, 5]);
+});
+
+it("asks a second time where several wait for a reading that fails, and says that it failed only then", async () => {
+  using pc = slowPc();
+  const reader = new ChatReader("", "p", "h");
+  pc.now.isGone = true;
+  const both = [reader.read(), reader.read()];
+  await pc.asked(1);
+  pc.answers[0]!.resolve();
+  await pc.asked(2);
+  expect(reader.failed()).toBe(false);
+  pc.now.isGone = false;
+  pc.answers[1]!.resolve();
+  await Promise.all(both);
+  expect(reader.failed()).toBe(false);
+  pc.now.isGone = true;
+  const lone = reader.read();
+  await pc.asked(3);
+  pc.answers[2]!.resolve();
+  await lone;
+  expect(reader.failed()).toBe(true);
+  expect(pc.answers).toHaveLength(3);
+});
+
+it("says that a reading failed for all who wait for it once the second try has failed too, and tries no more", async () => {
+  using pc = slowPc();
+  const reader = new ChatReader("", "p", "h");
+  pc.now.isGone = true;
+  const both = [reader.read(), reader.read()];
+  await pc.asked(1);
+  pc.answers[0]!.resolve();
+  await pc.asked(2);
+  pc.answers[1]!.resolve();
+  await Promise.all(both);
+  expect([reader.failed(), reader.told(), pc.answers.length]).toEqual([true, 0, 2]);
+});
+
+it("does not wait a second time for a PC that says nothing", async () => {
+  using pc = slowPc();
+  const reader = new ChatReader("", "p", "h");
+  pc.now.isGone = true;
+  try {
+    setSystemTime(1_000_000);
+    const both = [reader.read(), reader.read()];
+    await pc.asked(1);
+    setSystemTime(1_000_000 + 20_000);
+    pc.answers[0]!.resolve();
+    await Promise.all(both);
+    expect([reader.failed(), pc.answers.length]).toEqual([true, 1]);
+  } finally { setSystemTime(); }
+});
+
+it("reads on after one who listens has thrown", async () => {
+  using pc = slowPc();
+  const reader = new ChatReader("", "p", "h"), ends = reader.subscribe(() => { throw new Error("It cannot draw that"); }), broken = reader.read().catch(() => {});
+  await pc.asked(1);
+  pc.answers[0]!.resolve();
+  await broken;
+  ends();
+  pc.says("a");
+  const next = reader.read();
+  await pc.asked(2);
+  pc.answers[1]!.resolve();
+  await next;
+  expect(reader.view()!.entries.map(({ id }) => id)).toEqual(["a"]);
+});
+
+it("keeps this in every order of six steps: news, somebody who asks, an answer and a failure", async () => {
+  const steps = ["news", "ask", "answer", "fail"] as const, { warn } = console, settles = async (): Promise<void> => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
+  let orders = 0;
+  console.warn = () => {};
+  try {
+    for (let order = 0; order < steps.length ** 6; order++) {
+      using pc = slowPc();
+      const reader = new ChatReader("", "p", "h"), here = (): number => reader.view()?.entries.length ?? 0, wrong: string[] = [];
+      let news = 0, asks = 0, answered = 0;
+      const ask = (): void => { const had = news; asks += 1; void reader.read().then(() => { if (!reader.failed() && here() < had) wrong.push("somebody misses what was there as they asked"); }); };
+      const answer = async (isGone: boolean): Promise<void> => {
+        if (answered === pc.answers.length) return;
+        pc.now.isGone = isGone;
+        pc.answers[answered++]!.resolve();
+        await settles();
+      };
+      for (let at = 0, rest = order; at < 6; at++, rest = Math.floor(rest / steps.length)) {
+        const step = steps[rest % steps.length]!;
+        if (step === "news") pc.says(`${news++}`); else if (step === "ask") ask(); else await answer(step === "fail");
+        await settles();
+        if (pc.answers.length - answered > 1) wrong.push("two are read at once");
+        if (pc.answers.length > asks) wrong.push("more is read than was asked for");
+      }
+      while (answered < pc.answers.length) await answer(false);
+      // whatever came before, who asks now has all of it
+      ask();
+      await settles();
+      if (pc.answers.length === answered) wrong.push("nobody reads any more");
+      while (answered < pc.answers.length) await answer(false);
+      if (here() !== news || reader.failed() || reader.told() !== reader.asked()) wrong.push("the last one who asked does not have all of it");
+      expect({ order, wrong }).toEqual({ order, wrong: [] });
+      orders += 1;
+    }
+  } finally { console.warn = warn; }
+  expect(orders).toBe(4_096);
 });

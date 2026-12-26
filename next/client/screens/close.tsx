@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Workspace } from "../../protocol/v1.ts";
 import { change } from "../layout.ts";
+import { useNeedsList } from "../list-live.ts";
 import type { PcView } from "../pc.ts";
 import { panesOf } from "../pcs.ts";
 import { Sure } from "../sure.tsx";
@@ -10,6 +11,7 @@ import type { Layout } from "./tabs.tsx";
 
 /** Asks, and ends all that runs in a workspace, after that in those of its worktrees `under` it. */
 export function CloseWorkspace({ pc, workspace, layout, under = [], onClose }: { pc: PcView; workspace: Workspace; layout: Layout; under?: readonly Workspace[]; onClose: () => void }) {
+  useNeedsList(true);
   const [sent, setSent] = useState(false), [failed, setFailed] = useState<string | null>(null);
   const all = [...under, workspace], ends = all.flatMap((one) => panesOf(pc, one));
   const close = async (): Promise<void> => {

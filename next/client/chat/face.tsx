@@ -17,7 +17,7 @@ import { t } from "./words.ts";
 import { look } from "../writing.ts";
 import { Aloud } from "./aloud.ts";
 import { answerOf, Card } from "./card.tsx";
-import { ChatBox, type Shown } from "./chat.tsx";
+import { ChatBox, type Shown, useOfPc } from "./chat.tsx";
 import { type Acts, RowView } from "./entries.tsx";
 import { Limits } from "./notes.tsx";
 import { Reaches } from "./reaches.tsx";
@@ -50,7 +50,7 @@ export function Chat({ pc, pane, outbox, drafts, front, behind, covered, offer }
   const isShown = useShown(), seen = !behind && !covered, place = workspacesOf(pc).find(({ panes }) => panes.includes(pane.id));
   useEffect(() => seen ? look(address, pane.id, reader.hear) : undefined, [address, pane.id, reader, seen]);
   const conversation = useSyncExternalStore(reader.subscribe, () => reader.view()?.conversation);
-  const known = isOn(pc);
+  const known = isOn(pc), ofPc = useOfPc(pc);
   useEffect(() => { if (!known) reader.cut(); }, [reader, known]);
   // at first, with each connection, and whenever the PC says that there is more
   useEffect(() => { if (connected) void reader.read(); }, [reader, connected, pane.chat, pane.status]);
@@ -125,7 +125,7 @@ export function Chat({ pc, pane, outbox, drafts, front, behind, covered, offer }
     <Reaches pc={pc} pane={pane}>
       <Aloud reader={reader} address={address} pane={pane} question={question} sent={sent} here={front} live={connected} />
       {/* one can still answer and write, and sees what did not go */}
-      <Held of={conversation} instead={(again, error) => <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-safe-4 pb-2"><Broken again={again} error={error} />{rowsOf([], sent.filter((one) => isOpen(one) || isTrouble(one)), { resting: false, thinking: false }).map((row) => <RowView key={row.id} row={row} reader={reader} act={act} />)}</div>}><Limits.Provider value={limits}><ChatBox ref={chat} reader={reader} pc={pc} pane={now} sent={sent} carded={question?.id} act={act} drafts={pc.watch || !pane.agent ? null : drafts} draftKey={draftKey} front={front} inSight={seen} offer={offer} /></Limits.Provider></Held>
+      <Held of={conversation} instead={(again, error) => <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-safe-4 pb-2"><Broken again={again} error={error} />{rowsOf([], sent.filter((one) => isOpen(one) || isTrouble(one)), { resting: false, thinking: false }).map((row) => <RowView key={row.id} row={row} reader={reader} act={act} />)}</div>}><Limits.Provider value={limits}><ChatBox ref={chat} reader={reader} pc={ofPc} pane={now} sent={sent} carded={question?.id} act={act} drafts={pc.watch || !pane.agent ? null : drafts} draftKey={draftKey} front={front} inSight={seen} offer={offer} /></Limits.Provider></Held>
       {question && <Card key={question.id} address={address} question={question} behind={behind} sent={answered} drafts={drafts} answer={answer} watch={pc.watch} terminal={terminal} />}
       {opened && pane.agent && (pane.handed ? <opened.Handed pc={pc} pane={pane} /> : pane.page && <opened.Opened key={pane.page.at} pc={pc} pane={pane.id} page={pane.page} />)}
       {pc.watch && <p className="flex-none px-safe-4 pt-1 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] text-center text-sm text-dim">{t.onlyWatches}</p>}

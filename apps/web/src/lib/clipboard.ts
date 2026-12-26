@@ -1,6 +1,6 @@
 import { CLIPBOARD_PLUGIN, callNative, hasNativeMethod } from "./nativeApp.ts";
 import type { Osc52Reservation } from "./osc52Clipboard.ts";
-import type { Translate } from "./i18n.ts";
+import type { Translate } from "./i18n/translate.ts";
 import { getTransport } from "./transport.ts";
 
 /**

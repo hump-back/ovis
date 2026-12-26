@@ -139,8 +139,10 @@ export function UsageSignInDialog({ request, onOpenTerminal, onSignedIn, onClose
     const input = codeInput.current;
     if (login === null || input === null || sending) return;
     setSending(true); setCodeError(null);
-    // the code is read from the input once and sent; nothing keeps it after
-    void sendUsageLoginCode({ login, code: input.value }).then(() => { input.value = ""; answered.current = false; sentRef.current = true; setSent(true); })
+    // the code is read from the input once and sent; nothing keeps it, not even a send that fails
+    const code = input.value;
+    input.value = "";
+    void sendUsageLoginCode({ login, code }).then(() => { answered.current = false; sentRef.current = true; setSent(true); })
       .catch((cause: unknown) => setCodeError(cause instanceof ApiError ? cause.detail : t("Could not send the code")))
       .finally(() => setSending(false));
   };

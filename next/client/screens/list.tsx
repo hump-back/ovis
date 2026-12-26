@@ -8,7 +8,7 @@ import { later } from "../later.ts";
 import type { ScreenProps } from "../main.tsx";
 import { type Choice, More } from "../more.tsx";
 import { joins } from "../moves.ts";
-import { Mark, SettingsLink, TOOL, useNarrow } from "../parts.tsx";
+import { Mark, SettingsLink, TOOL, useNarrow, useSigns } from "../parts.tsx";
 import type { PcView } from "../pc.ts";
 import { canBegin, isAway, isOn, linkTo, needs, ownOf, panesOf as panesNow, pcAt, pcOf, pinsIn, shownOf, tabOf, todays, workspacesOf } from "../pcs.ts";
 import { placings } from "../placing.ts";
@@ -19,7 +19,7 @@ import { Restarted } from "../restarted.tsx";
 import { saved, touch } from "../settings.ts";
 import sheep from "../sheep.svg?no-inline";
 import { use, used } from "../used.ts";
-import { choosePc, FIRST_HERE, HOME, isOwn, PAGE, settingsAt, today } from "../way.ts";
+import { choosePc, devicesAt, FIRST_HERE, HOME, isOwn, PAGE, today } from "../way.ts";
 import { useAway } from "../why.tsx";
 import { t } from "../words.ts";
 import { type Branch, branchNote, nameOf, onOf, pinnedFirst, treeOf, viewed } from "../workspaces.ts";
@@ -90,6 +90,9 @@ export function List({ pcs: all, outbox, drafts, read, chosen, covered, hide }: 
   // what is looked for shows also where it was folded away; a phone has less room for both, so it has a fold of its own
   const half = narrow ? "agents-phone" : "agents", agents = word !== "" || isOpen(half);
 
+  /** As in the Herdr app a workspace leaves it to its agents to say how they stand, as long as the list of them is there. */
+  const silent = useSigns() === "herdr" && agents && tree !== "alone";
+
   // where one was last in a workspace, else what stands in front there
   const last = [...chosen === undefined ? [] : [chosen], ...viewed()];
   const lastOf = (those: readonly Place[]): Place | undefined => { const keys = those.map(keyOf), before = last.find((key) => keys.includes(key)); return those.find((each) => keyOf(each) === before) ?? those.find(({ workspace, pane }) => pane.id === workspace.front) ?? those[0]; };
@@ -102,7 +105,9 @@ export function List({ pcs: all, outbox, drafts, read, chosen, covered, hide }: 
       if (status === "done" && !each.pane.failed && each.workspace === workspace && statusOf(opens) === "working" && !opens.pane.background) return 5;
       return troubleIn(sent, each) ? 0 : status === "blocked" ? 1 : each.pane.failed ? 2 : status === "done" ? 3 : status === "working" ? each.pane.background ? 4.5 : 4 : openIn(sent, each) ? 6 : 7;
     };
-    const first = [...twig ? [] : own, ...hidden].filter(({ pane }) => pane.agent).sort((a, b) => urgency(a) - urgency(b))[0];
+    const those = [...twig ? [] : own, ...hidden].filter(({ pane }) => pane.agent).sort((a, b) => urgency(a) - urgency(b));
+    // that a message did not arrive is no sign of how one stands, and the list of the agents may have that one folded away
+    const first = silent ? those.find((each) => troubleIn(sent, each)) ?? those.find((each) => openIn(sent, each)) : those[0];
     const lit = !twig?.here && own.some((each) => keyOf(each) === chosen), sign = `flex-none ${lit ? "text-strong" : "text-dim"}`;
     const ofRow = menuOf("workspace", pc, workspace.id);
     return <><a href={linkTo(pc, opens.pane.id)} data-menu={ofRow} title={[nameOf(workspace), workspace.folder, onOf(workspace)].filter(Boolean).join(" · ") || undefined} aria-current={lit ? "page" : undefined}
@@ -116,7 +121,7 @@ export function List({ pcs: all, outbox, drafts, read, chosen, covered, hide }: 
       {pinnedOn(pc).includes(workspace.id) && <Pin size={12} className="flex-none text-faint" role="img" aria-label={t.pinned} />}
       {workspace.pulls && <PullMark pulls={workspace.pulls} small />}
       {/* its place is kept, so that what stands before it stands in one line */}
-      <span className="grid min-w-3 flex-none">{first && <State place={first} status={statusOf(first)} sent={sent} />}</span>
+      {(!silent || first) && <span className="grid min-w-3 flex-none">{first && <State place={first} status={statusOf(first)} sent={sent} />}</span>}
     </a>{menu && ofRow && <Asks name={nameOf(workspace)} of={ofRow} />}</>;
   };
   /** Its sign, which folds away what stands under a workspace: an arrow under the pointer or where that is folded; as wide as a finger needs, over the edge of the list. */
@@ -243,10 +248,10 @@ function PcButton({ all, pcs, on, own, backAt }: { all: readonly PcView[]; pcs: 
     trigger={<><Monitor size={16} className="flex-none" />{on !== own && <span className={`min-w-0 truncate ${SMALL}`}>{on.name}</span>}</>} choices={[
       ...pcs.map((pc, index): Choice => {
         const place = backAt(pc), leads = place ? { href: linkTo(pc, place.pane.id) } : isOn(pc) && canBegin(all, pc) ? { href: `${HOME}${pc.address}/new` } : { off: true };
-        return { icon: Monitor, label: pc.name, hint: hint(pc), on: pc === on, ...leads, ...index === 0 ? { part: t.pcs } : {} };
+        return { id: `pc:${pc.address}`, icon: Monitor, label: pc.name, hint: hint(pc), on: pc === on, ...leads, ...index === 0 ? { part: t.pcs } : {} };
       }),
       ...choosePc ? [{ icon: Undo2, label: t.otherPcs, part: "", act: choosePc }] : [],
-      ...own.watch ? [] : [{ icon: Plus, label: t.addPc, part: "", href: settingsAt("environments") }, { icon: Settings, label: t.managePcs, href: settingsAt("environments") }],
+      ...own.watch ? [] : [{ icon: Plus, label: t.addPc, part: "", href: devicesAt() }, { icon: Settings, label: t.managePcs, href: devicesAt() }],
     ]} />;
 }
 

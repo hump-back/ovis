@@ -1,9 +1,11 @@
 import { useSyncExternalStore } from "react";
 import type { PushDeliveryFailure, PushSubscriptionStatus } from "../../../../packages/protocol/protocol.ts";
 import { ApiError, routeMissing } from "@ovis/sdk/host";
-import { fetchPushKey, fetchPushSubscriptionStatus } from "./api.ts";
+import { host } from "./host.ts";
 import { notificationState, type NotificationState } from "./notifications.ts";
 import { currentPushOperation, heldPushSubscription, pushSubscriptionEpoch, pushSupported, sameServerKey } from "./push.ts";
+
+const { fetchPushKey, fetchPushSubscriptionStatus } = host.access;
 
 /** Adapted from Agent of Empires' `web/src/lib/pushHealth.ts` (MIT; THIRD_PARTY_NOTICES.md), with its repair rule narrowed. */
 

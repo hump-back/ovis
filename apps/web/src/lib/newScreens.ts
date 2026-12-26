@@ -10,7 +10,7 @@
 import { LANGUAGE_SETTINGS, resolveLanguage } from "./i18n/language.ts";
 import { SHOWN } from "./nextKept.ts";
 import { goTo, inBuild, NEW_PAGE, newHere, nextAddress, nextHome } from "./nextShell.ts";
-import { SETTINGS_STORAGE_KEY } from "./themeBoot.ts";
+import { SETTINGS_STORAGE_KEY } from "./settingsKey.ts";
 
 /** As the new screens name them (next/protocol/first.ts). */
 export const NAMES = { FIRST: "ovis-new-first", SCREENS: "ovis:screens", VISIT: "ovis:next-stay", TODAY: "today" } as const;

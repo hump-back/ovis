@@ -4,6 +4,7 @@ import { Refusal } from "./ask.ts";
 import type { Chats } from "./chats.ts";
 import type { List } from "./list.ts";
 import type { Runtime } from "./runtime.ts";
+import type { Turns } from "./turns.ts";
 import { isFoundAgain } from "./work.ts";
 
 const WHY: Readonly<Record<Cuts, string>> = {
@@ -15,13 +16,17 @@ const CUTS = Object.keys(WHY) as Cuts[];
 export const cutsOf = (kind: string | undefined): Cuts | undefined => CUTS.find((cuts) => kind === `cuts ${cuts}`);
 
 /** Refuses what would cut off or lose something, though nobody was asked: as it is now, which the device that asks for it may not know yet. */
-export async function mayClose(wanted: Change, runtime: Runtime, list: Pick<List, "news" | "pane" | "panesOf" | "isStale">, chats: Pick<Chats, "closes">): Promise<void> {
+export async function mayClose(wanted: Change, runtime: Runtime, list: Pick<List, "news" | "pane" | "panesOf" | "isStale">, chats: Pick<Chats, "closes">, turns: Pick<Turns, "isTaken">): Promise<void> {
   if (!("resting" in wanted) || !wanted.resting) return;
+  const agentsNow = (): Pane[] => (wanted.do === "close" ? [list.pane(wanted.pane)].flatMap((pane) => pane ?? []) : list.panesOf(wanted.tab)).filter(({ agent }) => agent);
+  // a message or an answer goes in: until the list was read after it, nothing tells that the agent works on it
+  const isWritten = agentsNow().some(({ id }) => turns.isTaken(id));
   await list.news();
-  const panes = wanted.do === "close" ? [list.pane(wanted.pane)].flatMap((pane) => pane ?? []) : list.panesOf(wanted.tab), agents = panes.filter(({ agent }) => agent);
+  const agents = agentsNow();
   const cuts = await Promise.all(agents.map(async (pane) => list.isStale ? "unknown" : await cutOff(pane, runtime, chats).catch(() => "unknown" as const)));
   // meanwhile somebody may have said something to one of them, or it handed a page over
   if (agents.some(({ id, status, handed }) => { const now = list.pane(id); return now?.status !== status || now.handed?.at !== handed?.at; })) cuts.push("unknown");
+  if (isWritten || agents.some(({ id }) => turns.isTaken(id))) cuts.push("works");
   const worst = CUTS.find((one) => cuts.includes(one));
   if (worst) throw new Refusal(`${WHY[worst]}.`, `cuts ${worst}`);
 }

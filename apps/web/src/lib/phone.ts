@@ -3,7 +3,7 @@ export { tailnetHost } from "../../../../packages/protocol/pc-address.ts";
 import { deviceKindFromUserAgent, type DeviceKind } from "../../../../packages/protocol/access.ts";
 import type { RemoteAccess } from "../../../../packages/protocol/protocol.ts";
 import { loopbackHost, WEB_ADDRESS_RULES } from "../../../../packages/protocol/pc-address.ts";
-import { t } from "./i18n.ts";
+import { t } from "./i18n/translate.ts";
 import { APP_NAMES_JA, APP_NAMES_KO, APP_NAMES_ZH } from "./i18n/app-names.ts";
 import { inNativeApp } from "./nativeApp.ts";
 

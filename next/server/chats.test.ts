@@ -110,6 +110,24 @@ it("says that messages wait in the agent's queue, and not that some did further 
   expect(found).toEqual([undefined, true, undefined]);
 });
 
+it("says what changes only of the eight chats that were read last, and forgets those whose pane is gone", async () => {
+  const none = (): never => { throw new Error("Only looks"); }, asked: string[] = [];
+  const chats = new Chats({
+    kind: "herdr", read: none, type: none, open: none, change: none, watched: none, seen: none, screen: none,
+    state: async (pane) => { asked.push(pane); return { agent: "claude", status: "idle", mark: "1", since: 1 }; }, history: async () => "", running: async () => ({ folder: "/nowhere", processes: [], session: null }),
+  });
+  const all = Array.from({ length: 10 }, (_, at) => `p${at}`), marked = async (panes = all): Promise<string[]> => [...(await chats.marks(panes)).keys()];
+  for (const pane of all) await chats.read(pane);
+  expect(await marked()).toEqual(["p9", "p8", "p7", "p6", "p5", "p4", "p3", "p2"]);
+  // one that is read again is the last one, and one more goes for one that comes back
+  await chats.read("p4");
+  await chats.read("p0");
+  expect(await marked()).toEqual(["p0", "p4", "p9", "p8", "p7", "p6", "p5", "p3"]);
+  asked.length = 0;
+  expect(await marked(["p0", "p3"])).toEqual(["p0", "p3"]);
+  expect(asked.sort()).toEqual(["p0", "p3"]);
+});
+
 it("keeps the conversation of an agent at work whose screen shows nothing of it only where the agent is known to stay in it, and its turn is not over", async () => {
   const before = process.env["CLAUDE_CONFIG_DIR"], home = process.env["CLAUDE_CONFIG_DIR"] = mkdtempSync(join(tmpdir(), "chats-")), claude = agentOf("claude")!, stays = claude.staysAtWork;
   let agent: Bun.Subprocess | undefined;

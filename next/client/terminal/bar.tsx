@@ -8,7 +8,8 @@ import { type Use, use } from "../used.ts";
 import { t } from "./words.ts";
 import type { Shown, TerminalBox } from "./box.ts";
 import { keepKeyboard, useKeyboardUp } from "./keyboard.ts";
-import { terminalSettings } from "./settings.ts";
+import { KeysRow } from "./keys-row.tsx";
+import { barLook, keyLook, terminalSettings } from "./settings.ts";
 
 /** The keys and their looks as they are chosen now, which may change while the terminal is open. Send, as the last one, stays under the thumb while the others are swiped past it. */
 function useChosen() {
@@ -30,11 +31,10 @@ const isOwn = ({ key, modifiers }: Extract<KeyBarItem, { type: "key" }>): boolea
 /** A key leaves the focus, and with it the keyboard, where they are. */
 const stay = (event: MouseEvent | PointerEvent): void => event.preventDefault();
 
-const KEY = "relative inline-flex h-11 min-w-11 flex-none select-none items-center justify-center whitespace-nowrap font-mono text-sm text-text aria-pressed:bg-accent-soft aria-pressed:font-semibold aria-pressed:text-strong disabled:text-dim";
-const lookOf = (floats: boolean): string => floats ? "rounded-full bg-panel active:bg-accent-soft active:text-strong" : "h-9 rounded-sm border border-hair bg-raised px-1 shadow-edge active:border-accent active:bg-hover active:text-strong aria-pressed:border-accent";
+const KEY = "relative inline-flex min-w-11 flex-none select-none items-center justify-center whitespace-nowrap font-mono text-sm text-text aria-pressed:bg-accent-soft aria-pressed:font-semibold aria-pressed:text-strong disabled:text-dim";
 
 /** `again`: held down it is pressed again and again, as on a keyboard, and `ended` once it is let go of. */
-function Key({ name, label, act, again, ended, pressed, uses, className = lookOf(terminalSettings.floats), children }: { name: string; label?: string | undefined; /** What it is counted as. */ uses?: Use | false; act: () => void; again?: (() => void) | undefined; ended?: (() => void) | undefined; pressed?: boolean; className?: string; children: ReactNode }) {
+function Key({ name, label, act, again, ended, pressed, uses, className = keyLook(terminalSettings.floats), children }: { name: string; label?: string | undefined; /** What it is counted as. */ uses?: Use | false; act: () => void; again?: (() => void) | undefined; ended?: (() => void) | undefined; pressed?: boolean; className?: string; children: ReactNode }) {
   const now = useRef({ again, ended });
   now.current = { again, ended };
   const repeat = useRef<ReturnType<typeof createKeyRepeat> | null>(null), away = useRef(false);
@@ -84,9 +84,7 @@ export interface BarDoes {
 }
 
 /** With the keyboard up the bar stands on that, and not in the corners of the screen. */
-const shell = (up: boolean, floats: boolean): string => floats
-  ? `relative flex flex-none items-center mx-2 mt-1 gap-0.5 rounded-full border border-hair-strong bg-raised p-0.5 shadow-menu ${up ? "mb-2" : "mb-[max(.5rem,env(safe-area-inset-bottom,0px))]"}`
-  : `relative flex flex-none items-center gap-1 border-t border-hair bg-panel px-2 pt-1.5 ${up ? "pb-1.5" : "pb-[max(.375rem,env(safe-area-inset-bottom,0px))]"}`;
+const shell = (up: boolean, floats: boolean): string => `${barLook(floats)} ${floats ? up ? "mb-2" : "mb-[max(.5rem,env(safe-area-inset-bottom,0px))]" : up ? "pb-1.5" : "pb-[max(.375rem,env(safe-area-inset-bottom,0px))]"}`;
 
 /** Its place before there is a terminal, which so has its size from the start. */
 export function NoKeys({ line }: { line: boolean }) {
@@ -115,20 +113,6 @@ export function KeyBar({ box, shown, pc, does }: { box: TerminalBox; shown: Show
     addEventListener("keydown", escape, true);
     return () => removeEventListener("keydown", escape, true);
   }, [open]);
-
-  // what lies beyond either side fades
-  const keys = useRef<HTMLDivElement>(null);
-  const fade = (): void => {
-    const { scrollLeft, scrollWidth, clientWidth, style } = keys.current!;
-    style.setProperty("--before", scrollLeft >= 1 ? "1.5rem" : "0px");
-    style.setProperty("--after", scrollWidth - clientWidth - scrollLeft >= 1 ? "1.5rem" : "0px");
-  };
-  useLayoutEffect(() => {
-    fade();
-    const sizes = new ResizeObserver(fade);
-    sizes.observe(keys.current!);
-    return () => sizes.disconnect();
-  }, [row.length, floats]);
 
   const enter = (): void => does.answer ? does.answer() : box.press("Enter");
   /** No text is an answer to a question for a password. */
@@ -161,7 +145,7 @@ export function KeyBar({ box, shown, pc, does }: { box: TerminalBox; shown: Show
         case "direct": return <Key key={id} name={id} label={t.inputLine} pressed={does.line} act={does.toLine}><TextCursorInput size={18} /></Key>;
         case "paste": return <Key key={id} name={id} label={t.paste} act={does.paste}><ClipboardPaste size={18} /></Key>;
         case "attach": return <Key key={id} name={id} uses="terminal_attach" label={t.attach} act={does.attach}><Paperclip size={18} /></Key>;
-        case "send": return !does.line && <Key key={id} name={id} label={t.enterKey} className="group" act={enter}><i className="grid size-8 place-items-center rounded-full bg-primary text-on-primary group-active:opacity-80"><CornerDownLeft size={16} /></i></Key>;
+        case "send": return !does.line && <Key key={id} name={id} label={t.enterKey} className="group h-11" act={enter}><i className="grid size-8 place-items-center rounded-full bg-primary text-on-primary group-active:opacity-80"><CornerDownLeft size={16} /></i></Key>;
       }
     }
   };
@@ -180,7 +164,7 @@ export function KeyBar({ box, shown, pc, does }: { box: TerminalBox; shown: Show
       {open === "replies" && <Lines label={t.replies} none={t.noReplies} most={most} lines={settings.quickReplies ?? t.quickReplies} act={(text) => { close(); say(() => box.view.send(text))(); }} />}
       {open === "history" && <SentBefore pc={pc} most={most} close={close} act={(text) => { close(); say(() => does.toWrite(text))(); }} />}
       <Key name="keyboard" label={up ? t.hideKeyboard : t.showKeyboard} act={does.keyboard}>{up ? <KeyboardOff size={18} /> : <Keyboard size={18} />}</Key>
-      <div ref={keys} onScroll={fade} className={`keys-row flex min-w-0 flex-auto touch-pan-x items-center overflow-x-auto overscroll-x-contain [scrollbar-width:none] ${floats ? "gap-0.5" : "gap-1"}`}>{row.map(key)}</div>
+      <KeysRow floats={floats} count={row.length}>{row.map(key)}</KeysRow>
       {last && key(last)}
     </div>
   );

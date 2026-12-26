@@ -81,6 +81,8 @@ export class ChatReader {
   /** How many times it was asked what is new, and which of these the PC answered last. */
   #asked = 0;
   #told = 0;
+  /** The reading that has not begun yet. */
+  #waiting: Promise<void> | undefined;
   /** When the PC last told this view; 0 before anything of it came from a PC or the store. */
   #at = 0;
   /** It tells nothing any more, for longer than a moment. */
@@ -164,7 +166,7 @@ export class ChatReader {
       }
     });
     // the first reading brings what was said since, and waits for this, but not on a line that was cut meanwhile
-    this.#last = Promise.race([early, new Promise((done) => { setTimeout(done, AHEAD_MS); })]).then(() => { over = true; });
+    this.#last = Promise.race([early, new Promise((done) => { setTimeout(done, AHEAD_MS); })]).catch((error: unknown) => { console.warn(error); }).then(() => { over = true; });
   }
 
   /** The conversation; null until something of it is known. */
@@ -235,17 +237,19 @@ export class ChatReader {
     return { type: "text", id: `writing ${++parts}`, at: Infinity, text: now.text };
   }
 
-  /** Reads what is new. */
+  /** Reads what is new. Who asks while a reading waits for its turn shares that one: it begins later, and brings what they ask for too. */
   read(): Promise<void> {
-    const which = ++this.#asked;
-    return this.#turn(async () => {
-      const now = this.#view;
-      let chat = await this.#ask(now?.conversation && now.after !== null ? { conversation: now.conversation, after: now.after } : {}), since: readonly Entry[] = [];
-      // another program goes on with the same conversation: what the last one ran says nothing of it
-      if (!chat.fresh && chat.program !== now?.program) {
-        since = chat.entries;
-        chat = { ...await this.#ask({}), fresh: true };
-      }
+    const first = ++this.#asked;
+    return this.#waiting ??= this.#turn(async () => {
+      this.#waiting = undefined;
+      const which = this.#asked, now = this.#view, began = Date.now();
+      const news = async (): Promise<{ chat: Chat; since: readonly Entry[] }> => {
+        const chat = await this.#ask(now?.conversation && now.after !== null ? { conversation: now.conversation, after: now.after } : {});
+        // another program goes on with the same conversation: what the last one ran says nothing of it
+        return chat.fresh || chat.program === now?.program ? { chat, since: [] } : { chat: { ...await this.#ask({}), fresh: true }, since: chat.entries };
+      };
+      // where several ask, one failure is not the end for all of them, but a PC that says nothing is not waited for twice
+      const { chat, since } = await news().catch((error: unknown) => { if (which === first || Date.now() - began >= PATIENCE_MS) throw error; return news(); });
       this.#told = which;
       this.#isCut = false;
       this.#at = Date.now();
@@ -334,7 +338,8 @@ export class ChatReader {
 
   #turn(ask: () => Promise<void>): Promise<void> {
     const turn = this.#last.then(ask).catch((error: unknown) => { console.warn(error); this.#fail(true); });
-    this.#last = turn;
+    // whoever listens may throw: the next one has its turn all the same
+    this.#last = turn.catch(() => {});
     return turn;
   }
 

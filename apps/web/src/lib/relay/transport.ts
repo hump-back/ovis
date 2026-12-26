@@ -9,7 +9,7 @@ import type { ResumeNotice, Transport, Unreached } from "../transport.ts";
 import { CarrierDownError } from "../transport.ts";
 import { attemptReached, nextResumeStep, RESUME_ANSWER_MS, unknownSession } from "../../../../../packages/mux/relay-resume.ts";
 import type { AttemptReport, ClientResumeAttempt, SuspensionUse } from "../../../../../packages/mux/relay-resume.ts";
-import { t } from "../i18n.ts";
+import { t } from "../i18n/translate.ts";
 import { openRelayChannel, RelayNewSessionsRefusedError, RelayPcOfflineError, SecurityOfferChangedError, UnsafeRelayDestinationError } from "./channel.ts";
 import { AccountOpenUnsupportedError, DirectCarrierUnusableError, openRelayChannelWithFallback, probeDirect } from "../../../../../packages/mux/relay-channel.ts";
 import { openRefusalOf } from "../account/openPc.ts";

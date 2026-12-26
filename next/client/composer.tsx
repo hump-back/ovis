@@ -13,7 +13,7 @@ import { useKey } from "./keys.ts";
 import { Kind } from "./kind.tsx";
 import { later } from "./later.ts";
 import { type ModelControl, ModelPill, type Part } from "./model.tsx";
-import { act, isTrouble, PASTED, type Sent, stops, uuid } from "./outbox.ts";
+import { act, isTrouble, PASTED, type Sent, stopsWith, uuid } from "./outbox.ts";
 import { shortOf, TOOL } from "./parts.tsx";
 import { isTaken, oldPane, recall, unsentIn } from "./remember.ts";
 import { isHeic, numberedPictures } from "./photo.ts";
@@ -292,9 +292,8 @@ export function Composer({ address, pane, front, seen, live, unsaid, earlier, dr
     const of = turn.current;
     setRefused(null);
     setStopped(t.stopping);
-    const request = uuid(), before = stops.get(draftKey), answer = act(`${at}/stop`, { request }).catch(() => navigator.onLine ? { result: "unclear" as const } : null);
-    // one that gave nothing back leaves the words of the one before in the box
-    stops.set(draftKey, answer.then((receipt) => receipt?.result === "delivered" && receipt.back ? request : before));
+    const request = uuid(), answer = act(`${at}/stop`, { request }).catch(() => navigator.onLine ? { result: "unclear" as const } : null);
+    stopsWith(draftKey, request, answer.then((receipt) => receipt?.result === "delivered" && Boolean(receipt.back)));
     const receipt = await answer, back = receipt?.result === "delivered" && receipt.back;
     if (back) composed(() => { turned.current = came.current = performance.now(); returned(back); });
     // it may come when what was to end is over, and another has begun

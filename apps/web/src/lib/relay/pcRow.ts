@@ -79,11 +79,6 @@ const DOT: Readonly<Record<PcRowWord, PcRow["dot"]>> = {
 
 const REACHED = { resting: false, state: "connected" } as const;
 
-/** The directory sort, independent of a check changing while someone is reading the list. */
-export function pcRowRank(pc: AccountFacts): number {
-  return pc.outdated ? 1 : pc.offline ? 3 : pc.paired ? 0 : 2;
-}
-
 /** The PC refused the saved pairing. */
 function refusalShown(facts: PcRowFacts): boolean {
   return facts.session?.pairingRefused === true;

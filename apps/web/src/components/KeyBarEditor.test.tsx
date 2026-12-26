@@ -6,7 +6,7 @@ import { openPage, type Page } from "../lib/page.fixture.ts";
 import { KEY_BAR_OWN_STORAGE_KEY, KEY_BAR_STORAGE_KEY, loadSettings, saveSettings, SettingsProvider } from "../lib/settings.ts";
 import { sanitizeSettings } from "../lib/settings-sanitize.ts";
 import { SETTINGS_STORAGE_KEY } from "../lib/themeBoot.ts";
-import { KEY_BAR_OWN_MAX, KEY_PALETTE_BASIC, KEY_PALETTE_FUNCTION, ownKeys } from "../lib/keyBarEdit.ts";
+import { KEY_BAR_OWN_MAX, KEY_PALETTE_BASIC, KEY_PALETTE_FUNCTION, ownKeys } from "../../../../packages/terminal/keyBarEdit.ts";
 import { KeyBarEditor } from "./KeyBarEditor.tsx";
 import { TerminalPage } from "./SettingsTerminalPage.tsx";
 

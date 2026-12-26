@@ -96,6 +96,8 @@ export const settingsAt = (page = "menu", section?: string): string => {
   const at = { settings: page, ...section && { section } };
   return FIRST_HERE ? way.settings?.(backHere(), page, section) ?? `/?${new URLSearchParams({ ...at, [TODAY]: backHere() })}` : page === "menu" ? today() : `${today()}${today().includes("?") ? "&" : "?"}${new URLSearchParams(at)}`;
 };
+/** The PCs and the devices. In an app, which brings its own PCs, only today's settings have all of that. */
+export const devicesAt = (): string => SERVED ? `${HOME}/settings/devices` : settingsAt("environments");
 /** Today's Ovis for one thing that only it asks, by a card of its own, and not from then on: another window opens as before. */
 export const visitAt = (): string => FIRST_HERE ? way.settings?.(backHere()) ?? `/?${new URLSearchParams({ [TODAY]: backHere() })}` : today();
 const backHere = (): string => (screenAt(location.href).slice(HOME.length) || "/") + location.search;

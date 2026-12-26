@@ -2,7 +2,8 @@ import { afterEach, expect, it } from "bun:test";
 import type { Entity, Pane } from "../../../../next/protocol/v1.ts";
 import type { Transport } from "../lib/transport.ts";
 import { nextPc } from "../lib/nextShell.ts";
-import { type Shown, stayRegistered, tidyAlerts } from "./alerts.ts";
+import { memoryStorage, withLanguages } from "../lib/test-helpers.ts";
+import { type Shown, stayRegistered, tidyAlerts, wishes } from "./alerts.ts";
 
 const HERE = "a".repeat(32), THERE = "b".repeat(32);
 const pane = (id: string, status: Pane["status"], failed = false): [string, Entity] => [`pane:${id}`, { kind: "pane", id, status, agent: null, title: id, folder: "/", ...failed && { failed } }];
@@ -63,4 +64,18 @@ it("asks the phone whether it may before it looks after where this device's aler
   // there is no database here to go on with
   await stayRegistered(HERE, {} as Transport).catch(() => {});
   expect(asked).toEqual(["checkPermissions"]);
+});
+
+it("wishes for the alerts that today's settings have, and for those of before where they have none", () => {
+  const had = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const of = (settings?: unknown) => {
+    Object.defineProperty(globalThis, "localStorage", { value: memoryStorage(settings === undefined ? {} : { "ovis:settings": typeof settings === "string" ? settings : JSON.stringify(settings) }), configurable: true, writable: true });
+    const { input, done, language } = withLanguages(["ko-KR"], wishes);
+    return [input, done, language];
+  };
+  try {
+    expect(of({ alertInput: false, alertDone: "always", language: "ko" })).toEqual([false, "always", "ko"]);
+    expect(of({ alertDone: "off", language: "en" })).toEqual([true, "off", "en"]);
+    for (const none of [undefined, "{", [], { alertInput: "no", alertDone: "sometimes", language: "xx" }]) expect(of(none)).toEqual([true, "long", "ko"]);
+  } finally { if (had) Object.defineProperty(globalThis, "localStorage", had); else Reflect.deleteProperty(globalThis, "localStorage"); }
 });

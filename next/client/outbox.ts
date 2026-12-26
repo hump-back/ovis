@@ -387,7 +387,19 @@ export class Outbox {
  * By `address|pane`, the last stop from here that put words back into the line of the terminal, as soon as that is known.
  * They come into the box, and what goes there after them takes their place. Where its answer was lost nobody saw them, and they stay.
  */
-export const stops = new Map<string, Promise<string | undefined>>();
+const stops = new Map<string, Promise<string | undefined>>();
+/** The last of them, for a page that is loaded again: the words are still in its box then. Its PC takes it once, so an old one does nothing. */
+const STOP = "ovis:next-stop";
+function lastStop(chat: string): string | undefined {
+  const [of, request] = recall(STOP)?.split(" ") ?? [];
+  return of === encodeURIComponent(chat) ? request : undefined;
+}
+export const stopOf = async (chat: string): Promise<string | undefined> => stops.has(chat) ? stops.get(chat) : lastStop(chat);
+/** `gave`: whether that stop put words back. One that did not leaves those of the one before in the box. */
+export function stopsWith(chat: string, request: string, gave: Promise<boolean>): void {
+  const before = stopOf(chat);
+  stops.set(chat, gave.then((has) => { if (has) remember(STOP, `${encodeURIComponent(chat)} ${request}`); return has ? request : before; }));
+}
 
 /**
  * Hands `sent` over and says what became of it; null where nothing answered, which is worth another try. `never` is called
@@ -405,7 +417,7 @@ async function ask({ request, address, pane, what }: Sent, open: () => boolean, 
     if (done === null) { never(); return null; }
     if (!done) return { request, result: "refused", why: "failed" };
   }
-  const stop = what.kind === "message" ? await stops.get(`${address}|${pane}`) : undefined;
+  const stop = what.kind === "message" ? await stopOf(`${address}|${pane}`) : undefined;
   // somebody took it back while its files were on their way
   if (!open() || !await goes()) { never(); return null; }
   const numbers = what.kind === "message" ? pictures?.numberedPictures(what.files.map(({ name }) => name)) ?? [] : [];

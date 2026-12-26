@@ -1,4 +1,4 @@
-import { chooseKeyBarLayout, DEFAULT_KEY_BAR_LAYOUT, KEY_BAR_CONTROLS, KEY_BAR_ITEMS_MAX, KEY_BAR_KEYS, KEY_BAR_PANELS, keyBarItemId, keyBarLayoutOf, type KeyBarItem, type KeyBarLayout } from "../../../../packages/terminal/keyBar.ts";
+import { chooseKeyBarLayout, DEFAULT_KEY_BAR_LAYOUT, KEY_BAR_CONTROLS, KEY_BAR_ITEMS_MAX, KEY_BAR_KEYS, KEY_BAR_PANELS, keyBarItemId, keyBarLayoutOf, type KeyBarItem, type KeyBarLayout } from "./keyBar.ts";
 
 export interface KeyBarEditState {
   keyBarItems: KeyBarItem[];
@@ -174,7 +174,7 @@ export interface KeyBarUndoStep {
   after: KeyBarSnapshot;
 }
 
-export function pushUndo(stack: readonly KeyBarUndoStep[], step: KeyBarUndoStep): KeyBarUndoStep[] {
+export function pushUndo<S extends KeyBarUndoStep>(stack: readonly S[], step: S): S[] {
   return [...stack, step].slice(-KEY_BAR_UNDO_MAX);
 }
 

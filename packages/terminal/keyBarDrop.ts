@@ -1,10 +1,10 @@
 /*
  * Where a key carried over the key bar would land, and the bar's keys stepping aside to show it.
  * The keys are moved with transforms only: nothing in the document changes place until the drop,
- * so the touch that carries a bar key keeps its target (lib/keyBarDrag.ts).
+ * so the touch that carries a bar key keeps its target (keyBarDrag.ts).
  */
+import { edgeScrollStep } from "./edgeScroll.ts";
 import { dropSlot } from "./keyBarEdit.ts";
-import { edgeScrollStep } from "./touchReorder.ts";
 
 /** how far above or below the bar a key may be let go and still land on it */
 const BAR_REACH_PX = 24;

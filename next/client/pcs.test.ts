@@ -1,0 +1,48 @@
+import { expect, it } from "bun:test";
+import type { Entity, Pane } from "../protocol/v1.ts";
+import type { PcView } from "./pc.ts";
+
+// it belongs to a browser: what it reads of one while it loads
+Object.assign(globalThis, { matchMedia: globalThis.matchMedia ?? (() => ({ matches: false })), localStorage: globalThis.localStorage ?? { getItem: () => null, setItem: () => {}, removeItem: () => {} }, location: globalThis.location ?? new URL("http://localhost/next/"), innerWidth: 1280 });
+Object.defineProperty(navigator, "language", { value: "en", configurable: true });
+const { besideOf, inNeed, waitingAfter } = await import("./pcs.ts");
+
+/** Each workspace with its tabs, and each tab with its panes side by side: `{ shop: ["a b", "c"] }`. An agent runs in each. */
+function pc(address: string, id: string | null, all: Record<string, string[]>, panes: Record<string, Partial<Pane>> = {}, more: Partial<PcView> = {}): PcView {
+  const entities: Entity[] = [{ kind: "pc", workspaces: Object.keys(all) } as Entity];
+  for (const [name, tabs] of Object.entries(all)) {
+    entities.push({ kind: "workspace", id: name, name, panes: tabs.flatMap((tab) => tab.split(" ")), tabs: tabs.map((_, at) => `${name}:${at}`) } as Entity);
+    tabs.forEach((tab, at) => {
+      const [first, second] = tab.split(" ");
+      entities.push({ kind: "tab", id: `${name}:${at}`, shape: second ? { split: "right", share: .5, first: { pane: first }, second: { pane: second } } : { pane: first } } as Entity);
+      for (const one of tab.split(" ")) entities.push({ kind: "pane", id: one, title: one, status: "working", agent: { id: "claude", name: "Claude" }, folder: "/", ...panes[one] } as Entity);
+    });
+  }
+  return { id, address, name: address, connection: "live", brief: false, seen: 1, watch: false, entities: new Map(entities.map((one) => [one.kind === "pc" ? "pc" : `${one.kind}:${(one as { id: string }).id}`, one])), ...more };
+}
+
+it("leads from a pane that ended to the one beside it, else to the next tab, else to the one before, and never out of its workspace", () => {
+  const was = pc("", null, { shop: ["a", "b c", "d"], other: ["x"] }), beside = (ended: string, now: Record<string, string[]>): string | undefined => besideOf(was, pc("", null, now), ended);
+  expect(beside("b", { shop: ["a", "c", "d"], other: ["x"] })).toBe("c");
+  expect(beside("b", { shop: ["a", "d"], other: ["x"] })).toBe("d");
+  expect(beside("d", { shop: ["a", "b c"], other: ["x"] })).toBe("b");
+  // one that has come since, where none of those is left
+  expect(beside("a", { shop: ["new"], other: ["x"] })).toBe("new");
+  expect(beside("a", { other: ["x"] })).toBeUndefined();
+});
+
+it("goes round the agents that wait from where somebody is, and past those that nobody is to answer", () => {
+  const asks = { status: "blocked" as const }, own = pc("", null, { shop: ["a b", "c"] }, { a: asks, b: { status: "idle", asks: 1 }, c: { ...asks, agent: null } }), far = pc("/pc/far", "far", { yard: ["y", "z"] }, { y: asks }), all = [own, far];
+  const after = (place: string | undefined, of = all): string[] => waitingAfter(of, place).map((link) => /pane\/([^/]+)/.exec(link)![1]!);
+  expect(after(undefined)).toEqual(["a", "b", "y"]);
+  expect(after("|a")).toEqual(["b", "y"]);
+  expect(after("|b")).toEqual(["y", "a"]);
+  expect(after("/pc/far|z")).toEqual(["a", "b", "y"]);
+  // a PC that does not answer asks nobody now
+  expect(after(undefined, [own, { ...far, connection: "lost" }])).toEqual(["a", "b"]);
+});
+
+it("counts for the title who asks and whose turn failed, but no terminal without an agent and none of a PC that is away", () => {
+  const own = pc("", null, { shop: ["a", "b", "c", "d"] }, { a: { status: "blocked" }, b: { status: "done", failed: true }, c: { status: "blocked", agent: null } }), far = pc("/pc/far", "far", { yard: ["y"] }, { y: { status: "blocked" } });
+  expect([inNeed([own]), inNeed([own, far]), inNeed([own, { ...far, connection: "lost" }]), inNeed([own, { ...far, connection: "lost", brief: true }])]).toEqual([2, 3, 2, 3]);
+});

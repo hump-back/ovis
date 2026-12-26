@@ -1,13 +1,16 @@
 import type { AlertPrefs } from "../../../../packages/protocol/notify-policy.ts";
 import { ApiError } from "@ovis/sdk/host";
-import { fetchPushKey, registerPushSubscription, sendTestPush, unregisterPushSubscription } from "./api.ts";
+import { host } from "./host.ts";
 import { callNative, hasNativePlugin, PUSH_PLUGIN } from "./nativeApp.ts";
 import { visiting } from "./newScreens.ts";
 import { notificationState } from "./notifications.ts";
 import { recordConfirmation, recordTestFailure } from "./pushConfirm.ts";
 import { endOtherSubscriptions } from "./pushElsewhere.ts";
 import { browserStorage } from "./firstHints.ts";
+import type { PendingPushStore } from "./relay/device.ts";
 import { serverIdOfPath } from "./shellMode.ts";
+
+const { fetchPushKey, registerPushSubscription, sendTestPush, unregisterPushSubscription } = host.access;
 
 /**
  * A browser needs a service worker and PushManager, which exist only in secure contexts (https or
@@ -229,17 +232,6 @@ async function subscribeApp(alerts?: AlertPrefs): Promise<string> {
     await registerPushSubscription(subscription, alerts);
   }
   return subscription.endpoint;
-}
-
-export interface PendingPush {
-  readonly server_id: string;
-  readonly subscription: PushSubscriptionJSON;
-  readonly old_endpoint: string | null;
-}
-
-export interface PendingPushStore {
-  get(serverId: string): Promise<PendingPush | undefined>;
-  clear(serverId: string, endpoint: string): Promise<void>;
 }
 
 interface Recovered {

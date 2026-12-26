@@ -1,12 +1,14 @@
 import { useState } from "react";
 import type { Workspace } from "../../protocol/v1.ts";
 import { change } from "../layout.ts";
+import { useNeedsList } from "../list-live.ts";
 import type { PcView } from "../pc.ts";
 import { Sure } from "../sure.tsx";
 import { words } from "./menu-words.ts";
 
 /** Asks, and deletes the checkout a workspace is on. One with changes in it is refused, and only then can be deleted all the same. */
 export function DeleteWorktree({ pc, workspace, onClose }: { pc: PcView; workspace: Workspace; onClose: () => void }) {
+  useNeedsList(true);
   // what somebody was asked about is what goes, whatever becomes of the workspace meanwhile
   const [{ id, name, checkout: folder = "" }] = useState(workspace), [sent, setSent] = useState(false), [dirty, setDirty] = useState(false), [failed, setFailed] = useState<string | null>(null), [waits, setWaits] = useState(false);
   const remove = async (): Promise<void> => {

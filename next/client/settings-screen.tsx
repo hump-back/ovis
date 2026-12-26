@@ -1,24 +1,25 @@
-import { AppWindow, ArrowDownUp, ArrowLeft, Bell, BellRing, Bot, Brain, ChartColumn, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, CircleDot, ClipboardCopy, ClipboardPaste, Code, Command, CornerDownLeft, Cpu, ExternalLink, FileClock, FileInput, FilePen, FileText, FileUp, FlaskConical, FoldHorizontal, FoldVertical, Forward, Funnel, Gauge, GitPullRequest, Globe, Hand, History, Image as ImageIcon, Info, Keyboard, Languages, Layers, ListChecks, ListCollapse, ListTree, LockKeyhole, type LucideIcon, MessageCircleQuestionMark, MessageSquare, MessageSquareReply, MessagesSquare, Mouse, MousePointer2, Move, MoveHorizontal, MoveVertical, OctagonX, Palette, PanelBottom, PanelLeft, PanelRight, PanelTop, Paperclip, Plus, Rows3, Search, Send, Server, Shapes, ShieldAlert, ShieldCheck, Smartphone, Sparkles, SquareTerminal, SunMoon, Tag, TextCursorInput, TextQuote, Timer, Type, Underline, Vibrate, Volume2, WrapText, X, Zap, ALargeSmall } from "lucide-react";
+import { AppWindow, ArrowDownUp, ArrowLeft, Bell, BellRing, Bot, Brain, ChartColumn, CheckCheck, ChevronLeft, ChevronRight, CircleDot, ClipboardCopy, ClipboardPaste, Code, CornerDownLeft, Cpu, ExternalLink, FileClock, FileInput, FilePen, FileText, FlaskConical, FoldHorizontal, FoldVertical, Forward, Funnel, Gauge, GitPullRequest, Globe, Hand, History, Image as ImageIcon, Info, Keyboard, Languages, Layers, ListChecks, ListCollapse, ListTree, LockKeyhole, type LucideIcon, MessageCircleQuestionMark, MessageSquare, MessageSquareReply, MessageSquareText, MessagesSquare, Mouse, MousePointer2, MoveHorizontal, MoveVertical, OctagonX, Palette, PanelBottom, PanelLeft, PanelRight, PanelTop, Paperclip, Plus, Rows3, Search, Send, Server, Shapes, ShieldAlert, ShieldCheck, Smartphone, Sparkles, SquareTerminal, SunMoon, Tag, TextCursorInput, Timer, Type, Underline, Vibrate, Volume2, WrapText, X, Zap, ALargeSmall } from "lucide-react";
 import { Fragment, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { keyBarItemId, keyBarItemLabel, keyBarLayoutOf } from "../../packages/terminal/index.ts";
+import { DEFAULT_KEY_BAR_LAYOUT, editKeyBar, type KeyBarEdit, keyBarEditRefusal, keyBarItemId, keyBarItemLabel, type KeyBarLayout, keyBarLayoutOf } from "../../packages/terminal/index.ts";
 import { isOrdered, keepOrder, type Order, orderNow } from "./agent-order.ts";
 import { alertsNow, canAlert, TURNED, turnOff, turnOn } from "./alerts.ts";
 import { Awaited } from "./awaited.tsx";
 import { Billowing } from "./chat/billowing.tsx";
 import { Markdown } from "./chat/markdown.tsx";
 import { chatSettings, DEFAULT_REPLIES } from "./chat/settings.ts";
-import { KEYS, type Key, MAC, written } from "./keys.ts";
+import { go } from "./go.ts";
 import { later } from "./later.ts";
 import type { ScreenProps } from "./main.tsx";
 import { ONE_SIDED } from "./one-sided.ts";
-import { matching, settingsLink, TOOL } from "./parts.tsx";
+import { matching, settingsLink, StatusSign, TOOL } from "./parts.tsx";
 import type { PcView } from "./pc.ts";
 import { ownOf, pcOf } from "./pcs.ts";
 import { recall } from "./remember.ts";
-import { BTN, BTN_GHOST, BTN_PRIMARY, CARD, Card, Chip, Chips, Choice, Fold, folded, FontField, Found, INPUT, Row, Segmented, Sought, Stepper, stepRadio, StillRow, SwitchRow, Words } from "./settings-parts.tsx";
+import { BTN, BTN_GHOST, BTN_PRIMARY, CARD, Card, Chip, Chips, Choice, Fold, folded, FontField, Found, INPUT, KEY_ICONS, Row, Segmented, Sought, Stepper, stepRadio, StillRow, SwitchRow, useSought, Words } from "./settings-parts.tsx";
 import { alertsOf, alertsOff, all, chatSize, chosen, fields, fileSize, heard, notifySettings, saved, set, settings, settingsVersion, subscribeSettings, touch, uiSize } from "./settings.ts";
-import { askAgain, discardFailed, RENDERER_CHOICES, RENDERER_KEY, retrySave, sharedValue, storedRenderer, syncPc, useSaveState } from "./settings-sync.ts";
-import { HISTORY_MB, SIZES, smallScreen, terminalSettings } from "./terminal/settings.ts";
+import { askAgain, discardFailed, editThemes, RENDERER_CHOICES, RENDERER_KEY, retrySave, sharedValue, storedRenderer, syncPc, useSaveState } from "./settings-sync.ts";
+import { ThemeFile, useBrought } from "./settings-theme-files.tsx";
+import { barNow, HISTORY_MB, keepBar, SIZES, smallScreen, terminalSettings } from "./terminal/settings.ts";
 import { FIRST_HERE, fetch, HOME, NARROW, SERVED } from "./way.ts";
 import { isOutdated, t } from "./words.ts";
 import type { SettingsWords } from "./words/settings/en.ts";
@@ -35,6 +36,10 @@ const PAGES: readonly (readonly [heading: "agents" | "connections" | null, pages
 const GROUPS = PAGES.flatMap(([, pages]) => pages);
 const useAgentsPages = later(() => import("./settings-agents.tsx"));
 const AGENT_PAGES = new Set<Group>(["agents", "permissions", "models", "usage", "runtime", "experimental"]);
+const useShortcuts = later(() => import("./settings-shortcuts.tsx"));
+const Shortcuts = ({ w }: { w: SettingsWords }) => { const mod = useShortcuts(); return mod ? <mod.ShortcutsPage w={w} /> : <Awaited part={useShortcuts} />; };
+const useEditor = later(() => import("./key-bar-editor.tsx")), KEY_BAR = `${HOME}/settings/key-bar`;
+const LazyEditor = ({ w, children }: { w: SettingsWords; children: ReactNode }) => { const mod = useEditor(); return mod ? <mod.KeyBarEditor w={w}>{children}</mod.KeyBarEditor> : <Awaited part={useEditor} />; };
 const useDevices = later(() => import("./settings-devices.tsx")), useGitHub = later(() => import("./settings-github.tsx"));
 const LazyDevices = (props: { pcs: readonly PcView[]; watchOnly: boolean; on: boolean; load: ReactNode; children: ReactNode }) => { const mod = useDevices(); return mod ? <mod.DevicesSettings {...props} /> : <Awaited part={useDevices} />; };
 const LazyGitHub = (props: { pcs: readonly PcView[]; watchOnly: boolean }) => { const mod = useGitHub(); return mod ? <mod.GitHubSettings {...props} /> : <Awaited part={useGitHub} />; };
@@ -49,7 +54,6 @@ const PALETTES: Record<string, string> = {
 /** Where they are a sheet with one page at a time: as today's, up to 640 pixels, and not where the panes are. */
 export const useNarrow = matching(NARROW);
 const usePhone = matching("(pointer: coarse) and (max-width: 500px), (pointer: coarse) and (max-height: 500px)"), useBeside = matching("(min-width: 980px)"), useDarkSystem = matching("(prefers-color-scheme: dark)");
-const ARROWS: Record<string, string> = { ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→" };
 /** Whether somebody turned it on in today's Ovis: in a record of its own, or beside the others. */
 const kept = (name: string, usual = false): boolean => { const value = name.startsWith("ovis:") ? saved(name) : all[name]; return typeof value === "boolean" ? value : usual; };
 /** Leads to where today's settings do it. */
@@ -58,28 +62,29 @@ const Leads = ({ on, page, section, icon: Icon, name, children }: { on: boolean;
 const REACHES = touch ? 0 : 22;
 function ThemeStrip({ w, own, watchOnly, side, onSide }: { w: SettingsWords; own: PcView; watchOnly: boolean; side: "dark" | "light"; onSide: (s: "dark" | "light") => void }) {
   const active = chosen(side), themes = `${w.appearance.darkTheme} ${w.appearance.lightTheme} ${Object.values(w.themes).join(" ")}`, other = side === "dark" ? "light" : "dark", modeOf = (id: ThemeKey) => ONE_SIDED[id] ?? side;
-  const imported = typeof fields(saved("ovis:custom-themes"))[side] === "string" && fields(saved("ovis:custom-themes"))[side] !== "";
+  const here = fields(saved("ovis:custom-themes"))[side], imported = typeof here === "string" && here !== "", brought = useBrought();
   const first = THEMES.filter((id) => modeOf(id) === side), rest = THEMES.filter((id) => modeOf(id) !== side), label = side === "dark" ? w.appearance.darkTheme : w.appearance.lightTheme, key = `${side}Theme`;
-  // one that only the old Ovis draws has no card here, and the keyboard needs one to come in by
-  const stop = !imported && THEMES.some((id) => id === active) ? active : first[0], strip = useRef<HTMLDivElement>(null), [more, setMore] = useState({ before: false, after: false });
+  // the keyboard needs a card to come in by, also before those of the themes somebody brought are here
+  const stop: string | undefined = brought.some(({ id }) => id === here) ? here as string : !imported && THEMES.some((id) => id === active) ? active : first[0], strip = useRef<HTMLDivElement>(null), [more, setMore] = useState({ before: false, after: false });
   const look = (): void => { const el = strip.current; if (el) setMore({ before: el.scrollLeft > 1, after: el.scrollLeft + el.clientWidth < el.scrollWidth - 1 }); };
   useEffect(() => {
     const el = strip.current, on = el?.querySelector<HTMLElement>("[aria-checked=true]");
     if (el && on && (on.offsetLeft < el.scrollLeft || on.offsetLeft + on.offsetWidth > el.scrollLeft + el.clientWidth)) el.scrollLeft = on.offsetLeft - (el.clientWidth - on.offsetWidth) / 2;
     look();
-  }, [side, active]);
+  }, [side, active, here, brought.length]);
   useEffect(() => { if (!strip.current) return; const sizes = new ResizeObserver(look); sizes.observe(strip.current); return () => sizes.disconnect(); }, []);
-  const card = (id: ThemeKey) => {
-    const [bg, panel, raised, line, accent, text, dim, primary] = PALETTES[`${id.replace(/-(?:latte|day)$/, "")} ${modeOf(id)}`]!.split(" "), on = !imported && active === id;
+  const card = (id: ThemeKey) => cardOf(id, w.themes[id], PALETTES[`${id.replace(/-(?:latte|day)$/, "")} ${modeOf(id)}`]!.split(" "), !imported && active === id, () => set(key, id, own));
+  const rule = <span className="mt-1.5 mb-5 w-px flex-none bg-line-strong" aria-hidden="true" />;
+  const cardOf = (id: string, name: string, [bg, panel, raised, line, accent, text, dim, primary]: readonly string[], on: boolean, choose: () => void) => {
     const bar = (background: string | undefined, width = "") => <i className={`block h-0.75 rounded-full ${width}`} style={{ background }} />;
     return (
-      <button key={id} type="button" role="radio" aria-checked={on} tabIndex={id === stop ? 0 : -1} disabled={watchOnly} onClick={() => set(key, id, own)}
+      <button key={id} type="button" role="radio" aria-checked={on} tabIndex={id === stop ? 0 : -1} disabled={watchOnly} onClick={choose}
         className={`flex w-31 flex-none flex-col gap-1.5 rounded-lg border p-1.5 text-left text-xs disabled:opacity-50 ${on ? "border-line-strong bg-hover font-semibold text-strong shadow-control" : "border-transparent text-dim hover:bg-hover hover:text-text"}`}>
         <span className="flex aspect-16/10 gap-1 rounded-sm border p-1" aria-hidden="true" style={{ background: bg, borderColor: line }}>
           <span className="flex flex-[0_0_30%] flex-col gap-0.75 rounded-sm border p-1" style={{ background: panel, borderColor: line }}>{bar(accent)}{bar(dim, "w-[70%] opacity-70")}{bar(dim, "w-[55%] opacity-70")}</span>
           <span className="flex flex-1 flex-col gap-0.75 rounded-sm border p-1" style={{ background: raised, borderColor: line }}>{bar(text)}{bar(dim, "w-[70%] opacity-70")}<b className="mt-auto ml-auto size-2 rounded-full" style={{ background: primary }} /></span>
         </span>
-        <span className="truncate leading-4">{w.themes[id]}</span>
+        <span className="truncate leading-4">{name}</span>
       </button>
     );
   };
@@ -87,7 +92,7 @@ function ThemeStrip({ w, own, watchOnly, side, onSide }: { w: SettingsWords; own
   return <div>
     <Row icon={Palette} label={label} help={w.help.themes} keywords={themes} undo={!watchOnly && (imported || active !== "codex") && (() => set(key, "codex", own))}><button type="button" className={BTN_GHOST} onClick={() => onSide(other)}>{other === "dark" ? w.appearance.showDark : w.appearance.showLight}</button></Row>
     <Found text={[label, w.help.themes, themes]}><div className="relative px-4 pb-2">
-      <div ref={strip} role="radiogroup" aria-label={label} onScroll={look} onKeyDown={stepRadio} style={{ clipPath: `inset(0 ${more.after ? REACHES : 0}px 0 ${more.before ? REACHES : 0}px)` }} className="relative flex items-stretch gap-3 overflow-x-auto pb-1 [scrollbar-width:none]">{first.map(card)}{rest.length > 0 && <span className="mt-1.5 mb-5 w-px flex-none bg-line-strong" aria-hidden="true" />}{rest.map(card)}</div>
+      <div ref={strip} role="radiogroup" aria-label={label} onScroll={look} onKeyDown={stepRadio} style={{ clipPath: `inset(0 ${more.after ? REACHES : 0}px 0 ${more.before ? REACHES : 0}px)` }} className="relative flex items-stretch gap-3 overflow-x-auto pb-1 [scrollbar-width:none]">{brought.map((one) => cardOf(one.id, one.label(w.appearance), one.colors(side), one.id === here, () => editThemes(one.choose(side), own)))}{brought.length > 0 && rule}{first.map(card)}{rest.length > 0 && rule}{rest.map(card)}</div>
       {more.before && arrow(-1, ChevronLeft, "left-2")}{more.after && arrow(1, ChevronRight, "right-2")}
     </div></Found>
   </div>;
@@ -104,7 +109,7 @@ function SidebarCard({ w, order }: { w: SettingsWords; order: Order }) {
 }
 
 function AppearancePage({ w, own, watchOnly, phone, on }: { w: SettingsWords; own: PcView; watchOnly: boolean; phone: boolean; on: boolean }) {
-  const sysDark = useDarkSystem(), [picked, setPicked] = useState<"dark" | "light" | null>(null), a = w.appearance;
+  const sysDark = useDarkSystem(), drawn = settings.theme ?? (sysDark ? "dark" : "light"), [picked, setPicked] = useState<"dark" | "light" | null>(null), a = w.appearance;
   const uiFontRaw = typeof saved("ovis:ui-font") === "string" ? String(saved("ovis:ui-font")) : "";
   const preset = uiFontRaw === "" ? "default" : uiFontRaw === "system-ui" ? "system" : uiFontRaw === '"Noto Sans"' ? "noto" : "custom";
   const [customFont, setCustomFont] = useState(preset === "custom"), small = smallScreen.matches;
@@ -119,8 +124,9 @@ function AppearancePage({ w, own, watchOnly, phone, on }: { w: SettingsWords; ow
   return <>
     <Card>
       <Row icon={SunMoon} label={a.theme} help={w.help.theme} wide undo={!watchOnly && !!settings.theme && (() => set("theme", "system", own))}><Segmented label={a.theme} value={settings.theme ?? "system"} disabled={watchOnly} onChange={(v) => set("theme", v, own)} options={[{ value: "dark", label: a.dark }, { value: "light", label: a.light }, { value: "system", label: a.system }]} /></Row>
-      <ThemeStrip w={w} own={own} watchOnly={watchOnly} side={picked ?? settings.theme ?? (sysDark ? "dark" : "light")} onSide={setPicked} />
-      <Row icon={FileUp} label={w.rows.themeFile.label} help={w.rows.themeFile.help} keywords="Base16"><a className="text-sm text-accent hover:underline" href="https://github.com/ovis-sh/ovis/blob/main/docs/themes.md" target="_blank" rel="noreferrer">{o.fileFormat}</a><Leads on={on} page="appearance" section="theme" name={`${o.import}: ${w.rows.themeFile.label}`}>{o.import}</Leads></Row>
+      <ThemeStrip w={w} own={own} watchOnly={watchOnly} side={picked ?? drawn} onSide={setPicked} />
+      {/* the side that is drawn now where the theme has it, so that the change shows */}
+      <ThemeFile w={w} own={own} watchOnly={watchOnly} onBrought={(sides) => setPicked(sides.includes(drawn) ? drawn : sides[0]!)} />
       <div><StillRow of="markdown" icon={FileText} value={typeof written === "string" && written in w.rows.markdown.options ? written : "editorial"} />
       <Found text={[w.rows.markdown.label, w.rows.markdown.help]}><div className="px-4 pb-3"><div className="says rounded-md border border-hair bg-well px-3 py-2"><Markdown text={`### ${o.sampleHead}\n${o.sampleText}\n\n- ${o.sampleItem}\n- ${o.sampleOther}\n\n> ${o.sampleQuote}`} /></div></div></Found></div>
     </Card>
@@ -149,7 +155,9 @@ function AppearancePage({ w, own, watchOnly, phone, on }: { w: SettingsWords; ow
       {!listless && <StillRow of="listSwitch" icon={PanelTop} value={kept("ovis:sidebar-list-switch")} />}
       <StillRow of="foldHelpers" icon={FoldHorizontal} value always />
       <StillRow of="agentMarks" icon={Shapes} value="color" always />
-      <StillRow of="statusSigns" icon={CircleDot} value="classic" always />
+      <Row icon={CircleDot} label={w.rows.statusSigns.label} help={w.rows.statusSigns.help} wide undo={settings.signs !== "classic" && (() => set("statusIndicators", "classic", own))}
+        preview={<span className="inline-flex h-7.5 items-center gap-2 rounded-sm border border-line bg-bg px-2">{(["working", "blocked", "done", "idle"] as const).map((status) => <span key={status} className="grid w-3 place-items-center empty:hidden"><StatusSign status={status} /></span>)}</span>}>
+        <Segmented label={w.rows.statusSigns.label} value={settings.signs} onChange={(v) => set("statusIndicators", v, own)} options={(["classic", "earlier", "herdr", "dots", "symbols"] as const).map((value) => ({ value, label: w.rows.statusSigns.options[value] }))} /></Row>
     </Card><Card title={w.sections.typography}><Row icon={FileText} label={a.fileFontSize} help={o.fileSizeHelp} wide undo={fileSize() !== null && (() => set("fileFontSize", null, own))}><span className="sheet:ml-auto">{step(a.fileFontSize, filePx, `${filePx}px`, 9, 24, (v) => set("fileFontSize", v, own))}</span></Row></Card><Card title={w.groups.chat}><StillRow of="working" icon={Sparkles} value="wool" always preview={<span className="inline-flex h-7.5 min-w-14 items-center gap-1 rounded-sm border border-line bg-bg px-2"><Billowing /><i className="h-0.75 flex-1 rounded-full bg-dim" /></span>} /></Card></Fold>
   </>;
 }
@@ -196,7 +204,6 @@ function ChatPage({ w, own, watchOnly, phone, beside }: { w: SettingsWords; own:
 
 /** Three rows of keys. */
 const KEYS_BELOW = [0, 1, 2].map((row) => `repeating-linear-gradient(to right, transparent 0 .25rem, var(--hover) .25rem 2rem) top calc(.5rem + ${row} * 1.5rem) left calc(${row} * .75rem) / 100% 1rem no-repeat`).join(", ");
-const CAPS: Readonly<Record<string, LucideIcon>> = { arrows: Move, replies: TextQuote, history: History, direct: TextCursorInput, paste: ClipboardPaste, attach: Paperclip, send: CornerDownLeft };
 /** The key bar as this device has it, at the foot of a phone. */
 function BarPicture() {
   const { line, attaches, floats, bar } = terminalSettings, cap = `inline-flex h-[2.2em] flex-none items-center justify-center border font-mono text-xs leading-none text-text ${floats ? "rounded-full border-transparent bg-hover" : "rounded-xs border-line"}`;
@@ -206,17 +213,38 @@ function BarPicture() {
     <span className="flex flex-col gap-1 px-0.5 py-1">{["w-[45%]", "w-[80%]", "w-[60%]"].map((width) => <i key={width} className={`h-1 rounded-px bg-hover ${width}`} />)}</span>
     <span className={`flex items-center gap-0.5 border-line bg-panel ${floats ? "rounded-full border p-0.5" : "-mx-2 border-t px-2 py-1"}`}>
       <span className={`${cap} w-[2.2em]`}><Keyboard size={13} /></span>
-      <span className="flex min-w-0 flex-auto gap-0.5 overflow-hidden">{(sends ? shown.slice(0, -1) : shown).map((item) => { const Cap = CAPS[item.type === "panel" ? item.panel : item.type === "control" ? item.control : ""]; return item.type === "control" && item.control === "send" ? <Fragment key="send">{send}</Fragment> : <span key={keyBarItemId(item)} className={`${cap} min-w-[2.4em] px-1`}>{Cap ? <Cap size={13} /> : keyBarItemLabel(item)}</span>; })}</span>
+      <span className="flex min-w-0 flex-auto gap-0.5 overflow-hidden">{(sends ? shown.slice(0, -1) : shown).map((item) => { const Cap = KEY_ICONS[item.type === "panel" ? item.panel : item.type === "control" ? item.control : ""]; return item.type === "control" && item.control === "send" ? <Fragment key="send">{send}</Fragment> : <span key={keyBarItemId(item)} className={`${cap} min-w-[2.4em] px-1`}>{Cap ? <Cap size={13} /> : keyBarItemLabel(item)}</span>; })}</span>
       {sends && send}
     </span>
     <span className="-mx-2 h-18" style={{ background: `${KEYS_BELOW}, var(--panel)` }} />
   </div></div>;
 }
 
-function TerminalPage({ w, own, pcs, phone, on }: { w: SettingsWords; own: PcView; pcs: readonly PcView[]; phone: boolean; on: boolean }) {
+/** The switches of the key bar, which only a finger has a use for: behind its keys in the editor, and in what is looked for. */
+const BAR_SWITCHES = [["terminalKeyboardOnRequest", "keyboardOnRequest", Keyboard], ["terminalFoldKeyBar", "foldBar", FoldVertical], ["terminalAttachButton", "attachButton", Paperclip], ["terminalDoubleTapPaste", "doubleTapPaste", Hand], ["keyBarHaptics", "haptics", Vibrate]] as const;
+const isOn = (): Record<(typeof BAR_SWITCHES)[number][0], boolean> => ({ terminalKeyboardOnRequest: terminalSettings.keyboardOnRequest, terminalFoldKeyBar: terminalSettings.foldBar, terminalAttachButton: terminalSettings.attaches, terminalDoubleTapPaste: terminalSettings.tapsPaste, keyBarHaptics: terminalSettings.haptics });
+/** What one of them makes of a phone: the terminal, the bar, and the keyboard. */
+const Phone = ({ folds, up }: { folds: boolean; up: boolean }) => <i className="flex h-9 w-5.5 flex-col gap-px rounded-xs border border-dim p-0.5 *:rounded-[1px]"><i className="flex-1 bg-hover" /><i className={`flex-none bg-accent ${folds ? "h-px" : "h-1"}`} />{up && <i className="h-3 flex-none bg-dim opacity-55" />}</i>;
+function BarSwitches({ w, own }: { w: SettingsWords; own: PcView }) {
+  const now = isOn();
+  return <>{BAR_SWITCHES.filter(([key]) => key !== "keyBarHaptics" || "vibrate" in navigator).map(([key, words, icon]) => <Fragment key={key}>
+    {words === "doubleTapPaste" && <StillRow of="chatKeys" icon={MessageSquareText} value={kept("ovis:chat-key-row")} />}
+    <SwitchRow icon={icon} label={w.terminal[words]} help={w.help[words]} usual={false} preview={key === "terminalKeyboardOnRequest" ? <Phone folds={false} up={!now[key]} /> : key === "terminalFoldKeyBar" && <Phone folds={now[key]} up />} checked={now[key]} onChange={(on) => set(key, on, own)} />
+  </Fragment>)}</>;
+}
+
+function TerminalPage({ w, own, pcs, phone, on, found }: { w: SettingsWords; own: PcView; pcs: readonly PcView[]; phone: boolean; on: boolean; /** Ends the search that led here. */ found: () => void }) {
   const hasCore = pcs.some((p) => pcOf(p)?.runtime === "herdr-core"), r = w.terminal, h = w.help, mode = touch ? "wrap" : "fit", renderer = storedRenderer(recall(RENDERER_KEY));
   const hasHerdr = pcs.some((p) => { const runs = pcOf(p)?.runtime; return runs !== undefined && runs !== "herdr-core"; }) || (!hasCore && pcOf(own)?.runtime !== "herdr-core");
-  const o = w.old, { herdrWindow } = w.rows, follows = terminalSettings.shares && all["followHerdrFocus"] === true, echo = saved("ovis:terminal-predictive-echo"), editor = useRef<HTMLSpanElement>(null), bar = keyBarLayoutOf(terminalSettings.bar);
+  const o = w.old, { herdrWindow } = w.rows, follows = terminalSettings.shares && all["followHerdrFocus"] === true, echo = saved("ovis:terminal-predictive-echo"), bar = keyBarLayoutOf(terminalSettings.bar), looksFor = useSought(), [refused, setRefused] = useState<KeyBarEdit | null>(null), turned = Object.entries(isOn()).filter(([, on]) => on);
+  const choose = (layout: KeyBarLayout): void => {
+    const now = barNow(), change: KeyBarEdit = { type: "layout", layout };
+    // nobody made a bar yet
+    if (layout === "custom" && now.keyBarCustomItems === null && keyBarLayoutOf(now.keyBarItems) !== "custom") { setRefused(null); found(); return go(KEY_BAR); }
+    setRefused(keyBarEditRefusal(now, change) && change);
+    const then = editKeyBar(now, change);
+    if (then !== now) keepBar(then);
+  };
   const flip = (icon: LucideIcon, label: string, help: string, key: string, checked: boolean, usual = false) => <SwitchRow icon={icon} label={label} help={help} usual={usual} checked={checked} onChange={(v) => set(key, v, own)} />;
   return <>
     <Card>
@@ -228,23 +256,17 @@ function TerminalPage({ w, own, pcs, phone, on }: { w: SettingsWords; own: PcVie
       <StillRow of="predict" icon={Zap} value={echo === "auto" || echo === "always" ? echo : "off"} list />
       {(echo === "auto" || echo === "always") && <StillRow of="predictLine" icon={Underline} value={kept("ovis:terminal-predictive-echo-underline", true)} />}
       <Row icon={Cpu} label={r.renderer} help={<>{h.renderer} {w.nextTerminal}</>} undo={renderer !== "auto" && (() => set("terminalRenderer", "auto", own))}><Choice label={r.renderer} value={renderer} onChange={(v) => set("terminalRenderer", v, own)} options={RENDERER_CHOICES.map((c) => ({ value: c, label: c === "webgl2" ? r.webgl2 : c === "dom" ? r.dom : r.auto }))} /></Row>
-      <Row icon={PanelBottom} label={w.rows.barLayout.label} help={<>{w.rows.barLayout.help} {o.elsewhere}</>} wide><Segmented label={w.rows.barLayout.label} value={bar} options={(["lean", "full", "custom"] as const).map((value) => ({ value, label: w.rows.barLayout.options[value] }))} onChange={() => editor.current?.querySelector("a")?.click()} /></Row>
-      {terminalSettings.customBar && <Row icon={PanelBottom} label={r.barStyle} wide><Segmented label={r.barStyle} value={saved("ovis:key-bar-custom-style") === "lean" ? "lean" : "full"} onChange={(v) => set("keyBarCustomStyle", v, own)} options={[{ value: "lean", label: r.lean }, { value: "full", label: r.basic }]} /></Row>}
+      <Row icon={PanelBottom} label={w.rows.barLayout.label} help={w.rows.barLayout.help} state={refused && keyBarEditRefusal(barNow(), refused) && <span role="status">{w.keyBar.fullMine}</span>} wide undo={bar !== DEFAULT_KEY_BAR_LAYOUT && (() => choose(DEFAULT_KEY_BAR_LAYOUT))}><Segmented label={w.rows.barLayout.label} value={bar} options={(["lean", "full", "custom"] as const).map((value) => ({ value, label: w.rows.barLayout.options[value] }))} onChange={choose} /></Row>
       <Found text={[w.rows.keyBar.label, w.rows.keyBar.help]}><BarPicture /></Found>
-      <Row icon={Keyboard} label={w.rows.keyBar.label} help={w.rows.keyBar.help}><span ref={editor}><Leads on={on} page="terminal" section="terminal">{o.editKeyBar}</Leads></span></Row>
+      <Row icon={Keyboard} label={w.rows.keyBar.label} help={w.rows.keyBar.help} undo={turned.length > 0 && (() => { for (const [key] of turned) set(key, false, own); })}><a href={KEY_BAR} onClick={found} className={`${BTN} flex-none whitespace-nowrap`}>{o.editKeyBar}</a></Row>
+      {looksFor && touch && <BarSwitches w={w} own={own} />}
       {hasHerdr && <Row icon={AppWindow} label={herdrWindow.label} help={<>{herdrWindow.help} {herdrWindow.options.follow}: {o.notYetHelp}</>} wide undo={terminalSettings.shares && (() => set("releasePaneAway", false, own))}><Segmented label={herdrWindow.label} value={follows ? "follow" : terminalSettings.shares ? "alongside" : "separate"} options={(["separate", "alongside", "follow"] as const).map((value) => ({ value, label: herdrWindow.options[value], disabled: value === "follow" }))} onChange={(v) => { set("releasePaneAway", v === "alongside", own); set("followHerdrFocus", false, own); }} /></Row>}
       <Row icon={FileInput} label={w.rows.ghostty.label} help={w.rows.ghostty.help} keywords="config-file" wide><a {...settingsLink(on, "terminal", "terminal")} aria-hidden="true" tabIndex={-1} className={`${INPUT} inline-flex w-76 max-w-full items-center text-dim! touch:text-sm! sheet:w-auto sheet:flex-1`}><span className="truncate">~/.config/ghostty/config.ghostty</span></a><Leads on={on} page="terminal" section="terminal" name={`${o.import}: ${w.rows.ghostty.label}`}>{o.import}</Leads></Row>
     </Card>
     <Fold title={w.more}><Card>
       {flip(ClipboardCopy, r.clipboard, h.clipboard, "paneClipboard", terminalSettings.copies, true)}
       {hasCore && flip(ImageIcon, r.images, h.images, "terminalImages", terminalSettings.pictures ?? true, true)}
-    </Card>{touch && <Card title={w.sections.keyBar}>
-      {flip(Keyboard, r.keyboardOnRequest, h.keyboardOnRequest, "terminalKeyboardOnRequest", terminalSettings.keyboardOnRequest)}
-      {flip(FoldVertical, r.foldBar, h.foldBar, "terminalFoldKeyBar", terminalSettings.foldBar)}
-      {flip(Paperclip, r.attachButton, h.attachButton, "terminalAttachButton", terminalSettings.attaches)}
-      {flip(Hand, r.doubleTapPaste, h.doubleTapPaste, "terminalDoubleTapPaste", terminalSettings.tapsPaste)}
-      {"vibrate" in navigator && flip(Vibrate, r.haptics, h.haptics, "keyBarHaptics", terminalSettings.haptics)}
-    </Card>}</Fold>
+    </Card></Fold>
   </>;
 }
 
@@ -279,24 +301,6 @@ function AlertsPage({ w, own, pcs, on }: { w: SettingsWords; own: PcView; pcs: r
   </>;
 }
 
-/** In the order of today's settings, and then what only these screens do. `null`: the one that holds a message back, which has its key for good. */
-const ORDER: readonly (Key | null)[] = ["search", "find", "face", "write", "quote", "up", "down", "list", "begin", "newTab", "renameTab", "splitRight", "splitDown", "zoom", "closePane", "closeTab", "reopen", "paneBefore", "paneAfter", "tabBefore", "tabAfter", "workspaceBefore", "workspaceAfter", "agentBefore", "agentAfter", "settings", null, "waiting", "mine"];
-function ShortcutsPage({ w, on }: { w: SettingsWords; on: boolean }) {
-  const o = w.old, short = (keys: readonly string[]): string => keys.map((one) => one === "Shift" ? "⇧" : ARROWS[one] ?? one).join("+") || w.off;
-  return <>
-    <Card>{ORDER.map((key) => {
-      const label = key ? w.shortcuts.names[key] : o.hold, keys = (key ? written(key) : MAC ? "⌥+Enter" : "Alt+Enter")?.match(/[⌃⌥⇧⌘]|[^+⌃⌥⇧⌘]+/g) ?? [], todays = key === null || KEYS[key][1] !== null;
-      return <Row key={label} label={label} wide still={key === null || key === "reopen" ? "yet" : undefined}>
-        <span className="inline-flex items-center gap-1" aria-hidden={todays}>{keys.map((one, i) => <kbd key={i} className="grid min-h-4.5 place-items-center rounded-xs bg-key px-1 font-mono text-xs leading-none font-medium text-dim">{ARROWS[one] ?? one}</kbd>)}</span>
-        {todays && <>{key && (key === "reopen" ? <button type="button" className={BTN}>{o.record}</button> : <Leads on={on} page="shortcuts" section="shortcuts" name={`${o.record}: ${label}`}>{o.record}</Leads>)}
-          {key === null || key === "reopen" ? <span className="w-38 sheet:flex-1"><Choice label={label} value={short(keys)} options={[]} stretch onChange={() => {}} /></span> : <a {...settingsLink(on, "shortcuts", "shortcuts")} aria-label={`${label}: ${short(keys)}`} className={`${INPUT} inline-flex w-38 items-center justify-between gap-2 sheet:flex-1`}><span className="truncate">{short(keys)}</span><ChevronDown size={16} className="flex-none" aria-hidden="true" /></a>}</>}
-      </Row>;
-    })}</Card>
-    <div><Leads on={on} page="shortcuts" section="shortcuts">{o.resetShortcuts}</Leads></div>
-    <Fold title={w.more}><Card title={o.prefixKeys}><StillRow of="prefix" icon={Command} value={kept("herdrPrefixKeys")} help={undefined} note={w.rows.prefix.help} /></Card></Fold>
-  </>;
-}
-
 /** As today's reports it, and as somebody changes it there. */
 const useCounts = (own: PcView): boolean | null => {
   const [sent, setSent] = useState<boolean | null>(null);
@@ -327,7 +331,7 @@ export function SettingsView({ pcs, at, w, close }: ScreenProps & { w: SettingsW
   const narrow = useNarrow(), phone = usePhone(), beside = useBeside(), own = ownOf(pcs), save = useSaveState(), watchOnly = own.watch || save.blocked;
   useEffect(() => { syncPc(own); }, [own.address, own.watch, own.connection]);
   const on = pcs.some(({ connection }) => connection === "live"), groups = GROUPS.filter(([id]) => id !== "shortcuts" || !phone);
-  const raw = at["page"] === "environments" || at["page"] === "account" ? "devices" : at["page"] as Group | undefined, page = groups.some(([id]) => id === raw) ? raw! : narrow ? null : "appearance";
+  const edits = at["page"] === "key-bar", raw = edits ? "terminal" : at["page"] === "environments" || at["page"] === "account" ? "devices" : at["page"] as Group | undefined, page = groups.some(([id]) => id === raw) ? raw! : narrow ? null : "appearance";
   const [query, setQuery] = useState(""), field = useRef<HTMLInputElement>(null), body = useRef<HTMLDivElement>(null), goal = useRef<Goal>(null);
   const words = useMemo(() => folded(query).split(/\s+/).filter(Boolean), [query]), searching = words.length > 0 && !(narrow && page);
   const agentsMod = useAgentsPages(searching || (page !== null && AGENT_PAGES.has(page)));
@@ -352,9 +356,9 @@ export function SettingsView({ pcs, at, w, close }: ScreenProps & { w: SettingsW
   }, [page, searching]);
   const pageOf = (id: Group): ReactNode => id === "appearance" ? <AppearancePage w={w} own={own} watchOnly={watchOnly} phone={phone} on={on} />
     : id === "chat" ? <ChatPage w={w} own={own} watchOnly={watchOnly} phone={phone} beside={beside} />
-    : id === "terminal" ? <TerminalPage w={w} own={own} pcs={pcs} phone={phone} on={on} />
+    : id === "terminal" ? <TerminalPage w={w} own={own} pcs={pcs} phone={phone} on={on} found={() => setQuery("")} />
     : id === "alerts" ? <AlertsPage w={w} own={own} pcs={pcs} on={on} />
-    : id === "shortcuts" ? <ShortcutsPage w={w} on={on} />
+    : id === "shortcuts" ? <Shortcuts w={w} />
     : id === "devices" ? <LazyDevices pcs={pcs} watchOnly={watchOnly} on={on} load={<Card><SwitchRow label={w.appearance.pcLoad} note={w.help.pcLoad} checked={settings.pcLoad} onChange={(v) => set("pcLoad", v, own)} /></Card>}>
       <Card title={w.sections.thisDevice}><SwitchRow label={w.chat.keepScreenOn} note={w.help.keepScreenOn} checked={settings.staysLit} onChange={(v) => set("keepScreenOn", v, own)} /></Card>
     </LazyDevices>
@@ -384,8 +388,8 @@ export function SettingsView({ pcs, at, w, close }: ScreenProps & { w: SettingsW
       e.stopPropagation(); setQuery(""); field.current?.focus();
     }}>
       <header className={`flex min-w-0 items-center gap-2 border-b border-hair px-safe-5 py-4 ${narrow ? "" : "col-start-2"}`}>
-        {narrow && page && <a href={`${HOME}/settings`} aria-label={w.back} className={HEAD}><ArrowLeft size={18} aria-hidden="true" /></a>}
-        <h1 className="min-w-0 flex-1 truncate text-title font-semibold text-strong">{searching && !narrow ? w.found : page ? w.groups[page] : t.settings}</h1>
+        {(edits && !searching || narrow && page) && <a key={edits ? "editor" : "page"} href={edits ? `${HOME}/settings/terminal` : `${HOME}/settings`} aria-label={edits ? w.keyBar.back : w.back} className={HEAD}><ArrowLeft size={18} aria-hidden="true" /></a>}
+        <h1 className="min-w-0 flex-1 truncate text-title font-semibold text-strong">{searching && !narrow ? w.found : edits ? w.rows.keyBar.label : page ? w.groups[page] : t.settings}</h1>
         <button type="button" aria-label={w.close} className={HEAD} onClick={close}><X size={18} aria-hidden="true" /></button>
       </header>
       {!(narrow && page) && <nav aria-label={t.settings} className={`flex min-h-0 min-w-0 flex-col gap-3 overscroll-contain ${narrow ? `bg-well px-safe-4 pt-4 ${searching ? "" : "overflow-y-auto pb-4"}` : "col-start-1 row-span-2 row-start-1 overflow-y-auto border-r border-hair bg-chrome px-3 py-4 [scrollbar-width:none]"}`}>
@@ -398,7 +402,8 @@ export function SettingsView({ pcs, at, w, close }: ScreenProps & { w: SettingsW
         </div>}
       </nav>}
       {/* under a search the page stays as it was, with what somebody was writing there */}
-      {page && <div key={page} ref={body} hidden={searching} className={room}><div className={rows}>{banners}{pageOf(page)}</div></div>}
+      {edits && <div hidden={searching} className={`min-h-0 min-w-0 ${narrow ? "" : "col-start-2"}`}><LazyEditor w={w}>{touch && <Card><BarSwitches w={w} own={own} /></Card>}</LazyEditor></div>}
+      {page && !edits && <div key={page} ref={body} hidden={searching} className={room}><div className={rows}>{banners}{pageOf(page)}</div></div>}
       {searching && <div role="region" aria-label={w.found} className={room}><div className={rows}>{banners}{found}</div></div>}
     </div></Words.Provider>
   );

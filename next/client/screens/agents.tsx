@@ -8,6 +8,7 @@ import { later } from "../later.ts";
 import { More } from "../more.tsx";
 import { joins } from "../moves.ts";
 import type { Sent } from "../outbox.ts";
+import { useSigns } from "../parts.tsx";
 import { remember } from "../remember.ts";
 import { shows } from "../used.ts";
 import { isOwn } from "../way.ts";
@@ -38,7 +39,7 @@ export function Agents({ places, pinned, statusOf, chosen, searching, sent, open
   places: readonly Place[]; /** By their keys, in their order. */ pinned: readonly string[]; statusOf: (place: Place) => Status; chosen: string | undefined; searching: boolean; sent: readonly Sent[];
   open: boolean; turn: () => void; isOpen: (key: string, usual?: boolean) => boolean; fold: (key: string, open: boolean) => void; menuOf: (place: Place) => string | undefined; /** That menu is here. */ asks: boolean;
 }) {
-  const rows = useRows({ statusOf, chosen, sent, menuOf, asks }), [order, reorder] = useOrder();
+  const rows = useRows({ statusOf, chosen, sent, menuOf, asks }), [order, reorder] = useOrder(), herdr = useSigns() === "herdr";
   const [groups, setGroups] = useState(groupsNow), [folded, setFolded] = useState(foldedGroups);
   useEffect(() => subscribeSettings(() => { setGroups(groupsNow()); setFolded(foldedGroups()); }), []);
   const foldGroup = (name: string, open: boolean): void => { const next = [...foldedGroups().filter((one) => one !== name), ...open ? [] : [name]]; remember(FOLDED, JSON.stringify(next)); setFolded(next); };
@@ -59,6 +60,8 @@ export function Agents({ places, pinned, statusOf, chosen, searching, sent, open
   const families = familiesOf(places, (place) => place.pane.parent === undefined || isPinned(place) ? undefined : byKey.get(`${place.pc.address}|${place.pane.parent}`))
     .map(([agent, ...helpers]): Family => ({ agent: agent!, helpers, now: urgentIn([agent!, ...helpers], groupOf) }));
   const asking = places.filter((place) => groupOf(place) === "blocked").length;
+  /** A helper that begins to ask while the rows are held has no row before that is over, and in this choice no workspace speaks for it: the head does. */
+  const isLateAsking = herdr && held !== null && places.some((place) => place.pane.parent !== undefined && groupOf(place) === "blocked" && !held.asking.has(keyOf(place)));
   /** What is open beside the list stays in sight, and while the rows are held also what was. */
   const isHere = (place: Place): boolean => [chosen, held?.chosen].includes(keyOf(place));
   const hasHere = ({ agent, helpers }: Family): boolean => [agent, ...helpers].some(isHere);
@@ -94,16 +97,16 @@ export function Agents({ places, pinned, statusOf, chosen, searching, sent, open
     }
   });
 
-  const row = (place: Place, helpers?: readonly Place[], open = false): ReactNode => {
+  const row = (place: Place, said: boolean, helpers?: readonly Place[], open = false): ReactNode => {
     const { pc, workspace, pane } = place, helps = helpers === undefined;
-    return <AgentRow {...{ rows, place, helps }} step={helps ? 1 : 0} faint={helps || (groupOf(place) === "idle" && (isPinned(place) || (by !== "state" && by !== "waiting")))} behind={[...by === "workspace" && !isPinned(place) ? [] : [nameOf(workspace), pc.id !== null && pc.name], pane.topic]}
+    return <AgentRow {...{ rows, place, helps, said }} step={helps ? 1 : 0} faint={helps || (groupOf(place) === "idle" && (isPinned(place) || (by !== "state" && by !== "waiting")))} behind={[...by === "workspace" && !isPinned(place) ? [] : [nameOf(workspace), pc.id !== null && pc.name], pane.topic]}
       folds={helpers?.length ? { open, turn: () => fold(`helpers:${keyOf(place)}`, !open) } : undefined} />;
   };
-  const family = ({ agent, helpers }: Family): ReactNode => {
+  const family = ({ agent, helpers }: Family, said: boolean): ReactNode => {
     const key = keyOf(agent), open = searching || isOpen(`helpers:${key}`);
     // folded away, one still comes out while it asks
     const seen = helpers.filter((place) => (!held || held.known.has(keyOf(place))) && (open || isHere(place) || (held ? held.asking.has(keyOf(place)) : groupOf(place) === "blocked")));
-    return <li key={key} ref={joins}>{row(agent, helpers, open)}{seen.length > 0 && <ul>{seen.map((place) => <li key={keyOf(place)} ref={joins} className={TREE}>{row(place)}</li>)}</ul>}</li>;
+    return <li key={key} ref={joins}>{row(agent, said, helpers, open)}{seen.length > 0 && <ul>{seen.map((place) => <li key={keyOf(place)} ref={joins} className={TREE}>{row(place, said)}</li>)}</ul>}</li>;
   };
 
   const Arrow = shown ? ChevronDown : ChevronRight;
@@ -111,7 +114,7 @@ export function Agents({ places, pinned, statusOf, chosen, searching, sent, open
     <div className="flex h-9 flex-none items-center px-2 text-dim touch:h-12">
       <h2 className="min-w-0 flex-1"><button type="button" className={`group h-7 hover:bg-row-hover touch:h-11 ${ROW} ${SMALL}`} aria-expanded={shown} onClick={turn}>{t.agents}<span className="text-faint tabular-nums">{families.length}</span>
         {/* folded, it still says at once that somebody asks, and where they do not stand on top */}
-        {shown && asking > 0 && by !== "state" && by !== "waiting" && <span className="text-blocked">{t.needYou(asking)}</span>}
+        {shown && asking > 0 && (isLateAsking || (by !== "state" && by !== "waiting")) && <span className="text-blocked">{t.needYou(asking)}</span>}
         <Arrow size={14} className={shown ? "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100" : ""} />
         {!shown && asking > 0 && <b className="ml-auto min-w-4 rounded-full bg-blocked px-1 text-center text-xs/4 font-semibold text-bg" role="img" aria-label={t.needYou(asking)}>{asking}</b>}</button></h2>
       <Arrange order={order} arrange={(change) => { reorder(change); free(); }} />
@@ -123,10 +126,10 @@ export function Agents({ places, pinned, statusOf, chosen, searching, sent, open
       const head = `min-h-6.5 hover:bg-row-hover touch:min-h-11 ${ROW} ${SMALL} text-dim`;
       return <section key={part} {...part === PINNED && those.some(({ agent }) => isOwn(agent.pc.address)) && shows("agent_pinned")} className={`not-first:pt-1 ${part === "" ? "not-first:mt-1 not-first:border-t not-first:border-hair" : ""}`} aria-label={group ? t.groups[group] : part === PINNED ? t.pinned : title ?? t.agents}>
         {group === "idle" ? <h3><button type="button" className={head} aria-expanded={open} onClick={() => fold("ready", !open)}>{t.groups.idle}{count}<Arrow size={14} className="-mr-px ml-auto" /></button></h3>
-          : group || part === PINNED ? <h3 className={`min-h-6.5 touch:min-h-8 ${ROW} ${SMALL} ${group ? INK[group] : "text-dim"}`}>{group ? t.groups[group] : t.pinned}{count}</h3>
+          : group || part === PINNED ? <h3 className={`min-h-6.5 touch:min-h-8 ${ROW} ${SMALL} ${group === "done" && herdr ? "text-behind" : group ? INK[group] : "text-dim"}`}>{group ? t.groups[group] : t.pinned}{count}</h3>
           : title !== undefined && <h3><button type="button" className={`group ${head}`} aria-expanded={open} onClick={() => name === null ? fold(`agents:${part}`, !open) : foldGroup(name, !open)}><span className="min-w-0 truncate">{title}</span>{space && space.pc.id !== null && <span className="flex-none text-faint">{space.pc.name}</span>}{(!open || name !== null) && count}
             <span className="ml-auto flex items-center gap-2">{!open && <State place={urgent} status={statusOf(urgent)} sent={sent} />}<Arrow size={14} className={`-mx-px ${open ? "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 touch:opacity-100" : ""}`} /></span></button></h3>}
-        <ul>{those.filter((each) => open || hasHere(each)).map(family)}</ul>
+        <ul>{those.filter((each) => open || hasHere(each)).map((each) => family(each, group === "blocked"))}</ul>
       </section>;
     })}</div>}
   </section>;

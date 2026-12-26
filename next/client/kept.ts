@@ -17,8 +17,22 @@ const opened = (): Promise<IDBDatabase | null> => new Promise((resolve) => {
 });
 let store = opened();
 
-/** One thing after the other, also where several windows ask. undefined where the browser keeps nothing. */
-export async function run<T>(mode: IDBTransactionMode, ask: (kept: IDBObjectStore) => Pick<IDBRequest<T>, "result">): Promise<T | undefined> {
+/**
+ * Safari freezes a page that is left as it stands, with what it has open in the store, and no page after it could read or
+ * write. So what waits for an answer then is given up and asked again once somebody comes back, and none of it is begun.
+ */
+const going = new Set<IDBTransaction>();
+let here: Promise<void> | null = null, comeBack = (): void => {};
+globalThis.addEventListener?.("pagehide", (event) => {
+  if (!(event as PageTransitionEvent).persisted) return;
+  here ??= new Promise((resolve) => { comeBack = resolve; });
+  for (const all of going) try { all.abort(); going.delete(all); } catch { /* it has its commit, and is done without the page */ }
+});
+globalThis.addEventListener?.("pageshow", () => { here = null; comeBack(); });
+
+/** One thing after the other, also where several windows ask. undefined where the browser keeps nothing. `isWhole`: it asks for nothing and commits, so a page that is left can still do it, and it is never given up: done later, it would go over what another tab wrote since. */
+export async function run<T>(mode: IDBTransactionMode, ask: (kept: IDBObjectStore) => Pick<IDBRequest<T>, "result">, isWhole = false): Promise<T | undefined> {
+  if (!isWhole) await here;
   const had = store, open = await had;
   let all: IDBTransaction | undefined;
   try { all = open?.transaction("kept", mode); } catch {
@@ -27,14 +41,15 @@ export async function run<T>(mode: IDBTransactionMode, ask: (kept: IDBObjectStor
     all = (await store)?.transaction("kept", mode);
   }
   if (!all) return undefined;
+  if (!isWhole) going.add(all);
   return new Promise((resolve) => {
     const asked = ask(all.objectStore("kept"));
-    all.oncomplete = () => resolve(asked.result);
-    all.onabort = () => { console.warn(all.error); resolve(undefined); };
+    all.oncomplete = () => { going.delete(all); resolve(asked.result); };
+    all.onabort = () => { if (isWhole || going.delete(all)) { console.warn(all.error); resolve(undefined); } else resolve(run(mode, ask)); };
   });
 }
 
-/** Safari may freeze a page that is left with a write still open, and no page after it could read (Safari 14 has no commit). */
+/** Ends a write without waiting for the page (Safari 14 has no commit). */
 export const commit = (all: IDBObjectStore): void => (all.transaction as Partial<IDBTransaction>).commit?.();
 
 /** So long somebody waits for the store who can go on without it. What it says later still counts. */
@@ -81,9 +96,10 @@ export async function write(key: string, value: unknown, over?: (now: unknown) =
   };
   try {
     const done = await run<true>("readwrite", (all) => {
+      stands = true;
       if (over) { const now: IDBRequest<unknown> = all.get(key); now.onsuccess = () => { if (over(now.result)) put(all); }; } else put(all);
       return { result: true };
-    });
+    }, !over);
     if (!done || !stands) return false;
   } catch (error) { console.warn(error); return false; }
   tabs?.postMessage(key);
@@ -96,6 +112,7 @@ export async function atOnce(prefixes: readonly string[], act: (now: ReadonlyMap
   let changes: ReadonlyMap<string, unknown> = new Map(), stands = true;
   try {
     const done = await run<true>("readwrite", (all) => {
+      stands = true;
       const parts = prefixes.map((prefix) => under(all, prefix));
       // the last one is answered last
       parts.at(-1)!.values.onsuccess = () => {

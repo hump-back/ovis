@@ -108,10 +108,11 @@ export function CLIProxyAccountLogin({ provider, active, onStarted, onAccountsCh
           <form onSubmit={(event) => {
             event.preventDefault();
             const form = event.currentTarget;
+            // the address has a one-time code in it: nothing keeps it, not even a send that fails
             const redirect = new FormData(form).get("redirect_url");
+            form.reset();
             setError(null); setBusy(true);
             void cliProxyRequest("/callback", json("POST", { provider: pending.provider, state: pending.state, redirect_url: redirect }))
-              .then(() => form.reset())
               .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : t("Hub request failed")))
               .finally(() => setBusy(false));
           }}>

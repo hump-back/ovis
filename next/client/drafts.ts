@@ -38,6 +38,19 @@ function put(place: string, words: string | null): boolean {
   return words === null;
 }
 
+/** Where an earlier release may have kept a key or a password, and writes one at any time while a tab is still open on it. */
+const MAY_HOLD = /^ovis:(?:terminal-line|terminal-draft|unsent|pane-carried):/;
+/** What finds one, loaded only where there is such a place. */
+let old: typeof import("./old-input.ts") | undefined;
+/** Takes such off this device, wherever it may be or from `place` alone: before it gives anything back where that is loaded. False where it cannot be. */
+async function forgetOld(place?: string): Promise<boolean> {
+  try {
+    const names = place === undefined ? Object.keys(localStorage).filter((name) => MAY_HOLD.test(name)) : [place];
+    if (names.length > 0) (old ??= await import("./old-input.ts")).forgetOldInput(names);
+    return true;
+  } catch (error) { console.warn(error); return false; }
+}
+
 /** Says where words are that no box shows. */
 export const useLeft = later(() => import("./left.tsx"));
 
@@ -71,17 +84,20 @@ export class Drafts {
     // the words, and those that the old client has under way, from another tab of either client, or since this page was put aside
     window.addEventListener("storage", ({ key, newValue }) => {
       if (key === null || key === GONE) { const now = recall(GONE) ?? ""; if (now !== this.#gone) { this.#gone = now; this.#tell(); } }
+      const looked = key === null || MAY_HOLD.test(key) ? forgetOld(key ?? undefined) : null;
       if (key === null || /^ovis:(?:composer|terminal-line|pane-lifetime|pending|queue)/.test(key)) this.#again();
       // words left their panes there; a copy did not
       if (!key?.startsWith("ovis:unsent:") || !newValue) return;
       const { machine_id, copy } = JSON.parse(newValue) as { machine_id: string; copy?: true }, address = [...this.#runs.keys()].find((one) => oldName(one) === machine_id);
-      if (address !== undefined && !copy) { this.#left.add(address); this.#tell(); }
+      if (address !== undefined && !copy) void looked?.then(() => { if (recall(key) !== null) { this.#left.add(address); this.#tell(); } });
     });
-    window.addEventListener("pageshow", ({ persisted }) => { if (persisted) this.#again(); });
+    window.addEventListener("pageshow", ({ persisted }) => { if (persisted) { void forgetOld(); this.#again(); } });
   }
 
   static async open(): Promise<Drafts> {
-    const all = keptUnder<Own>("draft:"), here = await soon(all, STORE_MS, "store"), drafts = new Drafts(here ?? new Map());
+    const all = keptUnder<Own>("draft:"), clean = forgetOld(), here = await soon(all, STORE_MS, "store"), drafts = new Drafts(here ?? new Map());
+    // nobody has the drafts before
+    await clean;
     if (!here) void all.then((all) => {
       for (const [id, was] of all) {
         const own = drafts.#own.get(id), writes = own !== undefined || !!drafts.#shown.get(id.split(RAN)[0]!)?.text;
@@ -211,8 +227,14 @@ export class Drafts {
     return fits(address, this.#runs.get(address)?.run) && !isTaken(place) ? place : null;
   }
   #id(pane: string): string { return idOf(pane, this.#runs.get(addressOf(pane))?.run); }
-  #read(pane: string): Draft {
-    const { files = NOTHING, to, text = "" } = this.#own.get(this.#id(pane)) ?? {}, place = this.#place(pane), there = place === null || to !== undefined ? "" : recall(place) ?? "";
+  #read(pane: string, was = NONE): Draft {
+    const { files = NOTHING, to, text = "" } = this.#own.get(this.#id(pane)) ?? {}, place = this.#place(pane);
+    // whatever wrote it, and whenever: nobody sees a line before it was looked at. Until then the box keeps what it has
+    if (place !== null && pane.endsWith(LINE) && recall(place)) {
+      const looked = forgetOld(place);
+      if (!old) { void looked.then((done) => { if (done) this.#again(); }); return was; }
+    }
+    const there = place === null || to !== undefined ? "" : recall(place) ?? "";
     const until = leased(placeOf(pane));
     // a moment later, so that it is over by then
     if (until !== null && until > this.#until) { this.#until = until; setTimeout(() => { this.#again(); }, until + LEASE_MS - Date.now() + 50); }
@@ -222,7 +244,7 @@ export class Drafts {
   #again(): void {
     let fresh = false;
     for (const [pane, was] of this.#shown) {
-      const now = this.#read(pane);
+      const now = this.#read(pane, was);
       if (isSame(now, was)) continue;
       this.#shown.set(pane, now);
       fresh = true;

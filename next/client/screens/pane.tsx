@@ -10,7 +10,7 @@ import { useChanges } from "../box/use-changes.ts";
 import { Awaited } from "../awaited.tsx";
 import { copyTold } from "../copy.ts";
 import { useLeft } from "../drafts.ts";
-import { go, isSet } from "../go.ts";
+import { go, isOver } from "../go.ts";
 import { Held } from "../held.tsx";
 import { inFront, isHere, onUse } from "../here.ts";
 import { press, useKey, written } from "../keys.ts";
@@ -88,9 +88,9 @@ export function PaneScreen(props: ScreenProps) {
   const came = useRef<{ place: string; at: number }>(undefined), done = pane?.status === "done";
   useEffect(() => {
     const place = pane && `${address}|${pane.id}`;
-    const add = (): void => { if (place && done && !covered && !isSet()) read.add(place, pane); };
+    const add = (): void => { if (place && done && !covered && !isOver()) read.add(place, pane); };
     const look = (): void => {
-      if (!place || covered || isSet() || !inFront()) { came.current = undefined; return; }
+      if (!place || covered || isOver() || !inFront()) { came.current = undefined; return; }
       if (came.current?.place !== place) came.current = { place, at: Date.now() };
       if (isHere() && Date.now() - came.current.at < CAME_MS) add();
     };
@@ -167,7 +167,7 @@ export function PaneScreen(props: ScreenProps) {
   const more = pc && pane && <More label={t.more} head={pane.folder} trigger={<><Ellipsis size={18} />{count > 0 && <b className="absolute top-0.5 right-0.5 min-w-4 rounded-full bg-blocked px-1 text-center text-xs/4 font-semibold text-bg">{count}</b>}</>}
     choices={[
       // with nothing uncommitted as well: from there the whole branch is compared
-      ...!pc.watch ? [{ icon: GitCompare, label: changed > 0 ? t.changedFiles(changed) : t.changes, href: linkTo(pc, pane.id, "changes") }] : [],
+      ...!pc.watch ? [{ id: "changes", icon: GitCompare, label: changed > 0 ? t.changedFiles(changed) : t.changes, href: linkTo(pc, pane.id, "changes") }] : [],
       ...elsewhere[0] ? [{ icon: CircleHelp, label: t.nextWaiting, hint: String(elsewhere.length), keys: written("waiting"), href: elsewhere[0] }] : [],
       ...offered,
       ...narrow && files ? [files] : [],

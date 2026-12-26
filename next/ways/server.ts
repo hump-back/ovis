@@ -496,6 +496,7 @@ export class ScriptedPc {
     if (request.method === "GET") return Response.json(this.signIn);
     const asked = await request.json() as Record<string, unknown>;
     this.signIns.push([path, ...Object.values(asked)].filter(Boolean).join(" "));
+    if (path === "/code") await this.part("usage/login/code");
     return path || !asked["follow"] ? path ? new Response(null, { status: 204 }) : Response.json({ pane_id: "pay" }) : Response.json({ login_id: "one" });
   }
 

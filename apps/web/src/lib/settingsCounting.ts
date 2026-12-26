@@ -35,6 +35,8 @@ export interface CountingDevice {
   smallTerminal: boolean;
   /** this PC's terminals come from herdr-core, where a pane's pictures are drawn unless turned off */
   core: boolean;
+  /** the status signs that only the new screens have, where somebody chose those (settingsCount.ts) */
+  ownSigns?: "herdr" | "earlier" | undefined;
 }
 
 type CountedHere = Extract<TelemetrySettingName, keyof Settings>;
@@ -51,6 +53,7 @@ const READERS: Partial<Record<CountedHere, (settings: Settings, device: Counting
   terminalInputMode: ({ terminalInputMode }) => terminalInputMode === "line" ? null : undefined,
   keyBarItems: ({ keyBarItems }) => { const layout = keyBarLayoutOf(keyBarItems); return layout === DEFAULT_KEY_BAR_LAYOUT ? undefined : layout; },
   agentSort: ({ agentSort: { by, reverse } }) => by === "name" ? (reverse ? "name_reversed" : "name") : reverse ? "order_reversed" : undefined,
+  statusIndicators: ({ statusIndicators }, { ownSigns }) => ownSigns ?? (statusIndicators === "classic" ? undefined : statusIndicators),
   pcLoad: ({ pcLoad }) => pcLoad === false ? null : undefined,
   uiFontSize: (settings) => size(settings.uiFontSize, uiFontSize({ ...settings, uiFontSize: null })),
   chatFontSize: (settings) => size(settings.chatFontSize, chatFontSize({ ...settings, chatFontSize: null })),

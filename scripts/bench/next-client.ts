@@ -1,7 +1,8 @@
-// `bun scripts/bench/next-client.ts [--runs 10] [--surface desktop|phone] [--input usual|heavy] [--only start|actions|terminal] [--dist <folder>] [--out <file>]` measures what the page of the new screens (next/client) does
+// `bun scripts/bench/next-client.ts [--runs 10] [--surface desktop|phone] [--input empty|usual|heavy] [--only start|actions|terminal] [--dist <folder>] [--out <file>]` measures what the page of the new screens (next/client) does
 // for what people do most, built as a PC serves it (`bun run build`), in Chromium against the scripted PCs of next/ways.
 // The PC and the page share one clock, so a time goes from the moment the PC said something, or somebody pressed, to the
-// start of the frame after the one that shows it. Beside it stand the main thread's work and how often the page was laid out.
+// start of the frame after the one that shows it. Beside it stand the main thread's work, how often the page was laid out,
+// how often React drew something (`draws`), and the reads and writes of what the device keeps (localStorage and IndexedDB).
 // `--dist` names another build: two of them are compared by turns on one machine, as its other work changes from minute to minute.
 import { gzipSync } from "node:zlib";
 import { writeFileSync } from "node:fs";
@@ -19,17 +20,23 @@ declare global {
   interface Window {
     /** When the frame after the one that brought `text` into the page began, on the clock both sides share. */
     __shown(text: string): Promise<number>;
+    /** Since the page began. */
+    __counts: Counts;
   }
 }
+
+interface Counts { draws: number; reads: number; writes: number }
 
 const WARMUP = 3, WAIT_MS = 10_000;
 /** The page has come to rest once its main thread worked less than this between two looks. */
 const REST_TASK_MS = 5;
+/** The pause of a line that was lost (next/protocol/stream.ts). */
+const RETRY_MS = 2_000;
 /** `slow`: so many times slower than this machine, as a phone is. */
 const SURFACES = [{ name: "desktop", size: { width: 1440, height: 900 }, touch: false, slow: 1 }, { name: "phone", size: { width: 390, height: 844 }, touch: true, slow: 4 }] as const;
 type Surface = (typeof SURFACES)[number];
-/** Entries of the conversation and panes beside it: a usual day, and a long one. */
-const INPUTS = [{ name: "usual", entries: 40, panes: 0 }, { name: "heavy", entries: 2_000, panes: 100 }] as const;
+/** Entries of the conversation and panes beside it: a usual day, a long one, and a PC with nothing on it, which only starts. */
+const INPUTS = [{ name: "empty", entries: 0, panes: 0 }, { name: "usual", entries: 40, panes: 0 }, { name: "heavy", entries: 2_000, panes: 100 }] as const;
 type Input = (typeof INPUTS)[number];
 
 export interface Row {
@@ -40,6 +47,7 @@ export interface Row {
   readonly layouts?: Summary; readonly styles?: Summary;
   /** What the page asked the PC for. */
   readonly requests?: Summary;
+  readonly draws?: Summary; readonly reads?: Summary; readonly writes?: Summary;
 }
 interface Cost { task: number; script: number; layouts: number; styles: number; requests: number }
 interface Scene { page: Page; pc: ScriptedPc; cdp: CDPSession; surface: Surface; input: Input; runs: number; rows: Row[] }
@@ -48,6 +56,21 @@ const clock = (): number => performance.timeOrigin + performance.now();
 
 /** Runs in the page before its own scripts. Only what changed is looked through, so the looking costs the page next to nothing. */
 function install(): void {
+  const counts = window.__counts = { draws: 0, reads: 0, writes: 0 };
+  const count = (of: object, what: "reads" | "writes", names: readonly string[]): void => {
+    for (const name of names) {
+      const real: unknown = Reflect.get(of, name);
+      if (typeof real !== "function") throw new Error(`there is no ${name} to count`);
+      // what lasts only as long as the tab is not kept by the device, and has the same methods
+      Reflect.set(of, name, function (this: unknown, ...given: unknown[]): unknown { if (this !== sessionStorage) counts[what] += 1; return Reflect.apply(real, this, given); });
+    }
+  };
+  count(Storage.prototype, "reads", ["getItem"]);
+  count(Storage.prototype, "writes", ["setItem", "removeItem"]);
+  count(IDBObjectStore.prototype, "reads", ["get", "getAll"]);
+  count(IDBObjectStore.prototype, "writes", ["put", "delete"]);
+  // React tells its tools of each time that it has put something onto the page
+  Object.assign(window, { __REACT_DEVTOOLS_GLOBAL_HOOK__: { supportsFiber: true, renderers: new Map(), inject: () => 1, onCommitFiberUnmount() {}, onPostCommitFiberRoot() {}, onCommitFiberRoot() { counts.draws += 1; } } });
   window.__shown = (text) => new Promise((resolve, reject) => {
     const over = setTimeout(() => { watch.disconnect(); reject(new Error(`"${text}" did not show`)); }, 10_000);
     const watch = new MutationObserver((records) => {
@@ -75,18 +98,20 @@ async function rested(cdp: CDPSession, pc: ScriptedPc): Promise<void> {
 }
 
 /** Takes `act` again and again; it answers how long it took. What it needs `before`, and what puts all back `after`, is not counted. */
-async function measure({ cdp, pc, surface, input, runs, rows }: Scene, path: string, act: (round: number) => Promise<number>, { before: prepare, after: restore }: { before?: (round: number) => Promise<void>; after?: () => Promise<void> } = {}): Promise<void> {
-  const ms: number[] = [], costs: Cost[] = [];
+async function measure({ page, cdp, pc, surface, input, runs, rows }: Scene, path: string, act: (round: number) => Promise<number>, { before: prepare, after: restore }: { before?: (round: number) => Promise<void>; after?: () => Promise<void> } = {}): Promise<void> {
+  const ms: number[] = [], costs: (Cost & Counts)[] = [], counted = (): Promise<Counts> => page.evaluate(() => ({ ...window.__counts }));
   for (let round = 0; round < WARMUP + runs; round++) {
     await prepare?.(round);
-    const before = await costOf(cdp, pc), took = await act(round), after = await costOf(cdp, pc);
+    // asking the page is work of its main thread too, and so stands outside of what is measured of that
+    const had = await counted(), before = await costOf(cdp, pc), took = await act(round), after = await costOf(cdp, pc), has = await counted();
     await restore?.();
     if (round < WARMUP) continue;
     ms.push(took);
-    costs.push({ task: after.task - before.task, script: after.script - before.script, layouts: after.layouts - before.layouts, styles: after.styles - before.styles, requests: after.requests - before.requests });
+    costs.push({ task: after.task - before.task, script: after.script - before.script, layouts: after.layouts - before.layouts, styles: after.styles - before.styles, requests: after.requests - before.requests,
+      draws: has.draws - had.draws, reads: has.reads - had.reads, writes: has.writes - had.writes });
   }
-  const of = (name: keyof Cost): Summary => summarize(costs.map((cost) => cost[name]));
-  rows.push({ path, surface: surface.name, input: input.name, ms: summarize(ms), taskMs: of("task"), scriptMs: of("script"), layouts: of("layouts"), styles: of("styles"), requests: of("requests") });
+  const of = (name: keyof (Cost & Counts)): Summary => summarize(costs.map((cost) => cost[name]));
+  rows.push({ path, surface: surface.name, input: input.name, ms: summarize(ms), taskMs: of("task"), scriptMs: of("script"), layouts: of("layouts"), styles: of("styles"), requests: of("requests"), draws: of("draws"), reads: of("reads"), writes: of("writes") });
 }
 
 /** The PC says something in `tell`, and the page shows `text` for it. */
@@ -122,9 +147,16 @@ const entriesOf = (many: number, who: string): Entry[] => talk(...Array.from({ l
 function shopOf({ entries, panes }: Input): Map<string, ScriptedPc> {
   const pcs = shop(), pc = pcs.get("")!, own = pc.entities.get("pc");
   if (own?.kind !== "pc") throw new Error("the scripted shop has no PC");
+  if (entries === 0) {
+    for (const one of pcs.values()) one.gone(...[...one.entities.keys()].filter((key) => key !== "pc"));
+    const { others: _, ...alone } = own;
+    pc.put({ ...alone, workspaces: [] });
+    return pcs;
+  }
   pc.gone("question:q1");
   pc.chats.set("pay", entriesOf(entries, "pay"));
   pc.chats.set("export", entriesOf(entries, "export"));
+  pcs.get("mini")!.chats.set("flag", entriesOf(entries, "flag"));
   const ids = Array.from({ length: panes }, (_, at) => `more${at}`);
   if (panes) pc.put({ ...own, workspaces: [...own.workspaces, "more"] }, { kind: "workspace", id: "more", name: "more", panes: ids, tabs: ids.map((id) => `${id}-tab`) },
     ...ids.flatMap((id, at): Entity[] => [{ kind: "tab", id: `${id}-tab`, name: null, shape: { pane: id }, alone: null }, { kind: "pane", id, agent: { id: "codex", name: "Codex" }, status: "idle", title: `More work ${at}`, folder: "/home/me/shop", since: Date.now() - at * 60_000 }]));
@@ -149,9 +181,9 @@ async function opened(browser: Browser, { size, touch, slow }: Surface, url: str
 }
 
 async function start(browser: Browser, pc: ScriptedPc, surface: Surface, input: Input, origin: string, runs: number, rows: Row[]): Promise<void> {
-  const first: number[] = [], all: number[] = [], task: number[] = [], script: number[] = [], requests: number[] = [];
+  const first: number[] = [], all: number[] = [], task: number[] = [], script: number[] = [], requests: number[] = [], counts: Counts[] = [];
   for (let round = -1; round < runs; round++) {
-    const came = pc.came.length, { context, cdp, shows } = await opened(browser, surface, `${origin}/next/pane/pay`, `pay ${input.entries - 1}:`), cost = await costOf(cdp, pc);
+    const came = pc.came.length, { context, page, cdp, shows } = await opened(browser, surface, `${origin}/next/${input.entries ? "pane/pay" : ""}`, input.entries ? `pay ${input.entries - 1}:` : "New work"), cost = await costOf(cdp, pc), counted = await page.evaluate(() => ({ ...window.__counts }));
     await context.close();
     if (round < 0) continue;
     first.push(shows.first);
@@ -159,9 +191,11 @@ async function start(browser: Browser, pc: ScriptedPc, surface: Surface, input: 
     task.push(cost.task);
     script.push(cost.script);
     requests.push(cost.requests - came);
+    counts.push(counted);
   }
   rows.push({ path: "start: first picture", surface: surface.name, input: input.name, ms: summarize(first) });
-  rows.push({ path: "start: the chat shows", surface: surface.name, input: input.name, ms: summarize(all), taskMs: summarize(task), scriptMs: summarize(script), requests: summarize(requests) });
+  rows.push({ path: input.entries ? "start: the chat shows" : "start: nothing is there yet", surface: surface.name, input: input.name, ms: summarize(all), taskMs: summarize(task), scriptMs: summarize(script), requests: summarize(requests),
+    draws: summarize(counts.map(({ draws }) => draws)), reads: summarize(counts.map(({ reads }) => reads)), writes: summarize(counts.map(({ writes }) => writes)) });
 }
 
 async function actions(scene: Scene): Promise<void> {
@@ -203,6 +237,33 @@ async function actions(scene: Scene): Promise<void> {
     // a new card takes no press before it can have been read
     await yes.and(page.locator(":not([aria-disabled=true], :disabled)")).waitFor();
   } });
+  const end = page.getByRole("log").first(), toEnd = (): Promise<void> => end.evaluate((log) => {
+    let box: Element | null = log;
+    while (box && box.scrollHeight <= box.clientHeight + 1) box = box.parentElement;
+    if (!box) throw new Error("the chat has nothing to scroll");
+    box.scrollTop = box.scrollHeight;
+  });
+  await measure(scene, "chat: scrolled up 20 steps", () => end.evaluate(async (log) => {
+    let box: Element | null = log;
+    while (box && box.scrollHeight <= box.clientHeight + 1) box = box.parentElement;
+    const from = box!.scrollTop, began = performance.now();
+    for (let step = 0; step < 20; step++) { box!.scrollTop -= 100; await new Promise((next) => requestAnimationFrame(next)); }
+    if (box!.scrollTop >= from) throw new Error("the chat did not scroll");
+    return performance.now() - began;
+  }), { before: async () => { await toEnd(); await rested(cdp, pc); }, after: toEnd });
+  // it asks anew at once, and hears then what was said meanwhile
+  let lost = 0;
+  await measure(scene, "chat: its line is lost and back", (round) => {
+    const text = `Meanwhile ${round} here`;
+    return toldUntil(page, text, () => {
+      lost = Date.now();
+      pc.cut();
+      pc.say("pay", { ...talk({ type: "text", text })[0]!, id: `meanwhile ${round}` });
+    });
+  }, { before: async () => {
+    // a line that is lost twice within its pause waits for that, by design
+    while (Date.now() - lost < 2 * RETRY_MS) await Bun.sleep(25);
+  } });
   await measure(scene, "from the chat to its terminal", () => pressed(page.locator("header a[href$='/pane/pay/terminal']").first(), { where: "section.terminal", text: "ready-to-go" }), { after: async () => {
     await goes(page, "/next/pane/pay");
     await line.waitFor();
@@ -219,16 +280,14 @@ async function actions(scene: Scene): Promise<void> {
       return toldUntil(page, title, () => pc.change("retry", { title }));
     });
     // the list leads to the face of a pane that was open last, and to the terminal of one that never was
-    for (const [pane, words] of [["export", `export ${input.entries - 1}:`], ["pay", "News"]] as const) {
-      await page.evaluate((to) => { history.pushState(null, "", to); dispatchEvent(new PopStateEvent("popstate")); }, `/next/pane/${pane}`);
+    for (const [pane, words] of [["export", `export ${input.entries - 1}:`], ["flag", `flag ${input.entries - 1}:`], ["pay", "News"]] as const) {
+      await page.evaluate((to) => { history.pushState(null, "", to); dispatchEvent(new PopStateEvent("popstate")); }, `/next/${pane === "flag" ? "pc/mini/" : ""}pane/${pane}`);
       await page.getByRole("log").getByText(words).last().waitFor();
     }
     await rested(cdp, pc);
-    await measure(scene, "list: to another chat", (round) => {
-      const [pane, last] = round % 2 ? ["pay", "News"] : ["export", `export ${input.entries - 1}:`];
-      return page.evaluate(async ({ pane, last }) => {
-        const links = [...document.querySelectorAll<HTMLAnchorElement>("a[href^='/next/pane/']")], link = links.find((one) => one.pathname === `/next/pane/${pane}` && one.checkVisibility());
-        if (!link) throw new Error(`nothing leads to ${pane}, only to ${links.map((one) => one.pathname).join()}`);
+    const toChat = (path: string, last: string): Promise<number> => page.evaluate(async ({ path, last }) => {
+        const links = [...document.querySelectorAll<HTMLAnchorElement>("a[href*='/pane/']")], link = links.find((one) => one.pathname === path && one.checkVisibility());
+        if (!link) throw new Error(`nothing leads to ${path}, only to ${links.map((one) => one.pathname).join()}`);
         const began = performance.now();
         link.click();
         while (!document.querySelector("[role=log]")?.textContent?.includes(last)) {
@@ -236,14 +295,30 @@ async function actions(scene: Scene): Promise<void> {
           await new Promise((next) => requestAnimationFrame(next));
         }
         return await new Promise<number>((resolve) => requestAnimationFrame(() => resolve(performance.now() - began)));
-      }, { pane, last });
-    });
+      }, { path, last });
+    const ends = { pay: "News", export: `export ${input.entries - 1}:`, flag: `flag ${input.entries - 1}:` };
+    await measure(scene, "list: to another chat", (round) => round % 2 ? toChat("/next/pane/pay", ends.pay) : toChat("/next/pane/export", ends.export));
+    await measure(scene, "list: to a chat of another PC", () => toChat("/next/pc/mini/pane/flag", ends.flag), { after: async () => { await toChat("/next/pane/pay", ends.pay); } });
   }
 }
 
 async function terminal(scene: Scene): Promise<void> {
-  const { page, pc } = scene, printed = pc.terminal("pay"), lines = "The quick brown fox looks at the door of the shop and at its lock once more.".padEnd(80, ".");
+  const { page, pc } = scene, printed = pc.terminal("pay"), field = page.locator("section.terminal textarea").first(), lines = "The quick brown fox looks at the door of the shop and at its lock once more.".padEnd(80, ".");
   await measure(scene, "terminal: a line shows", (round) => toldUntil(page, `line-${round}-end`, () => printed.print(`line-${round}-end\r\n`)));
+  await field.focus();
+  await measure(scene, "terminal: a key, and its echo", async (round) => {
+    const before = printed.typed.length, echo = `echo-${round}-end`, deadline = Date.now() + 10_000;
+    const shown = await page.evaluateHandle((text) => ({ at: window.__shown(text) }), echo), began = clock(), pressing = page.keyboard.press("a");
+    while (printed.typed.length === before) {
+      if (Date.now() > deadline) throw new Error("the key did not reach the terminal");
+      await Bun.sleep(0);
+    }
+    printed.print(`${echo}\r\n`);
+    await pressing;
+    const at = await shown.evaluate(({ at }) => at);
+    await shown.dispose();
+    return at - began;
+  });
   await measure(scene, "terminal: 1 MB is printed", (round) => toldUntil(page, `flood-${round}-end`, () => {
     for (let part = 0; part < 128; part++) printed.print(`${lines}\r\n`.repeat(100));
     printed.print(`flood-${round}-end\r\n`);
@@ -269,7 +344,7 @@ async function main(): Promise<void> {
   const { values } = parseArgs({ options: { runs: { type: "string", default: "10" }, surface: { type: "string" }, input: { type: "string" }, only: { type: "string" }, dist: { type: "string", default: join(repo, "dist") }, out: { type: "string" } } });
   const dist = resolve(values.dist);
   const surfaces = SURFACES.filter(({ name }) => (values.surface ?? name) === name), inputs = INPUTS.filter(({ name }) => (values.input ?? name) === name);
-  if (surfaces.length === 0 || inputs.length === 0) throw new Error("--surface is desktop or phone, --input is usual or heavy");
+  if (surfaces.length === 0 || inputs.length === 0) throw new Error("--surface is desktop or phone, --input is empty, usual or heavy");
   const runs = Number(values.runs);
   if (!Number.isInteger(runs) || runs < 1) throw new Error(`--runs takes a positive whole number, not ${values.runs}`);
   if (!["start", "actions", "terminal", undefined].includes(values.only)) throw new Error("--only is start, actions or terminal");
@@ -278,7 +353,7 @@ async function main(): Promise<void> {
   try {
     for (const surface of surfaces) for (const input of inputs) {
       for (const [what, path, text, act] of [["start", "", "", null], ["actions", "/next/pane/pay", `pay ${input.entries - 1}:`, actions], ["terminal", "/next/pane/pay/terminal", "ready-to-go", terminal]] as const) {
-        if ((values.only ?? what) !== what) continue;
+        if ((values.only ?? what) !== what || (input.entries === 0 && what !== "start")) continue;
         const pcs = shopOf(input), pc = pcs.get("")!, server = serve(() => pcs, dist), origin = server.url.origin;
         pc.terminal("pay").print("ready-to-go\r\n");
         console.error(`[bench] ${what} ${surface.name} ${input.name}: ${Math.round(performance.now() / 1_000)} s`);
@@ -295,7 +370,7 @@ async function main(): Promise<void> {
   const result = { schema: 1, commit: readCommit(), build, machine: readMachine(), load1: { before, after: load1() }, runs, firstLoadBytes: await firstLoad(dist), rows, failed };
   if (values.out) writeFileSync(values.out, `${JSON.stringify(result, null, 2)}\n`);
   console.log(`<<<NEXT_CLIENT_BENCH\n${JSON.stringify(result)}\nNEXT_CLIENT_BENCH>>>`);
-  for (const { path, surface, input, ms, taskMs, scriptMs, layouts, styles, requests } of rows) console.log(`${path.padEnd(32)} ${surface.padEnd(8)} ${input.padEnd(6)} min ${ms.min} median ${ms.median} ms${taskMs ? `, tasks ${taskMs.min}/${taskMs.median} ms, scripts ${scriptMs?.median} ms` : ""}${layouts ? `, ${layouts.median} layouts, ${styles?.median} styles` : ""}${requests ? `, ${requests.median} requests` : ""}`);
+  for (const { path, surface, input, ms, taskMs, scriptMs, layouts, styles, requests, draws, reads, writes } of rows) console.log(`${path.padEnd(32)} ${surface.padEnd(8)} ${input.padEnd(6)} min ${ms.min} median ${ms.median} ms${taskMs ? `, tasks ${taskMs.min}/${taskMs.median} ms, scripts ${scriptMs?.median} ms` : ""}${layouts ? `, ${layouts.median} layouts, ${styles?.median} styles` : ""}${requests ? `, ${requests.median} requests` : ""}${draws ? `, ${draws.median} draws, ${reads?.median} reads, ${writes?.median} writes` : ""}`);
   console.log(`first load ${result.firstLoadBytes} bytes, build ${build.entry}`);
   for (const { surface, input, what, reason } of failed) console.log(`FAILED ${what} ${surface} ${input}: ${reason}`);
   if (failed.length > 0) process.exitCode = 1;

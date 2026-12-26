@@ -1,5 +1,6 @@
-import { deepEqual, equal, ok } from "node:assert/strict";
+import { deepEqual, equal, match, ok } from "node:assert/strict";
 import type { Page } from "playwright-core";
+import type { Pc } from "../protocol/v1.ts";
 import { TODAYS_ROWS } from "./settings-rows.ts";
 import { gone, see, until, type Ways } from "./ways.ts";
 
@@ -21,6 +22,8 @@ const sheet = (page: Page) => page.getByRole("dialog", { name: "Settings", exact
 const results = (page: Page) => sheet(page).getByRole("region", { name: "Search results" });
 const still = (page: Page) => sheet(page).locator("[data-row=yet], [data-row=always]");
 const unfold = (page: Page) => sheet(page).locator("details").evaluateAll((all) => { for (const one of all) one.setAttribute("open", ""); });
+/** The keys somebody chose, as both clients keep them. */
+const keysOf = (page: Page): Promise<unknown> => page.evaluate(() => (JSON.parse(localStorage.getItem("ovis:settings") ?? "{}") as { shortcutOverrides?: unknown }).shortcutOverrides);
 /** What this browser keeps, and what it asked the PC to change. */
 async function written(page: Page): Promise<() => Promise<{ kept: string; asked: string[] }>> {
   const asked: string[] = [];
@@ -192,5 +195,238 @@ export const SETTINGS_WAYS: Ways = {
     pc.runtimeMove = { available: true };
     pc.off = false;
     await see(sheet(page).getByRole("link", { name: /^Move/ }));
+  } },
+
+  "a key that is chosen in the settings works at once, and stands beside what it does": { ...DESKTOP, async walk({ page, pc, open }) {
+    pc.onChange = () => null;
+    await open("/next/pane/pay");
+    const plus = page.getByRole("button", { name: "New tab", exact: true });
+    await see(plus);
+    equal(await plus.getAttribute("title"), "New tab");
+    await page.keyboard.press("Control+Shift+Comma");
+    await sheet(page).getByRole("link", { name: "Shortcuts" }).click();
+    const record = sheet(page).getByRole("button", { name: "Record shortcut for New tab" }), said = sheet(page).getByRole("status");
+    await record.click();
+    await see(said.getByText("Press the new shortcut, or Escape to cancel."));
+    // that of another does nothing meanwhile: the last one would lead to who waits
+    for (const [keys, why] of [["Control+Shift+KeyK", "Already assigned"], ["KeyA", "Hold Ctrl or Alt, with or without Shift, and press a key."], ["Control+Enter", "That key cannot be a shortcut."], ["Control+KeyC", "Your browser or operating system keeps that shortcut."], ["Control+Shift+Digit1", "Already assigned"]] as const) {
+      await page.keyboard.press(keys);
+      await see(said.getByText(why));
+    }
+    match(page.url(), /\/settings\/shortcuts$/);
+    // Escape ends this alone, and so does whoever goes on to write elsewhere
+    await page.keyboard.press("Escape");
+    await gone(said);
+    await see(record);
+    await record.click();
+    await sheet(page).getByRole("searchbox", { name: "Search settings" }).pressSequentially("tab");
+    await see(results(page).getByRole("button", { name: "Record shortcut for New tab" }));
+    await sheet(page).getByRole("searchbox", { name: "Search settings" }).fill("");
+    equal(await keysOf(page), undefined);
+    await record.click();
+    await page.keyboard.press("Control+Shift+KeyY");
+    await see(sheet(page).getByRole("combobox", { name: "New tab" }).getByText("Ctrl+⇧+Y"));
+    deepEqual(await keysOf(page), { "new-tab": "y" });
+    await page.keyboard.press("Escape");
+    await gone(sheet(page));
+    await until(async () => await plus.getAttribute("title") === "New tab Ctrl+Shift+Y");
+    await page.keyboard.press("Control+Shift+KeyY");
+    await until(() => pc.layouts.length === 1);
+    deepEqual(pc.layouts.map((change) => change.do), ["new_tab"]);
+  } },
+
+  "a key that programs in a terminal use is kept only once somebody says so, and one of the browser is told of": { ...DESKTOP, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    await open("/next/settings/shortcuts");
+    const record = sheet(page).getByRole("button", { name: "Record shortcut for Rename tab" }), warning = sheet(page).getByRole("status").filter({ hasText: "Ctrl+R is a terminal key" }), button = (name: string) => sheet(page).getByRole("button", { name, exact: true });
+    await record.click();
+    await page.keyboard.press("Control+KeyR");
+    await see(warning);
+    await button("Cancel").click();
+    await gone(warning);
+    equal(await keysOf(page), undefined);
+    ok(await record.evaluate((one) => one === document.activeElement));
+    await record.press("Enter");
+    await page.keyboard.press("Control+KeyR");
+    await button("Save anyway").click();
+    await gone(button("Save anyway"));
+    deepEqual(await keysOf(page), { "rename-tab": "ctrl+r" });
+    await see(warning);
+    // a row that the search found by its warning stays while another key is pressed for it
+    const search = sheet(page).getByRole("searchbox", { name: "Search settings" });
+    await search.fill("terminal key");
+    await see(warning);
+    await record.click();
+    await see(sheet(page).getByText("Press the new shortcut, or Escape to cancel."));
+    await page.keyboard.press("Escape");
+    await see(warning);
+    await search.fill("");
+    await button("Restore defaults: Rename tab").click();
+    await gone(warning);
+    deepEqual(await keysOf(page), {});
+    // from the list one may choose what the browser has, too
+    await sheet(page).getByRole("combobox", { name: "Rename tab" }).click();
+    equal(await page.getByRole("option", { name: "Ctrl+⇧+K — Already assigned" }).getAttribute("aria-disabled"), "true");
+    await page.getByRole("option", { name: "Ctrl+⇧+T", exact: true }).click();
+    await see(sheet(page).getByText("Your browser or operating system may intercept Ctrl+⇧+T."));
+    deepEqual(await keysOf(page), { "rename-tab": "t" });
+  } },
+
+  "a key that today's settings or another window gave to something else is not had twice": { ...DESKTOP, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    // today's list of keys has neither the one for who waits nor the one to what one said
+    await page.addInitScript(() => { if (!localStorage.getItem("ovis:settings")) localStorage.setItem("ovis:settings", JSON.stringify({ shortcutOverrides: { palette: "1", "focus-input": "m" } })); });
+    await open("/next/settings/shortcuts");
+    for (const lost of ["Open next waiting pane", "Jump to my message"]) await see(sheet(page).locator("[data-row]").filter({ hasText: lost }).getByText("Off", { exact: true }));
+    await see(sheet(page).getByRole("combobox", { name: "Command palette" }).getByText("Ctrl+⇧+1"));
+    const record = sheet(page).getByRole("button", { name: "Record shortcut for Rename tab" });
+    await record.click();
+    await page.keyboard.press("Control+KeyR");
+    const sure = sheet(page).getByRole("button", { name: "Save anyway" });
+    await see(sure);
+    const other = await page.context().newPage();
+    await other.goto(page.url());
+    await sheet(other).getByRole("button", { name: "Record shortcut for New tab" }).click();
+    await other.keyboard.press("Control+KeyR");
+    await sheet(other).getByRole("button", { name: "Save anyway" }).click();
+    await until(async () => (await keysOf(page) as Record<string, unknown>)["new-tab"] === "ctrl+r");
+    await other.close();
+    await sure.click();
+    await see(sheet(page).getByRole("status").getByText("Already assigned"));
+    deepEqual(await keysOf(page), { palette: "1", "focus-input": "m", "new-tab": "ctrl+r" });
+    // it is asked for once more at once
+    await page.keyboard.press("Control+KeyY");
+    await sure.click();
+    deepEqual(await keysOf(page), { palette: "1", "focus-input": "m", "new-tab": "ctrl+r", "rename-tab": "ctrl+y" });
+  } },
+
+  "the key to quote with goes to the program in a terminal while nothing is there to quote, and any other that somebody chose does not": { ...DESKTOP, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    await page.addInitScript(() => { if (!localStorage.getItem("ovis:settings")) localStorage.setItem("ovis:settings", JSON.stringify({ shortcutOverrides: { "quote-chat": "ctrl+r", "reopen-panel": "ctrl+y" } })); });
+    const terminal = pc.terminal("pay");
+    terminal.print("$ ");
+    await open("/next/pane/pay/terminal");
+    const face = page.locator("section.terminal").first();
+    await until(async () => (await face.textContent())!.includes("$"));
+    await face.locator(".pane-canvas").click();
+    await page.keyboard.press("a");
+    await until(() => terminal.typed === "a");
+    for (const key of ["Control+KeyY", "Control+KeyR", "b"]) await page.keyboard.press(key);
+    await until(() => terminal.typed.endsWith("b"));
+    equal(terminal.typed, "a\x12b");
+  } },
+
+  "a key can be turned off and all of them reset, also from another window": { ...DESKTOP, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    await open("/next/pane/pay");
+    const find = page.locator(".list input[type=search]"), is = (on: boolean): Promise<void> => until(async () => { await find.evaluate((one) => (one as HTMLElement).blur()); await page.keyboard.press("Control+Shift+KeyK"); return on === await find.evaluate((one) => one === document.activeElement); });
+    await see(find);
+    await is(true);
+    const other = await page.context().newPage(), palette = sheet(other).getByRole("combobox", { name: "Command palette" });
+    await other.goto(new URL("/next/settings/shortcuts", page.url()).href);
+    await palette.click();
+    await other.getByRole("option", { name: "Off", exact: true }).click();
+    await see(palette.getByText("Off"));
+    deepEqual(await keysOf(other), { palette: null });
+    await is(false);
+    // its key is free now, and then it cannot have it back by itself
+    await sheet(other).getByRole("combobox", { name: "New tab" }).click();
+    await other.getByRole("option", { name: "Ctrl+⇧+K", exact: true }).click();
+    await gone(sheet(other).getByRole("button", { name: "Restore defaults: Command palette" }));
+    await sheet(other).getByRole("button", { name: "Reset shortcuts" }).click();
+    await see(palette.getByText("Ctrl+⇧+K"));
+    deepEqual(await keysOf(other), {});
+    await other.close();
+    await is(true);
+  } },
+
+  "a theme file is brought along, drawn at once, chosen among the cards and taken away again, and a wrong one says why": { ...DESKTOP, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    pc.preferences = { theme: "dark", darkTheme: "codex" };
+    pc.put({ ...(pc.entities.get("pc") as Pc), settings: { theme: "dark", darkTheme: "codex" } });
+    await open("/next/settings/appearance");
+    const strip = (side: string) => sheet(page).getByRole("radiogroup", { name: `${side} theme` }), card = (side = "Dark") => strip(side).getByRole("radio", { name: "Night shop" }), drawn = (palette: string) => see(page.locator(`html[data-palette="${palette}"]`));
+    const bring = (text: string): Promise<void> => sheet(page).locator("input[type=file]").setInputFiles({ name: "night.json", mimeType: "application/json", buffer: Buffer.from(text) }), custom = () => pc.preferences["customThemes"] as { themes: { name: string }[]; dark: string | null; light: string | null };
+    await see(strip("Dark").getByRole("radio", { name: "Codex", checked: true }));
+    await bring('{ "name": "Night shop", }');
+    await see(sheet(page).getByRole("alert").getByText("That file is not valid JSON. Look for a trailing comma or a comment."));
+    await bring('{ "base00": "#101418", "base05": "white" }');
+    await see(sheet(page).getByRole("alert").getByText("base05 in that file is not a color. Colors are written #rrggbb."));
+    equal(pc.preferencesPuts.length, 0);
+    await bring(JSON.stringify({ name: "Night shop", dark: { base00: "#101418", base05: "#e0e4e8", base0D: "#7fb4ff" }, light: { base00: "#f4f1ea", base05: "#2a2520" } }));
+    await see(sheet(page).getByRole("status").getByText("Imported Night shop."));
+    await drawn("own-dark");
+    equal(await card().getAttribute("aria-checked"), "true");
+    equal(await strip("Dark").locator('[role=radio][tabindex="0"]').count(), 1);
+    await until(() => pc.preferencesPuts.length === 1);
+    const { themes: [{ name }], dark, light } = custom() as unknown as { themes: [{ name: string }]; dark: string; light: string };
+    deepEqual([name, dark === light, /^[0-9a-f]{8}$/.test(dark)], ["Night shop", true, true]);
+    const list = sheet(page).getByRole("list", { name: "Imported themes" });
+    equal(await list.innerText().then((text) => text.replaceAll("\n", " ")), "Night shop Dark · Light");
+    // the next page has it from its first frame, and today's client finds it where it keeps its own
+    await page.reload();
+    await drawn("own-dark");
+    equal(await page.evaluate(() => (JSON.parse(localStorage.getItem("ovis:custom-theme-rows") ?? "{}") as { dark?: { id?: string } }).dark?.id), `custom:${dark}`);
+    // one of ours for the dark side leaves the light one as it is
+    await strip("Dark").getByRole("radio", { name: "Codex" }).click();
+    await drawn("codex");
+    await until(() => custom().dark === null);
+    equal(custom().light, light);
+    await strip("Dark").getByRole("radio", { name: "Codex" }).press("Home");
+    await drawn("own-dark");
+    await until(() => custom().dark === dark);
+    await sheet(page).getByRole("button", { name: "Show light themes" }).click();
+    equal(await card("Light").getAttribute("aria-checked"), "true");
+    await list.getByRole("button", { name: "Remove theme Night shop" }).click();
+    await gone(list);
+    await drawn("codex");
+    await until(() => custom().themes.length === 0);
+    equal(await page.evaluate(() => localStorage.getItem("ovis:custom-theme-rows")), null);
+  } },
+
+  "a theme that another device brought is drawn on one that has only these screens, and says so where the PC did not take one": { ...DESKTOP, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    const theirs = { id: "0a1b2c3d", name: "Theirs", dark: Object.fromEntries(Array.from("0123456789ABCDEF", (digit) => [`base0${digit}`, digit === "0" ? "#101418" : "#c0c8d0"])) };
+    pc.preferences = { theme: "dark", customThemes: { themes: [theirs], dark: theirs.id, light: null } };
+    pc.put({ ...(pc.entities.get("pc") as Pc), settings: { theme: "dark", customThemes: { dark: theirs.id, light: null } } });
+    await open("/next/settings/appearance");
+    await see(page.locator('html[data-palette="own-dark"]'));
+    const strip = sheet(page).getByRole("radiogroup", { name: "Dark theme" });
+    await see(strip.getByRole("radio", { name: "Theirs", checked: true }));
+    pc.preferencesFail = true;
+    await sheet(page).locator("input[type=file]").setInputFiles({ name: "mine.yaml", mimeType: "", buffer: Buffer.from("scheme: Mine\nbase00: '201010'\nbase05: 'e8e0e0'\n") });
+    await see(sheet(page).getByRole("alert").getByText(/^Not saved on the server yet/));
+    // what the PC has is what counts
+    await see(strip.getByRole("radio", { name: "Theirs", checked: true }));
+    await gone(strip.getByRole("radio", { name: "Mine" }));
+    pc.preferencesFail = false;
+    await sheet(page).getByRole("button", { name: "Retry" }).click();
+    await see(strip.getByRole("radio", { name: "Mine", checked: true }));
+    const there = () => (pc.preferences["customThemes"] as { themes: typeof theirs[] }).themes;
+    await until(() => there().length === 2);
+    // another device brings the last one that there is room for
+    const full = Array.from({ length: 12 }, (_, i) => ({ ...theirs, id: `0a1b2c${String(i + 10)}`, name: `Theirs ${i}` }));
+    pc.preferencesRev++;
+    pc.preferences = { theme: "dark", customThemes: { themes: full, dark: null, light: null } };
+    const bring = (name: string): Promise<void> => sheet(page).locator("input[type=file]").setInputFiles({ name: "more.yaml", mimeType: "", buffer: Buffer.from(`scheme: ${name}\nbase00: '102010'\nbase05: 'e8e0e0'\n`) });
+    await bring("One more");
+    await see(sheet(page).getByRole("alert").getByText("12 themes are imported already. Remove one first."));
+    await gone(sheet(page).getByText("Imported One more."));
+    equal(there().length, 12);
+    await sheet(page).getByRole("button", { name: "Remove theme Theirs 0" }).click();
+    await until(() => there().length === 11);
+    // nothing is said to be imported on a device that may only watch by now
+    pc.preferences403 = true;
+    await bring("Another");
+    await see(sheet(page).getByText("This device can only watch. Settings shared with all devices cannot be changed here."));
+    await gone(sheet(page).getByText("Imported Another."));
+    equal(there().length, 11);
+    // nor once it may change them again
+    pc.preferences403 = false;
+    const told = page.waitForResponse(/\/api\/health\?scope=bridge/);
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await told;
+    await until(() => sheet(page).getByRole("button", { name: /^Import: Theme file/ }).isEnabled());
+    await gone(sheet(page).getByText("Imported Another."));
   } },
 };

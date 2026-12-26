@@ -9,7 +9,6 @@ import type { ProbeTarget } from "../relay/pcStatus.ts";
 import { exportPublicKey } from "../../../../../packages/mux/relay-e2ee.ts";
 import { keyIdOf } from "../relay/shellState.ts";
 import { pcName } from "../pcNames.ts";
-import { pcRowRank } from "../relay/pcRow.ts";
 import { type DirectoryPc, NEW_PC_MS } from "../../../../../packages/account/service-wire.ts";
 
 function joinRoute(pc: DirectoryPc): MyPc["join"] {
@@ -94,6 +93,11 @@ export interface MyPc {
 function joinedOf(pc: DirectoryPc | undefined): Pick<MyPc, "joined"> {
   if (pc === undefined) return {};
   return pc.completed_at != null || pc.last_seen_at !== null ? { joined: true } : {};
+}
+
+/** The directory sort, independent of a check changing while someone is reading the list. */
+function pcRowRank(pc: MyPc): number {
+  return pc.outdated ? 1 : pc.offline ? 3 : pc.paired ? 0 : 2;
 }
 
 export function myPcs(directory: readonly DirectoryPc[], paired: readonly RelayDevice[], options: { now: number; outdated?: ReadonlySet<string>; accountKey?: string; account?: string; registered?: boolean }): MyPc[] {

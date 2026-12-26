@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, jest, mock } from "bun:test";
-import type { OtherPcCandidate, OtherPcTransport } from "../lib/relay/otherPcs.ts";
+import type { OtherPcCandidate, OtherPcTransport } from "../lib/relay/otherPc.ts";
 import { asEventStream } from "../lib/relay/relayStreams.ts";
 import { CarrierDownError } from "../lib/transport.ts";
 import { onlyTunnels, type Opens, withTunnel } from "./tunnel.ts";

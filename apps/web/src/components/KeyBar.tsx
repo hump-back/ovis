@@ -12,7 +12,7 @@ import { createKeyRepeat, isRepeatableKeyBarItem, type KeyRepeat } from "../../.
 import { keyboardUp } from "../../../../packages/terminal/keyboard.ts";
 import { keyboardControl } from "../../../../packages/terminal/keyboardControl.ts";
 import { useT } from "../lib/i18n.ts";
-import { isOwnKey } from "../lib/keyBarEdit.ts";
+import { isOwnKey } from "../../../../packages/terminal/keyBarEdit.ts";
 import { useMediaQuery } from "../lib/useMediaQuery.ts";
 
 export type { KeyBarKey };

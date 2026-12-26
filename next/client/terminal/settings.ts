@@ -1,6 +1,6 @@
-import { type Colors, type KeyBarItem, keyBarFloats, keyBarLayoutOf, recordedKeyBar, storedKeyBar } from "../../../packages/terminal/index.ts";
+import { type Colors, KEY_BAR_INPUT_LINE_STORAGE_KEY, KEY_BAR_SEND_STORAGE_KEY, KEY_BAR_STORAGE_KEY, type KeyBarCustomStyle, type KeyBarEditState, keyBarFloats, type KeyBarItem, type KeyBarSnapshot, plainKeyBarItems, recordedKeyBar, sanitizeKeyBarItems, storedKeyBar } from "../../../packages/terminal/index.ts";
 import { recall, remember } from "../remember.ts";
-import { all, brought, font, notifySettings, saved, touch } from "../settings.ts";
+import { all, brought, fields, font, notifySettings, saved, settingsVersion, touch } from "../settings.ts";
 
 /** The settings of the terminal a person made in either client, from where both keep them, and read as they read them. */
 const within = (value: unknown, least: number, most: number): number | null => typeof value === "number" && Number.isFinite(value) ? Math.min(most, Math.max(least, value)) : null;
@@ -12,7 +12,8 @@ function keep(key: string, value: unknown): void {
   const over = recall(key);
   if (over === text) unstored.delete(key); else unstored.set(key, { value, over });
 }
-const kept = (key: string): unknown => { const one = unstored.get(key); return one && one.over === recall(key) ? one.value : saved(key); };
+const lost = (key: string): { value: unknown } | undefined => { const one = unstored.get(key); return one && one.over === recall(key) ? one : undefined; };
+const kept = (key: string): unknown => { const one = lost(key); return one ? one.value : saved(key); };
 const chosen = <T,>(key: string, otherwise: T): boolean | T => { const value = saved(key); return typeof value === "boolean" ? value : otherwise; };
 const isKept = (stored: unknown): stored is Record<string, unknown> => typeof stored === "object" && stored !== null && "value" in stored;
 
@@ -39,7 +40,29 @@ export const smallScreen = matchMedia("(max-width: 768px), (pointer: coarse) and
 /** What somebody could choose to keep of the old lines. */
 export const HISTORY_MB = [2, 5, 10, 20, 50] as const;
 const MODE_KEY = "ovis:terminal-display-mode", SIDEWAYS_KEY = "ovis:mirror-wrap", LINE_KEY = "ovis:next-terminal-input";
-const items: readonly KeyBarItem[] = storedKeyBar(saved, recordedKeyBar(all), Array.isArray(all["keyBarItems"]) || Array.isArray(all["keyBarExtras"])).keyBarItems;
+const OWN_KEYS = "ovis:key-bar-own", REVISION = "ovis:key-bar-revision", STYLE = "ovis:key-bar-custom-style";
+/** The key bar as it is kept this moment, with the keys somebody made: another tab may have changed it since the last word of that. */
+export function barNow(): KeyBarSnapshot {
+  // one that could not be written has no record that says the same
+  const alone = lost(KEY_BAR_STORAGE_KEY) !== undefined, record = recall("ovis:settings") === null ? all : fields(kept("ovis:settings")), revision = kept(REVISION);
+  return {
+    ...storedKeyBar(kept, recordedKeyBar(record), !alone && (Array.isArray(record["keyBarItems"]) || Array.isArray(record["keyBarExtras"]))),
+    keyBarOwnKeys: sanitizeKeyBarItems(kept(OWN_KEYS), []), keyBarRevision: Number.isSafeInteger(revision) ? Math.max(0, revision as number) : 0,
+  };
+}
+export const barStyle = (): KeyBarCustomStyle => kept(STYLE) === "lean" ? "lean" : "full";
+/** Keeps it as the old client does, which reads its plain keys in its record too and takes what differs there for an older tab's change. */
+export function keepBar({ keyBarItems, keyBarCustomItems, keyBarOwnKeys }: KeyBarEditState, style = barStyle()): void {
+  const revision = barNow().keyBarRevision + 1, plain = plainKeyBarItems(keyBarItems), { keyBarCustomItems: _, keyBarRevision: __, ...record } = fields(kept("ovis:settings"));
+  keep(OWN_KEYS, keyBarOwnKeys); keep(STYLE, style);
+  keep(KEY_BAR_STORAGE_KEY, { items: keyBarItems, custom: keyBarCustomItems, history: true, controls: true, send: true, inputLine: true });
+  keep(KEY_BAR_SEND_STORAGE_KEY, true); keep(KEY_BAR_INPUT_LINE_STORAGE_KEY, true); keep(REVISION, revision);
+  if (recall("ovis:settings") !== null) keep("ovis:settings", { ...record, keyBarItems: plain });
+  delete all["keyBarCustomItems"]; delete all["keyBarRevision"]; all["keyBarItems"] = plain;
+  notifySettings();
+}
+export function keepBarStyle(style: KeyBarCustomStyle): void { keep(STYLE, style); notifySettings(); }
+let drawnBar: { at: number; items: readonly KeyBarItem[] } | undefined;
 
 export const terminalSettings = {
   /** The font somebody chose, which the PC may have for this device. */
@@ -84,10 +107,13 @@ export const terminalSettings = {
   get haptics(): boolean { return chosen("ovis:key-bar-haptics", false); },
   /** The key bar's button for files, which it has only where somebody turned it on. */
   get attaches(): boolean { return chosen("ovis:terminal-attach-button", false); },
-  bar: items,
-  customBar: keyBarLayoutOf(items) === "custom",
-  get floats(): boolean { return keyBarFloats(items, saved("ovis:key-bar-custom-style") === "lean" ? "lean" : "full"); },
+  get bar(): readonly KeyBarItem[] { const at = settingsVersion(); return (drawnBar?.at === at ? drawnBar : drawnBar = { at, items: barNow().keyBarItems }).items; },
+  get floats(): boolean { return keyBarFloats(terminalSettings.bar, barStyle()); },
 };
+
+/** The looks of the bar and of a key, for the terminal and for the editor of its keys. One in a bar as wide as the screen is lower than what a finger can press of it. */
+export const barLook = (floats: boolean): string => `relative flex flex-none items-center ${floats ? "mx-2 mt-1 gap-0.5 rounded-full border border-hair-strong bg-raised p-0.5 shadow-menu" : "gap-1 border-t border-hair bg-panel px-2 pt-1.5"}`;
+export const keyLook = (floats: boolean): string => floats ? "h-11 rounded-full bg-panel active:bg-accent-soft active:text-strong" : "h-9 rounded-sm border border-hair bg-raised px-1 shadow-edge before:absolute before:-inset-y-1 before:inset-x-0 active:border-accent active:bg-hover active:text-strong aria-pressed:border-accent";
 
 /** Keeps what the line's button was last pressed for in the record the old client keeps, where there is one: a part of it would be a choice of all the rest. */
 export function keepLine(line: boolean): void {

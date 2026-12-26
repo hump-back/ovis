@@ -3,14 +3,14 @@
  * pixels with the button down; a finger lifts it by holding still (HOLD_MS), so a swipe still scrolls
  * the palette and the bar's row. A key of a row that runs past its end (`swipes`) is a finger's key
  * under a mouse too: a sideways drag scrolls the row, and a hold or a pull out of the row lifts the
- * key. A finger is followed through touch events, as lib/touchReorder.ts
+ * key. A finger is followed through touch events, as the old client's lib/touchReorder.ts
  * does: once a key is up its moves are cancelled so nothing scrolls under it, which a pointer event
  * cannot do after the touch began.
  *
  * The lifted key is drawn as a copy that follows the pointer; the key itself stays in the document
  * the whole time, because a touch whose target leaves the document stops reaching the page.
  */
-import { HOLD_MS } from "./touchReorder.ts";
+import { HOLD_MS } from "./edgeScroll.ts";
 
 export interface LiftableKey {
   id: string;
@@ -36,7 +36,8 @@ const LIFT_HAPTIC_MS = 8;
 /** the pointer that pressed: a mouse or pen by its pointer id, a finger by its touch identifier */
 type Contact = { pointer: number } | { touch: number };
 
-export function watchKeyDrag(root: HTMLElement, handlers: KeyDragHandlers): () => void {
+/** `ghostClass`: the look of the copy that follows the pointer, which goes into the body. */
+export function watchKeyDrag(root: HTMLElement, handlers: KeyDragHandlers, ghostClass: string): () => void {
   // `swipe`: the row a mouse pressed on, and where it was scrolled to then; `swiping` once the drag has gone sideways
   let press: { key: LiftableKey; contact: Contact; x: number; y: number; timer: number; swipe?: { row: HTMLElement; left: number; swiping: boolean } } | null = null;
   let lift: { key: LiftableKey; contact: Contact; ghost: HTMLElement; x: number; y: number; grabX: number; grabY: number; frame: number } | null = null;
@@ -69,7 +70,7 @@ export function watchKeyDrag(root: HTMLElement, handlers: KeyDragHandlers): () =
     const box = key.element.getBoundingClientRect();
     const ghost = key.element.cloneNode(true) as HTMLElement;
     ghost.removeAttribute("id");
-    ghost.className = "key key-bar-editor-ghost";
+    ghost.className = ghostClass;
     ghost.setAttribute("aria-hidden", "true");
     ghost.style.width = `${box.width}px`;
     ghost.style.height = `${box.height}px`;

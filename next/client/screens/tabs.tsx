@@ -5,6 +5,7 @@ import type { Change, Cuts, Pane, Pc, Tab, Workspace } from "../../protocol/v1.t
 import { tellClosed } from "../closed.ts";
 import type { Drafts } from "../drafts.ts";
 import { go } from "../go.ts";
+import { useNeedsList } from "../list-live.ts";
 import { composes, written } from "../keys.ts";
 import { later } from "../later.ts";
 import { change as ask, type Outcome } from "../layout.ts";
@@ -139,6 +140,8 @@ export function useLayout(pc: PcView | undefined, workspace: Workspace | undefin
   // another pane or agent came to it while it was asked: that is another question
   const stale = asked !== null && sureOf?.ending.join() !== asked.ending;
   useEffect(() => { if (stale) setAsked(null); }, [stale]);
+  // also until it is known whether one closes: what is asked then is asked where somebody is by now
+  useNeedsList(asked !== null || going.length > 0);
   const move = (tab: string, before: string | null): void => {
     setFailed(null);
     void place(pc!.address, orderOf(pc!, workspace!), tabsOf(pc!, workspace!), tab, before).then((outcome) => { if (outcome) say(outcome); });
@@ -169,6 +172,9 @@ export function Naming({ label, name, onName }: { label: string; name: string; o
 /** What a tab is called, by itself after the agent in it. */
 export const nameOfTab = (pc: PcView, tab: Tab, place: number, agent = panesIn(tab.shape).map((id) => paneOf(pc, id)).find((pane) => pane?.agent)): string => tab.name ?? agent?.title ?? t.tab(place + 1);
 
+/** So long after a change beside the row a browser may tell that it moved it. */
+const BESIDE_MS = 150;
+
 const PRESSING = ["blocked", "working", "done"] as const;
 
 /** What puts the tabs in another order, with a mouse and by the keys: it comes with the first of them that is near. */
@@ -178,14 +184,14 @@ const useOrder = later(() => import("./order.ts"));
 export function Strip({ pc, away, workspace, pane, read, layout, asks }: { pc: PcView; away: boolean; workspace: Workspace; pane: Pane; read: ScreenProps["read"]; layout: Layout; /** The menu of a tab is here, with all that can be done with it. */ asks: boolean }) {
   // its first menu is not taken away while it is open
   const whole = useRef(asks);
-  if (asks && !document.querySelector("[aria-haspopup][aria-expanded=true]")) whole.current = true;
+  if (asks && !whole.current && !document.querySelector("[aria-haspopup][aria-expanded=true]")) whole.current = true;
   const seen = useSyncExternalStore(read.subscribe, read.panes), narrow = useNarrow(), row = useRef<HTMLDivElement>(null), were = viewed(), part = useOrder(false);
   const tabs = tabsOf(pc, workspace).flatMap((tab, place) => {
     const ids = panesIn(tab.shape), on = ids.includes(pane.id), panes = ids.flatMap((id) => paneOf(pc, id) ?? []), front = on ? pane : paneOf(pc, lastOf(pc.address, ids, were)!);
     if (!front) return [];
     const states = panes.filter(({ agent }) => agent).map((one) => standOf(seen, `${pc.address}|${one.id}`, one));
     const agent = front.agent ? front : panes.find((one) => one.agent), background = panes.every((one) => one.status !== "working" || one.background);
-    return [{ tab, ids, on, panes, front, agent, label: nameOfTab(pc, tab, place, agent), sign: away ? null : <StatusSign status={PRESSING.find((state) => states.includes(state)) ?? "idle"} failed={panes.some((one) => one.failed)} background={background} /> }];
+    return [{ tab, ids, on, panes, front, agent, label: nameOfTab(pc, tab, place, agent), sign: away || states.length === 0 ? null : <StatusSign status={PRESSING.find((state) => states.includes(state)) ?? (states.includes("idle") ? "idle" : "unknown")} failed={panes.some((one) => one.failed)} background={background} /> }];
   });
   /** The tabs that are out of sight, or stand there only in part. */
   const [out, setOut] = useState(""), rest = narrow ? [] : tabs.filter(({ tab }) => out.split("\n").includes(tab.id));
@@ -194,10 +200,11 @@ export function Strip({ pc, away, workspace, pane, read, layout, asks }: { pc: P
     // with room for all, but for the button that lists them, none is missing
     setOut(on.scrollWidth <= on.clientWidth + button ? "" : [...on.children].filter((tab) => { const at = tab.getBoundingClientRect(); return at.left < left - 2 || at.right > right + 2; }).map((tab) => (tab as HTMLElement).dataset["tab"]).join("\n"));
   };
-  useEffect(measure);
+  // a narrow window has no button that lists them, and to measure lays the page out
+  useEffect(() => { if (!narrow) measure(); });
   /** Somebody has moved the row away from the open tab. Until then that stays in sight, also when the row gets less room or another order. */
-  const looks = useRef(false), /** The tab that has the focus was given another place by the keys, and is followed there. */ byKeys = useRef(false), order = tabs.map(({ tab }) => tab.id).join();
-  const bring = (tab = row.current!.querySelector("[data-on]")): void => { tab?.scrollIntoView({ block: "nearest", inline: "nearest" }); };
+  const looks = useRef(false), /** How far the row was scrolled last. */ at = useRef(0), /** The tab that has the focus was given another place by the keys, and is followed there. */ byKeys = useRef(false), order = tabs.map(({ tab }) => tab.id).join();
+  const bring = (tab = row.current!.querySelector("[data-on]")): void => { tab?.scrollIntoView({ block: "nearest", inline: "nearest" }); at.current = row.current!.scrollLeft; };
   useEffect(() => { looks.current = false; bring(); }, [pane.id]);
   useEffect(() => { bring((byKeys.current ? row.current!.querySelector("[data-tab]:focus-within") : null) ?? (looks.current ? null : undefined)); byKeys.current = false; }, [order]);
   useEffect(() => {
@@ -212,7 +219,15 @@ export function Strip({ pc, away, workspace, pane, read, layout, asks }: { pc: P
       measure();
     });
     sizes.observe(on);
+    // where what stands beside the row is made anew, Safari lays the row out once without it, which moves it back by as much: nobody did that
+    let made = -Infinity, moved = -Infinity;
+    const beside = new MutationObserver((changes) => { if (changes.some(({ target }) => !on.contains(target))) made = performance.now(); });
+    beside.observe(on.parentElement!, { childList: true, subtree: true });
+    for (const kind of ["wheel", "touchmove", "pointerdown", "keydown"]) on.addEventListener(kind, () => { moved = performance.now(); }, { signal, passive: true });
     on.addEventListener("scroll", () => {
+      const now = performance.now();
+      if (on.scrollLeft < at.current && now - made < BESIDE_MS && now - moved > BESIDE_MS && !on.querySelector("[data-drawn]")) on.scrollLeft = at.current;
+      at.current = on.scrollLeft;
       const open = on.querySelector("[data-on]")?.getBoundingClientRect(), { left, right } = on.getBoundingClientRect();
       if (open && on.clientWidth === width) looks.current = open.left < left - 2 || open.right > right + 2;
       measure();
@@ -223,7 +238,7 @@ export function Strip({ pc, away, workspace, pane, read, layout, asks }: { pc: P
       event.preventDefault();
       on.scrollLeft += event.deltaY * [1, 20, on.clientWidth][event.deltaMode]!;
     }, { signal, passive: false });
-    return () => { stop.abort(); sizes.disconnect(); };
+    return () => { stop.abort(); sizes.disconnect(); beside.disconnect(); };
   }, []);
   const put = useRef<(tab: string, before: string | null, keys: boolean) => void>(undefined);
   put.current = (tab, before, keys) => { byKeys.current = keys; layout.place(tab, before); };
@@ -234,7 +249,7 @@ export function Strip({ pc, away, workspace, pane, read, layout, asks }: { pc: P
         {tabs.map(({ tab, ids, on, panes, front, agent, label, sign }) => {
           const key = `tab:${tab.id}`, named = layout.naming === key;
           const choices: Choice[] = [
-            ...narrow && panes.length > 1 ? panes.map((one, at): Choice => ({ icon: SquareTerminal, label: one.title, hint: `${at + 1}/${panes.length}`, href: linkTo(pc, one.id), replace: true })) : [],
+            ...narrow && panes.length > 1 ? panes.map((one, at): Choice => ({ id: one.id, icon: SquareTerminal, label: one.title, hint: `${at + 1}/${panes.length}`, href: linkTo(pc, one.id), replace: true })) : [],
             ...layout.may ? [
               { icon: Pencil, label: t.renameTab, act: () => layout.name(key) },
               ...narrow || tab.fixed ? [] : splits(front.id, layout),
@@ -264,7 +279,7 @@ export function Strip({ pc, away, workspace, pane, read, layout, asks }: { pc: P
       </div>
       {layout.may && <button type="button" className={`${TOOL} wide:ml-1 wide:size-7.25`} aria-label={t.newTab} title={written("newTab", t.newTab)} onMouseDown={(event) => event.preventDefault()} onClick={() => void layout.change({ do: "new_tab", workspace: workspace.id })}><Plus size={16} /></button>}
       {rest.length > 0 && <span data-rest className="flex-none"><More label={t.moreTabs(rest.length)} look="flex h-7.25 flex-none items-center gap-0.5 rounded-sm px-1.5 text-xs text-dim tabular-nums hover:bg-hover hover:text-strong aria-expanded:bg-hover touch:h-11" trigger={<><ChevronDown size={14} />{rest.length}</>}
-        choices={rest.map(({ front, agent, label, sign, on }): Choice => ({ icon: agent ? () => <Mark agent={agent.agent} size={16} /> : Terminal, label, sign, ...on ? { on, act: () => bring() } : { href: linkTo(pc, front.id), replace: true } }))} /></span>}
+        choices={rest.map(({ tab, front, agent, label, sign, on }): Choice => ({ id: tab.id, icon: agent ? () => <Mark agent={agent.agent} size={16} /> : Terminal, label, sign, ...on ? { on, act: () => bring() } : { href: linkTo(pc, front.id), replace: true } }))} /></span>}
     </nav>
   );
 }

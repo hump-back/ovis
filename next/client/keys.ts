@@ -1,6 +1,6 @@
 import { useLayoutEffect } from "react";
-import { isSet } from "./go.ts";
-import { settings } from "./settings.ts";
+import { isOver } from "./go.ts";
+import { settings, subscribeSettings } from "./settings.ts";
 import { used } from "./used.ts";
 
 /** Everything a key does, wherever one types, with the old client's name for it. The one for who waits is new, no browser takes it for itself; and so is the one to what one said above, which a browser leaves to a page that wants it. */
@@ -15,7 +15,7 @@ export const KEYS = {
   reopen: [null, "reopen-panel"],
 } as const satisfies Record<string, readonly [string | null, string | null]>;
 export type Key = keyof typeof KEYS;
-/** They act also over what lies above the screen, but over the settings only the first. The others are left to that. */
+/** They act also over what lies above the screen, but over the settings and new work only the first. The others are left to that. */
 const OVER_ALL: ReadonlySet<Key> = new Set(["waiting", "search", "face", "quote", "find"]);
 /** The list over the screen of a small window is no question: from there they lead on too. */
 const OVER_LIST: ReadonlySet<Key> = new Set(["begin", "settings", "list"]);
@@ -29,17 +29,38 @@ const NAMES: Readonly<Record<string, string>> = MAC ? { ctrl: "⌃", alt: "⌥",
 
 /** On a Mac a browser takes ⇧⌘[ and ⇧⌘] for its own tabs before the page hears of them; its own app has none. */
 const APP = /\bOvisMac\//.test(navigator.userAgent), TABS = MAC && !APP;
-/** As the old client keeps a key somebody chose instead: `k` goes with Ctrl or ⌘ and Shift, `ctrl+alt+k` is all of it, null is none. */
-function chordOf(key: Key): string | null {
-  const [usual, name] = KEYS[key], own = name === null ? undefined : settings.keys[name], wanted = own === undefined ? usual : own;
-  return wanted === null || wanted.includes("+") ? wanted : MAC && !(TABS && own === undefined && /[[\]]/.test(wanted)) ? `shift+meta+${wanted}` : `ctrl+shift+${wanted}`;
+/** What `wanted` is all of, as the old client keeps a key somebody chose: `k` goes with Ctrl or ⌘ and Shift, `ctrl+alt+k` is all of it. */
+export const whole = (wanted: string): string => wanted.includes("+") ? wanted : `${MAC ? "shift+meta" : "ctrl+shift"}+${wanted}`;
+/** The key it has where nobody chose one. */
+export function usualOf(key: Key): string | null {
+  const [usual] = KEYS[key];
+  return usual === null ? null : TABS && /[[\]]/.test(usual) ? `ctrl+shift+${usual}` : whole(usual);
 }
-const isOwn = (key: Key): boolean => { const [, name] = KEYS[key]; return name !== null && settings.keys[name] !== undefined; };
-// what somebody chose comes before the usual one of another
-const chords = new Map((Object.keys(KEYS) as Key[]).sort((a, b) => Number(isOwn(a)) - Number(isOwn(b))).map((key) => [chordOf(key), key]));
-chords.delete(null);
-/** The app on a Mac has its settings there, as every app has. Chrome keeps Ctrl+Shift+N for itself; where it is let through, it begins new work as it did before O. */
-for (const [chord, key] of [[MAC ? "shift+meta+n" : "ctrl+shift+n", "begin"], ...MAC && APP ? [["meta+,", "settings"] as const] : [], ...TABS ? [["shift+meta+[", "tabBefore"], ["shift+meta+]", "tabAfter"]] as const : []] as const) if (!isOwn(key) && !chords.has(chord)) chords.set(chord, key);
+/** What somebody chose for it: null is none, undefined that they did not choose. */
+export const ownKey = (key: Key): string | null | undefined => { const [, name] = KEYS[key]; return name === null ? undefined : settings.keys[name]; };
+function chordOf(key: Key): string | null {
+  const own = ownKey(key);
+  return own === undefined ? usualOf(key) : own === null ? null : whole(own);
+}
+const isOwn = (key: Key): boolean => ownKey(key) !== undefined;
+function chordsNow(): Map<string | null, Key> {
+  // what somebody chose comes before the usual one of another
+  const all = new Map<string | null, Key>((Object.keys(KEYS) as Key[]).sort((a, b) => Number(isOwn(a)) - Number(isOwn(b))).map((key) => [chordOf(key), key]));
+  all.delete(null);
+  /** The app on a Mac has its settings there, as every app has. Chrome keeps Ctrl+Shift+N for itself; where it is let through, it begins new work as it did before O. */
+  for (const [chord, key] of [[MAC ? "shift+meta+n" : "ctrl+shift+n", "begin"], ...MAC && APP ? [["meta+,", "settings"] as const] : [], ...TABS ? [["shift+meta+[", "tabBefore"], ["shift+meta+]", "tabAfter"]] as const : []] as const) if (!isOwn(key) && !all.has(chord)) all.set(chord, key);
+  return all;
+}
+let chosen = JSON.stringify(settings.keys), chords = chordsNow();
+// also where another window or the old client chose it
+subscribeSettings(() => { const now = JSON.stringify(settings.keys); if (now !== chosen) { chosen = now; chords = chordsNow(); } });
+/** Another one as soon as somebody chose other keys: what is drawn has them beside its names. */
+export const keysNow = (): unknown => chords;
+/** Which of them has that key now. */
+export const withChord = (chord: string): Key | undefined => chords.get(chord);
+
+/** Somebody is choosing a key: until they have, none of them does anything. */
+export const choosing = { now: false };
 
 const SIGNS: Readonly<Record<string, string>> = { Comma: ",", Period: ".", Slash: "/", Semicolon: ";", Quote: "'", BracketLeft: "[", BracketRight: "]", Backslash: "\\", IntlBackslash: "§", Minus: "-", Equal: "=", Backquote: "`" };
 /** A Latin letter is the one that was typed, and so is a sign that lies on the key of one, as the comma of a French keyboard. Any other key is known by its place: so are Hangul, a shifted 1 or comma, and the signs a Mac types with ⌥. */
@@ -94,9 +115,10 @@ function afterComposition(): void {
 
 /** Comes before the terminal and the message box: what is a key here is none there. */
 export function onKey(event: KeyboardEvent): void {
+  if (choosing.now) return;
   const key = keyIn(event), act = key && acts.get(key);
-  // what somebody chose is not typed into a program either while there is nothing for it to do
-  if (!key || !act && !isOwn(key) || marks(event) || !(OVER_ALL.has(key) && (key === "waiting" || !isSet())) && isUnder(event, key)) return;
+  // what somebody chose is not typed into a program either while there is nothing for it to do. Only the one that quotes goes on to it: without marked words it is the program's, as in today's screens
+  if (!key || !act && (!isOwn(key) || key === "quote") || marks(event) || !(OVER_ALL.has(key) && (key === "waiting" || !isOver())) && isUnder(event, key)) return;
   event.preventDefault();
   event.stopPropagation();
   if (!act || event.repeat && !HELD.has(key)) return;

@@ -410,7 +410,9 @@ export const THUMB_WAYS: Ways = {
     await open("/next/");
     await tap(page.getByRole("button", { name: /^PCs/ }));
     await tap(page.getByRole("button", { name: "Add a PC" }));
-    await until(async () => path(page) === "/" && await page.title() === "another page");
+    // the devices have a page here
+    await until(() => path(page) === "/next/settings/devices");
+    await see(page.getByRole("heading", { level: 1, name: "PCs & devices" }));
     // the same from the menu of a PC
     await page.evaluate("localStorage.removeItem('ovis:screens')");
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -511,6 +513,23 @@ export const THUMB_WAYS: Ways = {
     await gone(sheet);
   } },
 
+  "the message box stands right over the keyboard of an iPhone, without the room of the bar that lies under that": { async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    await open();
+    const box = page.locator(".composer"), foot = (): Promise<string> => box.evaluate((box) => { box.style.setProperty("--foot-seen", "var(--foot, 34px)"); return getComputedStyle(box).getPropertyValue("--foot-seen").trim(); });
+    await see(box);
+    // no browser of these has such a bar: its room is in the padding by this alone
+    ok(await box.evaluate((box) => {
+      const rulesOf = (rules: CSSRuleList): CSSStyleRule[] => [...rules].flatMap((rule) => rule instanceof CSSStyleRule ? [rule] : rule instanceof CSSGroupingRule ? rulesOf(rule.cssRules) : []);
+      return [...document.styleSheets].flatMap((sheet) => rulesOf(sheet.cssRules)).some((rule) => /padding-bottom: var\(--foot, ?env\(safe-area-inset-bottom/.test(rule.style.cssText) && box.matches(rule.selectorText));
+    }));
+    equal(await foot(), "34px");
+    await keyboard(page, true);
+    equal(await foot(), "0px");
+    await keyboard(page, false);
+    equal(await foot(), "34px");
+  } },
+
   "a finger that reads back in a chat, or taps on it, puts the phone's keyboard away, and what was written stays": { async walk({ page, pc, open }) {
     pc.gone("question:q1");
     pc.another("pay", Array.from({ length: 40 }, (_, i) => ({ id: `e${i}`, at: Date.now(), type: "text" as const, text: `Before ${i}.` })));
@@ -578,7 +597,7 @@ export const THUMB_WAYS: Ways = {
     pc.gone("question:q1");
     await page.addInitScript(() => localStorage.setItem("ovis:settings", JSON.stringify({ uiFontSize: 10, chatFontSize: 10, showQuickReplies: true })));
     const small = async (): Promise<string[]> => await page.locator("input:not([type=file], [type=checkbox], [type=radio], [aria-hidden=true]), textarea:not(.xterm-helper-textarea), select").evaluateAll((all) => all.filter((one) => parseFloat(getComputedStyle(one).fontSize) < 16).map((one) => one.outerHTML.slice(0, 120)));
-    for (const [path, field] of [["/next/", "Search"], ["/next/pane/pay/chat", "Message"], ["/next/new", "Folder"], [`/next/pane/pay/file/${encodeURIComponent("/home/me/shop")}`, "Find a file"], ["/next/settings/appearance", "Terminal font"], ["/next/settings/chat", "Quick reply 1"]] as const) {
+    for (const [path, field] of [["/next/", "Search"], ["/next/pane/pay/chat", "Message"], ["/next/new", "Directory"], [`/next/pane/pay/file/${encodeURIComponent("/home/me/shop")}`, "Find a file"], ["/next/settings/appearance", "Terminal font"], ["/next/settings/chat", "Quick reply 1"]] as const) {
       await open(path);
       await see(page.getByLabel(field, { exact: false }).first());
       deepEqual(await small(), [], path);

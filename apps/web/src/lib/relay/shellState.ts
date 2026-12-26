@@ -1,9 +1,8 @@
 import type { Root } from "react-dom/client";
 import type { HoldState } from "../../../../../packages/protocol/account-devices-api.ts";
-import type { PendingPushStore } from "../push.ts";
 import type { AppPlatform } from "../appShell.ts";
 import type { AccountStore } from "../../../../../packages/account/store.ts";
-import type { EnrollmentState, ShellDeviceStore } from "./device.ts";
+import type { EnrollmentState, PendingPushStore, ShellDeviceStore } from "./device.ts";
 import type { KeptMark } from "./keptStorage.ts";
 import type { openRelayTransport } from "./transport.ts";
 import type { checkPc } from "./pcStatus.ts";
@@ -16,7 +15,6 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import type { UpdateStep } from "../../../../../packages/protocol/update.ts";
 import type { RelayOffer } from "../../../../../packages/mux/relay-offer.ts";
-import type { KnownPc } from "../account/knownPcs.ts";
 import type { MyPc } from "../account/myPcs.ts";
 import type { TelemetryOpenWay } from "../../../../../packages/protocol/telemetry.ts";
 import type { AccountProvider, AccountSession, SignInKey } from "../../../../../packages/account/store.ts";
@@ -102,7 +100,7 @@ export type AccountView =
   | { kind: "signing-in"; provider?: AccountProvider }
   /** `known`: the read failed, and these are the account's PCs this device listed at its last read that answered (knownPcs) */
   | {
-    kind: "signed-in"; provider: AccountProvider; pcs: MyPc[] | null; error: string | null; deleteError?: string; known?: readonly KnownPc[];
+    kind: "signed-in"; provider: AccountProvider; pcs: MyPc[] | null; error: string | null; deleteError?: string; known?: readonly Pick<MyPc, "server_id" | "name">[];
   };
 
 export interface EnrollmentCompletion { readonly state: "complete"; readonly admitted?: number }

@@ -97,6 +97,22 @@ it("calls for a question after ten seconds with a yes and a no, once, and takes 
   expect(phone).toHaveLength(2);
 });
 
+it("calls again after a new start for a question whose alert was still on its way to the push service", async () => {
+  const ovis = await start(pane("working")), phone = await subscribe(ovis, "phone"), safari = await subscribe(ovis, "safari");
+  const sends = service.getMockImplementation()!, { endpoint } = browsers[0]!.device;
+  let asked = 0;
+  // the push service of the phone gives no answer
+  service.mockImplementation(((...given: Parameters<typeof fetch>) => given[0] === endpoint ? (asked += 1, new Promise(() => {})) : sends(...given)) as typeof fetch);
+  put(pane("blocked"), question());
+  await pass(12);
+  expect([asked, phone.length, safari.length]).toEqual([1, 0, 1]);
+  ovis.alerts.end();
+  service.mockImplementation(sends);
+  await start(pane("blocked"), question({ id: "q2" }));
+  await pass(12);
+  expect([phone.length, safari.length]).toEqual([1, 1]);
+});
+
 it("lets nobody answer from an alert what it does not show whole, or what has no plain yes and no", async () => {
   const ovis = await start(pane("working")), phone = await subscribe(ovis, "phone"), watcher = await subscribe(ovis, "watcher", {}, "w");
   access = (owner) => owner === "w" ? "watch" : "all";

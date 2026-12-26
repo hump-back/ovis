@@ -1,4 +1,4 @@
-import type { OtherPcCandidate, OtherPcsDeps, OtherPcTransport } from "../lib/relay/otherPcs.ts";
+import type { OpenOtherPc, OtherPcCandidate, OtherPcTransport } from "../lib/relay/otherPc.ts";
 import type { Way } from "../../../../next/protocol/v1.ts";
 import { appShell } from "../lib/appShell.ts";
 import { callNative, hasNativePlugin } from "../lib/nativeApp.ts";
@@ -11,7 +11,7 @@ import { sleep } from "./ready.ts";
 import { looks } from "./shown.ts";
 
 /** Opens a PC. `away` hears what is known of it long before the wait for it is over. */
-export type Opens = (away: (yes: boolean) => void) => OtherPcsDeps["open"];
+export type Opens = (away: (yes: boolean) => void) => OpenOtherPc;
 
 /** The last release without the new screens. What is built from main says it is this one too, so it is asked. */
 const WITHOUT = parseVersion("0.5.19")!;
