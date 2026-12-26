@@ -57,7 +57,7 @@ function isObjectOf(kind: ToolVerbKind, input: string, object: string): boolean 
   });
 }
 
-const NARRATION_KEYS = ["summary", "description", "intent"] as const;
+const NARRATION_KEYS = ["summary", "description", "intent", "toolSummary"] as const;
 
 export function isToolNarration(part: { name: string; input: string }, summary: string): boolean {
   if (summary.trim().length === 0 || summary === part.name) return false;
