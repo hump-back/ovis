@@ -1,13 +1,13 @@
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index 3770b97d2b523e21027b8a997c256d1abb2c5f60..21427c94634d61553c3e40c6d635027f85ebd16c 100644
+index 6e7a55a24..ef49cd34a 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
 @@ -1,3 +1,4 @@
 +import { useHermesBadge, useHermesToolActivity } from "../lib/hermesToolActivity.ts";
- import { layoutScroll } from "../lib/layoutScroll.ts";
- import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
- import { createPortal } from "react-dom";
-@@ -230,12 +231,18 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
+ import { askAnswerOf } from "../../../../packages/protocol/ask.ts";
+ import { isAgentAtRest, isAgentBusy } from "../../../../packages/protocol/agent-status.ts";
+ import { layoutScroll } from "../../../../packages/terminal/layoutScroll.ts";
+@@ -239,12 +240,18 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
    // Native Grok/Agy events can arrive while Herdr still reports ready/done. This is display
    // feedback only: sending, queuing and stopping retain the server's input authority.
    const [answerWait, setAnswerWait] = useState<{ pane: string; page: ConversationTurn[] } | null>(null);
@@ -15,10 +15,10 @@ index 3770b97d2b523e21027b8a997c256d1abb2c5f60..21427c94634d61553c3e40c6d635027f
    const pageEnd = state.turns.at(-1);
 +  const hermesTool = useHermesToolActivity(machineId, paneId,
 +    agent === "hermes" && connected && !ended && !backgroundWait && !agentSessionLastSeen && !prompt
-+      && (agentStatus === "idle" || agentStatus === "done" || agentStatus === "unknown")
++      && (isAgentAtRest(agentStatus) || agentStatus === "unknown")
 +      && state.source === "conversation" && state.conversationSource === "hermes-transcript" && state.activity === undefined
 +      ? pageEnd : undefined);
-   const awaitingAnswer = answerWait !== null && answerWait.pane === paneId && (agentStatus === "idle" || agentStatus === "done")
+   const awaitingAnswer = answerWait !== null && answerWait.pane === paneId && isAgentAtRest(agentStatus)
      && (answerWait.page === state.turns || (pageEnd?.role === "assistant" && !endedOnAnswer(pageEnd)));
    // A settled turn can leave a background tool in the transcript without a final answer (Antigravity).
    const settledBackgroundWait = backgroundWait && paneStatus({ agent_status: agentStatus, background_wait: true }) === "waiting" && state.activity !== "thinking";
@@ -27,7 +27,7 @@ index 3770b97d2b523e21027b8a997c256d1abb2c5f60..21427c94634d61553c3e40c6d635027f
    const activity = settledBackgroundWait ? "idle" : state.activity ?? (shownStatus === "working" ? "working" : "idle");
    const workStatus = state.activity !== undefined && agentStatus !== "blocked" ? activity === "idle" ? "idle" : "working" : shownStatus;
    const workStatusRef = useRef<AgentStatus | undefined>(workStatus);
-@@ -267,7 +274,6 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
+@@ -275,7 +282,6 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
    }, [machineId, paneId, finishEpoch, finishId]);
    const [readPresentation, setReadPresentation] = useState<string>();
    const [endPresentation, setEndPresentation] = useState<{ state: ChatState; key: string | undefined } | null>(null);
@@ -35,23 +35,22 @@ index 3770b97d2b523e21027b8a997c256d1abb2c5f60..21427c94634d61553c3e40c6d635027f
    const [answeredPrompt, setAnsweredPrompt] = useState<string | null>(null);
    const sessionRef = useRef(agentSession);
    sessionRef.current = agentSession;
-@@ -905,6 +911,7 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
+@@ -919,6 +925,7 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
      enabled: agent === "hermes" && connected && !ended && !blocked && prompt === null && !backgroundWait && activity === "idle",
-     sends: sentWaiting, matches: settledSends, tail: state.turns.at(-1),
+     loaded, sends: sentWaiting, matches: settledSends, tail: state.turns.at(-1),
    });
 +  useHermesBadge(machineId, paneId, showHermesWait && !agentSessionLastSeen);
    const waitWords = useAnnouncedText(!loaded && error === null ? t("Loading conversation…") : waiting ? t("Waiting for the PC…") : null);
-   const retryRead = useCallback(() => {
-     readPending.end(); setReadPendingWaits(true); setFailures(0); conversationRefresh.refresh();
+   // no read of this agent's conversation has answered yet (a failed one counts as `loaded`) and nothing of it is on
+   // screen: the read has the whole chat to say how it goes
 diff --git a/apps/web/src/components/useHermesReplyWait.test.tsx b/apps/web/src/components/useHermesReplyWait.test.tsx
-index 9281f0379a8b1da07360f1f3e94b70510bdfd03c..5bafede06833d586632ddf7790e0a7e96dda7b58 100644
+index 81b20a854..6bc8133d7 100644
 --- a/apps/web/src/components/useHermesReplyWait.test.tsx
 +++ b/apps/web/src/components/useHermesReplyWait.test.tsx
-@@ -57,3 +57,33 @@ test("switching pane scope clears the old wait and never reopens it", async () =
-     expect(await draw([send])).toBe("clear");
+@@ -49,6 +49,36 @@ test("a reply that is already recorded, a stale receipt, and an unanswered bubbl
    } finally { await page.close(); }
  });
-+
+ 
 +import { hasHermesTool, hermesToolDeadline, useHermesToolActivity, useHermesToolPanes } from "../lib/hermesToolActivity.ts";
 +
 +test("Hermes tool progress bridges a missing status edge and clears on answer, expiry or unmount", async () => {
@@ -81,9 +80,13 @@ index 9281f0379a8b1da07360f1f3e94b70510bdfd03c..5bafede06833d586632ddf7790e0a7e9
 +    expect(page.container.textContent).toBe("false/false");
 +  } finally { await page.close(); }
 +});
++
+ test("switching pane scope clears the old wait and never reopens it, even after remounting", async () => {
+   const { page, draw } = fixture();
+   const send = receipt();
 diff --git a/apps/web/src/lib/hermesToolActivity.ts b/apps/web/src/lib/hermesToolActivity.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..08e7a594bdfa9830b4a0ffa4df6de35c51e9a892
+index 000000000..08e7a594b
 --- /dev/null
 +++ b/apps/web/src/lib/hermesToolActivity.ts
 @@ -0,0 +1,56 @@
@@ -144,17 +147,17 @@ index 0000000000000000000000000000000000000000..08e7a594bdfa9830b4a0ffa4df6de35c
 +  }, [machine, pane, active]);
 +}
 diff --git a/apps/web/src/lib/sidebarActivity.tsx b/apps/web/src/lib/sidebarActivity.tsx
-index 620943de4dc41b9fd8f39b3b6a316362c3be1285..3c172803f134459139b51fdbbeced1a87819737f 100644
+index 48b0f519d..cdca229f9 100644
 --- a/apps/web/src/lib/sidebarActivity.tsx
 +++ b/apps/web/src/lib/sidebarActivity.tsx
 @@ -1,3 +1,4 @@
 +import { hasHermesTool, useHermesToolPanes } from "./hermesToolActivity.ts";
  import { type ReactNode, createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
- import type { Machine } from "../../../../packages/protocol/machines.ts";
- import type { AgentStatus, HerdrPane } from "../../../../packages/protocol/protocol.ts";
-@@ -366,12 +367,15 @@ export function useSidebarActivityState(machines: readonly Machine[], selectedMa
+ import { continuedStatusSession, differentStatusOwner } from "../../../../packages/protocol/agent-status.ts";
+ import { LOCAL_MACHINE, type Machine } from "../../../../packages/protocol/machines.ts";
+@@ -437,12 +438,15 @@ export function useSidebarActivityState(machines: readonly Machine[], selectedMa
      if (!sameSeen(seenRef.current, next)) setSeen(next);
-   }, [machines, selectedMachineId, presentedPaneId, panePresence, pageVisible]);
+   }, [machines, selectedMachineId, presentedPaneId, panePresence, pageVisible, pageUse, untold]);
  
 +  const hermesTools = useHermesToolPanes();
    const status = useMemo<SidebarActivity["status"]>(() => (machineId, pane) => {

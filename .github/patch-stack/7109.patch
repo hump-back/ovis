@@ -1,54 +1,51 @@
 diff --git a/apps/host/agents/agent-driver.ts b/apps/host/agents/agent-driver.ts
-index c9720e4..073a0b6 100644
+index 9824bb409..31ac68bb1 100644
 --- a/apps/host/agents/agent-driver.ts
 +++ b/apps/host/agents/agent-driver.ts
-@@ -176,6 +176,7 @@ const drivers = {
-   kiro: { prompt: ownDialogs("kiro", recordedApproval("kiro")), page: pageReaders.kiro },
-   "prime-agent": { models: cliProbe("prime-agent"), stream: streamReaders.pi },
-   kimi: { stream: streamReaders.kimi },
+@@ -161,6 +161,7 @@ const drivers = {
+     prompt: dialogs("hermes", { approval: recordedApproval("hermes"), keyboard: { runs: isHermesForeground, windows: false, fallback: true, below: true } }),
+     page: pageReaders.hermes, resume: sessionResume("hermes"),
+   },
 +  qwen: { stream: streamReaders.qwen },
-   gemini: { launch: { shell: true, windows: true, process: isGeminiProcess }, stream: streamReaders.gemini },
-   muse: { stream: streamReaders.muse },
- } satisfies Registry;
+   grok: { models: cliProbe("grok"), stream: streamReaders.grok, resume: sessionResume("grok") },
+   agy: {
+     models: cliProbe("agy"), prompt: ownDialogs("agy", unlessIdleShell, recordedApproval("agy")), stream: streamReaders.agy, resume: sessionResume("agy"),
 diff --git a/apps/host/agents/agent-transcript.ts b/apps/host/agents/agent-transcript.ts
-index 1e37c2a..95e7774 100644
+index 35f98be0c..1ada9986e 100644
 --- a/apps/host/agents/agent-transcript.ts
 +++ b/apps/host/agents/agent-transcript.ts
-@@ -12,6 +12,7 @@ import { devinConversation } from "./devin/devin.ts";
- import { dshConversation, type DshTranscript } from "./dsh/dsh.ts";
- import { parseGrokTranscript, GrokUnavailable } from "./grok/grok.ts";
- import { hermesConversationPage } from "./hermes/hermes.ts";
+@@ -1,3 +1,4 @@
 +import { parseQwenTranscript } from "./qwen/qwen.ts";
- import { parseKimiTranscript } from "./kimi/kimi.ts";
- import { kiroConversation, type KiroTranscript } from "./kiro/kiro.ts";
- import { LettaUnavailable, parseLettaTranscript } from "./letta/letta.ts";
-@@ -69,6 +70,7 @@ export const streamReaders = {
-   agy: { parse: (text, { path }) => parseAgyTranscript(text, path) },
-   gemini: { parse: (text, { path }) => parseGeminiTranscript(text, path) },
-   kimi: { parse: text => parseKimiTranscript(text) },
+ import type { ConversationTurn } from "../../../packages/protocol/protocol.ts";
+ import { parseAgyTranscript } from "./agy/agy.ts";
+ import { createClaudeTranscriptParser, parseClaudeTranscript } from "./claude/claude-transcript.ts";
+@@ -47,6 +48,7 @@ function piFamily(agent: "pi" | "omo" | "omp"): StreamReader {
+ type SourceAgent<Source extends string> = Source extends `${infer Agent}-transcript` ? Agent : never;
+ 
+ export const streamReaders = {
 +  qwen: { parse: text => parseQwenTranscript(text) },
-   grok: { parse(text, { path }) {
-     try { return parseGrokTranscript(text, path); } catch (error) {
-       if (error instanceof GrokUnavailable) throw new ConversationUnavailable("transcript_missing");
+   pi: piFamily("pi"), omo: piFamily("omo"), omp: piFamily("omp"),
+   claude: {
+     parse(text, { path, noticed }) {
 diff --git a/apps/host/agents/common/conversation-shared.ts b/apps/host/agents/common/conversation-shared.ts
-index bb286fa..a81a05b 100644
+index cb9b0669d..133fff772 100644
 --- a/apps/host/agents/common/conversation-shared.ts
 +++ b/apps/host/agents/common/conversation-shared.ts
-@@ -147,7 +147,7 @@ export class HistoryChanged extends Error {
+@@ -124,7 +124,7 @@ export class HistoryChanged extends Error {
  
  export type RecognizedConversation = {
    activity?: "thinking" | "working" | "idle";
--  source: "dsh-transcript" | "kiro-transcript" | "copilot-transcript" | "grok-transcript" | "agy-transcript" | "muse-transcript" | "letta-transcript" | "kimi-transcript" | "claude-transcript" | "omp-transcript" | "omo-transcript" | "gjc-transcript" | "gemini-transcript" | "pi-transcript" | "cmd-transcript" | "codex-transcript" | "devin-transcript" | "opencode-transcript" | "hermes-transcript";
-+  source: "dsh-transcript" | "kiro-transcript" | "copilot-transcript" | "grok-transcript" | "agy-transcript" | "muse-transcript" | "letta-transcript" | "kimi-transcript" | "claude-transcript" | "omp-transcript" | "omo-transcript" | "gjc-transcript" | "gemini-transcript" | "qwen-transcript" | "pi-transcript" | "cmd-transcript" | "codex-transcript" | "devin-transcript" | "opencode-transcript" | "hermes-transcript";
+-  source: "dsh-transcript" | "grok-transcript" | "agy-transcript" | "claude-transcript" | "omp-transcript" | "omo-transcript" | "pi-transcript" | "codex-transcript" | "opencode-transcript" | "hermes-transcript";
++  source: "dsh-transcript" | "qwen-transcript" | "grok-transcript" | "agy-transcript" | "claude-transcript" | "omp-transcript" | "omo-transcript" | "pi-transcript" | "codex-transcript" | "opencode-transcript" | "hermes-transcript";
    turns: ConversationTurn[];
    metadata: ConversationMetadata;
    screen?: true;
 diff --git a/apps/host/agents/qwen/qwen.test.ts b/apps/host/agents/qwen/qwen.test.ts
 new file mode 100644
-index 0000000..9a878d5
+index 000000000..47c86633d
 --- /dev/null
 +++ b/apps/host/agents/qwen/qwen.test.ts
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,166 @@
 +import { afterEach, expect, test } from "bun:test";
 +import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 +import { tmpdir } from "node:os";
@@ -161,6 +158,30 @@ index 0000000..9a878d5
 +  expect(turns[1]!.parts[2]).toMatchObject({ state: "error", error: true, name: "shell", output: "failed" });
 +});
 +
++test("keeps Qwen progress before each file read during work and after the final answer", () => {
++  const read = (id: string, progress: string, file: string) => ({
++    type: "assistant", uuid: id, message: { role: "model", parts: [
++      { text: progress }, call(id, "read_file", { file_path: file }),
++    ] },
++  });
++  const history = [
++    user("u", "Read both files"),
++    read("a", "Reading the first file.", "a.txt"),
++    result("a", { output: "alpha" }),
++    read("b", "Reading the second file.", "b.txt"),
++    result("b", { output: "beta" }),
++  ];
++  const expected = [
++    { kind: "text", phase: "commentary", text: "Reading the first file." },
++    { kind: "tool", name: "read_file", call_id: "a", state: "ok" },
++    { kind: "text", phase: "commentary", text: "Reading the second file." },
++    { kind: "tool", name: "read_file", call_id: "b", state: "ok" },
++  ];
++  expect(parseQwenTranscript(jsonl(...history))[1]!.parts).toMatchObject(expected);
++  expect(parseQwenTranscript(jsonl(...history, reply("end", "Both files read.")))[1]!.parts)
++    .toMatchObject([...expected, { kind: "text", text: "Both files read." }]);
++});
++
 +test("pending calls update on append and expanded output follows the visible branch", async () => {
 +  const { transcriptToolOutput } = await import("../../panes/conversation.ts");
 +  const { chats } = fixture();
@@ -193,7 +214,7 @@ index 0000000..9a878d5
 +});
 diff --git a/apps/host/agents/qwen/qwen.ts b/apps/host/agents/qwen/qwen.ts
 new file mode 100644
-index 0000000..7242f1f
+index 000000000..7242f1f5b
 --- /dev/null
 +++ b/apps/host/agents/qwen/qwen.ts
 @@ -0,0 +1,256 @@
@@ -454,111 +475,100 @@ index 0000000..7242f1f
 +  state.ends.set(entry.uuid, end);
 +}
 diff --git a/apps/host/panes/conversation.ts b/apps/host/panes/conversation.ts
-index 251ec81..3942811 100644
+index dfcb11ce6..4eb57e614 100644
 --- a/apps/host/panes/conversation.ts
 +++ b/apps/host/panes/conversation.ts
-@@ -54,6 +54,7 @@ import { AGY_CATALOG_BYTES, agyDatabasePath, agyToolOutput } from "../agents/agy
- import { agyFreshSession, resolveAgyStore, sameAgyStore } from "../agents/agy/agy-store.ts";
- import { museToolOutput } from "../agents/muse/muse.ts";
- import { lettaToolOutputOffThread } from "../agents/letta/letta.ts";
+@@ -31,6 +31,7 @@ import { stat as statAsync } from "node:fs/promises";
+ import { readStatuslineContext } from "../agents/claude/statusline.ts";
+ import nodePath from "node:path";
+ import { agentDriver } from "../agents/agent-driver.ts";
 +import { qwenToolOutput } from "../agents/qwen/qwen.ts";
- import { geminiToolOutput } from "../agents/gemini/index.ts";
- import { lettaLocalSettings } from "../agents/letta/letta-store.ts";
- import { kimiToolOutput } from "../agents/kimi/kimi.ts";
-@@ -75,7 +76,7 @@ import { userHome } from "../../../packages/protocol/user-home.ts";
- import { codexOutputText } from "../agents/codex/codex-transcript-parser.ts";
- import { writtenSessions, copilotBindings, remember, PANE_READS_MAX, rememberPaneRead, rememberPaneSession, rememberClaudePreviewTarget, rememberCodexPreviewTarget, rememberPaneDevin, noteBinding, rebound, forgets, forgottenSince } from "./transcript-state.ts";
+ import { dshToolOutput } from "../agents/dsh/dsh.ts";
+ 
+ import type { ConversationMetadata } from "../../../packages/protocol/protocol.ts";
+@@ -67,7 +68,7 @@ import { codexOutputText } from "../agents/codex/codex-transcript-parser.ts";
+ import { writtenSessions, rememberPaneRead, rememberPaneSession, rememberClaudePreviewTarget, rememberCodexPreviewTarget, noteBinding, rebound, forgets, forgottenSince } from "./transcript-state.ts";
  import { withKnownClaudePane } from "../agents/claude/transcript-claude.ts";
--import { copilotHistoryIdentity, RevisionUnchecked, authorizedFile, pageFile, readSettled, transcriptStream, readStream, windowStart, readAuthorized } from "./transcript-stream.ts";
-+import { copilotHistoryIdentity, RevisionUnchecked, authorizedFile, applyHistoryBoundary, pageFile, readSettled, transcriptStream, readStream, windowStart, readAuthorized } from "./transcript-stream.ts";
- import { copilotTranscriptPath, type ResolvedTranscript, type NativeTranscript, resolveTranscript, paneTranscript } from "./transcript-paths.ts";
+ import { FileBusyError } from "../platform/file-pool.ts";
+-import { RevisionUnchecked, pageFile, readSettled, transcriptStream, readStream, windowStart, readAuthorized } from "./transcript-stream.ts";
++import { RevisionUnchecked, applyHistoryBoundary, pageFile, readSettled, transcriptStream, readStream, windowStart, readAuthorized } from "./transcript-stream.ts";
+ import { type NativeTranscript, resolveTranscript, paneTranscript } from "./transcript-paths.ts";
  import { IMAGE_SEARCH_WINDOW, linesWithSteps, NOT_A_RECORD, UNREAD, recordShapeSteps, scanStringSteps } from "./transcript-images.ts";
  import { transcriptPage, agyTranscriptPage } from "./transcript-pages.ts";
-@@ -392,6 +393,11 @@ async function readPaneConversation(paneId: string, codexHome?: string, page: Co
+@@ -328,6 +329,10 @@ async function readPaneConversation(paneId: string, codexHome?: string, page: Co
+         ledger = { dev: opened.dev, ino: opened.ino };
+         return null;
        }
-       history = transcript.source === "copilot-transcript" ? copilotHistoryIdentity(transcript.path) : null;
-       prefix = history !== null && transcript.source === "copilot-transcript" ? copilotPrefix(paneId, `${transcript.binding}\0${history}`, transcript.path) : null;
-+      if (transcript.source === "qwen-transcript" && transcript.qwen) {
++      if (transcript.source === "qwen-transcript") {
 +        const opened = fstatSync(pageFile!.fd, { bigint: true });
-+        if (opened.dev !== transcript.qwen.file.dev || opened.ino !== transcript.qwen.file.ino) throw new ConversationReadPending();
-+        return transcriptPage("qwen-transcript", transcript.path, page);
++        if (!transcript.qwen || opened.dev !== transcript.qwen.file.dev || opened.ino !== transcript.qwen.file.ino) throw new ConversationReadPending();
 +      }
-       return transcriptPage(transcript.source, transcript.path, prefix === null ? page : copilotPage(page, prefix), transcript.codexHome ?? codexHome, transcript.piAgentDir, transcript.piSelection);
+       return transcriptPage(transcript.source, transcript.path, page, transcript.codexHome ?? codexHome, transcript.piAgentDir, transcript.piSelection);
      });
-     if (settled === null) throw new ConversationUnavailable("no_session_id");
-@@ -495,11 +501,14 @@ async function readPaneConversation(paneId: string, codexHome?: string, page: Co
-       if (fresh.piSelection?.generation !== transcript.piSelection?.generation
-         || fresh.piSelection?.leaf !== transcript.piSelection?.leaf) throw new PiBranchMoved();
-     }
-+    if (transcript.source === "qwen-transcript" && fresh.source === "qwen-transcript" && transcript.qwen?.owner !== fresh.qwen?.owner) {
-+      throw new ConversationUnavailable("no_session_id");
-+    }
-     if (transcript.source === "kimi-transcript" && fresh.source === "kimi-transcript" && transcript.kimiOwner !== fresh.kimiOwner) {
-       throw new ConversationUnavailable("no_session_id");
-     }
+     // a page that is gone is told nothing
+@@ -395,6 +400,9 @@ async function readPaneConversation(paneId: string, codexHome?: string, page: Co
+     throw error;
    }
--  const identity = resolved.source === "agy-transcript" || resolved.source === "copilot-transcript" || resolved.source === "letta-transcript" || resolved.source === "kimi-transcript" ? resolved.path
-+  const identity = resolved.source === "agy-transcript" || resolved.source === "copilot-transcript" || resolved.source === "letta-transcript" || resolved.source === "kimi-transcript" || resolved.source === "qwen-transcript" ? resolved.path
-     : resolved.source === "claude-transcript" ? nodePath.basename(resolved.path, ".jsonl")
-     : resolved.source === "pi-transcript" || resolved.source === "cmd-transcript" || resolved.source === "omp-transcript" ? realpathSync(resolved.path) : null;
-   const status = snapshot.panes.find((pane) => pane.pane_id === paneId)?.agent_status;
-@@ -645,6 +654,11 @@ export async function toolOutput(paneId: string, ref: string, codexHome?: string
+   if (fresh.source !== transcript.source || fresh.path !== transcript.path || !live()) throw new ConversationUnavailable("no_session_id");
++  if (transcript.source === "qwen-transcript" && fresh.source === "qwen-transcript" && fresh.qwen?.owner !== transcript.qwen?.owner) {
++    throw new ConversationReadPending();
++  }
+   if (transcript.source === "pi-transcript" && fresh.source === "pi-transcript") {
+     if (fresh.piFile !== transcript.piFile || !!fresh.piSelection !== !!transcript.piSelection) throw new ConversationReadPending();
+     if (fresh.piSelection?.generation !== transcript.piSelection?.generation
+@@ -518,10 +526,17 @@ export async function toolOutput(paneId: string, ref: string, codexHome?: string
+   if (resolved.source === "grok-transcript" && resolved.grokDatabase) return null;
    if (resolved.source === "hermes-transcript") return hermesToolOutput(resolved.sessionId, resolved.path, ref, TOOL_OUTPUT_MAX);
    const transcript = resolved;
-   const lookup = (): string | null => {
+-  const lookup = (): string | null => transcript.source === "agy-transcript" ? null
+-    : transcriptToolOutput(transcript.source, transcript.path, ref, transcript.codexHome ?? codexHome, transcript.piSelection?.leaf);
++  const lookup = (): string | null => {
 +    if (transcript.source === "qwen-transcript") {
 +      if (!transcript.qwen || !pageFile) return null;
 +      const opened = fstatSync(pageFile.fd, { bigint: true });
 +      if (opened.dev !== transcript.qwen.file.dev || opened.ino !== transcript.qwen.file.ino) return null;
 +    }
-     let nativeRef = ref;
-     if (transcript.source === "copilot-transcript") {
-       let history: string;
-@@ -658,18 +672,19 @@ export async function toolOutput(paneId: string, ref: string, codexHome?: string
-       : transcriptToolOutput(transcript.source, transcript.path, nativeRef, transcript.codexHome ?? codexHome, transcript.piSelection?.leaf);
-   };
++    return transcript.source === "agy-transcript" ? null
++      : transcriptToolOutput(transcript.source, transcript.path, ref, transcript.codexHome ?? codexHome, transcript.piSelection?.leaf);
++  };
    let output: string | null;
--  if (resolved.source === "copilot-transcript" || resolved.source === "omo-transcript") {
-+  if (resolved.source === "copilot-transcript" || resolved.source === "omo-transcript" || resolved.source === "qwen-transcript") {
+-  if (resolved.source === "omo-transcript") {
++  if (resolved.source === "omo-transcript" || resolved.source === "qwen-transcript") {
      let settled: { value: string | null } | null;
-     try { settled = await readSettled({ path: resolved.path, checkWindow: false, live }, lookup); }
+     try { settled = await readSettled({ path: resolved.path, live }, lookup); }
      catch (error) { if (error instanceof ConversationUnavailable || error instanceof ConversationReadPending) return null; throw error; }
-     // a pane bound to another transcript while this settled (another OmO session) has not this output:
-     // one seen bound elsewhere is refused at once, any other resolved again.
-     if (settled === null || rebound(paneId, transcript)) return null;
--    if (transcript.source === "omo-transcript") {
-+    if (transcript.source === "omo-transcript" || transcript.source === "qwen-transcript") {
-       let fresh: NativeTranscript;
-       try { fresh = await paneTranscript(paneId, codexHome, undefined, undefined, opencodeDb, hermesHome, grokHome, museData); }
-       catch (error) { if (error instanceof ConversationUnavailable) return null; throw error; }
-       if (fresh.source !== transcript.source || fresh.path !== transcript.path || rebound(paneId, transcript)) return null;
-+      if (transcript.source === "qwen-transcript" && fresh.source === "qwen-transcript" && fresh.qwen?.owner !== transcript.qwen?.owner) return null;
-     }
+@@ -532,6 +547,7 @@ export async function toolOutput(paneId: string, ref: string, codexHome?: string
+     try { fresh = await paneTranscript(paneId, codexHome, undefined, opencodeDb, hermesHome, grokHome); }
+     catch (error) { if (error instanceof ConversationUnavailable) return null; throw error; }
+     if (fresh.source !== transcript.source || fresh.path !== transcript.path || rebound(paneId, transcript)) return null;
++    if (transcript.source === "qwen-transcript" && fresh.source === "qwen-transcript" && fresh.qwen?.owner !== transcript.qwen?.owner) return null;
      output = settled.value;
-   } else if (resolved.source === "pi-transcript" || resolved.source === "cmd-transcript" || resolved.source === "codex-transcript") {
-@@ -733,6 +748,17 @@ export function transcriptToolOutput(source: Exclude<StreamSource, "agy-transcri
-     return output !== null && output.length > TOOL_OUTPUT_MAX ? `${output.slice(0, TOOL_OUTPUT_MAX)}\n… trimmed` : output;
-   }
-   if (source === "pi-transcript" || source === "cmd-transcript") return piToolOutput(path, ref, piLeaf);
+   } else if (resolved.source === "pi-transcript" || resolved.source === "codex-transcript") {
+     output = readAuthorized(resolved.path, lookup);
+@@ -564,6 +580,18 @@ export function transcriptToolOutput(source: Exclude<StreamSource, "agy-transcri
+   // each open of the log is held to the file the path names as the lookup begins (readAuthorized)
+   if (source === "grok-transcript") return readAuthorized(path, () => grokToolOutput(path, ref));
+   if (source === "pi-transcript") return piToolOutput(path, ref, piLeaf);
 +  if (source === "qwen-transcript") {
 +    const match = /^qwen:([a-zA-Z0-9_-]{1,96}):(\d+)$/u.exec(ref);
 +    if (!match) return null;
 +    const stream = transcriptStream(source, path, statSync(path), codexHome ?? defaultCodexHome());
 +    applyHistoryBoundary(path, stream, source);
 +    for (const [start, end] of finish(linesWithSteps(stream, match[1]!, stream.floor, stream.length))) {
++      if (stream.hidden?.some(([first, last]) => start >= first && start < last)) continue;
 +      const output = qwenToolOutput(readStream(stream, start, end).toString("utf8"), match[1]!, Number(match[2]));
 +      if (output !== null) return output;
 +    }
 +    return null;
 +  }
-   if (source === "kimi-transcript") return readAuthorized(path, () => kimiToolOutput(path, ref, TOOL_OUTPUT_MAX));
    if (source === "omo-transcript") {
      try {
+       const stream = transcriptStream(source, path, statSync(path), codexHome ?? defaultCodexHome());
 diff --git a/apps/host/panes/transcript-pages.ts b/apps/host/panes/transcript-pages.ts
-index cd1b1d4..7dc543f 100644
+index 63c131be4..9528fc696 100644
 --- a/apps/host/panes/transcript-pages.ts
 +++ b/apps/host/panes/transcript-pages.ts
-@@ -513,7 +513,11 @@ function transcriptPageRead(source: StreamSource, path: string, page: Conversati
+@@ -440,7 +440,11 @@ function transcriptPageRead(source: StreamSource, path: string, page: Conversati
    const turns = parsed.some((turn, index) => turn.parts[0]?.kind === "goal_wait" && (page.before !== undefined || index < parsed.length - 1))
      ? parsed.filter((turn, index) => turn.parts[0]?.kind !== "goal_wait" || (page.before === undefined && index === parsed.length - 1))
      : parsed;
@@ -572,19 +582,19 @@ index cd1b1d4..7dc543f 100644
    // another read on the next poll, not permanently cache a torn tail.
    cache.delete(key);
 diff --git a/apps/host/panes/transcript-paths.ts b/apps/host/panes/transcript-paths.ts
-index b4c3162..5a30f5a 100644
+index 1e8fa8743..ec2fea82b 100644
 --- a/apps/host/panes/transcript-paths.ts
 +++ b/apps/host/panes/transcript-paths.ts
-@@ -33,6 +33,7 @@ import { resolveAgyStore, sameAgyStore, type AgyStore } from "../agents/agy/agy-
- import { MuseLogUnreadable, resolveMuseSession } from "../agents/muse/muse-store.ts";
- import { programName } from "../../../packages/hc/agent-identity.ts";
- import { resolveLettaTranscript } from "../agents/letta/letta-store.ts";
+@@ -27,6 +27,7 @@ import { resolveGrokSession } from "../agents/grok/grok-store.ts";
+ import { AgyUnavailable, agyCatalogOffThread } from "../agents/agy/agy.ts";
+ import { sameAgyStore, type AgyStore } from "../agents/agy/agy-store.ts";
+ import { agyShownStore, type AgyReading } from "../agents/agy/agy-windows-reading.ts";
 +import { qwenTranscriptForProcess, type QwenBinding } from "../agents/qwen/qwen.ts";
- import { kimiTranscriptForPane } from "../agents/kimi/kimi.ts";
- import { copilotApiTranscript, copilotExplicitResume, copilotHandoffSession, copilotTerminalOwner, copilotTranscriptFile, copilotUnwrittenSession, readCopilotProcessSession } from "../agents/copilot/copilot-store.ts";
- import { collapseCopilotLauncher, copilotSelectionUnchanged, readCopilotForeground } from "../agents/copilot/copilot-foreground.ts";
-@@ -103,6 +104,23 @@ export function agentProcesses<T extends { argv?: readonly string[] | null; argv
-   return [...native, ...interpreted.filter((entry) => !native.includes(entry))];
+ import { programName } from "../../../packages/hc/agent-identity.ts";
+ import { ConversationNotStarted, ConversationReadPending, ConversationUnavailable, openBound, readBound, type StreamSource } from "../agents/common/conversation-shared.ts";
+ import { hermesTranscriptForPane } from "../agents/hermes/hermes.ts";
+@@ -331,6 +332,23 @@ export async function ompTranscriptPath(paneId: string, cwd: string, known?: Kno
+   return authorized === null ? { path: held, blobs: null } : { ...ompAuthorizedTranscript(authorized), identity: authorized.identity };
  }
  
 +// Qwen can relaunch itself under Node with --expose-gc. The CLI child owns
@@ -604,22 +614,22 @@ index b4c3162..5a30f5a 100644
 +  return { pid: owner.pid, cwd: owner.cwd, parentPid: parent?.pid };
 +}
 +
- const JOB_DEPTH = 6;
- const JOB_PROCESSES = 256;
- 
-@@ -528,7 +546,7 @@ export type ResolvedTranscript =
-     gjcFile?: string;
-     omoFile?: string;
+ export type NativeTranscript =
+   | ({ path: string; codexHome?: string; agy?: AgyStore | AgyReading; piAgentDir?: string | null; ompBlobs?: string | null;
+     ompFile?: string | undefined;
+@@ -340,7 +358,7 @@ export type NativeTranscript =
      claudeFile?: string;
--    codexFile?: string; kimiOwner?: string; letta?: { store: string; agent: string; conversation: string } } & (
-+    codexFile?: string; qwen?: QwenBinding; kimiOwner?: string; letta?: { store: string; agent: string; conversation: string } } & (
-     | { source: Exclude<StreamSource, "copilot-transcript" | "grok-transcript"> }
+     /** the config dir its process proved to run in; absent where the server's stands in for it */
+     claudeStore?: string;
+-    codexFile?: string } & (
++    codexFile?: string; qwen?: QwenBinding } & (
+     | { source: Exclude<StreamSource, "grok-transcript"> }
      | { source: "grok-transcript"; grokDatabase?: string }
-     | ({ source: "copilot-transcript" } & CopilotTranscriptBinding)
-@@ -666,6 +684,14 @@ export async function resolveTranscript(pane: HerdrPane, cwd: string, codexHome?
-       if ("unwritten" in found) throw new ConversationNotStarted(found.unwritten.id, "gemini-transcript", found.unwritten.path);
-       return { source: "gemini-transcript", path: found.path };
-     }
+   ))
+@@ -393,6 +411,14 @@ export async function resolveTranscript(pane: HerdrPane, cwd: string, codexHome?
+   const sessionCwd = typeof pane.foreground_cwd === "string" && pane.foreground_cwd.length > 0 ? pane.foreground_cwd : cwd;
+   try {
+     if (agent === "dsh" || agent === "dsh-tui") return { source: "dsh-transcript", ...await resolveDshTranscript(await dshForeground(known)) };
 +    if (agent === "qwen" && pane.agent === "qwen") {
 +      const info = known === undefined ? await paneProcessInfo(paneId).catch(() => undefined) : known;
 +      if (info?.other_machine) throw new ConversationUnavailable("no_session_path");
@@ -628,123 +638,133 @@ index b4c3162..5a30f5a 100644
 +      if (found === null) throw new ConversationUnavailable("no_session_path");
 +      return { source: "qwen-transcript", path: found.path, qwen: found };
 +    }
-     if (agent === "pi") {
-       const found = await piTranscriptPath(paneId, undefined, {
-         requireBranch: true, ...(known === undefined ? {} : { processInfo: known }),
+     if (agent === "grok") {
+       const found = await resolveGrokSession(pane, grokHome);
+       if (!found) throw new ConversationUnavailable("no_session_path");
 diff --git a/apps/host/panes/transcript-state.ts b/apps/host/panes/transcript-state.ts
-index 628d067..035b97d 100644
+index 6dfb22da0..62acf40c5 100644
 --- a/apps/host/panes/transcript-state.ts
 +++ b/apps/host/panes/transcript-state.ts
 @@ -1,3 +1,4 @@
 +import type { QwenRewinds } from "../agents/qwen/qwen.ts";
+ import { remember } from "../platform/remember.ts";
  import type { ConversationMetadata, ConversationTurn } from "../../../packages/protocol/protocol.ts";
  import { awaitingClaudeReply, awaitingCodexReply } from "../../../packages/protocol/conversation.ts";
- import { forgetAllCodexState, forgetCodexStateFor, rolloutThread } from "../agents/codex/codex.ts";
-@@ -33,7 +34,7 @@ export const copilotBindings = new Map<string, { identity: string; prefix: strin
+@@ -28,7 +29,7 @@ export const cache = new Map<string, { source: RecognizedConversation["source"];
  export const transcriptRevisions = new Map<string, TranscriptRevision>();
  
  export const uncheckedGrowths = new Map<string, true>();
--export const clearScans = new Map<string, { id: string; source: RecognizedConversation["source"]; scanned: number; floor: number; tail: string; settings: Partial<Record<SettingType, { offset: number; end: number; line: string }>>; branch?: ClaudeBranch; claude?: ClaudeSettings; pictures?: PictureIndex; undo?: KimiUndo; omoAsks?: OmoAskIndex }>();
-+export const clearScans = new Map<string, { id: string; source: RecognizedConversation["source"]; scanned: number; floor: number; tail: string; settings: Partial<Record<SettingType, { offset: number; end: number; line: string }>>; branch?: ClaudeBranch; claude?: ClaudeSettings; pictures?: PictureIndex; undo?: KimiUndo; qwenRewinds?: QwenRewinds; omoAsks?: OmoAskIndex }>();
+-export const clearScans = new Map<string, { id: string; source: RecognizedConversation["source"]; scanned: number; read?: number; floor: number; tail: string; settings: Partial<Record<SettingType, { offset: number; end: number; line: string }>>; branch?: ClaudeBranch; claude?: ClaudeSettings; pictures?: PictureIndex; omoAsks?: OmoAskIndex }>();
++export const clearScans = new Map<string, { id: string; source: RecognizedConversation["source"]; scanned: number; read?: number; floor: number; tail: string; settings: Partial<Record<SettingType, { offset: number; end: number; line: string }>>; branch?: ClaudeBranch; claude?: ClaudeSettings; pictures?: PictureIndex; omoAsks?: OmoAskIndex; qwenRewinds?: QwenRewinds }>();
  export const liveScans = new Map<string, LiveScan>();
  export const settledTurns = new Map<string, SettledTurns>();
  
 diff --git a/apps/host/panes/transcript-stream.ts b/apps/host/panes/transcript-stream.ts
-index 85eb939..228effd 100644
+index 06cf1ee13..0729a3347 100644
 --- a/apps/host/panes/transcript-stream.ts
 +++ b/apps/host/panes/transcript-stream.ts
-@@ -16,6 +16,7 @@ import { bindFile, ConversationReadPending, ConversationUnavailable, openBound,
+@@ -15,6 +15,7 @@ import { HISTORY_IDS_KEPT } from "../agents/common/history-kept.ts";
  import { isContextClear } from "../agents/common/transcript-records.ts";
  import { omoAnswerEntry, type OmoAskState, omoAskUpdates } from "../agents/common/omo-ask.ts";
  import type { TranscriptEntry } from "../agents/claude/claude-transcript.ts";
 +import { followQwenRewind } from "../agents/qwen/qwen.ts";
  import { claudeForks, followClaudeBranch } from "./transcript-turns.ts";
- import { transcriptRevisions, uncheckedGrowths, clearScans, remember } from "./transcript-state.ts";
- 
-@@ -591,7 +592,7 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
-   const previousScanned = previous?.scanned;
-   let scan = fresh ? undefined : previous;
-   if (!scan || scan.id !== stream.id || scan.source !== source || scan.scanned > stream.length || (yield* bytesBeforeSteps(stream, scan.scanned)) !== scan.tail) {
--    scan = { id: stream.id, source, scanned: 0, floor: 0, tail: "", settings: {}, ...(source === "claude-transcript" ? { branch: { last: null, ends: new Map(), answers: [], forks: [] }, claude: { model: [], effort: [] }, pictures: noPictures(0, stream) } : {}), ...(source === "kimi-transcript" ? { undo: { anchors: [], undone: [] } } : {}), ...(source === "omo-transcript" ? { omoAsks: { open: new Map<string, OmoAskState>(), events: [] } } : {}) };
-+    scan = { id: stream.id, source, scanned: 0, floor: 0, tail: "", settings: {}, ...(source === "claude-transcript" ? { branch: { last: null, ends: new Map(), answers: [], forks: [] }, claude: { model: [], effort: [] }, pictures: noPictures(0, stream) } : {}), ...(source === "kimi-transcript" ? { undo: { anchors: [], undone: [] } } : {}), ...(source === "qwen-transcript" ? { qwenRewinds: { ends: new Map(), hidden: [], models: [] } } : {}), ...(source === "omo-transcript" ? { omoAsks: { open: new Map<string, OmoAskState>(), events: [] } } : {}) };
-   } else if (apart) scan = structuredClone(scan);
+ import { transcriptRevisions, uncheckedGrowths, clearScans } from "./transcript-state.ts";
+ import { createKeyedTurns, createTurns } from "./scan-turns.ts";
+@@ -781,7 +782,7 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
+   if (scan && apart && from === undefined) scan = copyScan(scan);
+   if (!scan || (yield* bytesBeforeSteps(stream, scan.scanned)) !== scan.tail) {
+     if (from !== undefined) throw new Error("the transcript was rewritten under the read");
+-    scan = { id: stream.id, source, scanned: 0, floor: 0, tail: "", settings: {}, ...(source === "claude-transcript" ? { branch: { last: null, ends: new Map(), answers: [], forks: [] }, claude: { model: [], effort: [] }, pictures: noPictures(0, stream) } : {}), ...(source === "omo-transcript" ? { omoAsks: { open: new Map<string, OmoAskState>(), events: [] } } : {}) };
++    scan = { id: stream.id, source, scanned: 0, floor: 0, tail: "", settings: {}, ...(source === "claude-transcript" ? { branch: { last: null, ends: new Map(), answers: [], forks: [] }, claude: { model: [], effort: [] }, pictures: noPictures(0, stream) } : {}), ...(source === "qwen-transcript" ? { qwenRewinds: { ends: new Map(), hidden: [], models: [] } } : {}), ...(source === "omo-transcript" ? { omoAsks: { open: new Map<string, OmoAskState>(), events: [] } } : {}) };
+   }
    const branch = scan.branch;
    let position = scan.scanned;
-@@ -651,6 +652,7 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
+@@ -830,6 +831,7 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
            if (entry !== undefined && scan.pictures) notePicture(scan.pictures, branch.ends, known, entry, line, base + offset, base + newline);
          }
        }
 +      if (!skipping && scan.qwenRewinds) followQwenRewind(scan.qwenRewinds, line, base + offset, base + newline + 1);
-       if (!skipping && scan.undo) followKimiUndo(scan.undo, line, base + offset, base + newline + 1);
        if (!skipping && scan.omoAsks) {
          const mayOpen = line.includes("ask_user_question") || line.includes("request_user_input") || line.includes("ask-user:");
-@@ -716,7 +718,7 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
-     followKimiUndo(final, carry, stream.length - carry.length, stream.length);
-     undone = final.undone;
-   }
--  const forks = branch ? claudeForks(branch) : undone;
-+  const forks = branch ? claudeForks(branch) : scan.qwenRewinds?.hidden ?? undone;
+         const mayClose = scan.omoAsks.open.size > 0 && (line.includes("toolResult") || line.includes("[Answer to question "));
+@@ -895,7 +897,7 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
+   } else stream.unkept = { scan, previous, previousScanned };
+   stream.floor = !skipping && carry.length > 0 && isClear(carry) ? stream.length - carry.length : scan.floor;
+   if (stream.floor > 0) stream.id += `-clear-${stream.floor.toString(36)}`;
+-  const forks = branch ? claudeForks(branch) : [];
++  const forks = branch ? claudeForks(branch) : scan.qwenRewinds?.hidden ?? [];
    const hidden = forks.filter(([, end]) => end > stream.floor);
    if (hidden.length > 0) {
      stream.hidden = hidden;
 diff --git a/apps/host/panes/transcript-turns.ts b/apps/host/panes/transcript-turns.ts
-index 94e3605..f74d506 100644
+index bcace4dc8..e84ce9bee 100644
 --- a/apps/host/panes/transcript-turns.ts
 +++ b/apps/host/panes/transcript-turns.ts
-@@ -5,6 +5,7 @@ import { claudeImages, isClaudeStopEntry, isCommandEntry, senpiPrompt, withoutPi
- import { copilotPromptOpens, copilotRootRecord } from "../agents/copilot/copilot.ts";
- import { musePrompt } from "../agents/muse/muse.ts";
- import { lettaPrompt } from "../agents/letta/letta.ts";
+@@ -1,3 +1,4 @@
 +import { qwenPrompt } from "../agents/qwen/qwen.ts";
- import { kimiPrompt } from "../agents/kimi/kimi.ts";
- import { cleanGeminiPrompt } from "../agents/gemini/transcript.ts";
- 
-@@ -95,6 +96,7 @@ const TURN_MARK: Record<StreamSource, Buffer> = {
-   "omo-transcript": Buffer.from('"user"'),
-   "gjc-transcript": Buffer.from('"user"'),
-   "gemini-transcript": Buffer.from('"type":"user"'),
+ import type { StreamSource } from "../agents/common/conversation-shared.ts";
+ import { claudeHandback, claudePeerNotice, piMessage, piPromptImages } from "../agents/common/transcript-records.ts";
+ import type { TranscriptEntry } from "../agents/claude/claude-transcript.ts";
+@@ -78,6 +79,7 @@ export function followClaudeBranch(branch: ClaudeBranch, line: Buffer, start: nu
+ /** the mark of another session's message in a Claude record, in either of its forms (claudePeerNotice) */
+ const PEER_MARK = Buffer.from('"kind":"peer"');
+ const TURN_MARK: Record<StreamSource, Buffer> = {
 +  "qwen-transcript": Buffer.from('"user"'),
-   "pi-transcript": Buffer.from('"user"'),
-   "cmd-transcript": Buffer.from('"user"'),
- };
-@@ -116,6 +118,7 @@ export function opensTurn(source: StreamSource, line: string, blobs: string | nu
-   if (source === "muse-transcript") return musePrompt(entry as Record<string, unknown>) !== null;
-   if (source === "letta-transcript") return lettaPrompt(entry as Record<string, unknown>) !== null;
-   if (source === "kimi-transcript") return kimiPrompt(entry) !== null;
+   "grok-transcript": Buffer.from('"user_message_chunk"'),
+   "agy-transcript": Buffer.from('"USER_INPUT"'),
+   "codex-transcript": Buffer.from('"task_started"'),
+@@ -104,6 +106,7 @@ export function opensTurn(source: StreamSource, line: string, blobs: string | nu
+ function entryOpensTurn(source: StreamSource, parsed: unknown, blobs: string | null): boolean | "inline" {
+   if (parsed === null || typeof parsed !== "object") return false;
+   const entry = parsed as { type?: unknown; uuid?: unknown; origin?: unknown; permissionMode?: unknown; isMeta?: unknown; isCompactSummary?: unknown; payload?: { type?: unknown }; message?: { role?: unknown; content?: unknown } };
 +  if (source === "qwen-transcript") return qwenPrompt(entry) !== null;
-   if (source === "gemini-transcript") {
-     const raw = entry as { type?: unknown; content?: unknown; displayContent?: unknown };
-     if (raw.type !== "user") return false;
+   if (source === "codex-transcript") return entry.type === "event_msg" && entry.payload?.type === "task_started";
+   if (source !== "claude-transcript") {
+     const message = piMessage(entry);
+diff --git a/apps/web/src/components/ChatTurn.test.ts b/apps/web/src/components/ChatTurn.test.ts
+index 90db1d00c..6a9bed15d 100644
+--- a/apps/web/src/components/ChatTurn.test.ts
++++ b/apps/web/src/components/ChatTurn.test.ts
+@@ -208,7 +208,7 @@ describe("the folds Settings → Chat starts a turn with", () => {
+     });
+   });
+ 
+-  const agents = ["codex", "claude", "another-agent"];
++  const agents = ["codex", "claude", "qwen", "another-agent"];
+   it.each(agents)("shows %s updates between command groups during and after a turn", (agent) => {
+     const parts = [commentary("Checking **inputs**."), tool("ls"), tool("pwd"), commentary("Testing next."), tool("bun test")];
+     const running = render(parts, { live: true }, "assistant", { agent });
 diff --git a/changelog.d/qwen-code-chat-history.md b/changelog.d/qwen-code-chat-history.md
 new file mode 100644
-index 0000000..75cb6d2
+index 000000000..75cb6d236
 --- /dev/null
 +++ b/changelog.d/qwen-code-chat-history.md
 @@ -0,0 +1,2 @@
 +### Added
 +- On Linux, Chat shows Qwen Code messages, tool calls, results, errors, file changes and the last recorded model for a matched session.
 diff --git a/docs/guide.md b/docs/guide.md
-index 4a618e6..b3808cf 100644
+index 51325791c..17bb95357 100644
 --- a/docs/guide.md
 +++ b/docs/guide.md
-@@ -212,6 +212,7 @@ The chat view reads the agent's own session files wherever it knows where they a
- | **Devin CLI** | Native session when herdr or the live process names it (`devin --resume <id>`); otherwise terminal text | — use Terminal |
+@@ -179,6 +179,7 @@ The chat view reads the agent's own session files wherever it knows where they a
+ | **OpenCode** | Native session in OpenCode 2's database: `~/.local/share/opencode/opencode.db` (`%USERPROFILE%\.local\share\opencode\opencode.db` on Windows), or where `XDG_DATA_HOME` or `OPENCODE_DB` puts it | ✓ on OpenCode 2, its questions and its permission requests (Allow once, Always allow or Deny); other prompts, and OpenCode 1 — use Terminal |
  | **Grok** | Native update log on Linux and macOS; Windows uses Terminal | — use Terminal |
  | **Hermes** | Native SQLite session store | — use Terminal |
-+| **Qwen Code** | **Linux.** Saved prompts, replies, tool calls, results, file edits and the last recorded model when the pane matches its Qwen session file. Otherwise, terminal text | — use Terminal |
- | **Muse Code** | **Linux untested with real Muse.** Native session log on macOS and Linux; Windows uses Terminal | — use Terminal |
- | **Antigravity (agy)** | **Experimental; macOS untested.** Native ledger; Windows uses terminal text | — use Terminal |
- | **Letta Code** | **Experimental; Linux and macOS.** Read-only native transcript, once herdr's Letta integration is installed (`herdr integration install letta`). See [Letta Code](#letta-code) below | ✓ the `/model` list and the reasoning level it then shows |
++| **Qwen Code** | **Linux.** Saved prompts, replies, tool calls, results, file edits and the recorded model when the pane matches its Qwen session | — use Terminal |
+ | **Antigravity (agy)** | **Experimental; macOS untested.** Native ledger. On Windows, Chat only reads it, while the runtime or `agy --conversation <id>` names the conversation; send from Terminal | — use Terminal |
+ | **DeepSeek Harness** (`dsh-tui`) | **Linux.** Native session log. Install it from **Settings → Agents** or the setup guide (`npm install -g @deepseek-ai/dsh @deepseek-harness-tui/dsh-tui`; its first start needs pnpm), and start it from **New workspace**, **New tab with agent…** or **New worktree**. macOS uses Terminal; Windows is not offered | — use Terminal |
+ | **Anything else**, Letta Code and Prime Agent included | The terminal's text | — use Terminal |
 diff --git a/packages/protocol/conversation.ts b/packages/protocol/conversation.ts
-index 9d0e4d2..7f2ebb5 100644
+index d157e5bb4..f6328dbb5 100644
 --- a/packages/protocol/conversation.ts
 +++ b/packages/protocol/conversation.ts
-@@ -202,7 +202,7 @@ export interface ConversationResponse {
+@@ -208,7 +208,7 @@ export interface ConversationResponse {
     * fallback and from older bridges. A 200 and a 304 also carry it as the `x-server-time` header.
     */
    server_time?: string;
--  source: "dsh-transcript" | "kiro-transcript" | "copilot-transcript" | "grok-transcript" | "agy-transcript" | "muse-transcript" | "letta-transcript" | "kimi-transcript" | "claude-transcript" | "omp-transcript" | "omo-transcript" | "gjc-transcript" | "gemini-transcript" | "pi-transcript" | "cmd-transcript" | "codex-transcript" | "devin-transcript" | "opencode-transcript" | "hermes-transcript" | "scrollback";
-+  source: "dsh-transcript" | "kiro-transcript" | "copilot-transcript" | "grok-transcript" | "agy-transcript" | "muse-transcript" | "letta-transcript" | "kimi-transcript" | "claude-transcript" | "omp-transcript" | "omo-transcript" | "gjc-transcript" | "gemini-transcript" | "qwen-transcript" | "pi-transcript" | "cmd-transcript" | "codex-transcript" | "devin-transcript" | "opencode-transcript" | "hermes-transcript" | "scrollback";
+-  source: "dsh-transcript" | "grok-transcript" | "agy-transcript" | "letta-transcript" | "claude-transcript" | "omp-transcript" | "omo-transcript" | "pi-transcript" | "codex-transcript" | "opencode-transcript" | "hermes-transcript" | "scrollback";
++  source: "dsh-transcript" | "qwen-transcript" | "grok-transcript" | "agy-transcript" | "letta-transcript" | "claude-transcript" | "omp-transcript" | "omo-transcript" | "pi-transcript" | "codex-transcript" | "opencode-transcript" | "hermes-transcript" | "scrollback";
    turns: ConversationTurn[];
    metadata?: ConversationMetadata;
    /**

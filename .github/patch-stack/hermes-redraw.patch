@@ -1,5 +1,5 @@
 diff --git a/apps/host/agents/hermes/hermes-input.ts b/apps/host/agents/hermes/hermes-input.ts
-index e94ae4405b38e1b86aa9720ff9c4fea0f95f35e9..504affb6143134cbba0bae1f74651021cb8ddb51 100644
+index a564f8159..6741f1324 100644
 --- a/apps/host/agents/hermes/hermes-input.ts
 +++ b/apps/host/agents/hermes/hermes-input.ts
 @@ -129,16 +129,42 @@ function styledHint(input: InputFrame): boolean {
@@ -53,19 +53,19 @@ index e94ae4405b38e1b86aa9720ff9c4fea0f95f35e9..504affb6143134cbba0bae1f74651021
 +  return hermesInputState(before, colors, confirmed, live) !== "empty";
  }
 diff --git a/apps/host/core/composer.ts b/apps/host/core/composer.ts
-index 13bfdfb01c9b2d1da54d810339a98dda611299a0..8580f8f996ff2ab9c237730ca5543cbb7c796bcd 100644
+index e1800a40d..1477a9c1b 100644
 --- a/apps/host/core/composer.ts
 +++ b/apps/host/core/composer.ts
-@@ -28,7 +28,7 @@ import { processStartedAt } from "../platform/process-start.ts";
- import { isOmpProcess, ompLoadsIntegration } from "../agents/omp/omp.ts";
+@@ -29,7 +29,7 @@ import { omoHoldsNow } from "../agents/omo/omo.ts";
+ import { OMO_PANE_LABELS, otherAgentProgram, otherReaderBeside } from "./omo-target.ts";
  import { processEnviron } from "../platform/process-env.ts";
- import { CLAUDE_CLEAR_INPUT_KEYS, claudeBoxRows, claudeClearableDraft, claudeDraftRows, claudeFoldedPasteMatches, claudeInputBoxContent, claudeInputDraft, isClaudeHeld, foldedPlaceholder, claudeInputEmpty, claudeRestoredDraft, claudeRewindOpen, claudeSendAnywayBox, claudeSendAnywayMatches, historyEndShowsLive, sameAnsiBottom, samePlainBottom, viewportShowsLive } from "../agents/claude/claude-input.ts";
+ import { CLAUDE_CLEAR_INPUT_KEYS, claudeClearableDraft, claudeInputDraft, claudeInputEmpty, claudeSendAnywayBox } from "../agents/claude/claude-input.ts";
 -import { hermesInputDraft } from "../agents/hermes/hermes-input.ts";
 +import { hermesInputState } from "../agents/hermes/hermes-input.ts";
- import { bindCommandProcess, heldCandidate, lastChatSubmitted, noteCommandEvidence, noteSubmitted, prepareCommandSend } from "../panes/command-sends.ts";
- import { codexQuestionsCollapsed, parseInteractivePrompt } from "../panes/prompt-read.ts";
- import { agentPickerWaits, registry, SCREEN_READ_AGENTS } from "../dialogs/registry.ts";
-@@ -249,19 +249,24 @@ export const pendingFault = (error: unknown, view: HerdrFailureView | undefined)
+ import { bindCommandProcess, noteCommandEvidence, noteSubmitted, prepareCommandSend } from "../panes/command-sends.ts";
+ import { codexQuestionsCollapsed } from "../panes/prompt-read.ts";
+ import { agentPickerWaits, SCREEN_READ_AGENTS } from "../dialogs/registry.ts";
+@@ -230,19 +230,24 @@ export const pendingFault = (error: unknown, view: HerdrFailureView | undefined)
  };
  
  export async function freeHermesInput(paneId: string, identity?: PendingIdentity): Promise<string> {
@@ -101,9 +101,9 @@ index 13bfdfb01c9b2d1da54d810339a98dda611299a0..8580f8f996ff2ab9c237730ca5543cbb
 +  throw new InputDraftError(null, identity, null, HERMES_INPUT_DRAFT_MESSAGE);
  }
  
- /**
+ function checkOpenCodeDraft(live: string, identity?: PendingIdentity): void {
 diff --git a/apps/host/core/hermes-input.test.ts b/apps/host/core/hermes-input.test.ts
-index a1947c1192f11bb0aa853c5b21572c524c0bf194..b4318fbce95ece3ef4bcb1e18750c21ea903aa26 100644
+index a1947c119..b4318fbce 100644
 --- a/apps/host/core/hermes-input.test.ts
 +++ b/apps/host/core/hermes-input.test.ts
 @@ -224,3 +224,47 @@ it("does not take a background color for an italic working hint", async () => {

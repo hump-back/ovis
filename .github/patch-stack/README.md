@@ -4,11 +4,11 @@ The fork's main branch holds the reviewed series and CI. The [workflow](https://
 
     gh workflow run patch-sync.yml --ref main -R hump-back/ovis
 
-Each run starts from upstream source and retains the fork's workflow definitions. It applies the saved diffs in series order. PRs merged into upstream main and changes already present are skipped. Closed but unmerged PRs stay in the series. The numbered patches include #7120–#7124. Their reviewed changes are applied before the fork-only differences. A merged PR is skipped only after its merge commit is confirmed in the fetched main. If main moves during a run, rerun against the new base.
+Each run starts from upstream source and retains the fork's workflow definitions. It applies the saved diffs in series order. PRs merged into upstream main and changes already present are skipped. Closed but unmerged PRs stay in the series. The third column records an upstream replacement when a maintainer confirms the same change landed through another PR. The stack skips the saved diff only when that replacement is in the fetched upstream base. The numbered patches include #7120–#7124. Their reviewed changes are applied before the fork-only differences. A merged PR is skipped only after its merge commit is confirmed in the fetched main. If main moves during a run, rerun against the new base.
 
 Keep the local patches relative to the tree **after** all numbered patches. Do not restore the old combined sidebar-menu or hermes-wait patches. When refreshing, compare the final candidate with the previous verified tree to check that local features survive. A conflict stops publication.
 
-For changed PR heads, review the new diff against its merge base, refresh the numbered patch and head SHA in series together, then dispatch again. Resolve conflicts in the saved patches against the new base in order. Review test paths in check.sh when upstream moves suites.
+For changed PR heads, review the new diff against its merge base, port it to the current upstream tree, and refresh the numbered patch and head SHA in series together. Then dispatch verification again. Resolve conflicts in the saved patches against the new base in order. Review test paths in check.sh when upstream moves suites.
 
 Only a passing locked install, regression suites, typecheck and build can advance patched/verified. A separate runner reconstructs the tree and checks both hashes before publishing a fast-forward snapshot. A moving base or failed check leaves the previous snapshot intact. Inspect Actions for failures and schedule status. No deployment, agent access or PR branch updates occur.
 

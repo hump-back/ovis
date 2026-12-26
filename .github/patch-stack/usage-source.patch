@@ -1,65 +1,43 @@
-diff --git a/apps/host/services/usage/usage.ts b/apps/host/services/usage/usage.ts
-index a8d2b59346f7e9dcccd40b40383bf3dd15787602..9a53f6d652f623b626c05632c80881c4bad70ff3 100644
---- a/apps/host/services/usage/usage.ts
-+++ b/apps/host/services/usage/usage.ts
-@@ -740,7 +740,7 @@ export async function handleUsageRequest(
-     : { report: await service.report(refresh), removedReadable: true };
-   peer?.onReport?.(fetched.report);
-   const enabledNow = peer?.isEnabled ? peer.isEnabled() : true;
--  const merged = peer?.peerSync && fetched.removedReadable && enabledNow
-+  const merged = url.searchParams.get("source") !== "device" && peer?.peerSync && fetched.removedReadable && enabledNow
-     ? await peer.peerSync.merge(fetched.report, {
-       refresh,
-       includeWindowPcs: peer.includeWindowPcs,
-@@ -796,7 +796,7 @@ export async function handleSharedUsageRequest(
-     return jsonResponse({ error: { code: "usage_unavailable", message: "Plan limits could not be read reliably on this PC." } }, 503, { "cache-control": "no-store" });
-   }
-   options.onReport?.(fetched.report);
--  const merged = options.peerSync
-+  const merged = url.searchParams.get("source") !== "device" && options.peerSync
-     ? await options.peerSync.merge(fetched.report, {
-       refresh,
-       includeWindowPcs: false,
 diff --git a/apps/web/src/components/AgentsSettings.tsx b/apps/web/src/components/AgentsSettings.tsx
-index d58a7610b5fdc341e7d5016f2c219ba691d4ade5..b4bc1b0183b3bc46111b5284e883e437f7894b0a 100644
+index 31fc2fd3f..66cac268d 100644
 --- a/apps/web/src/components/AgentsSettings.tsx
 +++ b/apps/web/src/components/AgentsSettings.tsx
-@@ -442,7 +442,7 @@ export function PlanLimits({ watching, machines = [] }: { watching: boolean; mac
+@@ -370,7 +370,7 @@ export function PlanLimits({ watching, machines = [] }: { watching: boolean; mac
        </SettingsRow>
        {settings.showUsage && <>
-         {(remoteMachines.length > 0 || settings.usageSource !== "") && (
--          <SettingsRow icon={Monitor} label={t("Read usage from")} description={t("Show another connected PC's plan limits here so every PC displays the same usage. Falls back to this PC while offline.")} htmlFor="settings-usage-source" wide reset={["usageSource"]}>
-+          <SettingsRow icon={Monitor} label={t("Read usage from")} description={t("Show another connected PC's plan limits here so every PC displays the same usage.")} htmlFor="settings-usage-source" wide reset={["usageSource"]}>
-             <SettingsSelect id="settings-usage-source" value={settings.usageSource} disabled={watching} onChange={(event) => update({ usageSource: event.target.value })}>
+         {(remoteMachines.length > 0 || (selectedSource !== "" && selectedSource !== ALL_USAGE_MACHINES)) && (
+-          <SettingsRow icon={Monitor} label={t("Read usage from")} description={t("Combine connected PCs into one unified view, or pick a single PC. Falls back to this PC while offline.")} htmlFor="settings-usage-source" wide reset={["usageSource"]}>
++          <SettingsRow icon={Monitor} label={t("Read usage from")} description={t("Combine connected PCs into one unified view, or pick a single PC.")} htmlFor="settings-usage-source" wide reset={["usageSource"]}>
+             <SettingsSelect id="settings-usage-source" value={selectedSource} disabled={watching} onChange={(event) => update({ usageSource: event.target.value })}>
+               {remoteMachines.length > 0 && <option value={ALL_USAGE_MACHINES}>{t("All PCs")}</option>}
                <option value="">{t("This PC")}</option>
-               {remoteMachines.map((machine) => (
 diff --git a/apps/web/src/components/SettingsAgentTopics.usage.test.tsx b/apps/web/src/components/SettingsAgentTopics.usage.test.tsx
-index a7f6662d32b0cb86a357d785ed8aab4f1b89e18a..d17243fe01ae13cf43b871a688a7367343bd46a5 100644
+index 6fc14b8a5..0399ea722 100644
 --- a/apps/web/src/components/SettingsAgentTopics.usage.test.tsx
 +++ b/apps/web/src/components/SettingsAgentTopics.usage.test.tsx
-@@ -10,7 +10,7 @@ import { UsagePage } from "./SettingsAgentTopics.tsx";
- 
- const HOUR = 3600_000;
+@@ -40,7 +40,7 @@ async function show(now: number, providers: ProviderUsage[], hub: boolean, usage
+   await act(async () => { await answer.promise; });
+ }
  
 -test("Settings → Usage says an account's sign-in expired, and dashes a limit that started over since it was read", async () => {
 +test("Settings → Usage reports a Claude usage access problem, and dashes a limit that started over since it was read", async () => {
    const now = Date.now();
    const expired: ProviderUsage = {
      id: "claude", key: "claude:a", account: "me@example.com", plan: "max", problem: "expired", checked_at: new Date(now - 30 * HOUR).toISOString(),
-@@ -38,7 +38,7 @@ test("Settings → Usage says an account's sign-in expired, and dashes a limit t
-     await page.render(<SettingsProvider><UsagePage watching={false} /></SettingsProvider>);
-     await act(async () => { await answer; });
-     const account = page.one(".usage-settings-account");
--    expect(account.querySelector(".usage-note.is-problem")?.textContent).toBe("Sign-in expired. Open Claude to renew it.");
-+    expect(account.querySelector(".usage-note.is-problem")?.textContent).toBe("Claude usage access needs renewal. Check Claude CLI on this device.");
-     const [session, opus] = [...account.querySelectorAll<HTMLElement>(".usage-row")];
-     expect(session!.classList.contains("is-over")).toBe(true);
-     expect(session!.querySelector(".usage-row-value")?.textContent).toBe("—");
+@@ -51,7 +51,7 @@ test("Settings → Usage says an account's sign-in expired, and dashes a limit t
+   };
+   await show(now, [expired], false);
+   const account = page.one(".usage-settings-account");
+-  expect(account.querySelector(".usage-note.is-problem")?.textContent).toBe("Sign-in expired. Open Claude to renew it.");
++  expect(account.querySelector(".usage-note.is-problem")?.textContent).toBe("Claude usage access needs renewal. Check Claude CLI on this device.");
+   const [session, opus] = [...account.querySelectorAll<HTMLElement>(".usage-row")];
+   expect(session!.classList.contains("is-over")).toBe(true);
+   expect(session!.querySelector(".usage-row-value")?.textContent).toBe("—");
 diff --git a/apps/web/src/components/UsageMeters.tsx b/apps/web/src/components/UsageMeters.tsx
-index db703fa0667e2bf61d5ce8b6a62c583072b2f1de..7e79d4f42dc0413e5d39e2822bb39535a68f90d3 100644
+index 910e58104..7138afb39 100644
 --- a/apps/web/src/components/UsageMeters.tsx
 +++ b/apps/web/src/components/UsageMeters.tsx
-@@ -34,6 +34,7 @@ function shownPercent(window: UsageWindow | null, count: UsageCount, now: number
+@@ -93,6 +93,7 @@ function shownPercent(window: UsageWindow | null, count: UsageCount, now: number
  function problemText(t: Translate, usage: ProviderUsage, offered: boolean): string | null {
    const name = PROVIDER_NAME[usage.id];
    if (usage.recorded && (usage.problem === "failed" || usage.problem === "rate_limited")) return null;
@@ -68,43 +46,49 @@ index db703fa0667e2bf61d5ce8b6a62c583072b2f1de..7e79d4f42dc0413e5d39e2822bb39535
      : usage.problem === "rate_limited" ? t("{name} asked to slow down. These are the last numbers.", { name })
      : usage.problem === "failed" ? failureText(t, usage, name)
 diff --git a/apps/web/src/lib/i18n/setup.ja.ts b/apps/web/src/lib/i18n/setup.ja.ts
-index e42e01e23a10653e04726c422536b33ab08cc08e..0678b78fff3bcafce81279b3d8182f2aed1f7d3f 100644
+index f35bc9b92..c9da50ff7 100644
 --- a/apps/web/src/lib/i18n/setup.ja.ts
 +++ b/apps/web/src/lib/i18n/setup.ja.ts
-@@ -81,5 +81,5 @@ export const SETUP_JA: Record<string, string> = {
+@@ -75,7 +75,7 @@ export const SETUP_JA: Record<string, string> = {
+   "Ovis updates these skills in ~/.agents/skills and in the skills folders of Claude Code and Antigravity when present. Copies you edited or linked stay as they are.": "Ovis は ~/.agents/skills と、Claude Code や Antigravity のスキルフォルダーがあればそこでもスキルを更新します。編集またはリンクしたコピーはそのままです。",
    "Removed: Ovis installs none until you install them again.": "削除済み: もう一度インストールするまで Ovis はインストールしません。",
    "Update to {version}": "{version} に更新",
-   "Read usage from": "使用量の取得元 PC",
--  "Show another connected PC's plan limits here so every PC displays the same usage. Falls back to this PC while offline.": "接続中の別 PC のプラン上限をここに表示し、どの PC でも同じ使用量を見られるようにします。オフライン時はこの PC にフォールバックします。",
-+  "Show another connected PC's plan limits here so every PC displays the same usage.": "選択した PC のアカウントの使用量だけを表示します。",
+-  "Combine connected PCs into one unified view, or pick a single PC. Falls back to this PC while offline.": "接続中の PC の使用量をひとつにまとめて表示するか、特定の 1 台を選びます。オフライン時はこの PC にフォールバックします。",
++  "Combine connected PCs into one unified view, or pick a single PC.": "接続中の PC の使用量をひとつにまとめて表示するか、特定の 1 台を選びます。",
+   "Accept edits": "編集を自動で許可",
+   "Full access": "フルアクセス",
  };
 diff --git a/apps/web/src/lib/i18n/setup.ko.ts b/apps/web/src/lib/i18n/setup.ko.ts
-index a0c2e76f3ecfe208ed6121b89c69045bc872c6b4..4cdc3da38bc61573c86d51681744d96e6fbdd781 100644
+index 691c417fe..0ae0d1523 100644
 --- a/apps/web/src/lib/i18n/setup.ko.ts
 +++ b/apps/web/src/lib/i18n/setup.ko.ts
-@@ -81,5 +81,5 @@ export const SETUP_KO: Record<string, string> = {
+@@ -75,7 +75,7 @@ export const SETUP_KO: Record<string, string> = {
+   "Ovis updates these skills in ~/.agents/skills and in the skills folders of Claude Code and Antigravity when present. Copies you edited or linked stay as they are.": "Ovis는 ~/.agents/skills와 Claude Code, Antigravity가 사용하는 스킬 폴더에 이 스킬을 업데이트합니다. 직접 수정하거나 링크한 사본은 그대로 둡니다.",
    "Removed: Ovis installs none until you install them again.": "제거됨: 다시 설치할 때까지 Ovis가 설치하지 않습니다.",
    "Update to {version}": "{version} 버전으로 업데이트",
-   "Read usage from": "사용량 출처 PC",
--  "Show another connected PC's plan limits here so every PC displays the same usage. Falls back to this PC while offline.": "연결된 다른 PC의 요금제 한도를 여기에 표시해 어느 PC에서나 같은 사용량을 봅니다. 오프라인이면 이 PC의 사용량으로 돌아갑니다.",
-+  "Show another connected PC's plan limits here so every PC displays the same usage.": "선택한 PC에 연결된 계정의 사용량만 표시합니다.",
+-  "Combine connected PCs into one unified view, or pick a single PC. Falls back to this PC while offline.": "연결된 PC들의 사용량을 하나로 합쳐 보거나 특정 PC 한 대만 선택합니다. 오프라인이면 이 PC의 사용량으로 돌아갑니다.",
++  "Combine connected PCs into one unified view, or pick a single PC.": "연결된 PC들의 사용량을 하나로 합쳐 보거나 특정 PC 한 대만 선택합니다.",
+   "Accept edits": "편집 자동 허용",
+   "Full access": "전체 권한",
  };
 diff --git a/apps/web/src/lib/i18n/setup.zh.ts b/apps/web/src/lib/i18n/setup.zh.ts
-index d2faca2db75b5fd3b75d25c21c8b785d99a9fc92..b17de5db5d88324bd8e9c0520700c92486610bb8 100644
+index 706edfca0..60f402aab 100644
 --- a/apps/web/src/lib/i18n/setup.zh.ts
 +++ b/apps/web/src/lib/i18n/setup.zh.ts
-@@ -81,5 +81,5 @@ export const SETUP_ZH: Record<string, string> = {
+@@ -75,7 +75,7 @@ export const SETUP_ZH: Record<string, string> = {
+   "Ovis updates these skills in ~/.agents/skills and in the skills folders of Claude Code and Antigravity when present. Copies you edited or linked stay as they are.": "Ovis 会在 ~/.agents/skills 和已有的 Claude Code 及 Antigravity 技能文件夹中更新这些技能。你修改或链接的副本保持不变。",
    "Removed: Ovis installs none until you install them again.": "已移除：在你重新安装前，Ovis 不会安装。",
    "Update to {version}": "更新到 {version}",
-   "Read usage from": "用量来源 PC",
--  "Show another connected PC's plan limits here so every PC displays the same usage. Falls back to this PC while offline.": "在此显示另一台已连接 PC 的套餐限额，使每台 PC 显示相同的用量。离线时回退到此 PC。",
-+  "Show another connected PC's plan limits here so every PC displays the same usage.": "仅显示所选 PC 上的账号用量。",
+-  "Combine connected PCs into one unified view, or pick a single PC. Falls back to this PC while offline.": "将所有已连接 PC 的用量合并为一个统一视图，或只选择其中一台 PC。离线时回退到此 PC。",
++  "Combine connected PCs into one unified view, or pick a single PC.": "将所有已连接 PC 的用量合并为一个统一视图，或只选择其中一台 PC。",
+   "Accept edits": "自动接受编辑",
+   "Full access": "完全访问",
  };
 diff --git a/apps/web/src/lib/i18n/usage.ja.ts b/apps/web/src/lib/i18n/usage.ja.ts
-index 10c9b2bd3ced762b5444b3651c16f8a351b135c8..3827e804f10a06096bcbba49312c47f6301de54d 100644
+index f42844d80..d94975c48 100644
 --- a/apps/web/src/lib/i18n/usage.ja.ts
 +++ b/apps/web/src/lib/i18n/usage.ja.ts
-@@ -56,6 +56,7 @@ export const USAGE_JA: Record<string, string> = {
+@@ -59,6 +59,7 @@ export const USAGE_JA: Record<string, string> = {
    "{d}d {h}h": "{d}日 {h}時間",
    "No limits reported": "上限の報告なし",
    "Sign-in expired. Open {name} to renew it.": "サインインの有効期限が切れました。{name} を開いて更新してください。",
@@ -112,24 +96,22 @@ index 10c9b2bd3ced762b5444b3651c16f8a351b135c8..3827e804f10a06096bcbba49312c47f6
    "Sign-in expired.": "サインインの有効期限が切れました。",
    "Sign in again to {name}": "{name} にもう一度サインイン",
    "{name} asked to slow down. These are the last numbers.": "{name} からリクエストの制限を受けました。最後に取得した値です。",
-@@ -108,8 +109,8 @@ export const USAGE_JA: Record<string, string> = {
+@@ -111,6 +112,10 @@ export const USAGE_JA: Record<string, string> = {
    "Reset since last read": "前回の読み取り後にリセット済み",
    "This PC's sign-in expired. Showing limits from the hub.": "この PC のログインは期限切れです。ハブから読み取った制限を表示しています。",
    "Reading from {pc}": "{pc} から読み取り中",
--  "{pc} is offline. Showing this PC.": "{pc} がオフラインのため、この PC の使用量を表示しています。",
--  "Plan limits are off on {pc}. Showing this PC.": "{pc} ではプラン上限がオフのため、この PC の使用量を表示しています。",
--  "Update Ovis on {pc} to read its usage. Showing this PC.": "使用量を読み取るには {pc} の Ovis を更新してください。この PC の使用量を表示しています。",
--  "Could not read usage from {pc}. Showing this PC.": "{pc} から使用量を読み取れなかったため、この PC の使用量を表示しています。",
 +  "{pc} is offline.": "{pc} はオフラインです。",
 +  "Plan limits are off on {pc}.": "{pc} でプラン上限がオフになっています。",
 +  "Update Ovis on {pc} to read its usage.": "使用量を読み取るには {pc} の Ovis を更新してください。",
 +  "Could not read usage from {pc}.": "{pc} の使用量を読み取れませんでした。",
- };
+   "{pc} is offline. Showing this PC.": "{pc} がオフラインのため、この PC の使用量を表示しています。",
+   "Plan limits are off on {pc}. Showing this PC.": "{pc} ではプラン上限がオフのため、この PC の使用量を表示しています。",
+   "Update Ovis on {pc} to read its usage. Showing this PC.": "使用量を読み取るには {pc} の Ovis を更新してください。この PC の使用量を表示しています。",
 diff --git a/apps/web/src/lib/i18n/usage.ko.ts b/apps/web/src/lib/i18n/usage.ko.ts
-index c04c1b44e536c1a15fd04db7ddf3b65cb7d64005..36e66998833451c35f5c6d0cb6745637b5b1475a 100644
+index 0ab64a2f7..a4c297473 100644
 --- a/apps/web/src/lib/i18n/usage.ko.ts
 +++ b/apps/web/src/lib/i18n/usage.ko.ts
-@@ -56,6 +56,7 @@ export const USAGE_KO: Record<string, string> = {
+@@ -59,6 +59,7 @@ export const USAGE_KO: Record<string, string> = {
    "{d}d {h}h": "{d}일 {h}시간",
    "No limits reported": "보고된 한도 없음",
    "Sign-in expired. Open {name} to renew it.": "로그인이 만료되었습니다. 갱신하려면 {name}에서 다시 로그인하세요.",
@@ -137,24 +119,22 @@ index c04c1b44e536c1a15fd04db7ddf3b65cb7d64005..36e66998833451c35f5c6d0cb6745637
    "Sign-in expired.": "로그인이 만료되었습니다.",
    "Sign in again to {name}": "{name}에 다시 로그인",
    "{name} asked to slow down. These are the last numbers.": "{name}에서 요청 속도 제한을 걸었습니다. 마지막으로 읽은 값입니다.",
-@@ -108,8 +109,8 @@ export const USAGE_KO: Record<string, string> = {
+@@ -111,6 +112,10 @@ export const USAGE_KO: Record<string, string> = {
    "Reset since last read": "마지막 확인 뒤 초기화됨",
    "This PC's sign-in expired. Showing limits from the hub.": "이 PC의 로그인은 만료되었습니다. 허브에서 읽은 한도를 표시합니다.",
    "Reading from {pc}": "{pc}에서 읽는 중",
--  "{pc} is offline. Showing this PC.": "{pc}이(가) 오프라인이라 이 PC의 사용량을 표시합니다.",
--  "Plan limits are off on {pc}. Showing this PC.": "{pc}에서 요금제 한도가 꺼져 있어 이 PC의 사용량을 표시합니다.",
--  "Update Ovis on {pc} to read its usage. Showing this PC.": "{pc}의 Ovis를 업데이트해야 사용량을 읽을 수 있어 이 PC의 사용량을 표시합니다.",
--  "Could not read usage from {pc}. Showing this PC.": "{pc}에서 사용량을 읽지 못해 이 PC의 사용량을 표시합니다.",
 +  "{pc} is offline.": "{pc}이(가) 오프라인입니다.",
 +  "Plan limits are off on {pc}.": "{pc}의 사용량 공유가 꺼져 있습니다.",
 +  "Update Ovis on {pc} to read its usage.": "사용량을 보려면 {pc}의 Ovis를 업데이트하세요.",
 +  "Could not read usage from {pc}.": "{pc}의 사용량을 읽지 못했습니다.",
- };
+   "{pc} is offline. Showing this PC.": "{pc}이(가) 오프라인이라 이 PC의 사용량을 표시합니다.",
+   "Plan limits are off on {pc}. Showing this PC.": "{pc}에서 요금제 한도가 꺼져 있어 이 PC의 사용량을 표시합니다.",
+   "Update Ovis on {pc} to read its usage. Showing this PC.": "{pc}의 Ovis를 업데이트해야 사용량을 읽을 수 있어 이 PC의 사용량을 표시합니다.",
 diff --git a/apps/web/src/lib/i18n/usage.zh.ts b/apps/web/src/lib/i18n/usage.zh.ts
-index 54e583df0cad5ac9645f5e7296a89a055d1fed57..d6b4cde03856edb3385a4485ab54fc2d20b5b97c 100644
+index 91738fc29..88f9c129d 100644
 --- a/apps/web/src/lib/i18n/usage.zh.ts
 +++ b/apps/web/src/lib/i18n/usage.zh.ts
-@@ -56,6 +56,7 @@ export const USAGE_ZH: Record<string, string> = {
+@@ -59,6 +59,7 @@ export const USAGE_ZH: Record<string, string> = {
    "{d}d {h}h": "{d} 天 {h} 小时",
    "No limits reported": "未报告限额",
    "Sign-in expired. Open {name} to renew it.": "登录已过期。请打开 {name} 续期。",
@@ -162,24 +142,22 @@ index 54e583df0cad5ac9645f5e7296a89a055d1fed57..d6b4cde03856edb3385a4485ab54fc2d
    "Sign-in expired.": "登录已过期。",
    "Sign in again to {name}": "重新登录 {name}",
    "{name} asked to slow down. These are the last numbers.": "{name} 要求降低请求频率。显示的是上次读取的数值。",
-@@ -108,8 +109,8 @@ export const USAGE_ZH: Record<string, string> = {
+@@ -111,6 +112,10 @@ export const USAGE_ZH: Record<string, string> = {
    "Reset since last read": "上次读取后已重置",
    "This PC's sign-in expired. Showing limits from the hub.": "这台电脑的登录已过期。正在显示从中心读取的限额。",
    "Reading from {pc}": "正在从 {pc} 读取",
--  "{pc} is offline. Showing this PC.": "{pc} 已离线，当前显示此 PC 的用量。",
--  "Plan limits are off on {pc}. Showing this PC.": "{pc} 未开启套餐限额，当前显示此 PC 的用量。",
--  "Update Ovis on {pc} to read its usage. Showing this PC.": "请更新 {pc} 上的 Ovis 以读取其用量，当前显示此 PC 的用量。",
--  "Could not read usage from {pc}. Showing this PC.": "无法从 {pc} 读取用量，当前显示此 PC 的用量。",
 +  "{pc} is offline.": "{pc} 已离线。",
 +  "Plan limits are off on {pc}.": "{pc} 未开启套餐限额。",
 +  "Update Ovis on {pc} to read its usage.": "请更新 {pc} 上的 Ovis 以读取其用量。",
 +  "Could not read usage from {pc}.": "无法从 {pc} 读取用量。",
- };
+   "{pc} is offline. Showing this PC.": "{pc} 已离线，当前显示此 PC 的用量。",
+   "Plan limits are off on {pc}. Showing this PC.": "{pc} 未开启套餐限额，当前显示此 PC 的用量。",
+   "Update Ovis on {pc} to read its usage. Showing this PC.": "请更新 {pc} 上的 Ovis 以读取其用量，当前显示此 PC 的用量。",
 diff --git a/apps/web/src/lib/usage.hook.test.ts b/apps/web/src/lib/usage.hook.test.ts
-index d986e522b71592452ee8d7c1f967f902610b2746..612ef92b413cb44485c9dc3bdce82c4decd0df5e 100644
+index 767695cfe..31fefdb91 100644
 --- a/apps/web/src/lib/usage.hook.test.ts
 +++ b/apps/web/src/lib/usage.hook.test.ts
-@@ -304,7 +304,7 @@ describe("useUsage remote source PC", () => {
+@@ -295,7 +295,7 @@ describe("useUsage remote source PC", () => {
      expect(hook?.report).not.toBeNull();
    });
  
@@ -188,7 +166,7 @@ index d986e522b71592452ee8d7c1f967f902610b2746..612ef92b413cb44485c9dc3bdce82c4d
      const now = Date.now();
      // Pre-seed localStorage with a newer local reading to verify remote source is never overridden by localStorage
      page.window.localStorage.setItem("ovis.usage.readings", JSON.stringify({
-@@ -320,6 +320,7 @@ describe("useUsage remote source PC", () => {
+@@ -311,6 +311,7 @@ describe("useUsage remote source PC", () => {
        const url = new URL(rawUrl, "http://localhost");
        asked.push(url.pathname);
        if (url.pathname === "/api/machines/home-server/usage/shared") {
@@ -196,17 +174,39 @@ index d986e522b71592452ee8d7c1f967f902610b2746..612ef92b413cb44485c9dc3bdce82c4d
          if (remoteMode === "disabled") {
            return Response.json({ error: { code: "usage_disabled", message: "Plan limits are turned off on this PC." } }, { status: 403 });
          }
-@@ -379,7 +380,7 @@ describe("useUsage remote source PC", () => {
+@@ -355,7 +356,7 @@ describe("useUsage remote source PC", () => {
+     // localStorage must NOT have been overwritten with remote's 33% reading
+     expect(JSON.parse(page.window.localStorage.getItem("ovis.usage.readings")!)["claude:acct-1"].usage.windows[0].used_percent).toBe(99);
+ 
+-    // If remote fails AND local fallback also fails while holding a remote report, clear the report rather than mislabeling remote rows as local
++    // A failed remote read clears the report, without using local readings
+     remoteMode = "offline";
+     localFails = true;
+     done = nextFetch();
+@@ -364,27 +365,25 @@ describe("useUsage remote source PC", () => {
+     expect(hook?.report).toBeNull();
+     localFails = false;
+ 
+-    // Target PC has Plan limits turned off -> falls back to local with reason "disabled"
++    // Target PC has Plan limits turned off -> reports "disabled"
+     remoteMode = "disabled";
      done = nextFetch();
      await act(async () => { hook?.refresh(); await done; });
      expect(hook?.sourceStatus).toEqual({ kind: "fallback", machineId: "home-server", name: "Home Server", reason: "disabled" });
 -    expect(hook?.report?.providers[0]?.windows[0]?.used_percent).toBe(12);
 +    expect(hook?.report).toBeNull();
  
-     // Target PC is on an older Ovis (404) -> falls back to local with reason "unsupported"
+-    // Target PC is on an older Ovis (404) -> falls back to local with reason "unsupported"
++    // Target PC is on an older Ovis (404) -> reports "unsupported"
      remoteMode = "unsupported";
-@@ -392,9 +393,8 @@ describe("useUsage remote source PC", () => {
      done = nextFetch();
+     await act(async () => { hook?.refresh(); await done; });
+     expect(hook?.sourceStatus).toEqual({ kind: "fallback", machineId: "home-server", name: "Home Server", reason: "unsupported" });
+ 
+-    // Target PC goes offline in machine list -> skips remote request and falls back with reason "offline"
++    // Target PC goes offline in machine list -> skips the fetch and reports "offline"
+     const countBeforeOffline = asked.length;
+-    done = nextFetch();
      await act(async () => {
        setUsageMachines([{ id: "home-server", name: "Home Server", state: "offline" }]);
 -      await done;
@@ -217,11 +217,11 @@ index d986e522b71592452ee8d7c1f967f902610b2746..612ef92b413cb44485c9dc3bdce82c4d
  
      // Target PC comes back online -> automatically recovers to remote source
 diff --git a/apps/web/src/lib/usage.ts b/apps/web/src/lib/usage.ts
-index ce6beb27f7e3dc7c5e60244e75c89c0dc4b30176..d9e6c6c8b3204c82510422d34d14d1ac4b27981e 100644
+index 0ad63fcaa..224195cdb 100644
 --- a/apps/web/src/lib/usage.ts
 +++ b/apps/web/src/lib/usage.ts
-@@ -482,10 +482,10 @@ export function usageSourceNote(status: UsageSourceStatus): string | null {
-   if (status.kind === "local") return null;
+@@ -475,10 +475,10 @@ export function usageSourceNote(status: UsageSourceStatus): string | null {
+   }
    if (status.kind === "remote") return t("Reading from {pc}", { pc: status.name });
    switch (status.reason) {
 -    case "offline": return t("{pc} is offline. Showing this PC.", { pc: status.name });
@@ -235,60 +235,47 @@ index ce6beb27f7e3dc7c5e60244e75c89c0dc4b30176..d9e6c6c8b3204c82510422d34d14d1ac
    }
  }
  
-@@ -751,20 +751,9 @@ export function useUsage(enabled: boolean, source = "") {
-           }
-         }
-         const fallbackStatus: UsageSourceStatus = { kind: "fallback", machineId: sourceId, name: sourceName, reason: fallbackReason };
--        try {
--          const localNext = await fetchUsage(refresh);
--          if (current === generation.current) {
--            const heardAt = deviceTime();
--            setHeld((previous) => ({ data: heldReport(previous && previous.status.kind !== "remote" ? previous.data : null, localNext, heardAt), status: fallbackStatus }));
--            setEmptyStatus(fallbackStatus);
--            setSilence({ since: 0, at: heardAt, from: heardAt });
--          }
--        } catch {
--          if (current === generation.current) {
--            // Never label a previously held remote report as local fallback when the local read also fails.
--            setHeld((previous) => previous && previous.status.kind !== "remote" ? { ...previous, status: fallbackStatus } : null);
--            setEmptyStatus(fallbackStatus);
--          }
-+        if (current === generation.current) {
-+          setHeld(null);
-+          setEmptyStatus(fallbackStatus);
-         }
-         return;
-       }
-@@ -818,12 +807,12 @@ export function useUsage(enabled: boolean, source = "") {
-       lastReport.current = null;
-       return null;
-     }
--    const normalized = sharedReport(held.data.report, held.data, held.status.kind === "remote" ? null : pc);
-+    const normalized = sharedReport(held.data.report, held.data, held.status.kind === "remote" || machines.length > 0 ? null : pc);
-     const next = agedReport({ ...held.data, report: normalized }, silence.since);
+@@ -667,12 +667,12 @@ export function useUsage(enabled: boolean, source = "") {
+     // All-PCs reports are already clock-normalized & merged across PCs; remote reports are put on this device's clock without localStorage.
+     const normalized = snap.status.kind === "all"
+       ? snap.held.report
+-      : sharedReport(snap.held.report, snap.held, snap.status.kind === "remote" ? null : pc);
++      : sharedReport(snap.held.report, snap.held, snap.status.kind === "remote" || machines.length > 0 ? null : pc);
+     const next = agedReport({ ...snap.held, report: normalized }, snap.silence.since);
      if (lastReport.current !== null && sameShownReport(lastReport.current, next)) return lastReport.current;
      lastReport.current = next;
      return next;
--  }, [held, silence.since, pc, storageVersion, sourceId]);
-+  }, [held, silence.since, pc, storageVersion, machines, sourceId]);
-   return { report, loading, refresh, sourceStatus };
- }
+-  }, [enabled, snap.held, snap.status.kind, snap.silence.since, snap.storageVersion, pc]);
++  }, [enabled, snap.held, snap.status.kind, snap.silence.since, snap.storageVersion, pc, machines.length]);
  
-diff --git a/packages/sdk/host-settings.ts b/packages/sdk/host-settings.ts
-index 23c32741695596cc20d1ab1ca2e60c71f6734afd..cf288b4f743f13cbefeeece680070acec9a48f55 100644
---- a/packages/sdk/host-settings.ts
-+++ b/packages/sdk/host-settings.ts
-@@ -58,11 +58,11 @@ export function createSettingsRequests(http: HostHttp) {
-   }
+   const refresh = useCallback(() => { if (enabled) refreshUsageStore(slotKey); }, [enabled, slotKey]);
+   return { report, loading: enabled ? snap.loading : false, refresh, sourceStatus: enabled ? snap.status : LOCAL_STATUS };
+diff --git a/apps/web/src/lib/usageStore.ts b/apps/web/src/lib/usageStore.ts
+index 010a8f826..824afa756 100644
+--- a/apps/web/src/lib/usageStore.ts
++++ b/apps/web/src/lib/usageStore.ts
+@@ -568,21 +568,9 @@ async function loadSlot(slot: UsageSlot, refresh: boolean): Promise<void> {
+         name: resolved.name,
+         reason: fallbackReason,
+       };
+-      try {
+-        const localReq = coalescedFetchLocal(refresh, controller.signal);
+-        const localNext = await localReq.promise;
+-        if (current !== slot.generation || controller.signal.aborted) return;
+-        const heardAt = deviceTime();
+-        slot.held = heldReport(slot.status.kind !== "remote" ? slot.held : null, localNext, heardAt);
+-        slot.status = fallbackStatus;
+-        slot.silence = { since: 0, at: heardAt, from: heardAt };
+-        if (usagePc !== null && localPersistHook !== null) localPersistHook(slot.held, usagePc);
+-      } catch {
+-        if (current !== slot.generation || controller.signal.aborted) return;
+-        // Never label a previously held remote report as local fallback when the local read also fails.
+-        if (slot.status.kind === "remote") slot.held = null;
+-        slot.status = fallbackStatus;
+-      }
++      if (current !== slot.generation || controller.signal.aborted) return;
++      slot.held = null;
++      slot.status = fallbackStatus;
+       return;
+     }
  
-   function fetchUsage(refresh = false): Promise<UsageReport> {
--    return getJson<UsageReport>(`/api/usage?${USAGE_PROVIDERS_QUERY}${refresh ? "&refresh=1" : ""}`);
-+    return getJson<UsageReport>(`/api/usage?${USAGE_PROVIDERS_QUERY}&source=device${refresh ? "&refresh=1" : ""}`);
-   }
- 
-   function fetchSharedUsage(machineId: string, refresh = false): Promise<UsageReport> {
--    return getJson<UsageReport>(`${machinePath(machineId, "usage/shared")}?${USAGE_PROVIDERS_QUERY}${refresh ? "&refresh=1" : ""}`, { cache: "no-store" });
-+    return getJson<UsageReport>(`${machinePath(machineId, "usage/shared")}?${USAGE_PROVIDERS_QUERY}&source=device${refresh ? "&refresh=1" : ""}`, { cache: "no-store" });
-   }
- 
-   async function removeUsageAccount(account: string): Promise<void> {

@@ -30,7 +30,7 @@ seen=" "
 while read -r id pin equivalent extra; do
   [[ $id =~ ^([0-9]+|usage-source|hermes-tool|usage-labels|agy-multi-account|dsh-host|hermes-redraw|dsh-summary|tui-model-picker|send-block-diagnostics)$ ]] || exit 1
   if [[ -n $equivalent ]]; then
-    [[ ( $id == agy-multi-account || $id == tui-model-picker ) && $equivalent =~ ^[0-9a-f]{40}$ ]] || exit 1
+    [[ ( $id =~ ^[0-9]+$ || $id == agy-multi-account || $id == tui-model-picker ) && $equivalent =~ ^[0-9a-f]{40}$ ]] || exit 1
   fi
   [[ -z $extra ]] || exit 1
   [[ $seen != *" $id "* ]] || { echo "::error::Repeated patch $id"; exit 1; }

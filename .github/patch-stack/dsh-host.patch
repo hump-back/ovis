@@ -1,5 +1,5 @@
 diff --git a/apps/host/agents/dsh/dsh.test.ts b/apps/host/agents/dsh/dsh.test.ts
-index 0ae874b68c2a1a7f43e514cc2423426a9b532865..85e138e40ecf2168ff411a9a0cedd2774cfe0145 100644
+index 0ae874b68..85e138e40 100644
 --- a/apps/host/agents/dsh/dsh.test.ts
 +++ b/apps/host/agents/dsh/dsh.test.ts
 @@ -3,7 +3,7 @@ import { mkdtemp, mkdir, writeFile, rm, open, symlink, rename } from "node:fs/pr
@@ -58,7 +58,7 @@ index 0ae874b68c2a1a7f43e514cc2423426a9b532865..85e138e40ecf2168ff411a9a0cedd277
 +  });
 +});
 diff --git a/apps/host/agents/dsh/dsh.ts b/apps/host/agents/dsh/dsh.ts
-index ab2ddee94e57aee385f45767e98d9090defe75f9..0eb03f3f1b353280252e2261515e33ee30ed13af 100644
+index ab2ddee94..0eb03f3f1 100644
 --- a/apps/host/agents/dsh/dsh.ts
 +++ b/apps/host/agents/dsh/dsh.ts
 @@ -22,7 +22,7 @@ const boundProcesses = new Set<string>();
@@ -145,37 +145,40 @@ index ab2ddee94e57aee385f45767e98d9090defe75f9..0eb03f3f1b353280252e2261515e33ee
      let offset = 0;
      while (offset < bytes.length) {
 diff --git a/apps/host/panes/transcript-paths.ts b/apps/host/panes/transcript-paths.ts
-index 5a30f5abcbc7c56639088985a460935dd72d60ec..b6abdb0bded4fc8a84fb3a640b57f5a88b903020 100644
+index ec2fea82b..a34dc4627 100644
 --- a/apps/host/panes/transcript-paths.ts
 +++ b/apps/host/panes/transcript-paths.ts
-@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
+@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
  import { closeSync, readSync, realpathSync, statSync } from "node:fs";
  import { readdir, readFile } from "node:fs/promises";
  import nodePath, { basename, dirname, relative, sep, type PlatformPath } from "node:path";
 -import { isDshProcess, jobDsh, resolveDshTranscript, type DshTranscript } from "../agents/dsh/dsh.ts";
 +import { forgetDshRun, finishedDsh, retainDsh, isDshProcess, jobDsh, resolveDshTranscript, type DshTranscript } from "../agents/dsh/dsh.ts";
- import { isKiroChatProcess, resolveKiroTranscript, type KiroTranscript } from "../agents/kiro/kiro.ts";
  import { authorizedTranscript } from "../agents/common/transcript-store.ts";
  import type { HerdrPane, SessionSnapshot } from "../../../packages/protocol/protocol.ts";
-@@ -582,12 +582,16 @@ async function dshForeground(known: KnownProcesses): Promise<{ foreground_proces
- export async function resolveTranscript(pane: HerdrPane, cwd: string, codexHome?: string, panes?: HerdrPane[], opencodeDb?: string, hermesHome?: string, grokHome?: string, museData?: string, known?: KnownProcesses, agyHistoryId?: string, freshKimi = false, kimiFreshAfter?: number): Promise<ResolvedTranscript> {
+ import { OPENCODE_LAST_SEEN_SOURCE } from "../../../packages/protocol/opencode-session.ts";
+@@ -387,6 +387,8 @@ async function dshForeground(known: KnownProcesses): Promise<{ foreground_proces
+  */
+ export async function resolveTranscript(pane: HerdrPane, cwd: string, codexHome?: string, panes?: HerdrPane[], opencodeDb?: string, hermesHome?: string, grokHome?: string, known?: KnownProcesses, agyHistoryId?: string): Promise<NativeTranscript> {
    const paneId = pane.pane_id;
-   let agent = resolveAgent(pane).agent ?? "";
 +  const terminal = pane.terminal_id;
-+  if (pane.agent && pane.agent !== "dsh") forgetDshRun(terminal);
++  if (pane.agent && pane.agent !== "dsh" && pane.agent !== "dsh-tui") forgetDshRun(terminal);
+   let agent = resolveAgent(pane).agent ?? "";
    // herdr names no agent for this pane: a session report an earlier agent left behind says
    // nothing about what runs now, so the pane's processes are asked before it is followed.
-   // A pane herdr does label is not asked: the lookup would cost every transcript lookup an RPC (and
-   // a process-table read on Windows), and a gjc below another agent would take its chat.
+@@ -395,6 +397,10 @@ export async function resolveTranscript(pane: HerdrPane, cwd: string, codexHome?
    if (!pane.agent) {
      const processInfo = known !== undefined ? known ?? undefined : await paneProcessInfo(paneId).catch(() => undefined);
-+    const finished = processInfo?.foreground_processes?.some(p => Array.isArray(p.argv) && isDshProcess(p.argv)) ? null : await finishedDsh(terminal, cwd, processInfo);
-+    if (finished) return { source: "dsh-transcript", ...finished };
      const foreground = processInfo?.foreground_processes ?? [];
-     const running = foreground.some((process) =>
-       isGjcProcess(Array.isArray(process.argv) ? process.argv.map(String) : []),
-@@ -617,7 +621,18 @@ export async function resolveTranscript(pane: HerdrPane, cwd: string, codexHome?
-   // session headers name the one they run in
++    if (!foreground.some(p => Array.isArray(p.argv) && isDshProcess(p.argv))) {
++      const finished = await finishedDsh(terminal, cwd, processInfo);
++      if (finished) return { source: "dsh-transcript", ...finished };
++    }
+     if (foreground.some((process) => Array.isArray(process.argv) && isDshProcess(process.argv))) {
+       agent = "dsh";
+       if (known === undefined) known = processInfo ?? null;
+@@ -410,7 +416,18 @@ export async function resolveTranscript(pane: HerdrPane, cwd: string, codexHome?
+   // session header names the one it runs in
    const sessionCwd = typeof pane.foreground_cwd === "string" && pane.foreground_cwd.length > 0 ? pane.foreground_cwd : cwd;
    try {
 -    if (agent === "dsh" || agent === "dsh-tui") return { source: "dsh-transcript", ...await resolveDshTranscript(await dshForeground(known)) };
@@ -188,9 +191,9 @@ index 5a30f5abcbc7c56639088985a460935dd72d60ec..b6abdb0bded4fc8a84fb3a640b57f5a8
 +      const owner = front?.foreground_processes?.find(p => Array.isArray(p.argv) && isDshProcess(p.argv, true))?.pid;
 +      if (front?.foreground_processes?.length) forgetDshRun(terminal, owner);
 +      const binding = await resolveDshTranscript(front);
-+      if (agent === "dsh" && owner) retainDsh(terminal, cwd, known?.shell_pid, binding, owner);
++      if (owner) retainDsh(terminal, cwd, known?.shell_pid, binding, owner);
 +      return { source: "dsh-transcript", ...binding };
 +    }
-     if (agent === "kiro") return { source: "kiro-transcript", ...await resolveKiroTranscript(known) };
-     if (agent === "copilot") return { source: "copilot-transcript", ...await copilotTranscriptPath(pane, panes ?? [pane]) };
-     if (agent === "grok") {
+     if (agent === "qwen" && pane.agent === "qwen") {
+       const info = known === undefined ? await paneProcessInfo(paneId).catch(() => undefined) : known;
+       if (info?.other_machine) throw new ConversationUnavailable("no_session_path");
