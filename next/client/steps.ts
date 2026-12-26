@@ -33,7 +33,7 @@ export function Steps({ pcs, pc, workspace, pane, layout }: { pcs: readonly PcVi
     to(stepIn(all, all.indexOf(pane.id), by));
   };
   const toWorkspace = (by: -1 | 1) => (): void => {
-    const drawn = new Set([...document.querySelectorAll<HTMLElement>(".workspace a[data-menu]")].map(({ dataset }) => dataset["menu"])), isDrawn = ({ id }: Workspace): boolean => drawn.has(`workspace:${pc.address}|${id}`);
+    const drawn = new Set([...document.querySelectorAll<HTMLElement>(".workspace [data-menu]")].map(({ dataset }) => dataset["menu"])), isDrawn = ({ id }: Workspace): boolean => drawn.has(`workspace:${pc.address}|${id}`);
     const all = pinnedFirst(treeOf(workspacesOf(pc)), pinsIn(pcs).flatMap(({ on, kind, id }) => on === pc && kind === "workspace" ? [id] : [])).flatMap(({ workspace, under }) => [workspace, ...under]).filter((one) => panesOf(pc, one).length > 0)
       // one that is folded away is passed over, where there is a list
       .filter((one, _, all) => one === workspace || !all.some(isDrawn) || isDrawn(one));

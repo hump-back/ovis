@@ -23,6 +23,10 @@ export const Asks = ({ name, of }: { name: string; of?: string | undefined }) =>
 /** The lines from a row to those under it: one down along them, one across to each. */
 export const TREE = "relative before:absolute before:top-0 before:bottom-0 before:left-4 before:w-px before:bg-hair-strong first:before:-top-1.5 last:before:bottom-1/2 after:absolute after:top-1/2 after:left-4 after:h-px after:w-2.75 after:bg-hair-strong";
 
+/** The same where rows stand under one of those again: across to the first row in it, one, two or three steps in. */
+export const BRANCH = "relative before:pointer-events-none before:absolute before:top-0 before:bottom-0 before:z-1 before:w-px before:bg-hair-strong first:before:-top-1.5 last:before:bottom-auto last:before:h-3.25 first:last:before:h-4.75 after:pointer-events-none after:absolute after:top-3.25 after:h-px after:w-2.75 after:bg-hair-strong touch:last:before:h-5.5 touch:first:last:before:h-7 touch:after:top-5.5";
+export const STEP = ["", "before:left-4 after:left-4", "before:left-9.75 after:left-9.75", "before:left-15.75 after:left-15.75"] as const;
+
 /** Since when one stands as it does. */
 export const Time = ({ lit, className = "", children }: { lit: boolean; className?: string; children: string }) => <small className={`flex-none tabular-nums ${SMALL} ${lit ? "text-dim" : "text-faint"} ${className}`}>{children}</small>;
 

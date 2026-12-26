@@ -8,8 +8,8 @@ const RESTS_MS = 450, SLOP = 8;
 /** Two presses that are closer are one double press. */
 const DOUBLE_MS = 400;
 
-/** A menu somebody asked for: over what (its `data-menu`, and the very element), where, and by what. It is kept once it is closed, for what the menu began. */
-export interface Asked { key: string; on: Element; x: number; y: number; by: "mouse" | "finger" | "keys"; open: boolean }
+/** A menu somebody asked for: over what (its `data-menu`, the agent whose row that is as well, and the very element), where, and by what. It is kept once it is closed, for what the menu began. */
+export interface Asked { key: string; agent?: string | undefined; on: Element; x: number; y: number; by: "mouse" | "finger" | "keys"; open: boolean }
 
 /** Text that is marked on the page, and not in a terminal, lies under the pointer. */
 function onMarked({ clientX: x, clientY: y }: MouseEvent): boolean {
@@ -33,7 +33,7 @@ export function useAsked(...kinds: readonly string[]): [asked: Asked | null, clo
       // the terminal reads the keys with a field nobody sees
       return on && kinds.some((kind) => on.dataset["menu"]!.startsWith(`${kind}:`)) && (!field || field.matches(".xterm-helper-textarea")) ? on : null;
     };
-    const open = (on: HTMLElement, target: EventTarget | null, x: number, y: number): void => { before.current = document.activeElement; ask({ key: on.dataset["menu"]!, on: target as Element, x, y, by, open: true }); };
+    const open = (on: HTMLElement, target: EventTarget | null, x: number, y: number): void => { before.current = document.activeElement; ask({ key: on.dataset["menu"]!, agent: on.dataset["agent"], on: target as Element, x, y, by, open: true }); };
     const isPane = (on: HTMLElement): boolean => on.dataset["menu"]!.startsWith("pane:");
     const button = (event: MouseEvent): void => {
       if (event.type === "mousedown") {

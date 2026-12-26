@@ -13,7 +13,7 @@ const OF_HERDR_CORE = ["Scrollback", "Show pictures in the terminal"];
 const NOT_WHERE_FIRST = "Sidebar rows";
 /** Of those that the new screens do not go by yet. What is not here can be changed, or is always as it shows. */
 const NOT_YET = {
-  appearance: ["Chat Markdown", "Show the sidebar on hover", "Background workspaces apart", "Agents under workspaces", "List switch atop the sidebar"],
+  appearance: ["Chat Markdown", "Show the sidebar on hover", "Background workspaces apart", "List switch atop the sidebar"],
   chat: ["Show delegated tasks", "Reuse tab for external links"], terminal: ["Predictive echo (experimental)"], shortcuts: ["Reopen closed panel", "Hold message in chat", "Use herdr's prefix keys"],
   experimental: ["Collie", "OMP: side conversations chip"],
 } as const satisfies Record<keyof typeof TODAYS_ROWS, readonly string[]>;
