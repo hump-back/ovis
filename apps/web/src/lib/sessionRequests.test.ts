@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { ApiError } from "@ovis/sdk/host";
 import { changePaneModel, fetchPaneCommands, fetchPaneConversation, fetchPaneModel } from "./api.ts";
-import { host } from "./host.ts";
-import { getTransport, setTransport } from "./transport.ts";
+import { host } from "../../../../next/bridge/lib/host.ts";
+import { getTransport, setTransport } from "../../../../next/bridge/lib/transport.ts";
 
 const original = getTransport();
 afterEach(() => setTransport(original));

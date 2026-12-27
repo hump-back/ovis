@@ -72,6 +72,8 @@ export const settings = {
   /** What is left of the accounts is shown on this device, where nobody said it for all of them. */
   get usage() { return all["showUsage"] === true; },
   get pcLoad() { return saved("ovis:pc-load") !== false; },
+  /** The pull requests are shown, where nobody said otherwise for all devices. */
+  get pulls() { return all["showPullRequests"] !== false; },
   /** The screen of this device stays lit while somebody looks at an agent or a terminal. */
   get staysLit() { return all["keepScreenOn"] === true; },
   /** What a pane shows that was not looked at yet; null as the device is. */
@@ -99,6 +101,8 @@ export const settings = {
   get fileUi() { const size = fileSize(); return size === null ? null : size / 14; },
   /** A long line of a file goes on below. */
   get wraps() { return all["wrapCode"] === true; },
+  /** What changed in a file stands beside what it was, where there is room for both. */
+  get besides() { return all["diffStyle"] === "split"; },
   get uiFont() { return font(saved("ovis:ui-font")); },
   get chatFont() { return font(all["chatFontFamily"]); },
   get chatWidth() { return oneOf("chatWidth", ["narrow", "wide", "full"]); },
@@ -113,6 +117,8 @@ export function change(news: Record<string, unknown>): void {
   remember("ovis:settings", JSON.stringify({ ...stood, ...kept, ...news }));
   // for this page too: now that there is a record, one without them would have others
   Object.assign(all, stood, news);
+  // the old client has its pins beside its settings, and goes by them
+  if ("pinnedTabs" in news) remember("ovis:pinned-tabs", JSON.stringify(news["pinnedTabs"]));
 }
 const STORAGE_KEY = /^ovis:(?:settings|alert-filters|themes|custom-themes|ui-font|file-font-size|pc-load|enter-sends|expand-thinking|composer-(?:artifacts|attach-long-paste)|terminal-(?:display-mode|password-field|scrollback-mb|pictures|images|font-size|line-height|keyboard-on-request|fold-key-bar|double-tap-paste|attach-button)|key-bar(?:-(?:own|revision|haptics|custom-style))?|renderer|mirror-wrap|next-terminal-input|usage-(?:sort|source)|next-usage|sidebar-(?:context|agent-tree|hide-agents-list)|herdr-signs)$/;
 export function refresh(keepPending = true): void {
@@ -174,9 +180,12 @@ export function chosen(mode: "dark" | "light"): string {
   return typeof name === "string" ? name : "codex";
 }
 
+/** The language of the page: the one somebody chose, or the first of the browser's own that Ovis has. The earlier screens choose by the same rule (next/bridge/lib/i18n/language.ts), and so does what asks for the words ahead (vite.config.ts). */
+export const speaks = (): "en" | "ko" | "ja" | "zh" => (settings.language ?? /(?:^|,)(en|ko|ja|zh)\b/i.exec(String(navigator.languages))?.[1]!.toLowerCase() ?? "en") as "en" | "ko" | "ja" | "zh";
+
 /** The first of them that is there draws all Chinese characters, whose shapes differ: so the one of the language comes first. */
 function noto(): string {
-  const language = settings.language ?? navigator.language.slice(0, 2), regions = language === "ko" ? "KR JP SC TC" : language === "zh" ? "SC TC JP KR" : "JP KR SC TC";
+  const language = speaks(), regions = language === "ko" ? "KR JP SC TC" : language === "zh" ? "SC TC JP KR" : "JP KR SC TC";
   return ['"Noto Sans"', ...regions.split(" ").flatMap((region) => [`"Noto Sans ${region}"`, `"Noto Sans CJK ${region}"`]), "sans-serif"].join(", ");
 }
 

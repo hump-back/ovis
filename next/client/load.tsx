@@ -5,10 +5,12 @@ import { handy, useBack } from "./back.ts";
 import type { PcView } from "./pc.ts";
 import { isOn } from "./pcs.ts";
 import { fetch } from "./way.ts";
-import { age, language } from "./words.ts";
+import { language, until } from "./words.ts";
 
 const WORDS = {
   en: { memory: "Memory", disk: "Disk", load: "Load", loadOf: (name: string) => `What ${name} has to do`, loadAverage: "On average over 1, 5 and 15 minutes", cores: (n: number) => n === 1 ? "1 core" : `${n} cores`, upFor: (time: string) => `up for ${time}` },
+  ja: { memory: "メモリ", disk: "ディスク", load: "負荷", loadOf: (name: string) => `${name} の負荷`, loadAverage: "1 分、5 分、15 分の平均", cores: (n: number) => `${n} コア`, upFor: (time: string) => `稼働時間 ${time}` },
+  zh: { memory: "内存", disk: "磁盘", load: "负载", loadOf: (name: string) => `${name} 的负载`, loadAverage: "1、5、15 分钟平均值", cores: (n: number) => `${n} 核`, upFor: (time: string) => `已运行 ${time}` },
   ko: { memory: "메모리", disk: "디스크", load: "부하", loadOf: (name: string) => `${name}의 상태`, loadAverage: "1분, 5분, 15분 평균", cores: (n: number) => `코어 ${n}개`, upFor: (time: string) => `켜진 지 ${time}` },
 }[language];
 
@@ -66,7 +68,7 @@ export function PcLoad({ pc }: { pc: PcView }) {
         {load.cpu !== null && <Bar name="CPU" part={load.cpu} note={WORDS.cores(load.cores)} />}
         {load.memory && memory !== null && <Bar name={WORDS.memory} part={memory} note={`${bytes(load.memory.used)} / ${bytes(load.memory.size)}`} />}
         {disks.map(({ path, part, note }) => <Bar key={path} name={disks.length > 1 ? `${WORDS.disk} ${path}` : WORDS.disk} part={part} note={note} />)}
-        <p className="flex flex-wrap gap-x-3 border-t border-hair pt-2 text-dim tabular-nums">{load.waiting && <span title={WORDS.loadAverage}>{WORDS.load} {load.waiting.map((one) => one.toFixed(2)).join(" · ")}</span>}<span>{WORDS.upFor(age(Date.now() - load.since))}</span></p>
+        <p className="flex flex-wrap gap-x-3 border-t border-hair pt-2 text-dim tabular-nums">{load.waiting && <span title={WORDS.loadAverage}>{WORDS.load} {load.waiting.map((one) => one.toFixed(2)).join(" · ")}</span>}<span>{WORDS.upFor(until(Date.now() - load.since, 0))}</span></p>
       </Popover.Popup>
     </Popover.Positioner></Popover.Portal>
   </Popover.Root>;

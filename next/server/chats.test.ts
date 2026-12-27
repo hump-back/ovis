@@ -16,7 +16,7 @@ import { Turns } from "./turns.ts";
 
 /** A program that was given this folder, once it stands there. */
 async function given(home: string): Promise<Bun.Subprocess> {
-  const one = Bun.spawn(["sleep", "60"], { env: { ...process.env, CLAUDE_CONFIG_DIR: home } });
+  const one = Bun.spawn([process.execPath, "-e", "setTimeout(() => {}, 60_000)"], { env: { ...process.env, CLAUDE_CONFIG_DIR: home } });
   while (process.platform === "linux" && !readFileSync(`/proc/${one.pid}/environ`, "utf8")) await Bun.sleep(5);
   return one;
 }
@@ -284,6 +284,228 @@ it("follows an agent at work into the conversation it began, and into none that 
   } finally { setSystemTime(); rmSync(home, { recursive: true, force: true }); if (before === undefined) delete process.env["CLAUDE_CONFIG_DIR"]; else process.env["CLAUDE_CONFIG_DIR"] = before; }
 });
 
+/** Two panes in one folder, on a clock of its own, whose screens, programs and Claude records a test writes. `looks`: how often all records were looked through. */
+async function still(test: (here: {
+  panes: Record<string, { agent: string; status: "idle" | "working"; pid: number; session: string | null; screen: string; turn?: number }>;
+  write: (name: string, ...said: string[]) => void; later: (ms: number) => void; looks: () => number; chats: Chats;
+  /** The record a pane is found in, and whether that is certain. */
+  of: (pane?: string, said?: string, fresh?: boolean) => Promise<[string | undefined, boolean | undefined]>;
+}) => Promise<void>): Promise<void> {
+  const home = process.env["CLAUDE_CONFIG_DIR"] = mkdtempSync(join(tmpdir(), "chats-")), none = (): never => { throw new Error("Only looks"); };
+  const records = agentOf("claude")!.records!, spy = spyOn(records, "of");
+  let now = Date.now();
+  try {
+    mkdirSync(join(home, "projects/-shop"), { recursive: true });
+    const one = { agent: "claude", status: "idle" as const, pid: 2 ** 30, session: null, screen: "" }, panes: Parameters<typeof test>[0]["panes"] = { p: { ...one }, q: { ...one, pid: 2 ** 30 + 1 } };
+    const chats = new Chats({
+      kind: "herdr", read: none, type: none, open: none, change: none, watched: none, seen: none, screen: none,
+      state: async (pane) => { const { agent, status, turn } = panes[pane]!; return { agent, status, background: false, mark: `${status} ${turn}`, since: 1 }; },
+      history: async (pane) => panes[pane]!.screen,
+      running: async (pane) => ({ folder: "/shop", processes: [{ pid: panes[pane]!.pid, argv: ["claude"] }], session: panes[pane]!.session }),
+    });
+    setSystemTime(now);
+    await test({
+      panes, chats, looks: () => { const { length } = spy.mock.calls; spy.mockClear(); return length; },
+      write: (name, ...said) => writeFileSync(join(home, `projects/-shop/${name}.jsonl`), said.map((text, at) => `${JSON.stringify({ type: at % 2 ? "assistant" : "user", uuid: `${at}`, cwd: "/shop", message: { content: [{ type: "text", text }] } })}\n`).join("")),
+      later: (ms) => { setSystemTime(now += ms); },
+      of: async (pane = "p", said, fresh) => { const { chat } = await chats.find(pane, said, fresh); return [/([^/\\]+)\.jsonl$/.exec(chat?.record ?? "")?.[1], chat?.sure]; },
+    });
+  } finally { spy.mockRestore(); setSystemTime(); rmSync(home, { recursive: true, force: true }); delete process.env["CLAUDE_CONFIG_DIR"]; }
+}
+const LOGIN = ["Fix the login", "The login works again."], INVOICE = ["Write the invoice", "The invoice is in out/invoice.pdf."], shows = (...said: string[]): string => said.map((text, at) => `${at % 2 ? "●" : "❯"} ${text}\n`).join("\n");
+
+it("looks through all records each second after a change, and seldom where a pane has stood still for a while", () => still(async ({ panes, write, later, looks, of }) => {
+  write("a", ...LOGIN);
+  panes["p"]!.screen = shows(...LOGIN);
+  const seconds = async (n: number): Promise<number> => { looks(); for (let i = 0; i < n; i++) { later(1_000); expect(await of()).toEqual(["a", true]); } return looks(); };
+  expect(await of()).toEqual(["a", true]);
+  expect(await seconds(10)).toBe(10);
+  expect(await seconds(30)).toBeLessThanOrEqual(4);
+  // whatever tells of its record is looked at each second all the same, and counts as a change
+  for (const change of [
+    () => { panes["p"]!.screen += "\n❯ "; }, () => { panes["p"]!.screen += "\n12:01"; }, () => { panes["p"]!.pid++; }, () => { panes["p"]!.session = "a"; }, () => write("a", ...LOGIN, "Thanks"), () => { panes["p"]!.status = "working"; },
+  ]) {
+    change();
+    expect(await seconds(10)).toBeGreaterThanOrEqual(9);
+    expect(await seconds(30)).toBeLessThanOrEqual(4);
+  }
+  // before something is typed nothing is taken from an earlier look
+  looks();
+  await of("p", "", true);
+  await of("p", "Fix");
+  expect(looks()).toBe(2);
+}));
+
+it("looks through all records once at each change of an agent at work, and not for the numbers that count on in its line", () => still(async ({ panes, write, later, looks, of }) => {
+  const pane = panes["p"]!, begin = "Fix the login", says = [begin];
+  let second = 0;
+  const seconds = async (n: number, record = "a"): Promise<number> => {
+    looks();
+    for (let i = 0; i < n; i++) { later(1_000); pane.screen = `${shows(...says)}\n${"·✢✳✶✻✽"[++second % 6]} Reading… (${second}s · ↓ ${second * 70} tokens)\n`; expect(await of()).toEqual([record, true]); }
+    return looks();
+  };
+  write("a", begin);
+  pane.status = "working";
+  // the record of what it was told may come late: each second counts at the beginning of a turn
+  expect(await seconds(10)).toBe(10);
+  const often = await seconds(50);
+  expect(often).toBeGreaterThanOrEqual(4);
+  expect(often).toBeLessThanOrEqual(6);
+  for (const change of [() => { says.push("The login is in src/login.ts."); }, () => write("a", ...says), () => write("a", ...says, "and more"), () => { says.push("It works again."); }]) {
+    change();
+    expect(await seconds(1)).toBe(1);
+    expect(await seconds(8)).toBe(0);
+    await seconds(11);
+  }
+  // another turn, in a conversation that began with it
+  pane.status = "idle";
+  await seconds(1);
+  write("b", "Write the invoice");
+  Object.assign(pane, { status: "working" });
+  says.splice(0, says.length, "Write the invoice");
+  expect(await seconds(9, "b")).toBe(9);
+  await seconds(20, "b");
+  // and one that it goes on to while the turn goes on
+  write("c", "Write the invoice", "The invoice is in out/invoice.pdf.");
+  says.push("The invoice is in out/invoice.pdf.");
+  await seconds(20, "c");
+  // a turn that follows at once
+  pane.turn = 2;
+  expect(await seconds(9, "c")).toBe(9);
+  // an agent that may go to another conversation while it works
+  const claude = agentOf("claude")!, { staysAtWork } = claude;
+  try {
+    Object.assign(claude, { staysAtWork: undefined });
+    await seconds(20, "c");
+    expect(await seconds(10, "c")).toBe(10);
+  } finally { Object.assign(claude, { staysAtWork }); }
+}));
+
+it("sees a number in the words of an agent at work at once, and not only in what it says", () => still(async ({ panes, write, later, looks, of }) => {
+  const pane = panes["p"]!, ask = "Review what is open";
+  let second = 0, words = "Reading…";
+  const seconds = async (n: number, screen: string): Promise<(string | undefined)[]> => {
+    const found: (string | undefined)[] = [];
+    looks();
+    for (let i = 0; i < n; i++) { later(1_000); pane.screen = `${screen}\n${"·✢✳✶✻✽"[++second % 6]} ${words} (${second}s · ↓ ${second * 70} tokens)\n`; found.push((await of())[0]); }
+    return found;
+  };
+  write("b", ask, "Reviewing PR #8390");
+  write("a", ask, "Reviewing PR #8389");
+  pane.status = "working";
+  await seconds(5, shows(ask, "Reviewing PR #8389"));
+  expect(new Set(await seconds(30, shows(ask, "Reviewing PR #")))).toEqual(new Set(["a"]));
+  expect(looks()).toBeLessThan(10);
+  expect(await seconds(3, shows(ask, "Reviewing PR #8390"))).toEqual(["b", "b", "b"]);
+  // each row in which something else counts, and what it is at
+  for (const [now, then] of [["Reviewing PR #1…", "Reviewing PR #2…"], ["Reading (1) a.ts…", "Reading (2) a.ts…"]] as const) {
+    words = now;
+    await seconds(30, shows(ask, "Reviewing PR #8390"));
+    words = then;
+    await seconds(1, shows(ask, "Reviewing PR #8390"));
+    expect(looks()).toBe(1);
+  }
+  for (const row of ["● * 1 of 3… (4s)", "  ✻ 1 of 3… (4s)", "❯ ✻ 1 of 3… (4s)", "✻ Worked for 4s", "  ⎿  4 passed"]) {
+    const screen = shows(ask, "Reviewing PR #8390");
+    await seconds(30, `${screen}\n${row}\n`);
+    await seconds(1, `${screen}\n${row.replace("4", "5")}\n`);
+    expect([row, looks()]).toEqual([row, 1]);
+  }
+}));
+
+it("finds the conversation a pane went on to as soon as that can be told, however long it had stood still", () => still(async ({ panes, write, later, of }) => {
+  write("a", ...LOGIN);
+  write("b", ...INVOICE);
+  panes["p"]!.screen = shows(...LOGIN);
+  const rests = async (record: string): Promise<void> => { for (let i = 0; i < 25; i++) { later(1_000); expect(await of()).toEqual([record, true]); } };
+  await rests("a");
+  // /resume
+  panes["p"]!.screen = shows(...INVOICE);
+  expect((await of())[0]).toBe("b");
+  await rests("b");
+  // /clear, whose record comes some seconds after the words are on the screen
+  const next = ["Write the reminder", "The reminder is in out/reminder.pdf.", "Send it", "It is on its way."];
+  panes["p"]!.screen = shows(...INVOICE, "/clear", "", ...next);
+  for (let i = 0; i < 8; i++) { later(1_000); await of(); }
+  write("c", ...next);
+  later(1_000);
+  expect((await of())[0]).toBe("c");
+  await rests("c");
+}));
+
+it("sees within ten seconds that another record fits a screen that stands still", () => still(async ({ panes, write, later, of }) => {
+  write("a", ...LOGIN);
+  panes["p"]!.screen = shows(...LOGIN, ...INVOICE);
+  for (let i = 0; i < 25; i++) { later(1_000); await of(); }
+  write("b", ...LOGIN, ...INVOICE);
+  let seconds = 0;
+  while ((await of())[0] !== "b") { later(1_000); expect(++seconds).toBeLessThanOrEqual(10); }
+}));
+
+it("keeps nothing that was not certain, nor what was found for another agent", () => still(async ({ panes, write, later, looks, chats, of }) => {
+  write("a", ...LOGIN);
+  panes["p"]!.screen = shows(...LOGIN);
+  for (let i = 0; i < 25; i++) { later(1_000); await of(); }
+  // it is at work and stays in its conversation, of which the screen shows nothing
+  Object.assign(panes["p"]!, { status: "working", screen: shows(...LOGIN) });
+  await of();
+  panes["p"]!.screen = "Compiling, 12 of 40";
+  looks();
+  for (let i = 0; i < 25; i++) { later(1_000); expect((await of())[0]).toBe("a"); }
+  expect(looks()).toBe(25);
+  Object.assign(panes["p"]!, { status: "idle", screen: shows(...LOGIN) });
+  for (let i = 0; i < 25; i++) { later(1_000); await of(); }
+  panes["p"]!.agent = "pi";
+  expect((await chats.find("p")).chat?.records).not.toBe(agentOf("claude")!.records!);
+}));
+
+it("knows two panes in one folder apart while both stand still, and when one goes on to the other's conversation", () => still(async ({ panes, write, later, of }) => {
+  write("a", ...LOGIN);
+  write("b", ...INVOICE);
+  panes["p"]!.screen = shows(...LOGIN);
+  panes["q"]!.screen = shows(...INVOICE);
+  for (let i = 0; i < 25; i++) { later(1_000); expect([await of("p"), await of("q")]).toEqual([["a", true], ["b", true]]); }
+  panes["q"]!.screen = shows(...LOGIN);
+  // it is not believed at once that two are in one
+  expect([await of("p"), await of("q")]).toEqual([["a", true], ["b", false]]);
+  for (let i = 0; i < 6; i++) { later(5_000); await of("q"); }
+  expect([(await of("p"))[0], (await of("q"))[0]]).toEqual(["a", "a"]);
+}));
+
+it.each([["has stood still", 25], ["was looked at once", 1]])("does not take for certain again what a later look has doubted, as an earlier one is done after it, where the pane %s", (_, seconds) => still(async ({ panes, write, later, of }) => {
+  write("a", ...LOGIN);
+  panes["p"]!.screen = shows(...LOGIN, ...INVOICE);
+  for (let i = 0; i < seconds; i++) { later(1_000); expect(await of()).toEqual(["a", true]); }
+  // it has listed the records before the other one was there
+  const records = agentOf("claude")!.records!, before = await records.of({ folder: "/shop", processes: [], session: null }), begins = Promise.withResolvers<true>(), ends = Promise.withResolvers<typeof before>();
+  spyOn(records, "of").mockImplementationOnce(() => { begins.resolve(true); return ends.promise; });
+  let first: Promise<unknown>;
+  do { later(500); first = of(); } while (await Promise.race([first, begins.promise]) !== true);
+  write("b", ...LOGIN, ...INVOICE);
+  panes["q"]!.screen = panes["p"]!.screen;
+  later(500);
+  expect([await of("q"), await of("p")]).toEqual([["b", true], ["a", false]]);
+  ends.resolve(before);
+  await first;
+  // some seconds later it is believed that it went on to the other one
+  for (let i = 0; i < 25; i++) { later(500); expect(await of()).not.toEqual(["a", true]); }
+}));
+
+it("looks anew where the clock was put back or on", () => still(async ({ panes, write, later, looks, of }) => {
+  write("a", ...LOGIN);
+  panes["p"]!.screen = shows(...LOGIN);
+  for (let i = 0; i < 15; i++) { later(1_000); await of(); }
+  // also where that is still after it had begun to stand still
+  for (const jump of [-3_600_000, -5_000, 7_200_000]) {
+    looks();
+    later(jump);
+    expect(await of()).toEqual(["a", true]);
+    expect(looks()).toBe(1);
+    for (let i = 0; i < 30; i++) { later(1_000); await of(); }
+    expect(looks()).toBeLessThanOrEqual(14);
+  }
+}));
+
 it("shows each of two agents its own conversation where the last message is longer than the screen", async () => {
   const home = mkdtempSync(join(tmpdir(), "chats-")), before = process.env["CODEX_HOME"], list = new Database(join(home, "state_5.sqlite"));
   process.env["CODEX_HOME"] = home;
@@ -433,8 +655,8 @@ it("tells what waits for Claude, and whether it can read that now", async () => 
       kind: "herdr", read: none, type: none, open: none, change: none, watched: none, seen: none, screen: none, state: async () => ({ agent: "claude", status: "working", background: false, mark, since: 1 }),
       history: async () => screen, running: async () => ({ folder: "/shop", processes: [{ pid: program.pid, argv: ["claude"] }], session: null }),
     }, chats = new Chats(runtime), marked = async (): Promise<string | undefined> => (await chats.marks(["p"])).get("p"), told = async (by = chats): Promise<unknown[]> => { const { queue, now } = await by.read("p"); return [queue, now]; };
-    // what waited in the program before this one is gone
-    waits("lost", "enqueue", Date.now() - 86_400_000);
+    // what waited in the program before this one is gone; on Windows nobody knows when that began
+    if (process.platform !== "win32") waits("lost", "enqueue", Date.now() - 86_400_000);
     expect(await told()).toEqual([undefined, undefined]);
     waits("and the tests too");
     expect(await told()).toEqual([["and the tests too"], undefined]);

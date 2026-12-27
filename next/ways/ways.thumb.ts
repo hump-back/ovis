@@ -1,8 +1,10 @@
 import { deepEqual, equal, ok } from "node:assert/strict";
 import type { Locator, Page } from "playwright-core";
 import type { Pc } from "../protocol/v1.ts";
+import type { Way } from "./run.ts";
 import { fingers, keyboard, middle, wordAt } from "./ways.terminal.ts";
-import { gone, see, tap, until, type Ways } from "./ways.ts";
+import { rest } from "./ways.menus.ts";
+import { gone, openList, see, tap, until, type Ways } from "./ways.ts";
 
 type At = [x: number, y: number];
 const list = (page: Page): Locator => page.getByRole("dialog", { name: "Workspaces" });
@@ -11,6 +13,8 @@ const list = (page: Page): Locator => page.getByRole("dialog", { name: "Workspac
  * itself: as that ends, WebKit may say between two frames that it stands somewhere else, though every frame shows it right.
  */
 const out = (page: Page): Promise<number | null> => page.locator("[role=dialog]:has(.list)").evaluateAll(([list]) => { const { right, width } = list?.getBoundingClientRect() ?? { right: 0, width: 0 }; return !width ? null : list!.getAnimations().length > 0 ? -1 : right / width; });
+/** The names of what a menu from below offers, a line for each part of it. */
+const parts = (sheet: Locator): Promise<string[]> => sheet.locator(".overflow-y-auto > div").evaluateAll((all) => all.map((part) => [...part.querySelectorAll("a > span:first-of-type, button > span:first-of-type")].map((name) => name.textContent).join()));
 const path = (page: Page): string => new URL(page.url()).pathname;
 /** So many pixels of it are in sight. */
 const shown = (page: Page): Promise<number> => page.locator("[role=dialog]:has(.list)").evaluateAll(([list]) => Math.round(Math.max(0, list?.getBoundingClientRect().right ?? 0)));
@@ -58,6 +62,74 @@ const settled = async (sheet: Locator): Promise<number> => {
 const nothing = async (page: Page, at: string): Promise<void> => {
   await Bun.sleep(300);
   deepEqual([path(page), await list(page).isVisible()], [at, false]);
+};
+
+/** The app of an iPhone's home screen, which is told that it is so large, by its page and by what is seen of it. */
+async function phoneApp({ page, pc, open }: Way): Promise<{ field: Locator; tells: (width: number, all: number, seen?: number) => Promise<void>; high: () => Promise<number>; leaves: () => Promise<void> }> {
+  pc.gone("question:q1");
+  await page.addInitScript(() => {
+    const { userAgent } = navigator;
+    Object.defineProperty(navigator, "standalone", { get: () => true });
+    Object.defineProperty(navigator, "userAgent", { get: () => `${userAgent} iPhone` });
+    Object.defineProperty(screen, "width", { get: () => 402 });
+    Object.defineProperty(screen, "height", { get: () => 874 });
+  });
+  // another width would be a turn
+  await page.setViewportSize({ width: 402, height: 812 });
+  await open();
+  const field = page.locator(".composer textarea"), root = page.locator("#root");
+  await see(field);
+  return {
+    field,
+    tells: (width, all, seen = all) => page.evaluate(([width, page, seen]) => {
+      Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, get: () => width });
+      Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, get: () => page });
+      Object.defineProperty(visualViewport, "height", { configurable: true, get: () => seen });
+      visualViewport!.dispatchEvent(new Event("resize"));
+    }, [width, all, seen]),
+    high: () => root.evaluate((root) => root.clientHeight),
+    leaves: () => field.evaluate((field) => { (field as unknown as { blur(): void }).blur(); }),
+  };
+}
+/** `stands`: so long its keyboard was open before it is turned there and back; null: it is turned as that opens, and closed right after. */
+const turnedWithKeyboard = (stands: number | null) => async (way: Way): Promise<void> => {
+  const { field, tells, high, leaves } = await phoneApp(way), { page } = way;
+  /** Each time it is opened again it tells of one of these. */
+  const opensAgain = async (): Promise<void> => {
+    for (const [all, seen] of [[744, 744], [874, -62]] as const) {
+      await leaves();
+      await tells(402, 812);
+      equal(await high(), 812);
+      await field.focus();
+      await tells(402, all, seen);
+      equal(await high(), 416);
+      ok(await field.evaluate((field) => field.getBoundingClientRect().bottom <= 416));
+    }
+  };
+  await tells(402, 812);
+  await field.focus();
+  // keys of one's own: only the bar over those of the phone is there
+  await tells(402, 744);
+  equal(await high(), 744);
+  if (stands !== null) {
+    await tells(402, 416);
+    await Bun.sleep(stands);
+  }
+  // turned there and back
+  await tells(874, 6);
+  await tells(874, 334);
+  await tells(402, 520);
+  await tells(402, 874, -62);
+  if (stands !== null) equal(await high(), 416);
+  await tells(402, 416);
+  await opensAgain();
+  // an update loads the page anew, and iOS goes on as before
+  await page.reload();
+  await see(field);
+  await opensAgain();
+  await leaves();
+  await tells(402, 812);
+  equal(await high(), 812);
 };
 
 export const THUMB_WAYS: Ways = {
@@ -380,6 +452,60 @@ export const THUMB_WAYS: Ways = {
     await see(page.getByRole("log"));
   } },
 
+  "a phone's back calls off what was chosen in a menu and is not here yet, and stays in the chat": { async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    const pane = "/next/pane/pay/chat", more = page.getByRole("dialog", { name: "More" }), asked: string[] = [];
+    const held = Promise.withResolvers<void>();
+    // what the service worker fetches cannot be held back
+    await page.addInitScript("delete Navigator.prototype.serviceWorker");
+    await page.route(/\/(search|close)-[^/]+\.js$/, async (route) => { asked.push(route.request().url()); await held.promise; await route.continue().catch(() => {}); });
+    await open(pane);
+    for (const [at, choice] of ["Search conversation", "Close workspace"].entries()) {
+      await tap(page.locator("main > header").getByRole("button", { name: "More", exact: true }));
+      await tap(more.getByRole("button", { name: choice }));
+      await gone(more);
+      await until(() => asked.length > at);
+      await page.goBack();
+      await Bun.sleep(300);
+      equal(path(page), pane);
+      await see(page.getByRole("log"));
+    }
+    // it does not come after that either, and once it is here it has the one place that was kept for it
+    held.resolve();
+    await Bun.sleep(500);
+    equal(await page.getByRole("dialog").count() + await page.getByRole("alertdialog").count(), 0);
+    await tap(page.locator("main > header").getByRole("button", { name: "More", exact: true }));
+    await tap(more.getByRole("button", { name: "Search conversation" }));
+    const search = page.getByRole("dialog", { name: "Search conversation" });
+    await see(search);
+    await page.goBack();
+    await gone(search);
+    equal(path(page), pane);
+  } },
+
+  "a window that gets as narrow as a phone while the search is on its way has a back that calls it off, and a wide one none": { size: { width: 1200, height: 800 }, device: { platform: "Linux x86_64", touch: 0 }, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    const pane = "/next/pane/pay/chat", held = Promise.withResolvers<void>(), asked = Promise.withResolvers<void>(), lies = (): Promise<unknown> => page.evaluate("history.state?.over ?? 0");
+    await page.addInitScript("delete Navigator.prototype.serviceWorker");
+    await page.route(/\/search-[^/]+\.js$/, async (route) => { asked.resolve(); await held.promise; await route.continue().catch(() => {}); });
+    await open(pane);
+    await see(page.getByRole("log"));
+    await page.locator("main > header").getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Search conversation" }).click();
+    await asked.promise;
+    equal(await lies(), 0);
+    for (const [width, places] of [[390, 1], [1200, 0], [390, 1]] as const) {
+      await page.setViewportSize({ width, height: 800 });
+      await until(async () => await lies() === places);
+    }
+    await page.goBack();
+    await until(async () => await lies() === 0);
+    held.resolve();
+    await Bun.sleep(500);
+    equal(path(page), pane);
+    equal(await page.getByRole("dialog", { name: "Search conversation" }).count(), 0);
+  } },
+
   "a tablet's back closes what runs beside the answer and stays in the chat": { size: { width: 1024, height: 768 }, async walk({ page, pc, open }) {
     pc.gone("question:q1");
     pc.work.set("pay", { plan: [], tasks: [{ id: "t1", title: "bun test --watch", state: "runs", began: Date.now() - 1_000, ended: null }] });
@@ -407,7 +533,7 @@ export const THUMB_WAYS: Ways = {
     await until(() => path(page) === pane);
     await see(more);
     ok(!await sheet.isVisible());
-    await open("/next/");
+    await openList(page, open);
     await tap(page.getByRole("button", { name: /^PCs/ }));
     await tap(page.getByRole("button", { name: "Add a PC" }));
     // the devices have a page here
@@ -433,7 +559,7 @@ export const THUMB_WAYS: Ways = {
     await see(asks);
     pc.delayMs = 1_500;
     const here = path(page);
-    await tap(asks.getByRole("button", { name: "Close", exact: true }));
+    await tap(asks.getByRole("button", { name: "Close workspace", exact: true }));
     await see(asks.getByText("Closing…"));
     await page.goBack();
     await Bun.sleep(100);
@@ -460,7 +586,7 @@ export const THUMB_WAYS: Ways = {
     ok(!await back());
     await until(() => path(page) === "/next/pane/pay/chat");
     // also where the list is the first place, before which there is no page of Ovis
-    await open("/next/");
+    await openList(page, open);
     await tap(page.locator(".agents").getByRole("link", { name: "결제 중복 막기" }));
     await until(async () => path(page).startsWith("/next/pane/pay") && await away(page));
     await ready(page);
@@ -528,6 +654,81 @@ export const THUMB_WAYS: Ways = {
     equal(await foot(), "0px");
     await keyboard(page, false);
     equal(await foot(), "34px");
+    // in the app of the home screen the page gets lower with what is seen of it
+    const lower = (by: number): Promise<void> => page.evaluate((by) => {
+      Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, get: () => innerHeight - by });
+      Object.defineProperty(visualViewport, "height", { configurable: true, get: () => innerHeight - by });
+      visualViewport!.dispatchEvent(new Event("resize"));
+    }, by);
+    const field = page.locator(".composer textarea");
+    await field.focus();
+    await lower(396);
+    equal(await foot(), "0px");
+    await lower(0);
+    equal(await foot(), "34px");
+    // and a window that is made lower while nobody writes has no keyboard over it
+    await field.evaluate((field) => { (field as unknown as { blur(): void }).blur(); });
+    await lower(300);
+    equal(await foot(), "34px");
+  } },
+
+  "the message box stays over the keyboard of an iPhone that was turned with it, whatever height that tells of from then on": { walk: turnedWithKeyboard(1_100) },
+
+  "the message box of an iPhone turned right after its keyboard opened stays over that, too": { walk: turnedWithKeyboard(0) },
+
+  "the message box of an iPhone turned as its keyboard opens stays over that, too": { walk: turnedWithKeyboard(null) },
+
+  "the message box of an iPhone stays over the keyboard after any turn, also for whoever writes on it for the first time, and sideways": { async walk(way) {
+    const { field, tells, high, leaves } = await phoneApp(way), { page } = way;
+    const opens = async (wide: number, whole: number, ...told: [all: number, seen: number, wanted: number][]): Promise<void> => {
+      for (const [all, seen, wanted] of told) {
+        await leaves();
+        await tells(wide, whole);
+        equal(await high(), whole);
+        await field.focus();
+        await tells(wide, all, seen);
+        equal(await high(), wanted, `told ${seen} of ${all}, ${wide} wide`);
+      }
+    };
+    // nobody writes as it is turned there and back, and nothing is known of its keyboard: too high is better than behind it
+    await tells(402, 812);
+    await tells(874, 402);
+    await tells(402, 812);
+    await opens(402, 812, [744, 744, 365], [874, -62, 365], [416, 416, 416], [744, 744, 416]);
+    // sideways, where the page was never seen without a keyboard since it is here
+    await page.reload();
+    await see(field);
+    await field.focus();
+    await tells(874, 334);
+    equal(await high(), 109);
+    await tells(874, 110);
+    await tells(874, 334);
+    equal(await high(), 110);
+    // in the app that is started anew all that is told is right until the next turn. The keyboard may be another one by then: what was kept of it, 416, is too high for one that leaves 380, so the lower guess goes before it
+    await page.evaluate(() => { sessionStorage.clear(); });
+    await page.reload();
+    await see(field);
+    await opens(402, 812, [744, 744, 744]);
+    await leaves();
+    await tells(874, 402);
+    await tells(402, 812);
+    await opens(402, 812, [744, 744, 365], [874, -62, 365]);
+    // each right height that stands takes the place of the one before, a higher one as well
+    for (const now of [380, 440, 340]) {
+      await opens(402, 812, [now, now, now]);
+      await Bun.sleep(400);
+      await opens(402, 812, [744, 744, now]);
+      await page.reload();
+      await see(field);
+      await opens(402, 812, [744, 744, now]);
+    }
+    await page.evaluate(() => { sessionStorage.clear(); });
+    await page.reload();
+    await see(field);
+    await tells(402, 812);
+    await tells(874, 402);
+    // a kept one that is lower than the guess goes before that
+    await opens(402, 812, [744, 744, 340]);
   } },
 
   "a finger that reads back in a chat, or taps on it, puts the phone's keyboard away, and what was written stays": { async walk({ page, pc, open }) {
@@ -604,6 +805,27 @@ export const THUMB_WAYS: Ways = {
     }
   } },
 
+  "on a phone each menu says under the name where that is, and what closes a workspace stands apart": { async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    await open("/next/");
+    await tap(list(page).getByRole("button", { name: "Actions for checkout-api" }).first());
+    await see(page.getByRole("dialog", { name: "checkout-api" }).getByText(/\/home\/me\/shop/));
+    // what closes stands beside nothing harmless
+    deepEqual((await parts(page.getByRole("dialog", { name: "checkout-api" }))).slice(0, 3), ["Rename workspace", "Close group", "Collapse"]);
+    await tap(page.getByRole("button", { name: "Cancel" }));
+    await gone(page.getByRole("dialog", { name: "checkout-api" }));
+    const agent = page.locator('[data-menu^="agent:"][data-menu$="|export"]').first(), sheet = page.getByRole("dialog", { name: "내보내기 버튼" });
+    await agent.scrollIntoViewIfNeeded();
+    await rest(page, agent, 700);
+    await see(sheet.getByText(/^쓰래드리퍼 · checkout-api · Tab 2$/));
+    deepEqual(await parts(sheet), ["Mute alerts", "Move to workspace…,New tab with agent…,Rename tab", "Close tab"]);
+    await tap(sheet.getByRole("button", { name: "Cancel" }));
+    await open("/next/pane/pay/chat");
+    await tap(page.getByRole("button", { name: "More", exact: true }));
+    await see(page.getByRole("button", { name: "Close workspace" }));
+    equal((await parts(page.getByRole("dialog"))).at(-1), "Close workspace");
+  } },
+
   "three dots at a tab and at a row of the list open all that can be done with it": { async walk({ page, pc, open }) {
     pc.gone("question:q1", "tab:export-tab");
     pc.put({ kind: "workspace", id: "checkout", name: "checkout-api", panes: ["pay", "export", "retry"], tabs: ["pay-tab", "retry-tab"] },
@@ -613,8 +835,12 @@ export const THUMB_WAYS: Ways = {
     const ofTab = page.locator("[data-asks]").and(page.getByRole("button", { name: "Actions for Both" })), sheet = page.getByRole("dialog", { name: "Both" });
     await tap(ofTab);
     for (const name of ["Move tab right", "New tab with agent…", "Rename tab", "Rename pane", "Close pane", "Close tab", "Close other tabs"]) await see(sheet.getByText(name, { exact: true }));
-    // the other pane of it is there too
+    // the other pane of it is there too, each with the mark of its agent, and the one that is shown is told from it
     await see(sheet.getByText("내보내기 버튼"));
+    equal(await sheet.locator("a .mark svg").count(), 2);
+    equal(await sheet.getByRole("img", { name: "Chosen" }).count(), 1);
+    // what is for the panes, for the one that is shown and for the tab stand apart: no two that close follow each other over that
+    deepEqual(await parts(sheet), ["결제 중복 막기,내보내기 버튼", "Rename pane,Close pane", "Move tab right,New tab with agent…,Rename tab,Close tab,Close other tabs,Close tabs to the right"]);
     await tap(sheet.getByText("Rename pane", { exact: true }));
     const name = page.getByRole("textbox", { name: "Pane name" });
     await see(name);
@@ -622,7 +848,7 @@ export const THUMB_WAYS: Ways = {
     await name.press("Enter");
     await until(() => pc.layouts.length === 1);
     deepEqual(pc.layouts[0], { do: "name", pane: "pay", name: "Paying" });
-    await open("/next/");
+    await openList(page, open);
     await tap(list(page).getByRole("button", { name: "Actions for checkout-api" }).first());
     await see(page.getByRole("dialog", { name: "checkout-api" }).getByText("Rename workspace", { exact: true }));
     equal(path(page), "/next/");
@@ -740,7 +966,7 @@ export const THUMB_WAYS: Ways = {
     pc.change("pay", { agent: null, status: "unknown" });
     pc.put({ ...pc.entities.get("pc") as Pc, stopped: { restart: "r1", panes: [{ pane: "pay", agent: { id: "claude", name: "Claude" }, at: Date.now() - 60_000 }] } });
     await page.setViewportSize({ width: 390, height: 844 });
-    await open("/next/");
+    await openList(page, open);
     await see(page.locator(".list").getByText("1 agent session was stopped by the restart."));
     deepEqual(await safeInsideList(), []);
   } },

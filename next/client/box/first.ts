@@ -37,7 +37,16 @@ export function fixed(pane: Pane, at: string): string {
 export const refusalOf = async (answer: Response): Promise<Partial<Failure["error"]>> => ((await answer.json().catch(() => null)) as Failure | null)?.error ?? {};
 export const whyOf = async (answer: Response): Promise<string> => (await refusalOf(answer)).code ?? "failed";
 
-export async function changesOf(pc: string, pane: string, branch: boolean, signal: AbortSignal): Promise<Changes | { why: string }> {
-  const answer = await fetch(`${pc}/v1/panes/${encodeURIComponent(pane)}/changes${branch ? "?of=branch" : ""}`, { signal });
-  return answer.ok ? await answer.json() as Changes : { why: await whyOf(answer) };
+/** Why a request to a PC had no answer: with a connection it was this one alone that got lost. */
+export const lostBy = (pc: PcView, error?: unknown): "connection" | "failed" => pc.connection === "live" && (error as Error | undefined)?.message !== "connection" ? "failed" : "connection";
+/** The same as it is told later: that the connection is gone may be known only after the request has failed. `why` is empty where nobody knows more. */
+export const lostNow = (pc: PcView, why: string): string => (why === "" || why === "failed") && pc.connection !== "live" ? "connection" : why;
+
+/** `of`: what is compared, as the address says it; empty for the files with the last commit. */
+export async function changesOf(pc: string, pane: string, of: string, signal: AbortSignal): Promise<Changes | { why: string }> {
+  const answer = await fetch(`${pc}/v1/panes/${encodeURIComponent(pane)}/changes${of && `?${of}`}`, { signal });
+  if (!answer.ok) return { why: await whyOf(answer) };
+  const changes = await answer.json() as Changes;
+  // an older PC knows nothing of these, and answers with the files as they are
+  return /^of=(?:staged|commits)/.test(of) && changes.to === undefined ? { why: "older" } : changes;
 }

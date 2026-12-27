@@ -890,7 +890,7 @@ const SURFACE_SPECS = [
     name: "browser.click",
     category: "browser",
     access: "write",
-    description: "Click an element of the controlled page by selector, or a point { x, y } of it as the latest browser.screenshot shows it.",
+    description: "Click an element of the controlled page by selector, or a point { x, y } of it as the latest browser.screenshot shows it. Where the answer has file, the page asks for one: only the person can give it, after browser.hand_over.",
     schema: z.strictObject({
       ...BROWSER_DRIVER_FIELDS,
       selector: NON_EMPTY.optional(),
@@ -939,10 +939,29 @@ const SURFACE_SPECS = [
     schema: BROWSER_DRIVER_SCHEMA,
   },
   {
+    name: "browser.close_window",
+    category: "browser",
+    access: "write",
+    description: "Close the window that the controlled page opened, as for a sign-in. While one is open, the newest stands in front of the page: every call reads and drives that one, and says window: true.",
+    schema: BROWSER_DRIVER_SCHEMA,
+  },
+  {
+    name: "browser.answer_dialog",
+    category: "browser",
+    access: "write",
+    description: "Answer the dialog that the controlled page has open (alert, confirm, prompt, or `leave`: whether the page may be left), by the dialog.id that the last answer or browser.state says. Until then the page stands still, and any call answers browser_dialog_open but browser.state, browser.close_window, browser.hand_over and browser.end. OK to what pays, sends an application, posts or deletes is a last press as any other: browser.hand_over leaves the dialog to the person.",
+    schema: z.strictObject({
+      ...BROWSER_DRIVER_FIELDS,
+      dialog: NON_EMPTY.meta({ description: "The dialog's id. Another one may be open by then: that is not answered by this." }),
+      accept: z.boolean().meta({ description: "true is OK, or that the page may be left. false is Cancel, or that it stays." }),
+      text: z.string().optional().meta({ description: "What a prompt is answered with. Without it, what its field has already." }),
+    }),
+  },
+  {
     name: "browser.hand_over",
     category: "browser",
     access: "write",
-    description: "Give the controlled page to the person for what is theirs to do: a sign-in, a code, a password, the last press that pays, sends an application, posts or deletes. They are told on their devices. You can neither act on the page nor read it until they give it back: then wait with the shell command `ovis sdk follow PANEL_ID`, or browser.state with after.",
+    description: "Give the controlled page to the person for what is theirs to do: a sign-in, a code, a password, a file that the page asks for, the last press that pays, sends an application, posts or deletes. They are told on their devices. You can neither act on the page nor read it until they give it back: then wait with the shell command `ovis sdk follow PANEL_ID`, or browser.state with after.",
     schema: z.strictObject({
       ...BROWSER_DRIVER_FIELDS,
       reason: NON_EMPTY.max(MAX_REASON).meta({ description: "What the person is to do, in their language: one line of plain text, without an address. Their alerts show it." }),

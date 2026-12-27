@@ -17,7 +17,7 @@
  * - push-keys.json (PUSH_EXTRA_KEYS): key pairs other than vapid.json's, each with the endpoints
  *   made for it. Only state-merge.ts writes it, for subscriptions taken over from the other state
  *   dir of an install that had two: each is signed with the key it was made for until its device
- *   subscribes again with this server's key (apps/web/src/lib/push.ts does when it next opens).
+ *   subscribes again with this server's key (next/bridge/lib/push.ts does when it next opens).
  * - push-delivery.json: how the last push to each subscription went (`last_success_at`,
  *   `last_failure_at`, `last_failure`), by endpoint hash, with the owner and a hash of the keys it
  *   was recorded for. A device reads its own record through POST /api/push/status once it proves
@@ -239,6 +239,8 @@ export interface PushService {
   revokeDevice(id: string): void;
   unsubscribe(endpoint: string): void;
   retired(endpoint: string): boolean;
+  /** Whether `endpoint` is registered to somebody else than `owner`. One from before owners, or of the open LAN, is nobody's. */
+  ofAnother(endpoint: string, owner: string | null | undefined): boolean;
   sendTest(endpoint: string): Promise<PushDelivery | null>;
   /**
    * What this server knows of one subscription, for its owner holding its keys: null for anyone

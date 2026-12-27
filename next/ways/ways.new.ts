@@ -1,5 +1,6 @@
 import { deepEqual, equal, ok } from "node:assert/strict";
 import type { Locator, Page } from "playwright-core";
+import type { Workspace } from "../protocol/v1.ts";
 import { talk } from "./shop.ts";
 import { box, gone, leftBelow, picks, see, tap, until, type Ways } from "./ways.ts";
 import { entry, menuOf, row, withTrees } from "./ways.menus.ts";
@@ -76,7 +77,7 @@ export const NEW_WAYS: Ways = {
     await Bun.sleep(500);
     await keep(screen);
     const before = [terminal.opened, terminal.sizes.join()];
-    await menuOf(page, row(page, "workspace", "|checkout"));
+    await menuOf(page, row(page, "tab", "pay-tab"));
     await entry(page, "New tab with agent…").click();
     await see(popup);
     terminal.print("said meanwhile\r\n");
@@ -113,9 +114,47 @@ export const NEW_WAYS: Ways = {
     await until(() => path(page) === "/next/pane/pay/terminal");
     equal(await popup.count(), 0);
     // who was started last is there the next time
-    await menuOf(page, row(page, "workspace", "|checkout"));
+    await menuOf(page, row(page, "tab", "pay-tab"));
     await entry(page, "New tab with agent…").click();
     await until(async () => await agent(page).textContent() === "Codex");
+  } },
+
+  "an agent that was started and ended while nobody looked leaves a terminal, and so does one that never came": { async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    const home = { kind: "workspace" as const, id: "checkout", name: "checkout-api", panes: ["pay", "export", "retry"], tabs: ["pay-tab", "export-tab", "retry-tab"] };
+    let id = "";
+    const shell = (): void => { pc.put({ kind: "pane", id, title: "sh", folder: "/work", agent: null, status: "idle" }); };
+    pc.onChange = (change) => {
+      if (change.do !== "new_tab") return null;
+      home.panes = [...home.panes, id];
+      home.tabs = [...home.tabs, `${id}-tab`];
+      shell();
+      pc.put({ kind: "tab", id: `${id}-tab`, name: null, shape: { pane: id }, alone: null }, home);
+      return id;
+    };
+    const starts = async (one: string): Promise<void> => {
+      id = one;
+      await open("/next/new/checkout");
+      await picks(page, "Codex");
+      await page.getByRole("button", { name: "Start", exact: true }).tap();
+      await until(() => path(page) === `/next/pane/${one}`);
+    }, chat = page.getByRole("link", { name: "Chat", exact: true }), terminal = page.locator("section.terminal");
+    await starts("brief");
+    // they leave before the PC tells of the agent, which ends before they are back
+    await page.locator("a.back").tap();
+    await until(() => path(page) === "/next/");
+    pc.put({ kind: "pane", id, title: "Codex", folder: "/work", agent: { id: "codex", name: "Codex" }, status: "idle" });
+    await see(page.locator(".agents").getByRole("link", { name: "Codex" }));
+    shell();
+    await gone(page.locator(".agents").getByRole("link", { name: "Codex" }));
+    await page.goBack();
+    // at once, and not when the time for one that never comes is over
+    await terminal.waitFor({ timeout: 3_000 });
+    equal(await chat.count(), 0);
+    // of one that the PC never tells of nobody waits for longer than this
+    await starts("never");
+    await terminal.waitFor({ timeout: 15_000 });
+    equal(await chat.count(), 0);
   } },
 
   "new work opened by its address lies over the list, and leads out to it": { ...PC, async walk({ page, pc, open }) {
@@ -192,7 +231,7 @@ export const NEW_WAYS: Ways = {
     pc.gone("question:q1");
     await open("/next/pane/pay");
     const popup = page.getByRole("dialog").filter({ has: page.getByRole("heading", { level: 1 }) }), warned = popup.getByText(/It may have started all the same/), start = popup.getByRole("button", { name: "Start", exact: true });
-    const opens = async (name: string): Promise<void> => { await menuOf(page, row(page, "workspace", "|checkout")); await entry(page, name).click(); await see(popup); };
+    const opens = async (name: string): Promise<void> => { await menuOf(page, name === "New worktree" ? row(page, "workspace", "|checkout") : row(page, "tab", "pay-tab")); await entry(page, name).click(); await see(popup); };
     const loses = async (button: Locator): Promise<void> => { pc.loseNext = 1; await button.click(); await see(popup.getByRole("button", { name: "Start all the same" })); await see(warned); };
     const away = async (): Promise<void> => { await page.keyboard.press("Escape"); await gone(popup); };
     // a form that nobody touched
@@ -316,5 +355,354 @@ export const NEW_WAYS: Ways = {
     await gone(agent(page));
     await tap(link);
     await see(agent(page));
+  } },
+
+  "that an earlier conversation can be gone on with stays in sight on a phone, however many fields an agent has": { size: { width: 390, height: 640 }, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    pc.agents = pc.agents.map((one) => one.id === "claude" ? { ...one, first: true } : one);
+    for (const path of ["/next/new/checkout", "/next/new"]) {
+      await open(path);
+      if (path === "/next/new") await field(page, "Directory").fill("/home/me/shop");
+      await picks(page, "Claude Code");
+      const line = page.getByRole("button", { name: "Go on with an earlier conversation" });
+      await see(field(page, "First message (optional)"));
+      await see(line);
+      // whole, above what starts it, and nothing lies over it
+      ok(await line.evaluate((line) => { const { left, top, bottom } = line.getBoundingClientRect(); return top > 0 && [top + 4, bottom - 4].every((y) => line.contains(document.elementFromPoint(left + 40, y))); }));
+      ok((await line.boundingBox())!.height >= 44);
+      // the last field can be read whole above it
+      const last = field(page, "First message (optional)");
+      await last.evaluate((last) => last.scrollIntoView({ block: "end" }));
+      ok((await last.boundingBox())!.y + (await last.boundingBox())!.height <= (await line.boundingBox())!.y + 1);
+      await tap(line);
+      await see(page.getByRole("button", { name: /환불 메일 문구/ }));
+    }
+  } },
+
+  "an earlier session says how it began and when, and goes on with one press": { size: { width: 390, height: 844 }, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    await open("/next/new/checkout/earlier");
+    const popup = page.getByRole("dialog", { name: /^Earlier sessions/ }), mail = popup.getByRole("button", { name: /환불 메일 문구/ });
+    await see(mail.getByText("환불이 끝났을 때 보내는 메일의 말을 더 짧게 고쳐 줘."));
+    ok(/\d{1,2}:\d{2}/.test((await mail.locator("time").textContent())!));
+    ok((await mail.boundingBox())!.height >= 44);
+    // it is where it is open already
+    await see(popup.getByRole("link", { name: /결제 중복 막기/ }).getByText("open now"));
+    // nothing beside them begins something else
+    equal(await popup.getByRole("button", { name: /^Start/ }).count(), 0);
+    await tap(mail);
+    await until(() => pc.typed.some((one) => one.includes('"resume":"a2b4"')));
+  } },
+
+  "whoever looks for a folder on a phone sees the end of a long path, finds one by its name and takes it": { size: { width: 390, height: 844 }, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    const deep = `/home/me/${"projects/customers/northern-region/".repeat(2)}checkout`;
+    pc.files.set(`${deep}/src/a.ts`, "a");
+    pc.files.set(`${deep}/docs/a.md`, "a");
+    await open("/next/new");
+    const folder = field(page, "Directory"), find = page.getByRole("searchbox", { name: "Filter folders" }), use = page.getByRole("button", { name: "Use this folder" }), one = (name: string): Locator => page.getByRole("button", { name, exact: true });
+    const atEnd = (): Promise<boolean> => folder.evaluate((el) => el.scrollWidth > el.clientWidth && el.scrollLeft >= el.scrollWidth - el.clientWidth - 2);
+    await folder.fill(deep);
+    await tap(one("Browse"));
+    await until(atEnd);
+    await see(one("src"));
+    // the end of where one is stands in sight too
+    ok(await page.locator("fieldset").getByTitle(deep, { exact: true }).evaluate((el) => { const range = el.ownerDocument.createRange(), text = el.firstChild!.firstChild!, all = el.getBoundingClientRect(); range.setStart(text, text.textContent!.length - 8); range.setEnd(text, text.textContent!.length); const end = range.getBoundingClientRect(); return end.left >= all.left - 1 && end.right <= all.right + 1; }));
+    await find.fill("DOC");
+    await gone(one("src"));
+    await see(one("docs"));
+    // Enter begins nothing, and Escape takes only the words
+    await find.press("Enter");
+    await find.press("Escape");
+    equal(await find.inputValue(), "");
+    await see(one("src"));
+    await find.fill("nowhere");
+    await see(page.getByText("No folder here has “nowhere” in its name."));
+    await find.fill("src");
+    await tap(one("src"));
+    equal(await folder.inputValue(), `${deep}/src`);
+    await until(async () => await find.inputValue() === "");
+    for (const button of [one("Folder above"), one("Home folder"), use, find]) ok((await button.boundingBox())!.height >= 44);
+    await tap(use);
+    await gone(find);
+    equal(await folder.inputValue(), `${deep}/src`);
+    equal(pc.layouts.length, 0);
+    await tap(one("Browse"));
+    await tap(one("Home folder"));
+    await until(async () => await folder.inputValue() === "~");
+  } },
+
+  "whoever looks for a folder on a computer types at once, and Enter begins nothing": { ...PC, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    await open("/next/new");
+    const find = page.getByRole("searchbox", { name: "Filter folders" }), popup = page.getByRole("dialog", { name: /^New workspace/ });
+    await field(page, "Directory").fill("/home/me/shop");
+    await page.getByRole("button", { name: "Browse", exact: true }).click();
+    await until(() => active(find));
+    await see(page.getByRole("button", { name: "src", exact: true }));
+    await page.keyboard.type("nowhere");
+    await see(page.getByText("No folder here has “nowhere” in its name."));
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Escape");
+    equal(await find.inputValue(), "");
+    await see(popup);
+    await page.getByRole("button", { name: "Use this folder" }).click();
+    await gone(find);
+    equal(await field(page, "Directory").inputValue(), "/home/me/shop");
+    equal(pc.layouts.length, 0);
+  } },
+
+  "an agent that is not there yet is added from the list of agents, and what was written waits": { size: { width: 390, height: 844 }, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    await open("/next/pane/pay");
+    await see(page.locator("[role=log]"));
+    await open("/next/new/checkout");
+    const name = field(page, "Tab name (optional)");
+    await see(name);
+    // what it is called without one
+    equal(await name.getAttribute("placeholder"), "Tab 4");
+    await name.fill("refunds");
+    const before = await agent(page).textContent();
+    await tap(agent(page));
+    await tap(page.getByRole("option", { name: "Add another agent…" }));
+    await until(() => path(page) === "/next/settings/agents");
+    await gone(name);
+    await page.goBack();
+    await until(async () => path(page) === "/next/new/checkout" && await name.inputValue() === "refunds");
+    equal(await agent(page).textContent(), before);
+    equal(pc.layouts.length, 0);
+  } },
+
+  "whoever comes back from adding an agent finds it there, and the PC and all that was chosen for this launch": { size: { width: 390, height: 844 }, async walk({ page, pc, pcs, open }) {
+    pc.gone("question:q1");
+    const [address, other] = [...pcs].find(([at]) => at !== "")!, claude = pc.agents.find(({ id }) => id === "claude")!;
+    other.agents = [{ ...claude, first: true, permissions: ["acceptEdits", "plan"], efforts: ["low", "high"], models: true }];
+    other.offers.set("claude", { models: [{ id: "opus", name: "Opus 5.6", efforts: ["low", "high"], usual: "high" }] });
+    await open("/next/new");
+    const name = page.getByRole("group", { name: "PC", exact: true }).getByRole("button", { name: (other.entities.get("pc") as { name: string }).name, exact: true });
+    await tap(name);
+    await picks(page, "Claude Code");
+    await field(page, "First message (optional)").fill("Fix the login");
+    const may = page.getByRole("combobox", { name: "Permissions" });
+    await may.selectOption("plan");
+    const effort = page.getByRole("combobox", { name: "Effort" });
+    await effort.selectOption("low");
+    await tap(agent(page));
+    await tap(page.getByRole("option", { name: "Add another agent…" }));
+    await until(() => path(page) === "/next/settings/agents");
+    other.agents = [...other.agents, { id: "pi", name: "Pi" }];
+    pc.came.length = 0;
+    await page.goBack();
+    await until(async () => await may.count() === 1 && await may.inputValue() === "plan");
+    equal(await name.getAttribute("aria-pressed"), "true");
+    equal(await field(page, "First message (optional)").inputValue(), "Fix the login");
+    ok(pc.came.some((one) => one.includes(address) && one.endsWith("/v1/agents?fresh=1")), pc.came.join());
+    await tap(agent(page));
+    await see(page.getByRole("option", { name: "Pi", exact: true }));
+    await page.keyboard.press("Escape");
+    await gone(page.getByRole("option"));
+    // the draft is as it was also where the page was loaded anew, in the settings or in the form, and where it was closed
+    const stands = async (): Promise<void> => {
+      await until(async () => await may.count() === 1 && await may.inputValue() === "plan");
+      equal(await name.getAttribute("aria-pressed"), "true");
+      equal(await effort.inputValue(), "low");
+      equal(await field(page, "First message (optional)").inputValue(), "Fix the login");
+    };
+    await tap(agent(page));
+    await tap(page.getByRole("option", { name: "Add another agent…" }));
+    await until(() => path(page) === "/next/settings/agents");
+    await page.reload();
+    await see(page.getByRole("dialog"));
+    pc.came.length = 0;
+    await page.goBack();
+    await stands();
+    ok(pc.came.some((one) => one.endsWith("/v1/agents?fresh=1")), pc.came.join());
+    await page.reload();
+    await stands();
+    await tap(page.getByRole("button", { name: "Close", exact: true }));
+    await gone(may);
+    await open("/next/new");
+    await stands();
+    // only who throws it away is without it
+    await tap(page.getByRole("button", { name: "Cancel", exact: true }));
+    await gone(may);
+    await open("/next/new");
+    await see(agent(page));
+    equal(await name.getAttribute("aria-pressed"), "false");
+    await tap(name);
+    await picks(page, "Claude Code");
+    await see(may);
+    equal(await may.inputValue(), "");
+    // nor does it come back with more where nobody could say what became of it
+    await may.selectOption("plan");
+    other.loseNext = 1;
+    await tap(page.getByRole("button", { name: "Start", exact: true }));
+    await see(page.getByRole("button", { name: "Start all the same" }));
+    await page.reload();
+    await until(async () => await may.count() === 1 && await may.inputValue() === "plan");
+    await see(page.getByText(/It may have started all the same/));
+    // and it begins as it was, after another page too
+    await field(page, "First message (optional)").fill("Fix the login");
+    await may.selectOption("plan");
+    await effort.selectOption("low");
+    await page.reload();
+    await stands();
+    await tap(page.getByRole("button", { name: /^Start/ }));
+    await until(() => other.typed.some((one) => one.includes('"permission":"plan"') && one.includes('"effort":"low"') && one.includes("Fix the login")));
+  } },
+
+  "the folder that is seen is the one that is used, and there is a way out of one that cannot be read": { size: { width: 390, height: 844 }, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    // an answer that comes though nobody waits for it any more
+    await page.addInitScript(`(() => { const ask = window.fetch; window.fetch = (url, init) => String(url?.url ?? url).includes("late-one") ? new Promise((go) => setTimeout(go, 1500)).then(() => { window.late = true; return ask(typeof url === "string" ? url : url.url, { ...init, signal: undefined }); }) : ask(url, init); })()`);
+    // the home folder, as a PC says where it is
+    pc.files.set("/~/shop/a.ts", "a");
+    pc.files.set("/home/me/late-one/inside/a.ts", "a");
+    await open("/next/new");
+    const folder = field(page, "Directory"), use = page.getByRole("button", { name: "Use this folder" }), one = (name: string): Locator => page.getByRole("button", { name, exact: true });
+    await folder.fill("");
+    await tap(one("Browse"));
+    await see(one("shop"));
+    await tap(use);
+    await gone(use);
+    ok(/^\/.*~$/.test(await folder.inputValue()), await folder.inputValue());
+    ok(await one("Start").isEnabled());
+    // the first look finds nothing, nor what it would be in
+    await folder.fill("/nowhere/at/all");
+    await tap(one("Browse"));
+    await see(page.getByText("There is no such file."));
+    await tap(one("Folder above"));
+    await until(async () => await folder.inputValue() === "/nowhere/at");
+    await tap(one("Home folder"));
+    await until(async () => await folder.inputValue() === "~");
+    await folder.fill("/home/me/late-one");
+    await Bun.sleep(400);
+    await folder.fill("/home/me/shop");
+    await see(one("src"));
+    await until(() => page.evaluate<boolean>("window.late === true"));
+    await Bun.sleep(400);
+    ok(await one("src").isEnabled());
+    equal(await one("inside").count(), 0);
+    await tap(use);
+    equal(await folder.inputValue(), "/home/me/shop");
+  } },
+
+  "new work begins at the address of a pull request, which is cloned first, and a clone that is refused keeps what was written": { ...PC, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    const url = "https://github.com/acme/web/pull/42", dir = "~/work/web", said = "<img src=x onerror=alert(1)> cart";
+    const found = { kind: "pr", host: "github", host_name: "github.com", repo: "acme/web", repo_name: "web", clone_url: "https://github.com/acme/web.git", ssh_url: null, suggested_dir: dir, existing: null as object | null, number: 42, title: said, url, branch: "fix/cart", base_branch: "main", fetch_ref: "refs/pull/42/head", author: "mina", checks_state: "fail", cli_warning: null };
+    pc.gits.set(url, found);
+    pc.agents = pc.agents.map((one) => one.id === "claude" ? { ...one, first: true } : one);
+    await open("/next/new");
+    const popup = page.getByRole("dialog", { name: /^New workspace/ }), begin = popup.getByRole("button", { name: "Clone & start", exact: true }), address = field(page, "Repository, issue, or PR URL");
+    // an address in the field of the folder is taken for one
+    await field(page, "Directory").fill(url);
+    await see(address);
+    equal(await address.inputValue(), url);
+    // what others wrote is text
+    await see(popup.getByText(said, { exact: true }));
+    equal(await popup.locator("img[src=x]").count(), 0);
+    await see(popup.getByText("fix/cart → main"));
+    equal(await field(page, "Clone into").inputValue(), dir);
+    await picks(page, "Claude Code");
+    const words = field(page, "First message (optional)");
+    ok((await words.inputValue()).endsWith(url) && !(await words.inputValue()).includes(said));
+    await words.fill("Finish it");
+    let over = (): void => {};
+    pc.cloning = new Promise((done) => { over = done; });
+    pc.noClone = "clone_denied";
+    await begin.click();
+    await see(popup.getByText(/^Cloning acme\/web/));
+    deepEqual(pc.cloned, [{ clone_url: found.clone_url, ssh_url: null, target_dir: dir }]);
+    // it is looked up once more after a failure: some of it may be done
+    pc.gits.set(url, { ...found, existing: { workspace_id: "checkout", label: "checkout-api", cwd: "~/shop" } });
+    over();
+    await see(popup.getByText(/this PC's git sign-in may not read it/));
+    equal(await address.inputValue(), url);
+    equal(await words.inputValue(), "Finish it");
+    // now that it is there, the worktree is made from it
+    pc.noClone = null;
+    const at = pc.layouts.length;
+    await see(popup.getByText(/^Makes a worktree of fix\/cart from checkout-api/));
+    await popup.getByRole("button", { name: "Start", exact: true }).click();
+    await until(() => pc.layouts.length > at);
+    const { start, ...tree } = pc.layouts.at(-1) as { start: { agent: string; first: { text: string } } };
+    deepEqual([tree, start.agent, start.first.text], [{ do: "new_worktree", workspace: "checkout", branch: "fix/cart", base: "refs/pull/42/head" }, "claude", "Finish it"]);
+    // what was begun comes back with a page that is loaded before its message has gone
+    await until(async () => path(page).startsWith("/next/pane/") && !await page.evaluate<boolean>("/going:/.test(sessionStorage.getItem('ovis:next-new-work') ?? '')"));
+    // whose branch is open already gets a tab there: git makes no second checkout of it
+    withTrees(pc);
+    pc.put({ ...pc.entities.get("workspace:refund") as Workspace, branch: "fix/cart" }, { ...pc.entities.get("workspace:checkout") as Workspace, repo: { id: "/home/me/shop/.git", linked: false } });
+    await open("/next/new");
+    await field(page, "Directory").fill(url);
+    await see(popup.getByText(/^fix\/cart is open here already/));
+    await popup.getByRole("button", { name: "Start", exact: true }).click();
+    await until(() => (pc.layouts.at(-1) as { workspace?: string }).workspace === "refund");
+    // the PC sees whether it is that pull request, or is only called the same
+    deepEqual([pc.layouts.at(-1)!.do, (pc.layouts.at(-1) as { base?: string }).base], ["new_tab", "refs/pull/42/head"]);
+  } },
+
+  "a finger begins new work at the address of a repository, and what gh may not read is told": { size: { width: 390, height: 844 }, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    const repo = { kind: "repo", host: "github", host_name: "github.com", repo: "acme/web", repo_name: "web", clone_url: "https://github.com/acme/web.git", ssh_url: null, suggested_dir: "~/web", existing: null };
+    pc.gits.set("acme/web", repo);
+    pc.gits.set("acme/web#7", { ...repo, kind: "issue", number: 7, title: "Issue #7", url: "https://github.com/acme/web/issues/7", branch: "issue-7", cli_warning: { code: "gh_signed_out", message: "" } });
+    await open("/next/new");
+    await tap(page.getByRole("button", { name: "Git / Issue / PR", exact: true }));
+    const address = field(page, "Repository, issue, or PR URL"), begin = page.getByRole("button", { name: "Clone & start", exact: true });
+    ok((await address.boundingBox())!.height >= 44);
+    await address.fill("not/an/address");
+    await see(page.getByText("This is no address of a repository, an issue or a pull request."));
+    await address.fill("acme/web#7");
+    await see(page.getByText(/gh on this PC is not signed in.*only the repository is opened/));
+    // no address is written down, as any may hold a secret: a page that is loaded anew has none
+    ok(!(await page.evaluate<string>("JSON.stringify({ ...sessionStorage })")).includes("acme/web"));
+    await page.reload();
+    await tap(page.getByRole("button", { name: "Git / Issue / PR", exact: true }));
+    equal(await address.inputValue(), "");
+    await address.fill("acme/web");
+    await see(begin);
+    await field(page, "Clone into").fill("~/work/web");
+    await tap(begin);
+    await until(() => pc.layouts.length > 0);
+    const { do: what, folder } = pc.layouts.at(-1) as { do: string; folder: string };
+    deepEqual([what, folder], ["new_workspace", "/home/me/work/web"]);
+    await until(() => path(page).startsWith("/next/pane/"));
+  } },
+
+  "the address of a repository that holds a name and a password is refused at once, and nothing of it stays": { ...PC, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    await open("/next/new");
+    const address = field(page, "Repository, issue, or PR URL"), held = (): Promise<string> => page.evaluate<string>("JSON.stringify([{ ...sessionStorage }, { ...localStorage }, document.body.innerHTML, [...document.querySelectorAll('input, textarea')].map((one) => one.value)])");
+    const refuses = async (): Promise<void> => { await see(page.getByText("An address with a name or a password in it is not taken.", { exact: false })); equal(await address.inputValue(), ""); ok(!/s3cret|alice/.test(await held())); };
+    await field(page, "Directory").fill("https://alice:s3cret@github.com/acme/app");
+    await refuses();
+    // nor while it is typed, before its @ tells what it is
+    await address.pressSequentially("https://alice:s3cret");
+    ok(!/s3cret/.test(await page.evaluate<string>("JSON.stringify({ ...sessionStorage })")));
+    await address.pressSequentially("@");
+    await refuses();
+    await page.reload();
+    await see(page.getByRole("dialog", { name: /^New workspace/ }));
+    ok(!/s3cret|alice/.test(await held()));
+    equal(pc.gitsAsked.some((asked) => /s3cret/.test(asked)), false);
+    // whatever of an address stands in the field of the folder
+    for (const [typed, rest] of [["ssh://alice:s3cret", "@"], ["ssh://forge.test/acme?token=s3cret", ""]] as const) {
+      await field(page, "Directory").fill("");
+      await field(page, "Directory").pressSequentially(typed);
+      ok(!/s3cret/.test(await page.evaluate<string>("JSON.stringify({ ...sessionStorage })")), typed);
+      if (!rest) continue;
+      await page.keyboard.type(rest);
+      await refuses();
+      await page.reload();
+      await see(field(page, "Directory"));
+      ok(!/s3cret|alice/.test(await held()));
+    }
+    await page.reload();
+    ok(!/s3cret/.test(await held()));
+    // one that signs in with a key has no secret in it
+    await page.getByRole("button", { name: "Git / Issue / PR", exact: true }).click();
+    await address.fill("git@github.com:acme/app.git");
+    equal(await address.inputValue(), "git@github.com:acme/app.git");
   } },
 };

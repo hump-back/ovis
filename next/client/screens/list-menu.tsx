@@ -1,20 +1,19 @@
-import { ArrowDown, ArrowUp, Bell, BellOff, Bot, ChevronDown, ChevronRight, FolderInput, FolderOpen, FolderOutput, GitBranch, History, Pencil, Pin, PinOff, Trash2, X } from "lucide-react";
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { Bell, BellOff, Bot, ChevronDown, ChevronRight, FolderInput, FolderOpen, FolderOutput, GitBranch, Pencil, Pin, PinOff, Trash2, X } from "lucide-react";
+import { type ComponentProps, type RefObject, useEffect, useRef, useState } from "react";
 import { panesIn } from "../../protocol/shape.ts";
-import type { Mute, PinChange, Tab, Workspace } from "../../protocol/v1.ts";
+import type { Mute, Pane, PinChange, Tab, Workspace } from "../../protocol/v1.ts";
 import { isOrdered, orderNow } from "../agent-order.ts";
 import { peersOf, putRow } from "../arranged.ts";
 import { AskedMenu, type Subject, useAsked } from "../asked.tsx";
 import type { Drafts } from "../drafts.ts";
 import { assign, goneIn } from "../group-edit.ts";
 import { groupNameOf, groupsNow, keyIn, NOT_REGROUPED, unread } from "../groups.ts";
-import type { Choice } from "../more.tsx";
+import { apart, type Choice } from "../more.tsx";
 import type { PcView } from "../pc.ts";
-import { linkToNew, ownOf, paneOf, panesOf, pcOf, pinsIn, tabOf, tabsOf, todays, workspacesOf } from "../pcs.ts";
-import { pullChoices } from "../pull.tsx";
+import { isOn, linkToNew, ownOf, paneOf, panesOf, pcOf, pinsIn, tabOf, tabsOf, todays, workspacesOf } from "../pcs.ts";
 import { Rename } from "../rename.tsx";
 import { used } from "../used.ts";
-import { isOwn, isReached } from "../way.ts";
+import { isOwn, isReached, isRelayed } from "../way.ts";
 import { t } from "../words.ts";
 import { nameOf, onOf, treeOf } from "../workspaces.ts";
 import { CloseWorkspace } from "./close.tsx";
@@ -23,31 +22,40 @@ import { words } from "./menu-words.ts";
 import { toWorkspace } from "./moves.tsx";
 import { ordersRows } from "./order-rows.ts";
 import { usePcChoices } from "./pc-choices.tsx";
-import { Failed, useLayout } from "./tabs.tsx";
+import { Failed, type Naming, useLayout } from "./tabs.tsx";
 import type { treeNow } from "./tree.tsx";
 
-/** The menu of a row of the list: a workspace, an agent or a PC; and what puts the workspaces of the `list` in another order. `isOpen` says whether the worktrees under a row show, and nothing while somebody looks for something. */
-export function ListMenu({ pcs, list, drafts, chosen, isOpen, fold, tree }: { pcs: readonly PcView[]; list: RefObject<HTMLElement | null>; drafts: Drafts; chosen: string | undefined; isOpen: ((pc: PcView, workspace: Workspace) => boolean) | undefined; fold: (key: string, open: boolean) => void; tree: ReturnType<typeof treeNow> }) {
+/** A name that is written in the row of a workspace, by `<address>|<id>`, or in that of a PC, by `<address>|`. */
+export type Written = ComponentProps<typeof Naming> & { at: string };
+
+/** Whether a PC runs, how it is reached and what holds its terminals, as far as this page knows. One that the PC of the page reaches for its account may go through a relay or not: that is not told here. */
+function standsAt(pc: PcView): string[] {
+  const runtime = pcOf(pc)?.runtime, way = pc.id === null ? isRelayed(pc.address) ? words.byRelay : "" : pc.way === "address" ? words.byAddress : !isReached(pc.address) || !isOn(pc) ? "" : isRelayed(pc.address) ? words.byRelay : words.direct;
+  return [[pc.cut ? words.cut : isOn(pc) ? words.on : t.connection[pc.connection], way].filter(Boolean).join(" · "), ...runtime ? [words.runtime(runtime)] : []];
+}
+
+/** The menu of a row of the list: a workspace, an agent or a PC; and what puts the workspaces of the `list` in another order. `isOpen` says whether the worktrees under a row show, and nothing while somebody looks for something. `write` has the name of a workspace or PC written in its row, where there is room for that. */
+export function ListMenu({ pcs, list, drafts, chosen, isOpen, fold, tree, write }: { pcs: readonly PcView[]; list: RefObject<HTMLElement | null>; drafts: Drafts; chosen: string | undefined; isOpen: ((pc: PcView, workspace: Workspace) => boolean) | undefined; fold: (key: string, open: boolean) => void; tree: ReturnType<typeof treeNow>; write: ((name: Written | null) => void) | undefined }) {
   const [asked, close] = useAsked("pc", "workspace", "agent"), [renamed, rename] = useState<Tab | Workspace | null>(null), [closes, setCloses] = useState<string | null>(null), [deletes, setDeletes] = useState<string | null>(null);
   const [, kind, address, id = ""] = /^([a-z]+):([^|]*)\|(.*)$/s.exec(asked?.key ?? "") ?? [], key = `${address}|${id}`;
   // a worktree may have one row with an agent, and one menu: that of the agent that the row showed
   const pc = pcs.find((one) => one.address === address), agent = kind === "agent" ? id : asked?.agent, pane = pc && agent !== undefined ? paneOf(pc, agent) : undefined, tab = pc && pane && tabOf(pc, pane);
   const workspace = pc && workspacesOf(pc).find((one) => kind === "agent" ? one.panes.includes(id) : one.id === id), folds = tree && !pane && pc && workspace && panesOf(pc, workspace).some((one) => one.agent);
-  const shown = chosen?.startsWith(`${address}|`) ? chosen.slice(address!.length + 1) : undefined, layout = useLayout(pc, workspace, pc && shown !== undefined ? paneOf(pc, shown) : undefined, drafts);
-  const [ofPc, tell, asksOfPc] = usePcChoices(pcs, layout);
+  const shown = chosen?.startsWith(`${address}|`) ? chosen.slice(address!.length + 1) : undefined, layout = useLayout(ownOf(pcs), pc, workspace, pc && shown !== undefined ? paneOf(pc, shown) : undefined, drafts);
+  const [ofPc, tell, asksOfPc] = usePcChoices(pcs, layout, write);
   const pins = pinsIn(pcs).filter(({ on }) => on === pc), under = pc && workspace ? treeOf(workspacesOf(pc)).find((branch) => branch.workspace === workspace)?.under ?? [] : [], open = pc && workspace && isOpen?.(pc, workspace);
 
   const [failed, setFailed] = useState<string | null>(null), given = useRef<{ peers: Parameters<typeof ordersRows>[1]; put: Parameters<typeof ordersRows>[2] }>(undefined), searching = isOpen === undefined;
   const placeOf = (menu: string): [pc: PcView, id: string] | null => { const [, address, id] = /^workspace:([^|]*)\|(.*)$/s.exec(menu) ?? [], on = pcs.find((one) => one.address === address); return on ? [on, id!] : null; };
   /** Those a workspace goes among: none for a worktree that stands by what its agent does. */
   const among = (on: PcView, id: string): string[] => tree === "alone" && isOrdered() && orderNow().by !== "workspace" && treeOf(workspacesOf(on)).some(({ under }) => under.some((one) => one.id === id)) && !pinsIn(pcs).some((pin) => pin.on === on && pin.kind === "workspace" && pin.id === id) ? [] : peersOf(pcs, on, id);
-  const putAt = (on: PcView, id: string, before: string | null): void => {
+  const putAt = (on: PcView, id: string, before: string | null): Promise<unknown> => {
     setFailed(null);
-    void putRow(pcs, on, id, before).then((outcome) => { if (outcome && !("pane" in outcome)) setFailed("unsure" in outcome ? t.maybeDone : `${t.notDone} ${outcome.failed}`); });
+    return putRow(pcs, on, id, before).then((outcome) => { if (outcome && !("pane" in outcome)) setFailed("unsure" in outcome ? t.maybeDone : `${t.notDone} ${outcome.failed}`); });
   };
   given.current = {
     peers: (menu) => { const at = placeOf(menu); return at ? among(...at).map((id) => `workspace:${at[0].address}|${id}`) : []; },
-    put: (menu, before) => { const at = placeOf(menu); if (at) putAt(...at, before === null ? null : placeOf(before)![1]); },
+    put: async (menu, before) => { const at = placeOf(menu); if (at) await putAt(...at, before === null ? null : placeOf(before)![1]); },
   };
   // what is found stands as it was found
   useEffect(() => searching ? undefined : ordersRows(list.current!, (menu) => given.current!.peers(menu), (menu, before) => given.current!.put(menu, before)), [searching, list]);
@@ -60,9 +68,19 @@ export function ListMenu({ pcs, list, drafts, chosen, isOpen, fold, tree }: { pc
     return () => removeEventListener(NOT_REGROUPED, say);
   }, []);
 
+  const renames = (workspace: Workspace): void => {
+    // the row of an agent has no place for it
+    if (!write || kind !== "workspace" || agent !== undefined) return rename(workspace);
+    write({ at: key, label: words.workspaceName, name: workspace.name, onName: (name) => { write(null); if (name) void layout.change({ do: "name_workspace", workspace: workspace.id, name }); } });
+  };
+  /** Where an agent is, in words that its name does not say already. */
+  const whereIs = (pane: Pane, workspace: Workspace, tab: Tab | undefined): string => {
+    const tabs = tabsOf(pc!, workspace), at = tabs.findIndex(({ id }) => id === tab?.id);
+    return [...new Set([pcs.length > 1 ? pc!.name : "", nameOf(workspace), tab?.name ?? (tabs.length > 1 && at >= 0 ? t.tab(at + 1) : "")])].filter((part) => part !== "" && part !== pane.title).join(" · ");
+  };
   const subject = (): Subject | null => {
     if (!pc) return null;
-    if (kind === "pc") return { title: pc.name, choices: ofPc(pc) };
+    if (kind === "pc") return { title: pc.name, stands: standsAt(pc), choices: ofPc(pc) };
     // nor is it that of another one once its agent is gone
     if (!workspace || (agent !== undefined && !(pane && workspace.panes.includes(agent)))) return null;
     /** The PC the page belongs to keeps the pins of all of them, as for today's page. */
@@ -72,24 +90,16 @@ export function ListMenu({ pcs, list, drafts, chosen, isOpen, fold, tree }: { pc
       if (!pcOf(ownOf(pcs))?.pins || is?.locked || (!is && kind === "workspace" && workspace.loose)) return [];
       return [{ id: `pin ${kind}`, icon: is ? PinOff : Pin, label: is ? unpin : pin, act: () => void tell("/v1/pin", "POST", { pin: { kind, id, pc: is ? is.pc : pc.id ?? undefined }, on: !is } satisfies PinChange).then((done) => { if (done && isOwn(pc.address)) used(kind === "pane" ? "agent_pin" : "workspace_pin"); }) }];
     };
-    const begin = { icon: Bot, label: t.newAgentTab, href: linkToNew(pc, workspace.id) };
-    const peers = kind === "workspace" && !searching ? among(pc, workspace.id) : [], at = peers.indexOf(workspace.id);
-    const goes = (icon: Choice["icon"], label: string, to: number): Choice[] => at < 0 || !peers[to] ? [] : [{ icon, label, act: () => putAt(pc, workspace.id, peers[to > at ? to + 1 : to] ?? null) }];
-    const ofWorkspace = (): Choice[] => [
+    const ofWorkspace = (): Choice[] => apart([
       ...pinned("workspace", workspace.id, words.pinWorkspace, words.unpinWorkspace),
-      ...goes(ArrowUp, words.moveUp, at - 1), ...goes(ArrowDown, words.moveDown, at + 1),
-      ...pane ? [] : [begin],
       // nor is it named here where somebody else says which tab a terminal is in
-      ...workspace.loose || tabsOf(pc, workspace).every(({ fixed }) => fixed) ? [] : [{ icon: Pencil, label: words.renameWorkspace, act: () => rename(workspace) }],
-      { icon: History, label: words.earlier, href: `${linkToNew(pc, workspace.id)}/earlier` },
+      ...workspace.loose || tabsOf(pc, workspace).every(({ fixed }) => fixed) ? [] : [{ icon: Pencil, label: words.renameWorkspace, act: () => renames(workspace) }],
       ...workspace.loose ? [] : [{ id: "close", icon: X, label: under.length > 0 ? words.closeGroup : t.closeWorkspace, ends: true as const, act: () => setCloses(key) }],
       ...workspace.worktrees === "starts" ? [{ icon: GitBranch, label: words.newWorktree, href: `${linkToNew(pc, workspace.id)}/worktree` }, { icon: FolderOpen, label: words.openWorktree, href: `${linkToNew(pc, workspace.id)}/worktrees` }] : [],
       ...workspace.worktrees === "deletes" ? [{ icon: Trash2, label: words.deleteWorktree, ends: true as const, act: () => setDeletes(key) }] : [],
       // a pinned one stands elsewhere
       ...open !== undefined && (folds || under.some(({ id }) => !pins.some((one) => one.kind === "workspace" && one.id === id))) ? [{ id: "fold", icon: open ? ChevronDown : ChevronRight, label: open ? words.fold : words.unfold, act: () => fold(key, !open) }] : [],
-      // the card at their mark is for a pointer alone
-      ...pullChoices(workspace.pulls ?? []).map((choice, i) => i > 0 ? choice : { ...choice, part: "" }),
-    ];
+    ]);
     const place = <span className="font-mono">{[onOf(workspace), workspace.folder].filter(Boolean).join(" · ")}</span>;
     if (!pane) return { title: nameOf(workspace), place, choices: ofWorkspace() };
     const panes = tab ? panesIn(tab.shape).length : 0;
@@ -103,12 +113,15 @@ export function ListMenu({ pcs, list, drafts, chosen, isOpen, fold, tree }: { pc
     ];
     // a PC calls for those behind it too, and knows each pane as today's Ovis does
     const itself = isReached(pc.address), own = pane.agent ? [...pinned("pane", todays(pane), words.pinAgent, words.unpinAgent), ...moves, { id: "quiet", icon: pane.quiet ? Bell : BellOff, label: pane.quiet ? words.unmute : words.mute, act: () => void tell(`${itself ? pc.address : ""}/v1/mute`, "POST", { pane: todays(pane), on: !pane.quiet, ...!itself && { pc: pc.id! } } satisfies Mute) }] : [];
-    const [next, ...rest] = [...tab ? toWorkspace(pc, layout, workspace, tab, pane.title) : [], begin, ...tab ? [
+    const ofTab: Choice[] = tab ? [
+      ...toWorkspace(pc, layout, workspace, tab, pane.title),
+      // the row of a worktree or a workspace leaves that to its tabs
+      ...kind === "agent" ? [{ icon: Bot, label: t.newAgentTab, href: linkToNew(pc, workspace.id) }] : [],
       { icon: Pencil, label: t.renameTab, act: () => rename(tab) },
-      { id: "close tab", icon: X, label: panes > 1 ? words.closePanes(panes) : t.closeTab, ends: true as const, act: () => layout.close(tab) },
-    ] : []];
-    const choices = [...own, { ...next!, ...own.length > 0 && { part: "" } }, ...rest];
-    return kind === "agent" ? { title: pane.title, place: nameOf(workspace), choices } : { title: pane.title, place, choices: [...choices, ...ofWorkspace().map((choice, i) => i > 0 ? choice : { ...choice, part: nameOf(workspace) })] };
+      { id: "close tab", icon: X, label: panes > 1 ? words.closePanes(panes) : t.closeTab, ends: true, act: () => layout.close(tab) },
+    ] : [];
+    const choices = apart([...own, ...ofTab.map((choice, i) => i > 0 || own.length === 0 ? choice : { ...choice, part: "" })]);
+    return kind === "agent" ? { title: pane.title, place: whereIs(pane, workspace, tab), choices } : { title: pane.title, place, choices: [...choices, ...ofWorkspace().map((choice, i) => i > 0 ? choice : { ...choice, part: nameOf(workspace) })] };
   };
   return <>
     {asked?.open && <AskedMenu asked={asked} subject={subject()} onClose={close} />}

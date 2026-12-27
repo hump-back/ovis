@@ -47,8 +47,9 @@ const Info = z.object({
 });
 const Agent = z.object({ pane_id: z.string(), terminal_id: z.string(), agent: text, agent_status: z.catch(Status, "unknown"), state_change_seq: z._default(z.number(), 0) });
 const Agents = z.object({ agents: z.array(Agent) }), OneAgent = z.object({ agent: Agent });
+/** It leaves the processes out of a terminal that has just been opened, as on Windows, until its shell runs. */
 const Processes = z.object({
-  process_info: z.object({ shell_pid: z.nullish(z.number()), foreground_process_group_id: z.nullish(z.number()), foreground_processes: z.array(z.object({ pid: z.number(), argv: z.nullish(z.array(z.string())) })) }),
+  process_info: z.object({ shell_pid: z.nullish(z.number()), foreground_process_group_id: z.nullish(z.number()), foreground_processes: z._default(z.array(z.object({ pid: z.number(), argv: z.nullish(z.array(z.string())) })), []) }),
 });
 const Layout = z.object({ layout: z.object({ focused_pane_id: z.string(), area: z.object({ width: z.number(), height: z.number() }), zoomed: z.boolean(), panes: z.array(z.object({ pane_id: z.string(), rect: z.looseObject({ width: z.number(), height: z.number() }) })) }) });
 const Made = z.object({ pane_id: z.string(), terminal_id: z.string() });
@@ -161,7 +162,7 @@ export function herdr(socket: string, command: readonly string[] = [process.env[
           const agent = pane.agent ? agentNamed(await named(pane.pane_id, pane.agent)) : null;
           const own = ids.own(pane.pane_id), folder = pane.foreground_cwd || pane.cwd || "", runs = agents.find(({ pane_id }) => pane_id === pane.pane_id);
           return {
-            kind: "pane", id: pane.pane_id, ...own !== pane.pane_id ? { own } : {}, agent, status: ended.has(pane.pane_id) ? "done" : pane.agent_status, folder,
+            kind: "pane", id: pane.pane_id, ...own !== pane.pane_id ? { own } : {}, term: pane.terminal_id, agent, status: ended.has(pane.pane_id) ? "done" : pane.agent_status, folder,
             given: pane.label || null, ...pane.label ? { named: true as const } : {}, titled: pane.title || pane.terminal_title || null, terminal: `${runs?.terminal_id}.${runs?.agent_session?.value}`,
             ...agent && pane.scroll?.max_offset_from_bottom === 0 ? { whole: true } : {}, ...pane.restore_error ? { unrestored: pane.restore_error } : {},
           };

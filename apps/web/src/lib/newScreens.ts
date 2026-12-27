@@ -7,18 +7,19 @@
  * Which of the two a device opens is kept on that device and not on the PC: it is a matter of the screen and of the hands
  * in front of it, and whoever goes back to today's on a desk has not asked for that on their phone.
  */
-import { LANGUAGE_SETTINGS, resolveLanguage } from "./i18n/language.ts";
+import { LANGUAGE_SETTINGS, resolveLanguage } from "../../../../next/bridge/lib/i18n/language.ts";
+import { inNativeApp } from "../../../../next/bridge/lib/nativeApp.ts";
 import { SHOWN } from "./nextKept.ts";
 import { goTo, inBuild, NEW_PAGE, newHere, nextAddress, nextHome } from "./nextShell.ts";
-import { SETTINGS_STORAGE_KEY } from "./settingsKey.ts";
+import { SETTINGS_STORAGE_KEY } from "../../../../next/bridge/lib/settingsKey.ts";
 
 /** As the new screens name them (next/protocol/first.ts). */
 export const NAMES = { FIRST: "ovis-new-first", SCREENS: "ovis:screens", VISIT: "ovis:next-stay", TODAY: "today" } as const;
 const { FIRST, SCREENS, VISIT, TODAY } = NAMES;
 
 const HOME = "/next";
-/** What only these screens have: a file in a tab of its own, a setting, a form that is filled in, a pairing. */
-const ONLY_HERE = ["read", "settings", "new", "pair"];
+/** Whole pages that have a counterpart in the new settings. A link to a particular row still needs its exact target. */
+const PAGES = ["appearance", "chat", "terminal", "alerts", "shortcuts", "agents", "permissions", "models", "usage", "runtime", "devices", "github", "experimental", "about"];
 
 const served = (): boolean => document.querySelector(`meta[name="${FIRST}"]`) !== null;
 export const newFirst = (): boolean => served() || newHere() !== null;
@@ -36,7 +37,7 @@ const device = (): Storage => localStorage, tab = (): Storage => sessionStorage;
 export function spoken(settings: string | null, languages?: readonly string[]): boolean {
   let set: unknown = null;
   try { set = (JSON.parse(settings ?? "null") as { language?: unknown } | null)?.language; } catch { /* as the browser has it */ }
-  return ["en", "ko"].includes(resolveLanguage(LANGUAGE_SETTINGS.find((one) => one === set) ?? "system", languages));
+  return ["en", "ko", "ja", "zh"].includes(resolveLanguage(LANGUAGE_SETTINGS.find((one) => one === set) ?? "system", languages));
 }
 const chosen = (): boolean => kept(device, SCREENS) === "today" || !spoken(kept(device, SETTINGS_STORAGE_KEY));
 /** The new screens are the ones that open on this device, and today's are there for what only they have. */
@@ -56,12 +57,32 @@ const OWN = "shell-pc-";
 export function newAddress({ pathname, search, hash }: Pick<URL, "pathname" | "search" | "hash">, listed = has): string | null {
   const want = new URLSearchParams(search);
   // what follows a # is a token to unlock with, a PC to pair with or a sign-in
-  if (!/^\/(?:index\.html)?$/.test(pathname) || hash.length > 1 || ONLY_HERE.some((name) => want.get(name))) return null;
+  if (!/^\/(?:index\.html)?$/.test(pathname) || hash.length > 1 || want.get("read") || want.get("pair")) return null;
   const named = want.get("machine") || "local", machine = named.startsWith(OWN) ? named.slice(OWN.length) : named, pane = want.get("pane"), file = want.get("file");
   if (machine !== named && !listed(machine)) return null;
-  if (!pane) return file ? null : `${HOME}/`;
   const pc = machine === "local" ? "" : `/pc/${encodeURIComponent(machine)}`, ws = want.get("ws");
-  return `${HOME}${pc}/pane/${encodeURIComponent(pane)}${file ? `/file/${encodeURIComponent(file)}` : want.get("view") === "terminal" ? "/terminal" : ""}${ws ? `?ws=${encodeURIComponent(ws)}` : ""}`;
+  const settings = want.get("settings"), create = want.get("new");
+  if (create) {
+    // Only the earlier form can take fields from a link or resume a draft saved there in this tab.
+    if (create !== "workspace" || settings || pane || ws || file || ["cwd", "name", "agent"].some((field) => want.has(field)) || kept(tab, `ovis:new-session-draft:\n${named}\nworkspace`)) return null;
+    return `${HOME}${pc}/new`;
+  }
+  const page = settings === "environments" ? "devices" : settings === "integrations" ? "agents" : settings;
+  if (page) {
+    // Even on a PC's own page, the phone app enables alerts through its native plugin.
+    if (page === "alerts" && inNativeApp()) return null;
+    // Updates are at the top of About. Other sections, including account sign-in, have their own landing in today's.
+    if (want.get("section") && !(page === "about" && want.get("section") === "updates")) return null;
+    if (page !== "menu" && !PAGES.includes(page)) return null;
+    if (!pane && !ws && !file) return page === "menu" ? `${HOME}/settings` : `${HOME}/settings/${page}`;
+  }
+  if (!pane && file) return null;
+  if (!pane && !ws) return `${HOME}/`;
+  // Resolve the workspace before laying settings over it. Even without a workspace name, a remote pane may need
+  // the earlier screens if its PC is still on an older Ovis.
+  const at = pane ? `pane/${encodeURIComponent(pane)}${file ? `/file/${encodeURIComponent(file)}` : want.get("view") === "terminal" ? "/terminal" : ""}` : "";
+  const check = ws || pc || page ? `?ws=${encodeURIComponent(ws ?? "")}${page ? `&settings=${page}` : ""}` : "";
+  return `${HOME}${pc}/${at}${check}`;
 }
 
 /** Goes on to the new screens, unless these are wanted on this device, in this window or for this address. True once it is on its way. */
@@ -85,10 +106,12 @@ export function goOn(): boolean {
 }
 
 /** Somebody pressed for the new screens: at the pane that is shown, and from now on. */
-export function openNew(): void {
+export function openNew(replace = (url: string): void => goTo(url, true)): void {
   keep(device, SCREENS, null);
   setVisit(null);
-  goTo(there(), false);
+  // Replace only an entry that would send Back straight to the new screens again.
+  const forwards = served() && !chosen() ? newAddress(location) : null;
+  if (forwards) replace(forwards); else goTo(there(), false);
 }
 
 /** The new screen that somebody came from for something, and goes back to when that is done. In the shell its page may be that of another PC. */
@@ -117,10 +140,10 @@ let guides = false;
 export function toGuide(): void { guides = visiting(); }
 
 /** What this page was opened for is done: back to the new screens, to the one it was opened from. Where somebody chose today's, only whoever came from a new one. */
-export function endVisit(leave = (to: string): void => { goTo(to, true); }): void {
+export function endVisit(leave = (to: string): void => { goTo(to, true); }, target?: string | null): void {
   const from = cameFrom();
   if (from === null && !opensNew()) return;
-  const to = from ?? there();
+  const to = from ?? target ?? there();
   setVisit(null);
   // as in `goOn`
   keep(tab, "ovis:client", null);
@@ -128,7 +151,7 @@ export function endVisit(leave = (to: string): void => { goTo(to, true); }): voi
 }
 
 /**
- * Somebody was sent here for the guide of the first run (`guide` in next/client/way.ts), which is over, or saw no need to
+ * Somebody came here for the setup guide, which is over, or saw no need to
  * open: back to the new screens, to where it began, or to the `pane` it made; null for the one that is shown here now.
  * Not where a link was opened in this window since.
  */
@@ -145,12 +168,14 @@ let lets = opened?.hash.startsWith("#auth=") === true;
 if (opened !== null) { opened.searchParams.delete("pair"); if (lets) opened.hash = ""; }
 // Back from the new screens may show this page as it was left: its boxes have words then that were sent or changed there
 if (opened !== null) window.addEventListener("pageshow", ({ persisted }) => { if (persisted && newFirst()) location.reload(); });
-/** What this page was opened for, beside letting a device in, only these screens can show. */
-const holds = opened !== null && newAddress(opened) === null;
+// Pairing and sign-in can finish after the earlier client has rewritten the address. Keep the original destination,
+// without the code or token. An explicit visit to "Other settings" stays there until somebody closes it.
+const destination = opened && newAddress(opened);
+const holds = opened !== null && (destination === null || (opened.searchParams.has("settings") && visiting()));
 /** This page was opened to pair, and has: back to the new screens, unless it was opened for something else as well. */
-export function paired(): void { if (!holds) endVisit(); }
+export function paired(): void { if (!holds && (visit() === null || visiting())) endVisit(undefined, destination); }
 /** Called with every word of whether this device is let in, and whether that word is the PC's (`confirmed`): once it is, that was all this page was for. */
 export function heardLocked(locked: boolean | null, confirmed: boolean): void {
   if (locked) lets = true;
-  else if (locked === false && confirmed && lets) { lets = false; if (!holds && (visit() === null || visiting())) endVisit(); }
+  else if (locked === false && confirmed && lets) { lets = false; paired(); }
 }

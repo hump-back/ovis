@@ -1,4 +1,5 @@
 import { panesIn } from "../protocol/shape.ts";
+import { COLLIE } from "../protocol/v1-first.ts";
 import type { Pane, Pc, Pin, Question, Stopped, Tab, Workspace } from "../protocol/v1.ts";
 import { onClosed } from "./closed.ts";
 import { keep } from "./kept.ts";
@@ -8,6 +9,7 @@ import { oldName, oldPane, recall, remember } from "./remember.ts";
 import { fits, runOf } from "./run.ts";
 import { onHidden, saved, settings, touch } from "./settings.ts";
 import { HOME, isElsewhere, isReached, type Reached, reached, SERVED } from "./way.ts";
+import { t } from "./words.ts";
 import { lastOf, viewed } from "./workspaces.ts";
 
 const KEEP_EVERY_MS = 1_000;
@@ -64,7 +66,7 @@ export class Pcs {
     for (const pc of this.#reached) {
       const open = this.#connections.get(pc.address);
       if (open) { open.name(pc); continue; }
-      const connection = new PcConnection(pc, undefined, this.before, this.usage);
+      const connection = new PcConnection(pc, undefined, this.before, this.usage, t.collie);
       this.#connections.set(pc.address, connection);
       connection.subscribe(this.#tell);
     }
@@ -152,8 +154,8 @@ export function besideOf(was: PcView, now: PcView, pane: string): string | undef
   const left = [...tabs.slice(at), ...tabs.slice(0, at).reverse(), newer].map((panes) => panes.filter((id) => paneOf(now, id)));
   return lastOf(now.address, left.find((panes) => panes.length > 0) ?? []);
 }
-/** Where a window goes that was not told where: to the pane that was looked at last on this device, of those there are; where these screens are new to it, to the one today's showed last; else to the first agent of its own PC, or its first terminal. `waits`: wait for a PC that is still connecting instead of skipping to an earlier one. */
-export function lastLooked(pcs: readonly PcView[], waits = true): string | undefined {
+/** Where a window goes that was not told where: to the pane that was looked at last on this device, of those there are; where these screens are new to it, to the one today's showed last; else to the first agent of its own PC, or its first terminal. `waits`: wait for a PC that is still connecting instead of skipping to an earlier one. `guesses`: false for whoever has a list to choose from where nothing was looked at yet. */
+export function lastLooked(pcs: readonly PcView[], waits = true, guesses = true): string | undefined {
   // the page's own PC comes back first, and says a moment later how the others do
   const page = ownOf(pcs), shown = shownOf(pcs), on = shown.filter((pc) => !isAway(pcs, pc) || (pc.connection === "lost" && page.connection === "live"));
   // on app.ovis.sh somebody chose this PC: a pane of another one is not to stand in its place
@@ -168,7 +170,7 @@ export function lastLooked(pcs: readonly PcView[], waits = true): string | undef
   const kept = (saved("ovis:selection") ?? {}) as { machine_id?: string; pane_id?: string; page?: string }, there = kept.page === undefined && kept.pane_id ? held.find(({ address }) => oldName(address) === (kept.machine_id ?? "local")) : undefined;
   // that PC says what it has a moment after this one
   if (waits && there?.connection === "connecting") return undefined;
-  const found = all.find(({ pc, pane }) => pc === there && [pane.id, pane.own].includes(kept.pane_id)) ?? own.find(({ pane }) => pane.agent) ?? own[0];
+  const found = all.find(({ pc, pane }) => pc === there && [pane.id, pane.own].includes(kept.pane_id)) ?? (guesses ? own.find(({ pane }) => pane.agent) ?? own[0] : undefined);
   return found && linkTo(found.pc, found.pane.id);
 }
 /** What a restart ended there, and this device may start again: a terminal that is gone, or in which an agent runs again, offers none. */
@@ -176,6 +178,25 @@ export const stoppedIn = (pc: PcView): Stopped["panes"] => pc.watch || !isOn(pc)
 
 /** The face each pane was looked at with last, since the page was opened. Another one is somebody's choice, and kept where the old client keeps it. */
 const faces = new Map<string, string>(), CHOSEN = "ovis:view:";
+/** Where this page began an agent that the list does not show yet, and until when that is waited for; and where it has shown one. */
+const begun = new Map<string, number>(), talked = new Set<string>(), BEGINS_MS = 10_000;
+export const beginsIn = (address: string, pane: string): void => { begun.set(`${address}|${pane}`, Date.now() + BEGINS_MS); };
+/** So long an agent that was begun there may still come. */
+export const beginsFor = (address: string, pane: string): number => Math.max(0, (begun.get(`${address}|${pane}`) ?? 0) - Date.now());
+/** Where one has come nobody waits for it any more, whichever pane is looked at: it may end before somebody is back. */
+export function hasBegun(pcs: readonly PcView[]): void {
+  for (const key of begun.keys()) { const pc = pcAt(pcs, key); if (pc && paneOf(pc, key.slice(pc.address.length + 1))?.agent) begun.delete(key); }
+}
+/** A chat needs somebody to talk with: a pane that has no agent is a terminal, whatever face its address names. */
+export const isShell = (address: string, { id, agent }: Pane): boolean => agent === null && beginsFor(address, id) === 0;
+/** A restart ended an agent there, also where this page never saw it. */
+const isStopped = (pc: PcView, id: string): boolean => !!pcOf(pc)?.stopped?.panes.some(({ pane }) => pane === id);
+const hadAgent = (pc: PcView, id: string): boolean => talked.has(`${pc.address}|${id}`) || isStopped(pc, id);
+/** Whether it was one all along. Where an agent ended its chat is there again with the next one; in a shell the terminal stays when somebody starts one. */
+export function wasShell(pc: PcView, pane: Pane): boolean {
+  if (pane.agent || isStopped(pc, pane.id)) talked.add(`${pc.address}|${pane.id}`);
+  return isShell(pc.address, pane) && !hadAgent(pc, pane.id);
+}
 export function seenWith(address: string, pane: string, face: string): void {
   const chat = `${address}|${pane}`;
   if ((faces.get(chat) ?? face) !== face) remember(CHOSEN + oldPane(chat), face || "chat");
@@ -183,9 +204,10 @@ export function seenWith(address: string, pane: string, face: string): void {
 }
 /** As the old client opens one that was not looked at yet: with what was `chosen` for it, by the setting, or an agent's chat on a phone and the terminal on a PC. */
 export const agentsFace = (chosen: string | null = null): string => (chosen ?? settings.opensWith ?? (touch ? "chat" : "terminal")) === "chat" ? "" : "terminal";
-const firstFace = (pc: PcView, pane: string): string => paneOf(pc, pane)?.agent !== null ? agentsFace(fits(pc.address, runOf(pc)) ? recall(CHOSEN + oldPane(`${pc.address}|${pane}`)) : null) : "terminal";
+const firstFace = (pc: PcView, pane: string): string => paneOf(pc, pane)?.agent !== null || hadAgent(pc, pane) ? agentsFace(fits(pc.address, runOf(pc)) ? recall(CHOSEN + oldPane(`${pc.address}|${pane}`)) : null) : "terminal";
 
-export const faceOf = (pc: PcView, pane: string): string => faces.get(`${pc.address}|${pane}`) ?? firstFace(pc, pane);
+/** Collie has a chat alone. */
+export const faceOf = (pc: PcView, pane: string): string => pane === COLLIE ? "" : faces.get(`${pc.address}|${pane}`) ?? firstFace(pc, pane);
 
 export const linkTo = (pc: PcView, pane: string, face = faceOf(pc, pane)): string => `${HOME}${pc.address}/pane/${encodeURIComponent(pane)}${face && `/${face}`}`;
 /** Where new work begins in a new tab of `workspace`. */
@@ -196,11 +218,14 @@ export const linkToNew = (pc: PcView, workspace: string): string => `${HOME}${pc
 export const showsPages = (pc: PcView): boolean => !touch && !pc.watch && pcOf(pc)?.browses === true;
 /** Its agent waits for an answer, though it may go on meanwhile. */
 export const needs = ({ status, asks }: Pane): boolean => status === "blocked" || !!asks;
+/** It goes no further until somebody looks: it asks, or its turn failed. */
+export const halts = (pane: Pane): boolean => needs(pane) || pane.failed === true;
 /** How many agents go no further until somebody looks, as the title and the icon of the app say it: one that asks, and one whose turn failed. */
-export const inNeed = (pcs: readonly PcView[]): number => shownOf(pcs).filter((pc) => isOn(pc) || pc.connection !== "connecting" && !isAway(pcs, pc)).flatMap((pc) => workspacesOf(pc).flatMap((workspace) => panesOf(pc, workspace))).filter((pane) => pane.agent && (needs(pane) || pane.failed)).length;
-/** Where agents wait for an answer, from `place` (`address|pane`) on and round again, so that one after the other has its turn. On a PC that is hidden they do while somebody is there. */
+export const inNeed = (pcs: readonly PcView[]): number => shownOf(pcs).filter((pc) => isOn(pc) || pc.connection !== "connecting" && !isAway(pcs, pc)).flatMap((pc) => workspacesOf(pc).flatMap((workspace) => panesOf(pc, workspace))).filter((pane) => pane.agent && halts(pane)).length;
+/** Where agents wait for an answer, and after those the ones whose turn failed, from `place` (`address|pane`) on and round again, so that one after the other has its turn. On a PC that is hidden they do while somebody is there. */
 export function waitingAfter(pcs: readonly PcView[], place: string | undefined): string[] {
   const there = pcs.find(({ address }) => place?.startsWith(`${address}|`)), other = there?.twin && !isAway(pcs, there) ? there.server : undefined, shown = shownOf(pcs).filter(({ server }) => !other || server !== other);
   const all = pcs.filter((pc) => (pc === there || shown.includes(pc)) && !isAway(pcs, pc)).flatMap((pc) => workspacesOf(pc).flatMap((workspace) => panesOf(pc, workspace)).map((pane) => ({ pc, pane }))), here = all.findIndex(({ pc, pane }) => `${pc.address}|${pane.id}` === place);
-  return [...all.slice(here + 1), ...all.slice(0, Math.max(0, here))].filter(({ pane }) => pane.agent && needs(pane)).map(({ pc, pane }) => linkTo(pc, pane.id));
+  const round = [...all.slice(here + 1), ...all.slice(0, Math.max(0, here))].filter(({ pane }) => pane.agent && halts(pane));
+  return [...round.filter(({ pane }) => needs(pane)), ...round.filter(({ pane }) => !needs(pane))].map(({ pc, pane }) => linkTo(pc, pane.id));
 }

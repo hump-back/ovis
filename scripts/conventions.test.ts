@@ -47,8 +47,8 @@ it("reports direct and computed MyPc.accountOpen reads but not a chosen Attempt 
   const imported = (path: string): string => JSON.stringify(join(repo, path).replaceAll("\\", "/"));
   try {
     writeFileSync(file, [
-      `import type { MyPc } from ${imported(`${web}/lib/account/myPcs.ts`)};`,
-      `import type { Attempt } from ${imported(`${web}/lib/relay/shellState.ts`)};`,
+      `import type { MyPc } from ${imported(within(web, "lib/account/myPcs.ts"))};`,
+      `import type { Attempt } from ${imported(within(web, "lib/relay/shellState.ts"))};`,
       "export const bypass = (pc: MyPc) => pc.accountOpen === true;",
       "export const chosenKey = (attempt: Attempt) => attempt.accountOpen;",
       'const key: "accountOpen" = "accountOpen";',
@@ -159,8 +159,8 @@ describe("what the browser loads", () => {
     const path = posix.normalize(posix.join(posix.dirname(file), specifier));
     return roleOf(path) ?? path;
   };
-  /** The one folder of the client that hands itself to the new one (next/client/way.ts), and goes with it. */
-  const HANDS_IN = `${web}/next/`, isNew = (to: string): boolean => /^next\/(?:client|protocol)\//.test(to);
+  /** The one folder of the browser's that hands itself to the new client (next/client/way.ts); scripts/next-boundary.test.ts holds the rest of what it imports. */
+  const HANDS_IN = `${posix.dirname(within(web, "tsconfig.json"))}/`, isNew = (to: string): boolean => /^next\/(?:client|protocol)\//.test(to);
   const crossings = [...MAY_IMPORT.keys()].flatMap((own) =>
     under([own], "**/*.{ts,tsx,mjs,js}").filter((file) => !/\.test\./.test(file)).flatMap((file) =>
       specifiers(file).filter(({ specifier }) => specifier.startsWith(".")).map(({ specifier, at }) => ({ own, to: leadsTo(file, specifier), at })))
@@ -1576,21 +1576,34 @@ describe("the packages' projects", () => {
 
 describe("the browser typecheck", () => {
   const project = `${posix.dirname(web)}/tsconfig.web.json`;
-  const sources = folders(web).map(folder => posix.relative(posix.dirname(project), folder));
+  // the bridge, which gives the new client its PCs out of that code, knows both, so a project of its own checks it
+  const own = within(web, "tsconfig.json"), apart = posix.dirname(own);
+  // and a third what both of them load: it knows neither
+  const both = within(web, "lib/tsconfig.json");
+  const sources = folders(web).filter((folder) => folder !== apart).map(folder => posix.relative(posix.dirname(project), folder));
   const config = JSON.parse(read(project)) as { include?: unknown; exclude?: unknown; files?: unknown; references?: unknown; compilerOptions?: { types?: string[] } & Record<string, unknown> };
 
-  it(`checks all of ${named(web)} without Bun's or Node's types, leaving out only test code`, () => {
-    expect([sorted(config.include), config.files], `tsconfig.web.json checks ${named(web)} whole and names no files.`).toEqual([sorted(sources), undefined]);
+  it(`checks all of ${named(web)} but ${apart}/ without Bun's or Node's types, leaving out only test code`, () => {
+    expect([sorted(config.include), config.files], `tsconfig.web.json checks ${sources.join(", ")} whole and names no files.`).toEqual([sorted(sources), undefined]);
     const tests = (folders: readonly string[]): string[] => folders.flatMap((folder) => [`${folder}/**/*.test.ts`, `${folder}/**/*.test.tsx`, `${folder}/**/*.fixture.ts`, `${folder}/**/*.fake.ts`, `${folder}/**/*test-helpers.ts`]);
-    // the part that hands itself to the new client (next/) is checked whole too, by a project beside this one that knows both
-    const handsIn = `${web}/next`, beside = JSON.parse(read(`${posix.dirname(web)}/tsconfig.next.json`)) as { include?: unknown; exclude?: unknown; compilerOptions?: { types?: string[] } };
-    expect(sorted(config.exclude), "tsconfig.web.json leaves out only test code (tests, fixtures, fakes, test helpers) and what tsconfig.next.json checks: fix a browser file's type errors instead of excluding it.")
-      .toEqual(sorted([...tests(sources), posix.relative(posix.dirname(project), handsIn)]));
-    expect([beside.include, beside.exclude, beside.compilerOptions?.types]).toEqual([["src/next"], ["src/next/**/*.test.ts"], config.compilerOptions?.types]);
+    expect(sorted(config.exclude), "tsconfig.web.json leaves out only test code (tests, fixtures, fakes, test helpers): fix a browser file's type errors instead of excluding it.").toEqual(sorted(tests(sources)));
     expect(config.compilerOptions?.types?.filter((name) => /^(?:bun|bun-types|node)$/.test(name)), "Browser code runs without Bun and Node: keep their types out of tsconfig.web.json.").toEqual([]);
     builds(project, config.compilerOptions);
     expect(sorted(referencesOf(project, config)), `${project} reaches the packages only through their browser projects (each package's own tsconfig.web.json), built without Bun and Node: a browser import of a package file that needs them is refused (TS6307).`)
-      .toEqual(sorted([VENDOR, ...PACKAGE_PROJECTS.web]));
+      .toEqual(sorted([VENDOR, both, ...PACKAGE_PROJECTS.web]));
+  });
+
+  it(`checks ${apart}/ as strictly`, () => {
+    const bridge = JSON.parse(read(own)) as { include?: unknown; exclude?: unknown; compilerOptions?: Record<string, unknown> };
+    expect([bridge.include, bridge.exclude, bridge.compilerOptions?.["types"]]).toEqual([["."], ["**/*.test.ts", "vite.config.ts", "lib"], config.compilerOptions?.types]);
+    builds(own, bridge.compilerOptions);
+  });
+
+  it(`checks ${posix.dirname(both)}/, which both clients load, as strictly, and by itself`, () => {
+    const lib = JSON.parse(read(both)) as typeof config;
+    expect([lib.include, lib.exclude, lib.compilerOptions?.types, lib.compilerOptions?.["lib"]]).toEqual([["."], ["**/*.test.ts", "**/*.fixture.ts"], config.compilerOptions?.types, config.compilerOptions?.["lib"]]);
+    builds(both, lib.compilerOptions);
+    expect(referencesOf(both, lib).filter((reference) => reference !== VENDOR && !PACKAGE_PROJECTS.web.includes(reference)), `${both} reaches the packages alone: a file of either client that one here imports is refused (TS6307).`).toEqual([]);
   });
 });
 

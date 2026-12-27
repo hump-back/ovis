@@ -7,7 +7,7 @@
 import { Globe, Info, Lock, TriangleAlert, WifiOff } from "lucide-react";
 
 import type { PanelFailure } from "../lib/browserPanels.ts";
-import { ExternalLink } from "../lib/externalLink.ts";
+import { ExternalLink } from "../../../../next/bridge/lib/externalLink.ts";
 import { useT, type Translate } from "../lib/i18n.ts";
 import { UiPopover, UiPopoverContent, UiPopoverTrigger } from "./ui/Popover.tsx";
 
@@ -84,6 +84,8 @@ function refusal(t: Translate, failure: PanelFailure, pc: string): string {
     case "browser_control_person_only":
     case "browser_control_paused":
     case "browser_control_ended":
+    case "browser_dialog_open":
+    case "browser_leads_to_file":
     case "browser_action_failed":
     case "unanswered": return t("The page could not be opened.");
   }

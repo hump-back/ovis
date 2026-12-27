@@ -93,6 +93,13 @@ export class Files {
     } finally { if (!streams) await file.close(); }
   }
 
+  /** Where the file at `path` stands, for a program that reads it as the person has asked it to: none that `read` would not give. */
+  async handed(path: string, folder: string): Promise<string> {
+    const real = await this.reach(path, folder);
+    await (await this.#open(real, constants.O_RDONLY)).close();
+    return real;
+  }
+
   /** The page at `path`, as `read` gives a file and as a text too, with what it shows from its own folder put into it: nothing that `read` would not give, and nothing that only a link leads to. */
   async page(path: string, folder: string | null, known: string | null = null): Promise<Response> {
     const page = await this.reach(path, folder ?? ""), bytes = await this.#whole(page, MOST_TEXT);
@@ -171,8 +178,9 @@ export class Files {
       if (what === "folder") await mkdir(real); else await (await open(real, "wx")).close();
       return what === "folder" ? null : tagOf(new Uint8Array());
     } catch (error) {
-      // a file on the way to it, or one of its own name
-      if (["EEXIST", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) throw new Refused(409, "exists", "Something of this name is there already");
+      // a file on the way to it, of which Windows says that nothing is there, or one of its own name
+      const { code = "" } = error as NodeJS.ErrnoException, blocked = WINDOWS && code === "ENOENT" && (await lstat(above).catch(() => null))?.isFile();
+      if (blocked || ["EEXIST", "ENOTDIR"].includes(code)) throw new Refused(409, "exists", "Something of this name is there already");
       throw error;
     }
   }

@@ -93,7 +93,7 @@ export const BROWSER_SURFACES: readonly BrowserSurface[] = [
   {
     id: "files",
     summary: "Files dialog, a pane's document panel, Markdown/source/media viewer, in-app text editor and local web panel",
-    sources: /^(?:apps\/web\/src\/components\/(?:Files|FileViewer|DocPanel|DirectoryBrowser|TextFile|HighlightedCode|MarkdownOutline)|apps\/web\/src\/lib\/(?:file|docPanels|saveImage|sourcePreview|textPreview|highlight|i18n\/files)|server\/(?:(?:platform|herdr-host|terminal|agents|panes|services|routes)\/(?:[\w-]+\/)*)?(?:fs|files)[^/]*$|packages\/protocol\/files)/,
+    sources: /^(?:apps\/web\/src\/components\/(?:Files|FileViewer|DocPanel|DirectoryBrowser|TextFile|HighlightedCode|MarkdownOutline)|(?:apps\/web\/src|next\/bridge)\/lib\/(?:file|docPanels|saveImage|sourcePreview|textPreview|highlight|i18n\/files)|server\/(?:(?:platform|herdr-host|terminal|agents|panes|services|routes)\/(?:[\w-]+\/)*)?(?:fs|files)[^/]*$|packages\/protocol\/files)/,
     scripts: /^scripts\/(?:files-|file-viewer-|doc-panel-|file-preview-|markdown-outline-|file-text-size-|text-file-edit-|file-link-|web-panel-|palette-local-page-|artifacts-browser-|virtual-source-)/,
   },
   {
@@ -111,7 +111,7 @@ export const BROWSER_SURFACES: readonly BrowserSurface[] = [
   {
     id: "settings",
     summary: "Settings dialog pages, segmented controls, search, interface/chat fonts and synced preferences",
-    sources: /^(?:apps\/web\/src\/components\/(?:Settings|AgentsSettings|Font)|apps\/web\/src\/lib\/(?:settings|preferencesSync|i18n\/settings))/,
+    sources: /^(?:apps\/web\/src\/components\/(?:Settings|AgentsSettings|Font)|(?:apps\/web\/src|next\/bridge)\/lib\/(?:settings|preferencesSync|i18n\/settings))/,
     scripts: /^scripts\/(?:settings-|setup-row-|cliproxy-settings-|interface-font-|preferences-sync-|agent-entry-points-|agents-sign-in-|setup-dialog-)/,
   },
   {
@@ -123,13 +123,13 @@ export const BROWSER_SURFACES: readonly BrowserSurface[] = [
   {
     id: "relay",
     summary: "E2EE relay pairing, hosted shell, offline reasons, client version floor and relayed media",
-    sources: /^(?:apps\/relay\/|apps\/web\/src\/components\/Relay|apps\/web\/src\/lib\/(?:relay|i18n\/relay)|server\/relay\/|packages\/(?:protocol|mux|crypto)\/relay)/,
+    sources: /^(?:apps\/relay\/|apps\/web\/src\/components\/Relay|(?:apps\/web\/src|next\/bridge)\/lib\/(?:relay|i18n\/relay)|server\/relay\/|packages\/(?:protocol|mux|crypto)\/relay)/,
     scripts: /^scripts\/(?:relay-|offline-typing-relay-|ui-access-|add-pc-more-relay-)/,
   },
   {
     id: "account",
     summary: "Account sign-in, signed PC/device list, join approvals and device security",
-    sources: /^(?:apps\/web\/src\/components\/(?:Account|AccessGate|Device)|apps\/web\/src\/lib\/(?:account|i18n\/devices)|server\/(?:account\/|(?:(?:platform|herdr-host|terminal|agents|panes|services|routes)\/(?:[\w-]+\/)*)?(?:auth|devices|access)\.ts)|packages\/(?:protocol|mux|crypto)\/account|packages\/account\/)/,
+    sources: /^(?:apps\/web\/src\/components\/(?:Account|AccessGate|Device)|(?:apps\/web\/src|next\/bridge)\/lib\/(?:account|i18n\/devices)|server\/(?:account\/|(?:(?:platform|herdr-host|terminal|agents|panes|services|routes)\/(?:[\w-]+\/)*)?(?:auth|devices|access)\.ts)|packages\/(?:protocol|mux|crypto)\/account|packages\/account\/)/,
     scripts: /^scripts\/(?:account-|relay-account-|my-pcs-|device-security-|security-summary-|lan-exposure-notice-|ui-access-)/,
   },
   {
@@ -141,7 +141,7 @@ export const BROWSER_SURFACES: readonly BrowserSurface[] = [
   {
     id: "alerts",
     summary: "Web Push notifications, sound alerts and droplet notices",
-    sources: /^(?:apps\/push-relay\/|apps\/web\/src\/components\/(?:Alert|Push|Droplet)|apps\/web\/src\/lib\/(?:push|alerts)|server\/(?:(?:platform|herdr-host|terminal|agents|panes|services|routes)\/(?:[\w-]+\/)*)?(?:push|alerts)[^/]*$)/,
+    sources: /^(?:apps\/push-relay\/|apps\/web\/src\/components\/(?:Alert|Push|Droplet)|(?:apps\/web\/src|next\/bridge)\/lib\/(?:push|alerts)|server\/(?:(?:platform|herdr-host|terminal|agents|panes|services|routes)\/(?:[\w-]+\/)*)?(?:push|alerts)[^/]*$)/,
     scripts: /^scripts\/(?:push-health-|alert-|droplet-|notification-startup-)/,
   },
   {
@@ -153,13 +153,13 @@ export const BROWSER_SURFACES: readonly BrowserSurface[] = [
   {
     id: "updates",
     summary: "Release update notices, PWA install hints, service worker and usage quotas",
-    sources: /^(?:apps\/web\/src\/components\/(?:Update|Install|Usage)|apps\/web\/src\/(?:pwa\.ts|sw\.ts)|apps\/web\/src\/lib\/(?:i18n\/(?:updates|usage))|server\/(?:(?:platform|herdr-host|terminal|agents|panes|services|routes)\/(?:[\w-]+\/)*)?(?:supervisor|updater|usage)[^/]*$|packages\/protocol\/(?:update|usage))/,
+    sources: /^(?:apps\/web\/src\/components\/(?:Update|Install|Usage)|(?:apps\/web\/src|next\/bridge\/lib)\/(?:pwa\.ts|sw\.ts)|apps\/web\/src\/lib\/(?:i18n\/(?:updates|usage))|server\/(?:(?:platform|herdr-host|terminal|agents|panes|services|routes)\/(?:[\w-]+\/)*)?(?:supervisor|updater|usage)[^/]*$|packages\/protocol\/(?:update|usage))/,
     scripts: /^scripts\/(?:update-notice-|pwa-update-|install-state-|revision-bound-update-|install-hint-|usage-)/,
   },
   {
     id: "shell",
     summary: "App shell layout, split panes, tabs, mobile viewport/keyboard, sheets, Back navigation and Safari polyfills",
-    sources: /^(?:apps\/web\/index\.html$|apps\/web\/src\/(?:App\.tsx|main\.tsx)|apps\/web\/src\/components\/(?:AppCrash|Header|Pane|Split|Tab|Sheet)|apps\/web\/src\/lib\/(?:sheet|viewport|externalLink))/,
+    sources: /^(?:apps\/web\/index\.html$|apps\/web\/src\/(?:App\.tsx|main\.tsx)|apps\/web\/src\/components\/(?:AppCrash|Header|Pane|Split|Tab|Sheet)|(?:apps\/web\/src|next\/bridge)\/lib\/(?:sheet|viewport|externalLink))/,
     scripts: /^scripts\/(?:ui-regression|ui-queue-|ui-uploads-|ui-contexts-|reconnect-header-|header-context-|drawer-modal-|phone-split-grid-|touch-long-press-|context-menu-|deep-link-|health-flap-|boot-loading-|render-crash-|old-safari-|keyboard-viewport-|mobile-viewport-|phone-safe-area-|phone-back-|phone-glass-header-|sheet-outside-tap-|narrow-pane-|tab-|pane-lifetime-|pane-mute-|header-lens-|link-menu-|external-link-|wake-lock-|tap-targets-)/,
   },
 ];
@@ -303,7 +303,7 @@ function buildIndex(root: string): RepoIndex {
     return list;
   };
 
-  const sources = [...new Set(["apps/web/src", ...HOST_ROOTS, "packages", "apps/web/site/demo"].flatMap((dir) => walkFiles(root, dir)))]
+  const sources = [...new Set(["apps/web/src", "next/bridge/lib", ...HOST_ROOTS, "packages", "apps/web/site/demo"].flatMap((dir) => walkFiles(root, dir)))]
     .filter((file) => INDEXED_SOURCE.test(file) && !TEST_SOURCE.test(file));
 
   const sourceTokens = new Map<string, Set<string>>();
@@ -420,7 +420,7 @@ function normalizeTarget(root: string, raw: string): { kind: "surface"; id: stri
  * The client and the code it shares with the server. What uses such a file leads to the features it can break; a server
  * file's importers mostly lead to apps/host/index.ts, which says nothing: one that names no surface has none.
  */
-export const CLIENT_CODE = /^(?:apps\/web\/src|packages\/(?!hc\/)[\w-]+)\//;
+export const CLIENT_CODE = /^(?:apps\/web\/src|next\/bridge\/lib|packages\/(?!hc\/)[\w-]+)\//;
 
 /** Whether what a script reads takes in `path`: a file by its folder and name, or a folder it reads whole ("scripts/cases/"). */
 function readsFile(reads: ReadonlySet<string>, path: string): boolean {

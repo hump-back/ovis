@@ -10,6 +10,8 @@ import type { Turns } from "./turns.ts";
 
 /** How long an answer may take from its first key to its last, and how long a program may take to draw what a key did. */
 const ANSWER_MS = 10_000, DRAWN_MS = 1_000, TAKEN_MS = 3_000, LOOK_MS = 30;
+/** So long a new agent gets until its line for messages is there, how often that is looked for, and for so many looks in a row it stands: one that starts draws more than once. */
+const STARTS_MS = 60_000, STARTED_MS = 200, STANDS = 3;
 /** So long after a stop an agent may take to put into its line what it had not begun on. */
 const BACK_MS = 500;
 /** A view of a command's own comes within this time, and has no line for so many looks in a row: a program that draws itself anew has it back sooner. */
@@ -50,6 +52,31 @@ interface Said { request: string; text: string }
 type Place = Extract<Receipt, { result: "delivered" }>["place"];
 /** Its words without what parts them: a line wraps them as it likes. */
 const bare = (text: string): string => text.normalize("NFC").replace(/\s+/g, "");
+/** What stands in a line, row by row, and how wide its terminal is. */
+export interface Held { text: string; columns: number }
+/** So much of a row a program leaves empty at most where the next word had room without that: its sign, the edge, the cursor. */
+const EDGE = 8;
+/** What the line holds, to know it again. The rules around it tell the width best: beside them may stand a panel. */
+function heldIn({ agent, screen }: Look): Held {
+  const plain = Bun.stripANSI(screen), widths = (rows: Iterable<string>): number => Math.max(0, ...Array.from(rows, (row) => Bun.stringWidth(row)));
+  return { text: (agent?.written?.(screen) ?? "").normalize("NFC").replace(/[^\S\n]+$/gm, ""), columns: widths(plain.match(/─{8,}/g) ?? []) || widths(plain.split(/\r?\n/)) };
+}
+/** Its letters, and what stands before each: blanks, or so many breaks. For one break what the program may have made it of: a blank, as the next word had no room, or nothing, in a word that is longer than a row. */
+const lettersIn = ({ text, columns }: Held) => Array.from(text.matchAll(/(\s*)(\S)/gu), ({ 1: blanks = "", 2: letter, index }) => {
+  const breaks = blanks.split("\n").length - 1;
+  if (breaks !== 1) return { letter, breaks, blanks };
+  const room = columns - EDGE, row = text.slice(text.lastIndexOf("\n", index - 1) + 1, index), next = Bun.stringWidth(/\S+/.exec(text.slice(index))![0]);
+  return { letter, breaks, blanks, ofBlank: Bun.stringWidth(row) + next > room, ofWord: Bun.stringWidth(row) > room && Bun.stringWidth(/\S*$/.exec(row)![0]) + next > room };
+});
+/** Whether both are the same words with the same blanks. Another width may wrap them otherwise. */
+export function sameLine(one: Held, other: Held): boolean {
+  if (one.columns === other.columns) return one.text === other.text;
+  const [here, there] = [lettersIn(one), lettersIn(other)];
+  return here.length === there.length && here.every((a, at) => {
+    const b = there[at]!, [wrapped, plain] = a.breaks ? [a, b] : [b, a];
+    return a.letter === b.letter && (a.breaks === b.breaks ? a.blanks === b.blanks : !plain.breaks && ((plain.blanks ? plain.blanks === " " && wrapped.ofBlank : wrapped.ofWord) ?? false));
+  });
+}
 /** The last ones of `said`, where the line holds them and nothing else for certain. A long paste may stand there by the number of its line breaks or signs; a picture, or a paste without a number, may be anybody's. */
 export function madeOf(line: string, said: readonly Said[]): Said[] | null {
   let rest = bare(line), from = said.length;
@@ -93,7 +120,9 @@ export class Talk {
   /** By pane, what was sent there in this turn, in order: an agent that is stopped may put some of it back into its line. `before` is the resting mark before a message that was delivered before the runtime reported working. */
   #said = new Map<string, { before: string | null; at: number; items: readonly Said[] }>();
   /** By pane, what it put back there, at which stop. */
-  #put = new Map<string, { stop: string; line: string }>();
+  #put = new Map<string, { stop: string; line: Held }>();
+  /** By pane, what stood there as somebody was last asked whether it may go: they were shown it as `draft`, where a run of blanks is one. */
+  #asked = new Map<string, { draft: string; line: Held }>();
 
   /** `writes` is told of each pane that somebody writes into or stops, in the moment they do. An answer is none: with it the agent goes on with the work it has. */
   constructor(private readonly runtime: Runtime, private readonly questions: Questions, private readonly chats: Chats, private readonly receipts: Receipts, private readonly turns: Turns, private readonly writes: (pane: string) => void = () => {}) {}
@@ -122,6 +151,31 @@ export class Talk {
   /** What became of the first message that a new agent was started with: whoever sends the same one hears it, and nothing is typed for it. */
   begun(request: string, went: boolean): void {
     this.receipts.tell(request, went ? { result: "delivered" } : { result: "refused", why: "failed" });
+  }
+
+  #ended = false;
+  /** Ovis ends: a first message that still waits for its agent is not sent. One that is being typed goes on to its Enter. */
+  end(): void { this.#ended = true; }
+
+  /**
+   * The first message of a new agent whose command could not take it: as any other, once its line is there. Whoever sends the
+   * same one waits for this. Where the agent asks something first, as whether to trust the folder, it is not sent. Until then
+   * others may type there, as for the answer to that.
+   */
+  first(pane: string, given: Message, access: AbortSignal, begins?: Begins): Promise<Receipt> {
+    return this.receipts.once(given.request, async () => {
+      try {
+        let look: Look | null = null, stands = 0;
+        for (const end = Date.now() + STARTS_MS; stands < STANDS; await Bun.sleep(STARTED_MS)) {
+          if (access.aborted || this.#ended) return { result: "refused", why: "failed" };
+          look = await this.questions.look(pane).catch(() => null);
+          if (look?.question) return { result: "refused", why: "question" };
+          stands = look && !look.early && line(look) ? stands + 1 : 0;
+          if (stands < STANDS && Date.now() > end) return { result: "refused", why: look ? "no_input" : "no_agent" };
+        }
+      } catch { return { result: "refused", why: "failed" }; }
+      return this.#inTurn(pane, async () => this.#ended ? { result: "refused", why: "failed" } : this.#message(pane, given, access), begins);
+    });
   }
 
   stop(pane: string, { request }: Stop, access?: AbortSignal, begins?: Begins): Promise<Receipt> {
@@ -183,11 +237,14 @@ export class Talk {
   }
 
   #once(pane: string, request: string, act: () => Promise<Result>, begins?: Begins): Promise<Receipt> {
-    return this.receipts.once(request, () => this.turns.take(pane, async () => {
+    return this.receipts.once(request, () => this.#inTurn(pane, act, begins));
+  }
+  #inTurn(pane: string, act: () => Promise<Result>, begins?: Begins): Promise<Result> {
+    return this.turns.take(pane, async () => {
       const ends = begins?.(), result = await act();
       ends?.(result);
       return result;
-    }));
+    });
   }
 
   async #answer(pane: string, { question: id, options, text, over }: Answer, access?: AbortSignal): Promise<Result> {
@@ -208,11 +265,12 @@ export class Talk {
         if (this.questions.shownFor(id) < FRESH_MS || (last?.ends && Date.now() - last.at < FRESH_MS)) continue;
         access?.throwIfAborted();
         const still = "last" in press ? this.questions.hand(id) : null;
+        const before = last;
         last = { press, at: Date.now(), ends: question.ends !== undefined };
         // from here on its like is another question, asked anew
         if (still) this.questions.writing.delete(pane);
         else if (text || over?.text) this.questions.writing.add(pane);
-        await this.runtime.type(pane, "text" in press ? { text: press.text } : { key: press.key });
+        if (!await this.#begin(pane, "text" in press ? { text: press.text } : { key: press.key }, access)) return before ? { result: "unclear" } : { result: "refused", why: "failed" };
         last.at = Date.now();
         if (!still) continue;
         // it is gone, or its like is asked anew: without our words or ticks. One that only is not drawn over yet stands there while the agent works
@@ -239,7 +297,8 @@ export class Talk {
       if (!input) return { result: "refused", why: "failed" };
       access?.throwIfAborted();
       typed = true;
-      await this.runtime.type(pane, input);
+      typed = await this.#begin(pane, input, access);
+      if (!typed) return { result: "refused", why: "failed" };
       const { seen, look: now } = await this.#see(pane, (now) => !stands(now));
       another = seen && Boolean(now?.question?.screen);
       return { result: seen ? "delivered" : "unclear" };
@@ -274,7 +333,11 @@ export class Talk {
       }
       if (before.question || before.early) return { result: "refused", why: "question" };
       const { state, agent } = before, held = line(before);
-      if (held === "draft") return { result: "refused", why: "draft", draft: draftIn(before) };
+      if (held === "draft") {
+        const draft = draftIn(before);
+        if (draft !== undefined) this.#asked.set(pane, { draft, line: heldIn(before) });
+        return { result: "refused", why: "draft", draft };
+      }
       if (held === null || !said) return { result: "refused", why: held === null ? "no_input" : "failed" };
 
       access?.throwIfAborted();
@@ -282,10 +345,15 @@ export class Talk {
       this.writes(pane);
       const command = words.startsWith("/"), prev = this.#said.get(pane);
       const sameTurn = prev !== undefined && (!rests(state) || (prev.before !== null && prev.before === state.mark));
-      this.#said.set(pane, { before: sameTurn ? prev.before : null, at: sameTurn ? prev.at : 0, items: [...sameTurn ? prev.items : [], { request, text: words }] });
+      const note = { before: sameTurn ? prev.before : null, at: sameTurn ? prev.at : 0, items: [...sameTurn ? prev.items : [], { request, text: words }] };
+      this.#said.set(pane, note);
       this.#put.delete(pane);
       this.chats.sent.set(pane, { text: words, at: Date.now() });
-      await this.runtime.type(pane, { text: words });
+      if (!await this.#begin(pane, { text: words }, access)) {
+        // a stop looks for all that was said in what the agent gives back
+        if (this.#said.get(pane) === note) { if (prev) this.#said.set(pane, prev); else this.#said.delete(pane); }
+        return { result: "refused", why: "failed" };
+      }
       // Enter only where these words stand in the line: in a dialog that came up meanwhile it would be an answer
       const old = shown(before.screen, words, true), [held0, began0] = rows(before.screen, words);
       const stands = (now: Look): boolean => {
@@ -340,10 +408,13 @@ export class Talk {
     }
   }
 
-  /** Takes out of its line what `stop` put back there, or `over`, and gives the look after that. Any other words stay: nobody may have them. */
+  /** Takes out of its line what `stop` put back there, or `over`, and gives the look after that. Any other words stay, or the same with other blanks: nobody may have them. */
   async #free(pane: string, look: Look, { stop, over }: Pick<Message, "stop" | "over">, access?: AbortSignal): Promise<Look | null> {
-    const draft = look.question ? undefined : draftIn(look), put = this.#put.get(pane);
-    if (draft === undefined || ![put?.stop === stop ? put?.line : undefined, over].some((words) => words !== undefined && bare(words) === bare(draft))) return look;
+    const draft = look.question ? undefined : draftIn(look), put = this.#put.get(pane), asked = this.#asked.get(pane);
+    if (draft === undefined) return look;
+    // a server that has begun anew since it asked knows only the words that they were shown
+    const now = heldIn(look), agreed = over !== undefined && (asked?.draft === over ? sameLine(asked.line, now) : over.normalize("NFC") === draft.normalize("NFC"));
+    if (!agreed && !(put && put.stop === stop && sameLine(put.line, now))) return look;
     // only this once: the same words later are somebody's
     this.#put.delete(pane);
     const rows = look.agent!.written!(look.screen)!.split("\n").length;
@@ -397,7 +468,7 @@ export class Talk {
       access?.throwIfAborted();
       typed = true;
       this.writes(pane);
-      await this.runtime.type(pane, { text: change.words });
+      if (!await this.#begin(pane, { text: change.words }, access)) return { result: "refused", why: "failed" };
       // Enter only for these words and nothing else in the line of this program, while it still rests
       const still = async (): Promise<boolean> => await this.chats.program(pane) === to.program;
       const stands = (now: Look | null): boolean => now?.agent === agent && !now!.question && quiet(now!) && line(now!) === "draft" && squeeze(agent!.written!(now!.screen)) === squeeze(change.words);
@@ -476,7 +547,7 @@ export class Talk {
       if (held !== "empty" || !said) return { result: "delivered" };
       const { look: after } = await this.#see(pane, (now) => now !== null && line(now) === "draft", 2, BACK_MS), put = after && draftIn(after), back = put && madeOf(put, said.items);
       if (!back) return { result: "delivered" };
-      this.#put.set(pane, { stop: request, line: put });
+      this.#put.set(pane, { stop: request, line: heldIn(after) });
       return { result: "delivered", back };
     } catch {
       return typed ? { result: "unclear" } : { result: "refused", why: "failed" };
@@ -525,6 +596,14 @@ export class Talk {
       }, 1);
       if (over === 2) return true;
       if (draws < 2) return false;
+    }
+  }
+
+  /** Types at once; false where the access ended while this waited for the runtime, and nothing was typed. */
+  async #begin(pane: string, input: Input, access?: AbortSignal): Promise<boolean> {
+    try { await this.runtime.type(pane, input, access); return true; } catch (error) {
+      if (access?.aborted && error === access.reason) return false;
+      throw error;
     }
   }
 

@@ -116,6 +116,9 @@ function hand(name: string, now: NoteKind & { text?: string }): NoteKind & { tex
   return now;
 }
 
+/** Whether it is one of those lines. */
+const leans = (told: readonly Told[]): boolean => told.some((item) => item.type === "ended" || (item.type === "note" && item.same?.startsWith("task.")));
+
 /** What a line says to a person. Claude keeps much more in it: its reminders to itself, its subagents' talk, its counts. */
 function tell(line: Json): Told[] {
   const at = Date.parse(line["timestamp"]) || null;
@@ -206,6 +209,8 @@ function tell(line: Json): Told[] {
       if (!text.trim()) return [];
       // what the API refused, and what Claude Code says in the model's place
       if (line["isApiErrorMessage"]) return note(text, { failed: true, ...line["apiError"] === "usage_limit_reached" && { limit: { opens: opensAt(line["apiErrorParams"]?.rate_limit_info?.resetsAt) } } });
+      // it fills the place of an answer that never came with this, once it goes on with the conversation
+      if (line["message"].model === "<synthetic>" && text === "No response requested.") return [{ type: "over" }];
       const isLast = block["type"] === "text" && /^(?:end_turn|stop_sequence)$/.test(line["message"].stop_reason);
       // a thought that it shows as words of its own is said on the way
       return [block["type"] === "text" ? { type: "text", at, text } : line["thinkingDisplay"] === "updates" ? { type: "text", at, text, update: true } : { type: "thinking", at, text }, ...isLast ? [{ type: "over" as const }] : []];
@@ -288,7 +293,7 @@ const printed = (text: string): string | null =>
   /^\s*<(?:bash|local-command)-std/.test(text) ? text.replace(/<\/?(?:bash|local-command)-std(?:out|err)>/g, "\n") : null;
 
 /** A helper's conversation lies in a file of its own beside that of the agent that started it, and each line of it says that it is one. */
-const helpers = jsonlRecords({ of: () => Promise.resolve([]), tell: (line) => tell({ ...line, isSidechain: false }).map((told) => told.type === "user" ? { ...told, text: told.text.replace(/^<fork-boilerplate>[^]*?<\/fork-boilerplate>\s*/, "") } : told) });
+const helpers = jsonlRecords({ of: () => Promise.resolve([]), leans, tell: (line) => tell({ ...line, isSidechain: false }).map((told) => told.type === "user" ? { ...told, text: told.text.replace(/^<fork-boilerplate>[^]*?<\/fork-boilerplate>\s*/, "") } : told) });
 const TEAM = /^(?:Another Claude session sent a message[^\n:]*:\s*)?(<teammate-message teammate_id="[^]*)<\/teammate-message>\s*(?:This came from another Claude session\b[^]*)?$/;
 /** What the agents of a team wrote to one of them, by who did: null where it is no such message, or one that cannot be read whole. */
 function fromTeam(text: string): { who: string; words: string }[] | null {
@@ -304,7 +309,7 @@ function toldByProgram(words: string): { text: string; ended?: "failed" } | null
 }
 const isHelper = (record: string): boolean => basename(dirname(record)) === "subagents";
 const kept = jsonlRecords({
-  of, tell: (line) => {
+  of, leans, tell: (line) => {
     if (line["isSidechain"]) return [];
     const told = tell(line);
     return [...told, ...asked(line, told), ...planning(line)];

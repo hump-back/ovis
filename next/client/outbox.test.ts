@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from "bun:test";
-import { type Attached, Outbox, type Sent } from "./outbox.ts";
-import { uploadTo } from "./upload.ts";
+import { type Attached, Outbox, type Sent, within } from "./outbox.ts";
+import { carry, uploadTo } from "./upload.ts";
 
 Object.assign(globalThis, { matchMedia: globalThis.matchMedia ?? (() => ({ matches: false })) });
 
@@ -33,6 +33,16 @@ it("gives up a file of which no piece goes through, though the PC answers", asyn
   server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: ({ url }) => new URL(url).searchParams.has("at") ? (pieces++, new Response("", { status: 503 })) : Response.json({ there: 0 }) });
   expect(await uploadTo(server.url.origin, [attached()], "of-one-file", () => pieces < 9, () => {})).toBe(null);
   expect(pieces).toBe(2);
+});
+
+it("says no more of how far a file is once nobody wants it, though a piece of it was on its way", async () => {
+  const far: number[] = [];
+  let wanted = true;
+  server = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(request) {
+    if (new URL(request.url).searchParams.has("at")) wanted = false;
+    return Response.json({ there: (await request.arrayBuffer()).byteLength });
+  } });
+  expect([await carry(server.url.origin, [attached()], () => wanted, (part) => far.push(part)), wanted, far]).toEqual([false, false, []]);
 });
 
 it("says how far the files are until the words go, which nobody can take back", async () => {
@@ -93,7 +103,8 @@ it("expires a message without a known conversation or to a gone PC after 10 minu
     await Bun.sleep(50);
     expect(outbox.items().find(({ pane }) => pane === "p1")).toMatchObject({ state: "expired" });
     expect(outbox.items().find(({ pane }) => pane === "p2")).toMatchObject({ state: "delivered" });
-    expect(typed).toEqual(["Known chat", "Gone pc"]);
+    // they are for two panes, and neither waits for the other
+    expect(typed.toSorted()).toEqual(["Gone pc", "Known chat"]);
     // now send one to a PC that leaves the list while offline, and verify it expires and is recovered once
     status = 503;
     const before = clock;
@@ -121,12 +132,12 @@ it("expires a message without a known conversation or to a gone PC after 10 minu
     outbox.wake();
     await Bun.sleep(50);
     expect(outbox.items().find(({ pane }) => pane === "p5")).toMatchObject({ state: "waiting" });
-    expect(typed).toEqual(["Known chat", "Gone pc"]);
+    expect(typed.toSorted()).toEqual(["Gone pc", "Known chat"]);
     outbox.know(new Set([""]));
     await Bun.sleep(50);
     expect(outbox.items().find(({ pane }) => pane === "p5")).toMatchObject({ state: "expired", left: true });
     expect(recovered.map(({ what }) => what.kind === "message" ? what.text : "")).toEqual(["No record", "Removed pc", "Wait for list"]);
-    expect(typed).toEqual(["Known chat", "Gone pc"]);
+    expect(typed.toSorted()).toEqual(["Gone pc", "Known chat"]);
   } finally {
     Date.now = now;
   }
@@ -241,4 +252,19 @@ it("tries again by itself to keep the words of a message to a gone PC, where the
     Date.now = now;
     globalThis.setTimeout = later;
   }
+});
+
+it("keeps nothing of a request at what ends all of them, once it has had its time", async () => {
+  const listening = new Set<unknown>();
+  class Counted extends EventTarget {
+    override addEventListener(...args: Parameters<EventTarget["addEventListener"]>): void { listening.add(args[1]); super.addEventListener(...args); }
+    override removeEventListener(...args: Parameters<EventTarget["removeEventListener"]>): void { listening.delete(args[1]); super.removeEventListener(...args); }
+  }
+  const all = new Counted() as AbortSignal;
+  const short = within(5, all), long = within(60_000, all);
+  expect(listening.size).toBe(2);
+  await Bun.sleep(50);
+  expect([short.aborted, long.aborted, listening.size]).toEqual([true, false, 1]);
+  all.dispatchEvent(new Event("abort"));
+  expect([long.aborted, listening.size]).toEqual([true, 0]);
 });

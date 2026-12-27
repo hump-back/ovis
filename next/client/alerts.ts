@@ -16,8 +16,10 @@ export const alertsNow = (): "on" | "page" | "off" => { const failed = recall(FA
 let refused = false;
 // another window has got a new address, or tries to
 window.addEventListener("storage", ({ key }) => { if (key === FAILED) refused = false; });
+/** A PC's own page inside the phone app uses the app's plugin, even where a browser API is present. */
+export const appAlerts = SERVED && (troubled !== undefined || "Capacitor" in window);
 /** An iPhone can only as an app on the home screen, and a page without https nowhere. */
-export const canAlert = (): boolean => SERVED && "Notification" in window && "PushManager" in window && "serviceWorker" in navigator && "locks" in navigator;
+export const canAlert = (): boolean => SERVED && !appAlerts && "Notification" in window && "PushManager" in window && "serviceWorker" in navigator && "locks" in navigator;
 
 /** Only Chrome and what is built from it, on Android and on a PC, may show less after a push than before. */
 const TAKES_BACK = "userAgentData" in navigator;
@@ -89,6 +91,19 @@ export async function alertTrouble(): Promise<"unmade" | "refused" | null | unde
   const is = (await answer.json() as AlertKey).refused === true;
   if (is !== refused) { refused = is; window.dispatchEvent(new Event(TURNED)); }
   return is ? "refused" : null;
+}
+
+/** What became of an alert to try them: `missing`: the PC or this browser has no address for this device. `gone`: its push service has given that address up. */
+export type Tried = "sent" | "missing" | "gone" | "watch" | "failed";
+/** Sends one to this device, now. */
+export async function tryAlert(): Promise<Tried> {
+  const subscription = await (await navigator.serviceWorker.getRegistration("/"))?.pushManager.getSubscription();
+  if (!subscription) return "missing";
+  const answer = await fetch("/api/push/test", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ endpoint: subscription.endpoint }), signal: within(READY_MS) });
+  // whatever stands before the PC may answer with a page of its own
+  if (answer.status === 204) return "sent";
+  const said = await answer.json().catch(() => null) as { error?: { code?: string } } | null;
+  return ({ subscription_not_found: "missing", subscription_gone: "gone", read_only: "watch" } as const)[said?.error?.code ?? ""] ?? "failed";
 }
 
 /** Gives this device's address up, here and at the PC; `heard`: and is not done before that answers. */

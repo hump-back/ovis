@@ -141,6 +141,8 @@ export interface Agent {
 
   /** Its own record of what was said. */
   records?: Records;
+  /** What its screen shows without what counts on by itself while it works, so that two that say the same are the same. */
+  steady?(screen: Screen): Screen;
   /**
    * While it works its pane stays in that conversation, as tried with the program: a new one waits for the end of the turn,
    * or is refused. OpenCode and omp go to a new one at once, and their status tells nothing of it.
@@ -254,6 +256,8 @@ export interface Records {
   mark(record: string): Promise<string>;
   /** What a person knows the conversation by who wants to go on with it; null for one nobody said anything in, or a helper's. */
   about(record: string): Promise<About | null>;
+  /** What a person said first in it as its chat has it: without what somebody went back from, and what a program wrote in their place. null where that is not certain, as in a record too long to be read whole for it. */
+  first?(record: string): Promise<string | null>;
   /** A conversation may be open in another folder than the one it is looked for in. */
   anywhere?: true;
 }

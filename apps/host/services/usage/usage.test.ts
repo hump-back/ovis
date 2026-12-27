@@ -2483,7 +2483,7 @@ describe("accounts across reads (review fixes)", () => {
       server_time: new Date(NOW).toISOString(),
       providers: [
         {
-          id: "antigravity", key: "antigravity@abcdef012345", account: null, plan: null, problem: null,
+          id: "antigravity", key: "antigravity@abcdef012345", account: null, plan: null, problem: null, whose: "0123456789abcdef",
           checked_at: new Date(NOW).toISOString(),
           windows: [{ kind: "week", scope: null, used_percent: 61, resets_at: new Date(NOW + HOUR).toISOString(), starts_at: null }],
         },
@@ -2540,6 +2540,7 @@ describe("accounts across reads (review fixes)", () => {
     const body = (await okRes.json()) as UsageReport;
     expect(body.providers.map((p) => p.key)).toEqual(["claude:acct-visible", "antigravity@abcdef012345"]);
     expect(body.providers[0]).not.toHaveProperty("statusline_offer");
+    expect(body.providers.filter((account) => "whose" in account)).toEqual([]);
     expect(body.removed).toBeUndefined();
     expect(body.missing_commands).toBeUndefined();
 

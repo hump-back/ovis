@@ -5,8 +5,8 @@ import { DEFAULT_ALERTS, paneNotificationTag, type AlertPrefs } from "../../../.
 import type { Machine } from "../../../../packages/protocol/machines.ts";
 import { dismissDroplet, DROPLET_REPEAT_MS, onDroplet, type QueuedDroplet } from "./droplet.ts";
 import { Droplet } from "../components/Droplet.tsx";
-import type { NotificationTarget } from "./notificationTarget.ts";
-import { dismissPaneNotifications, showPaneStatusNotification } from "./notifications.ts";
+import type { NotificationTarget } from "../../../../next/bridge/lib/notificationTarget.ts";
+import { dismissPaneNotifications, showPaneStatusNotification } from "../../../../next/bridge/lib/notifications.ts";
 import type { MachineSessionRegistry } from "./machineSession.ts";
 import { setPaneMutes } from "./paneMutes.ts";
 import { openPage, type Page } from "./page.fixture.ts";

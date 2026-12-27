@@ -1,10 +1,12 @@
 import { afterAll, afterEach, beforeEach, expect, it, jest } from "bun:test";
 import type { BrowserInput, BrowserWord } from "../../protocol/v1.ts";
-import { BrowserLine, type Page } from "./browser-line.ts";
+import { type Ask, BrowserLine, type Page } from "./browser-line.ts";
 
 /** What the PC does with a new connection: greets it, lets it stand, or does not take it. */
 let does: "greets" | "waits" | "refuses", sockets: Socket[], drawn: string[], /** The pictures that take no room any more. */ closed: string[], reads: (() => void)[] | null, line: BrowserLine, stop: (() => void) | null;
-const PAGE: Page = { url: "https://example.com/", title: "Example", loading: false, back: false, forward: false, taken: true, driven: false };
+const PAGE: Page = { url: "https://example.com/", title: "Example", loading: false, back: false, forward: false, taken: true, driven: false, front: "page" };
+/** What it is while a window that it opened stands in front of it. */
+const LOGIN: Page = { ...PAGE, url: "https://accounts.example/", front: "login", window: true };
 
 /** The connection of the browser, with the PC behind it. */
 class Socket {
@@ -58,8 +60,7 @@ it("sends an address that was asked for before the PC was there once it is, and 
   does = "waits";
   stop = line.start({ width: 600, height: 700, sharpness: 2 }, () => {});
   line.ask({ type: "open", url: "https://example.com/" });
-  line.ask({ type: "reload" });
-  expect(line.say({ type: "text", text: "late" })).toBe(false);
+  expect([line.ask({ type: "files", file: "3", files: ["/shop/cv.pdf"] }), line.say({ type: "text", text: "late" })]).toEqual([false, false]);
   expect(await line.copied()).toBeNull();
   line.size({ width: 500, height: 700, sharpness: 2 });
   last().says({ type: "page", uses: true, page: null });
@@ -69,8 +70,29 @@ it("sends an address that was asked for before the PC was there once it is, and 
   expect(last().heard.length).toBe(2);
 });
 
+it("gives a field its files once there is a connection, and once more on the next one, for as long as it asks for them and the PC has not said what became of these", async () => {
+  const says = (file?: string): void => last().says({ type: "page", uses: true, page: { ...PAGE, ...file && { file: { id: file, from: "jobs.example.com" } } } }), files = (file: string): Ask => ({ type: "files", file, files: ["/lent/cv.pdf"] });
+  /** what is said on the next connection, on which that one asks, once `meanwhile` is done without any */
+  const next = async (file: string, meanwhile?: () => void): Promise<BrowserInput[]> => { last().cut(); meanwhile?.(); await after(4_000); says(file); return last().heard; };
+  does = "waits";
+  says("1");
+  line.ask(files("1"));
+  expect([await next("1"), await next("1")]).toEqual([[files("1")], [files("1")]]);
+  // it has them
+  says();
+  says("2");
+  expect(await next("2")).toEqual([]);
+  // it got none, and somebody picks others
+  line.ask(files("2"));
+  last().says({ type: "failed", why: "file" });
+  expect(await next("2")).toEqual([]);
+  expect(await next("2", () => { line.ask(files("2")); })).toEqual([files("2")]);
+  // another one asks by then
+  expect([await next("3"), await next("2")]).toEqual([[], []]);
+});
+
 it("names where the page was sent until it has left, or rests there after all, and no longer than the connection that this went out on", async () => {
-  const to = "https://example.com/next", opens = (): void => line.ask({ type: "open", url: to }), says = (page: Partial<Page>): void => last().says({ type: "page", uses: true, page: { ...PAGE, ...page } });
+  const to = "https://example.com/next", opens = (): boolean => line.ask({ type: "open", url: to }), says = (page: Partial<Page>): void => last().says({ type: "page", uses: true, page: { ...PAGE, ...page } });
   opens();
   says({ loading: true });
   expect(line.now().sent).toBe(to);
@@ -199,6 +221,78 @@ it("draws the newest picture, passes over those that came while one was read, an
   expect([drawn.length, closed.at(-1)]).toEqual([4, "last"]);
 });
 
+it("shows nothing any more of what a window stands in front of that has drawn nothing yet", async () => {
+  last().shows("page");
+  await until(() => line.now().drawn !== null);
+  reads = [];
+  last().shows("late");
+  await until(() => reads!.length === 1);
+  last().shows("later");
+  last().says({ type: "page", uses: true, page: { ...LOGIN, blank: true } });
+  expect(line.now()).toMatchObject({ page: { blank: true }, drawn: null });
+  reads.shift()!();
+  await until(() => last().heard.length === 3);
+  expect([drawn, reads.length, line.now().drawn]).toEqual([["page"], 0, null]);
+  last().says({ type: "page", uses: true, page: LOGIN });
+  last().shows("window");
+  await until(() => reads!.length === 1);
+  reads.shift()!();
+  await until(() => line.now().drawn !== null);
+  expect([drawn, line.now().drawn]).toEqual([["page", "window"], LOGIN]);
+});
+
+it("says whose picture is drawn, and not of what the last one is that came, nor what stands in front by now", async () => {
+  const shows = async (page: Page, name: string): Promise<void> => {
+    last().says({ type: "page", uses: true, page });
+    last().shows(name);
+    await until(() => reads!.length === 1);
+  }, draws = async (): Promise<void> => { const { length } = drawn; reads!.shift()!(); await until(() => drawn.length > length); };
+  reads = [];
+  await shows(PAGE, "page");
+  // where nothing is drawn yet there is nothing that somebody could mean
+  expect([line.seen(), await line.copied(), last().heard]).toEqual([null, null, []]);
+  await draws();
+  expect(line.seen()).toEqual({ front: "page" });
+  await shows(LOGIN, "login");
+  expect(line.seen()).toEqual({ front: "page" });
+  // the connection is lost as it is still being read, and it closes before there is another one: it is all that they see
+  last().cut();
+  await draws();
+  expect(line.seen()).toEqual({ front: "login" });
+  await after(100);
+  expect([sockets.length, line.now().page?.front, line.now().drawn?.front, line.seen()]).toEqual([2, "page", "login", { front: "login" }]);
+  void line.copied();
+  expect(last().heard).toEqual([{ type: "copy", n: 2, front: "login" }]);
+  await shows(PAGE, "again");
+  await draws();
+  expect(line.seen()).toEqual({ front: "page" });
+  // an older PC names nothing, and is told nothing of that
+  await shows({ ...PAGE, front: undefined }, "older");
+  await draws();
+  expect(line.seen()).toEqual({ front: undefined });
+});
+
+it("has the PC send on where a window came in front of pictures that nobody had seen", async () => {
+  hides(true);
+  for (const name of ["one", "two"]) last().shows(name);
+  last().says({ type: "page", uses: true, page: { ...LOGIN, blank: true } });
+  expect(last().heard).toEqual([{ type: "seen", frames: 2 }]);
+  // it is said once, and the next one again when that is drawn
+  last().says({ type: "page", uses: true, page: { ...LOGIN, title: "Another", blank: true } });
+  last().shows("window");
+  hides(false);
+  await until(() => drawn.length === 1);
+  await after(0);
+  expect([drawn, last().heard]).toEqual([["window"], [{ type: "seen", frames: 2 }, { type: "seen", frames: 3 }]]);
+});
+
+it("has the PC send on where a picture could not be read, and shows nothing for it", async () => {
+  Object.assign(globalThis, { createImageBitmap: async () => { throw new Error("no picture"); } });
+  last().shows("broken");
+  await until(() => last().heard.length === 1);
+  expect([drawn, line.now().drawn, last().heard]).toEqual([[], null, [{ type: "seen", frames: 1 }]]);
+});
+
 it("draws nothing where nobody sees it, and has a new connection when somebody comes back after long", async () => {
   hides(true);
   last().shows("one");
@@ -214,9 +308,18 @@ it("draws nothing where nobody sees it, and has a new connection when somebody c
   expect(sockets.length).toBe(2);
 });
 
+/** Something is there to be seen, without which nobody copies. */
+async function drawsOne(): Promise<void> {
+  last().shows("page");
+  await until(() => drawn.length === 1);
+  await after(0);
+  last().heard.length = 0;
+}
+
 it("gives each copy its own answer, and none where the PC says nothing or cannot", async () => {
+  await drawsOne();
   const [one, two] = [line.copied(), line.copied()];
-  expect(last().heard).toEqual([{ type: "copy", n: 1 }, { type: "copy", n: 2 }]);
+  expect(last().heard).toEqual([{ type: "copy", n: 1, front: "page" }, { type: "copy", n: 2, front: "page" }]);
   last().says({ type: "copied", n: 1, text: "one" });
   last().says({ type: "copied", n: 2, text: "" });
   expect([await one, await two]).toEqual(["one", ""]);
@@ -235,6 +338,7 @@ it("gives each copy its own answer, and none where the PC says nothing or cannot
 });
 
 it("waits for no copy any more once it has its answer, or its box goes", async () => {
+  await drawsOne();
   const timers = jest.getTimerCount(), answered = line.copied();
   expect(jest.getTimerCount()).toBe(timers + 1);
   last().says({ type: "copied", n: 1, text: "one" });

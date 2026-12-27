@@ -300,6 +300,8 @@ it("says in both pages that the new screens come first, before their first scrip
     mkdirSync(join(dir, "next"));
     writeFileSync(join(dir, "next", "index.html"), page);
     expect(await said()).toEqual([true, true, true]);
+    delete process.env["OVIS_NEW_FIRST"];
+    expect(await said()).toEqual([true, true, true]);
     process.env["OVIS_NEW_FIRST"] = "0";
     expect(await said()).toEqual([false, false, false]);
   } finally { if (before === undefined) delete process.env["OVIS_NEW_FIRST"]; else process.env["OVIS_NEW_FIRST"] = before; }

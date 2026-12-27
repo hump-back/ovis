@@ -12,7 +12,7 @@ import { ACCOUNT_QR_WATCH_EVENT, accountQrNoticeWaiting } from "../lib/accountQr
 import { addAddressPc, fetchRemoteAccess, openTailscaleApp, serveOnTailscale } from "../lib/api.ts";
 import { ApiError } from "@ovis/sdk/host";
 import { useT } from "../lib/i18n.ts";
-import { tailscalePlan, type PhonePlan } from "../lib/phone.ts";
+import { tailscalePlan, type PhonePlan } from "../../../../next/bridge/lib/phone.ts";
 import { useIntervalRead } from "../lib/useIntervalRead.ts";
 import { useMediaQuery } from "../lib/useMediaQuery.ts";
 import { usePhoneSheetBack } from "../lib/sheetHistory.ts";
@@ -23,7 +23,7 @@ import { CommandToCopy } from "./CommandToCopy.tsx";
 import { RelayTab, type RelayAccount } from "./ConnectPhoneRelayTab.tsx";
 import { PhonePanel } from "./PhonePanel.tsx";
 import { SettingsQuery } from "./SettingsControls.tsx";
-import { ExternalLink } from "../lib/externalLink.ts";
+import { ExternalLink } from "../../../../next/bridge/lib/externalLink.ts";
 import { TOUCH_QUERY, type SharedCode, CodeRoute } from "./ConnectPhoneParts.tsx";
 import { UiDialog, UiDialogBody, UiDialogHeader } from "./ui/Dialog.tsx";
 

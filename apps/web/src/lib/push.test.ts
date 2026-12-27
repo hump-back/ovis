@@ -5,14 +5,14 @@ import { openPage, type Page } from "./page.fixture.ts";
 import { DEFAULT_ALERTS } from "../../../../packages/protocol/notify-policy.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ensurePushSubscription, pushStillStands, pushSupported, registerPendingPush, removePushSubscription, testDevicePush } from "./push.ts";
+import { ensurePushSubscription, pushStillStands, pushSupported, registerPendingPush, removePushSubscription, testDevicePush } from "../../../../next/bridge/lib/push.ts";
 import { ApiError } from "@ovis/sdk/host";
-import { confirmation } from "./pushConfirm.ts";
-import { notificationState, refreshNotificationState, requestNotificationPermission } from "./notifications.ts";
+import { confirmation } from "../../../../next/bridge/lib/pushConfirm.ts";
+import { notificationState, refreshNotificationState, requestNotificationPermission } from "../../../../next/bridge/lib/notifications.ts";
 import { useNotificationSwitch } from "./useNotifications.ts";
 import { fakeIndexedDB } from "./indexedDB.fake.ts";
 import type { FakeIndexedDB } from "./indexedDB.fake.ts";
-import { indexedDeviceStore, indexedPendingPush } from "./relay/device.ts";
+import { indexedDeviceStore, indexedPendingPush } from "../../../../next/bridge/lib/relay/device.ts";
 
 /**
  * The device-side subscription flow against a stand-in browser whose PushManager, like

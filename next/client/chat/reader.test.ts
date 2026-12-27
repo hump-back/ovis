@@ -43,6 +43,47 @@ it("keeps what stands before the newest page where the PC tells that anew, but f
   } finally { globalThis.fetch = fetched; }
 });
 
+it("knows since when the PC has something that is not here: until a reading that began after that is answered, and through one that fails", async () => {
+  const fetched = globalThis.fetch, asked: PromiseWithResolvers<Response>[] = [];
+  globalThis.fetch = (() => { const answer = Promise.withResolvers<Response>(); asked.push(answer); return answer.promise; }) as unknown as typeof fetch;
+  const gives = async (): Promise<void> => { while (asked.length === 0) await Promise.resolve(); asked.shift()!.resolve(Response.json({ from: "record", conversation: "c", fresh: false, entries: [], before: null, after: "1", helper: "h" })); };
+  try {
+    setSystemTime(1_000);
+    const reader = new ChatReader("", "p", "h"), told: (number | null)[] = [];
+    reader.subscribe(() => { if (told.at(-1) !== reader.owed()) told.push(reader.owed()); });
+    const first = reader.news();
+    while (asked.length === 0) await Promise.resolve();
+    // what it tells now that reading may not have, and what it tells after that is not older
+    setSystemTime(2_000);
+    void reader.news();
+    setSystemTime(3_000);
+    const second = reader.news();
+    expect(reader.owed()).toBe(1_000);
+    await gives();
+    await first;
+    expect(reader.owed()).toBe(2_000);
+    await gives();
+    await second;
+    expect(reader.owed()).toBeNull();
+    // who only looks again was told of nothing
+    const look = reader.read();
+    expect(reader.owed()).toBeNull();
+    await gives();
+    await look;
+    setSystemTime(4_000);
+    const lost = reader.news();
+    while (asked.length === 0) await Promise.resolve();
+    setSystemTime(30_000);
+    asked.shift()!.reject(new Error("The PC says nothing"));
+    await lost;
+    expect([reader.failed(), reader.owed()]).toEqual([true, 4_000]);
+    const again = reader.read();
+    await gives();
+    await again;
+    expect(told).toEqual([1_000, 2_000, null, 4_000, null]);
+  } finally { setSystemTime(); globalThis.fetch = fetched; }
+});
+
 it("does not know what is new until it was read again, though what failed without its PC is no trouble any more", async () => {
   const fetched = globalThis.fetch;
   let isThere = false;
@@ -397,6 +438,7 @@ it("keeps the apart slice and its cursors when the reading place is only in apar
   } finally { globalThis.fetch = fetched; }
 });
 
+const GONE = "The PC is gone";
 /** A PC whose answers wait until each is let go; one tells what was there as it was asked. */
 function slowPc() {
   const fetched = globalThis.fetch, answers: PromiseWithResolvers<void>[] = [], entries: object[] = [], now = { isGone: false };
@@ -404,7 +446,7 @@ function slowPc() {
     const turn = Promise.withResolvers<void>(), had = [...entries];
     answers.push(turn);
     await turn.promise;
-    if (now.isGone) throw new Error("The PC is gone");
+    if (now.isGone) throw new Error(GONE);
     return Response.json({ from: "record", conversation: "c", fresh: true, entries: had, before: null, after: "1", helper: "h" });
   }, { preconnect: fetched.preconnect });
   return {
@@ -487,6 +529,33 @@ it("does not wait a second time for a PC that says nothing", async () => {
   } finally { setSystemTime(); }
 });
 
+it("leaves a PC alone for a while that cannot give older entries, longer each time, until it has given some or was away", async () => {
+  const fetched = globalThis.fetch;
+  let gives = false;
+  globalThis.fetch = (async (url: string) => !url.includes("before=") || gives ? Response.json({ from: "record", conversation: "c", fresh: !url.includes("before="), entries: [], before: gives ? "older" : "old", after: "1", helper: "h" }) : new Response(null, { status: 500 })) as unknown as typeof fetch;
+  try {
+    setSystemTime(1_000_000);
+    const reader = new ChatReader("", "p", "h");
+    await reader.read();
+    expect(reader.rests()).toBe(0);
+    const rests: number[] = [];
+    for (let i = 0; i < 6; i += 1) { await reader.older(); rests.push(reader.rests()); }
+    expect(rests).toEqual([2_000, 4_000, 8_000, 16_000, 30_000, 30_000]);
+    await reader.read();
+    expect([reader.failed(), reader.rests()]).toEqual([false, 30_000]);
+    setSystemTime(1_030_000);
+    expect(reader.rests()).toBe(0);
+    await reader.older();
+    reader.back();
+    expect(reader.rests()).toBe(0);
+    await reader.older();
+    expect(reader.rests()).toBe(2_000);
+    gives = true;
+    await reader.older();
+    expect([reader.failed(), reader.rests()]).toEqual([false, 0]);
+  } finally { setSystemTime(); globalThis.fetch = fetched; }
+});
+
 it("reads on after one who listens has thrown", async () => {
   using pc = slowPc();
   const reader = new ChatReader("", "p", "h"), ends = reader.subscribe(() => { throw new Error("It cannot draw that"); }), broken = reader.read().catch(() => {});
@@ -505,7 +574,9 @@ it("reads on after one who listens has thrown", async () => {
 it("keeps this in every order of six steps: news, somebody who asks, an answer and a failure", async () => {
   const steps = ["news", "ask", "answer", "fail"] as const, { warn } = console, settles = async (): Promise<void> => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
   let orders = 0;
-  console.warn = () => {};
+  const others: unknown[] = [];
+  // it is told of the failures that are made here, and of nothing else
+  console.warn = (...said: unknown[]) => { if (!(said[0] instanceof Error && said[0].message === GONE)) others.push(said); };
   try {
     for (let order = 0; order < steps.length ** 6; order++) {
       using pc = slowPc();
@@ -532,7 +603,7 @@ it("keeps this in every order of six steps: news, somebody who asks, an answer a
       if (pc.answers.length === answered) wrong.push("nobody reads any more");
       while (answered < pc.answers.length) await answer(false);
       if (here() !== news || reader.failed() || reader.told() !== reader.asked()) wrong.push("the last one who asked does not have all of it");
-      expect({ order, wrong }).toEqual({ order, wrong: [] });
+      expect({ order, wrong, others }).toEqual({ order, wrong: [], others: [] });
       orders += 1;
     }
   } finally { console.warn = warn; }

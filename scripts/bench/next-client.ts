@@ -1,4 +1,4 @@
-// `bun scripts/bench/next-client.ts [--runs 10] [--surface desktop|phone] [--input empty|usual|heavy] [--only start|actions|terminal] [--dist <folder>] [--out <file>]` measures what the page of the new screens (next/client) does
+// `bun scripts/bench/next-client.ts [--runs 10] [--surface desktop|phone] [--input empty|usual|heavy] [--only start|actions|terminal|rarer|rarest|idle] [--dist <folder>] [--out <file>]` measures what the page of the new screens (next/client) does
 // for what people do most, built as a PC serves it (`bun run build`), in Chromium against the scripted PCs of next/ways.
 // The PC and the page share one clock, so a time goes from the moment the PC said something, or somebody pressed, to the
 // start of the frame after the one that shows it. Beside it stand the main thread's work, how often the page was laid out,
@@ -129,7 +129,8 @@ interface Done { where: string; text?: string; gone?: true }
 /** From a press until the frame after the one that shows what came of it. */
 const pressed = (button: Locator, done: Done): Promise<number> => button.evaluate(async (button, { where, text = "", gone }) => {
   const isDone = (): boolean => { const all = [...document.querySelectorAll(where)].filter((one) => one.checkVisibility()); return gone ? all.length === 0 : all.some((one) => one.textContent?.includes(text) && one.getBoundingClientRect().left >= 0); }, began = performance.now();
-  (button as HTMLElement).click();
+  if (!(button instanceof HTMLElement)) throw new Error("what is to be pressed is no element of HTML");
+  button.click();
   for (let done = false; !done;) {
     done = isDone();
     if (performance.now() - began > 10_000) throw new Error(`${where} ${gone ? "stays" : `with "${text}" did not show`} at ${location.pathname}`);
@@ -219,7 +220,7 @@ async function actions(scene: Scene): Promise<void> {
       const over = setTimeout(() => reject(new Error("no key came")), 10_000);
       addEventListener("keydown", ({ timeStamp }) => requestAnimationFrame(() => requestAnimationFrame(() => {
         clearTimeout(over);
-        const { value } = box as HTMLTextAreaElement;
+        const value = box instanceof HTMLTextAreaElement ? box.value : null;
         if (value === wanted) resolve(performance.now() - timeStamp); else reject(new Error(`the box has "${value}" and not "${wanted}"`));
       })), { once: true, capture: true });
     }) }), wanted);
@@ -253,6 +254,10 @@ async function actions(scene: Scene): Promise<void> {
   }), { before: async () => { await toEnd(); await rested(cdp, pc); }, after: toEnd });
   // it asks anew at once, and hears then what was said meanwhile
   let lost = 0;
+  // a line that is lost twice within its pause waits for that, by design
+  const rests = async (): Promise<void> => {
+    while (Date.now() - lost < 2 * RETRY_MS) await Bun.sleep(25);
+  };
   await measure(scene, "chat: its line is lost and back", (round) => {
     const text = `Meanwhile ${round} here`;
     return toldUntil(page, text, () => {
@@ -260,10 +265,41 @@ async function actions(scene: Scene): Promise<void> {
       pc.cut();
       pc.say("pay", { ...talk({ type: "text", text })[0]!, id: `meanwhile ${round}` });
     });
-  }, { before: async () => {
-    // a line that is lost twice within its pause waits for that, by design
-    while (Date.now() - lost < 2 * RETRY_MS) await Bun.sleep(25);
-  } });
+  }, { before: rests });
+  // as a phone that was put away: nothing of the page runs, its line ends without its hearing of it, and something is said
+  const system = await page.context().browser()!.newBrowserCDPSession();
+  /** Stops all that draws the page; what it gives has it run again. */
+  const stop = async (): Promise<() => void> => {
+    const ids = (await system.send("SystemInfo.getProcessInfo")).processInfo.flatMap(({ id, type }) => type === "renderer" ? [id] : []);
+    const goOn = (): void => { for (const id of ids) process.kill(id, "SIGCONT"); };
+    const stand = async (): Promise<boolean> => (await Bun.$`ps -o stat= -p ${ids.join(",")}`.text()).trim().split("\n").every((state) => state.trim().startsWith("T"));
+    try {
+      for (const id of ids) process.kill(id, "SIGSTOP");
+      const deadline = Date.now() + 5_000;
+      while (!await stand()) {
+        if (Date.now() > deadline) throw new Error("the page does not stand still");
+        await Bun.sleep(10);
+      }
+    } catch (error) { goOn(); throw error; }
+    return goOn;
+  };
+  await measure(scene, "chat: looked at after a sleep", async (round) => {
+    const text = `Asleep ${round} here`, shown = await page.evaluateHandle((text) => ({ at: window.__shown(text) }), text);
+    const goOn = await stop();
+    let began: number;
+    try {
+      lost = Date.now();
+      pc.cut();
+      pc.say("pay", { ...talk({ type: "text", text })[0]!, id: `asleep ${round}` });
+    } finally {
+      began = clock();
+      goOn();
+    }
+    const at = await shown.evaluate(({ at }) => at);
+    await shown.dispose();
+    if (at < began) throw new Error("the page did not stand still");
+    return at - began;
+  }, { before: rests });
   await measure(scene, "from the chat to its terminal", () => pressed(page.locator("header a[href$='/pane/pay/terminal']").first(), { where: "section.terminal", text: "ready-to-go" }), { after: async () => {
     await goes(page, "/next/pane/pay");
     await line.waitFor();
@@ -325,6 +361,202 @@ async function terminal(scene: Scene): Promise<void> {
   }));
 }
 
+/** What people do less often: they look for a word, stop an agent, take a picture along, look at what was changed, open a tab, and look at a web page. */
+async function rarer(scene: Scene): Promise<void> {
+  const { page, pc, cdp, surface, input } = scene, line = page.locator(".composer [role=combobox]").first();
+  await rested(cdp, pc);
+  const back = async (): Promise<void> => {
+    await goes(page, "/next/pane/pay");
+    await line.waitFor();
+    await rested(cdp, pc);
+  };
+  const more = async (): Promise<void> => { await page.locator("main > header").getByRole("button", { name: "More", exact: true }).click(); };
+  const choice = (name: string | RegExp): Locator => surface.name === "phone" ? page.getByRole("dialog", { name: "More" }).getByRole("button", { name }) : page.getByRole("menuitem", { name });
+  const changes = choice(/^Changed files/);
+  await measure(scene, "the changed files are opened", () => pressed(changes, { where: surface.name === "phone" ? "main" : "[data-box]", text: "payments.ts" }), { before: async () => {
+    await more();
+    await changes.waitFor();
+    await rested(cdp, pc);
+  }, after: async () => {
+    if (surface.name === "phone") return await back();
+    await page.locator("[data-box]").getByRole("button", { name: "Close", exact: true }).click();
+    await page.locator("[data-box]").waitFor({ state: "detached" });
+    await rested(cdp, pc);
+  } });
+  const files = page.locator(".composer input[type=file]"), picture = Buffer.from(await page.evaluate(() => {
+    const canvas = Object.assign(document.createElement("canvas"), { width: 3_000, height: 2_000 }), context = canvas.getContext("2d")!;
+    for (let at = 0; at < 300; at++) { context.fillStyle = `hsl(${at * 7} 60% 50%)`; context.fillRect(at * 10, (at * 37) % 1_500, 400, 400); }
+    return canvas.toDataURL("image/jpeg").split(",")[1]!;
+  }), "base64");
+  await measure(scene, "message box: a picture", async (round) => {
+    // its name stands there while it is read or could not be, and the small picture of it only once it is drawn
+    const drawn = await page.evaluateHandle(() => ({ at: (async () => {
+      const began = performance.now();
+      while (![...document.querySelectorAll<HTMLImageElement>(".composer li img")].some((one) => one.complete && one.naturalWidth > 0)) {
+        if (performance.now() - began > 10_000) throw new Error("the picture did not come into the box");
+        await new Promise((next) => requestAnimationFrame(next));
+      }
+      return performance.timeOrigin + performance.now();
+    })() })), began = clock();
+    await files.setInputFiles({ name: `shot-${round}.jpg`, mimeType: "image/jpeg", buffer: picture });
+    const at = await drawn.evaluate(({ at }) => at);
+    await drawn.dispose();
+    return at - began;
+  }, { after: async () => {
+    await page.getByRole("button", { name: /^Remove shot-/ }).click();
+    await rested(cdp, pc);
+  } });
+  await measure(scene, "an agent is stopped", () => pressed(page.getByRole("button", { name: "Stop", exact: true }), { where: "button[aria-label=Stop]", gone: true }), { before: async () => {
+    pc.change("pay", { status: "working" });
+    await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
+    // a press is not taken for one on what stands there now before that
+    const since = Date.now();
+    while (Date.now() - since < 1_100) await Bun.sleep(25);
+    await rested(cdp, pc);
+  } });
+  await measure(scene, "a new tab is opened", () => pressed(page.getByRole("button", { name: "New tab", exact: true }).first(), { where: "section.terminal textarea" }), { after: async () => {
+    const made = decodeURIComponent(new URL(page.url()).pathname.split("/")[3] ?? "");
+    await back();
+    pc.gone(`pane:${made}`, `tab:${made}-tab`);
+    await rested(cdp, pc);
+  } });
+  await more();
+  await choice("Search conversation").click();
+  const field = page.getByRole("combobox", { name: "Search conversation" });
+  await field.waitFor();
+  await measure(scene, "chat: a word is looked for", (round) => {
+    // what somebody wrote, and each has a number that is even
+    const words = `pay ${(round * 2) % input.entries}: look`;
+    return toldUntil(page, words, () => { field.fill(words).catch((error: unknown) => console.error(error)); });
+  }, { after: async () => {
+    await field.fill("");
+    await page.locator("#finds [role=option]").first().waitFor({ state: "detached" });
+    await rested(cdp, pc);
+  } });
+  await page.keyboard.press("Escape");
+  // a phone leaves a web page to a computer
+  if (surface.name === "phone") return;
+  const own = pc.entities.get("pc"), web = pc.browser("pay");
+  if (own?.kind !== "pc") throw new Error("the scripted shop has no PC");
+  pc.put({ ...own, browses: true });
+  web.put({ url: "https://jobs.example.com/apply", title: "Apply", driven: true });
+  web.draw(picture);
+  pc.change("pay", { status: "working", page: { url: "https://jobs.example.com/apply", at: Date.now(), driven: "pay" } });
+  await goes(page, "/next/pane/pay/web/-");
+  await page.locator("canvas[role=img]").waitFor();
+  await measure(scene, "web page: a picture shows", async () => {
+    const seen = web.seen, began = clock(), deadline = Date.now() + 10_000;
+    web.draw(picture);
+    // the page says so once it has drawn it
+    while (web.seen === seen) {
+      if (Date.now() > deadline) throw new Error("the picture did not show");
+      await Bun.sleep(0);
+    }
+    return clock() - began;
+  });
+}
+
+/** What people do least often: the lists behind / and @, a question beside the chat, the model, the settings, the accounts, a pairing code, and a search in the terminal. */
+async function rarest(scene: Scene): Promise<void> {
+  const { page, pc, cdp, surface } = scene, line = page.locator(".composer [role=combobox]").first(), offers = page.locator("#commands");
+  const done = (doing: Promise<unknown>): void => { doing.catch((error: unknown) => console.error(error)); };
+  const rests = (): Promise<unknown> => rested(cdp, pc);
+  const closes = async (what: Locator): Promise<void> => {
+    await page.keyboard.press("Escape");
+    await what.waitFor({ state: "hidden" });
+    await rests();
+  };
+  await rests();
+  const empties = async (): Promise<void> => {
+    await line.fill("");
+    await offers.waitFor({ state: "detached" });
+    await rests();
+  };
+  await measure(scene, "message box: the commands", () => toldUntil(page, "clear", () => done(line.fill("/cl"))), { after: empties });
+  await measure(scene, "message box: the files", () => toldUntil(page, "payments.ts", () => done(line.fill("see @pay"))), { after: empties });
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  await measure(scene, "a question beside the chat", (round) => toldUntil(page, `Beside ${round} here`, () => done(send.evaluate((button) => { if (button instanceof HTMLElement) button.click(); }))), { before: async (round) => {
+    pc.aside = { answer: `Beside ${round} here` };
+    await line.fill(`/btw what is ${round}?`);
+    await rests();
+  }, after: async () => {
+    const side = page.locator("section.side");
+    await side.getByRole("button", { name: "Close", exact: true }).first().click();
+    await side.waitFor({ state: "detached" });
+    await rests();
+  } });
+  const models = page.getByRole("dialog", { name: "Model and reasoning" });
+  await measure(scene, "the models are opened", () => pressed(page.locator(".composer").getByRole("button", { name: /Opus/ }), { where: "[role=dialog]", text: "Haiku" }), { after: () => closes(models) });
+
+  const terminal = page.getByRole("search").getByRole("searchbox");
+  await goes(page, "/next/pane/pay/terminal");
+  await page.locator("section.terminal", { hasText: "ready-to-go" }).first().waitFor();
+  await page.getByRole("button", { name: "More", exact: true }).first().click();
+  await page.getByText("Find in terminal").click();
+  await terminal.waitFor();
+  await measure(scene, "terminal: a word is looked for", (round) => toldUntil(page, `/${100 + round}`, () => done(terminal.press("Enter"))), { before: async (round) => {
+    pc.onFind = () => ({ total: 100 + round, at: null, behind: 0 });
+    await terminal.fill(`door ${round}`);
+    await rests();
+  } });
+  // on a phone it gives its place in the history back as it goes, and that is to be over before the page goes on
+  await closes(terminal);
+
+  // beside the list of a desktop stands a chat: a terminal would take the Escape that closes what is over it
+  const list = surface.name === "phone" ? "/next/" : "/next/pane/pay", strip = page.getByRole("button", { name: /^Subscription usage/ }).first();
+  await goes(page, list);
+  const usage = page.getByRole("dialog", { name: "Subscription usage" }), settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await measure(scene, "the accounts are opened", () => pressed(strip, { where: "[role=dialog]", text: "sam@example.com" }), { before: async () => {
+    await strip.focus();
+    await rests();
+  }, after: () => closes(usage) });
+  await measure(scene, "the settings are opened", () => pressed(page.locator("a[href='/next/settings']").first(), { where: "[role=dialog]", text: "Appearance" }), { after: async () => {
+    await goes(page, list);
+    await settings.waitFor({ state: "hidden" });
+    await rests();
+  } });
+  await goes(page, "/next/settings");
+  const search = settings.getByRole("searchbox", { name: "Search settings" });
+  await search.waitFor();
+  await measure(scene, "settings: a word is looked for", () => toldUntil(page, "Tokyo Night", () => done(search.fill("tokyo"))), { before: async () => {
+    await search.fill("");
+    await settings.getByRole("region", { name: "Search results" }).waitFor({ state: "detached" });
+    await rests();
+  } });
+  await search.fill("");
+  await goes(page, "/next/settings/devices");
+  const code = page.getByRole("dialog", { name: "Add a connection" });
+  await measure(scene, "a pairing code is made", () => pressed(code.getByRole("button", { name: "Get a pairing code" }), { where: "[role=dialog] output" }), { before: async () => {
+    await page.getByRole("button", { name: "Add a connection" }).click();
+    await code.waitFor();
+    await rests();
+  }, after: () => closes(code) });
+}
+
+/** So long nothing is done, each time. */
+const IDLE_MS = 20_000;
+/** What a page costs while nobody does anything, for so long as `IDLE_MS`; and the least that any time here can be: words put into the page itself, without a PC and without React. */
+async function idle(scene: Scene): Promise<void> {
+  const { page, pc, cdp, surface } = scene, rests = async (): Promise<number> => {
+    for (const end = Date.now() + IDLE_MS; Date.now() < end; await Bun.sleep(250)) if (page.isClosed()) throw new Error("the page went away while nothing was done");
+    return IDLE_MS;
+  };
+  await rested(cdp, pc);
+  await measure(scene, "the least: words in the page", (round) => page.evaluate(async (text) => {
+    const shown = window.__shown(text), began = performance.timeOrigin + performance.now(), words = Object.assign(document.createElement("p"), { textContent: text });
+    document.body.append(words);
+    const at = await shown;
+    words.remove();
+    return at - began;
+  }, `least ${round}`));
+  await measure(scene, "nothing is done: a chat is open", rests);
+  if (surface.name === "desktop") return;
+  await goes(page, "/next/");
+  await page.locator(".agents").waitFor();
+  await rested(cdp, pc);
+  await measure(scene, "nothing is done: list is open", rests);
+}
+
 /** What a page fetches before it shows anything, packed as it is sent: as the walks weigh it (next/ways/run.ts), without its words. */
 async function firstLoad(dist: string): Promise<number> {
   const page = await Bun.file(join(dist, "next/index.html")).text();
@@ -347,12 +579,12 @@ async function main(): Promise<void> {
   if (surfaces.length === 0 || inputs.length === 0) throw new Error("--surface is desktop or phone, --input is empty, usual or heavy");
   const runs = Number(values.runs);
   if (!Number.isInteger(runs) || runs < 1) throw new Error(`--runs takes a positive whole number, not ${values.runs}`);
-  if (!["start", "actions", "terminal", undefined].includes(values.only)) throw new Error("--only is start, actions or terminal");
+  if (!["start", "actions", "terminal", "rarer", "rarest", "idle", undefined].includes(values.only)) throw new Error("--only is start, actions, terminal, rarer, rarest or idle");
   const build = await buildOf(dist), before = load1(), rows: Row[] = [], failed: { surface: string; input: string; what: string; reason: string }[] = [];
   const browser = await chromium.launch(process.env["CHROME_PATH"] ? { executablePath: process.env["CHROME_PATH"] } : {});
   try {
     for (const surface of surfaces) for (const input of inputs) {
-      for (const [what, path, text, act] of [["start", "", "", null], ["actions", "/next/pane/pay", `pay ${input.entries - 1}:`, actions], ["terminal", "/next/pane/pay/terminal", "ready-to-go", terminal]] as const) {
+      for (const [what, path, text, act] of [["start", "", "", null], ["actions", "/next/pane/pay", `pay ${input.entries - 1}:`, actions], ["terminal", "/next/pane/pay/terminal", "ready-to-go", terminal], ["rarer", "/next/pane/pay", `pay ${input.entries - 1}:`, rarer], ["rarest", "/next/pane/pay", `pay ${input.entries - 1}:`, rarest], ["idle", "/next/pane/pay", `pay ${input.entries - 1}:`, idle]] as const) {
         if ((values.only ?? what) !== what || (input.entries === 0 && what !== "start")) continue;
         const pcs = shopOf(input), pc = pcs.get("")!, server = serve(() => pcs, dist), origin = server.url.origin;
         pc.terminal("pay").print("ready-to-go\r\n");
