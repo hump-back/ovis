@@ -17,12 +17,25 @@ if [[ -s $discovery ]]; then suites+=("./$discovery"); fi
 bun test "${suites[@]}"
 
 if [[ ${AGY_PAGING_PATCH:?} != equivalent ]]; then
-  # Verify the actual native source build. A missing companion silently selects the old snapshot path.
+  # Before the upstream merge we carry a separate helper. #8405 embeds it in the server.
   bun scripts/build-server.ts linux-x64 "$tmp/server"
   test -x "$tmp/server/ovis-server"
-  export OVIS_AGY_READER="$tmp/server/bin/ovis-agy-reader"
+  if [[ $AGY_PAGING_PATCH == upstream_pr ]]; then
+    mkdir "$tmp/reader"
+    bun -e '
+      import { buildAgyReader } from "./scripts/server-artifact.ts";
+      import { readFileSync } from "node:fs";
+      const packed = await buildAgyReader(process.argv[1]);
+      if (!readFileSync(process.argv[2]).includes(readFileSync(packed))) {
+        throw new Error("The Linux x64 server is missing its embedded AGY reader");
+      }
+    ' "$tmp/reader" "$tmp/server/ovis-server"
+    export OVIS_AGY_READER="$tmp/reader/ovis-agy-reader"
+  else
+    export OVIS_AGY_READER="$tmp/server/bin/ovis-agy-reader"
+  fi
   test -x "$OVIS_AGY_READER"
-  if [[ $AGY_PAGING_PATCH == applied ]]; then
+  if [[ $AGY_PAGING_PATCH == applied || $AGY_PAGING_PATCH == upstream_pr ]]; then
     test -s "$agy/native/test-reader.py"
     test -s "$agy/agy-window.test.ts"
   fi

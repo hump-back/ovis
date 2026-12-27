@@ -259,9 +259,7 @@ index aa6a24a8b..f049b8fde 100644
    const rawSnapshot = (current?: () => boolean): Promise<SessionSnapshot> => readRawSnapshot(snapshotHub, current);
    const { clientSnapshot, passiveSnapshot, deliverySnapshot } = sessions.snapshots({
      get stopped() { return stopped; },
-@@ -1164,6 +1175,6 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
-     /** Of what runs in the pane now, from what is kept: nothing is read for it. */
-     contextOf: (paneId: string): PaneContext | null => { const pane = roster.pane(paneId); return pane && roster.change(pane) === null ? views.contextOf(pane) : null; },
+@@ -1166,4 +1177,4 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
      get cards() { return cards; },
 -    cardTick, clientSnapshot, passiveSnapshot, deliverySnapshot, currentHerdrLifetime, queueHeld, countVisit, machines, broadcastAll, logPushError, collector: tracked, hookTurn, contextChanged, codexLooks: () => codex.looks(),
 +    cardTick, clientSnapshot, passiveSnapshot, deliverySnapshot, deliveryPane, currentHerdrLifetime, queueHeld, countVisit, machines, broadcastAll, logPushError, collector: tracked, hookTurn, contextChanged, codexLooks: () => codex.looks(),

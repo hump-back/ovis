@@ -16,7 +16,7 @@ hermes-redraw local
 dsh-summary local
 tui-model-picker local
 send-block-diagnostics local
-agy-paged local
+agy-paged local pr:8405
 host-discovery-limit local
 claude-process-reuse local
 claude-shell-preview local

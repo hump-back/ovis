@@ -29,6 +29,17 @@ local_phase=false
 seen=" "
 runtime_match=(-C1 --ignore-space-change --exclude='*.test.ts' --exclude='*.test.tsx')
 : > "$temp/recheck"
+
+# Maintainers can carry #8405 through a different PR. Check the submitted reader blobs
+# and their integration in the fetched main before retiring the local copy that way.
+has_8405_reader() {
+  [[ $(git rev-parse -q --verify :apps/host/agents/agy/native/agy-reader.c) == a487770dcf16eec038ba97ab5b3b7331c12dc5d2 ]] &&
+    [[ $(git rev-parse -q --verify :apps/host/agents/agy/agy-page-reader.ts) == 41f91a5563db475ac699d62df80db4b2f8207113 ]] &&
+    git grep --cached -Fq 'readAgyPages(AGY_READER' -- apps/host/agents/agy/agy.ts &&
+    git grep --cached -Fq 'reader ? [...carried, reader] : carried' -- scripts/server-artifact.ts &&
+    git grep --cached -Fq 'await buildServerBinary(platform, join(staging, binaryName(platform))' -- scripts/build-server.ts
+}
+
 while read -r id pin equivalent extra; do
   chat=false
   chat_regression=false
@@ -40,7 +51,11 @@ while read -r id pin equivalent extra; do
     *) [[ $id =~ ^[0-9]+$ ]] || exit 1 ;;
   esac
   if [[ -n $equivalent ]]; then
-    [[ ( $id =~ ^[0-9]+$ || $id == agy-multi-account || $id == tui-model-picker || $chat == true ) && $equivalent =~ ^[0-9a-f]{40}$ ]] || exit 1
+    if [[ $equivalent == pr:* ]]; then
+      [[ $id == agy-paged && $pin == local && $equivalent =~ ^pr:[1-9][0-9]*$ ]] || exit 1
+    else
+      [[ ( $id =~ ^[0-9]+$ || $id == agy-multi-account || $id == tui-model-picker || $chat == true ) && $equivalent =~ ^[0-9a-f]{40}$ ]] || exit 1
+    fi
   fi
   [[ -z $extra ]] || exit 1
   [[ $seen != *" $id "* ]] || { echo "::error::Repeated patch $id"; exit 1; }
@@ -58,7 +73,29 @@ while read -r id pin equivalent extra; do
     --chat-only:*) [[ $chat == true ]] || continue ;;
     *) continue ;;
   esac
-  if [[ -n $equivalent ]]; then
+  if [[ $equivalent == pr:* ]]; then
+    pr=${equivalent#pr:}
+    metadata=$(gh api "repos/$upstream/pulls/$pr")
+    merged=$(jq -er '.merged | if type == "boolean" then tostring else error("missing merge status") end' <<<"$metadata")
+    if [[ $merged == true ]]; then
+      merge=$(jq -er '.merge_commit_sha | select(test("^[0-9a-f]{40}$"))' <<<"$metadata")
+      included=$(gh api "repos/$upstream/compare/$merge...$base" --jq .status)
+      case $included in
+        ahead|identical)
+          echo "agy_paged=upstream_pr" >>"$GITHUB_OUTPUT"
+          echo "- $id covered by upstream #$pr ($merge)" | tee -a "$GITHUB_STEP_SUMMARY"
+          continue
+          ;;
+        behind|diverged) ;; # The fetched main may predate the merge.
+        *) echo "::error::Unexpected ancestry status for #$pr: $included"; exit 1 ;;
+      esac
+    fi
+    if has_8405_reader; then
+      echo "agy_paged=upstream_pr" >>"$GITHUB_OUTPUT"
+      echo "- $id covered by the #$pr implementation in upstream main" | tee -a "$GITHUB_STEP_SUMMARY"
+      continue
+    fi
+  elif [[ -n $equivalent ]]; then
     included=$(gh api "repos/$upstream/compare/$equivalent...$base" --jq .status)
     if [[ $included == ahead || $included == identical ]]; then
       if [[ $chat == true ]]; then echo "${id//-/_}=equivalent" >> "$GITHUB_OUTPUT"; fi
