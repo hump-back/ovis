@@ -108,11 +108,20 @@ export class ScriptedPc {
   updateRefusal: { code: string; message: string } | null = null;
   readonly updateAsks: { path: string; body: unknown }[] = [];
   countsBlocked = false;
+  /** What else than its runtime goes out. */
+  countsSent: unknown = undefined;
   /** What it counts is not read, though it takes a change. */
   countsUnread = false;
   /** The herdr of this PC as the host tells of it; null where it cannot be updated from here. */
   herdrUpdate: { phase: "idle" | "updating" | "error"; output: string | null; finished_at?: string } | null = null;
   tailscale: "missing" | "stopped" | "running" = "running";
+  /** The PC as its system calls it; the address that Tailscale has for it, or the command that would give it one, and why it refuses that. */
+  platform = "linux";
+  servingUrl: string | null = null;
+  serveCommand: string | null = null;
+  serveRefusal: { code: string; operator?: true } | null = null;
+  /** What was asked of Tailscale. */
+  readonly tailscaleAsks: string[] = [];
   /** Host-typed settings page answers and refusals for Agents, Models, Usage and Runtime. */
   catalog: AgentCatalogResponse | null = null;
   catalogFail = false;
@@ -131,6 +140,8 @@ export class ScriptedPc {
   readonly cloned: unknown[] = [];
   cloning: Promise<void> = Promise.resolve();
   noClone: string | null = null;
+  /** There is no git on it. */
+  noGit = false;
   /** What the routes of today's screens answer about its pull requests, by route and number, and by the job of a log; and what was asked. */
   readonly pulls = new Map<string, unknown>();
   readonly pullsAsked: string[] = [];
@@ -223,6 +234,8 @@ export class ScriptedPc {
   onAgentUpdate: ((agent: string) => void | Promise<void>) | null = null;
   /** Hung: nothing is answered or said, and nothing closes either. */
   hung = false;
+  /** Its news does not begin yet, as over a slow line, and all else is answered. */
+  silent = false;
   /** Its news comes over a request alone, as through a proxy that knows no WebSockets. */
   requests = false;
   /** Loses the next so many: the answer to one that types or opens something, after it was carried out, or the word that a pane was looked at. */
@@ -380,7 +393,7 @@ export class ScriptedPc {
 
   async fetch(request: Request, path: string, query: URLSearchParams, behind: ReadonlyMap<string, ScriptedPc>): Promise<Response> {
     if (this.off) return new Response(null, { status: 502 });
-    if (this.hung) return new Promise(() => {});
+    if (this.hung || (this.silent && path === "/v1/events")) return new Promise(() => {});
     if (path === "/v1/events") return this.events(query, behind);
     if (path === "/v1/look") {
       const { reader, panes } = Look.parse(await request.json());
@@ -480,6 +493,7 @@ export class ScriptedPc {
       return entry ? Response.json(this.details.get(decodeURIComponent(entry)) ?? { given: {}, answer: null }) : this.#chat(helper === null ? pane : `${pane}/${helper}`, query, helper, task);
     }
     if (what === "changes") await this.part(path);
+    if (what === "changes" && this.noGit) return Response.json({ error: { code: "git_unavailable", message: "git is not installed on this PC" } }, { status: 409 });
     if (what === "changes") return query.has("path") ? new Response(this.patches.get(query.get("path")!)) : Response.json(this.compared.get([query.get("of"), query.get("base")].filter(Boolean).join(" ")) ?? this.changes);
     if (what === "aside") {
       const asked = await request.json() as AsideQuestion;
@@ -805,7 +819,7 @@ export function serve(pcs: () => ReadonlyMap<string, ScriptedPc>, dist: string, 
       if (pathname === "/" && pcs().get("")!.old) return new Response("<!doctype html><title>Ovis</title>The earlier screens", { headers: { "content-type": "text/html" } });
       if (path && pcs().get("")!.old) return new Response("<!doctype html>", { headers: { "content-type": "text/html" } });
       const news = path === "/v1/events" && request.headers.has("upgrade") ? pcs().get(other ?? "") : undefined;
-      if (news && !news.hung) return !news.off && !news.requests && server.upgrade(request, { data: telling(news.events(searchParams, pcs())) }) ? undefined : new Response(null, { status: 502 });
+      if (news && !news.hung && !news.silent) return !news.off && !news.requests && server.upgrade(request, { data: telling(news.events(searchParams, pcs())) }) ? undefined : new Response(null, { status: 502 });
       if (path) return await pcs().get(other ?? "")?.fetch(request, path, searchParams, pcs()) ?? new Response(null, { status: 502 });
       // the first one hands out the page too. One that is an earlier Ovis now is there again
       if (pcs().get("")!.off && !pcs().get("")!.old) return new Response(null, { status: 502 });
@@ -852,6 +866,7 @@ export function serve(pcs: () => ReadonlyMap<string, ScriptedPc>, dist: string, 
       const [, gitPc = "local", gitSub] = /^\/api\/(?:machines\/([^/]+)\/)?workspace\/(git-resolve|clone)$/.exec(pathname) ?? [], ofGit = gitSub && pcs().get(gitPc === "local" ? "" : gitPc);
       if (ofGit) {
         const asked = await request.json() as { input: string; target_dir: string }, no = (code: string, status: number): Response => Response.json({ error: { code, message: code } }, { status });
+        if (ofGit.noGit) return no("git_unavailable", 409);
         if (gitSub === "git-resolve") { ofGit.gitsAsked.push(asked.input); const found = ofGit.gits.get(asked.input); return found ? Response.json(found) : no("invalid_git_target", 400); }
         ofGit.cloned.push(asked);
         await ofGit.cloning;
@@ -875,7 +890,7 @@ export function serve(pcs: () => ReadonlyMap<string, ScriptedPc>, dist: string, 
         }
         return target.integrationsFail ? Response.json({ error: { code: "failed", message: "integrations failed" } }, { status: target.integrationsFail === 404 ? 404 : 503 }) : Response.json(target.integrations satisfies IntegrationsResponse);
       }
-      const [, apiPc, apiPath] = /^(?:\/pc\/([^/]+))?(\/api\/(?:preferences|telemetry|updates(?:\/(?:check|install))?|herdr\/update|access|agent-catalog|integrations|agent-skills|agents\/models|usage\/statusline|health|runtime\/move|runtime))$/.exec(pathname) ?? [];
+      const [, apiPc, apiPath] = /^(?:\/pc\/([^/]+))?(\/api\/(?:preferences|telemetry|updates(?:\/(?:check|install))?|herdr\/update|access(?:\/tailscale\/(?:serve|open))?|agent-catalog|integrations|agent-skills|agents\/models|usage\/statusline|health|runtime\/move|runtime))$/.exec(pathname) ?? [];
       if (apiPath) {
         const target = pcs().get(apiPc ?? "");
         if (!target || (target.off && !target.old)) return new Response(null, { status: 502 });
@@ -886,7 +901,17 @@ export function serve(pcs: () => ReadonlyMap<string, ScriptedPc>, dist: string, 
           target.updateAsks.push({ path: apiPath, body: await request.json().catch(() => null) });
           return target.updateRefusal ? Response.json({ error: target.updateRefusal }, { status: 409 }) : Response.json({ accepted: true }, { status: 202 });
         }
-        if (apiPath === "/api/access") return Response.json({ port: 7317, platform: "linux", tailscale: { state: target.tailscale } });
+        const access = (): object => ({ port: 7317, platform: target.platform, tailscale: { state: target.tailscale, dns_name: null, serving_url: target.servingUrl, serve_command: target.servingUrl ? null : target.serveCommand, serve_url: null } });
+        if (apiPath === "/api/access") return Response.json(access());
+        if (apiPath.startsWith("/api/access/tailscale/")) {
+          if (request.headers.get("x-herdr-machine") !== "1") return Response.json({ error: { code: "invalid_origin", message: "Use controls from this app" } }, { status: 403 });
+          const what = apiPath.slice("/api/access/tailscale/".length);
+          target.tailscaleAsks.push(what);
+          if (what === "open") return target.platform === "linux" ? Response.json({ error: { code: "tailscale_app_unavailable", message: "This PC has no Tailscale app to open." } }, { status: 409 }) : new Response(null, { status: 204 });
+          if (target.serveRefusal) return Response.json({ error: { ...target.serveRefusal, message: "Tailscale did not serve Ovis here." } }, { status: 409 });
+          target.servingUrl = "https://workstation.tail1234.ts.net";
+          return Response.json(access());
+        }
         if (apiPath === "/api/herdr/update") {
           if (request.method === "POST") {
             if (request.headers.get(UPDATE_HEADER) !== "1") return Response.json({ error: { code: "invalid_update_request", message: "Use the update controls from this app." } }, { status: 403 });
@@ -960,7 +985,7 @@ export function serve(pcs: () => ReadonlyMap<string, ScriptedPc>, dist: string, 
             if (typeof change?.enabled === "boolean") target.telemetryEnabled = change.enabled;
           } else if (target.countsUnread) return new Response(null, { status: 503 });
           const runtime = (target.entities.get("pc") as Pc | undefined)?.runtime ?? "herdr";
-          return Response.json({ enabled: target.telemetryEnabled, blocked_by_env: target.countsBlocked, notice_seen: true, next: null, settings_list: target.telemetryList, counts_generation: 1, active: { runtime } } satisfies Counts & Record<string, unknown>);
+          return Response.json({ enabled: target.telemetryEnabled, blocked_by_env: target.countsBlocked, notice_seen: true, next: null, settings_list: target.telemetryList, counts_generation: 1, active: { runtime }, counts: target.countsSent } satisfies Counts & Record<string, unknown>);
         }
         if (request.method === "GET") return Response.json({ revision: target.preferencesRev, settings: target.preferences });
         if (request.method === "PUT") {

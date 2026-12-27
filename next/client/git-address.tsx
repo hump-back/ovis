@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Change, Workspace } from "../protocol/v1.ts";
 import { change } from "./layout.ts";
 import { within } from "./outbox.ts";
@@ -20,7 +20,7 @@ const en = {
   words: (kind: "issue" | "pr", number: number, url: string) => kind === "pr" ? `Look at pull request #${number} and tell me what it changes and what is still open: ${url}` : `Look at issue #${number} and propose a short plan before you change anything: ${url}`,
   secret: "An address with a name or a password in it is not taken. It was removed: give it without them, as the PC uses its own git sign-in.", settings: "GitHub in the settings", failed: "That did not work.", lost: "The PC did not answer. The clone may still be running there: wait a moment, then start again.",
   why: {
-    invalid_git_target: "This is no address of a repository, an issue or a pull request.", clone_denied: "It could not be cloned. There is no such repository, or this PC's git sign-in may not read it.", clone_timeout: "The clone took longer than two and a half minutes and was stopped. Clone it in a terminal, then begin in its folder.",
+    git_unavailable: "git is not installed on this PC.", invalid_git_target: "This is no address of a repository, an issue or a pull request.", clone_denied: "It could not be cloned. There is no such repository, or this PC's git sign-in may not read it.", clone_timeout: "The clone took longer than two and a half minutes and was stopped. Clone it in a terminal, then begin in its folder.",
     clone_running: "A clone into that folder is running already. Wait until it is done, then start again.", target_exists: "Something else is in that folder already. Choose another one.", invalid_target_dir: "This PC can't clone into that folder. Choose another one.",
     gh_missing: "GitHub CLI (gh) is not installed on this PC, so its details can't be read.", gh_signed_out: "gh on this PC is not signed in to GitHub, so its details can't be read.", gh_failed: "gh could not read it. There is no such number, or this PC's GitHub sign-in may not see it.",
     glab_missing: "GitLab CLI (glab) is not installed on this PC, so its details can't be read.", glab_failed: "glab could not read it. There is no such number, or this PC's GitLab sign-in may not see it.",
@@ -33,10 +33,10 @@ const ko: typeof en = {
   tree: "워크트리로 체크아웃", ask: "질문만 하기", how: "PR 작업하기", opens: (cwd) => `이 PC에 있는 ${cwd}에서 열어요. 브랜치는 건드리지 않아요.`, makes: (branch, label) => `이 PC에 열려 있는 ${label}에서 ${branch} 워크트리를 만들어요.`,
   joins: (branch, name) => `${branch} 브랜치가 이미 열려 있어서 ${name}에 새 탭으로 시작해요.`, makesAfter: (branch) => `그다음 ${branch} 워크트리를 만들어요.`, onlyRepo: "그래서 브랜치 없이 저장소만 열어요.",
   cloning: (repo) => `${repo} 클론하는 중… 큰 저장소는 몇 분 걸릴 수 있어요.`, opening: "저장소를 여는 중…", start: "클론하고 시작",
-  words: (kind, number, url) => kind === "pr" ? `풀 리퀘스트 #${number}를 보고 무엇을 바꾸는지, 무엇이 남았는지 알려 줘: ${url}` : `이슈 #${number}를 보고, 고치기 전에 짧은 계획을 먼저 제안해 줘: ${url}`,
+  words: (kind, number, url) => kind === "pr" ? `풀 리퀘스트 #${number}: 무엇을 바꾸는지, 무엇이 남았는지 알려 줘. ${url}` : `이슈 #${number}: 고치기 전에 짧은 계획을 먼저 제안해 줘. ${url}`,
   secret: "이름이나 비밀번호가 든 주소는 받지 않아요. 지웠으니 그 부분을 빼고 넣어 주세요. 로그인은 PC의 git 것을 써요.", settings: "설정의 GitHub", failed: "하지 못했어요.", lost: "PC가 답하지 않았어요. 클론이 아직 돌고 있을 수 있으니 잠시 뒤 다시 시작하세요.",
   why: {
-    invalid_git_target: "저장소, 이슈, 풀 리퀘스트의 주소가 아니에요.", clone_denied: "클론하지 못했어요. 없는 저장소이거나, 이 PC의 git 로그인으로는 볼 권한이 없어요.", clone_timeout: "클론이 2분 30초를 넘겨 멈췄어요. 터미널에서 클론한 뒤 그 폴더에서 시작하세요.",
+    git_unavailable: "이 PC에 git이 설치되어 있지 않아요.", invalid_git_target: "저장소, 이슈, 풀 리퀘스트의 주소가 아니에요.", clone_denied: "클론하지 못했어요. 없는 저장소이거나, 이 PC의 git 로그인으로는 볼 권한이 없어요.", clone_timeout: "클론이 2분 30초를 넘겨 멈췄어요. 터미널에서 클론한 뒤 그 폴더에서 시작하세요.",
     clone_running: "그 폴더로 클론이 이미 돌고 있어요. 끝난 뒤 다시 시작하세요.", target_exists: "그 폴더에 이미 다른 것이 있어요. 다른 폴더를 고르세요.", invalid_target_dir: "이 PC에서 그 폴더에는 클론할 수 없어요. 다른 폴더를 고르세요.",
     gh_missing: "이 PC에 GitHub CLI(gh)가 설치되어 있지 않아 내용을 읽을 수 없어요.", gh_signed_out: "이 PC의 gh가 GitHub에 로그인되어 있지 않아 내용을 읽을 수 없어요.", gh_failed: "gh가 읽지 못했어요. 없는 번호이거나, 이 PC의 GitHub 로그인으로는 볼 권한이 없어요.",
     glab_missing: "이 PC에 GitLab CLI(glab)가 설치되어 있지 않아 내용을 읽을 수 없어요.", glab_failed: "glab이 읽지 못했어요. 없는 번호이거나, 이 PC의 GitLab 로그인으로는 볼 권한이 없어요.",
@@ -52,7 +52,7 @@ const ja: typeof en = {
   words: (kind, number, url) => kind === "pr" ? `プルリクエスト #${number} を見て、何を変更するのか、何が残っているのかを教えてください: ${url}` : `Issue #${number} を見て、変更を始める前に短い計画を提案してください: ${url}`,
   secret: "ユーザー名やパスワードを含むアドレスは使えません。削除したので、それらを除いて入力してください。サインインには PC の git のものを使います。", settings: "設定の GitHub", failed: "実行できませんでした。", lost: "PC が応答しませんでした。クローンがまだ続いている可能性があります。少し待ってから、もう一度開始してください。",
   why: {
-    invalid_git_target: "リポジトリ、Issue、プルリクエストのアドレスではありません。", clone_denied: "クローンできませんでした。リポジトリが存在しないか、この PC の git のサインインでは読み取れません。", clone_timeout: "クローンが 2 分 30 秒を超えたため停止しました。ターミナルでクローンしてから、そのフォルダーで始めてください。",
+    git_unavailable: "この PC に git がインストールされていません。", invalid_git_target: "リポジトリ、Issue、プルリクエストのアドレスではありません。", clone_denied: "クローンできませんでした。リポジトリが存在しないか、この PC の git のサインインでは読み取れません。", clone_timeout: "クローンが 2 分 30 秒を超えたため停止しました。ターミナルでクローンしてから、そのフォルダーで始めてください。",
     clone_running: "そのフォルダーへのクローンがすでに進んでいます。終わってから、もう一度開始してください。", target_exists: "そのフォルダーにはすでに別のものがあります。ほかのフォルダーを選んでください。", invalid_target_dir: "この PC では、そのフォルダーにクローンできません。ほかのフォルダーを選んでください。",
     gh_missing: "この PC に GitHub CLI（gh）がインストールされていないため、詳細を読み取れません。", gh_signed_out: "この PC の gh が GitHub にサインインしていないため、詳細を読み取れません。", gh_failed: "gh で読み取れませんでした。番号が存在しないか、この PC の GitHub のサインインでは見られません。",
     glab_missing: "この PC に GitLab CLI（glab）がインストールされていないため、詳細を読み取れません。", glab_failed: "glab で読み取れませんでした。番号が存在しないか、この PC の GitLab のサインインでは見られません。",
@@ -68,7 +68,7 @@ const zh: typeof en = {
   words: (kind, number, url) => kind === "pr" ? `查看拉取请求 #${number}，告诉我它改了什么、还有什么没有解决：${url}` : `查看议题 #${number}，在做任何更改之前先提出一个简短的计划：${url}`,
   secret: "不接受包含用户名或密码的地址。已将其清除：请去掉这些内容后重新输入，登录会使用电脑自己的 git 登录信息。", settings: "设置中的 GitHub", failed: "操作未成功。", lost: "电脑没有响应。克隆可能仍在进行：请稍等片刻，然后重新开始。",
   why: {
-    invalid_git_target: "这不是仓库、议题或拉取请求的地址。", clone_denied: "无法克隆。仓库不存在，或此电脑的 git 登录无权读取它。", clone_timeout: "克隆超过两分半钟，已停止。请在终端中克隆，然后在该文件夹中开始。",
+    git_unavailable: "此电脑未安装 git。", invalid_git_target: "这不是仓库、议题或拉取请求的地址。", clone_denied: "无法克隆。仓库不存在，或此电脑的 git 登录无权读取它。", clone_timeout: "克隆超过两分半钟，已停止。请在终端中克隆，然后在该文件夹中开始。",
     clone_running: "正在向该文件夹克隆。请等它完成后重新开始。", target_exists: "该文件夹中已有其他内容。请选择另一个文件夹。", invalid_target_dir: "此电脑无法克隆到该文件夹。请选择另一个文件夹。",
     gh_missing: "此电脑未安装 GitHub CLI（gh），因此无法读取详情。", gh_signed_out: "此电脑上的 gh 未登录 GitHub，因此无法读取详情。", gh_failed: "gh 无法读取。编号不存在，或此电脑的 GitHub 登录无权查看。",
     glab_missing: "此电脑未安装 GitLab CLI（glab），因此无法读取详情。", glab_failed: "glab 无法读取。编号不存在，或此电脑的 GitLab 登录无权查看。",
@@ -111,8 +111,6 @@ function openOn(pc: PcView, { existing }: Found, branch: string | null): Workspa
 const partsOf = (address: string): [string, string] => { const scheme = /^\s*[a-z][a-z0-9+.-]*:\/\//i.exec(address)?.[0] ?? ""; return [scheme.trim().toLowerCase(), address.slice(scheme.length)]; };
 /** Whether it holds a password, or a name on the web; `git@host:path` holds neither. */
 export function holdsSecret(address: string): boolean { const [scheme, rest] = partsOf(address); return (/^https?:/.test(scheme) && /^[^/?#]*@/.test(rest)) || /^[^@]*:[^@]*@/.test(rest); }
-/** Whether somebody writes an address where a folder is asked for. */
-export const isAddress = (folder: string): boolean => folder.includes("://") || (folder.includes("@") && folder.includes(":"));
 
 export interface Address { found: Found | null; why: string | null; busy: boolean; /** Where it is cloned to. */ dir: string; setDir: (dir: string) => void; /** Nobody wants a checkout of the pull request. */ only: boolean; setOnly: (only: boolean) => void; again: () => void }
 /** What is at an address, by a PC; null for none. It is asked once nobody types any more. */
@@ -164,19 +162,21 @@ export async function toBegin(pc: PcView, address: string, { found, dir, only }:
 
 const LABEL = "text-xs font-medium text-dim", NOTE = "text-xs text-dim wrap-anywhere";
 /** The field for the address, and below it what is there and what will be done with it. */
-export function AddressFields({ pc, value, onChange, field, choice, refused, at: { found, why, busy, dir, setDir, only, setOnly } }: { pc: PcView; value: string; onChange: (value: string) => void; field: string; choice: string; /** An address was taken out of the field as it held a password. */ refused: boolean; at: Address }) {
-  const branch = found && !only ? branchOf(found) : null, there = found && openOn(pc, found, branch), warning = found?.cli_warning?.code;
+export function AddressFields({ pc, value, onChange, field, choice, refused, starting, at: now }: { pc: PcView; value: string; onChange: (value: string) => void; field: string; choice: string; /** An address was taken out of the field as it held a password. */ refused: boolean; /** What was pressed goes on. */ starting: boolean; at: Address }) {
+  const own = now.found && !now.only ? branchOf(now.found) : null, shown = { ...now, branch: own, there: now.found && openOn(pc, now.found, own) }, sent = useRef(shown);
+  // while it goes on this stays what was sent: the start itself makes what a look finds by then
+  if (!starting) sent.current = shown;
+  const { found, why, busy, dir, setDir, only, setOnly, branch, there } = sent.current, warning = found?.cli_warning?.code;
   return <section className="flex min-w-0 flex-col gap-1">
     <h2 className={LABEL}>{w.address}</h2>
     <input autoFocus className={`${field} font-mono`} value={value} placeholder={w.example} aria-label={w.address} aria-invalid={refused || why !== null || undefined} aria-describedby="git-address" required maxLength={2000} inputMode="url" autoCapitalize="off" autoCorrect="off" autoComplete="off" spellCheck={false} onChange={({ target }) => onChange(target.value)} />
-    <p id="git-address" role="status" className={refused || why ? "text-xs text-blocked wrap-anywhere" : NOTE}>{refused ? w.secret : why ?? (busy ? w.reading(pc.name || "PC") : w.hint(pc.name || "PC"))}</p>
+    <p id="git-address" role="status" className={refused || why || warning ? "text-xs text-blocked wrap-anywhere" : NOTE}>{refused ? w.secret : warning ? <>{w.why[warning] ?? w.why["gh_failed"]} {w.onlyRepo}{SERVED && /^gh_(?:missing|signed_out)$/.test(warning) && <> <a className="font-medium text-accent" href={`${HOME}/settings/github`}>{w.settings}</a></>}</> : why ?? (busy ? w.reading(pc.name || "PC") : w.hint(pc.name || "PC"))}</p>
     {found && <div className="mt-1 flex min-w-0 flex-col gap-2 rounded-md border border-line bg-box p-3">
       <div className="min-w-0">
         <p className={NOTE}>{found.host_name} · {found.repo}{found.number !== undefined && ` · ${w.kind[found.kind]} #${found.number}`}</p>
-        <p className="line-clamp-2 text-sm font-medium text-strong wrap-anywhere">{found.title ?? found.repo}</p>
+        <p className="line-clamp-2 text-sm font-medium text-strong wrap-anywhere">{/* the PC makes one up, in English, where it could not read it */ warning ? found.repo_name : found.title ?? found.repo}</p>
         {found.kind === "pr" && !warning && found.branch && <p className={NOTE}><span className="font-mono">{found.branch}{found.base_branch && ` → ${found.base_branch}`}</span>{found.author && ` · ${w.by(`@${found.author}`)}`}{(found.checks_state === "fail" || found.checks_state === "pending") && ` · ${t.pullState[found.checks_state === "fail" ? "failing" : "pending"]}`}</p>}
       </div>
-      {warning && <p className="text-xs text-blocked">{w.why[warning] ?? w.why["gh_failed"]} {w.onlyRepo}{SERVED && /^gh_(?:missing|signed_out)$/.test(warning) && <> <a className="font-medium text-accent" href={`${HOME}/settings/github`}>{w.settings}</a></>}</p>}
       {found.existing ? <>
         {found.kind === "pr" && branchOf(found) && <div className="flex flex-wrap gap-2" role="group" aria-label={w.how}>{([[false, w.tree], [true, w.ask]] as const).map(([is, label]) => <button key={label} type="button" aria-pressed={only === is} className={choice} onClick={() => setOnly(is)}>{label}</button>)}</div>}
         <p className={NOTE}>{branch ? there ? w.joins(branch, there.name) : w.makes(branch, found.existing.label) : w.opens(found.existing.cwd)}</p>

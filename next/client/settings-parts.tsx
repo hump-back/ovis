@@ -6,6 +6,7 @@ import { createContext, type CSSProperties, isValidElement, type KeyboardEvent a
 import { BTN } from "./buttons.ts";
 import type { PcView } from "./pc.ts";
 import { isReached } from "./way.ts";
+import { t } from "./words.ts";
 import type { SettingsWords } from "./words/settings/en.ts";
 
 export { BTN, BTN_DANGER, BTN_GHOST, BTN_PRIMARY } from "./buttons.ts";
@@ -27,12 +28,15 @@ export const Card = ({ title, note, children }: { title?: string | undefined; no
   const words = useContext(Sought), found = title !== undefined && words.length > 0 && says(words, title);
   return <section data-found={found ? "" : undefined} tabIndex={-1} className="flex min-w-0 flex-col gap-2 outline-none">{title && <h2 className="px-4.25 text-xs font-semibold tracking-[.06em] text-dim">{title}</h2>}{note && <p className="px-4.25 text-xs text-dim">{note}</p>}<div className={`${CARD} empty:hidden`}>{found ? <Sought.Provider value={[]}>{children}</Sought.Provider> : children}</div></section>;
 };
+/** Why nothing can be changed on this page of a PC just now. One that is only on its way is not said to be out of reach, and `gone` is said of one that does not answer. `itself`: what stands for a name that is not known yet. */
+export const Unreached = ({ pc: { connection, brief, name }, gone, itself }: { pc: PcView; gone: (pc: string) => string; itself: string }) => connection !== "live" && <p role="status" className="rounded-lg border border-hair bg-frame px-4 py-2.5 text-xs text-dim">
+  {brief || connection === "connecting" ? t.connection.connecting : connection === "update" || connection === "refused" ? `${name || itself}: ${t.connection[connection]}` : gone(name || itself)}</p>;
 /** What few look for. A search finds it like the rest. */
-export function Fold({ title, children }: { title: string; children: ReactNode }) {
+export function Fold({ title, open = false, children }: { title: string; /** How it stands before somebody presses it. */ open?: boolean; children: ReactNode }) {
   const w = useContext(Words), all = useRef<HTMLDivElement>(null), [changed, setChanged] = useState(0);
   // as many as one could undo; the rows know
   useEffect(() => setChanged(all.current?.querySelectorAll("[data-changed]").length ?? 0));
-  return useContext(Sought).length > 0 ? <>{children}</> : <details className="group">
+  return useContext(Sought).length > 0 ? <>{children}</> : <details className="group" open={open}>
     <summary className="flex min-h-8.5 cursor-pointer list-none items-center gap-2 rounded-md px-4.25 text-sm font-semibold text-dim hover:text-strong touch:min-h-11 [&::-webkit-details-marker]:hidden"><ChevronRight size={16} className="flex-none transition-transform group-open:rotate-90" aria-hidden="true" />{title}{changed > 0 && w && <span className="ml-auto text-xs font-medium text-accent">{w.changed(changed)}</span>}</summary>
     <div ref={all} className="flex flex-col gap-5 pt-3">{children}</div>
   </details>;
@@ -41,11 +45,11 @@ export function Fold({ title, children }: { title: string; children: ReactNode }
 export const Found = ({ text, children }: { text: ReactNode; children: ReactNode }) => { const words = useContext(Sought); return words.length > 0 && !says(words, text) ? null : <div data-row="" className="min-w-0">{children}</div>; };
 interface RowProps { icon?: LucideIcon | undefined; mark?: ReactNode; label: ReactNode; note?: ReactNode; /** what it is for: beside the mouse, and under the row for a finger */ help?: ReactNode; /** how it stands, as wide as the row */ state?: ReactNode; keywords?: string | undefined; undo?: (() => void) | false | undefined; wide?: boolean | undefined; /** How it looks, beside its control. */ preview?: ReactNode; children?: ReactNode }
 export function Row({ icon: Icon, mark = Icon && <Icon size={16} />, label, note, help, state, keywords, undo, wide, preview, children }: RowProps) {
-  const words = useContext(Sought), w = useContext(Words), [open, setOpen] = useState(false), under = `basis-full text-xs sheet:col-span-full sheet:text-sm ${mark ? "pl-6" : ""}`;
+  const words = useContext(Sought), w = useContext(Words), [open, setOpen] = useState(false), under = `min-w-0 basis-full text-xs wrap-anywhere sheet:col-span-full sheet:text-sm ${mark ? "pl-6" : ""}`;
   if (words.length > 0 && !says(words, label, note, help, state, keywords)) return null;
   const tell = ({ target }: { target: EventTarget }): void => { if (help && !(target as Element).closest("a, button")) setOpen(!open); };
   const beside = `flex min-w-0 items-center gap-2 ${wide ? "max-w-full flex-1 flex-wrap justify-end has-[>:is([role=radiogroup],[data-whole])]:flex-none sheet:col-span-full sheet:flex-none sheet:justify-start" : "flex-none"}`;
-  const row = <div data-row="" data-changed={undo ? "" : undefined} className={`relative flex min-h-12.5 min-w-0 flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2 touch:min-h-14.5 touch:py-3 ${wide ? `[&:has(>*>:is([role=radiogroup],[data-whole]))>:first-child]:min-w-14 [&:has(>*>:is([role=radiogroup],[data-whole]))>:first-child]:flex-1 ${preview ? "sheet:grid sheet:grid-cols-[minmax(0,1fr)_auto]" : "sheet:flex-col sheet:flex-nowrap sheet:items-stretch"}` : ""}`}>
+  const row = <div data-row="" data-changed={undo ? "" : undefined} className={`relative flex min-h-12.5 min-w-0 flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2 touch:min-h-14.5 touch:py-3 ${wide ? `[&:has(>*>:is([role=radiogroup],[data-whole]))>:first-child]:min-w-14 [&:has(>*>:is([role=radiogroup],[data-whole]))>:first-child]:flex-1 ${preview ? "sheet:grid sheet:grid-cols-[minmax(0,1fr)_auto]" : "sheet:flex-col sheet:flex-nowrap sheet:items-stretch"}` : note ? /* a button with words, which is no switch and no sign alone, goes under the text before that is squeezed into a narrow column */ "sheet:[&:has(>*>:is(a,button).inline-flex:not([role]))>:first-child]:basis-40" : ""}`}>
     <div className={`flex min-w-0 flex-col gap-0.5 ${wide ? "flex-none max-w-full" : "flex-1"}`} onClick={tell}>
       <span className="flex min-w-0 items-center text-sm font-medium text-strong sheet:text-base">{mark && <span className="mr-2 grid size-4 flex-none place-items-center text-dim" aria-hidden="true">{mark}</span>}<span className="min-w-0 wrap-anywhere">{label}</span>
         {undo && w && <button type="button" title={w.restore} aria-label={`${w.restore}: ${textOf(label)}`} className="-my-1 ml-1 grid size-6 flex-none place-items-center rounded-sm text-dim hover:bg-hover hover:text-strong touch:-my-3 touch:size-11" onClick={undo}><RotateCcw size={14} aria-hidden="true" /></button>}</span>

@@ -12,6 +12,8 @@ import { push, talk } from "./shop.ts";
 /** `device`: what the page takes itself to be on, over a phone; `on`: the one browser that has it; `both`: something in it differs where the PC opens today's screens and not these `first`; `noise`: faults that are not Ovis's. */
 export type Ways = Record<string, { size?: { width: number; height: number }; on?: "chromium" | "webkit"; device?: Device; noise?: RegExp; /** It is about noon where the page is: a time some minutes from now is of the same day. */ noon?: true } & ({ both?: never; walk(way: Way): Promise<void> } | { both: true; walk(way: Way & { first: boolean }): Promise<void> })>;
 export interface Device { userAgent?: string; platform: string; touch: number }
+/** Chrome on a phone with Android. */
+export const ANDROID: Device = { userAgent: "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Mobile Safari/537.36", platform: "Linux armv81", touch: 5 };
 /** The last words of a chat, looked at after every frame: before it is drawn they may still be put back. */
 async function still({ page, pc, open }: Way): Promise<void> {
   pc.gone("question:q1");
@@ -1974,6 +1976,48 @@ export const WAYS: Ways = {
     await enters(box(page), { keyCode: 229 });
     await until(() => pc.typed.length === 2);
     equal(pc.typed[1], "pay gets 다시");
+  } },
+
+  "on Android one Enter sends the message with the Korean syllable that is still open in it, and leaves none in the box": { on: "chromium", device: ANDROID, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    await page.addInitScript(() => { localStorage.setItem("ovis:enter-sends", "true"); });
+    await open();
+    await box(page).focus();
+    await asGboard(page, "안녕", "글");
+    await until(() => pc.typed.length === 1);
+    deepEqual(pc.typed, ["pay gets 안녕글"]);
+    equal(await box(page).inputValue(), "");
+    // to a question it answers
+    pc.put({ ...push("q3"), options: [], write: true });
+    const words = card(page).getByRole("textbox");
+    await see(words);
+    await Bun.sleep(1_000);
+    await words.focus();
+    await asGboard(page, "다", "시");
+    await until(() => pc.typed.length === 2);
+    equal(pc.typed[1], "pay answers q3: 다시");
+  } },
+
+  "on Android one Enter opens what the list finds, and makes a folder, with a Korean syllable still open": { on: "chromium", device: ANDROID, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    await open("/next/new");
+    await tap(page.getByRole("button", { name: "Browse", exact: true }));
+    const find = page.getByRole("searchbox", { name: "Filter folders" }), name = page.getByRole("textbox", { name: "New folder" });
+    // the one that looks for a folder begins no work
+    await find.focus();
+    await asGboard(page, "없", "음");
+    await Bun.sleep(500);
+    deepEqual(pc.layouts, []);
+    equal(await find.inputValue(), "없음");
+    await find.press("Escape");
+    await tap(page.getByRole("button", { name: "New folder" }));
+    await name.focus();
+    await asGboard(page, "사", "진");
+    await gone(name);
+    await open("/next");
+    await page.getByRole("searchbox", { name: "Search" }).focus();
+    await asGboard(page, "재", "고");
+    await page.waitForURL("**/next/pane/count");
   } },
 
   "chips, the menu behind a slash, files and stop": { async walk({ page, pc, open }) {
@@ -6807,6 +6851,55 @@ export const WAYS: Ways = {
     ok(await inView(own), "led back to Point 15");
   } },
 
+  "a phone turned close to the end of a chat keeps the line that is read, whichever of its sizes comes first, and whoever goes on at the end meanwhile stays there": { async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    const words = "and more words that need several lines on a phone held upright, and fewer on one that lies on its side ".repeat(5).trim();
+    pc.chats.set("pay", talk({ type: "user", text: "Explain everything" }, { type: "text", text: Array.from({ length: 30 }, (_, i) => `- Point ${i + 1}, ${words}`).join("\n"), ends: true }));
+    await open();
+    const log = page.getByRole("log"), scroller = page.locator(".chat .scroller"), point = log.locator("li", { hasText: /^\s*Point 28,/ });
+    await see(log.getByText(/^\s*Point 30,/));
+    /** The page gets these sizes some pictures after each other, as a busy browser tells of them. */
+    const gets = (...sizes: { width?: number; height?: number }[]): Promise<void> => page.evaluate(async (sizes) => {
+      for (const { width, height } of sizes) {
+        const { style } = document.getElementById("root")!;
+        if (width) style.width = `${width}px`;
+        if (height) style.height = `${height}px`;
+        for (let i = 0; i < 3; i += 1) await new Promise(requestAnimationFrame);
+      }
+    }, sizes);
+    const offsetOf = (): Promise<number> => point.evaluate((el) => Math.round(el.getBoundingClientRect().top - el.closest(".scroller")!.getBoundingClientRect().top));
+    const rests = (): Promise<number> => scroller.evaluate((box) => Math.round(Math.abs(getComputedStyle(box).flexDirection === "column-reverse" ? box.scrollTop : box.scrollHeight - box.clientHeight - box.scrollTop)));
+    for (const sizes of [[{ width: 844 }, { height: 390 }], [{ height: 390 }, { width: 844 }], [{ width: 844, height: 390 }]]) {
+      await gets({ width: 390, height: 844 });
+      await Bun.sleep(1_100);
+      await point.evaluate((el) => { const box = el.closest(".scroller")!; box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top; });
+      await until(async () => Math.abs(await offsetOf()) <= 2);
+      await gets({}, ...sizes);
+      await Bun.sleep(300);
+      ok(Math.abs(await offsetOf()) <= 2, `Point 28 stood at ${await offsetOf()} px, ${await rests()} px above the end, after ${JSON.stringify(sizes)}`);
+    }
+    // all that is left fits on the wide page. Whoever goes on there belongs to the end
+    const goesOn: Record<string, () => Promise<unknown>> = {
+      "a press": () => page.locator("body").dispatchEvent("pointerdown"),
+      "words that came": async () => { pc.change("pay", { status: "working" }); pc.writes("pay", `New, ${words}`); await see(log.getByText(/^New,/)); },
+      "a message": () => page.keyboard.press("ControlOrMeta+Enter"),
+    };
+    for (const [what, act] of Object.entries(goesOn)) {
+      await gets({ width: 390, height: 844 });
+      await Bun.sleep(1_100);
+      if (what === "a message") await box(page).fill("Go on");
+      await point.evaluate((el) => { const box = el.closest(".scroller")!; box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top; });
+      await until(async () => Math.abs(await offsetOf()) <= 2);
+      await gets({}, { width: 844 });
+      ok(await rests() < 4, `${await rests()} px above the end on the wide page, before ${what}`);
+      await act();
+      await gets({ height: 390 });
+      await Bun.sleep(300);
+      ok(await rests() < 4, `${await rests()} px above the end after ${what}`);
+    }
+    await until(() => pc.typed.length === 1);
+  } },
+
   "a phone turned there and back shows the line that was read, with a keyboard that came before and goes after it, and close to the end of the chat": { async walk({ page, pc, open }) {
     pc.gone("question:q1");
     const words = "and more words that need several lines on a phone held upright, and fewer on one that lies on its side ".repeat(5).trim();
@@ -7894,6 +7987,13 @@ export const WAYS: Ways = {
     equal(await page.getByRole("link", { name: "Back to the earlier screens" }).count(), first ? 1 : 0);
     for (const [step, heading] of [["Install an agent", "Agents"], ["Connect your phone", "PCs & devices"]] as const) {
       await page.getByRole("link", { name: step }).click();
+      if (step === "Connect your phone") {
+        // the window for it is open already, over the page it belongs to
+        const connect = page.getByRole("dialog", { name: "Add a connection" });
+        await see(connect);
+        await page.keyboard.press("Escape");
+        await gone(connect);
+      }
       await see(settings.getByRole("heading", { name: heading, level: 1 }));
       await page.keyboard.press("Escape");
       await gone(settings);
@@ -10800,7 +10900,7 @@ Press <kbd>Ctrl</kbd> + <kbd>C</kbd> to stop it.
     const name = page.getByRole("textbox", { name: "Optional workspace label" });
     await name.fill("footer");
     equal(await first.inputValue(), "");
-    await until(async () => (await page.evaluate<string>("sessionStorage.getItem('ovis:next-new-work') ?? ''")).includes("And the footer") && !(await page.evaluate<string>("sessionStorage.getItem('ovis:next-new-work') ?? ''")).includes("going:"));
+    await until(async () => (await page.evaluate<string>("sessionStorage.getItem('ovis:next-new-work') ?? ''")).includes("And the footer") && !(await page.evaluate<string>("sessionStorage.getItem('ovis:next-new-work') ?? ''")).includes('"goes"'));
     pc.refuses = null;
     await open("/next/new");
     deepEqual([await name.inputValue(), await first.inputValue()], ["footer", "And the footer"]);
@@ -10810,7 +10910,7 @@ Press <kbd>Ctrl</kbd> + <kbd>C</kbd> to stop it.
     await first.fill("And the logout");
     await starts();
     const withFirst = await page.evaluate<string>("sessionStorage.getItem('ovis:next-new-work') ?? ''");
-    ok(withFirst.includes("going:") && withFirst.includes("/home/me/notes") && withFirst.includes("And the logout") && !withFirst.includes("footer"), withFirst);
+    ok(withFirst.includes('"goes"') && withFirst.includes("/home/me/notes") && withFirst.includes("And the logout") && !withFirst.includes("footer"), withFirst);
     await open("/next/new");
     await see(page.getByText(/It may have started all the same/));
     deepEqual([await folder.inputValue(), await name.inputValue(), await first.inputValue()], ["/home/me/notes", "", "And the logout"]);
@@ -10819,13 +10919,13 @@ Press <kbd>Ctrl</kbd> + <kbd>C</kbd> to stop it.
     await open("/next/new");
     await see(page.getByText(/It may have started all the same/));
     deepEqual([await folder.inputValue(), await name.inputValue(), await first.inputValue()], ["/home/me/notes", "", "And the logout"]);
-    equal((await page.evaluate<string>("sessionStorage.getItem('ovis:next-new-work') ?? ''")).includes("going:"), false);
+    equal((await page.evaluate<string>("sessionStorage.getItem('ovis:next-new-work') ?? ''")).includes('"goes"'), false);
     // without a first message, a changed folder still stays with the warning while the name does not leak
     await first.fill("");
     await name.fill("Diary");
     await starts();
     const onlyFolder = await page.evaluate<string>("sessionStorage.getItem('ovis:next-new-work') ?? ''");
-    ok(onlyFolder.includes("going:") && onlyFolder.includes("/home/me/notes") && !onlyFolder.includes("Diary"), onlyFolder);
+    ok(onlyFolder.includes('"goes"') && onlyFolder.includes("/home/me/notes") && !onlyFolder.includes("Diary"), onlyFolder);
     await open("/next/new");
     await see(page.getByText(/It may have started all the same/));
     deepEqual([await folder.inputValue(), await name.inputValue()], ["/home/me/notes", ""]);
@@ -10833,7 +10933,7 @@ Press <kbd>Ctrl</kbd> + <kbd>C</kbd> to stop it.
     await open("/next/new");
     await see(page.getByText(/It may have started all the same/));
     deepEqual([await folder.inputValue(), await name.inputValue()], ["/home/me/notes", ""]);
-    equal((await page.evaluate<string>("sessionStorage.getItem('ovis:next-new-work') ?? ''")).includes("going:"), false);
+    equal((await page.evaluate<string>("sessionStorage.getItem('ovis:next-new-work') ?? ''")).includes('"goes"'), false);
     // and starting then runs in the restored folder without the old name
     await start.tap();
     // each start above comes to the PC as late as this one, also those of a page that is gone: the last of them is not always this one
@@ -11247,6 +11347,24 @@ Press <kbd>Ctrl</kbd> + <kbd>C</kbd> to stop it.
     equal(pc.typed.at(-1), "start pay");
     await see(page.getByRole("combobox", { name: "Message Claude…" }));
     equal(new URL(page.url()).pathname, "/next/pane/pay");
+  } },
+
+  "what a restart stopped in one of two panes is said in that pane, and only of another PC which one it was": { size: { width: 1300, height: 900 }, async walk({ page, pc, pcs, open }) {
+    pc.gone("question:q1");
+    const stop = (where: ScriptedPc, pane: string): void => { where.change(pane, { agent: null, status: "unknown" }); where.put({ ...where.entities.get("pc") as Pc, stopped: { restart: "r1", panes: [{ pane, agent: { id: "claude", name: "Claude Code" }, at: Date.now() - 60_000 }] } }); };
+    pc.put({ kind: "workspace", id: "checkout", name: "checkout-api", panes: ["pay", "export"], tabs: ["both-tab"] }, { kind: "tab", id: "both-tab", name: "Both", shape: { split: "right", share: 0.5, first: { pane: "pay" }, second: { pane: "export" } }, alone: null });
+    stop(pc, "export");
+    await open("/next/pane/pay");
+    // also while somebody is in the other one
+    const said = page.getByText(/^Claude Code ran here until the restart/), choose = page.getByRole("button", { name: "Choose…" }), rows = page.getByRole("list", { name: "Stopped agent sessions" }).getByRole("listitem");
+    await see(said);
+    const [box, pane, other] = await Promise.all([said.boundingBox(), page.locator("section[data-menu='pane:export']").boundingBox(), page.locator("section[data-menu='pane:pay']").boundingBox()]);
+    ok(box!.x >= pane!.x && box!.x + box!.width <= pane!.x + pane!.width && box!.y > pane!.y && other!.y === pane!.y);
+    await choose.click();
+    ok(!(await rows.first().innerText()).includes("쓰래드리퍼"));
+    const mini = pcs.get("mini")!, there = [...mini.entities.values()].find((one): one is Pane => one.kind === "pane" && one.agent !== null)!;
+    stop(mini, there.id);
+    await until(async () => await rows.count() === 2 && (await rows.allInnerTexts()).some((row) => row.startsWith("맥미니 · ")));
   } },
 
   "new work says where it starts, also when only one PC of several can be reached": { async walk({ page, pcs, open }) {
@@ -15419,6 +15537,16 @@ export const enters = (field: Locator, how: { isComposing?: true; keyCode?: numb
   if (ended) field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
   return field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...how }));
 }, [how, ended] as const);
+
+/** Writes in the field that has the keyboard and presses Enter once as Gboard does it: `last` is still open then, and is written for good right behind the key. */
+export async function asGboard(page: Page, words: string, last: string): Promise<void> {
+  const keys = await page.context().newCDPSession(page);
+  await page.keyboard.insertText(words);
+  await keys.send("Input.imeSetComposition", { text: last, selectionStart: last.length, selectionEnd: last.length });
+  await page.keyboard.down("Enter");
+  await keys.send("Input.insertText", { text: last });
+  await page.keyboard.up("Enter");
+}
 
 /** Opens a pane at rest, and waits until what is there already is no news. */
 async function elsewhere(page: Page, open: Way["open"]): Promise<void> {

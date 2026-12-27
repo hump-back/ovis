@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { withTempDir } from "../../../../packages/protocol/fs-test-helpers.ts";
 import { HistoryChanged } from "../common/conversation-shared.ts";
 import { agyTranscriptPage } from "../../panes/transcript-pages.ts";
-import { agyDatabasePath, agyToolOutput, forgetAgyState } from "./agy.ts";
+import { agyDatabasePath, agyToolOutput, forgetAgyState, withAgyHistory } from "./agy.ts";
 
 const count = 400;
 const next = 2 * count;
@@ -15,7 +15,7 @@ const step = (step_index: number, type: string, content: string, extra = {}) =>
 type Page = Awaited<ReturnType<typeof agyTranscriptPage>>;
 const questions = (page: Page) => page.turns.flatMap(t => t.role === "user" && t.parts[0]?.kind === "text" ? [t.parts[0].text] : []);
 
-function ledger(run: (path: string, db: Database) => Promise<void>, prefix = "") {
+function withLedger(run: (path: string, db: Database) => Promise<void>) {
   return withTempDir("agy-window-", async dir => {
     const path = join(realpathSync(dir), "brain", "session", ".system_generated", "logs", "transcript_full.jsonl");
     const catalog = agyDatabasePath(path);
@@ -24,15 +24,50 @@ function ledger(run: (path: string, db: Database) => Promise<void>, prefix = "")
     const db = new Database(catalog);
     try {
       db.exec("PRAGMA journal_mode=WAL; CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER DEFAULT 3); CREATE INDEX idx_steps_status ON steps(status)");
-      const insert = db.query("INSERT INTO steps(idx) VALUES (?)");
-      db.transaction(() => { for (let n = 0; n < next; n++) insert.run(n); })();
-      const body = "x".repeat(12 * 1024);
-      writeFileSync(path, prefix + prompts.map((q, i) =>
-        step(2 * i, "USER_INPUT", q) + step(2 * i + 1, "PLANNER_RESPONSE", `answer ${i} ${body}`)).join(""));
       await run(path, db);
     } finally { db.close(); forgetAgyState(path); }
   });
 }
+
+function ledger(run: (path: string, db: Database) => Promise<void>, prefix = "") {
+  return withLedger(async (path, db) => {
+    const insert = db.query("INSERT INTO steps(idx) VALUES (?)");
+    db.transaction(() => { for (let n = 0; n < next; n++) insert.run(n); })();
+    const body = "x".repeat(12 * 1024);
+    writeFileSync(path, prefix + prompts.map((q, i) =>
+      step(2 * i, "USER_INPUT", q) + step(2 * i + 1, "PLANNER_RESPONSE", `answer ${i} ${body}`)).join(""));
+    await run(path, db);
+  });
+}
+
+it("keeps one logical AGY step even when its record repeats more than 100,000 times", () => withLedger(async (path, db) => {
+  db.exec("INSERT INTO steps(idx) VALUES (0)");
+  writeFileSync(path, step(0, "USER_INPUT", "timer").repeat(100_001));
+  const page = await agyTranscriptPage(path, { prompts: 1 });
+  expect(questions(page)).toEqual(["timer"]);
+  expect(page.cursor).toBeNull();
+}));
+
+it("can read earlier AGY turns after the recent window fills its replay cache", () => withLedger(async (path, db) => {
+  db.exec("INSERT INTO steps(idx) VALUES (0),(1),(2)");
+  const timer = step(2, "USER_INPUT", "timer");
+  writeFileSync(path, step(0, "USER_INPUT", "earlier") +
+    step(1, "PLANNER_RESPONSE", "x".repeat(600 * 1024)) + timer);
+  expect(await withAgyHistory(path, value => value.indices)).toEqual([1, 2]);
+  appendFileSync(path, timer.repeat(100_001));
+  expect(await withAgyHistory(path, value => value.indices)).toEqual([1, 2]);
+  const page = await agyTranscriptPage(path, { prompts: 2 });
+  expect(questions(page)).toEqual(["earlier", "timer"]);
+}));
+
+it("ends a bare AGY compact when a backward page expansion finds the preceding prompt", () => withLedger(async (path, db) => {
+  db.exec("INSERT INTO steps(idx) VALUES (0),(1)");
+  writeFileSync(path, step(0, "USER_INPUT", "<USER_REQUEST>\n/compact\n</USER_REQUEST>\n<ADDITIONAL_METADATA>") +
+    step(1, "CHECKPOINT", "x".repeat(600 * 1024)));
+  const projection = await withAgyHistory(path, value => value, undefined, { prompts: 1 });
+  expect(projection.indices).toEqual([0, 1]);
+  expect(projection.activity).toBe("idle");
+}));
 
 it("opens recent AGY turns despite an unreadable old prefix", () => ledger(async path => {
   const page = await agyTranscriptPage(path, { prompts: 3 });
