@@ -35,7 +35,7 @@ const record = (value: unknown): Record<string, unknown> => value !== null && ty
 export class AgyUnavailable extends Error { constructor() { super("Agy history is unavailable"); } }
 interface StepModel { model: string; reasoning_effort: string | null; source: "settings" | "planner" }
 interface Step { index: number; start: number; end: number; type: string; status: string; digest: string; activity?: "working" | "idle" | undefined; model?: StepModel | undefined; compact?: true | undefined }
-interface Index { physical: Step[]; ambiguous: boolean; origin: number; base: number; identity: string; size: number; changed: string; scanned: number; prefix: Hash; revision: string; steps: Step[]; visible: Step[]; retired: Set<number>; resume?: LeftIndex | undefined }
+interface Index { replayRows: Step[] | undefined; ambiguous: boolean; origin: number; base: number; identity: string; size: number; changed: string; scanned: number; prefix: Hash; revision: string; steps: Step[]; visible: Step[]; retired: Set<number>; resume?: LeftIndex | undefined }
 const indexes = new Map<string, Index>();
 /**
  * What an index let go from memory leaves behind: the state no file holds (the revision, which steps were shown, which
@@ -330,21 +330,25 @@ async function agyScanOnce(path: string, fd: number): Promise<Index> {
     const left = rewritten ? undefined : index === undefined ? leftIndexes.get(path) : leaveIndex(index);
     const resume = left?.identity === identity && left.scanned <= stat.size ? left : undefined;
     const origin = resume?.origin ?? (AGY_READER ? lineBoundary(fd, stat.size, INITIAL_BYTES) : 0);
-    index = { physical: [], ambiguous: false, origin, base: resume?.base ?? origin, identity, size: stat.size, changed, scanned: origin, prefix: createHash("sha256"), revision: randomUUID(), steps: [], visible: [], retired: new Set() };
+    index = { replayRows: origin > 0 ? [] : undefined, ambiguous: false, origin, base: resume?.base ?? origin, identity, size: stat.size, changed, scanned: origin, prefix: createHash("sha256"), revision: randomUUID(), steps: [], visible: [], retired: new Set() };
     index.resume = resume;
     resumeIndex(path, index);
   }
   index.size = stat.size; index.changed = changed;
   keepIndex(path, index);
-  scanLines(path, fd, index, stat.size);
+  await scanLines(path, fd, index, stat.size);
   return index;
 }
 
 // Retain compact rows in file order, not their contents. An old timer can repeat a step
 // before the current window. Never mistake that for a rewind and discard the intervening turns.
 function foldStep(index: Index, step: Step): void {
-  if (index.physical.length >= MAX_ENTRIES) throw new AgyUnavailable();
-  index.physical.push(step);
+  // A full scan has nothing to extend backward. If a partial scan fills its replay
+  // cache, keep the logical steps and re-read the suffix only if it is needed later.
+  if (index.replayRows) {
+    if (index.replayRows.length === MAX_ENTRIES) index.replayRows = undefined;
+    else index.replayRows.push(step);
+  }
   if (step.index <= (index.steps.at(-1)?.index ?? -1)) {
     const held = findStep(index.steps, step.index);
     if (held && held.digest === step.digest && !index.retired.has(held.start)
@@ -355,19 +359,28 @@ function foldStep(index: Index, step: Step): void {
     }
     while (index.steps.length && index.steps.at(-1)!.index >= step.index) index.steps.pop();
   }
+  if (index.steps.length >= MAX_ENTRIES) throw new AgyUnavailable();
+  // A bare /compact ends at its checkpoint. Re-evaluate the preceding prompt when
+  // the same checkpoint is folded again after an earlier window is loaded.
+  if (step.type === "CHECKPOINT" && step.status === "DONE" && index.steps.at(-1)?.compact) {
+    step = { ...step, activity: "idle" };
+  }
   index.steps.push(step);
 }
 
-function scanLines(path: string, fd: number, index: Index, size: number): void {
+async function scanLines(path: string, fd: number, index: Index, size: number, replayHash?: Hash): Promise<void> {
   let position = index.scanned;
   let carry: Buffer[] = [];
   let carried = 0;
-  const end = Math.min(size, position + SCAN_BYTES);
+  const end = replayHash ? size : Math.min(size, position + SCAN_BYTES);
   while (position < end) {
     const chunk = Buffer.alloc(Math.min(64 * 1024, end - position));
-    const read = readSync(fd, chunk, 0, chunk.length, position);
+    const read = replayHash
+      ? (await readLedger(fd, chunk, 0, chunk.length, position)).bytesRead
+      : readSync(fd, chunk, 0, chunk.length, position);
     if (!read) throw new AgyUnavailable();
     const bytes = chunk.subarray(0, read);
+    replayHash?.update(bytes);
     let start = 0;
     for (let newline = bytes.indexOf(10); newline !== -1; newline = bytes.indexOf(10, start)) {
       if (carried + newline - start > MAX_LINE) throw new AgyUnavailable();
@@ -384,11 +397,9 @@ function scanLines(path: string, fd: number, index: Index, size: number): void {
       // a planner response with tools continues work; its tool-free answer ends it.
       // Reasoning is exported after the planner finishes, so it cannot prove Thinking.
       // A tool the person denied fails its step with Agy's own words, and Agy 1.5.19 ends the turn there.
-      // A bare `/compact` is answered by its checkpoint alone; with a message, Agy carries on after it.
       const compact = value.type === "USER_INPUT" && typeof value.content === "string" && agyEnvelope(value.content)?.request.trim() === "/compact" ? true : undefined;
       const activity = value.status === "ERROR" ? (typeof value.error === "string" && value.error.includes(": user denied permission ") ? "idle" : undefined)
         : value.status !== "DONE" ? undefined
-        : value.type === "CHECKPOINT" ? (index.steps.at(-1)?.compact ? "idle" : undefined)
         : value.type === "USER_INPUT" ? "working"
         : value.type === "PLANNER_RESPONSE"
           ? (Array.isArray(value.tool_calls) && value.tool_calls.length > 0) || typeof value.content !== "string" || !value.content.trim() ? "working" : "idle"
@@ -485,25 +496,29 @@ function needsOlder(projection: AgyProjection, request: AgyPageRequest): boolean
 async function extendHistory(path: string, fd: number, index: Index, budget: number, catalog: Awaited<ReturnType<typeof agyCatalogOffThread>>) {
   const origin = lineBoundary(fd, index.origin, Math.min(8 * 1024 * 1024, Math.max(INITIAL_BYTES, index.size - index.origin)));
   if (index.origin - origin > budget) throw new AgyUnavailable();
-  const expanded: Index = { ...index, origin, physical: [], ambiguous: false, steps: [], retired: new Set(index.retired),
+  const expanded: Index = { ...index, origin, replayRows: origin > 0 ? [] : undefined, ambiguous: false, steps: [], retired: new Set(index.retired),
     scanned: origin, prefix: createHash("sha256") };
   // Read the earlier lines, then fold the existing suffix in physical order. This is important
   // for timer repeats and rewinds whose original step is in the block we just uncovered.
-  scanLines(path, fd, expanded, index.origin);
-  const buf = Buffer.alloc(256 * 1024);
+  await scanLines(path, fd, expanded, index.origin);
   const check = createHash("sha256");
-  for (let at = index.origin; at < index.scanned;) {
-    const n = Math.min(buf.length, index.scanned - at);
-    const got = await readLedger(fd, buf, 0, n, at);
-    if (got.bytesRead !== n) throw new ConversationReadPending();
-    check.update(buf.subarray(0, n));
-    expanded.prefix.update(buf.subarray(0, n));
-    at += n;
+  if (index.replayRows === undefined) {
+    await scanLines(path, fd, expanded, index.scanned, check);
+  } else {
+    const buf = Buffer.alloc(256 * 1024);
+    for (let at = index.origin; at < index.scanned;) {
+      const n = Math.min(buf.length, index.scanned - at);
+      const got = await readLedger(fd, buf, 0, n, at);
+      if (got.bytesRead !== n) throw new ConversationReadPending();
+      check.update(buf.subarray(0, n));
+      expanded.prefix.update(buf.subarray(0, n));
+      at += n;
+    }
   }
   const pinned = fstatSync(fd);
   if (pinned.size !== index.size || pinned.mtimeMs + ":" + pinned.ctimeMs !== index.changed
     || check.digest("hex") !== index.prefix.copy().digest("hex")) throw new ConversationReadPending();
-  for (const step of index.physical) foldStep(expanded, step);
+  if (index.replayRows) for (const step of index.replayRows) foldStep(expanded, step);
   expanded.scanned = index.scanned;
   const projection = agyReduce(expanded, catalog, index.origin);
   return { index: expanded, projection };
