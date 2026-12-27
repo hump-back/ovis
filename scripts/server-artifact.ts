@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { buildPiIntegration } from "./install-pi-integration.ts";
 import { binaryName, type ServerPlatform } from "./server-manifest.ts";
 
@@ -27,6 +27,38 @@ export async function buildTunnel(platform: ServerPlatform, dir: string): Promis
 
 /** Whether a built server has that program in it: where Bun keeps a file that a server carries. */
 export const carriesTunnel = (binary: string): boolean => readFileSync(binary).includes("/$bunfs/root/ovis-tunnel-");
+
+/** Link SQLite into the Linux x64 helper, so the installed server works without a system SQLite library for it. */
+export async function buildAgyReader(dir: string): Promise<string> {
+  const compiler = Bun.which(process.env.CC || "cc");
+  if (!compiler) throw new Error("Building ovis-agy-reader requires a C compiler (cc or CC)");
+  const program = join(dir, "ovis-agy-reader");
+  const build = Bun.spawn([
+    compiler, "-std=c11", "-O2", "apps/host/agents/agy/native/agy-reader.c",
+    "-Wl,-Bstatic", "-lsqlite3", "-Wl,-Bdynamic", "-lm", "-ldl", "-pthread", "-o", program,
+  ], { cwd: root, env: process.env, stdin: "ignore", stdout: "inherit", stderr: "inherit" });
+  if (await build.exited !== 0) throw new Error("Could not build ovis-agy-reader. Install the SQLite headers and static library (libsqlite3-dev on Debian and Ubuntu).");
+  const packed = `${program}.gz`;
+  writeFileSync(packed, Bun.gzipSync(readFileSync(program), { level: 9 }));
+  return packed;
+}
+
+export async function buildServerBinary(platform: ServerPlatform, outfile: string, carried: string[] = [], release = false): Promise<void> {
+  if (platform !== "linux-x64" || process.platform !== "linux" || process.arch !== "x64") {
+    if (release && platform === "linux-x64") throw new Error("Build the Linux x64 release on a Linux x64 host to include ovis-agy-reader");
+    return buildBinary(platform, outfile, undefined, carried);
+  }
+  const staging = mkdtempSync(join(dirname(resolve(root, outfile)), ".agy-reader-"));
+  try {
+    let reader: string | undefined;
+    try { reader = await buildAgyReader(staging); }
+    catch (error) {
+      if (release) throw error;
+      console.warn(`${error instanceof Error ? error.message : String(error)} Using the existing snapshot reader.`);
+    }
+    await buildBinary(platform, outfile, undefined, reader ? [...carried, reader] : carried);
+  } finally { rmSync(staging, { recursive: true, force: true }); }
+}
 
 /**
  * `bun build --compile` of apps/cli/main.ts for `platform` into `outfile`: minified JavaScript and Bun bytecode, no
@@ -70,7 +102,7 @@ export async function stageServerArtifact(options: ArtifactOptions): Promise<voi
   if (!existsSync(join(dist, "index.html"))) throw new Error("Run bun run build first: the server artifact carries dist/");
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
-  await (options.build ?? buildBinary)(platform, join(dir, binaryName(platform)));
+  await (options.build ?? buildServerBinary)(platform, join(dir, binaryName(platform)));
   chmodSync(join(dir, binaryName(platform)), 0o755);
   cpSync(dist, join(dir, "dist"), { recursive: true });
   await integrations(dir);
