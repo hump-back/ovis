@@ -47,6 +47,9 @@ suites=("./$agy/agy.test.ts")
 if [[ -s $agy/agy-window.test.ts ]]; then suites+=("./$agy/agy-window.test.ts"); fi
 bun test "${suites[@]}"
 bun test ./apps/host/panes/conversation.test.ts -t 'Agy native ledger through shared paging'
+if [[ $AGY_PAGING_PATCH == applied || $AGY_PAGING_PATCH == upstream_pr ]]; then
+  env -u OVIS_AGY_READER bun test "./$agy/agy-window.test.ts" -t 'logical AGY step|ends a bare AGY compact'
+fi
 
 # Keep the host and DOM suites in separate processes: mocked modules must not
 # leak between callers. These paths also exercise the upstream fallbacks.

@@ -77,22 +77,36 @@ while read -r id pin equivalent extra; do
     pr=${equivalent#pr:}
     metadata=$(gh api "repos/$upstream/pulls/$pr")
     merged=$(jq -er '.merged | if type == "boolean" then tostring else error("missing merge status") end' <<<"$metadata")
+    adoption=""
     if [[ $merged == true ]]; then
       merge=$(jq -er '.merge_commit_sha | select(test("^[0-9a-f]{40}$"))' <<<"$metadata")
       included=$(gh api "repos/$upstream/compare/$merge...$base" --jq .status)
       case $included in
         ahead|identical)
-          echo "agy_paged=upstream_pr" >>"$GITHUB_OUTPUT"
-          echo "- $id covered by upstream #$pr ($merge)" | tee -a "$GITHUB_STEP_SUMMARY"
-          continue
+          adoption="upstream #$pr ($merge)"
           ;;
         behind|diverged) ;; # The fetched main may predate the merge.
         *) echo "::error::Unexpected ancestry status for #$pr: $included"; exit 1 ;;
       esac
     fi
-    if has_8405_reader; then
+    if [[ -z $adoption ]] && has_8405_reader; then
+      adoption="the #$pr implementation in upstream main"
+    fi
+    if [[ -n $adoption ]]; then
+      # The original reader can arrive before its review fixes. Keep only those fixes
+      # until main has both, without reapplying the reader or its build changes.
+      fix="$stack/agy-paged-upstream-fix.patch"
+      test -s "$fix"
+      if ! git apply --cached --reverse --check "${runtime_match[@]}" "$fix" 2>/dev/null; then
+        git apply --cached --whitespace=error "$fix" || {
+          echo "::error::Cannot apply AGY replay fixes on top of #$pr"
+          exit 1
+        }
+        git apply --cached --reverse --check "${runtime_match[@]}" "$fix"
+        echo "- agy-paged replay fixes applied on top of $adoption" | tee -a "$GITHUB_STEP_SUMMARY"
+      fi
       echo "agy_paged=upstream_pr" >>"$GITHUB_OUTPUT"
-      echo "- $id covered by the #$pr implementation in upstream main" | tee -a "$GITHUB_STEP_SUMMARY"
+      echo "- $id reader covered by $adoption" | tee -a "$GITHUB_STEP_SUMMARY"
       continue
     fi
   elif [[ -n $equivalent ]]; then

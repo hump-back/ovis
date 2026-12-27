@@ -1,5 +1,5 @@
 diff --git a/apps/host/agents/agy/agy.ts b/apps/host/agents/agy/agy.ts
-index 6e71760..04b1ba9 100644
+index 6e71760c1..78580af0c 100644
 --- a/apps/host/agents/agy/agy.ts
 +++ b/apps/host/agents/agy/agy.ts
 @@ -11,6 +11,7 @@ import { readAgyTask, type AgyTaskState } from "./agy-task-ledger.ts";
@@ -15,7 +15,7 @@ index 6e71760..04b1ba9 100644
  interface StepModel { model: string; reasoning_effort: string | null; source: "settings" | "planner" }
  interface Step { index: number; start: number; end: number; type: string; status: string; digest: string; activity?: "working" | "idle" | undefined; model?: StepModel | undefined; compact?: true | undefined }
 -interface Index { identity: string; size: number; changed: string; scanned: number; prefix: Hash; revision: string; steps: Step[]; visible: Step[]; retired: Set<number>; resume?: LeftIndex | undefined }
-+interface Index { physical: Step[]; ambiguous: boolean; origin: number; base: number; identity: string; size: number; changed: string; scanned: number; prefix: Hash; revision: string; steps: Step[]; visible: Step[]; retired: Set<number>; resume?: LeftIndex | undefined }
++interface Index { replayRows: Step[] | undefined; ambiguous: boolean; origin: number; base: number; identity: string; size: number; changed: string; scanned: number; prefix: Hash; revision: string; steps: Step[]; visible: Step[]; retired: Set<number>; resume?: LeftIndex | undefined }
  const indexes = new Map<string, Index>();
  /**
   * What an index let go from memory leaves behind: the state no file holds (the revision, which steps were shown, which
@@ -55,7 +55,7 @@ index 6e71760..04b1ba9 100644
  const SETTINGS_OPEN = "<USER_SETTINGS_CHANGE>";
  const SETTINGS_CLOSE = "</USER_SETTINGS_CHANGE>";
  // display names hold dots (`Gemini 3.8 Flash (High)`): the value ends at the sentence's period
-@@ -245,6 +249,27 @@ function stepModel(value: Record<string, unknown>): StepModel | undefined {
+@@ -245,6 +249,26 @@ function stepModel(value: Record<string, unknown>): StepModel | undefined {
  
  const readLedger = promisify(readFd);
  
@@ -79,11 +79,10 @@ index 6e71760..04b1ba9 100644
 +
 +export interface AgyPageRequest { prompts: number; before?: string | undefined }
 +
-+
  /** A ledger that is not the one agyScanOnce went by (it changed during the prefix's check, or since the index let go before): it is read again. */
  class LedgerMoved extends Error {}
  const AGY_SCAN_TRIES = 4;
-@@ -287,7 +312,7 @@ async function agyScanOnce(path: string, fd: number): Promise<Index> {
+@@ -287,7 +311,7 @@ async function agyScanOnce(path: string, fd: number): Promise<Index> {
      // through the held descriptor, in chunks off the server thread's synchronous I/O path.
      const prefix = createHash("sha256");
      const bytes = Buffer.alloc(256 * 1024);
@@ -92,7 +91,7 @@ index 6e71760..04b1ba9 100644
        const length = Math.min(bytes.length, index.scanned - at);
        const { bytesRead } = await readLedger(fd, bytes, 0, length, at);
        if (bytesRead === 0) throw new ConversationReadPending();
-@@ -301,16 +326,41 @@ async function agyScanOnce(path: string, fd: number): Promise<Index> {
+@@ -301,21 +325,59 @@ async function agyScanOnce(path: string, fd: number): Promise<Index> {
    }
    if (!index || rewritten || index.identity !== identity || stat.size < index.size || (stat.size === index.size && changed !== index.changed)) {
      const left = rewritten ? undefined : index === undefined ? leftIndexes.get(path) : leaveIndex(index);
@@ -100,21 +99,25 @@ index 6e71760..04b1ba9 100644
 -    if (left?.identity === identity && left.scanned <= stat.size) index.resume = left;
 +    const resume = left?.identity === identity && left.scanned <= stat.size ? left : undefined;
 +    const origin = resume?.origin ?? lineBoundary(fd, stat.size, INITIAL_BYTES);
-+    index = { physical: [], ambiguous: false, origin, base: resume?.base ?? origin, identity, size: stat.size, changed, scanned: origin, prefix: createHash("sha256"), revision: randomUUID(), steps: [], visible: [], retired: new Set() };
++    index = { replayRows: origin > 0 ? [] : undefined, ambiguous: false, origin, base: resume?.base ?? origin, identity, size: stat.size, changed, scanned: origin, prefix: createHash("sha256"), revision: randomUUID(), steps: [], visible: [], retired: new Set() };
 +    index.resume = resume;
      resumeIndex(path, index);
    }
    index.size = stat.size; index.changed = changed;
    keepIndex(path, index);
-+  scanLines(path, fd, index, stat.size);
++  await scanLines(path, fd, index, stat.size);
 +  return index;
 +}
 +
 +// Retain compact rows in file order, not their contents. An old timer can repeat a step
 +// before the current window. Never mistake that for a rewind and discard the intervening turns.
 +function foldStep(index: Index, step: Step): void {
-+  if (index.physical.length >= MAX_ENTRIES) throw new AgyUnavailable();
-+  index.physical.push(step);
++  // A full scan has nothing to extend backward. If a partial scan fills its replay
++  // cache, keep the logical steps and re-read the suffix only if it is needed later.
++  if (index.replayRows) {
++    if (index.replayRows.length === MAX_ENTRIES) index.replayRows = undefined;
++    else index.replayRows.push(step);
++  }
 +  if (step.index <= (index.steps.at(-1)?.index ?? -1)) {
 +    const held = findStep(index.steps, step.index);
 +    if (held && held.digest === step.digest && !index.retired.has(held.start)
@@ -125,19 +128,34 @@ index 6e71760..04b1ba9 100644
 +    }
 +    while (index.steps.length && index.steps.at(-1)!.index >= step.index) index.steps.pop();
 +  }
++  if (index.steps.length >= MAX_ENTRIES) throw new AgyUnavailable();
++  // A bare /compact ends at its checkpoint. Re-evaluate the preceding prompt when
++  // the same checkpoint is folded again after an earlier window is loaded.
++  if (step.type === "CHECKPOINT" && step.status === "DONE" && index.steps.at(-1)?.compact) {
++    step = { ...step, activity: "idle" };
++  }
 +  index.steps.push(step);
 +}
 +
-+function scanLines(path: string, fd: number, index: Index, size: number): void {
++async function scanLines(path: string, fd: number, index: Index, size: number, replayHash?: Hash): Promise<void> {
    let position = index.scanned;
    let carry: Buffer[] = [];
    let carried = 0;
 -  const end = Math.min(stat.size, position + SCAN_BYTES);
-+  const end = Math.min(size, position + SCAN_BYTES);
++  const end = replayHash ? size : Math.min(size, position + SCAN_BYTES);
    while (position < end) {
      const chunk = Buffer.alloc(Math.min(64 * 1024, end - position));
-     const read = readSync(fd, chunk, 0, chunk.length, position);
-@@ -328,35 +378,20 @@ async function agyScanOnce(path: string, fd: number): Promise<Index> {
+-    const read = readSync(fd, chunk, 0, chunk.length, position);
++    const read = replayHash
++      ? (await readLedger(fd, chunk, 0, chunk.length, position)).bytesRead
++      : readSync(fd, chunk, 0, chunk.length, position);
+     if (!read) throw new AgyUnavailable();
+     const bytes = chunk.subarray(0, read);
++    replayHash?.update(bytes);
+     let start = 0;
+     for (let newline = bytes.indexOf(10); newline !== -1; newline = bytes.indexOf(10, start)) {
+       if (carried + newline - start > MAX_LINE) throw new AgyUnavailable();
+@@ -328,35 +390,18 @@ async function agyScanOnce(path: string, fd: number): Promise<Index> {
        const value = entry(line);
        const number = value.step_index as number;
        const digest = hash(line);
@@ -174,11 +192,9 @@ index 6e71760..04b1ba9 100644
 +      // a planner response with tools continues work; its tool-free answer ends it.
 +      // Reasoning is exported after the planner finishes, so it cannot prove Thinking.
 +      // A tool the person denied fails its step with Agy's own words, and Agy 1.5.19 ends the turn there.
-+      // A bare `/compact` is answered by its checkpoint alone; with a message, Agy carries on after it.
 +      const compact = value.type === "USER_INPUT" && typeof value.content === "string" && agyEnvelope(value.content)?.request.trim() === "/compact" ? true : undefined;
 +      const activity = value.status === "ERROR" ? (typeof value.error === "string" && value.error.includes(": user denied permission ") ? "idle" : undefined)
 +        : value.status !== "DONE" ? undefined
-+        : value.type === "CHECKPOINT" ? (index.steps.at(-1)?.compact ? "idle" : undefined)
 +        : value.type === "USER_INPUT" ? "working"
 +        : value.type === "PLANNER_RESPONSE"
 +          ? (Array.isArray(value.tool_calls) && value.tool_calls.length > 0) || typeof value.content !== "string" || !value.content.trim() ? "working" : "idle"
@@ -187,7 +203,7 @@ index 6e71760..04b1ba9 100644
        index.prefix.update(rawLine);
        index.scanned = lineEnd;
        resumeIndex(path, index);
-@@ -366,14 +401,13 @@ async function agyScanOnce(path: string, fd: number): Promise<Index> {
+@@ -366,14 +411,13 @@ async function agyScanOnce(path: string, fd: number): Promise<Index> {
      if (carried > MAX_LINE) throw new AgyUnavailable();
      position += read;
    }
@@ -204,7 +220,7 @@ index 6e71760..04b1ba9 100644
    // Native idle rewind updates the DB before any replacement ledger lines arrive.
    // DB-only steps are normal; equality or a strict prefix would reject healthy logs.
    const physicalStarts = new Set(index.steps.map((step) => step.start));
-@@ -381,7 +415,20 @@ function agyReduce(index: Index, { indices: catalog, stopped }: { indices: Set<n
+@@ -381,7 +425,20 @@ function agyReduce(index: Index, { indices: catalog, stopped }: { indices: Set<n
    for (const step of index.visible) if (!catalog.has(step.index) && physicalStarts.has(step.start)) index.retired.add(step.start);
    const retained = index.steps.filter((step) => catalog.has(step.index) && !index.retired.has(step.start));
    const visible = retained.at(-1)?.status !== "DONE" ? retained.slice(0, -1) : retained;
@@ -226,7 +242,7 @@ index 6e71760..04b1ba9 100644
    index.visible = visible;
    const segments: AgyProjection["segments"] = [];
    const promptStarts: number[] = [], indices: number[] = [];
-@@ -418,7 +465,46 @@ function agyReduce(index: Index, { indices: catalog, stopped }: { indices: Set<n
+@@ -418,7 +475,50 @@ function agyReduce(index: Index, { indices: catalog, stopped }: { indices: Set<n
    // the database's last step is a stopped reply, never exported: its turn is over. A cancelled background command has
    // the same status but a ledger line (`RUNNING`), and Agy carries on past it. A line a rewind dropped is no such line.
    if (stopped !== null && !retained.some((step) => step.index === stopped)) activity = "idle";
@@ -249,32 +265,36 @@ index 6e71760..04b1ba9 100644
 +async function extendHistory(path: string, fd: number, index: Index, budget: number, catalog: Awaited<ReturnType<typeof agyCatalogOffThread>>) {
 +  const origin = lineBoundary(fd, index.origin, Math.min(8 * 1024 * 1024, Math.max(INITIAL_BYTES, index.size - index.origin)));
 +  if (index.origin - origin > budget) throw new AgyUnavailable();
-+  const expanded: Index = { ...index, origin, physical: [], ambiguous: false, steps: [], retired: new Set(index.retired),
++  const expanded: Index = { ...index, origin, replayRows: origin > 0 ? [] : undefined, ambiguous: false, steps: [], retired: new Set(index.retired),
 +    scanned: origin, prefix: createHash("sha256") };
 +  // Read the earlier lines, then fold the existing suffix in physical order. This is important
 +  // for timer repeats and rewinds whose original step is in the block we just uncovered.
-+  scanLines(path, fd, expanded, index.origin);
-+  const buf = Buffer.alloc(256 * 1024);
++  await scanLines(path, fd, expanded, index.origin);
 +  const check = createHash("sha256");
-+  for (let at = index.origin; at < index.scanned;) {
-+    const n = Math.min(buf.length, index.scanned - at);
-+    const got = await readLedger(fd, buf, 0, n, at);
-+    if (got.bytesRead !== n) throw new ConversationReadPending();
-+    check.update(buf.subarray(0, n));
-+    expanded.prefix.update(buf.subarray(0, n));
-+    at += n;
++  if (index.replayRows === undefined) {
++    await scanLines(path, fd, expanded, index.scanned, check);
++  } else {
++    const buf = Buffer.alloc(256 * 1024);
++    for (let at = index.origin; at < index.scanned;) {
++      const n = Math.min(buf.length, index.scanned - at);
++      const got = await readLedger(fd, buf, 0, n, at);
++      if (got.bytesRead !== n) throw new ConversationReadPending();
++      check.update(buf.subarray(0, n));
++      expanded.prefix.update(buf.subarray(0, n));
++      at += n;
++    }
 +  }
 +  const pinned = fstatSync(fd);
 +  if (pinned.size !== index.size || pinned.mtimeMs + ":" + pinned.ctimeMs !== index.changed
 +    || check.digest("hex") !== index.prefix.copy().digest("hex")) throw new ConversationReadPending();
-+  for (const step of index.physical) foldStep(expanded, step);
++  if (index.replayRows) for (const step of index.replayRows) foldStep(expanded, step);
 +  expanded.scanned = index.scanned;
 +  const projection = agyReduce(expanded, catalog, index.origin);
 +  return { index: expanded, projection };
  }
  
  const historyReads = new Map<string, Promise<unknown>>();
-@@ -427,25 +513,35 @@ const historyReads = new Map<string, Promise<unknown>>();
+@@ -427,25 +527,35 @@ const historyReads = new Map<string, Promise<unknown>>();
   * With `authorized`, only that file at its originally canonical path is read. A replacement
   * file or a link is pending, for the next read to authorize afresh.
   */
@@ -440,10 +460,10 @@ index 0000000..8263bfc
 +}
 diff --git a/apps/host/agents/agy/agy-window.test.ts b/apps/host/agents/agy/agy-window.test.ts
 new file mode 100644
-index 0000000..243d8aa
+index 000000000..213b3654b
 --- /dev/null
 +++ b/apps/host/agents/agy/agy-window.test.ts
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,135 @@
 +import { expect, it } from "bun:test";
 +import { Database } from "bun:sqlite";
 +import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
@@ -451,7 +471,7 @@ index 0000000..243d8aa
 +import { withTempDir } from "../../../../packages/protocol/fs-test-helpers.ts";
 +import { HistoryChanged } from "../common/conversation-shared.ts";
 +import { agyTranscriptPage } from "../../panes/transcript-pages.ts";
-+import { agyDatabasePath, agyToolOutput, forgetAgyState } from "./agy.ts";
++import { agyDatabasePath, agyToolOutput, forgetAgyState, withAgyHistory } from "./agy.ts";
 +
 +const count = 400;
 +const next = 2 * count;
@@ -461,7 +481,7 @@ index 0000000..243d8aa
 +type Page = Awaited<ReturnType<typeof agyTranscriptPage>>;
 +const questions = (page: Page) => page.turns.flatMap(t => t.role === "user" && t.parts[0]?.kind === "text" ? [t.parts[0].text] : []);
 +
-+function ledger(run: (path: string, db: Database) => Promise<void>, prefix = "") {
++function withLedger(run: (path: string, db: Database) => Promise<void>) {
 +  return withTempDir("agy-window-", async dir => {
 +    const path = join(realpathSync(dir), "brain", "session", ".system_generated", "logs", "transcript_full.jsonl");
 +    const catalog = agyDatabasePath(path);
@@ -470,15 +490,50 @@ index 0000000..243d8aa
 +    const db = new Database(catalog);
 +    try {
 +      db.exec("PRAGMA journal_mode=WAL; CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER DEFAULT 3); CREATE INDEX idx_steps_status ON steps(status)");
-+      const insert = db.query("INSERT INTO steps(idx) VALUES (?)");
-+      db.transaction(() => { for (let n = 0; n < next; n++) insert.run(n); })();
-+      const body = "x".repeat(12 * 1024);
-+      writeFileSync(path, prefix + prompts.map((q, i) =>
-+        step(2 * i, "USER_INPUT", q) + step(2 * i + 1, "PLANNER_RESPONSE", `answer ${i} ${body}`)).join(""));
 +      await run(path, db);
 +    } finally { db.close(); forgetAgyState(path); }
 +  });
 +}
++
++function ledger(run: (path: string, db: Database) => Promise<void>, prefix = "") {
++  return withLedger(async (path, db) => {
++    const insert = db.query("INSERT INTO steps(idx) VALUES (?)");
++    db.transaction(() => { for (let n = 0; n < next; n++) insert.run(n); })();
++    const body = "x".repeat(12 * 1024);
++    writeFileSync(path, prefix + prompts.map((q, i) =>
++      step(2 * i, "USER_INPUT", q) + step(2 * i + 1, "PLANNER_RESPONSE", `answer ${i} ${body}`)).join(""));
++    await run(path, db);
++  });
++}
++
++it("keeps one logical AGY step even when its record repeats more than 100,000 times", () => withLedger(async (path, db) => {
++  db.exec("INSERT INTO steps(idx) VALUES (0)");
++  writeFileSync(path, step(0, "USER_INPUT", "timer").repeat(100_001));
++  const page = await agyTranscriptPage(path, { prompts: 1 });
++  expect(questions(page)).toEqual(["timer"]);
++  expect(page.cursor).toBeNull();
++}));
++
++it("can read earlier AGY turns after the recent window fills its replay cache", () => withLedger(async (path, db) => {
++  db.exec("INSERT INTO steps(idx) VALUES (0),(1),(2)");
++  const timer = step(2, "USER_INPUT", "timer");
++  writeFileSync(path, step(0, "USER_INPUT", "earlier") +
++    step(1, "PLANNER_RESPONSE", "x".repeat(600 * 1024)) + timer);
++  expect(await withAgyHistory(path, value => value.indices)).toEqual([1, 2]);
++  appendFileSync(path, timer.repeat(100_001));
++  expect(await withAgyHistory(path, value => value.indices)).toEqual([1, 2]);
++  const page = await agyTranscriptPage(path, { prompts: 2 });
++  expect(questions(page)).toEqual(["earlier", "timer"]);
++}));
++
++it("ends a bare AGY compact when a backward page expansion finds the preceding prompt", () => withLedger(async (path, db) => {
++  db.exec("INSERT INTO steps(idx) VALUES (0),(1)");
++  writeFileSync(path, step(0, "USER_INPUT", "<USER_REQUEST>\n/compact\n</USER_REQUEST>\n<ADDITIONAL_METADATA>") +
++    step(1, "CHECKPOINT", "x".repeat(600 * 1024)));
++  const projection = await withAgyHistory(path, value => value, undefined, { prompts: 1 });
++  expect(projection.indices).toEqual([0, 1]);
++  expect(projection.activity).toBe("idle");
++}));
 +
 +it("opens recent AGY turns despite an unreadable old prefix", () => ledger(async path => {
 +  const page = await agyTranscriptPage(path, { prompts: 3 });

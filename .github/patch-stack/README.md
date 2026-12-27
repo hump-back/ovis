@@ -71,6 +71,7 @@ Keep the following changes independent so that upstream can absorb each one sepa
 
 - `agy-paged` reads recent history through a read-only SQLite companion on native Linux x64 builds. While [#8405](https://github.com/ovis-sh/ovis/pull/8405) is pending, keep `bin/ovis-agy-reader` with the source-built server. The local patch needs a C compiler, sqlite3.h and libsqlite3.so.0.
 - The `pr:8405` entry retires the local patch once GitHub reports a merge and that merge commit is in the fetched main. It also recognizes the submitted reader and its wiring if maintainers bring the change in through another PR. The native check then verifies the reader embedded in the Linux x64 server, uses the SQLite static library to build a matching test executable, and runs the paging tests against it. Builds without the helper still use the snapshot reader.
+- The local patch includes the repeat and compact checkpoint fixes from the #8405 review. If main first adopts the original reader, apply only those fixes until main also contains them. The chat check exercises both regressions with the helper and with the snapshot reader.
 - `host-discovery-limit` bounds background TUI discovery to six concurrent probes and a shared ten-second budget. A server switch cancels queued probes.
 - `claude-process-reuse` shares process information within one pane check. The checks before and after reading remain separate. Missing evidence requires a fresh lookup.
 
