@@ -1,8 +1,8 @@
-import { stat } from "node:fs/promises";
-import { join } from "node:path";
+import { realpath, stat } from "node:fs/promises";
+import { delimiter, isAbsolute, join } from "node:path";
 import * as z from "zod/mini";
 import type { Limit } from "../../protocol/v1.ts";
-import type { Limits } from "../agent.ts";
+import type { Account, Limits } from "../agent.ts";
 import { homedir, placeOf, readJson, run } from "../homes.ts";
 import { momentOf, Num, numberOf, shareOf } from "../numbers.ts";
 
@@ -21,27 +21,52 @@ const spanIn = (name: string | null | undefined): Span | undefined => SPANS[/(?:
 
 const folder = (): string => process.env["ANTIGRAVITY_APP_DATA_DIR"] || join(homedir(), ".gemini", "antigravity-cli");
 /** With a key of the Gemini API it has no allowance to tell of. */
-const hasOwnKey = async (): Promise<boolean> => (await readJson(join(folder(), "settings.json"), z.object({ modelProvider: z.string() })))?.modelProvider === "gemini";
+const hasOwnKey = async (dir: string): Promise<boolean> => (await readJson(join(dir, "settings.json"), z.object({ modelProvider: z.string() })))?.modelProvider === "gemini";
 
-/** How often in a row it did not answer. One that never did is not signed in, and one that did shall keep its numbers for a while. */
-let misses = Infinity;
+const primary = placeOf("antigravity", "cli");
+async function profiles(): Promise<{ path: string; id: string; usual: boolean }[]> {
+  const configured = (process.env["OVIS_AGY_PROFILE_DIRS"] ?? "").split(delimiter).filter(isAbsolute).slice(0, 16);
+  const dirs = await Promise.all([folder(), ...configured].map(async (path) => {
+    const canonical = await realpath(path).catch(() => null);
+    return canonical && await stat(canonical).then((info) => info.isDirectory(), () => false) ? canonical : null;
+  }));
+  const seen = new Set<string>();
+  return dirs.flatMap((path, i) => {
+    if (!path || seen.has(path)) return [];
+    seen.add(path);
+    return [{ path, id: i === 0 ? primary : placeOf("antigravity", path), usual: i === 0 }];
+  });
+}
+
+/** Keep a transient error in one profile from making another one look signed out. */
+const misses = new Map<string, number>();
 
 export const limits: Limits = {
-  accounts: async () => await stat(folder()).then(() => true, () => false) && !await hasOwnKey()
-    ? [{ ids: [placeOf("antigravity", "cli"), "antigravity:cli"], name: "Antigravity", workspace: null, here: true, key: () => Promise.resolve({ none: "signed_out" }) }] : [],
+  async accounts() {
+    const all = await profiles();
+    const current = new Set(all.map(({ path }) => path));
+    for (const path of misses.keys()) if (!current.has(path)) misses.delete(path);
+    return (await Promise.all(all.map(async ({ path, id, usual }): Promise<Account | null> => await hasOwnKey(path) ? null : {
+      ids: usual ? [id, "antigravity:cli"] : [id], name: "Antigravity", workspace: null, here: true,
+      key: () => Promise.resolve({ none: "signed_out" }),
+    }))).filter((account) => account !== null);
+  },
 
-  async read(_ask, _account, check) {
-    const version = await run(["agy", "--version"], 2_000).then((text) => /\d+\.\d+\.\d+/.exec(text ?? "")?.[0] ?? "0.0.0"), since = (first: string): boolean => Bun.semver.order(version, first) >= 0;
-    if (await hasOwnKey()) return null;
+  async read(_ask, account, check) {
+    const profile = (await profiles()).find(({ id }) => account.ids.includes(id));
+    if (!profile || await hasOwnKey(profile.path)) return null;
+    const env = { ANTIGRAVITY_APP_DATA_DIR: profile.path };
+    const version = await run(["agy", "--version"], 2_000, { env }).then((text) => /\d+\.\d+\.\d+/.exec(text ?? "")?.[0] ?? "0.0.0"), since = (first: string): boolean => Bun.semver.order(version, first) >= 0;
     check?.();
-    const text = await run(since("1.5.22") ? ["agy", "usage", "--json"] : ["agy", "--print", "/usage", "--output-format", "json", "--print-timeout", "20s"], 23_000);
+    const text = await run(since("1.5.22") ? ["agy", "usage", "--json"] : ["agy", "--print", "/usage", "--output-format", "json", "--print-timeout", "20s"], 23_000, { env });
     // somebody may have turned to a key meanwhile
-    if (await hasOwnKey()) return null;
+    if (await hasOwnKey(profile.path)) return null;
     check?.();
     let told: unknown;
     try { told = JSON.parse(text ?? ""); } catch {
-      misses += 1;
-      if (misses > 3) return null;
+      const missed = (misses.get(profile.path) ?? Infinity) + 1;
+      misses.set(profile.path, missed);
+      if (missed > 3) return null;
       throw new Error("The program did not answer");
     }
     const { data } = Usage.safeParse(told), windows = data?.status !== "SUCCESS" ? [] : (data.command?.data?.groups ?? []).flatMap((group) => (group.buckets ?? []).flatMap((bucket): Limit["windows"] => {
@@ -49,9 +74,10 @@ export const limits: Limits = {
       const of = BUCKETS[id] ? BUCKETS[id][1] : bucket.displayName ?? bucket.display_name ?? group.displayName ?? group.display_name ?? id;
       return span && left !== null ? [{ span, of, used: shareOf(100 - left * 100), resets: momentOf(bucket.resetTime ?? bucket.reset_time) }] : [];
     }));
-    misses = windows.length > 0 ? 0 : Infinity;
+    if (windows.length > 0) misses.set(profile.path, 0);
+    else misses.delete(profile.path);
     if (windows.length === 0) return null;
-    const name = since("1.6.1") ? /^Signed in as (\S{1,250}@\S+) \(Google OAuth\)\.$/.exec(await run(["agy", "login", "--status"], 2_000) ?? "")?.[1] : undefined;
+    const name = since("1.6.1") ? /^Signed in as (\S{1,250}@\S+) \(Google OAuth\)\.$/.exec(await run(["agy", "login", "--status"], 2_000, { env }) ?? "")?.[1] : undefined;
     return { plan: null, windows, extra: null, ...name ? { name } : {} };
   },
 };

@@ -17,7 +17,7 @@ const kept = { ...process.env };
 let home = "";
 beforeEach(() => {
   home = mkdtempSync(join(os.homedir(), ".next-services-"));
-  for (const name of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "GH_CONFIG_DIR", "OPENCODE_DB", "OPENCODE_API_KEY", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "ANTIGRAVITY_APP_DATA_DIR"]) delete process.env[name];
+  for (const name of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "GH_CONFIG_DIR", "OPENCODE_DB", "OPENCODE_API_KEY", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "ANTIGRAVITY_APP_DATA_DIR", "OVIS_AGY_PROFILE_DIRS"]) delete process.env[name];
   Object.assign(process.env, { HOME: home, PATH: `${home}/bin:/usr/bin:/bin` });
 });
 afterEach(() => rmSync(home, { recursive: true }));
@@ -108,6 +108,27 @@ there("Antigravity: by its own program alone, and not with a key of the API", as
   await expect(told(agy, null)).rejects.toThrow("did not answer");
   await write(".gemini/antigravity-cli/settings.json", { modelProvider: "gemini" });
   expect(await agy.accounts()).toEqual([]);
+});
+
+there("Antigravity: takes the reported allowance and identity from each configured profile", async () => {
+  for (const dir of [".gemini/antigravity-cli", "work", "no-api-allowance", "bin"]) mkdirSync(join(home, dir), { recursive: true });
+  await write("no-api-allowance/settings.json", { modelProvider: "gemini" });
+  process.env["OVIS_AGY_PROFILE_DIRS"] = [join(home, "work"), join(home, "work"), join(home, "no-api-allowance")].join(":");
+  const usage = (remainingFraction: number): string => JSON.stringify({ status: "SUCCESS", command: { data: { groups: [{ buckets: [{ bucketId: "gemini-5h", remainingFraction }] }] } } });
+  await write("bin/agy", `#!/bin/sh
+case "$1" in
+  --version) echo 1.6.2;;
+  usage) case "$ANTIGRAVITY_APP_DATA_DIR" in */work) echo '${usage(.75)}';; *) echo '${usage(.5)}';; esac;;
+  login) case "$ANTIGRAVITY_APP_DATA_DIR" in */work) echo 'Signed in as work@example.com (Google OAuth).';; *) echo 'Signed in as personal@example.com (Google OAuth).';; esac;;
+esac
+`);
+  chmodSync(join(home, "bin/agy"), 0o755);
+  const accounts = await agy.accounts();
+  expect(accounts.map(({ ids }) => ids[0])).toEqual([placeOf("antigravity", "cli"), placeOf("antigravity", join(home, "work"))]);
+  expect((await told(agy, null)).map((entry) => (entry as unknown[])[3])).toMatchObject([
+    { name: "personal@example.com", windows: [{ used: .5 }] },
+    { name: "work@example.com", windows: [{ used: .25 }] },
+  ]);
 });
 
 there("OpenCode: the key and the console's sign-in it uses, not one of before nor one of another console", async () => {
