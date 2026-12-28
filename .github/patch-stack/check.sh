@@ -7,6 +7,7 @@ tests=(
   apps/host/core/{agent-input-send,hermes-input,pending-agent-only}.test.ts
   apps/host/routes/pane-routes.test.ts
   apps/host/agents/qwen/qwen.test.ts
+  next/agents/qwen/qwen.test.ts
   apps/web/src/components/{ChatView.scrollback.test.ts,ChatView.sentWaiting.test.tsx,ChatTurn.test.ts,useHermesReplyWait.test.tsx}
   apps/web/src/lib/{workBlocks,conversationStream,sentWaiting,sentWaiting.rows}.test.ts
 )

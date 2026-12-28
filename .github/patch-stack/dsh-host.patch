@@ -194,6 +194,6 @@ index ec2fea82b..a34dc4627 100644
 +      if (owner) retainDsh(terminal, cwd, known?.shell_pid, binding, owner);
 +      return { source: "dsh-transcript", ...binding };
 +    }
-     if (agent === "qwen" && pane.agent === "qwen") {
+     if (agent === "qwen") {
        const info = known === undefined ? await paneProcessInfo(paneId).catch(() => undefined) : known;
        if (info?.other_machine) throw new ConversationUnavailable("no_session_path");

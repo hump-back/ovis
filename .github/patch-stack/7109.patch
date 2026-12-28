@@ -42,10 +42,10 @@ index cb9b0669d..133fff772 100644
    screen?: true;
 diff --git a/apps/host/agents/qwen/qwen.test.ts b/apps/host/agents/qwen/qwen.test.ts
 new file mode 100644
-index 000000000..47c86633d
+index 000000000..383ae97b4
 --- /dev/null
 +++ b/apps/host/agents/qwen/qwen.test.ts
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,219 @@
 +import { afterEach, expect, test } from "bun:test";
 +import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 +import { tmpdir } from "node:os";
@@ -53,6 +53,7 @@ index 000000000..47c86633d
 +import { HistoryChanged } from "../common/conversation-shared.ts";
 +import { qwenForeground } from "../../panes/transcript-paths.ts";
 +import { transcriptPage } from "../../panes/transcript-pages.ts";
++import { scanWindowForTests } from "../../panes/transcript-stream.ts";
 +import { parseQwenTranscript, qwenTranscript, type QwenProcess } from "./qwen.ts";
 +
 +const roots: string[] = [];
@@ -100,6 +101,16 @@ index 000000000..47c86633d
 +  expect(qwenTranscript(process)).toBeNull();
 +});
 +
++test("recognizes a live Qwen session before its first prompt and then binds the written transcript", () => {
++  const { chats, process, writeSidecar } = fixture();
++  const path = join(chats, "fresh.jsonl");
++  writeSidecar("fresh");
++  expect(qwenTranscript(process)).toMatchObject({ path, file: null });
++  writeFileSync(path, jsonl(user("u1", "First message")));
++  expect(qwenTranscript(process)).toMatchObject({ path, file: { ino: expect.any(BigInt) } });
++  expect(transcriptPage("qwen-transcript", path).turns[0]?.parts).toEqual([{ kind: "text", text: "First message" }]);
++});
++
 +test("reads user and model text while ignoring tool responses, private thoughts and system records", () => {
 +  const turns = parseQwenTranscript(jsonl(
 +    user("u", "Question"),
@@ -123,6 +134,32 @@ index 000000000..47c86633d
 +  expect(() => transcriptPage("qwen-transcript", path, { before: newest.cursor! })).toThrow(HistoryChanged);
 +  const turns = transcriptPage("qwen-transcript", path).turns;
 +  expect(turns.flatMap(t => t.parts)).toEqual(["First", "First reply", "Replacement", "New reply"].map(text => ({ kind: "text", text })));
++});
++
++test("keeps a Qwen rewind parent whose record crosses a scan window", () => {
++  const restore = scanWindowForTests(128 * 1024);
++  try {
++    const { chats } = fixture();
++    const path = join(chats, "large-rewind.jsonl");
++    writeFileSync(path, jsonl(user("u1", "Retained"), { type: "system", notes: "x".repeat(32 * 1024) },
++      reply("a1", "x".repeat(110 * 1024)), user("u2", "Discarded"), reply("a2", "Discarded reply")));
++    const newest = transcriptPage("qwen-transcript", path, { prompts: 1 });
++    expect(newest.cursor).toBeTruthy();
++    appendFileSync(path, jsonl({ uuid: "r", type: "system", subtype: "rewind", parentUuid: "a1" }, user("u3", "Replacement")));
++    expect(() => transcriptPage("qwen-transcript", path, { before: newest.cursor! })).toThrow(HistoryChanged);
++    const visible = transcriptPage("qwen-transcript", path).turns;
++    expect(visible.filter(turn => turn.role === "user").map(turn => turn.parts[0])).toEqual(
++      ["Retained", "Replacement"].map(text => ({ kind: "text", text })),
++    );
++  } finally { restore(); }
++});
++
++test("does not display discarded Qwen turns when a rewind parent cannot be verified", () => {
++  const { chats } = fixture();
++  const path = join(chats, "unknown-rewind.jsonl");
++  writeFileSync(path, jsonl(user("u1", "Old question"), reply("a1", "Old answer"),
++    { uuid: "r", type: "system", subtype: "rewind", parentUuid: "missing" }, user("u2", "New question")));
++  expect(() => transcriptPage("qwen-transcript", path)).toThrow("branch_unreadable");
 +});
 +
 +test("reports the latest recorded Qwen model, including from earlier turns and after a rewind", () => {
@@ -156,6 +193,20 @@ index 000000000..47c86633d
 +  expect(turns[1]!.parts[0]).toMatchObject({ phase: "commentary" });
 +  expect(turns[1]!.parts[1]).toMatchObject({ state: "ok", output: "updated", input: JSON.stringify(edit) });
 +  expect(turns[1]!.parts[2]).toMatchObject({ state: "error", error: true, name: "shell", output: "failed" });
++});
++
++test("attributes a late Qwen tool result to its own turn across a mid-turn user message", () => {
++  const turns = parseQwenTranscript(jsonl(
++    user("u1", "Read the file"),
++    { type: "assistant", uuid: "a1", timestamp: "2026-01-01T12:00:00Z", message: {
++      role: "model", parts: [call("read", "read_file", { file_path: "first.txt" })],
++    } },
++    { ...user("u2", "Then summarize"), subtype: "mid_turn_user_message" },
++    { ...reply("a2", "Summary"), timestamp: "2026-01-01T12:00:01Z" },
++    { ...result("read", { output: "File contents" }), timestamp: "2026-01-01T12:00:02Z" },
++  ));
++  expect(turns[1]).toMatchObject({ end_ts: "2026-01-01T12:00:02Z", parts: [{ state: "ok", output: "File contents" }] });
++  expect(turns[3]).toMatchObject({ end_ts: "2026-01-01T12:00:01Z", parts: [{ text: "Summary" }] });
 +});
 +
 +test("keeps Qwen progress before each file read during work and after the final answer", () => {
@@ -201,9 +252,11 @@ index 000000000..47c86633d
 +test("selects Qwen's CLI child before checking its launcher and runtime sidecar", () => {
 +  const launcher = { pid: 41, name: "node", argv: ["node", "/bin/qwen", "--yolo"], cwd: "/repo" };
 +  const cli = "/lib/node_modules/@qwen-code/qwen-code/cli.js";
++  const standalone = "/lib/node_modules/@qwen-code/qwen-code/cli-entry.js";
 +  const child = { ...launcher, pid: 42, argv: ["/bin/node", "--expose-gc", cli, "--yolo"] };
 +  expect(qwenForeground([launcher])?.pid).toBe(41);
 +  expect(qwenForeground([{ ...child, argv: ["node", cli] }])?.pid).toBe(42);
++  expect(qwenForeground([{ ...child, argv: ["node", standalone] }])?.pid).toBe(42);
 +  for (const pair of [[launcher, child], [child, launcher]]) {
 +    expect(qwenForeground(pair)).toEqual({ pid: 42, cwd: "/repo", parentPid: 41 });
 +  }
@@ -214,18 +267,20 @@ index 000000000..47c86633d
 +});
 diff --git a/apps/host/agents/qwen/qwen.ts b/apps/host/agents/qwen/qwen.ts
 new file mode 100644
-index 000000000..7242f1f5b
+index 000000000..70b6f3c81
 --- /dev/null
 +++ b/apps/host/agents/qwen/qwen.ts
-@@ -0,0 +1,256 @@
-+import { closeSync, constants, fstatSync, openSync, opendirSync, readFileSync, readlinkSync, readSync, realpathSync } from "node:fs";
+@@ -0,0 +1,267 @@
++import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readFileSync, readlinkSync, readSync, realpathSync } from "node:fs";
 +import { isAbsolute, join, relative, resolve, sep } from "node:path";
 +import { toolSummary } from "../common/transcript-records.ts";
 +import { trimOutput } from "../common/tool-output.ts";
 +import type { ConversationPart, ConversationTurn } from "../../../../packages/protocol/protocol.ts";
++import { qwenPrompt, qwenRecord as record, qwenResult } from "../../../../next/agents/qwen/format.ts";
 +import { envEntry, processEnviron } from "../../platform/process-env.ts";
++import { fileTask, type FileOperation } from "../../platform/file-pool.ts";
 +import { authorizedTranscript } from "../common/transcript-store.ts";
-+import type { FileIdentity } from "../common/conversation-shared.ts";
++import { ConversationUnavailable, type FileIdentity } from "../common/conversation-shared.ts";
 +
 +const SESSION_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/u;
 +const SIDECAR = ".runtime.json";
@@ -237,6 +292,7 @@ index 000000000..7242f1f5b
 +  file: FileIdentity;
 +  owner: string;
 +}
++type QwenSession = QwenBinding | { path: string; file: null; owner: string };
 +
 +export interface QwenProcess {
 +  pid: number;
@@ -283,12 +339,8 @@ index 000000000..7242f1f5b
 +  finally { if (fd !== undefined) closeSync(fd); }
 +}
 +
-+function record(value: unknown): Record<string, unknown> {
-+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
-+}
-+
 +/** Qwen's sidecar binds one interactive session to its PID, boot, PID namespace and work directory. */
-+export function qwenTranscript(process: QwenProcess): QwenBinding | null {
++export function qwenTranscript(process: QwenProcess): QwenSession | null {
 +  const { pid, cwd, runtime, start, namespace } = process;
 +  let directory: ReturnType<typeof opendirSync> | undefined;
 +  try {
@@ -300,7 +352,7 @@ index 000000000..7242f1f5b
 +    const subpath = relative(projects, chats);
 +    if (!subpath || subpath === ".." || subpath.startsWith(`..${sep}`) || isAbsolute(subpath)) return null;
 +    directory = opendirSync(chats);
-+    let match: QwenBinding | null = null;
++    let match: QwenSession | null = null;
 +    let count = 0;
 +    for (let entry = directory.readSync(); entry !== null; entry = directory.readSync()) {
 +      if (++count > DIRECTORY_ENTRIES) return null;
@@ -316,40 +368,49 @@ index 000000000..7242f1f5b
 +      if (sessionCwd !== canonicalCwd) continue;
 +      // Count both claims even if one has no transcript yet.
 +      if (match !== null) return null;
-+      const transcript = authorizedTranscript(join(chats, `${session}.jsonl`), chats);
-+      if (transcript === null || transcript.path !== join(chats, `${session}.jsonl`)) return null;
++      const path = join(chats, `${session}.jsonl`);
++      const owner = `${pid}:${start}:${namespace}:${session}`;
++      const transcript = authorizedTranscript(path, chats);
++      if (transcript === null) {
++        // Qwen creates the runtime marker before the first prompt, and the
++        // transcript only after it. A refused file is never an empty session.
++        if (lstatSync(path, { throwIfNoEntry: false }) !== undefined) return null;
++        match = { path, file: null, owner };
++        continue;
++      }
++      if (transcript.path !== path) return null;
 +      const [dev, ino] = transcript.identity.split(":");
-+      match = { path: transcript.path, file: { dev: BigInt(dev!), ino: BigInt(ino!) }, owner: `${pid}:${start}:${namespace}:${session}:${transcript.identity}` };
++      match = { path, file: { dev: BigInt(dev!), ino: BigInt(ino!) }, owner: `${owner}:${transcript.identity}` };
 +    }
 +    return match;
 +  } catch { return null; }
 +  finally { directory?.closeSync(); }
 +}
 +
-+export function qwenTranscriptForProcess(pid: number, cwd: string, parentPid?: number): QwenBinding | null {
++export function qwenTranscriptForProcess(pid: number, cwd: string, parentPid?: number): QwenSession | null {
 +  const process = localQwenProcess(pid, cwd, parentPid);
 +  return process === null ? null : qwenTranscript(process);
 +}
 +
-+function visibleText(parts: unknown): string {
-+  if (!Array.isArray(parts)) return "";
-+  return parts.map(record).filter(part => part.thought !== true && typeof part.text === "string").map(part => part.text).join("").trim();
++interface QwenOwner { pid: number; cwd: string; parentPid?: number }
++export type QwenDiscoverOperation = FileOperation<"qwen-discover", QwenOwner, QwenSession | null>;
++declare module "../../platform/file-pool.ts" {
++  interface FileOperations { "qwen-discover": QwenDiscoverOperation }
 +}
 +
-+export function qwenPrompt(value: unknown): string | null {
-+  const entry = record(value);
-+  const message = record(entry.message);
-+  if (entry.type !== "user" || (entry.subtype !== undefined && entry.subtype !== "mid_turn_user_message") || entry.isSidechain === true || entry.isMeta === true || message.role !== "user") return null;
-+  if (Array.isArray(message.parts) && message.parts.some(part => "functionResponse" in record(part))) return null;
-+  return visibleText(message.parts) || null;
++const discovering = new Map<string, Promise<QwenSession | null>>();
++/** Resolve the pane's own session on a file thread, including the process and sidecar checks. */
++export function discoverQwen(owner: QwenOwner): Promise<QwenSession | null> {
++  const key = JSON.stringify([owner.pid, owner.cwd, owner.parentPid]);
++  const pending = discovering.get(key);
++  if (pending) return pending;
++  // Share concurrent reads only. A new read must still check who owns the file now.
++  const answer = fileTask({ op: "qwen-discover", ...owner }).finally(() => discovering.delete(key));
++  discovering.set(key, answer);
++  return answer;
 +}
 +
 +type Tool = Extract<ConversationPart, { kind: "tool" }>;
-+
-+function resultText(response: Record<string, unknown>): string {
-+  const value = response.error ?? response.output ?? response;
-+  return typeof value === "string" ? value : JSON.stringify(value);
-+}
 +
 +/** A result record may contain several responses. The UUID and part index identify one output. */
 +export function qwenToolOutput(line: string, uuid: string, index: number): string | null {
@@ -359,18 +420,13 @@ index 000000000..7242f1f5b
 +  const parts = record(entry.message).parts;
 +  if (!Array.isArray(parts)) return null;
 +  const response = record(record(parts[index]).functionResponse);
-+  return response.response === undefined ? null : resultText(record(response.response));
++  return response.response === undefined || typeof response.id !== "string" ? null : qwenResult(entry, response, response.id).text;
 +}
 +
 +function finishTool(tool: Tool, entry: Record<string, unknown>, response: Record<string, unknown>, index: number): void {
-+  const result = record(entry.toolCallResult);
-+  const detail = result.callId === tool.call_id ? result : {};
-+  const payload = record(response.response);
-+  const failed = payload.error != null || detail.status === "error" || detail.status === "cancelled"
-+    || detail.executionStatus === "error" || detail.executionStatus === "not_started";
-+  tool.state = failed ? "error" : "ok";
-+  if (failed) tool.error = true;
-+  const output = resultText(payload);
++  const { ok, text: output } = qwenResult(entry, response, tool.call_id!);
++  tool.state = ok ? "ok" : "error";
++  if (!ok) tool.error = true;
 +  if (typeof entry.uuid === "string" && /^[a-zA-Z0-9_-]{1,96}$/u.test(entry.uuid)) {
 +    trimOutput(tool, output, `qwen:${entry.uuid}:${index}`);
 +  } else tool.output = output;
@@ -378,7 +434,7 @@ index 000000000..7242f1f5b
 +
 +export function parseQwenTranscript(text: string): ConversationTurn[] {
 +  const turns: ConversationTurn[] = [];
-+  const pending = new Map<string, Tool>();
++  const pending = new Map<string, { tool: Tool; turn: ConversationTurn }>();
 +  for (const line of text.split("\n")) {
 +    if (!line) continue;
 +    let entry: Record<string, unknown>;
@@ -396,17 +452,17 @@ index 000000000..7242f1f5b
 +      for (const [index, part] of message.parts.entries()) {
 +        const response = record(record(part).functionResponse);
 +        if (typeof response.id !== "string") continue;
-+        const tool = pending.get(response.id);
-+        if (!tool) continue;
-+        finishTool(tool, entry, response, index);
++        const owner = pending.get(response.id);
++        if (!owner) continue;
++        finishTool(owner.tool, entry, response, index);
++        if (ts) owner.turn.end_ts = ts;
 +        pending.delete(response.id);
 +      }
-+      const last = turns.at(-1);
-+      if (last?.role === "assistant" && ts) last.end_ts = ts;
 +      continue;
 +    }
 +    if (entry.type !== "assistant" || message.role !== "model") continue;
 +    const parts: ConversationPart[] = [];
++    const calls: { id: string; tool: Tool }[] = [];
 +    let prose = "";
 +    const flush = () => {
 +      if (prose.trim()) parts.push({ kind: "text", text: prose.trim() });
@@ -426,15 +482,21 @@ index 000000000..7242f1f5b
 +        input: JSON.stringify(args), output: "",
 +      };
 +      parts.push(tool);
-+      pending.set(call.id, tool);
++      calls.push({ id: call.id, tool });
 +    }
 +    flush();
 +    if (!parts.length) continue;
 +    const previous = turns.at(-1);
++    let turn: ConversationTurn;
 +    if (previous?.role === "assistant") {
 +      previous.parts.push(...parts);
 +      if (ts) previous.end_ts = ts;
-+    } else turns.push({ role: "assistant", ts, ...(ts === null ? {} : { end_ts: ts }), parts });
++      turn = previous;
++    } else {
++      turn = { role: "assistant", ts, ...(ts === null ? {} : { end_ts: ts }), parts };
++      turns.push(turn);
++    }
++    for (const { id, tool } of calls) pending.set(id, { tool, turn });
 +  }
 +  for (const turn of turns) {
 +    if (turn.role !== "assistant") continue;
@@ -462,7 +524,9 @@ index 000000000..7242f1f5b
 +  if (typeof entry.uuid !== "string" || entry.isSidechain === true) return;
 +  if (entry.type === "system" && entry.subtype === "rewind") {
 +    const from = entry.parentUuid === null ? 0 : typeof entry.parentUuid === "string" ? state.ends.get(entry.parentUuid) : undefined;
-+    if (from !== undefined && from < start) {
++    // Without the retained parent, the transcript cannot prove which turns survived.
++    if (from === undefined) throw new ConversationUnavailable("branch_unreadable");
++    if (from < start) {
 +      state.hidden.push([from, start]);
 +      while ((state.models.at(-1)?.start ?? -1) >= from) state.models.pop();
 +    }
@@ -475,7 +539,7 @@ index 000000000..7242f1f5b
 +  state.ends.set(entry.uuid, end);
 +}
 diff --git a/apps/host/panes/conversation.ts b/apps/host/panes/conversation.ts
-index dfcb11ce6..4eb57e614 100644
+index dfcb11ce6..8fbbcb031 100644
 --- a/apps/host/panes/conversation.ts
 +++ b/apps/host/panes/conversation.ts
 @@ -31,6 +31,7 @@ import { stat as statAsync } from "node:fs/promises";
@@ -495,6 +559,15 @@ index dfcb11ce6..4eb57e614 100644
  import { type NativeTranscript, resolveTranscript, paneTranscript } from "./transcript-paths.ts";
  import { IMAGE_SEARCH_WINDOW, linesWithSteps, NOT_A_RECORD, UNREAD, recordShapeSteps, scanStringSteps } from "./transcript-images.ts";
  import { transcriptPage, agyTranscriptPage } from "./transcript-pages.ts";
+@@ -227,7 +228,7 @@ async function readPaneConversation(paneId: string, codexHome?: string, page: Co
+     // Claude writes its file with the first message, so at work with none it has no turn yet: a
+     // /clear reports working for a moment (#2550)
+     const status = snapshot.panes.find((pane) => pane.pane_id === paneId)?.agent_status;
+-    if ((status === "working" && error.source !== "claude-transcript" && error.source !== "agy-transcript") || status === "blocked") throw error;
++    if ((status === "working" && error.source !== "claude-transcript" && error.source !== "agy-transcript" && error.source !== "qwen-transcript") || status === "blocked") throw error;
+     const answer = await notBegun(error.source, `unwritten:${error.sessionId}`);
+     // a Claude that has written nothing yet still runs as the account of its config dir
+     return withClaudeAccount(answer, error.source === "claude-transcript" ? error.configDir : undefined);
 @@ -328,6 +329,10 @@ async function readPaneConversation(paneId: string, codexHome?: string, page: Co
          ledger = { dev: opened.dev, ino: opened.ino };
          return null;
@@ -506,7 +579,7 @@ index dfcb11ce6..4eb57e614 100644
        return transcriptPage(transcript.source, transcript.path, page, transcript.codexHome ?? codexHome, transcript.piAgentDir, transcript.piSelection);
      });
      // a page that is gone is told nothing
-@@ -395,6 +400,9 @@ async function readPaneConversation(paneId: string, codexHome?: string, page: Co
+@@ -395,12 +400,15 @@ async function readPaneConversation(paneId: string, codexHome?: string, page: Co
      throw error;
    }
    if (fresh.source !== transcript.source || fresh.path !== transcript.path || !live()) throw new ConversationUnavailable("no_session_id");
@@ -516,6 +589,13 @@ index dfcb11ce6..4eb57e614 100644
    if (transcript.source === "pi-transcript" && fresh.source === "pi-transcript") {
      if (fresh.piFile !== transcript.piFile || !!fresh.piSelection !== !!transcript.piSelection) throw new ConversationReadPending();
      if (fresh.piSelection?.generation !== transcript.piSelection?.generation
+       || fresh.piSelection?.leaf !== transcript.piSelection?.leaf) throw new PiBranchMoved();
+   }
+-  const identity = resolved.source === "agy-transcript" ? resolved.path
++  const identity = resolved.source === "agy-transcript" || resolved.source === "qwen-transcript" ? resolved.path
+     : resolved.source === "claude-transcript" ? nodePath.basename(resolved.path, ".jsonl")
+     : resolved.source === "pi-transcript" || resolved.source === "omp-transcript" ? realpathSync(resolved.path) : null;
+   const status = snapshot.panes.find((pane) => pane.pane_id === paneId)?.agent_status;
 @@ -518,10 +526,17 @@ export async function toolOutput(paneId: string, ref: string, codexHome?: string
    if (resolved.source === "grok-transcript" && resolved.grokDatabase) return null;
    if (resolved.source === "hermes-transcript") return hermesToolOutput(resolved.sessionId, resolved.path, ref, TOOL_OUTPUT_MAX);
@@ -564,6 +644,45 @@ index dfcb11ce6..4eb57e614 100644
    if (source === "omo-transcript") {
      try {
        const stream = transcriptStream(source, path, statSync(path), codexHome ?? defaultCodexHome());
+diff --git a/apps/host/panes/next-held.ts b/apps/host/panes/next-held.ts
+index 527da9c9e..b948df04c 100644
+--- a/apps/host/panes/next-held.ts
++++ b/apps/host/panes/next-held.ts
+@@ -2,6 +2,7 @@ import { basename, dirname, join } from "node:path";
+ import type { Claim } from "../../../next/agents/agent.ts";
+ import { selected as opencodeRecord } from "../../../next/agents/opencode/records.ts";
+ import type { Running, Runtime } from "../../../next/server/runtime.ts";
++import { qwenFileKey } from "../../../next/agents/qwen/format.ts";
+ import { userHome } from "../../../packages/protocol/user-home.ts";
+ import { claudeForegroundSession, defaultClaudeConfigDir, isClaudeProcess, ownedClaudeFile, processClaudeConfigDir, SESSION_ID } from "../agents/claude/claude-sessions.ts";
+ import { claudeProjectDir, claudeTranscriptFile, processClaudeProjectName } from "../agents/claude/claude-store.ts";
+@@ -15,11 +16,13 @@ import { omoCrowded, omoHeldRecord } from "../agents/omo/omo.ts";
+ import { ompHeldOpen, ompPaneRoute, ompRouteOwns, ompRouteStore, ompRouteTranscript } from "../agents/omp/omp.ts";
+ import { opencodeSessionOnScreen } from "../agents/opencode/opencode.ts";
+ import { piTranscriptPath } from "../agents/pi/pi.ts";
++import { discoverQwen } from "../agents/qwen/qwen.ts";
+ import { viewerSelection } from "../approvals/codex-selection.ts";
+ import { launchFolder } from "../approvals/codex-server-wire.ts";
+ import { agentGet, type ProcessInfo } from "../herdr/client.ts";
+ import { optionValue } from "../herdr-core/codex-executable.ts";
+ import { capabilities } from "../runtime/capabilities.ts";
++import { qwenForeground } from "./transcript-paths.ts";
+ 
+ /**
+  * Only this terminal's foreground processes. Never pass the PID of a shared app-server
+@@ -67,6 +70,12 @@ type Reader = (pane: string, running: Running, kind: Runtime["kind"], fresh: boo
+ const readers: Readonly<Record<string, Reader>> = {
+   omo: (_, { folder, processes }) => omoHeldRecord(folder, processes),
+   codex: (pane, running) => rollout(foreground(pane, running)),
++  async qwen(pane, running) {
++    const owner = qwenForeground(foreground(pane, running).foreground_processes ?? []);
++    if (!owner) return null;
++    const found = await discoverQwen({ pid: owner.pid, cwd: owner.cwd || running.folder, ...(owner.parentPid === undefined ? {} : { parentPid: owner.parentPid }) });
++    return found === null ? null : found.file === null ? { begun: found.path } : { path: qwenFileKey(found.path, found.file), as: found.path };
++  },
+   async claude(_, { folder, processes }) {
+     const all = processes.filter(isClaudeProcess);
+     if (all.length > 1) return null;
 diff --git a/apps/host/panes/transcript-pages.ts b/apps/host/panes/transcript-pages.ts
 index 63c131be4..9528fc696 100644
 --- a/apps/host/panes/transcript-pages.ts
@@ -582,14 +701,14 @@ index 63c131be4..9528fc696 100644
    // another read on the next poll, not permanently cache a torn tail.
    cache.delete(key);
 diff --git a/apps/host/panes/transcript-paths.ts b/apps/host/panes/transcript-paths.ts
-index 1e8fa8743..ec2fea82b 100644
+index 1e8fa8743..583ad0da6 100644
 --- a/apps/host/panes/transcript-paths.ts
 +++ b/apps/host/panes/transcript-paths.ts
 @@ -27,6 +27,7 @@ import { resolveGrokSession } from "../agents/grok/grok-store.ts";
  import { AgyUnavailable, agyCatalogOffThread } from "../agents/agy/agy.ts";
  import { sameAgyStore, type AgyStore } from "../agents/agy/agy-store.ts";
  import { agyShownStore, type AgyReading } from "../agents/agy/agy-windows-reading.ts";
-+import { qwenTranscriptForProcess, type QwenBinding } from "../agents/qwen/qwen.ts";
++import { discoverQwen, type QwenBinding } from "../agents/qwen/qwen.ts";
  import { programName } from "../../../packages/hc/agent-identity.ts";
  import { ConversationNotStarted, ConversationReadPending, ConversationUnavailable, openBound, readBound, type StreamSource } from "../agents/common/conversation-shared.ts";
  import { hermesTranscriptForPane } from "../agents/hermes/hermes.ts";
@@ -604,7 +723,7 @@ index 1e8fa8743..ec2fea82b 100644
 +  const entries = processes.filter(({ argv }) => {
 +    if (!argv || programName(argv[0] ?? "") !== "node") return false;
 +    const script = argv[argv[1] === "--expose-gc" ? 2 : 1];
-+    return script !== undefined && script.startsWith("/") && script.endsWith("/node_modules/@qwen-code/qwen-code/cli.js");
++    return script !== undefined && script.startsWith("/") && /\/node_modules\/@qwen-code\/qwen-code\/cli(?:-entry)?\.js$/u.test(script);
 +  });
 +  if (launchers.length > 1 || entries.length > 1) return null;
 +  const owner = entries[0] ?? launchers[0];
@@ -626,16 +745,28 @@ index 1e8fa8743..ec2fea82b 100644
      | { source: Exclude<StreamSource, "grok-transcript"> }
      | { source: "grok-transcript"; grokDatabase?: string }
    ))
-@@ -393,6 +411,14 @@ export async function resolveTranscript(pane: HerdrPane, cwd: string, codexHome?
+@@ -381,6 +399,10 @@ export async function resolveTranscript(pane: HerdrPane, cwd: string, codexHome?
+       agent = "dsh";
+       if (known === undefined) known = processInfo ?? null;
+     }
++    else if (!processInfo?.other_machine && qwenForeground(foreground)) {
++      agent = "qwen";
++      if (known === undefined) known = processInfo ?? null;
++    }
+     else if (await paneCodexProcess(paneId, processInfo ?? null) !== null) agent = "codex";
+   }
+   if ((agent === "dsh" || agent === "dsh-tui") && known === undefined) known = (await paneProcessInfo(paneId).catch(() => undefined)) ?? null;
+@@ -393,6 +415,15 @@ export async function resolveTranscript(pane: HerdrPane, cwd: string, codexHome?
    const sessionCwd = typeof pane.foreground_cwd === "string" && pane.foreground_cwd.length > 0 ? pane.foreground_cwd : cwd;
    try {
      if (agent === "dsh" || agent === "dsh-tui") return { source: "dsh-transcript", ...await resolveDshTranscript(await dshForeground(known)) };
-+    if (agent === "qwen" && pane.agent === "qwen") {
++    if (agent === "qwen") {
 +      const info = known === undefined ? await paneProcessInfo(paneId).catch(() => undefined) : known;
 +      if (info?.other_machine) throw new ConversationUnavailable("no_session_path");
 +      const owner = qwenForeground(info?.foreground_processes ?? []);
-+      const found = owner ? qwenTranscriptForProcess(owner.pid, owner.cwd || sessionCwd, owner.parentPid) : null;
++      const found = owner ? await discoverQwen({ pid: owner.pid, cwd: owner.cwd || sessionCwd, ...(owner.parentPid === undefined ? {} : { parentPid: owner.parentPid }) }) : null;
 +      if (found === null) throw new ConversationUnavailable("no_session_path");
++      if (found.file === null) throw new ConversationNotStarted(`qwen:${found.owner}`, "qwen-transcript", found.path);
 +      return { source: "qwen-transcript", path: found.path, qwen: found };
 +    }
      if (agent === "grok") {
@@ -660,7 +791,7 @@ index 6dfb22da0..62acf40c5 100644
  export const settledTurns = new Map<string, SettledTurns>();
  
 diff --git a/apps/host/panes/transcript-stream.ts b/apps/host/panes/transcript-stream.ts
-index 06cf1ee13..0729a3347 100644
+index 06cf1ee13..c0d85b3b5 100644
 --- a/apps/host/panes/transcript-stream.ts
 +++ b/apps/host/panes/transcript-stream.ts
 @@ -15,6 +15,7 @@ import { HISTORY_IDS_KEPT } from "../agents/common/history-kept.ts";
@@ -688,7 +819,20 @@ index 06cf1ee13..0729a3347 100644
        if (!skipping && scan.omoAsks) {
          const mayOpen = line.includes("ask_user_question") || line.includes("request_user_input") || line.includes("ask-user:");
          const mayClose = scan.omoAsks.open.size > 0 && (line.includes("toolResult") || line.includes("[Answer to question "));
-@@ -895,7 +897,7 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
+@@ -867,7 +869,11 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
+     }
+     if (scan.pictures) digestPictureBytes(scan.pictures.bytes, bytes, base);
+     carry = bytes.subarray(offset);
+-    if (carry.length > (branch ? CLAUDE_CARRY_BYTES : scan.omoAsks ? OMO_CARRY_BYTES : METADATA_HEAD_BYTES)) {
++    // Qwen can rewind to a large tool result. Index its UUID even if the
++    // record straddles two ordinary read windows.
++    const carryLimit = branch ? CLAUDE_CARRY_BYTES : scan.omoAsks ? OMO_CARRY_BYTES
++      : scan.qwenRewinds ? TRANSCRIPT_WINDOW_BYTES : METADATA_HEAD_BYTES;
++    if (carry.length > carryLimit) {
+       if (scan.pictures && scan.pictures.blind === null) scan.pictures.blind = base + offset;
+       if (scan.omoAsks && scan.omoAsks.open.size > 0) {
+         const prefix = carry.subarray(0, 1024).toString("utf8");
+@@ -895,7 +901,7 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
    } else stream.unkept = { scan, previous, previousScanned };
    stream.floor = !skipping && carry.length > 0 && isClear(carry) ? stream.length - carry.length : scan.floor;
    if (stream.floor > 0) stream.id += `-clear-${stream.floor.toString(36)}`;
@@ -698,11 +842,11 @@ index 06cf1ee13..0729a3347 100644
    if (hidden.length > 0) {
      stream.hidden = hidden;
 diff --git a/apps/host/panes/transcript-turns.ts b/apps/host/panes/transcript-turns.ts
-index bcace4dc8..e84ce9bee 100644
+index bcace4dc8..19337e1de 100644
 --- a/apps/host/panes/transcript-turns.ts
 +++ b/apps/host/panes/transcript-turns.ts
 @@ -1,3 +1,4 @@
-+import { qwenPrompt } from "../agents/qwen/qwen.ts";
++import { qwenPrompt } from "../../../next/agents/qwen/format.ts";
  import type { StreamSource } from "../agents/common/conversation-shared.ts";
  import { claudeHandback, claudePeerNotice, piMessage, piPromptImages } from "../agents/common/transcript-records.ts";
  import type { TranscriptEntry } from "../agents/claude/claude-transcript.ts";
@@ -722,8 +866,109 @@ index bcace4dc8..e84ce9bee 100644
    if (source === "codex-transcript") return entry.type === "event_msg" && entry.payload?.type === "task_started";
    if (source !== "claude-transcript") {
      const message = piMessage(entry);
+diff --git a/apps/host/platform/file-pool.test.ts b/apps/host/platform/file-pool.test.ts
+index d5580ffc1..d605c81f2 100644
+--- a/apps/host/platform/file-pool.test.ts
++++ b/apps/host/platform/file-pool.test.ts
+@@ -180,6 +180,19 @@ describe("file threads", () => {
+   const scan = (): CommandsOperation["request"] => ({ op: "commands", agent: "claude", cwd: root, home: root, roots: {}, version: null, serverEnv: {} });
+   const names = (commands: CommandsOperation["result"]): string[] => commands.map((command) => command.name);
+ 
++  it("keeps interactive file reads available during Qwen transcript discovery", async () => {
++    setUp({ workers: 3, waiting: 4, deadlineMs: 30_000 });
++    const hold = gate();
++    const scan = { op: "qwen-discover", cwd: root, pid: -1 } as const;
++    const first = fileTask(held(scan, hold.buffer));
++    const second = fileTask(held(scan, hold.buffer));
++    const third = fileTask(scan);
++    expect(filePoolSize()).toEqual({ threads: 2, idle: 0, waiting: 1 });
++    expect(await fileTask({ op: "info", path: file })).toMatchObject({ size: 5 });
++    hold.release();
++    expect(await Promise.all([first, second, third])).toEqual([null, null, null]);
++  });
++
+   it("runs at most `scans` commands scans at once, and file tasks take the threads left (#2254)", async () => {
+     setUp({ workers: 3, waiting: 4, deadlineMs: 30_000, scanDeadlineMs: 30_000, scans: 2 });
+     mkdirSync(join(root, ".claude", "skills", "listed"), { recursive: true });
+diff --git a/apps/host/platform/file-pool.ts b/apps/host/platform/file-pool.ts
+index c46337881..388cad615 100644
+--- a/apps/host/platform/file-pool.ts
++++ b/apps/host/platform/file-pool.ts
+@@ -5,7 +5,7 @@ import { closeWindowsHandle } from "./held-open.ts";
+ 
+ /** The names shared with the worker; request and result shapes belong to the producers. */
+ export type FileOpName =
+-  | "info" | "named" | "within" | "describe" | "walk" | "documents" | "agy-catalog" | "grok-history" | "record-tail"
++  | "info" | "named" | "within" | "describe" | "walk" | "documents" | "agy-catalog" | "grok-history" | "record-tail" | "qwen-discover"
+   | "agy-pending" | "hermes-pending" | "claude-tasks" | "commands" | "render" | "open" | "text-read"
+   | "stat-verified" | "open-verified" | "read-win-handle" | "windows-file-users" | "windows-locked-files";
+ 
+@@ -184,9 +184,11 @@ function runTask(task: PoolTask, signal?: AbortSignal, onRun?: () => void): Prom
+   });
+ }
+ 
+-const BACKGROUND_OPS: ReadonlySet<FileOpName> = new Set(["commands", "claude-tasks", "documents", "windows-file-users", "windows-locked-files"]);
++const BACKGROUND_OPS: ReadonlySet<FileOpName> = new Set(["commands", "claude-tasks", "documents", "qwen-discover", "windows-file-users", "windows-locked-files"]);
+ /** Looks for a lock's holder at once: a Restart Manager query takes up to seconds on a busy PC, and one for every pane would hold every thread. */
+ const LOCK_THREADS = 2;
++/** Qwen may need to enumerate many sidecars on a slow runtime volume. */
++const QWEN_DISCOVERY_THREADS = 2;
+ 
+ function mayRun(task: PoolTask): boolean {
+   if (!BACKGROUND_OPS.has(task.op)) return true;
+@@ -195,11 +197,13 @@ function mayRun(task: PoolTask): boolean {
+   let locks = 0;
+   let scanning = 0;
+   let taskScanning = 0;
++  let qwenDiscovery = 0;
+   for (const thread of threads) {
+     const op = thread.pending?.task.op;
+     if (op === undefined || !BACKGROUND_OPS.has(op)) continue;
+     background += 1;
+     if (op === "documents") documents += 1;
++    else if (op === "qwen-discover") qwenDiscovery += 1;
+     else if (op === "windows-file-users" || op === "windows-locked-files") locks += 1;
+     else if (op === "commands" || op === "claude-tasks") {
+       scanning += 1;
+@@ -210,6 +214,7 @@ function mayRun(task: PoolTask): boolean {
+   // has multiple threads, so simultaneous background scans, listings and transcript reads cannot starve them.
+   if (options.workers >= 2 && background >= options.workers - 1) return false;
+   if (task.op === "documents") return documents === 0;
++  if (task.op === "qwen-discover") return qwenDiscovery < QWEN_DISCOVERY_THREADS;
+   if (task.op === "windows-file-users" || task.op === "windows-locked-files") return locks < LOCK_THREADS;
+   return scanning < options.scans && (task.op !== "claude-tasks" || taskScanning < options.taskScans);
+ }
+diff --git a/apps/host/services/files/file-tasks.ts b/apps/host/services/files/file-tasks.ts
+index a88730dda..7d1f1ac2c 100644
+--- a/apps/host/services/files/file-tasks.ts
++++ b/apps/host/services/files/file-tasks.ts
+@@ -3,6 +3,7 @@ import { fstatSync, readSync } from "node:fs";
+ import { agyCatalogRows, agyPendingSteps, type AgyCatalogOperation, type AgyPendingOperation } from "../../agents/agy/agy.ts";
+ import { grokUnifiedHistory, type GrokHistoryOperation } from "../../agents/grok/grok-unified.ts";
+ import { hermesPendingMessages, type HermesPendingOperation } from "../../agents/hermes/hermes.ts";
++import { qwenTranscriptForProcess, type QwenDiscoverOperation } from "../../agents/qwen/qwen.ts";
+ import { recordTail } from "../../platform/record-tail.ts";
+ import { wholeClaudeSubagents } from "../../agents/claude/claude-subagents.ts";
+ import type { ClaudeTasksOperation } from "../../agents/claude/claude-task-scan.ts";
+@@ -48,7 +49,7 @@ const CLAUDE_TASKS_READ_MS = 10_000;
+ 
+ type Operations =
+   | InfoOperation | NamedOperation | WithinOperation | DescribeOperation | WalkOperation | DocumentsOperation
+-  | AgyCatalogOperation | GrokHistoryOperation | RecordTailOperation | AgyPendingOperation | HermesPendingOperation
++  | AgyCatalogOperation | GrokHistoryOperation | RecordTailOperation | AgyPendingOperation | HermesPendingOperation | QwenDiscoverOperation
+   | ClaudeTasksOperation | CommandsOperation | RenderOperation | OpenOperation | TextReadOperation
+   | VerifiedStatOperation | VerifiedOpenOperation | ReadWinHandleOperation | WindowsFileUsersOperation
+   | WindowsLockedFilesOperation;
+@@ -83,6 +84,7 @@ const handlers: FileTaskHandlers = {
+   "documents": (task) => readMarkdownDocuments(task.cwd, task.paths, task.budgetMs),
+   "grok-history": (task) => grokUnifiedHistory(task.path, task.page, task.historyId),
+   "agy-catalog": (task) => agyCatalogRows(task.path),
++  "qwen-discover": (task) => qwenTranscriptForProcess(task.pid, task.cwd, task.parentPid),
+   "record-tail": (task) => recordTail(task.path),
+   "agy-pending": (task) => agyPendingSteps(task.path),
+   "hermes-pending": (task) => hermesPendingMessages(task.path, task.session),
 diff --git a/apps/web/src/components/ChatTurn.test.ts b/apps/web/src/components/ChatTurn.test.ts
-index 90db1d00c..6a9bed15d 100644
+index 68ed72555..3634c78a4 100644
 --- a/apps/web/src/components/ChatTurn.test.ts
 +++ b/apps/web/src/components/ChatTurn.test.ts
 @@ -208,7 +208,7 @@ describe("the folds Settings → Chat starts a turn with", () => {
@@ -744,10 +989,10 @@ index 000000000..75cb6d236
 +### Added
 +- On Linux, Chat shows Qwen Code messages, tool calls, results, errors, file changes and the last recorded model for a matched session.
 diff --git a/docs/guide.md b/docs/guide.md
-index 51325791c..17bb95357 100644
+index b8603b0dd..9a64255c8 100644
 --- a/docs/guide.md
 +++ b/docs/guide.md
-@@ -179,6 +179,7 @@ The chat view reads the agent's own session files wherever it knows where they a
+@@ -201,6 +201,7 @@ The chat view reads the agent's own session files wherever it knows where they a
  | **OpenCode** | Native session in OpenCode 2's database: `~/.local/share/opencode/opencode.db` (`%USERPROFILE%\.local\share\opencode\opencode.db` on Windows), or where `XDG_DATA_HOME` or `OPENCODE_DB` puts it | ✓ on OpenCode 2, its questions and its permission requests (Allow once, Always allow or Deny); other prompts, and OpenCode 1 — use Terminal |
  | **Grok** | Native update log on Linux and macOS; Windows uses Terminal | — use Terminal |
  | **Hermes** | Native SQLite session store | — use Terminal |
@@ -755,6 +1000,395 @@ index 51325791c..17bb95357 100644
  | **Antigravity (agy)** | **Experimental; macOS untested.** Native ledger. On Windows, Chat only reads it, while the runtime or `agy --conversation <id>` names the conversation; send from Terminal | — use Terminal |
  | **DeepSeek Harness** (`dsh-tui`) | **Linux.** Native session log. Install it from **Settings → Agents** or the setup guide (`npm install -g @deepseek-ai/dsh @deepseek-harness-tui/dsh-tui`; its first start needs pnpm), and start it from **New workspace**, **New tab with agent…** or **New worktree**. macOS uses Terminal; Windows is not offered | — use Terminal |
  | **Anything else**, Letta Code and Prime Agent included | The terminal's text | — use Terminal |
+diff --git a/next/agents/index.ts b/next/agents/index.ts
+index bf1ef2aea..fc0692ecc 100644
+--- a/next/agents/index.ts
++++ b/next/agents/index.ts
+@@ -10,9 +10,10 @@ import { omo } from "./omo/agent.ts";
+ import { omp } from "./omp/agent.ts";
+ import { opencode } from "./opencode/agent.ts";
+ import { pi } from "./pi/agent.ts";
++import { qwen } from "./qwen/agent.ts";
+ 
+ /** Every agent with a folder here: a new one is its folder and its line. */
+-export const AGENTS: readonly Agent[] = [claude, codex, cursor, copilot, grok, agy, opencode, pi, omp, omo, hermes];
++export const AGENTS: readonly Agent[] = [claude, codex, cursor, copilot, grok, agy, opencode, pi, omp, omo, hermes, qwen];
+ 
+ const byName = new Map(AGENTS.flatMap((agent) => [agent.id, ...agent.reportedAs ?? []].map((name) => [name, agent] as const)));
+ 
+diff --git a/next/agents/jsonl.ts b/next/agents/jsonl.ts
+index 563360e9e..0f23679d8 100644
+--- a/next/agents/jsonl.ts
++++ b/next/agents/jsonl.ts
+@@ -63,7 +63,7 @@ export type Told =
+  * Where a line stands in its conversation, for programs that go back to an earlier message and on from there in the same
+  * file; or that the message `without` is out from here on, with all that came after it.
+  */
+-export type Place = { id: string; parent: string | null; prompt: boolean } | { without: string };
++export type Place = { id: string; parent: string | null; prompt: boolean; strict?: true } | { without: string };
+ 
+ /** What a note is beside its words. */
+ export type NoteKind = Pick<Extract<Told, { type: "note" }>, "of" | "title" | "ended" | "failed" | "limit">;
+@@ -197,9 +197,9 @@ function standing(lines: readonly Line[], place: (line: Json) => Place | null, s
+       last = undefined;
+       continue;
+     }
+-    if (here?.prompt && last !== undefined && here.parent !== last) {
++    if (here?.prompt && (last !== undefined || here.strict) && here.parent !== last) {
+       const back: Step | null | undefined = here.parent === null ? null : steps.get(here.parent);
+-      if (line.at >= since && !(back && back.line.at >= since)) return null;
++      if ((here.strict && back === undefined) || (line.at >= since && !(back && back.line.at >= since))) return null;
+       if (back !== undefined) step = back;
+     }
+     step = { line, before: step };
+@@ -367,7 +367,7 @@ export function stretch(lines: readonly Line[], tell: (line: Json) => Told[], be
+         ran = entry.type === "user" && entry.text.startsWith("!") && isOpening(entry.text) ? line : null;
+         if (entry.type === "user" || entry.type === "text") shown.push(...entry.text.split("\n"));
+         // a call that a message follows was given up
+-        if (entry.type === "user") { open.clear(); leaves(entry.text); }
++        if (entry.type === "user") { if (!item.during) open.clear(); leaves(entry.text); }
+       }
+     }
+   }
+@@ -397,12 +397,13 @@ async function started(file: FileHandle, size: number, tell: (line: Json) => Tol
+   return { work, end: end ?? start, size, far };
+ }
+ 
+-export async function reading<Result>(record: string, read: (file: FileHandle, size: number) => Promise<Result>): Promise<Result> {
++export async function reading<Result>(record: string, read: (file: FileHandle, size: number) => Promise<Result>, identity?: string): Promise<Result> {
+   // whoever reads a pipe waits for somebody who writes
+-  await using file = await open(record, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+-  const own = await file.stat();
++  await using file = await open(record, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (identity ? constants.O_NOFOLLOW : 0));
++  const own = await file.stat({ bigint: true });
+   if (!own.isFile()) throw new Error("This is no ordinary file");
+-  return await read(file, own.size);
++  if (identity && `${own.dev}:${own.ino}` !== identity) throw new Error("The agent no longer holds this file");
++  return await read(file, Number(own.size));
+ }
+ /** What a record has got since this `end`; without that its last lines, as far back as one is `wanted`. */
+ export const newestOf = (record: string, end: number | undefined, wanted: (line: Json) => boolean): Promise<Line[]> => reading(record, async (file, size) => {
+@@ -416,7 +417,7 @@ export const newestOf = (record: string, end: number | undefined, wanted: (line:
+ export const beside = (path: string): Promise<string> => reading(path, async (file, size) => { if (size > 1_000_000) throw new Error("This is too large"); return await file.readFile("utf8"); });
+ 
+ /** `about`: what the first and the last lines of a file say of it. Without a title it is called by the first words of the person's. */
+-export function jsonlRecords({ of, tell: told, place: placed = () => null, about = () => null, steers = false, copied, leans, choices = false, heads = false, namedInLines = false }: {
++export function jsonlRecords({ of, tell: told, place: placed = () => null, about = () => null, steers = false, copied, leans, choices = false, heads = false, namedInLines = false, bound }: {
+   of: Records["of"]; /** Its lines do not say of a message that it got in on the way of a turn. */ steers?: boolean; tell: (line: Json) => Told[]; place?: (line: Json) => Place | null;
+   about?: (record: string, lines: readonly Json[]) => Promise<Named | null> | Named | null;
+   /** By the first line of a record, whether another one is of a conversation that it was given a copy of, before its own lines. */
+@@ -434,7 +435,13 @@ export function jsonlRecords({ of, tell: told, place: placed = () => null, about
+   heads?: boolean;
+   /** What a record is called stands in its own lines alone: it is read for that once while the file is the same, as the shared newest page is. */
+   namedInLines?: boolean;
++  /** A host-bound reader checks that its open descriptor is still the file the host found. */
++  bound?: (record: string) => { path: string; identity: string };
+ }): Omit<Records, "work"> & { work(record: string, far?: boolean): Promise<Work> } {
++  const readingRecord = <Result>(record: string, read: (file: FileHandle, size: number) => Promise<Result>): Promise<Result> => {
++    const binding = bound?.(record);
++    return reading(binding?.path ?? record, read, binding?.identity);
++  };
+   /** A line of a shape that is not known tells nothing, and keeps nobody from reading the others. */
+   const tell = (line: Json): Told[] => { try { return told(line); } catch { return []; } };
+   const place = (line: Json): Place | null => { try { return placed(line); } catch { return null; } };
+@@ -565,7 +572,7 @@ export function jsonlRecords({ of, tell: told, place: placed = () => null, about
+     return now;
+   };
+   /** What an entry was told as, and for a call the answer to it, if there is one. */
+-  const found = (record: string, entry: string): Promise<{ item: Told | undefined; answer?: Extract<Told, { type: "answer" }> }> => reading(record, async (file, size) => {
++  const found = (record: string, entry: string): Promise<{ item: Told | undefined; answer?: Extract<Told, { type: "answer" }> }> => readingRecord(record, async (file, size) => {
+     const [at, index] = entry.split(".").map(Number) as [number, number];
+     let item: Told | undefined;
+     for (let from = at, window = WINDOW; from < size;) {
+@@ -593,7 +600,7 @@ export function jsonlRecords({ of, tell: told, place: placed = () => null, about
+   const wholeReads = new Map<string, { revision: string; size: number; changedAt: number; lookedAt: number; settled: boolean; promise: Promise<Stretch | null> }>();
+   let wholeReadBytes = 0;
+   const revisionOf = async (record: string): Promise<{ revision: string; size: number; changedAt: number }> => {
+-    const { dev, ino, size, mtimeNs, ctimeNs } = await stat(record, { bigint: true });
++    const { dev, ino, size, mtimeNs, ctimeNs } = await (bound ? readingRecord(record, (file) => file.stat({ bigint: true })) : stat(record, { bigint: true }));
+     return { revision: `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`, size: Number(size), changedAt: Math.max(Number(mtimeNs), Number(ctimeNs)) / 1e6 };
+   };
+   const follow = async (file: FileHandle, size: number, last: Followed | undefined, far: boolean): Promise<Followed> => {
+@@ -609,7 +616,7 @@ export function jsonlRecords({ of, tell: told, place: placed = () => null, about
+     }
+     return now;
+   };
+-  const read: Records["read"] = (record, from = {}) => reading(record, async (file, size) => {
++  const read: Records["read"] = (record, from = {}) => readingRecord(record, async (file, size) => {
+     const begin = await beginOf(record, file, size);
+     // one look at the file is one at its lines, however far back they are asked for
+     let known: Awaited<ReturnType<typeof newest>> | undefined;
+@@ -633,7 +640,10 @@ export function jsonlRecords({ of, tell: told, place: placed = () => null, about
+       const start = Math.max(begin, end - window), whole = start === begin;
+       const all = from.before === undefined ? await near(start) : (await linesIn(file, start, end)).map(taken), lines = standing(all, placeBy, whole ? Infinity : 0);
+       // somebody went back to a line before these
+-      if (!lines) continue;
++      if (!lines) {
++        if (whole) return null;
++        continue;
++      }
+       const first = whole ? 0 : closed(lines, toldBy);
+       const cut = whole ? null : String(first > 0 ? lines[first - 1]!.end : lines[0]?.at ?? start);
+       const own = lines.slice(first), read = (earlier: Earlier | null): Stretch => selected(stretch(own, toldBy, cut, all.at(-1)?.end ?? start, earlier), lines);
+@@ -654,7 +664,7 @@ export function jsonlRecords({ of, tell: told, place: placed = () => null, about
+   return {
+     of,
+     async work(record, far = false) {
+-      const last = followed.get(record), now = (async () => { const before = await last?.catch(() => undefined); return await reading(record, (file, size) => follow(file, size, before, far)); })();
++      const last = followed.get(record), now = (async () => { const before = await last?.catch(() => undefined); return await readingRecord(record, (file, size) => follow(file, size, before, far)); })();
+       // the one asked for last stands last
+       followed.delete(record);
+       followed.set(record, now);
+@@ -688,12 +698,13 @@ export function jsonlRecords({ of, tell: told, place: placed = () => null, about
+       pending.set(record, next);
+       return next;
+     },
+-    first: (record) => reading(record, async (file, size) => {
++    first: (record) => readingRecord(record, async (file, size) => {
+       // somebody may go back to before it at any later line
+       if (size > WIDE) return null;
+       const known = firsts.get(record);
+       if (known?.size === size) return known.first;
+-      const lines = standing(await linesIn(file, await beginOf(record, file, size), size), place, Infinity)!;
++      const lines = standing(await linesIn(file, await beginOf(record, file, size), size), place, Infinity);
++      if (!lines) return null;
+       // a command that somebody began with says nothing of what it is about
+       const said = stretch(lines, tell, null, size, null).entries.find((entry) => entry.type === "user" && /^\s*[^\s/!]/.test(entry.text)), first = said && "text" in said ? titled(said.text) : null;
+       if (firsts.size > FOLLOWED) firsts.clear();
+@@ -708,10 +719,10 @@ export function jsonlRecords({ of, tell: told, place: placed = () => null, about
+       const { item, answer } = await found(record, entry), { pictures } = answer ?? (item && "pictures" in item ? item : {});
+       return pictures?.[n] ?? null;
+     },
+-    ...heads && { known: (record: string): Promise<string[]> => reading(record, async (file, size) => (await sumOf(record, file, size, await beginOf(record, file, size), hasLines)).shown.map(({ text }) => text)) },
++    ...heads && { known: (record: string): Promise<string[]> => readingRecord(record, async (file, size) => (await sumOf(record, file, size, await beginOf(record, file, size), hasLines)).shown.map(({ text }) => text)) },
+     // it only grows
+-    mark: async (record) => String((await stat(record)).size),
+-    about: (record) => reading(record, async (file, size) => {
++    mark: async (record) => String(bound ? await readingRecord(record, async (_file, size) => size) : (await stat(record)).size),
++    about: (record) => readingRecord(record, async (file, size) => {
+       // the same file, as long and written when it was; looked at early after that, its times may not tell a second change
+       const lookedAt = Date.now(), stood = namedInLines ? await file.stat({ bigint: true }) : undefined, kept = stood && abouts.get(record);
+       const revision = stood && `${stood.dev}:${stood.ino}:${size}:${stood.mtimeNs}:${stood.ctimeNs}`;
+diff --git a/next/agents/qwen/agent.ts b/next/agents/qwen/agent.ts
+new file mode 100644
+index 000000000..ff01ea8dc
+--- /dev/null
++++ b/next/agents/qwen/agent.ts
+@@ -0,0 +1,10 @@
++import type { Agent } from "../agent.ts";
++import { records } from "./records.ts";
++import { input, written } from "./screen.ts";
++
++export const qwen: Agent = {
++  id: "qwen", name: "Qwen Code", reportedAs: ["qwen-code"],
++  start: ({ model, resume }) => ["qwen", ...model ? ["--model", model] : [], ...resume ? ["--resume", resume] : []],
++  first: ["--prompt-interactive"],
++  input, written, namesAtOnce: true, records,
++};
+diff --git a/next/agents/qwen/format.ts b/next/agents/qwen/format.ts
+new file mode 100644
+index 000000000..490954bf5
+--- /dev/null
++++ b/next/agents/qwen/format.ts
+@@ -0,0 +1,33 @@
++/** The top-level records shared by both Ovis readers of Qwen Code's JSONL. */
++export function qwenRecord(value: unknown): Record<string, unknown> {
++  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
++}
++
++export function qwenPrompt(value: unknown): string | null {
++  const entry = qwenRecord(value);
++  const message = qwenRecord(entry.message);
++  if (entry.type !== "user" || (entry.subtype !== undefined && entry.subtype !== "mid_turn_user_message")
++    || entry.isSidechain === true || entry.isMeta === true || message.role !== "user" || !Array.isArray(message.parts)) return null;
++  const parts = message.parts.map(qwenRecord);
++  if (parts.some(part => "functionResponse" in part)) return null;
++  return parts.flatMap(({ thought, text }) => thought !== true && typeof text === "string" ? [text] : []).join("").trim() || null;
++}
++
++export function qwenResult(entry: Record<string, unknown>, response: Record<string, unknown>, id: string): { text: string; ok: boolean } {
++  const value = response.response;
++  const payload = qwenRecord(value), result = qwenRecord(entry.toolCallResult);
++  const detail = result.callId === id ? result : {};
++  const text = payload.error ?? payload.output ?? value;
++  const failed = payload.error != null || detail.status === "error" || detail.status === "cancelled"
++    || detail.executionStatus === "error" || detail.executionStatus === "not_started";
++  return { text: typeof text === "string" ? text : JSON.stringify(text ?? {}), ok: !failed };
++}
++
++/** Private reader key. The chat ID uses the path alone so it survives the first write. */
++export const qwenFileKey = (path: string, { dev, ino }: { dev: number | bigint; ino: number | bigint }): string => `${path}\0${dev}:${ino}`;
++
++export function qwenFile(record: string): { path: string; identity: string } {
++  const boundary = record.lastIndexOf("\0");
++  if (boundary < 0) throw new Error("Qwen transcript has no file binding");
++  return { path: record.slice(0, boundary), identity: record.slice(boundary + 1) };
++}
+diff --git a/next/agents/qwen/qwen.test.ts b/next/agents/qwen/qwen.test.ts
+new file mode 100644
+index 000000000..483c1ea19
+--- /dev/null
++++ b/next/agents/qwen/qwen.test.ts
+@@ -0,0 +1,56 @@
++import { expect, test } from "bun:test";
++import { appendFile, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { qwenFileKey } from "./format.ts";
++import { records } from "./records.ts";
++import { input, written } from "./screen.ts";
++
++const composer = (draft: string) => [
++  "  ────────────────────", `  >   ${draft}`, "  ──────── plan mode (shift + tab to cycle) ──", "  ➜ project · Qwen",
++].join("\n");
++test("recognizes Qwen's composer and preserves a draft or a covered prompt", () => {
++  expect(input(composer("Type your message or @path/to/file"))).toBe("empty");
++  expect(written(composer("first line\n      second line"))).toBe("first line\nsecond line");
++  expect(input(composer("keep this"))).toBe("draft");
++  expect(input(composer("") + "\nSelect an approval option")).toBeNull();
++});
++
++const user = (uuid: string, text: string, subtype?: string) => ({ uuid, type: "user", subtype, message: { role: "user", parts: [{ text }] } });
++
++test("keeps progress, actual tool output and mid-turn prompts on the active branch", async () => {
++  const dir = await mkdtemp(join(tmpdir(), "ovis-next-qwen-"));
++  const file = join(dir, "qwen.jsonl");
++  const head = [
++    user("u1", "First question"),
++    {
++      type: "assistant", uuid: "a1", model: "qwen-model",
++      message: { role: "model", parts: [{ text: "Private", thought: true }, { text: "Reading the file." }, { functionCall: { id: "call-1", name: "read_file", args: { file_path: "/tmp/fixture.txt" } } }] },
++    },
++    user("u2", "Please continue", "mid_turn_user_message"),
++    { type: "tool_result", uuid: "t1", message: { role: "user", parts: [{ functionResponse: { id: "call-1", response: { output: "contents" } } }] } },
++  ];
++  const write = async (lines: object[]) => writeFile(file, lines.map(line => JSON.stringify(line) + "\n").join(""));
++  try {
++    await write([...head, user("discard", "Discarded")]);
++    const current = await stat(file, { bigint: true });
++    const record = qwenFileKey(file, current);
++    const rewind = { uuid: "r", type: "system", subtype: "rewind", parentUuid: "t1" };
++    await appendFile(file, [rewind, user("u3", "New branch")].map(line => JSON.stringify(line) + "\n").join(""));
++    const page = await records.read(record);
++    expect(page?.runs?.model?.id).toBe("qwen-model");
++    expect(page?.entries.map(entry => entry.type)).toEqual(["user", "text", "tool", "user", "user"]);
++    const tool = page?.entries.find(entry => entry.type === "tool");
++    expect(tool?.ok).toBe(true);
++    expect(await records.detail(record, tool!.id)).toEqual({ given: { file_path: "/tmp/fixture.txt" }, answer: "contents" });
++    expect(JSON.stringify(page)).not.toMatch(/Private|Discarded/);
++    expect(await records.read(record, { after: String(current.size) })).toBeNull();
++    await write([...head, { uuid: "r", type: "system", subtype: "rewind", parentUuid: "not-present" }, user("u3", "Unknown branch")]);
++    expect(await records.read(record)).toBeNull();
++    await rename(file, join(dir, "previous.jsonl"));
++    await write([user("elsewhere", "Different file")]);
++    await expect(records.read(record)).rejects.toThrow("no longer holds");
++  } finally {
++    await rm(dir, { recursive: true, force: true });
++  }
++});
+diff --git a/next/agents/qwen/records.ts b/next/agents/qwen/records.ts
+new file mode 100644
+index 000000000..cff9e39a2
+--- /dev/null
++++ b/next/agents/qwen/records.ts
+@@ -0,0 +1,66 @@
++import { basename } from "node:path";
++import { qwenFile, qwenPrompt, qwenRecord, qwenResult } from "./format.ts";
++import type { Records } from "../agent.ts";
++import { type Json, jsonlRecords, type Place, type Told } from "../jsonl.ts";
++
++const visible = (line: Json): boolean => line["isSidechain"] !== true && line["isMeta"] !== true;
++
++function place(line: Json): Place | null {
++  if (!visible(line) || typeof line["uuid"] !== "string") return null;
++  const rewind = line["type"] === "system" && line["subtype"] === "rewind";
++  const parent = line["parentUuid"];
++  return {
++    id: line["uuid"],
++    parent: typeof parent === "string" ? parent : rewind && parent !== null ? "" : null,
++    prompt: rewind,
++    ...(rewind && { strict: true as const }),
++  };
++}
++
++function tell(line: Json): Told[] {
++  if (!visible(line)) return [];
++  const at = typeof line["timestamp"] === "string" ? Date.parse(line["timestamp"]) || null : null;
++  const prompt = qwenPrompt(line);
++  if (prompt !== null) {
++    return [{ type: "user", at, text: prompt, files: [], ...line["subtype"] === "mid_turn_user_message" && { during: true } }];
++  }
++  const { role, parts } = qwenRecord(line["message"]);
++  if (!Array.isArray(parts)) return [];
++  if (line["type"] === "tool_result") return parts.flatMap((part): Told[] => {
++    const response = qwenRecord(qwenRecord(part).functionResponse);
++    return typeof response.id === "string" && response.id ? [{ type: "answer", call: response.id, ...qwenResult(line, response, response.id) }] : [];
++  });
++  if (line["type"] !== "assistant" || role !== "model") return [];
++  const told: Told[] = [], model = line["model"];
++  if (typeof model === "string" && model) told.push({ type: "runs", runs: { model: { id: model, name: model } } });
++  let prose = "";
++  const flush = () => {
++    if (prose.trim()) told.push({ type: "text", at, text: prose.trim() });
++    prose = "";
++  };
++  for (const part of parts.map(qwenRecord)) {
++    if (part.thought === true) continue;
++    if (typeof part.text === "string") prose += part.text;
++    const call = qwenRecord(part.functionCall);
++    if (typeof call.id !== "string" || !call.id || typeof call.name !== "string") continue;
++    flush();
++    told.push({ type: "call", at, call: call.id, name: call.name === "run_shell_command" ? "shell" : call.name, input: qwenRecord(call.args) });
++  }
++  flush();
++  return told;
++}
++
++export const records: Records = {
++  ...jsonlRecords({
++    of: async () => [],
++    tell,
++    place,
++    bound: qwenFile,
++    about: (record, lines) => {
++      const folder = lines.find((line) => typeof line["cwd"] === "string")?.["cwd"] as string | undefined;
++      return folder ? { folder, resume: basename(qwenFile(record).path, ".jsonl") } : null;
++    },
++  }),
++  holds: true,
++  own: async (running, _near, fresh) => running.held?.("qwen", fresh),
++};
+diff --git a/next/agents/qwen/screen.ts b/next/agents/qwen/screen.ts
+new file mode 100644
+index 000000000..91aac1494
+--- /dev/null
++++ b/next/agents/qwen/screen.ts
+@@ -0,0 +1,25 @@
++import { linesOf } from "../screen.ts";
++
++const RULE = /^ *─{8,}(?: [^─]+ ─+)?$/;
++const PROMPT = /^ *> {0,3}/;
++const PLACEHOLDER = "Type your message or @path/to/file";
++
++/** Qwen draws the composer between two rules, immediately above its status row. */
++export function written(screen: string): string | null {
++  const lines = linesOf(screen);
++  const footer = lines.findLastIndex(line => line.trim() !== "");
++  if (footer < 3 || !/^ *➜ +\S/.test(lines[footer]!) || !RULE.test(lines[footer - 1]!)) return null;
++  const bottom = footer - 1;
++  const top = lines.findLastIndex((line, index) => index < bottom && RULE.test(line));
++  if (top < 0) return null;
++  const box = lines.slice(top + 1, bottom);
++  const sign = PROMPT.exec(box[0] ?? "");
++  if (!sign || !box.slice(1).every(line => !line || /^ {4}/.test(line))) return null;
++  const text = [box[0]!.slice(sign[0].length), ...box.slice(1).map(line => line.slice(sign[0].length))].join("\n").trimEnd();
++  return text === PLACEHOLDER ? "" : text;
++}
++
++export function input(screen: string): "empty" | "draft" | null {
++  const text = written(screen);
++  return text === null ? null : text ? "draft" : "empty";
++}
 diff --git a/packages/protocol/conversation.ts b/packages/protocol/conversation.ts
 index d157e5bb4..f6328dbb5 100644
 --- a/packages/protocol/conversation.ts
