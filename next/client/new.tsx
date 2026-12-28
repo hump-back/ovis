@@ -17,19 +17,21 @@ import { assign, goneIn, groupIn, keepGroup } from "./group-edit.ts";
 import { groupsNow, machineOf } from "./groups.ts";
 import { Held } from "./held.tsx";
 import { composes } from "./keys.ts";
-import { type Linked, linkedIn, linkTaken, saidBy } from "./new-link.ts";
+import { later } from "./later.ts";
+import { type Linked, linkedIn, linkTaken } from "./new-link.ts";
 import { onceWhole } from "./once-whole.ts";
 import { change as ask } from "./layout.ts";
 import type { ScreenProps } from "./main.tsx";
 import { type Outbox, uuid, within } from "./outbox.ts";
 import { OverDialog } from "./over-dialog.tsx";
-import { Mark, matching, TOOL } from "./parts.tsx";
+import { Mark, matching, shortOf, TOOL } from "./parts.tsx";
 import { isSaid, type PcView } from "./pc.ts";
 import { agentsFace, beginsIn, isOn, linkTo, linkToNew, ownOf, paneOf, pcOf, panesOf, shownOf, workspacesOf } from "./pcs.ts";
 import { recall, remember } from "./remember.ts";
 import { saved, settingsVersion, subscribeSettings, touch } from "./settings.ts";
 import { startsWith } from "./starts.ts";
-import { fetch, HOME, isOwn, NARROW, SERVED, today } from "./way.ts";
+import { fetch, HOME, isOwn, NARROW, screenAt, SERVED } from "./way.ts";
+import { useAway } from "./why.tsx";
 import { language, t } from "./words.ts";
 import { used } from "./used.ts";
 import { viewed } from "./workspaces.ts";
@@ -40,19 +42,19 @@ const AGENT = "ovis:new-session-agent";
 /** Where these screens kept it when they had a name of their own for it. */
 const AGENT_BEFORE = "ovis:next-agent";
 const WORDS = {
-  en: { newIn: (name: string) => `New tab · ${name}`, newWorkspace: "New workspace", earlierIn: (name: string) => `Earlier sessions · ${name}`, startedIn: "Sessions started in", readingSessions: "Reading sessions…", group: "Group", whereGrouped: "Where the Agents list shows it", pc: "PC", folder: "Directory", browse: "Browse", recentFolders: "Recent folders", agent: "Agent", onlyTerminal: "Shell", lookingForAgents: "Looking for the agents on this PC…", goneWorkspace: "This workspace is not open any more.", fromLink: "Filled in by a link. Look it over: nothing starts before you press Start.", linkLeft: "Some of what the link says does not fit here and was left out.", linkNoFolder: "The link's folder cannot be opened on this PC. Choose another one.", linkNoAgent: (agent: string) => `The link asks for ${agent}, which is not on this PC. Choose who is to do it.`, linkNoPc: "This link's PC is not set up here.",
+  en: { allAgents: "All", newIn: (name: string) => `New tab · ${name}`, newWorkspace: "New workspace", earlierIn: (name: string) => `Earlier sessions · ${name}`, startedIn: "Sessions started in", readingSessions: "Reading sessions…", group: "Group", whereGrouped: "Where the Agents list shows it", pc: "PC", folder: "Directory", browse: "Browse", recentFolders: "Recent folders", agent: "Agent", onlyTerminal: "Shell", lookingForAgents: "Looking for the agents on this PC…", goneWorkspace: "This workspace is not open any more.", fromLink: "Filled in by a link. Look it over: nothing starts before you press Start.", linkLeft: "Some of what the link says does not fit here and was left out.", linkNoFolder: "The link's folder cannot be opened on this PC. Choose another one.", linkNoAgent: (agent: string) => `The link asks for ${agent}, which is not on this PC. Choose who is to do it.`,
     goOnWith: "Go on with an earlier conversation", openNow: "open now", start: "Start", startAnyway: "Start all the same", starting: "Starting…", maybeStarted: "No answer from the PC. It may have started all the same: look in the list first.", startedBefore: "The start before this one got no answer from the PC. It may have begun: look in the list first.",
     firstMessage: "First message (optional)", tellFirst: "What should it do? It starts with this.", model: "Model", effort: "Effort", permissions: "Permissions", usual: "Agent default", once: "This launch only", startsWith: (how: string) => `Starts with ${how}, as in your settings.`, workspaceName: "Optional workspace label", tabName: "Tab name (optional)", noFolders: "No folders here.", noneSo: (part: string) => `No folder here has “${part}” in its name.`, nameFirst: "Make the new folder first, or cancel it.", home: "Home folder", findFolder: "Filter folders", useFolder: "Use this folder", addAgent: "Add another agent…",
     may: { on: "Run without asking", acceptEdits: "Accept edits", auto: "Auto", plan: "Plan", dontAsk: "Don't ask", bypassPermissions: "Bypass permissions", readOnly: "Read only", fullAccess: "Full access" } },
-  ja: { newIn: (name: string) => `新しいタブ · ${name}`, newWorkspace: "新しいワークスペース", earlierIn: (name: string) => `以前のセッション · ${name}`, startedIn: "セッションを開始したフォルダー:", readingSessions: "セッションを読み込み中…", group: "グループ", whereGrouped: "エージェント一覧でまとめて表示するグループ", pc: "PC", folder: "作業フォルダー", browse: "参照", recentFolders: "最近のフォルダー", agent: "エージェント", onlyTerminal: "シェル", lookingForAgents: "この PC のエージェントを探しています…", goneWorkspace: "このワークスペースはもう開いていません。", fromLink: "リンクの内容を入力しました。確認してください。「開始」を押すまで何も始まりません。", linkLeft: "リンクの内容の一部は、ここに合わないため省きました。", linkNoFolder: "リンクのフォルダーをこの PC で開けません。別のフォルダーを選んでください。", linkNoAgent: (agent: string) => `リンクが指定する ${agent} はこの PC にありません。担当するエージェントを選んでください。`, linkNoPc: "このリンクの PC は、ここでは設定されていません。",
+  ja: { allAgents: "すべて", newIn: (name: string) => `新しいタブ · ${name}`, newWorkspace: "新しいワークスペース", earlierIn: (name: string) => `以前のセッション · ${name}`, startedIn: "セッションを開始したフォルダー:", readingSessions: "セッションを読み込み中…", group: "グループ", whereGrouped: "エージェント一覧でまとめて表示するグループ", pc: "PC", folder: "作業フォルダー", browse: "参照", recentFolders: "最近のフォルダー", agent: "エージェント", onlyTerminal: "シェル", lookingForAgents: "この PC のエージェントを探しています…", goneWorkspace: "このワークスペースはもう開いていません。", fromLink: "リンクの内容を入力しました。確認してください。「開始」を押すまで何も始まりません。", linkLeft: "リンクの内容の一部は、ここに合わないため省きました。", linkNoFolder: "リンクのフォルダーをこの PC で開けません。別のフォルダーを選んでください。", linkNoAgent: (agent: string) => `リンクが指定する ${agent} はこの PC にありません。担当するエージェントを選んでください。`,
     goOnWith: "以前の会話を続ける", openNow: "開いています", start: "開始", startAnyway: "それでも開始", starting: "開始しています…", maybeStarted: "PC から応答がありません。すでに開始している可能性があるので、先に一覧を確認してください。", startedBefore: "この前の開始に PC が応答していません。すでに開始している可能性があるので、先に一覧を確認してください。",
     firstMessage: "最初のメッセージ（任意）", tellFirst: "何を任せますか？ この内容で開始します。", model: "モデル", effort: "推論レベル", permissions: "権限", usual: "エージェントの既定", once: "今回の起動のみ", startsWith: (how: string) => `設定どおり「${how}」で開始します。`, workspaceName: "ワークスペース名（任意）", tabName: "タブ名（任意）", noFolders: "ここにはフォルダーがありません。", noneSo: (part: string) => `名前に「${part}」を含むフォルダーはここにありません。`, nameFirst: "先に新しいフォルダーを作成するか、キャンセルしてください。", home: "ホームフォルダー", findFolder: "フォルダーを絞り込む", useFolder: "このフォルダーを使用", addAgent: "別のエージェントを追加…",
     may: { on: "確認せずに実行", acceptEdits: "編集を自動で許可", auto: "自動", plan: "計画", dontAsk: "確認しない", bypassPermissions: "権限確認をスキップ", readOnly: "読み取り専用", fullAccess: "フルアクセス" } },
-  zh: { newIn: (name: string) => `新建标签页 · ${name}`, newWorkspace: "新建工作区", earlierIn: (name: string) => `之前的会话 · ${name}`, startedIn: "启动会话的文件夹：", readingSessions: "正在读取会话…", group: "分组", whereGrouped: "在 Agent 列表中归入的分组", pc: "电脑", folder: "工作目录", browse: "浏览", recentFolders: "最近的文件夹", agent: "Agent", onlyTerminal: "Shell", lookingForAgents: "正在查找此电脑上的 Agent…", goneWorkspace: "此工作区已关闭。", fromLink: "已按链接填写。请先检查：按“开始”之前不会启动任何内容。", linkLeft: "链接中的部分内容不适用于此处，已省略。", linkNoFolder: "无法在此电脑上打开链接指定的文件夹。请选择其他文件夹。", linkNoAgent: (agent: string) => `链接指定的 ${agent} 不在此电脑上。请选择由谁来执行。`, linkNoPc: "此处未设置该链接指定的电脑。",
+  zh: { allAgents: "全部", newIn: (name: string) => `新建标签页 · ${name}`, newWorkspace: "新建工作区", earlierIn: (name: string) => `之前的会话 · ${name}`, startedIn: "启动会话的文件夹：", readingSessions: "正在读取会话…", group: "分组", whereGrouped: "在 Agent 列表中归入的分组", pc: "电脑", folder: "工作目录", browse: "浏览", recentFolders: "最近的文件夹", agent: "Agent", onlyTerminal: "Shell", lookingForAgents: "正在查找此电脑上的 Agent…", goneWorkspace: "此工作区已关闭。", fromLink: "已按链接填写。请先检查：按“开始”之前不会启动任何内容。", linkLeft: "链接中的部分内容不适用于此处，已省略。", linkNoFolder: "无法在此电脑上打开链接指定的文件夹。请选择其他文件夹。", linkNoAgent: (agent: string) => `链接指定的 ${agent} 不在此电脑上。请选择由谁来执行。`,
     goOnWith: "继续之前的对话", openNow: "已打开", start: "开始", startAnyway: "仍要开始", starting: "正在开始…", maybeStarted: "电脑没有响应。它可能已经开始，请先查看列表。", startedBefore: "电脑没有响应上一次开始。它可能已经开始，请先查看列表。",
     firstMessage: "第一条消息（可选）", tellFirst: "要让它做什么？它会从这条消息开始。", model: "模型", effort: "推理强度", permissions: "权限", usual: "Agent 默认", once: "仅本次启动", startsWith: (how: string) => `按你的设置，以“${how}”开始。`, workspaceName: "工作区名称（可选）", tabName: "标签页名称（可选）", noFolders: "此处没有文件夹。", noneSo: (part: string) => `此处没有名称包含“${part}”的文件夹。`, nameFirst: "请先创建新文件夹，或取消。", home: "主文件夹", findFolder: "筛选文件夹", useFolder: "使用此文件夹", addAgent: "添加其他 Agent…",
     may: { on: "不询问直接运行", acceptEdits: "自动接受编辑", auto: "自动", plan: "计划", dontAsk: "不询问", bypassPermissions: "跳过权限检查", readOnly: "只读", fullAccess: "完全访问" } },
-  ko: { newIn: (name: string) => `새 탭 · ${name}`, newWorkspace: "새 워크스페이스", earlierIn: (name: string) => `이전 세션 · ${name}`, startedIn: "세션을 시작한 폴더:", readingSessions: "세션 읽는 중…", group: "그룹", whereGrouped: "에이전트 목록에서 묶어 표시할 그룹", pc: "PC", folder: "작업 폴더", browse: "찾아보기", recentFolders: "최근 폴더", agent: "에이전트", onlyTerminal: "Shell", lookingForAgents: "이 PC에 있는 에이전트를 찾는 중…", goneWorkspace: "이 워크스페이스는 이제 없어요.", fromLink: "링크에 적힌 대로 채웠어요. 먼저 확인하세요. 시작을 누르기 전에는 아무것도 시작되지 않아요.", linkLeft: "링크에 적힌 것 중 여기에 맞지 않는 것은 뺐어요.", linkNoFolder: "링크에 적힌 폴더를 이 PC에서 열 수 없어요. 다른 폴더를 고르세요.", linkNoAgent: (agent: string) => `링크에 적힌 ${agent}이(가) 이 PC에 없어요. 누가 할지 고르세요.`, linkNoPc: "이 링크의 PC는 여기에 설정되어 있지 않아요.",
+  ko: { allAgents: "전체", newIn: (name: string) => `새 탭 · ${name}`, newWorkspace: "새 워크스페이스", earlierIn: (name: string) => `이전 세션 · ${name}`, startedIn: "세션을 시작한 폴더:", readingSessions: "세션 읽는 중…", group: "그룹", whereGrouped: "에이전트 목록에서 묶어 표시할 그룹", pc: "PC", folder: "작업 폴더", browse: "찾아보기", recentFolders: "최근 폴더", agent: "에이전트", onlyTerminal: "Shell", lookingForAgents: "이 PC에 있는 에이전트를 찾는 중…", goneWorkspace: "이 워크스페이스는 이제 없어요.", fromLink: "링크에 적힌 대로 채웠어요. 먼저 확인하세요. 시작을 누르기 전에는 아무것도 시작되지 않아요.", linkLeft: "링크에 적힌 것 중 여기에 맞지 않는 것은 뺐어요.", linkNoFolder: "링크에 적힌 폴더를 이 PC에서 열 수 없어요. 다른 폴더를 고르세요.", linkNoAgent: (agent: string) => `링크에 적힌 ${agent}이(가) 이 PC에 없어요. 누가 할지 고르세요.`,
     goOnWith: "이전 대화 이어서 하기", openNow: "열려 있음", start: "시작", startAnyway: "그래도 시작", starting: "시작하는 중…", maybeStarted: "PC가 답하지 않았어요. 그래도 시작됐을 수 있으니 먼저 목록을 보세요.", startedBefore: "이보다 먼저 시작한 작업에 PC가 답하지 않았어요. 시작됐을 수 있으니 먼저 목록을 보세요.",
     firstMessage: "첫 메시지 (선택)", tellFirst: "무엇을 시킬까요? 이 말로 바로 시작해요.", model: "모델", effort: "추론 강도", permissions: "권한", usual: "에이전트 기본값", once: "이번 실행에만", startsWith: (how: string) => `설정해 둔 대로 ${how}로 시작해요.`, workspaceName: "워크스페이스 이름 (선택)", tabName: "탭 이름 (선택)", noFolders: "여기에는 폴더가 없어요.", noneSo: (part: string) => `이름에 “${part}”이(가) 들어간 폴더가 여기에 없어요.`, nameFirst: "새 폴더를 먼저 만들거나 취소하세요.", home: "홈 폴더", findFolder: "폴더 검색", useFolder: "이 폴더 사용", addAgent: "다른 에이전트 추가…",
     may: { on: "묻지 않고 실행", acceptEdits: "편집 자동 허용", auto: "자동", plan: "계획", dontAsk: "묻지 않기", bypassPermissions: "권한 확인 건너뛰기", readOnly: "읽기 전용", fullAccess: "전체 권한" } },
@@ -125,7 +127,7 @@ interface Around { /** It has not been left. */ open: boolean; /** Whoever opene
 function Beginning({ pcs, at, outbox, open, decided, setBusy, setTitle }: ScreenProps & Around & { setTitle: (title: string) => void }) {
   // what a link says is for the PC it names, and for no other one
   const [link] = useState(() => linkedIn(location.href));
-  const place = placeOf(at), [kept] = useState(() => at["workspace"] === undefined && !link ? chosenOf(place) : undefined), [address, setAddress] = useState(kept?.pc ?? (at["pc"] || link || at["workspace"] !== undefined ? at["pc"]! : null));
+  const away = useAway(), place = placeOf(at), [kept] = useState(() => at["workspace"] === undefined && !link ? chosenOf(place) : undefined), [address, setAddress] = useState(kept?.pc ?? (at["pc"] || link || at["workspace"] !== undefined ? at["pc"]! : null));
   // nothing starts for a device that may only watch
   const may = ownOf(pcs).watch ? [] : pcs.filter(({ watch }) => !watch), shown = shownOf(may), pc = may.find((one) => one.address === address), workspace = pc && (workspacesOf(pc).find(({ id }) => id === at["workspace"]) ?? linkedTo(pc, at["workspace"]));
   const named = at["workspace"] === undefined || workspace, [picked, pick] = useState<Making>(kept?.tree ?? null), earlier = at["for"] === "earlier";
@@ -144,10 +146,11 @@ function Beginning({ pcs, at, outbox, open, decided, setBusy, setTitle }: Screen
   const choice = at["workspace"] === undefined && offered.length > 0 && (!pc || may.length > 1) && <Field label={WORDS.pc}><div className="flex flex-wrap gap-2" role="group" aria-label={WORDS.pc}>
     {offered.map((one) => <button key={one.address} type="button" aria-pressed={one === pc} className={`${CHOICE} rounded-md`} onClick={() => { chose.current = true; setAddress(one.address); keepChosen(place, { pc: one.address, tree: picked }); }}>{one.name || one.address}</button>)}
   </div></Field>;
-  if (link && ownOf(pcs).seen !== null && !pcs.some((one) => one.address === at["pc"])) return <p className="px-5 pt-2 pb-6 text-dim" role="status">{WORDS.linkNoPc}</p>;
+  // nor is another one offered in its place
+  if ((link || at["pc"]) && ownOf(pcs).seen !== null && !pcs.some((one) => one.address === at["pc"])) return <p className="px-5 pt-2 pb-6 text-dim" role="status">{t.noPc}</p>;
   // An earlier bookmark may name a PC that cannot open this form yet. Leave the choice of PC in reach.
   if (SERVED && pc?.connection === "update" && pc.address && at["workspace"] === undefined) {
-    return <div className="px-5 pt-2 pb-6">{choice}<a className="inline-block py-3 text-accent" href={`${today(pc.address)}&${new URLSearchParams({ new: "workspace", ...link && pc.address === at["pc"] && saidBy(link) })}`}>{t.openInOld}</a></div>;
+    return <div className="px-5 pt-2 pb-6">{choice}{away && <div className="pt-2 text-dim"><p>{away.troubleOf(pc)}</p><away.Older pc={pc} /></div>}</div>;
   }
   // its folders are known once it has told them
   if (pc && pc.seen !== null && named) return <Form key={pc.address} place={place} pcs={pcs} pc={pc} own={ownOf(pcs)} link={pc.address === at["pc"] ? link : null} {...{ workspace, earlier, tree, setTree, outbox, open, decided, setBusy }} chose={chose.current}>{choice}</Form>;
@@ -189,12 +192,16 @@ function Form({ place, pcs, pc, own, workspace, link, earlier, tree: wants, setT
   // the one that was started last may not be on this PC, and then it is a plain terminal, as in today's Ovis; null until that is known
   const agent = picked === "" ? "" : agents === null ? null : agents.some(({ id }) => id === picked) ? picked : "";
   // `maybe`: what nobody answered for. It is begun once more only as it was, and by somebody who was told
-  const [state, setState] = useState<{ sending?: true; /** What is done just now, where that takes several. */ step?: string; pane?: string; /** Not every PC tells at once that an agent runs there. */ agent?: boolean; failed?: string; maybe?: Change }>({});
+  const [state, setState] = useState<{ sending?: true; /** What is done just now, where that takes several. */ step?: string; pane?: string; /** Not every PC tells at once that an agent runs there. */ agent?: boolean; /** The start that what was typed since is for. */ as?: string | undefined; failed?: string; maybe?: Change }>({});
   /** What was begun here before may have been: whoever begins now is told so first, also in a form that was opened anew. */
   const unsure = useSyncExternalStore(hear, () => ofForm(begun).some((one) => isOut(one) && one.of === subject(writtenIn(begun)))), before = useSyncExternalStore(hear, () => ofForm(begun).some((one) => isOut(one) && !one.told));
   /** Somebody waits in it for the answer, and so writes nothing else there. */
   const waiting = useRef(false);
   useLayoutEffect(() => { waiting.current = open; return () => { waiting.current = false; }; }, [open]);
+  // what is typed since a shell was asked for goes into that. An agent may ask something first, and has a field of its own for what it is to hear
+  const ahead = useAhead(), begunAs = useRef("");
+  // whoever has left finds it in the list, and what they typed goes nowhere
+  useEffect(() => { const gone = (): void => ahead?.letGo(begunAs.current); if (!open) gone(); return gone; }, [ahead, open]);
   const { pane: made = null, failed } = state, starting = state.sending || (made !== null && isOn(pc)), stands = made !== null && paneOf(pc, made) !== undefined;
   useSyncExternalStore(subscribeSettings, settingsVersion);
   // that of the last work in this folder, until somebody chose here
@@ -218,14 +225,15 @@ function Form({ place, pcs, pc, own, workspace, link, earlier, tree: wants, setT
   useEffect(() => {
     if (!open || !stands) return;
     if (state.agent) beginsIn(pc.address, made!);
-    go(linkTo(pc, made!, state.agent ? agentsFace() : undefined), true, false, undefined, true);
+    const link = linkTo(pc, made!, state.agent ? agentsFace() : undefined);
+    go(link, true, state.as !== undefined && ahead?.leadTo(`${pc.address}/v1/panes/${encodeURIComponent(made!)}`, state.as, screenAt(link)) === false, undefined, true);
   });
   // whoever waits for the answer sees it, as in today's Ovis: only Back leads away before
   useLayoutEffect(() => { setBusy(starting); return () => setBusy(false); }, [starting]);
   // one that ended at once is never told of
   useEffect(() => {
     if (made === null || stands || !live) return;
-    const timer = setTimeout(() => setState({ failed: t.startedAndGone }), 10_000);
+    const timer = setTimeout(() => { ahead?.letGo(begunAs.current); setState({ failed: t.startedAndGone }); }, 10_000);
     return () => clearTimeout(timer);
   }, [made, stands, live]);
 
@@ -264,6 +272,9 @@ function Form({ place, pcs, pc, own, workspace, link, earlier, tree: wants, setT
     const change: Change = asked === maybe && "start" in asked && asked.start?.first ? { ...asked, start: { ...asked.start, first: { ...asked.start.first, request: uuid() } } } : asked;
     unname(() => null);
     setState({ sending: true });
+    // each start has its own: the answer to one that was left says nothing of what is typed for the next. A worktree may be open already, with an agent in it
+    const as = change.do === "open_worktree" || ("start" in change && change.start !== undefined) ? undefined : begunAs.current = uuid();
+    if (as) ahead?.typeAhead(as);
     // what may have been started once may be so still, whatever comes of this
     const again = asked === maybe ? { maybe } : {}, wanted = resumed(change), path = talksIn(folder);
     // it may be open by now, where another device went on with it or an agent changed to it
@@ -277,11 +288,12 @@ function Form({ place, pcs, pc, own, workspace, link, earlier, tree: wants, setT
       if (wrote?.first?.trim()) write(begun, wordsOf(wrote));
       return setState({ pane: open.pane! });
     }
-    await sends(take(begun, agent), draftOf(begun), change, again);
+    await sends(take(begun, agent), draftOf(begun), change, again, as);
   };
   /** Asks the PC for what was taken, unless it failed before that, and writes down what came of it. */
-  const sends = async (taken: Taken, drafted: Tree | undefined, wanted: Change | { failed: string }, again: { maybe?: Change } = {}): Promise<void> => {
+  const sends = async (taken: Taken, drafted: Tree | undefined, wanted: Change | { failed: string }, again: { maybe?: Change } = {}, as?: string): Promise<void> => {
     const gone = groups ? goneIn(pcs) : [], outcome: Awaited<ReturnType<typeof ask>> = "failed" in wanted ? wanted : await ask(pc.address, wanted), change = wanted as Change;
+    if (as && !("pane" in outcome && outcome.pane)) ahead?.letGo(as);
     if ("pane" in outcome) {
       if ((asks || git !== null) && "folder" in change && change.folder) rememberFolder(pc, change.folder);
       if (outcome.pane && groups && change.do !== "open_worktree") {
@@ -300,7 +312,7 @@ function Form({ place, pcs, pc, own, workspace, link, earlier, tree: wants, setT
     // but for what was written since, by somebody who came back meanwhile
     const kept = "pane" in outcome && draftOf(begun);
     if (kept && change.do === "new_worktree" && git === null) { if (kept.branch.trim() === change.branch) keepDraft(begun, null); } else if (kept && kept === drafted) keepDraft(begun, { ...kept, agent: undefined });
-    setState("unsure" in outcome ? { maybe: change } : "failed" in outcome ? { failed: treeWords.whyNot[outcome.code ?? ""] ?? outcome.failed, ...again } : { pane: outcome.pane ?? "", agent: "start" in change && change.start !== undefined });
+    setState("unsure" in outcome ? { maybe: change } : "failed" in outcome ? { failed: treeWords.whyNot[outcome.code ?? ""] ?? outcome.failed, ...again } : { pane: outcome.pane ?? "", agent: "start" in change && change.start !== undefined, as });
   };
   const begin = (chosen: Start | undefined): void => void start({ ...from && tree ? { do: "new_worktree", workspace: from.id, branch: planned.branch.trim(), ...planned.base.trim() && { base: planned.base.trim() } } : workspace ? { do: "new_tab", workspace: workspace.id, ...folder ? { folder } : {} } : { do: "new_workspace", folder }, ...(tree ? treeName(planned) : name).trim() ? { name: (tree ? treeName(planned) : name).trim() } : {}, ...chosen ? { start: chosen } : {} });
 
@@ -323,7 +335,6 @@ function Form({ place, pcs, pc, own, workspace, link, earlier, tree: wants, setT
     if (first === "" || first === filled.current) setFirst(about);
     filled.current = about;
   }, [about, git, at.busy]);
-  const SEGMENT = "min-h-7 min-w-0 flex-auto rounded-sm px-2 py-0.5 text-sm/tight font-medium text-balance text-dim wrap-break-word hover:text-text aria-pressed:bg-tab aria-pressed:text-strong aria-pressed:shadow-thumb touch:min-h-10", SEGMENTS = "flex gap-0.5 rounded-md border border-hair bg-track p-0.5 shadow-sunk";
   const source = !workspace && (git !== null || !isFar(pc)) && <div className={SEGMENTS} role="group" aria-label={gitWords.source}>
     {([[false, gitWords.folder], [true, gitWords.git]] as const).map(([is, label]) => <button key={label} type="button" aria-pressed={(git !== null) === is} className={SEGMENT} onClick={() => { if ((git !== null) !== is) { untouched.current = false; beginsAt(is ? "" : null); } }}>{label}</button>)}
   </div>;
@@ -409,6 +420,7 @@ function Form({ place, pcs, pc, own, workspace, link, earlier, tree: wants, setT
   );
 }
 
+const useAhead = later(() => import("./typed-ahead.ts"));
 /** So many recent folders stand in one line, and on a phone in as many lines as their names need. */
 const FOLDERS = 4;
 
@@ -455,6 +467,7 @@ function useAnswer<T>(pc: PcView, path: string | null, fresh = ""): T | null {
   return answer?.path === path ? answer!.value : null;
 }
 
+const SEGMENT = "min-h-7 min-w-0 flex-auto rounded-sm px-2 py-0.5 text-sm/tight font-medium text-balance text-dim wrap-break-word hover:text-text aria-pressed:bg-tab aria-pressed:text-strong aria-pressed:shadow-thumb touch:min-h-10", SEGMENTS = "flex gap-0.5 rounded-md border border-hair bg-track p-0.5 shadow-sunk";
 const keyOf = ({ agent, resume }: Earlier): string => `${agent.id} ${resume}`;
 /** The earlier conversation a change goes on with. */
 const resumed = (change: Change): string | null => "start" in change && change.start?.resume !== undefined ? `${change.start.agent} ${change.start.resume}` : null;
@@ -471,11 +484,13 @@ function Talks({ pc, folder, maybe, sought, onPick }: { pc: PcView; folder: stri
   const [all, setAll] = useState(sought);
   // where one is open changes with the panes
   const panes = [...pc.entities.values()].flatMap((one) => one.kind === "pane" ? [`${one.id} ${one.agent?.id}`] : []).join();
-  const answer = useAnswer<Conversations>(pc, talksIn(folder), panes), found = answer?.conversations ?? [], some = found.length > 0, [open, setOpen] = useState(sought);
+  const answer = useAnswer<Conversations>(pc, talksIn(folder), panes), every = answer?.conversations ?? [], some = every.length > 0, [by, setBy] = useState<string | null>(null),
+    agents = [...new Map(every.map(({ agent }) => [agent.id, agent])).values()], one = agents.some(({ id }) => id === by) ? by : null, found = one === null ? every : every.filter(({ agent }) => agent.id === one), [open, setOpen] = useState(sought);
   if (!some) return sought && <p className="text-sm text-dim" role="status">{answer ? t.nothingFound : WORDS.readingSessions}</p>;
   // in the form of new work they take one line until somebody wants them
   return <section className="flex min-w-0 flex-col gap-1">
     {sought ? <p className="text-xs text-dim">{WORDS.startedIn} <code className="wrap-anywhere">{folder}</code></p> : <h2><button type="button" className={`${ROW} -mx-2 w-auto! px-2 font-medium touch:min-h-11`} aria-expanded={open} onClick={() => setOpen(!open)}><History size={16} className="flex-none text-dim" />{WORDS.goOnWith}{open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button></h2>}
+    {open && agents.length > 1 && <div className={SEGMENTS} role="group" aria-label={WORDS.agent}>{[null, ...agents].map((agent) => <button key={agent?.id ?? ""} type="button" className={`${SEGMENT} flex items-center justify-center gap-1.5`} aria-pressed={one === (agent?.id ?? null)} onClick={() => setBy(agent?.id ?? null)}>{agent ? <><Mark agent={agent} size={14} />{shortOf(agent)}</> : WORDS.allAgents}</button>)}</div>}
     {open && <ul className="flex flex-col rounded-md border border-line p-1">
     {(all ? found : found.slice(0, 6)).map((one) => {
       const inside = <><Mark agent={one.agent} tint="text-text" /><span className="flex min-w-0 flex-1 flex-col text-left"><span className="line-clamp-2 wrap-anywhere">{one.title}</span>{one.first && <span className="line-clamp-2 text-xs text-dim wrap-anywhere">{one.first}</span>}</span><small className="flex flex-none flex-col items-end text-xs text-dim"><time dateTime={new Date(one.at).toISOString()}>{timeOf(one.at)}</time>{one.pane !== null && WORDS.openNow}</small>{one.pane === null ? <History size={14} className="flex-none text-dim" /> : <ExternalLink size={14} className="flex-none text-dim" />}</>;

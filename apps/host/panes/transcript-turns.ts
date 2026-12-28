@@ -1,4 +1,3 @@
-import { qwenPrompt } from "../../../next/agents/qwen/format.ts";
 import type { StreamSource } from "../agents/common/conversation-shared.ts";
 import { claudeHandback, claudePeerNotice, piMessage, piPromptImages } from "../agents/common/transcript-records.ts";
 import type { TranscriptEntry } from "../agents/claude/claude-transcript.ts";
@@ -79,7 +78,6 @@ export function followClaudeBranch(branch: ClaudeBranch, line: Buffer, start: nu
 /** the mark of another session's message in a Claude record, in either of its forms (claudePeerNotice) */
 const PEER_MARK = Buffer.from('"kind":"peer"');
 const TURN_MARK: Record<StreamSource, Buffer> = {
-  "qwen-transcript": Buffer.from('"user"'),
   "grok-transcript": Buffer.from('"user_message_chunk"'),
   "agy-transcript": Buffer.from('"USER_INPUT"'),
   "codex-transcript": Buffer.from('"task_started"'),
@@ -106,7 +104,6 @@ export function opensTurn(source: StreamSource, line: string, blobs: string | nu
 function entryOpensTurn(source: StreamSource, parsed: unknown, blobs: string | null): boolean | "inline" {
   if (parsed === null || typeof parsed !== "object") return false;
   const entry = parsed as { type?: unknown; uuid?: unknown; origin?: unknown; permissionMode?: unknown; isMeta?: unknown; isCompactSummary?: unknown; payload?: { type?: unknown }; message?: { role?: unknown; content?: unknown } };
-  if (source === "qwen-transcript") return qwenPrompt(entry) !== null;
   if (source === "codex-transcript") return entry.type === "event_msg" && entry.payload?.type === "task_started";
   if (source !== "claude-transcript") {
     const message = piMessage(entry);

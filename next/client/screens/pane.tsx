@@ -1,7 +1,7 @@
 import { ArchiveRestore, Bot, CircleHelp, Ellipsis, FolderOpen, GitBranch, GitCompare, GitPullRequest, Globe, Link, type LucideIcon, Menu, MessageCircle, Monitor, Search, SquareTerminal } from "lucide-react";
 import { type ComponentType, type MouseEvent, type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { panesIn } from "../../protocol/shape.ts";
-import { COLLIE, type Pane } from "../../protocol/v1-first.ts";
+import { isCollie, type Pane } from "../../protocol/v1-first.ts";
 import { AlertButton, useAlerts } from "../alert-switch.tsx";
 import { fixed, linkToFile, nameOf } from "../box/first.ts";
 import type { Beside } from "../box/agent.tsx";
@@ -12,6 +12,7 @@ import { copyTold } from "../copy.ts";
 import { oldName } from "../remember.ts";
 import { hasUnsent } from "../whose.ts";
 import { ASK_UNSENT, askUnsent, useLeft } from "../drafts.ts";
+import { useEarlyMenu } from "../early.ts";
 import { go, isOver } from "../go.ts";
 import { Held } from "../held.tsx";
 import { inFront, isHere, onUse } from "../here.ts";
@@ -38,6 +39,7 @@ import { nameOf as spaceOf, onOf } from "../workspaces.ts";
 import { Head } from "./head.tsx";
 import { Panes } from "./split.tsx";
 import { Strip, useLayout } from "./tabs.tsx";
+import type { Does } from "./talks.tsx";
 
 /** What a right click has for a tab and a pane; main.tsx fetches it after the first picture. */
 export const usePaneMenu = later(() => import("./pane-menu.tsx"));
@@ -83,7 +85,7 @@ export function PaneScreen(props: ScreenProps) {
   const address = at["pc"]!;
   const pc = pcs.find((pc) => pc.address === address), pane = pc && paneOf(pc, at["pane"]!);
   /** Collie has a chat and nothing else: no terminal, no files of a project, and no workspace whose tabs could stand over it. */
-  const collie = pane?.id === COLLIE, talks = useTalks(collie && pane.earlier !== undefined), shown = pane && isShell(address, pane) ? "terminal" : named(collie ? "" : at["face"]).face;
+  const collie = pane !== undefined && isCollie(pane.id), talks = useTalks(collie && pane.earlier !== undefined), shown = pane && isShell(address, pane) ? "terminal" : named(collie ? "" : at["face"]).face;
   const begins = pane?.agent === null && beginsFor(address, pane.id) > 0, [, look] = useState(0);
   useEffect(() => {
     if (!begins) return;
@@ -155,8 +157,9 @@ export function PaneScreen(props: ScreenProps) {
     if (narrow || !place || place.pc !== pc?.address || !workspace?.panes.includes(place.pane) || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     const { at } = place, of = paneOf(pc, place.pane);
-    const from = link.closest<HTMLElement>("[data-box]")?.dataset["box"];
+    const from = link.closest<HTMLElement>("[data-box]")?.dataset["box"], stays = link.dataset["replace"] !== undefined || link.dataset["within"] !== undefined;
     const to = { pane: place.pane, at: of ? fixed(of, at) : at };
+    if (settings.opensLarge && !stays && to.at.startsWith("file/")) return go(`${HOME}${pc.address}/${to.at}`);
     change(home, (all) => {
       const then = withOpen(all, to, { from: from === undefined ? undefined : Number(from), busy: [...busy.current], instead: link.dataset["replace"] !== undefined, within: link.dataset["within"] !== undefined });
       if (from === undefined) opens(link, then.find((box) => same(box, to))?.id);
@@ -164,7 +167,9 @@ export function PaneScreen(props: ScreenProps) {
     });
   }
 
-  const menu = usePaneMenu(false), unsentPane = pc && unsentOf?.startsWith(`${address}|`) ? paneOf(pc, unsentOf.slice(address.length + 1)) : undefined;
+  const menu = usePaneMenu(false);
+  useEarlyMenu(menu !== null, usePaneMenu.get, () => `${address}|${pc && countOf(pc)}`, "tab", "pane");
+  const unsentPane = pc && unsentOf?.startsWith(`${address}|`) ? paneOf(pc, unsentOf.slice(address.length + 1)) : undefined;
 
   const changes = useChanges(pc, pc?.watch || covered || collie ? undefined : pane, ""), changed = changes && "files" in changes ? changes.files.length : 0;
   const other = FACES.find(({ face }) => face !== shown)!;
@@ -174,6 +179,7 @@ export function PaneScreen(props: ScreenProps) {
   const steps = useSteps(), strip = pc && pane && workspace && <Strip pc={pc} away={away} workspace={workspace} pane={pane} read={read} layout={layout} asks={menu !== null} />;
   const toOther = pc && pane && !collie && !isShell(address, pane) && linkTo(pc, pane.id, other.face), kind = (face: string) => face === "terminal" ? "terminal" as const : "chat" as const;
   useKey("face", toOther && !covered ? () => { go(toOther, true); if (isOwn(address)) used(...viewed(kind(other.face), "shortcut", pane.agent)); } : undefined);
+  useKey("reopen", !narrow && !covered && pc && loaded?.canReopen(home) ? () => loaded.reopen(home, (id) => paneOf(pc, id) !== undefined, [...busy.current]) : undefined);
   /** For what opens another face: which one, and whose. */
   const views = (face: string, of = pane) => of && use(...viewed(kind(face), "header", of.agent));
   /** Each pane has a head of its own. A phone on its side has no room for that over a single one. */
@@ -209,6 +215,8 @@ export function PaneScreen(props: ScreenProps) {
   const files = pc && pane && !collie && !pc.watch ? { icon: FolderOpen, label: t.files, href: linkToFile(pc, pane.id, pane.folder || "."), uses: isOwn(address) && use(narrow ? "files_by_menu" : "files_by_button") } : null;
   // with nothing uncommitted as well: from there the whole branch is compared
   const changesOf: Choice[] = pc && pane && !pc.watch && !collie ? [{ id: "changes", icon: GitCompare, label: changed > 0 ? t.changedFiles(changed) : t.changes, href: linkTo(pc, pane.id, "changes") }] : [];
+  /** What somebody does with a Collie, and with which: its window goes over to no other one. */
+  const [does, setDoes] = useState<{ of: string; what: Does } | null>(null);
   const more = pc && pane && <More label={t.more} head={collie ? undefined : pane.folder} trigger={<><Ellipsis size={18} />{count > 0 && <b className="absolute top-0.5 right-0.5 min-w-4 rounded-full bg-blocked px-1 text-center text-xs/4 font-semibold text-bg">{count}</b>}</>}
     choices={[
       ...elsewhere[0] ? [{ icon: CircleHelp, label: t.nextWaiting, hint: String(elsewhere.length), keys: written("waiting"), href: elsewhere[0] }] : [],
@@ -219,6 +227,7 @@ export function PaneScreen(props: ScreenProps) {
       ...narrow ? [] : changesOf,
       ...!collie && settings.pulls && isOn(pc) && !pc.watch ? [{ icon: GitPullRequest, label: t.pullRequests, act: () => openPulls({ of: `${pc.address}|` }) }] : [],
       { icon: Link, label: t.copyLink, act: () => void copyTold(location.href, "link") },
+      ...collie && talks && isOn(pc) && !pc.watch ? talks.choicesFor(pane, (what) => setDoes({ of: `${address}|${pane.id}`, what })) : [],
       ...!roomy && alerts.can ? [{ icon: alerts.icon, label: t.alerts, hint: t.alertsNow(alerts.is), act: alerts.turn }] : [],
       // up to here as in the earlier screens, and then what is new
       ...narrow ? changesOf : [],
@@ -245,11 +254,12 @@ export function PaneScreen(props: ScreenProps) {
           <span className={`contents ${narrow ? TO_TWO : ""} wide:*:order-2`}>{pc && pane && !collie && (narrow
             ? !isShell(address, pane) && FACES.map(({ face, icon: Icon, label }) => face !== shown && <a key={face} className={TOOL} href={linkTo(pc, pane.id, face)} data-replace {...shows("view_switch_header")} {...views(face)} aria-label={label} title={label}><Icon size={18} /></a>)
             : <>{switchOf(pane)}{turnOf(pane, `${TOOL} @min-[38rem]:hidden`, 16)}{files && <a {...files.uses} className={TOOL} href={files.href} aria-label={files.label} title={files.label}><FolderOpen size={16} /></a>}</>)}
-          {talks && collie && pc && pane.earlier && !pc.watch && <talks.Talks key={address} address={address} pane={pane} />}
+          {talks && collie && pc && pane.earlier && !pc.watch && <talks.Talks key={`${address}|${pane.id}`} address={address} pane={pane} />}
           {roomy && <AlertButton {...alerts} />}</span>
           <span className={`contents ${narrow ? TO_ACTS : ""} wide:*:order-2`}>{more}</span>
         </div>
       </header>
+      {collie && does && does.of === `${address}|${pane.id}` && talks && pc && <talks.Doing key={does.of} does={does.what} pc={pc} pane={pane} onClose={() => setDoes(null)} />}
       {menu && pc && pane && workspace && <menu.PaneMenu key={`menu ${home} ${countOf(pc)}`} {...{ pc, workspace, layout, offered }} shown={pane} />}
       {steps && !covered && pc && pane && workspace && <steps.Steps {...{ pcs, pc, workspace, pane, layout }} />}
       <Restarted pcs={pcs} />
@@ -257,14 +267,14 @@ export function PaneScreen(props: ScreenProps) {
       {narrow && strip}
       {narrow && pc && pane && shown !== "terminal" && why && <why.Trouble pcs={pcs} pc={pc} />}
       {layout.said}
-      {gone && (gone === "restarted" || holdsUnsent) && left && <left.Gone kind={gone} look={() => askUnsent(`${address}|${at["pane"]}`)} close={() => drafts.readLeft(address)} />}
+      {gone && (/restarted|unkept/.test(gone) || holdsUnsent) && left && <left.Gone kind={gone} look={() => askUnsent(`${address}|${at["pane"]}`)} close={() => drafts.readLeft(address)} />}
       {pc && pane ? <div data-beside={!narrow && home ? home : undefined} data-panes={(tab ? panesIn(tab.shape) : [pane.id]).map((id) => `${address}|${id}`).join("\n")} className="flex min-h-0 flex-1 wide:bg-chrome">
         <div className="flex min-w-0 flex-1 flex-col wide:bg-chrome wide:px-0.75"><Panes key={address} pc={pc} tab={tab} shown={pane} layout={layout}
           beside={boxed ? { from: open.map(({ pane }) => pane), draw: (size, resize) => loaded && <loaded.Boxes pc={pc} pane={pane} workspace={home} boxes={open} agent={agentOf} busy={busy} size={size} resize={resize} /> } : null}
           head={headed ? (one) => <Head tell={touch ? tellPlace : undefined} pc={pc} workspace={workspace!} tab={tab!} pane={one} on={one === pane} layout={layout} asks={menu !== null} turn={turnOf(one)}
             status={!one.agent || away ? null : standOf(seen, `${address}|${one.id}`, one)} /> : undefined}
           face={(one) => <><Restarted key={`stopped ${address}|${one.id}`} pcs={[pc]} pane={one.id} />{drawn(pc, one, faceShown(one), one === pane && !covered, touch ? places[headed ? one.id : one === pane ? "" : "none"] ?? null : undefined)}</>} /></div>
-      </div> : <p className="m-auto p-8 text-center text-dim"><None pcs={pcs} pc={pc} />{pc?.connection === "update" && <> <a className="text-accent" href={today(address, at["pane"], shown || "chat")}>{t.openInOld}</a></>}{last && <> <a className="text-accent" href={last} data-replace>{t.toLast}</a></>}</p>}
+      </div> : <p className="m-auto p-8 text-center text-dim"><None pcs={pcs} pc={pc} />{pc?.connection === "update" && why && <> <why.Older pc={pc} earlier={today(address, at["pane"], shown || "chat")} /></>}{last && <> <a className="text-accent" href={last} data-replace>{t.toLast}</a></>}</p>}
       {!narrow && pc && <footer ref={stands} {...shows("status_bar")} className="flex h-7 flex-none items-center gap-3 bg-chrome px-3 text-xs text-text">
         <span className="flex min-w-0 items-center gap-1"><Monitor size={14} className="flex-none text-dim" /><b className="truncate font-medium">{pc.name}</b>{workspace && <span className="truncate">› {workspace.name}</span>}</span>
         {workspace && onOf(workspace) && <span className="flex min-w-0 items-center gap-1"><GitBranch size={12} className="flex-none text-dim" /><span className="truncate" title={onOf(workspace)}>{onOf(workspace)}</span></span>}

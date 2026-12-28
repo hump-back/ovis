@@ -238,7 +238,7 @@ export function hasEnded(view: ChatView | null, sent: readonly Sent[]): boolean 
 }
 
 /** What its program notes beside a turn, as what was done while nobody looked. */
-export const isAside = (entry: Entry): boolean => entry.type === "note" && !entry.failed && (entry.of === undefined || entry.of === "summary");
+export const isAside = (entry: Entry): boolean => entry.type === "note" && !entry.failed && (entry.of === undefined || entry.of === "summary" || entry.of === "recap");
 /** Whether the agent did or said it, or was kept from it. */
 const isDone = (entry: Entry): boolean => entry.type === "tool" || entry.type === "thinking" || entry.type === "text" || (entry.type === "note" && (entry.of === "stop" || entry.failed === true));
 /** Whether an agent whose last deed this is had nothing more to do: it answered, was stopped, or failed. */
@@ -320,7 +320,7 @@ export function found(sent: readonly Sent[], view: Of): Map<string, string | num
   const open = sent.flatMap((item) => {
     const { what, state, unsure, entry } = item;
     // what never left is not there, though somebody may have written the same elsewhere, nor one whose files are still on their way
-    if (what.kind !== "message" || entry !== undefined || isElsewhere(what, view) || state === "refused" || ((state === "waiting" || state === "expired") && !unsure) || (state === "sending" && what.files.some(({ path }) => path === undefined))) return [];
+    if (what.kind !== "message" || entry !== undefined || isElsewhere(what, view) || item.noEnter || state === "refused" || ((state === "waiting" || state === "expired") && !unsure) || (state === "sending" && what.files.some(({ path }) => path === undefined))) return [];
     const place = placeOf(what, view);
     return [{ item, what, rank: place === null ? 4 : place === undefined ? 3 : state === "delivered" ? 0 : state === "unclear" || state === "missing" ? 2 : 1 }];
   });

@@ -1,4 +1,4 @@
-import type { Answer, Commands, Detail, Entry, Limit, Page, Question, Runs } from "../protocol/v1.ts";
+import type { Answer, Commands, Detail, Entry, Limit, Page, Question, Runs, Task } from "../protocol/v1.ts";
 import type { ModelChoice } from "./models.ts";
 import type { Work } from "./work.ts";
 
@@ -22,6 +22,8 @@ export interface Agent {
   reportedAs?: readonly string[];
   /** The agent it is built on, where a runtime takes it for that one, and how its own command is told from that one's. */
   builtOn?: { id: string; runs(argv: readonly string[]): boolean };
+  /** herdr calls a pane by this other one as well, while that works for it there. `owns`: whether such a program has the terminal itself. */
+  alsoCalled?: { id: string; owns(argv: readonly string[]): boolean };
 
   /** The command that starts it, or goes on with the conversation `resume` names. */
   start?(how: { model?: string; resume?: string }): string[];
@@ -129,6 +131,11 @@ export interface Agent {
    */
   stop?(screen: Screen): string | null;
   /**
+   * So long after each key that stops it, in ms, an agent that wants two sets its count of them to none again, also where it
+   * was stopped by them: one stop's end of that between the two keys of the next leaves it at work.
+   */
+  forgets?: number;
+  /**
    * For how many seconds it says that it works, null where it does not, and how many times that it was stopped: for an
    * agent whose lists, records or way of typing take the key that stops it first. By these it shows whether one did.
    * `open`: a list or view covers part of the screen and takes the key first, so closing it may uncover an earlier stop.
@@ -141,6 +148,9 @@ export interface Agent {
 
   /** How it is asked something beside its conversation. */
   aside?: Aside;
+
+  /** What makes words of a message that starts with "!", which many run in the shell of their pane and ask nobody; "" where it is words by itself. Tried with the program: without this nobody knows, and none is sent. */
+  shell?: string;
 
   /** What it does for a message that starts with `/` and one of these names, in `folder`. The pane's `processes`, and its conversation where that is known, tell which of a person's settings they have. */
   commands?(folder: string, processes: Running["processes"], record?: string): Promise<Command[]>;
@@ -257,19 +267,23 @@ export interface Records {
    */
   read(record: string, from?: ({ before?: string } | { after: string }) & { files?: boolean }): Promise<Stretch | null>;
   /** What goes on beside its answers, since its last turn began, or with `far` as far back as somebody looks. It may be asked every few seconds: who is asked again reads only what is new. */
-  work?(record: string, far?: boolean): Promise<Pick<Work, "goesOn" | "tasks" | "plan" | "made" | "calls" | "queue" | "rings" | "activity">>;
+  work?(record: string, far?: boolean): Promise<Pick<Work, "goesOn" | "tasks" | "plan" | "made" | "calls" | "queue" | "rings" | "goal" | "worked" | "whole" | "activity">>;
   /** Whether it left commands running, since then, whose end it does not tell: only that nobody knows. */
   leaves?(record: string, since: number): Promise<boolean>;
   /** The pages it has put on the web, the last one first. All of a record is read for them, once. */
   pages?(record: string): Promise<Page[]>;
   /** The record of the helper that one of these tasks is: `read`, and all that reads a record, takes it too. null for a task that is none, or has none yet. */
   helper?(record: string, task: string): Promise<string | null>;
+  /** The model of its last answer and how many tokens that had to read, where `read` tells no `runs`. */
+  ran?(record: string): Promise<Pick<Task, "model" | "tokens">>;
   /** All of an entry whose `detail` is true: what a tool was given, and what it answered. */
   detail(record: string, entry: string): Promise<Detail | null>;
   /** The picture `n` of an entry that has `pictures`, which only such records tell. */
   picture?(record: string, entry: string, n: number): Promise<Picture | null>;
   /** Another one whenever the record has changed: cheap enough to ask of every candidate, every second. */
   mark(record: string): Promise<string>;
+  /** How many bytes it has, where it is a file of its own. */
+  size?(record: string): Promise<number>;
   /** What a person knows the conversation by who wants to go on with it; null for one nobody said anything in, or a helper's. */
   about(record: string): Promise<About | null>;
   /** What a person said first in it as its chat has it: without what somebody went back from, and what a program wrote in their place. null where that is not certain, as in a record too long to be read whole for it. */

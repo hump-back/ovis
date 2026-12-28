@@ -32,6 +32,8 @@ export interface Entrance {
   /** Whom a link wants one to sign in with. */ readonly begins: string | null;
   /** Why the sign-in that somebody comes back from did not finish. */ readonly ended: Exclude<SignInEnd, "done" | "leaves"> | undefined;
   /** The link that led here cannot be read. */ readonly damaged: boolean;
+  /** Whether the browser had pairings or a sign-in here, and has cleared them by itself. Nothing waits for it. */ readonly cleared: Promise<boolean>;
+  /** A tab of Safari on an iPhone or iPad, which clears them after a week without a visit; the app on the Home Screen keeps them. */ readonly mayClear: boolean;
   /** What kept this device from the PC of the address a moment ago: nobody but a person tries that again. */ readonly blocked: Blocked | null;
   /** The PC of the address, which is opened at once. */ readonly here: string | null;
   /** The PC that a link or a QR code wants to pair with. Nothing is done before somebody says so. */ readonly asked: () => { readonly name: string; /** null for one that is opened by its address. */ readonly id: string | null; readonly wantsAccount: boolean } | null;
@@ -39,6 +41,7 @@ export interface Entrance {
   readonly pcs: () => readonly { readonly id: string; readonly name: string }[]; readonly follow: (changed: () => void) => void;
   /** Each leads on, or says why not. `as` is the sign-in that the card named, or null for none. */
   readonly visit: (id: string, signal: AbortSignal) => Promise<Ended>; readonly pair: (as: string | null, signal: AbortSignal) => Promise<Ended>; readonly open: (text: string, signal: AbortSignal) => Promise<Ended>;
+  /** The page of this app in the store of its phone. */ readonly store?: string;
   /** Reads a QR code by the app's own camera. */ readonly scan?: (says: string) => Promise<string | null>;
 }
 
@@ -47,6 +50,10 @@ const FIELD = "h-11 w-full min-w-0 rounded-md border border-edge bg-input px-3 t
 function First({ to }: { to: Entrance }) {
   const [account, setAccount] = useState<Account | null>(), { again: renews } = useAsks(), [who, setWho] = useState<SignedIn | null>(), [pcs, setPcs] = useState(to.pcs), [asked, setAsked] = useState(to.asked);
   const [busy, setBusy] = useState<string | null>(null), [why, setWhy] = useState<Refused | null>(to.damaged ? "damaged" : null), [blocked, setBlocked] = useState<Blocked & { readonly again: () => void } | null>(() => to.blocked && { ...to.blocked, again: () => comes() }), under = useRef<AbortController>(null), field = useRef<HTMLInputElement>(null);
+  const [cleared, setCleared] = useState(false);
+  useEffect(() => { void to.cleared.then(setCleared); }, [to]);
+  // what somebody takes away here themselves was not cleared
+  useEffect(() => { if (who || pcs.length > 0) setCleared(false); }, [who, pcs]);
   const look = useCallback(() => { if (account !== undefined) void (account?.who() ?? Promise.resolve(null)).then(setWho, () => setWho(null)); }, [account]);
   useEffect(() => { void to.account.then(setAccount); to.follow(() => setPcs(to.pcs())); }, [to]);
   useEffect(() => { look(); return account?.follow(look); }, [account, look]);
@@ -85,7 +92,7 @@ function First({ to }: { to: Entrance }) {
   const { isMeant } = useMeant(asked && `${asked.id ?? asked.name} ${asked.wantsAccount ? who?.as : ""}`);
 
   const frame = (inside: ReactNode) => <main className="flex min-h-full bg-panel p-4 pt-safe pb-safe text-sm text-text"><div className="m-auto flex w-full max-w-100 flex-col gap-5 rounded-xl border border-hair bg-frame p-6 shadow-edge"><img src="/icons/icon-192.png?v=sheep2" alt="" width="44" height="44" className="rounded-md" />{inside}</div><AsksCard pcs={null} /></main>;
-  const said = <>{to.ended && accountWords.ends[to.ended] && <p role="alert" className="text-xs/normal text-blocked wrap-anywhere">{accountWords.ends[to.ended]}</p>}{why && <p role="alert" className="text-xs/normal text-blocked wrap-anywhere">{w.why[why]}</p>}</>;
+  const said = <>{to.ended && accountWords.ends[to.ended] && <p role="alert" className="text-xs/normal text-blocked wrap-anywhere">{accountWords.ends[to.ended]}</p>}{why && <p role="alert" className="text-xs/normal text-blocked wrap-anywhere">{w.why[why]}</p>}{why === "app_older" && to.store && <a className={BTN_PRIMARY} href={to.store} target="_blank" rel="noreferrer">{w.store}</a>}</>;
   const signIn = account && <div className="-mx-4 -my-3"><SignInWays of={account} again={who != null} done={signedIn} /></div>;
 
   if (blocked) {
@@ -107,12 +114,14 @@ function First({ to }: { to: Entrance }) {
         <button type="button" className={BTN} onClick={() => { stop(); to.drop(); setAsked(null); setWhy(null); }}>{t.cancel}</button>
         {(!asked.wantsAccount || who) && <button type="button" className={BTN_PRIMARY} disabled={busy !== null} onClick={(event) => { if (event.detail < 2 && isMeant(FRESH_MS)) void run("pair", (signal) => to.pair(asked.wantsAccount ? who!.as : null, signal)); }}>{busy ? w.pairing : w.yes}</button>}
       </div>
+      {to.mayClear && asked.id && <p className={`border-t border-hair pt-4 ${NOTE}`}>{w.mayClear}</p>}
     </>);
   }
   if (busy === to.here && busy !== null) return frame(<><p role="status">{t.connection.connecting}</p><button type="button" className={BTN} onClick={stop}>{w.others}</button></>);
   const submit = (event: FormEvent): void => { event.preventDefault(); const text = field.current?.value.trim(); if (text) void run("open", (signal) => to.open(text, signal)); else field.current?.focus(); };
   return frame(<>
     <h1 className={HEAD}>{pcs.length > 0 ? w.pcs : w.title}</h1>
+    {cleared && pcs.length === 0 && who === null && <p role="status" className={NOTE}>{w.cleared}</p>}
     {said}
     {to.here && why && <button type="button" className={BTN_PRIMARY} disabled={busy !== null} onClick={() => void run(to.here!, (signal) => to.visit(to.here!, signal))}>{t.tryAgain}</button>}
     {pcs.length > 0 && <ul className="flex flex-col gap-2">{pcs.map(({ id, name }) => <li key={id}><button type="button" className={`${BTN} w-full justify-start`} disabled={busy !== null} onClick={() => void run(id, (signal) => to.visit(id, signal))}><Laptop size={16} aria-hidden="true" /><span className="min-w-0 truncate">{name}</span>{busy === id && <span role="status" className="ml-auto text-xs text-dim">{t.connection.connecting}</span>}</button></li>)}</ul>}

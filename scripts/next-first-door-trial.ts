@@ -7,12 +7,12 @@
  *
  * It builds that shell for itself. FIRST_DOOR_SHELL=<dir> takes one that is built already.
  *
- * OLD_SHELL=<dir>, the unpacked dist-shell of a release: what that has kept opens here, and the other way round.
+ * It fetches the shell of v0.5.19 (before-shell.ts): what that has kept opens here, and the other way round.
  * SHOTS=1 writes pictures into the output, as base64.
  */
 import "./test-herdr.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type BrowserContext, type Page } from "playwright-core";
@@ -20,22 +20,23 @@ import { startBunRelay } from "../apps/relay/bun.ts";
 import { FakeAccountService } from "../packages/mux/account-service-fake.ts";
 import { encodeOffer, decodeOffer, type RelayOffer } from "../packages/mux/relay-offer.ts";
 import { appContext } from "./app-context.ts";
+import { BEFORE, unpackBefore } from "./before-shell.ts";
 import { chromePath } from "./chrome-path.ts";
 import { servePagesSite } from "./pages-static.ts";
 import { relayBrowserSocket, relayServerTree } from "./relay-browser-bridge.ts";
 
 const APP = "https://app.ovis.sh", ACCOUNT = "https://account.ovis.sh", RELAY = "wss://relay.test", repo = join(import.meta.dir, "..");
 const { createServer, RelayService } = await relayServerTree(repo);
-const relay = startBunRelay({ port: 0, limits: { perAddressPerMinute: 10_000, globalPerMinute: 10_000 } });
+let relay = startBunRelay({ port: 0, limits: { perAddressPerMinute: 10_000, globalPerMinute: 10_000 } });
 const relayAt = (url: string): string => { const { pathname, search } = new URL(url); return `ws://127.0.0.1:${relay.port}${pathname}${search}`; };
 const root = mkdtempSync(join(tmpdir(), "ovis-first-door-"));
 const fake = new FakeAccountService();
 Object.assign(fake, { opensAll: true, deviceRemoval: true });
 fake.signInAs("github", "acct_mine");
 
-async function startPc(name: string) {
+async function startPc(name: string, versions: { readonly serverVersion?: string; readonly minSupportedClient?: string } = {}) {
   const stateDir = mkdtempSync(join(root, "state-")), synced = Promise.withResolvers<void>();
-  const service = new RelayService({ stateDir, relay: RELAY, accountService: ACCOUNT, accountFetch: fake.fetch, connect: (url) => {
+  const service = new RelayService({ ...versions, stateDir, relay: RELAY, accountService: ACCOUNT, accountFetch: fake.fetch, connect: (url) => {
     const socket = new WebSocket(relayAt(url));
     socket.addEventListener("message", ({ data }) => { if (typeof data === "string" && data.includes('"sync"')) synced.resolve(); });
     return socket;
@@ -60,14 +61,29 @@ async function startPc(name: string) {
   };
   return { name, app, offer, marked, growsOld, devices: app.context.services.devices, off: () => post("/stop") };
 }
-const [desk, laptop] = [await startPc("Desk"), await startPc("Laptop")];
+const [desk, laptop] = [await startPc("Desk"), await startPc("Laptop")], running = [desk, laptop];
 let shell = process.env["FIRST_DOOR_SHELL"];
 if (!shell) {
   shell = join(root, "shell");
-  const built = Bun.spawnSync([process.execPath, "--bun", join(repo, "node_modules/.bin/vite"), "build", "apps/web", "--mode", "shell", "--outDir", shell, "--emptyOutDir", "--bypass-lock", "--logLevel", "warn"], { cwd: repo, env: { ...process.env, OVIS_NEXT_SHELL: "1", OVIS_NEXT_DOOR: "1" }, stdout: "inherit", stderr: "inherit" });
+  const built = Bun.spawnSync([process.execPath, "--bun", join(repo, "node_modules/.bin/vite"), "build", "next/client", "--config", "next/bridge/shell.vite.config.ts", "--outDir", shell, "--emptyOutDir", "--bypass-lock", "--logLevel", "warn"], { cwd: repo, stdout: "inherit", stderr: "inherit" });
   if (built.exitCode !== 0) throw new Error(`the shell did not build (exit ${built.exitCode})`);
 }
-const now = servePagesSite(shell, 0), old = process.env["OLD_SHELL"] ? servePagesSite(process.env["OLD_SHELL"], 0) : null;
+/** The shell of v0.5.19 as it was published; three tries, as the network of a runner may fail once. */
+async function oldShell(): Promise<string> {
+  const archive = join(root, "dist-shell.tar.gz"), into = join(root, "old");
+  mkdirSync(into);
+  for (let left = 2; ; left -= 1) {
+    try {
+      const answer = await fetch(`https://github.com/ovis-sh/ovis/releases/download/${BEFORE.tag}/dist-shell.tar.gz`, { signal: AbortSignal.timeout(60_000) });
+      if (!answer.ok) throw new Error(`the shell of ${BEFORE.tag}: ${answer.status}`);
+      await Bun.write(archive, await answer.arrayBuffer());
+      break;
+    } catch (error) { if (left === 0) throw error; console.warn(error); }
+  }
+  unpackBefore(archive, into);
+  return into;
+}
+const now = servePagesSite(shell, 0), old = servePagesSite(await oldShell(), 0);
 let site = now, carries = false, edits = false, changed = 0, sockets = 0;
 // what a route below does not answer finds no address: a browser asks for where it was sent on to by itself
 const browser = await chromium.launch({ executablePath: chromePath(), headless: true, args: ["--no-sandbox", "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"] });
@@ -79,8 +95,8 @@ async function device(more: Parameters<typeof browser.newContext>[0] = {}): Prom
     const { pathname, search } = new URL(route.request().url());
     sent.push(pathname + search);
     // the client of the release stands beside this one, as a build carries it
-    const isBefore = carries && old && (/^\/s\/[^/]+\/before\/$/.test(pathname) || !(await fetch(`http://127.0.0.1:${site.port}${pathname}`, { method: "HEAD" })).ok);
-    const answer = await fetch(`http://127.0.0.1:${isBefore ? old!.port : site.port}${isBefore ? pathname.replace("/before/", "/") : pathname}${search}`, { redirect: "manual" });
+    const isBefore = carries && (/^\/s\/[^/]+\/before\/$/.test(pathname) || !(await fetch(`http://127.0.0.1:${site.port}${pathname}`, { method: "HEAD" })).ok);
+    const answer = await fetch(`http://127.0.0.1:${isBefore ? old.port : site.port}${isBefore ? pathname.replace("/before/", "/") : pathname}${search}`, { redirect: "manual" });
     const bytes = Buffer.from(await answer.arrayBuffer()), isPage = answer.headers.get("content-type")?.includes("text/html");
     await route.fulfill({ status: answer.status, headers: Object.fromEntries(answer.headers), body: carries && isPage && !isBefore ? bytes.toString().replace("<head>", '<head><meta name="ovis-before" content="1">') : bytes });
   });
@@ -115,6 +131,7 @@ const button = (page: Page, name: string) => page.getByRole("button", { name, ex
 const inNew = async (page: Page, id: string): Promise<void> => { await page.waitForURL((url) => url.href.startsWith(`${APP}/s/${id}/next/#/`)); await page.locator(".list, .pane").first().waitFor(); };
 /** Nobody presses faster than they can read (useMeant). */
 const read = async (page: Page): Promise<void> => { await button(page, "Connect").waitFor(); await page.waitForFunction((from) => performance.now() - from > 900, await page.evaluate(() => performance.now())); };
+const until = async (said: Promise<void>, what: string): Promise<void> => { let late: ReturnType<typeof setTimeout> | undefined; try { await Promise.race([said, new Promise<never>((_, fail) => { late = setTimeout(() => { fail(new Error(`${what} did not come`)); }, 20_000); })]); } finally { clearTimeout(late); } };
 const links = (offer: RelayOffer): string => encodeOffer(offer, APP);
 const enrolled = (pc: typeof desk): number => pc.devices.list(null).length;
 
@@ -280,6 +297,27 @@ try {
   note("one press then brings the PC and this device into the account, and opens the new screens");
 
 
+  // the relay goes away, and the account's service does not
+  const listed = fake.pcs("acct_mine")[0]!, fiveAgo = new Date(Date.now() - 300_000).toISOString();
+  listed.last_seen_at = fiveAgo;
+  await relay.stop();
+  await desk.app.context.services.accountMailbox.pull();
+  assert.ok(Date.parse(listed.last_seen_at) > Date.parse(fiveAgo), "a PC without its relay is no longer heard of by its account");
+  await other.page.goto(`${APP}/s/${wants.server_id}/next/#/`);
+  await other.page.reload();
+  const says = other.page.getByText("Relay not reached. Check your network.").first();
+  await says.waitFor();
+  relay = startBunRelay({ port: 0, limits: { perAddressPerMinute: 10_000, globalPerMinute: 10_000 } });
+  const isBack = Date.now() + 45_000;
+  while (desk.app.context.services.relay.status().phase !== "online") { assert.ok(Date.now() < isBack, "the PC did not come back to its relay"); await Bun.sleep(100); }
+  await button(other.page, "Check again").first().tap();
+  // nothing else is wrong with it now, and the PC has somebody there
+  await other.page.waitForFunction(() => !/Relay not reached|No answer\. Is the PC awake|Connecting…/.test(document.body.innerText));
+  await inNew(other.page, wants.server_id);
+  assert.ok(desk.app.context.services.relay.status().sessions > 0, "the PC has no page of this device");
+  assert.equal(desk.devices.account(), "acct_mine");
+  note("a PC whose relay is gone is still heard of by its account, a page says that the relay is not reached, and one press brings the PC once it is back");
+
   const waits = await other.context.newPage();
   await waits.route(`${ACCOUNT}/v1/providers`, () => { /* it never answers */ });
   await waits.goto(`${APP}/#pcs`);
@@ -290,7 +328,11 @@ try {
   note("a service that does not answer keeps nobody from the PCs that are known, nor from a usual code");
   await inNew(other.page, wants.server_id);
   await other.page.getByRole("button", { name: /^PCs: / }).tap();
-  await other.page.getByText("Add a PC", { exact: true }).tap();
+  const adds = other.page.getByText("Add a PC", { exact: true });
+  await adds.waitFor();
+  // what comes up from below chooses nothing under a finger until it has stood for half a second (next/client/sheet.tsx), which it counts from its second picture
+  await adds.evaluate(() => new Promise<void>((done) => { requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 650))); }));
+  await adds.tap();
   await other.page.waitForURL(`${APP}/#pcs`);
   await button(other.page, "Desk").waitFor();
   note("another PC is connected on the first page, also from the list of the new screens");
@@ -302,7 +344,108 @@ try {
   await button(page, "Cancel").tap();
   note("an address that brings a code asks first too");
 
-  if (old) {
+  // a PC of its own: each gives only so many codes in a while
+  const attic = await startPc("Attic"), keeps = await device();
+  running.push(attic);
+  let asks = 0;
+  await keeps.context.exposeFunction("asksToKeep", () => { asks += 1; });
+  await keeps.context.addInitScript(() => { if (!isSecureContext) return; StorageManager.prototype.persisted = async () => false; StorageManager.prototype.persist = async () => { await (window as unknown as { asksToKeep: () => Promise<void> }).asksToKeep(); return true; }; });
+  const isMarked = async (): Promise<boolean> => (await keeps.context.cookies(APP)).some(({ name }) => name === "ovis-kept"), comesTo = async (what: string, holds: () => Promise<boolean>): Promise<void> => {
+    const end = Date.now() + 20_000;
+    while (!await holds()) { assert.ok(Date.now() < end, what); await Bun.sleep(25); }
+  };
+  const cleared = keeps.page.getByText("This browser no longer has your Ovis sign-in or pairings"), stays = "Add to Home Screen to stay paired: Safari may clear this page's storage after a week without a visit.";
+  const pairs = async (): Promise<string> => {
+    const offer = await attic.offer();
+    await keeps.page.goto(links(offer));
+    await read(keeps.page);
+    assert.equal(await keeps.page.getByText(stays).count(), 0, "that is for Safari alone");
+    await button(keeps.page, "Connect").tap();
+    await inNew(keeps.page, offer.server_id);
+    await comesTo("the browser holds no mark of what was saved", isMarked);
+    return offer.server_id;
+  };
+  await keeps.page.goto(`${APP}/`);
+  await button(keeps.page, "Sign in with GitHub").waitFor();
+  assert.deepEqual([asks, await isMarked(), await cleared.count()], [0, false, 0], "nothing is saved yet");
+  await pairs();
+  await comesTo("the browser was not asked to keep the pairing", async () => asks > 0);
+  note("the browser is asked to keep what this device saved, as soon as there is something");
+  // as a browser does that is short of room, or Safari after a week
+  await keeps.page.goto("about:blank");
+  const stuck = await device();
+  await stuck.context.addInitScript(() => { const open = indexedDB.open.bind(indexedDB); indexedDB.open = (name, version) => name.includes("relay") ? {} as IDBOpenDBRequest : open(name, version); });
+  await stuck.page.goto(links(await attic.offer()));
+  await button(stuck.page, "Connect").waitFor();
+  const clears = await keeps.context.newCDPSession(keeps.page);
+  await clears.send("Storage.clearDataForOrigin", { origin: APP, storageTypes: "indexeddb,local_storage" });
+  await keeps.page.goto(`${APP}/`);
+  await cleared.waitFor();
+  await shot(keeps.page, "cleared");
+  const askedOnce = asks;
+  await button(keeps.page, "Sign in with GitHub").tap();
+  await button(keeps.page, "Sign out").waitFor();
+  await comesTo("the browser was not asked to keep the sign-in", async () => asks > askedOnce);
+  await button(keeps.page, "Sign out").tap();
+  await button(keeps.page, "Sign in with GitHub").waitFor();
+  assert.equal(await cleared.count(), 0, "they signed out themselves");
+  await comesTo("the mark outlives a sign-out", async () => !await isMarked());
+  const paired = attic.devices.list(null).map(({ id }) => id);
+  await pairs();
+  for (const { id } of attic.devices.list(null)) if (!paired.includes(id)) attic.devices.revoke(id);
+  await comesTo("the mark outlives a pairing that the PC ended", async () => !await isMarked());
+  await keeps.page.goto(`${APP}/`);
+  await button(keeps.page, "Sign in with GitHub").waitFor();
+  assert.equal(await cleared.count(), 0, "the PC took it away and no browser");
+  note("a browser that cleared it by itself is told as that, and nobody who took it away themselves");
+
+  for (const [standalone, count] of [[false, 1], [true, 0]] as const) {
+    const iphone = await device({ userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1" });
+    await iphone.context.addInitScript((is) => { Object.defineProperty(Navigator.prototype, "standalone", { get: () => is }); }, standalone);
+    await iphone.page.goto(links(await attic.offer()));
+    await button(iphone.page, "Connect").waitFor();
+    assert.equal(await iphone.page.getByText(stays, { exact: true }).count(), count);
+    if (count) await shot(iphone.page, "stays-paired");
+    // iOS gives a new app on the Home Screen the cookies of Safari, and nothing else of what was saved there
+    await iphone.context.addCookies([{ name: "ovis-kept", value: "1", url: APP, secure: true }]);
+    await iphone.page.goto(`${APP}/`);
+    await button(iphone.page, "Sign in with GitHub").waitFor();
+    assert.equal(await iphone.page.getByText("This browser no longer has your Ovis sign-in or pairings").count(), count, "nothing was cleared in an app that is new");
+  }
+  note("in a tab of Safari on an iPhone the question to pair says how the pairing stays, and not in the app on the Home Screen, which is not told of a clearing either");
+
+  const later = await startPc("Later", { serverVersion: "99.0.0", minSupportedClient: "99.0.0" });
+  for (const bundled of [false, true]) {
+    const { context: own, page: at } = await device(), offer = await later.offer(), inPage = `/s/${offer.server_id}/next/`;
+    if (bundled) await own.addInitScript(() => { (window as { __ovisAppShell?: unknown }).__ovisAppShell = { bundled: true, platform: "android" }; });
+    let loads = 0;
+    const anew = Promise.withResolvers<void>();
+    at.on("request", (request) => { if (request.isNavigationRequest() && new URL(request.url()).pathname === inPage && (loads += 1) === 2) anew.resolve(); });
+    await at.goto(links(offer));
+    await read(at);
+    await button(at, "Connect").tap();
+    if (bundled) {
+      const says = at.getByRole("alert").getByText("Update the app.");
+      await says.waitFor();
+      assert.equal(loads, 0, "the first page says it before it leads on");
+      await at.goto(`${APP}${inPage}#/`);
+      await at.waitForURL((url) => url.pathname === `/s/${offer.server_id}/`);
+      await says.waitFor();
+      assert.equal(await at.getByRole("link", { name: "Open the store" }).getAttribute("href"), "https://play.google.com/store/apps/details?id=sh.ovis.app");
+      await shot(at, "app-old");
+    } else {
+      await until(anew.promise, "the page of now");
+      await inNew(at, offer.server_id);
+      await at.getByText("Connecting…").waitFor({ state: "hidden" });
+      assert.ok(await at.getByRole("alert").count() === 0);
+    }
+    assert.equal(loads, bundled ? 1 : 2, "a page is loaded anew once, and an app's leads back to those words once");
+    await own.close();
+  }
+  await later.app.stop();
+  note("a page of app.ovis.sh older than a PC goes for the page of now once, and an app that the PC takes no more is told to be updated");
+
+  {
     const kept = await device({ viewport: { width: 1300, height: 900 }, isMobile: false, hasTouch: false }), offer = await desk.offer();
     site = old;
     await kept.page.goto(links(offer));
@@ -380,10 +523,10 @@ try {
   throw error;
 } finally {
   await browser.close();
-  for (const pc of [desk, laptop]) await pc.app.stop();
+  for (const pc of running) await pc.app.stop();
   await relay.stop();
   await now.stop(true);
-  await old?.stop(true);
+  await old.stop(true);
   rmSync(root, { recursive: true, force: true });
 }
 process.exit(0);

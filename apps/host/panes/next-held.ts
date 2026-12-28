@@ -16,13 +16,14 @@ import { omoCrowded, omoHeldRecord } from "../agents/omo/omo.ts";
 import { ompHeldOpen, ompPaneRoute, ompRouteOwns, ompRouteStore, ompRouteTranscript } from "../agents/omp/omp.ts";
 import { opencodeSessionOnScreen } from "../agents/opencode/opencode.ts";
 import { piTranscriptPath } from "../agents/pi/pi.ts";
-import { discoverQwen } from "../agents/qwen/qwen.ts";
+import { discoverQwen } from "../agents/qwen/qwen-store.ts";
 import { viewerSelection } from "../approvals/codex-selection.ts";
 import { launchFolder } from "../approvals/codex-server-wire.ts";
 import { agentGet, type ProcessInfo } from "../herdr/client.ts";
 import { optionValue } from "../herdr-core/codex-executable.ts";
 import { capabilities } from "../runtime/capabilities.ts";
-import { qwenForeground } from "./transcript-paths.ts";
+import { agentProcesses } from "./transcript-paths.ts";
+import { programName } from "../../../packages/hc/agent-identity.ts";
 
 /**
  * Only this terminal's foreground processes. Never pass the PID of a shared app-server
@@ -67,8 +68,23 @@ function foreground(pane: string, { folder, processes }: Running): ProcessInfo {
 
 type Reader = (pane: string, running: Running, kind: Runtime["kind"], fresh: boolean) => Claim | Promise<Claim>;
 
+function qwenForeground(processes: ReadonlyArray<Pick<NonNullable<ProcessInfo["foreground_processes"]>[number], "pid" | "argv" | "cwd">>) {
+  const launchers = agentProcesses(processes, "qwen");
+  const entries = processes.filter(({ argv }) => {
+    if (!argv || programName(argv[0] ?? "") !== "node") return false;
+    const script = argv[argv[1] === "--expose-gc" ? 2 : 1];
+    return script !== undefined && script.startsWith("/") && /\/node_modules\/@qwen-code\/qwen-code\/cli(?:-entry)?\.js$/u.test(script);
+  });
+  if (launchers.length > 1 || entries.length > 1) return null;
+  const owner = entries[0] ?? launchers[0];
+  if (typeof owner?.pid !== "number") return null;
+  const parent = entries.length ? launchers[0] : undefined;
+  if (parent && (typeof parent.pid !== "number" || parent.pid <= 0)) return null;
+  return { pid: owner.pid, cwd: owner.cwd, parentPid: parent?.pid };
+}
+
 const readers: Readonly<Record<string, Reader>> = {
-  omo: (_, { folder, processes }) => omoHeldRecord(folder, processes),
+  omo: (_, { folder, processes }, _kind, fresh) => omoHeldRecord(folder, processes, undefined, !fresh),
   codex: (pane, running) => rollout(foreground(pane, running)),
   async qwen(pane, running) {
     const owner = qwenForeground(foreground(pane, running).foreground_processes ?? []);

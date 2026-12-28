@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowUp, LoaderCircle, MessageSquareReply, TextSearch } from "lucide-react";
 import { type ComponentProps, memo, type MouseEvent, type PointerEvent, type Ref, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
-import { COLLIE, type Entry, type Pane } from "../../protocol/v1.ts";
+import { isCollie, type Entry, type Pane } from "../../protocol/v1.ts";
 import { nameOf as lastOf } from "../box/files.ts";
 import { useBackMeanwhile } from "../back.ts";
 import type { Drafts } from "../drafts.ts";
@@ -18,6 +18,7 @@ import { t } from "./words.ts";
 import { Unfolded } from "./code.tsx";
 import { Drawing } from "./drawing.tsx";
 import { Carded, type Acts, Elapsed, type Live, RowView, Working } from "./entries.tsx";
+import { NoteRow } from "./notes.tsx";
 import type { ChatReader } from "./reader.ts";
 import type { Place, Revealed } from "./search.tsx";
 import { aboveOf, begunAt, found, GONE_MS, isAbove, isAside, isBack, isEnd, isJoined, isMissing, isPersons, isUnwritten, lastTold, MANY, printedBy, type Row, rowsOf, shown, spent, steady } from "./rows.ts";
@@ -29,6 +30,7 @@ import { HANGS, isLeft, isNear, stopRoll, useReading } from "./scroll.ts";
 import { useSteps } from "./steps.ts";
 import { useShown } from "./task.tsx";
 import { isIn, type Line, type TurnRow } from "./turns.ts";
+import { paneStands } from "../timings.ts";
 import "../written.css";
 
 const useSearch = later(() => import("./search.tsx"));
@@ -128,6 +130,7 @@ export const ChatBox = memo(function ChatBox({ ref, reader, pc, pane, sent, card
   const settled = useRef((): unknown => null), subscribe = useCallback((changed: () => void) => reader.subscribe(() => { settled.current(); changed(); }), [reader]);
   const view = useSyncExternalStore(subscribe, reader.view), has = useMemo(() => view && found(sent, view), [sent, view]);
   const conversation = view?.conversation, key = view && `${draftKey}|${conversation}`, sees = useRef(() => {}), { atEnd, onScroll, toEnd, settle, halt, onPress, toRow, isAbove: isPast, seeks, returns, under, held } = useReading(scroller, content, key, view?.round, sees), passage = usePassage();
+  useEffect(() => view ? paneStands(draftKey) : undefined, [view !== null, draftKey]);
   const wasAtEnd = useRef<{ key: string | null; atEnd: boolean }>({ key: null, atEnd: true });
   useEffect(() => {
     const moved = key !== null && wasAtEnd.current.key === key && wasAtEnd.current.atEnd !== atEnd;
@@ -430,7 +433,7 @@ export const ChatBox = memo(function ChatBox({ ref, reader, pc, pane, sent, card
   // the line that says so: the work it does now, or what led to its question
   const liveAt = live?.status === "blocked" ? stand.findLastIndex((row) => row.kind === "work" || (isMine(row) && !isUnread(row) && !isHeld(row))) : newestAt;
   // it waits for the first word of who may say it. A question of its own comes first
-  const empty = view && rows.length === 0, begins = empty && status !== "blocked" && drafts ? pane.agent : null, isCollie = pane.id === COLLIE;
+  const empty = view && rows.length === 0, begins = empty && status !== "blocked" && drafts ? pane.agent : null, ofCollie = isCollie(pane.id);
   const who = pane.agent && <p data-who className="mb-2 flex h-4.5 items-center gap-2 pl-1 text-xs font-medium tracking-tight text-dim"><Mark agent={pane.agent} size={13} tint="text-text" />{shortOf(pane.agent)}</p>;
   const note = "py-2 text-center text-sm text-dim", last = key === null ? undefined : seen.get(key), news = (newest !== undefined && newest.id !== last?.newest && nameOf(newest) !== last?.newest) || wrong.some((id) => !last?.wrong.includes(id));
   const down = useRef<HTMLDivElement>(null), [fits, setFits] = useState(true);
@@ -457,7 +460,7 @@ export const ChatBox = memo(function ChatBox({ ref, reader, pc, pane, sent, card
           {!view && !failed && <p className={note}>{known ? t.loading : cut ?? t.connection[connection]}</p>}
           {failed && <p className={`${note} text-blocked`} role="alert">{t.chatFailed} <button type="button" className="min-h-11 px-2 font-medium text-accent" onClick={() => void reader.read()}>{t.tryAgain}</button></p>}
           {empty && !begins && <p className={note}>{t.empty}</p>}
-          {begins && <div className="py-6 text-center text-balance"><p className="text-[calc(1.375rem*var(--ui))]/tight font-semibold tracking-tight text-strong">{isCollie ? t.asksCollie : t.begins(shortOf(begins), lastOf(pane.folder))}</p><p className="mt-2 text-sm wrap-anywhere text-dim">{isCollie ? t.collieMay : `${pc.name} · ${pane.folder}`}</p></div>}
+          {begins && <div className="py-6 text-center text-balance"><p className="text-[calc(1.375rem*var(--ui))]/tight font-semibold tracking-tight text-strong">{ofCollie ? t.asksCollie : t.begins(shortOf(begins), lastOf(pane.folder))}</p><p className="mt-2 text-sm wrap-anywhere text-dim">{ofCollie ? t.collieMay : `${pc.name} · ${pane.folder}`}</p></div>}
           <div ref={content} onClickCapture={({ target }) => press(target as Element)} onPointerOver={point} onPointerLeave={() => { if (!touch.matches) setNear(null); }} onPointerDown={() => { selecting.current = getSelection()?.isCollapsed === false; }} onClick={tap}>
             {lines.map(({ row, within, out }, i) => {
               // whether the oldest one here begins its part is not known while there are older ones
@@ -477,6 +480,7 @@ export const ChatBox = memo(function ChatBox({ ref, reader, pc, pane, sent, card
             {/* where a row of work has it, which may stand here next. An agent can be done a moment before its answer is there: that finds its name and its room, until nobody waits for one any more */}
             {isTold ? <div className="mt-3">{(isMine(newestRow) || isOutside(newestRow) || unnamed) && who}<p className={`${SAYS} pr-1 pl-[calc(13px+.75rem)]`}><Working since={live.since} says={live.says} /></p></div>
               : ((isKept && !inFoot) || (cut && view && !live)) && <div className="mt-3">{isKept && isAsked(newestRow) && <div className={rested ? "invisible" : ""}>{who}</div>}<p className={`${SAYS} px-1`} role="status">{cut}</p></div>}
+            {view?.from === "record" && view.runs?.recap && !live && !isTold && <div className="mt-3"><NoteRow note={{ type: "note", id: "recap", at: null, of: "recap", text: view.runs.recap }} /></div>}
           </div>
           {/* in the room below the rows: nothing moves for it. Without the PC, or where the chat could not be read, that is said already */}
           {isSeen && connected && !failed && view && <Late reader={reader} />}

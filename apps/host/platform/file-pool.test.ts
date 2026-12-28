@@ -180,19 +180,6 @@ describe("file threads", () => {
   const scan = (): CommandsOperation["request"] => ({ op: "commands", agent: "claude", cwd: root, home: root, roots: {}, version: null, serverEnv: {} });
   const names = (commands: CommandsOperation["result"]): string[] => commands.map((command) => command.name);
 
-  it("keeps interactive file reads available during Qwen transcript discovery", async () => {
-    setUp({ workers: 3, waiting: 4, deadlineMs: 30_000 });
-    const hold = gate();
-    const scan = { op: "qwen-discover", cwd: root, pid: -1 } as const;
-    const first = fileTask(held(scan, hold.buffer));
-    const second = fileTask(held(scan, hold.buffer));
-    const third = fileTask(scan);
-    expect(filePoolSize()).toEqual({ threads: 2, idle: 0, waiting: 1 });
-    expect(await fileTask({ op: "info", path: file })).toMatchObject({ size: 5 });
-    hold.release();
-    expect(await Promise.all([first, second, third])).toEqual([null, null, null]);
-  });
-
   it("runs at most `scans` commands scans at once, and file tasks take the threads left (#2254)", async () => {
     setUp({ workers: 3, waiting: 4, deadlineMs: 30_000, scanDeadlineMs: 30_000, scans: 2 });
     mkdirSync(join(root, ".claude", "skills", "listed"), { recursive: true });

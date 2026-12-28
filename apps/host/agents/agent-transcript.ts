@@ -1,4 +1,3 @@
-import { parseQwenTranscript } from "./qwen/qwen.ts";
 import type { ConversationTurn } from "../../../packages/protocol/protocol.ts";
 import { parseAgyTranscript } from "./agy/agy.ts";
 import { createClaudeTranscriptParser, parseClaudeTranscript } from "./claude/claude-transcript.ts";
@@ -48,7 +47,6 @@ function piFamily(agent: "pi" | "omo" | "omp"): StreamReader {
 type SourceAgent<Source extends string> = Source extends `${infer Agent}-transcript` ? Agent : never;
 
 export const streamReaders = {
-  qwen: { parse: text => parseQwenTranscript(text) },
   pi: piFamily("pi"), omo: piFamily("omo"), omp: piFamily("omp"),
   claude: {
     parse(text, { path, noticed }) {

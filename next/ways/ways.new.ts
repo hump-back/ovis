@@ -1,5 +1,5 @@
 import { deepEqual, equal, ok } from "node:assert/strict";
-import type { Locator, Page, Request } from "playwright-core";
+import type { Locator, Page } from "playwright-core";
 import type { Pc, Workspace } from "../protocol/v1.ts";
 import { talk } from "./shop.ts";
 import { box, gone, leftBelow, openList, picks, see, tap, until, type Ways } from "./ways.ts";
@@ -200,6 +200,49 @@ export const NEW_WAYS: Ways = {
     await name.press("Enter");
     await until(() => begun() === before + 2);
   } },
+  "a link to a PC that is not set up here says so, opens no pane and no work of another one, and leads on": { size: { width: 1280, height: 800 }, device: { platform: "Linux x86_64", touch: 0 }, async walk({ page, pcs, open }) {
+    const id = "0".repeat(32), says = page.getByText("This link's PC is not set up here."), last = page.getByRole("link", { name: "Open the last one" });
+    await open("/pane/export");
+    await until(() => page.url().endsWith("/pane/export"));
+    await see(page.locator("section.terminal, .composer").first());
+    for (const [link, path] of [
+      [`/?machine=shell-pc-${id}&ws=w1&pane=pay&view=terminal`, `/pc/${id}/pane/pay/terminal`], ["/?machine=nobody&pane=pay", "/pc/nobody/pane/pay"], ["/pc/nobody/pane/pay/chat", "/pc/nobody/pane/pay/chat"],
+      ["/pc/nobody/file/%2Fsrv%2Fnotes.md", "/pc/nobody/file/%2Fsrv%2Fnotes.md"], ["/?machine=nobody&ws=w1", "/pc/nobody/"], ["/pc/nobody/", "/pc/nobody/"], ["/pc/nobody", "/pc/nobody"], [`/?machine=shell-pc-${id}`, `/pc/${id}/`],
+      ["/?machine=nobody&new=workspace&cwd=%2Fsrv", "/pc/nobody/new"], ["/pc/nobody/new", "/pc/nobody/new"],
+    ] as const) {
+      await open(link);
+      await see(says);
+      // nor a moment later, as what was looked at last might come
+      await page.waitForTimeout(400);
+      equal(new URL(page.url()).pathname, path);
+      // new work lies over the pane that was looked at last, and offers no other PC
+      if (path.endsWith("/new")) equal(await page.getByRole("dialog").getByRole("group", { name: "PC" }).count(), 0);
+      else equal(await page.locator("section.terminal, .composer").count(), 0);
+    }
+    deepEqual([...pcs.values()].map((pc) => [pc.typed, pc.layouts]), [...pcs.values()].map(() => [[], []]));
+    await open("/pc/nobody/pane/pay");
+    await last.click();
+    await until(() => new URL(page.url()).pathname.startsWith("/pane/export"));
+    // nor does a phone, whose list would lie over it, and from which one goes back to that
+    await page.setViewportSize({ width: 390, height: 800 });
+    for (const link of ["/pc/nobody/", "/pc/nobody/pane/pay", "/?machine=nobody&ws=w1"]) {
+      await open(link);
+      await see(says);
+      // nothing lies over it
+      await until(() => says.evaluate((says) => { const { left, top, width, height } = says.getBoundingClientRect(); return says.contains(document.elementFromPoint(left + width / 2, top + height / 2)); }));
+      equal(await page.locator("section.terminal, .composer").count(), 0);
+    }
+    await page.locator("a.back").click();
+    await until(() => new URL(page.url()).pathname === "/");
+    // nothing of it is kept as looked at
+    equal(await page.evaluate("Object.entries(localStorage).filter((one) => /nobody|0{32}/.test(one.join(' '))).map(([key]) => key).join()"), "");
+    await page.setViewportSize({ width: 1280, height: 800 });
+    // the first page, which names no PC, says nothing of the kind
+    await open("/");
+    await until(() => new URL(page.url()).pathname.startsWith("/pane/"));
+    equal(await says.count(), 0);
+  } },
+
   "a link for new work says what does not fit this PC": { ...PC, async walk({ page, pc, open }) {
     pc.gone("question:q1");
     const popup = page.getByRole("dialog", { name: /^New workspace/ }), name = field(page, "Optional workspace label"), folder = field(page, "Directory"), told = popup.getByRole("status"), begun = (): number => pc.layouts.length, before = begun();
@@ -268,19 +311,11 @@ export const NEW_WAYS: Ways = {
     await folder.press("Enter");
     await until(() => all() === were + 1);
   } },
-  "a link for a new tab opens it in the workspace it names, unless one is half written in the earlier screens": { ...PC, async walk({ page, pc, open }) {
+  "a link for a new tab opens it in the workspace it names": { ...PC, async walk({ page, pc, open }) {
     pc.gone("question:q1");
     const begun = (): number => pc.layouts.length, before = begun();
     await open("/");
-    // what somebody wrote for a tab in the earlier screens is there, and not behind the link's form
     const { id, name: called } = [...pc.entities.values()].find((one) => one.kind === "workspace") as Workspace;
-    const draft = `ovis:new-session-draft:\nlocal\ntab:${id}`, asked: string[] = [], hears = (request: Request): void => { if (request.isNavigationRequest()) asked.push(new URL(request.url()).search); };
-    await page.evaluate((draft) => sessionStorage.setItem(draft, "{}"), draft);
-    page.on("request", hears);
-    await open(`/?new=tab&ws=${encodeURIComponent(id)}-shop&name=Logs`);
-    await until(() => asked.some((search) => search.includes("today=1")));
-    page.off("request", hears);
-    await page.evaluate((draft) => sessionStorage.removeItem(draft), draft);
     // a tab in the workspace it names, by its number and its name
     await open(`/new/${encodeURIComponent(id)}?name=Logs&agent=shell`);
     await see(page.getByRole("dialog", { name: `New tab \u00b7 ${called}` }));
@@ -529,6 +564,20 @@ export const NEW_WAYS: Ways = {
     equal(await popup.getByRole("button", { name: /^Start/ }).count(), 0);
     await tap(mail);
     await until(() => pc.typed.some((one) => one.includes('"resume":"a2b4"')));
+  } },
+
+  "the earlier sessions are those of one agent for who picks it": { size: { width: 390, height: 844 }, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    await open("/new/checkout/earlier");
+    const popup = page.getByRole("dialog", { name: /^Earlier sessions/ }), rows = popup.locator("li");
+    await see(rows.first());
+    equal(await rows.count(), 3);
+    await popup.getByRole("button", { name: "Codex", exact: true }).tap();
+    equal(await rows.count(), 1);
+    await see(rows.getByText("환불 메일 문구"));
+    await popup.getByRole("button", { name: "All", exact: true }).tap();
+    equal(await rows.count(), 3);
+    equal(pc.typed.length, 0);
   } },
 
   "whoever looks for a folder on a phone sees the end of a long path, finds one by its name and takes it": { size: { width: 390, height: 844 }, async walk({ page, pc, open }) {

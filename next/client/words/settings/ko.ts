@@ -14,7 +14,7 @@ const BLOCKED: readonly (readonly [string, string])[] = [
 ];
 
 export const words: SettingsWords = {
-  close: "설정 닫기", back: "설정으로 돌아가기", otherSettings: "다른 설정",
+  close: "설정 닫기", back: "설정으로 돌아가기",
   watchOnly: "이 기기는 보기만 할 수 있습니다. 모든 기기에 적용되는 설정은 여기서 바꿀 수 없습니다.",
   saveFailed: "서버에 아직 저장되지 않았습니다. 이 페이지를 새로 고치거나 닫으면 변경이 취소될 수 있습니다.",
   saving: "변경을 서버로 보내는 중…", retry: "다시 시도", discard: "취소", reload: "앱 새로 고침",
@@ -32,9 +32,9 @@ export const words: SettingsWords = {
   },
   chat: {
     defaultView: "패널을 열 때 보기", auto: "자동", chat: "채팅", terminal: "터미널", thinking: "생각 표시", hidden: "숨김", folded: "접어서", expanded: "펼쳐서",
-    width: "채팅 너비", narrow: "좁게", wide: "넓게", full: "전체", keepScreenOn: "화면 켜짐 유지", enterSends: "Enter로 보내기", returnNewLine: "Return으로 줄바꿈",
+    width: "채팅 너비", handed: "맡긴 일 표시", narrow: "좁게", wide: "넓게", full: "전체", keepScreenOn: "화면 켜짐 유지", enterSends: "Enter로 보내기", returnNewLine: "Return으로 줄바꿈",
     composerButtons: "입력칸 버튼", artifacts: "생성한 페이지 목록 (Claude Code)", suggestion: "제안", longPaste: "긴 붙여넣기를 파일로 첨부", showReplies: "빠른 답장 표시",
-    addReply: "답장 추가", restoreReplies: "기본값으로 되돌리기", reply: (n) => `빠른 답장 ${n}`, removeReply: (n) => `빠른 답장 ${n} 삭제`, wrapCode: "긴 줄 바꿈",
+    addReply: "답장 추가", restoreReplies: "기본값으로 되돌리기", reply: (n) => `빠른 답장 ${n}`, removeReply: (n) => `빠른 답장 ${n} 삭제`, openFiles: "파일 열기", besidePane: "패널 옆에", wholePage: "크게", wrapCode: "긴 줄 바꿈",
   },
   terminal: {
     inputMode: "터미널 입력 방식", direct: "직접 입력", line: "입력창", displayMode: "터미널 표시 방식", fit: "화면에 맞춤", wrap: "화면 폭에 맞춰 줄바꿈", original: "원래 폭으로 보기",
@@ -46,7 +46,7 @@ export const words: SettingsWords = {
   },
   alerts: {
     device: "이 기기의 알림", turnOn: "알림 켜기", turnOff: "끄기", httpsOnly: "푸시 알림은 HTTPS 또는 localhost가 필요하고, iPhone에서는 홈 화면 앱이어야 합니다.",
-    denied: "브라우저 설정에서 알림을 허용한 뒤 다시 시도하세요.", when: "이럴 때 알림", question: "응답 필요", permission: "권한 필요",
+    denied: "브라우저 설정에서 알림을 허용한 뒤 다시 시도하세요.", deniedPhone: "휴대폰 설정에서 Ovis 알림을 허용한 뒤 다시 시도하세요.", updateApp: "알림을 받으려면 Ovis 앱을 업데이트하세요.", when: "이럴 때 알림", question: "응답 필요", permission: "권한 필요",
     longDone: "1분 이상 작업 완료", anyDone: "작업 끝날 때마다", workers: "다른 에이전트가 맡긴 작업 완료", error: "오류로 멈춤", sound: "알림 소리 재생", fromPc: (name) => `${name}의 알림 받기`,
   },
   shortcuts: {
@@ -61,6 +61,7 @@ export const words: SettingsWords = {
     },
   },
   about: {
+    noTimings: "아직 잰 것이 없어요", timed: (n) => `잰 횟수 ${n}회`, firstScreen: (ms) => `첫 화면까지 보통 ${ms}ms`,
     version: "Ovis", running: (v) => `${v} 실행 중`, versionHelp: "이 PC에서 실행 중인 Ovis 버전입니다. '업데이트하고 다시 시작'은 표시된 버전을 설치한 뒤 Ovis를 다시 시작합니다.", latest: "최신 상태입니다.", newer: (v) => `${v} 버전이 나왔습니다.`, check: "업데이트 확인", updateHerdr: "herdr 업데이트", updatingHerdr: "herdr 업데이트 중…", herdrFailed: "herdr를 업데이트하지 못했어요. 이유가 출력되지 않았어요.",
     herdrHelp: "이 앱이 실행되는 PC에 최신 herdr를 설치하고, 실행 중인 패널을 새 버전으로 옮깁니다. 패널과 에이전트는 계속 실행되고, 열려 있는 터미널은 다시 연결됩니다.",
     herdrStale: (installed, running) => `herdr ${installed}이 설치되어 있지만 실행 중인 서버는 ${running}입니다. 업데이트하면 패널이 설치된 버전으로 옮겨집니다.`,
@@ -84,12 +85,14 @@ export const words: SettingsWords = {
     language: "앱에 표시되는 언어입니다. 시스템은 브라우저마다 그 브라우저의 언어를 따르고, 여기서 언어를 고르면 모든 기기에 함께 적용됩니다.",
     defaultView: "이 기기에서 패널을 처음 열 때 채팅과 터미널 중 무엇을 보여 줄지 정합니다. 자동은 터치 화면에서 에이전트 패널을 채팅으로, 그 밖에는 터미널로 열며, 셸 패널은 항상 터미널로 엽니다. 직접 바꾼 패널은 바꾼 그대로 유지되고, 이 선택을 바꾸면 모든 패널이 다시 이 선택을 따릅니다.",
     thinking: "채팅에서 에이전트의 생각 과정을 빼거나, 한 줄로 접거나, 펼쳐서 보여 줍니다. 숨길지 여부는 모든 기기에 함께, 접을지 펼칠지는 이 기기에만 적용됩니다.",
+    handed: "이 에이전트가 다른 패널의 에이전트에게 맡기거나 받은 일을 입력창의 작업 목록에 보여 줍니다.",
     chatWidth: "큰 화면에서 대화와 메시지 입력창이 차지할 수 있는 최대 너비입니다. 패널이 그보다 좁으면 영향이 없습니다.",
     keepScreenOn: "터미널이나 채팅 패널이 열려 있고 앱이 화면에 보이는 동안, 이 기기의 화면이 꺼지지 않게 합니다.",
     returnNewLine: "켜면 이 기기에서 Return은 줄을 바꾸고, 보내기 버튼으로 보냅니다. 끄면 Return으로 바로 보냅니다.",
     enterSends: "켜면 이 기기에서 Enter로 보내고 Shift+Enter로 줄을 바꿉니다. 끄면 Enter는 줄을 바꾸고 Ctrl+Enter(Mac은 ⌘+Enter)로 보냅니다.",
     longPaste: "이 기기에서 1,500자 이상 또는 25줄 이상을 붙여넣으면 텍스트 파일로 첨부합니다. ‘텍스트로 붙여넣기’를 누르면 입력창에 글이 들어갑니다.",
     showReplies: "여기에 적은 답장을 메시지 입력창 위에 한 번 눌러 보내는 버튼으로 보여 주며, 모든 기기에 함께 적용됩니다. 직접 입력한 것처럼 보내지므로, 에이전트가 작업 중이면 차례를 기다립니다. 에이전트가 질문 중이거나 입력창에 쓴 글이 있으면 버튼이 보이지 않습니다.",
+    openFiles: "넓은 창에서 채팅, 터미널, 파일 목록의 파일 이름을 누르면 파일이 열릴 곳입니다. 파일 위쪽의 버튼으로 다른 곳에 옮겨 볼 수 있습니다.",
     wrapCode: "이 기기에서 파일 보기와 비교 보기의 긴 줄을 다음 줄로 넘깁니다. 끄면 줄이 화면 밖으로 이어져 옆으로 스크롤합니다.",
     inputMode: "이 기기에서 터미널 패널에 입력하는 방식입니다. 직접 입력은 누르는 키를 터미널에 바로 보내고, 입력창은 터미널 아래에 글 상자를 두어 한 줄을 다 쓴 뒤에 보냅니다.",
     displayMode: "이 기기 화면에 터미널을 맞추는 방식입니다. 화면에 맞춤은 터미널을 이 화면 너비로 조절하고, 화면 폭에 맞춰 줄바꿈은 PC의 원래 너비를 유지한 채 긴 줄만 화면 폭에 맞춰 줄바꿈하며, 원래 폭으로 보기는 PC의 원래 너비를 그대로 두고 좌우로 드래그해 봅니다.",
@@ -177,6 +180,7 @@ export const words: SettingsWords = {
     speed: { label: "이 기기의 응답 속도" },
   },
   old: {
+    installApp: "Ovis를 앱으로 설치", installHelp: "자기 창과 아이콘이 생깁니다.",
     sidebar: "사이드바", fileFormat: "파일 형식", import: "가져오기", record: "키 입력", resetShortcuts: "단축키 초기화", editKeyBar: "키 바 편집", sendTest: "테스트 보내기", copy: "복사", install: "설치",
     offHere: "이 기기에서 꺼짐", alertsOff: "알림 꺼짐", sent: "테스트 알림을 보냈습니다. 이 기기에 알림이 도착했는지 확인하세요.", sendFailed: "테스트 알림을 보내지 못했습니다. 다시 시도하세요.", missing: "이 기기의 푸시 구독이 없습니다. 알림을 다시 켜세요.",
     gone: "이 기기의 알림 연결이 만료됐습니다.", onAgain: "알림 다시 켜기", onlyWatches: "이 기기는 보기만 할 수 있습니다.", sending: "보내는 중…",

@@ -208,7 +208,7 @@ export interface ConversationResponse {
    * fallback and from older bridges. A 200 and a 304 also carry it as the `x-server-time` header.
    */
   server_time?: string;
-  source: "dsh-transcript" | "qwen-transcript" | "grok-transcript" | "agy-transcript" | "letta-transcript" | "claude-transcript" | "omp-transcript" | "omo-transcript" | "pi-transcript" | "codex-transcript" | "opencode-transcript" | "hermes-transcript" | "scrollback";
+  source: "dsh-transcript" | "grok-transcript" | "agy-transcript" | "letta-transcript" | "claude-transcript" | "omp-transcript" | "omo-transcript" | "pi-transcript" | "codex-transcript" | "opencode-transcript" | "hermes-transcript" | "scrollback";
   turns: ConversationTurn[];
   metadata?: ConversationMetadata;
   /**

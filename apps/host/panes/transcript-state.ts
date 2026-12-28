@@ -1,4 +1,3 @@
-import type { QwenRewinds } from "../agents/qwen/qwen.ts";
 import { remember } from "../platform/remember.ts";
 import type { ConversationMetadata, ConversationTurn } from "../../../packages/protocol/protocol.ts";
 import { awaitingClaudeReply, awaitingCodexReply } from "../../../packages/protocol/conversation.ts";
@@ -29,7 +28,7 @@ export const cache = new Map<string, { source: RecognizedConversation["source"];
 export const transcriptRevisions = new Map<string, TranscriptRevision>();
 
 export const uncheckedGrowths = new Map<string, true>();
-export const clearScans = new Map<string, { id: string; source: RecognizedConversation["source"]; scanned: number; read?: number; floor: number; tail: string; settings: Partial<Record<SettingType, { offset: number; end: number; line: string }>>; branch?: ClaudeBranch; claude?: ClaudeSettings; pictures?: PictureIndex; omoAsks?: OmoAskIndex; qwenRewinds?: QwenRewinds }>();
+export const clearScans = new Map<string, { id: string; source: RecognizedConversation["source"]; scanned: number; read?: number; floor: number; tail: string; settings: Partial<Record<SettingType, { offset: number; end: number; line: string }>>; branch?: ClaudeBranch; claude?: ClaudeSettings; pictures?: PictureIndex; omoAsks?: OmoAskIndex }>();
 export const liveScans = new Map<string, LiveScan>();
 export const settledTurns = new Map<string, SettledTurns>();
 

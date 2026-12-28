@@ -18,7 +18,7 @@ await runOnOwnHerdr("the new screens over a relay", async () => {
   const { pagePolicy, shellContentSecurityPolicy } = await import("../packages/protocol/web-policy.ts"), policies = { page: shellContentSecurityPolicy(), render: pagePolicy(null).replace("base-uri 'none'", "base-uri about:") };
   const { relayServerTree } = await import("./relay-browser-bridge.ts"), { bounded, deferred, relayShellHarness } = await import("./relay-shell-qa-harness.ts");
   const { startFakePushService } = await import("../apps/host/services/notify/push.fake.ts"), { decodeOffer } = await import("../packages/mux/relay-offer.ts");
-  const h = await relayShellHarness(await relayServerTree(), { next: true });
+  const h = await relayShellHarness(await relayServerTree());
   const folder = mkdtempSync(join(tmpdir(), "ovis-relay-private-folder-"));
   /** What `context` opens past the relay, and each document that comes without the very policy it has to have. A socket to the relay is the harness's own, and no page tells of it. */
   const watch = (context: BrowserContext): { beside: string[]; bare: string[] } => {
@@ -200,7 +200,7 @@ await runOnOwnHerdr("the new screens over a relay", async () => {
       const before = bridge.sockets.length;
       await page.goto("about:blank");
       await page.goto(`${at}/terminal`);
-      // it ends on the page that lets a device in, and not on its way there. Its key went while the PC was open, so that page may know of no PC
+      // it ends on the page that lets a device in, and not on its way there
       await page.getByRole("heading", { name: "Connect your PC" }).or(page.getByRole("alert").getByText("That PC has removed this device.")).first().waitFor();
       assert.ok(!(await page.locator("body").innerText()).includes("Private Plans"), "a revoked device still sees the PC");
       // the pages of the two PCs below are looked at by themselves
@@ -261,6 +261,44 @@ await runOnOwnHerdr("the new screens over a relay", async () => {
       assert.deepEqual(watched, { beside: [], bare: [] }, "something went past the relay, or a page came without the policy");
       assertCspClean(h.csp, "the new screens of two PCs under the shell's enforced policy");
       console.log("The alerts of two PCs in one browser: each goes to its own subscription alone, signed by its own key.");
+
+      // the browser gives this device another address for the first PC while none of its pages is open: that is told by the next one, once
+      const server = desk.offer.server_id, fresh = await push(), device = pages[0]![2], alerts = desk.app.context.services.core.push, subscribe = alerts.subscribe.bind(alerts), publicKey = alerts.publicKey.bind(alerts);
+      let told = 0, looked = 0;
+      // a page asks for the key as it looks after its own address, which comes behind what the worker kept for it
+      alerts.publicKey = () => { looked += 1; return publicKey(); };
+      alerts.subscribe = (subscription, ...rest) => { if (subscription.endpoint === fresh.subscription.endpoint) told += 1; subscribe(subscription, ...rest); };
+      const worker = both.context.serviceWorkers().find((one) => one.url().startsWith(`${h.origin}/s/${server}/`));
+      assert.ok(worker, "the first PC has no worker");
+      const blank = await both.context.newPage();
+      for (const page of both.context.pages()) if (page !== blank) await page.close();
+      const windows = await worker.evaluate(async ({ json, old }) => {
+        const as = (json: { endpoint: string }) => ({ endpoint: json.endpoint, options: { applicationServerKey: null }, toJSON: () => json }), waits: Promise<unknown>[] = [];
+        const scope = self as unknown as { ExtendableEvent: new (type: string) => Event; clients: { matchAll: (which: object) => Promise<readonly unknown[]> } }, event = new scope.ExtendableEvent("pushsubscriptionchange");
+        Object.defineProperties(event, { newSubscription: { value: as(json) }, oldSubscription: { value: as({ endpoint: old }) }, waitUntil: { value: (work: Promise<unknown>) => { waits.push(work); } } });
+        const open = (await scope.clients.matchAll({ type: "window", includeUncontrolled: true })).length;
+        self.dispatchEvent(event);
+        await Promise.all(waits);
+        return open;
+      }, { json: { endpoint: fresh.subscription.endpoint, expirationTime: null, keys: fresh.subscription.keys }, old: desk.fake.subscription.endpoint });
+      assert.deepEqual([windows, told], [0, 0], "a page was open, or the PC heard of it already");
+      await both.context.addInitScript(({ server, json }) => { localStorage.setItem(`qa-push-json:${server}`, JSON.stringify(json)); }, { server, json: fresh.subscription });
+      const has = (one: typeof fresh): boolean => alerts.status({ endpoint: one.subscription.endpoint, keys: one.subscription.keys }, device) !== null, next = await both.context.newPage(), end = Date.now() + 20_000;
+      h.csp.push(await watchCsp(next));
+      await next.goto(`${h.origin}/s/${server}/next/#/`);
+      await isNew(next, server);
+      while (!has(fresh) || has(desk.fake)) { assert.ok(Date.now() < end, "the PC was not told of the address that this device has now, or keeps the one before"); await Bun.sleep(100); }
+      await until("the page did not look after its own address", () => looked > 0);
+      // it knows by then that the PC has heard of that
+      for (const end = Date.now() + 1_500; Date.now() < end; await Bun.sleep(50)) assert.equal(told, 1, "the PC was told of the new address more than once by one page");
+      // each later start tells it again, and nothing of the one before
+      await next.reload();
+      await isNew(next, server);
+      await until("the page that was loaded again did not look after its alerts", () => told > 1);
+      assert.deepEqual([has(fresh), has(desk.fake)], [true, false]);
+      await alerts.sendTest(fresh.subscription.endpoint);
+      await fresh.waitFor(() => true, "an alert at the new address", 20_000);
+      console.log("An address that the browser changed while no page was open is told to its PC by the next page, not twice, and the one before is gone and stays so.");
     } finally {
       for (const end of ended) end();
       await closeMarked(both.context);

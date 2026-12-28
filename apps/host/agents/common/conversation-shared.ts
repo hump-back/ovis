@@ -124,7 +124,7 @@ export class HistoryChanged extends Error {
 
 export type RecognizedConversation = {
   activity?: "thinking" | "working" | "idle";
-  source: "dsh-transcript" | "qwen-transcript" | "grok-transcript" | "agy-transcript" | "claude-transcript" | "omp-transcript" | "omo-transcript" | "pi-transcript" | "codex-transcript" | "opencode-transcript" | "hermes-transcript";
+  source: "dsh-transcript" | "grok-transcript" | "agy-transcript" | "claude-transcript" | "omp-transcript" | "omo-transcript" | "pi-transcript" | "codex-transcript" | "opencode-transcript" | "hermes-transcript";
   turns: ConversationTurn[];
   metadata: ConversationMetadata;
   screen?: true;

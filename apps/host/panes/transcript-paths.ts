@@ -27,7 +27,6 @@ import { resolveGrokSession } from "../agents/grok/grok-store.ts";
 import { AgyUnavailable, agyCatalogOffThread } from "../agents/agy/agy.ts";
 import { sameAgyStore, type AgyStore } from "../agents/agy/agy-store.ts";
 import { agyShownStore, type AgyReading } from "../agents/agy/agy-windows-reading.ts";
-import { discoverQwen, type QwenBinding } from "../agents/qwen/qwen.ts";
 import { programName } from "../../../packages/hc/agent-identity.ts";
 import { ConversationNotStarted, ConversationReadPending, ConversationUnavailable, openBound, readBound, type StreamSource } from "../agents/common/conversation-shared.ts";
 import { hermesTranscriptForPane } from "../agents/hermes/hermes.ts";
@@ -332,23 +331,6 @@ export async function ompTranscriptPath(paneId: string, cwd: string, known?: Kno
   return authorized === null ? { path: held, blobs: null } : { ...ompAuthorizedTranscript(authorized), identity: authorized.identity };
 }
 
-// Qwen can relaunch itself under Node with --expose-gc. The CLI child owns
-// the session. Only accept the package entry in script position, never an argument.
-export function qwenForeground(processes: NonNullable<ProcessInfo["foreground_processes"]>) {
-  const launchers = agentProcesses(processes, "qwen");
-  const entries = processes.filter(({ argv }) => {
-    if (!argv || programName(argv[0] ?? "") !== "node") return false;
-    const script = argv[argv[1] === "--expose-gc" ? 2 : 1];
-    return script !== undefined && script.startsWith("/") && /\/node_modules\/@qwen-code\/qwen-code\/cli(?:-entry)?\.js$/u.test(script);
-  });
-  if (launchers.length > 1 || entries.length > 1) return null;
-  const owner = entries[0] ?? launchers[0];
-  if (typeof owner?.pid !== "number") return null;
-  const parent = entries.length ? launchers[0] : undefined;
-  if (parent && (typeof parent.pid !== "number" || parent.pid <= 0)) return null;
-  return { pid: owner.pid, cwd: owner.cwd, parentPid: parent?.pid };
-}
-
 export type NativeTranscript =
   | ({ path: string; codexHome?: string; agy?: AgyStore | AgyReading; piAgentDir?: string | null; ompBlobs?: string | null;
     ompFile?: string | undefined;
@@ -358,7 +340,7 @@ export type NativeTranscript =
     claudeFile?: string;
     /** the config dir its process proved to run in; absent where the server's stands in for it */
     claudeStore?: string;
-    codexFile?: string; qwen?: QwenBinding } & (
+    codexFile?: string } & (
     | { source: Exclude<StreamSource, "grok-transcript"> }
     | { source: "grok-transcript"; grokDatabase?: string }
   ))
@@ -399,10 +381,6 @@ export async function resolveTranscript(pane: HerdrPane, cwd: string, codexHome?
       agent = "dsh";
       if (known === undefined) known = processInfo ?? null;
     }
-    else if (!processInfo?.other_machine && qwenForeground(foreground)) {
-      agent = "qwen";
-      if (known === undefined) known = processInfo ?? null;
-    }
     else if (await paneCodexProcess(paneId, processInfo ?? null) !== null) agent = "codex";
   }
   if ((agent === "dsh" || agent === "dsh-tui") && known === undefined) known = (await paneProcessInfo(paneId).catch(() => undefined)) ?? null;
@@ -415,15 +393,6 @@ export async function resolveTranscript(pane: HerdrPane, cwd: string, codexHome?
   const sessionCwd = typeof pane.foreground_cwd === "string" && pane.foreground_cwd.length > 0 ? pane.foreground_cwd : cwd;
   try {
     if (agent === "dsh" || agent === "dsh-tui") return { source: "dsh-transcript", ...await resolveDshTranscript(await dshForeground(known)) };
-    if (agent === "qwen") {
-      const info = known === undefined ? await paneProcessInfo(paneId).catch(() => undefined) : known;
-      if (info?.other_machine) throw new ConversationUnavailable("no_session_path");
-      const owner = qwenForeground(info?.foreground_processes ?? []);
-      const found = owner ? await discoverQwen({ pid: owner.pid, cwd: owner.cwd || sessionCwd, ...(owner.parentPid === undefined ? {} : { parentPid: owner.parentPid }) }) : null;
-      if (found === null) throw new ConversationUnavailable("no_session_path");
-      if (found.file === null) throw new ConversationNotStarted(`qwen:${found.owner}`, "qwen-transcript", found.path);
-      return { source: "qwen-transcript", path: found.path, qwen: found };
-    }
     if (agent === "grok") {
       const found = await resolveGrokSession(pane, grokHome);
       if (!found) throw new ConversationUnavailable("no_session_path");

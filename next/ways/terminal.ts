@@ -24,6 +24,7 @@ export class ScriptedTerminal {
   opened = 0;
   /** What was typed, all in one. Backspace and the like are in it too. */
   typed = "";
+  onType?: (input: string) => void;
   /** The size it has, which somebody on a PC gave it. */
   grid = { columns: 100, rows: 30 };
   /** Another program holds it, and gives it its size. */
@@ -50,6 +51,8 @@ export class ScriptedTerminal {
   late = false;
   /** Whoever comes may type, and not only look: what one sends who may not is counted. */
   types = true;
+  /** herdr's on Windows. */
+  console = false;
   refused = 0;
 
   print(text: string): void {
@@ -111,7 +114,7 @@ export class ScriptedTerminal {
 
   open(wire: Wire): void {
     const { viewer, fit, columns, rows, wish, mark, packed, behind, take } = TerminalQuery.parse(Object.fromEntries(wire.data.query)), known = this.#viewers.get(viewer);
-    const now = known ?? { id: crypto.randomUUID(), typed: 0, wish };
+    const now = known ?? { id: crypto.randomUUID?.() ?? String(this.opened), typed: 0, wish };
     this.#viewers.set(viewer, now);
     if (known ? wish > now.wish : fit === "always") this.#wants(viewer, fit === "always" ? { columns, rows } : null);
     now.wish = wish;
@@ -121,7 +124,7 @@ export class ScriptedTerminal {
     if (this.misses) return;
     if (this.#elsewhere && take === undefined) { this.#ends(wire, "taken"); return wire.close(); }
     this.#elsewhere = false;
-    wire.send(JSON.stringify({ type: "here", mark: now.id, typed: mark === now.id ? now.typed : null, goes_on: false, types: this.types, ...packed && { packed: true } } satisfies TerminalWord));
+    wire.send(JSON.stringify({ type: "here", mark: now.id, typed: mark === now.id ? now.typed : null, goes_on: false, types: this.types, ...packed && { packed: true }, ...this.console && { console: true } } satisfies TerminalWord));
     wire.send(JSON.stringify({ type: "company", is: this.#company } satisfies TerminalWord));
     if (!this.late) this.#screen(wire, !this.theirs && this.#sizer === viewer, true);
   }
@@ -146,7 +149,9 @@ export class ScriptedTerminal {
     } else if (!this.types) this.refused++;
     else if (!this.deaf) {
       now.typed += message.length;
-      this.typed += new TextDecoder().decode(message);
+      const input = new TextDecoder().decode(message);
+      this.typed += input;
+      this.onType?.(input);
       if (!this.quiet) wire.send(JSON.stringify({ type: "typed", bytes: now.typed } satisfies TerminalWord));
     }
   }

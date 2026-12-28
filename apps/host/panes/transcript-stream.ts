@@ -15,7 +15,6 @@ import { HISTORY_IDS_KEPT } from "../agents/common/history-kept.ts";
 import { isContextClear } from "../agents/common/transcript-records.ts";
 import { omoAnswerEntry, type OmoAskState, omoAskUpdates } from "../agents/common/omo-ask.ts";
 import type { TranscriptEntry } from "../agents/claude/claude-transcript.ts";
-import { followQwenRewind } from "../agents/qwen/qwen.ts";
 import { claudeForks, followClaudeBranch } from "./transcript-turns.ts";
 import { transcriptRevisions, uncheckedGrowths, clearScans } from "./transcript-state.ts";
 import { createKeyedTurns, createTurns } from "./scan-turns.ts";
@@ -782,7 +781,7 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
   if (scan && apart && from === undefined) scan = copyScan(scan);
   if (!scan || (yield* bytesBeforeSteps(stream, scan.scanned)) !== scan.tail) {
     if (from !== undefined) throw new Error("the transcript was rewritten under the read");
-    scan = { id: stream.id, source, scanned: 0, floor: 0, tail: "", settings: {}, ...(source === "claude-transcript" ? { branch: { last: null, ends: new Map(), answers: [], forks: [] }, claude: { model: [], effort: [] }, pictures: noPictures(0, stream) } : {}), ...(source === "qwen-transcript" ? { qwenRewinds: { ends: new Map(), hidden: [], models: [] } } : {}), ...(source === "omo-transcript" ? { omoAsks: { open: new Map<string, OmoAskState>(), events: [] } } : {}) };
+    scan = { id: stream.id, source, scanned: 0, floor: 0, tail: "", settings: {}, ...(source === "claude-transcript" ? { branch: { last: null, ends: new Map(), answers: [], forks: [] }, claude: { model: [], effort: [] }, pictures: noPictures(0, stream) } : {}), ...(source === "omo-transcript" ? { omoAsks: { open: new Map<string, OmoAskState>(), events: [] } } : {}) };
   }
   const branch = scan.branch;
   let position = scan.scanned;
@@ -831,7 +830,6 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
           if (entry !== undefined && scan.pictures) notePicture(scan.pictures, branch.ends, known, entry, line, base + offset, base + newline);
         }
       }
-      if (!skipping && scan.qwenRewinds) followQwenRewind(scan.qwenRewinds, line, base + offset, base + newline + 1);
       if (!skipping && scan.omoAsks) {
         const mayOpen = line.includes("ask_user_question") || line.includes("request_user_input") || line.includes("ask-user:");
         const mayClose = scan.omoAsks.open.size > 0 && (line.includes("toolResult") || line.includes("[Answer to question "));
@@ -869,11 +867,7 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
     }
     if (scan.pictures) digestPictureBytes(scan.pictures.bytes, bytes, base);
     carry = bytes.subarray(offset);
-    // Qwen can rewind to a large tool result. Index its UUID even if the
-    // record straddles two ordinary read windows.
-    const carryLimit = branch ? CLAUDE_CARRY_BYTES : scan.omoAsks ? OMO_CARRY_BYTES
-      : scan.qwenRewinds ? TRANSCRIPT_WINDOW_BYTES : METADATA_HEAD_BYTES;
-    if (carry.length > carryLimit) {
+    if (carry.length > (branch ? CLAUDE_CARRY_BYTES : scan.omoAsks ? OMO_CARRY_BYTES : METADATA_HEAD_BYTES)) {
       if (scan.pictures && scan.pictures.blind === null) scan.pictures.blind = base + offset;
       if (scan.omoAsks && scan.omoAsks.open.size > 0) {
         const prefix = carry.subarray(0, 1024).toString("utf8");
@@ -901,7 +895,7 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
   } else stream.unkept = { scan, previous, previousScanned };
   stream.floor = !skipping && carry.length > 0 && isClear(carry) ? stream.length - carry.length : scan.floor;
   if (stream.floor > 0) stream.id += `-clear-${stream.floor.toString(36)}`;
-  const forks = branch ? claudeForks(branch) : scan.qwenRewinds?.hidden ?? [];
+  const forks = branch ? claudeForks(branch) : [];
   const hidden = forks.filter(([, end]) => end > stream.floor);
   if (hidden.length > 0) {
     stream.hidden = hidden;
