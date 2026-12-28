@@ -15,7 +15,7 @@ import type { Grid } from "./terminal.ts";
 
 const text = z.nullish(z.string());
 /** The conversation, where the agent has a hook that tells herdr. */
-const Session = z.nullish(z.object({ value: z.string() }));
+const Session = z.nullish(z.object({ value: z.string(), agent: text, source: text, kind: text }));
 
 /** What is read of herdr's `session.snapshot`; it says a lot more. */
 const Snapshot = z.object({
@@ -132,14 +132,16 @@ export function herdr(socket: string, command: readonly string[] = [process.env[
     }
   };
   const places = new Homes();
+  /** So many changes have herdr's own focus for a moment. */
+  let borrows = 0;
   const layout = async (pane_id: string) => Layout.parse(await ask("pane.layout", { pane_id })).layout;
   return {
     kind: "herdr",
     async read() {
-      const { version, workspaces, tabs, layouts, panes, agents, focused_pane_id: front } = await snapshot();
+      const lent = borrows > 0, { version, workspaces, tabs, layouts, panes, agents, focused_pane_id: front } = await snapshot();
       const ended = ends.of(agents.map(({ pane_id: pane, terminal_id: terminal, state_change_seq: change, agent_status: status, completion_seq }) => ({ pane, terminal, change, status, completed: typeof completion_seq === "number" })), front);
       return {
-        version,
+        version, front: lent || borrows > 0 ? undefined : front || undefined,
         marks: new Map(agents.map((agent) => [agent.pane_id, markOf(agent, ended.get(agent.pane_id))])),
         workspaces: workspaces.map(({ workspace_id: id, label, active_tab_id, worktree }) => {
           const own = panes.filter((pane) => pane.workspace_id === id);
@@ -189,7 +191,9 @@ export function herdr(socket: string, command: readonly string[] = [process.env[
     },
     async running(pane) {
       const [{ foreground_cwd, cwd, agent_session }, { running }] = await Promise.all([info(pane), processes(pane)]);
-      return { folder: foreground_cwd || cwd || "", session: agent_session?.value ?? null, processes: running };
+      const report = agent_session?.agent && agent_session.source && agent_session.kind
+        ? { agent: agent_session.agent, source: agent_session.source, kind: agent_session.kind, value: agent_session.value } : undefined;
+      return { folder: foreground_cwd || cwd || "", session: agent_session?.value ?? null, processes: running, ...report && { report } };
     },
     async open(pane_id, wanted, take) {
       const [{ terminal_id: terminal }, shell] = await Promise.all([info(pane_id), windows ? null : processes(pane_id).then(({ shell }) => shell)]);
@@ -259,8 +263,12 @@ export function herdr(socket: string, command: readonly string[] = [process.env[
         if (id === undefined) throw new Error("It was made, but is not among the panes");
         return id;
       };
-      /** Does what takes herdr's own focus to the tabs of `panes`, and gives that back, unless it went with the first of them or somebody took it elsewhere. */
+      /** Does what takes herdr's own focus to the tabs of `panes`, and gives that back, unless it went with the first of them or somebody took it elsewhere. Until then nobody is told where that is. */
       const still = async (panes: [string, ...string[]], work: (...tabs: Layouts) => Promise<void>): Promise<void> => {
+        borrows++;
+        try { await borrowed(panes, work); } finally { borrows--; }
+      };
+      const borrowed = async (panes: [string, ...string[]], work: (...tabs: Layouts) => Promise<void>): Promise<void> => {
         const { layouts, focused_pane_id: front } = await snapshot(), tabs = panes.map((pane) => layouts.find((tab) => tab.panes.some(({ pane_id }) => pane_id === pane)));
         if (!tabs.every((tab) => tab !== undefined)) throw new Error("There is no such pane any more");
         try { await work(...tabs); } finally {

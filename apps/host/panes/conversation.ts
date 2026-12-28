@@ -229,7 +229,7 @@ async function readPaneConversation(paneId: string, codexHome?: string, page: Co
     // Claude writes its file with the first message, so at work with none it has no turn yet: a
     // /clear reports working for a moment (#2550)
     const status = snapshot.panes.find((pane) => pane.pane_id === paneId)?.agent_status;
-    if ((status === "working" && error.source !== "claude-transcript" && error.source !== "agy-transcript") || status === "blocked") throw error;
+    if ((status === "working" && error.source !== "claude-transcript" && error.source !== "agy-transcript" && error.source !== "qwen-transcript") || status === "blocked") throw error;
     const answer = await notBegun(error.source, `unwritten:${error.sessionId}`);
     // a Claude that has written nothing yet still runs as the account of its config dir
     return withClaudeAccount(answer, error.source === "claude-transcript" ? error.configDir : undefined);
@@ -409,7 +409,7 @@ async function readPaneConversation(paneId: string, codexHome?: string, page: Co
     if (fresh.piSelection?.generation !== transcript.piSelection?.generation
       || fresh.piSelection?.leaf !== transcript.piSelection?.leaf) throw new PiBranchMoved();
   }
-  const identity = resolved.source === "agy-transcript" ? resolved.path
+  const identity = resolved.source === "agy-transcript" || resolved.source === "qwen-transcript" ? resolved.path
     : resolved.source === "claude-transcript" ? nodePath.basename(resolved.path, ".jsonl")
     : resolved.source === "pi-transcript" || resolved.source === "omp-transcript" ? realpathSync(resolved.path) : null;
   const status = snapshot.panes.find((pane) => pane.pane_id === paneId)?.agent_status;

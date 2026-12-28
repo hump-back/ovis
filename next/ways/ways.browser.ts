@@ -8,7 +8,7 @@ import { box, gone, see, tap, until, type Ways } from "./ways.ts";
 import { DEVICES, type } from "./ways.typing.ts";
 
 const PC = { size: { width: 1440, height: 900 }, device: { platform: "Linux x86_64", touch: 0 } };
-const SITE = "https://jobs.example.com/apply", PLACE = "/next/pane/pay/web/-";
+const SITE = "https://jobs.example.com/apply", PLACE = "/pane/pay/web/-";
 
 /** The keys that go to the page, and what shows it. */
 const field = (page: Page): Locator => page.getByRole("textbox", { name: /^The page\. What you type goes there/ });
@@ -21,10 +21,10 @@ const typesThere = async (page: Page): Promise<void> => { await until(async () =
 /** This PC shows its web pages, as each does whose Ovis is not older. */
 const browses = (pc: ScriptedPc): void => pc.put({ ...pc.entities.get("pc") as Pc, browses: true });
 /** A picture of a page, as large as that, as the PC sends one. */
-async function shot(page: Page, { width, height, colour = "#2f6f4e" }: { width: number; height: number; colour?: string }): Promise<Buffer> {
+async function shot(page: Page, { width, height, colour = "#2f6f4e", written = false }: { width: number; height: number; colour?: string; /** All of it is full of words. */ written?: boolean }): Promise<Buffer> {
   const other = await page.context().newPage();
   await other.setViewportSize({ width, height });
-  await other.setContent(`<body style="margin:0;height:100vh;background:${colour};color:#fff;font:600 32px sans-serif"><p style="margin:0;padding:24px">Apply here</p></body>`);
+  await other.setContent(`<body style="margin:0;height:100vh;background:${colour};color:#fff;font:600 32px sans-serif"><p style="margin:0;padding:24px;word-break:break-all">${written ? "Apply".repeat(400) : "Apply here"}</p></body>`);
   const jpeg = await other.screenshot({ type: "jpeg", quality: 90 });
   await other.close();
   return jpeg;
@@ -77,8 +77,8 @@ async function fills(page: Page, browser: ScriptedBrowser, colour?: string): Pro
   await until(async () => { const was = room; room = browser.rooms.at(-1) ?? ""; await Bun.sleep(150); return room !== "" && room === was; });
   const [width, height, sharpness] = room.split(/[x@]/).map(Number) as [number, number, number], round = (side: number): number => Math.round(side * sharpness);
   browser.draw(await shot(page, { width: round(width), height: round(height), ...colour && { colour } }));
-  await until(() => picture(page).evaluate((canvas, width) => (canvas as unknown as { width: number }).width === width, round(width)));
-  // it is hidden until the first one of a window is there, whose size may be the one of before
+  // the one before may have had the same size, and is hidden once another window is there
+  await until(() => browser.seen === browser.sent);
   await see(picture(page));
   return { width, height, sharpness };
 }
@@ -115,7 +115,7 @@ function news(browser: ScriptedBrowser): (...all: string[]) => Promise<void> {
 function meant(browser: ScriptedBrowser): (...all: string[]) => Promise<void> {
   let from = 0;
   const short = (word: BrowserInput): string[] => {
-    return "front" in word ? [`${word.front}: ${word.type === "text" ? word.text : word.type === "composing" ? `${word.text}…` : word.type === "pointer" ? word.do : word.type}`] : [];
+    return "front" in word ? [`${word.front}: ${word.type === "text" ? word.text : word.type === "composing" ? `${word.text}…` : word.type === "pointer" ? `${word.do}${word.document ? ` on ${word.document}` : ""}` : word.type}`] : [];
   };
   return async (...all) => {
     const now = (): string[] => browser.did.slice(from).flatMap(short);
@@ -173,7 +173,7 @@ export const BROWSER_WAYS: Ways = {
     await see(page.getByText("Claude Code is using it"));
     // the chat stays beside it, and has nothing more to say of that until the box is closed: then the line leads there again
     await see(box(page));
-    equal(new URL(page.url()).pathname, "/next/pane/pay");
+    equal(new URL(page.url()).pathname, "/pane/pay");
     await until(async () => await page.getByText("Using a browser").count() === 0);
     await button(page, "Close").last().click();
     await page.getByRole("link", { name: "Show it" }).click();
@@ -306,7 +306,7 @@ export const BROWSER_WAYS: Ways = {
     await did("open");
     deepEqual(browser.did[0], { type: "open", url: "https://example.com/apply" });
     // it is theirs from its beginning, and what they type goes there
-    await see(page.getByText("You opened this page"));
+    await see(page.getByText("You have this page"));
     await typesThere(page);
     equal(await field.inputValue(), "example.com/apply");
     browser.put({ title: "Apply", back: true });
@@ -344,6 +344,11 @@ export const BROWSER_WAYS: Ways = {
     browser.stands = false;
     await button(page, "Hand it to Claude Code").click();
     await see(page.getByText("Nobody uses it now"));
+    await see(page.getByText("Ask in the chat, and Claude Code goes on with it"));
+    // another agent left it there: the one in the pane would begin in a page of its own
+    browser.put({ other: true });
+    await gone(page.getByText("Ask in the chat"));
+    await see(page.getByText("Nobody uses it now"));
     await button(page, "Close page").click();
     await see(page.getByText("No page is open here yet"));
     await field.fill(`localhost:${served.port}`);
@@ -351,9 +356,66 @@ export const BROWSER_WAYS: Ways = {
     await see(page.frameLocator("iframe").getByRole("heading", { name: "Payments" }));
   } },
 
+  "a web page beside a chat: what its agent does there is shown over it, of a secret field only that, and nothing of it stays as a person takes the page": { ...PC, async walk({ page, pc, open }) {
+    const browser = await atWork(page, pc), at = { front: "page", document: "d1" }, step = (n: number, more: object): void => { browser.act({ n, at: Date.now(), kind: "click", ...at, ...more } as Parameters<typeof browser.act>[0]); };
+    browser.put({ document: "d1" });
+    await open(PLACE);
+    await see(picture(page));
+    const says = page.locator(".group\\/says"), opacity = (of: Locator): Promise<number> => of.evaluate((one) => Number(getComputedStyle(one).opacity));
+    const room = await picture(page).boundingBox();
+    /** What was said before that has come. */
+    const hears = async (title: string): Promise<void> => { browser.put({ title }); await see(page.getByRole("img", { name: title, exact: true })); };
+    step(1, { name: "Next", box: { x: .1, y: .5, width: .2, height: .05 } });
+    await until(async () => await opacity(says) === 1);
+    equal(await says.innerText(), "Press “Next”");
+    // beside the button, once they have come there from the pointer, and in the row over the page for whoever does not see that
+    await until(() => says.evaluate((one) => one.getAnimations().length === 0));
+    const words = (await says.boundingBox())!, pressed = { x: room!.x + room!.width * .1, y: room!.y + room!.height * .5, width: room!.width * .2, height: room!.height * .05 };
+    ok(words.x > pressed.x + pressed.width || words.x + words.width < pressed.x || words.y > pressed.y + pressed.height || words.y + words.height < pressed.y);
+    await see(page.getByRole("status").getByText("Press “Next”"));
+    // it takes no room of the page
+    deepEqual(await picture(page).boundingBox(), room);
+    step(1, { name: "Next", box: { x: .1, y: .5, width: .2, height: .05 }, ends: "failed", why: "covered" });
+    await until(async () => await says.innerText() === "Press “Next”: something covers it");
+    step(2, { kind: "type", name: "Password", secret: true, box: { x: .1, y: .7, width: .4, height: .05 }, ends: "done" });
+    await until(async () => await says.innerText() === "Fill in a protected field");
+    const full = await shot(page, { width: 600, height: 800, written: true }), empty = await shot(page, { width: 600, height: 800 }), hand = says.locator("xpath=following-sibling::div[1]");
+    step(3, { name: "Go", box: { x: .1, y: .3, width: .2, height: .05 } });
+    await until(async () => await opacity(says) === 1);
+    // nor over what has come there since on the same page: they go, and the hand stays
+    browser.draw(full);
+    await until(async () => await opacity(says) === 0 && await opacity(hand) === 1);
+    const { seen } = browser;
+    browser.draw(empty);
+    await until(() => browser.seen > seen);
+    step(4, { name: "Back", box: { x: .1, y: .3, width: .2, height: .05 } });
+    await until(async () => await opacity(says) === 1);
+    // words that stood where nothing was do not lie over another page
+    browser.put({ document: "d2" });
+    browser.draw(await shot(page, { width: 600, height: 800, colour: "#123456" }));
+    await until(async () => await opacity(says) === 0);
+    step(5, { name: "On", document: "d2", box: { x: .1, y: .3, width: .2, height: .05 } });
+    await until(async () => await opacity(says) === 1);
+    // its agent leaves the page to nobody: nothing stands over it, also of what comes late
+    browser.put({ driven: false });
+    await until(async () => await opacity(says) === 0 && await opacity(hand) === 0);
+    step(6, { name: "Late", document: "d2", box: { x: .1, y: .5, width: .2, height: .05 } });
+    await hears("Left");
+    await see(page.getByText("Nobody uses it now"));
+    deepEqual([await opacity(says), await opacity(hand)], [0, 0]);
+    browser.put({ driven: true });
+    step(7, { name: "Again", document: "d2", box: { x: .1, y: .3, width: .2, height: .05 } });
+    await until(async () => await opacity(says) === 1 && await says.innerText() === "Press “Again”");
+    await button(page, "Take over").click();
+    await until(async () => await opacity(says) === 0);
+    step(8, { name: "Never", document: "d2", box: { x: .1, y: .3, width: .2, height: .05 } });
+    await hears("Taken");
+    equal(await opacity(says), 0);
+  } },
+
   "a web page beside a chat: an agent that hands its page over waits for an answer wherever somebody is, until they are done there": { ...PC, async walk({ page, pc, open }) {
     const browser = await atWork(page, pc), did = news(browser);
-    await open("/next/pane/export");
+    await open("/pane/export");
     await see(page.locator(".agents").getByRole("link", { name: "결제 중복 막기" }));
     equal(await waits(page).count(), 0);
     handsOver(pc, browser, REASON);
@@ -616,8 +678,14 @@ export const BROWSER_WAYS: Ways = {
     await typesThere(page);
     await did();
 
-    // a date has the field of this browser, which shows its calendar where it has one
-    const date = page.locator("input[aria-label='Your choice']"), shown = await page.evaluateHandle(() => { const shown: string[] = [], kinds = (globalThis as unknown as { HTMLInputElement: { prototype: { type: string; showPicker?: () => void } } }).HTMLInputElement.prototype; kinds.showPicker = function (this: { type: string }) { shown.push(this.type); }; return shown; });
+    // a date has the field of this browser, which shows its calendar where it has one. As Safari it shows none over a field that has no place yet
+    const date = page.locator("input[aria-label='Your choice']"), shown = await page.evaluateHandle(() => {
+      interface Field { type: string; getBoundingClientRect: (this: Field) => unknown; showPicker?: (this: Field) => void }
+      const shown: string[] = [], placed = new Set<Field>(), { prototype } = (globalThis as unknown as { HTMLInputElement: { prototype: Field } }).HTMLInputElement, { getBoundingClientRect } = prototype;
+      prototype.getBoundingClientRect = function () { placed.add(this); return getBoundingClientRect.call(this); };
+      prototype.showPicker = function () { if (placed.has(this)) shown.push(this.type); };
+      return shown;
+    });
     browser.put({ pick: { id: "7", ...place, kind: "date", value: "2026-12-27", min: "2026-12-01" } });
     await has(date);
     deepEqual([await date.getAttribute("type"), await date.inputValue(), await date.getAttribute("min"), await shown.jsonValue()], ["date", "2026-12-27", "2026-12-01", ["date"]]);
@@ -697,11 +765,18 @@ export const BROWSER_WAYS: Ways = {
     browser.stands = true;
     asks("3");
     await see(card.getByText("Choose a file", { exact: true }));
+    await chooses(["film.mov", 33 * 1024 * 1024]);
+    await see(card.getByText("Too large: film.mov (33 MB). A file may have 32 MB."));
     await search.fill("cover");
     await card.getByRole("option", { name: /cover\.pdf/ }).click();
     await did("files 3 /home/me/shop/docs/cover.pdf");
+    // a dialog that has come meanwhile hides the card, and not what became of the file
+    browser.put({ dialog: { id: "1", kind: "alert", from: "jobs.example.com", says: "Only PDF" } });
+    await see(page.getByRole("alertdialog"));
     browser.say({ type: "failed", why: "file" });
-    await see(page.getByText("The page did not get that file."));
+    await see(page.getByRole("status").getByText("The page did not get that file."));
+    browser.put({ dialog: undefined });
+    await see(card.getByText("The page did not get that file."));
     await search.fill("nothing");
     await see(card.getByText("No matching files."));
     await search.fill("~/Downloads/cv 2.pdf");
@@ -722,8 +797,32 @@ export const BROWSER_WAYS: Ways = {
     await did("files 9 /lent/a.txt");
     await see(card.getByText("Uploading… 100 %"));
     browser.say({ type: "failed", why: "file" });
-    await see(page.getByText("The page did not get that file."));
+    await see(card.getByText("The page did not get that file."));
     await see(button(page, "From this device…"));
+
+    // another field asks before that is told of the one before: it is not told so of the new one, and what they send there goes on. What is told of a field is gone with it
+    const failed = page.getByText("The page did not get that file.");
+    asks("11");
+    await gone(failed);
+    await chooses(["a.txt", 1]);
+    await did("files 11 /lent/a.txt");
+    asks("12");
+    await see(button(page, "From this device…"));
+    goesOn = holds();
+    await chooses(["b.txt", 1]);
+    await see(card.getByText("Uploading… 0 %"));
+    browser.say({ type: "failed", why: "file", file: "11" });
+    browser.put({ title: "Second step" });
+    await see(page.getByRole("img", { name: "Second step" }));
+    await see(card.getByText("Uploading… 0 %"));
+    equal(await failed.count(), 0);
+    goesOn();
+    await did("files 12 /lent/b.txt");
+    browser.say({ type: "failed", why: "file", file: "12" });
+    await see(card.getByText("The page did not get that file."));
+    asks("13", { many: true });
+    await see(card.getByText("Choose files", { exact: true }));
+    equal(await failed.count(), 0);
     browser.stands = false;
     browser.put({ file: undefined });
     await gone(card);
@@ -829,13 +928,14 @@ export const BROWSER_WAYS: Ways = {
     await says({ kind: "large", name: "film.iso", most: 2 * 1024 ** 3 }, "film.iso is larger than 2 GB and was not saved");
     await says({ kind: "many", name: "11.txt", most: 10 }, "A page may save 10 files at a time. For more, press there again");
     await says({ kind: "windows", most: 5 }, "A page may have 5 windows open. Close one before it opens another");
+    await says({ kind: "anew" }, "The Ovis browser on 쓰래드리퍼 has a new profile. Sign in to your sites once more");
     // what only a newer PC has words for
-    browser.put({ note: { id: "8", kind: "moved" as "saved", name: "report.pdf" } });
+    browser.put({ note: { id: "9", kind: "moved" as "saved", name: "report.pdf" } });
     await gone(read);
     equal(await page.getByText("report.pdf").count(), 0);
   } },
 
-  "a web page beside a chat: what somebody does there is meant for the window whose picture is before them, also where the connection is lost, and a word for the one that they began it in": { ...PC, async walk({ page, pc, open }) {
+  "a web page beside a chat: what somebody does there is meant for the window whose picture is before them, and a press for the page, also where the connection is lost, and a word for the one that they began it in": { ...PC, async walk({ page, pc, open }) {
     const browser = await atWork(page, pc), text = "hunter2", closes = button(page, "Close window");
     browser.put({ taken: true });
     await open(PLACE);
@@ -881,16 +981,25 @@ export const BROWSER_WAYS: Ways = {
     browser.put({ ...LOGIN, blank: true });
     await gone(picture(page));
     await pastes(text);
-    browser.put({ blank: undefined });
+    browser.put({ blank: undefined, document: "first" });
     await fills(page, browser, "#3d4f9f");
     await page.mouse.click(...at(0.5, 0.5));
-    await did("login: down");
+    // another page has come there, which they do not see yet: they type on in that one, and press none but the one that they see
+    browser.put({ document: "next", title: "Welcome back" });
+    await see(page.getByRole("heading", { name: "Welcome back" }));
+    await page.keyboard.press("a");
+    await page.mouse.click(...at(0.5, 0.5));
+    const { seen } = browser;
+    await fills(page, browser);
+    await until(() => browser.seen > seen);
+    await page.mouse.click(...at(0.5, 0.5));
+    await did("login: down on first", "login: key", "login: down on first", "login: down on next");
   } },
 
   "a web page beside a chat: over the terminal of its agent it says so too, and what is typed there goes to the terminal": { ...PC, async walk({ page, pc, open }) {
     const browser = await atWork(page, pc), terminal = pc.terminal("pay"), reason = page.getByRole("status").getByText(quoted);
     terminal.print("$ ");
-    await open("/next/pane/pay/terminal");
+    await open("/pane/pay/terminal");
     await until(() => terminal.opened > 0);
     handsOver(pc, browser, REASON);
     await see(reason);
@@ -914,13 +1023,13 @@ export const BROWSER_WAYS: Ways = {
 
   "a web page beside a chat: a phone says that one which waits does so at a computer, and leads to nothing it cannot show": { size: { width: 390, height: 760 }, device: { platform: "iPhone", touch: 5 }, async walk({ page, pc, open }) {
     const browser = await atWork(page, pc);
-    await open("/next/pane/export");
+    await open("/pane/export");
     await see(page.getByRole("heading", { name: "내보내기 버튼" }));
     handsOver(pc, browser, REASON);
     await see(note(page).getByText(quoted));
     await see(note(page).getByText(AT_COMPUTER));
     await tap(note(page).getByRole("link", { name: "View", exact: true }));
-    await until(() => new URL(page.url()).pathname === "/next/pane/pay");
+    await until(() => new URL(page.url()).pathname === "/pane/pay");
     await see(line(page).getByText(quoted));
     await see(line(page).getByText(AT_COMPUTER));
     equal(await page.getByRole("link", { name: "Show it" }).count(), 0);
@@ -936,7 +1045,7 @@ export const BROWSER_WAYS: Ways = {
   "a web page beside a chat: who may only watch reads what an agent asks for there, and is sent nowhere for it": { ...PC, async walk({ page, pc, open }) {
     const browser = await atWork(page, pc);
     pc.watch = true;
-    await open("/next/pane/export");
+    await open("/pane/export");
     await see(page.locator(".agents").getByRole("link", { name: "결제 중복 막기" }));
     handsOver(pc, browser, REASON);
     await see(note(page).getByText(quoted));
@@ -947,7 +1056,7 @@ export const BROWSER_WAYS: Ways = {
   } },
 
   "a web page beside a chat: what only another PC reaches opens in the browser of that PC, unless a page is there": { ...PC, async walk({ page, pcs, open }) {
-    const mini = pcs.get("mini")!, browser = mini.browser("flag"), url = "http://localhost:5173/", at = `/next/pc/mini/pane/flag/web/${encodeURIComponent(url)}`, opens = button(page, "Open it in the browser of 맥미니"), only = page.getByText("Only 맥미니 itself reaches this page.");
+    const mini = pcs.get("mini")!, browser = mini.browser("flag"), url = "http://localhost:5173/", at = `/pc/mini/pane/flag/web/${encodeURIComponent(url)}`, opens = button(page, "Open it in the browser of 맥미니"), only = page.getByText("Only 맥미니 itself reaches this page.");
     await open(at);
     await see(only);
     // the Ovis there is older
@@ -962,7 +1071,7 @@ export const BROWSER_WAYS: Ways = {
     await see(page.getByText("No page is open here yet"));
     await button(page, "Close").last().click();
     await gone(address(page));
-    await open("/next/pc/mini/pane/flag/web/-");
+    await open("/pc/mini/pane/flag/web/-");
     await see(page.getByText("No page is open here yet"));
     // one that somebody has there is not sent away
     browser.put({ url: SITE, title: "Mine", taken: true });
@@ -970,6 +1079,20 @@ export const BROWSER_WAYS: Ways = {
     await opens.click();
     await until(async () => await address(page).inputValue() === "jobs.example.com/apply");
     equal(browser.did.length, 1);
+    // one that nobody has any more holds nobody up
+    browser.put({ taken: false });
+    await open(at);
+    await opens.click();
+    await until(() => browser.did.length > 1);
+    deepEqual(browser.did.slice(1), [{ type: "open", url }]);
+    await until(async () => await address(page).inputValue() === "localhost:5173");
+    // but where it is that very page it is shown as it was left
+    browser.put({ taken: false });
+    await open(at);
+    await opens.click();
+    await button(page, "Use it").click();
+    await until(() => browser.did.length > 2);
+    deepEqual(browser.did.slice(2), [{ type: "take" }]);
     // nor does it say so where the agent has a page
     mini.change("flag", { page: { url: SITE, at: 1, driven: "flag" } });
     await open(at);
@@ -980,7 +1103,7 @@ export const BROWSER_WAYS: Ways = {
   "the last press on a web page is the person's until they say otherwise in the settings, of a PC that shows such a page": { ...PC, async walk({ page, pc, open }) {
     const row = page.getByRole("switch", { name: "I press the last button myself" }), here = page.getByRole("switch", { name: "OpenCode · Run without asking" });
     pc.gone("question:q1");
-    await open("/next/settings/permissions");
+    await open("/settings/permissions");
     await see(here);
     equal(await row.count(), 0);
     browses(pc);
@@ -1017,9 +1140,9 @@ export const BROWSER_WAYS: Ways = {
     const own = pc.browser("log"), done = news(own);
     own.put({ url: SITE, title: "Mine", taken: true });
     own.draw(await shot(page, { width: 600, height: 800 }));
-    await open("/next/pane/log/web/-");
+    await open("/pane/log/web/-");
     await see(picture(page));
-    equal(await page.getByText("You opened this page").count(), 0);
+    equal(await page.getByText("You have this page").count(), 0);
     await button(page, "Close").last().click();
     await done("close");
   } },
@@ -1087,7 +1210,7 @@ export const BROWSER_WAYS: Ways = {
     browser.draw(await shot(page, { width: 600, height: 800 }));
     pc.held = [{ id: "page1", url: SITE, title: "Apply for the job" }];
     pc.put({ ...pc.entities.get("pc") as Pc, browses: true, pages: [{ id: "page1", pane: "gone" }] });
-    await open("/next/pane/pay");
+    await open("/pane/pay");
     const row = page.getByRole("link", { name: "Apply for the job" });
     await see(row);
     await see(row.getByText("jobs.example.com"));
@@ -1095,7 +1218,7 @@ export const BROWSER_WAYS: Ways = {
     const its = async (): Promise<void> => {
       await see(picture(page));
       await see(page.getByText("The terminal it was opened from is closed"));
-      equal(new URL(page.url()).pathname, "/next/pane/page1/web/-");
+      equal(new URL(page.url()).pathname, "/pane/page1/web/-");
       // there is no agent any more to give it back to
       equal(await button(page, "Give back").count(), 0);
     };
@@ -1114,7 +1237,7 @@ export const BROWSER_WAYS: Ways = {
     // who only watches is told of none
     pc.watch = true;
     pc.put({ ...pc.entities.get("pc") as Pc, pages: [{ id: "page1", pane: "gone" }] });
-    await open("/next/pane/pay");
+    await open("/pane/pay");
     await see(page.locator(".agents").getByRole("link", { name: "결제 중복 막기" }));
     equal(await page.getByRole("link", { name: /Apply|jobs|Web page/ }).count(), 0);
   } },
@@ -1123,8 +1246,13 @@ export const BROWSER_WAYS: Ways = {
     const mini = pcs.get("mini")!, row = (name: string): Locator => page.getByRole("link", { name });
     mini.held = [{ id: "page1", url: SITE, title: "Apply for the job" }];
     mini.put({ ...mini.entities.get("pc") as Pc, browses: true, pages: [{ id: "page1", pane: "gone" }] });
-    await open("/next/pane/pay");
+    await open("/pane/pay");
     await see(row("Apply for the job"));
+    // what a PC told is written up to a second later, and as a page goes only where its browser lets it
+    await until(() => page.evaluate<boolean>(`new Promise((done) => { indexedDB.open("ovis-next").onsuccess = ({ target }) => {
+      const asked = target.result.transaction("kept").objectStore("kept").get("pc:/pc/mini");
+      asked.onsuccess = () => { target.result.close(); done(JSON.stringify(asked.result ?? null).includes('"page1"')); };
+    }; })`));
     mini.off = true;
     mini.cut();
     await page.reload();
@@ -1132,7 +1260,7 @@ export const BROWSER_WAYS: Ways = {
     mini.off = false;
     await see(row("Apply for the job"));
     await row("Apply for the job").click();
-    await until(() => new URL(page.url()).pathname === "/next/pc/mini/pane/page1/web/-");
+    await until(() => new URL(page.url()).pathname === "/pc/mini/pane/page1/web/-");
     mini.held = [{ id: "page1", url: "https://jobs.example.com/thanks", title: "Thank you" }];
     await page.locator(".agents").getByRole("link", { name: "결제 중복 막기" }).click();
     await see(row("Thank you"));
@@ -1144,21 +1272,21 @@ export const BROWSER_WAYS: Ways = {
       await page.getByRole("menuitem", { name: "Web page" }).click();
     };
     pc.gone("question:q1");
-    await open("/next/pc/mini/pane/flag");
+    await open("/pc/mini/pane/flag");
     await menu();
     await see(page.getByText("The Ovis of 맥미니 is too old to show web pages here. Update it there first."));
     // this one still shows what it serves itself
-    await open("/next/pane/pay");
+    await open("/pane/pay");
     await menu();
     await see(asks);
     browses(pc);
     await see(page.getByText("No page is open here yet"));
     // whoever opened it is about to say where to go
-    await open("/next/pane/export");
+    await open("/pane/export");
     await menu();
     await until(() => address(page).evaluate((field) => field === field.ownerDocument.activeElement));
     pc.watch = true;
-    await open("/next/pane/export/web/-");
+    await open("/pane/export/web/-");
     await see(asks);
     equal(pc.browser("export").did.length, 0);
   } },

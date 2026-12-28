@@ -188,10 +188,10 @@ it.skipIf(process.platform !== "linux" && process.platform !== "darwin")("names 
   // asked anew, as before typing: on macOS an answer is kept for five seconds else
   const own = (now: ReturnType<typeof running>) => records.own!(now, [], true);
   try {
-    // before the first message: no open lock yet -> undefined (falls back to screen); unwritten lock -> ""
+    // before the first message: no open lock yet -> undefined (falls back to screen); unwritten lock -> where it will be
     expect(await own(running())).toBeUndefined();
     await holder.switchTo(a.lock);
-    expect(await own(running())).toBe("");
+    expect(await own(running())).toEqual({ begun: a.path });
     // first message creates transcript -> immediately named
     mkdirSync(dirname(a.path), { recursive: true });
     writeFileSync(a.path, `${JSON.stringify(user("First message"))}\n`);
@@ -212,9 +212,9 @@ it.skipIf(process.platform !== "linux" && process.platform !== "darwin")("names 
     // switching conversation inside the same process (/resume, /clear)
     await holder.switchTo(b.lock);
     expect(await own(running())).toBe(b.path);
-    // two locks -> undefined (falls back to screen)
+    // Two live locks are a conflict. A quote cannot select one.
     await holder.add(a.lock);
-    expect(await own(running())).toBeUndefined();
+    expect(await own(running())).toBeNull();
 
     // side question (BESIDE) and helpers -> never taken by own() or of()
     for (const skip of [side, helperLine, helperDb]) {
@@ -274,4 +274,18 @@ it("reads macOS presence locks from lsof -Fn, shares in-flight calls, keeps answ
     current = null;
     expect(await darwinLocks(42, false, list, () => now)).toBeNull();
   } finally { forgetPresenceCache(); }
+});
+
+it("ends a bare compact at its checkpoint, and no later turn at one in its middle", async () => {
+  const compact = async (...lines: Json[]): Promise<boolean[]> => {
+    const file = join(folder, crypto.randomUUID());
+    writeFileSync(file, [{ type: "USER_INPUT", status: "DONE", content: "/compact" }, ...lines].map((line) => `${JSON.stringify(line)}\n`).join(""));
+    const work = await records.work!(file, true);
+    return [work.activity?.working === true, work.activity?.source === "checkpoint"];
+  };
+  expect(await compact({ type: "CHECKPOINT", status: "DONE", created_at: "2026-12-24T03:19:26Z" })).toEqual([false, true]);
+  // a watch wakes it, before that checkpoint or after it, and the next one comes while it works
+  const checkpoint = { type: "CHECKPOINT", status: "DONE" }, wake = { type: "SYSTEM_MESSAGE", source: "SYSTEM", status: "DONE", content: "[Message] sender=a/task-1 content=The build is done" }, call = { type: "PLANNER_RESPONSE", status: "DONE", content: "", tool_calls: [{ name: "view_file", args: {} }] };
+  expect(await compact(checkpoint, wake, call, checkpoint)).toEqual([true, false]);
+  expect(await compact(wake, call, checkpoint)).toEqual([true, false]);
 });

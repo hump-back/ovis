@@ -2,7 +2,7 @@ import type { Words } from "./words.ts";
 
 export const zh: Words = {
   typeNumber: (range) => `输入 ${range} 进行选择…`, typeNumberOrWords: (range) => `输入 ${range} 或你自己的回复…`, typeNumbers: "输入所选编号，例如 1 3", typeAnswer: "输入你的回复…",
-  answerAbove: "请在上方卡片中回答", allowsNothing: "未发送：在这里输入不会允许任何操作。请在上方卡片中回答。", asMessage: "作为消息发送",
+  answerAbove: "请在上方卡片中回答", allowsNothing: "未发送：在这里输入不会允许任何操作。请在上方卡片中回答。", asMessage: "作为消息发送", skipped: "已跳过",
   chooseFirst: (range) => `请从上方选项中选择一项：输入 ${range}。`, seeTerminal: "查看终端", findInChat: "搜索对话", empty: "还没有对话内容。", begins: (agent, folder) => `要让 ${agent} 在 ${folder} 做什么？`, older: "显示更早的消息", between: "中间的消息已省略。显示更多",
   chatFailed: "无法读取对话。", fromScreen: "找不到此对话的记录，这里显示的是终端文本。", newBelow: "下方有新消息", toMine: "转到上方我的消息", toMyLast: "转到我的最后一条消息", isLate: "聊天显示有延迟", workingNow: "工作中…", compactsNow: "正在压缩对话…", noPc: "无法连接到电脑。正在重新连接…",
   did: { edit: "已编辑", write: "已写入", read: "已读取", search: "已搜索", command: "已运行", plan: "已更新计划", ask: "已向你提问", helper: "已交给助手" }, does: { edit: "正在编辑", write: "正在写入", read: "正在读取", search: "正在搜索", command: "正在运行", plan: "正在更新计划", ask: "正在向你提问", helper: "助手正在工作" }, waits: { edit: "编辑", write: "写入", read: "读取", search: "搜索", command: "命令", plan: "计划", ask: "问题", helper: "助手" },
@@ -10,9 +10,9 @@ export const zh: Words = {
   commands: (n) => `${n} 条命令`, helpers: (n) => `${n} 个助手`, times: (name, n) => `${name} ×${n}`, tools: (n, beside) => `${n} 个${beside ? "其他" : ""}工具`, inAll: (time, alone) => alone ? `共 ${time}` : `（共 ${time}）`, worked: "已工作", workedFor: (time) => `共工作 ${time}`, thought: "已思考", filesChanged: (n) => `已更改 ${n} 个文件`, failedTool: "失败",
   nothingMore: "没有更多内容了。", fromSession: (name) => name ? `来自其他会话的消息：${name}` : "来自其他会话的消息", taskEnded: "后台任务已结束",
   noReport: "任务没有报告结果。", endedAs: { failed: "失败", cancelled: "已取消" }, newerEntry: "此版本的 Ovis 无法显示这条内容。请查看终端。", stoppedHere: "已停止", cutHere: "回答在这里中断：程序已结束，或电脑磁盘已满。", compacted: "对话已压缩", showSummary: "显示摘要", hideSummary: "收起摘要",
-  requestFailed: "请求失败", triedAgain: (n) => `请求失败 ${n} 次，之后已重试`, chartOpens: "打开文件", limit: "已达到用量限额", messageTo: (name) => `给 ${name} 发消息…`, removeFile: (name) => `移除 ${name}`, image: (n) => `图片 ${n}`, goesOnceRead: "文件读取完成后发送", unread: (files) => `无法读取，已略去：${files}`, tooLarge: (files) => `文件太大，无法附加：${files}。单个文件最大 32 MB。`, asText: "改为粘贴文本",
+  requestFailed: "请求失败", triedAgain: (n) => `请求失败 ${n} 次，之后已重试`, chartOpens: "打开文件", limit: "已达到用量限额", messageTo: (name) => `给 ${name} 发消息…`, removeFile: (name) => `移除 ${name}`, image: (n) => `[图片 #${n}]`, goesOnceRead: "文件读取完成后发送", footnote: (n) => `脚注 ${n}`, toFootnote: (n) => `返回正文中的脚注 ${n}`, heldOnceRead: "读取文件后暂存", notPutIn: "未能取得复制的图片。请重新粘贴。", stillLacks: "未发送：本设备上还没有此消息的图片。如需不带图片发送，请修改文字。", unread: (files) => `无法读取，已略去：${files}`, tooLarge: (files) => `文件太大，无法附加：${files}。单个文件最大 32 MB。`, asText: "改为粘贴文本",
   cutOff: (n) => `粘贴的内容有 ${n.toLocaleString()} 个字符放不下：一条消息最多 20,000 个字符。`, closeList: "关闭列表", commandList: "命令", fileList: "文件", noCommand: "没有匹配的命令。继续输入，或换个词。", signsLeft: (n) => `还剩 ${n} 个字符`, noneLeft: (most) => `${most.toLocaleString()} 字上限`,
-  tooMuch: (most) => `放不下：一条消息最多 ${most.toLocaleString()} 个字符。`, stop: "停止", stopping: "正在停止…", stopUnclear: "它可能仍在工作。请查看终端。", notStopped: "未能停止：无法连接到电脑。",
+  tooMuch: (most) => `放不下：一条消息最多 ${most.toLocaleString()} 个字符。`, discard: "丢弃", notHeld: "此设备无法保存，因此没有暂存。", stop: "停止", stopping: "正在停止…", stopUnclear: "它可能仍在工作。请查看终端。", notStopped: "未能停止：无法连接到电脑。",
   sent: "已发送", sending: "正在发送…", waitsForOne: "正在等待上一条消息", waitsTurn: (n) => n === 1 ? "正在排队" : `${n} 条消息正在排队`, notRead: (agent, n) => n === 1 ? `${agent} 还没有读取` : `${agent} 还有 ${n} 条消息没有读取`, clearAndSend: "清除并发送", opensThere: "请在终端中继续。", answersThere: "回答在终端中。",
   why: {
     question: "未发送：有问题在等待回答。", draft: "未发送：终端输入行里有未发送的文字。", no_input: "未发送：终端正显示其他画面。",
@@ -20,7 +20,7 @@ export const zh: Words = {
     not_installed: "未发送：柯利需要 Claude Code，而此电脑上没有。请安装后重新发送。", signed_out: "未发送：此电脑上的 Claude Code 尚未登录。请在终端中运行“claude auth login”，然后重新发送。",
     linked: "未发送：柯利启动时读取的文件（如 ovis-collie 文件夹中的 MEMORY.md）是链接，或属于其他用户。请换成普通文件后重新发送。",
   },
-  asksCollie: "想让柯利做什么？", collieMay: "柯利可以自行读取内容，其他操作都会先询问你。你让柯利记住的事，在新对话（/clear）中仍然记得。", stopUnheard: "柯利可能仍在工作，还没有收到停止指令。",
+  asksCollie: "想让柯利做什么？", allowsWhat: "柯利无需询问即可做的事", allowsAbout: "选择后立即生效，也适用于正在询问的操作。涉及密钥的位置始终会询问。除“先询问”外，记忆由它自行记录。", allowsFailed: "未能更改", allowsUnsure: "无法确认是否更改", allows: { ask: { name: "先询问", label: "除读取外都先询问" }, small: { name: "重要时才问", label: "仅在更改或联网时询问" }, all: { name: "不询问", label: "全部直接执行，不询问" } }, collieMay: "可在下方的盾牌按钮选择柯利何时询问你。你让柯利记住的事，在新对话（/clear）中仍然记得。", stopUnheard: "柯利可能仍在工作，还没有收到停止指令。",
   modelAndEffort: "模型和推理", changeModel: "更改模型", chooseModel: "选择模型", effort: (level) => `推理强度：${level}`,
   changing: { model: "正在更改模型…", effort: "正在更改推理强度…" }, model: "模型", reasoning: "推理", searchModels: "搜索模型", clearSearch: "清除模型搜索", allModels: "所有模型",
   favorites: "收藏", filterModels: "筛选模型", noFavorites: "点击模型旁的星号即可在这里查看。", star: (name) => `将 ${name} 加入收藏`, unstar: (name) => `从收藏中移除 ${name}`,

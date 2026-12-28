@@ -1,56 +1,23 @@
-import { ChartColumn, CircleDot, GitBranch, GitCommitHorizontal, GitPullRequest, Globe, Info, Lightbulb, type LucideIcon, MessageSquareWarning, OctagonAlert, TriangleAlert } from "lucide-react";
-import { Marked, type Token, Tokenizer, type Tokens } from "marked";
-import cjkFriendly from "marked-cjk-friendly";
-import { createContext, Fragment, memo, type ReactNode, useContext } from "react";
+import { ChartColumn, CircleDot, CornerLeftUp, GitBranch, GitCommitHorizontal, GitPullRequest, Globe, Info, Lightbulb, type LucideIcon, MessageSquareWarning, OctagonAlert, TriangleAlert } from "lucide-react";
+import type { Token, Tokens, TokensList } from "marked";
+import { createContext, Fragment, type KeyboardEvent, memo, type ReactNode, type RefObject, useContext, useId, useLayoutEffect, useRef } from "react";
 import { addressIn } from "../address.ts";
 import { later } from "../later.ts";
 import { placed, withoutPart } from "../box/files.ts";
 import { isLocalPage } from "../box/pages.ts";
+import { type Site, siteOf } from "../site-hosts.ts";
 import { Code } from "./code.tsx";
 import { isDrawing } from "./drawing.tsx";
 import { fence } from "./fence.ts";
 import { FileName } from "./file-name.tsx";
+import { type FootnoteNumber, numbersOf } from "./footnotes.ts";
+import { Grows } from "./left-open.ts";
 import { addressesIn, BoxAddress, Linked } from "./linked.tsx";
 import { t } from "./words.ts";
-import { formulas } from "./formula.ts";
-import { isFolder, isLined, isPath, pathsIn, sharedEnds } from "./paths.ts";
+import { isFolder, isPath, pathsIn, sharedEnds } from "./paths.ts";
+import { isHtml, partsOf, reader, tokensOf } from "./lexer.ts";
 import "../written.css";
 
-/** Reads the text only; what is shown is made here from what it read, so nothing an agent writes becomes HTML. */
-const reader = new Marked(cjkFriendly(), { breaks: true, extensions: formulas, tokenizer: {
-  // `src/__tests__/a.ts` keeps its lines: `all` has what stood before the rest of it too
-  emStrong: (rest, all) => rest.startsWith("_") && isLined(all.slice(0, all.length - rest.length), rest) ? undefined : false,
-  // and with Windows the sign before them, `src\__tests__\a.ts`
-  escape: (rest) => /^\\__\w{1,40}?__\\/.test(rest) ? undefined : false,
-  // only two strike out: with one, Korean and Japanese write from where to where ("3~6개를 300~800줄")
-  del: (from) => from.startsWith("~~") ? false : undefined,
-  table(src) {
-    const table = Tokenizer.prototype.table.call(this as Tokenizer, src);
-    return table && whole(table, (text) => this.lexer.inline(text));
-  },
-} });
-/** What a row has beyond its head, as `git log | head` that nobody escaped, stands in its last cell: the reader drops it, and half a command looks like a whole one. */
-function whole(table: Tokens.Table, tokensOf: (text: string) => Token[]): Tokens.Table {
-  const count = table.header.length;
-  table.raw.split("\n").slice(2, 2 + table.rows.length).forEach((line, at) => {
-    // where the reader takes a line apart: at each `|` but one with an odd number of `\` before it
-    const signs: number[] = [];
-    for (let i = 0, slashes = 0; i < line.length; i += 1) {
-      if (line[i] === "|" && slashes % 2 === 0) signs.push(i);
-      slashes = line[i] === "\\" ? slashes + 1 : 0;
-    }
-    const isBlank = (from: number, to?: number): boolean => line.slice(from, to).trim() === "", first = signs.length > 0 && isBlank(0, signs[0]) ? 1 : 0;
-    let last = signs.length;
-    while (last > first && isBlank(signs[last - 1]! + 1, signs[last])) last -= 1;
-    if (last - first + 1 <= count) return;
-    // as it was written, with its blanks and also where nothing stands between two of them
-    const from = first + count - 2, text = line.slice(from < 0 ? 0 : signs[from]! + 1, signs[last]).trim().replaceAll("\\|", "|");
-    Object.assign(table.rows[at]![count - 1]!, { text, tokens: text.length > MOST_CELL ? [{ type: "text", raw: text, text }] : tokensOf(text) });
-  });
-  return table;
-}
-/** Nobody reads a longer one, and to look for signs in it takes long. */
-const MOST_CELL = 10_000;
 /** So far an address in a reply goes. A bracket that closes what stands around it ends it where no more of an address follows, as in `(…/대한민국)에서`; and so does another address that is not in its path, its query or behind its `#`. */
 function endIn(raw: string): number {
   const next = /[^/=?#&](?=https?:\/\/)/i.exec(raw.slice(1)), end = next ? next.index + 2 : raw.length, open: string[] = [];
@@ -66,6 +33,7 @@ export const Words = ({ text }: { text: string }) => <Within.Provider value>{rea
 
 // what draws comes with the first thing to draw, and until then its text stands there
 const useShots = later(() => import("./shots.tsx"));
+const useSites = later(() => import("../sites.ts"));
 const useMaths = later(() => import("./maths.tsx")), useDiagram = later(() => import("./diagram.tsx"));
 function Formula({ tex, block, written }: { tex: string; block: boolean; written: ReactNode }) {
   const part = useMaths();
@@ -80,31 +48,74 @@ export const asWritten = (): undefined => undefined;
 /** How a file that is read as a page has the HTML in it shown; not in a chat, where a tag stands as it was written: there it is what the words are about. */
 export const Html = createContext<AsHtml>(asWritten);
 export type AsHtml = (tokens: readonly Token[], show: (token: Token) => ReactNode, make: { linked: typeof linked; pictured: typeof pictured }) => ReactNode | undefined;
-const isHtml = ({ type }: Token): boolean => type === "html";
+
+/** What stands for a text that was read: its `parts`, and what they are drawn in, which knows its footnotes and what the files it names have in common. `base`: what the names of its places in the page begin with. */
+interface Made { drawn: (base: string, parts: ReactNode) => ReactNode; parts: (() => ReactNode)[] }
+function drawingOf(tokens: TokensList, html: AsHtml, own: boolean, grows = false, size = Infinity): Made {
+  const numbers = numbersOf((each) => { void reader.walkTokens(tokens, each); }, grows), links = JSON.stringify([tokens.links, [...numbers.keys()]]), shared = sharedEnds(filesIn(tokens, own)), all = tokens.map(({ raw }) => raw).join("").toLowerCase();
+  // what only says where a link leads is not shown, but for one that no link takes: some write their sources so
+  const taken = (token: Token): boolean => token.type === "def" && all.split(`[${token["tag"]}]`).length > 2;
+  const show = (token: Token): ReactNode => <Block token={token} links={links} />;
+  return { drawn: (base, parts) => <Notes.Provider value={{ base, numbers }}><Shared.Provider value={shared}>{parts}</Shared.Provider></Notes.Provider>, parts: partsOf(tokens, size).map(({ from, to, html: tagged }) => () => {
+    const some = tokens.slice(from, to), shown = tagged ? html(some.filter((token) => !taken(token)), show, { linked, pictured }) : undefined;
+    return shown === undefined ? some.map((token, i) => !taken(token) && <Fragment key={from + i}>{show(token)}</Fragment>) : shown;
+  }) };
+}
 
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
-  const html = useContext(Html), own = useContext(Own);
+  const html = useContext(Html), own = useContext(Own), grows = useContext(Grows), opens = useContext(Labels), base = useId();
   // thousands of quotes in quotes are too deep for the stack; one such answer must not take the chat with it
   try {
-    const tokens = reader.lexer(text), links = JSON.stringify(tokens.links);
-    // what only says where a link leads is not shown, but for one that no link takes: some write their sources so
-    const all = text.toLowerCase(), taken = (token: Token): boolean => token.type === "def" && all.split(`[${token["tag"]}]`).length > 2;
-    const show = (token: Token): ReactNode => <Block token={token} links={links} />, shown = tokens.some(isHtml) ? html(tokens.filter((token) => !taken(token)), show, { linked, pictured }) : undefined;
-    return <Shared.Provider value={sharedEnds(filesIn(tokens, own))}>{shown === undefined ? tokens.map((token, i) => !taken(token) && <Fragment key={i}>{show(token)}</Fragment>) : shown}</Shared.Provider>;
+    const { drawn, parts } = drawingOf(tokensOf(text, grows, opens), html, own, grows);
+    return drawn(base, parts.map((part, i) => <Fragment key={i}>{part()}</Fragment>));
   } catch { return <p className="whitespace-pre-wrap">{text}</p>; }
 });
 
+/** So many blocks of a long text are drawn at once: a phone takes a tenth of a second for them. */
+export const BLOCKS = 100;
+/** What a text that was read elsewhere is drawn from. It is kept with it: the same parts are not drawn anew when another text takes their places one by one. */
+const drawings = new WeakMap<TokensList, { html: AsHtml; own: boolean; made: Made }>();
+function drawingKept(tokens: TokensList, html: AsHtml, own: boolean): Made {
+  const kept = drawings.get(tokens);
+  if (kept && kept.html === html && kept.own === own) return kept.made;
+  let made: Made;
+  try { made = drawingOf(tokens, html, own, false, BLOCKS); } catch { made = { drawn: (_, parts) => parts, parts: [() => <p className="whitespace-pre-wrap">{tokens.map(({ raw }) => raw).join("")}</p>] }; }
+  drawings.set(tokens, { html, own, made });
+  return made;
+}
+/** The first `most` parts of a text, and behind them those that stand there still of the one that `was` there (box/reading.ts). Each has a box of its own: the browser goes through all that stand beside a new one. */
+export function Drawn({ tokens, most, was }: { tokens: TokensList | null; most: number; was: { tokens: TokensList; most: number } | null }) {
+  const html = useContext(Html), own = useContext(Own), base = useId(), now = tokens && drawingKept(tokens, html, own), before = was && drawingKept(was.tokens, html, own);
+  // what was wanted in a text is not wanted in the one that takes its place
+  useLayoutEffect(() => () => { if (wanted?.place.startsWith(base)) wanted = null; }, [tokens, base]);
+  if (!now) return null;
+  const all = [...now.parts.slice(0, most).map((part) => ({ part, of: now })), ...before ? before.parts.slice(most, was!.most).map((part) => ({ part, of: before })) : []];
+  return <>{all.length === 1 && now.parts.length === 1 ? now.drawn(base, <Part part={all[0]!.part} />)
+    : all.map(({ part, of }, i) => <div key={i} className="some" data-was={of === now ? undefined : ""}>{of.drawn(of === now ? base : `${base}was`, <Part part={part} />)}</div>)}</>;
+}
+const Part = memo(({ part }: { part: () => ReactNode }) => part());
+
+/** The number of a heading among those of a file (box/reading.ts). */
+const placeIn = (token: Token): number | undefined => (token as Tokens.Generic)["at"];
 /** One paragraph or the like. While a text is written only its last one is drawn anew, and all of them where one more says where the links lead. */
 const Block = memo(function Block({ token }: { token: Token; links: string }) {
   try { return block(token); } catch { return <p className="whitespace-pre-wrap">{token.raw}</p>; }
-}, (a, b) => a.token.type === b.token.type && a.token.raw === b.token.raw && a.links === b.links);
+}, (a, b) => a.token.type === b.token.type && a.token.raw === b.token.raw && placeIn(a.token) === placeIn(b.token) && a.links === b.links);
 
 type Show = (token: Token, before?: Token) => ReactNode;
 const apart = (tokens: readonly Token[], show: Show): ReactNode => tokens.map((token, i) => <Fragment key={i}>{show(token, tokens[i - 1])}</Fragment>);
 const each = (tokens: readonly Token[] | undefined, show: Show): ReactNode => tokens?.some(isHtml) ? <Tagged tokens={tokens} show={show} /> : tokens && apart(tokens, show);
 function Tagged({ tokens, show }: { tokens: readonly Token[]; show: Show }) { const shown = useContext(Html)(tokens, show, { linked, pictured }); return shown === undefined ? apart(tokens, show) : shown; }
 const blocks = (tokens: readonly Token[]): ReactNode => each(tokens, block);
-const inline = (tokens: readonly Token[] | undefined, text = "", before?: Token): ReactNode => tokens ? each(tokens, words) : pathsIn(plain(text), goesOn(before)).map((part, i) => typeof part === "string" ? part : <OfThePc key={i} path={part.path} />);
+const inline = (tokens: readonly Token[] | undefined, text = "", before?: Token): ReactNode => tokens ? each(tokens, words) : plain(text).split(/(\[Image #\d+\])/).map((part, at) => at % 2 > 0 ? <Label key={at} written={part} /> : <Fragment key={at}>{pathsIn(part, at > 0 || goesOn(before)).map((part, i) => typeof part === "string" ? part : <OfThePc key={i} path={part.path} />)}</Fragment>);
+
+/** Shows the picture that has this number in a message; null for a number that none has. */
+export const Labels = createContext<(n: number) => (() => void) | null>(() => null);
+/** The label of a picture, where it stood as the message was written. */
+function Label({ written }: { written: string }) {
+  const n = Number(/\d+/.exec(written)![0]), open = useContext(Labels)(n);
+  return open ? <button type="button" className="label" onClick={open}>{t.image(n)}</button> : written;
+}
 
 function block(token: Token): ReactNode {
   switch (token.type) {
@@ -114,8 +125,9 @@ function block(token: Token): ReactNode {
       if (!/^ {0,3}(```+|~~~+)(?![`~])[^]*\n {0,3}\1[`~]*\s*$/.test(token.raw)) return plain;
       return language === "mermaid" ? <Diagram code={code}>{plain}</Diagram> : language === "math" ? <Formula tex={code} block written={plain} /> : plain; }
     case "chart": return <Chart path={token["path"]} name={token["name"]} title={token["title"]} />;
+    case "note": return <Note token={token as Tokens.Generic} />;
     case "maths": return <p className="whitespace-pre-wrap"><Formula tex={token["text"]} block written={token.raw.trimEnd()} /></p>;
-    case "heading": { const Heading = `h${Math.min(6, token["depth"] + 2)}` as "h3"; return <Heading>{inline(token.tokens)}</Heading>; }
+    case "heading": { const Heading = `h${Math.min(6, token["depth"] + 2)}` as "h3"; return <Heading data-at={placeIn(token)}>{inline(token.tokens)}</Heading>; }
     case "hr": return <hr />;
     case "blockquote": return quote(token as Tokens.Blockquote);
     case "list": return list(token as Tokens.List);
@@ -125,6 +137,52 @@ function block(token: Token): ReactNode {
     case "text": return inline(token.tokens, token["text"]);
     default: return <p className="whitespace-pre-wrap">{token.raw.trimEnd()}</p>;
   }
+}
+
+/** The numbers of the footnotes of this text, whether each of them is there yet, and what the names of their places in the page begin with. */
+const Notes = createContext<{ base: string; numbers: ReadonlyMap<string, FootnoteNumber> }>({ base: "", numbers: new Map() });
+/** By note, where somebody last went to it from: a text may name one several times. */
+const left = new WeakMap<HTMLElement, HTMLElement>();
+function goTo(place: HTMLElement | null): void {
+  place?.scrollIntoView({ block: "nearest" });
+  place?.focus({ preventScroll: true });
+}
+/** Where somebody wants to go in a long text of which that part is not drawn yet, until it is, or they do something else. `from`: the number they pressed. */
+let wanted: { place: string; from?: HTMLElement } | null = null;
+// a screen reader presses without a finger or a key: its click comes here before it is heard where it was meant
+for (const kind of ["wheel", "pointerdown", "keydown", "click"]) addEventListener(kind, () => { wanted = null; }, { capture: true, passive: true });
+/** The name of the place where the first number of a note stands. */
+const numberOf = (place: string): string => `${place} number`;
+/** For what stands at `place`, which may be the one that is wanted. */
+function useWanted<T extends HTMLElement>(place: string | null): RefObject<T | null> {
+  const here = useRef<T>(null);
+  useLayoutEffect(() => {
+    if (place === null || wanted?.place !== place || !here.current) return;
+    if (wanted.from) left.set(here.current, wanted.from);
+    wanted = null;
+    goTo(here.current);
+  }, [place]);
+  return here;
+}
+/** What leads to another place in the same text. It has no address, which would be one of this page: the browser and the menus of links have nothing to open or to copy there. */
+const leads = (act: (from: HTMLElement) => void) => ({ tabIndex: 0, onClick: ({ currentTarget }: { currentTarget: HTMLElement }) => act(currentTarget), onKeyDown: (event: KeyboardEvent<HTMLElement>) => { if (event.key !== "Enter" || event.nativeEvent.isComposing) return; event.preventDefault(); act(event.currentTarget); } });
+/** A number that leads to its note, once that has come. What is copied is what was written. */
+function NoteRef({ id, raw }: { id: string; raw: string }) {
+  const { base, numbers } = useContext(Notes), found = numbers.get(id), place = `${base}${found?.n}`, here = useWanted<HTMLAnchorElement>(found?.isThere ? numberOf(place) : null);
+  if (useContext(Within) || !found) return raw;
+  const { n, isThere } = found;
+  return <a ref={here} className="footnote-ref" data-name={n} {...isThere && { role: "doc-noteref", "aria-label": t.footnote(n), "data-note": place, ...leads((from) => { const note = document.getElementById(place); if (!note) { wanted = { place, from }; return; } left.set(note, from); goTo(note); }) }}><span className="whole">{raw}</span></a>;
+}
+/** The note, where it was written. One that nothing names stands as it is. */
+function Note({ token: { id, head, tokens = [] } }: { token: Tokens.Generic }) {
+  const { base, numbers } = useContext(Notes), n = numbers.get(id as string)?.n, place = `${base}${n}`, [first, ...rest] = tokens, isText = first?.type === "paragraph", here = useWanted<HTMLDivElement>(n === undefined ? null : place);
+  const mark = n === undefined ? head as string : <span className="footnote-n" data-name={`${n}.`}><span className="whole">{head}</span></span>;
+  const back = n !== undefined && <> <a role="doc-backlink" className="footnote-back" aria-label={t.toFootnote(n)} {...leads((back) => {
+    // the text may be another one by now, and the number they came from one that stands there still of the one before
+    const from = left.get(back.closest<HTMLElement>(".footnote")!), number = from?.isConnected && from.dataset["note"] === place ? from : document.querySelector<HTMLElement>(`[data-note="${CSS.escape(place)}"]`);
+    if (number) goTo(number); else wanted = { place: numberOf(place) };
+  })}><CornerLeftUp aria-hidden /></a></>;
+  return <div ref={here} className="footnote" {...n !== undefined && { id: place, tabIndex: -1 }}><p>{mark}{isText && inline(first.tokens, first["text"])}{back}</p>{blocks(isText ? rest : tokens)}</div>;
 }
 
 /** A page that an agent made to be looked at; a press opens it. */
@@ -184,6 +242,7 @@ const isAddress = (text: string): boolean => /^https?:/i.test(text) && !/\s|^[^?
 function words(token: Token, before?: Token): ReactNode {
   switch (token.type) {
     case "text": return inline(token.tokens, token["text"], before);
+    case "noteRef": return <NoteRef id={token["id"]} raw={token.raw} />;
     case "maths": return <Formula tex={token["text"]} block={false} written={token.raw} />;
     case "escape": return token["text"];
     case "strong": return <strong>{inline(token.tokens)}</strong>;
@@ -215,22 +274,35 @@ function Image({ href, label, children }: { href: string; label: string; childre
 
 /** A page of the PC as an agent names it in the target of a link, where a file would stand by itself. */
 const PAGE = /^(?:localhost|127(?:\.\d+){3}|0\.0\.0\.0):\d+(?:[/?#]|$)/i;
-/** `code`: it stands there in code marks, and is no chip. `written`: its words, where they are nothing but words. Where they do not tell where it leads, `data-to` does. */
+/** `code`: it stands there in code marks, and is no chip. `written`: its words, where they are nothing but words. Where they do not tell where it leads, `data-to` does (link-tip.tsx). An address of mail has no sign: it is no site. */
 function Link({ href: named, written, code = false, children }: { href: string; written?: string | undefined; code?: boolean; children: ReactNode }) {
   const address = useContext(BoxAddress), href = PAGE.test(named) ? `http://${named}` : named;
   if (useContext(Within)) return children;
   if (!isFar(href)) { const path = pathIn(href), name = nameIn(written, path); return path === null ? <span title={href} data-to={href}>{children}</span> : <OfThePc path={name ?? path}>{name === null && children}</OfThePc>; }
   const box = isLocalPage(href) ? address(href) : null;
-  const [Sign, tint, name] = placeOf(href), bare = !code && name && href === written;
-  return <a className={`web ${bare ? "chip" : ""}`} title={bare ? href : undefined} data-to={href === written ? undefined : href} aria-label={bare ? name : undefined} href={box ?? href} {...box ? {} : { target: "_blank", rel: "noreferrer" }}><Sign aria-hidden className={tint} />{bare ? <><span data-name={name} /><span className="whole">{href}</span></> : children}</a>;
+  const [sign, name] = signOf(href), bare = !code && name && href === written;
+  return <a className={sign ? `web ${bare ? "chip" : ""}` : undefined} data-to={href === written ? undefined : href} aria-label={bare ? name : undefined} href={box ?? href} {...box ? {} : { target: "_blank", rel: "noreferrer" }}>{sign}{bare ? <><span data-name={name} /><span className="whole">{href}</span></> : children}</a>;
 }
 
-/** What an address on GitHub or GitLab is of, and the short name that stands for the whole of it. */
-function placeOf(href: string): [LucideIcon, string, string?] {
+/** It comes a moment after the words. Until then, and where it does not come, the globe stands there, as large as it. */
+function SiteSign({ of }: { of: Site }) {
+  const sign = useSites()?.signOf(of);
+  return sign ? <i aria-hidden className="site" style={sign.tint} dangerouslySetInnerHTML={{ __html: sign.svg }} /> : <Globe aria-hidden />;
+}
+/** The sign before a link, and of an address on GitHub or GitLab the short name that stands for the whole of it. */
+function signOf(href: string): [sign: ReactNode, name?: string | undefined] {
+  if (/^mailto:/i.test(href)) return [undefined];
+  const place = placeOf(href), site = place ? null : siteOf(href);
+  if (site) return [<SiteSign of={site} />];
+  const [Sign, tint, name] = place ?? [/^https?:\/\/(?:www\.)?(?:gitlab\.com|bitbucket\.org)(?:[/?#]|$)/i.test(href) ? GitBranch : Globe, ""];
+  return [<Sign aria-hidden className={tint} />, name];
+}
+/** What an address on GitHub or GitLab is of; undefined for one that is none of these. */
+function placeOf(href: string): [LucideIcon, string, string] | undefined {
   const [, hub, pull, id, commit, lab, merge, number] = /^https?:\/\/(?:www\.)?(?:github\.com\/([\w.-]+\/[\w.-]+)\/(?:(?:(pull)|issues|discussions)\/(\d+)|commit\/([\da-f]{7,40}))|gitlab\.com\/([\w./-]+?)\/-\/(?:(merge_requests)|issues)\/(\d+))\/?(?:[?#].*)?$/i.exec(href) ?? [];
   if (hub) return pull ? [GitPullRequest, "text-done", `${hub}#${id}`] : commit ? [GitCommitHorizontal, "", `${hub}@${commit.slice(0, 7)}`] : [CircleDot, "text-accent", `${hub}#${id}`];
   if (lab) return merge ? [GitPullRequest, "text-done", `${lab}!${number}`] : [CircleDot, "text-accent", `${lab}#${number}`];
-  return [/^https?:\/\/(?:www\.)?(?:github\.com|gitlab\.com|bitbucket\.org)(?:[/?#]|$)/i.test(href) ? GitBranch : Globe, ""];
+  return undefined;
 }
 
 /** Where the browser gets a picture of the PC, as the text names it; null where nobody gives one. */
@@ -245,8 +317,13 @@ const Shared = createContext("");
 export const Own = createContext(false);
 /** Whether the text behind this may go on with its last word, as where a folder is strong and the rest of its path is not. */
 const goesOn = (before: Token | undefined): boolean => before !== undefined && !/^(?:br|checkbox)$/.test(before.type) && !isBreak(before);
-/** For the moment in which the browser takes it, a copy shows the whole of what is shortened. */
-document.addEventListener("copy", () => { const { classList } = document.documentElement; classList.add("copying"); setTimeout(() => classList.remove("copying")); }, true);
+/** For the moment in which the browser takes it, a copy shows the whole of what is shortened, and leaves out the time under a reply unless that alone is marked. */
+document.addEventListener("copy", () => {
+  const { classList } = document.documentElement, marked = getSelection(), around = marked?.rangeCount ? marked.getRangeAt(0).commonAncestorContainer : null;
+  classList.toggle("of-foot", !!(around instanceof Element ? around : around?.parentElement)?.closest(".foot"));
+  classList.add("copying");
+  setTimeout(() => classList.remove("copying", "of-foot"));
+}, true);
 /** A file or a folder of the PC; a press opens it. `children`: what a link to it says in words of its own; `within`: how it stands in the words of a link. */
 function OfThePc({ path, within = path, children }: { path: string; within?: ReactNode; children?: ReactNode }) {
   const own = useContext(Own), whole = askedOf(path, own) ?? path, file = useContext(BoxAddress)(whole), shared = useContext(Shared);

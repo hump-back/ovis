@@ -64,6 +64,10 @@ export const Pc = z.object({
   looks: z.optional(z.literal(true)),
   /** What somebody chose there for all their devices, by the names today's settings have. What nobody chose is not among it. */
   settings: z.optional(z.looseObject({})),
+  /** The pane that herdr's own window has in front. */
+  front: z.optional(id),
+  /** To let go of a mark in a terminal copies nothing, as somebody chose for herdr itself there (`copy_on_select`). */
+  only_marks: z.optional(z.literal(true)),
   /** What somebody pinned, on whichever device, in the order it stands in: of this PC, and of those behind it. */
   pins: z.optional(z.pipe(z.array(z.unknown()), z.transform((pins) => known(Pin, pins)))),
   /** The runtime's programs end with the last login of the account it runs under. `user`: that account, which has to be let linger for them to stay. */
@@ -134,6 +138,9 @@ export type Tab = z.infer<typeof Tab>;
  * like any other and no terminal, stands in no workspace, and nothing of it waits or is counted among what does there.
  */
 export const COLLIE = "collie";
+/** What Collie does without asking the person: nothing but reading; `small` things too, which only look, or note what it is to remember; or `all`, but where keys and passwords lie. */
+export const Allows = z.enum(["ask", "small", "all"]);
+export type Allows = z.infer<typeof Allows>;
 
 export const Pane = z.object({
   kind: z.literal("pane"),
@@ -147,6 +154,12 @@ export const Pane = z.object({
   status: Status,
   /** Told with `working`: its turn has ended, and what it started in the background goes on, which wakes it when it ends. It has not finished before that. */
   background: z.optional(z.boolean()),
+  /** Jobs left running independently of the turn at the prompt. */
+  backgroundCount: z.optional(z.number()),
+  /** A watch woke it after the last finished turn, with no further message from the person. Also of a turn that an error ended. */
+  continued: z.optional(z.literal(true)),
+  /** A completion that predates the first reading, even if its record arrived later. */
+  previous: z.optional(z.literal(true)),
   /** What somebody called it or its tab, else what its agent calls the conversation, else its folder's name. */
   title: z.string(),
   /** Somebody gave the pane itself its title, which a change `name` to "" takes away again. */
@@ -188,6 +201,10 @@ export const Pane = z.object({
   whole: z.optional(z.boolean()),
   /** herdr 1 could not bring it back when it was started anew, and says so why: there is no terminal in it, and nobody can type there. */
   unrestored: z.optional(z.string()),
+  /** Told of Collie alone. One that only a later version knows is as if it were not told. */
+  allows: z.optional(z.object({ now: word(["ask", "small", "all"], "other"), /** So often it was chosen. */ turn: z.number() })),
+  /** Collie's conversations before this one, the last first. `title`: the first words said there, null where nobody knows them. `at`: when it was left. */
+  earlier: z.optional(z.array(z.object({ conversation: z.string(), title: z.nullable(z.string()), at: z.number() }))),
 });
 export type Pane = z.infer<typeof Pane>;
 
@@ -222,6 +239,8 @@ export const Question = z.object({
   many: z.boolean(),
   /** An answer in one's own words is possible. */
   write: z.boolean(),
+  /** One may go on without an answer: with neither an option nor words. Where a PC does not say so, one may not. */
+  optional: z.optional(z.literal(true)),
   /** The agent asks it in words of its own, its `text` is Markdown, and no answer allows it anything. `about` is then a word on it, as which of how many it is. */
   prose: z.optional(z.literal(true)),
   /** It asks whether the agent may use this tool of its own, by its name there. The words are Ovis's, and so are the two answers, `yes` and `no`: whoever draws it has its own for them. */

@@ -2,12 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { Broken } from "../broken.tsx";
 import { type Back, Composer } from "../composer.tsx";
 import { COLLIE, type Pane } from "../../protocol/v1-first.ts";
-import type { Draft } from "../drafts.ts";
+import { type Draft, isSame } from "../drafts.ts";
 import { isCovered } from "../back.ts";
 import { go, led } from "../go.ts";
+import { asDraft, joined, outgoing } from "../labels.ts";
 import { Held } from "../held.tsx";
 import { useModel } from "../model.tsx";
 import { brought, useViewEnds } from "../view.ts";
+import { discard, held, hold, isFree, KEPT, read as readHeld, subscribe as subscribeHeld, takeOut } from "../holds.ts";
+import { isAnother, runOf } from "../run.ts";
+import { requestFor } from "./left-open.ts";
 import { act as ask, answerTo, isOpen, isTrouble, openedIn, type Sent, uuid } from "../outbox.ts";
 import { later } from "../later.ts";
 import { isOn, linkTo, questionIn, workspacesOf } from "../pcs.ts";
@@ -44,7 +48,7 @@ function useBriefly(is: boolean, ms: number): boolean {
 }
 
 /** The chat of a pane, with the question that waits and the box a message is written in. */
-export function Chat({ pc, pane, outbox, drafts, front, behind, covered, offer }: FaceProps) {
+export function Chat({ pc, pane, outbox, drafts, front, behind, covered, offer, ends }: FaceProps) {
   const { address } = pc, connected = pc.connection === "live", draftKey = `${address}|${pane.id}`;
   const reader = useMemo(() => new ChatReader(address, pane.id, undefined, (conversation) => isLeft(`${draftKey}|${conversation}`)), [address, pane.id]);
   const isShown = useShown(), seen = !behind && !covered, place = workspacesOf(pc).find(({ panes }) => panes.includes(pane.id));
@@ -67,7 +71,12 @@ export function Chat({ pc, pane, outbox, drafts, front, behind, covered, offer }
   const unsaid = useSyncExternalStore(reader.subscribe, () => reader.view()?.entries.length === 0);
   const chat = useRef<Shown>(null);
   /** Whoever says something wants to see it there, and what comes of it, also from further up. */
-  const send = useCallback((what: Sent["what"]): Promise<void> => { if (what.kind === "message") chat.current?.toEnd(); return outbox.send(address, pane.id, what); }, [outbox, address, pane.id]);
+  const send = useCallback((what: Sent["what"], request?: string): Promise<void> => { if (what.kind === "message") chat.current?.toEnd(); return outbox.send(address, pane.id, what, request); }, [outbox, address, pane.id]);
+  const run = runOf(pc), kept = useSyncExternalStore(subscribeHeld, held);
+  /** What is held for it, as the chat shows what did not go. */
+  const waiting = useMemo(() => [...kept.values()].filter((one) => one.address === address && one.pane === pane.id).sort((a, b) => a.made - b.made)
+    .map(({ request, made, what, run: of }): Sent => ({ request, address, pane: pane.id, made, what, state: "expired", settled: made, waits: isAnother(pc, of) ? "before" : "now" })), [kept, address, pane.id, run]);
+  const shows = useMemo(() => waiting.length > 0 ? [...sent, ...waiting] : sent, [sent, waiting]);
   const act = useMemo((): Acts => ({
     terminal,
     now: pc.watch ? null : async () => {
@@ -75,15 +84,39 @@ export function Chat({ pc, pane, outbox, drafts, front, behind, covered, offer }
       if (receipt) await reader.read();
       return receipt;
     },
-    forget: ({ request }) => outbox.forget(request),
+    forget: ({ request, waits }) => { if (waits) void discard(request); else outbox.forget(request); },
     recorded: (sent, entry) => outbox.recorded(sent, entry),
-    again: pc.watch ? null : ({ request, what, draft, state }) => {
-      outbox.forget(request);
+    again: pc.watch ? null : ({ request, what, draft, state, waits }) => {
+      const goes = (to: Sent["what"]): void => {
+        if (waits) {
+          // until its PC is there nobody can say whether that terminal is still the same
+          if (!connected) return setLacks(t.connection.lost);
+          chat.current?.toEnd();
+          return void outbox.release(KEPT + request, isFree, address, pane.id, to).then(readHeld);
+        }
+        outbox.forget(request);
+        void send(to);
+      };
+      // one that was held for another conversation is not said in this one: its PC refuses it, and says why
+      if (waits && what.kind === "message") return goes({ ...what, files: what.files.map((file) => ({ ...file, path: undefined })), begun: undefined, ...(what.conversation === null || reader.end().conversation === what.conversation) && reader.view() && reader.end() });
       // an answer goes with what it answers: by now the agent may think of something else
-      void send(what.kind === "message" ? { ...what, files: state === "expired" ? what.files.map(({ name, file }) => ({ name, file })) : what.files, begun: undefined, ...reader.view() && reader.end(), over: draft ?? what.over } : { kind: "message", text: `${[what.question.prose && what.question.about, what.question.text].filter(Boolean).join("\n").replace(/^/gm, "> ")}\n\n${answerOf(what)}`, files: [], ...reader.end() });
+      goes(what.kind === "message" ? { ...what, files: state === "expired" ? what.files.map((file) => ({ ...file, path: undefined })) : what.files, begun: undefined, ...reader.view() && reader.end(), over: draft ?? what.over } : { kind: "message", text: `${[what.question.prose && what.question.about, what.question.text].filter(Boolean).join("\n").replace(/^/gm, "> ")}\n\n${answerOf(what)}`, files: [], ...reader.end() });
     },
-    edit: ({ request, what }) => { outbox.forget(request); if (what.kind === "message") drafts.add(draftKey, { text: what.text, files: what.files.map(({ file }) => file) }); },
-  }), [terminal, outbox, send, drafts, reader, address, pane.id, draftKey, pc.watch]);
+    edit: ({ request, what, waits }) => {
+      const comes = (it: Sent["what"]): void => { if (it.kind === "message") drafts.add(draftKey, asDraft(it)); };
+      if (waits) return void takeOut(request, async (it) => {
+        const before = drafts.of(draftKey);
+        comes(it);
+        const added = drafts.of(draftKey);
+        if (await drafts.saved() !== false) return true;
+        // it stays held, and is not in the box as well, unless somebody went on there
+        if (isSame(drafts.of(draftKey), added)) drafts.put(draftKey, before);
+        return false;
+      });
+      outbox.forget(request);
+      comes(what);
+    },
+  }), [terminal, outbox, send, drafts, reader, address, pane.id, draftKey, pc.watch, connected]);
   // of a press and what comes of it nothing may be told twice
   const busy = question !== undefined || (now.status === "working" && !now.background) || sent.some((one) => one.what.kind === "message" && (isOpen(one) || (one.state === "delivered" && one.entry === undefined && !one.opened && !isUnwritten(one))));
   const { program, look: lookAt } = model, limits = useMemo(() => ({ reader, live: connected, ways: pc.watch ? null : {
@@ -105,13 +138,13 @@ export function Chat({ pc, pane, outbox, drafts, front, behind, covered, offer }
       const { what, why } = outbox.items().find((item) => item.request === request) ?? {};
       outbox.forget(request);
       if (why) setLacks(t.why[why]);
-      return what?.kind === "message" ? { text: what.text, files: what.files.map(({ file }) => file) } : { text, files: [] };
+      return what?.kind === "message" ? asDraft(what) : { text, files: [] };
     });
     all.push(drafts.of(draftKey));
-    drafts.put(draftKey, { text: all.map(({ text }) => text).filter(Boolean).join("\n"), files: all.flatMap(({ files }) => files) });
+    drafts.put(draftKey, all.reduce((before, next) => joined(before, next)));
   };
-  // the program that Collie is is not there: what was said goes back into the box, to be sent again once it is, all of it together as it was said
-  const [lacks, setLacks] = useState<string | null>(null), lost = sent.some((one) => one.what.kind === "message" && isOpen(one)) ? [] : sent.flatMap(({ request, what, state, why }) => what.kind === "message" && state === "refused" && (why === "not_installed" || why === "signed_out" || why === "linked") ? [{ request, text: what.text }] : []);
+  // Keep a refused first message in the box, ahead of anything written since.
+  const [lacks, setLacks] = useState<string | null>(null), lost = sent.some((one) => one.what.kind === "message" && isOpen(one)) ? [] : sent.flatMap(({ request, what, state, why }) => what.kind === "message" && state === "refused" && (why === "not_installed" || why === "signed_out" || why === "linked" || (what.begun && (why === "conversation" || why === "no_agent"))) ? [{ request, text: what.text }] : []);
   const opened = useOpened((pane.handed ?? pane.page) !== undefined);
   const last = question && answerTo(sent, address, question), taken = last?.state === "delivered" ? last.request : undefined;
   // one that was taken before the question came up: somebody has come back to it since
@@ -122,20 +155,25 @@ export function Chat({ pc, pane, outbox, drafts, front, behind, covered, offer }
     if (!question) return;
     // of the keys pressed into one dialog only the last one is worth a word
     if (question.screen && answered) outbox.forget(answered.request);
-    void send({ kind: "answer", question, options, text });
+    void send({ kind: "answer", question, options, text, conversation: conversation ?? undefined });
   };
   return (
     <Reaches pc={pc} pane={pane}>
       <Aloud reader={reader} address={address} pane={pane} question={question} sent={sent} here={front} live={connected} />
       {/* one can still answer and write, and sees what did not go */}
-      <Held of={conversation} instead={(again, error) => <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-safe-4 pb-2"><Broken again={again} error={error} />{rowsOf([], sent.filter((one) => isOpen(one) || isTrouble(one)), { resting: false, thinking: false }).map((row) => <RowView key={row.id} row={row} reader={reader} act={act} />)}</div>}><Limits.Provider value={limits}><ChatBox ref={chat} reader={reader} pc={ofPc} pane={now} sent={sent} carded={question?.id} act={act} drafts={pc.watch || !pane.agent ? null : drafts} draftKey={draftKey} front={front} inSight={seen} offer={offer} /></Limits.Provider></Held>
+      <Held of={conversation} instead={(again, error) => <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-safe-4 pb-2"><Broken again={again} error={error} />{rowsOf([], shows.filter((one) => isOpen(one) || isTrouble(one) || one.waits), { resting: false, thinking: false }).map((row) => <RowView key={row.id} row={row} reader={reader} act={act} />)}</div>}><Limits.Provider value={limits}><ChatBox ref={chat} reader={reader} pc={ofPc} pane={now} sent={shows} carded={question?.id} act={act} drafts={pc.watch || !pane.agent ? null : drafts} draftKey={draftKey} front={front} inSight={seen} offer={offer} ends={ends} /></Limits.Provider></Held>
       {question && <Card key={question.id} address={address} question={question} behind={behind} sent={answered} drafts={drafts} answer={answer} watch={pc.watch} terminal={terminal} />}
       {opened && pane.agent && (pane.handed ? <opened.Handed pc={pc} pane={pane} /> : pane.page && <opened.Opened key={pane.page.at} pc={pc} pane={pane.id} page={pane.page} />)}
       {pc.watch && <p className="flex-none px-safe-4 pt-1 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] text-center text-sm text-dim">{t.onlyWatches}</p>}
       {/* a dialog that only the terminal can answer leaves nothing to write */}
       {!pc.watch && pane.agent && (!question || question.write || question.options.length > 0) && <Composer address={address} pane={now} front={front} seen={seen} live={connected} earlier={place && (() => import("../new.tsx").then(({ earlierOf }) => earlierOf(pc, place, pane)).catch(() => null))} unsaid={unsaid} drafts={drafts} draftKey={draftKey} model={model} asked={question && { question, answered, answer }} conversation={() => reader.end().conversation}
         lacks={lacks} lost={lost} returned={returned}
-        send={(text, files) => { setLacks(null); return send({ kind: "message", text, files: files.map((file) => ({ name: file.name, file })), ...reader.end() }); }} />}
+        holds={() => { const end = reader.end(); return (text, files, pictures) => { chat.current?.toEnd(); return hold({ request: uuid(), address, pane: pane.id, made: Date.now(), run, what: { kind: "message", text, files: outgoing({ files, pictures }), ...end } }); }; }}
+        send={(text, files, pictures, mark) => {
+          const all = outgoing({ files, pictures });
+          setLacks(null);
+          return send({ kind: "message", text, files: all, ...reader.end() }, mark === undefined ? undefined : requestFor(mark, text, all.map(({ file }) => file)));
+        }} />}
     </Reaches>
   );
 }

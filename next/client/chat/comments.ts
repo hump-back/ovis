@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { later } from "../later.ts";
+import type { Draft } from "../drafts.ts";
+import { numberedBeside } from "../labels.ts";
 import { isTaken, leased, LEASE_MS, oldPane, recall, remember, SENDING } from "../remember.ts";
 
 /** What selects, writes and shows them. */
@@ -54,6 +56,8 @@ function write(chat: string, comments: readonly Comment[]): boolean {
 
 /** `words` behind a draft, as a paragraph of their own. */
 export const behind = (draft: string, words: string): string => `${draft}${!draft || draft.endsWith("\n\n") ? "" : draft.endsWith("\n") ? "\n" : "\n\n"}${words}`;
+/** The same for what is being written, whose pictures get other numbers where `words` name those of an earlier message. */
+export function draftBehind(draft: Draft, words: string): Draft { const { text, pictures } = numberedBeside({ text: words }, draft); return { ...draft, pictures, text: behind(text, words) }; }
 /** As many characters as the old client lets a message have. */
 export const MOST = 20_000;
 
@@ -63,11 +67,11 @@ export const isCommand = (text: string): boolean => /^\s*[/!]/.test(text);
 /** Those that go out with `text`. A command is no command any more after a quote. */
 export const goWith = (chat: string, text: string): readonly Comment[] => isCommand(text) || isTaken(DRAFT + oldPane(chat)) ? NONE
   : commentsOf(chat).filter(({ id, heldFor }) => !going.has(id) && !(heldFor && leased(heldFor.draft) === heldFor.at));
-/** They leave once the message they went with is kept. */
-export function went(chat: string, comments: readonly Comment[], kept: Promise<void>): void {
+/** They leave once the message they went with is kept, and stay where that says false. */
+export function went(chat: string, comments: readonly Comment[], kept: Promise<unknown>): void {
   if (comments.length === 0) return;
   for (const { id } of comments) going.add(id);
-  void kept.then(() => { dropComments(chat, comments); for (const { id } of comments) going.delete(id); });
+  void kept.then((done) => { if (done !== false) dropComments(chat, comments); for (const { id } of comments) going.delete(id); });
 }
 
 export const quoted = (text: string): string => text.replace(/\r\n?/g, "\n").replace(/^\s*\n/, "").trimEnd().split("\n").map((line) => line.trim() ? `> ${line}` : ">").join("\n");

@@ -883,7 +883,11 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
     }
     if (scan.pictures) digestPictureBytes(scan.pictures.bytes, bytes, base);
     carry = bytes.subarray(offset);
-    if (carry.length > (branch ? CLAUDE_CARRY_BYTES : scan.omoAsks ? OMO_CARRY_BYTES : METADATA_HEAD_BYTES)) {
+    // Qwen can rewind to a large tool result. Index its UUID even if the
+    // record straddles two ordinary read windows.
+    const carryLimit = branch ? CLAUDE_CARRY_BYTES : scan.omoAsks ? OMO_CARRY_BYTES
+      : scan.qwenRewinds ? TRANSCRIPT_WINDOW_BYTES : METADATA_HEAD_BYTES;
+    if (carry.length > carryLimit) {
       if (scan.pictures && scan.pictures.blind === null) scan.pictures.blind = base + offset;
       if (scan.omoAsks && scan.omoAsks.open.size > 0) {
         const prefix = carry.subarray(0, 1024).toString("utf8");

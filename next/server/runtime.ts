@@ -1,3 +1,4 @@
+import type { Claim } from "../agents/agent.ts";
 import type { Find, Found as Place, Lined, Lines } from "../protocol/old-lines.ts";
 import type { Change, Pane, Pc, Status, Tab, Workspace, Worktree } from "../protocol/v1.ts";
 import type { Grid, Terminal } from "./terminal.ts";
@@ -20,6 +21,7 @@ export interface Reading {
   /** As in `Pc`, where the runtime knows of it. */
   logout?: Pc["logout"];
   lost?: Pc["lost"];
+  front?: Pc["front"];
 }
 
 /** What a runtime says now of the agent in one pane. */
@@ -47,6 +49,11 @@ export interface Running {
   processes: { pid: number; argv: string[] }[];
   /** The conversation its agent reported: an id, or a file. */
   session: string | null;
+  /** The hook and the kind of reference it gave, where the runtime tells both. */
+  report?: { agent: string; source: string; kind: string; value: string };
+  /** As in `Running` of agents/agent.ts, from the host. */
+  held?(agent?: string, fresh?: boolean): Claim | Promise<Claim>;
+  crowded?(): boolean;
 }
 
 /** The program that owns the terminals: herdr 1 (herdr.ts) or herdr-core (core.ts). Nothing else in next/ knows which. */
@@ -56,6 +63,8 @@ export interface Runtime {
   readonly tellsBackground?: true;
   /** The name of the other machine its programs run on: no folder, no record and no process it names is one of this PC. */
   readonly elsewhere?: string;
+  /** Runs a program on that machine, as its person, and answers how it ended and what it said, `cut` where that was too much. */
+  readonly exec?: (argv: readonly string[]) => Promise<{ code: number | null; out: Buffer; cut: boolean }>;
   read(): Promise<Reading>;
   /** null for a pane without an agent. */
   state(pane: string): Promise<State | null>;

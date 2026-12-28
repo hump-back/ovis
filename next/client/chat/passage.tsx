@@ -2,9 +2,9 @@ import { Popover } from "@base-ui/react/popover";
 import { MessageSquarePlus, MessageSquareQuote, Quote, X } from "lucide-react";
 import { type KeyboardEvent, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { handy, useBack } from "../back.ts";
-import type { Drafts } from "../drafts.ts";
+import type { Draft, Drafts } from "../drafts.ts";
 import { composes, useKey, written } from "../keys.ts";
-import { type Comment, addComment, behind, dropComments, isCommand, keyOf, MOST, quoted } from "./comments.ts";
+import { type Comment, addComment, draftBehind, dropComments, isCommand, keyOf, MOST, quoted } from "./comments.ts";
 import { more } from "./more-words.ts";
 
 const EDGE = 8, OFFER_W = 148, FORM_W = 360, FORM_H = 220;
@@ -14,9 +14,11 @@ const HANDLES = 28;
 const NARROW = 560;
 
 const REPLY = ".row > .says";
-/** What is selected as it reads there, and a formula as it was written: its signs alone say something else. */
+/** What is selected as it reads there, without the time and the copies under a reply, and a formula as it was written: its signs alone say something else. */
 function wordsOf(selection: Selection, selected: Range, reply: Element): string {
-  if (!reply.querySelector(".katex")) return selection.toString();
+  // the browser alone knows where its lines end, and says nothing of what is hidden. It is not drawn meanwhile
+  const plain = (): string => { const { classList } = document.documentElement; classList.add("quoting"); try { return selection.toString(); } finally { classList.remove("quoting"); } };
+  if (!reply.querySelector(".katex")) return plain();
   const range = selected.cloneRange(), at = (node: Node): Element | null | undefined => (node instanceof Element ? node : node.parentElement)?.closest(".katex");
   const first = at(range.startContainer), last = at(range.endContainer), copy = document.createElement("div");
   if (first) range.setStartBefore(first);
@@ -24,7 +26,7 @@ function wordsOf(selection: Selection, selected: Range, reply: Element): string 
   copy.className = "says";
   copy.style.cssText = "position:fixed;left:-9999px";
   copy.append(range.cloneContents());
-  if (!copy.querySelector(".katex")) return selection.toString();
+  if (!copy.querySelector(".katex")) return plain();
   for (const one of copy.querySelectorAll("figcaption, button")) one.remove();
   for (const one of copy.querySelectorAll(".katex")) {
     const block = one.closest(".katex-display"), sign = block ? "$$" : "$";
@@ -118,22 +120,22 @@ export function Passage({ chat, scroller, drafts }: { chat: string; scroller: Re
     return () => { for (const [name, listener] of heard) document.removeEventListener(name, listener as EventListener, true); };
   }, [scroller, place]);
 
-  const cited = (): string => behind(drafts.of(chat).text, `${quoted(offer!.quote)}\n\n`);
+  const cited = (): Draft => draftBehind(drafts.of(chat), `${quoted(offer!.quote)}\n\n`);
   const draft = useSyncExternalStore(drafts.subscribe, () => drafts.of(chat).text);
   // after a `!` what an agent wrote would be run
-  const why = !offer ? null : isCommand(draft) ? more.noQuote : cited().length > MOST ? more.tooLong : null, fits = why === null;
+  const why = !offer ? null : isCommand(draft) ? more.noQuote : cited().text.length > MOST ? more.tooLong : null, fits = why === null;
   const pressed = (): void => { clearTimeout(lift.current); pressing.current = false; };
   const composer = (): HTMLTextAreaElement | null => layer.current!.closest(".chat")!.parentElement!.querySelector(".composer textarea");
   const intoMessage = (): void => {
     pressed();
     if (!fits || !offer) return;
-    const text = cited();
+    const next = cited();
     setOffer(null);
     getSelection()?.removeAllRanges();
     const field = composer();
     // while the finger is still counted, or an iPhone shows no keyboard
     field?.focus();
-    drafts.put(chat, { ...drafts.of(chat), text });
+    drafts.put(chat, next);
     requestAnimationFrame(() => { field?.setSelectionRange(field.value.length, field.value.length); if (field) field.scrollTop = field.scrollHeight; });
   };
   /** With a keyboard one goes on where the form was opened, or at the message the comment goes with. */

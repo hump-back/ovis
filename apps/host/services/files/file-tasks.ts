@@ -3,6 +3,7 @@ import { fstatSync, readSync } from "node:fs";
 import { agyCatalogRows, agyPendingSteps, type AgyCatalogOperation, type AgyPendingOperation } from "../../agents/agy/agy.ts";
 import { grokUnifiedHistory, type GrokHistoryOperation } from "../../agents/grok/grok-unified.ts";
 import { hermesPendingMessages, type HermesPendingOperation } from "../../agents/hermes/hermes.ts";
+import { qwenTranscriptForProcess, type QwenDiscoverOperation } from "../../agents/qwen/qwen.ts";
 import { recordTail } from "../../platform/record-tail.ts";
 import { wholeClaudeSubagents } from "../../agents/claude/claude-subagents.ts";
 import type { ClaudeTasksOperation } from "../../agents/claude/claude-task-scan.ts";
@@ -48,7 +49,7 @@ const CLAUDE_TASKS_READ_MS = 10_000;
 
 type Operations =
   | InfoOperation | NamedOperation | WithinOperation | DescribeOperation | WalkOperation | DocumentsOperation
-  | AgyCatalogOperation | GrokHistoryOperation | RecordTailOperation | AgyPendingOperation | HermesPendingOperation
+  | AgyCatalogOperation | GrokHistoryOperation | RecordTailOperation | AgyPendingOperation | HermesPendingOperation | QwenDiscoverOperation
   | ClaudeTasksOperation | CommandsOperation | RenderOperation | OpenOperation | TextReadOperation
   | VerifiedStatOperation | VerifiedOpenOperation | ReadWinHandleOperation | WindowsFileUsersOperation
   | WindowsLockedFilesOperation;
@@ -83,6 +84,7 @@ const handlers: FileTaskHandlers = {
   "documents": (task) => readMarkdownDocuments(task.cwd, task.paths, task.budgetMs),
   "grok-history": (task) => grokUnifiedHistory(task.path, task.page, task.historyId),
   "agy-catalog": (task) => agyCatalogRows(task.path),
+  "qwen-discover": (task) => qwenTranscriptForProcess(task.pid, task.cwd, task.parentPid),
   "record-tail": (task) => recordTail(task.path),
   "agy-pending": (task) => agyPendingSteps(task.path),
   "hermes-pending": (task) => hermesPendingMessages(task.path, task.session),

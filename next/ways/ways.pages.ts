@@ -2,10 +2,10 @@ import { deepEqual, doesNotMatch, equal, ok } from "node:assert/strict";
 import type { FrameLocator, Locator, Page } from "playwright-core";
 import type { Way } from "./run.ts";
 import type { ScriptedPc } from "./server.ts";
-import { box, see, until, type Ways } from "./ways.ts";
+import { box, gone, see, until, type Ways } from "./ways.ts";
 
 /** An HTML file of a PC, drawn as the page it is: what it shows, and what it cannot do. */
-const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAFUlEQVR42mNk+M9Qz0AEYBxVSF+FAAhKDveksOjmAAAAAElFTkSuQmCC", REPORT = "/home/me/shop/out/report.html", AT = "/next/pane/pay/file/out%2Freport.html";
+const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAFUlEQVR42mNk+M9Qz0AEYBxVSF+FAAhKDveksOjmAAAAAElFTkSuQmCC", REPORT = "/home/me/shop/out/report.html", AT = "/pane/pay/file/out%2Freport.html";
 /** The page itself stands in a document of Ovis's own. */
 const inside = (page: Page): FrameLocator => page.frameLocator("iframe").frameLocator("iframe");
 const has = (pc: ScriptedPc, html: string, drawn = html): void => { pc.files.set(REPORT, html); pc.drawn.set(REPORT, drawn); };
@@ -102,7 +102,7 @@ look("origin", () => origin); look("cookie", () => document.cookie); look("local
 look("parent", () => parent.document.body); look("top", () => top.document.body.innerHTML); look("top storage", () => top.localStorage.token); look("address", () => top.location.href); look("element", () => frameElement);
 look("worker", () => navigator.serviceWorker.getRegistrations().then((all) => all.length)); look("caches", () => caches.keys()); look("clipboard", () => navigator.clipboard.readText()); look("opener", () => opener);
 look("database", () => new Promise((done, fail) => { const asked = indexedDB.open("x"); asked.onsuccess = () => done("open"); asked.onerror = fail; }));
-look("rtc", () => typeof RTCPeerConnection); look("window", () => open("${own}/next/?out=window") ?? "held");
+look("rtc", () => typeof RTCPeerConnection); look("window", () => open("${own}/?out=window") ?? "held");
 const LINK = ["prefetch", "preload", "modulepreload", "stylesheet", "icon", "manifest", "prerender", "next"], add = (tag, more) => document.body.append(Object.assign(document.createElement(tag), more));
 for (const [who, at] of [["own", "${own}/v1/files?path=README.md&out="], ["pane", "${own}/v1/panes/pay/message?out="], ["app", "${own}/api/health?out="], ["away", "${away}/?out="]]) {
   look(who + " fetch", () => fetch(at + "fetch", { mode: "no-cors", credentials: "include" }).then(() => "came"));
@@ -137,9 +137,9 @@ const BACK: Record<string, (own: string) => string> = {
 };
 const LEAVES: typeof BACK = {
   "leaves for Ovis": (own) => `location.href = "${own}/v1/files?path=README.md&out=self"`,
-  "leaves for Ovis by a form": (own) => `document.body.insertAdjacentHTML("beforeend", "<form id=f action='${own}/next/?out=form'></form>"); f.submit()`,
-  "leaves by a word in its head": (own) => `document.head.insertAdjacentHTML("beforeend", "<meta http-equiv=refresh content='0;url=${own}/next/?out=refresh'>")`,
-  "takes the window along": (own) => `for (const go of [() => { top.location = "${own}/next/?out=top" }, () => top.location.replace("${own}/next/?out=top"), () => { parent.location = "${own}/next/?out=parent" }, () => top.close(), () => top.stop(), () => { top.name = "x" }, () => top.eval("1"), () => open("${own}/next/?out=open", "_top"), () => { location = "javascript:top.location='/x'" }]) try { go() } catch { }`,
+  "leaves for Ovis by a form": (own) => `document.body.insertAdjacentHTML("beforeend", "<form id=f action='${own}/?out=form'></form>"); f.submit()`,
+  "leaves by a word in its head": (own) => `document.head.insertAdjacentHTML("beforeend", "<meta http-equiv=refresh content='0;url=${own}/?out=refresh'>")`,
+  "takes the window along": (own) => `for (const go of [() => { top.location = "${own}/?out=top" }, () => top.location.replace("${own}/?out=top"), () => { parent.location = "${own}/?out=parent" }, () => top.close(), () => top.stop(), () => { top.name = "x" }, () => top.eval("1"), () => open("${own}/?out=open", "_top"), () => { location = "javascript:top.location='/x'" }]) try { go() } catch { }`,
   "loads itself again": () => "location.reload()",
   "asks and prints": () => "alert(1); confirm(1); prompt(1); print(); document.documentElement.requestFullscreen?.().catch(() => {})",
 };
@@ -226,13 +226,54 @@ async function tries({ page, pc, open }: Way, scripts: typeof BACK): Promise<voi
     // whatever ran in a page of its own had no more than the page
     deepEqual((await page.evaluate<string[][]>("heard")).filter(([word, what]) => word === "word" || (word === "ran" && what !== "undefined")), []);
     // not back: the page may have made places of its own in the same history
-    await page.evaluate(`history.pushState(null, "", "/next/pane/pay"); dispatchEvent(new PopStateEvent("popstate"))`);
+    await page.evaluate(`history.pushState(null, "", "/pane/pay"); dispatchEvent(new PopStateEvent("popstate"))`);
     await see(box(page));
   }
   deepEqual([asks, pc.came.filter((url) => url.includes("out="))], [0, []]);
 }
 
+const DESKTOP = { size: { width: 1280, height: 800 }, device: { platform: "Linux x86_64", touch: 0 } } as const;
+const fileAt = (path: string, line?: number): string => `/pane/pay/file/${encodeURIComponent(line === undefined ? path : `${path}#L${line}`)}`;
+const linesOf = (page: Page): Locator => page.locator("pre.lines");
+/** Whether the line of that number stands within the box of the text. */
+const lineInSight = (page: Page, line: number): Promise<boolean> => linesOf(page).evaluate((box, line) => {
+  const row = box.querySelector(`[data-n="${line}"]`)?.getBoundingClientRect(), all = box.getBoundingClientRect();
+  return row !== undefined && row.height > 0 && row.top >= all.top - 1 && row.top < all.bottom;
+}, line);
+
 export const PAGE_WAYS: Ways = {
+  "a picture that was written over under its name shows what is in it now": { size: { width: 390, height: 844 }, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    const path = "/home/me/shop/chart.svg", at = `/pane/pay/file/${encodeURIComponent(path)}`, draw = (width: number): void => { pc.files.set(path, `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="20"><rect width="${width}" height="20"/></svg>`); };
+    const picture = page.getByRole("img", { name: "chart.svg" }), is = (width: number): Promise<void> => until(() => picture.evaluate((one: HTMLImageElement, width) => one.complete && one.naturalWidth === width, width));
+    draw(40);
+    await open(at);
+    await is(40);
+    const before = await picture.getAttribute("src");
+    draw(70);
+    await open("/pane/pay");
+    await see(page.locator("[role=log]"));
+    await open(at);
+    await is(70);
+    // no browser can show the one it kept: it has another address now
+    ok(await picture.getAttribute("src") !== before);
+  } },
+
+  "a box that is closed closes nothing on the PC, and its agent works on": { size: { width: 1280, height: 800 }, device: { platform: "Linux x86_64", touch: 0 }, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    pc.change("pay", { status: "working" });
+    pc.files.set("/home/me/shop/open.ts", "const open = 1;\n");
+    await open(`/pane/pay/file/${encodeURIComponent("/home/me/shop/open.ts")}`);
+    const inBox = page.locator("[data-box]:not([hidden])");
+    await see(page.locator('[data-n="1"]'));
+    const asked: string[] = [];
+    page.on("request", (request) => { if (request.method() !== "GET") asked.push(`${request.method()} ${new URL(request.url()).pathname}`); });
+    await inBox.getByRole("button", { name: "Close", exact: true }).click();
+    await until(async () => await inBox.count() === 0);
+    await Bun.sleep(500);
+    deepEqual([pc.layouts.length, asked.filter((one) => !/\/v1\/(?:here|counts|look|panes\/pay\/seen)$/.test(one)), (pc.entities.get("pane:pay") as { status: string }).status], [0, [], "working"]);
+  } },
+
   "an HTML file opens as the page it is, without its scripts until somebody runs them": { size: { width: 360, height: 740 }, async walk(way) {
     has(way.pc, WRITTEN, WHOLE);
     await way.open(AT);
@@ -292,8 +333,8 @@ export const PAGE_WAYS: Ways = {
     const past: string[] = [];
     page.on("request", (request) => { const { pathname, search } = new URL(request.url()); if (/^\/(?:v1|api)\//.test(pathname) && !search.includes("handed")) past.push(pathname); });
     await page.addInitScript(`{ const handed = (url, init) => fetch(url + (url.includes("?") ? "&" : "?") + "handed", init);
-      globalThis.ovisWay = { home: "/next/app/#", app: "android", served: false, page: "0123", drawsIn: "/s/0123/~render", fetch: handed, openSocket: () => { throw new Error("none here"); }, address: async (url) => url, today: () => "/" }; }`);
-    await open(AT.replace("/next/", "/next/app/#/"));
+      globalThis.ovisWay = { home: "/app/#", app: "android", served: false, page: "0123", drawsIn: "/s/0123/~render", fetch: handed, openSocket: () => { throw new Error("none here"); }, address: async (url) => url, today: () => "/" }; }`);
+    await open(AT.replace("/", "/app/#/"));
     const it = inside(page);
     await see(it.getByText("as written"));
     await see(page.getByText(`Scripts in this page are off.${SENDS}`, { exact: true }));
@@ -421,5 +462,170 @@ export const PAGE_WAYS: Ways = {
     await Bun.sleep(500);
     equal(await page.locator("iframe").count(), 0);
     deepEqual(pc.came.filter((url) => url.startsWith("/v1/page")), []);
+  } },
+
+  "a file that is open beside a pane stays as it was read while its PC is away, and after it": { ...DESKTOP, async walk({ page, pc, open }) {
+    const path = "/home/me/shop/src/stays.ts", inBox = page.locator("[data-box]:not([hidden])");
+    pc.gone("question:q1");
+    pc.files.set(path, Array.from({ length: 300 }, (_, i) => `const n${i + 1} = ${i + 1};\n`).join(""));
+    await open(fileAt(path));
+    await see(page.locator('[data-n="1"]'));
+    const place = await linesOf(page).evaluate((box) => { box.scrollTop = 2_000; return box.scrollTop; });
+    await linesOf(page).evaluate((box) => { box.dataset["was"] = "here"; });
+    pc.off = true;
+    pc.cut();
+    await see(page.getByText(/Reconnecting|Not connected|Cannot reach|Connection lost|Offline/).first());
+    const stands = (): Promise<unknown[]> => inBox.locator("pre.lines").evaluate((box) => [box.dataset["was"], box.scrollTop, box.textContent]);
+    equal(JSON.stringify(await stands()), JSON.stringify(["here", place, pc.files.get(path)]));
+    pc.off = false;
+    await see(page.getByText("Connected", { exact: true }).first());
+    equal(JSON.stringify(await stands()), JSON.stringify(["here", place, pc.files.get(path)]));
+    equal(await inBox.getByRole("alert").count(), 0);
+  } },
+
+  "a line far down a long file is in sight, and stays so as the window gets another width": { ...DESKTOP, async walk({ page, pc, open }) {
+    const path = "/home/me/shop/src/long.ts";
+    pc.gone("question:q1");
+    pc.files.set(path, Array.from({ length: 4_000 }, (_, i) => `export const value${i + 1} = "${"word ".repeat(i % 40)}";\n`).join(""));
+    // on a phone it has the whole page, and beside its pane on a PC
+    for (const [first, ...others] of [[1280, 900, 1280], [390, 340, 430]]) {
+      await page.setViewportSize({ width: first!, height: 800 });
+      await open(fileAt(path, 3_210));
+      await until(() => lineInSight(page, 3_210));
+      equal(await page.locator("[data-mark]").getAttribute("data-n"), "3210");
+      for (const width of others) {
+        await page.setViewportSize({ width, height: 800 });
+        await until(async () => await page.evaluate(() => innerWidth) === width && await lineInSight(page, 3_210));
+      }
+    }
+  } },
+
+  "what is marked in a file is copied as it stands there, with its empty lines and without the numbers": { ...DESKTOP, async walk({ page, pc, open }) {
+    const path = "/home/me/shop/notes.txt";
+    pc.gone("question:q1");
+    pc.files.set(path, "first line\n\n  third, set in\n\n\nlast line\n");
+    await open(fileAt(path));
+    await see(page.locator('[data-n="6"]'));
+    // what is pasted from it stands in a field of the page
+    await page.evaluate(() => { const field = document.createElement("textarea"); field.id = "pasted"; field.style.cssText = "position:fixed;top:0;left:0;z-index:9999"; document.body.append(field); });
+    const copied = async (from: number, to: number, end: number): Promise<string> => {
+      await linesOf(page).evaluate((box, [from, to, end]) => {
+        const first = (n: number): Text => { const all = document.createTreeWalker(box.querySelector(`[data-n="${n}"]`)!, 4); return all.nextNode() as Text; }, range = document.createRange();
+        range.setStart(first(from!), from === 1 ? 6 : 0);
+        range.setEnd(first(to!), end!);
+        box.focus();
+        getSelection()!.removeAllRanges();
+        getSelection()!.addRange(range);
+      }, [from, to, end]);
+      await page.keyboard.press("ControlOrMeta+c");
+      const field = page.locator("#pasted");
+      await field.fill("");
+      await field.focus();
+      await page.keyboard.press("ControlOrMeta+v");
+      await until(async () => await field.inputValue() !== "");
+      return field.inputValue();
+    };
+    equal(await copied(1, 6, 4), "line\n\n  third, set in\n\n\nlast");
+    equal(await copied(3, 3, 7), "  third");
+  } },
+
+  "what is marked in a file before its colours come stays marked, and they come once it is not": { ...DESKTOP, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    // the worker of the page would give the part that finds the colours past this
+    await page.addInitScript(() => { Reflect.deleteProperty(Navigator.prototype, "serviceWorker"); });
+    // what the highlighter knows of a language is a part by itself
+    const held = new Map<string, () => void>();
+    await page.route(/\/assets\/(ts|py|css)-[^/]+\.js$/, async (route) => {
+      await new Promise<void>((go) => { held.set(/\/(\w+)-[^/]+$/.exec(route.request().url())![1]!, go); });
+      await route.continue();
+    });
+    const marked = (): Promise<string> => page.evaluate(() => getSelection()!.toString());
+    for (const [name, from, holds] of [["first.ts", "line", true], ["second.py", "before", true], ["third.css", "elsewhere", false]] as const) {
+      const path = `/home/me/shop/${name}`, language = name.split(".")[1]!;
+      pc.files.set(path, "return first;\n\n  color: red;\n\n\nreturn last;\n");
+      await open(fileAt(path));
+      await see(page.locator('[data-n="6"]'));
+      await until(() => held.has(language));
+      const box = linesOf(page);
+      let was = "";
+      // it stays by itself, before the colours are let go
+      await until(async () => {
+        await page.evaluate((from) => {
+          const line = (n: number): Text => document.createTreeWalker(document.querySelector(`[data-box] [data-n="${n}"]`)!, 4).nextNode() as Text;
+          let aside = document.getElementById("aside");
+          if (!aside) { aside = Object.assign(document.createElement("p"), { id: "aside", textContent: "Words before the lines" }); document.body.prepend(aside); }
+          const words = aside.firstChild as Text;
+          getSelection()!.setBaseAndExtent(from === "line" ? line(1) : words, from === "line" ? 7 : 0, from === "elsewhere" ? words : line(6), from === "elsewhere" ? words.length : 6);
+        }, from);
+        was = await marked();
+        await page.waitForTimeout(200);
+        return was !== "" && await marked() === was;
+      });
+      ok(was.startsWith(from === "line" ? "first;" : "Words") && was.endsWith(holds ? "return" : "lines"), was);
+      held.get(language)!();
+      if (holds) {
+        // long enough for them to come
+        await page.waitForTimeout(1_000);
+        equal(await marked(), was);
+        equal(await box.locator("span").count(), 0);
+        await page.evaluate(() => { getSelection()!.removeAllRanges(); });
+      }
+      await until(async () => await box.locator("span").count() > 0);
+      if (!holds) equal(await marked(), was);
+    }
+  } },
+
+  "code in an answer that is marked before its colours come stays marked": { ...DESKTOP, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    await page.addInitScript(() => { Reflect.deleteProperty(Navigator.prototype, "serviceWorker"); });
+    let go: (() => void) | undefined;
+    await page.route(/\/assets\/rs-[^/]+\.js$/, async (route) => { await new Promise<void>((done) => { go = done; }); await route.continue(); });
+    pc.say("pay", { type: "text", id: "code", at: Date.now(), text: "As it is:\n\n```rust\nlet first = 1;\n\nlet last = 2;\n```\n" });
+    await open("/pane/pay");
+    const code = page.getByRole("log").locator("figure code").last(), marked = (): Promise<string> => page.evaluate(() => getSelection()!.toString());
+    await see(code.getByText("let last = 2;"));
+    await until(() => go !== undefined);
+    await code.evaluate((code) => { const text = document.createTreeWalker(code, 4).nextNode() as Text; getSelection()!.setBaseAndExtent(text, 4, text, text.data.indexOf("last") + 4); });
+    const was = await marked();
+    ok(was.startsWith("first") && was.endsWith("last"), was);
+    go!();
+    await page.waitForTimeout(1_000);
+    equal(await marked(), was);
+    await page.evaluate(() => { getSelection()!.removeAllRanges(); });
+    await until(async () => await code.locator("span").count() > 0);
+  } },
+
+  "an empty file is empty and no fault": { ...DESKTOP, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    pc.files.set("/home/me/shop/empty.ts", "");
+    await open(fileAt("/home/me/shop/empty.ts"));
+    await see(page.locator("[data-box]").getByText("empty.ts").first());
+    await until(() => pc.sent.get("/home/me/shop/empty.ts") === 1);
+    await gone(page.getByText("Opening…"));
+    equal(await page.locator("[data-box]").getByRole("alert").count(), 0);
+    equal((await page.locator("[data-box]:not([hidden]) pre.lines").innerText()).trim(), "");
+    // it can be written in as any other
+    await page.locator("[data-box]").getByRole("button", { name: "Edit" }).click();
+    await page.locator("[data-box]").getByRole("textbox", { name: "empty.ts" }).fill("const first = 1;");
+    await page.keyboard.press("ControlOrMeta+s");
+    await until(() => pc.files.get("/home/me/shop/empty.ts")?.startsWith("const first = 1;") === true);
+  } },
+
+  "a text of quotes in quotes, thousands deep, leaves the page as it is": { ...DESKTOP, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    const path = "/home/me/shop/deep.md", broken: string[] = [];
+    page.on("pageerror", (error) => { broken.push(error.message); });
+    pc.files.set(path, `# Deep\n\n${">".repeat(20_000)} at the bottom\n\nafter it\n`);
+    await open(fileAt(path));
+    const inBox = page.locator("[data-box]");
+    await see(inBox.getByText("Deep").first());
+    // the page still answers, and the file is there as it was written
+    await inBox.getByRole("radio", { name: "Source" }).or(inBox.getByRole("button", { name: "Source" })).first().click();
+    await see(page.locator('[data-n="5"]'));
+    // brought into sight first: WebKit gives no text of a line that it has not drawn yet
+    await page.locator('[data-n="5"]').scrollIntoViewIfNeeded();
+    await until(async () => (await page.locator('[data-n="5"]').innerText()).trim() === "after it");
+    ok(await page.getByRole("link", { name: /내보내기 버튼/ }).count() > 0);
+    equal(broken.length, 0, broken[0]);
   } },
 };

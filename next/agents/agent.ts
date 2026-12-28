@@ -77,6 +77,10 @@ export interface Agent {
    * where nobody seems to have said anything there yet; null where somebody has, or that is not certain.
    */
   unsaid?(terminal: string): string | null;
+  /** Tried with the real program: what names its conversation is never the one before while the screen of a new one is empty. Of any other a record counts as proven only while the screen is not empty. */
+  namesAtOnce?: true;
+  /** Whether the end of its terminal says that something went wrong where nothing is written down yet: only there it is to be read. */
+  fails?(terminal: string): boolean;
   /** Whether somebody looks further up in it, where it scrolls by itself: its last lines without colours are not there then. */
   isUp?(terminal: string): boolean;
   /** Whether what fills it is a talk beside the conversation, which may be written down nowhere. */
@@ -88,6 +92,8 @@ export interface Agent {
    * too, which nobody waits for: the record leaves that out.
    */
   background?: { told?(words: string): boolean; shown?(screen: Screen): boolean | null };
+  /** The runtime can report work across several turns. Consult the prompt only where the record has no answer. */
+  activity?(screen: Screen): { working: boolean; count?: number } | null;
   /** How many questions it says on its screen, while it works, that it goes on without, and that a message answers; null where what covers that, or cuts it off, leaves it open. */
   asides?(screen: Screen): number | null;
   /** Whether its terminal counts commands that it left running, by its last lines without colours: they end with it, and nobody waits for them. */
@@ -223,15 +229,25 @@ export type Press = { at: string } & ({ key: string; last?: true } | { text: str
 /** A picture as a record keeps it: `data` in base64. */
 export interface Picture { type: string; data: string }
 
+/** One file or database row, an identified but unwritten conversation, several files of which its program has each open
+ * and the screen tells one (`among`), a conflict (null), or no evidence (undefined). */
+export type Claim = string | { path: string; as: string } | { begun: string } | { among: readonly string[] } | null | undefined;
+
 export interface Records {
-  /** Records that may be the pane's, likeliest first. Which one it is, the screen decides: `read` it and compare. */
+  /** Records that may be the pane's, likeliest first. Which one it is, the screen decides: `read` it and compare, or ask what it is `known` by. */
   of(running: Running): Promise<string[]>;
+  /** The last lines of a record that its agent's screen shows too, as many as a record is known by: the end of what `read` tells as `shown`, where that can be told without reading a page. */
+  known?(record: string): Promise<string[]>;
   /**
-   * Which of these the pane's program itself says it is in, where it tells that. With `holds` it speaks for itself even
-   * before the screen is read: a path is its record, `""` is an unwritten conversation, and `undefined` leaves it to the
+   * Which record the pane's program itself says it is in. A live selection is asked for
+   * before the screen is read: a path is its record, `begun` names an unwritten conversation, and `undefined` leaves it to the
    * screen. With `fresh`, any cached answer is set aside (for a check before typing).
    */
-  own?(running: Running, records: readonly string[], fresh?: boolean): Promise<string | undefined>;
+  own?(running: Running, records: readonly string[], fresh?: boolean): Promise<Claim>;
+  /** A live, pane-specific hook. A shared server's hook is never one. */
+  reported?(running: Running, report: NonNullable<Running["report"]>): Promise<Claim>;
+  /** With `holds`: words make none of its records certain here, as several conversations that quote each other are open. Asked only where `own` tells nothing. */
+  crowded?(running: Running): boolean;
   /** Its `own` tracks every change of conversation itself (such as a live process lock), so `Chats` asks it first. */
   holds?: true;
   /**
@@ -241,7 +257,7 @@ export interface Records {
    */
   read(record: string, from?: ({ before?: string } | { after: string }) & { files?: boolean }): Promise<Stretch | null>;
   /** What goes on beside its answers, since its last turn began, or with `far` as far back as somebody looks. It may be asked every few seconds: who is asked again reads only what is new. */
-  work?(record: string, far?: boolean): Promise<Pick<Work, "goesOn" | "tasks" | "plan" | "made" | "calls" | "queue" | "rings">>;
+  work?(record: string, far?: boolean): Promise<Pick<Work, "goesOn" | "tasks" | "plan" | "made" | "calls" | "queue" | "rings" | "activity">>;
   /** Whether it left commands running, since then, whose end it does not tell: only that nobody knows. */
   leaves?(record: string, since: number): Promise<boolean>;
   /** The pages it has put on the web, the last one first. All of a record is read for them, once. */
@@ -280,6 +296,12 @@ export interface Running {
   processes: readonly { pid: number; argv: readonly string[] }[];
   /** The conversation herdr reports for it: an id, or a file. */
   session: string | null;
+  /** The hook and the kind of reference it gave, where the runtime tells both. */
+  report?: { agent: string; source: string; kind: string; value: string };
+  /** The record the foreground process holds, where its host can prove it. A conflict answers null. */
+  held?(agent?: string, fresh?: boolean): Claim | Promise<Claim>;
+  /** Whether several conversations of OmO are open in this folder, as far as the host sees: they quote each other, and words alone make none of them certain. */
+  crowded?(): boolean;
   /** No program: somebody looks for the earlier conversations of the folder, of which there may be many. */
   past?: true;
 }
@@ -287,8 +309,10 @@ export interface Running {
 export interface Stretch {
   /** Oldest first. One with an id that was told before replaces it: a tool call that has ended meanwhile. */
   entries: Entry[];
-  /** Lines of these entries that the agent's screen shows too, oldest first: by them a record is known as the pane's. */
+  /** Lines of these entries that the agent's screen shows too, oldest first: by them a record is known as the pane's. Before them, in the newest page of a record that tells what stands before it (`heads` in jsonl.ts), the last such lines of what does: as many as these lack to those a record is known by. */
   shown: string[];
+  /** When a person wrote last before these entries: only in such a newest page that has no word of theirs itself, and only where one did. */
+  wrote?: number | null;
   /** Where older entries end; null at the record's beginning. */
   before: string | null;
   /** Where to go on: at the oldest call that has no answer yet, else at the end. */

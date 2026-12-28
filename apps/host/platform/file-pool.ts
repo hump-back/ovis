@@ -5,7 +5,7 @@ import { closeWindowsHandle } from "./held-open.ts";
 
 /** The names shared with the worker; request and result shapes belong to the producers. */
 export type FileOpName =
-  | "info" | "named" | "within" | "describe" | "walk" | "documents" | "agy-catalog" | "grok-history" | "record-tail"
+  | "info" | "named" | "within" | "describe" | "walk" | "documents" | "agy-catalog" | "grok-history" | "record-tail" | "qwen-discover"
   | "agy-pending" | "hermes-pending" | "claude-tasks" | "commands" | "render" | "open" | "text-read"
   | "stat-verified" | "open-verified" | "read-win-handle" | "windows-file-users" | "windows-locked-files";
 
@@ -184,9 +184,11 @@ function runTask(task: PoolTask, signal?: AbortSignal, onRun?: () => void): Prom
   });
 }
 
-const BACKGROUND_OPS: ReadonlySet<FileOpName> = new Set(["commands", "claude-tasks", "documents", "windows-file-users", "windows-locked-files"]);
+const BACKGROUND_OPS: ReadonlySet<FileOpName> = new Set(["commands", "claude-tasks", "documents", "qwen-discover", "windows-file-users", "windows-locked-files"]);
 /** Looks for a lock's holder at once: a Restart Manager query takes up to seconds on a busy PC, and one for every pane would hold every thread. */
 const LOCK_THREADS = 2;
+/** Qwen may need to enumerate many sidecars on a slow runtime volume. */
+const QWEN_DISCOVERY_THREADS = 2;
 
 function mayRun(task: PoolTask): boolean {
   if (!BACKGROUND_OPS.has(task.op)) return true;
@@ -195,11 +197,13 @@ function mayRun(task: PoolTask): boolean {
   let locks = 0;
   let scanning = 0;
   let taskScanning = 0;
+  let qwenDiscovery = 0;
   for (const thread of threads) {
     const op = thread.pending?.task.op;
     if (op === undefined || !BACKGROUND_OPS.has(op)) continue;
     background += 1;
     if (op === "documents") documents += 1;
+    else if (op === "qwen-discover") qwenDiscovery += 1;
     else if (op === "windows-file-users" || op === "windows-locked-files") locks += 1;
     else if (op === "commands" || op === "claude-tasks") {
       scanning += 1;
@@ -210,6 +214,7 @@ function mayRun(task: PoolTask): boolean {
   // has multiple threads, so simultaneous background scans, listings and transcript reads cannot starve them.
   if (options.workers >= 2 && background >= options.workers - 1) return false;
   if (task.op === "documents") return documents === 0;
+  if (task.op === "qwen-discover") return qwenDiscovery < QWEN_DISCOVERY_THREADS;
   if (task.op === "windows-file-users" || task.op === "windows-locked-files") return locks < LOCK_THREADS;
   return scanning < options.scans && (task.op !== "claude-tasks" || taskScanning < options.taskScans);
 }

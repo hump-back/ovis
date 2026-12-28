@@ -20,7 +20,7 @@ runs("sends each line whole and one after the other: one that has begun first, t
   program.says(init);
   const first = channel.say(long);
   await Bun.sleep(60);
-  program.says(program.asks("ask", "Bash", { command: "ls" }));
+  program.says(program.asks("ask", "Bash", { command: "rm a" }));
   await until(() => channel.asks.length === 1);
   const second = channel.say("second"), answer = channel.answer(channel.asks[0]!, { behavior: "allow" }), stop = channel.stop();
   expect((await program.hears(4)).map(told)).toEqual(["long. ", "interrupt", "ask", "second"]);
@@ -100,6 +100,40 @@ runs("starts anew where an Ovis before it wrote half a line: the program would e
   expect(await channelIn(program).say("more")).toBe("all");
 });
 
+runs("begins a new conversation at once where the program ends before anybody saw it, as its conversation is gone", async () => {
+  const program = there(), runtime = runtimeFor(program);
+  program.ends();
+  program.notes({ run: undefined, session: "one", title: "The one before", back: true });
+  let starts = 0;
+  const channel = channelIn(program, { ...runtime, type: async (...given) => {
+    if (++starts > 1) return runtime.type(...given);
+    const gone = Bun.spawn(["true"]);
+    await gone.exited;
+    writeFileSync(join(program.run(), "err"), "No conversation found with session ID: one\n");
+    writeFileSync(join(program.run(), "pid"), `${gone.pid}\n`);
+  } });
+  const began = performance.now();
+  expect(await channel.say("next")).toBe("all");
+  expect([starts, performance.now() - began < 10_000]).toEqual([2, true]);
+  expect(JSON.parse(readFileSync(join(program.folder, "session.json"), "utf8"))).toMatchObject({ title: "next" });
+}, 30_000);
+
+runs("takes no program for one that has ended because nobody can tell when it began", async () => {
+  const program = there(), runtime = runtimeFor(program);
+  program.ends();
+  program.notes({ run: undefined, session: "one", title: "The one before" });
+  let starts = 0;
+  const channel = channelIn({ place: { ...program.place, born: () => null } }, { ...runtime, type: async (...given) => {
+    starts += 1;
+    writeFileSync(join(program.run(), "err"), "No conversation found with session ID: one\n");
+    writeFileSync(join(program.run(), "pid"), `${process.pid}\n`);
+    // it hears only several looks later
+    void Bun.sleep(300).then(() => runtime.type(...given));
+  } });
+  expect(await channel.say("next")).toBe("all");
+  expect([starts, channel.session]).toEqual([1, "one"]);
+}, 30_000);
+
 runs("takes back a start with Stop: nothing is said, and neither the program nor its terminal is left", async () => {
   const program = there(), goes = Promise.withResolvers<void>(), runtime = runtimeFor(program, () => goes.promise), channel = channelIn(program, runtime);
   program.ends();
@@ -150,7 +184,7 @@ runs("knows a terminal for its own until that is closed, also where the runtime 
 
 runs("takes each file away that it has read, also while words go on and a question is open, and an Ovis that starts anew knows all of it", async () => {
   const program = there(), channel = channelIn(program), part = (event: object): object => ({ type: "stream_event", event }), names = () => program.files().map((path) => path.split("/").at(-1)!);
-  program.says(init, part({ type: "content_block_start", content_block: { type: "text" } }), part({ type: "content_block_delta", delta: { type: "text_delta", text: "One " } }), program.asks("ask", "Bash", { command: "ls" }), program.asks("more", "Write", { file_path: "/a" }), '{"type":"stream_event",');
+  program.says(init, part({ type: "content_block_start", content_block: { type: "text" } }), part({ type: "content_block_delta", delta: { type: "text_delta", text: "One " } }), program.asks("ask", "Bash", { command: "rm a" }), program.asks("more", "Write", { file_path: "/a" }), '{"type":"stream_event",');
   await until(() => channel.asks.length === 2);
   await Promise.all([channel.answer(channel.asks[0]!, { behavior: "deny" }), program.hears(1)]);
   // a line that goes on in the next file: the one it began in is needed until it is whole
@@ -378,7 +412,7 @@ runs("waits for nobody any more once the program has ended, and says nothing to 
   const [ask] = channel.asks;
   program.ends();
   await until(() => channel.status === "done");
-  expect([channel.asks, channel.pid, await channel.answer(ask!, { behavior: "allow" })]).toEqual([[], null, "none"]);
+  expect([channel.asks, channel.pid, await channel.answer(ask!, { behavior: "allow" })]).toEqual([[], null, "gone"]);
 });
 
 runs("takes for its own the workspace alone that has the mark of this start and its one terminal, from the first moment, and no other after that has ended", async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { AgentCdp } from "./agent-cdp.ts";
-import type { ControlledPage, PageWindow } from "./headless-page.ts";
+import type { ControlledPage, PageWindow } from "./controlled-page.ts";
 import { coming, fakePage, fakeWire, type Forwarded } from "./page-wire.test-helpers.ts";
 
 interface Message {
@@ -577,7 +577,7 @@ describe("the person comes first", () => {
     await call("Input.dispatchMouseEvent", { type: "mouseWheel", x: 1, y: 1, deltaX: 0, deltaY: 100 }, session);
     await call("Page.captureScreenshot", {}, session);
     expect(did).toEqual([
-      { kind: "navigate", target: "https://example.com/" }, { kind: "click" }, { kind: "type", chars: 6 }, { kind: "type", chars: 1 },
+      { kind: "navigate", target: "https://example.com/" }, { kind: "click" }, { kind: "type" }, { kind: "type" },
       { kind: "press", target: "Enter" }, { kind: "scroll" },
     ]);
   });

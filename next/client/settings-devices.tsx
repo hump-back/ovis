@@ -1,21 +1,22 @@
-import { Check, Copy, ExternalLink, Laptop, LoaderCircle, Pencil, Plug, Plus, RefreshCw, Shield, Smartphone, Trash2, Unplug, UserRound, X } from "lucide-react";
-import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Check, Copy, Laptop, LoaderCircle, Pencil, Plug, Plus, RefreshCw, Shield, Smartphone, Trash2, Unplug, UserRound, X } from "lucide-react";
+import { type FormEvent, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import qrcode from "qrcode-generator";
 import { stayOn, without } from "./alerts.ts";
 import { copy } from "./copy.ts";
-import { go, removed } from "./go.ts";
-import { settingsLink, SMALL, TOOL, useNow } from "./parts.tsx";
+import { drawn, go, removed } from "./go.ts";
+import { SMALL, TOOL, useNow } from "./parts.tsx";
 import type { PcView } from "./pc.ts";
 import { isAway, isOn, ownOf, pcOf } from "./pcs.ts";
 import { phoneAsked } from "./phone-asked.ts";
 import { LAST, recall, remember } from "./remember.ts";
 import { Rename } from "./rename.tsx";
+import { AccountCard } from "./settings-account.tsx";
 import { isStep, phoneAddress, type RelayStatus, relayText, RelayWay, TailscaleStep, useAccess } from "./settings-connect.tsx";
 import { dw } from "./settings-devices-words.ts";
-import { AlertBox, Badge, BTN, BTN_DANGER, BTN_PRIMARY, Card, Fold, formatBytes, formatCountdown, INPUT, pcApi, readError, Row, Toggle, Unreached } from "./settings-parts.tsx";
+import { AlertBox, Badge, BTN, BTN_DANGER, BTN_PRIMARY, Card, Fold, formatBytes, formatCountdown, INPUT, pcApi, readError, Row, Sought, Toggle, Unreached } from "./settings-parts.tsx";
 import { hideOnly, onHidden, settings } from "./settings.ts";
 import { Sure } from "./sure.tsx";
-import { fetch, HOME, isReached, letOut, screenAt } from "./way.ts";
+import { ACCOUNT, fetch, HOME, isReached, letOut } from "./way.ts";
 import { Window } from "./window.tsx";
 import { language, lasted, since, t } from "./words.ts";
 
@@ -27,7 +28,7 @@ interface PairedDevice {
   via_relay?: true; through_account?: true; not_me_waiting?: true; remote_revoke?: "allowed" | "older" | "unorderable" | "read_only";
   connection?: { route: "lan" | "tailscale" | "relay"; rtt_ms: number | null };
 }
-interface PairingCode { code: string; expires_at: string; for_pc?: string }
+interface PairingCode { code: string; expires_at: string }
 interface RelayOffer { url: string; expires_at: string; pairing?: { id: string } }
 interface AuditInfo { path: string; last_error?: { code?: string } | null }
 interface RelayUsage { session: { sent: number; received: number; seconds: number }; today: { sent: number; received: number }; last_7_days: { sent: number; received: number } }
@@ -61,11 +62,38 @@ function deviceLine(d: PairedDevice, watching: boolean, now: number): string {
 }
 
 /** Settings → PCs & devices (with Account card at top, matching today's SettingsDevicesPage order). */
-export function DevicesSettings({ pcs, watchOnly, on, load, children }: { pcs: readonly PcView[]; watchOnly: boolean; on: boolean; /** the rows of this device, which the settings keep */ load?: ReactNode; children?: ReactNode }) {
+interface AccountOf { kind: "loading" | "ok" | "error" | "watches"; data?: AccountStatus; error?: string }
+/** The account's row as it looks then. */
+function accountLook({ kind, data, error }: AccountOf, anew: () => void): ReactNode {
+  const leads = (text: string): ReactNode => <a className={BTN} href={ACCOUNT}>{text}</a>;
+  if (kind === "loading") return <Row icon={UserRound} label={dw.account.title} note={dw.devices.loading} />;
+  if (kind === "watches") return <Row icon={UserRound} label={dw.account.title} note={dw.account.watchNote} />;
+  if (kind === "error") return <AlertBox message={error ?? dw.account.loadFailed} retryLabel={dw.github.retry} onRetry={anew} />;
+  if (!data?.account) return <Row icon={UserRound} label={dw.account.title} note={dw.account.notInAccount}>{leads(dw.account.signIn)}</Row>;
+  const by = data.account_provider && (dw.account.providers[data.account_provider] ?? data.account_provider);
+  return <Row icon={UserRound} label={by ? dw.account.signedInWith(by) : dw.account.inAccount}
+    note={data.pc_add_required || data.account_gone || data.waiting_for_add ? dw.account.look : <>{dw.account.accountId}: <code className="font-mono">{data.account.slice(0, 12)}</code></>}>{leads(dw.account.manage)}</Row>;
+}
+const ANY = "0".repeat(12);
+const LOOKS: readonly AccountOf[] = [{ kind: "loading" }, { kind: "watches" }, { kind: "error" }, { kind: "ok", data: { account: null } }, { kind: "ok", data: { account: ANY } }, { kind: "ok", data: { account: ANY, account_provider: "github", account_gone: true } },
+  ...Object.keys(dw.account.providers).map((by): AccountOf => ({ kind: "ok", data: { account: ANY, account_provider: by } }))];
+/** It takes the room of its highest look from the first on, in any language and size of letters: what stands below is not to move from under a finger. A PC may give a longer reason, which is scrolled within that. */
+function AccountRow({ account, anew }: { account: AccountOf; anew: () => void }) {
+  if (useContext(Sought).length > 0) return accountLook(account, anew);
+  return <div className="relative grid grid-cols-1" data-account-row="">
+    <div className="absolute inset-0 flex flex-col overflow-y-auto"><div className="my-auto">{accountLook(account, anew)}</div></div>
+    {LOOKS.map((look, i) => <div key={i} className="pointer-events-none invisible col-start-1 row-start-1" aria-hidden="true">{accountLook(look, anew)}</div>)}
+  </div>;
+}
+
+export function DevicesSettings({ pcs, watchOnly, ofAccount, load, children }: { pcs: readonly PcView[]; watchOnly: boolean; /** The page of the account alone. */ ofAccount: boolean; /** the rows of this device, which the settings keep */ load?: ReactNode; children?: ReactNode }) {
   const own = ownOf(pcs), ownLive = own.connection === "live";
   const allPcs = pcs.filter((pc) => !pc.twin), others = allPcs.filter((pc) => pc.id !== null), now = useNow(15_000);
   const [health, setHealth] = useState<BridgeHealth | null>(null);
-  const [account, setAccount] = useState<{ kind: "loading" | "ok" | "error"; data?: AccountStatus; error?: string }>({ kind: "loading" });
+  const [account, setAccount] = useState<AccountOf>({ kind: "loading" });
+  /** Whether this device may do more than watch: as the PC has said since the page was opened, or the last time where it is off. */
+  const [heard, setHeard] = useState<string | null>(null), isKnown = heard === own.address || (!own.brief && (own.connection === "off" || own.connection === "lost") && own.seen !== null);
+  useEffect(() => { if (own.connection === "live") setHeard(own.address); }, [own.connection, own.address]);
   const [devices, setDevices] = useState<PairedDevice[] | null>(null), [revokeAllLocal, setRevokeAllLocal] = useState(false);
   const [devError, setDevError] = useState<string | null>(null), [checking, setChecking] = useState(false), [pairedNote, setPairedNote] = useState<string | null>(null), [pairingSelf, setPairingSelf] = useState(false);
   const [renamingDev, setRenamingDev] = useState<{ id: string; label: string; busy: boolean; error: string | null } | null>(null);
@@ -79,29 +107,32 @@ export function DevicesSettings({ pcs, watchOnly, on, load, children }: { pcs: r
 
   /** This browser is let in no more: nothing of before stays here, and the page goes where today's does, to the sign-in. */
   const leave = useCallback(() => { setOut(true); letOut(); }, []);
-  /** Whether this browser is still let in; null where the PC did not say. */
-  const loadHealth = useCallback(async (): Promise<boolean | null> => {
+  /** Whether this browser is still let in; null where the PC did not say. Where nobody `pressed` to end it, the line to the PC is what shuts the door: something before the PC may let that through alone. */
+  const loadHealth = useCallback(async (pressed = false): Promise<boolean | null> => {
     if (!ownLive) return null;
     const untold = (): null => { setRelay((c) => c ?? null); return null; };
     try {
       const r = await fetch(`${own.address}/api/health?scope=bridge`, { cache: "no-store" });
       if (!r.ok) return untold();
       const h = await r.json() as BridgeHealth;
-      if (h.auth?.required && !h.auth.authenticated) { leave(); return false; }
+      if (h.auth?.required && !h.auth.authenticated) { if (pressed) leave(); return false; }
       setHealth(h); setRelay((c) => h.relay ?? c ?? null);
       return true;
     } catch { return untold(); }
   }, [own.address, ownLive, leave]);
 
+  const accountAsks = useRef(0);
   const loadAccount = useCallback(async () => {
-    if (!ownLive || watchOnly) { setAccount({ kind: "ok", data: { account: null } }); return; }
-    setAccount({ kind: "loading" });
+    // the settings may stand open while another PC becomes the one shown: only the last that was asked is heard
+    const which = ++accountAsks.current, tell = (now: AccountOf): void => { if (which === accountAsks.current) setAccount(now); };
+    if (!ownLive || watchOnly) { tell({ kind: "ok", data: { account: null } }); return; }
+    tell({ kind: "loading" });
     try {
       const r = await fetch(`${own.address}/api/account/status`, { cache: "no-store" });
-      if (r.ok) return setAccount({ kind: "ok", data: await r.json() as AccountStatus });
+      if (r.ok) return tell({ kind: "ok", data: await r.json() as AccountStatus });
       const err = await readError(r, dw.account.loadFailed);
-      setAccount({ kind: "error", error: err.code === "read_only" ? dw.account.watchNote : err.message });
-    } catch { setAccount({ kind: "error", error: dw.account.loadFailed }); }
+      tell({ kind: "error", error: err.code === "read_only" ? dw.account.watchNote : err.message });
+    } catch { tell({ kind: "error", error: dw.account.loadFailed }); }
   }, [own.address, ownLive, watchOnly]);
 
   /** How often the devices were asked for, and which of those answers stands here: a check may take longer than what is asked after it. */
@@ -132,7 +163,7 @@ export function DevicesSettings({ pcs, watchOnly, on, load, children }: { pcs: r
   }, [own.address, ownLive, loadHealth]);
   /** After what may have ended this browser's own way in. `ends`: it has, where the PC does not say otherwise. */
   const lookAgain = async (ends: boolean): Promise<void> => {
-    const isIn = await loadHealth();
+    const isIn = await loadHealth(true);
     if (isIn) { void loadAccount(); await loadDevices(); } else if (isIn === null && ends) leave();
   };
 
@@ -258,7 +289,7 @@ export function DevicesSettings({ pcs, watchOnly, on, load, children }: { pcs: r
         removed.add(confirm.pc.address); setConfirm(null);
       } else if (confirm.kind === "revokeAll") {
         const r = await fetch(`${own.address}/api/devices/revoke-all`, { method: "POST", headers: MUTATE_HEADERS, body: "{}" });
-        if (!r.ok) return fail((await readError(r, dw.devices.revokeAllFailed)).message);
+        if (!r.ok) return fail(dw.devices.revokeAllFailed);
         setConfirm(null); setRevokedAllNote(true); setPairedNote(null); knownIds.current = new Set(); setDevices([]);
         // nothing that was asked for before tells who is let in now
         asked.current.shown = ++asked.current.begun;
@@ -270,12 +301,13 @@ export function DevicesSettings({ pcs, watchOnly, on, load, children }: { pcs: r
       } else {
         const err = await relayAction("reset-identity", undefined, false);
         if (err) return fail(err);
-        setConfirm(null);
+        // with the old name go the devices that came by it, and the account of the PC
+        setConfirm(null); await lookAgain(devices?.some((one) => one.current && one.via_relay) ?? false);
       }
     } catch {
       fail(t.maybeDone);
       // the answer may have been lost after it was done
-      if (await loadHealth()) void (confirm.kind === "signOut" ? stayOn().catch(() => {}) : loadDevices());
+      if (await loadHealth(true)) void (confirm.kind === "signOut" ? stayOn().catch(() => {}) : loadDevices());
     }
   };
 
@@ -287,7 +319,8 @@ export function DevicesSettings({ pcs, watchOnly, on, load, children }: { pcs: r
     hideOnly(next);
     if (!show && pc.id !== null) {
       if (recall(LAST)?.startsWith(`${pc.address}/`)) remember(LAST, null);
-      if (screenAt(location.href).startsWith(`${HOME}${pc.address}/`)) go(`${HOME}/`, true);
+      // these settings lie over it
+      if (drawn().startsWith(`${HOME}${pc.address}/`)) go(`${HOME}/`, true);
     }
   };
 
@@ -298,7 +331,7 @@ export function DevicesSettings({ pcs, watchOnly, on, load, children }: { pcs: r
   const shownSidebarCount = allPcs.filter((p) => !hidden.includes(p.id ?? "local")).length || allPcs.length;
   const ownRuntime = [pcOf(own)?.runtime === "herdr-core" ? "herdr-core" : pcOf(own)?.runtime ? "herdr TUI" : null, pcOf(own)?.version].filter(Boolean).join(" ");
   const usageEntries = allPcs.map((pc) => [pc, relayUsages[pc.id ?? "local"]] as const).filter((e): e is readonly [PcView, RelayUsage] => e[1] !== undefined);
-  const acc = account.data, accProvider = acc?.account_provider ? (dw.account.providers[acc.account_provider] ?? acc.account_provider) : null;
+  const acc = account.data;
   const confirmDialog = confirm === null ? null : confirm.kind === "device" && confirm.blocked
     ? { title: dw.devices.cannotRemove(confirm.device.label), text: confirm.error ?? dw.devices.cannotRemoveLocal, yes: undefined, said: null }
     : confirm.kind === "device" ? { title: dw.devices.removeDeviceTitle(confirm.device.label), text: confirm.device.through_account ? dw.devices.removeAccountDeviceBody : dw.devices.removeDeviceBody, yes: dw.devices.removeDeviceConfirm, said: confirm.error }
@@ -308,22 +341,22 @@ export function DevicesSettings({ pcs, watchOnly, on, load, children }: { pcs: r
     : { title: dw.devices.relayResetTitle, text: dw.devices.relayResetBody, yes: dw.devices.relayResetBtn, said: confirm.error };
 
   if (out) return <p role="status" className="px-4 py-3 text-sm text-dim">{dw.devices.signOutDone}</p>;
+  if (ofAccount) return <>
+    <Unreached pc={own} gone={dw.devices.awayPc} itself={t.host} />
+    {watchOnly || !isKnown ? <Card title={dw.account.title}><Row icon={UserRound} label={dw.account.title} note={watchOnly ? dw.account.watchNote : dw.devices.loading} /></Card>
+      : <AccountCard inAccount={ownLive && account.kind === "ok" ? acc?.account ?? null : undefined} changed={() => void loadAccount()}>
+        {account.kind === "error" ? <AlertBox message={account.error ?? dw.account.loadFailed} retryLabel={dw.github.retry} onRetry={() => void loadAccount()} />
+          : (acc?.pc_add_required || acc?.account_gone || acc?.waiting_for_add) && <Row label={dw.devices.thisPc} note={acc.pc_add_required ? dw.account.addRequired : acc.account_gone ? dw.account.gone : dw.account.waiting} />}
+      </AccountCard>}
+  </>;
   return <>
     <Unreached pc={own} gone={dw.devices.awayPc} itself={t.host} />
 
     <Card title={dw.account.title}>
-      {watchOnly ? <Row icon={UserRound} label={dw.account.title} note={dw.account.watchNote} />
-        : account.kind === "loading" ? <Row icon={UserRound} label={dw.account.title} note={dw.devices.loading} />
-        : account.kind === "error" ? <AlertBox message={account.error ?? dw.account.loadFailed} retryLabel={dw.github.retry} onRetry={() => void loadAccount()} />
-        : acc?.account ? (
-          <Row icon={UserRound} label={accProvider ? dw.account.signedInWith(accProvider) : dw.account.inAccount}
-            note={<>{dw.account.accountId}: <code className="font-mono">{acc.account.slice(0, 12)}</code>{acc.pc_add_required ? ` · ${dw.account.addRequired}` : acc.account_gone ? ` · ${dw.account.gone}` : acc.waiting_for_add ? ` · ${dw.account.waiting}` : ""}</>}>
-            <a className={BTN} {...settingsLink(on, "environments", "account")}>{dw.account.manage}<ExternalLink size={13} aria-hidden="true" /></a>
-          </Row>
-        ) : <Row icon={UserRound} label={dw.account.title} note={dw.account.notInAccount}><a className={BTN} {...settingsLink(on, "environments", "account")}>{dw.account.signIn}<ExternalLink size={13} aria-hidden="true" /></a></Row>}
+      <AccountRow account={watchOnly ? { kind: "watches" } : account} anew={() => void loadAccount()} />
     </Card>
 
-    <Card>
+    <Card group="devices">
       <Row label={<>{own.name || t.host} <Badge tone="accent">{dw.devices.thisPc}</Badge></>} note={ownRuntime || undefined}>
         {canCheck && <button type="button" className={BTN} disabled={checking} onClick={() => void loadDevices(true)}>{checking ? dw.devices.checking : dw.devices.checkNow}</button>}
       </Row>
@@ -381,7 +414,7 @@ export function DevicesSettings({ pcs, watchOnly, on, load, children }: { pcs: r
     <Fold title={dw.devices.moreSettings}>
       {load}
       {allPcs.length >= 2 && (
-        <Card title={dw.devices.showInSidebar} note={dw.devices.showInSidebarNote}>
+        <Card group="sidebar-pcs" title={dw.devices.showInSidebar} note={dw.devices.showInSidebarNote}>
           {allPcs.map((pc) => {
             const shown = !hidden.includes(pc.id ?? "local") || shownSidebarCount <= 0;
             return <Row key={pc.address} label={pc.name || t.host} note={pc.id === null ? dw.devices.hostNote : undefined}><Toggle label={dw.devices.showPcInSidebar(pc.name || t.host)} checked={shown} disabled={shown && shownSidebarCount <= 1} onChange={(v) => toggleSidebarPc(pc, v)} /></Row>;
@@ -389,7 +422,7 @@ export function DevicesSettings({ pcs, watchOnly, on, load, children }: { pcs: r
         </Card>
       )}
 
-      <Card title={dw.devices.devicesAndAccess}>
+      <Card group="devices-more" title={dw.devices.devicesAndAccess}>
         {relay?.direct !== undefined && relay.phase !== "off" && <Row label={dw.devices.directConnection} note={relay.direct.on ? dw.devices.directOn : dw.devices.directOff}>{!watchOnly && relayDirect && ownLive && <Toggle label={dw.devices.directConnection} checked={relay.direct.on} disabled={relayBusy} onChange={(v) => void relayAction("direct", { on: v })} />}</Row>}
         {revokedAllNote && <p role="status" className="px-4 py-2 text-xs text-done">{dw.devices.revokeAllDone}</p>}
         {devices !== null && devices.some((d) => !d.through_account) && <Row label={dw.devices.revokeAll} note={revokeAllLocal ? dw.devices.revokeAllLocalOnly : dw.devices.revokeAllDesc}>{!watchOnly && !revokeAllLocal && ownLive && <button type="button" className={BTN} onClick={() => setConfirm({ kind: "revokeAll", busy: false, error: null })}>{dw.devices.revokeAllBtn}</button>}</Row>}
@@ -401,7 +434,7 @@ export function DevicesSettings({ pcs, watchOnly, on, load, children }: { pcs: r
       {children}
 
       {relay && !watchOnly && relayDirect && ownLive && (
-        <Card title={dw.devices.relayTitle}>
+        <Card group="relay" title={dw.devices.relayTitle}>
           <Row label={dw.devices.relaySwitch} note={<>{relayText(relay)}{closesGate && relay.phase === "off" && relay.blocked === null && <span className="mt-1 block">{dw.devices.relayClosesGate}</span>}</>}>{relay.blocked === null && <Toggle label={dw.devices.relaySwitch} checked={relay.phase !== "off"} disabled={relayBusy} onChange={(v) => void relayAction(v ? "start" : "stop")} />}</Row>
           {relayError && <AlertBox message={relayError.message} retryLabel={dw.github.retry} disabled={relayBusy} onRetry={relayError.retry} />}
           {relay.blocked !== "serve_only" && <Row label={dw.devices.relayReset} note={dw.devices.relayResetDesc}><button type="button" className={BTN} disabled={relayBusy} onClick={() => setConfirm({ kind: "resetRelay", busy: false, error: null })}>{dw.devices.relayResetBtn}</button></Row>}
@@ -409,7 +442,7 @@ export function DevicesSettings({ pcs, watchOnly, on, load, children }: { pcs: r
       )}
 
       {usageEntries.length > 0 && (
-        <Card title={dw.devices.relayData} note={dw.devices.relayDataNote}>
+        <Card group="relay-usage" title={dw.devices.relayData} note={dw.devices.relayDataNote}>
           {usageEntries.map(([pc, u]) => (
             <div key={pc.address} className="px-4 py-3">
               <p className="mb-2 flex items-center gap-1.5 text-sm font-medium text-strong">{pc.name || t.host}{pc.id === null && <Badge tone="accent">{dw.devices.thisPc}</Badge>}</p>
@@ -448,7 +481,7 @@ function ConnectDialog({ own, phone, relay, relayDirect, openGate, closesGate, o
   const [tab, setTab] = useState<"code" | "address">("code");
   const [code, setCode] = useState<PairingCode | null>(null), [expired, setExpired] = useState<"code" | "link" | null>(null), [offer, setOffer] = useState<RelayOffer | null>(null);
   const [busy, setBusy] = useState<"code" | "link" | "cancel" | "relay" | null>(null), [failed, setFailed] = useState<{ of: "code" | "link" | "relay"; message: string } | null>(null);
-  const [copied, setCopied] = useState<"link" | "pc" | "relay" | null>(null), [selfPaired, setSelfPaired] = useState(false), [other, setOther] = useState(false);
+  const [copied, setCopied] = useState<"link" | "relay" | null>(null), [selfPaired, setSelfPaired] = useState(false), [other, setOther] = useState(false);
   const [addr, setAddr] = useState(""), [addrBusy, setAddrBusy] = useState(false), [addrError, setAddrError] = useState<string | null>(null), [addrDone, setAddrDone] = useState<string | null>(null);
   /** What is made without another press: whatever a phone can scan, or the link once the relay is on. */
   const wanted = useRef<"any" | "link" | null>(phone ? "any" : null);
@@ -462,7 +495,7 @@ function ConnectDialog({ own, phone, relay, relayDirect, openGate, closesGate, o
   const [tickNow, setTickNow] = useState(() => Date.now()), codeInputRef = useRef<HTMLInputElement>(null), asked = useRef<string | null>(null);
   /** The devices from before the code was made: any other one has used it. */
   const before = useRef<ReadonlySet<string>>(new Set()), held = useRef<Held | null>(null), turn = useRef(0);
-  const secure = window.isSecureContext, wholeCode = addr.trim().startsWith("ovis-pc:");
+  const secure = window.isSecureContext;
 
   /** Off the page. */
   const clear = useCallback(() => { held.current = null; setCode(null); setOffer(null); }, []);
@@ -599,11 +632,9 @@ function ConnectDialog({ own, phone, relay, relayDirect, openGate, closesGate, o
           {left && <p className="text-xs text-dim">{dw.devices.expiresIn(left)}</p>}
           <div className="flex flex-wrap gap-2">
             {qrLink && <button type="button" className={BTN} onClick={() => void copy(qrLink).then((ok) => { if (ok) setCopied("link"); })}><Copy size={14} aria-hidden="true" />{copied === "link" ? dw.devices.copied : dw.devices.copyLink}</button>}
-            {code.for_pc && <button type="button" className={BTN} onClick={() => void copy(code.for_pc!).then((ok) => { if (ok) setCopied("pc"); })}><Copy size={14} aria-hidden="true" />{copied === "pc" ? dw.devices.copied : dw.devices.copyForPc}</button>}
             <button type="button" className={BTN} disabled={busy !== null} onClick={() => void make("code")}><RefreshCw size={14} aria-hidden="true" />{dw.devices.newCode}</button>
             <button type="button" className={BTN_DANGER} disabled={busy !== null} onClick={() => void cancel({ code: code.code })}>{dw.devices.cancelCode}</button>
           </div>
-          {copied === "pc" && <p className="text-xs text-dim">{dw.devices.copiedForPc}</p>}
         </div>
       )}
       {failed?.of === "code" && <p role="alert" className="text-xs text-blocked">{failed.message}</p>}
@@ -647,8 +678,8 @@ function ConnectDialog({ own, phone, relay, relayDirect, openGate, closesGate, o
           <form className="flex flex-col gap-2.5" onSubmit={(e) => void submitAddress(e)}>
             <p className="text-xs text-dim">{dw.devices.addressDesc}</p>
             <label className="flex flex-col gap-1 text-xs font-medium text-strong">{dw.devices.pcAddress}<input className={INPUT} type="url" inputMode="url" value={addr} placeholder="https://my-pc.example.com" autoComplete="off" spellCheck={false} autoCapitalize="off" autoCorrect="off" onChange={(e) => { if (codeInputRef.current) codeInputRef.current.value = ""; asked.current = null; setAddrError(null); setAddrDone(null); setAddr(e.target.value); }} /></label>
-            {!wholeCode && <label className="flex flex-col gap-1 text-xs font-medium text-strong">{dw.devices.pairingCode}<input ref={codeInputRef} className={`${INPUT} font-mono`} type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={7} placeholder="000000" required pattern="\d{3} ?\d{3}" spellCheck={false} disabled={addrBusy || !secure} /></label>}
-            {!wholeCode && <p className="text-xs text-dim">{dw.devices.codeLocation}</p>}
+            <label className="flex flex-col gap-1 text-xs font-medium text-strong">{dw.devices.pairingCode}<input ref={codeInputRef} className={`${INPUT} font-mono`} type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={7} placeholder="000000" required pattern="\d{3} ?\d{3}" spellCheck={false} disabled={addrBusy || !secure} /></label>
+            <p className="text-xs text-dim">{dw.devices.codeLocation}</p>
             {!secure && <p className="text-xs text-dim">{dw.devices.needsHttps}</p>}
             <div className="pt-1"><button type="submit" className={BTN_PRIMARY} disabled={!addr.trim() || addrBusy || !secure}>{addrBusy ? dw.devices.connectingPc : dw.devices.connectPc}</button></div>
             {addrDone && <p role="status" className="text-xs text-done">{addrDone}</p>}

@@ -1,30 +1,32 @@
 import { useSyncExternalStore } from "react";
-import { type Draft, type Drafts, isSame } from "./drafts.ts";
+import { type Drafts, isSame } from "./drafts.ts";
+import { labelled } from "./labels.ts";
 import { isHeic, photo } from "./photo.ts";
 import { afresh, whole } from "./whole.ts";
 
 /** A file that somebody chose for the box of a pane, until it stands there. `failed`: since when it is known that it cannot be read. `plain`: it is a photo that goes with the place it was taken at. */
 export interface Coming { readonly file: File; readonly read?: File; readonly failed?: number; readonly plain?: boolean }
-interface One extends Coming { readonly put: (draft: Draft) => void; /** Nobody waits for it any more. */ readonly left: Promise<void>; readonly leave: () => void }
+interface One extends Coming { readonly put: (files: readonly File[]) => void; /** Nobody waits for it any more. */ readonly left: Promise<void>; readonly leave: () => void }
 /** `waits`: the message of the box goes once they are read. */
-interface Box { readonly files: readonly One[]; readonly waits: boolean }
+interface Box { readonly files: readonly One[]; readonly waits: "goes" | "held" | false }
 const NONE: Box = { files: [], waits: false };
 /** By `address|pane`, in the order in which they were chosen. */
 const all = new Map<string, Box>(), wishes = new Map<string, { stop: () => void; go: () => void }>(), busy = new Set<string>(), readers = new Set<() => void>();
 const of = (pane: string): Box => all.get(pane) ?? NONE;
 const change = (pane: string, how: Partial<Box>): void => { all.set(pane, { ...of(pane), ...how }); for (const changed of readers) changed(); };
 const subscribe = (changed: () => void): (() => void) => { readers.add(changed); return () => { readers.delete(changed); }; };
-export const useComing = (pane: string): { readonly files: readonly Coming[]; readonly waits: boolean } => useSyncExternalStore(subscribe, () => of(pane));
+export const useComing = (pane: string): Box => useSyncExternalStore(subscribe, () => of(pane));
 const isComing = (pane: string): boolean => of(pane).files.some(({ failed }) => failed === undefined);
 export const isReading = ({ read, failed }: Coming): boolean => !read && failed === undefined;
 
 /**
  * Puts `files` into the box once their bytes are in this page. What hands them out, as a phone's gallery, may sleep or be
  * gone by the time they are sent: nobody could read them any more, and the browser would wait for it without an end.
+ * `into` puts them where somebody chose them, and says false where that box is not there any more: then they come behind its words.
  */
-export function attach(drafts: Drafts, pane: string, files: readonly File[]): void {
+export function attach(drafts: Drafts, pane: string, files: readonly File[], into: (files: readonly File[]) => boolean): void {
   if (files.length === 0) return;
-  const put = drafts.late(pane);
+  const late = drafts.late(pane), stays = drafts.stays(pane), put = (files: readonly File[]): void => { if (!stays() || !into(files)) late(stays() && drafts.of(pane).to !== undefined ? /* an answer stays one */ { text: "", files } : labelled(files)); };
   afresh();
   drafts.comes = isComing;
   change(pane, { files: [...of(pane).files, ...files.map((file): One => { let leave = (): void => {}; const left = new Promise<void>((resolve) => { leave = resolve; }); return { file, put, left, leave }; })] });
@@ -45,7 +47,7 @@ async function readAll(pane: string): Promise<void> {
   // what comes into the box now is what it waited for
   end(pane);
   change(pane, { files: files.filter(({ failed }) => failed) });
-  for (const put of new Set(ready.map(({ put }) => put))) put({ text: "", files: ready.flatMap((one) => one.put === put && one.read ? [one.read] : []) });
+  for (const put of new Set(ready.map(({ put }) => put))) put(ready.flatMap((one) => one.put === put && one.read ? [one.read] : []));
   // the box tells of such a photo before it goes
   if (!ready.some(({ plain }) => plain)) wish?.go();
 }
@@ -65,11 +67,11 @@ function end(pane: string): void {
   if (wishes.delete(pane)) change(pane, { waits: false });
 }
 /** Has `go` send what is in the box once all is read, wherever somebody is by then; but not once anything else came into it. */
-export function sendOnceRead(drafts: Drafts, pane: string, go: () => void): void {
+export function sendOnceRead(drafts: Drafts, pane: string, go: () => void, holds = false): void {
   const before = drafts.of(pane);
   end(pane);
   // they came into the box between the press and this
   if (!busy.has(pane)) return go();
   wishes.set(pane, { stop: drafts.subscribe(() => { if (!isSame(drafts.of(pane), before)) end(pane); }), go: () => { if (!drafts.leaves) go(); } });
-  change(pane, { waits: true });
+  change(pane, { waits: holds ? "held" : "goes" });
 }

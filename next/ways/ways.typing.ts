@@ -25,7 +25,7 @@ const composed: Step[] = [{ compose: HAN, commit: "한" }, { compose: GEUL, comm
 const open: Step[] = [{ compose: HAN, commit: "한" }, { compose: GEUL }];
 
 const mac = (version: string): string => `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/${version} Safari/605.1.15`;
-export const DEVICES: Record<string, { on: "chromium" | "webkit"; device: Device; size: { width: number; height: number }; types: Record<string, [steps: Step[], line: string]> }> = {
+export const DEVICES: Record<string, { on: "chromium" | "webkit"; device: Device; size: { width: number; height: number }; types: Record<string, [steps: Step[], line: string, /** Where a letter that came and was taken back would hide in the line. */ sent?: string]> }> = {
   "Mac Safari": { on: "webkit", device: { platform: "MacIntel", touch: 0, userAgent: mac("26.6.2") }, size: { width: 1000, height: 640 }, types: {
     "한글, space": [[...safari(...HAN), ...safari(...GEUL), "Space"], "한글 "],
     "값 becomes 갑사": [[...safari("ㄱ", "가", "갑", "값"), safariBack("갑"), ...safari("사"), "Space"], "갑사 "],
@@ -33,6 +33,12 @@ export const DEVICES: Record<string, { on: "chromium" | "webkit"; device: Device
     "Backspace inside a syllable": [[...safari(...HAN), safariBack("하"), safariBack("ㅎ"), safariBack(""), "a"], "a"],
     "dictation corrects itself": [[...dictation(true), "Enter"], "This is a test.⏎"],
     "전환, the key to the chat": [[...safari("ㅈ", "저", "전"), ...safari("ㅎ", "호", "화", "환"), "Shift+Meta+J"], "전환"],
+    // the syllable goes in before the key that ends it, whatever that is for the program
+    "한, Shift+Enter": [[...safari(...HAN), "Shift+Enter", "a"], "한\x1b⏎a"],
+    "한, Cmd+Backspace": [[...safari(...HAN), "Meta+Backspace", "a"], "한\x15a"],
+    "Backspace past a syllable that is gone": [["a", "b", ...safari("ㅎ"), safariBack(""), "Backspace", "c"], "ac"],
+    // Safari 27: the input method puts the letter in once more, unchanged, and the key itself takes it out, by its own number
+    "Backspace on a single letter, as Safari 27 does it": [["a", ...safari("ㅎ"), { edits: [["insertReplacementText", "ㅎ", 1]] }, { key: "Backspace", keyCode: 8, edits: [["deleteContentBackward", "", 1]] }, "b"], "ab", "ab"],
   } },
   "iPad Safari": { on: "webkit", device: { platform: "MacIntel", touch: 5, userAgent: mac("27.2") }, size: { width: 1000, height: 700 }, types: {
     "abc한글, space": [["a", "b", "c", ...jamo("ㅎㅏㄴ", HAN, false), ...jamo("ㄱㅡㄹ", GEUL, false), "Space"], "abc한글 "],
@@ -57,6 +63,7 @@ export const DEVICES: Record<string, { on: "chromium" | "webkit"; device: Device
     "Chinese: nihao to 你好": [[{ compose: ["n", "ni", "ni h", "ni hao"], commit: "你好" }, "Enter"], "你好⏎"],
     "a composition given up": [[{ compose: ["ㅎ", "하"], commit: null }, "a"], "a"],
     "Linux: a digit picks a candidate": [[pick("2", 50, "地"), pick("1", 49, "的")], "地的"],
+    "Linux: Space picks a candidate, and a digit a word, which no key is told for": [[pick(" ", 32, "的"), { key: "3", keyCode: 51, edits: [["insertText", "的地", 0]] }, "1", "a", "Space"], "的的地1a "],
     // a word that is marked stands in the terminal's hidden field, for Linux to paste
     "한글 after a word was marked": [["a", { mark: "deploy" }, ...composed, "Enter"], "a한글⏎"],
     "Linux: a period from an input method after a word was marked": [["a", "b", { mark: "deploy" }, { key: "Process", keyCode: 229, edits: [["insertText", ".", 0]] }, "Enter"], "ab.⏎"],
@@ -132,14 +139,14 @@ export async function type(page: Page, steps: readonly Step[], into = field(page
  * What is composed on Android and on a PC goes through the browser's own input.
  */
 export const TYPING_WAYS: Ways = {
-  ...Object.fromEntries(Object.entries(DEVICES).flatMap(([name, { types, ...on }]) => Object.entries(types).map(([what, [steps, line]]) => [`typed on ${name}: ${what}`, {
+  ...Object.fromEntries(Object.entries(DEVICES).flatMap(([name, { types, ...on }]) => Object.entries(types).map(([what, [steps, line, sent]]) => [`typed on ${name}: ${what}`, {
     ...on,
     walk: async ({ page, pc, open }) => {
       const terminal = pc.terminal("pay");
       // where a page may not write there, a copy takes the focus for a moment
       await page.addInitScript("Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => {} } })");
       terminal.print("한글 프롬프트 deploy\r\n$ ");
-      await open("/next/pane/pay/terminal");
+      await open("/pane/pay/terminal");
       // a phone folds the lines, and shows them in place of the terminal's own
       await field(page).waitFor({ state: "attached" });
       await until(async () => await page.locator("section.terminal").innerText().then((text) => text.includes("한글 프롬프트")));
@@ -149,6 +156,7 @@ export const TYPING_WAYS: Ways = {
       // nothing more comes after it
       await page.waitForTimeout(200);
       equal(lineOf(terminal.typed), line);
+      if (sent !== undefined) equal(terminal.typed, sent);
     },
   } satisfies Ways[string]]))),
 
@@ -158,7 +166,7 @@ export const TYPING_WAYS: Ways = {
       const terminal = pc.terminal("pay");
       terminal.print("한글 프롬프트\r\n$ ");
       await page.clock.install();
-      await open("/next/pane/pay/terminal");
+      await open("/pane/pay/terminal");
       await field(page).waitFor({ state: "attached" });
       await until(async () => await page.locator("section.terminal").innerText().then((text) => text.includes("한글 프롬프트")));
       const cdp: CDPSession = await page.context().newCDPSession(page);
@@ -262,7 +270,7 @@ export const TYPING_WAYS: Ways = {
       await field(page).focus();
       await compose(["ㄱ", "그", "긑"]);
       await chord("KeyJ", "긑");
-      await page.waitForURL((url) => url.pathname === "/next/pane/pay");
+      await page.waitForURL((url) => url.pathname === "/pane/pay");
       const composer = page.locator(".composer textarea");
       await see(composer);
       await page.waitForTimeout(150);
@@ -283,11 +291,11 @@ export const TYPING_WAYS: Ways = {
       await composer.focus();
       await compose(["ㅎ", "하"]);
       await chord("KeyJ", "하", 15);
-      await page.waitForURL((url) => url.pathname === "/next/pane/pay/terminal");
+      await page.waitForURL((url) => url.pathname === "/pane/pay/terminal");
       await page.waitForTimeout(150);
       equal(lineOf(terminal.typed), "전환한글⏎글⏎봄별긑");
       await page.keyboard.press("Control+Shift+KeyJ");
-      await page.waitForURL((url) => url.pathname === "/next/pane/pay");
+      await page.waitForURL((url) => url.pathname === "/pane/pay");
       equal(await composer.inputValue(), "안녕하");
     },
   },

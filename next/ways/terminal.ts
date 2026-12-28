@@ -17,6 +17,7 @@ export class ScriptedTerminal {
   #viewers = new Map<string, { id: string; typed: number; wish: number }>();
   /** Who it has its size from. */
   #sizer = "";
+  #elsewhere = false;
   /** With whether it is told what is printed as a zstd stream. */
   #wires = new Map<Wire, boolean>();
   /** How many connections it has had. */
@@ -37,6 +38,8 @@ export class ScriptedTerminal {
   back = "";
   /** How large a letter is, as a program is told. */
   cell = "";
+  /** Somebody else looks at it too. */
+  #company = false;
   /** What comes on a connection is lost before it is typed. */
   deaf = false;
   /** The connections are there, and nothing gets through either way. */
@@ -62,6 +65,12 @@ export class ScriptedTerminal {
     wire.send(JSON.stringify({ type: "shown" } satisfies TerminalWord));
   }
 
+  /** Somebody else comes, or leaves. */
+  company(is: boolean): void {
+    this.#company = is;
+    for (const wire of this.#wires.keys()) wire.send(JSON.stringify({ type: "company", is } satisfies TerminalWord));
+  }
+
   /** Every connection to it is lost. */
   cut(): void { for (const wire of [...this.#wires.keys()]) wire.terminate(); }
 
@@ -71,8 +80,25 @@ export class ScriptedTerminal {
     this.late = false;
   }
 
+  /** Somebody has given it another size: everybody gets the screen alone, as `paint` has it, and keeps the lines above. */
+  turns(grid: { columns: number; rows: number }, paint: string, kept = true): void {
+    this.grid = grid;
+    for (const wire of this.#wires.keys()) {
+      wire.send(JSON.stringify({ type: "screen", ...grid, yours: false, ...kept && { kept: true } } satisfies TerminalWord));
+      this.#tell(wire, paint);
+      wire.send(JSON.stringify({ type: "shown" } satisfies TerminalWord));
+    }
+  }
+
   /** Its program is over. */
-  end(): void { for (const wire of this.#wires.keys()) wire.send(JSON.stringify({ type: "end", why: "exited" } satisfies TerminalWord)); }
+  end(): void { for (const wire of this.#wires.keys()) this.#ends(wire, "exited"); }
+
+  /** Another app has it now: nobody here does, until somebody takes it from there. */
+  lose(): void {
+    this.#elsewhere = true;
+    for (const wire of [...this.#wires.keys()]) { this.#ends(wire, "taken"); wire.close(); }
+  }
+  #ends(wire: Wire, why: "exited" | "taken"): void { wire.send(JSON.stringify({ type: "end", why } satisfies TerminalWord)); }
 
   /** It knows nobody any more who was here, as after its Ovis has begun anew. */
   forget(): void { this.#viewers.clear(); }
@@ -84,7 +110,7 @@ export class ScriptedTerminal {
   }
 
   open(wire: Wire): void {
-    const { viewer, fit, columns, rows, wish, mark, packed, behind } = TerminalQuery.parse(Object.fromEntries(wire.data.query)), known = this.#viewers.get(viewer);
+    const { viewer, fit, columns, rows, wish, mark, packed, behind, take } = TerminalQuery.parse(Object.fromEntries(wire.data.query)), known = this.#viewers.get(viewer);
     const now = known ?? { id: crypto.randomUUID(), typed: 0, wish };
     this.#viewers.set(viewer, now);
     if (known ? wish > now.wish : fit === "always") this.#wants(viewer, fit === "always" ? { columns, rows } : null);
@@ -93,7 +119,10 @@ export class ScriptedTerminal {
     this.behind = behind !== undefined;
     this.opened++;
     if (this.misses) return;
+    if (this.#elsewhere && take === undefined) { this.#ends(wire, "taken"); return wire.close(); }
+    this.#elsewhere = false;
     wire.send(JSON.stringify({ type: "here", mark: now.id, typed: mark === now.id ? now.typed : null, goes_on: false, types: this.types, ...packed && { packed: true } } satisfies TerminalWord));
+    wire.send(JSON.stringify({ type: "company", is: this.#company } satisfies TerminalWord));
     if (!this.late) this.#screen(wire, !this.theirs && this.#sizer === viewer, true);
   }
 

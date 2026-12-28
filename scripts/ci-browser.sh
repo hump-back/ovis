@@ -271,8 +271,10 @@ run_script scripts/relay-e2e-regression.ts
 run_script scripts/relay-shell-part1-browser-qa.ts
 run_script scripts/relay-shell-part2-browser-qa.ts
 run_script scripts/relay-shell-part3-browser-qa.ts
+run_script scripts/relay-next-shell-qa.ts
 run_script scripts/relay-client-skew-regression.ts
 run_script scripts/relay-two-relays-regression.ts
 run_script scripts/relay-offline-reasons-regression.ts
 run_script scripts/relay-media-browser-qa.ts
 run_script scripts/new-screens-regression.ts
+run_script scripts/next-first-door-trial.ts

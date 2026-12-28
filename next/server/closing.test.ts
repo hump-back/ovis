@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Pane } from "../protocol/v1.ts";
 import { Chats } from "./chats.ts";
-import { cutsOf, mayClose } from "./closing.ts";
+import { cutsOf, LOCKED, mayClose, mayEnd, UNREAD } from "./closing.ts";
 import type { Runtime } from "./runtime.ts";
 import { Turns } from "./turns.ts";
 
@@ -14,12 +14,29 @@ const quiet = { closes: async () => ({ goesOn: false, record: undefined, unsaid:
 /** Why it is not closed without a question; undefined where it is. */
 const why = async (asked: Promise<void>): Promise<string | undefined> => asked.then(() => undefined, (error: Error & { kind?: string }) => cutsOf(error.kind) ?? error.message);
 
+it("ends no locked agent, by its pane, its tab, its workspace or its worktree, by the id that the locks have", async () => {
+  const panes = [pane("a", "idle"), pane("moved", "idle", { own: "before" })], pins = [{ kind: "pane" as const, id: "before", locked: true }, { kind: "pane" as const, id: "a" }];
+  const list = { ...listOf(panes), all: () => ({ type: "all" as const, entities: [{ kind: "workspace" as const, id: "w", name: "w", panes: ["a", "moved"], tabs: ["t"] }, { kind: "workspace" as const, id: "free", name: "free", panes: ["a"], tabs: [] }] }) };
+  for (const wanted of [{ do: "close", pane: "moved" }, { do: "close_tab", tab: "t" }, { do: "close_workspace", workspace: "w" }, { do: "delete_worktree", workspace: "w", folder: "/w" }] as const) expect(await why(mayEnd(wanted, list, { all: () => pins }))).toBe(LOCKED);
+  for (const wanted of [{ do: "close", pane: "a" }, { do: "close_workspace", workspace: "free" }, { do: "name_tab", tab: "t", name: "x" }] as const) await mayEnd(wanted, list, { all: () => pins });
+  // that of another PC with the same id is not it
+  await mayEnd({ do: "close", pane: "moved" }, list, { all: () => [{ ...pins[0]!, pc: "mini" }] });
+  // where the terminals could not be read nobody can say which ones end
+  expect(await why(mayEnd({ do: "close_tab", tab: "t" }, { ...list, panesOf: () => [], isStale: true }, { all: () => pins }))).toBe(UNREAD);
+  // one that is closed only at rest was looked at a moment ago, and nothing is read between that and its end
+  await mayEnd({ do: "close", pane: "a", resting: true }, { ...list, news: () => Promise.reject(new Error("read again")) }, { all: () => pins });
+  // one that came into the tab since the list was read
+  const late = [pane("a", "idle")];
+  expect(await why(mayEnd({ do: "close_tab", tab: "t" }, { ...list, ...listOf(late), panesOf: () => [...late], news: async () => { late.push(panes[1]!); } }, { all: () => pins }))).toBe(LOCKED);
+});
+
 it("looks at every agent in a tab as it is now, and names what weighs most", async () => {
   const close = (panes: readonly Pane[], stale = false) => why(mayClose({ do: "close_tab", tab: "t", resting: true }, {}, listOf(panes, stale), quiet, new Turns()));
   expect(await close([pane("a", "idle"), pane("b", "done"), pane("c", "working", { agent: null } as Partial<Pane>)])).toBeUndefined();
   expect(await close([pane("a", "idle"), pane("b", "blocked"), pane("c", "working")])).toBe("works");
   expect(await close([pane("a", "unknown"), pane("b", "blocked")])).toBe("asks");
   expect(await close([pane("a", "working", { background: true })])).toBe("goes_on");
+  expect(await close([pane("a", "done", { backgroundCount: 1 })])).toBe("goes_on");
   // it waits for a page that a person has, with its turn over
   expect(await close([pane("a", "done", { handed: { at: 1, reason: "Sign in" } })])).toBe("asks");
   expect(await close([pane("a", "idle")], true)).toBe("unknown");
@@ -30,6 +47,12 @@ it("looks at every agent in a tab as it is now, and names what weighs most", asy
   }
   // somebody was asked
   expect(await why(mayClose({ do: "close_tab", tab: "t" }, {}, listOf([pane("c", "working")]), quiet, new Turns()))).toBeUndefined();
+});
+
+it("asks about an agent at rest beside a watch, and ends it for no yes while it is locked", async () => {
+  const panes = [pane("a", "done", { backgroundCount: 1 })], list = { ...listOf(panes), all: () => ({ type: "all" as const, entities: panes }) }, pins = { all: () => [{ kind: "pane" as const, id: "a", locked: true }] };
+  const end = async (wanted: { do: "close"; pane: string; resting?: true }): Promise<void> => { await mayClose(wanted, {}, list, quiet, new Turns()); await mayEnd(wanted, list, pins); };
+  expect([await why(end({ do: "close", pane: "a", resting: true })), await why(end({ do: "close", pane: "a" }))]).toEqual(["goes_on", LOCKED]);
 });
 
 it("does not close a pane that a message goes into, though its agent still seems to rest", async () => {

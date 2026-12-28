@@ -10,9 +10,10 @@ import { omo } from "./omo/agent.ts";
 import { omp } from "./omp/agent.ts";
 import { opencode } from "./opencode/agent.ts";
 import { pi } from "./pi/agent.ts";
+import { qwen } from "./qwen/agent.ts";
 
 /** Every agent with a folder here: a new one is its folder and its line. */
-export const AGENTS: readonly Agent[] = [claude, codex, cursor, copilot, grok, agy, opencode, pi, omp, omo, hermes];
+export const AGENTS: readonly Agent[] = [claude, codex, cursor, copilot, grok, agy, opencode, pi, omp, omo, hermes, qwen];
 
 const byName = new Map(AGENTS.flatMap((agent) => [agent.id, ...agent.reportedAs ?? []].map((name) => [name, agent] as const)));
 

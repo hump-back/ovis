@@ -2,6 +2,7 @@ import { FIRST } from "../protocol/first.ts";
 import type { Drafts } from "./drafts.ts";
 import { inWords } from "./earlier.ts";
 import { inTime, STORE_MS } from "./kept.ts";
+import { asDraft, withNames } from "./labels.ts";
 import { toEarlier } from "./linked.ts";
 import { isOpen, type Outbox, PASTED, within } from "./outbox.ts";
 import { soon } from "./soon.ts";
@@ -28,9 +29,10 @@ export function tellClosed(workspace: boolean): void {
   const timer = setInterval(() => { if (Date.now() > over || screenAt(location.href) !== at) end(); }, 250);
   line.addEventListener("click", end);
   // inside #root before Note so a note lies over this passive hint (both on main and with #8196's z-order); wait for React's first commit so createRoot does not clear it
-  if (root === document.body || root.firstElementChild) root.prepend(line);
+  const drawn = (): boolean => root.querySelector(":scope > :not(.boot)") !== null;
+  if (root === document.body || drawn()) root.prepend(line);
   else {
-    watch = new MutationObserver(() => { if (!gone && root.firstElementChild) { watch?.disconnect(); root.prepend(line); } });
+    watch = new MutationObserver(() => { if (!gone && drawn()) { watch?.disconnect(); root.prepend(line); } });
     watch.observe(root, { childList: true });
   }
   say(text);
@@ -54,10 +56,10 @@ export async function leave(outbox: Outbox, drafts: Drafts): Promise<void> {
       for (const { request, address, pane, what } of outbox.items().filter(isOpen)) {
         if (outbox.isLoose(request) !== loose) continue;
         // that box cannot have files: they wait in the one of these screens, and their names say so there. A long paste is text again, where that box takes it
-        const box = `${address}|${pane}`, files = what.kind === "message" ? what.files.map(({ file }) => file) : [], words = await inWords({ text: what.text ?? "", files });
+        const box = `${address}|${pane}`, files = what.kind === "message" ? what.files.map(({ file }) => file) : [], draft = asDraft({ text: what.text ?? "", files: what.kind === "message" ? what.files : [] }), words = await inWords(draft);
         await outbox.take(request, () => {
           if (over) return false;
-          const fits = drafts.of(box).text.length + words.length < MOST, text = fits ? words : [what.text, ...files.map(({ name }) => `[${name}]`)].filter(Boolean).join("\n\n");
+          const fits = drafts.of(box).text.length + words.length < MOST, text = fits ? words : [withNames(draft.text, draft.pictures), ...draft.files.map(({ name }) => `[${name}]`)].filter(Boolean).join("\n\n");
           if (text) drafts.add(box, { text, files: fits ? files.filter(({ name }) => !PASTED.test(name)) : files });
           return true;
         });

@@ -15,9 +15,15 @@ function threads(home: string): Database | null {
 
 /** The conversation its screen is in, by its id: today's Ovis starts Codex through a socket of its own, and notes beside that which one it shows. */
 async function shownBy(processes: Running["processes"]): Promise<string | undefined> {
-  const words = processes.flatMap(({ argv }) => argv), [, folder] = /^unix:\/\/(\/.*\/ovis-codex-\w+)\/view\.sock$/.exec(words[words.indexOf("--remote") + 1] ?? "") ?? [];
-  const { threadId }: Json = folder && await Bun.file(join(folder, "selection.json")).json().catch(() => null) || {};
-  return typeof threadId === "string" ? threadId : undefined;
+  for (const { argv } of processes) {
+    const at = argv.indexOf("--remote"), remote = at >= 0 ? argv[at + 1] : argv.find((word) => word.startsWith("--remote="))?.slice(9);
+    const folder = /^unix:\/\/(\/.*\/ovis-codex-\w+)\/view\.sock$/.exec(remote ?? "")?.[1];
+    if (!folder) continue;
+    const { threadId }: Json = await Bun.file(join(folder, "selection.json")).json().catch(() => null) ?? {};
+    // The viewer is between conversations: nothing on the old screen may choose one for it.
+    return typeof threadId === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(threadId) ? threadId : "";
+  }
+  return undefined;
 }
 
 interface Row { path: string; named: number; here: number; at: number }
@@ -188,8 +194,8 @@ function tell(line: Json): Told[] {
     }
     case "function_call_output": case "custom_tool_call_output": {
       const answer = textOf(payload["output"]), call = payload["call_id"];
-      // where the patch did not go in, what stands behind it never ran
-      return [{ type: "answer", call: `${call}${IN_SCRIPT}`, ok: !UNPATCHED.test(answer), text: "" }, { type: "answer", call, ok: !failed(answer), text: printed(answer), ...picturesOf(payload["output"]) }];
+      // where the patch did not go in, what stands behind it never ran. Only a script with a patch in it has a call of that name
+      return [{ type: "answer", call: `${call}${IN_SCRIPT}`, ok: !UNPATCHED.test(answer), text: "", maybe: true }, { type: "answer", call, ok: !failed(answer), text: printed(answer), ...picturesOf(payload["output"]) }];
     }
     default: return [];
   }
@@ -279,7 +285,7 @@ function printed(answer: string): string {
 }
 
 const kept = jsonlRecords({
-  of: newest, tell,
+  of: newest, tell, heads: true,
   // a helper may be given what was said before it
   copied: (first, line) => line["ordinal"] < first["payload"]?.subagent_history_start_ordinal,
 });
@@ -338,10 +344,15 @@ async function standsOf(helper: string): Promise<Stands | undefined> {
 
 export const records: Records = {
   ...kept, about, anywhere: true, helper: helperOf,
-  async own({ processes }, records) {
-    const id = await shownBy(processes);
-    // after somebody went back in it, the name goes on behind that
-    return id && records.find((path) => path.includes(`-${id}`));
+  async own(running, records) {
+    const id = await shownBy(running.processes);
+    if (!id) return id === "" ? null : undefined;
+    // A paginated rollout can have a segment after the thread id. An id in a
+    // parent directory or at the start of another id names no such thread.
+    const paths = records.length ? records : await newest(running);
+    const matches = [...new Set(paths.filter((path) => basename(path).replace(/(?:_[a-f0-9-]{36})?\.jsonl$/i, "").endsWith(`-${id}`)))];
+    if (matches.length > 1) return null;
+    return matches[0] ?? { begun: `${(await homeOf(running.processes)).at}#${id}` };
   },
   /** A command says by its number that it runs on, also to a script of Codex's own, which may do so in turn; only what a script prints is here. */
   async leaves(record, since) {

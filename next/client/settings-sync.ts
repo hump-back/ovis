@@ -30,6 +30,7 @@ const USAGE_CHOICE_FIELD: Readonly<Record<string, "count" | "sort" | "source">> 
 const SEPARATE: Readonly<Record<string, string>> = {
   uiFontFamily: "ovis:ui-font", sidebarContext: "ovis:sidebar-context", sidebarAgentTree: "ovis:sidebar-agent-tree", sidebarHideAgentsList: "ovis:sidebar-hide-agents-list", fileFontSize: "ovis:file-font-size", pcLoad: "ovis:pc-load", enterSends: "ovis:enter-sends", expandThinking: "ovis:expand-thinking", composerArtifacts: "ovis:composer-artifacts",
   composerAttachLongPaste: "ovis:composer-attach-long-paste", terminalDisplayMode: "ovis:terminal-display-mode", terminalSecretField: "ovis:terminal-password-field", terminalScrollbackMb: "ovis:terminal-scrollback-mb",
+  predictiveEcho: "ovis:terminal-predictive-echo", predictiveEchoUnderline: "ovis:terminal-predictive-echo-underline",
   terminalRenderer: RENDERER_KEY, terminalImages: "ovis:terminal-pictures", terminalKeyboardOnRequest: "ovis:terminal-keyboard-on-request", terminalFoldKeyBar: "ovis:terminal-fold-key-bar",
   terminalDoubleTapPaste: "ovis:terminal-double-tap-paste", keyBarHaptics: "ovis:key-bar-haptics", terminalAttachButton: "ovis:terminal-attach-button", keyBarCustomStyle: "ovis:key-bar-custom-style",
 };
@@ -195,8 +196,9 @@ function rebase(): void {
 function undoShared(keys: Iterable<string>): void {
   const kept = fields(saved("ovis:settings")), themes = fields(saved("ovis:themes")), custom = fields(saved("ovis:custom-themes")), usage = fields(saved("ovis:next-usage"));
   for (const key of keys) {
-    const before = rollback.get(key), side = SIDES[key], told = key in said.byPc, value = told ? key in pcPrefs ? pcPrefs[key] : said.byPc[key] : before?.value;
+    const before = rollback.get(key), side = SIDES[key], told = key in said.byPc, value = told ? said.byPc[key] : before?.value;
     if (!before) continue;
+    if (told) pcPrefs[key] = value;
     // one that only the PC had is not this device's own now
     if (before.had) kept[key] = value; else delete kept[key];
     if (key in USAGE_SEPARATE) { const own = told ? value : before.extra; remember(USAGE_SEPARATE[key]!, own === undefined || own === null ? null : JSON.stringify(own)); }

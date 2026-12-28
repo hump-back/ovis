@@ -57,7 +57,6 @@ import { machineExecRoute } from "./machine-exec.ts";
 import { nativeTaskRoutes } from "./native-task-routes.ts";
 import { handleAccountRequest } from "../account/routes.ts";
 import { handleRelayRequest } from "../relay/routes.ts";
-import type { OpenTunnel } from "./tunnel.ts";
 import { handlePushRequest } from "../services/notify/push-requests.ts";
 
 export interface RequestServices {
@@ -98,8 +97,6 @@ export interface RequestServices {
   readonly agentDetector: AgentDetector;
   readonly agentOffered: (kind: string, checkProfile?: boolean) => Promise<boolean>;
   readonly agentInstaller: AgentInstaller;
-  /** the way to this PC from any network; null where it is not turned on (apps/host/routes/tunnel.ts) */
-  readonly tunnel: OpenTunnel | null;
   readonly openCodeState: OpenCodePromptState;
   readonly approvals: ApprovalHub;
   readonly cliProxyRoutes: CLIProxyRoutes;
@@ -211,7 +208,7 @@ async function dispatch(route: RouteRequest): Promise<Response | undefined> {
 
   // static client - public even when the API is gated, so the login UI can load
   setRequestRoute("static");
-  return (options.distDir === undefined ? serveStatic : staticSite(options.distDir))(route.pathname, request.headers.get("accept-encoding"), requestOrigin(request));
+  return (options.distDir === undefined ? serveStatic : staticSite(options.distDir))(route.pathname, request.headers.get("accept-encoding"), requestOrigin(request), new URL(request.url).search);
 }
 
 /** The account and the relay. */

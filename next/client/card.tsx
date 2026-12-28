@@ -27,9 +27,9 @@ for (const end of ["click", "keyup", "pointercancel"] as const) document.addEven
 /**
  * Whether the press that is under way is meant for `what`: that was on the screen, and stood there for a moment, before the
  * finger or the key came down. `anew` lets that moment begin again, as after a press that came too early to a question: so a
- * run of taps never gets through. `read` is told once somebody can have read it. Undefined is nothing, and not new where one begins with it.
+ * run of taps never gets through. `least`: so long it has to have stood there. `read` is told once somebody can have read it. Undefined is nothing, and not new where one begins with it.
  */
-export function useMeant(what: unknown, read?: () => void): { isMeant: () => boolean; anew: () => void } {
+export function useMeant(what: unknown, read?: () => void): { isMeant: (least?: number) => boolean; anew: () => void } {
   const since = useRef(what === undefined ? -Infinity : Infinity), anew = (): void => { if (since.current < Infinity) since.current = performance.now(); };
   useLayoutEffect(() => {
     if (what === undefined && since.current === -Infinity) return;
@@ -40,7 +40,7 @@ export function useMeant(what: unknown, read?: () => void): { isMeant: () => boo
     });
     return () => { cancelAnimationFrame(frame); clearTimeout(timer); };
   }, [what]);
-  return { anew, isMeant: () => (pressed ?? performance.now()) - since.current >= FRESH_MS };
+  return { anew, isMeant: (least = FRESH_MS) => (pressed ?? performance.now()) - since.current >= least };
 }
 
 /** The same for a question, whose `content` is shown as `fresh` until it can have been read. */
@@ -59,12 +59,12 @@ export function useRead(content: string) {
 }
 
 /** What became of an answer, in words; null while there is nothing to say. */
-export function saidOf({ state, what, unsure, held, pane }: Sent): string | null {
+export function saidOf({ state, what, unsure, held, waits, pane }: Sent): string | null {
   const answer = what.kind === "answer";
   switch (state) {
     case "sending": return t.sending;
     case "waiting": return answer ? t.waitsForConnection : unsure ? t.messageUnsure : what.conversation === null ? t.messageWaitsBriefly : t.messageWaits;
-    case "expired": return answer ? t.answerExpired : unsure ? t.messageExpiredUnsure : held ? t.messageHeld : t.messageExpired;
+    case "expired": return waits ? waits === "before" ? t.messageKeptBefore : t.messageKept : answer ? t.answerExpired : unsure ? t.messageExpiredUnsure : held ? t.messageHeld : t.messageExpired;
     case "gone": return t.answerGone;
     case "refused": return t.answerRefused;
     case "unclear": return pane === COLLIE ? t.unheard : answer ? t.answerUnclear : t.messageUnclear;

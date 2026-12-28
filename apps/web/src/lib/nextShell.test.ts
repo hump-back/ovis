@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, expect, it } from "bun:test";
-import { SCREENS } from "../../../../next/protocol/first.ts";
-import { endVisit, goOn, guided, leadTo, newFirst, openNew, toGuide, visiting } from "./newScreens.ts";
-import { countBack, goOnToNext, nextAddress, nextPane, nextShows, setReady } from "./nextShell.ts";
+import { begin, endVisit, guided, leadTo, toGuide, visiting } from "./newScreens.ts";
+import { countBack, goOnToNext, nextAddress, nextPane, nextShows, setReady } from "../../../../next/bridge/lib/nextShell.ts";
 
 const PC = "a".repeat(32), OTHER = "b".repeat(32), at = `https://app.test/s/${PC}/`;
 const leads = (url: string): string | null => nextAddress(url, (id) => id === PC);
@@ -15,8 +14,21 @@ it("leads from today's address of a pane to the same one on the new screens, whi
   expect(nextPane(PC, "build-box", "p1")).toBe(`/pc/${PC}/pc/build-box/pane/p1`);
 });
 
+it("leads a link to a file in a tab of its own to its page there", () => {
+  expect([`${at}#read=%2Fsrv%2Fa%20b.md%23L3&machine=local`, `${at}?read=~%2Fa.md&machine=shell-pc-${OTHER}`].map(leads)).toEqual([`/s/${PC}/next/#/pc/${PC}/file/%2Fsrv%2Fa%20b.md%23L3`, `/s/${PC}/next/#/pc/${OTHER}/file/~%2Fa.md`]);
+});
+
+it("leads a link for new work to the form there, with all that it says", () => {
+  expect(leads(`${at}?new=workspace&cwd=%2Fsrv&name=Fix&agent=codex&first=Go`)).toBe(`/s/${PC}/next/#/pc/${PC}/new?cwd=%2Fsrv&name=Fix&agent=codex&first=Go`);
+  expect(leads(`${at}#machine=shell-pc-${OTHER}&ws=w2-shop&pane=w2%3Ap1&view=chat&new=tab&agent=shell`)).toBe(`/s/${PC}/next/#/pc/${OTHER}/new/w2-shop?agent=shell`);
+  expect(leads(`${at}?new=tab&ws=&pane=w2%3Ap1`)).toBe(`/s/${PC}/next/#/pc/${PC}/new/w2`);
+  // whoever has begun to write one here goes on here, on that machine of that PC
+  stand("sessionStorage", { [`ovis:new-session-draft:${PC}\nlocal\ntab:w2`]: "{}", [`ovis:new-session-draft:${OTHER}\nbox\nworkspace`]: "{}" });
+  expect(["?new=tab&ws=w2-shop&name=Logs", "?new=workspace&machine=local", "?new=workspace&machine=", "?new=workspace&machine=box"].map((link) => leads(at + link))).toEqual([null, null, null, `/s/${PC}/next/#/pc/${PC}/pc/box/new`]);
+});
+
 it("leaves today's page what only that can do, and the PCs without the new screens", () => {
-  for (const own of ["#offer=x", "#settings=devices", "?file=a.md", "#read=a.md", "#new=1", "?pane=p1#offer=x"]) expect(leads(at + own)).toBeNull();
+  for (const own of ["#offer=x", "#settings=devices", "?file=a.md", "#read=a.md&settings=usage", "#new=1", "?pane=p1#offer=x"]) expect(leads(at + own)).toBeNull();
   expect(leads(`https://app.test/s/${OTHER}/`)).toBeNull();
   expect(leads("https://app.test/#my-pcs")).toBeNull();
 });
@@ -70,7 +82,7 @@ it("does not go round for ever with a new page that cannot reach the PC, and goe
 });
 
 /** A page's own copy of it, as each load has one. */
-const load = (): Promise<typeof import("./nextShell.ts")> => import(`./nextShell.ts?${Math.random()}`);
+const load = (): Promise<typeof import("../../../../next/bridge/lib/nextShell.ts")> => import(`../../../../next/bridge/lib/nextShell.ts?${Math.random()}`);
 
 it("leaves today's page to who uses it by then, and opens the new one at the next start", async () => {
   const went = todays(), page = await load();
@@ -107,7 +119,7 @@ it("leads back from the settings to the new page they were opened from, also fro
   for (const to of ["", "//elsewhere.test/"]) for (const mark of ["#", "?"]) {
     todays(`${mark}${new URLSearchParams({ today: to }).toString()}`);
     (await load()).openNext();
-    goOn();
+    begin();
     expect(visiting()).toBe(false);
   }
 });
@@ -128,18 +140,10 @@ it("leads whoever opened the first run's guide from the settings to the pane it 
   expect(went).toEqual([`/s/${PC}/next/#/pc/${PC}/pane/w1%3Ap9`]);
 });
 
-it("opens today's page at each start where somebody chose that on this device, until they want the new one again, also of a PC that did not join the account", async () => {
-  localStorage.setItem(SCREENS, "today");
-  const went = todays("#machine=local&pane=w1%3Ap2"), page = await load();
-  page.openNext();
-  await page.goOnToNext(PC, { fetch: async () => new Response("", { status: 404 }) }, "");
-  expect(newFirst()).toBe(false);
-  await page.goOnToNext(PC, has, null);
-  expect([went, newFirst()]).toEqual([[], true]);
-  openNew();
-  (await load()).openNext();
-  await (await load()).goOnToNext(PC, has, null);
-  expect(went).toEqual(Array(2).fill(`/s/${PC}/next/#/pc/${PC}/pane/w1%3Ap2`));
+it("leads a link for new work to its form also where today's page had to ask the PC first", async () => {
+  const went = todays("#new=workspace&name=Fix");
+  await (await load()).goOnToNext(PC, has, "");
+  expect(went).toEqual([`/s/${PC}/next/#/pc/${PC}/new?name=Fix`]);
 });
 
 it("stays with today's page that somebody asked for also in a browser that keeps nothing", async () => {

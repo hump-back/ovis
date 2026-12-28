@@ -563,8 +563,16 @@ it, and the identity reset is refused.
    while the page is hidden waits at least 1 second, and showing the page connects at once. A
    sleep/wake clock-jump detector ([`packages/mux/relay-wake.ts`](../packages/mux/relay-wake.ts)) also closes
    half-open channels and cancels backoff on OS resume so reconnects start immediately without
-   waiting for a keepalive timeout. After an
-   attempt that waited its whole time at the relays for a PC that is away, a page on screen asks again
+   waiting for a keepalive timeout.
+
+   While the new screens are visible, the page checks for unacknowledged frames every 1.5 seconds.
+   If any are outstanding, or the connection has been quiet for twelve seconds, it asks the PC for a
+   PONG. This automatic check allows three seconds for a reply, even on a connection that answered
+   quickly while idle. Each sign of progress gives the PC more time. A recently opened connection
+   that goes silent gets the usual short pause before another try. **Check again** probes a connection
+   that still looks open first, and redials if it hears nothing within one to three seconds.
+
+   After an attempt that waited its whole time at the relays for a PC that is away, a page on screen asks again
    after 1 second; a hidden one, and one a relay turned away because too many wait there, keep their
    growing wait. A resume waits by the same rule
    ([`next/bridge/lib/relay/transport.ts`](../next/bridge/lib/relay/transport.ts)).
@@ -875,8 +883,12 @@ A phone has one connection to the PC, so the mux shares it out:
   These values are set in [`packages/mux/relay-mux.ts`](../packages/mux/relay-mux.ts) and
   [`packages/mux/relay-mux-engine.ts`](../packages/mux/relay-mux-engine.ts).
 - **Scheduling.** Control frames go first, at most 8 in a row while data waits. Interactive streams
-  (WebSockets such as the terminal's `/ws`, and the PC list's event stream) and bulk streams
-  (everything else) then take turns, four interactive frames to one bulk, round robin within each.
+  (terminal sockets at `/ws` or `/v1/panes/<pane>/terminal`, and GET event streams at
+  `/api/machines/events` or `/v1/events`, also over a socket for the latter, including the `/v1` paths behind `/pc/<id>`) and bulk streams
+  (everything else) then take turns, round robin within each class. After four times the wire size
+  of a bulk frame in interactive traffic, one ready bulk frame gets a turn. Receipts make
+  room for that frame before smaller interactive frames spend the shared flight budget. A full
+  bulk budget, a stream waiting for credit or a file that has nothing ready never holds up a terminal.
 - **Queues.** A sender queues at most 4 MiB, and at most 3 MiB of that for streams other than
   terminals, so terminal output always has room.
 - **Waiting requests.** When every stream slot is taken, the app's HTTP requests wait their turn in

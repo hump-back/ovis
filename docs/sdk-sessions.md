@@ -270,7 +270,14 @@ the page nor read it: every call fails with `browser_control_paused`, one that w
 says who holds the page and nothing of what is on it. That keeps out whoever asks as an agent does: a program on this PC
 that forges a window's request, on the new screens' connection to the page too, is not told apart from a window. The agent
 browser keeps one profile in Ovis's state folder, so sign-ins last from one control to the next; `fresh` gives a control
-an empty profile of its own. A sign-in that its site keeps only until the browser closes lasts until Ovis is started again.
+an empty profile of its own. It does not take over the account of the computer either, as Edge would by itself in a new
+profile. A sign-in that its site keeps only until the browser closes lasts until Ovis is started again.
+
+`browser.end` gives up the control and closes nothing: the page stays open in its panel for the person. The agent that had it
+goes on there as it left it, with a `browser.control` in the same conversation. Where Ovis cannot tell that it is the same
+one, for any other agent, and with `fresh` then or now, that opens a new page at the panel's address, with nothing of what was
+written in the one before. A page that a person opened, or took while no agent had it, is theirs to leave to the agents:
+whichever starts a control of it goes on there. `browser.close` closes a page and its panel.
 
 A page that nobody uses for three hours is closed, so that it takes no more memory and processor: its control ends, the
 panel stays, and `browser.control` opens it again at the panel's address. Sign-ins stay, except with `fresh`. What stood in a
@@ -334,7 +341,8 @@ and the cookies requests carry are left out of the network events it hears (a sc
 as the window that shows it to the person. A page that a window stands in front of gets no input: the tool drives the window,
 or closes it first. It answers a dialog as in any Chrome, unless somebody has done so already. A window that the page opens
 waits for the tool as it does there, and for each of several, so that they hear also what the window asks at once, but for
-five seconds at most.
+five seconds at most. Chrome does not hold a window that a press with Ctrl or the middle button opens: what the first script
+of its page asks may come before the tool is ready there, which then waits for good. `browser.state` says what is asked.
 While the person holds the page every command fails with `browser_control_paused`, reads too, and no event comes. The
 connection closes once the page is the agent's again, and the tool connects anew; it also closes when the control ends.
 

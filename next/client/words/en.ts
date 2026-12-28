@@ -15,7 +15,7 @@ export const words = {
   muted: "Alerts muted", planOf: (done: number, total: number) => `Plan: ${done} of ${total} done`, detached: "Detached HEAD",
   orders: { state: "Priority", workspace: "Grouped by workspace", waiting: "Waiting first", activity: "Activity", name: "Name" },
   gone: "This terminal is not open any more.", pick: "Pick an agent on the left.", noneOpen: "Nothing is open on this PC.", toLast: "Open the last one",
-  more: "More", chosen: "Chosen", nextWaiting: "Open the next one that waits", toFace: { terminal: "Switch to the terminal", chat: "Switch to the chat" }, copyLink: "Copy link", openInOld: "Open in the old Ovis", toEarlier: "Back to the earlier screens",
+  more: "More", chosen: "Chosen", nextWaiting: "Open the next one that waits", toFace: { terminal: "Switch to the terminal", chat: "Switch to the chat" }, copyLink: "Copy link", openInOld: "Open in the old Ovis", recoverUnsent: "Recover unsent text",
   pullRequests: "Pull requests", pulls: (n: number, state: string) => `${n} pull requests, first: ${state}`, pullState: { failing: "Checks fail", changes: "Changes requested", pending: "Checks are running", open: "Open", draft: "Draft", other: "State not known", merged: "Merged", closed: "Closed" },
   needYou: (n: number) => n === 1 ? "1 needs you" : `${n} need you`,
   // an answer
@@ -36,7 +36,7 @@ export const words = {
   copyAll: "Copy all of it",
   changedFiles: (n: number) => `Changed files ${n}`,
   // new work
-  newWork: "New work", installAgent: "Install an agent", connectPhone: "Connect your phone", newAgentTab: "New tab with agent…", startedAndGone: "It started, but its terminal is not there. It may have ended at once.",
+  newWork: "New work", newSpace: "New workspace", installAgent: "Install an agent", connectPhone: "Connect your phone", newAgentTab: "New tab with agent…", startedAndGone: "It started, but its terminal is not there. It may have ended at once.",
   closeWorkspace: "Close workspace", closeWhat: (name: string, _what: "workspace" | "tab" | "pane") => `Close ${name}?`,
   close: "Close",
   webPage: "Web page",
@@ -44,7 +44,8 @@ export const words = {
   // tabs and splits
   tab: (n: number) => `Tab ${n}`, newTab: "New tab", moreTabs: (n: number) => `${n} more tabs`, renameTab: "Rename tab", closeTab: "Close tab", closePane: "Close pane", renamePane: "Rename pane", splitRight: "Split right", splitDown: "Split down", zoomPane: "Zoom pane", unzoomPane: "Unzoom pane", resizeSplit: "Resize split",
   tabActions: (name: string) => `Actions for ${name}`, paneActions: (name: string) => `Pane actions for ${name}`, notDone: "Not done.", maybeDone: "No answer from the PC. It may have been done all the same.",
-  losesUnsent: "Something there is not sent yet and is lost with it.",
+  picked: "Picked",
+  isLocked: (name: string) => `${name} is locked. Unlock it in its menu first.`, losesUnsent: "Something there is not sent yet and is lost with it.",
   cuts: {
     works: "Its agent is working. What it is doing, and every command still running in it, ends with it.", asks: "Its agent waits for your answer, and ends with it.",
     unknown: "Nobody can say what its agent is doing now. It ends with it, and so does every command still running in it.", goes_on: "Something its agent started still runs, or it is to go on by itself. That ends with it.",

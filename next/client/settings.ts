@@ -42,7 +42,7 @@ export const alertsOf = {
   get done() { return oneOf("alertDone", ["off", "long", "always"]) ?? "long"; },
 };
 
-/** How the signs of the agents are drawn: as Ovis has them, as the terminal app of herdr in its two ways, as the Herdr app, or as Ovis had them before these screens. */
+/** How the signs of the agents are drawn: as the Herdr app, which is what somebody has who chose none, as Ovis has them, as the terminal app of herdr in its two ways, or as Ovis had them before these screens. */
 export type Signs = "classic" | "dots" | "symbols" | OwnSigns;
 export type OwnSigns = "herdr" | "earlier";
 /**
@@ -61,7 +61,7 @@ export function keepSigns(signs: OwnSigns | null): void {
   unkept = recall(OWN_KEY) === kept ? undefined : beside;
 }
 /** Asked for by every sign there is, so it is read once for each change (`apply`). */
-let signs: Signs = "classic";
+let signs: Signs = "herdr";
 
 export const settings = {
   get signs() { return signs; },
@@ -76,6 +76,8 @@ export const settings = {
   get pulls() { return all["showPullRequests"] !== false; },
   /** The screen of this device stays lit while somebody looks at an agent or a terminal. */
   get staysLit() { return all["keepScreenOn"] === true; },
+  /** How much is drawn over a web page of what an agent does there. */
+  get agentMoves() { return oneOf("agentMoves", ["quiet", "off"]) ?? "full"; },
   /** What a pane shows that was not looked at yet; null as the device is. */
   get opensWith() { return oneOf("defaultView", ["chat", "terminal"]); },
   /** The PCs by their ids, `local` the one the page came from: in the order somebody put them in, and those they do not want to see here. */
@@ -120,11 +122,13 @@ export function change(news: Record<string, unknown>): void {
   // the old client has its pins beside its settings, and goes by them
   if ("pinnedTabs" in news) remember("ovis:pinned-tabs", JSON.stringify(news["pinnedTabs"]));
 }
-const STORAGE_KEY = /^ovis:(?:settings|alert-filters|themes|custom-themes|ui-font|file-font-size|pc-load|enter-sends|expand-thinking|composer-(?:artifacts|attach-long-paste)|terminal-(?:display-mode|password-field|scrollback-mb|pictures|images|font-size|line-height|keyboard-on-request|fold-key-bar|double-tap-paste|attach-button)|key-bar(?:-(?:own|revision|haptics|custom-style))?|renderer|mirror-wrap|next-terminal-input|usage-(?:sort|source)|next-usage|sidebar-(?:context|agent-tree|hide-agents-list)|herdr-signs)$/;
+const STORAGE_KEY = /^ovis:(?:settings|alert-filters|themes|custom-themes|ui-font|file-font-size|pc-load|enter-sends|expand-thinking|composer-(?:artifacts|attach-long-paste)|terminal-(?:display-mode|password-field|scrollback-mb|pictures|images|font-size|line-height|keyboard-on-request|fold-key-bar|double-tap-paste|attach-button|predictive-echo(?:-underline)?)|key-bar(?:-(?:own|revision|haptics|custom-style))?|renderer|mirror-wrap|next-terminal-input|usage-(?:sort|source)|next-usage|sidebar-(?:context|agent-tree|hide-agents-list)|herdr-signs)$/;
 export function refresh(keepPending = true): void {
   const fresh = fields(saved("ovis:settings")), filters = fields(saved("ovis:alert-filters"));
   for (const k of Object.keys(all)) if (!(k in fresh) && (!keepPending || !pending.has(k))) delete all[k];
   for (const [k, v] of Object.entries(fresh)) if (!keepPending || !pending.has(k)) all[k] = v;
+  // another window may keep older replies there for a moment. What is written from those would bring them back beside the new ones
+  if ("quickReplies" in said.byPc && !(keepPending && pending.has("quickReplies"))) all["quickReplies"] = said.byPc["quickReplies"];
   for (const k of Object.keys(heard)) if (!(k in filters)) delete heard[k];
   Object.assign(heard, filters);
 }
@@ -241,7 +245,9 @@ let baseFont: string | undefined;
 /** Applies sizes, fonts and chat width to the root element, at boot and on each change. */
 export function apply(): void {
   const kept = unkept === undefined ? saved(OWN_KEY) : unkept;
-  signs = (["herdr", "earlier"] as const).find((one) => wordOf(one) === kept) ?? besideOwn();
+  signs = (["herdr", "earlier"] as const).find((one) => wordOf(one) === kept)
+    // the earlier screens write down "classic" for whoever chose it and with any other setting too: nobody who may have chosen it gets others
+    ?? oneOf("statusIndicators", ["classic", "dots", "symbols"]) ?? "herdr";
   const { uiFont, chatFont, uiScale, chatScale, chatUi, fileScale, fileUi, chatWidth } = settings, { style, dataset } = document.documentElement;
   if (baseFont === undefined) { style.removeProperty("--font-ui"); baseFont = getComputedStyle(document.body).fontFamily; }
   const put = (prop: string, value: string | null): void => { if (value === null) style.removeProperty(prop); else style.setProperty(prop, value); };

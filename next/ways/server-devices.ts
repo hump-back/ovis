@@ -19,7 +19,12 @@ export interface PcDevicesState {
   authVia: "local" | "tailscale" | "device" | "token" | "open" | "relay";
   authBearer: boolean;
   ownWindow: boolean;
+  /** A device that was removed here and asks to come back over Tailscale, and what was answered. */
+  returning: { id: string; hostname: string; login: string | null; asked_at: string } | null;
+  returningAnswers: string[];
   tokenConfigured: boolean;
+  /** The access token that lets a browser in. */
+  readonly token: string;
   /** The browser is let in no more: it signed out, or what let it in was revoked. */
   signedOut: boolean;
   signOutFail: boolean;
@@ -48,20 +53,25 @@ export interface PcDevicesState {
   checkComes: Promise<void>;
   /** Who only wants the list has it as it is once this is over. */
   listTakes: Promise<void>;
-  pendingCode: { code: string; id: string; expiresAt: number; for_pc?: string } | null;
+  pendingCode: { code: string; id: string; expiresAt: number } | null;
   /** What pages asked it to end, as they named it. */
   pairCancels: { code?: string; id?: string }[];
   /** A device that uses the next code before the page has even shown it. */
   usesAtOnce: MockPairedDevice | null;
   pairTtlMs: number;
-  pairForPc: string | null;
   pairFail: boolean;
   pairRefused: boolean;
+  /** It takes the code, and the browser keeps nothing of what it says then. */
+  pairInVain: boolean;
   pairRateLimited: boolean;
   pairCounter: number;
   relayApprover: boolean;
   relayStatus: MockRelayStatus | null;
   relayFail: boolean;
+  /** Its list of devices cannot be read, so that it gives up no name of the relay. */
+  relayKeepsName: boolean;
+  /** How often it got another name on the relay. */
+  relayNames: number;
   /** Why it does not start, as the host tells it: off, with the reason, and answer 500. */
   relayStartError: string | null;
   /** It answers before its relay is there, which is until this is false. */
@@ -80,11 +90,11 @@ export interface PcDevicesState {
 
 export function createDevicesState(): PcDevicesState {
   return {
-    authVia: "local", authBearer: false, ownWindow: true, tokenConfigured: false, signedOut: false, signOutFail: false, gateClosed: false, machineProfile: false,
+    authVia: "local", authBearer: false, ownWindow: true, returning: null, returningAnswers: [], tokenConfigured: false, token: "a token/of the PC", signedOut: false, signOutFail: false, gateClosed: false, machineProfile: false,
     accountId: null, accountProvider: null, accountAddRequired: false, accountGone: false, accountWaiting: false, accountStrict: null, accountFail: false,
     devices: [], devicesFail: false, deviceMutateFail: false, revokeFail: false, revokeAllLocalOnly: false, deviceChecks: 0, deviceLists: 0, checkTakes: Promise.resolve(), checkComes: Promise.resolve(), listTakes: Promise.resolve(),
-    pendingCode: null, pairCancels: [], usesAtOnce: null, pairTtlMs: 600_000, pairForPc: null, pairFail: false, pairRefused: false, pairRateLimited: false, pairCounter: 0, relayApprover: true,
-    relayStatus: { phase: "off", blocked: null, error: null, sessions: 0, direct: { on: false } }, relayFail: false, relayStartError: null, relayWaits: false,
+    pendingCode: null, pairCancels: [], usesAtOnce: null, pairTtlMs: 600_000, pairFail: false, pairRefused: false, pairInVain: false, pairRateLimited: false, pairCounter: 0, relayApprover: true,
+    relayStatus: { phase: "off", blocked: null, error: null, sessions: 0, direct: { on: false } }, relayFail: false, relayKeepsName: false, relayNames: 0, relayStartError: null, relayWaits: false,
     relayUsage: { session: { sent: 0, received: 0, seconds: 0 }, today: { sent: 0, received: 0 }, last_7_days: { sent: 0, received: 0 } },
     auditPath: "/home/me/.ovis/audit.jsonl", auditError: null,
     machineFail: null, addressPcRefusal: null, addressPcAdds: [],
@@ -100,7 +110,7 @@ const ADDR_ERR: Readonly<Record<string, [string, number]>> = {
   code: ["Type the six-digit code that PC shows.", 400], wrong_code: ["That code is wrong, spent or expired. Show a new code on that PC and type it.", 400],
   waiting: ["That PC refuses codes for a while after wrong ones. Wait a minute, then try again.", 429], unreachable: ["No PC answered at that address. Check it, and that Ovis runs there.", 502],
   not_ovis: ["No Ovis that pairs devices answered at that address. Update Ovis there, or check the address.", 502], added: ["That PC is already added.", 409],
-  self: ["That address is this PC's own Ovis.", 400], no_answer: ["That PC did not answer.", 502], no_way: ["This PC cannot use such a code.", 400],
+  self: ["That address is this PC's own Ovis.", 400],
 };
 
 /** What /api/health says of who asks and how they got in; `owner`: whether they are told of the runtime too, as apps/host/routes/health-routes.ts has it. */
@@ -169,6 +179,12 @@ export async function handleDevicesApi(request: Request, pathname: string, query
     return Response.json(target.dev.relayUsage, { headers: NO_STORE });
   }
 
+  if (pathname === "/api/auth" && request.method === "POST") {
+    const { token } = await request.json() as { token?: unknown };
+    if (token !== d.token) return fail(401, "invalid_token", "Token does not match");
+    Object.assign(d, { signedOut: false, authVia: "token" });
+    return new Response(null, { status: 204 });
+  }
   if (pathname === "/api/auth" && request.method === "DELETE") {
     if (d.authVia === "relay") return fail(403, "device_key_required", "Relay access uses a paired device key");
     if (d.signOutFail) return fail(500, "internal_error", "Sign-out failed");
@@ -203,10 +219,10 @@ export async function handleDevicesApi(request: Request, pathname: string, query
     const body = await request.json().catch(() => null) as { address?: unknown; code?: unknown } | null;
     if (!body || typeof body.address !== "string") return fail(400, "invalid_body", "Expected an address and a code");
     if (d.addressPcRefusal) { const [msg, st] = ADDR_ERR[d.addressPcRefusal] ?? ["Failed", 400]; return fail(st, `address_pc_${d.addressPcRefusal}`, msg); }
-    const addr = body.address.trim(), code = typeof body.code === "string" ? body.code.trim() : "", no = addr.startsWith("ovis-pc:") ? null : addressRefusal(addr, code);
+    const addr = body.address.trim(), code = typeof body.code === "string" ? body.code.trim() : "", no = addressRefusal(addr, code);
     if (no) { const [msg, st] = ADDR_ERR[no]!; return fail(st, `address_pc_${no}`, msg); }
     d.addressPcAdds.push({ address: addr, code });
-    const host = addr.startsWith("ovis-pc:") ? "remote-pc" : new URL(addr).hostname.split(".")[0] || "remote-pc";
+    const host = new URL(addr).hostname.split(".")[0] || "remote-pc";
     const id = `addr-${d.addressPcAdds.length}`, pcEntity = own.entities.get("pc") as Pc | undefined;
     if (pcEntity) own.put({ ...pcEntity, others: [...(pcEntity.others ?? []), { id, name: host, way: "address" }] });
     return Response.json({ machine: { id, name: host, kind: "remote", state: "connected" } }, { status: 201 });
@@ -239,6 +255,11 @@ export async function handleDevicesApi(request: Request, pathname: string, query
     if (op === "reset-identity") {
       if (d.accountId !== null && !d.ownWindow) return fail(403, "local_required", "Resetting the relay identity is done at that PC");
       if (d.relayStatus.blocked === "serve_only") return Response.json(d.relayStatus, { status: 409, headers: NO_STORE });
+      if (d.relayKeepsName) return fail(503, "gate_unavailable", "Cannot reset the relay identity while this PC's paired device registry is unreadable.");
+      d.relayNames += 1;
+      if (d.devices.some((one) => one.current && one.via_relay)) gone(own);
+      d.devices = d.devices.filter((one) => !one.via_relay);
+      d.accountId = d.accountProvider = null;
       d.relayStatus = { ...d.relayStatus, blocked: null, phase: d.relayStatus.phase === "off" ? "off" : "online", error: null };
       return Response.json(d.relayStatus, { headers: NO_STORE });
     }
@@ -254,6 +275,18 @@ export async function handleDevicesApi(request: Request, pathname: string, query
 
   if (pathname === "/api/devices" || pathname.startsWith("/api/devices/")) {
     if (pathname === "/api/devices/joins/seen") return null; // handled by server.ts
+    if (pathname.startsWith("/api/devices/tailnet-nodes")) {
+      // as apps/host/services/access/tailnet-nodes.ts: on this PC's own window alone, and only for the one that asks now
+      if (!d.ownWindow) return fail(403, "local_required", "Manage Tailscale devices on this PC's own screen.");
+      if (pathname.endsWith("/answer")) {
+        if (!hasMachine) return fail(403, "invalid_origin", "Manage devices from this app");
+        const { id, decision, asked_at: asked } = await request.json() as { id: string; decision: string; asked_at?: string };
+        if (d.returning?.id !== id || (asked !== undefined && asked !== d.returning.asked_at)) return fail(404, "tailnet_node_gone", "That device is no longer waiting.");
+        d.returningAnswers.push(`${decision} ${id}`);
+        d.returning = null;
+      }
+      return Response.json({ pending: d.returning, nodes: [] }, { headers: NO_STORE });
+    }
     if (pathname === "/api/devices" && request.method === "GET") {
       if (d.devicesFail) return fail(503, "device_store_unavailable", "Device store unavailable");
       if (query.get("check") === "1" && !own.watch) d.deviceChecks += 1;
@@ -269,6 +302,7 @@ export async function handleDevicesApi(request: Request, pathname: string, query
       const b = await request.json().catch(() => null) as { code?: unknown; label?: unknown } | null;
       if (!b || typeof b.code !== "string") return fail(400, "missing_code", "code is required");
       if (!d.pendingCode || d.pendingCode.code !== b.code || d.pendingCode.expiresAt <= Date.now()) return fail(401, "invalid_code", "the code is wrong, spent or expired; start a new pairing on the PC");
+      if (d.pairInVain) { d.pendingCode = null; return new Response(null, { status: 204 }); }
       if (d.pairRefused) return fail(503, "device_store_unavailable", "Device store unavailable");
       d.pendingCode = null; d.authVia = "device"; d.gateClosed = true; d.signedOut = false;
       const id = String(d.devices.length + 1).padStart(16, "a");
@@ -282,7 +316,7 @@ export async function handleDevicesApi(request: Request, pathname: string, query
       if (d.pairRateLimited) return fail(429, "rate_limited", "Too many pairing attempts", { "retry-after": "60" });
       if (d.pairFail) return fail(500, "internal_error", "Could not start pairing");
       const { code, expiresAt } = begin(d);
-      return Response.json({ code, expires_at: new Date(expiresAt).toISOString(), ...(d.pairForPc ? { for_pc: d.pairForPc } : {}) }, { headers: NO_STORE });
+      return Response.json({ code, expires_at: new Date(expiresAt).toISOString() }, { headers: NO_STORE });
     }
     if (pathname === "/api/devices/pair/cancel" && request.method === "POST") {
       const b = await request.json().catch(() => ({})) as { code?: string; id?: string };

@@ -1,4 +1,4 @@
-import { qwenPrompt } from "../agents/qwen/qwen.ts";
+import { qwenPrompt } from "../../../next/agents/qwen/format.ts";
 import type { StreamSource } from "../agents/common/conversation-shared.ts";
 import { claudeHandback, claudePeerNotice, piMessage, piPromptImages } from "../agents/common/transcript-records.ts";
 import type { TranscriptEntry } from "../agents/claude/claude-transcript.ts";

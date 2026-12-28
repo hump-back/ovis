@@ -20,20 +20,21 @@ type Done = [pane: string, deed: Deed, within?: string];
 /** The page beside `p`, which another window still knows as `before`, whoever has it, and what the windows here had done with it. */
 function host(first: Partial<Beside> | null = {}) {
   let now: Beside | null = first && { id: "one", held: false, page: PAGE, picture: null, ...first }, changed = (): void => {}, waiting: (() => void)[] | undefined;
-  const sizes: [string, Room | null][] = [], deeds: Done[] = [], taken = (): Promise<void> | undefined => waiting && new Promise((done) => { waiting!.push(done); });
-  const files = { has: true, given: [] as [string, string, readonly string[]][], gone: [] as string[], over: (): void => {} };
+  const sizes: [string, Room | null][] = [], deeds: Done[] = [], hands: object[] = [], taken = (): Promise<void> | undefined => waiting && new Promise((done) => { waiting!.push(done); });
+  const files = { has: true, waits: undefined as Promise<boolean> | undefined, given: [] as [string, string, readonly string[]][], gone: [] as string[], over: (): void => {} };
   const pages: Pages = {
     of: (pane) => pane === "p" || pane === "before" ? now : null,
     listen: (hear) => { changed = hear; },
     size: async (page, room) => { sizes.push([page, room]); await taken(); },
-    does: async (pane, deed, within) => { deeds.push(within === undefined ? [pane, deed] : [pane, deed, within]); await taken(); return deed.type === "open" ? { type: "failed", why: "address" } : deed.type === "copy" ? { type: "copied", n: deed.n, text: "marked" } : undefined; },
-    gives: async (pane, file, paths, over) => { files.given.push([pane, file, paths]); files.over = over; return files.has; },
+    does: async (pane, deed, by, within) => { hands.push(by); deeds.push(within === undefined ? [pane, deed] : [pane, deed, within]); await taken(); return deed.type === "open" ? { type: "failed", why: "address" } : deed.type === "copy" ? { type: "copied", n: deed.n, text: "marked" } : undefined; },
+    gives: async (pane, file, paths, over) => { files.given.push([pane, file, paths]); files.over = over; return files.waits ?? files.has; },
     left: () => [],
   };
-  const hands = async (pane: string, path: string): Promise<Handed> => { if (path.includes("secret")) throw new Error("Nobody is given that"); return { path: `${pane}:${path}`, gone: () => { files.gone.push(path); } }; };
+  const handed = async (pane: string, path: string): Promise<Handed> => { if (path.includes("secret")) throw new Error("Nobody is given that"); return { path: `${pane}:${path}`, gone: () => { files.gone.push(path); } }; };
   return {
-    browsers: new Browsers(pages, hands), sizes, deeds,
-    /** The files that the page was given, whether it `has` them, and those that are not needed any more: it is told so of all of the last ones with `over`. */ files,
+    browsers: new Browsers(pages, handed), sizes, deeds,
+    /** With whose mouse and keyboard each of those was done. */ hands,
+    /** The files that the page was given, whether it `has` them, or `waits` until that is known, and those that are not needed any more: it is told so of all of the last ones with `over`. */ files,
     /** Its browser takes nothing any more, but for so many as it `takes` then, the oldest first. */
     stops: (): void => { waiting = []; },
     takes: async (count = Infinity): Promise<void> => { for (const done of waiting!.splice(0, count)) done(); await answered(); },
@@ -196,7 +197,21 @@ it("gives the page all of the files that somebody picked for it, or none, and sa
   // it has none all the same where that was all that they wanted
   await gives();
   expect(files.given).toEqual([["p", "3", []]]);
-  expect([one.words.slice(1), other.words.length]).toEqual([Array(2).fill({ type: "failed", why: "file" }), 1]);
+  expect([one.words.slice(1), other.words.length]).toEqual([Array(2).fill({ type: "failed", why: "file", file: "3" }), 1]);
+});
+
+it("names the field that got none of its files, and knows still what another one was given meanwhile", async () => {
+  const { browsers, files } = host(), one = open(browsers, "a"), gives = async (file: string, path: string): Promise<void> => { one.says({ type: "files", file, files: [path] }); await answered(); };
+  const slow = Promise.withResolvers<boolean>();
+  files.waits = slow.promise;
+  await gives("1", "a.pdf");
+  files.waits = undefined;
+  await gives("2", "b.pdf");
+  slow.resolve(false);
+  await answered();
+  // pressed twice
+  await gives("2", "b.pdf");
+  expect([files.given.map(([, file]) => file), one.words.slice(1), files.gone]).toEqual([["1", "2"], [{ type: "failed", why: "file", file: "1" }], ["a.pdf"]]);
 });
 
 it("gives a page a file of somebody's own device, sent as one for a message is, and one of the folder of its pane, but no key", async () => {
@@ -223,7 +238,7 @@ it("gives a page a file of somebody's own device, sent as one for a message is, 
     // nobody has it a second time, nor by its path what Ovis keeps there
     await says("p", path);
     await says("p", ".env");
-    expect([given, words.splice(0)]).toEqual([[], Array(2).fill({ type: "failed", why: "file" })]);
+    expect([given, words.splice(0)]).toEqual([[], Array(2).fill({ type: "failed", why: "file", file: "3" })]);
     over[0]!();
     await until(() => !existsSync(path));
     expect(existsSync(join(shop, "cv.pdf"))).toBe(true);
@@ -282,7 +297,7 @@ it("has what somebody began in one of its windows go on and end there, whichever
 });
 
 it("has a button come up where it went down, whoever else has pressed the same one in another window since", async () => {
-  const { browsers, deeds, is } = host(shows("page")), one = open(browsers, "a"), other = open(browsers, "b");
+  const { browsers, deeds, hands, is } = host(shows("page")), one = open(browsers, "a"), other = open(browsers, "b");
   for (const word of seeing("page", presses("down"))) one.says(word);
   await is(shows("window"));
   // two buttons are down in it: the mouse is where the last one went down
@@ -295,6 +310,8 @@ it("has a button come up where it went down, whoever else has pressed the same o
   // and as its window goes
   other.wired.close();
   expect(placed(deeds)).toEqual(["page: down 0.5", "window: down 0.5", "window: down 0.5", "window: move 0.6", "page: move 0.7", "page: up 0.5", "window: up 0.5", "window: up -1"]);
+  // each has a mouse of its own
+  expect(hands.map((by) => hands.indexOf(by))).toEqual([0, 1, 1, 1, 0, 0, 1, 1]);
 });
 
 it("has a password go nowhere that was pasted over the picture of a window that has closed since, whatever was lost with the connection", async () => {
@@ -366,7 +383,7 @@ it("lets a device that only watches hear of the page, with no picture of it, and
     says({ type: "read", note: "4" });
     await is({ held: true, page: { ...PAGE, taken: true, shape: "pointer", dialog: { id: "7", kind: "alert", from: "example.com", says: "Your balance is 30" }, pick: { id: "8", kind: "list", x: 0, y: 0, width: 0.1, height: 0.1, value: "0", options: [{ label: "Main account" }] }, file: { id: "9", from: "example.com", takes: ".pdf" }, note: { id: "4", kind: "saved", name: "statement.pdf", folder: "~/Downloads" } }, picture: picture() });
     // the last picture is still of where the person was
-    await is({ held: false, page: { ...PAGE, pictured: "https://example.com/of-the-person" } });
+    await is({ held: false, page: { ...PAGE, pictured: "https://example.com/of-the-person", document: "of-the-person" } });
     const { url: _, title: __, ...rest } = PAGE;
     expect(words).toEqual([{ type: "page", uses: false, page: PAGE }, { type: "page", uses: false, page: { ...rest, taken: true } }, { type: "page", uses: false, page: PAGE }]);
     expect(pictures).toEqual([]);
@@ -496,4 +513,23 @@ it("lets go of a button that a window held down as it went, and presses nothing 
 it("lets nobody in who does not say who looks and with what room", () => {
   const { browsers } = host(), asks = (query: Record<string, string>) => browsers.connect("p", new URLSearchParams(query), true) !== null, all = { viewer: "a", width: "700", height: "800", sharpness: "1.25" };
   expect([asks(all), asks({ width: "700", height: "800", sharpness: "1" }), asks({ ...all, width: "0" }), asks({ ...all, height: "99999" }), asks({ ...all, sharpness: "0" }), asks({ ...all, width: "7.5" })]).toEqual([true, false, false, false, false, false]);
+});
+
+it("tells whoever uses the page what its agent does there, each thing once, and all of it so far to one that comes later", async () => {
+  const click = { n: 1, at: 5, kind: "click", name: "Go" } as const, over = { ...click, ends: "done" } as const, next = { n: 2, at: 9, kind: "read" } as const;
+  const { browsers, is } = host({ acts: [] }), one = open(browsers, "a"), watches = open(browsers, "b", { watches: "1" }), said = (of: typeof one) => of.words.filter(({ type }) => type !== "page");
+  const begun = [click];
+  await is({ acts: begun });
+  await is({ acts: begun, picture: picture() });
+  await is({ acts: [over] });
+  await is({ acts: [over, next] });
+  expect(said(one)).toEqual([{ type: "act", act: click }, { type: "act", act: over }, { type: "act", act: next }]);
+  expect(said(open(browsers, "c"))).toEqual([{ type: "acts", acts: [over, next] }]);
+  expect(said(watches)).toEqual([]);
+  // its agent begins the same page anew, in one go: nothing of before stays
+  const anew = { n: 3, at: 12, kind: "navigate" } as const;
+  await is({ acts: [anew] });
+  expect(said(one).at(-1)).toEqual({ type: "acts", acts: [anew] });
+  await is({ id: "two", acts: [] });
+  expect(said(one).at(-1)).toEqual({ type: "acts", acts: [] });
 });

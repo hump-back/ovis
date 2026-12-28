@@ -16,6 +16,7 @@ import { t } from "../words.ts";
 import { nameOf } from "../workspaces.ts";
 import { AgentRow, type Group, groupIn, GROUPS, rankIn, URGENCY, urgentIn, useRows } from "./agent-row.tsx";
 import { useHold } from "./hold.ts";
+import { drop } from "./picks.ts";
 import { BUTTON, keyOf, type Place, ROW, SMALL, State, TREE } from "./rows.tsx";
 
 const INK: Record<Group, string> = { blocked: "text-blocked", done: "text-done", working: "text-working", unknown: "text-dim", idle: "text-dim" };
@@ -49,6 +50,9 @@ export function Agents({ places, pinned, statusOf, chosen, searching, sent, open
     addEventListener(REGROUPED, went);
     return () => removeEventListener(REGROUPED, went);
   }, []);
+  // what nobody sees any more is not closed by a key
+  useEffect(() => { if (!shown) drop(); }, [shown]);
+  useEffect(() => drop, []);
   const { held, free, part, over } = useHold((): Held => ({
     at: new Map(parts.flatMap(({ part, those }) => those.map((family, at) => [keyOf(family.agent), { part, at, seen: isSeen(part, family) }] as const))), next: places.length, heads: new Set(parts.map(({ part }) => part)),
     known: new Set(byKey.keys()), asking: new Set(places.filter((place) => groupOf(place) === "blocked").map(keyOf)), chosen,
@@ -126,7 +130,7 @@ export function Agents({ places, pinned, statusOf, chosen, searching, sent, open
       const head = `min-h-6.5 hover:bg-row-hover touch:min-h-11 ${ROW} ${SMALL} text-dim`;
       return <section key={part} {...part === PINNED && those.some(({ agent }) => isOwn(agent.pc.address)) && shows("agent_pinned")} className={`not-first:pt-1 ${part === "" ? "not-first:mt-1 not-first:border-t not-first:border-hair" : ""}`} aria-label={group ? t.groups[group] : part === PINNED ? t.pinned : title ?? t.agents}>
         {group === "idle" ? <h3><button type="button" className={head} aria-expanded={open} onClick={() => fold("ready", !open)}>{t.groups.idle}{count}<Arrow size={14} className="-mr-px ml-auto" /></button></h3>
-          : group || part === PINNED ? <h3 className={`min-h-6.5 touch:min-h-8 ${ROW} ${SMALL} ${group === "done" && herdr ? "text-behind" : group ? INK[group] : "text-dim"}`}>{group ? t.groups[group] : t.pinned}{count}</h3>
+          : group || part === PINNED ? <h3 className={group === "done" && herdr ? "text-behind" : group ? INK[group] : "text-dim"}><button type="button" className={`group min-h-6.5 hover:bg-row-hover touch:min-h-11 ${ROW} ${SMALL}`} aria-expanded={open} onClick={() => fold(`agents:${part}`, !open)}>{group ? t.groups[group] : t.pinned}{count}<Arrow size={14} className={`-mr-px ml-auto text-dim ${open ? "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 touch:opacity-100" : ""}`} /></button></h3>
           : title !== undefined && <h3><button type="button" className={`group ${head}`} aria-expanded={open} onClick={() => name === null ? fold(`agents:${part}`, !open) : foldGroup(name, !open)}><span className="min-w-0 truncate">{title}</span>{space && space.pc.id !== null && <span className="flex-none text-faint">{space.pc.name}</span>}{(!open || name !== null) && count}
             <span className="ml-auto flex items-center gap-2">{!open && <State place={urgent} status={statusOf(urgent)} sent={sent} />}<Arrow size={14} className={`-mx-px ${open ? "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 touch:opacity-100" : ""}`} /></span></button></h3>}
         <ul>{those.filter((each) => open || hasHere(each)).map((each) => family(each, group === "blocked"))}</ul>

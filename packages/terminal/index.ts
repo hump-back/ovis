@@ -6,6 +6,7 @@ import { unwrapAgentRows } from "./agentCopy.ts";
 import { codexTranscriptRow } from "./codexTranscript.ts";
 import { hyperlinkProvider } from "./ghostty/hyperlinks.ts";
 import type { RendererTheme } from "./ghostty/renderer.ts";
+import { type Place, readPaint } from "./ghostty/painted.ts";
 import { SettledCursor } from "./ghostty/settledCursor.ts";
 import { GhosttyTerminal, TERMINAL_FAILED_EVENT, type TerminalFailure } from "./ghostty/terminal.ts";
 import { layoutScroll } from "./layoutScroll.ts";
@@ -13,6 +14,7 @@ import { isMacPlatform } from "./platform.ts";
 import { createSecretScreen, throttledReads } from "./secretScreen.ts";
 import { createTerminalFold, endOf } from "./terminalFold.ts";
 import { copyMarked } from "./terminalInput/clipboard.ts";
+import type { PredictiveEcho } from "./terminalInput/predict.ts";
 import { fitLineHeight } from "./terminalLineHeight.ts";
 import { terminalScreen, viewRows } from "./terminalScreen.ts";
 import { bareNameLinks, terminalFileLinkProvider, terminalFileLinks } from "./terminalSelection/fileLinks.ts";
@@ -32,10 +34,13 @@ import { HERDR_MOUSE_SCROLL_LINES } from "./wheelSteps.ts";
 
 /** The agents that answer a step of the wheel with whole rows. */
 const WHOLE_ROWS: Record<string, true | undefined> = { codex: true };
+/** The agents that read the mouse on the main screen for their questions alone, and heed no wheel meanwhile. Their status tells of a question only seconds later. */
+const MOUSE_ASKS: Record<string, true | undefined> = { omo: true };
 /** The row where an agent heeds the wheel that does not do so everywhere: Codex between its head and the line one types in. */
 const WHEEL_ROW: Record<string, typeof codexTranscriptRow | undefined> = { codex: codexTranscriptRow };
 
 export { looksLikeKey } from "../protocol/secret-prompt.ts";
+export { PREDICTIVE_ECHO_CHOICES, type PredictiveEcho } from "./terminalInput/predict.ts";
 export { preloadGhostty as fetchEngine } from "./ghostty/vt.ts";
 export { extendTouchRange, edgeScrollDelta } from "./touchSelection.ts";
 export { createTouchFling, createVelocityTracker, FLING_SLOP_PX, TOUCH_GLIDE_STEP_INTERVAL_MS } from "./touchFling.ts";
@@ -55,6 +60,9 @@ export type Cell = TouchCell;
 export type Range = TouchSelectionRange;
 export type Handles = TouchSelectionHandles;
 export type Colors = RendererTheme;
+export type Reads = Place;
+/** So many letters of what somebody read, and of what is before that, are kept while they are elsewhere. */
+const READING_MOST = 2_000;
 export type Link = { url: string } | { file: string };
 
 export interface Look { font: string; size: number; lineHeight: number; colors: Colors }
@@ -69,6 +77,12 @@ export interface TerminalOptions extends Look, TypingOptions {
   agent: () => string | null;
   /** nothing is above what the program shows, where the runtime keeps the old lines: a turn of the wheel goes to the program */
   whole: () => boolean;
+  /** the agent waits with a question, as its status tells: all that is known of its mouse where the runtime keeps the old lines */
+  asks: () => boolean;
+  /** to let go of a mark copies it; else it stays there, and no move of the mouse takes it away */
+  copiesMarks: () => boolean;
+  /** moves the old lines where the runtime keeps them, so many rows down, or up with a minus */
+  lines: (by: number) => unknown;
   /** whether the program marks text under the mouse by itself (OpenCode, within the panel a drag begins in) */
   marksItself: () => boolean;
   link: (target: Link) => void;
@@ -84,6 +98,8 @@ export interface TerminalOptions extends Look, TypingOptions {
   secret: (question: string | null) => void;
   /** how long a word to the runtime and back takes, in milliseconds, as far as that is known: a picture that comes in parts is waited for longer on a slow line */
   roundTrip: () => number | undefined;
+  /** what is typed is drawn before the program has answered (terminalInput/predict.ts): when, whether with a line under it, and whether that may be now */
+  predicts?: { mode: () => PredictiveEcho; underline: () => boolean; allowed: () => boolean };
   /** something was drawn: new output, another part of the history, another mark */
   drawn: () => void;
   /** the engine broke down, and what it showed is gone. `again`: a new one is there, and waits for the whole screen */
@@ -96,6 +112,10 @@ export interface Screen {
   bytes: Uint8Array;
   /** bytes of old lines to keep here; 0 where the runtime keeps them and the wheel moves them there */
   history: number;
+  /** only the size is new: the old lines stay, and so does the place somebody reads at */
+  kept?: boolean;
+  /** what somebody read here before they left (`reading`), asked for once the screen stands: they read on there */
+  reads?: () => Reads | null;
 }
 
 /** pictures the program may draw: a phone has less memory */
@@ -114,8 +134,10 @@ export function openTerminal(host: HTMLElement, options: TerminalOptions) {
     off.push(() => target.removeEventListener(type, listener as EventListener, how));
   };
   let secret: string | null = null;
-  let inputs = 0, over = false;
+  let inputs = 0, keys = 0, over = false, came = 0;
+  const { predicts } = options;
   const term = new GhosttyTerminal({
+    ...predicts && { predictiveEcho: predicts.mode, predictiveEchoUnderline: predicts.underline, predictionAllowed: () => secret === null && options.agent() === null && predicts.allowed() },
     fontFamily: options.font, fontSize: options.size, theme: options.colors, cursorStyle: "block", cursorBlink: true,
     minimumContrastRatio: 4.5, macOptionClickForcesSelection: true, secretUp: () => secret !== null, syncHoldSrtt: options.roundTrip,
   });
@@ -161,8 +183,10 @@ export function openTerminal(host: HTMLElement, options: TerminalOptions) {
   const isSecret = (): boolean => { reads.now(); return secret !== null; };
   const typing = attachTyping(term, host, isSecret, { ...options, typed: (bytes, mouse, whole) => {
     inputs++;
+    if (!mouse) keys++;
     if (!mouse && !over) back();
     options.typed(bytes, mouse, whole);
+    if (!mouse) term.predictTyped(new TextDecoder().decode(bytes), true);
   } });
   off.push(typing.detach);
   // what a keyboard composes stands at the cursor before any of it is typed
@@ -260,8 +284,10 @@ export function openTerminal(host: HTMLElement, options: TerminalOptions) {
   // ── The wheel ──
   /** a step that is for the program, whatever part of the grid shows */
   let past = false;
-  attachTerminalWheel(term, { current: { speed: options.wheelSpeed, omoQuestion: false } }, {
-    drag: () => false, adopted: () => false, mirrored: () => false, scroll: () => {},
+  const mouseAsks = (): boolean => MOUSE_ASKS[options.agent() ?? ""] === true && (term.options.scrollback > 0 ? !term.isAlternate && term.mouseTrackingMode !== "none" : options.asks());
+  attachTerminalWheel(term, { current: { speed: options.wheelSpeed, get omoQuestion() { return mouseAsks(); } } }, {
+    drag: () => false, adopted: () => false, mirrored: () => false,
+    scroll: (up) => { if (term.options.scrollback > 0) term.scrollLines(-up); else options.lines(-up); },
     oneRow: (mouse) => oneRowWheel(options.agent(), term.options.scrollback > 0, term.isAlternate, mouse),
     // those rows glide to their place, as old lines do
     onAppWheel: (delta) => { if (WHOLE_ROWS[options.agent() ?? ""] && term.options.scrollback > 0 && term.isAlternate && !fold.active && !larger()) term.noteAppWheel(delta); },
@@ -308,6 +334,10 @@ export function openTerminal(host: HTMLElement, options: TerminalOptions) {
     pressed = { cell: cellAt(event), click: reads && !forced && !link && !text.hasSelection() ? { ctrlKey, metaKey, altKey, shiftKey } : null };
     if (reads) Object.defineProperty(event, mac ? "altKey" : "shiftKey", { value: true });
   }, { capture: true });
+  // a program that hears of each move, as herdr 1 does, takes the mark away with the first
+  // what the browser's own menu has copied is done with, and the next Ctrl+C is the program's; not in the midst of a mark
+  on(host, "copy", () => { if (!options.copiesMarks() && !pressed) setTimeout(() => term.clearSelection()); });
+  on(host, "mousemove", (event) => { if (event.buttons === 0 && !options.copiesMarks() && text.hasSelection() && holds(event)) event.stopPropagation(); }, { capture: true });
   on(window, "blur", () => { pressed = null; });
   on(window, "mouseup", (event) => {
     const press = pressed;
@@ -413,10 +443,59 @@ export function openTerminal(host: HTMLElement, options: TerminalOptions) {
   const swipes = (): "browser" | "wheel" | "here" | "nothing" =>
     term.nativeScrollActive ? "browser" : term.modes.mouseTrackingMode !== "none" ? "wheel" : text.baseY > 0 ? "here" : "nothing";
 
+  /** A change of size is looked at first, and what comes meanwhile waits for it. */
+  let last: Promise<void> | null = null;
+  const inTurn = (act: () => Promise<void>, waits = false): Promise<void> => {
+    if (!last && !waits) return act();
+    const mine = last = last ? last.then(act) : act();
+    void mine.then(() => { if (last === mine) last = null; });
+    return mine;
+  };
+  /**
+   * The runtime breaks its old lines anew by the same engine, and `bytes` paints its screen. Where this one shows the same by
+   * then, that is not written: it would take away which rows belong to one line. It shows another one where the old lines came
+   * with an attachment, which tells of no such rows.
+   */
+  const resize = async ({ columns, rows, bytes }: Screen): Promise<void> => {
+    const painted = await readPaint(bytes, columns, rows).catch(() => null);
+    term.dropPredictions();
+    await new Promise<void>((done) => term.write("", () => {
+      let paints = true;
+      try {
+        term.clearSelection();
+        paints = term.makeRoom(painted, columns, rows);
+      } finally {
+        // whatever broke down, all that comes later waits for this
+        if (!paints) {
+          term.paintDone();
+          done();
+        } else {
+          typing.reset();
+          again = true;
+          // a new size takes the rows off the page: they are there again before the browser shows it
+          term.writeNow(bytes, () => {
+            again = false;
+            term.paintDone();
+            done();
+          });
+        }
+      }
+    }));
+  };
+
   return {
     /** Shows `screen` in place of what is there, without an empty frame between. */
-    show: ({ columns, rows, bytes, history }: Screen): Promise<void> => new Promise((done) => {
+    show: (screen: Screen): Promise<void> => screen.kept ? inTurn(async () => {
+      await resize(screen);
+      const read = screen.reads?.();
+      if (read) term.readOn(read);
+    }, true) : inTurn(() => new Promise((done) => {
+      const { columns, rows, bytes, history } = screen;
+      let read: Place | null = null, typed = 0;
       term.write("", () => {
+        // who was away for long gets all of it anew, and reads on where they were, unless they type meanwhile
+        read = term.reads();
+        typed = keys;
         // a syllable that is being composed goes to the same program
         term.reset(true);
         typing.reset();
@@ -426,10 +505,20 @@ export function openTerminal(host: HTMLElement, options: TerminalOptions) {
       });
       term.write(bytes, () => {
         again = false;
+        read ??= screen.reads?.() ?? null;
+        if (read && typed === keys) term.readOn(read);
         done();
       });
-    }),
-    write: (bytes: Uint8Array): Promise<void> => new Promise((done) => term.write(bytes, done)),
+    })),
+    /** what somebody reads who has scrolled up; null for who follows the newest line */
+    reading: (): Reads | null => { const place = term.reads(); return place && { ...place, letters: place.letters.slice(0, READING_MOST), before: place.before.slice(-READING_MOST) }; },
+    write: (bytes: Uint8Array): Promise<void> => {
+      const frame = ++came;
+      term.noteOutputReceived(frame, true);
+      return inTurn(() => new Promise((done) => term.write(bytes, () => { term.noteOutputParsed(frame); done(); })));
+    },
+    /** what was drawn before the program has answered is taken away */
+    unguess: (): void => term.dropPredictions(),
     /**
      * The screen it has now, without its old lines and its pictures, for another one to show. null with none, and where it ends with
      * the prompt of a password: another one could not know that it is answered.
