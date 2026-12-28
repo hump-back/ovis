@@ -9,7 +9,22 @@ concurrency:
   group: ovis-patch-sync
   cancel-in-progress: false
 jobs:
+  resolve-upstream:
+    if: github.repository == 'hump-back/ovis' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      base: ${{ steps.resolve.outputs.base }}
+    steps:
+      - id: resolve
+        name: Pin official main for this run
+        run: |
+          set -euo pipefail
+          base=$(git ls-remote --exit-code https://github.com/ovis-sh/ovis.git refs/heads/main | cut -f1)
+          [[ $base =~ ^[0-9a-f]{40}$ ]]
+          printf 'base=%s\n' "$base" >> "$GITHUB_OUTPUT"
   verify:
+    needs: resolve-upstream
     if: github.repository == 'hump-back/ovis' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -23,6 +38,7 @@ jobs:
       - id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
+          OVIS_UPSTREAM_BASE: ${{ needs.resolve-upstream.outputs.base }}
         run: bash .github/patch-stack/prepare.sh
       - name: Check out candidate
         run: |
@@ -45,6 +61,7 @@ jobs:
           bash "$RUNNER_TEMP/check-chat.sh"
   verify-local:
     name: verify-${{ matrix.family }}
+    needs: resolve-upstream
     if: github.repository == 'hump-back/ovis' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -59,6 +76,7 @@ jobs:
       - id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
+          OVIS_UPSTREAM_BASE: ${{ needs.resolve-upstream.outputs.base }}
         run: bash .github/patch-stack/prepare.sh --${{ matrix.family }}-only
       - name: Check out the local patch candidate
         run: |
@@ -101,6 +119,7 @@ jobs:
         id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
+          OVIS_UPSTREAM_BASE: ${{ needs.verify.outputs.base }}
         run: bash .github/patch-stack/prepare.sh
       - name: Advance the verified branch
         env:

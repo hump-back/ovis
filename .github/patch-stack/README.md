@@ -115,6 +115,10 @@ selects only the missing three-dot variant. A different unreviewed group filter
 or an incomplete conflicting update stops publication. The final tree must still
 contain every detected or replayed runtime change.
 
+The workflow pins official main once per run and uses that commit for every
+verification lane and publication. The publish job still reconstructs and
+compares the verified tree and checks that the fork's main is current.
+
 Before publishing a revision, run prepare.sh in a disposable clone with
 GITHUB_OUTPUT and GITHUB_STEP_SUMMARY pointing to new files, first with
 `--chat-only` and then without a filter. Check both trees using the scripts

@@ -13,8 +13,14 @@ if [[ -z $mode ]]; then
   python3 -B "$stack/dsh/test_install.py"
 fi
 upstream=ovis-sh/ovis
-git fetch --quiet --no-tags --depth=1 "https://github.com/$upstream.git" refs/heads/main
+requested_base=${OVIS_UPSTREAM_BASE:-}
+if [[ -n $requested_base && ! $requested_base =~ ^[0-9a-f]{40}$ ]]; then
+  echo "::error::Invalid upstream commit"
+  exit 1
+fi
+git fetch --quiet --no-tags --depth=1 "https://github.com/$upstream.git" "${requested_base:-refs/heads/main}"
 base=$(git rev-parse 'FETCH_HEAD^{commit}')
+[[ -z $requested_base || $base == "$requested_base" ]]
 echo "Upstream main $base"
 echo "### Upstream \`$base\`" >>"$GITHUB_STEP_SUMMARY"
 temp=$(mktemp -d)
