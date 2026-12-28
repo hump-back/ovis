@@ -55,7 +55,7 @@ while read -r id pin equivalent extra; do
     transcript-retention|web-cache|web-reopen|agy-model-label|agy-tab-echo|\
     claude-work-description|codex-tool-description|hermes-code-summary|agy-task-cards|claude-background-send|qwen-chat-parity|agy-policy-card)
       chat=true; chat_regression=true ;;
-    usage-source|hermes-tool|usage-labels|agy-multi-account|dsh-host|hermes-redraw|dsh-summary|tui-model-picker|send-block-diagnostics) ;;
+    legacy-qwen|usage-source|hermes-tool|usage-labels|agy-multi-account|dsh-host|hermes-redraw|dsh-summary|tui-model-picker|send-block-diagnostics) ;;
     *) [[ $id =~ ^[0-9]+$ ]] || exit 1 ;;
   esac
   if [[ -n $equivalent ]]; then

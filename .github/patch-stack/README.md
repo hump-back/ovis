@@ -103,9 +103,8 @@ The AGY request card groups native retry failures within the affected turn. A su
 retry clears the failure, and a safety label requires a provider-reported policy reason.
 Command and subagent cards reuse recorded titles and durations. The Claude recovery patch
 requires the same pasted input and foreground target before sending its one commit key.
-Qwen parity runs in the full stack after #7109. It also runs in the chat-only lane when
-the base already carries Qwen’s transcript reader. The #7109 pin tracks the contributor's
-published head; any additional adaptation to main lives in the fork's saved patch.
+Qwen parity runs in the full stack after the saved 0.5.19 Qwen patch. It also runs in the chat-only lane when
+the base already carries Qwen’s transcript reader. The saved legacy Qwen patch stays with this stack while #7109 targets the new client.
 
 The index check ignores test hunks and tolerates changes around the implementation.
 A matching runtime is marked present. A different upstream implementation can be
@@ -116,7 +115,10 @@ or an incomplete conflicting update stops publication. The final tree must still
 contain every detected or replayed runtime change.
 
 The workflow pins official main once per run and uses that commit for every
-verification lane and publication. The publish job still reconstructs and
+verification lane and publication. Official main removed the earlier web client
+in #8599. While this stack still contains patches for that client, the workflow
+uses the last tested legacy baseline when it detects the removal, and states
+that choice in the run summary. The publish job still reconstructs and
 compares the verified tree and checks that the fork's main is current.
 
 Before publishing a revision, run prepare.sh in a disposable clone with
