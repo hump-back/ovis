@@ -142,6 +142,16 @@ function opensAt(words: string, at: number | null): number | null {
   return opens > at! - 60_000 ? opens : null;
 }
 
+/** Code mode can run several named MCP calls inside one script. Only the native event has their individual descriptions. */
+function nativeMcp(item: Json, at: number | null): Told[] {
+  const { id, tool, arguments: args, status, result, error } = item;
+  const input = typeof args === "string" ? inputOf(args) : args;
+  if (typeof id !== "string" || typeof tool !== "string" || typeof input?.description !== "string" || !input.description.trim()) return [];
+  const call = `mcp:${id}`, ok = status === "completed" && result?.is_error !== true;
+  return [{ type: "call", at, name: tool, call, input, once: true },
+    { type: "answer", call, ok, text: textOf(result?.content) || textOf(error?.message ?? error) }];
+}
+
 function tell(line: Json): Told[] {
   const at = Date.parse(line["timestamp"]) || null, payload: Json = line["payload"] ?? {};
   const note = (text: unknown): Told[] => typeof text === "string" && text ? [{ type: "note", at, text }] : [];
@@ -174,7 +184,10 @@ function tell(line: Json): Told[] {
       if (item["type"] === "CollabAgentToolCall") return helpingBy(at, item);
       if (item["type"] === "FileChange" && item["status"] === "completed") return editedBy(item["changes"]);
       // it runs its commands in a script, and that one is over says nothing of how they went
-      if ((item["type"] === "CommandExecution" || item["type"] === "McpToolCall") && item["status"] === "failed") return foundNothing(item) ? [] : [{ type: "failed", what: item["id"] }];
+      const failure: Told[] = (item["type"] === "CommandExecution" || item["type"] === "McpToolCall") && item["status"] === "failed" && !foundNothing(item)
+        ? [{ type: "failed", what: item["id"] }] : [];
+      if (item["type"] === "McpToolCall") return [...failure, ...nativeMcp(item, at)];
+      if (failure.length) return failure;
       // what it says while its turn goes on. What it asks then is told with the call
       return item["delivery"] === "async" && !item["questions"] ? text("text", textOf(item["content"]), true) : [];
     }

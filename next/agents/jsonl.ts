@@ -14,7 +14,7 @@ type Without<Kind, Key extends string> = Kind extends unknown ? Omit<Kind, Key> 
 type Tool = Extract<Entry, { type: "tool" }>;
 
 /** What one line of a record tells: an entry, a call of a tool, or the answer to an earlier call. */
-export type Told =
+type RecordEvent =
   // `during`: it begins no turn, as one got it on its way or nothing is done for it. `call`: a call that is told as its words
   // `same`: the id of a note that several lines tell, each time the whole of it as known by then: it is one entry
   | Without<Exclude<Entry, Tool | { type: "files" }>, "id" | "pictures"> & { during?: true; call?: string; same?: string; pictures?: Picture[] }
@@ -60,6 +60,9 @@ export type Told =
   | { type: "queued"; at: number | null; text: string | null; out?: true }
   /** What it runs from here on. */
   | { type: "runs"; runs: Runs; /** A selection for the next request, even if a reply to an earlier one follows it. */ choice?: true };
+
+/** A completed native call can be repeated by the provider within the same page. */
+export type Told = RecordEvent & { once?: true };
 
 /**
  * Where a line stands in its conversation, for programs that go back to an earlier message and on from there in the same
@@ -335,6 +338,7 @@ export function rowsBefore(lines: readonly Line[], tell: (line: Json) => Told[],
  */
 export function stretch(lines: readonly Line[], tell: (line: Json) => Told[], before: string | null, end: number, earlier: Earlier | null): Stretch {
   const entries: Entry[] = [], shown: string[] = [], opened: NonNullable<Stretch["opened"]> = [];
+  let called: Set<string> | undefined;
   const open = new Map<string, { entry: Tool; line: number; opens: boolean; hands: string | undefined; failed?: true }>();
   let ran: { at: number } | null = null, runs: Runs | undefined;
   const waits: string[] = [], leaves = (text: string): void => { const at = waits.indexOf(text); if (at >= 0) waits.splice(at, 1); };
@@ -344,6 +348,11 @@ export function stretch(lines: readonly Line[], tell: (line: Json) => Told[], be
     // only by the line itself: whoever reads on from here has none of the entries before it
     let words: Extract<Entry, { type: "text" }> | null = null;
     for (const [index, item] of tell(line.value).entries()) {
+      if (item.type === "call" && item.once) {
+        called ??= new Set();
+        if (called.has(item.call)) continue;
+        called.add(item.call);
+      }
       const id = `${line.at}.${index}`, changed = edits.take(item);
       if (earlier && changed) entries.push({ type: "files", id: `${line.at}.${index}f`, at: entries.at(-1)?.at ?? null, ...changed });
       if (item.type === "over" && words) words.ends = true;

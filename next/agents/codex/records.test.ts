@@ -51,6 +51,23 @@ it("says of a step that a command failed in it, though its script is over and sa
   expect(oks((await records.read(file, { after: after! }))!)).toEqual([false, false]);
 });
 
+it("shows the original descriptions of MCP calls inside a script", async () => {
+  const file = join(folder, "native-mcp.jsonl");
+  const line = (type: string, payload: object): string => `${JSON.stringify({ type, payload })}\n`;
+  const done = (id: string, description?: string, failed = false): string => line("event_msg", { type: "item_completed", item: {
+    type: "McpToolCall", id, tool: "inspect", status: failed ? "failed" : "completed",
+    arguments: { command: "printf ok", description }, result: { content: [{ type: "text", text: "native result" }] },
+  } });
+  writeFileSync(file, [
+    line("response_item", { type: "custom_tool_call", call_id: "script", name: "exec", input: "a script" }),
+    done("alpha", "  원본 설명  "), done("alpha", "  원본 설명  "), done("beta", "Second tool", true), done("gamma"),
+    line("response_item", { type: "custom_tool_call_output", call_id: "script", output: "Script completed" }),
+  ].join(""));
+  const calls = (await records.read(file))!.entries.filter((part) => part.type === "tool");
+  expect(calls.map(({ summary, ok }) => [summary, ok])).toEqual([["exec", false], ["원본 설명", true], ["Second tool", false]]);
+  expect(await records.detail(file, calls[1]!.id)).toMatchObject({ given: { command: "printf ok", description: "  원본 설명  " }, answer: "native result" });
+});
+
 it("tells of a long turn what it began with too: by its words a fork is known from what it was made of", async () => {
   const file = join(folder, "fork.jsonl"), line = (type: string, payload: object): string => `${JSON.stringify({ type, payload })}\n`, message = (role: string, text: string): string => line("response_item", { type: "message", role, content: [{ type: "text", text }] });
   writeFileSync(file, [
