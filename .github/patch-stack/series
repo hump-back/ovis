@@ -37,3 +37,4 @@ agy-task-cards local
 claude-background-send local
 qwen-chat-parity local
 agy-policy-card local
+agy-resume local pr:8637

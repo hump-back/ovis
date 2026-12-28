@@ -670,8 +670,7 @@ index 527da9c9e..b948df04c 100644
  
  /**
   * Only this terminal's foreground processes. Never pass the PID of a shared app-server
-@@ -67,6 +70,12 @@ type Reader = (pane: string, running: Running, kind: Runtime["kind"], fresh: boo
- const readers: Readonly<Record<string, Reader>> = {
+@@ -68,5 +71,11 @@ const readers: Readonly<Record<string, Reader>> = {
    omo: (_, { folder, processes }) => omoHeldRecord(folder, processes),
    codex: (pane, running) => rollout(foreground(pane, running)),
 +  async qwen(pane, running) {

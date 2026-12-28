@@ -18,7 +18,12 @@ if [[ -n $requested_base && ! $requested_base =~ ^[0-9a-f]{40}$ ]]; then
   echo "::error::Invalid upstream commit"
   exit 1
 fi
-git fetch --quiet --no-tags --depth=1 "https://github.com/$upstream.git" "${requested_base:-refs/heads/main}"
+refs=("${requested_base:-refs/heads/main}")
+if [[ -z $mode && -n ${OVIS_OFFICIAL_MAIN:-} && $OVIS_OFFICIAL_MAIN != "$requested_base" ]]; then
+  [[ $OVIS_OFFICIAL_MAIN =~ ^[0-9a-f]{40}$ ]]
+  refs+=("$OVIS_OFFICIAL_MAIN")
+fi
+git fetch --quiet --no-tags --depth=1 "https://github.com/$upstream.git" "${refs[@]}"
 base=$(git rev-parse 'FETCH_HEAD^{commit}')
 [[ -z $requested_base || $base == "$requested_base" ]]
 echo "Upstream main $base"
@@ -27,6 +32,15 @@ temp=$(mktemp -d)
 trap 'rm -rf "$temp"' EXIT
 export GIT_INDEX_FILE="$temp/index"
 git read-tree "$base"
+# The pinned official tree may be newer than the compatible build base.
+# Report its coverage separately, never use that result to drop a backport.
+official=${OVIS_OFFICIAL_MAIN:-$base}
+[[ $official =~ ^[0-9a-f]{40}$ ]]
+if [[ -z $mode ]]; then
+  coverage=$(bash "$stack/agy-resume.sh" status "$official")
+  echo "agy_resume_official=$coverage" >> "$GITHUB_OUTPUT"
+  echo "- Official main \`$official\` AGY resume (#8637) — $coverage" | tee -a "$GITHUB_STEP_SUMMARY"
+fi
 # Keep CI under fork control and avoid importing new upstream workflows.
 git ls-files -z -- .github/workflows | git update-index -z --force-remove --stdin
 git read-tree --prefix=.github/workflows/ HEAD:.github/workflows
@@ -50,7 +64,7 @@ while read -r id pin equivalent extra; do
   chat=false
   chat_regression=false
   case $id in
-    agy-paged|host-discovery-limit|claude-process-reuse) chat=true ;;
+    agy-paged|host-discovery-limit|claude-process-reuse|agy-resume) chat=true ;;
     claude-shell-preview|claude-background-notice|agy-native-summary|agy-delivery-proof|pane-delivery-scope|submit-timing|\
     transcript-retention|web-cache|web-reopen|agy-model-label|agy-tab-echo|\
     claude-work-description|codex-tool-description|hermes-code-summary|agy-task-cards|claude-background-send|qwen-chat-parity|agy-policy-card)
@@ -60,7 +74,7 @@ while read -r id pin equivalent extra; do
   esac
   if [[ -n $equivalent ]]; then
     if [[ $equivalent == pr:* ]]; then
-      [[ $id == agy-paged && $pin == local && $equivalent =~ ^pr:[1-9][0-9]*$ ]] || exit 1
+      [[ $pin == local && ( $id:$equivalent == agy-paged:pr:8405 || $id:$equivalent == agy-resume:pr:8637 ) ]] || exit 1
     else
       [[ ( $id =~ ^[0-9]+$ || $id == agy-multi-account || $id == tui-model-picker || $chat == true ) && $equivalent =~ ^[0-9a-f]{40}$ ]] || exit 1
     fi
@@ -82,6 +96,16 @@ while read -r id pin equivalent extra; do
     --chat-only:*) [[ $chat == true ]] || continue ;;
     *) continue ;;
   esac
+  # Qwen inserts an import immediately after the runtime type changed by #8637.
+  if [[ $id == legacy-qwen ]] && git grep --cached -Fq 'import type { AgyDisplay, Running, Runtime }' -- apps/host/panes/next-held.ts; then
+    sed 's/^ import type { Running, Runtime }/ import type { AgyDisplay, Running, Runtime }/' "$patch" > "$temp/qwen.patch"
+    patch="$temp/qwen.patch"
+  fi
+  if [[ $id == agy-resume ]]; then
+    [[ $equivalent == pr:8637 ]]
+    bash "$stack/agy-resume.sh" apply
+    continue
+  fi
   if [[ $equivalent == pr:* ]]; then
     pr=${equivalent#pr:}
     metadata=$(gh api "repos/$upstream/pulls/$pr")
@@ -190,6 +214,9 @@ while read -r patch; do
     exit 1
   }
 done < "$temp/recheck"
+if [[ $seen == *" agy-resume "* && ( -z $mode || $mode == --chat-only ) ]]; then
+  bash "$stack/agy-resume.sh" verify
+fi
 tree=$(git write-tree)
 test "$(git rev-parse "$tree:.github/workflows")" = "$(git rev-parse HEAD:.github/workflows)"
 echo "tree=$tree" >>"$GITHUB_OUTPUT"

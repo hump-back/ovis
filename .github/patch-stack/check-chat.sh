@@ -12,6 +12,14 @@ switch=apps/host/panes/conversation-switch-perf.test.ts
 # Even if upstream chose different test filenames, keep the shared regression suites.
 for suite in "$switch" "$agy/agy.test.ts" apps/host/panes/conversation.test.ts; do test -s "$suite"; done
 if [[ ${DISCOVERY_PATCH:?} == applied ]]; then test -s "$discovery"; fi
+# Exercise resume ownership, idle reads and the last check before Enter.
+for suite in "$agy/agy-store.test.ts" "$agy/agy-owner.test.ts" apps/host/core/agy-owner-gate.test.ts next/agents/agy/records.test.ts; do
+  test -s "$suite"
+  bun test "./$suite"
+done
+if [[ -s apps/host/panes/next-held-agy.test.ts ]]; then
+  bun test ./apps/host/panes/next-held-agy.test.ts
+fi
 suites=("./$switch")
 if [[ -s $discovery ]]; then suites+=("./$discovery"); fi
 bun test "${suites[@]}"
