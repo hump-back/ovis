@@ -45,7 +45,7 @@ export function NoteRow({ note }: { note: Note }) {
   if (of === "cut") return <p className="my-2 flex min-h-8.5 w-fit max-w-full items-center gap-2 rounded-md border border-blocked bg-raised px-3 py-1 text-xs"><CircleAlert size={14} className="flex-none text-blocked" />{t.cutHere}</p>;
   if (failed) return (
     <details className="my-2 w-fit max-w-full rounded-md border border-blocked bg-raised text-xs" open>
-      <summary className="flex min-h-8.5 cursor-pointer list-none items-center gap-2 px-3 touch:min-h-11"><CircleAlert size={14} className="flex-none text-blocked" />{t.requestFailed}</summary>
+      <summary className="flex min-h-8.5 cursor-pointer list-none items-center gap-2 px-3 touch:min-h-11"><CircleAlert size={14} className="flex-none text-blocked" />{title ?? t.requestFailed}</summary>
       <pre className={`${WORDS} ${wraps(text)} px-3 pb-2 pl-9`}>{text}</pre>
     </details>
   );

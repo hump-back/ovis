@@ -299,3 +299,22 @@ it("ends a bare compact at its checkpoint, and no later turn at one in its middl
   expect(await compact(checkpoint, wake, call, checkpoint)).toEqual([true, false]);
   expect(await compact(wake, call, checkpoint)).toEqual([true, false]);
 });
+
+it("keeps Antigravity's provider safety failures where the request stopped", async () => {
+  const file = join(folder, crypto.randomUUID());
+  const blocked = "A response attempt was blocked by content safety filters. Output retries exhausted.";
+  const steps = [
+    { step_index: 0, type: "USER_INPUT", content: "Check the notes." },
+    { step_index: 1, type: "ERROR_MESSAGE", status: "DONE", content: blocked },
+    { step_index: 2, type: "USER_INPUT", content: "Check again." },
+    { step_index: 3, type: "PLANNER_RESPONSE", status: "ERROR", error: "The provider is temporarily unavailable." },
+  ];
+  writeFileSync(file, steps.map((line) => `${JSON.stringify(line)}\n`).join(""));
+  expect((await records.read(file))?.entries).toMatchObject([
+    { type: "user", text: "Check the notes." },
+    { type: "note", text: blocked, failed: true, title: "Blocked by content safety filters" },
+    { type: "user", text: "Check again." },
+    { type: "note", text: "The provider is temporarily unavailable.", failed: true },
+  ]);
+  expect((await records.read(file))?.entries.at(-1)).not.toHaveProperty("title");
+});
