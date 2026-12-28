@@ -1,4 +1,4 @@
-import { BrowserInput, BrowserQuery, type BrowserWord } from "../protocol/v1.ts";
+import { BrowserInput, BrowserQuery, type BrowserWord, type PageAct } from "../protocol/v1.ts";
 
 type Page = NonNullable<Extract<BrowserWord, { type: "page" }>["page"]>;
 /** What somebody does there, and does not only say of themselves. */
@@ -8,7 +8,7 @@ type Deed = Exclude<BrowserInput, { type: "size" | "seen" | "there" }>;
 export interface Browsing { browser: ScriptedBrowser; query: URLSearchParams }
 interface Wire { data: Browsing; send(message: string | Uint8Array<ArrayBuffer>): unknown; terminate(): void }
 
-const NEW: Page = { url: "", title: "", loading: false, back: false, forward: false, taken: false, driven: false };
+const NEW: Page = { url: "", title: "", loading: false, back: false, forward: false, taken: false, driven: false, front: "page" };
 
 /** The web page that stands beside one pane in the browser of a scripted PC: a test says which one is open and what it looks like, and reads what was done there. */
 export class ScriptedBrowser {
@@ -19,10 +19,13 @@ export class ScriptedBrowser {
   readonly rooms: string[] = [];
   /** Who looked, each time they came. */
   readonly viewers: string[] = [];
-  /** How many of the pictures of their connection they say to have shown. */
+  /** How many pictures went out on their connection, and how many of these they say to have shown. */
+  sent = 0;
   seen = 0;
   /** What is marked in it. */
   marked: string | null = "";
+  /** What its agent has done there. */
+  acts: PageAct[] = [];
   /** Whoever looks may use it, and not only hear of it. */
   uses = true;
   /** What is done there is done, and changes nothing. */
@@ -36,13 +39,21 @@ export class ScriptedBrowser {
     for (const wire of this.#wires) this.#tell(wire);
   }
 
-  /** What it looks like from now on, as a JPEG. */
-  draw(picture: Uint8Array): void {
-    this.#picture = Uint8Array.from(picture);
-    if (this.uses) for (const wire of this.#wires) wire.send(this.#picture);
+  /** What it looks like from now on, as a JPEG; null while there is no picture of that yet. */
+  draw(picture: Uint8Array | null): void {
+    this.#picture = picture && Uint8Array.from(picture);
+    if (!this.#picture || !this.uses || !this.#wires.size) return;
+    this.sent += 1;
+    for (const wire of this.#wires) wire.send(this.#picture);
   }
 
   say(word: BrowserWord): void { for (const wire of this.#wires) wire.send(JSON.stringify(word)); }
+
+  /** Its agent does that there, or is known to have done more of it. */
+  act(act: PageAct): void {
+    this.acts = [...this.acts.filter(({ n }) => n !== act.n), act].sort((a, b) => a.n - b.n);
+    if (this.uses) this.say({ type: "act", act });
+  }
 
   /** Every connection to it is lost. */
   cut(): void { for (const wire of [...this.#wires]) wire.terminate(); }
@@ -52,11 +63,14 @@ export class ScriptedBrowser {
   open(wire: Wire): void {
     const { viewer, width, height, sharpness } = BrowserQuery.parse(Object.fromEntries(wire.data.query));
     this.viewers.push(viewer);
-    this.rooms.push(`${width}x${height}@${sharpness}`);
-    this.seen = 0;
+    if (width) this.rooms.push(`${width}x${height}@${sharpness}`);
+    this.sent = this.seen = 0;
     this.#wires.add(wire);
     this.#tell(wire);
-    if (this.page && this.#picture && this.uses) wire.send(this.#picture);
+    if (this.uses && this.acts.length) wire.send(JSON.stringify({ type: "acts", acts: this.acts } satisfies BrowserWord));
+    if (!this.page || !this.#picture || !this.uses) return;
+    this.sent = 1;
+    wire.send(this.#picture);
   }
 
   message(wire: Wire, message: string | Uint8Array): void {
@@ -68,8 +82,12 @@ export class ScriptedBrowser {
     if (word.type === "copy") wire.send(JSON.stringify({ type: "copied", n: word.n, text: this.marked } satisfies BrowserWord));
     if (this.stands) return;
     if (word.type === "take" || word.type === "give") this.put({ taken: word.type === "take", reason: word.type === "take" ? this.page?.reason : undefined });
-    if (word.type === "open") this.put({ url: word.url, title: "", ...!this.page && { taken: true } });
+    if (word.type === "open") this.put({ url: word.url, title: "", ...!this.page?.driven && { taken: true } });
     if (word.type === "close") this.put(null);
+    if (word.type === "answer" && word.dialog === this.page?.dialog?.id) this.put({ dialog: undefined });
+    if (word.type === "files" && word.file === this.page?.file?.id) this.put({ file: undefined });
+    if (word.type === "read" && word.note === this.page?.note?.id) this.put({ note: undefined });
+    if (word.type === "pick" && word.pick === this.page?.pick?.id && (word.value === undefined || this.page.pick.options)) this.put({ pick: undefined });
   }
 
   close(wire: Wire): void { this.#wires.delete(wire); }

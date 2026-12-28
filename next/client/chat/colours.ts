@@ -1,3 +1,5 @@
+import { flushSync } from "react-dom";
+
 /** The highlighter's word for a language that people name otherwise. */
 const NAMES: Record<string, string> = {
   javascript: "js", jsx: "js", mjs: "js", cjs: "js", typescript: "ts", tsx: "ts", mts: "ts", python: "py", rust: "rs", golang: "go", sh: "bash", shell: "bash", zsh: "bash",
@@ -23,4 +25,22 @@ export async function coloured(code: string, language: string): Promise<Token[] 
   const tokens: Token[] = [];
   await tokenize(code, name, (text, type) => { tokens.push({ text, type }); });
   return tokens;
+}
+
+/**
+ * Has `draws` put the colours in once nothing is marked in `own`, nor being marked there. Its text is drawn anew then, and what is marked would begin
+ * and end elsewhere, at the beginning of a line: other text would be copied. It is drawn at once, before anybody can mark something. Not once `over` has ended.
+ */
+export function onceUnmarked(own: () => Element | null, over: AbortController, draws: () => void): void {
+  const { signal } = over;
+  const look = (): void => {
+    const there = own(), chosen = getSelection();
+    if (signal.aborted || (there && (there.matches(":active") || (chosen && !chosen.isCollapsed && Array.from({ length: chosen.rangeCount }, (_, n) => chosen.getRangeAt(n)).some((range) => range.intersectsNode(there)))))) return;
+    over.abort();
+    flushSync(draws);
+  };
+  document.addEventListener("selectionchange", look, { signal });
+  // it is pressed until this is over
+  for (const end of ["pointerup", "pointercancel"]) addEventListener(end, () => { setTimeout(look); }, { signal });
+  look();
 }

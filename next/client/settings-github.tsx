@@ -6,7 +6,7 @@ import { ownOf } from "./pcs.ts";
 import { change, saved, subscribeSettings } from "./settings.ts";
 import { dw } from "./settings-devices-words.ts";
 import { onlyWatches } from "./settings-sync.ts";
-import { AlertBox, Badge, BTN, Card, pcApi, readError, Row, Toggle } from "./settings-parts.tsx";
+import { AlertBox, Badge, BTN, Card, pcApi, readError, Row, Toggle, Unreached } from "./settings-parts.tsx";
 import { fetch, HOME } from "./way.ts";
 import { t } from "./words.ts";
 
@@ -68,14 +68,14 @@ export function GitHubSettings({ pcs, watchOnly }: { pcs: readonly PcView[]; wat
   };
 
   return <>
-    {!ownLive && <p role="status" className="rounded-lg border border-hair bg-frame px-4 py-2.5 text-xs text-dim">{dw.devices.awayPc(own.name || t.host)}</p>}
+    <Unreached pc={own} gone={dw.devices.awayPc} itself={t.host} />
     <Card>
       <Row icon={GitPullRequest} label={dw.github.showPrs} help={dw.github.showPrsDesc}>
         <Toggle label={dw.github.showPrs} checked={showPrs} disabled={watchOnly || !ownLive || prLoading || prSaving} onChange={(v) => void savePrSetting(v)} />
       </Row>
       {prError && <AlertBox message={prError.message} retryLabel={dw.github.retry} disabled={prLoading || prSaving} onRetry={() => void (prError.pendingValue !== undefined ? savePrSetting(prError.pendingValue) : loadPrSetting())} />}
     </Card>
-    {!watchOnly && allPcs.length > 0 && <Card title={dw.github.cliTitle}>{allPcs.map((pc) => <GitHubPcRow key={pc.address} pc={pc} many={allPcs.length > 1} />)}</Card>}
+    {!watchOnly && allPcs.length > 0 && <Card group="github-accounts" title={dw.github.cliTitle}>{allPcs.map((pc) => <GitHubPcRow key={pc.address} pc={pc} many={allPcs.length > 1} />)}</Card>}
   </>;
 }
 

@@ -3,7 +3,6 @@ import WebKit
 import Capacitor
 import OvisHomeCore
 import OvisSshCore
-import OvisWay
 
 /// The PCs this app knows, kept in UserDefaults. The WebView's cookies (a paired device's
 /// sign-in) live in WebKit's own store, not here.
@@ -863,11 +862,6 @@ class HerdrBridgeViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(OvisClipboardPlugin())
         bridge?.registerPluginInstance(OvisDirectPlugin())
         bridge?.registerPluginInstance(OvisLayoutPlugin())
-        if Tunnels.shared != nil {
-            let way = OvisWayPlugin()
-            way.rule = Self.loopbackRules
-            bridge?.registerPluginInstance(way)
-        }
         if OvisSsh.supported { bridge?.registerPluginInstance(OvisSshPlugin()) }
         // on the web view's own content controller (Capacitor puts its own in the configuration it is given), before
         // the first page loads
@@ -1379,7 +1373,7 @@ class HerdrBridgeViewController: CAPBridgeViewController {
         shown.carryThenOpen(link, from: webView)
     }
 
-    /// A tapped ring of the account's doorbell (OvisPushPlugin.tapped): the shell answers it (apps/web/src/lib/account/doorbell.ts)
+    /// A tapped ring of the account's doorbell (OvisPushPlugin.tapped): the shell answers it (next/bridge/lib/account/doorbell.ts)
     /// by opening the PC where a join waits, read from the account service, never from the ring. A page of the shell on
     /// screen is told at once; any other screen (a PC at its own address, the app's own page) gives way to the shell's
     /// first screen, the current PC kept to go back to. The shell's page also takes the ring as it starts (OvisPush
@@ -1414,7 +1408,7 @@ class HerdrBridgeViewController: CAPBridgeViewController {
         }
     }
 
-    /// ACCOUNT_RING_EVENT in apps/web/src/lib/account/doorbell.ts.
+    /// ACCOUNT_RING_EVENT in next/bridge/lib/account/doorbell.ts.
     private static let ringScript = "window.dispatchEvent(new Event('ovis-account-ring')); true"
 
     /// Opens `link`'s PC once the page in `webView` kept what it holds in memory alone, or a second on, whichever comes
@@ -1510,7 +1504,7 @@ class HerdrBridgeViewController: CAPBridgeViewController {
                 }
             }
             guard openingID == attempt else { return }
-            loopbackRules = OvisSsh.latest ?? rules
+            loopbackRules = rules
             window.rootViewController = HerdrBridgeViewController()
         }
     }

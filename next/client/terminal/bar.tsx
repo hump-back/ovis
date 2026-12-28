@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ClipboardPaste, CornerDownLeft, Delete, Eraser, History, Keyboard, KeyboardOff, Lock, Move, Paperclip, TextCursorInput, TextQuote, Trash2 } from "lucide-react";
-import { type MouseEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type MouseEvent, type PointerEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { clearSentHistory, createKeyRepeat, isRepeatableKeyBarItem, type KeyBarItem, keyBarItemId, keyBarItemLabel, sentHistory, type StickyModifiers, subscribeSentHistory } from "../../../packages/terminal/index.ts";
 import { useBack } from "../back.ts";
 import { chatSettings as settings } from "../chat/settings.ts";
@@ -8,7 +8,8 @@ import { type Use, use } from "../used.ts";
 import { t } from "./words.ts";
 import type { Shown, TerminalBox } from "./box.ts";
 import { keepKeyboard, useKeyboardUp } from "./keyboard.ts";
-import { terminalSettings } from "./settings.ts";
+import { KeysRow } from "./keys-row.tsx";
+import { barLook, keyLook, terminalSettings } from "./settings.ts";
 
 /** The keys and their looks as they are chosen now, which may change while the terminal is open. Send, as the last one, stays under the thumb while the others are swiped past it. */
 function useChosen() {
@@ -30,11 +31,10 @@ const isOwn = ({ key, modifiers }: Extract<KeyBarItem, { type: "key" }>): boolea
 /** A key leaves the focus, and with it the keyboard, where they are. */
 const stay = (event: MouseEvent | PointerEvent): void => event.preventDefault();
 
-const KEY = "relative inline-flex h-11 min-w-11 flex-none select-none items-center justify-center whitespace-nowrap font-mono text-sm text-text aria-pressed:bg-accent-soft aria-pressed:font-semibold aria-pressed:text-strong disabled:text-dim";
-const lookOf = (floats: boolean): string => floats ? "rounded-full bg-panel active:bg-accent-soft active:text-strong" : "h-9 rounded-sm border border-hair bg-raised px-1 shadow-edge active:border-accent active:bg-hover active:text-strong aria-pressed:border-accent";
+const KEY = "relative inline-flex min-w-11 flex-none select-none items-center justify-center whitespace-nowrap font-mono text-sm text-text aria-pressed:bg-accent-soft aria-pressed:font-semibold aria-pressed:text-strong disabled:text-dim";
 
 /** `again`: held down it is pressed again and again, as on a keyboard, and `ended` once it is let go of. */
-function Key({ name, label, act, again, ended, pressed, uses, className = lookOf(terminalSettings.floats), children }: { name: string; label?: string | undefined; /** What it is counted as. */ uses?: Use | false; act: () => void; again?: (() => void) | undefined; ended?: (() => void) | undefined; pressed?: boolean; className?: string; children: ReactNode }) {
+function Key({ name, label, act, again, ended, pressed, uses, className = keyLook(terminalSettings.floats), children }: { name: string; label?: string | undefined; /** What it is counted as. */ uses?: Use | false; act: () => void; again?: (() => void) | undefined; ended?: (() => void) | undefined; pressed?: boolean; className?: string; children: ReactNode }) {
   const now = useRef({ again, ended });
   now.current = { again, ended };
   const repeat = useRef<ReturnType<typeof createKeyRepeat> | null>(null), away = useRef(false);
@@ -84,9 +84,7 @@ export interface BarDoes {
 }
 
 /** With the keyboard up the bar stands on that, and not in the corners of the screen. */
-const shell = (up: boolean, floats: boolean): string => floats
-  ? `relative flex flex-none items-center mx-2 mt-1 gap-0.5 rounded-full border border-hair-strong bg-raised p-0.5 shadow-menu ${up ? "mb-2" : "mb-[max(.5rem,env(safe-area-inset-bottom,0px))]"}`
-  : `relative flex flex-none items-center gap-1 border-t border-hair bg-panel px-2 pt-1.5 ${up ? "pb-1.5" : "pb-[max(.375rem,env(safe-area-inset-bottom,0px))]"}`;
+const shell = (up: boolean, floats: boolean): string => `${barLook(floats)} ${floats ? up ? "mb-2" : "mb-[max(.5rem,env(safe-area-inset-bottom,0px))]" : up ? "pb-1.5" : "pb-[max(.375rem,env(safe-area-inset-bottom,0px))]"}`;
 
 /** Its place before there is a terminal, which so has its size from the start. */
 export function NoKeys({ line }: { line: boolean }) {
@@ -103,6 +101,16 @@ export function KeyBar({ box, shown, pc, does }: { box: TerminalBox; shown: Show
   // no higher than what lies over the bar: a phone on its side with the keyboard up has little of that
   const whole = useRef<HTMLDivElement>(null), [most, setMost] = useState(0);
   useLayoutEffect(() => { if (open) setMost(Math.min(innerHeight * 0.45, whole.current!.getBoundingClientRect().top - whole.current!.closest("section")!.getBoundingClientRect().top - 8)); }, [open, up]);
+  const panel = useRef<HTMLDivElement>(null);
+  // from one panel to the next it goes at once, and with one that grows, as by what another tab has sent
+  useLayoutEffect(() => {
+    box.view.lift(panel.current);
+    if (!panel.current) return;
+    const size = new ResizeObserver(() => box.view.lift(panel.current));
+    size.observe(panel.current);
+    return () => size.disconnect();
+  }, [box, open]);
+  useLayoutEffect(() => () => box.view.lift(null), [box]);
   useEffect(() => {
     if (!open) return;
     // before the terminal takes it for its program
@@ -115,20 +123,6 @@ export function KeyBar({ box, shown, pc, does }: { box: TerminalBox; shown: Show
     addEventListener("keydown", escape, true);
     return () => removeEventListener("keydown", escape, true);
   }, [open]);
-
-  // what lies beyond either side fades
-  const keys = useRef<HTMLDivElement>(null);
-  const fade = (): void => {
-    const { scrollLeft, scrollWidth, clientWidth, style } = keys.current!;
-    style.setProperty("--before", scrollLeft >= 1 ? "1.5rem" : "0px");
-    style.setProperty("--after", scrollWidth - clientWidth - scrollLeft >= 1 ? "1.5rem" : "0px");
-  };
-  useLayoutEffect(() => {
-    fade();
-    const sizes = new ResizeObserver(fade);
-    sizes.observe(keys.current!);
-    return () => sizes.disconnect();
-  }, [row.length, floats]);
 
   const enter = (): void => does.answer ? does.answer() : box.press("Enter");
   /** No text is an answer to a question for a password. */
@@ -161,7 +155,7 @@ export function KeyBar({ box, shown, pc, does }: { box: TerminalBox; shown: Show
         case "direct": return <Key key={id} name={id} label={t.inputLine} pressed={does.line} act={does.toLine}><TextCursorInput size={18} /></Key>;
         case "paste": return <Key key={id} name={id} label={t.paste} act={does.paste}><ClipboardPaste size={18} /></Key>;
         case "attach": return <Key key={id} name={id} uses="terminal_attach" label={t.attach} act={does.attach}><Paperclip size={18} /></Key>;
-        case "send": return !does.line && <Key key={id} name={id} label={t.enterKey} className="group" act={enter}><i className="grid size-8 place-items-center rounded-full bg-primary text-on-primary group-active:opacity-80"><CornerDownLeft size={16} /></i></Key>;
+        case "send": return !does.line && <Key key={id} name={id} label={t.enterKey} className="group h-11" act={enter}><i className="grid size-8 place-items-center rounded-full bg-primary text-on-primary group-active:opacity-80"><CornerDownLeft size={16} /></i></Key>;
       }
     }
   };
@@ -172,32 +166,32 @@ export function KeyBar({ box, shown, pc, does }: { box: TerminalBox; shown: Show
     <div ref={whole} className={shell(up, floats)} role="group" aria-label={t.terminalKeys}>
       {/* a tap beside an open panel closes it, and does nothing more */}
       {open && <div className="fixed inset-0 z-10" onPointerDown={stay} onMouseDown={stay} onClick={close} />}
-      {open === "arrows" && <div style={{ maxHeight: most }} className="absolute z-20 right-0 bottom-full mb-1 grid overflow-y-auto overscroll-contain grid-cols-[repeat(3,3.4375rem)] gap-1 rounded-lg border border-hair-strong bg-raised p-1 shadow-menu" role="group" aria-label={t.arrowPad}>
+      {open === "arrows" && <div ref={panel} style={{ maxHeight: most }} className="absolute z-20 right-0 bottom-full mb-1 grid overflow-y-auto overscroll-contain grid-cols-[repeat(3,3.4375rem)] gap-1 rounded-lg border border-hair-strong bg-raised p-1 shadow-menu" role="group" aria-label={t.arrowPad}>
         {pad("Backspace", t.keys["Backspace"]!, <Delete size={18} />)}{pad("ArrowUp", t.keys["ArrowUp"]!, ICONS["ArrowUp"])}{pad("clear", t.clearLine, <Eraser size={18} />, () => box.press("u", CTRL))}
         {pad("ArrowLeft", t.keys["ArrowLeft"]!, ICONS["ArrowLeft"])}{pad("Enter", t.enterKey, <CornerDownLeft size={18} />, enter)}{pad("ArrowRight", t.keys["ArrowRight"]!, ICONS["ArrowRight"])}
         {pad("ctrl-c", "Ctrl+C", "^C")}{pad("ArrowDown", t.keys["ArrowDown"]!, ICONS["ArrowDown"])}
       </div>}
-      {open === "replies" && <Lines label={t.replies} none={t.noReplies} most={most} lines={settings.quickReplies ?? t.quickReplies} act={(text) => { close(); say(() => box.view.send(text))(); }} />}
-      {open === "history" && <SentBefore pc={pc} most={most} close={close} act={(text) => { close(); say(() => does.toWrite(text))(); }} />}
+      {open === "replies" && <Lines panel={panel} label={t.replies} none={t.noReplies} most={most} lines={settings.quickReplies ?? t.quickReplies} act={(text) => { close(); say(() => box.view.send(text))(); }} />}
+      {open === "history" && <SentBefore panel={panel} pc={pc} most={most} close={close} act={(text) => { close(); say(() => does.toWrite(text))(); }} />}
       <Key name="keyboard" label={up ? t.hideKeyboard : t.showKeyboard} act={does.keyboard}>{up ? <KeyboardOff size={18} /> : <Keyboard size={18} />}</Key>
-      <div ref={keys} onScroll={fade} className={`keys-row flex min-w-0 flex-auto touch-pan-x items-center overflow-x-auto overscroll-x-contain [scrollbar-width:none] ${floats ? "gap-0.5" : "gap-1"}`}>{row.map(key)}</div>
+      <KeysRow floats={floats} count={row.length}>{row.map(key)}</KeysRow>
       {last && key(last)}
     </div>
   );
 }
 
-function Lines({ label, none, most, lines, act, children }: { label: string; none: string; most: number; lines: readonly string[]; act: (line: string) => void; children?: ReactNode }) {
+function Lines({ panel, label, none, most, lines, act, children }: { panel: RefObject<HTMLDivElement | null>; label: string; none: string; most: number; lines: readonly string[]; act: (line: string) => void; children?: ReactNode }) {
   return (
-    <div style={{ maxHeight: most }} className="absolute z-20 right-0 bottom-full mb-1 flex w-[min(22rem,100%)] flex-col overflow-y-auto overscroll-contain rounded-lg border border-hair-strong bg-raised p-1 shadow-menu" role="group" aria-label={label}>
+    <div ref={panel} style={{ maxHeight: most }} className="absolute z-20 right-0 bottom-full mb-1 flex w-[min(22rem,100%)] flex-col overflow-y-auto overscroll-contain rounded-lg border border-hair-strong bg-raised p-1 shadow-menu" role="group" aria-label={label}>
       {lines.length === 0 ? <p className="p-2 text-sm text-dim">{none}</p> : lines.map((line, i) => <button key={i} type="button" className="min-h-11 flex-none rounded-md px-3 py-2 text-left text-sm active:bg-hover" onPointerDown={stay} onMouseDown={stay} onClick={() => act(line)}>{line}</button>)}
       {children}
     </div>
   );
 }
 
-function SentBefore({ pc, most, act, close }: { pc: string; most: number; act: (line: string) => void; close: () => void }) {
+function SentBefore({ panel, pc, most, act, close }: { panel: RefObject<HTMLDivElement | null>; pc: string; most: number; act: (line: string) => void; close: () => void }) {
   const lines = useSyncExternalStore(subscribeSentHistory, () => sentHistory(pc));
-  return <Lines label={t.sentBefore} none={t.nothingSent} most={most} lines={lines} act={act}>
+  return <Lines panel={panel} label={t.sentBefore} none={t.nothingSent} most={most} lines={lines} act={act}>
     {lines.length > 0 && <button type="button" className="flex min-h-11 flex-none items-center gap-2 rounded-md border-t border-line px-3 text-sm text-dim active:bg-hover" onPointerDown={stay} onMouseDown={stay} onClick={() => { clearSentHistory(pc); close(); }}><Trash2 size={16} />{t.clearSent}</button>}
   </Lines>;
 }

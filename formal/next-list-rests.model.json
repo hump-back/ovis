@@ -1,0 +1,29 @@
+{
+  "target": "next/client/resting.ts",
+  "mutants": [
+    {
+      "name": "it-stays-away-as-it-comes",
+      "before": "const away = was.away && !comes;",
+      "after": "const away = was.away;",
+      "breaks": "whatIsInSightIsNow"
+    },
+    {
+      "name": "nobody-can-use-it-while-it-is-away",
+      "before": "away && !uses ? was.shown : now",
+      "after": "away ? was.shown : now",
+      "breaks": "whoeverUsesItHasItAsItIsNow"
+    },
+    {
+      "name": "it-is-always-drawn",
+      "before": "away && !uses ? was.shown : now",
+      "after": "now",
+      "breaks": "awayItIsNotDrawn"
+    },
+    {
+      "name": "a-late-end-counts",
+      "before": "({ ...was, away: !comes })",
+      "after": "({ ...was, away: true })",
+      "breaks": "whatIsInSightIsNow"
+    }
+  ]
+}

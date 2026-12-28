@@ -30,6 +30,28 @@ async function after(start: Json[], ...lines: Json[]): Promise<(boolean | string
   return [...seen, ...task ? [task.state] : []];
 }
 
+it("keeps native Antigravity tool summaries ahead of paths and commands", async () => {
+  const file = join(folder, crypto.randomUUID());
+  const steps = [
+    { step_index: 0, type: "USER_INPUT", content: "Check the notes." },
+    calls(1, "view_file", { Path: "/work/notes.md", toolSummary: "Read the release notes" }),
+    answers(2, "notes"),
+    calls(3, "run_command", { CommandLine: "printf test", toolSummary: "Print a check" }),
+    answers(4, "test"),
+    calls(5, "view_file", { Path: "/work/other.md", toolSummary: "  " }),
+    answers(6, "other"),
+  ];
+  writeFileSync(file, steps.map((line) => `${JSON.stringify(line)}\n`).join(""));
+  const tools = (await records.read(file))?.entries.filter((entry) => entry.type === "tool") ?? [];
+  expect(tools).toMatchObject([
+    { summary: "Read the release notes", says: true },
+    { summary: "Print a check", says: true },
+    { summary: "/work/other.md" },
+  ]);
+  expect(tools[2]?.says).toBeUndefined();
+  expect(await records.detail!(file, tools[0]!.id)).toMatchObject({ given: { path: "/work/notes.md", description: "Read the release notes" } });
+});
+
 it("finds the conversation of a helper beside its own, and that of nobody else", async () => {
   const at = (id: string): string => join(folder, id, ".system_generated/logs/transcript_full.jsonl"), own = at("own"), other = "77777777-7777-8888-9999-000000000000";
   for (const [path, lines] of [[own, invokes], [at(HELPER), [{ step_index: 0, type: "USER_INPUT", content: "Read the till" }]], [at(other), []]] as const) {
@@ -188,10 +210,10 @@ it.skipIf(process.platform !== "linux" && process.platform !== "darwin")("names 
   // asked anew, as before typing: on macOS an answer is kept for five seconds else
   const own = (now: ReturnType<typeof running>) => records.own!(now, [], true);
   try {
-    // before the first message: no open lock yet -> undefined (falls back to screen); unwritten lock -> ""
+    // before the first message: no open lock yet -> undefined (falls back to screen); unwritten lock -> where it will be
     expect(await own(running())).toBeUndefined();
     await holder.switchTo(a.lock);
-    expect(await own(running())).toBe("");
+    expect(await own(running())).toEqual({ begun: a.path });
     // first message creates transcript -> immediately named
     mkdirSync(dirname(a.path), { recursive: true });
     writeFileSync(a.path, `${JSON.stringify(user("First message"))}\n`);
@@ -212,9 +234,9 @@ it.skipIf(process.platform !== "linux" && process.platform !== "darwin")("names 
     // switching conversation inside the same process (/resume, /clear)
     await holder.switchTo(b.lock);
     expect(await own(running())).toBe(b.path);
-    // two locks -> undefined (falls back to screen)
+    // Two live locks are a conflict. A quote cannot select one.
     await holder.add(a.lock);
-    expect(await own(running())).toBeUndefined();
+    expect(await own(running())).toBeNull();
 
     // side question (BESIDE) and helpers -> never taken by own() or of()
     for (const skip of [side, helperLine, helperDb]) {
@@ -274,4 +296,28 @@ it("reads macOS presence locks from lsof -Fn, shares in-flight calls, keeps answ
     current = null;
     expect(await darwinLocks(42, false, list, () => now)).toBeNull();
   } finally { forgetPresenceCache(); }
+});
+
+it("counts no pause after a bare compact as work, whose end no line of the record tells", async () => {
+  const at = (seconds: number): string => new Date(Date.UTC(2026, 11, 28) + seconds * 1_000).toISOString(), asks = (seconds: number, content: string): Json => ({ type: "USER_INPUT", status: "DONE", created_at: at(seconds), content }), says = (seconds: number): Json => ({ type: "PLANNER_RESPONSE", status: "DONE", created_at: at(seconds), content: "Done." });
+  const worked = async (...lines: Json[]): Promise<number> => { const file = join(folder, crypto.randomUUID()); writeFileSync(file, lines.map((line) => `${JSON.stringify(line)}\n`).join("")); return (await records.work!(file, true)).worked; };
+  const compacts = (seconds: number): Json[] => [asks(seconds, "/compact"), { type: "CHECKPOINT", status: "DONE", created_at: at(seconds + 3) }];
+  expect(await worked(asks(0, "go"), says(14), ...compacts(1_000), ...compacts(5_000))).toBe(14_000);
+  expect(await worked(asks(0, "go"), says(14), ...compacts(1_000), asks(9_000, "and on"), says(9_002))).toBe(16_000);
+  // a command that sets the model to work counts from itself
+  expect(await worked(asks(0, "/review"), says(30))).toBe(30_000);
+});
+
+it("ends a bare compact at its checkpoint, and no later turn at one in its middle", async () => {
+  const compact = async (...lines: Json[]): Promise<boolean[]> => {
+    const file = join(folder, crypto.randomUUID());
+    writeFileSync(file, [{ type: "USER_INPUT", status: "DONE", content: "/compact" }, ...lines].map((line) => `${JSON.stringify(line)}\n`).join(""));
+    const work = await records.work!(file, true);
+    return [work.activity?.working === true, work.activity?.source === "checkpoint"];
+  };
+  expect(await compact({ type: "CHECKPOINT", status: "DONE", created_at: "2026-12-24T03:19:26Z" })).toEqual([false, true]);
+  // a watch wakes it, before that checkpoint or after it, and the next one comes while it works
+  const checkpoint = { type: "CHECKPOINT", status: "DONE" }, wake = { type: "SYSTEM_MESSAGE", source: "SYSTEM", status: "DONE", content: "[Message] sender=a/task-1 content=The build is done" }, call = { type: "PLANNER_RESPONSE", status: "DONE", content: "", tool_calls: [{ name: "view_file", args: {} }] };
+  expect(await compact(checkpoint, wake, call, checkpoint)).toEqual([true, false]);
+  expect(await compact(wake, call, checkpoint)).toEqual([true, false]);
 });

@@ -11,8 +11,4 @@ export interface QuarantineEntry {
 
 export const QUARANTINE_MAX_DAYS = 30;
 
-export const QUARANTINE: Readonly<Record<string, QuarantineEntry>> = {
-  // waits on #4131's design change, owned by another lane
-  "scripts/pane-mute-part1-demo-regression.ts": { until: "2026-12-19", issue: 4131 },
-  "scripts/pane-mute-part2-demo-regression.ts": { until: "2026-12-19", issue: 4131 },
-};
+export const QUARANTINE: Readonly<Record<string, QuarantineEntry>> = {};

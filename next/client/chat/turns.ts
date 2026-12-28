@@ -31,8 +31,8 @@ export const isBeside = (row: Row): row is Exclude<Row, { of: string }> => !("of
 const isWord = (row: Row): boolean => isBeside(row) ? row.kind !== "sent" || row.sent.what.kind === "message" : row.kind === "entry" && (row.begins === true || isPersons(row.entry));
 /** Words of the agent. A file that it handed to the person, a picture that it drew, or a question that it goes on without is none: that is for them, and stays in sight. */
 const textIn = (row: Row): Extract<Entry, { type: "text" }> | null => row.kind === "entry" && row.entry.type === "text" && !row.entry.hands && !row.entry.asks && !row.entry.pictures ? row.entry : null;
-/** What its program told on the way, where the agent did or said more after it: also a request that failed and that it got over. Not where somebody stopped it, nor a usage limit. */
-const isPassed = (row: Row): boolean => row.kind === "entry" && row.entry.type === "note" && !row.entry.limit && row.entry.of !== "stop";
+/** What its program told on the way, where the agent did or said more after it: also a request that failed and that it got over. Not where somebody stopped it or its answer was cut off, nor a usage limit. */
+const isPassed = (row: Row): boolean => row.kind === "entry" && row.entry.type === "note" && !row.entry.limit && row.entry.of !== "stop" && row.entry.of !== "cut";
 
 /**
  * The rows, with what was done and said beside the last words of each turn as one line before those. `isOpen` says by the id
@@ -99,7 +99,7 @@ export interface Seen { isAtWork: boolean; rests: boolean; follows: boolean; loo
 export function watched(rows: readonly Row[], before: Watched | null, { isAtWork, rests, follows, looks }: Seen, at: (entry: string) => number): Watched {
   // another record stands there now
   const had = before && before.from !== null && at(before.from) < 0 ? null : before;
-  const tail = rows.findLast(({ kind }) => kind !== "unread"), first = beginOf(rows, rows.findLastIndex((row) => !isBeside(row))), word = rows[first];
+  const tail = rows.findLast((row) => row.kind !== "unread" && !(row.kind === "sent" && row.sent.waits)), first = beginOf(rows, rows.findLastIndex((row) => !isBeside(row))), word = rows[first];
   const last = lastIn(rows.findLast((row) => row.kind === "work" || (row.kind === "entry" && (row.entry.type === "text" || isWord(row)))));
   const sent = tail?.kind === "sent" && tail.sent.what.kind === "message" && !isTrouble(tail.sent) ? tail.id : had?.sent, isSaid = had !== null && sent !== had.sent;
   // a turn whose beginning comes in from further up is the same one

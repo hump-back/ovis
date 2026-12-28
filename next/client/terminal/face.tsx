@@ -8,14 +8,14 @@ import { Chat, entriesIn } from "../../protocol/v1.ts";
 import { Helps, troubleAt } from "../away.tsx";
 import { addressOf } from "../box/files.ts";
 import { isLocalPage } from "../box/pages.ts";
-import { behind, isCommand, MOST } from "../chat/comments.ts";
+import { draftBehind, isCommand, MOST } from "../chat/comments.ts";
 import { GONE_MS } from "../chat/rows.ts";
 import { useShown } from "../chat/task.tsx";
 import { copyTold } from "../copy.ts";
 import { cameAlone, go, overlays } from "../go.ts";
 import { useHanded } from "../handed.ts";
 import { press, useKey, written } from "../keys.ts";
-import { type Attached, openedIn, uuid } from "../outbox.ts";
+import { type Attached, openedIn } from "../outbox.ts";
 import { useNow } from "../parts.tsx";
 import { isOn, linkTo, pcOf, questionIn } from "../pcs.ts";
 import { isHeic } from "../photo.ts";
@@ -24,7 +24,7 @@ import { oldName } from "../remember.ts";
 import { runOf } from "../run.ts";
 import type { FaceProps } from "../screens/pane.tsx";
 import { subscribeSettings, touch } from "../settings.ts";
-import { fitting, uploadTo } from "../upload.ts";
+import { carry, fitting } from "../upload.ts";
 import { afresh, whole } from "../whole.ts";
 import { type Use, used } from "../used.ts";
 import { brought, useViewEnds } from "../view.ts";
@@ -32,13 +32,14 @@ import { fetch } from "../way.ts";
 import { t } from "./words.ts";
 import { KeyBar, NoKeys } from "./bar.tsx";
 import { fontsReady, type Opened, type Shown, TerminalBox } from "./box.ts";
-import { asText, type Line } from "./connection.ts";
+import { asText, type Line, SAY_MS } from "./connection.ts";
 import { FindBar } from "./find.tsx";
 import { keyboardIsUp, toggleKeyboard, useKeyboardHeld } from "./keyboard.ts";
 import { HiddenLine, InputLine, type Line as TypedLine } from "./lines.tsx";
 import { Marks, PlainText } from "./marks.tsx";
 import { quoted } from "./quote.ts";
 import { colorsNow, keepLine, terminalSettings as settings } from "./settings.ts";
+import { paneStands } from "../timings.ts";
 import "./terminal.css";
 
 export { fontsReady, forget } from "./box.ts";
@@ -56,7 +57,7 @@ const SILENT_MS = 4_000;
 export const engine = fetchEngine().catch(() => {});
 
 /** The face of a pane that is its terminal. */
-export function TerminalFace({ pcs, pc, pane, outbox, drafts, front, offer }: FaceProps) {
+export function TerminalFace({ pcs, pc, pane, outbox, drafts, front, behind: covered, offer, ends, terminalStatus, noticeAt }: FaceProps) {
   const room = useRef<HTMLDivElement>(null), host = useRef<HTMLDivElement>(null);
   // the old client keeps what was sent by the PC's id
   const { address } = pc, { id } = pane, keeps = pcOf(pc)?.runtime === "herdr-core", machine = oldName(address), draftKey = `${address}|${id}|line`;
@@ -64,7 +65,8 @@ export function TerminalFace({ pcs, pc, pane, outbox, drafts, front, offer }: Fa
   const sent = useSyncExternalStore(outbox.subscribe, outbox.items).filter((item) => item.address === address && item.pane === id), opened = openedIn(sent);
   // what a new agent was started with and nobody has seen it take: it may have ended before. Not every PC tells at once that an agent runs there
   const handed = useHanded(pc, pane), /** Put away here. */ [past, setPast] = useState<number>();
-  const now = useNow(), unheard = pane.agent === null ? sent.find(({ what, state, entry, settled }) => what.kind === "message" && what.begun && state === "delivered" && entry === undefined && now - settled! > GONE_MS) : undefined;
+  // counted from the start, which had the words: the PC's word that it has them may come much later
+  const now = useNow(), unheard = pane.agent === null ? sent.find(({ what, state, entry, made }) => what.kind === "message" && what.begun && state === "delivered" && entry === undefined && now - made > GONE_MS) : undefined;
   const isShown = useShown();
   useViewEnds(`${address}/v1/panes/${encodeURIComponent(id)}`, opened?.request, front && pc.connection === "live" && isShown, (request, written) => {
     // who was brought here for it goes back to what they were at; who came by themselves stays, and who has begun something here
@@ -72,27 +74,46 @@ export function TerminalFace({ pcs, pc, pane, outbox, drafts, front, offer }: Fa
     if (brought.by === request && !writes && overlays() === 0) go(linkTo(pc, id, ""), true); else outbox.forget(request);
   });
   useEffect(() => front && opened ? () => outbox.forget(opened.request) : undefined, [front, opened?.request, outbox]);
-  const agent = useRef(pane.agent?.id ?? null), question = useRef<Opened["question"]>(() => undefined), whole = useRef(pane.whole ?? false), watch = useRef(pc.watch);
+  const agent = useRef(pane.agent?.id ?? null), question = useRef<Opened["question"]>(() => undefined), whole = useRef(pane.whole ?? false), waits = useRef(false), copies = useRef(true), watch = useRef(pc.watch);
   agent.current = pane.agent?.id ?? null;
   // a PC whose runtime does not answer tells its list as it was, and one that has been silent for a while may have been gone for as long. What waits in a page asks nothing here
   const asks = questionIn(pc, id)?.id ?? (pane.status === "blocked" && !onlyForPage(pane) ? undefined : null);
   question.current = () => !pane.agent ? null : pc.connection === "live" && !pcOf(pc)?.problem && Date.now() - (pc.seen ?? 0) < SILENT_MS ? asks : undefined;
   whole.current = pane.whole ?? false;
+  waits.current = pane.status === "blocked";
+  copies.current = !pcOf(pc)?.only_marks;
   watch.current = pc.watch;
   const [box, setBox] = useState<TerminalBox | null>(null), [finding, find] = useState(0), [round, anew] = useState(0);
   // herdr 1 finds it for all who look, and does nothing for who may only look
-  const [{ broken }, { types }] = useBox(box), finds = keeps || types;
+  const [shown, line] = useBox(box), { broken, ready } = shown, { types } = line, finds = keeps || types;
+  useEffect(() => ready ? paneStands(`${address}|${id}`) : undefined, [ready, address, id]);
+  const atNewest = ready && !shown.above && ((line.state === "live" && line.caught) || line.state === "exited" || line.state === "ended");
+  useEffect(() => {
+    if (!ends || !atNewest) return;
+    ends(() => true);
+    return () => ends(null);
+  }, [ends, atNewest]);
+  const input = line.unsure !== null ? t.checkInput : line.held !== null ? t.inputHeld : line.confirming ? t.confirmInput : "";
+  const status = broken ? t.notDrawn : input || (line.state === "opening" || line.state === "live" || line.state === "lost" ? "" : t[line.state]);
+  /** What is said once it lasts. A terminal that stood here already is not being opened. */
+  const wait = status || (line.state === "live" && ready && line.caught) ? "" : ready ? t.comesBack : t.opensTerminal;
+  useLayoutEffect(() => {
+    if (!front || !terminalStatus) return;
+    const later = wait ? setTimeout(() => terminalStatus(wait), SAY_MS) : undefined;
+    terminalStatus(status);
+    return () => { clearTimeout(later); terminalStatus(""); };
+  }, [front, terminalStatus, status, wait]);
   useKey("find", box && offer && finds ? () => find((asked) => asked + 1) : undefined);
   useKey("up", box && front ? () => box.turnPage(-1) : undefined);
   useKey("down", box && front ? () => box.turnPage(1) : undefined);
   const keys = useSyncExternalStore(onKeysShown, () => keysShown.matches), bar = box && finding > 0 && <FindBar box={box} over={keys} asked={finding} close={() => find(0)} />;
   useEffect(() => {
     let open: TerminalBox | null = null, left = false;
-    const keep = drafts.late(draftKey);
+    const keep = drafts.late(draftKey), title = pane.title;
     void fontsReady().then(() => {
       if (left) return;
       open = new TerminalBox(room.current!, host.current!, {
-        url: `${address}/v1/panes/${encodeURIComponent(id)}/terminal`, finds: `${address}/v1/panes/${encodeURIComponent(id)}/find`, lines: `${address}/v1/panes/${encodeURIComponent(id)}/lines`, keeps, pc: machine, pane: id, place: `${address}|${id}`, run: runOf(pc), agent: () => agent.current, question: () => question.current(), whole: () => whole.current,
+        url: `${address}/v1/panes/${encodeURIComponent(id)}/terminal`, finds: `${address}/v1/panes/${encodeURIComponent(id)}/find`, lines: `${address}/v1/panes/${encodeURIComponent(id)}/lines`, keeps, pc: machine, pane: id, place: `${address}|${id}`, run: runOf(pc), agent: () => agent.current, question: () => question.current(), whole: () => whole.current, asks: () => waits.current, copies: () => copies.current,
         said: async (over) => {
           const answer = await fetch(`${address}/v1/panes/${encodeURIComponent(id)}/chat?once`, { signal: over });
           return entriesIn(Chat.parse(await answer.json()).entries).flatMap((one) => one.type === "text" ? [one.text] : []);
@@ -115,7 +136,7 @@ export function TerminalFace({ pcs, pc, pane, outbox, drafts, front, offer }: Fa
     return () => {
       left = true;
       // what was typed without a connection is to be found again
-      void open?.close().then((text) => { if (text) keep({ text, files: [] }, (all) => !looksLikeKey(all)); });
+      void open?.close((text) => { drafts.unsure(draftKey, text, title); }).then((text) => { if (text) keep({ text, files: [] }, (all) => !looksLikeKey(all)); });
       setBox(null);
     };
   }, [address, id, keeps, round]);
@@ -123,27 +144,28 @@ export function TerminalFace({ pcs, pc, pane, outbox, drafts, front, offer }: Fa
   const live = pc.connection === "live", cut = useRef(false);
   useEffect(() => { if (!live) cut.current = true; else if (broken && cut.current) { cut.current = false; anew((before) => before + 1); } }, [broken, live]);
   const quote = pane.agent && types ? (text: string): void => {
-    const to = `${address}|${id}`, draft = drafts.of(to), words = quoted(pane.title, text), all = behind(draft.text, words);
+    const to = `${address}|${id}`, draft = drafts.of(to), words = quoted(pane.title, text), all = draftBehind(draft, words);
     if (!words) return box!.unmark();
     // after a `!` what stands in a terminal would be run
-    const why = isCommand(draft.text) ? t.noQuote : all.length > MOST ? t.tooLong : null;
+    const why = isCommand(draft.text) ? t.noQuote : all.text.length > MOST ? t.tooLong : null;
     box!.note(why ?? t.isQuoted);
     if (why) return;
     box!.unmark();
-    drafts.put(to, { ...draft, text: all });
+    drafts.put(to, all);
   } : null;
+  const notices = <>{opened?.what.kind === "message" && <Said><span className="min-w-0 flex-1 truncate">{t.viewOf(opened.what.text.trim().split(/\s/)[0]!)}</span>
+    <a className={`${SMALL} ${STRONG} grid place-items-center`} href={linkTo(pc, id, "")} data-replace>{t.backToChat}</a>
+    <button type="button" className={`${SMALL} text-dim`} onMouseDown={(event) => event.preventDefault()} onClick={() => outbox.forget(opened.request)}>{t.dismiss}</button></Said>}
+    {unheard?.what.kind === "message" && <Said><span className="min-w-0 flex-1 truncate">{t.startedWith(unheard.what.text)}</span>
+      <button type="button" className={`${SMALL} ${STRONG}`} onMouseDown={(event) => event.preventDefault()} onClick={() => void copyTold((unheard.what as { text: string }).text, "text")}>{t.copyWords}</button>
+      <button type="button" className={`${SMALL} text-dim`} onMouseDown={(event) => event.preventDefault()} onClick={() => outbox.forget(unheard.request)}>{t.dismiss}</button></Said>}
+    {handed && handed.at !== past && <Said><span className="min-w-0 flex-1 [overflow-wrap:anywhere] in-data-notice:line-clamp-2 in-data-notice:text-xs">“{handed.reason}”{!handed.href && !pc.watch && ` ${t.atComputer}`}</span>
+      {handed.href && <a className={`${SMALL} ${STRONG} grid place-items-center`} href={handed.href}>{t.showIt}</a>}
+      <button type="button" className={`${SMALL} text-dim`} onMouseDown={(event) => event.preventDefault()} onClick={() => setPast(handed.at)}>{t.dismiss}</button></Said>}</>;
   return (
     <section className="terminal relative flex min-h-0 flex-1 flex-col px-safe-0" style={{ background: colorsNow().background }}>
       <div ref={room} data-finding={(finding > 0 && !keys) || undefined} className="pane-canvas group/canvas relative min-h-0 flex-1 overflow-hidden"><div className="pane-frame h-full"><div ref={host} className="pane-terminal h-full" /></div>
-        {box && <Over box={box} quote={quote} again={() => anew(round + 1)} trouble={troubleAt(pcs, pc)}>{opened?.what.kind === "message" && <Said><span className="min-w-0 flex-1 truncate">{t.viewOf(opened.what.text.trim().split(/\s/)[0]!)}</span>
-          <a className={`${SMALL} grid place-items-center bg-hover text-strong`} href={linkTo(pc, id, "")} data-replace>{t.backToChat}</a>
-          <button type="button" className={`${SMALL} text-dim`} onMouseDown={(event) => event.preventDefault()} onClick={() => outbox.forget(opened.request)}>{t.dismiss}</button></Said>}
-          {unheard?.what.kind === "message" && <Said><span className="min-w-0 flex-1 truncate">{t.startedWith(unheard.what.text)}</span>
-            <button type="button" className={`${SMALL} bg-hover text-strong`} onMouseDown={(event) => event.preventDefault()} onClick={() => void copyTold((unheard.what as { text: string }).text, "text")}>{t.copyWords}</button>
-            <button type="button" className={`${SMALL} text-dim`} onMouseDown={(event) => event.preventDefault()} onClick={() => outbox.forget(unheard.request)}>{t.dismiss}</button></Said>}
-          {handed && handed.at !== past && <Said><span className="min-w-0 flex-1 [overflow-wrap:anywhere]">“{handed.reason}”{!handed.href && !pc.watch && ` ${t.atComputer}`}</span>
-            {handed.href && <a className={`${SMALL} grid place-items-center bg-hover text-strong`} href={handed.href}>{t.showIt}</a>}
-            <button type="button" className={`${SMALL} text-dim`} onMouseDown={(event) => event.preventDefault()} onClick={() => setPast(handed.at)}>{t.dismiss}</button></Said>}</Over>}{!keys && bar}{box && offer && <Offers box={box} offer={offer} finds={finds} />}</div>
+        {box && <Over box={box} at={noticeAt && covered ? null : noticeAt} quote={quote} again={() => anew(round + 1)} trouble={troubleAt(pcs, pc)}>{notices}</Over>}{!keys && bar}{box && offer && <Offers box={box} offer={offer} finds={finds} />}</div>
       <div className={`relative flex-none ${keys && bar ? "min-h-13" : ""}`}><Under box={box} at={`${address}/v1/panes/${encodeURIComponent(id)}`} pc={machine} drafts={drafts} draftKey={draftKey} room={room} keys={keys} front={front} finding={finding > 0} quote={quote} tellsPastes={keeps || pane.agent !== null} />{keys && bar}</div>
     </section>
   );
@@ -151,7 +173,7 @@ export function TerminalFace({ pcs, pc, pane, outbox, drafts, front, offer }: Fa
 
 /** Before there is a terminal: its fonts are on their way. */
 const NOTHING: Shown = { ready: false, grid: null, foreign: false, theirs: false, asked: false, wraps: false, question: null, above: false, marks: null, marked: "", latch: NO_MODIFIER_LATCH, found: null, copy: null, note: null, broken: false };
-const NO_LINE: Line = { state: "opening", since: 0, held: null, secret: false, unsure: null, types: true, caught: false };
+const NO_LINE: Line = { state: "opening", since: 0, held: null, secret: false, unsure: null, types: true, caught: false, confirming: false };
 const never = () => () => {};
 const useBox = (box: TerminalBox | null): [Shown, Line] => [useSyncExternalStore(box?.subscribe ?? never, box?.shown ?? (() => NOTHING)), useSyncExternalStore(box?.line.subscribe ?? never, box?.line.line ?? (() => NO_LINE))];
 
@@ -160,7 +182,7 @@ function Offers({ box, offer, finds }: { box: TerminalBox; offer: NonNullable<Fa
   const [{ foreign, theirs, asked, wraps }, { types }] = useBox(box);
   useEffect(() => {
     offer([
-      ...finds ? [{ icon: Search, label: t.findInTerminal, keys: written("find"), act: () => press("find") }] : [],
+      ...finds ? [{ id: "find", icon: Search, label: t.findInTerminal, keys: written("find"), act: () => press("find") }] : [],
       ...touch && types && !theirs && (foreign || asked) ? [asked ? { icon: Minimize2, label: t.ownSize, act: () => box.ownSize() } : { icon: Maximize2, label: t.fitHere, hint: t.forAll, act: () => box.fitHere() }] : [],
       ...touch && foreign ? [{ icon: wraps ? MoveHorizontal : WrapText, label: wraps ? t.ownWidth : t.wraps, act: () => box.wrap(!wraps) }] : [],
     ]);
@@ -170,14 +192,16 @@ function Offers({ box, offer, finds }: { box: TerminalBox; offer: NonNullable<Fa
 }
 
 const SMALL = "min-h-8 flex-none rounded-md px-2.5 text-sm font-medium touch:min-h-11 touch:px-3";
+/** What is likely wanted. The head has the colour of `bg-hover` in some themes. */
+const STRONG = "bg-hover text-strong in-data-notice:bg-tab in-data-notice:shadow-[inset_0_0_0_1px_var(--hair-strong)]";
 const ROUND = "absolute right-2 bottom-2 grid size-8.5 place-items-center rounded-full border border-hair-strong bg-raised text-strong shadow-card touch:size-11";
 
-/** What lies over the screen: what is wrong, and the way back to the newest line. */
-function Over({ box, quote, again, trouble, children }: { box: TerminalBox; quote: ((text: string) => void) | null; again: () => void; trouble: ReturnType<typeof troubleAt>; children: ReactNode }) {
+/** What lies over the screen: what is wrong, and the way back to the newest line. `at`: what is wrong stands there instead, or nowhere with null. */
+function Over({ box, at, quote, again, trouble, children }: { box: TerminalBox; at: HTMLElement | null | undefined; quote: ((text: string) => void) | null; again: () => void; trouble: ReturnType<typeof troubleAt>; children: ReactNode }) {
   const [shown, line] = useBox(box);
   const { above, foreign, theirs, asked, copy, note, marked } = shown;
   return <>
-    <Notices {...{ box, line, shown, again, trouble }}>{children}{copy !== null && <Said><span className="min-w-0 flex-1 truncate">{copy.all ?? t.wantsCopy}</span><button type="button" className={`${SMALL} bg-hover`} onClick={() => void box.copy(copy.text)}>{copy.all ? t.copyAll : t.copy}</button><button type="button" className={`${SMALL} text-dim`} onClick={() => box.uncopied()}>{t.dismiss}</button></Said>}
+    <Notices {...{ box, line, shown, again, trouble, at }} notes={children}>{copy !== null && <Said><span className="min-w-0 flex-1 truncate">{copy.all ?? t.wantsCopy}</span><button type="button" className={`${SMALL} bg-hover`} onClick={() => void box.copy(copy.text)}>{copy.all ? t.copyAll : t.copy}</button><button type="button" className={`${SMALL} text-dim`} onClick={() => box.uncopied()}>{t.dismiss}</button></Said>}
       {marked && quote && <button type="button" className="pointer-events-auto flex min-h-8.5 items-center gap-2 self-center rounded-lg border border-hair-strong bg-raised px-3 text-sm font-medium text-strong shadow-card" onMouseDown={(event) => event.preventDefault()} onClick={() => quote(marked)}><Quote size={16} />{t.quote}</button>}</Notices>
     {note !== null && <p className="pointer-events-none absolute inset-x-0 bottom-3 z-10 mx-auto w-max max-w-[90%] rounded-2xl border border-hair-strong bg-raised px-3 py-1.5 text-center text-sm shadow-card [overflow-wrap:anywhere]" role="status">{note}</p>}
     {above && <button type="button" className={ROUND} aria-label={t.toEnd} title={t.toEnd} onPointerDown={(event) => event.preventDefault()} onMouseDown={(event) => event.preventDefault()}
@@ -189,16 +213,16 @@ function Over({ box, quote, again, trouble, children }: { box: TerminalBox; quot
 }
 
 const Said = ({ children }: { children: ReactNode }) =>
-  <div className="pointer-events-auto flex flex-wrap items-center gap-x-1 gap-y-1 rounded-lg border border-hair-strong bg-raised py-1.5 pr-1.5 pl-3 text-sm shadow-card" role="status">{children}</div>;
+  <div className="pointer-events-auto flex flex-wrap items-center gap-x-1 gap-y-1 rounded-lg border border-hair-strong bg-raised py-1.5 pr-1.5 pl-3 text-sm shadow-card in-data-notice:min-w-0 in-data-notice:flex-1 in-data-notice:flex-nowrap in-data-notice:border-0 in-data-notice:bg-transparent in-data-notice:p-0 in-data-notice:pl-1 in-data-notice:text-strong in-data-notice:shadow-none" role="status">{children}</div>;
 
-/** A short cut is over before anybody could read of it. */
-const SAY_MS = 1_500, DIM_MS = 4_000;
-/** So long after the last piece of a file that arrived it is given up. */
-const UPLOADS_MS = 60_000;
+const DIM_MS = 4_000;
 
-/** What stands between a person and the terminal, over its first lines, one under another: nothing here moves it. */
-function Notices({ children, ...given }: Parameters<typeof said>[0] & { children: ReactNode }) {
-  const [, tick] = useState(0), { line: { state, since }, shown: { ready, grid } } = given;
+/** What stands between a person and the terminal, over its first lines, one under another: nothing here moves it. `notes` and what is wrong with the line stand `at` another place where there is one. */
+function Notices({ at, notes, children, ...given }: Parameters<typeof said>[0] & { at: HTMLElement | null | undefined; notes: ReactNode; children: ReactNode }) {
+  const [, tick] = useState(0), { line: { state, since, held, unsure, confirming }, shown: { ready, grid } } = given;
+  /** Something was said of what was typed as long as there was a line. */
+  const stood = useRef(false);
+  if (state === "live" && ready) stood.current = held !== null || unsure !== null || confirming;
   const away = state === "opening" || state === "lost", waits = away || (state === "live" && !ready);
   useEffect(() => {
     if (!waits) return;
@@ -207,24 +231,38 @@ function Notices({ children, ...given }: Parameters<typeof said>[0] & { children
   }, [waits]);
   return <>
     {waits && grid && Date.now() - since > DIM_MS && <div className="pointer-events-none absolute inset-0 bg-bg opacity-50" />}
-    <div className="pointer-events-none absolute inset-x-2 top-2 z-10 mx-auto flex max-w-140 flex-col gap-1.5 group-data-finding/canvas:top-14">{said(given)}{children}</div>
+    <div className="pointer-events-none absolute inset-x-2 top-2 z-10 mx-auto flex max-w-140 flex-col gap-1.5 group-data-finding/canvas:top-14">{at === undefined && <>{said(given, stood.current)}{notes}</>}{children}</div>
+    {at && createPortal(<>{said(given, stood.current, true)}{notes}</>, at)}
   </>;
 }
 
-function said({ box, line: { state, since, held, secret, unsure, caught }, shown: { ready, broken, question }, again, trouble: { why, at } }: { box: TerminalBox; line: Line; shown: Shown; again: () => void; trouble: ReturnType<typeof troubleAt> }): ReactNode {
+/** `short`: for a head, in the height of its buttons: what is wrong, what was typed under that, and what to do. */
+function said({ box, line: { state, since, held, secret, unsure, caught, confirming }, shown: { ready, broken, question }, again, trouble: { why, at } }: { box: TerminalBox; line: Line; shown: Shown; again: () => void; trouble: ReturnType<typeof troubleAt> }, stood: boolean, short = false): ReactNode {
   const words = (text: string): ReactNode => <code className="min-w-0 flex-1 basis-40 truncate rounded-sm bg-code-word px-1.5 py-0.5 text-xs">{text}</code>;
-  const button = (label: string, act: () => void, strong = false): ReactNode => <button type="button" className={`${SMALL} ${strong ? "bg-hover text-strong" : "text-dim"}`} onMouseDown={(event) => event.preventDefault()} onClick={act}>{label}</button>;
-  if (broken) return <Said><span className="min-w-0 flex-1">{t.notDrawn}</span>{button(t.openAgain, again, true)}</Said>;
+  const button = (label: string, act: () => void, strong = false): ReactNode => <button type="button" className={`${SMALL} ${strong ? STRONG : "text-dim"}`} onMouseDown={(event) => event.preventDefault()} onClick={act}>{label}</button>;
+  const brief = (text: string, typed: string | null, acts?: ReactNode): ReactNode => <Said><span className="min-w-0 flex-1 text-xs/4"><span className={typed === null ? "line-clamp-2" : "block truncate"}>{text}</span>{typed !== null && <code className="block truncate text-dim">{typed}</code>}</span>{acts}</Said>;
+  if (broken) return short ? brief(t.notDrawn, null, button(t.openAgain, again, true)) : <Said><span className="min-w-0 flex-1">{t.notDrawn}</span>{button(t.openAgain, again, true)}</Said>;
   if (state === "opening" || state === "lost" || (state === "live" && !ready)) {
     const gone = Date.now() - since, typed = held ?? unsure;
-    return gone < SAY_MS ? null : <Said><span className="min-w-0 flex-1">{at.connection !== "connecting" && why || (ready ? t.comesBack : t.opensTerminal)} · {t.seconds(Math.floor(gone / 1000))}</span>{!isOn(at) && <Helps pc={at} look={`${SMALL} text-accent`} />}{typed !== null && words(typed)}</Said>;
+    // what stood there of the keys as the line was lost stays until then, or what has become of them since
+    if (gone < SAY_MS) {
+      const [word, what] = unsure !== null ? [t.checkInput, unsure] : held !== null ? [t.inputHeld, held] : [t.confirmInput, null];
+      return !stood ? null : short ? brief(word, what) : <Said><span>{word}</span>{what !== null && words(what)}</Said>;
+    }
+    const text = `${at.connection !== "connecting" && why || (ready ? t.comesBack : t.opensTerminal)} · ${t.seconds(Math.floor(gone / 1000))}`;
+    if (short) return brief(text, typed, !isOn(at) && <Helps pc={at} look={`${SMALL} text-accent`} />);
+    return <Said><span className="min-w-0 flex-1">{text}</span>{!isOn(at) && <Helps pc={at} look={`${SMALL} text-accent`} />}{typed !== null && words(typed)}</Said>;
   }
+  const settles = held !== null && state === "live" && caught && <>{secret === (question !== null) && button(t.typeNow, () => box.line.settle(true), true)}{button(t.drop, () => box.line.settle(false))}</>;
+  if (short && state === "live") return unsure !== null ? brief(t.checkInput, unsure, button(t.dismiss, () => box.line.sure())) : held !== null ? brief(t.inputHeld, held, settles) : confirming && brief(t.confirmInput, null);
   const left = <>
+    {confirming && held === null && unsure === null && <span>{t.confirmInput}</span>}
     {unsure !== null && <><span className="basis-full">{t.unsureTyped}</span>{words(unsure)}{button(t.dismiss, () => box.line.sure())}</>}
-    {held !== null && <><span className="basis-full">{t.heldTyped}</span>{words(held)}{state === "live" && caught && <>{secret === (question !== null) && button(t.typeNow, () => box.line.settle(true), true)}{button(t.drop, () => box.line.settle(false))}</>}</>}
+    {held !== null && <><span className="basis-full">{t.heldTyped}</span>{words(held)}{settles}</>}
   </>;
-  if (state === "live") return held === null && unsure === null ? null : <Said>{left}</Said>;
-  return <Said><span className="min-w-0 flex-1">{{ exited: t.exited, gone: t.gone, taken: t.taken, ended: t.ended }[state]}</span>{state === "taken" && button(t.openHere, () => box.line.reopen(), true)}{state === "ended" && button(t.openAgain, () => box.line.reopen(), true)}{left}</Said>;
+  if (state === "live") return !confirming && held === null && unsure === null ? null : <Said>{left}</Said>;
+  const over = { exited: t.exited, gone: t.gone, taken: t.taken, ended: t.ended }[state], reopen = (state === "taken" || state === "ended") && button(state === "taken" ? t.openHere : t.openAgain, () => box.line.reopen(), true);
+  return short ? brief(over, held ?? unsure, reopen) : <Said><span className="min-w-0 flex-1">{over}</span>{reopen}{left}</Said>;
 }
 
 const CONTROL = /\p{Cc}/u;
@@ -312,56 +350,52 @@ function Under({ box, at, pc, drafts, draftKey, room, keys, front, finding, quot
     if (sought.current && !finding && !touch) enter();
     sought.current = finding;
   }, [finding]);
-  useEffect(() => front && box && !cameAlone() && (typesAhead(at) || (!touch && [document.body, before.current].includes(document.activeElement))) ? take() : undefined, [box]);
+  useEffect(() => {
+    const { activeElement: has } = document;
+    // who was led here by a link still has the keyboard there. Who opened a menu or a window while this was on its way keeps it
+    const isBusy = has?.closest("[role=dialog], [role=alertdialog], [role=menu], [role=listbox], [aria-haspopup][aria-expanded=true]") != null;
+    return front && box && !cameAlone() && (typesAhead(at) || (!touch && !isBusy && [document.body, before.current].includes(has))) ? take() : undefined;
+  }, [box]);
 
   // ── What is put there ──
   /** Where it goes. What was asked for in another place, or before there was a question for a password or after it, goes nowhere. */
   const place = `${where} ${shown.question}`, asked = useRef({ place, turn: 0 }), to = asked.current.place === place ? asked.current.turn : asked.current.turn + 1;
   asked.current = { place, turn: to };
-  const put = useRef<(text: string, there: number, dropped?: boolean) => void>(() => {});
+  const put = useRef<(text: string, there: number, dropped?: boolean, into?: (text: string) => boolean) => void>(() => {});
   /**
    * Each line of it would be a command at once, from a finger that saw none of it. An answer to a question is no such thing, and stands nowhere to be looked at.
    * herdr 1 says of every program that it takes several lines as one paste (`tellsPastes`): only of an agent is that known to be so.
    */
   const takesLines = (): boolean => tellsPastes && box?.view.brackets === true;
   const runs = (text: string, loose = touch): boolean => loose && types && where === "screen" && shown.question === null && box !== null && !takesLines() && /[\r\n]/.test(text);
-  put.current = (text, there, dropped) => {
+  put.current = (text, there, dropped, into) => {
     if (!box || over) return;
     if (there !== to) box.note(shown.question === null ? t.notPut : t.asksSecret);
     // no hand let go of it over a question knowing that it would be the answer
     else if (dropped && hidden === null && (shown.question !== null || box.view.asks())) box.note(t.asksSecret);
     else if (hidden !== null) answer.current!.setRangeText(text, answer.current!.selectionStart!, answer.current!.selectionEnd!, "end");
-    else if (open) typed.current!.put(text);
+    else if (open) { if (!into) typed.current!.put(text); else if (!into(text)) box.note(t.lineGone); }
     // whoever sends it ends its last line
     else if (runs(text, dropped)) { toWrite(text.replace(/\r?\n$|\r$/, "")); box.note(t.lookFirst); }
     else box.view.paste(text);
   };
-  const upload = async (files: readonly File[], there = to): Promise<void> => {
+  /** `into`: where in the line one types in it goes. */
+  const upload = async (files: readonly File[], there = to, into?: (text: string) => boolean): Promise<void> => {
     if (files.length === 0 || !box) return;
     if (shown.question !== null) return box.note(t.asksSecret);
     const { fit, large } = fitting(files), tell = (trouble = "", same = ""): void => box.note([trouble, large && t.tooLarge(large), same && t.unchanged(same)].filter(Boolean).join(" · ") || null);
     if (fit.length === 0) return tell();
     box.note(t.uploading, true);
-    const all: Attached[] = [], unread: string[] = [], id = uuid();
+    const all: Attached[] = [], unread: string[] = [];
     afresh();
     for (const file of fit) await whole(file).then((file) => { all.push({ name: file.name, file }); }, () => { unread.push(file.name); });
     const left = unread.length > 0 ? t.unread(unread.join(", ")) : "";
     if (all.length === 0) return tell(left);
-    let done: boolean | null = null, most = 0;
-    // a cut costs only what was on its way then
-    for (let last = Date.now(); done === null && Date.now() - last < UPLOADS_MS;) {
-      done = await uploadTo(at, all, id, () => true, (part) => {
-        if (part <= most) return;
-        most = part;
-        last = Date.now();
-        box.note(`${t.uploading} ${Math.floor(part * 100)} %`, true);
-      });
-      if (done === null) await new Promise((resolve) => setTimeout(resolve, SAY_MS));
-    }
+    const done = await carry(at, all, () => true, (part) => box.note(`${t.uploading} ${Math.floor(part * 100)} %`, true));
     // a line break in it would be an Enter
     if (!done || all.some(({ path }) => CONTROL.test(path!))) return tell(t.notUploaded);
     tell(left, all.filter(({ file, path }) => isHeic(file) && !path!.endsWith(".jpg")).map(({ name }) => name).join(", "));
-    put.current(`${all.map(({ path }) => `'${path!.replaceAll("'", "'\\''")}'`).join(" ")} `, there);
+    put.current(`${all.map(({ path }) => `'${path!.replaceAll("'", "'\\''")}'`).join(" ")} `, there, false, into);
   };
   const paste = async (): Promise<void> => {
     let text: string, pictures: File[];
@@ -406,44 +440,47 @@ function Under({ box, at, pc, drafts, draftKey, room, keys, front, finding, quot
   refuses.current = over;
   looked.current = runs;
   useEffect(() => {
-    const on = room.current!;
-    // the line one types in what to find stands there too
-    const elsewhere = ({ target }: Event): boolean => (target as Element).closest("form") !== null;
+    // the lines one types in stand under the screen, and not in it
+    const on = room.current!, whole = on.parentElement!;
+    // the line one types in what to find stands there too. Of the lines for the terminal the browser has what is text, and knows nothing to do with a file
+    const elsewhere = ({ target }: Event, data: DataTransfer | null): boolean => target === typed.current?.field || target === answer.current
+      ? !data?.types.includes("Files") || data.types.includes("text/plain") : !on.contains(target as Node) || (target as Element).closest("form") !== null;
+    const inLine = ({ target }: Event): ((text: string) => boolean) | undefined => target === typed.current?.field ? typed.current!.here() : undefined;
     const pasted = (event: ClipboardEvent): void => {
-      if (elsewhere(event)) return;
+      if (elsewhere(event, event.clipboardData)) return;
       const all = [...event.clipboardData?.files ?? []], text = event.clipboardData?.getData("text/plain");
       if (text ? !looked.current(text) : all.length === 0) return;
       event.preventDefault();
       event.stopPropagation();
       if (text) put.current(text, asked.current.turn);
-      else void files.current(all);
+      else void files.current(all, undefined, inLine(event));
     };
     // a press that slips drags what the terminal shows, or a link of the app: neither is meant to be typed
     let slips = false;
     const drags = ({ target }: DragEvent): void => { const from = target instanceof Element ? target : (target as Node).parentElement; slips = on.contains(from) || from?.closest("a, button") != null; }, ends = (): void => { slips = false; };
     // what is dropped stays where it came from
     const over = (event: DragEvent): void => {
-      if (elsewhere(event)) return;
+      if (elsewhere(event, event.dataTransfer)) return;
       event.preventDefault();
       if (event.dataTransfer) event.dataTransfer.dropEffect = slips || refuses.current ? "none" : "copy";
     };
     const dropped = (event: DragEvent): void => {
-      if (elsewhere(event)) return;
+      if (elsewhere(event, event.dataTransfer)) return;
       event.preventDefault();
       const all = [...event.dataTransfer?.files ?? []], text = event.dataTransfer?.getData("text/plain");
       if (slips) return ends();
-      if (all.length > 0) return void files.current(all);
+      if (all.length > 0) return void files.current(all, undefined, inLine(event));
       if (!text) return;
       // several lines that would run at once go to the line one types in, which is drawn first
       flushSync(() => put.current(text, asked.current.turn, true));
       ready.current();
     };
-    on.addEventListener("paste", pasted, true);
+    whole.addEventListener("paste", pasted, true);
     document.addEventListener("dragstart", drags, true);
     document.addEventListener("dragend", ends, true);
-    on.addEventListener("dragover", over);
-    on.addEventListener("drop", dropped);
-    return () => { document.removeEventListener("dragstart", drags, true); document.removeEventListener("dragend", ends, true); on.removeEventListener("paste", pasted, true); on.removeEventListener("dragover", over); on.removeEventListener("drop", dropped); };
+    whole.addEventListener("dragover", over);
+    whole.addEventListener("drop", dropped);
+    return () => { document.removeEventListener("dragstart", drags, true); document.removeEventListener("dragend", ends, true); whole.removeEventListener("paste", pasted, true); whole.removeEventListener("dragover", over); whole.removeEventListener("drop", dropped); };
   }, []);
 
   return <>

@@ -43,7 +43,7 @@ export const TELEMETRY_COUNTED_SETTINGS = {
   lightTheme: { since: 1, words: TELEMETRY_THEME_IDS },
   customThemes: { since: 1, use: ["theme_file"] },
   markdownStyle: { since: 1, words: ["tinted", "colorful", "plain"] },
-  statusIndicators: { since: 1, words: ["dots", "symbols"] },
+  statusIndicators: { since: 1, words: ["dots", "symbols", "herdr", "earlier"] },
   workingStyle: { since: 1, words: ["spark", "minimal", "dot"] },
   agentMarks: { since: 1 },
   density: { since: 1 },

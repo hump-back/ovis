@@ -53,10 +53,10 @@
       "path": "./apps/relay/tsconfig.bun.json"
     },
     {
-      "path": "./apps/web/tsconfig.web.json"
+      "path": "./next/bridge/lib/tsconfig.json"
     },
     {
-      "path": "./apps/web/tsconfig.next.json"
+      "path": "./next/bridge/tsconfig.json"
     },
     {
       "path": "./next/tsconfig.bun.json"

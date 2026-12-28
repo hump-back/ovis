@@ -3,10 +3,13 @@ import { join } from "node:path";
 import type { Deed, Pages } from "../../../../next/server/browser.ts";
 import type { ControlFrame } from "../../../../packages/protocol/browser-control.ts";
 import { withTempDir } from "../../../../packages/protocol/fs-test-helpers.ts";
+import { pagesAs } from "../../herdr-core/next.ts";
 import { BrowserControls } from "./browser-control.ts";
 import { BrowserPanels } from "./browser-panels.ts";
-import type { ControlledPage, InputCall, OpenPage } from "./headless-page.ts";
+import type { ControlledPage, OpenPage, PageWindow } from "./controlled-page.ts";
 import { inputOf, nextPages } from "./next-pages.ts";
+import type { OpenField, PagePick } from "./page-fields.ts";
+import type { InputCall } from "./page-input.ts";
 import { fakePage } from "./page-wire.test-helpers.ts";
 import { pane, roster } from "./roster.test-helpers.ts";
 
@@ -69,7 +72,7 @@ it("takes the key for shortcuts for the one the PC has, and does with it where s
 async function pcOf(dir: string, open?: OpenPage) {
   const machines = [{ id: "local", name: "local", kind: "local" as const, enabled: true, state: "connected" as const, error: null, snapshot: roster([pane("w1:p1", "w1:t1", "term-a"), pane("w1:p2", "w1:t2", "term-b")]) }];
   const panels = new BrowserPanels({ stateDir: dir, machines: () => machines }), sent: string[] = [], calls: InputCall[] = [];
-  let draw: ((frame: ControlFrame) => void) | undefined;
+  let draw: ((frame: ControlFrame, at?: string, document?: string) => void) | undefined;
   const openPage: OpenPage = async ({ onFrame }) => {
     draw = onFrame;
     let url = "about:blank";
@@ -77,10 +80,10 @@ async function pcOf(dir: string, open?: OpenPage) {
     return fakePage(url, (line) => sent.push(line), { url: () => url, go, way: () => ({ loading: false, back: true, forward: false }), input: async (given) => { calls.push(...given); } });
   };
   const controls = new BrowserControls({ panels, machines: () => machines, openPage: open ?? openPage });
-  return { panels, controls, sent, calls, pages: nextPages(controls), draws: (picture: string) => draw?.({ data: `data:image/jpeg;base64,${Buffer.from(picture).toString("base64")}`, width: 1280, height: 800 }) };
+  return { panels, controls, sent, calls, pages: nextPages(controls), draws: (picture: string, document?: string) => draw?.({ data: `data:image/jpeg;base64,${Buffer.from(picture).toString("base64")}`, width: 1280, height: 800 }, undefined, document) };
 }
 /** Why it could not be done; anything else that was answered as it was. */
-const why = async (pages: Pages, deed: Deed, pane = "w1:p1") => { const answer = await pages.does(pane, deed); return answer?.type === "failed" ? answer.why : answer; };
+const why = async (pages: Pages, deed: Deed, pane = "w1:p1", within?: string, by: object = pages) => { const answer = await pages.does(pane, deed, by, within); return answer?.type === "failed" ? answer.why : answer; };
 const turns = async (): Promise<void> => { for (let turn = 0; turn < 50; turn++) await Promise.resolve(); };
 
 it("shows the page beside a pane as it is, its picture once for all, and one that is being opened as on its way", () => withTempDir("ovis-pages-", async (dir) => {
@@ -98,16 +101,19 @@ it("shows the page beside a pane as it is, its picture once for all, and one tha
   expect(pages.of("w1:p1")).toBeNull();
   expect(await why(pages, { type: "open", url: SITE })).toBeUndefined();
   const { id } = pages.of("w1:p1")!;
-  expect(pages.of("w1:p1")).toEqual({ id, held: true, page: { url: SITE, title: "App", loading: false, back: true, forward: false, taken: true, driven: false, shape: undefined }, picture: null });
+  expect(pages.of("w1:p1")).toEqual({ id, held: true, page: { url: SITE, title: "App", wide: 1280, loading: false, back: true, forward: false, taken: true, driven: false, shape: undefined, front: "target-1", blank: true }, acts: [], picture: null });
   expect(pages.of("w1:p2")).toBeNull();
   const before = changes;
   draws("one");
   expect(changes).toBeGreaterThan(before);
   const { picture } = pages.of("w1:p1")!;
   expect(Buffer.from(picture!).toString()).toBe("one");
+  expect(pages.of("w1:p1")).toMatchObject({ page: { front: "target-1", blank: undefined }, drawnIn: "target-1" });
   expect(pages.of("w1:p1")!.picture).toBe(picture);
-  draws("two");
+  draws("two", "document-0");
   expect(Buffer.from(pages.of("w1:p1")!.picture!).toString()).toBe("two");
+  // of the page that was there before, though another one has come
+  expect(pages.of("w1:p1")).toMatchObject({ page: { document: "document-0" } });
   // it goes on, and this one is still of where it was, until the next
   expect(await why(pages, { type: "open", url: `${SITE}next` })).toBeUndefined();
   expect(pages.of("w1:p1")!.page).toMatchObject({ url: `${SITE}next`, pictured: SITE });
@@ -118,7 +124,7 @@ it("shows the page beside a pane as it is, its picture once for all, and one tha
 it("does in a page a person took what they do there, and in one its agent has nothing but take or close it", () => withTempDir("ovis-pages-", async (dir) => {
   const { panels, controls, sent, calls, pages } = await pcOf(dir);
   const { id } = await panels.open({ machineId: "local", paneId: "w1:p1", url: SITE });
-  await controls.start(id, "w1:p1");
+  const { key } = await controls.start(id, "w1:p1");
   await pages.size(id, { width: 700, height: 500, sharpness: 2 });
   const click = { ...pointer, do: "down", buttons: 1, clicks: 1 } as const;
   sent.length = 0;
@@ -133,8 +139,230 @@ it("does in a page a person took what they do there, and in one its agent has no
   await why(pages, click);
   expect(calls).toHaveLength(1);
   expect(pages.of("w1:p1")).toMatchObject({ id, held: false, page: { taken: false, driven: true } });
+  // its agent is done with it, and nobody knows whether the one there now is the same; one that they leave to it is told as before
+  controls.endByAgent(id, key);
+  expect(pages.of("w1:p1")).toMatchObject({ id, held: false, page: { taken: false, driven: false, other: true } });
+  await why(pages, { type: "take" });
+  await why(pages, { type: "give" });
+  expect(pages.of("w1:p1")!.page).toMatchObject({ taken: false, driven: false, other: undefined });
   await why(pages, { type: "close" });
   expect([pages.of("w1:p1"), panels.list()]).toEqual([null, []]);
+}));
+
+it("shows the window that a page opened, and has it do what a person does there, or the one that is named", () => withTempDir("ovis-pages-", async (dir) => {
+  const windows: PageWindow[] = [], did: string[] = [], tells: { changes?: (() => void) | undefined } = {};
+  const does = (name: string): Partial<ControlledPage> => ({ targetId: name, go: async (to) => { did.push(`${name} goes ${typeof to === "string" ? to : to.url}`); }, input: async (calls) => { for (const [method, { type = method, text = "" }] of calls) did.push(`${name} ${type as string} ${text as string}`.trim()); } });
+  const { pages } = await pcOf(dir, async ({ onChange }) => { tells.changes = onChange; const page = fakePage(SITE, () => undefined, { ...does("page"), windows: () => windows, front: () => windows.at(-1) ?? page }); return page; });
+  const opens = (name: string, url: string): void => {
+    const window = fakePage(url, () => undefined, { ...does(name), title: () => url, way: () => ({ loading: true, back: false, forward: false }), close: () => { did.push(`${name} closed`); windows.splice(windows.indexOf(window), 1); tells.changes?.(); } });
+    windows.push(window);
+  };
+  await why(pages, { type: "open", url: SITE });
+  const front = (): [string | undefined, true | undefined] => { const { front, window } = pages.of("w1:p1")!.page; return [front, window]; };
+  const press = { ...pointer, do: "down", buttons: 1, clicks: 1 } as const, lifts = { ...pointer, do: "up", buttons: 0, clicks: 1 } as const;
+  // there is none, and it is not the page that closes
+  await why(pages, { type: "close_window", window: "page" });
+  await why(pages, press);
+  did.length = 0;
+  opens("window", "about:blank");
+  // it has the name that it has, though it is empty yet
+  expect(pages.of("w1:p1")!.page).toMatchObject({ url: "about:blank", title: "about:blank", front: "window", window: true, loading: true, back: false, taken: true });
+  // the button went down before
+  for (const deed of [{ ...pointer, do: "move", buttons: 1 }, lifts] as const) expect(await why(pages, deed, "w1:p1", "page")).toBeUndefined();
+  for (const deed of [{ ...pointer, do: "move" }, press, lifts, { type: "text", text: "Kim" }, { type: "reload" }, { type: "open", url: SITE }] as const) expect(await why(pages, deed)).toBeUndefined();
+  expect(did.splice(0)).toEqual(["page mouseMoved", "page mouseReleased", "window mouseMoved", "window mousePressed", "window mouseReleased", "window Input.insertText Kim", "window goes reload", `window goes ${SITE}`]);
+  opens("another", "https://accounts.example/");
+  expect(pages.of("w1:p1")!.page).toMatchObject({ url: "https://accounts.example/", front: "another", window: true });
+  // whoever saw the one before means that one, and nobody closes it twice
+  await why(pages, { type: "close_window", window: "window" });
+  await why(pages, { type: "close_window", window: "window" });
+  expect([did.splice(0), front()]).toEqual([["window closed"], ["another", true]]);
+  opens("third", "https://accounts.example/");
+  for (const within of ["another", "third", "page", "window"]) await why(pages, lifts, "w1:p1", within);
+  // the last of them is closed by now
+  expect(did.splice(0)).toEqual(["another mouseReleased", "third mouseReleased", "page mouseReleased"]);
+  for (const window of ["third", "another"]) await why(pages, { type: "close_window", window });
+  expect([did.splice(0), front()]).toEqual([["third closed", "another closed"], ["page", undefined]]);
+  // nor does anybody close one who does not have the page
+  opens("window", "about:blank");
+  await why(pages, { type: "give" });
+  await why(pages, { type: "close_window", window: "window" });
+  expect(did).toEqual([]);
+}));
+
+it("does all of it in the pane that is meant where the panes are told by other ids than the runtime has", () => withTempDir("ovis-pages-", async (dir) => {
+  const { pages } = await pcOf(dir), asked: unknown[] = [];
+  const told = pagesAs({ ...pages, of: (pane) => { asked.push(pane); return null; }, does: async (...what) => { asked.push(what); return undefined; }, gives: async (...what) => { asked.push(what); return true; }, left: () => [{ id: "bp_1", pane: "w2:p5", url: SITE, title: "App" }] },
+    { own: (pane) => pane === "w1:p1" ? "w2:p5" : pane, told: (own) => own === "w2:p5" ? "w1:p1" : own });
+  const up = { ...pointer, do: "up" } as const, by = {}, gone = (): void => {};
+  told.of("w1:p1");
+  await told.does("w1:p1", up, by, "w-1");
+  expect(await told.gives("w1:p1", "3", ["/a"], gone)).toBe(true);
+  expect(asked).toEqual(["w2:p5", ["w2:p5", up, by, "w-1"], ["w2:p5", "3", ["/a"], gone]]);
+  expect(told.left().map(({ pane }) => pane)).toEqual(["w1:p1"]);
+}));
+
+it("tells of the dialog that a page has open, and answers it for whoever has the page and for nobody else", () => withTempDir("ovis-pages-", async (dir) => {
+  const dialog = { id: "7", kind: "prompt" as const, from: "example.com", says: "Your name?", value: "Kim" }, answers: unknown[][] = [];
+  let open: typeof dialog | undefined = dialog;
+  const { controls, panels, pages } = await pcOf(dir, async () => fakePage(SITE, () => undefined, { dialog: () => open, answer: async (...given) => { answers.push(given); open = undefined; return true; } }));
+  const { id } = await panels.open({ machineId: "local", paneId: "w1:p1", url: SITE }), answer = { type: "answer", dialog: "7", accept: true, text: "Lee" } as const;
+  await controls.start(id, "w1:p1");
+  expect(pages.of("w1:p1")!.page).toMatchObject({ taken: false, dialog });
+  // its agent has it
+  expect([await why(pages, answer), answers]).toEqual([undefined, []]);
+  await why(pages, { type: "take" });
+  expect([await why(pages, answer), answers, pages.of("w1:p1")!.page.dialog]).toEqual([undefined, [["7", true, "Lee"]], undefined]);
+}));
+
+it("tells what the page did also while its agent has it, until a person has read that, whoever has the page, or goes on in it", () => withTempDir("ovis-pages-", async (dir) => {
+  const read: (string | undefined)[] = [], note = { id: "4", kind: "saved", name: "report.pdf", folder: "~/Downloads" } as const;
+  const { controls, panels, pages } = await pcOf(dir, async () => fakePage(SITE, () => undefined, { note: () => note, reads: (id) => { read.push(id); } }));
+  const { id } = await panels.open({ machineId: "local", paneId: "w1:p1", url: SITE }), { key } = await controls.start(id, "w1:p1");
+  await controls.act(id, key, { kind: "press", key: "Enter" });
+  expect([pages.of("w1:p1")!.page.note, read]).toEqual([note, []]);
+  // the agent is told of it neither here nor there
+  expect(JSON.stringify(await controls.state(id, undefined, undefined, true))).not.toContain("report");
+  const down = { ...pointer, do: "down", buttons: 1, clicks: 1 } as const, up = { ...pointer, do: "up" } as const;
+  for (const deed of [{ type: "read", note: "4" }, down, { type: "take" }] as const) await why(pages, deed);
+  expect(read.splice(0)).toEqual(["4"]);
+  // what goes on or ends there, and a copy, begin nothing
+  for (const deed of [{ type: "read", note: "4" }, down, up, { ...pointer, do: "move" }, { type: "copy", n: 1 }, { type: "text", text: "a" }] as const) await why(pages, deed);
+  expect(read).toEqual(["4", undefined, undefined]);
+}));
+
+it("tells only a person who has the page of the file that a field there asks for, and gives it none of anybody else", () => withTempDir("ovis-pages-", async (dir) => {
+  const file = { id: "3", from: "jobs.example", takes: ".pdf", many: true as const }, given: unknown[][] = [], gone = (): void => {};
+  // whichever window of it asks, another one may stand in front
+  const window = fakePage(SITE, () => undefined, { targetId: "window" }), { controls, panels, pages } = await pcOf(dir, async () => fakePage(SITE, () => undefined, { front: () => window, file: () => file, gives: async (...what) => { given.push(what); return what[0] === file.id; } }));
+  const { id } = await panels.open({ machineId: "local", paneId: "w1:p1", url: SITE }), gives = (asked: string, pane = "w1:p1") => pages.gives(pane, asked, ["/a.pdf"], gone);
+  await controls.start(id, "w1:p1");
+  expect([pages.of("w1:p1")!.page.file, await gives("3"), given]).toEqual([undefined, false, []]);
+  await why(pages, { type: "take" });
+  expect(pages.of("w1:p1")!.page.file).toEqual(file);
+  expect([await gives("2"), await gives("3"), await gives("3", "w1:p2")]).toEqual([false, true, false]);
+  expect(given).toEqual([["2", ["/a.pdf"], gone], ["3", ["/a.pdf"], gone]]);
+}));
+
+it("tells whoever has the page what a press or a key there has open, until they do something else, and gives the field what they choose", () => withTempDir("ovis-pages-", async (dir) => {
+  const place = { x: 0.1, y: 0.2, width: 0.3, height: 0.05 }, list: PagePick = { ...place, kind: "list", value: "0", options: [{ label: "one" }, { label: "two", off: true }] }, date: PagePick = { ...place, kind: "date", value: "2026-12-27", min: "2026-12-01" };
+  let open: PagePick | null = null, looks = 0, url = SITE, document = "first", coming: Promise<void> | undefined;
+  const chosen: string[] = [], opened = async (): Promise<OpenField | null> => { looks += 1; const pick = open; await coming; return pick && { pick, choose: async (value) => { chosen.push(`${pick.kind} ${value}`); } }; };
+  const { pages } = await pcOf(dir, async () => fakePage(SITE, () => undefined, { url: () => url, document: () => document, opened }));
+  await why(pages, { type: "open", url: SITE });
+  const told = () => pages.of("w1:p1")!.page.pick, press = async (): Promise<void> => { for (const does of ["down", "up"] as const) await why(pages, { ...pointer, do: does, buttons: does === "down" ? 1 : 0, clicks: 1 }); await turns(); };
+  let changes = 0;
+  pages.listen(() => { changes += 1; });
+  // it is looked for after what may open one, and after nothing else
+  for (const deed of [{ ...pointer, do: "move" }, { ...pointer, do: "down", buttons: 1 }, key("a", "KeyA", 65), key("Tab", "Tab", 9), key("Enter", "Enter", 13, { again: true }), { type: "text", text: "a" }, { type: "wheel", x: 0, y: 0, across: 0, down: 1 }] as const) await why(pages, deed);
+  expect(looks).toBe(0);
+  const keys = [key(" ", "Space", 32), key("Enter", "Enter", 13), key("F4", "F4", 115), key("ArrowDown", "ArrowDown", 40, { held: ["alt"] }), key("ArrowUp", "ArrowUp", 38, { do: "up" })];
+  for (const deed of keys) await why(pages, deed);
+  await press();
+  expect([looks, told(), changes]).toEqual([keys.length + 1, undefined, 0]);
+
+  open = list;
+  await press();
+  const { id, ...rest } = told()!;
+  expect([rest, changes]).toEqual([list, 1]);
+  // a choice in one that is not there any more is none in this one, and a list is closed with its own
+  await why(pages, { type: "pick", pick: "0", value: "1" });
+  expect([told()?.id, chosen]).toEqual([id, []]);
+  await why(pages, { type: "pick", pick: id, value: "1" });
+  await why(pages, { type: "pick", pick: id, value: "0" });
+  expect([told(), chosen.splice(0), changes]).toEqual([undefined, ["list 1"], 2]);
+  // a date is written digit by digit, until it is closed
+  open = date;
+  await press();
+  const { id: next } = told()!;
+  for (const value of ["2026-12-02", "2026-12-28"]) await why(pages, { type: "pick", pick: next, value });
+  expect([next === id, told(), chosen.splice(0)]).toEqual([false, { id: next, ...date }, ["date 2026-12-02", "date 2026-12-28"]]);
+  await why(pages, { type: "pick", pick: next });
+  await why(pages, { type: "pick", pick: next, value: "2026-12-29" });
+  expect([told(), chosen]).toEqual([undefined, []]);
+
+  // what goes on beside it leaves it open, and whatever else they do there closes it, as another page does or another size
+  for (const deed of [{ ...pointer, do: "move" }, key("Shift", "ShiftLeft", 16, { do: "up" }), { type: "copy", n: 1 }] as const) { await press(); await why(pages, deed); expect([deed, told()?.kind]).toEqual([deed, "date"]); }
+  const { id: beside } = pages.of("w1:p1")!;
+  for (const does of [{ ...pointer, do: "down", buttons: 1 }, key("a", "KeyA", 65), { type: "text", text: "a" }, { type: "wheel", x: 0, y: 0, across: 0, down: 1 }, { type: "reload" }] as const) { await press(); await why(pages, does); expect([does, told()]).toEqual([does, undefined]); }
+  await press();
+  await pages.size(beside, { width: 700, height: 500, sharpness: 1 });
+  expect(told()).toBeUndefined();
+  // a page that keeps in its address what was chosen is the same one still. One that comes anew is not, though it has the same address
+  await press();
+  url = `${SITE}?day=2026-12-28`;
+  expect(told()?.kind).toBe("date");
+  document = "again";
+  expect(told()).toBeUndefined();
+  // found too late: they did something else meanwhile, or gave the page back, or another page has come
+  for (const [name, does] of [["they write", () => why(pages, { type: "text", text: "a" })], ["another page", async () => { document = "another"; }], ["they give it back", () => why(pages, { type: "give" })]] as const) {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    coming = promise;
+    await press();
+    await does();
+    resolve();
+    await turns();
+    expect([name, told()]).toEqual([name, undefined]);
+  }
+  coming = undefined;
+  await why(pages, { type: "take" });
+  await press();
+  const { id: last } = told()!;
+  await why(pages, { type: "give" });
+  await why(pages, { type: "pick", pick: last, value: "2026-12-30" });
+  expect([told(), chosen]).toEqual([undefined, []]);
+}));
+
+it("leaves what a press or a key may have opened to the look that follows that, where one from before is under way still, and none that anything else they do overtakes", () => withTempDir("ovis-pages-", async (dir) => {
+  const place = { x: 0.1, y: 0.2, width: 0.3, height: 0.05, kind: "list", value: "0" } as const, looks: { anew: () => boolean; finds: (open: OpenField | null) => void }[] = [];
+  let document = "first", taken: Promise<void> | undefined;
+  const { pages } = await pcOf(dir, async () => fakePage(SITE, () => undefined, { document: () => document, input: async () => taken, opened: (anew) => new Promise((finds) => { looks.push({ anew, finds }); }) }));
+  await why(pages, { type: "open", url: SITE });
+  const does = (what: "down" | "up") => why(pages, { ...pointer, do: what, buttons: what === "down" ? 1 : 0, clicks: 1 }), told = () => pages.of("w1:p1")!.page.pick?.value, { id } = pages.of("w1:p1")!;
+  /** what a look says of itself that was under way as they did that, before Chrome has taken it */
+  const during = async (deed: () => Promise<unknown>): Promise<boolean> => {
+    await does("down");
+    await does("up");
+    const { anew } = looks.at(-1)!, { promise, resolve } = Promise.withResolvers<void>();
+    expect(anew()).toBe(false);
+    taken = promise;
+    const over = deed(), is = anew();
+    resolve();
+    await over;
+    return is;
+  };
+  for (const deed of [key(" ", "Space", 32), key("Enter", "Enter", 13), key("ArrowDown", "ArrowDown", 40, { held: ["alt"] })]) expect([deed, await during(() => why(pages, deed))]).toEqual([deed, true]);
+  for (const deed of [key("a", "KeyA", 65), key("Tab", "Tab", 9), { type: "text", text: "a" }, { type: "wheel", x: 0, y: 0, across: 0, down: 1 }, { type: "reload" }, { ...pointer, do: "move" }] as const) expect([deed, await during(() => why(pages, deed))]).toEqual([deed, false]);
+  expect(await during(() => pages.size(id, { width: 700, height: 500, sharpness: 1 }))).toBe(false);
+  // the next one is found by its own look, whichever ends first
+  expect(await during(() => does("down"))).toBe(true);
+  const before = looks.at(-1)!;
+  await does("up");
+  const own = looks.at(-1)!, open = (value: string): OpenField => ({ pick: { ...place, value }, choose: async () => undefined });
+  expect([before === own, before.anew(), own.anew()]).toEqual([false, true, false]);
+  own.finds(open("1"));
+  before.finds(open("0"));
+  await turns();
+  expect(told()).toBe("1");
+  // a page that came between the two halves of a press has what that opened in it
+  await does("down");
+  document = "next";
+  await does("up");
+  looks.at(-1)!.finds(open("2"));
+  await turns();
+  expect(told()).toBe("2");
+  // where Chrome takes a press only once they have pressed again, both looks are for the last one, whichever finds it
+  const { promise, resolve } = Promise.withResolvers<void>();
+  taken = promise;
+  const all = Promise.all([does("down"), does("up"), does("down"), does("up")]);
+  resolve();
+  await all;
+  const [one, another] = looks.slice(-2);
+  expect([one!.anew(), another!.anew()]).toEqual([false, false]);
+  another!.finds(null);
+  one!.finds(open("3"));
+  await turns();
+  expect(told()).toBe("3");
 }));
 
 it("is done with what a person asks of a page only once its browser has taken it, its size too", () => withTempDir("ovis-pages-", async (dir) => {
@@ -193,6 +421,57 @@ it("copies what is marked once all that was done before is there, and does nothi
   expect(await asked[1]).toEqual({ type: "copied", n: 1, text: "a text" });
   await Promise.all(asked);
   expect(did).toEqual(["cut", "last"]);
+}));
+
+it("presses nothing in a page that has come since the picture that they pressed, but writes there and ends what began before", () => withTempDir("ovis-pages-", async (dir) => {
+  const did: string[] = [], copied = Promise.withResolvers<unknown>(), write = { type: "text", text: "typed on" } as const, other = {};
+  const mouse = (does: "down" | "move" | "up", document?: string, button = 0, buttons = does === "up" ? 0 : 1) => ({ ...pointer, do: does, button, buttons, ...document && { document } }) as const;
+  let document = "first";
+  const { pages } = await pcOf(dir, async () => fakePage(SITE, () => undefined, { document: () => document, input: async ([call]) => { const { type, buttons, text } = call![1] as { type: string; buttons: number; text?: string }; did.push(text ?? `${type} ${buttons}`); }, evaluate: () => copied.promise }));
+  const by = async (hand: object | undefined, ...deeds: Deed[]): Promise<string[]> => { for (const deed of deeds) await why(pages, deed, undefined, undefined, hand); return did.splice(0); }, does = (...deeds: Deed[]) => by(undefined, ...deeds);
+  await why(pages, { type: "open", url: SITE });
+  expect(await does(mouse("down", "first"))).toEqual(["mousePressed 1"]);
+  document = "next";
+  expect(await does(mouse("move"), mouse("up"))).toEqual(["mouseMoved 1", "mouseReleased 0"]);
+  // its button is not down there, and draws nothing along
+  expect(await does(mouse("down", "first"), mouse("move"), write, mouse("up"))).toEqual(["mouseMoved 0", "typed on"]);
+  // an older client does not say what its picture was of
+  for (const its of ["next", undefined]) expect(await does(mouse("down", its), mouse("move"), mouse("up"))).toEqual(["mousePressed 1", "mouseMoved 1", "mouseReleased 0"]);
+  // another button of the same mouse, which goes down once they see that page
+  expect(await does(mouse("down", "first", 2, 2), mouse("down", "next", 0, 3), mouse("move", undefined, 0, 3), mouse("up", undefined, 2, 1), mouse("move"), mouse("up"))).toEqual(["mousePressed 1", "mouseMoved 1", "mouseMoved 1", "mouseReleased 0"]);
+  // one that they pressed and gave the page back before it came up is not lost the next time
+  expect(await does(mouse("down", "first"), mouse("down", "next"), mouse("up"))).toEqual(["mousePressed 1", "mouseReleased 0"]);
+  // and the one of somebody else who has the page too
+  expect(await does(mouse("down", "next"))).toEqual(["mousePressed 1"]);
+  expect(await by(other, mouse("down", "first"))).toEqual([]);
+  expect(await does(mouse("up"))).toEqual(["mouseReleased 0"]);
+  expect(await by(other, mouse("up"), mouse("down", "next"), mouse("up"))).toEqual(["mousePressed 1", "mouseReleased 0"]);
+  // one that waits for a copy is looked at once its turn comes
+  const all = [{ type: "copy", n: 1 } as const, mouse("down", "next"), mouse("move"), write, mouse("up")].map((deed) => why(pages, deed));
+  document = "third";
+  copied.resolve("a text");
+  await Promise.all(all);
+  expect(did).toEqual(["mouseMoved 0", "typed on"]);
+}));
+
+it("leaves what the next page tells and has open as it is where a press on the picture of the one before is lost", () => withTempDir("ovis-pages-", async (dir) => {
+  const read: unknown[] = [], copied = Promise.withResolvers<unknown>(), pick: PagePick = { x: 0.1, y: 0.2, width: 0.3, height: 0.05, kind: "date", value: "2026-12-27" };
+  let document = "next";
+  const { pages } = await pcOf(dir, async () => fakePage(SITE, () => undefined, { document: () => document, opened: async () => ({ pick, choose: async () => undefined }), reads: (note) => { read.push(note); }, evaluate: () => copied.promise }));
+  const down = (of: string) => why(pages, { ...pointer, do: "down", buttons: 1, document: of }), open = () => pages.of("w1:p1")!.page.pick?.kind;
+  await why(pages, { type: "open", url: SITE });
+  await why(pages, { ...pointer, do: "up" });
+  await turns();
+  await down("first");
+  expect([open(), read]).toEqual(["date", []]);
+  await down("next");
+  expect([open(), read.splice(0)]).toEqual([undefined, [undefined]]);
+  // also where that page comes while the press waits for a copy
+  const all = [why(pages, { type: "copy", n: 1 }), down("next")];
+  document = "third";
+  copied.resolve("a text");
+  await Promise.all(all);
+  expect(read).toEqual([]);
 }));
 
 it("has a page that does not say what is marked keep nobody from it for long, and nothing for an agent that has it by then", () => withTempDir("ovis-pages-", async (dir) => {
@@ -269,11 +548,12 @@ it("asks what the mouse looks like no more once nobody shows the page, or has it
     }
     // nor does it count what the page says of it only then
     await why(pages, { type: "open", url: SITE });
+    const timers = jest.getTimerCount();
     await why(pages, { ...pointer, do: "move" });
     await pages.size(pages.of("w1:p1")!.id, null);
     says("text");
     await turns();
-    expect([shape(), jest.getTimerCount()]).toEqual([undefined, 0]);
+    expect([shape(), jest.getTimerCount() - timers]).toEqual([undefined, 0]);
   } finally { jest.useRealTimers(); }
 }));
 

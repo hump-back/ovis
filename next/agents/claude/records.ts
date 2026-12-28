@@ -7,7 +7,7 @@ import type { Records, Running } from "../agent.ts";
 import { type Home, homedir, homesFor, readJson } from "../homes.ts";
 import { modelOf, runsAfter } from "./models.ts";
 import { pagesIn } from "./pages.ts";
-import { endedOf, type Json, jsonlRecords, type NoteKind, picturesOf, planOf, stepIs, type Told } from "../jsonl.ts";
+import { endedOf, type Json, jsonlRecords, type NoteKind, picturesOf, planOf, shortenedBy, stepIs, type Told } from "../jsonl.ts";
 
 const homesOf = (running: Parameters<typeof homesFor>[0]): Promise<Home[]> =>
   homesFor(running, ".claude", "CLAUDE_CONFIG_DIR", async (at) => (await Promise.all(running.processes.map(({ pid }) => noteOf([{ at }], pid)))).some(Boolean));
@@ -116,6 +116,12 @@ function hand(name: string, now: NoteKind & { text?: string }): NoteKind & { tex
   return now;
 }
 
+/** By summary, how much shorter it made the conversation: that stands on a line some way before it. */
+const shortened = new Map<string, Pick<NoteKind, "tokens">>();
+
+/** Whether it is one of those lines. */
+const leans = (told: readonly Told[]): boolean => told.some((item) => item.type === "ended" || (item.type === "note" && (item.same?.startsWith("task.") || (item.of === "summary" && !item.tokens))));
+
 /** What a line says to a person. Claude keeps much more in it: its reminders to itself, its subagents' talk, its counts. */
 function tell(line: Json): Told[] {
   const at = Date.parse(line["timestamp"]) || null;
@@ -175,7 +181,7 @@ function tell(line: Json): Told[] {
   if (line["isSidechain"]) return [];
   const content = line["message"]?.content;
   const blocks: Json[] = typeof content === "string" ? [{ type: "text", text: content }] : Array.isArray(content) ? content : [];
-  if (line["isCompactSummary"]) return note(textOf(content), { of: "summary" });
+  if (line["isCompactSummary"]) return note(textOf(content), { of: "summary", ...shortened.get(line["uuid"]) });
   const isText = ({ type }: Json): boolean => type === "text";
   switch (line["type"]) {
     case "user":
@@ -185,7 +191,7 @@ function tell(line: Json): Told[] {
         // they stand with the first of its words
         if (block["type"] !== "tool_result") return isText(block) ? said(block["text"], line["origin"], blocks.findIndex(isText) === i ? picturesOf(blocks) : {}) : [];
         const ok = block["is_error"] !== true, result = ok ? line["toolUseResult"] : undefined;
-        return [{ type: "answer", call: block["tool_use_id"], ok, text: textOf(block["content"]), ...picturesOf(block["content"]), background: startedBy(result), edits: editedBy(result) }, ...changedBy(result, at), ...ok ? scheduledBy(textOf(block["content"]), at) : []];
+        return [{ type: "answer", call: block["tool_use_id"], at, ok, text: textOf(block["content"]), ...picturesOf(block["content"]), background: startedBy(result), edits: editedBy(result) }, ...changedBy(result, at), ...ok ? scheduledBy(textOf(block["content"]), at) : []];
       });
     // a message that was sent while Claude worked
     case "attachment": {
@@ -206,13 +212,22 @@ function tell(line: Json): Told[] {
       if (!text.trim()) return [];
       // what the API refused, and what Claude Code says in the model's place
       if (line["isApiErrorMessage"]) return note(text, { failed: true, ...line["apiError"] === "usage_limit_reached" && { limit: { opens: opensAt(line["apiErrorParams"]?.rate_limit_info?.resetsAt) } } });
+      // it fills the place of an answer that never came with this, once it goes on with the conversation
+      if (line["message"].model === "<synthetic>" && text === "No response requested.") return [{ type: "over" }];
       const isLast = block["type"] === "text" && /^(?:end_turn|stop_sequence)$/.test(line["message"].stop_reason);
       // a thought that it shows as words of its own is said on the way
       return [block["type"] === "text" ? { type: "text", at, text } : line["thinkingDisplay"] === "updates" ? { type: "text", at, text, update: true } : { type: "thinking", at, text }, ...isLast ? [{ type: "over" as const }] : []];
     }), ...ranOn(line)];
     // where a conversation is shortened its summary follows
     // whether it goes on by itself then its screen tells, as long as that is so
-    case "system": return /^(?:Usage limit reached(?: again)? · set to continue automatically|Automatic continue cancelled)\b/.test(line["content"]) ? [] : line["subtype"] === "local_command" ? answered(line["content"]) : line["subtype"] === "compact_boundary" ? [{ type: "runs", runs: { context: null } }] : note(line["content"], /^Unknown command: /.test(line["content"]) ? { of: "output" } : {});
+    case "system":
+      if (line["subtype"] === "compact_boundary") {
+        const { preTokens, postTokens, preservedSegment, preservedMessages }: Json = line["compactMetadata"] ?? {}, summary = (preservedSegment ?? preservedMessages)?.anchorUuid;
+        if (shortened.size > 1_000) shortened.clear();
+        if (summary) shortened.set(summary, shortenedBy(preTokens, postTokens));
+        return [{ type: "runs", runs: { context: null } }];
+      }
+      return /^(?:Usage limit reached(?: again)? · set to continue automatically|Automatic continue cancelled)\b/.test(line["content"]) ? [] : line["subtype"] === "local_command" ? answered(line["content"]) : line["subtype"] === "away_summary" ? note(line["content"]?.replace(/\s*\(turn off recaps in \/config\)\s*$/, ""), { of: "recap" }) : note(line["content"], /^Unknown command: /.test(line["content"]) ? { of: "output" } : {});
     default: return [];
   }
 }
@@ -288,7 +303,7 @@ const printed = (text: string): string | null =>
   /^\s*<(?:bash|local-command)-std/.test(text) ? text.replace(/<\/?(?:bash|local-command)-std(?:out|err)>/g, "\n") : null;
 
 /** A helper's conversation lies in a file of its own beside that of the agent that started it, and each line of it says that it is one. */
-const helpers = jsonlRecords({ of: () => Promise.resolve([]), tell: (line) => tell({ ...line, isSidechain: false }).map((told) => told.type === "user" ? { ...told, text: told.text.replace(/^<fork-boilerplate>[^]*?<\/fork-boilerplate>\s*/, "") } : told) });
+const helpers = jsonlRecords({ of: () => Promise.resolve([]), leans, tell: (line) => tell({ ...line, isSidechain: false }).map((told) => told.type === "user" ? { ...told, text: told.text.replace(/^<fork-boilerplate>[^]*?<\/fork-boilerplate>\s*/, "") } : told) });
 const TEAM = /^(?:Another Claude session sent a message[^\n:]*:\s*)?(<teammate-message teammate_id="[^]*)<\/teammate-message>\s*(?:This came from another Claude session\b[^]*)?$/;
 /** What the agents of a team wrote to one of them, by who did: null where it is no such message, or one that cannot be read whole. */
 function fromTeam(text: string): { who: string; words: string }[] | null {
@@ -304,7 +319,7 @@ function toldByProgram(words: string): { text: string; ended?: "failed" } | null
 }
 const isHelper = (record: string): boolean => basename(dirname(record)) === "subagents";
 const kept = jsonlRecords({
-  of, tell: (line) => {
+  of, leans, namedInLines: true, tell: (line) => {
     if (line["isSidechain"]) return [];
     const told = tell(line);
     return [...told, ...asked(line, told), ...planning(line)];
@@ -341,13 +356,25 @@ export const records: Records = {
     if (context !== undefined || !("after" in from)) newest.set(record, context ? { used: context.used, model: model?.id } : null);
     return newest.has(record) ? { ...stretch, runs: { ...stretch.runs, context: await contextOf(record) } } : stretch;
   },
-  async own({ processes }, records) {
+  async reported(running, { kind, value }) {
+    if (kind !== "id" || !/^[a-f\d-]{36}$/i.test(value)) return;
+    const files = [...new Set((await of(running)).filter((path) => basename(path, ".jsonl") === value))];
+    const [home] = await homesOf(running);
+    return files.length > 1 || !home ? null : files[0] ?? { begun: join(home.at, "projects", projectOf(running.folder), `${value}.jsonl`) };
+  },
+  async own(running, records) {
+    const { processes } = running;
+    if (!processes.length) return;
     const homes = await homesOf({ processes });
     for (const { pid } of processes) {
       const note = await noteOf(homes, pid);
-      if (!note) continue;
-      const own = records.find((path) => basename(path, ".jsonl") === note["sessionId"]);
-      return own && !note["parkedJobId"] && await isOf(pid, String(note["procStart"])) ? own : undefined;
+      if (!note || note["parkedJobId"] || (note["pid"] !== undefined && note["pid"] !== pid) ||
+        (note["kind"] !== undefined && note["kind"] !== "interactive") || !await isOf(pid, String(note["procStart"]))) continue;
+      const paths = records.length ? records : await of(running);
+      // The process can name its new session before its first message creates the file.
+      const matches = [...new Set(paths.filter((path) => basename(path, ".jsonl") === note["sessionId"]))];
+      if (matches.length > 1 || !homes[0]) return null;
+      return matches[0] ?? { begun: join(homes[0].at, "projects", projectOf(String(note["cwd"] ?? running.folder)), `${note["sessionId"]}.jsonl`) };
     }
   },
 };

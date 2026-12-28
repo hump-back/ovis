@@ -2,10 +2,12 @@ import { Dialog } from "@base-ui/react/dialog";
 import { ChevronLeft, ChevronRight, Copy, Download, Maximize2, Minus, Plus, Scan, X } from "lucide-react";
 import { type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useBack } from "../back.ts";
+import { drags, type Point } from "../fingers.ts";
 import { TOOL } from "../parts.tsx";
 import { t as files } from "../box/words.ts";
 import { download } from "../way.ts";
 import { t } from "../words.ts";
+import { COPIES, copyPicture } from "./copy-picture.ts";
 import { more } from "./more-words.ts";
 
 export const root = document.documentElement;
@@ -41,7 +43,6 @@ export function Figure({ code, children }: { code: string; children: ReactNode }
   return figure ? <Picture {...figure}>{children}</Picture> : <>{children}</>;
 }
 
-export interface Point { x: number; y: number }
 /** Where the picture lies in the window: its corner, and how large one of its points is. */
 interface View extends Point { scale: number }
 
@@ -62,15 +63,6 @@ export function Picture({ src, label, children }: { src: string; label: string |
   );
 }
 
-/** The clipboard takes a picture only as PNG, and only on a page that came by a safe way. */
-const COPIES = typeof ClipboardItem !== "undefined" && typeof navigator.clipboard?.write === "function";
-async function png(image: HTMLImageElement): Promise<Blob> {
-  const canvas = document.createElement("canvas");
-  [canvas.width, canvas.height] = [image.naturalWidth, image.naturalHeight];
-  canvas.getContext("2d")!.drawImage(image, 0, 0);
-  return await new Promise((made, failed) => { canvas.toBlob((blob) => { if (blob) made(blob); else failed(new Error("No picture came of it")); }, "image/png"); });
-}
-
 const STEP = 1.5, EDGE = 16, PAN = 80, TWICE_MS = 400;
 
 /**
@@ -81,8 +73,7 @@ export function Viewer({ src, name, at, file, nearby, lost, close }: { src: stri
   const stage = useRef<HTMLDivElement>(null), image = useRef<HTMLImageElement>(null), fingers = useRef(new Map<number, Point>());
   const [view, setView] = useState<View | null>(null), [told, setTold] = useState<string | null>(null), moved = useRef(false), [opened] = useState(Date.now);
   const keep = (): void => { setTold(files.downloading); void download!(file!).then((end) => setTold(end && files.downloaded[end])); };
-  // Safari takes it only if it is asked for in the press itself, and the picture may come after that
-  const copy = (): void => { void navigator.clipboard.write([new ClipboardItem({ "image/png": png(image.current!) })]).then(() => setTold(more.pictureCopied), () => setTold(more.pictureNotCopied)); };
+  const copy = (): void => { void copyPicture(image.current!).then((done) => setTold(done ? more.pictureCopied : more.pictureNotCopied)); };
   const go = (by: number): void => { setTold(null); nearby!.go(by); };
   const fitted = useCallback((): View => {
     const { clientWidth: width, clientHeight: height } = stage.current!, { naturalWidth: w, naturalHeight: h } = image.current!, scale = Math.min((width - 2 * EDGE) / w, (height - 2 * EDGE) / h, 2);
@@ -102,16 +93,14 @@ export function Viewer({ src, name, at, file, nearby, lost, close }: { src: stri
   };
   const middle = (): Point => ({ x: stage.current!.clientWidth / 2, y: stage.current!.clientHeight / 2 }), move = (x: number, y: number): void => setView((view) => view && { ...view, x: view.x + x, y: view.y + y });
   const onPointerMove = ({ pointerId, clientX: x, clientY: y }: PointerEvent): void => {
-    const all = fingers.current, before = all.get(pointerId), other = [...all].find(([id]) => id !== pointerId)?.[1];
+    const all = fingers.current, before = all.get(pointerId);
     if (!before) return;
     // a finger that rests trembles
-    if (!moved.current && !other && Math.hypot(x - before.x, y - before.y) < 5) return;
+    if (!moved.current && all.size === 1 && Math.hypot(x - before.x, y - before.y) < 5) return;
     moved.current = true;
-    all.set(pointerId, { x, y });
-    if (!other) return move(x - before.x, y - before.y);
-    const apart = (one: Point): number => Math.max(1, Math.hypot(one.x - other.x, one.y - other.y));
-    zoom(apart({ x, y }) / apart(before), { x: (before.x + other.x) / 2, y: (before.y + other.y) / 2 });
-    move((x - before.x) / 2, (y - before.y) / 2);
+    const { across, down, by, at } = drags(all, pointerId, { x, y })!;
+    if (by !== 1) zoom(by, at);
+    move(across, down);
   };
   const up = ({ pointerId }: PointerEvent): void => { fingers.current.delete(pointerId); };
   const onKeyDown = (event: KeyboardEvent): void => {

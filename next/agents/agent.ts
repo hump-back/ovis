@@ -1,4 +1,4 @@
-import type { Answer, Commands, Detail, Entry, Limit, Page, Question, Runs } from "../protocol/v1.ts";
+import type { Answer, Commands, Detail, Entry, Limit, Page, Question, Runs, Task } from "../protocol/v1.ts";
 import type { ModelChoice } from "./models.ts";
 import type { Work } from "./work.ts";
 
@@ -22,6 +22,8 @@ export interface Agent {
   reportedAs?: readonly string[];
   /** The agent it is built on, where a runtime takes it for that one, and how its own command is told from that one's. */
   builtOn?: { id: string; runs(argv: readonly string[]): boolean };
+  /** herdr calls a pane by this other one as well, while that works for it there. `owns`: whether such a program has the terminal itself. */
+  alsoCalled?: { id: string; owns(argv: readonly string[]): boolean };
 
   /** The command that starts it, or goes on with the conversation `resume` names. */
   start?(how: { model?: string; resume?: string }): string[];
@@ -77,6 +79,10 @@ export interface Agent {
    * where nobody seems to have said anything there yet; null where somebody has, or that is not certain.
    */
   unsaid?(terminal: string): string | null;
+  /** Tried with the real program: what names its conversation is never the one before while the screen of a new one is empty. Of any other a record counts as proven only while the screen is not empty. */
+  namesAtOnce?: true;
+  /** Whether the end of its terminal says that something went wrong where nothing is written down yet: only there it is to be read. */
+  fails?(terminal: string): boolean;
   /** Whether somebody looks further up in it, where it scrolls by itself: its last lines without colours are not there then. */
   isUp?(terminal: string): boolean;
   /** Whether what fills it is a talk beside the conversation, which may be written down nowhere. */
@@ -88,6 +94,8 @@ export interface Agent {
    * too, which nobody waits for: the record leaves that out.
    */
   background?: { told?(words: string): boolean; shown?(screen: Screen): boolean | null };
+  /** The runtime can report work across several turns. Consult the prompt only where the record has no answer. */
+  activity?(screen: Screen): { working: boolean; count?: number } | null;
   /** How many questions it says on its screen, while it works, that it goes on without, and that a message answers; null where what covers that, or cuts it off, leaves it open. */
   asides?(screen: Screen): number | null;
   /** Whether its terminal counts commands that it left running, by its last lines without colours: they end with it, and nobody waits for them. */
@@ -123,6 +131,11 @@ export interface Agent {
    */
   stop?(screen: Screen): string | null;
   /**
+   * So long after each key that stops it, in ms, an agent that wants two sets its count of them to none again, also where it
+   * was stopped by them: one stop's end of that between the two keys of the next leaves it at work.
+   */
+  forgets?: number;
+  /**
    * For how many seconds it says that it works, null where it does not, and how many times that it was stopped: for an
    * agent whose lists, records or way of typing take the key that stops it first. By these it shows whether one did.
    * `open`: a list or view covers part of the screen and takes the key first, so closing it may uncover an earlier stop.
@@ -136,11 +149,16 @@ export interface Agent {
   /** How it is asked something beside its conversation. */
   aside?: Aside;
 
+  /** What makes words of a message that starts with "!", which many run in the shell of their pane and ask nobody; "" where it is words by itself. Tried with the program: without this nobody knows, and none is sent. */
+  shell?: string;
+
   /** What it does for a message that starts with `/` and one of these names, in `folder`. The pane's `processes`, and its conversation where that is known, tell which of a person's settings they have. */
   commands?(folder: string, processes: Running["processes"], record?: string): Promise<Command[]>;
 
   /** Its own record of what was said. */
   records?: Records;
+  /** What its screen shows without what counts on by itself while it works, so that two that say the same are the same. */
+  steady?(screen: Screen): Screen;
   /**
    * While it works its pane stays in that conversation, as tried with the program: a new one waits for the end of the turn,
    * or is refused. OpenCode and omp go to a new one at once, and their status tells nothing of it.
@@ -221,15 +239,25 @@ export type Press = { at: string } & ({ key: string; last?: true } | { text: str
 /** A picture as a record keeps it: `data` in base64. */
 export interface Picture { type: string; data: string }
 
+/** One file or database row, an identified but unwritten conversation, several files of which its program has each open
+ * and the screen tells one (`among`), a conflict (null), or no evidence (undefined). */
+export type Claim = string | { path: string; as: string } | { begun: string } | { among: readonly string[] } | null | undefined;
+
 export interface Records {
-  /** Records that may be the pane's, likeliest first. Which one it is, the screen decides: `read` it and compare. */
+  /** Records that may be the pane's, likeliest first. Which one it is, the screen decides: `read` it and compare, or ask what it is `known` by. */
   of(running: Running): Promise<string[]>;
+  /** The last lines of a record that its agent's screen shows too, as many as a record is known by: the end of what `read` tells as `shown`, where that can be told without reading a page. */
+  known?(record: string): Promise<string[]>;
   /**
-   * Which of these the pane's program itself says it is in, where it tells that. With `holds` it speaks for itself even
-   * before the screen is read: a path is its record, `""` is an unwritten conversation, and `undefined` leaves it to the
+   * Which record the pane's program itself says it is in. A live selection is asked for
+   * before the screen is read: a path is its record, `begun` names an unwritten conversation, and `undefined` leaves it to the
    * screen. With `fresh`, any cached answer is set aside (for a check before typing).
    */
-  own?(running: Running, records: readonly string[], fresh?: boolean): Promise<string | undefined>;
+  own?(running: Running, records: readonly string[], fresh?: boolean): Promise<Claim>;
+  /** A live, pane-specific hook. A shared server's hook is never one. */
+  reported?(running: Running, report: NonNullable<Running["report"]>): Promise<Claim>;
+  /** With `holds`: words make none of its records certain here, as several conversations that quote each other are open. Asked only where `own` tells nothing. */
+  crowded?(running: Running): boolean;
   /** Its `own` tracks every change of conversation itself (such as a live process lock), so `Chats` asks it first. */
   holds?: true;
   /**
@@ -239,21 +267,27 @@ export interface Records {
    */
   read(record: string, from?: ({ before?: string } | { after: string }) & { files?: boolean }): Promise<Stretch | null>;
   /** What goes on beside its answers, since its last turn began, or with `far` as far back as somebody looks. It may be asked every few seconds: who is asked again reads only what is new. */
-  work?(record: string, far?: boolean): Promise<Pick<Work, "goesOn" | "tasks" | "plan" | "made" | "calls" | "queue" | "rings">>;
+  work?(record: string, far?: boolean): Promise<Pick<Work, "goesOn" | "tasks" | "plan" | "made" | "calls" | "queue" | "rings" | "goal" | "worked" | "whole" | "activity">>;
   /** Whether it left commands running, since then, whose end it does not tell: only that nobody knows. */
   leaves?(record: string, since: number): Promise<boolean>;
   /** The pages it has put on the web, the last one first. All of a record is read for them, once. */
   pages?(record: string): Promise<Page[]>;
   /** The record of the helper that one of these tasks is: `read`, and all that reads a record, takes it too. null for a task that is none, or has none yet. */
   helper?(record: string, task: string): Promise<string | null>;
+  /** The model of its last answer and how many tokens that had to read, where `read` tells no `runs`. */
+  ran?(record: string): Promise<Pick<Task, "model" | "tokens">>;
   /** All of an entry whose `detail` is true: what a tool was given, and what it answered. */
   detail(record: string, entry: string): Promise<Detail | null>;
   /** The picture `n` of an entry that has `pictures`, which only such records tell. */
   picture?(record: string, entry: string, n: number): Promise<Picture | null>;
   /** Another one whenever the record has changed: cheap enough to ask of every candidate, every second. */
   mark(record: string): Promise<string>;
+  /** How many bytes it has, where it is a file of its own. */
+  size?(record: string): Promise<number>;
   /** What a person knows the conversation by who wants to go on with it; null for one nobody said anything in, or a helper's. */
   about(record: string): Promise<About | null>;
+  /** What a person said first in it as its chat has it: without what somebody went back from, and what a program wrote in their place. null where that is not certain, as in a record too long to be read whole for it. */
+  first?(record: string): Promise<string | null>;
   /** A conversation may be open in another folder than the one it is looked for in. */
   anywhere?: true;
 }
@@ -276,6 +310,12 @@ export interface Running {
   processes: readonly { pid: number; argv: readonly string[] }[];
   /** The conversation herdr reports for it: an id, or a file. */
   session: string | null;
+  /** The hook and the kind of reference it gave, where the runtime tells both. */
+  report?: { agent: string; source: string; kind: string; value: string };
+  /** The record the foreground process holds, where its host can prove it. A conflict answers null. */
+  held?(agent?: string, fresh?: boolean): Claim | Promise<Claim>;
+  /** Whether several conversations of OmO are open in this folder, as far as the host sees: they quote each other, and words alone make none of them certain. */
+  crowded?(): boolean;
   /** No program: somebody looks for the earlier conversations of the folder, of which there may be many. */
   past?: true;
 }
@@ -283,8 +323,10 @@ export interface Running {
 export interface Stretch {
   /** Oldest first. One with an id that was told before replaces it: a tool call that has ended meanwhile. */
   entries: Entry[];
-  /** Lines of these entries that the agent's screen shows too, oldest first: by them a record is known as the pane's. */
+  /** Lines of these entries that the agent's screen shows too, oldest first: by them a record is known as the pane's. Before them, in the newest page of a record that tells what stands before it (`heads` in jsonl.ts), the last such lines of what does: as many as these lack to those a record is known by. */
   shown: string[];
+  /** When a person wrote last before these entries: only in such a newest page that has no word of theirs itself, and only where one did. */
+  wrote?: number | null;
   /** Where older entries end; null at the record's beginning. */
   before: string | null;
   /** Where to go on: at the oldest call that has no answer yet, else at the end. */

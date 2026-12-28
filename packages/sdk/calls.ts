@@ -30,8 +30,10 @@ export const SDK_CALLS = {
   "tasks.start": keyed("tasks.list shows the task if it was started."),
 
   "asks.withdraw": never("asks.list shows whether the question is still open."),
+  "browser.answer_dialog": PAGE,
   "browser.click": PAGE,
   "browser.close": PAGE,
+  "browser.close_window": PAGE,
   "browser.control": PAGE,
   "browser.display": PAGE,
   "browser.end": PAGE,

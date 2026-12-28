@@ -22,6 +22,13 @@ it("tells a call again once its answer has come, and nothing of what was taken b
   const first = (await records.read(record))!;
   expect(first.entries).toMatchObject([{ id: "1.0", at: 1798047244500, text: "build it" }, { id: "2.0", text: "I will." }, { id: "2.1", summary: "make", ok: null }]);
   row("tool", JSON.stringify({ output: "no rule", exit_code: 2, error: null }), "a");
+  expect(await records.first!(record)).toBe("build it");
+  store.run("UPDATE messages SET content = '/model opus' WHERE id = 1");
+  expect(await records.first!(record)).toBeNull();
+  row("user", "Build the cart");
+  expect(await records.first!(record)).toBe("Build the cart");
+  store.run("DELETE FROM messages WHERE content = 'Build the cart'");
+  store.run("UPDATE messages SET content = 'build it' WHERE id = 1");
   const next = (await records.read(record, { after: first.after }))!;
   expect(next.entries.at(-1)).toMatchObject({ id: "2.1", ok: false });
   expect(await records.detail(record, "2.1")).toEqual({ given: { command: "make" }, answer: "no rule" });
@@ -70,6 +77,11 @@ it("tells a picture by its name, and a skill by the words that called it", async
   row("user", "What is this?\n\n[Image attached at: /home/someone/cart.png]\n[screenshot]");
   row("user", '[IMPORTANT: The user has invoked the "tidy" skill, indicating they want you to follow its instructions. The full skill content is loaded below.]\n\nMuch text\n\nThe user has provided the following instruction alongside the skill invocation: only the cart');
   expect((await records.read(record))!.entries).toMatchObject([{ text: "What is this?", files: ["cart.png"] }, { text: "/tidy only the cart", files: [] }]);
+});
+
+it("tells a message that went as words though it begins with the sign of its shell as it was written", async () => {
+  for (const text of ["\u200b!important: check it", "Look:\n!ls"]) row("user", text);
+  expect((await records.read(record))!.entries).toMatchObject([{ text: "!important: check it" }, { text: "Look:\n!ls" }]);
 });
 
 it("tells what was called by way of another tool, and which service failed", async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { BUN_CHECK, TYPECHECK_PROJECTS } from "./declarations.ts";
@@ -36,8 +36,9 @@ const PLANTS: readonly Plant[] = [
   { project: "apps/relay/tsconfig.bun.json", file: "apps/relay/bun.ts", ...usesDom },
   { project: "tsconfig.server.json", file: "apps/host/index.ts", ...usesDom },
   { project: "tsconfig.server.json", file: "apps/host/index.ts", ...setsUndefined },
-  { project: "apps/web/tsconfig.web.json", file: "apps/web/src/main.tsx", ...callsBun },
-  { project: "apps/web/tsconfig.web.json", file: "apps/web/src/main.tsx", ...setsUndefined },
+  { project: "next/bridge/lib/tsconfig.json", file: "next/bridge/lib/nativeApp.ts", ...callsBun },
+  { project: "next/bridge/tsconfig.json", file: "next/bridge/way.ts", ...callsBun },
+  { project: "next/bridge/tsconfig.json", file: "next/bridge/way.ts", ...setsUndefined },
 ];
 
 // These projects run with `bun check -p` alongside tsconfig.build.json, which must still pass.
@@ -79,6 +80,16 @@ const copySources = (from: string, to: string): string[] => {
 };
 
 /**
+ * The installed packages, for a copy of the checkout. This repository's own (`@ovis/…`) are links to its folders, and the
+ * copy's lead to the copy's: where a type of one is written out in another project's declarations, that is by its path.
+ */
+const linkPackages = (from: string, to: string): void => {
+  mkdirSync(join(to, "@ovis"), { recursive: true });
+  for (const name of readdirSync(from)) if (name !== "@ovis") symlinkSync(join(from, name), join(to, name));
+  for (const name of readdirSync(join(from, "@ovis"))) symlinkSync(readlinkSync(join(from, "@ovis", name)), join(to, "@ovis", name), "dir");
+};
+
+/**
  * Runs a test on a copy of the checkout of its own, so no test sees another's plant or build state. The copy holds
  * sources only: no .tsbuild/ or vendor dist/ comes along, so its first check starts from scratch.
  */
@@ -86,7 +97,7 @@ const onCopy = (check: (root: string) => Promise<void>) => async () => {
   const root = mkdtempSync(join(tmpdir(), "ovis-typecheck-plants-"));
   try {
     expect(copySources(repo, root).length).toBeGreaterThan(1000);
-    symlinkSync(join(repo, "node_modules"), join(root, "node_modules"), "dir");
+    linkPackages(join(repo, "node_modules"), join(root, "node_modules"));
     await check(root);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -167,8 +178,8 @@ describe("bun run typecheck's environments", () => {
     const expected = PLANTS.map((probe) => plant(root, probe));
     const file = "packages/protocol/user-home.ts";
     const imported = plant(root, {
-      project: "apps/web/tsconfig.web.json", file: "apps/web/src/main.tsx",
-      source: `import "../../../${file}";`, error: "TS6307",
+      project: "next/bridge/tsconfig.json", file: "next/bridge/way.ts",
+      source: `import "../../${file}";`, error: "TS6307",
     });
     // The import can also cross rootDir (TS6059) and expose Node-only names inside the imported file.
     const secondary = (issue: Diagnostic) => issue.project === imported.project && (

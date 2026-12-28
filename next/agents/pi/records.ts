@@ -1,9 +1,9 @@
-import { stat } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { Records } from "../agent.ts";
 import type { Runs } from "../../protocol/v1.ts";
-import { type Json, jsonlRecords, endedOf, type NoteKind, patched, picturesOf, planOf, type Told } from "../jsonl.ts";
+import { type Json, jsonlRecords, endedOf, type NoteKind, patched, picturesOf, planOf, shortenedBy, type Told } from "../jsonl.ts";
 import { modelOf } from "./models.ts";
 
 /** A file's folder is named after the one pi ran in, `/` as `-`: whole in pi's own, from the home folder on in omp's. */
@@ -17,18 +17,25 @@ const of = (sessions: string): Records["of"] => async ({ folder, session, past }
   const files = await Promise.all(["*.jsonl", "*/*.jsonl"].map((names) => Array.fromAsync(new Bun.Glob(names).scan({ cwd: sessions, absolute: true })).catch(() => [])));
   // one that is kept elsewhere is found by its path alone
   if (session && isAbsolute(session)) files.push([session]);
-  const found = await Promise.all([...new Set(files.flat())].map(async (path) => {
+  // a folder that was renamed may be a link to its new place: the same file under two names would be two conversations
+  const paths = [...new Set(files.flat())], places = new Map(await Promise.all([...new Set(paths.map((path) => dirname(path)))].map(async (dir) => [dir, await realpath(dir).catch(() => dir)] as const)));
+  const found = await Promise.all(paths.map(async (path) => {
     const rank = session && path.includes(session) ? 2 : inFolder(basename(dirname(path)), folder) ? 1 : 0;
     return await stat(path).then(({ mtimeMs }) => [{ path, rank, at: mtimeMs }], () => []);
   }));
   const all = found.flat().sort((a, b) => b.rank - a.rank || b.at - a.at);
   // in a store without folders, and in omp's for the home folder and what is temporary, only the conversations tell theirs
-  return (past ? all.filter(({ rank, path }) => rank > 0 || dirname(path) === resolve(sessions) || /^-(?:tmp-.*)?$/.test(basename(dirname(path)))).slice(0, 400) : all.slice(0, 40)).map(({ path }) => path);
+  const those = (past ? all.filter(({ rank, path }) => rank > 0 || dirname(path) === resolve(sessions) || /^-(?:tmp-.*)?$/.test(basename(dirname(path)))) : all);
+  return [...new Set(those.map(({ path }) => join(places.get(dirname(path))!, basename(path))))].slice(0, past ? 400 : 40);
 };
 
 export const note = (line: Json, text: unknown, kind: NoteKind = {}): Told[] =>
   typeof text === "string" && text.trim() ? [{ type: "note", at: timeOf(line), text: text.trim(), ...kind }] : [];
-export const user = (line: Json, text: string, held: ReturnType<typeof picturesOf> = {}): Told[] => text.trim() || held.pictures ? [{ type: "user", at: timeOf(line), text: text.trim(), files: [], ...held }] : [];
+/** Pi and OmO cut blanks off before they look for the "!" of a command. This before it nobody sees, and it stays: so a message goes as words. */
+export const UNSEEN = "\u200b";
+/** The same as somebody wrote it. */
+export const seen = (text: string): string => text.startsWith(`${UNSEEN}!`) ? text.slice(UNSEEN.length) : text;
+export const user = (line: Json, text: string, held: ReturnType<typeof picturesOf> = {}): Told[] => text.trim() || held.pictures ? [{ type: "user", at: timeOf(line), text: seen(text.trim()), files: [], ...held }] : [];
 export const timeOf = (line: Json): number | null => Date.parse(line["timestamp"]) || null;
 
 export const textOf = (content: unknown): string => typeof content === "string" ? content
@@ -46,7 +53,7 @@ function asked(text: string): string {
 /** What omp's and OmO's tools say of their plan and of what goes on: what they started, stopped, or found ended. */
 function behind(details: Json | undefined, at: number | null): Told[] {
   const { phases, task_id, status, kind, items, async: job, progress, jobs }: Json = details ?? {};
-  const began = (tasks: Json[], id: string, ...titles: string[]): Told => ({ type: "began", at, tasks: tasks.map((task) => ({ id: String(task[id]), title: String(titles.map((title) => task[title]).find(Boolean) ?? task[id]).split("\n")[0]! })) });
+  const began = (tasks: Json[], id: string, ...titles: string[]): Told => ({ type: "began", at, tasks: tasks.map((task) => { const model = task["resolved_model"]?.model_id; return { id: String(task[id]), title: String(titles.map((title) => task[title]).find(Boolean) ?? task[id]).split("\n")[0]!, kind: "helper", ...typeof model === "string" && { model } }; }) });
   return [
     ...Array.isArray(phases) ? planOf(at, phases.flatMap(({ tasks }: Json) => tasks ?? []), "content") : [],
     ...task_id && (status === "running" || kind === "revived") ? [began(items ?? [details], "task_id", "task_summary", "name")] : task_id && ENDS.test(status) ? [ended(task_id, status, at)] : [],
@@ -63,14 +70,14 @@ export const untagged = (line: Json): string => textOf(line["content"]).replace(
 export function tell(line: Json): Told[] {
   const at = timeOf(line), message: Json = line["message"] ?? {};
   switch (line["type"]) {
-    case "compaction": return [{ type: "note", at, text: String(line["summary"] ?? "").trim(), of: "summary" }];
+    case "compaction": return [{ type: "note", at, text: String(line["summary"] ?? "").trim(), of: "summary", ...shortenedBy(line["tokensBefore"], line["tokensAfter"]) }];
     case "branch_summary": return note(line, line["summary"]);
     // what an extension says, or wakes the agent with
     case "custom_message": return line["display"] === false ? []
       : line["customType"] === "skill-prompt" ? user(line, `/skill:${line["details"]?.name} ${line["details"]?.args ?? ""}`)
       : note(line, untagged(line));
-    case "model_change": return ran(modelOf(line["provider"], line["modelId"]));
-    case "thinking_level_change": return typeof line["thinkingLevel"] === "string" ? [{ type: "runs", runs: { effort: line["thinkingLevel"] } }] : [];
+    case "model_change":
+    case "thinking_level_change": return ran(modelOf(line["provider"], line["modelId"]), line["thinkingLevel"], true);
     case "message": break;
     default: return [];
   }
@@ -92,10 +99,11 @@ export function tell(line: Json): Told[] {
         return text?.trim() ? [{ type: block["type"], at, text }] : [];
       }),
       ...note(line, message["errorMessage"], { failed: true, ...limitOf(message["errorMessage"], at) }),
-      ...ran(modelOf(message["provider"], message["model"])),
+      // The page may start long after the initial choice. The provider can map it to a different level.
+      ...ran(modelOf(message["provider"], message["model"]), message["thinkingLevel"]),
       ...message["stopReason"] === "toolUse" ? [] : [{ type: "over" as const }],
     ];
-    case "toolResult": return [{ type: "answer", call: message["toolCallId"], ok: message["isError"] !== true, text: textOf(message["content"]), ...picturesOf(message["content"]), ...message["details"]?.async?.state === "running" && !message["details"].progress && { background: String(message["details"].async.jobId) }, ...EDITS.test(message["toolName"]) && { edits: editedBy(message["details"] ?? {}) } }, ...behind(message["details"], at)];
+    case "toolResult": return [{ type: "answer", call: message["toolCallId"], at, ok: message["isError"] !== true, text: textOf(message["content"]), ...picturesOf(message["content"]), ...message["details"]?.async?.state === "running" && !message["details"].progress && { background: String(message["details"].async.jobId) }, ...EDITS.test(message["toolName"]) && { edits: editedBy(message["details"] ?? {}) } }, ...behind(message["details"], at)];
     // a command somebody ran with `!`
     case "bashExecution": return [
       ...user(line, `! ${message["command"]}`),
@@ -111,7 +119,12 @@ const limitOf = (words: unknown, at: number | null): NoteKind => {
   return found === undefined ? {} : { limit: { opens: minutes && at !== null ? at + Number(minutes) * 60_000 : null } };
 };
 
-const ran = (model: Runs["model"]): Told[] => model ? [{ type: "runs", runs: { model } }] : [];
+function ran(model: Runs["model"], level: unknown, choice = false): Told[] {
+  const runs: Runs = {};
+  if (model) runs.model = model;
+  if (typeof level === "string" && level) runs.effort = level;
+  return model || runs.effort !== undefined ? [{ type: "runs", runs, ...choice && { choice: true } }] : [];
+}
 
 const EDITS = /^(?:edit|write|apply_patch)$/;
 /** omp and OmO name the files of an edit in its result, each in its own way. */
@@ -129,16 +142,28 @@ const place = (line: Json) => typeof line["id"] !== "string" || line["type"] ===
   prompt: ["user", "bashExecution"].includes(line["message"]?.role) || ["branch_summary", "model_change", "thinking_level_change", "session_info", "label"].includes(line["type"]),
 };
 
-export const piRecords = (home: string, own: (line: Json) => Told[] = tell, sessions = join(homedir(), home, "agent", "sessions")): Records =>
-  jsonlRecords({
-    of: of(sessions), tell: own, place,
+export const piRecords = (home: string, own: (line: Json) => Told[] = tell, sessions = join(homedir(), home, "agent", "sessions")): Records => ({
+  ...jsonlRecords({
+    of: of(sessions), tell: own, place, choices: true,
     about(_, lines) {
       const first = lines.find((line) => line["type"] === "session");
       // omp writes the title over the file's first line, pi each name on a line of its own
       const title = lines.findLast((line) => line["type"] === "session_info")?.["name"] ?? lines.find((line) => line["type"] === "title")?.["title"];
       return first ? { resume: first["id"], folder: first["cwd"], title } : null;
     },
-  });
+  }),
+  async reported(_, { kind, value }) {
+    if (kind !== "path" || !isAbsolute(value) || !value.endsWith(".jsonl")) return;
+    const path = await realpath(value).catch(() => null), root = await realpath(sessions).catch(() => null);
+    if (!root) return null;
+    if (!path) {
+      const parent = await realpath(dirname(value)).catch(() => null);
+      return parent && (parent === root || parent.startsWith(root + sep)) ? { begun: join(parent, basename(value)) } : null;
+    }
+    if (!path.startsWith(root + sep) || !path.endsWith(".jsonl")) return null;
+    return (await stat(path)).isFile() ? path : null;
+  },
+});
 
 const { PI_CODING_AGENT_SESSION_DIR: store, PI_CODING_AGENT_DIR: home } = process.env;
 export const records = piRecords(".pi", tell, store || (home ? join(home, "sessions") : undefined));

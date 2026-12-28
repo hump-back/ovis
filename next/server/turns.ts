@@ -2,6 +2,9 @@
 export class Turns {
   #last = new Map<string, Promise<void>>();
 
+  /** Whether somebody has the turn there now. */
+  isTaken(pane: string): boolean { return this.#last.has(pane); }
+
   async take<T>(pane: string, act: () => Promise<T>): Promise<T> {
     const before = this.#last.get(pane);
     const { promise: mine, resolve: done } = Promise.withResolvers<void>();
