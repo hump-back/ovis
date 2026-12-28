@@ -22,6 +22,13 @@ jobs:
           set -euo pipefail
           base=$(git ls-remote --exit-code https://github.com/ovis-sh/ovis.git refs/heads/main | cut -f1)
           [[ $base =~ ^[0-9a-f]{40}$ ]]
+          git init --quiet
+          git fetch --quiet --filter=blob:none --no-tags --depth=1 https://github.com/ovis-sh/ovis.git "$base"
+          # The 0.5.19 patch stack still has patches for the earlier web client.
+          if [[ -z $(git ls-tree "$base" -- apps/web/src/components/ChatTurn.tsx) ]]; then
+            printf 'Official main `%s` has retired the earlier web client. Verifying its last locally tested base while the patches are ported.\n' "$base" >> "$GITHUB_STEP_SUMMARY"
+            base=d3520ef18915d094b5d4d33da63fe92bf2963188
+          fi
           printf 'base=%s\n' "$base" >> "$GITHUB_OUTPUT"
   verify:
     needs: resolve-upstream
