@@ -15,6 +15,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       base: ${{ steps.resolve.outputs.base }}
+      official: ${{ steps.resolve.outputs.official }}
     steps:
       - id: resolve
         name: Pin official main for this run
@@ -22,6 +23,7 @@ jobs:
           set -euo pipefail
           base=$(git ls-remote --exit-code https://github.com/ovis-sh/ovis.git refs/heads/main | cut -f1)
           [[ $base =~ ^[0-9a-f]{40}$ ]]
+          echo "official=$base" >> "$GITHUB_OUTPUT"
           git init --quiet
           git fetch --quiet --filter=blob:none --no-tags --depth=1 https://github.com/ovis-sh/ovis.git "$base"
           # The 0.5.19 patch stack still has patches for the earlier web client.
@@ -46,6 +48,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           OVIS_UPSTREAM_BASE: ${{ needs.resolve-upstream.outputs.base }}
+          OVIS_OFFICIAL_MAIN: ${{ needs.resolve-upstream.outputs.official }}
         run: bash .github/patch-stack/prepare.sh
       - name: Check out candidate
         run: |

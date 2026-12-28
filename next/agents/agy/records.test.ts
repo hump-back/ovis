@@ -188,6 +188,11 @@ it.skipIf(process.platform !== "linux" && process.platform !== "darwin")("names 
   // asked anew, as before typing: on macOS an answer is kept for five seconds else
   const own = (now: ReturnType<typeof running>) => records.own!(now, [], true);
   try {
+    if (process.platform === "linux") {
+      const resumed = (path: string) => records.own!({ ...running(), held: async () => ({ path, as: "visit" }) }, [], true);
+      expect(await resumed(b.path)).toEqual({ path: b.path, as: "visit" });
+      for (const other of [side, helperLine, helperDb, foreign]) expect(await resumed(other.path)).toBeNull();
+    }
     // before the first message: no open lock yet -> undefined (falls back to screen); unwritten lock -> where it will be
     expect(await own(running())).toBeUndefined();
     await holder.switchTo(a.lock);
