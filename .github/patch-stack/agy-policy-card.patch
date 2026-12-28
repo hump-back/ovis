@@ -1,0 +1,251 @@
+diff --git a/apps/host/agents/agy/agy.test.ts b/apps/host/agents/agy/agy.test.ts
+index eb65e4ec6..ff7e5b7b8 100644
+--- a/apps/host/agents/agy/agy.test.ts
++++ b/apps/host/agents/agy/agy.test.ts
+@@ -1191,3 +1191,39 @@ it("keeps separate elapsed times for repeated AGY subagent completions across pa
+       db.close();
+     }
+   }));
++
++it("shows a single policy failure after retries and at an older page boundary", () => withTempDir("agy-failure-page-", async (root) => {
++  const transcript = join(realpathSync(root), "brain", "session", ".system_generated", "logs", "transcript.jsonl");
++  const dbPath = agyDatabasePath(transcript);
++  mkdirSync(dirname(transcript), { recursive: true });
++  mkdirSync(dirname(dbPath), { recursive: true });
++  const safety = "response was blocked by content safety filters: This request was blocked by Gemini's filters. Further details.";
++  const row = (step_index: number, type: string, content: string, status = "DONE", error?: string) =>
++    JSON.stringify({ step_index, type, content, status, error, created_at: new Date(Date.UTC(2026, 11, 28, 0, 0, step_index)).toISOString() }) + "\n";
++  fs.writeFileSync(transcript, row(0, "USER_INPUT", "First request")
++    + row(1, "PLANNER_RESPONSE", "", "ERROR", safety)
++    + row(2, "ERROR_MESSAGE", "Error: " + safety, "DONE", safety)
++    + row(3, "PLANNER_RESPONSE", "", "ERROR", safety)
++    + row(5, "USER_INPUT", "Second request")
++    + row(6, "PLANNER_RESPONSE", "", "ERROR", safety)
++    + row(7, "ERROR_MESSAGE", "Error: " + safety, "DONE", safety));
++  using db = new Database(dbPath);
++  db.exec("CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER, step_type INTEGER); INSERT INTO steps VALUES (0,3,14),(1,7,15),(2,3,17),(3,7,15),(4,3,17),(5,3,14),(6,7,15),(7,3,17),(8,7,15);");
++  const failures = (value: Awaited<ReturnType<typeof agyTranscriptPage>>) => value.turns.flatMap(turn =>
++    turn.parts.filter(part => part.kind === "text" && part.failed));
++  const retrying = await agyTranscriptPage(transcript, { prompts: 1 });
++  expect(failures(retrying)).toHaveLength(0);
++  db.exec("INSERT INTO steps VALUES (9,3,17);");
++  const finished = await agyTranscriptPage(transcript, { prompts: 1 });
++  expect(finished.version).not.toBe(retrying.version);
++  expect(failures(finished)).toMatchObject([{ kind: "text", failure_reason: "policy", failed: true }]);
++  expect(failures(await agyTranscriptPage(transcript, { before: finished.cursor!, prompts: 1 }))).toMatchObject([
++    { kind: "text", failure_reason: "policy", failed: true },
++  ]);
++  fs.appendFileSync(transcript, row(10, "USER_INPUT", "Third request")
++    + row(11, "PLANNER_RESPONSE", "", "ERROR", safety) + row(12, "PLANNER_RESPONSE", "Recovered."));
++  db.exec("INSERT INTO steps VALUES (10,3,14),(11,7,15),(12,3,15);");
++  const recovery = await agyTranscriptPage(transcript, { prompts: 1 });
++  expect(failures(recovery)).toHaveLength(0);
++  expect(recovery.turns.at(-1)?.parts).toMatchObject([{ kind: "text", text: "Recovered." }]);
++}));
+diff --git a/apps/host/agents/agy/agy.ts b/apps/host/agents/agy/agy.ts
+index 8e907bc5e..961fead15 100644
+--- a/apps/host/agents/agy/agy.ts
++++ b/apps/host/agents/agy/agy.ts
+@@ -45,6 +45,13 @@ const indexes = new Map<string, Index>();
+  */
+ interface LeftIndex { origin: number; base: number; identity: string; scanned: number; digest: string; steps: Float64Array; visible: Float64Array; retired: number[]; revision: string }
+ const leftIndexes = new Map<string, LeftIndex>();
++const stoppedByIndex = new WeakMap<Index, number>();
++
++/** A terminal step stored in SQLite may change without the JSONL growing. */
++export function agyStopped(path: string): number | undefined {
++  const index = indexes.get(path);
++  return index && stoppedByIndex.get(index);
++}
+ 
+ // an index let go before it has read as far as the one it takes over from still stands for that one
+ const leaveIndex = (index: Index): LeftIndex => index.resume ?? {
+@@ -439,6 +446,8 @@ function agyReduce(index: Index, { indices: catalog, stopped }: { indices: Set<n
+     index.revision = randomUUID();
+     index.base = index.origin;
+   }
++  if (stopped === null) stoppedByIndex.delete(index);
++  else stoppedByIndex.set(index, stopped);
+   index.visible = visible;
+   const segments: AgyProjection["segments"] = [];
+   const promptStarts: number[] = [], indices: number[] = [];
+@@ -634,7 +643,10 @@ export function agyTaskStep(task: OmoTaskResult): number | undefined {
+ 
+ export function parseAgyTranscript(text: string, path?: string): ConversationTurn[] {
+   const turns: ConversationTurn[] = [];
+-  const steps = path ? new Map(indexes.get(path)?.visible.map((step) => [step.index, step])) : undefined;
++  const index = path ? indexes.get(path) : undefined;
++  const steps = index ? new Map(index.visible.map((step) => [step.index, step])) : undefined;
++  let lastStep = -1;
++  let failure: { part: Extract<ConversationPart, { kind: "text" }>; ts: string | null } | undefined;
+   let idle = false;
+   let woken = false;
+   const tasks: AgyTaskState = { tasks: new Map() };
+@@ -688,6 +700,19 @@ export function parseAgyTranscript(text: string, path?: string): ConversationTur
+   for (const line of text.split("\n")) {
+     if (!line.trim()) continue;
+     const value = entry(line);
++    if (typeof value.step_index === "number") lastStep = value.step_index;
++    if ((value.type === "PLANNER_RESPONSE" && value.status === "ERROR")
++      || (value.type === "ERROR_MESSAGE" && value.status === "DONE")) {
++      const error = typeof value.error === "string" ? value.error : typeof value.content === "string" ? value.content : "";
++      const first = error.trim().split(/\r?\n/, 1)[0] ?? "";
++      if (first) {
++        const policy = /\bblocked by content safety filters\b/i.test(first);
++        const reason = policy ? first.match(/(?:a )?response(?: attempt)? (?:was )?blocked by content safety filters[^.]*\.?/i)?.[0] ?? first : first;
++        failure = { part: { kind: "text", text: reason.slice(0, 500), failed: true, ...(policy ? { failure_reason: "policy" } : {}) }, ts: typeof value.created_at === "string" ? value.created_at : null };
++      }
++      readAgyTask(tasks, value);
++      continue;
++    }
+     const content = typeof value.content === "string" ? value.content : "";
+     const ts = typeof value.created_at === "string" ? value.created_at : null;
+     const card = readAgyTask(tasks, value);
+@@ -699,6 +724,8 @@ export function parseAgyTranscript(text: string, path?: string): ConversationTur
+     }
+     flushBatch();
+     if (value.type === "USER_INPUT") {
++      if (failure) appendAssistant([failure.part], failure.ts, true);
++      failure = undefined;
+       const envelope = agyEnvelope(content);
+       const skills = envelope === null ? [] : agyInvokedSkills(envelope.request, envelope.metadata).map((skill) => ({ kind: "skill" as const, skill }));
+       turns.push({ role: "user", ts, parts: [{ kind: "text", text: envelope?.request ?? content }, ...skills] });
+@@ -752,6 +779,7 @@ export function parseAgyTranscript(text: string, path?: string): ConversationTur
+       continue;
+     }
+     if (value.type === "PLANNER_RESPONSE") {
++      failure = undefined;
+       idle = completed;
+       if (callParts.length > 0 && !malformedCall) {
+         pendingBatch = { plannerIndex: value.step_index as number, calls: callParts, generics: [] };
+@@ -760,6 +788,12 @@ export function parseAgyTranscript(text: string, path?: string): ConversationTur
+     appendAssistant(parts, ts, value.type === "PLANNER_RESPONSE");
+   }
+   flushBatch();
++  // The final error may be kept only in SQLite. A historical page instead
++  // ends immediately before its next prompt, which also settles its retries.
++  if (failure && (!index || stoppedByIndex.has(index)
++    || index.visible.some((step) => step.index > lastStep && step.type === "USER_INPUT" && step.status === "DONE"))) {
++    appendAssistant([failure.part], failure.ts, true);
++  }
+   if (woken) unmark(turns.at(-1));
+   return turns;
+ }
+diff --git a/apps/host/panes/transcript-pages.ts b/apps/host/panes/transcript-pages.ts
+index 9d18594f1..770e52a0d 100644
+--- a/apps/host/panes/transcript-pages.ts
++++ b/apps/host/panes/transcript-pages.ts
+@@ -1,3 +1,4 @@
++import { agyStopped } from "../agents/agy/agy.ts";
+ import { compactPage, compactStarts, rememberTranscript } from "./transcript-retention.ts";
+ import { remember } from "../platform/remember.ts";
+ import { createHash } from "node:crypto";
+@@ -440,7 +441,8 @@ function transcriptPageRead(source: StreamSource, path: string, page: Conversati
+     ? `${path}\0${source}\0before:${page.before}:${page.since ?? ""}:${pagePrompts(page)}`
+     : `${path}\0${source}\0from:${page.from ?? ""}:${pagePrompts(page)}`;
+   const catalogs = piAgentDir === undefined ? "" : `:${piAgentDir}`;
+-  const signature = page.before !== undefined ? `${stream.id}${catalogs}` : `${stream.id}:${stream.length}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}${catalogs}`;
++  const agyEnd = source === "agy-transcript" ? `:${agyStopped(path) ?? ""}` : "";
++  const signature = page.before !== undefined ? `${stream.id}${catalogs}` : `${stream.id}:${stream.length}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}${catalogs}${agyEnd}`;
+   const cached = cache.get(key);
+   const version = answerVersion(key, signature);
+   const size = page.before === undefined ? { transcript_bytes: stat.size } : {};
+diff --git a/apps/web/src/components/ChatTurn.test.ts b/apps/web/src/components/ChatTurn.test.ts
+index 9d7dd645a..1a8c50a88 100644
+--- a/apps/web/src/components/ChatTurn.test.ts
++++ b/apps/web/src/components/ChatTurn.test.ts
+@@ -947,3 +947,12 @@ describe("turn changed-files summary and patch stats", () => {
+     expect(html.match(/@@/g)).toHaveLength(1);
+   });
+ });
++
++it("shows Agy's native policy failure in the shared request failure card by default", () => {
++  const html = render([
++    { kind: "text", failed: true, failure_reason: "policy", text: "Response blocked by content safety filters." },
++  ], { live: false }, "assistant", { agent: "agy" });
++  expect(html).toContain("Model response blocked by safety policy");
++  expect(html).toContain("chat-failed-requests");
++  expect(html).toContain("Response blocked by content safety filters.");
++});
+diff --git a/apps/web/src/components/ChatTurn.tsx b/apps/web/src/components/ChatTurn.tsx
+index 3337a6e00..72b5bd889 100644
+--- a/apps/web/src/components/ChatTurn.tsx
++++ b/apps/web/src/components/ChatTurn.tsx
+@@ -496,7 +496,8 @@ function compactCounts(t: ReturnType<typeof useT>, part: Extract<ConversationPar
+ function FailedRequests({ parts, followed, at, live = false }: { parts: readonly Extract<ConversationPart, { kind: "text" }>[]; followed: boolean; at: number; live?: boolean }) {
+   const t = useT();
+   const n = parts.length;
+-  const label = followed
++  const policyBlocked = parts.some((part) => part.failure_reason === "policy");
++  const label = policyBlocked ? t("Model response blocked by safety policy") : followed
+     ? t(n === 1 ? "Request failed, then tried again" : "{n} requests failed, then tried again", { n })
+     : t(n === 1 ? "Request failed" : "{n} requests failed", { n });
+   return <ChatDetails memoryKey={`failed:${at}`} defaultOpen={!followed && !live} data-failed-requests={at} className={`chat-skill${followed ? "" : " is-error"} chat-failed-requests group/skill w-fit max-w-full my-[var(--space-2)] border-[length:var(--hairline)] border-solid ${followed ? "border-border" : "border-status-blocked"} rounded-md bg-elevated text-xs`}>
+@@ -738,7 +739,8 @@ export const Turn = memo(function Turn({ paneId, agent = null, turn, rowKey, liv
+     </article>;
+   }
+   const { work: workParts, answer } = splitTurn(turn.parts);
+-  const answerText = answer.filter((part) => !requestDetails || part.failed !== true).map((part) => part.text).join("\n\n");
++  const showFailures = requestDetails || agent === "agy";
++  const answerText = answer.filter((part) => !showFailures || part.failed !== true).map((part) => part.text).join("\n\n");
+   const goal = turnGoal(turn.parts);
+   const segments = turnSegments(turn.parts, !(foldWork && foldUpdates));
+   const runs = segments.filter((segment): segment is WorkSegment => segment.kind === "work");
+@@ -783,7 +785,7 @@ export const Turn = memo(function Turn({ paneId, agent = null, turn, rowKey, liv
+     {goal !== null && <GoalActivity goal={goal} />}
+     {segments.map((segment) => segment.kind === "work" ? block(segment)
+       : segment.kind === "commentary" ? segment.parts.map(part => <Markdown key={`update:${work.at.get(part)}`} own>{part.text}</Markdown>)
+-      : answerItems(segment.parts, requestDetails).map((item) => item.kind === "text"
++      : answerItems(segment.parts, showFailures).map((item) => item.kind === "text"
+         ? <Markdown key={`answer:${work.at.get(item.part)}`} own skills={skills} visualizations streaming={item.part === streaming} seen={seen.current}>{item.part.text}</Markdown>
+         : <FailedRequests key={`failed:${work.at.get(item.parts[0]!)}`} at={work.at.get(item.parts[0]!)!} parts={item.parts} followed={work.at.get(item.parts.at(-1)!)! < turn.parts.length - 1} live={live} />))}
+     {(afterUpdate || (head === undefined && live && answer.length === 0)) && block(null)}
+diff --git a/apps/web/src/lib/i18n/chat.ja.ts b/apps/web/src/lib/i18n/chat.ja.ts
+index 5c947c26b..b5985a0c0 100644
+--- a/apps/web/src/lib/i18n/chat.ja.ts
++++ b/apps/web/src/lib/i18n/chat.ja.ts
+@@ -129,6 +129,7 @@ export const CHAT_JA: Record<string, string> = {
+   "{n} tokens before": "圧縮前 {n} トークン",
+   "{n} tokens after": "圧縮後 {n} トークン",
+   "{n} tokens saved": "{n} トークン削減",
++  "Model response blocked by safety policy": "安全ポリシーによりモデルの応答がブロックされました",
+   "Request failed": "リクエスト失敗",
+   "{n} requests failed": "リクエスト {n} 件失敗",
+   "Request failed, then tried again": "リクエスト 1 件失敗 · その後に別のリクエスト",
+diff --git a/apps/web/src/lib/i18n/chat.ko.ts b/apps/web/src/lib/i18n/chat.ko.ts
+index b12e8c35a..91a009b48 100644
+--- a/apps/web/src/lib/i18n/chat.ko.ts
++++ b/apps/web/src/lib/i18n/chat.ko.ts
+@@ -129,6 +129,7 @@ export const CHAT_KO: Record<string, string> = {
+   "{n} tokens before": "압축 전 {n} 토큰",
+   "{n} tokens after": "압축 후 {n} 토큰",
+   "{n} tokens saved": "{n} 토큰 절약",
++  "Model response blocked by safety policy": "안전 정책에 따라 모델 응답이 차단됨",
+   "Request failed": "요청 실패",
+   "{n} requests failed": "요청 {n}개 실패",
+   "Request failed, then tried again": "요청 1회 실패 · 이후 다른 요청이 이어짐",
+diff --git a/apps/web/src/lib/i18n/chat.zh.ts b/apps/web/src/lib/i18n/chat.zh.ts
+index 05ffc787f..cd258fe7b 100644
+--- a/apps/web/src/lib/i18n/chat.zh.ts
++++ b/apps/web/src/lib/i18n/chat.zh.ts
+@@ -129,6 +129,7 @@ export const CHAT_ZH: Record<string, string> = {
+   "{n} tokens before": "压缩前 {n} token",
+   "{n} tokens after": "压缩后 {n} token",
+   "{n} tokens saved": "节省 {n} token",
++  "Model response blocked by safety policy": "模型回复因安全政策被拦截",
+   "Request failed": "请求失败",
+   "{n} requests failed": "{n} 个请求失败",
+   "Request failed, then tried again": "1 个请求失败 · 之后有另一个请求",
+diff --git a/packages/protocol/conversation.ts b/packages/protocol/conversation.ts
+index d23ed02a6..4e3e6b4bb 100644
+--- a/packages/protocol/conversation.ts
++++ b/packages/protocol/conversation.ts
+@@ -39,7 +39,7 @@ export interface SkillActivity {
+ export type ConversationPart =
+   /** `failed`: a request the agent recorded as failed (pi-family `stopReason: "error"`); `text` is "Error: " and its error.
+    *  A later part of the same turn is a later request; nothing records whether it was an automatic retry. */
+-  | { kind: "text"; text: string; phase?: "commentary" | "final_answer"; failed?: true }
++  | { kind: "text"; text: string; phase?: "commentary" | "final_answer"; failed?: true; failure_reason?: "policy" }
+   /** the agent's reasoning block; the client folds it and shows it only on request */
+   | { kind: "thinking"; text: string }
+   | { kind: "skill"; skill: SkillActivity }

@@ -91,10 +91,21 @@ keep a local entry alive.
 | Antigravity native narration | `agy-native-summary` |
 | Delivery and retention | `agy-delivery-proof`, `pane-delivery-scope`, `submit-timing`, `transcript-retention`, `web-cache`, `web-reopen` |
 | Antigravity queue | `agy-model-label`, `agy-tab-echo` |
+| Antigravity completion and request failures | `agy-task-cards`, `agy-policy-card` |
+| Native tool descriptions | `claude-work-description`, `codex-tool-description`, `hermes-code-summary` |
+| Claude delivery during a background completion | `claude-background-send` |
+| Qwen chat history, command catalog and attachments | `qwen-chat-parity` |
 
 Keep pane scope before optional timing, and delivery proof before tab reconciliation.
 The timing and AGY diagnostics are off by default. The native narration patch
 uses supplied text and keeps the existing fallback when there is none.
+The AGY request card groups native retry failures within the affected turn. A successful
+retry clears the failure, and a safety label requires a provider-reported policy reason.
+Command and subagent cards reuse recorded titles and durations. The Claude recovery patch
+requires the same pasted input and foreground target before sending its one commit key.
+Qwen parity runs in the full stack after #7109. It also runs in the chat-only lane when
+the base already carries Qwen’s transcript reader. The #7109 pin tracks the contributor's
+published head; any additional adaptation to main lives in the fork's saved patch.
 
 The index check ignores test hunks and tolerates changes around the implementation.
 A matching runtime is marked present. A different upstream implementation can be

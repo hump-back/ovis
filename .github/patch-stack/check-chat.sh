@@ -67,3 +67,23 @@ done
 for suite in apps/host/core/delivery-pane.test.ts apps/host/platform/submit-timing.test.ts apps/host/panes/transcript-retention.test.ts; do
   if [[ -s $suite ]]; then bun test "./$suite"; fi
 done
+
+# Native request failures, tool descriptions, guarded delivery and sent attachments.
+for suite in \
+  apps/host/core/pending-dispatch-seam.test.ts \
+  apps/host/agents/codex/codex.test.ts \
+  apps/web/src/components/ChatTurn.test.ts; do
+  test -s "$suite"
+  bun test "./$suite"
+done
+# The tool-description change is covered by Hermes row parsing.
+bun test ./apps/host/agents/hermes/hermes.test.ts --test-name-pattern 'hermes message rows parsing'
+if [[ -s apps/host/agents/qwen/qwen.ts ]]; then
+  for suite in \
+    apps/host/agents/qwen/qwen.test.ts \
+    next/agents/qwen/qwen.test.ts \
+    apps/host/skills/qwen.test.ts \
+    apps/host/panes/conversation.test.ts; do
+    if [[ -s $suite ]]; then bun test "./$suite"; fi
+  done
+fi

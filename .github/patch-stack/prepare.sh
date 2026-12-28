@@ -46,7 +46,9 @@ while read -r id pin equivalent extra; do
   case $id in
     agy-paged|host-discovery-limit|claude-process-reuse) chat=true ;;
     claude-shell-preview|claude-background-notice|agy-native-summary|agy-delivery-proof|pane-delivery-scope|submit-timing|\
-    transcript-retention|web-cache|web-reopen|agy-model-label|agy-tab-echo) chat=true; chat_regression=true ;;
+    transcript-retention|web-cache|web-reopen|agy-model-label|agy-tab-echo|\
+    claude-work-description|codex-tool-description|hermes-code-summary|agy-task-cards|claude-background-send|qwen-chat-parity|agy-policy-card)
+      chat=true; chat_regression=true ;;
     usage-source|hermes-tool|usage-labels|agy-multi-account|dsh-host|hermes-redraw|dsh-summary|tui-model-picker|send-block-diagnostics) ;;
     *) [[ $id =~ ^[0-9]+$ ]] || exit 1 ;;
   esac
@@ -70,6 +72,7 @@ while read -r id pin equivalent extra; do
   test -s "$patch"
   case "$mode:$id" in
     :*|--agy-only:agy-multi-account|--agy-only:usage-labels|--terminal-only:tui-model-picker|--terminal-only:send-block-diagnostics) ;;
+    --chat-only:qwen-chat-parity) git cat-file -e :apps/host/agents/qwen/qwen.ts 2>/dev/null || continue ;;
     --chat-only:*) [[ $chat == true ]] || continue ;;
     *) continue ;;
   esac

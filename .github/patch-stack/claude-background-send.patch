@@ -1,0 +1,89 @@
+diff --git a/apps/host/core/pending-dispatch-seam.test.ts b/apps/host/core/pending-dispatch-seam.test.ts
+index 3595b4919..43a6b1896 100644
+--- a/apps/host/core/pending-dispatch-seam.test.ts
++++ b/apps/host/core/pending-dispatch-seam.test.ts
+@@ -26,7 +26,7 @@ afterEach(() => { forgetAbsentClaudePanes([]); mock.restore(); });
+ type Knobs = {
+   agent: string; status: string; screen?: string; held?: boolean; card?: boolean; leaveOnPaste?: boolean; leaveBefore?: "text" | "keys";
+   /** the queue is held, or a card comes up, at that write: the one before the Enter, or the paste */
+-  holdAtEnter?: boolean; cardAfterPaste?: boolean;
++  holdAtEnter?: boolean; holdAfterPaste?: boolean; cardAfterPaste?: boolean;
+   /** the user typed into the pane 100 ms before, with the real settle and submit gaps and a clock that stands still */
+   typedJustBefore?: boolean;
+ };
+@@ -71,6 +71,7 @@ function pane(knobs: Knobs) {
+   spyOn(herdr, "paneSendText").mockImplementation(async (_pane, text, _socket, guard) => {
+     write(`text ${JSON.stringify(text)}`, guard, knobs.leaveBefore === "text");
+     if (knobs.leaveOnPaste) leaves();
++    if (knobs.holdAfterPaste) now.held = true;
+     if (knobs.cardAfterPaste) now.card = true;
+   });
+   spyOn(herdr, "paneSendKeys").mockImplementation(async (_pane, keys, _socket, guard) => {
+@@ -119,6 +120,19 @@ it.each(["codex", "claude"])("types a message queued for %s at rest at once: its
+   expect(d.trace).toEqual(["asked held last", "asked card", "asked card", "asked held fresh", paste("hello"), "asked card", "asked held fresh", "asked held fresh", "keys Enter went", "submit-result ok"]);
+ });
+ 
++it("finishes the original Claude paste after a background turn without pasting it again", async () => {
++  const d = pane({ agent: "claude", status: "idle", holdAfterPaste: true });
++  await foregroundChoice("p");
++  const sent = d.queue("hello");
++  await d.until(paste("hello"));
++  await d.until("asked held fresh", 3);
++  expect(d.trace).not.toContain("keys Enter went");
++  d.now.held = false;
++  await sent;
++  await d.until("submit-result ok");
++  expect(d.trace.filter((line) => line.startsWith("text ") || line.startsWith("keys "))).toEqual([paste("hello"), "keys Enter went"]);
++});
++
+ it("names the check when Claude's session in front is not the one the queued message was pinned to", async () => {
+   const d = pane({ agent: "claude", status: "working" });
+   await foregroundChoice("p");
+diff --git a/apps/host/core/pending-dispatch.ts b/apps/host/core/pending-dispatch.ts
+index 8a9b13f60..46bb9abb7 100644
+--- a/apps/host/core/pending-dispatch.ts
++++ b/apps/host/core/pending-dispatch.ts
+@@ -479,8 +479,32 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
+       // it turns away an automatic send and one queued and typed at once, whose Enter (Ctrl+Enter, once herdr tells that
+       // turn) would go into the turn at work.
+       const resumed = (): boolean => waitForRest && queueHeld(paneId, true);
+-      const refuseResumed = (): never => enterRefused(new HerdrError("pending_wait", "The agent started another turn before this queued message could be committed"));
+-      if (resumed()) refuseResumed();
++      const recoverClaudePaste = claude !== undefined && !command;
++      const refuseResumed = (): never => {
++        if (recoverClaudePaste) stranded = true;
++        return enterRefused(new HerdrError("pending_wait", "The agent started another turn before this queued message could be committed"));
++      };
++      let recoveringClaudePaste = false;
++      const samePaste = (): boolean => inputLedger.inputMark(paneId) === typedBefore && !row.withdrawn?.();
++      if (resumed()) {
++        if (!recoverClaudePaste) refuseResumed();
++        // Keep the one paste while the same Claude session handles a background completion.
++        // The final confirm still checks the foreground session and the exact pasted text.
++        recoveringClaudePaste = true;
++        const until = Math.min(Date.now() + 2_500, arrivedAt + (options.submitDeadlineMs ?? SUBMIT_DEADLINE_MS));
++        for (;;) {
++          if (Date.now() >= until || !samePaste() || cardWaiting(paneId)) refuseResumed();
++          await Bun.sleep(75);
++          if (resumed()) continue;
++          enterMark = pending.mark(paneId);
++          beforeEnter = await pendingContext(owner, paneId, lease, identity, true, agentOnly).catch(enterRefused);
++          if (!beforeEnter.working && !resumed()) break;
++        }
++        if (Date.now() >= until || !samePaste() || cardWaiting(paneId)
++          || (agentOnly && (!beforeEnter.agentInFront || beforeEnter.collapsed))) refuseResumed();
++        currentPane = beforeEnter.pane;
++        await noMaskedPrompt(paneId, lease.cols(), identity, beforeEnter.pane).catch(enterRefused);
++      }
+       authorizePending(owner, paneId, lease);
+       const working = beforeEnter.working;
+       if (native && working && input === "unknown") enterRefused(new HerdrError("pending_wait", "Check the agent's input in the terminal"));
+@@ -536,7 +560,7 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
+       await (steeringClaude && lease.windows === true
+         ? inputController.sendText(enterTarget.writer, paneId, CLAUDE_CTRL_ENTER, { confirm: enterTarget.confirm, guard: () => allowed() && !(refused = resumed()) && claudePaste.stillVouches() })
+         : inputController.sendKeys(enterTarget.writer, paneId, keys, { direct, confirm: enterTarget.confirm, guard: () => {
+-          if (!allowed() || (refused = resumed()) || !claudePaste.stillVouches()) return false;
++          if (!allowed() || (refused = resumed()) || !claudePaste.stillVouches() || (recoveringClaudePaste && !samePaste())) return false;
+           if (beforeAgyPaste !== undefined && inputLedger.inputMark(paneId) !== beforeAgyPaste + 1) return false;
+           if (agyAnchor) checkAgyDeliveryStart(agyAnchor);
+           // typed through this server after that look

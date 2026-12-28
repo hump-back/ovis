@@ -1,0 +1,775 @@
+diff --git a/apps/host/agents/qwen/qwen.test.ts b/apps/host/agents/qwen/qwen.test.ts
+index 383ae97b4..2a7edebd0 100644
+--- a/apps/host/agents/qwen/qwen.test.ts
++++ b/apps/host/agents/qwen/qwen.test.ts
+@@ -75,6 +75,86 @@ test("reads user and model text while ignoring tool responses, private thoughts
+   ]);
+ });
+ 
++test("keeps Qwen's original attached prompt on recent and previous pages", () => {
++  const { chats } = fixture();
++  const path = join(chats, "attachment.jsonl");
++  const filePath = "/tmp/isolated/.ovis/test-note.txt";
++  const original = "Read @" + filePath;
++  const attachment = {
++    type: "system", subtype: "at_command", uuid: "attach",
++    systemPayload: { status: "success", filesRead: [filePath], userText: original },
++  };
++  const expansion = {
++    ...user("u2", original), parentUuid: "attach", message: { role: "user", parts: [
++      { text: original }, { text: "\n" }, { text: "File contents:\n" }, { text: "private contents" }, { text: "\n" },
++    ] },
++  };
++  const exact = [{ kind: "text" as const, text: original }];
++  writeFileSync(path, jsonl(user("u1", "Earlier"), reply("a1", "Earlier reply"), attachment, expansion));
++  const first = transcriptPage("qwen-transcript", path, { prompts: 1 });
++  expect(first.turns[0]).toMatchObject({ parts: exact, attachments: [filePath] });
++  appendFileSync(path, jsonl(reply("a2", "File reply")));
++  expect(transcriptPage("qwen-transcript", path, { from: first.cursor! }).turns[0])
++    .toMatchObject({ parts: exact, attachments: [filePath] });
++  appendFileSync(path, jsonl(user("u3", "Newer")));
++  const newest = transcriptPage("qwen-transcript", path, { prompts: 1 });
++  expect(newest.turns[0]?.parts).toEqual([{ kind: "text", text: "Newer" }]);
++  expect(transcriptPage("qwen-transcript", path, { before: newest.cursor!, prompts: 1 }).turns[0])
++    .toMatchObject({ parts: exact, attachments: [filePath] });
++  expect(newest.turns[0]?.attachments).toBeUndefined();
++
++  // An unrelated system record must not replace any part of an ordinary prompt.
++  const single = { ...user("single", "One text part"), parentUuid: "attach" };
++  expect(parseQwenTranscript(jsonl(attachment, single))[0]?.parts)
++    .toEqual([{ kind: "text", text: "One text part" }]);
++  const unrelated = parseQwenTranscript(jsonl(attachment, { ...expansion, parentUuid: "other" }))[0];
++  expect(unrelated?.parts).toEqual([{ kind: "text", text: original + "\nFile contents:\nprivate contents" }]);
++  expect(unrelated?.attachments).toBeUndefined();
++});
++
++test("Qwen attachment descriptors keep only linked bounded local paths without rewriting the message", () => {
++  const first = "/tmp/isolated/first file.txt";
++  const otherLocal = Array.from({ length: 35 }, (_, index) => "/tmp/isolated/" + index + ".txt");
++  const paths = [first, first, "../relative.txt", "//remote/share.txt", "/tmp/control\u0000.txt",
++    "/tmp/" + "x".repeat(4096) + ".txt", ...otherLocal];
++  const original = "  Read " + paths.map(path => "@" + path).join(" ") + "\n";
++  const attachment = {
++    type: "system", subtype: "at_command", uuid: "attach",
++    systemPayload: { status: "success", filesRead: paths, userText: original },
++  };
++  const expansion = {
++    ...user("u1", original), parentUuid: "attach",
++    message: { role: "user", parts: [{ text: original }, { text: "file contents" }] },
++  };
++  expect(parseQwenTranscript(jsonl(attachment, expansion))[0]).toMatchObject({
++    parts: [{ kind: "text", text: original }], attachments: [first, ...otherLocal.slice(0, 31)],
++  });
++  const unrelated = { ...attachment, systemPayload: { ...attachment.systemPayload, filesRead: [...paths, "/not-in-original.txt"] } };
++  expect(parseQwenTranscript(jsonl(unrelated, expansion))[0]?.attachments).toBeUndefined();
++});
++
++test("a Qwen attached prompt keeps its source across a read window boundary", () => {
++  const { chats } = fixture();
++  const path = join(chats, "window-attachment.jsonl");
++  const filePath = "/tmp/isolated/.ovis/example.txt";
++  const original = "Read @" + filePath;
++  const attached = jsonl({
++    type: "system", subtype: "at_command", uuid: "attach",
++    systemPayload: { status: "success", filesRead: [filePath], userText: original },
++  });
++  const prompt = jsonl({
++    ...user("u2", original), parentUuid: "attach",
++    message: { role: "user", parts: [{ text: original }, { text: " file contents" }] },
++  });
++  const padding = { type: "system", notes: "" };
++  padding.notes = "x".repeat(16 * 1024 * 1024 - Buffer.byteLength(prompt + jsonl(padding)));
++  writeFileSync(path, jsonl(user("u1", "Earlier")) + attached + prompt + jsonl(padding));
++  const current = transcriptPage("qwen-transcript", path, { prompts: 1 });
++  expect(current.turns[0]?.parts).toEqual([{ kind: "text", text: original }]);
++  expect(transcriptPage("qwen-transcript", path, { before: current.cursor! }).turns[0]?.parts)
++    .toEqual([{ kind: "text", text: "Earlier" }]);
++});
++
+ test("pages older Qwen turns and invalidates the cursor after a rewind", () => {
+   const { chats } = fixture();
+   const path = join(chats, "active.jsonl");
+@@ -125,6 +205,31 @@ test("reports the latest recorded Qwen model, including from earlier turns and a
+   expect(transcriptPage("qwen-transcript", path, { prompts: 1 }).metadata.model).toBe("qwen3.8");
+ });
+ 
++test("reports the recorded Qwen input context without estimating or mixing model windows", () => {
++  const { chats } = fixture();
++  const path = join(chats, "context.jsonl");
++  const context = (uuid: string, model: string, used: number | undefined, window: number) => ({
++    ...reply(uuid, "Response", model), contextWindowSize: window,
++    usageMetadata: { promptTokenCount: used, candidatesTokenCount: 18, totalTokenCount: 9757, cachedContentTokenCount: 9710 },
++  });
++  writeFileSync(path, jsonl(user("u1", "Read"), context("a1", "qwen4-35b-a3b", 9739, 262144)));
++  expect(transcriptPage("qwen-transcript", path).metadata).toMatchObject({
++    model: "qwen4-35b-a3b", context: { used: 9739, window: 262144 },
++  });
++  appendFileSync(path, jsonl({ ...context("ignored", "unrelated", 1, 10), isMeta: true }));
++  expect(transcriptPage("qwen-transcript", path).metadata.context).toEqual({ used: 9739, window: 262144 });
++  appendFileSync(path, jsonl(user("u2", "Read again"), context("a2", "qwen4-35b-a3b", 10018, 262144)));
++  expect(transcriptPage("qwen-transcript", path, { prompts: 1 }).metadata.context).toEqual({ used: 10018, window: 262144 });
++  appendFileSync(path, jsonl(context("a3", "qwen-coder", undefined, 65536)));
++  const other = transcriptPage("qwen-transcript", path);
++  expect(other.metadata.model).toBe("qwen-coder");
++  expect(other.metadata.context).toBeUndefined();
++  appendFileSync(path, jsonl({ uuid: "rewind", type: "system", subtype: "rewind", parentUuid: "a1" }));
++  expect(transcriptPage("qwen-transcript", path).metadata).toMatchObject({
++    model: "qwen4-35b-a3b", context: { used: 9739, window: 262144 },
++  });
++});
++
+ const call = (id: string, name: string, args: object) => ({ functionCall: { id, name, args } });
+ const result = (id: string, response: object) => ({
+   type: "tool_result", uuid: "result-" + id, message: { role: "user", parts: [{ functionResponse: { id, response } }] },
+@@ -161,6 +266,35 @@ test("attributes a late Qwen tool result to its own turn across a mid-turn user
+   expect(turns[3]).toMatchObject({ end_ts: "2026-01-01T12:00:01Z", parts: [{ text: "Summary" }] });
+ });
+ 
++test("keeps a late Qwen tool result on the same page as its call across a mid-turn message", () => {
++  const { chats } = fixture();
++  const path = join(chats, "mid-turn-pages.jsonl");
++  writeFileSync(path, jsonl(
++    user("u1", "Read the file"),
++    { type: "assistant", uuid: "a1", message: {
++      role: "model", parts: [call("read", "read_file", { file_path: "first.txt" })],
++    } },
++  ));
++  expect(transcriptPage("qwen-transcript", path, { prompts: 1 }).turns[1]!.parts[0]).toMatchObject({ state: "pending" });
++  appendFileSync(path, jsonl(
++    { ...user("u2", "Then summarize"), subtype: "mid_turn_user_message" },
++    reply("a2", "Summary"),
++    result("read", { output: "File contents" }),
++  ));
++  const current = transcriptPage("qwen-transcript", path, { prompts: 1 });
++  expect(current.cursor).toBeNull();
++  expect(current.turns).toMatchObject([
++    { role: "user", parts: [{ text: "Read the file" }] },
++    { role: "assistant", parts: [{ state: "ok", output: "File contents" }] },
++    { role: "user", parts: [{ text: "Then summarize" }] },
++    { role: "assistant", parts: [{ text: "Summary" }] },
++  ]);
++  appendFileSync(path, jsonl(user("u3", "A separate request")));
++  const next = transcriptPage("qwen-transcript", path, { prompts: 1 });
++  expect(next.turns).toMatchObject([{ role: "user", parts: [{ text: "A separate request" }] }]);
++  expect(transcriptPage("qwen-transcript", path, { before: next.cursor!, prompts: 1 }).turns).toEqual(current.turns);
++});
++
+ test("keeps Qwen progress before each file read during work and after the final answer", () => {
+   const read = (id: string, progress: string, file: string) => ({
+     type: "assistant", uuid: id, message: { role: "model", parts: [
+diff --git a/apps/host/agents/qwen/qwen.ts b/apps/host/agents/qwen/qwen.ts
+index 70b6f3c81..a3413c9e7 100644
+--- a/apps/host/agents/qwen/qwen.ts
++++ b/apps/host/agents/qwen/qwen.ts
+@@ -2,8 +2,8 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, read
+ import { isAbsolute, join, relative, resolve, sep } from "node:path";
+ import { toolSummary } from "../common/transcript-records.ts";
+ import { trimOutput } from "../common/tool-output.ts";
+-import type { ConversationPart, ConversationTurn } from "../../../../packages/protocol/protocol.ts";
+-import { qwenPrompt, qwenRecord as record, qwenResult } from "../../../../next/agents/qwen/format.ts";
++import type { ConversationPart, ConversationTurn, PaneContext } from "../../../../packages/protocol/protocol.ts";
++import { qwenOriginalAttachedPrompt, qwenPrompt, qwenRecord as record, qwenResult, qwenTextAttachment } from "../../../../next/agents/qwen/format.ts";
+ import { envEntry, processEnviron } from "../../platform/process-env.ts";
+ import { fileTask, type FileOperation } from "../../platform/file-pool.ts";
+ import { authorizedTranscript } from "../common/transcript-store.ts";
+@@ -162,15 +162,28 @@ function finishTool(tool: Tool, entry: Record<string, unknown>, response: Record
+ export function parseQwenTranscript(text: string): ConversationTurn[] {
+   const turns: ConversationTurn[] = [];
+   const pending = new Map<string, { tool: Tool; turn: ConversationTurn }>();
++  let attachment: ReturnType<typeof qwenTextAttachment>;
+   for (const line of text.split("\n")) {
+     if (!line) continue;
+     let entry: Record<string, unknown>;
+     try { entry = record(JSON.parse(line)); } catch { continue; }
+     if (entry.isSidechain === true || entry.isMeta === true) continue;
+     const ts = typeof entry.timestamp === "string" ? entry.timestamp : null;
+-    const user = qwenPrompt(entry);
++    const attached = qwenTextAttachment(entry);
++    if (attached !== undefined) {
++      attachment = attached;
++      continue;
++    }
++    if (entry.subtype === "rewind") attachment = undefined;
++    const original = attachment && qwenOriginalAttachedPrompt(entry, attachment);
++    const user = original ?? qwenPrompt(entry);
+     if (user !== null) {
+-      turns.push({ role: "user", ts, parts: [{ kind: "text", text: user }] });
++      const paths = original === undefined ? undefined : attachment?.paths;
++      turns.push({
++        role: "user", ts, parts: [{ kind: "text", text: user }],
++        ...(paths?.length ? { attachments: paths } : {}),
++      });
++      attachment = undefined;
+       continue;
+     }
+     const message = record(entry.message);
+@@ -240,7 +253,9 @@ export function parseQwenTranscript(text: string): ConversationTurn[] {
+ export interface QwenRewinds {
+   ends: Map<string, number>;
+   hidden: [number, number][];
+-  models: { start: number; model: string }[];
++  models: { start: number; model: string; context?: PaneContext }[];
++  attachmentStarts: Map<number, number>;
++  attachment?: { at: number; value: NonNullable<ReturnType<typeof qwenTextAttachment>> };
+ }
+ 
+ /** A rewind appends a marker whose parent is the last record retained by Qwen. */
+@@ -258,10 +273,29 @@ export function followQwenRewind(state: QwenRewinds, line: Buffer, start: number
+       while ((state.models.at(-1)?.start ?? -1) >= from) state.models.pop();
+     }
+   }
+-  // The model on Qwen's assistant record is the model used for that turn.
+-  if (entry.type === "assistant" && record(entry.message).role === "model" && typeof entry.model === "string") {
++  // Link the separate @ record before the bounded page scanner selects
++  // its first user record. A page may start on either side of that link.
++  const attached = qwenTextAttachment(entry);
++  if (attached !== undefined) state.attachment = { at: start, value: attached };
++  else if (entry.type === "user" && state.attachment) {
++    if (qwenOriginalAttachedPrompt(entry, state.attachment.value) !== undefined) {
++      state.attachmentStarts.set(start, state.attachment.at);
++    }
++    delete state.attachment;
++  } else if (entry.subtype === "rewind") delete state.attachment;
++  // Qwen's context indicator uses the latest request's input tokens. Pair
++  // promptTokenCount with the window recorded on that same assistant entry.
++  if (entry.type === "assistant" && entry.isMeta !== true && record(entry.message).role === "model" && typeof entry.model === "string") {
+     const model = entry.model.trim();
+-    if (model !== "" && state.models.at(-1)?.model !== model) state.models.push({ start, model });
++    const previous = state.models.at(-1);
++    const { promptTokenCount: used } = record(entry.usageMetadata);
++    const window = entry.contextWindowSize;
++    const context = typeof used === "number" && Number.isSafeInteger(used) && used > 0
++      && typeof window === "number" && Number.isSafeInteger(window) && window > 0 ? { used, window }
++      : previous?.model === model && (window === undefined || window === previous.context?.window) ? previous.context : undefined;
++    if (model !== "" && (previous?.model !== model || previous.context?.used !== context?.used || previous.context?.window !== context?.window)) {
++      state.models.push({ start, model, ...(context && { context }) });
++    }
+   }
+   state.ends.set(entry.uuid, end);
+ }
+diff --git a/apps/host/panes/conversation.test.ts b/apps/host/panes/conversation.test.ts
+index 7a7550f99..3301a8c7f 100644
+--- a/apps/host/panes/conversation.test.ts
++++ b/apps/host/panes/conversation.test.ts
+@@ -303,6 +303,30 @@ describe("pane process roots", () => {
+     expect(environ).toHaveBeenCalledWith(202);
+   });
+ 
++  it("uses Qwen command settings only from the unambiguous local foreground owner", async () => {
++    const qwen = { pid: 202, name: "node", argv: ["node", "--expose-gc", "/opt/node_modules/@qwen-code/qwen-code/cli-entry.js", "--disabled-slash-commands=MoDeL,other", "--openai-api-key", "fixture-secret"], cwd: "/fixture" };
++    const launcher = { pid: 201, name: "node", argv: ["node", "/tools/bin/qwen", "--disabled-slash-commands", "rename"], cwd: "/fixture" };
++    using rpc = spyOn(herdr, "paneProcessInfo").mockResolvedValue({ pane_id: "qwen-fixture", foreground_processes: [launcher, qwen] });
++    using _identity = spyOn(omo, "omoProcessIdentity").mockReturnValue(null);
++    using environ = spyOn(processEnv, "processEnviron").mockReturnValue([
++      "QWEN_HOME=/test-profile", "QWEN_DISABLED_SLASH_COMMANDS=compress", "OPENAI_API_KEY=fixture-secret",
++    ]);
++    expect(await paneProcessRoots("qwen-fixture", "qwen")).toMatchObject({
++      pid: qwen.pid, cwd: "/fixture", environ: ["QWEN_HOME=/test-profile", "QWEN_DISABLED_SLASH_COMMANDS=compress,model"],
++    });
++    expect(environ).toHaveBeenCalledWith(qwen.pid);
++    environ.mockClear();
++    for (const input of [
++      { foreground_processes: [qwen], other_machine: true as const },
++      { foreground_processes: [qwen, { ...qwen, pid: 203 }] },
++      { foreground_processes: [{ pid: 204, name: "echo", argv: ["echo", qwen.argv[2]!] }] },
++    ]) {
++      rpc.mockResolvedValue({ pane_id: "qwen-fixture", ...input });
++      expect(await paneProcessRoots("qwen-fixture", "qwen")).toMatchObject({ pid: null, environ: null });
++    }
++    expect(environ).not.toHaveBeenCalled();
++  });
++
+   it("returns no process roots when the process probe fails", async () => {
+     using _rpc = spyOn(herdr, "herdrRpc").mockRejectedValue(new Error("fixture unavailable"));
+     expect(await paneProcessRoots("missing-fixture", "pi")).toEqual({ omo: null, environ: null, pid: null, cwd: null });
+diff --git a/apps/host/panes/transcript-pages.ts b/apps/host/panes/transcript-pages.ts
+index d4843bb0c..9d18594f1 100644
+--- a/apps/host/panes/transcript-pages.ts
++++ b/apps/host/panes/transcript-pages.ts
+@@ -50,7 +50,11 @@ function pageBefore(stream: TranscriptStream, source: StreamSource, to: number,
+   for (;;) {
+     const starts = stream.promptStarts ? stream.promptStarts.filter((at) => at >= from && at < from + searched.length).map((at) => at - from) : turnStarts(searched, source, undefined, turnBlobs(stream, source));
+     const keep = starts.length > prompts ? starts[starts.length - prompts] : from === floor ? 0 : starts[0];
+-    if (keep !== undefined) return searched === bytes ? { start: from + keep, bytes: bytes.subarray(keep) } : { start: from + keep, bytes: readStream(stream, from + keep, to) };
++    if (keep !== undefined) {
++      const prompt = from + keep;
++      const start = Math.max(floor, stream.qwenAttachmentStarts?.get(prompt) ?? prompt);
++      return { start, bytes: searched === bytes && start >= from ? bytes.subarray(start - from) : readStream(stream, start, to) };
++    }
+     if (!widen || to - from >= MAX_PAGE_BYTES) {
+       const firstLine = bytes.indexOf(0x0a) + 1;
+       return { start: to - bytes.length + firstLine, bytes: bytes.subarray(firstLine) };
+@@ -461,8 +465,11 @@ function transcriptPageRead(source: StreamSource, path: string, page: Conversati
+       const held = page.from === undefined ? null : parseCursor(stream, page.from);
+       const newest = newestPage(path, stream, source, pagePrompts(page));
+       if (newest !== null) {
+-        start = held !== null && held >= newest.start ? held : newest.start;
+-        live = liveTurns(path, stream, source, start, newest.starts, piAgentDir);
++        const attachments = stream.qwenAttachmentStarts;
++        const newestStart = Math.max(stream.floor, attachments?.get(newest.start) ?? newest.start);
++        const starts = attachments?.size ? newest.starts.map(at => Math.max(stream.floor, attachments.get(at) ?? at)) : newest.starts;
++        start = held !== null && held >= newestStart ? held : newestStart;
++        live = liveTurns(path, stream, source, start, starts, piAgentDir);
+         text = "";
+       } else {
+         const whole = pageBefore(stream, source, stream.length, { widen: false, prompts: pagePrompts(page) });
+@@ -483,8 +490,8 @@ function transcriptPageRead(source: StreamSource, path: string, page: Conversati
+     : parsed;
+   let metadata = live?.metadata ?? parseConversationMetadata(`${head}\n${text}`, source, undefined, piAgentDir);
+   if (source === "qwen-transcript" && page.before === undefined) {
+-    const model = clearScans.get(path)?.qwenRewinds?.models.at(-1)?.model;
+-    if (model !== undefined) metadata = { ...metadata, model };
++    const qwen = clearScans.get(path)?.qwenRewinds?.models.at(-1);
++    if (qwen !== undefined) metadata = { ...metadata, model: qwen.model, ...(qwen.context && { context: qwen.context }) };
+   }
+   // Record the stat from BEFORE the read: an append during parsing must cause
+   // another read on the next poll, not permanently cache a torn tail.
+diff --git a/apps/host/panes/transcript-paths.ts b/apps/host/panes/transcript-paths.ts
+index 4b9fb072d..98aa663a6 100644
+--- a/apps/host/panes/transcript-paths.ts
++++ b/apps/host/panes/transcript-paths.ts
+@@ -13,6 +13,7 @@ import { followServedThread } from "../approvals/codex.ts";
+ import { codexTranscriptPath, paneCodexHomePlaced, paneCodexProcess, rolloutThread } from "../agents/codex/codex.ts";
+ import { type Held, heldOpenPlatform, openHeldDirectory } from "../platform/held-open.ts";
+ import { processEnviron } from "../platform/process-env.ts";
++import { qwenCommandEnvironment } from "../skills/qwen.ts";
+ import { capabilities } from "../runtime/capabilities.ts";
+ import { recentProcessTable } from "../agents/common/agent-processes.ts";
+ import { storeRelative } from "../agents/common/held-transcript.ts";
+@@ -209,6 +210,14 @@ export async function paneProcessRoots(paneId: string, agent: string | null | un
+     }
+     return { omo: { agentDir, pluginDir, held: identity.held }, environ: processEnviron(process.pid), pid: process.pid, cwd: process.cwd || null, ...(processes ? { processes } : {}) };
+   }
++  if (agent === "qwen" && !processes?.other_machine) {
++    const owner = qwenForeground(foreground);
++    if (owner && Number.isSafeInteger(owner.pid) && owner.pid > 0) {
++      const argv = foreground.find((entry) => entry.pid === owner.pid)?.argv ?? [];
++      const environ = qwenCommandEnvironment(processEnviron(owner.pid), argv);
++      return { omo: null, environ, pid: owner.pid, cwd: owner.cwd || null, ...(processes ? { processes } : {}) };
++    }
++  }
+   return { omo: null, environ: matched ? processEnviron(matched.pid) : null, pid: matched?.pid ?? null, cwd: matched?.cwd || null,
+     ...(processes ? { processes } : {}) };
+ }
+@@ -334,7 +343,7 @@ export async function ompTranscriptPath(paneId: string, cwd: string, known?: Kno
+ 
+ // Qwen can relaunch itself under Node with --expose-gc. The CLI child owns
+ // the session. Only accept the package entry in script position, never an argument.
+-export function qwenForeground(processes: NonNullable<ProcessInfo["foreground_processes"]>) {
++export function qwenForeground(processes: ReadonlyArray<Pick<NonNullable<ProcessInfo["foreground_processes"]>[number], "pid" | "argv" | "cwd">>) {
+   const launchers = agentProcesses(processes, "qwen");
+   const entries = processes.filter(({ argv }) => {
+     if (!argv || programName(argv[0] ?? "") !== "node") return false;
+diff --git a/apps/host/panes/transcript-stream.ts b/apps/host/panes/transcript-stream.ts
+index 0aba66865..2ec0deb39 100644
+--- a/apps/host/panes/transcript-stream.ts
++++ b/apps/host/panes/transcript-stream.ts
+@@ -30,6 +30,7 @@ export interface TranscriptStream {
+   length: number;
+   floor: number;
+   promptStarts?: number[] | undefined;
++  qwenAttachmentStarts?: ReadonlyMap<number, number> | undefined;
+   fd?: number | undefined;
+   file?: Pick<TranscriptFile, "window" | "read"> | undefined;
+   /** Awaited before each window the scan reads: false ends it there, as if the file ended there. */
+@@ -796,7 +797,7 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
+   if (scan && apart && from === undefined) scan = copyScan(scan);
+   if (!scan || (yield* bytesBeforeSteps(stream, scan.scanned)) !== scan.tail) {
+     if (from !== undefined) throw new Error("the transcript was rewritten under the read");
+-    scan = { id: stream.id, source, scanned: 0, floor: 0, tail: "", settings: {}, ...(source === "claude-transcript" ? { branch: { last: null, ends: new Map(), answers: [], forks: [] }, claude: { model: [], effort: [] }, pictures: noPictures(0, stream) } : {}), ...(source === "qwen-transcript" ? { qwenRewinds: { ends: new Map(), hidden: [], models: [] } } : {}), ...(source === "omo-transcript" ? { omoAsks: { open: new Map<string, OmoAskState>(), events: [] } } : {}) };
++    scan = { id: stream.id, source, scanned: 0, floor: 0, tail: "", settings: {}, ...(source === "claude-transcript" ? { branch: { last: null, ends: new Map(), answers: [], forks: [] }, claude: { model: [], effort: [] }, pictures: noPictures(0, stream) } : {}), ...(source === "qwen-transcript" ? { qwenRewinds: { ends: new Map(), hidden: [], models: [], attachmentStarts: new Map() } } : {}), ...(source === "omo-transcript" ? { omoAsks: { open: new Map<string, OmoAskState>(), events: [] } } : {}) };
+   }
+   const branch = scan.branch;
+   let position = scan.scanned;
+@@ -908,6 +909,7 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
+   scan.read = position;
+   stream.pictures = scan.pictures;
+   stream.pictureBytes = scan.pictures && { ...scan.pictures.bytes };
++  stream.qwenAttachmentStarts = scan.qwenRewinds?.attachmentStarts;
+   const kept = () => clearScans.get(path) === previous && previous?.scanned === previousScanned;
+   if (!apart || (from === undefined && kept() && (stream.current === undefined || ((yield* stream.current()) && kept())))) {
+     rememberTranscript(clearScans, path, scan, 32, (_, candidate) => candidate);
+diff --git a/apps/host/panes/transcript-turns.ts b/apps/host/panes/transcript-turns.ts
+index 19337e1de..f79bbad9e 100644
+--- a/apps/host/panes/transcript-turns.ts
++++ b/apps/host/panes/transcript-turns.ts
+@@ -90,9 +90,10 @@ const TURN_MARK: Record<StreamSource, Buffer> = {
+ };
+ 
+ /**
+- * "inline": a prompt that opens no page (a message senpi sent along with
+- * host tool results, which stay on the page of the calls they answer); it still forks the branch and
+- * starts a prompt chain. Pages start at the others, so a page never splits
++ * "inline": a prompt that stays on the page of earlier calls it may interrupt or answer
++ * (a senpi message alongside host tool results or a mid-turn Qwen message). An inline
++ * Claude prompt still forks the branch and starts a prompt chain. Other prompts start pages,
++ * so a page never splits
+  * a turn: a Codex task (its prompt, duplicate records and tool calls all follow
+  * task_started), a Claude or omp prompt (tool results answer the turn before it),
+  * and the same for pi, whose prompts are `message` records with a user role.
+@@ -105,8 +106,11 @@ export function opensTurn(source: StreamSource, line: string, blobs: string | nu
+ 
+ function entryOpensTurn(source: StreamSource, parsed: unknown, blobs: string | null): boolean | "inline" {
+   if (parsed === null || typeof parsed !== "object") return false;
+-  const entry = parsed as { type?: unknown; uuid?: unknown; origin?: unknown; permissionMode?: unknown; isMeta?: unknown; isCompactSummary?: unknown; payload?: { type?: unknown }; message?: { role?: unknown; content?: unknown } };
+-  if (source === "qwen-transcript") return qwenPrompt(entry) !== null;
++  const entry = parsed as { type?: unknown; subtype?: unknown; uuid?: unknown; origin?: unknown; permissionMode?: unknown; isMeta?: unknown; isCompactSummary?: unknown; payload?: { type?: unknown }; message?: { role?: unknown; content?: unknown } };
++  if (source === "qwen-transcript") {
++    if (qwenPrompt(entry) === null) return false;
++    return entry.subtype === "mid_turn_user_message" ? "inline" : true;
++  }
+   if (source === "codex-transcript") return entry.type === "event_msg" && entry.payload?.type === "task_started";
+   if (source !== "claude-transcript") {
+     const message = piMessage(entry);
+@@ -166,7 +170,7 @@ export function turnStarts(bytes: Buffer, source: StreamSource, chain: PromptCha
+         if (opens === true && (chain.answered || parent === null || parent !== chain.parent)) starts.push(offset);
+         chain.parent = parent;
+         chain.answered = false;
+-      } else {
++      } else if (opens === true) {
+         starts.push(offset);
+       }
+     }
+diff --git a/apps/host/skills/index.ts b/apps/host/skills/index.ts
+index 8e6f48b1a..cbb983df2 100644
+--- a/apps/host/skills/index.ts
++++ b/apps/host/skills/index.ts
+@@ -8,6 +8,7 @@ import { source as opencode } from "./opencode.ts";
+ import { source as grok } from "./grok.ts";
+ import { source as hermes } from "./hermes.ts";
+ import { source as agy } from "./agy.ts";
++import { source as qwen } from "./qwen.ts";
+ 
+ export interface ProcessRoots {
+   readonly agentDir?: string | null;
+@@ -50,7 +51,7 @@ const omoFirstByName: AgentCommandSource = {
+     return omo.discover(ctx).filter(({ name }) => !names.has(name) && Boolean(names.add(name)));
+   },
+ };
+-const sources = { omo: omoFirstByName, claude, codex, pi, omp, opencode, grok, hermes, agy };
++const sources = { omo: omoFirstByName, claude, codex, pi, omp, opencode, grok, hermes, agy, qwen };
+ export type CommandAgent = keyof typeof sources;
+ export const AGENT_SOURCES: Record<string, AgentCommandSource> = sources;
+ 
+diff --git a/apps/host/skills/qwen.test.ts b/apps/host/skills/qwen.test.ts
+new file mode 100644
+index 000000000..a97f9b881
+--- /dev/null
++++ b/apps/host/skills/qwen.test.ts
+@@ -0,0 +1,55 @@
++import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { afterEach, expect, test } from "bun:test";
++import { paneCommands } from "../panes/command-catalog.ts";
++import { qwenCommandEnvironment } from "./qwen.ts";
++
++const roots: string[] = [];
++afterEach(() => {
++  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
++});
++
++function fixture(): { home: string; cwd: string; env: Readonly<Record<string, string>> } {
++  const home = mkdtempSync(join(tmpdir(), "qwen-commands-"));
++  roots.push(home);
++  const cwd = join(home, "project");
++  mkdirSync(cwd);
++  return { home, cwd, env: { QWEN_CODE_SYSTEM_SETTINGS_PATH: join(home, "system.json") } };
++}
++
++test("lists Qwen's direct command forms without offering terminal pickers as Chat dialogs", () => {
++  const { home, cwd, env } = fixture();
++  const commands = paneCommands("qwen", cwd, home, {}, "0.32.0", env);
++  expect(commands.map(({ name }) => name)).toEqual(["compress", "effort", "model", "rename"]);
++  expect(commands.find(({ name }) => name === "model")).toMatchObject({
++    forms: [{ match: "other", interaction: "none" }], source: "builtin", provenance: { transport: "static", verified: true },
++  });
++  expect(commands.find(({ name }) => name === "effort")?.forms).toEqual([{ match: "other", interaction: "none" }]);
++  expect(commands.find(({ name }) => name === "rename")?.forms).toContainEqual({ match: "bare", interaction: "none" });
++  expect(paneCommands("qwen", cwd, home, {}, "0.33.0", env).every(({ provenance }) => !provenance?.verified)).toBe(true);
++});
++
++test("honors Qwen's process, profile, workspace, and system command exclusions", () => {
++  const { home, cwd, env } = fixture();
++  const profile = join(home, "profile");
++  mkdirSync(profile);
++  mkdirSync(join(cwd, ".qwen"));
++  writeFileSync(join(profile, "settings.json"), JSON.stringify({ slashCommands: { disabled: [" Model "] } }));
++  writeFileSync(join(cwd, ".qwen", "settings.json"), JSON.stringify({ slashCommands: { disabled: ["effort"] } }));
++  writeFileSync(join(home, "system.json"), JSON.stringify({ slashCommands: { disabled: ["compress"] } }));
++  const process = { environ: ["QWEN_HOME=~/profile", "QWEN_DISABLED_SLASH_COMMANDS= , ReNaMe "] };
++  expect(paneCommands("qwen", cwd, home, process, null, env)).toEqual([]);
++  expect(paneCommands("qwen", cwd, home, {}, null, env).map(({ name }) => name)).toEqual(["model", "rename"]);
++});
++
++
++test("merges only explicit Qwen launch exclusions and stops at the end of options", () => {
++  const { home, cwd, env } = fixture();
++  const environ = qwenCommandEnvironment(["QWEN_DISABLED_SLASH_COMMANDS=NAMELESS", "SECRET=hidden"], [
++    "qwen", "--disabled-slash-commands", "model, efFort", "compress", "unsafe-value",
++    "--model", "rename", "--disabled-slash-commands=MODEL", "--", "--disabled-slash-commands=rename",
++  ]);
++  expect(environ).toEqual(["QWEN_DISABLED_SLASH_COMMANDS=NAMELESS,model,effort,compress"]);
++  expect(paneCommands("qwen", cwd, home, { environ }, null, env).map(({ name }) => name)).toEqual(["rename"]);
++});
+diff --git a/apps/host/skills/qwen.ts b/apps/host/skills/qwen.ts
+new file mode 100644
+index 000000000..ef0edab08
+--- /dev/null
++++ b/apps/host/skills/qwen.ts
+@@ -0,0 +1,94 @@
++import { dirname, isAbsolute, join, resolve } from "node:path";
++import type { CommandForm } from "../../../packages/protocol/protocol.ts";
++import type { AgentCommandSource } from "./index.ts";
++import { environValue, parseJsonc, plainObject, readConfigText } from "./walk.ts";
++
++const ARGUMENT: CommandForm[] = [{ match: "other", interaction: "none" }];
++const OPTIONAL_ARGUMENT: CommandForm[] = [{ match: "bare", interaction: "none" }, ...ARGUMENT];
++
++// Interactive commands verified against Qwen Code 0.32.0's builtin definitions.
++// Include the argument forms that run directly. Bare /model and /effort open Qwen's terminal pickers.
++const commands = {
++  model: { description: "Switch the current model by ID", forms: ARGUMENT },
++  effort: { description: "Set reasoning effort for the current model", forms: ARGUMENT },
++  rename: { description: "Set the session title or let Qwen generate one", forms: OPTIONAL_ARGUMENT },
++  compress: { description: "Compress the conversation context", forms: OPTIONAL_ARGUMENT },
++} satisfies Record<string, { description: string; forms: CommandForm[] }>;
++
++const DISABLED_COMMANDS_FLAG = "--disabled-slash-commands";
++const DISABLED_COMMANDS_ENV = "QWEN_DISABLED_SLASH_COMMANDS";
++
++/** Qwen takes comma-separated, repeated, and space-separated values for this array option. */
++function disabledCommandFlags(argv: readonly string[]): string[] {
++  const disabled = new Set<string>();
++  let collecting = false;
++  for (let arg of argv) {
++    if (arg === "--") break;
++    if (arg.startsWith("-")) {
++      collecting = arg === DISABLED_COMMANDS_FLAG || arg.startsWith(`${DISABLED_COMMANDS_FLAG}=`);
++      if (!collecting || arg === DISABLED_COMMANDS_FLAG) continue;
++      arg = arg.slice(DISABLED_COMMANDS_FLAG.length + 1);
++    }
++    if (!collecting) continue;
++    for (const value of arg.split(",")) {
++      const name = value.trim().toLowerCase();
++      if (Object.hasOwn(commands, name)) disabled.add(name);
++    }
++  }
++  return [...disabled];
++}
++
++/** Only catalog settings and catalog command names cross into the command worker. */
++export function qwenCommandEnvironment(env: readonly string[] | null, argv: readonly string[]): string[] | null {
++  const settings = env?.filter((entry) => /^(?:QWEN_HOME|QWEN_DISABLED_SLASH_COMMANDS|QWEN_CODE_SYSTEM_SETTINGS_PATH|QWEN_CODE_SYSTEM_DEFAULTS_PATH)=/u.test(entry)) ?? null;
++  const disabled = disabledCommandFlags(argv);
++  if (disabled.length === 0) return settings;
++  const prefix = `${DISABLED_COMMANDS_ENV}=`;
++  const fromEnv = environValue(settings, DISABLED_COMMANDS_ENV);
++  return [...(settings ?? []).filter((entry) => !entry.startsWith(prefix)), prefix + [fromEnv, ...disabled].filter(Boolean).join(",")];
++}
++
++function systemSettingsPath(): string {
++  if (process.platform === "darwin") return "/Library/Application Support/QwenCode/settings.json";
++  if (process.platform === "win32") return "C:\\ProgramData\\qwen-code\\settings.json";
++  return "/etc/qwen-code/settings.json";
++}
++
++function disabledCommandsInConfig(path: string): string[] {
++  try {
++    const config = plainObject(parseJsonc(readConfigText(path)));
++    const disabled = plainObject(config.slashCommands).disabled;
++    return Array.isArray(disabled) ? disabled.filter((entry): entry is string => typeof entry === "string") : [];
++  } catch {
++    return [];
++  }
++}
++
++export const source: AgentCommandSource = {
++  builtins: [],
++  discover({ home, cwd, env, serverEnv = process.env, version }) {
++    const envValue = (name: string) => environValue(env, name) ?? serverEnv[name];
++    const config = (name: string, fallback: string) => {
++      const path = envValue(name)?.trim();
++      if (!path) return fallback;
++      const expanded = path === "~" ? home : path.startsWith("~/") ? join(home, path.slice(2)) : path;
++      return isAbsolute(expanded) ? expanded : cwd ? resolve(cwd, expanded) : fallback;
++    };
++    const user = config("QWEN_HOME", join(home, ".qwen"));
++    const system = config("QWEN_CODE_SYSTEM_SETTINGS_PATH", systemSettingsPath());
++    const paths = [system, config("QWEN_CODE_SYSTEM_DEFAULTS_PATH", join(dirname(system), "system-defaults.json")), join(user, "settings.json")];
++    if (cwd) paths.push(join(cwd, ".qwen", "settings.json"));
++
++    const disabled = new Set([
++      ...(envValue(DISABLED_COMMANDS_ENV) ?? "").split(","),
++      ...paths.flatMap(disabledCommandsInConfig),
++    ].map((name) => name.trim().toLowerCase()));
++
++    return Object.entries(commands).filter(([name]) => !disabled.has(name)).map(([name, command]) => ({
++      ...command,
++      name,
++      source: "builtin",
++      provenance: { transport: "static", verified: /^0\.32(?:\.|$)/.test(version ?? "") },
++    }));
++  },
++};
+diff --git a/apps/web/src/components/ChatTurn.test.ts b/apps/web/src/components/ChatTurn.test.ts
+--- a/apps/web/src/components/ChatTurn.test.ts
++++ b/apps/web/src/components/ChatTurn.test.ts
+@@ -66,6 +66,29 @@ const expanded = (html: string) => [...html.matchAll(/class="work-block-head[^"]
+ const thoughtsOpen = (html: string) => [...html.matchAll(/class="work-row work-row-thinking[^"]*"><button type="button" class="work-row-head[^"]*" aria-expanded="(true|false)"/g)].map((match) => match[1] === "true");
+ const reasoning: ConversationPart = { kind: "thinking", text: "Weighing it." };
+ 
++it("opens the recorded local path from a sent attachment and keeps the original prompt", async () => {
++  const page = openPage();
++  const path = "/isolated/.ovis/note.txt";
++  const text = "Read @" + path;
++  const opened: string[] = [];
++  try {
++    await page.render(createElement(SettingsProvider, {
++      children: createElement(OpenFileContext.Provider, { value: (value) => { opened.push(value); }, children: createElement(Turn, {
++        paneId: "w1:p1", turn: { role: "user", ts: null, attachments: [path], parts: [{ kind: "text", text }] },
++        rowKey: "turn:attachment", live: false, waiting: false, arrived: false, showThinking: false,
++      }) }),
++    }));
++    expect(page.one(".chat-bubble-body").textContent).toBe(text);
++    const attachment = page.one<HTMLButtonElement>(".chat-user-attachments button");
++    expect(attachment.textContent).toBe("note.txt");
++    await act(async () => { attachment.click(); });
++    expect(opened).toEqual([path]);
++    const mention = page.one<HTMLButtonElement>(".chat-bubble-body .markdown-file");
++    await act(async () => { mention.click(); });
++    expect(opened).toEqual([path, path]);
++  } finally { await page.close(); }
++});
++
+ describe("a bash-mode command", () => {
+   it("shows the command, then what it printed, and the output of a failed one as an error", () => {
+     const html = render([{ kind: "shell", command: "ls missing", stdout: "", stderr: "ls: missing: No such file or directory" }], { live: false }, "user");
+diff --git a/apps/web/src/components/ChatTurn.tsx b/apps/web/src/components/ChatTurn.tsx
+index 2b43f1f01..3337a6e00 100644
+--- a/apps/web/src/components/ChatTurn.tsx
++++ b/apps/web/src/components/ChatTurn.tsx
+@@ -1,5 +1,5 @@
+ import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type MouseEvent, type ReactNode } from "react";
+-import { Bell, BookOpen, Check, ChevronDown, ChevronRight, Circle, CircleAlert, CircleCheck, CircleQuestionMark, Copy, FileDiff, Hourglass, GitBranch, SquareTerminal, Target, Users, type LucideProps } from "lucide-react";
++import { Bell, BookOpen, Check, ChevronDown, ChevronRight, Circle, CircleAlert, CircleCheck, CircleQuestionMark, Copy, FileDiff, Hourglass, GitBranch, Paperclip, SquareTerminal, Target, Users, type LucideProps } from "lucide-react";
+ 
+ import {
+   CHAT_AGENT_META_BASE_CLS,
+@@ -31,7 +31,7 @@ import {
+ 
+ import { AnimatedHeight } from "./AnimatedHeight.tsx";
+ import { AskAnswerLine, AsksOnContext } from "./AskCards.tsx";
+-import { linkFilePaths } from "./FilePathLink.tsx";
++import { FilePathLink, linkFilePaths } from "./FilePathLink.tsx";
+ import { AgentMark } from "./AgentMark.tsx";
+ import { InlineImagesContext, Markdown, type InlineImages } from "./Markdown.tsx";
+ import { ChatDetails, ChatRowMemoryContext, useChatRowToggle } from "../lib/chatRowState.tsx";
+@@ -148,13 +148,26 @@ function GoalActivity({ goal }: { goal: GoalState }) {
+ }
+ 
+ /** The images above the message, numbered as the chips its words show for them, and no bubble when it is only images. */
+-function UserBody({ paneId, parts, text, skills, meta }: { paneId: string; parts: ConversationPart[]; text: string; skills: SkillMatcher | null; meta: ReactNode }) {
++function UserBody({ paneId, parts, text, skills, meta, attachments = [] }: { paneId: string; parts: ConversationPart[]; text: string; skills: SkillMatcher | null; meta: ReactNode; attachments?: string[] | undefined }) {
+   const { images, inline, words } = useUserImages(paneId, parts, text);
++  const openFile = useContext(OpenFileContext);
++  const openMention = openFile && attachments.length > 0 ? (path: string) => {
++    const recorded = path.startsWith("@/") && attachments.includes(path.slice(1));
++    openFile(recorded ? path.slice(1) : path);
++  } : openFile;
+   return <>
+     {images.length > 0 && <ImageGallery images={images} className="chat-user-images" numbered />}
++    {attachments.length > 0 && <ul className="chat-user-attachments m-0 flex min-w-0 max-w-full list-none flex-wrap justify-end gap-[var(--space-2)] p-0 text-xs">
++      {attachments.map((path) => <li key={path} className="min-w-0 max-w-full rounded-md border border-border bg-elevated px-[var(--space-2)] py-[var(--space-1)]">
++        <span className="flex min-w-0 items-center gap-[var(--space-1)] [overflow-wrap:anywhere]">
++          <Paperclip size={14} className="flex-none" aria-hidden="true" />
++          {openFile === null ? path.slice(path.lastIndexOf("/") + 1) : <FilePathLink path={path} code={false} open={openFile}>{path.slice(path.lastIndexOf("/") + 1)}</FilePathLink>}
++        </span>
++      </li>)}
++    </ul>}
+     {/* one row: with a mouse the time and copy sit beside the bubble, on touch under it */}
+     <div className={CHAT_USER_ROW_CLS}>
+-      {words && <UserMessage text={text} skills={skills} images={inline} />}
++      {words && <OpenFileContext.Provider value={openMention}><UserMessage text={text} skills={skills} images={inline} /></OpenFileContext.Provider>}
+       {meta}
+     </div>
+   </>;
+@@ -716,7 +729,7 @@ export const Turn = memo(function Turn({ paneId, agent = null, turn, rowKey, liv
+       {copyError}
+     </section>;
+     return <article className={CHAT_TURN_USER_CLS} {...metaTap}>
+-      <UserBody paneId={paneId} parts={turn.parts} text={text} skills={userSkills}
++      <UserBody paneId={paneId} parts={turn.parts} text={text} skills={userSkills} attachments={turn.attachments}
+         meta={<div className={`${CHAT_TURN_META_BASE_CLS} ${CHAT_USER_ROW_META_CLS}${touchHide}`}>{time}{text.length > 0 && <CopyButton text={text} className={`${CHAT_COPY_BTN_CLS} [@media(pointer:coarse)]:my-[calc((var(--chip-h)-var(--touch-target))/2)]`} label={t("Copy message")} onResult={copied} />}</div>} />
+       {copyError}
+       {outcome !== null && <OutcomeChip outcome={outcome} actions={outcomeActions} />}
+diff --git a/next/agents/qwen/format.ts b/next/agents/qwen/format.ts
+index 490954bf5..a89aec429 100644
+--- a/next/agents/qwen/format.ts
++++ b/next/agents/qwen/format.ts
+@@ -3,14 +3,48 @@ export function qwenRecord(value: unknown): Record<string, unknown> {
+   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+ }
+ 
+-export function qwenPrompt(value: unknown): string | null {
+-  const entry = qwenRecord(value);
++function qwenPromptParts(entry: Record<string, unknown>): Record<string, unknown>[] | null {
+   const message = qwenRecord(entry.message);
+   if (entry.type !== "user" || (entry.subtype !== undefined && entry.subtype !== "mid_turn_user_message")
+     || entry.isSidechain === true || entry.isMeta === true || message.role !== "user" || !Array.isArray(message.parts)) return null;
+   const parts = message.parts.map(qwenRecord);
+-  if (parts.some(part => "functionResponse" in part)) return null;
+-  return parts.flatMap(({ thought, text }) => thought !== true && typeof text === "string" ? [text] : []).join("").trim() || null;
++  return parts.some(part => "functionResponse" in part) ? null : parts;
++}
++
++export function qwenPrompt(value: unknown): string | null {
++  const parts = qwenPromptParts(qwenRecord(value));
++  return parts?.flatMap(({ thought, text }) => thought !== true && typeof text === "string" ? [text] : []).join("").trim() || null;
++}
++
++interface QwenTextAttachment {
++  id: string;
++  text: string;
++  paths: string[];
++}
++
++const ATTACHMENT_COUNT = 32;
++const ATTACHMENT_PATH_BYTES = 4096;
++const PATH_CONTROL = /[\p{Cc}\p{Zl}\p{Zp}\u202A-\u202E\u2066-\u2069]/u;
++
++/** An @ expansion keeps the exact text the person sent alongside its successful file reads. */
++export function qwenTextAttachment(entry: Record<string, unknown>): QwenTextAttachment | undefined {
++  if (entry.type !== "system" || entry.subtype !== "at_command" || entry.isMeta === true
++    || entry.isSidechain === true || typeof entry.uuid !== "string" || !entry.uuid) return;
++  const { status, userText, filesRead } = qwenRecord(entry.systemPayload);
++  if (status !== "success" || typeof userText !== "string" || !Array.isArray(filesRead) || filesRead.length === 0) return;
++  const paths = new Set<string>();
++  for (const path of filesRead) {
++    if (typeof path !== "string" || !path || !userText.includes("@" + path)) return;
++    if (paths.size < ATTACHMENT_COUNT && path.startsWith("/") && !path.startsWith("//") && !path.endsWith("/")
++      && Buffer.byteLength(path) <= ATTACHMENT_PATH_BYTES && !PATH_CONTROL.test(path)) paths.add(path);
++  }
++  return { id: entry.uuid, text: userText, paths: [...paths] };
++}
++
++export function qwenOriginalAttachedPrompt(entry: Record<string, unknown>, attachment: QwenTextAttachment): string | undefined {
++  if (entry.parentUuid !== attachment.id) return;
++  const parts = qwenPromptParts(entry);
++  if (parts && parts.length > 1 && parts[0]?.text === attachment.text) return attachment.text;
+ }
+ 
+ export function qwenResult(entry: Record<string, unknown>, response: Record<string, unknown>, id: string): { text: string; ok: boolean } {
+diff --git a/packages/protocol/conversation.ts b/packages/protocol/conversation.ts
+index f6328dbb5..d23ed02a6 100644
+--- a/packages/protocol/conversation.ts
++++ b/packages/protocol/conversation.ts
+@@ -23,6 +23,8 @@ export interface ConversationTurn {
+    * match is found by the row its words are in, wherever a page boundary split the turn.
+    */
+   text_rows?: number[];
++  /** Absolute paths the agent recorded as attached to this user's prompt. */
++  attachments?: string[];
+   parts: ConversationPart[];
+ }
+ 

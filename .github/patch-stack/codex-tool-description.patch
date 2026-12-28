@@ -1,0 +1,98 @@
+diff --git a/apps/host/agents/codex/codex-transcript-parser.ts b/apps/host/agents/codex/codex-transcript-parser.ts
+index f5a068116..7827865e1 100644
+--- a/apps/host/agents/codex/codex-transcript-parser.ts
++++ b/apps/host/agents/codex/codex-transcript-parser.ts
+@@ -3,7 +3,7 @@ import type { ConversationPart, ConversationTurn } from "../../../../packages/pr
+ import { patchFiles, patchText } from "../../../../packages/protocol/patch.ts";
+ import { CODEX_TOOL_IMAGE_REF, codexImageParts, codexOutputPictures } from "../common/codex-images.ts";
+ import { codexReadCall, codexReadSkills, selectedSkill } from "../common/skill-activity.ts";
+-import { trimOutput } from "../common/tool-output.ts";
++import { TOOL_OUTPUT_CHARS, trimOutput } from "../common/tool-output.ts";
+ import type { TranscriptParser } from "../common/transcript-records.ts";
+ 
+ export type RecordValue = Record<string, unknown>;
+@@ -256,6 +256,24 @@ export function createCodexTranscriptParser(state: CodexParseState = { turns: []
+             }
+           }
+           const id = string(item.id);
++          // Code mode records structured MCP arguments on the native item. The outer exec
++          // response contains its script, and a single script can call several MCP tools.
++          if (item.type === "McpToolCall" && id && typeof item.tool === "string") {
++            const args = record(item.arguments);
++            const description = string(args.description).trim();
++            if (description) {
++              const turn = assistant(ts);
++              if (!turn.parts.some((part) => part.kind === "tool" && part.call_id === id)) {
++                const output = contentText(record(item.result).content) || string(record(item.error).message);
++                turn.parts.push({
++                  kind: "tool", name: item.tool, call_id: id, summary: description.slice(0, 120),
++                  input: JSON.stringify(args, null, 2),
++                  output: output.length > TOOL_OUTPUT_CHARS ? `${output.slice(0, TOOL_OUTPUT_CHARS)}\n… trimmed` : output,
++                  ...(item.status === "failed" || record(item.result).is_error === true ? { error: true } : {}),
++                });
++              }
++            }
++          }
+           const skills = codexReadSkills(item);
+           if (id && skills.length > 0 && !state.skillEvents?.has(id)) {
+             (state.skillEvents ??= new Set()).add(id);
+@@ -338,12 +356,13 @@ export function createCodexTranscriptParser(state: CodexParseState = { turns: []
+         const raw = payload.type === "function_call" ? payload.arguments : payload.input;
+         let args = record(raw);
+         if (typeof raw === "string") { try { args = record(JSON.parse(raw)); } catch {} }
++        const description = typeof args.cmd === "string" || typeof args.command === "string" ? string(args.description).trim() : "";
+         const patch = typeof raw === "string" ? patchText(raw) : null;
+-        const summary = patch !== null && patchFiles(patch).length > 0 ? patchFiles(patch).join(", ")
++        const summary = description || (patch !== null && patchFiles(patch).length > 0 ? patchFiles(patch).join(", ")
+           : /^request_user_input/.test(name) && questionTitles(args).length > 0
+           ? questionTitles(args).join(" · ")
+           : [args.cmd, args.command, args.file_path, args.path, args.pattern, args.description, args.url].find((v) => typeof v === "string")
+-          ?? (name === "exec" && typeof raw === "string" ? execScriptSummary(raw) || undefined : undefined);
++          ?? (name === "exec" && typeof raw === "string" ? execScriptSummary(raw) || undefined : undefined));
+         const part: Extract<ConversationPart, { kind: "tool" }> = {
+           kind: "tool", name, summary: (string(summary) || name).slice(0, 120),
+           input: Object.keys(args).length ? JSON.stringify(args, null, 2) : string(raw), output: "",
+diff --git a/apps/host/agents/codex/codex.test.ts b/apps/host/agents/codex/codex.test.ts
+index a44522e74..9ef622c27 100644
+--- a/apps/host/agents/codex/codex.test.ts
++++ b/apps/host/agents/codex/codex.test.ts
+@@ -107,6 +107,39 @@ const cpuRatio = <K, T>(make: (input: K) => () => T, reference: K, subject: K):
+   }
+ };
+ 
++it("keeps a recorded Codex command description and retains the command in its input", () => {
++  const command = "printf test";
++  const descriptions = ["  Check the file  ", "  ", undefined];
++  const turns = parseCodexTranscript(jsonl(...descriptions.map((description, index) => ({
++    type: "response_item",
++    payload: { type: "function_call", name: "exec_command", call_id: String(index), arguments: JSON.stringify({ cmd: command, description }) },
++  }))));
++  const calls = turns.flatMap((turn) => turn.parts).filter((part) => part.kind === "tool");
++  expect(calls.map((call) => call.summary)).toEqual(["Check the file", command, command]);
++  expect(calls.map((call) => JSON.parse(call.input).cmd)).toEqual([command, command, command]);
++});
++
++it("shows the native descriptions of completed MCP calls in a Codex script", () => {
++  const completed = (id: string, description?: string) => ({
++    type: "event_msg", payload: {
++      type: "item_completed",
++      item: {
++        type: "McpToolCall", id, tool: "fixture", server: "test", status: "completed",
++        arguments: { command: "printf harmless", description },
++        result: { content: [{ type: "text", text: "observed" }] },
++      },
++    },
++  });
++  const turns = parseCodexTranscript(jsonl(
++    { type: "response_item", payload: { type: "custom_tool_call", name: "exec", input: "code", call_id: "script" } },
++    completed("one", "원본 설명"), completed("one", "원본 설명"), completed("two", "두 번째 설명"), completed("three"),
++  ));
++  const calls = turns.flatMap((turn) => turn.parts).filter((part) => part.kind === "tool");
++  expect(calls.map((call) => call.summary)).toEqual(["exec", "원본 설명", "두 번째 설명"]);
++  expect(calls[1]).toMatchObject({ call_id: "one", output: "observed" });
++  expect(JSON.parse(calls[1]!.input).command).toBe("printf harmless");
++});
++
+ describe("a Codex process's own store", () => {
+   it.skipIf(process.platform !== "linux" && process.platform !== "darwin")("reads CODEX_HOME from the process's environment, and nothing from one without it", async () => {
+     // not a system binary: macOS shows no environment of those (Codex is not one)

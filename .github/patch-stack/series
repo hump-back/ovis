@@ -30,3 +30,10 @@ web-cache local
 web-reopen local
 agy-model-label local
 agy-tab-echo local
+claude-work-description local
+codex-tool-description local
+hermes-code-summary local
+agy-task-cards local
+claude-background-send local
+qwen-chat-parity local
+agy-policy-card local

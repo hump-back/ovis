@@ -1,0 +1,76 @@
+diff --git a/apps/web/src/components/ChatTurn.test.ts b/apps/web/src/components/ChatTurn.test.ts
+--- a/apps/web/src/components/ChatTurn.test.ts
++++ b/apps/web/src/components/ChatTurn.test.ts
+@@ -83,6 +83,22 @@
+ });
+ 
+ describe("an agent turn's work blocks", () => {
++  it("keeps Claude's latest recorded description on a completed, folded work block", () => {
++    const described = (command: string, description: string): ConversationPart => ({
++      kind: "tool", name: "Bash", summary: description, input: JSON.stringify({ command, description }), output: "",
++    });
++    const first = described("printf first", "Check the first fixture");
++    const last = described("printf second", "Check the second fixture");
++    const options = { agent: "claude", foldWork: true };
++    const done = render([first, last, text("Done.")], { live: false }, "assistant", options);
++    expect(expanded(done)).toEqual([false]);
++    expect(done).toContain("Check the second fixture");
++    expect(done).not.toContain("Check the first fixture");
++    const noDescription = render([first, tool("printf second")], { live: false }, "assistant", options);
++    expect(noDescription).not.toContain("Check the first fixture");
++    expect(noDescription).not.toContain("printf second");
++  });
++
+   it("shows a structured edit once and preserves its separate completion output", () => {
+     const edit = { path: "note.txt", before: "old note", after: "new note" };
+     const memory: ChatRowMemory = { toggles: new Map([["tool:0", true]]), outputs: new Map(), runs: new Map(), dormant: new Map() };
+diff --git a/apps/web/src/components/ChatTurn.tsx b/apps/web/src/components/ChatTurn.tsx
+index d853a71bc..2b43f1f01 100644
+--- a/apps/web/src/components/ChatTurn.tsx
++++ b/apps/web/src/components/ChatTurn.tsx
+@@ -756,7 +756,7 @@ export const Turn = memo(function Turn({ paneId, agent = null, turn, rowKey, liv
+     const key = run === null ? `work:${turn.parts.length}` : names[runs.indexOf(run)]!;
+     return <WorkBlockView key={key} paneId={paneId} parts={run?.parts ?? []} work={work} memoryKey={key}
+       duration={isHead ? formatWorkDuration(turn.ts, turn.end_ts ?? null) : null} startedAt={isHead ? turn.ts : null} live={live && isHead} waiting={waiting && isHead}
+-      defaultOpen={workBlockStartsOpen({ live: live && isHead, waiting: waiting && isHead, last: run !== null && run === last }, run?.parts ?? [], foldWork)}
++      showLastDescription={agent === "claude"} defaultOpen={workBlockStartsOpen({ live: live && isHead, waiting: waiting && isHead, last: run !== null && run === last }, run?.parts ?? [], foldWork)}
+       showThinking={showThinking} expandThinking={expandThinking} pendingHead={isHead && (afterUpdate || answer.length === 0)} />;
+   };
+   const agentName = agent ? agentDisplayLabel(agent) : null;
+diff --git a/apps/web/src/components/ChatWork.tsx b/apps/web/src/components/ChatWork.tsx
+index 269d36ccf..af027cfdc 100644
+--- a/apps/web/src/components/ChatWork.tsx
++++ b/apps/web/src/components/ChatWork.tsx
+@@ -753,7 +753,7 @@ export function ElapsedBadge({ startTs }: { startTs: string | null }) {
+   return <span ref={ref} className="work-block-elapsed empty:hidden flex-none text-text-dim font-normal [font-variant-numeric:var(--font-numeric)] whitespace-nowrap" aria-hidden="true" />;
+ }
+ 
+-export function WorkBlockView({ paneId, parts, work, memoryKey, duration, startedAt = null, live, waiting, defaultOpen, showThinking, expandThinking, pendingHead }: { paneId: string; parts: ConversationPart[]; work: TurnWork; memoryKey: string; duration: string | null; startedAt?: string | null; live: boolean; waiting: boolean; defaultOpen: boolean; showThinking: boolean; expandThinking: boolean; pendingHead: boolean }) {
++export function WorkBlockView({ paneId, parts, work, memoryKey, duration, startedAt = null, live, waiting, defaultOpen, showThinking, expandThinking, pendingHead, showLastDescription = false }: { paneId: string; parts: ConversationPart[]; work: TurnWork; memoryKey: string; duration: string | null; startedAt?: string | null; live: boolean; waiting: boolean; defaultOpen: boolean; showThinking: boolean; expandThinking: boolean; pendingHead: boolean; showLastDescription?: boolean }) {
+   const t = useT();
+   const visibleRef = useVisibleAnimation();
+   const [chosenOpen, setOpen] = useChatRowToggle(memoryKey, null);
+@@ -764,7 +764,13 @@ export function WorkBlockView({ paneId, parts, work, memoryKey, duration, starte
+   const { at, groups, grouped } = work;
+   const toolKey = (part: ConversationPart) => `tool:${at.get(part)}`;
+   const images = useMemo(() => linePictures(parts), [parts]);
+-  const activeStep = useMemo(() => (live && !waiting && !open ? activeWorkStep(parts) : null), [live, waiting, open, parts]);
++  const activeStep = useMemo(() => {
++    if (waiting || open) return null;
++    if (live) return activeWorkStep(parts);
++    if (!showLastDescription) return null;
++    const last = parts.reduce<ToolPartType | undefined>((last, part) => part.kind === "tool" ? part : last, undefined);
++    return last && !last.arguments_omitted && workRowLabel(last, last.summary).narration ? last : null;
++  }, [live, waiting, open, parts, showLastDescription]);
+   const activeStepText = useMemo(() => {
+     if (activeStep === null) return "";
+     const stepSummary = activeStep.arguments_omitted ? "" : todoCallSummary(activeStep) ?? activeStep.summary;
+@@ -774,7 +780,7 @@ export function WorkBlockView({ paneId, parts, work, memoryKey, duration, starte
+   }, [activeStep, t]);
+   const activeStepKind = activeStep === null ? null : toolIconKind(activeStep.name, activeStep.input);
+   const ActiveStepIcon = activeStepKind === null ? null : TOOL_ICONS[activeStepKind];
+-  const activeStepRunning = activeStep !== null && activeStep.state === "pending" && !activeStep.error;
++  const activeStepRunning = live && activeStep !== null && activeStep.state === "pending" && !activeStep.error;
+   const visible = visibleWorkParts(parts, showThinking);
+   if (visible.length === 0) return live && !waiting && pendingHead ? <PendingWorkHead title={t("Working…")} startedAt={startedAt} /> : null;
+   const summary = workSummary(parts);
