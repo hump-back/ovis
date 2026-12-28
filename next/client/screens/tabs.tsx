@@ -1,7 +1,7 @@
 import { ChevronDown, Columns2, Ellipsis, Lock, Pencil, Plus, Rows2, SquareTerminal, Terminal, X } from "lucide-react";
 import { type ComponentProps, type ReactNode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { panesIn } from "../../protocol/shape.ts";
-import type { Change, Cuts, Pane, Pc, Pin, Tab, Workspace } from "../../protocol/v1.ts";
+import type { Change, Cuts, Pane, Pc, Tab, Workspace } from "../../protocol/v1.ts";
 import { useBackMeanwhile } from "../back.ts";
 import { tellClosed } from "../closed.ts";
 import type { Drafts } from "../drafts.ts";
@@ -14,7 +14,7 @@ import type { ScreenProps } from "../main.tsx";
 import { type Choice, More, useKept } from "../more.tsx";
 import { joins } from "../moves.ts";
 import { Mark, SMALL, StatusSign, TOOL, useNarrow } from "../parts.tsx";
-import { isLocked, lock, lockedBy } from "../locks.ts";
+import { isLocked, lock, lockedBy, useLocks } from "../locks.ts";
 import type { PcView } from "../pc.ts";
 import { linkTo, orderOf, paneOf, tabsOf, workspacesOf } from "../pcs.ts";
 import { place, placings } from "../placing.ts";
@@ -54,8 +54,8 @@ export interface Layout {
   ends(tab: string): boolean;
   /** Pins a tab or takes its pin away, for every device; undefined where that cannot be done from here. */
   pin: ((tab: Tab, on: boolean) => void) | undefined;
-  /** Locks a pinned agent for every device, or lets go of it; undefined where that cannot be done from here. */
-  lock: ((pin: Pin, on: boolean) => void) | undefined;
+  /** Locks the agent of a pane for everybody, or lets go of it. */
+  lock(pane: Pane, on: boolean): void;
   /** What is to be said before these panes are closed, where something for them is not sent. */
   unsent(panes: readonly string[]): string | false;
   /** The tab or the pane whose name is written now, by its key. */
@@ -177,7 +177,7 @@ export function useLayout(own: PcView, pc: PcView | undefined, workspace: Worksp
     const why = await import("../tab-pins-edit.ts").then(({ pinTab }) => pinTab(own, pc!, tab, on), () => t.notDone);
     if (why !== null) setFailed(why); else if (isOwn(pc!.address)) used("tab_pin");
   };
-  return { may: pc?.watch === false, change, place: move, close, ends: (tab) => asked?.tab.id === tab || going.includes(`${pc?.address}|${tab}`), pin: pc && !own.watch ? (tab, on) => void pin(tab, on) : undefined, lock: own.watch ? undefined : (pin, on) => { setFailed(null); void lock(own, pin, on).then(setFailed); }, unsent, naming, name, said: <>
+  return { may: pc?.watch === false, change, place: move, close, ends: (tab) => asked?.tab.id === tab || going.includes(`${pc?.address}|${tab}`), pin: pc && !own.watch ? (tab, on) => void pin(tab, on) : undefined, lock: (pane, on) => { setFailed(null); void lock(pc!, pane, on).then(setFailed); }, unsent, naming, name, said: <>
     {failed !== null && <Failed why={failed} onClose={() => setFailed(null)} />}
     {/* before it is taken away the other PC is drawn, whose tab may have the same number */ asked?.on === at && asked && sureOf && !stale && <Ask title={sureOf.title} text={/* one that came to rest meanwhile leaves the question to whoever reads it */ sureOf.told ? sureOf.text! : asked.text} yes={asked.pane === undefined ? t.closeTab : t.closePane} act={() => void end(asked.tab.id, asked.pane, !asked.told && !sureOf.told)} onClose={() => setAsked(null)} />}
   </> };
@@ -209,8 +209,17 @@ export function Naming({ label, name, most = 200, onName }: { label: string; nam
 /** What a tab is called, by itself after the agent in it. */
 export const nameOfTab = (pc: PcView, tab: Tab, place: number, agent = panesIn(tab.shape).map((id) => paneOf(pc, id)).find((pane) => pane?.agent)): string => tab.name ?? agent?.title ?? t.tab(place + 1);
 
-/** So long after a change beside the row a browser may tell that it moved it. */
+/** So long after a change beside the row a browser may tell that it moved it, and longer where it is busy: it tells before it draws. */
 const BESIDE_MS = 150;
+/** Whether something was a short while ago: until that time is over and two frames were drawn since. */
+function lately(): { now: () => void; is: () => boolean; over: () => void } {
+  let last: object | null = null;
+  return {
+    now: () => { const mine = last = {}; setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(() => { if (last === mine) last = null; })), BESIDE_MS); },
+    is: () => last !== null,
+    over: () => { last = null; },
+  };
+}
 
 const PRESSING = ["blocked", "working", "done"] as const;
 
@@ -233,6 +242,7 @@ function pastesNot(): void {
 
 /** The tabs of a workspace, one tap apart. A tab shows the pane of it that was looked at last. */
 export function Strip({ pc, away, workspace, pane, read, layout, asks }: { pc: PcView; away: boolean; workspace: Workspace; pane: Pane; read: ScreenProps["read"]; layout: Layout; /** The menu of a tab is here, with all that can be done with it. */ asks: boolean }) {
+  useLocks();
   const whole = useWhole(asks), seen = useSyncExternalStore(read.subscribe, read.panes), narrow = useNarrow(), row = useRef<HTMLDivElement>(null), were = viewed(), part = useOrder(false);
   const counted = tabsOf(pc, workspace), tabs = rowOf(pc, workspace).flatMap((tab) => {
     const ids = panesIn(tab.shape), on = ids.includes(pane.id), panes = ids.flatMap((id) => paneOf(pc, id) ?? []), front = on ? pane : paneOf(pc, lastOf(pc.address, ids, were)!);
@@ -284,13 +294,14 @@ export function Strip({ pc, away, workspace, pane, read, layout, asks }: { pc: P
     });
     sizes.observe(on);
     // where what stands beside the row is made anew, Safari lays the row out once without it, which moves it back by as much: nobody did that
-    let made = -Infinity, moved = -Infinity;
-    const beside = new MutationObserver((changes) => { if (changes.some(({ target }) => !on.contains(target))) made = performance.now(); });
+    const made = lately(), moved = lately();
+    const beside = new MutationObserver((changes) => { if (changes.some(({ target }) => !on.contains(target))) made.now(); });
     beside.observe(on.parentElement!, { childList: true, subtree: true });
-    for (const kind of ["wheel", "touchmove", "pointerdown", "keydown"]) on.addEventListener(kind, () => { moved = performance.now(); }, { signal, passive: true });
+    for (const kind of ["wheel", "touchmove", "pointerdown", "keydown"]) on.addEventListener(kind, moved.now, { signal, passive: true });
+    // a page that is put away draws nothing: what somebody did before that is long ago once it is back
+    document.addEventListener("visibilitychange", moved.over, { signal });
     on.addEventListener("scroll", () => {
-      const now = performance.now();
-      if (on.scrollLeft < at.current && now - made < BESIDE_MS && now - moved > BESIDE_MS && !on.querySelector("[data-drawn]")) on.scrollLeft = at.current;
+      if (on.scrollLeft < at.current && made.is() && !moved.is() && !on.querySelector("[data-drawn]")) on.scrollLeft = at.current;
       at.current = on.scrollLeft;
       const open = on.querySelector("[data-on]")?.getBoundingClientRect(), { left, right } = on.getBoundingClientRect();
       if (open && on.clientWidth === width) looks.current = open.left < left - 2 || open.right > right + 2;

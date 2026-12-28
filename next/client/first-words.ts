@@ -3,6 +3,8 @@ import { language } from "./words.ts";
 /** What stands where no PC is known yet. */
 const en = {
   title: "Connect your PC", pcs: "Your PCs", account: "Sign in to reach every PC of your account.", noPcs: "No PC is in this account yet. On your PC open Ovis, then Settings → PCs & devices → Account.",
+  mayClear: "Add to Home Screen to stay paired: Safari may clear this page's storage after a week without a visit.",
+  cleared: "This browser no longer has your Ovis sign-in or pairings: browsers sometimes clear a site's data. Your PCs and their sessions are untouched, so sign in or pair again.",
   link: "Link or address of a PC", how: "On your PC open Settings → PCs & devices → Add a connection. Scan the QR code with this phone's camera, or paste its link here. For a six-digit code open the address of the PC, which asks for it.",
   howApp: "On your PC open Settings → PCs & devices → Add a connection, and scan the QR code. For a six-digit code type the address of the PC, which asks for it.",
   open: "Open", scan: "Scan a QR code", point: "Point at the QR code on the PC's screen", others: "Other PCs",
@@ -12,6 +14,7 @@ const en = {
     relay: { title: "Connection blocked: the relay changed the security offer", text: (name: string) => `This device did not connect to ${name}: the relay edited the security offer on its way, and no direct path to ${name} connected either. No session was opened on this connection. Try again later, or from another network.` },
     network: { title: "Connection blocked: the network changed the security offer", text: (name: string) => `This device did not connect to ${name}: something on this network edited the security offer on its way. No session was opened on this connection. Try again from another network.` },
   },
+  store: "Open the store",
   why: {
     off: "The PC does not answer. See that it is on and online, and that Ovis runs there.", relay: "The Ovis relay cannot be reached just now. Check your connection.", older: "Ovis on the PC and here do not fit together. Update both.", pc_older: "Ovis on that PC is too old for these screens. Update it there.", app_older: "This app is too old for that PC. Update the app.",
     unknown: "This device does not know that PC. Sign in to its account, or connect it with a QR code.", removed: "That PC has removed this device. Connect it again with a new QR code.", not_in: "That PC does not let this device in. Sign in to its account, or connect it with a new QR code.",
@@ -22,6 +25,8 @@ const en = {
 };
 const ko: typeof en = {
   title: "내 PC 연결", pcs: "내 PC", account: "로그인하면 계정의 모든 PC에 연결할 수 있어요.", noPcs: "아직 이 계정에 PC가 없어요. PC에서 Ovis를 열고 설정 → PC와 기기 → 계정으로 가세요.",
+  mayClear: "페어링을 유지하려면 홈 화면에 추가하세요. Safari는 일주일 동안 방문하지 않은 페이지의 저장 데이터를 지울 수 있습니다.",
+  cleared: "이 브라우저에 Ovis 로그인과 페어링이 더 이상 없어요. 브라우저가 사이트 데이터를 지우기도 해요. PC와 세션은 그대로이니 다시 로그인하거나 페어링하세요.",
   link: "PC의 링크나 주소", how: "PC에서 설정 → PC와 기기 → 연결 추가를 여세요. QR 코드를 휴대폰 카메라로 스캔하거나 링크를 여기에 붙여 넣으세요. 6자리 코드는 PC 주소를 열면 물어봐요.",
   howApp: "PC에서 설정 → PC와 기기 → 연결 추가를 열고 QR 코드를 스캔하세요. 6자리 코드가 있으면 PC 주소를 입력하세요. 그 화면에서 물어봐요.",
   open: "열기", scan: "QR 코드 스캔", point: "PC 화면의 QR 코드를 비추세요", others: "다른 PC",
@@ -31,6 +36,7 @@ const ko: typeof en = {
     relay: { title: "연결 차단: 릴레이가 보안 협상 내용을 바꿨어요", text: (name) => `이 기기는 ${name} PC에 연결하지 않았어요. 릴레이가 오가는 길에 보안 협상 내용을 고쳤고, ${name} PC로 가는 직접 경로도 연결되지 않았어요. 이 연결에서는 세션이 열리지 않았어요. 나중에 다시 시도하거나 다른 네트워크에서 시도하세요.` },
     network: { title: "연결 차단: 네트워크가 보안 협상 내용을 바꿨어요", text: (name) => `이 기기는 ${name} PC에 연결하지 않았어요. 이 네트워크의 무언가가 오가는 길에 보안 협상 내용을 고쳤어요. 이 연결에서는 세션이 열리지 않았어요. 다른 네트워크에서 다시 시도하세요.` },
   },
+  store: "스토어 열기",
   why: {
     off: "PC가 응답하지 않아요. PC가 켜져 있고 인터넷에 연결됐는지, Ovis가 실행 중인지 확인하세요.", relay: "지금 Ovis 릴레이에 연결할 수 없어요. 인터넷 연결을 확인하세요.", older: "PC와 여기의 Ovis 버전이 서로 맞지 않아요. 둘 다 업데이트하세요.", pc_older: "그 PC의 Ovis가 오래돼서 이 화면을 쓸 수 없어요. PC에서 업데이트하세요.", app_older: "이 앱이 오래돼서 그 PC에 연결할 수 없어요. 앱을 업데이트하세요.",
     unknown: "이 기기가 모르는 PC예요. 그 PC의 계정으로 로그인하거나 QR 코드로 연결하세요.", removed: "그 PC에서 이 기기를 제거했어요. 새 QR 코드로 다시 연결하세요.", not_in: "그 PC가 이 기기를 들여보내지 않아요. 그 PC의 계정으로 로그인하거나 새 QR 코드로 연결하세요.",
@@ -41,6 +47,8 @@ const ko: typeof en = {
 };
 const ja: typeof en = {
   title: "PC を接続", pcs: "自分の PC", account: "サインインすると、アカウントのすべての PC に接続できます。", noPcs: "このアカウントにはまだ PC がありません。PC で Ovis を開き、設定 → PCとデバイス → アカウント に進んでください。",
+  mayClear: "ペアリングを保つにはホーム画面に追加してください。Safariは1週間アクセスのないページの保存データを消すことがあります。",
+  cleared: "このブラウザーにはOvisのサインインとペアリングが残っていません。ブラウザーはサイトのデータを消すことがあります。PCとセッションはそのままなので、もう一度サインインするかペアリングしてください。",
   link: "PC のリンクまたはアドレス", how: "PC で 設定 → PCとデバイス → 接続を追加 を開きます。QR コードをスマートフォンのカメラで読み取るか、リンクをここに貼り付けてください。6 桁のコードは、PC のアドレスを開くと入力できます。",
   howApp: "PC で 設定 → PCとデバイス → 接続を追加 を開き、QR コードを読み取ってください。6 桁のコードがある場合は PC のアドレスを入力してください。開いた画面で入力できます。",
   open: "開く", scan: "QR コードを読み取る", point: "PC の画面の QR コードに向けてください", others: "ほかの PC",
@@ -50,6 +58,7 @@ const ja: typeof en = {
     relay: { title: "接続をブロック: リレーがセキュリティのネゴシエーション内容を変更しました", text: (name) => `このデバイスは ${name} に接続しませんでした。リレーが途中でセキュリティのネゴシエーション内容を書き換え、${name} への直接経路もつながりませんでした。この接続ではセッションは開かれていません。しばらくしてから、または別のネットワークから再試行してください。` },
     network: { title: "接続をブロック: ネットワークがセキュリティのネゴシエーション内容を変更しました", text: (name) => `このデバイスは ${name} に接続しませんでした。このネットワーク上の何かが途中でセキュリティのネゴシエーション内容を書き換えました。この接続ではセッションは開かれていません。別のネットワークから再試行してください。` },
   },
+  store: "ストアを開く",
   why: {
     off: "PC が応答しません。PC の電源とネットワーク、Ovis が動いているかを確認してください。", relay: "現在、Ovis リレーに接続できません。ネットワークを確認してください。", older: "PC とこちらの Ovis のバージョンが合いません。両方を更新してください。", pc_older: "その PC の Ovis は古く、この画面を使えません。PC で更新してください。", app_older: "このアプリは古く、その PC に接続できません。アプリを更新してください。",
     unknown: "このデバイスが知らない PC です。その PC のアカウントでサインインするか、QR コードで接続してください。", removed: "その PC でこのデバイスが削除されました。新しい QR コードで接続し直してください。", not_in: "その PC はこのデバイスを許可していません。その PC のアカウントでサインインするか、新しい QR コードで接続してください。",
@@ -60,6 +69,8 @@ const ja: typeof en = {
 };
 const zh: typeof en = {
   title: "连接你的电脑", pcs: "你的电脑", account: "登录后可连接账号中的所有电脑。", noPcs: "此账号中还没有电脑。请在电脑上打开 Ovis，进入 设置 → 电脑和设备 → 账号。",
+  mayClear: "添加到主屏幕以保持配对：Safari 可能会清除一周未访问页面的存储数据。",
+  cleared: "此浏览器中已没有你的 Ovis 登录和配对：浏览器有时会清除网站数据。你的电脑和会话都未受影响，请重新登录或配对。",
   link: "电脑的链接或地址", how: "在电脑上打开 设置 → 电脑和设备 → 添加连接。用手机相机扫描二维码，或将链接粘贴到此处。如果是六位代码，请打开电脑的地址，那里会要求输入。",
   howApp: "在电脑上打开 设置 → 电脑和设备 → 添加连接，然后扫描二维码。如果是六位代码，请输入电脑的地址，那里会要求输入。",
   open: "打开", scan: "扫描二维码", point: "对准电脑屏幕上的二维码", others: "其他电脑",
@@ -69,6 +80,7 @@ const zh: typeof en = {
     relay: { title: "连接已阻止：中继篡改了安全协商内容", text: (name) => `此设备未连接到 ${name}：中继在途中篡改了安全协商内容，到 ${name} 的直连路径也未能连接。此连接上没有打开会话。请稍后重试，或换一个网络再试。` },
     network: { title: "连接已阻止：网络篡改了安全协商内容", text: (name) => `此设备未连接到 ${name}：此网络中的某个环节在途中篡改了安全协商内容。此连接上没有打开会话。请换一个网络再试。` },
   },
+  store: "打开应用商店",
   why: {
     off: "电脑没有响应。请确认它已开机并联网，且 Ovis 正在运行。", relay: "目前无法连接 Ovis 中继。请检查网络。", older: "电脑和这里的 Ovis 版本不匹配。请都更新。", pc_older: "那台电脑上的 Ovis 版本过旧，无法使用此界面。请在电脑上更新。", app_older: "此应用版本过旧，无法连接那台电脑。请更新应用。",
     unknown: "此设备不认识那台电脑。请登录它的账号，或用二维码连接。", removed: "那台电脑已移除此设备。请用新的二维码重新连接。", not_in: "那台电脑不允许此设备进入。请登录它的账号，或用新的二维码连接。",

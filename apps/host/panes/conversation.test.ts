@@ -303,6 +303,30 @@ describe("pane process roots", () => {
     expect(environ).toHaveBeenCalledWith(202);
   });
 
+  it("uses Qwen command settings only from the unambiguous local foreground owner", async () => {
+    const qwen = { pid: 202, name: "node", argv: ["node", "--expose-gc", "/opt/node_modules/@qwen-code/qwen-code/cli-entry.js", "--disabled-slash-commands=MoDeL,other", "--openai-api-key", "fixture-secret"], cwd: "/fixture" };
+    const launcher = { pid: 201, name: "node", argv: ["node", "/tools/bin/qwen", "--disabled-slash-commands", "rename"], cwd: "/fixture" };
+    using rpc = spyOn(herdr, "paneProcessInfo").mockResolvedValue({ pane_id: "qwen-fixture", foreground_processes: [launcher, qwen] });
+    using _identity = spyOn(omo, "omoProcessIdentity").mockReturnValue(null);
+    using environ = spyOn(processEnv, "processEnviron").mockReturnValue([
+      "QWEN_HOME=/test-profile", "QWEN_DISABLED_SLASH_COMMANDS=compress", "OPENAI_API_KEY=fixture-secret",
+    ]);
+    expect(await paneProcessRoots("qwen-fixture", "qwen")).toMatchObject({
+      pid: qwen.pid, cwd: "/fixture", environ: ["QWEN_HOME=/test-profile", "QWEN_DISABLED_SLASH_COMMANDS=compress,model"],
+    });
+    expect(environ).toHaveBeenCalledWith(qwen.pid);
+    environ.mockClear();
+    for (const input of [
+      { foreground_processes: [qwen], other_machine: true as const },
+      { foreground_processes: [qwen, { ...qwen, pid: 203 }] },
+      { foreground_processes: [{ pid: 204, name: "echo", argv: ["echo", qwen.argv[2]!] }] },
+    ]) {
+      rpc.mockResolvedValue({ pane_id: "qwen-fixture", ...input });
+      expect(await paneProcessRoots("qwen-fixture", "qwen")).toMatchObject({ pid: null, environ: null });
+    }
+    expect(environ).not.toHaveBeenCalled();
+  });
+
   it("returns no process roots when the process probe fails", async () => {
     using _rpc = spyOn(herdr, "herdrRpc").mockRejectedValue(new Error("fixture unavailable"));
     expect(await paneProcessRoots("missing-fixture", "pi")).toEqual({ omo: null, environ: null, pid: null, cwd: null });

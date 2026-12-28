@@ -154,11 +154,16 @@ export function nextPages(controls: BrowserControls): Pages {
       closes(one);
     }
   }
-  /** Looks whether what was just done there has opened a field: it is told of unless something else is done there before it is found. */
-  async function finds(page: PageWindow): Promise<void> {
-    const field: Field = fields.get(page) ?? { id: `${++found}`, document: page.document() };
+  /** The next one that a press or a key there may open. */
+  function begins(page: PageWindow): Field {
+    const field = { id: `${++found}`, document: page.document() };
     fields.set(page, field);
-    const open = await page.opened().catch(() => null);
+    return field;
+  }
+  /** Looks whether what was just done there has opened a field: it is told of unless something else is done there before it is found. Where that may open one itself, it is left to that one's look. */
+  async function finds(page: PageWindow): Promise<void> {
+    const last = fields.get(page), field = last?.document === page.document() ? last : begins(page);
+    const open = await page.opened(() => (fields.get(page) ?? field) !== field).catch(() => null);
     if (!open || fields.get(page) !== field) return;
     field.open = open;
     changed();
@@ -183,6 +188,7 @@ export function nextPages(controls: BrowserControls): Pages {
     const acts = (): void => {
       if (!page || !passes(deed)) return;
       closes(page);
+      if (deed.type === "pointer" || opens(deed)) begins(page);
       whole!.reads();
     };
     // whether a press is for this page is seen once its turn comes
@@ -230,7 +236,7 @@ export function nextPages(controls: BrowserControls): Pages {
       const field = taken ? openIn(front) : undefined, pick = field && { id: field.id, ...field.open.pick }, file = taken ? page?.file() : undefined;
       // one that is being opened is on its way
       const way = front?.way() ?? { loading: true, back: false, forward: false }, window = page && front !== page ? true : undefined;
-      return { id, held, page: { url, title, pictured, document: drawnOf, ...way, taken, driven, other: other || undefined, reason, shape, front: front?.targetId, window, dialog: page?.dialog(), pick, file, note: page?.note(), blank: frame ? undefined : true }, acts, picture: frame && bytes(frame), drawnIn };
+      return { id, held, page: { url, title, pictured, wide: front?.size().width, document: drawnOf, ...way, taken, driven, other: other || undefined, reason, shape, front: front?.targetId, window, dialog: page?.dialog(), pick, file, note: page?.note(), blank: frame ? undefined : true }, acts, picture: frame && bytes(frame), drawnIn };
     },
     left: () => controls.left().map(({ id, pane, page }) => ({ id, pane, ...nameOf(page) })),
     listen(hear) {

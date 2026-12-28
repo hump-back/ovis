@@ -258,7 +258,9 @@ describe("hermes message rows parsing", () => {
     expect(tools[5]).toMatchObject({ output: "" });
   });
 
-  it("uses the first nonblank code line for Hermes code calls, falling back to file and other fields", () => {
+  it("uses the recorded Hermes code summary and falls back to the first nonblank code line", () => {
+    expect(hermesToolSummary("execute_code", { code: "print('hello')", summary: "  Check the file  " })).toBe("Check the file");
+    expect(hermesToolSummary("execute_code", { code: "print('hello')", summary: "  " })).toBe("print('hello')");
     expect(hermesToolSummary("execute_code", { code: "\nprint('hello')\nprint('world')", file_path: "script.py" })).toBe("print('hello')");
     expect(hermesToolSummary("write_file", { code: " \n ", file_path: "example.ts" })).toBe("example.ts");
     expect(hermesToolSummary("custom_tool", { description: "Do something" })).toBe("Do something");

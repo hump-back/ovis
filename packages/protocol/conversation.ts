@@ -23,6 +23,8 @@ export interface ConversationTurn {
    * match is found by the row its words are in, wherever a page boundary split the turn.
    */
   text_rows?: number[];
+  /** Absolute paths the agent recorded as attached to this user's prompt. */
+  attachments?: string[];
   parts: ConversationPart[];
 }
 
@@ -37,7 +39,7 @@ export interface SkillActivity {
 export type ConversationPart =
   /** `failed`: a request the agent recorded as failed (pi-family `stopReason: "error"`); `text` is "Error: " and its error.
    *  A later part of the same turn is a later request; nothing records whether it was an automatic retry. */
-  | { kind: "text"; text: string; phase?: "commentary" | "final_answer"; failed?: true }
+  | { kind: "text"; text: string; phase?: "commentary" | "final_answer"; failed?: true; failure_reason?: "policy" }
   /** the agent's reasoning block; the client folds it and shows it only on request */
   | { kind: "thinking"; text: string }
   | { kind: "skill"; skill: SkillActivity }

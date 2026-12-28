@@ -32,7 +32,7 @@ export const words: SettingsWords = {
   },
   chat: {
     defaultView: "ペインを開く表示", auto: "自動", chat: "チャット", terminal: "ターミナル", thinking: "思考を表示", hidden: "非表示", folded: "折りたたみ", expanded: "展開",
-    width: "チャットの幅", narrow: "狭い", wide: "広い", full: "全幅", keepScreenOn: "画面をオンのままにする", enterSends: "Enter で送信", returnNewLine: "Return で改行",
+    width: "チャットの幅", handed: "委任したタスクを表示", narrow: "狭い", wide: "広い", full: "全幅", keepScreenOn: "画面をオンのままにする", enterSends: "Enter で送信", returnNewLine: "Return で改行",
     composerButtons: "入力欄のボタン", artifacts: "アーティファクト（Claude Code）", suggestion: "提案", longPaste: "長い貼り付けをファイルにする", showReplies: "入力欄の上に表示",
     addReply: "返信を追加", restoreReplies: "既定に戻す", reply: (n) => `クイック返信 ${n}`, removeReply: (n) => `クイック返信 ${n} を削除`, wrapCode: "長い行を折り返す",
   },
@@ -46,7 +46,7 @@ export const words: SettingsWords = {
   },
   alerts: {
     device: "このデバイスの通知", turnOn: "通知をオンにする", turnOff: "オフにする", httpsOnly: "プッシュ通知には HTTPS または localhost が必要です。iPhone ではホーム画面に追加したアプリを使ってください。",
-    denied: "ブラウザーの設定で通知を許可してから、もう一度お試しください。", when: "通知するとき", question: "応答待ち", permission: "許可が必要",
+    denied: "ブラウザーの設定で通知を許可してから、もう一度お試しください。", deniedPhone: "スマートフォンの設定で Ovis の通知を許可してから、もう一度お試しください。", updateApp: "通知を受け取るには、Ovis アプリを更新してください。", when: "通知するとき", question: "応答待ち", permission: "許可が必要",
     longDone: "長いターンの完了", anyDone: "すべてのターンの完了", workers: "ほかのエージェントのタスク完了", error: "エラーで停止", sound: "通知音を鳴らす", fromPc: (name) => `${name} からの通知`,
   },
   shortcuts: {
@@ -61,6 +61,7 @@ export const words: SettingsWords = {
     },
   },
   about: {
+    noTimings: "まだ計測していません", timed: (n) => `計測 ${n} 件`, firstScreen: (ms) => `最初の画面まで通常 ${ms} ms`,
     version: "Ovis", running: (v) => `${v} を実行中`, versionHelp: "この PC で動いている Ovis のバージョンです。「更新して再起動」は、表示されているリリースをインストールしてから Ovis を再起動します。", latest: "最新の状態です。", newer: (v) => `バージョン ${v} が公開されています。`, check: "更新を確認", updateHerdr: "herdr を更新", updatingHerdr: "herdr を更新しています…", herdrFailed: "herdr を更新できませんでした。理由は出力されませんでした。",
     herdrHelp: "このアプリが動いている PC に最新の herdr をインストールし、実行中のペインを新しいバージョンに移します。ペインとエージェントは動き続け、開いているターミナルは再接続します。",
     herdrStale: (installed, running) => `herdr ${installed} がインストールされていますが、動いているサーバーは ${running} です。更新すると、ペインがインストール済みのバージョンに移ります。`,
@@ -85,6 +86,7 @@ export const words: SettingsWords = {
     language: "アプリの表示言語です。「システム」はブラウザーごとにそのブラウザーの言語に合わせ、ここで言語を選ぶとすべてのデバイスに反映されます。",
     defaultView: "このデバイスで、ペインを最初に開いたときにチャットとターミナルのどちらを表示するかです。「自動」はタッチ画面でエージェントのペインをチャットで、それ以外はターミナルで開きます。シェルのペインは常にターミナルで開きます。自分で切り替えたペインはそのまま残り、この選択を変えるとすべてのペインがこの選択に戻ります。",
     thinking: "チャットでのエージェントの思考を、表示しない、1 行に折りたたむ、開いて表示する、から選びます。表示するかどうかはすべてのデバイスに、折りたたむか開くかはこのデバイスだけに適用されます。",
+    handed: "このエージェントがほかのペインのエージェントに委任した、または受け取ったタスクを、入力欄のタスク一覧に表示します。",
     chatWidth: "大きな画面で、会話とメッセージ入力欄が広がれる最大の幅です。それより狭いペインには影響しません。",
     keepScreenOn: "ターミナルやチャットのペインを開いていて、アプリが前面にある間、このデバイスの画面が消えないようにします。",
     returnNewLine: "オンのとき、このデバイスでは Return で改行し、送信ボタンで送信します。オフのとき、Return でそのまま送信します。",
@@ -179,6 +181,7 @@ export const words: SettingsWords = {
     speed: { label: "このデバイスの応答速度" },
   },
   old: {
+    installApp: "Ovis をアプリとしてインストール", installHelp: "専用のウィンドウとアイコンで開けます。",
     sidebar: "サイドバー", fileFormat: "ファイル形式", import: "読み込む", record: "記録", resetShortcuts: "ショートカットをリセット", editKeyBar: "キーバーを編集", sendTest: "テスト送信", copy: "コピー", install: "インストール",
     offHere: "このデバイスではオフ", alertsOff: "通知オフ", sent: "テスト通知を送信しました。このデバイスに通知が届いたか確認してください。", sendFailed: "テスト通知を送信できませんでした。もう一度お試しください。", missing: "このデバイスのプッシュ通知の登録がありません。通知をもう一度オンにしてください。",
     gone: "このデバイスの通知の接続が切れました。通知をもう一度オンにして、接続し直してください。", onAgain: "通知をもう一度オンにする", onlyWatches: "このデバイスは閲覧専用です。", sending: "送信中…",

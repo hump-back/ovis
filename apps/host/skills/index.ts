@@ -8,6 +8,7 @@ import { source as opencode } from "./opencode.ts";
 import { source as grok } from "./grok.ts";
 import { source as hermes } from "./hermes.ts";
 import { source as agy } from "./agy.ts";
+import { source as qwen } from "./qwen.ts";
 
 export interface ProcessRoots {
   readonly agentDir?: string | null;
@@ -50,7 +51,7 @@ const omoFirstByName: AgentCommandSource = {
     return omo.discover(ctx).filter(({ name }) => !names.has(name) && Boolean(names.add(name)));
   },
 };
-const sources = { omo: omoFirstByName, claude, codex, pi, omp, opencode, grok, hermes, agy };
+const sources = { omo: omoFirstByName, claude, codex, pi, omp, opencode, grok, hermes, agy, qwen };
 export type CommandAgent = keyof typeof sources;
 export const AGENT_SOURCES: Record<string, AgentCommandSource> = sources;
 

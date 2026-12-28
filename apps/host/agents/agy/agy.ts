@@ -6,8 +6,8 @@ import { closeSync, fstatSync, openSync, read as readFd, readSync, realpathSync,
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import type { ConversationPart, ConversationTurn } from "../../../../packages/protocol/protocol.ts";
-import { readAgyTask, type AgyTaskState } from "./agy-task-ledger.ts";
+import type { ConversationPart, ConversationTurn, OmoTaskResult } from "../../../../packages/protocol/protocol.ts";
+import { agyCommandEvent, agySubagentIndexRow, readAgyTask, type AgyCommandEvent, type AgyTaskState } from "./agy-task-ledger.ts";
 import { imageType, MAX_IMAGE_BYTES } from "../common/codex-images.ts";
 import { ConversationReadPending } from "../common/conversation-shared.ts";
 import { HISTORY_IDS_KEPT, LEDGER_BASE, LEDGERS_KEPT } from "../common/history-kept.ts";
@@ -34,7 +34,7 @@ const hash = (value: string): string => createHash("sha256").update(value).diges
 const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 export class AgyUnavailable extends Error { constructor() { super("Agy history is unavailable"); } }
 interface StepModel { model: string; reasoning_effort: string | null; source: "settings" | "planner" }
-interface Step { index: number; start: number; end: number; type: string; status: string; digest: string; activity?: "working" | "idle" | undefined; model?: StepModel | undefined; compact?: true | undefined }
+interface Step { index: number; start: number; end: number; type: string; status: string; digest: string; activity?: "working" | "idle" | undefined; model?: StepModel | undefined; compact?: true | undefined; command?: AgyCommandEvent | undefined; subagent?: Record<string, unknown> | undefined }
 interface Index { replayRows: Step[] | undefined; ambiguous: boolean; origin: number; base: number; identity: string; size: number; changed: string; scanned: number; prefix: Hash; revision: string; steps: Step[]; visible: Step[]; retired: Set<number>; resume?: LeftIndex | undefined }
 const indexes = new Map<string, Index>();
 /**
@@ -45,6 +45,13 @@ const indexes = new Map<string, Index>();
  */
 interface LeftIndex { origin: number; base: number; identity: string; scanned: number; digest: string; steps: Float64Array; visible: Float64Array; retired: number[]; revision: string }
 const leftIndexes = new Map<string, LeftIndex>();
+const stoppedByIndex = new WeakMap<Index, number>();
+
+/** A terminal step stored in SQLite may change without the JSONL growing. */
+export function agyStopped(path: string): number | undefined {
+  const index = indexes.get(path);
+  return index && stoppedByIndex.get(index);
+}
 
 // an index let go before it has read as far as the one it takes over from still stands for that one
 const leaveIndex = (index: Index): LeftIndex => index.resume ?? {
@@ -207,7 +214,7 @@ export async function agyCatalogOffThread(path: string): Promise<{ indices: Set<
   return { indices: new Set(rows.indices), stopped: rows.stopped };
 }
 
-export interface AgyProjection { base: number; segments: { start: number; end: number }[]; promptStarts: number[]; revision: string; indices: number[]; activity: "working" | "idle"; model: string | null; reasoning_effort: string | null }
+export interface AgyProjection { completedSubagents: ReadonlyMap<number, Pick<OmoTaskResult, "id" | "title" | "duration_ms" | "agent" | "model">>; completedCommands: ReadonlyMap<number, { id: string; title: string; duration_ms: number }>; base: number; segments: { start: number; end: number }[]; promptStarts: number[]; revision: string; indices: number[]; activity: "working" | "idle"; model: string | null; reasoning_effort: string | null }
 const SETTINGS_OPEN = "<USER_SETTINGS_CHANGE>";
 const SETTINGS_CLOSE = "</USER_SETTINGS_CHANGE>";
 // display names hold dots (`Gemini 3.8 Flash (High)`): the value ends at the sentence's period
@@ -401,7 +408,7 @@ async function scanLines(path: string, fd: number, index: Index, size: number, r
         : value.type === "PLANNER_RESPONSE"
           ? (Array.isArray(value.tool_calls) && value.tool_calls.length > 0) || typeof value.content !== "string" || !value.content.trim() ? "working" : "idle"
           : undefined;
-      foldStep(index, { index: number, start: lineStart, end: lineEnd, type: value.type as string, status: String(value.status ?? ""), digest, activity, model: stepModel(value), compact });
+      foldStep(index, { index: number, start: lineStart, end: lineEnd, type: value.type as string, status: String(value.status ?? ""), digest, activity, model: stepModel(value), compact, command: agyCommandEvent(value), subagent: agySubagentIndexRow(value) });
       index.prefix.update(rawLine);
       index.scanned = lineEnd;
       resumeIndex(path, index);
@@ -439,6 +446,8 @@ function agyReduce(index: Index, { indices: catalog, stopped }: { indices: Set<n
     index.revision = randomUUID();
     index.base = index.origin;
   }
+  if (stopped === null) stoppedByIndex.delete(index);
+  else stoppedByIndex.set(index, stopped);
   index.visible = visible;
   const segments: AgyProjection["segments"] = [];
   const promptStarts: number[] = [], indices: number[] = [];
@@ -447,7 +456,28 @@ function agyReduce(index: Index, { indices: catalog, stopped }: { indices: Set<n
   let model: string | null = null;
   let reasoning_effort: string | null = null;
   let display: { key: string; model: string; reasoning_effort: string | null } | null = null;
+  const commandStarts = new Map<string, Extract<AgyCommandEvent, { kind: "start" }>>();
+  const completedCommands = new Map<number, { id: string; title: string; duration_ms: number }>();
+  const subagents: AgyTaskState = { tasks: new Map() };
+  const completedSubagents = new Map<number, Pick<OmoTaskResult, "id" | "title" | "duration_ms" | "agent" | "model">>();
   for (const step of visible) {
+    if (step.subagent !== undefined) {
+      const task = readAgyTask(subagents, step.subagent);
+      if (task && subagents.agyHistory?.has(task.id)) {
+        const { id, title, duration_ms, agent, model } = task;
+        completedSubagents.set(step.index, { id, title, duration_ms, agent, model });
+      }
+    } else if (step.type === "PLANNER_RESPONSE" || step.type === "USER_INPUT") delete subagents.agyDispatch;
+    else if (step.type === "GENERIC" && step.status !== "RUNNING") subagents.agyDispatch?.delete(step.index);
+    const command = step.command;
+    if (command?.kind === "start") commandStarts.set(command.id, command);
+    else if (command?.kind === "end") {
+      const started = commandStarts.get(command.id);
+      if (started !== undefined && command.at >= started.at) {
+        completedCommands.set(step.index, { id: command.id, title: started.title, duration_ms: command.duration ?? command.at - started.at });
+        commandStarts.delete(command.id);
+      }
+    }
     if (step.activity !== undefined) activity = step.activity;
     if (step.model !== undefined) {
       if (step.model.source === "settings") {
@@ -475,7 +505,7 @@ function agyReduce(index: Index, { indices: catalog, stopped }: { indices: Set<n
   // the database's last step is a stopped reply, never exported: its turn is over. A cancelled background command has
   // the same status but a ledger line (`RUNNING`), and Agy carries on past it. A line a rewind dropped is no such line.
   if (stopped !== null && !retained.some((step) => step.index === stopped)) activity = "idle";
-  return { base: index.base, segments, promptStarts, revision: index.revision, indices, activity, model, reasoning_effort };
+  return { base: index.base, segments, promptStarts, revision: index.revision, indices, activity, model, reasoning_effort, completedCommands, completedSubagents };
 }
 
 // A cursor is local to a revision. Do not allow an invalid request to force an unbounded scan.
@@ -604,9 +634,19 @@ function outputRef(path: string, step: Step): string {
   const index = indexes.get(path)!;
   return `agy:${hash(JSON.stringify([path, index.identity, index.revision, step.start, step.digest]))}`;
 }
+// Task ids can have multiple completed turns. A completion's ledger step, rather
+// than its task id, identifies which turn the page should restore.
+const agyTaskSteps = new WeakMap<OmoTaskResult, number>();
+export function agyTaskStep(task: OmoTaskResult): number | undefined {
+  return agyTaskSteps.get(task);
+}
+
 export function parseAgyTranscript(text: string, path?: string): ConversationTurn[] {
   const turns: ConversationTurn[] = [];
-  const steps = path ? new Map(indexes.get(path)?.visible.map((step) => [step.index, step])) : undefined;
+  const index = path ? indexes.get(path) : undefined;
+  const steps = index ? new Map(index.visible.map((step) => [step.index, step])) : undefined;
+  let lastStep = -1;
+  let failure: { part: Extract<ConversationPart, { kind: "text" }>; ts: string | null } | undefined;
   let idle = false;
   let woken = false;
   const tasks: AgyTaskState = { tasks: new Map() };
@@ -660,9 +700,23 @@ export function parseAgyTranscript(text: string, path?: string): ConversationTur
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
     const value = entry(line);
+    if (typeof value.step_index === "number") lastStep = value.step_index;
+    if ((value.type === "PLANNER_RESPONSE" && value.status === "ERROR")
+      || (value.type === "ERROR_MESSAGE" && value.status === "DONE")) {
+      const error = typeof value.error === "string" ? value.error : typeof value.content === "string" ? value.content : "";
+      const first = error.trim().split(/\r?\n/, 1)[0] ?? "";
+      if (first) {
+        const policy = /\bblocked by content safety filters\b/i.test(first);
+        const reason = policy ? first.match(/(?:a )?response(?: attempt)? (?:was )?blocked by content safety filters[^.]*\.?/i)?.[0] ?? first : first;
+        failure = { part: { kind: "text", text: reason.slice(0, 500), failed: true, ...(policy ? { failure_reason: "policy" } : {}) }, ts: typeof value.created_at === "string" ? value.created_at : null };
+      }
+      readAgyTask(tasks, value);
+      continue;
+    }
     const content = typeof value.content === "string" ? value.content : "";
     const ts = typeof value.created_at === "string" ? value.created_at : null;
     const card = readAgyTask(tasks, value);
+    if (card && typeof value.step_index === "number") agyTaskSteps.set(card, value.step_index);
     if (value.status !== "DONE") continue;
     if (value.type === "GENERIC" && pendingBatch !== null) {
       pendingBatch.generics.push({ stepIndex: value.step_index as number, content, images: agyMediaImages(value, line, value.step_index as number), line, ts, step: steps?.get(value.step_index as number) });
@@ -670,6 +724,8 @@ export function parseAgyTranscript(text: string, path?: string): ConversationTur
     }
     flushBatch();
     if (value.type === "USER_INPUT") {
+      if (failure) appendAssistant([failure.part], failure.ts, true);
+      failure = undefined;
       const envelope = agyEnvelope(content);
       const skills = envelope === null ? [] : agyInvokedSkills(envelope.request, envelope.metadata).map((skill) => ({ kind: "skill" as const, skill }));
       turns.push({ role: "user", ts, parts: [{ kind: "text", text: envelope?.request ?? content }, ...skills] });
@@ -723,6 +779,7 @@ export function parseAgyTranscript(text: string, path?: string): ConversationTur
       continue;
     }
     if (value.type === "PLANNER_RESPONSE") {
+      failure = undefined;
       idle = completed;
       if (callParts.length > 0 && !malformedCall) {
         pendingBatch = { plannerIndex: value.step_index as number, calls: callParts, generics: [] };
@@ -731,6 +788,12 @@ export function parseAgyTranscript(text: string, path?: string): ConversationTur
     appendAssistant(parts, ts, value.type === "PLANNER_RESPONSE");
   }
   flushBatch();
+  // The final error may be kept only in SQLite. A historical page instead
+  // ends immediately before its next prompt, which also settles its retries.
+  if (failure && (!index || stoppedByIndex.has(index)
+    || index.visible.some((step) => step.index > lastStep && step.type === "USER_INPUT" && step.status === "DONE"))) {
+    appendAssistant([failure.part], failure.ts, true);
+  }
   if (woken) unmark(turns.at(-1));
   return turns;
 }

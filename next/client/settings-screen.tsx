@@ -1,11 +1,13 @@
-import { ALargeSmall, AppWindow, ArrowDownUp, ArrowLeft, Bell, BellRing, Bot, Brain, CheckCheck, ChevronLeft, ChevronRight, CircleDot, ClipboardCopy, ClipboardPaste, Code, CornerDownLeft, Cpu, ExternalLink, FileText, FlaskConical, FoldVertical, Gauge, GitPullRequest, Globe, Hand, History, Image as ImageIcon, Info, Keyboard, Languages, Layers, ListChecks, ListTree, LockKeyhole, type LucideIcon, MessageCircleQuestionMark, MessageSquare, MessageSquareReply, MessagesSquare, Monitor, Mouse, MousePointer2, MoveHorizontal, MoveVertical, OctagonX, Palette, PanelBottom, Paperclip, Plus, Rows3, Search, Server, ShieldAlert, ShieldCheck, Sparkles, SquareTerminal, SunMoon, TextCursorInput, Timer, Type, Underline, Vibrate, Volume2, WrapText, X, Zap } from "lucide-react";
+import { ALargeSmall, AppWindow, ArrowDownUp, ArrowLeft, Bell, BellRing, Bot, Brain, CheckCheck, ChevronLeft, ChevronRight, CircleDot, ClipboardCopy, ClipboardPaste, Code, CornerDownLeft, Cpu, ExternalLink, FileText, FlaskConical, FoldVertical, Forward, Gauge, GitPullRequest, Globe, Hand, History, Image as ImageIcon, Info, Keyboard, Languages, Layers, ListChecks, ListTree, LockKeyhole, type LucideIcon, MessageCircleQuestionMark, MessageSquare, MessageSquareReply, MessagesSquare, Monitor, MonitorDown, Mouse, MousePointer2, MoveHorizontal, MoveVertical, OctagonX, Palette, PanelBottom, Paperclip, Plus, Rows3, Search, Server, ShieldAlert, ShieldCheck, Sparkles, SquareTerminal, SunMoon, TextCursorInput, Timer, Type, Underline, Vibrate, Volume2, WrapText, X, Zap } from "lucide-react";
 import { Fragment, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { DEFAULT_KEY_BAR_LAYOUT, editKeyBar, type KeyBarEdit, keyBarEditRefusal, keyBarItemId, keyBarItemLabel, type KeyBarLayout, keyBarLayoutOf, PREDICTIVE_ECHO_CHOICES } from "../../packages/terminal/index.ts";
 import { isOrdered, keepOrder, type Order, orderNow } from "./agent-order.ts";
-import { alertsNow, appAlerts, canAlert, type Tried, tryAlert, TURNED, turnOff, turnOn, turnOnAnew } from "./alerts.ts";
+import { alertsNow, byPhone, canAlert, permission, type Tried, tryAlert, TURNED, turnOff, turnOn, turnOnAnew } from "./alerts.ts";
 import { Awaited } from "./awaited.tsx";
 import { chatSettings, DEFAULT_REPLIES } from "./chat/settings.ts";
+import { copyTold } from "./copy.ts";
 import { go } from "./go.ts";
+import { install, offerNow, onOffer } from "./install-app.ts";
 import { later } from "./later.ts";
 import type { ScreenProps } from "./main.tsx";
 import { ONE_SIDED } from "./one-sided.ts";
@@ -15,14 +17,16 @@ import { ownOf, pcOf } from "./pcs.ts";
 import { recall } from "./remember.ts";
 import { BTN, BTN_GHOST, BTN_PRIMARY, CARD, Card, Chip, Chips, Choice, Fold, folded, FontField, Found, INPUT, KEY_ICONS, Row, Segmented, Sought, Stepper, stepRadio, SwitchRow, useSought, Words } from "./settings-parts.tsx";
 import { HerdrRow } from "./settings-herdr.tsx";
-import { alertsOf, alertsOff, all, chatSize, chosen, fields, fileSize, heard, notifySettings, saved, set, settings, settingsVersion, subscribeSettings, touch, uiSize } from "./settings.ts";
+import { alertsOf, alertsOff, all, chatSize, chosen, fields, fileSize, heard, notifySettings, saved, set, settings, settingsVersion, speaks, subscribeSettings, touch, uiSize } from "./settings.ts";
 import { askAgain, discardFailed, editThemes, RENDERER_CHOICES, RENDERER_KEY, retrySave, storedRenderer, syncPc, useSaveState } from "./settings-sync.ts";
 import { ThemeFile, useBrought } from "./settings-theme-files.tsx";
 import { CountsRow, VersionRow } from "./settings-update.tsx";
 import { barNow, HISTORY_MB, keepBar, SIZES, smallScreen, terminalSettings } from "./terminal/settings.ts";
-import { DOOR, HOME, NARROW } from "./way.ts";
+import { DOOR, HOME, NARROW, reloadLanguage } from "./way.ts";
 import { isOutdated, t } from "./words.ts";
 import type { SettingsWords } from "./words/settings/en.ts";
+import { report } from "./timings.ts";
+import { alongWith } from "./twin-themes.ts";
 type Group = keyof SettingsWords["groups"];
 type ThemeKey = keyof SettingsWords["themes"];
 /** The pages in the order and under the headings of today's settings. */
@@ -56,8 +60,6 @@ export const useNarrow = matching(NARROW);
 const usePhone = matching("(pointer: coarse) and (max-width: 500px), (pointer: coarse) and (max-height: 500px)"), useDarkSystem = matching("(prefers-color-scheme: dark)");
 /** Whether somebody turned it on: in a record of its own. */
 const kept = (name: string): boolean => saved(name) === true;
-/** Leads to where today's settings do it. */
-const Leads = ({ on, page, section, icon: Icon, name, children }: { on: boolean; page: Group; section?: string; icon?: LucideIcon; name?: string; children: string }) => <a className={`${BTN} flex-none whitespace-nowrap`} aria-label={name} {...settingsLink(on, page, section)}>{Icon && <Icon size={16} aria-hidden="true" />}{children}</a>;
 
 const REACHES = touch ? 0 : 22;
 function ThemeStrip({ w, own, watchOnly, side, onSide }: { w: SettingsWords; own: PcView; watchOnly: boolean; side: "dark" | "light"; onSide: (s: "dark" | "light") => void }) {
@@ -73,7 +75,11 @@ function ThemeStrip({ w, own, watchOnly, side, onSide }: { w: SettingsWords; own
     look();
   }, [side, active, here, brought.length]);
   useEffect(() => { if (!strip.current) return; const sizes = new ResizeObserver(look); sizes.observe(strip.current); return () => sizes.disconnect(); }, []);
-  const card = (id: ThemeKey) => cardOf(id, w.themes[id], PALETTES[`${id.replace(/-(?:latte|day)$/, "")} ${modeOf(id)}`]!.split(" "), !imported && active === id, () => set(key, id, own));
+  const card = (id: ThemeKey) => cardOf(id, w.themes[id], PALETTES[`${id.replace(/-(?:latte|day)$/, "")} ${modeOf(id)}`]!.split(" "), !imported && active === id, () => {
+    const also = typeof fields(saved("ovis:custom-themes"))[other] === "string" ? undefined : alongWith(id, side, active, chosen(other));
+    set(key, id, own);
+    if (also) set(`${other}Theme`, also, own);
+  });
   const rule = <span className="mt-1.5 mb-5 w-px flex-none bg-line-strong" aria-hidden="true" />;
   const cardOf = (id: string, name: string, [bg, panel, raised, line, accent, text, dim, primary]: readonly string[], on: boolean, choose: () => void) => {
     const bar = (background: string | undefined, width = "") => <i className={`block h-0.75 rounded-full ${width}`} style={{ background }} />;
@@ -140,7 +146,7 @@ function AppearancePage({ w, own, watchOnly }: { w: SettingsWords; own: PcView; 
     <Card group="interface">
       <Row icon={Rows3} label={a.density} help={w.help.density} wide undo={all["density"] === "compact" && (() => set("density", "comfortable", own))}><Segmented label={a.density} value={all["density"] === "compact" ? "compact" : "comfortable"} onChange={(v) => set("density", v, own)} options={[{ value: "comfortable", label: a.comfortable }, { value: "compact", label: a.compact }]} /></Row>
       <Row icon={MousePointer2} label={w.rows.agentMoves.label} help={w.rows.agentMoves.help} wide undo={settings.agentMoves !== "full" && (() => set("agentMoves", "full", own))}><Segmented label={w.rows.agentMoves.label} value={settings.agentMoves} onChange={(v) => set("agentMoves", v, own)} options={(["full", "quiet", "off"] as const).map((value) => ({ value, label: w.rows.agentMoves.options[value] }))} /></Row>
-      <Row icon={Languages} label={a.language} help={w.help.language} undo={!watchOnly && !!settings.language && (() => set("language", "system", own))} state={isOutdated() && <span className="inline-flex items-center gap-2 text-accent">{w.reloadLanguage}<button type="button" className="underline" onClick={() => location.reload()}>{w.reload}</button></span>}><Choice label={a.language} value={here} disabled={watchOnly} onChange={(v) => set("language", v, own)} options={[{ value: "system", label: a.system }, { value: "en", label: "English" }, { value: "ko", label: "한국어" }, { value: "ja", label: "日本語" }, { value: "zh", label: "简体中文" }]} /></Row>
+      <Row icon={Languages} label={a.language} help={w.help.language} undo={!watchOnly && !!settings.language && (() => set("language", "system", own))} state={isOutdated() && <span className="inline-flex items-center gap-2 text-accent">{w.reloadLanguage}<button type="button" className="underline" onClick={() => reloadLanguage(speaks())}>{w.reload}</button></span>}><Choice label={a.language} value={here} disabled={watchOnly} onChange={(v) => set("language", v, own)} options={[{ value: "system", label: a.system }, { value: "en", label: "English" }, { value: "ko", label: "한국어" }, { value: "ja", label: "日本語" }, { value: "zh", label: "简体中文" }]} /></Row>
     </Card>
     <SidebarCard w={w} order={orderNow()} />
     <Fold title={w.more}><Card group="sidebar-more" title={o.sidebar}>
@@ -163,6 +169,7 @@ function ChatPage({ w, own, watchOnly, phone }: { w: SettingsWords; own: PcView;
       <Row icon={AppWindow} label={w.chat.defaultView} help={w.help.defaultView} wide undo={back("defaultView", "auto", !!settings.opensWith)}><Segmented label={w.chat.defaultView} value={settings.opensWith ?? "auto"} onChange={(v) => set("defaultView", v, own)} options={[{ value: "auto", label: w.chat.auto }, { value: "chat", label: w.chat.chat }, { value: "terminal", label: w.chat.terminal }]} /></Row>
       <Row icon={Brain} label={w.chat.thinking} help={w.help.thinking} wide undo={!watchOnly && (chatSettings.thinking || chatSettings.thoughtsOpen) && (() => { set("showThinking", false, own); set("expandThinking", false, own); })}><Segmented label={w.chat.thinking} value={thinking} onChange={(v) => { if (v === "hidden") set("showThinking", false, own); else { if (!chatSettings.thinking) set("showThinking", true, own); set("expandThinking", v === "expanded", own); } }} options={[{ value: "hidden", label: w.chat.hidden, disabled: watchOnly }, { value: "folded", label: w.chat.folded, disabled: watchOnly && !chatSettings.thinking }, { value: "expanded", label: w.chat.expanded, disabled: watchOnly && !chatSettings.thinking }]} /></Row>
       {!phone && <Row icon={MoveHorizontal} label={w.chat.width} help={w.help.chatWidth} wide undo={back("chatWidth", "default", (settings.chatWidth ?? "default") !== "default")}><Segmented label={w.chat.width} value={settings.chatWidth ?? "default"} onChange={(v) => set("chatWidth", v, own)} options={[{ value: "narrow", label: w.chat.narrow }, { value: "default", label: w.default }, { value: "wide", label: w.chat.wide }, { value: "full", label: w.chat.full }]} /></Row>}
+      <SwitchRow icon={Forward} label={w.chat.handed} help={w.help.handed} usual={false} checked={chatSettings.handed} onChange={(v) => set("showDelegatedTasks", v, own)} />
     </Card>
     <Card group="composer" title={w.sections.composer}>
       <SwitchRow icon={CornerDownLeft} label={touch ? w.chat.returnNewLine : w.chat.enterSends} help={touch ? w.help.returnNewLine : w.help.enterSends} usual checked={touch ? !chatSettings.enterSends : chatSettings.enterSends} onChange={(v) => set("enterSends", touch ? !v : v, own)} />
@@ -249,13 +256,17 @@ function TerminalPage({ w, own, pcs, phone, found }: { w: SettingsWords; own: Pc
   </>;
 }
 
+/** Nobody tells of a permission that changed in the browser's or the phone's settings: it is read as somebody comes back. */
+const ALERTS_CHANGE = [TURNED, "storage", "focus", "visibilitychange"];
+function hearAlerts(changed: () => void): () => void { for (const ev of ALERTS_CHANGE) window.addEventListener(ev, changed); return () => { for (const ev of ALERTS_CHANGE) window.removeEventListener(ev, changed); }; }
+
 function AlertsPage({ w, own, pcs }: { w: SettingsWords; own: PcView; pcs: readonly PcView[] }) {
   const [busy, setBusy] = useState(false), [tried, setTried] = useState<Tried | "tries" | null>(null), [msg, setMsg] = useState<string | null>(null);
-  const now = useSyncExternalStore((fn) => { for (const ev of [TURNED, "storage"]) window.addEventListener(ev, fn); return () => { for (const ev of [TURNED, "storage"]) window.removeEventListener(ev, fn); }; }, alertsNow);
-  const supported = canAlert(), denied = supported && Notification.permission === "denied";
+  const now = useSyncExternalStore(hearAlerts, alertsNow), may = useSyncExternalStore(hearAlerts, () => canAlert() ? permission() : null);
+  const supported = canAlert(), denied = supported && may === "denied", refusal = byPhone ? w.alerts.deniedPhone : w.alerts.denied;
   const togglePush = async (): Promise<void> => {
     setBusy(true); setMsg(null); setTried(null);
-    try { if (now !== "off") { await turnOff(); setMsg(t.alertsOff); } else { const ok = await turnOn(); setMsg(ok ? t.alertsOn : Notification.permission === "denied" ? w.alerts.denied : t.alertsFailed); } }
+    try { if (now !== "off") { await turnOff(); setMsg(t.alertsOff); } else { const ok = await turnOn(); setMsg(ok ? t.alertsOn : permission() === "denied" ? refusal : t.alertsFailed); } }
     catch { setMsg(t.alertsFailed); } finally { setBusy(false); }
   };
   const sendOne = async (): Promise<void> => {
@@ -268,7 +279,7 @@ function AlertsPage({ w, own, pcs }: { w: SettingsWords; own: PcView; pcs: reado
     setMsg(await turnOnAnew().catch(() => false) ? t.alertsOn : t.alertsFailed); setBusy(false);
   };
   const lost = tried === "missing" || tried === "gone", came = tried && tried !== "tries" ? { sent: w.old.sent, missing: w.old.missing, gone: w.old.gone, watch: w.old.onlyWatches, failed: w.old.sendFailed }[tried] : null;
-  const state = msg ?? came ?? (!supported ? w.alerts.httpsOnly : denied ? w.alerts.denied : now === "off" ? alertsOff() ? w.old.alertsOff : w.old.offHere : t.alertsNow(now));
+  const state = denied ? refusal : msg ?? came ?? (!supported ? byPhone ? w.alerts.updateApp : w.alerts.httpsOnly : now === "off" ? alertsOff() ? w.old.alertsOff : w.old.offHere : t.alertsNow(now));
   const pcsOff = Array.isArray(heard["pcsOff"]) ? heard["pcsOff"].filter((x): x is string => typeof x === "string") : [];
   return <>
     <Card>
@@ -292,10 +303,22 @@ function AlertsPage({ w, own, pcs }: { w: SettingsWords; own: PcView; pcs: reado
   </>;
 }
 
-function AboutPage({ w, own, watchOnly, on }: { w: SettingsWords; own: PcView; watchOnly: boolean; on: boolean }) {
+function InstallRow({ w }: { w: SettingsWords }) {
+  const offer = useSyncExternalStore(onOffer, offerNow);
+  return offer && <Row icon={MonitorDown} label={w.old.installApp} help={w.old.installHelp}><button type="button" className={BTN} aria-label={w.old.installApp} onClick={() => void install()}>{w.old.install}</button></Row>;
+}
+
+function SpeedRow({ w }: { w: SettingsWords }) {
+  const [{ count, first, text }] = useState(report);
+  return <Row icon={Gauge} label={w.rows.speed.label} state={count === 0 ? w.about.noTimings : first === null ? w.about.timed(count) : w.about.firstScreen(first)}>
+    <button type="button" className={BTN} aria-label={`${w.old.copy}: ${w.rows.speed.label}`} disabled={count === 0} onClick={() => void copyTold(text, "text")}>{w.old.copy}</button>
+  </Row>;
+}
+
+function AboutPage({ w, own, watchOnly }: { w: SettingsWords; own: PcView; watchOnly: boolean }) {
   return <>
     <Card><VersionRow own={own} watchOnly={watchOnly} /><HerdrRow own={own} watchOnly={watchOnly} /><CountsRow own={own} watchOnly={watchOnly} /></Card>
-    <Card><Row icon={Gauge} label={w.rows.speed.label}><Leads on={on} page="about" section="about" name={`${w.old.copy}: ${w.rows.speed.label}`}>{w.old.copy}</Leads></Row>{([[Globe, w.about.website, "https://ovis.sh/", w.about.openSite], [Code, w.about.source, "https://github.com/ovis-sh/ovis", w.about.starGithub], [MessagesSquare, w.about.community, "https://ovis.sh/discord", w.about.joinDiscord]] as const).map(([icon, label, href, text]) => <Row key={href} icon={icon} label={label}><a className={BTN} href={href} target="_blank" rel="noreferrer">{text}</a></Row>)}</Card>
+    <Card><SpeedRow w={w} />{([[Globe, w.about.website, "https://ovis.sh/", w.about.openSite], [Code, w.about.source, "https://github.com/ovis-sh/ovis", w.about.starGithub], [MessagesSquare, w.about.community, "https://ovis.sh/discord", w.about.joinDiscord]] as const).map(([icon, label, href, text]) => <Row key={href} icon={icon} label={label}><a className={BTN} href={href} target="_blank" rel="noreferrer">{text}</a></Row>)}</Card>
   </>;
 }
 
@@ -340,15 +363,14 @@ export function SettingsView({ pcs, at, w, close }: ScreenProps & { w: SettingsW
   const pageOf = (id: Group, sought = false): ReactNode => id === "appearance" ? <AppearancePage w={w} own={own} watchOnly={watchOnly} />
     : id === "chat" ? <ChatPage w={w} own={own} watchOnly={watchOnly} phone={phone} />
     : id === "terminal" ? <TerminalPage w={w} own={own} pcs={pcs} phone={phone} found={() => setQuery("")} />
-    : id === "alerts" && appAlerts ? <Card><Row icon={BellRing} label={w.alerts.device}><Leads on={on} page="alerts">{w.groups.alerts}</Leads></Row></Card>
     : id === "alerts" ? <AlertsPage w={w} own={own} pcs={pcs} />
     : id === "shortcuts" ? <Shortcuts w={w} />
     : id === "devices" ? <LazyDevices pcs={pcs} watchOnly={watchOnly} ofAccount={at["page"] === "account" && !sought} load={<Card group="remote-more"><SwitchRow label={w.appearance.pcLoad} note={w.help.pcLoad} usual checked={settings.pcLoad} onChange={(v) => set("pcLoad", v, own)} /></Card>}>
-      <Card group="phone-more" title={w.sections.thisDevice}><SwitchRow label={w.chat.keepScreenOn} note={w.help.keepScreenOn} usual={false} checked={settings.staysLit} onChange={(v) => set("keepScreenOn", v, own)} /></Card>
+      <Card group="phone-more" title={w.sections.thisDevice}><InstallRow w={w} /><SwitchRow label={w.chat.keepScreenOn} note={w.help.keepScreenOn} usual={false} checked={settings.staysLit} onChange={(v) => set("keepScreenOn", v, own)} /></Card>
     </LazyDevices>
     : id === "github" ? <LazyGitHub pcs={pcs} watchOnly={watchOnly} />
-    : id === "about" ? <AboutPage w={w} own={own} watchOnly={watchOnly} on={on} />
-    : agentsMod ? <agentsMod.AgentSettingsPages page={id as Parameters<typeof agentsMod.AgentSettingsPages>[0]["page"]} pcs={pcs} own={own} watchOnly={watchOnly} on={on} said={w} /> : <p className="px-4 py-3 text-xs text-dim" role="status">…</p>;
+    : id === "about" ? <AboutPage w={w} own={own} watchOnly={watchOnly} />
+    : agentsMod ? <agentsMod.AgentSettingsPages page={id as Parameters<typeof agentsMod.AgentSettingsPages>[0]["page"]} pcs={pcs} own={own} watchOnly={watchOnly} said={w} /> : <p className="px-4 py-3 text-xs text-dim" role="status">…</p>;
   const line = narrow ? "min-h-12 gap-3 pr-3 pl-4 text-base" : "min-h-8.5 gap-3 rounded-md px-3 text-sm touch:min-h-11", size = narrow ? 18 : 16;
   const inside = (Icon: LucideIcon, text: string, here = false) => <><Icon size={size} className={`flex-none ${here ? "text-accent" : "text-dim"}`} aria-hidden="true" /><span className="min-w-0 flex-1 truncate">{text}</span>{narrow && <ChevronRight size={16} className="flex-none text-dim" aria-hidden="true" />}</>;
   const navLink = ([id, Icon]: readonly [Group, LucideIcon]) => { const here = !searching && page === id; return <a key={id} href={`${HOME}/settings/${id}`} data-replace={narrow ? undefined : ""} aria-current={here ? "page" : undefined} onClick={() => setQuery("")} className={`flex items-center ${line} ${here ? "bg-row font-semibold text-strong shadow-edge" : "font-medium text-text hover:bg-row-hover"}`}>{inside(Icon, w.groups[id], here)}</a>; };

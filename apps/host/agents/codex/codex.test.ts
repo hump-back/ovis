@@ -107,6 +107,39 @@ const cpuRatio = <K, T>(make: (input: K) => () => T, reference: K, subject: K): 
   }
 };
 
+it("keeps a recorded Codex command description and retains the command in its input", () => {
+  const command = "printf test";
+  const descriptions = ["  Check the file  ", "  ", undefined];
+  const turns = parseCodexTranscript(jsonl(...descriptions.map((description, index) => ({
+    type: "response_item",
+    payload: { type: "function_call", name: "exec_command", call_id: String(index), arguments: JSON.stringify({ cmd: command, description }) },
+  }))));
+  const calls = turns.flatMap((turn) => turn.parts).filter((part) => part.kind === "tool");
+  expect(calls.map((call) => call.summary)).toEqual(["Check the file", command, command]);
+  expect(calls.map((call) => JSON.parse(call.input).cmd)).toEqual([command, command, command]);
+});
+
+it("shows the native descriptions of completed MCP calls in a Codex script", () => {
+  const completed = (id: string, description?: string) => ({
+    type: "event_msg", payload: {
+      type: "item_completed",
+      item: {
+        type: "McpToolCall", id, tool: "fixture", server: "test", status: "completed",
+        arguments: { command: "printf harmless", description },
+        result: { content: [{ type: "text", text: "observed" }] },
+      },
+    },
+  });
+  const turns = parseCodexTranscript(jsonl(
+    { type: "response_item", payload: { type: "custom_tool_call", name: "exec", input: "code", call_id: "script" } },
+    completed("one", "원본 설명"), completed("one", "원본 설명"), completed("two", "두 번째 설명"), completed("three"),
+  ));
+  const calls = turns.flatMap((turn) => turn.parts).filter((part) => part.kind === "tool");
+  expect(calls.map((call) => call.summary)).toEqual(["exec", "원본 설명", "두 번째 설명"]);
+  expect(calls[1]).toMatchObject({ call_id: "one", output: "observed" });
+  expect(JSON.parse(calls[1]!.input).command).toBe("printf harmless");
+});
+
 describe("a Codex process's own store", () => {
   it.skipIf(process.platform !== "linux" && process.platform !== "darwin")("reads CODEX_HOME from the process's environment, and nothing from one without it", async () => {
     // not a system binary: macOS shows no environment of those (Codex is not one)

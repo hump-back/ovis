@@ -3,6 +3,7 @@ import { atOnce, inTime, keep, keptUnder, onKept, STORE_MS, write } from "./kept
 import { recall, remember } from "./remember.ts";
 import { soon } from "./soon.ts";
 import { fetch, isElsewhere, isReached } from "./way.ts";
+import { accepted } from "./timings.ts";
 
 /** A file of a message: the bytes until the PC has it, then where the PC keeps it. */
 export interface Attached { name: string; file: File; path?: string | undefined; /** Of a picture: its number in the words (labels.ts). */ n?: number }
@@ -18,7 +19,7 @@ export interface Sent {
     | { kind: "answer"; conversation?: string | undefined; question: Question; options: string[]; text: string | null }
     /** `after`: the newest entry of the chat when it was written, or of one that was not here yet, when it was typed, as its PC tells. Its own entry comes later than that one. */
     /** `over`: the words in the line of the terminal that this one takes the place of. */
-    | { kind: "message"; text: string; files: Attached[]; conversation: string | null; after: string | null; over?: string | undefined; /** The agent was started with it: its record says whether it heard it. */ begun?: true | undefined };
+    | { kind: "message"; text: string; files: Attached[]; conversation: string | null; after: string | null; over?: string | undefined; /** The agent was started with it: its record says whether it heard it. */ begun?: true | undefined; /** That of its PC as it was written. */ run?: string | undefined };
   /** `waiting`: for a connection. `expired`: found none in time and is not sent by itself. `missing`: a message that was delivered, and that the record goes on without. The others are the PC's words. */
   state: "sending" | "waiting" | "expired" | "missing" | "delivered" | "gone" | "refused" | "unclear";
   /** It may have arrived already, though no answer to it did: a connection can end between the two. */
@@ -38,6 +39,8 @@ export interface Sent {
   /** Its files are there and its words went after them, maybe from another tab: from then on nobody can take it back. */
   went?: true;
   why?: Extract<Receipt, { result: "refused" }>["why"];
+  /** The PC stopped before Enter, so the draft must be restored without retrying it. */
+  noEnter?: true | undefined;
   /** The words that stood in that line, where a message can take their place. */
   draft?: string | undefined;
   /** Of a message: its conversation and the entry it was there, once the record had it. Somebody may take it back there later. */
@@ -154,13 +157,21 @@ export class Outbox {
     this.#writing.add(sent.request);
     this.#items = [...this.#items, sent];
     this.#tell();
-    const done = await atOnce([held], (now) => { mine = isFree(now.get(held)); return new Map<string, unknown>(mine ? [[held, undefined], [`sent:${sent.request}`, sent]] : []); });
+    const all = atOnce([held], (now) => { mine = isFree(now.get(held)); return new Map<string, unknown>(mine ? [[held, undefined], [`sent:${sent.request}`, sent]] : []); });
+    const done = await inTime(all);
     this.#writing.delete(sent.request);
     if (!done || !mine) {
       this.#items = this.#items.filter((one) => one !== sent);
       this.#tell();
     }
     this.#work();
+    // what comes behind it does not wait for a store that gives no answer; where that took it from there after all, it goes then
+    // unless somebody took the message back meanwhile
+    if (done === undefined && await all && mine && !this.#forgotten.has(sent.request)) {
+      this.#items = [...this.#items, sent];
+      this.#tell();
+      this.#work();
+    }
   }
 
   /** It is over once the message cannot go with this page any more: it is written down, or where it cannot be, settled. */
@@ -319,10 +330,18 @@ export class Outbox {
       const note = `${request}|${uuid()}`;
       // an error says nothing of whether it arrived, but for one without any network
       let never = navigator.onLine === false;
+      const since = performance.now();
       const receipt = await ask(sent, open, gone, () => { never = true; }, far, () => this.#goes(sent, note), async () => this.#own.has(request) ? stopOf(`${sent.address}|${sent.pane}`) : sent.stop).catch(() => null);
       // it was not done now, but another try may have been
       if (receipt?.result === "refused" && receipt.why === "failed" && await this.#never(sent, note)) return this.#settle(request, { state: "unclear" });
-      if (receipt) return this.#settle(request, { state: receipt.result, ...receipt.result === "refused" ? { why: receipt.why, draft: receipt.draft } : receipt.result === "delivered" ? { opened: receipt.opened } : {}, ..."place" in receipt && receipt.place && what.kind === "message" && { what: { ...what, ...receipt.place } } });
+      if (receipt?.result === "delivered" && what.kind === "message") accepted(since);
+      if (receipt) return this.#settle(request, {
+        state: receipt.result,
+        ...receipt.result === "refused" && { why: receipt.why, draft: receipt.draft },
+        ...receipt.result === "delivered" && { opened: receipt.opened },
+        ...receipt.result === "unclear" && receipt.noEnter && { noEnter: true },
+        ..."place" in receipt && receipt.place && what.kind === "message" && { what: { ...what, ...receipt.place } },
+      });
       // a note that is new to this page may be of a try that another tab has on its way right now, of which that one will tell
       const unsure = !never || (await this.#never(sent, note) && this.#open(request)?.unsure);
       if (!open()) return;
@@ -470,7 +489,7 @@ async function ask({ request, address, pane, what }: Sent, open: () => boolean, 
   if (!open() || !await goes()) { never(); return null; }
   const receipt = await act(`${at}/${what.kind}`, what.kind === "answer"
     ? { request, conversation: what.conversation, question: what.question.id, options: what.options, text: what.text, screen: what.question.screen?.id, over: what.question.given }
-    : { request, conversation: what.conversation, text: what.text, files: what.files.map(({ path, n }) => n === undefined ? path : `Image ${n}: ${path}`), over: what.over, stop });
+    : { request, conversation: what.conversation, text: what.text, files: what.files.map(({ path, n }) => n === undefined ? path : `Image ${n}: ${path}`), over: what.over, stop, run: what.run });
   if (!receipt) never();
   return receipt;
 }

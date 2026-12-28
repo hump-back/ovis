@@ -3,7 +3,7 @@ import type { ConversationPart, ConversationTurn } from "../../../../packages/pr
 import { patchFiles, patchText } from "../../../../packages/protocol/patch.ts";
 import { CODEX_TOOL_IMAGE_REF, codexImageParts, codexOutputPictures } from "../common/codex-images.ts";
 import { codexReadCall, codexReadSkills, selectedSkill } from "../common/skill-activity.ts";
-import { trimOutput } from "../common/tool-output.ts";
+import { TOOL_OUTPUT_CHARS, trimOutput } from "../common/tool-output.ts";
 import type { TranscriptParser } from "../common/transcript-records.ts";
 
 export type RecordValue = Record<string, unknown>;
@@ -256,6 +256,24 @@ export function createCodexTranscriptParser(state: CodexParseState = { turns: []
             }
           }
           const id = string(item.id);
+          // Code mode records structured MCP arguments on the native item. The outer exec
+          // response contains its script, and a single script can call several MCP tools.
+          if (item.type === "McpToolCall" && id && typeof item.tool === "string") {
+            const args = record(item.arguments);
+            const description = string(args.description).trim();
+            if (description) {
+              const turn = assistant(ts);
+              if (!turn.parts.some((part) => part.kind === "tool" && part.call_id === id)) {
+                const output = contentText(record(item.result).content) || string(record(item.error).message);
+                turn.parts.push({
+                  kind: "tool", name: item.tool, call_id: id, summary: description.slice(0, 120),
+                  input: JSON.stringify(args, null, 2),
+                  output: output.length > TOOL_OUTPUT_CHARS ? `${output.slice(0, TOOL_OUTPUT_CHARS)}\n… trimmed` : output,
+                  ...(item.status === "failed" || record(item.result).is_error === true ? { error: true } : {}),
+                });
+              }
+            }
+          }
           const skills = codexReadSkills(item);
           if (id && skills.length > 0 && !state.skillEvents?.has(id)) {
             (state.skillEvents ??= new Set()).add(id);
@@ -338,12 +356,13 @@ export function createCodexTranscriptParser(state: CodexParseState = { turns: []
         const raw = payload.type === "function_call" ? payload.arguments : payload.input;
         let args = record(raw);
         if (typeof raw === "string") { try { args = record(JSON.parse(raw)); } catch {} }
+        const description = typeof args.cmd === "string" || typeof args.command === "string" ? string(args.description).trim() : "";
         const patch = typeof raw === "string" ? patchText(raw) : null;
-        const summary = patch !== null && patchFiles(patch).length > 0 ? patchFiles(patch).join(", ")
+        const summary = description || (patch !== null && patchFiles(patch).length > 0 ? patchFiles(patch).join(", ")
           : /^request_user_input/.test(name) && questionTitles(args).length > 0
           ? questionTitles(args).join(" · ")
           : [args.cmd, args.command, args.file_path, args.path, args.pattern, args.description, args.url].find((v) => typeof v === "string")
-          ?? (name === "exec" && typeof raw === "string" ? execScriptSummary(raw) || undefined : undefined);
+          ?? (name === "exec" && typeof raw === "string" ? execScriptSummary(raw) || undefined : undefined));
         const part: Extract<ConversationPart, { kind: "tool" }> = {
           kind: "tool", name, summary: (string(summary) || name).slice(0, 120),
           input: Object.keys(args).length ? JSON.stringify(args, null, 2) : string(raw), output: "",

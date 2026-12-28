@@ -30,6 +30,7 @@ export interface TranscriptStream {
   length: number;
   floor: number;
   promptStarts?: number[] | undefined;
+  qwenAttachmentStarts?: ReadonlyMap<number, number> | undefined;
   fd?: number | undefined;
   file?: Pick<TranscriptFile, "window" | "read"> | undefined;
   /** Awaited before each window the scan reads: false ends it there, as if the file ended there. */
@@ -796,7 +797,7 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
   if (scan && apart && from === undefined) scan = copyScan(scan);
   if (!scan || (yield* bytesBeforeSteps(stream, scan.scanned)) !== scan.tail) {
     if (from !== undefined) throw new Error("the transcript was rewritten under the read");
-    scan = { id: stream.id, source, scanned: 0, floor: 0, tail: "", settings: {}, ...(source === "claude-transcript" ? { branch: { last: null, ends: new Map(), answers: [], forks: [] }, claude: { model: [], effort: [] }, pictures: noPictures(0, stream) } : {}), ...(source === "qwen-transcript" ? { qwenRewinds: { ends: new Map(), hidden: [], models: [] } } : {}), ...(source === "omo-transcript" ? { omoAsks: { open: new Map<string, OmoAskState>(), events: [] } } : {}) };
+    scan = { id: stream.id, source, scanned: 0, floor: 0, tail: "", settings: {}, ...(source === "claude-transcript" ? { branch: { last: null, ends: new Map(), answers: [], forks: [] }, claude: { model: [], effort: [] }, pictures: noPictures(0, stream) } : {}), ...(source === "qwen-transcript" ? { qwenRewinds: { ends: new Map(), hidden: [], models: [], attachmentStarts: new Map() } } : {}), ...(source === "omo-transcript" ? { omoAsks: { open: new Map<string, OmoAskState>(), events: [] } } : {}) };
   }
   const branch = scan.branch;
   let position = scan.scanned;
@@ -908,6 +909,7 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
   scan.read = position;
   stream.pictures = scan.pictures;
   stream.pictureBytes = scan.pictures && { ...scan.pictures.bytes };
+  stream.qwenAttachmentStarts = scan.qwenRewinds?.attachmentStarts;
   const kept = () => clearScans.get(path) === previous && previous?.scanned === previousScanned;
   if (!apart || (from === undefined && kept() && (stream.current === undefined || ((yield* stream.current()) && kept())))) {
     rememberTranscript(clearScans, path, scan, 32, (_, candidate) => candidate);

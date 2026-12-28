@@ -66,6 +66,29 @@ const expanded = (html: string) => [...html.matchAll(/class="work-block-head[^"]
 const thoughtsOpen = (html: string) => [...html.matchAll(/class="work-row work-row-thinking[^"]*"><button type="button" class="work-row-head[^"]*" aria-expanded="(true|false)"/g)].map((match) => match[1] === "true");
 const reasoning: ConversationPart = { kind: "thinking", text: "Weighing it." };
 
+it("opens the recorded local path from a sent attachment and keeps the original prompt", async () => {
+  const page = openPage();
+  const path = "/isolated/.ovis/note.txt";
+  const text = "Read @" + path;
+  const opened: string[] = [];
+  try {
+    await page.render(createElement(SettingsProvider, {
+      children: createElement(OpenFileContext.Provider, { value: (value) => { opened.push(value); }, children: createElement(Turn, {
+        paneId: "w1:p1", turn: { role: "user", ts: null, attachments: [path], parts: [{ kind: "text", text }] },
+        rowKey: "turn:attachment", live: false, waiting: false, arrived: false, showThinking: false,
+      }) }),
+    }));
+    expect(page.one(".chat-bubble-body").textContent).toBe(text);
+    const attachment = page.one<HTMLButtonElement>(".chat-user-attachments button");
+    expect(attachment.textContent).toBe("note.txt");
+    await act(async () => { attachment.click(); });
+    expect(opened).toEqual([path]);
+    const mention = page.one<HTMLButtonElement>(".chat-bubble-body .markdown-file");
+    await act(async () => { mention.click(); });
+    expect(opened).toEqual([path, path]);
+  } finally { await page.close(); }
+});
+
 describe("a bash-mode command", () => {
   it("shows the command, then what it printed, and the output of a failed one as an error", () => {
     const html = render([{ kind: "shell", command: "ls missing", stdout: "", stderr: "ls: missing: No such file or directory" }], { live: false }, "user");
@@ -83,6 +106,22 @@ describe("a bash-mode command", () => {
 });
 
 describe("an agent turn's work blocks", () => {
+  it("keeps Claude's latest recorded description on a completed, folded work block", () => {
+    const described = (command: string, description: string): ConversationPart => ({
+      kind: "tool", name: "Bash", summary: description, input: JSON.stringify({ command, description }), output: "",
+    });
+    const first = described("printf first", "Check the first fixture");
+    const last = described("printf second", "Check the second fixture");
+    const options = { agent: "claude", foldWork: true };
+    const done = render([first, last, text("Done.")], { live: false }, "assistant", options);
+    expect(expanded(done)).toEqual([false]);
+    expect(done).toContain("Check the second fixture");
+    expect(done).not.toContain("Check the first fixture");
+    const noDescription = render([first, tool("printf second")], { live: false }, "assistant", options);
+    expect(noDescription).not.toContain("Check the first fixture");
+    expect(noDescription).not.toContain("printf second");
+  });
+
   it("shows a structured edit once and preserves its separate completion output", () => {
     const edit = { path: "note.txt", before: "old note", after: "new note" };
     const memory: ChatRowMemory = { toggles: new Map([["tool:0", true]]), outputs: new Map(), runs: new Map(), dormant: new Map() };
@@ -907,4 +946,13 @@ describe("turn changed-files summary and patch stats", () => {
     const html = opened({ kind: "tool", name: "apply_patch", summary: "src/c.ts", input: "*** Begin Patch\n*** Update File: src/c.ts\n@@\n-a\n+b\n@@\n-c\n+d\n*** End Patch", output: "" });
     expect(html.match(/@@/g)).toHaveLength(1);
   });
+});
+
+it("shows Agy's native policy failure in the shared request failure card by default", () => {
+  const html = render([
+    { kind: "text", failed: true, failure_reason: "policy", text: "Response blocked by content safety filters." },
+  ], { live: false }, "assistant", { agent: "agy" });
+  expect(html).toContain("Model response blocked by safety policy");
+  expect(html).toContain("chat-failed-requests");
+  expect(html).toContain("Response blocked by content safety filters.");
 });

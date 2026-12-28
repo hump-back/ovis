@@ -129,6 +129,7 @@ export const CHAT_JA: Record<string, string> = {
   "{n} tokens before": "圧縮前 {n} トークン",
   "{n} tokens after": "圧縮後 {n} トークン",
   "{n} tokens saved": "{n} トークン削減",
+  "Model response blocked by safety policy": "安全ポリシーによりモデルの応答がブロックされました",
   "Request failed": "リクエスト失敗",
   "{n} requests failed": "リクエスト {n} 件失敗",
   "Request failed, then tried again": "リクエスト 1 件失敗 · その後に別のリクエスト",

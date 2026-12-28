@@ -1,5 +1,5 @@
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type MouseEvent, type ReactNode } from "react";
-import { Bell, BookOpen, Check, ChevronDown, ChevronRight, Circle, CircleAlert, CircleCheck, CircleQuestionMark, Copy, FileDiff, Hourglass, GitBranch, SquareTerminal, Target, Users, type LucideProps } from "lucide-react";
+import { Bell, BookOpen, Check, ChevronDown, ChevronRight, Circle, CircleAlert, CircleCheck, CircleQuestionMark, Copy, FileDiff, Hourglass, GitBranch, Paperclip, SquareTerminal, Target, Users, type LucideProps } from "lucide-react";
 
 import {
   CHAT_AGENT_META_BASE_CLS,
@@ -31,7 +31,7 @@ import {
 
 import { AnimatedHeight } from "./AnimatedHeight.tsx";
 import { AskAnswerLine, AsksOnContext } from "./AskCards.tsx";
-import { linkFilePaths } from "./FilePathLink.tsx";
+import { FilePathLink, linkFilePaths } from "./FilePathLink.tsx";
 import { AgentMark } from "./AgentMark.tsx";
 import { InlineImagesContext, Markdown, type InlineImages } from "./Markdown.tsx";
 import { ChatDetails, ChatRowMemoryContext, useChatRowToggle } from "../lib/chatRowState.tsx";
@@ -148,13 +148,26 @@ function GoalActivity({ goal }: { goal: GoalState }) {
 }
 
 /** The images above the message, numbered as the chips its words show for them, and no bubble when it is only images. */
-function UserBody({ paneId, parts, text, skills, meta }: { paneId: string; parts: ConversationPart[]; text: string; skills: SkillMatcher | null; meta: ReactNode }) {
+function UserBody({ paneId, parts, text, skills, meta, attachments = [] }: { paneId: string; parts: ConversationPart[]; text: string; skills: SkillMatcher | null; meta: ReactNode; attachments?: string[] | undefined }) {
   const { images, inline, words } = useUserImages(paneId, parts, text);
+  const openFile = useContext(OpenFileContext);
+  const openMention = openFile && attachments.length > 0 ? (path: string) => {
+    const recorded = path.startsWith("@/") && attachments.includes(path.slice(1));
+    openFile(recorded ? path.slice(1) : path);
+  } : openFile;
   return <>
     {images.length > 0 && <ImageGallery images={images} className="chat-user-images" numbered />}
+    {attachments.length > 0 && <ul className="chat-user-attachments m-0 flex min-w-0 max-w-full list-none flex-wrap justify-end gap-[var(--space-2)] p-0 text-xs">
+      {attachments.map((path) => <li key={path} className="min-w-0 max-w-full rounded-md border border-border bg-elevated px-[var(--space-2)] py-[var(--space-1)]">
+        <span className="flex min-w-0 items-center gap-[var(--space-1)] [overflow-wrap:anywhere]">
+          <Paperclip size={14} className="flex-none" aria-hidden="true" />
+          {openFile === null ? path.slice(path.lastIndexOf("/") + 1) : <FilePathLink path={path} code={false} open={openFile}>{path.slice(path.lastIndexOf("/") + 1)}</FilePathLink>}
+        </span>
+      </li>)}
+    </ul>}
     {/* one row: with a mouse the time and copy sit beside the bubble, on touch under it */}
     <div className={CHAT_USER_ROW_CLS}>
-      {words && <UserMessage text={text} skills={skills} images={inline} />}
+      {words && <OpenFileContext.Provider value={openMention}><UserMessage text={text} skills={skills} images={inline} /></OpenFileContext.Provider>}
       {meta}
     </div>
   </>;
@@ -483,7 +496,8 @@ function compactCounts(t: ReturnType<typeof useT>, part: Extract<ConversationPar
 function FailedRequests({ parts, followed, at, live = false }: { parts: readonly Extract<ConversationPart, { kind: "text" }>[]; followed: boolean; at: number; live?: boolean }) {
   const t = useT();
   const n = parts.length;
-  const label = followed
+  const policyBlocked = parts.some((part) => part.failure_reason === "policy");
+  const label = policyBlocked ? t("Model response blocked by safety policy") : followed
     ? t(n === 1 ? "Request failed, then tried again" : "{n} requests failed, then tried again", { n })
     : t(n === 1 ? "Request failed" : "{n} requests failed", { n });
   return <ChatDetails memoryKey={`failed:${at}`} defaultOpen={!followed && !live} data-failed-requests={at} className={`chat-skill${followed ? "" : " is-error"} chat-failed-requests group/skill w-fit max-w-full my-[var(--space-2)] border-[length:var(--hairline)] border-solid ${followed ? "border-border" : "border-status-blocked"} rounded-md bg-elevated text-xs`}>
@@ -716,7 +730,7 @@ export const Turn = memo(function Turn({ paneId, agent = null, turn, rowKey, liv
       {copyError}
     </section>;
     return <article className={CHAT_TURN_USER_CLS} {...metaTap}>
-      <UserBody paneId={paneId} parts={turn.parts} text={text} skills={userSkills}
+      <UserBody paneId={paneId} parts={turn.parts} text={text} skills={userSkills} attachments={turn.attachments}
         meta={<div className={`${CHAT_TURN_META_BASE_CLS} ${CHAT_USER_ROW_META_CLS}${touchHide}`}>{time}{text.length > 0 && <CopyButton text={text} className={`${CHAT_COPY_BTN_CLS} [@media(pointer:coarse)]:my-[calc((var(--chip-h)-var(--touch-target))/2)]`} label={t("Copy message")} onResult={copied} />}</div>} />
       {copyError}
       {outcome !== null && <OutcomeChip outcome={outcome} actions={outcomeActions} />}
@@ -725,7 +739,8 @@ export const Turn = memo(function Turn({ paneId, agent = null, turn, rowKey, liv
     </article>;
   }
   const { work: workParts, answer } = splitTurn(turn.parts);
-  const answerText = answer.filter((part) => !requestDetails || part.failed !== true).map((part) => part.text).join("\n\n");
+  const showFailures = requestDetails || agent === "agy";
+  const answerText = answer.filter((part) => !showFailures || part.failed !== true).map((part) => part.text).join("\n\n");
   const goal = turnGoal(turn.parts);
   const segments = turnSegments(turn.parts, !(foldWork && foldUpdates));
   const runs = segments.filter((segment): segment is WorkSegment => segment.kind === "work");
@@ -756,7 +771,7 @@ export const Turn = memo(function Turn({ paneId, agent = null, turn, rowKey, liv
     const key = run === null ? `work:${turn.parts.length}` : names[runs.indexOf(run)]!;
     return <WorkBlockView key={key} paneId={paneId} parts={run?.parts ?? []} work={work} memoryKey={key}
       duration={isHead ? formatWorkDuration(turn.ts, turn.end_ts ?? null) : null} startedAt={isHead ? turn.ts : null} live={live && isHead} waiting={waiting && isHead}
-      defaultOpen={workBlockStartsOpen({ live: live && isHead, waiting: waiting && isHead, last: run !== null && run === last }, run?.parts ?? [], foldWork)}
+      showLastDescription={agent === "claude"} defaultOpen={workBlockStartsOpen({ live: live && isHead, waiting: waiting && isHead, last: run !== null && run === last }, run?.parts ?? [], foldWork)}
       showThinking={showThinking} expandThinking={expandThinking} pendingHead={isHead && (afterUpdate || answer.length === 0)} />;
   };
   const agentName = agent ? agentDisplayLabel(agent) : null;
@@ -770,7 +785,7 @@ export const Turn = memo(function Turn({ paneId, agent = null, turn, rowKey, liv
     {goal !== null && <GoalActivity goal={goal} />}
     {segments.map((segment) => segment.kind === "work" ? block(segment)
       : segment.kind === "commentary" ? segment.parts.map(part => <Markdown key={`update:${work.at.get(part)}`} own>{part.text}</Markdown>)
-      : answerItems(segment.parts, requestDetails).map((item) => item.kind === "text"
+      : answerItems(segment.parts, showFailures).map((item) => item.kind === "text"
         ? <Markdown key={`answer:${work.at.get(item.part)}`} own skills={skills} visualizations streaming={item.part === streaming} seen={seen.current}>{item.part.text}</Markdown>
         : <FailedRequests key={`failed:${work.at.get(item.parts[0]!)}`} at={work.at.get(item.parts[0]!)!} parts={item.parts} followed={work.at.get(item.parts.at(-1)!)! < turn.parts.length - 1} live={live} />))}
     {(afterUpdate || (head === undefined && live && answer.length === 0)) && block(null)}

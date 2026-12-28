@@ -5,6 +5,7 @@ import { notificationTargets } from "./lib/notificationTarget.ts";
 import { nobodyChanged } from "./lib/otherClient.ts";
 import { serverIdOfPath } from "./lib/shellMode.ts";
 import { Shown } from "./shown.ts";
+import { alertSwitch } from "./switch.ts";
 import { beforeAt, nextWay, todays } from "./way.ts";
 import { accountHere } from "./reaches.ts";
 
@@ -33,7 +34,11 @@ const opensToday = (serverId: string, blocked?: "relay" | "network"): void => {
   // the first page of that PC says what is wrong, and leads on to the earlier client where the PC is as old as that
   location.replace(there.replace(beforeAt(page), `/s/${page}/`));
 };
-const pcs = import("./pcs.ts").then(({ PhonePcs }) => new PhonePcs(shown, opensToday));
+// a PC newer than this page brings the page of now, once in a tab, but not where somebody has typed into this one: that may be kept nowhere, and the next start brings it
+let typed = false;
+window.addEventListener("input", () => { typed = true; }, { capture: true, once: true });
+const pcs = import("./pcs.ts").then(({ PhonePcs, loadedAnew }) => new PhonePcs(shown, opensToday, undefined, undefined, (serverId, version) => serverId === page && !leaving && !typed && loadedAnew(serverId, version, () => typed)));
+void import("./lasting.ts").then(({ lasts }) => lasts()).catch((error: unknown) => { console.warn("Ovis: the browser was not asked to keep what this device saved", error); });
 // this device may have been told to forget the PC since
 void pcs.then((all) => all.find(page)).then((pc) => { if (!pc) opensToday(page); }, () => { opensToday(page); });
 /** Whether another PC is connected on the first page of these screens. */
@@ -50,7 +55,8 @@ const settings: NonNullable<Way["settings"]> = (back, at, section) => {
 };
 // before they were looked after at this start, the PC may not know this device yet
 const troubled = async () => { const pc = tried ? await (await (await pcs).find(page))?.connected() : undefined; return pc && (await import("./alerts.ts")).troubled(pc); };
-Object.assign(globalThis, { ovisWay: { ...nextWay(shown, pcs), settings, troubled, ...door && { door: "/#pcs" }, account: accountHere(), ...inNativeApp() && { choosePc: () => { chooseAnotherPc().catch(warn); } }, joins: async () => (await import("./joins.ts")).joins(), signedInAs: async () => (await import("./joins.ts")).signedInAs(), ended: async () => (await import("./reaches.ts")).ended(), accountPage: async () => (await import("./account.ts")).account(async (act) => (await pcs).each(act)), shows: (now) => { latest = now; tidy().catch(warn); } } } satisfies { ovisWay: Way });
+const pcHere = async () => { const pc = await (await (await pcs).find(page))?.connected(); if (!pc) throw new Error("This PC is not reached"); return pc; };
+Object.assign(globalThis, { ovisWay: { ...nextWay(shown, pcs), settings, troubled, ...door && { door: "/#pcs" }, alerts: alertSwitch(inNativeApp(), pcHere, () => stay()), account: accountHere(), ...inNativeApp() && { choosePc: () => { chooseAnotherPc().catch(warn); } }, joins: async () => (await import("./joins.ts")).joins(), signedInAs: async () => (await import("./joins.ts")).signedInAs(), ended: async () => (await import("./reaches.ts")).ended(), accountPage: async () => (await import("./account.ts")).account(async (act) => (await pcs).each(act)), shows: (now) => { latest = now; tidy().catch(warn); } } } satisfies { ovisWay: Way });
 stillReady(page);
 
 // an alert was tapped: the worker, and in the Android app the app itself, tells the page that is open

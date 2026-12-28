@@ -360,6 +360,8 @@ function batchedCalls(input: Record<string, unknown>): { name: string; input: st
 
 export function hermesToolSummary(name: string, input: Record<string, unknown>): string {
   if (typeof input["code"] === "string") {
+    const description = typeof input["summary"] === "string" ? input["summary"].trim() : "";
+    if (description) return description.slice(0, 120);
     const firstLine = input["code"].split("\n").map(l => l.trim()).find(l => l.length > 0);
     if (firstLine) return firstLine.slice(0, 120);
   }

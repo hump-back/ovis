@@ -6,6 +6,8 @@ import { TerminalConnection } from "./connection.ts";
 let typed: string, agent: boolean, question: string | null | undefined, hides: boolean;
 /** The line to the PC: whether one gets through, and what waits on a slow one. */
 let up: boolean, slow: (() => void)[] | null, sockets: Socket[], line: TerminalConnection;
+/** It is a console of Windows. */
+let windows: boolean;
 /** How much was typed before this viewer came. */
 let from: number;
 /** What the PC tells whoever comes back, where it goes on from what was shown there; null: a whole new screen. */
@@ -23,7 +25,7 @@ class Socket {
       if (!up) return this.cut();
       const known = new URL(url).searchParams.has("mark");
       if (!known) from = typed.length;
-      this.says({ type: "here", mark: "one", typed: known ? typed.length - from : null, goes_on: known && goesOn !== null, types: true });
+      this.says({ type: "here", mark: "one", typed: known ? typed.length - from : null, goes_on: known && goesOn !== null, types: true, ...windows && { console: true } });
       if (known && goesOn) return goesOn(this);
       this.shows("$ ");
     });
@@ -50,15 +52,17 @@ const real = Date.now.bind(Date), clock = spyOn(Date, "now"), before = { window:
 /** Time that has gone by, though nobody waits for it here. */
 let ahead = 0;
 beforeEach(async () => {
-  [typed, agent, question, hides, up, slow, sockets, goesOn] = ["", true, null, false, true, null, [], null];
+  [typed, agent, question, hides, up, slow, sockets, goesOn, windows] = ["", true, null, false, true, null, [], null, false];
   clock.mockImplementation(() => real() + ahead);
   Object.assign(globalThis, { window: new EventTarget(), document: Object.assign(new EventTarget(), { hidden: false, hasFocus: () => true }), location: { origin: "http://desk.test" }, WebSocket: Socket });
   opens();
   await there();
 });
-afterEach(() => { line.close(); clock.mockReset(); Object.assign(globalThis, before); });
+afterEach(() => { for (const one of lines.splice(0)) one.close(); clock.mockReset(); Object.assign(globalThis, before); });
 
-const opens = (left?: number): void => { line = new TerminalConnection("/v1/panes/p/terminal", { show: async () => {}, print: async () => {}, resized() {} }, { columns: 80, rows: 24 }, 0, "alone", { hasAgent: () => agent, hides: () => hides, question: () => question }, left); };
+/** All that a test opened: one that is left open would find in the next test that the machine slept, and begin all anew there. */
+const lines: TerminalConnection[] = [];
+const opens = (left?: number): void => { line = new TerminalConnection("/v1/panes/p/terminal", { show: async () => {}, print: async () => {}, resized() {} }, { columns: 80, rows: 24 }, 0, "alone", { hasAgent: () => agent, hides: () => hides, question: () => question }, left); lines.push(line); };
 const there = async (): Promise<void> => { while (line.line().state !== "live" || !line.line().caught) await Bun.sleep(1); };
 /** Each of these is a key, but `whole` ones are a line that is sent. */
 const press = (keys: readonly string[], { secret = false, whole = false } = {}): void => { for (const key of keys) line.type(new TextEncoder().encode(key), secret, whole); };
@@ -78,6 +82,18 @@ const is = async (there: string, here: string | null = null): Promise<void> => {
   for (const until = performance.now() + 500; performance.now() < until && (typed !== there || line.line().held !== here);) await Bun.sleep(5);
   expect([typed, line.line().held]).toEqual([there, here]);
 };
+
+it("knows of a console of Windows only as long as the PC that said so is there: another one may run behind the same address by then", async () => {
+  expect(line.isConsole()).toBe(false);
+  windows = true;
+  await gap(1);
+  expect(line.isConsole()).toBe(true);
+  sockets.at(-1)!.cut();
+  expect(line.isConsole()).toBe(false);
+  windows = false;
+  await gap(1);
+  expect(line.isConsole()).toBe(false);
+});
 
 it("types what was pressed before the first screen as it is, and leaves an Enter of a gap to the person, with all that came after it", async () => {
   line.close();
@@ -448,10 +464,12 @@ it("tells of what went into a dead line of a shell that something did, and keeps
   expect(told.splice(0)).toEqual(["make", "sudo make", null, "make"]);
   // what was begun may ask for one by then, whatever shows
   for (const shows of [[], ["\r\n"], ["make\r\n"], ["\r\n$ "]]) await ends(["sudo make", "\r"], shows, ["hunter2"]);
+  // Ctrl+Enter, as a console of Windows has it
+  await ends(["sudo make", "\x1b[13;28;10;1;8;1_\x1b[13;28;10;0;8;1_"], [], ["hunter2"]);
   await ends([], [], ["hunter2"], true);
   hides = true;
   await ends([], [], ["hunter2"]);
-  expect(told.splice(0)).toEqual([null, null, null, null, null, null]);
+  expect(told.splice(0)).toEqual([null, null, null, null, null, null, null]);
 
   // and once the loss was noticed
   [slow, hides] = [null, false];
@@ -580,13 +598,13 @@ it("tells of what went into a dead line of a shell that something did, and keeps
 it("dropping the whole line held for an unknown question leaves no confirmation wait", async () => {
   question = undefined;
   await gap(2_000, "ls", "\r");
-  for (const end = performance.now() + 2000; !line.line().confirming && performance.now() < end;) await Bun.sleep(10);
+  for (const end = performance.now() + 4_000; !line.line().confirming && performance.now() < end;) await Bun.sleep(10);
   expect(line.line().confirming).toBe(true);
   ahead += 6_000;
   await is("", "ls⏎");
   line.settle(false);
   expect([typed, line.line().confirming, line.line().held]).toEqual(["", false, null]);
-});
+}, 10_000);
 
 it("a burst with continuing receipts never says it is waiting, but a repeated count does not hide a stall", () => {
   jest.useFakeTimers();
@@ -599,7 +617,16 @@ it("a burst with continuing receipts never says it is waiting, but a repeated co
       slow.shift()!();
       expect(line.line().confirming).toBe(false);
     }
-    jest.advanceTimersByTime(300);
+    // a PC that is busy counts each of them late, one after the other
+    for (let i = 0; i < 8; i++) {
+      press(["c"]);
+      jest.advanceTimersByTime(1_500);
+      expect(line.line().confirming).toBe(false);
+      while (slow.length) slow.shift()!();
+    }
+    press(["d"]);
+    jest.advanceTimersByTime(2_900);
+    expect(line.line().confirming).toBe(false);
     sockets.at(-1)!.says({ type: "typed", bytes: typed.length });
     jest.advanceTimersByTime(100);
     expect(line.line().confirming).toBe(true);
@@ -611,21 +638,153 @@ it("a burst with continuing receipts never says it is waiting, but a repeated co
 it("shows a wait for the PC list before offering an Enter after a gap", async () => {
   question = undefined;
   await gap(2_000, "ls", "\r");
-  for (const end = performance.now() + 2000; !line.line().confirming && performance.now() < end;) await Bun.sleep(10);
+  for (const end = performance.now() + 4_000; !line.line().confirming && performance.now() < end;) await Bun.sleep(10);
   expect([line.line().confirming, line.line().held, typed]).toEqual([true, null, ""]);
   question = null;
   await is("ls", "⏎");
   expect(line.line().confirming).toBe(false);
-});
+}, 10_000);
 
 it("a terminal taken while input is unconfirmed no longer says it is waiting", () => {
   jest.useFakeTimers();
   try {
     slow = [];
     press(["x"]);
-    jest.advanceTimersByTime(400);
+    jest.advanceTimersByTime(3_000);
     expect(line.line().confirming).toBe(true);
     sockets.at(-1)!.says({ type: "end", why: "taken" });
     expect([line.line().state, line.line().confirming]).toEqual(["taken", false]);
   } finally { jest.useRealTimers(); }
 });
+
+/** Somebody comes back to the page after so long. */
+const returns = (ms: number): void => {
+  const page = document as unknown as { hidden: boolean };
+  page.hidden = true;
+  document.dispatchEvent(new Event("visibilitychange"));
+  ahead += ms;
+  page.hidden = false;
+  document.dispatchEvent(new Event("visibilitychange"));
+};
+
+it("asks the line first that somebody comes back to, and keeps one that answers", async () => {
+  slow = [];
+  returns(60_000);
+  press(["ls", "\r"]);
+  // nothing goes to it before it has said a word, and nothing is said of it
+  expect([line.line().state, line.line().held, typed, sockets.length]).toEqual(["live", null, "", 1]);
+  await Bun.sleep(300);
+  while (slow.length) slow.shift()!();
+  slow = null;
+  await is("ls\r", null);
+  await Bun.sleep(900);
+  expect([sockets.length, line.line().state]).toEqual([1, "live"]);
+});
+
+/** A line that is open and never says a word; what is sent over it is written down. */
+class Silent extends Socket {
+  readonly sent: (string | Uint8Array)[] = [];
+  override says(): void { /* never */ }
+  override send(said: string | Uint8Array): void { this.sent.push(said); }
+}
+const silent = (): void => { Object.assign(globalThis, { WebSocket: Silent }); };
+
+it("opens a new line where the one that somebody comes back to says nothing, and does not say that one was lost", async () => {
+  const states = new Set<string>(), dead: (string | Uint8Array)[] = [];
+  line.subscribe(() => states.add(line.line().state));
+  sockets[0]!.send = (said) => { dead.push(said); };
+  returns(60_000);
+  press(["l", "\r"]);
+  // an Enter waits for whoever has seen the screen of now, as after any new line
+  while (sockets.length < 2) await Bun.sleep(5);
+  await is("l", "⏎");
+  expect([sockets.length, [...states], dead.filter((said) => typeof said !== "string")]).toEqual([2, ["live"], []]);
+}, 10_000);
+
+it("says that the line is lost where the new one is silent too, and types nothing into either meanwhile", async () => {
+  const dead: (string | Uint8Array)[] = [];
+  sockets[0]!.send = (said) => { dead.push(said); };
+  silent();
+  returns(60_000);
+  const from = performance.now();
+  press(["\x03", "l", "s"]);
+  expect(line.line().held).toBe(null);
+  while (line.line().state === "live") await Bun.sleep(5);
+  // and what was typed is seen then
+  expect([line.line().state, line.line().held, Math.round((performance.now() - from) / 1_000), sockets.length]).toEqual(["lost", "^Cls", 3, 2]);
+  expect([...dead, ...(sockets[1] as Silent).sent].filter((said) => typeof said !== "string")).toEqual([]);
+}, 10_000);
+
+it("shows what was typed on a line that somebody comes back to where no new one can be opened", async () => {
+  sockets[0]!.send = () => {};
+  returns(60_000);
+  press(["l", "s"]);
+  up = false;
+  while (line.line().state === "live") await Bun.sleep(5);
+  expect([line.line().state, line.line().held, typed]).toEqual(["lost", "ls", ""]);
+}, 10_000);
+
+it("shows what was typed on a line that somebody comes back to as the network is back before that has answered", () => {
+  sockets[0]!.send = () => {};
+  returns(60_000);
+  press(["l", "s"]);
+  expect(line.line().held).toBe(null);
+  silent();
+  window.dispatchEvent(new Event("online"));
+  expect([line.line().state, line.line().held, typed]).toEqual(["lost", "ls", ""]);
+});
+
+it("shows what may be a password in dots where the line that somebody comes back to is lost", async () => {
+  agent = false;
+  press(["sudo make", "\r"]);
+  await is("sudo make\r", null);
+  sockets[0]!.send = () => {};
+  returns(60_000);
+  press(["pw"]);
+  silent();
+  window.dispatchEvent(new Event("online"));
+  expect([line.line().state, line.line().held, typed]).toEqual(["lost", "••", "sudo make\r"]);
+});
+
+it("gives back once what was typed on a line that somebody comes back to and leaves again, at each moment of it", async () => {
+  for (const many of [1, 2]) {
+    slow = null;
+    opens();
+    await there();
+    const from = sockets.length;
+    sockets.at(-1)!.send = () => {};
+    silent();
+    returns(60_000);
+    press(["l", "s"]);
+    while (sockets.length < from + many - 1) await Bun.sleep(5);
+    press([" ", "-", "a"]);
+    const told: (string | null)[] = [];
+    expect([line.close((text) => { told.push(text); }), told]).toEqual(["ls -a", []]);
+    Object.assign(globalThis, { WebSocket: Socket });
+  }
+}, 10_000);
+
+it("tells nothing of what had arrived before a silent line was left, once the new one says so", async () => {
+  for (const arrived of [true, false]) {
+    slow = null;
+    opens();
+    await there();
+    const first = sockets.at(-1)!, had = typed;
+    // it went out, and no word comes back
+    first.send = () => {};
+    press(["l", "s"]);
+    if (arrived) typed += "ls";
+    // the new one says its first word only after the pane was left
+    const waiting: (() => void)[] = [];
+    Object.assign(globalThis, { WebSocket: class extends Socket { override says(word: TerminalWord): void { waiting.push(() => { super.says(word); }); } } });
+    returns(60_000);
+    const now = sockets.length;
+    while (sockets.length === now) await Bun.sleep(5);
+    const told: (string | null)[] = [];
+    expect(line.close((text) => { told.push(text); })).toBe("");
+    while (waiting.length === 0) await Bun.sleep(1);
+    waiting.shift()!();
+    Object.assign(globalThis, { WebSocket: Socket });
+    expect([typed.slice(had.length), told]).toEqual(arrived ? ["ls", []] : ["", ["ls"]]);
+  }
+}, 10_000);

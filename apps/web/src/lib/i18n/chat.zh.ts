@@ -129,6 +129,7 @@ export const CHAT_ZH: Record<string, string> = {
   "{n} tokens before": "压缩前 {n} token",
   "{n} tokens after": "压缩后 {n} token",
   "{n} tokens saved": "节省 {n} token",
+  "Model response blocked by safety policy": "模型回复因安全政策被拦截",
   "Request failed": "请求失败",
   "{n} requests failed": "{n} 个请求失败",
   "Request failed, then tried again": "1 个请求失败 · 之后有另一个请求",

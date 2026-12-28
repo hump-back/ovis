@@ -3,6 +3,17 @@ import type { OmoTask, OmoTaskResult } from "../../../../packages/protocol/proto
 type Row = Record<string, unknown>;
 const row = (value: unknown): Row | null => typeof value === "object" && value !== null && !Array.isArray(value) ? value as Row : null;
 const label = (value: unknown): string | null => typeof value === "string" && value.trim() ? value.trim().slice(0, 300) : null;
+/** Recent CLI exports can preserve a JSON-quoted tool argument inside the string. */
+function argumentLabel(value: unknown): string | null {
+  const text = label(value);
+  if (!text?.startsWith('"') || !text.endsWith('"')) return text;
+  try { return label(JSON.parse(text)) ?? text; } catch { return text; }
+}
+
+/** Agy 1.6 prepends tool lifecycle timestamps before the original result body. */
+function resultBody(content: string): string {
+  return content.replace(/^(?:(?:Created|Completed) At:[^\r\n]*\r?\n)+/, "");
+}
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const CREATED = new RegExp(`^Created the following subagent:\\s*\\{[\\s\\S]*?"conversationId"\\s*:\\s*"(${UUID})"`, "i");
 const SUBAGENT = new RegExp(`^Subagent (${UUID}) (has gone idle\\b|(?:was |has been )?(killed|terminated|cancelled|canceled|failed|errored)\\b)`, "i");
@@ -40,11 +51,12 @@ function rememberDispatch(state: AgyTaskState, entry: Row, at: number): void {
     if (!args) continue;
     const slot = index + 1 + offset;
     if (call?.name === "invoke_subagent") {
-      const category = label(args.TypeName), model = label(args.Model);
-      (state.agyDispatch ??= new Map()).set(slot, { kind: "invoke", title: label(args.Role) ?? category ?? "Subagent",
+      const category = argumentLabel(args.TypeName), model = argumentLabel(args.Model);
+      (state.agyDispatch ??= new Map()).set(slot, { kind: "invoke", title: argumentLabel(args.Role) ?? category ?? "Subagent",
         category: category ?? "subagent", model: model === "inherit" ? null : model });
-    } else if (call?.name === "send_message" && typeof args.Recipient === "string") {
-      (state.agyDispatch ??= new Map()).set(slot, { kind: "send", id: args.Recipient, at });
+    } else if (call?.name === "send_message") {
+      const recipient = argumentLabel(args.Recipient);
+      if (recipient) (state.agyDispatch ??= new Map()).set(slot, { kind: "send", id: recipient, at });
     }
   }
 }
@@ -104,6 +116,68 @@ function restarted(state: AgyTaskState, at: number): void {
   }
 }
 
+export type AgyCommandEvent =
+  | { kind: "start"; id: string; at: number; title: string; delay: number | null }
+  | { kind: "end"; id: string; at: number; duration: number | null };
+
+function commandDuration(body: string): number | null {
+  const time = /^Duration:[ \t]*((?:\d+[hms][ \t]*)+)\r?\n/.exec(body)?.[1];
+  return time ? [...time.matchAll(/(\d+)([hms])/g)].reduce((sum, [, n, unit]) => sum + Number(n) * (UNIT_MS[unit ?? ""] ?? 0), 0) : null;
+}
+
+export function agyCommandEvent(entry: Row): AgyCommandEvent | undefined {
+  const content = typeof entry.content === "string" ? entry.content : "";
+  const at = Date.parse(String(entry.created_at));
+  if (!Number.isFinite(at)) return undefined;
+  if (entry.type === "SYSTEM_MESSAGE" && entry.status === "DONE") {
+    const result = notice(content);
+    if (result?.body != null && result.id.includes("/task-")) return { kind: "end", id: result.id, at, duration: commandDuration(result.body) };
+  }
+  if (entry.type !== "GENERIC" || entry.status !== "RUNNING") return undefined;
+  const id = content.match(/background task with task id: ([\w-]+\/task-\d+)/)?.[1];
+  if (!id) return undefined;
+  const desc = label(content.match(/Task Description: ([^\n]+)/)?.[1]);
+  const timer = desc?.match(/^Timer: ((?:\d+[hms]\s?)+)/)?.[1];
+  const delay = timer ? [...timer.matchAll(/(\d+)([hms])/g)].reduce((sum, [, n, unit]) => sum + Number(n) * (UNIT_MS[unit ?? ""] ?? 0), 0) : null;
+  return { kind: "start", id, at, title: desc ?? id.split("/")[1] ?? id, delay };
+}
+
+/** A compact replay row for the page index. Keep only native dispatch metadata and
+ * lifecycle markers so older prompts, tool arguments and result bodies stay out of the index. */
+export function agySubagentIndexRow(entry: Row): Row | undefined {
+  const { type, status, step_index, created_at, source } = entry;
+  const content = typeof entry.content === "string" ? entry.content : "";
+  if (type === "PLANNER_RESPONSE") {
+    if (!Array.isArray(entry.tool_calls)) return undefined;
+    const tool_calls = entry.tool_calls.map((raw) => {
+      const call = row(raw), args = row(call?.args);
+      if (call?.name === "invoke_subagent" && args) return { name: call.name, args: {
+        Role: argumentLabel(args.Role), TypeName: argumentLabel(args.TypeName), Model: argumentLabel(args.Model),
+      } };
+      if (call?.name === "send_message") {
+        const recipient = argumentLabel(args?.Recipient);
+        if (recipient && /^[a-f0-9-]{36}$/i.test(recipient)) return { name: call.name, args: { Recipient: recipient } };
+      }
+      return null;
+    });
+    return tool_calls.some((call) => call !== null) ? { type, step_index, created_at, tool_calls } : undefined;
+  }
+  if (type === "GENERIC" && status === "DONE") {
+    const body = resultBody(content);
+    const id = CREATED.exec(body)?.[1];
+    if (id) return { type, status, step_index, created_at, content: `Created the following subagent:\n{"conversationId":"${id}"}` };
+    if (/^Message sent(?:[.!]| to \S+[.!]?)?\s*$/i.test(body)) return { type, status, step_index, created_at, content: "Message sent." };
+  }
+  if (type === "SYSTEM_MESSAGE" && status === "DONE") {
+    const told = message(content);
+    if (told?.sender !== "system") return undefined;
+    const event = SUBAGENT.exec(told.text);
+    const marker = event?.[0] ?? (source === "SYSTEM" && told.text.startsWith(RESTARTED) ? RESTARTED : null);
+    if (marker !== null) return { type, status, step_index, created_at, source, content: `[Message] sender=system content=${marker}` };
+  }
+  return undefined;
+}
+
 /** Both the incremental task poll and the visible chat ledger read the same confirmed transitions. */
 export function readAgyTask(state: AgyTaskState, entry: Row): OmoTaskResult | null {
   const content = typeof entry.content === "string" ? entry.content : "";
@@ -125,7 +199,7 @@ export function readAgyTask(state: AgyTaskState, entry: Row): OmoTaskResult | nu
     const command = id.includes("/task-");
     return { id, title: rec?.title ?? (command ? id.split("/")[1] ?? id : "Subagent"),
       agent: rec?.category ?? (command ? "command" : "subagent"), model: rec?.model ?? null, status,
-      duration_ms: rec && at >= rec.startedAt ? at - rec.startedAt : null, turns: null, tool_calls: null, tokens: null,
+      duration_ms: (command ? commandDuration(body) : null) ?? (rec && at >= rec.startedAt ? at - rec.startedAt : null), turns: null, tool_calls: null, tokens: null,
       result: body.slice(0, 16_000), ...(body.length > 16_000 ? { result_cut: true } : {}) };
   }
   if (entry.type === "PLANNER_RESPONSE") {
@@ -136,12 +210,10 @@ export function readAgyTask(state: AgyTaskState, entry: Row): OmoTaskResult | nu
   if (entry.type !== "GENERIC" || !Number.isFinite(at)) return null;
   let rec: TaskRecord | undefined;
   if (entry.status === "RUNNING") {
-    const id = content.match(/background task with task id: ([\w-]+\/task-\d+)/)?.[1];
-    if (!id) return null;
-    const desc = label(content.match(/Task Description: ([^\n]+)/)?.[1]);
-    const timer = desc?.match(/^Timer: ((?:\d+[hms]\s?)+)/)?.[1];
-    const delay = timer ? [...timer.matchAll(/(\d+)([hms])/g)].reduce((sum, [, n, unit]) => sum + Number(n) * (UNIT_MS[unit ?? ""] ?? 0), 0) : null;
-    rec = { id, title: desc ?? id.split("/")[1] ?? id, category: timer ? "timer" : "command", model: null, status: "running",
+    const began = agyCommandEvent(entry);
+    if (began?.kind !== "start") return null;
+    const { id, title, delay } = began;
+    rec = { id, title, category: delay === null ? "command" : "timer", model: null, status: "running",
       startedAt: at, endedAt: null, due: delay !== null && delay <= TIMER_LIMIT_MS ? at + delay : null };
   } else {
     // agy assigns plannerIndex + 1 + dispatchOffset even when a sibling tool fails.
@@ -149,10 +221,11 @@ export function readAgyTask(state: AgyTaskState, entry: Row): OmoTaskResult | nu
     const call = typeof index === "number" ? state.agyDispatch?.get(index) : undefined;
     if (typeof index === "number") state.agyDispatch?.delete(index);
     if (entry.status !== "DONE") return null;
+    const body = resultBody(content);
     if (call?.kind === "invoke") {
-      const id = CREATED.exec(content)?.[1];
+      const id = CREATED.exec(body)?.[1];
       if (id) rec = { id, title: call.title, category: call.category, model: call.model, status: "running", startedAt: at, endedAt: null, due: null };
-    } else if (call?.kind === "send" && /^Message sent(?:[.!]| to \S+[.!]?)?\s*$/i.test(content)) {
+    } else if (call?.kind === "send" && /^Message sent(?:[.!]| to \S+[.!]?)?\s*$/i.test(body)) {
       const old = state.agyHistory?.get(call.id);
       if (old && old.status !== "running" && Number.isFinite(call.at) && (old.endedAt === null || old.endedAt <= call.at)) {
         rec = { ...old, startedAt: call.at, endedAt: null, status: "running" };

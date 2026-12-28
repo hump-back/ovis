@@ -479,8 +479,32 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
       // it turns away an automatic send and one queued and typed at once, whose Enter (Ctrl+Enter, once herdr tells that
       // turn) would go into the turn at work.
       const resumed = (): boolean => waitForRest && queueHeld(paneId, true);
-      const refuseResumed = (): never => enterRefused(new HerdrError("pending_wait", "The agent started another turn before this queued message could be committed"));
-      if (resumed()) refuseResumed();
+      const recoverClaudePaste = claude !== undefined && !command;
+      const refuseResumed = (): never => {
+        if (recoverClaudePaste) stranded = true;
+        return enterRefused(new HerdrError("pending_wait", "The agent started another turn before this queued message could be committed"));
+      };
+      let recoveringClaudePaste = false;
+      const samePaste = (): boolean => inputLedger.inputMark(paneId) === typedBefore && !row.withdrawn?.();
+      if (resumed()) {
+        if (!recoverClaudePaste) refuseResumed();
+        // Keep the one paste while the same Claude session handles a background completion.
+        // The final confirm still checks the foreground session and the exact pasted text.
+        recoveringClaudePaste = true;
+        const until = Math.min(Date.now() + 2_500, arrivedAt + (options.submitDeadlineMs ?? SUBMIT_DEADLINE_MS));
+        for (;;) {
+          if (Date.now() >= until || !samePaste() || cardWaiting(paneId)) refuseResumed();
+          await Bun.sleep(75);
+          if (resumed()) continue;
+          enterMark = pending.mark(paneId);
+          beforeEnter = await pendingContext(owner, paneId, lease, identity, true, agentOnly).catch(enterRefused);
+          if (!beforeEnter.working && !resumed()) break;
+        }
+        if (Date.now() >= until || !samePaste() || cardWaiting(paneId)
+          || (agentOnly && (!beforeEnter.agentInFront || beforeEnter.collapsed))) refuseResumed();
+        currentPane = beforeEnter.pane;
+        await noMaskedPrompt(paneId, lease.cols(), identity, beforeEnter.pane).catch(enterRefused);
+      }
       authorizePending(owner, paneId, lease);
       const working = beforeEnter.working;
       if (native && working && input === "unknown") enterRefused(new HerdrError("pending_wait", "Check the agent's input in the terminal"));
@@ -536,7 +560,7 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
       await (steeringClaude && lease.windows === true
         ? inputController.sendText(enterTarget.writer, paneId, CLAUDE_CTRL_ENTER, { confirm: enterTarget.confirm, guard: () => allowed() && !(refused = resumed()) && claudePaste.stillVouches() })
         : inputController.sendKeys(enterTarget.writer, paneId, keys, { direct, confirm: enterTarget.confirm, guard: () => {
-          if (!allowed() || (refused = resumed()) || !claudePaste.stillVouches()) return false;
+          if (!allowed() || (refused = resumed()) || !claudePaste.stillVouches() || (recoveringClaudePaste && !samePaste())) return false;
           if (beforeAgyPaste !== undefined && inputLedger.inputMark(paneId) !== beforeAgyPaste + 1) return false;
           if (agyAnchor) checkAgyDeliveryStart(agyAnchor);
           // typed through this server after that look

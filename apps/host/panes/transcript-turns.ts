@@ -90,9 +90,10 @@ const TURN_MARK: Record<StreamSource, Buffer> = {
 };
 
 /**
- * "inline": a prompt that opens no page (a message senpi sent along with
- * host tool results, which stay on the page of the calls they answer); it still forks the branch and
- * starts a prompt chain. Pages start at the others, so a page never splits
+ * "inline": a prompt that stays on the page of earlier calls it may interrupt or answer
+ * (a senpi message alongside host tool results or a mid-turn Qwen message). An inline
+ * Claude prompt still forks the branch and starts a prompt chain. Other prompts start pages,
+ * so a page never splits
  * a turn: a Codex task (its prompt, duplicate records and tool calls all follow
  * task_started), a Claude or omp prompt (tool results answer the turn before it),
  * and the same for pi, whose prompts are `message` records with a user role.
@@ -105,8 +106,11 @@ export function opensTurn(source: StreamSource, line: string, blobs: string | nu
 
 function entryOpensTurn(source: StreamSource, parsed: unknown, blobs: string | null): boolean | "inline" {
   if (parsed === null || typeof parsed !== "object") return false;
-  const entry = parsed as { type?: unknown; uuid?: unknown; origin?: unknown; permissionMode?: unknown; isMeta?: unknown; isCompactSummary?: unknown; payload?: { type?: unknown }; message?: { role?: unknown; content?: unknown } };
-  if (source === "qwen-transcript") return qwenPrompt(entry) !== null;
+  const entry = parsed as { type?: unknown; subtype?: unknown; uuid?: unknown; origin?: unknown; permissionMode?: unknown; isMeta?: unknown; isCompactSummary?: unknown; payload?: { type?: unknown }; message?: { role?: unknown; content?: unknown } };
+  if (source === "qwen-transcript") {
+    if (qwenPrompt(entry) === null) return false;
+    return entry.subtype === "mid_turn_user_message" ? "inline" : true;
+  }
   if (source === "codex-transcript") return entry.type === "event_msg" && entry.payload?.type === "task_started";
   if (source !== "claude-transcript") {
     const message = piMessage(entry);
@@ -166,7 +170,7 @@ export function turnStarts(bytes: Buffer, source: StreamSource, chain: PromptCha
         if (opens === true && (chain.answered || parent === null || parent !== chain.parent)) starts.push(offset);
         chain.parent = parent;
         chain.answered = false;
-      } else {
+      } else if (opens === true) {
         starts.push(offset);
       }
     }

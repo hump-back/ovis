@@ -13,6 +13,7 @@ import { followServedThread } from "../approvals/codex.ts";
 import { codexTranscriptPath, paneCodexHomePlaced, paneCodexProcess, rolloutThread } from "../agents/codex/codex.ts";
 import { type Held, heldOpenPlatform, openHeldDirectory } from "../platform/held-open.ts";
 import { processEnviron } from "../platform/process-env.ts";
+import { qwenCommandEnvironment } from "../skills/qwen.ts";
 import { capabilities } from "../runtime/capabilities.ts";
 import { recentProcessTable } from "../agents/common/agent-processes.ts";
 import { storeRelative } from "../agents/common/held-transcript.ts";
@@ -209,6 +210,14 @@ export async function paneProcessRoots(paneId: string, agent: string | null | un
     }
     return { omo: { agentDir, pluginDir, held: identity.held }, environ: processEnviron(process.pid), pid: process.pid, cwd: process.cwd || null, ...(processes ? { processes } : {}) };
   }
+  if (agent === "qwen" && !processes?.other_machine) {
+    const owner = qwenForeground(foreground);
+    if (owner && Number.isSafeInteger(owner.pid) && owner.pid > 0) {
+      const argv = foreground.find((entry) => entry.pid === owner.pid)?.argv ?? [];
+      const environ = qwenCommandEnvironment(processEnviron(owner.pid), argv);
+      return { omo: null, environ, pid: owner.pid, cwd: owner.cwd || null, ...(processes ? { processes } : {}) };
+    }
+  }
   return { omo: null, environ: matched ? processEnviron(matched.pid) : null, pid: matched?.pid ?? null, cwd: matched?.cwd || null,
     ...(processes ? { processes } : {}) };
 }
@@ -334,7 +343,7 @@ export async function ompTranscriptPath(paneId: string, cwd: string, known?: Kno
 
 // Qwen can relaunch itself under Node with --expose-gc. The CLI child owns
 // the session. Only accept the package entry in script position, never an argument.
-export function qwenForeground(processes: NonNullable<ProcessInfo["foreground_processes"]>) {
+export function qwenForeground(processes: ReadonlyArray<Pick<NonNullable<ProcessInfo["foreground_processes"]>[number], "pid" | "argv" | "cwd">>) {
   const launchers = agentProcesses(processes, "qwen");
   const entries = processes.filter(({ argv }) => {
     if (!argv || programName(argv[0] ?? "") !== "node") return false;

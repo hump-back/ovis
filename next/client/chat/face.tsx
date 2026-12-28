@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { t as notices } from "../card-words.ts";
 import { Broken } from "../broken.tsx";
 import { type Back, Composer } from "../composer.tsx";
 import { COLLIE, type Pane } from "../../protocol/v1-first.ts";
@@ -31,6 +32,7 @@ import { hasEnded, isUnwritten, rowsOf } from "./rows.ts";
 import { isLeft } from "./scroll.ts";
 
 const useOpened = later(() => import("./opened.tsx"));
+const useHands = later(() => import("./hands.tsx"));
 /** So long after they sent a command nobody expects any more to be led anywhere for it. */
 const LEADS_MS = 5_000;
 /** So much later at most a PC sees that a turn is over. One that says after that that the agent works is right. */
@@ -70,9 +72,11 @@ export function Chat({ pc, pane, outbox, drafts, front, behind, covered, offer, 
   // to go on, or to try again, is nothing to say to who has not begun
   const unsaid = useSyncExternalStore(reader.subscribe, () => reader.view()?.entries.length === 0);
   const chat = useRef<Shown>(null);
+  /** A message goes with the run it is written in: in the next one the pane may be another agent's. */
+  const run = runOf(pc), ofRun = useCallback((what: Sent["what"]): Sent["what"] => what.kind === "message" ? { ...what, run } : what, [run]);
   /** Whoever says something wants to see it there, and what comes of it, also from further up. */
-  const send = useCallback((what: Sent["what"], request?: string): Promise<void> => { if (what.kind === "message") chat.current?.toEnd(); return outbox.send(address, pane.id, what, request); }, [outbox, address, pane.id]);
-  const run = runOf(pc), kept = useSyncExternalStore(subscribeHeld, held);
+  const send = useCallback((what: Sent["what"], request?: string): Promise<void> => { if (what.kind === "message") chat.current?.toEnd(); return outbox.send(address, pane.id, ofRun(what), request); }, [outbox, address, pane.id, ofRun]);
+  const kept = useSyncExternalStore(subscribeHeld, held);
   /** What is held for it, as the chat shows what did not go. */
   const waiting = useMemo(() => [...kept.values()].filter((one) => one.address === address && one.pane === pane.id).sort((a, b) => a.made - b.made)
     .map(({ request, made, what, run: of }): Sent => ({ request, address, pane: pane.id, made, what, state: "expired", settled: made, waits: isAnother(pc, of) ? "before" : "now" })), [kept, address, pane.id, run]);
@@ -92,7 +96,7 @@ export function Chat({ pc, pane, outbox, drafts, front, behind, covered, offer, 
           // until its PC is there nobody can say whether that terminal is still the same
           if (!connected) return setLacks(t.connection.lost);
           chat.current?.toEnd();
-          return void outbox.release(KEPT + request, isFree, address, pane.id, to).then(readHeld);
+          return void outbox.release(KEPT + request, isFree, address, pane.id, ofRun(to)).then(readHeld);
         }
         outbox.forget(request);
         void send(to);
@@ -116,7 +120,7 @@ export function Chat({ pc, pane, outbox, drafts, front, behind, covered, offer, 
       outbox.forget(request);
       comes(what);
     },
-  }), [terminal, outbox, send, drafts, reader, address, pane.id, draftKey, pc.watch, connected]);
+  }), [terminal, outbox, send, ofRun, drafts, reader, address, pane.id, draftKey, pc.watch, connected]);
   // of a press and what comes of it nothing may be told twice
   const busy = question !== undefined || (now.status === "working" && !now.background) || sent.some((one) => one.what.kind === "message" && (isOpen(one) || (one.state === "delivered" && one.entry === undefined && !one.opened && !isUnwritten(one))));
   const { program, look: lookAt } = model, limits = useMemo(() => ({ reader, live: connected, ways: pc.watch ? null : {
@@ -135,17 +139,23 @@ export function Chat({ pc, pane, outbox, drafts, front, behind, covered, offer, 
   // into the box, with their files where they were sent from here, before what was begun since; and out of the chat, whose record does not have them
   const returned = (messages: Back): void => {
     const all = messages.map(({ request, text }): Draft => {
-      const { what, why } = outbox.items().find((item) => item.request === request) ?? {};
+      const { what, why, noEnter } = outbox.items().find((item) => item.request === request) ?? {};
       outbox.forget(request);
       if (why) setLacks(t.why[why]);
+      if (noEnter) setLacks(notices.messageUnclear);
       return what?.kind === "message" ? asDraft(what) : { text, files: [] };
     });
     all.push(drafts.of(draftKey));
     drafts.put(draftKey, all.reduce((before, next) => joined(before, next)));
   };
-  // Keep a refused first message in the box, ahead of anything written since.
-  const [lacks, setLacks] = useState<string | null>(null), lost = sent.some((one) => one.what.kind === "message" && isOpen(one)) ? [] : sent.flatMap(({ request, what, state, why }) => what.kind === "message" && state === "refused" && (why === "not_installed" || why === "signed_out" || why === "linked" || (what.begun && (why === "conversation" || why === "no_agent"))) ? [{ request, text: what.text }] : []);
-  const opened = useOpened((pane.handed ?? pane.page) !== undefined);
+  // A late receipt can belong to a different conversation or a previous run with the same pane id.
+  const [lacks, setLacks] = useState<string | null>(null), lost = sent.some((one) => one.what.kind === "message" && isOpen(one)) ? [] : sent.flatMap(({ request, what, state, why, noEnter }) => {
+    if (what.kind !== "message") return [];
+    const refused = state === "refused" && (why === "not_installed" || why === "signed_out" || why === "linked" || (what.begun && (why === "conversation" || why === "no_agent")));
+    const stopped = state === "unclear" && noEnter && connected && what.run === run && what.conversation === conversation;
+    return refused || stopped ? [{ request, text: what.text }] : [];
+  });
+  const opened = useOpened((pane.handed ?? pane.page) !== undefined), hands = useHands((pane.hands ?? []).length > 0);
   const last = question && answerTo(sent, address, question), taken = last?.state === "delivered" ? last.request : undefined;
   // one that was taken before the question came up: somebody has come back to it since
   const [came, setCame] = useState({ question: question?.id, past: taken });
@@ -163,6 +173,7 @@ export function Chat({ pc, pane, outbox, drafts, front, behind, covered, offer, 
       {/* one can still answer and write, and sees what did not go */}
       <Held of={conversation} instead={(again, error) => <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-safe-4 pb-2"><Broken again={again} error={error} />{rowsOf([], shows.filter((one) => isOpen(one) || isTrouble(one) || one.waits), { resting: false, thinking: false }).map((row) => <RowView key={row.id} row={row} reader={reader} act={act} />)}</div>}><Limits.Provider value={limits}><ChatBox ref={chat} reader={reader} pc={ofPc} pane={now} sent={shows} carded={question?.id} act={act} drafts={pc.watch || !pane.agent ? null : drafts} draftKey={draftKey} front={front} inSight={seen} offer={offer} ends={ends} /></Limits.Provider></Held>
       {question && <Card key={question.id} address={address} question={question} behind={behind} sent={answered} drafts={drafts} answer={answer} watch={pc.watch} terminal={terminal} />}
+      {hands && pane.hands && pane.hands.length > 0 && <hands.Hands pc={pc} hands={pane.hands} asks={question !== undefined} behind={behind} outbox={outbox} drafts={drafts} />}
       {opened && pane.agent && (pane.handed ? <opened.Handed pc={pc} pane={pane} /> : pane.page && <opened.Opened key={pane.page.at} pc={pc} pane={pane.id} page={pane.page} />)}
       {pc.watch && <p className="flex-none px-safe-4 pt-1 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] text-center text-sm text-dim">{t.onlyWatches}</p>}
       {/* a dialog that only the terminal can answer leaves nothing to write */}

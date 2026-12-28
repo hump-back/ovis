@@ -1,3 +1,4 @@
+import { agyTranscriptPage } from "../../panes/transcript-pages.ts";
 import { expect, it, spyOn } from "bun:test";
 import { withTempDir } from "../../../../packages/protocol/fs-test-helpers.ts";
 import { Database } from "bun:sqlite";
@@ -1115,3 +1116,114 @@ async function agyTrace(seed: number, evicts: boolean): Promise<string[]> {
 it.each(SEEDS)("tells a chat the same when its index is let go between and during reads (seed %d)", async (seed) => {
   expect(await agyTrace(seed, true)).toEqual(await agyTrace(seed, false));
 });
+
+it("preserves AGY background command metadata on a page after it started", () => withTempDir("agy-command-pages-", async (root) => {
+  const transcript = join(realpathSync(root), "brain", "session", ".system_generated", "logs", "transcript.jsonl");
+  const dbPath = agyDatabasePath(transcript);
+  mkdirSync(dirname(transcript), { recursive: true });
+  mkdirSync(dirname(dbPath), { recursive: true });
+  const step = (step_index: number, type: string, second: number, content: string, status = "DONE") =>
+    JSON.stringify({ step_index, type, status, created_at: new Date(Date.UTC(2026, 11, 26, 0, 0, second)).toISOString(), content });
+  fs.writeFileSync(transcript, [
+    step(0, "USER_INPUT", 0, "Start a build"),
+    step(1, "GENERIC", 1, "Tool is running as a background task with task id: test/task-1\nTask Description: Build fixture", "RUNNING"),
+    step(2, "USER_INPUT", 2, "Check progress"),
+    step(3, "SYSTEM_MESSAGE", 8, '<SYSTEM_MESSAGE>\n[Message] sender=test/task-1 content=Task id "test/task-1" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>'),
+    step(4, "PLANNER_RESPONSE", 9, "Finished."),
+    step(5, "USER_INPUT", 10, "Next question"),
+    step(6, "PLANNER_RESPONSE", 11, "Answered."),
+  ].join("\n") + "\n");
+  const db = new Database(dbPath);
+  db.exec("CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 3); INSERT INTO steps(idx) VALUES (0),(1),(2),(3),(4),(5),(6);");
+  db.close();
+  const latest = await agyTranscriptPage(transcript, { prompts: 2 });
+  const end = await agyTranscriptPage(transcript, { prompts: 1 });
+  const older = await agyTranscriptPage(transcript, { prompts: 1, before: end.cursor! });
+  for (const page of [latest, older]) {
+    const cards = page.turns.flatMap((turn) => turn.parts.flatMap((part) => part.kind === "task_result" ? part.tasks : []));
+    expect(cards).toMatchObject([{ id: "test/task-1", title: "Build fixture", duration_ms: 7000 }]);
+    expect(page.turns.some((turn) => turn.parts.some((part) => part.kind === "text" && part.text === "Start a build"))).toBe(false);
+  }
+}));
+
+it("keeps separate elapsed times for repeated AGY subagent completions across pages", () =>
+  withTempDir("agy-subagent-pages-", async (root) => {
+    const transcript = join(realpathSync(root), "brain", "session", ".system_generated", "logs", "transcript.jsonl");
+    const dbPath = agyDatabasePath(transcript);
+    mkdirSync(dirname(transcript), { recursive: true });
+    mkdirSync(dirname(dbPath), { recursive: true });
+    const id = "11111111-1111-4111-8111-111111111111";
+    const step = (step_index: number, type: string, second: number, content: string, extra: Record<string, unknown> = {}) =>
+      JSON.stringify({ step_index, type, status: "DONE", created_at: new Date(Date.UTC(2026, 11, 26, 0, 0, second)).toISOString(), content, ...extra });
+    const done = `<SYSTEM_MESSAGE>\n[Message] sender=system content=Subagent ${id} has gone idle. This was the subagent's most recent response: done\n</SYSTEM_MESSAGE>`;
+    const rows = [
+      step(0, "USER_INPUT", 0, "Start a review"),
+      step(1, "PLANNER_RESPONSE", 1, "", { tool_calls: [
+        { name: "read_file", args: { Path: "/tmp/scope.txt" } },
+        { name: "invoke_subagent", args: { Role: '"Review migration"', TypeName: '"research"', Model: '"flash_lite"' } },
+      ] }),
+      step(2, "GENERIC", 1, "Scope read"),
+      step(3, "GENERIC", 2, `Created At: 2026-12-26T00:00:01Z\nCompleted At: 2026-12-26T00:00:02Z\nCreated the following subagent:\n{"conversationId":"${id}"}`),
+      step(4, "USER_INPUT", 3, "Check progress"),
+      step(5, "SYSTEM_MESSAGE", 8, done),
+      step(6, "USER_INPUT", 9, "Continue review"),
+      step(7, "PLANNER_RESPONSE", 12, "", { tool_calls: [{ name: "send_message", args: { Recipient: JSON.stringify(id), Message: "Continue" } }] }),
+      step(8, "GENERIC", 13, "Created At: 2026-12-26T00:00:12Z\nCompleted At: 2026-12-26T00:00:13Z\nMessage sent."),
+      step(9, "USER_INPUT", 14, "Check again"),
+      step(10, "SYSTEM_MESSAGE", 21, done),
+      step(11, "PLANNER_RESPONSE", 22, "Finished."),
+    ];
+    fs.writeFileSync(transcript, rows.join("\n") + "\n");
+    const db = new Database(dbPath);
+    try {
+      db.exec("CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 3);");
+      for (const [index] of rows.entries()) db.query("INSERT INTO steps(idx) VALUES (?)").run(index);
+      const latest = await agyTranscriptPage(transcript, { prompts: 1 });
+      const older = await agyTranscriptPage(transcript, { prompts: 2, before: latest.cursor! });
+      const cards = (page: typeof latest) => page.turns.flatMap((turn) =>
+        turn.parts.flatMap((part) => part.kind === "task_result" ? part.tasks : []));
+      expect(cards(older)).toMatchObject([{ id, title: "Review migration", duration_ms: 6000, agent: "research", model: "flash_lite" }]);
+      expect(cards(latest)).toMatchObject([{ id, title: "Review migration", duration_ms: 9000, agent: "research", model: "flash_lite" }]);
+      // A rewind that retires the creation cannot lend its metadata to later cards.
+      db.query("DELETE FROM steps WHERE idx = ?").run(3);
+      expect(cards(await agyTranscriptPage(transcript, { prompts: 1 }))).toMatchObject([{ id, title: "Subagent", duration_ms: null }]);
+    } finally {
+      db.close();
+    }
+  }));
+
+it("shows a single policy failure after retries and at an older page boundary", () => withTempDir("agy-failure-page-", async (root) => {
+  const transcript = join(realpathSync(root), "brain", "session", ".system_generated", "logs", "transcript.jsonl");
+  const dbPath = agyDatabasePath(transcript);
+  mkdirSync(dirname(transcript), { recursive: true });
+  mkdirSync(dirname(dbPath), { recursive: true });
+  const safety = "response was blocked by content safety filters: This request was blocked by Gemini's filters. Further details.";
+  const row = (step_index: number, type: string, content: string, status = "DONE", error?: string) =>
+    JSON.stringify({ step_index, type, content, status, error, created_at: new Date(Date.UTC(2026, 11, 28, 0, 0, step_index)).toISOString() }) + "\n";
+  fs.writeFileSync(transcript, row(0, "USER_INPUT", "First request")
+    + row(1, "PLANNER_RESPONSE", "", "ERROR", safety)
+    + row(2, "ERROR_MESSAGE", "Error: " + safety, "DONE", safety)
+    + row(3, "PLANNER_RESPONSE", "", "ERROR", safety)
+    + row(5, "USER_INPUT", "Second request")
+    + row(6, "PLANNER_RESPONSE", "", "ERROR", safety)
+    + row(7, "ERROR_MESSAGE", "Error: " + safety, "DONE", safety));
+  using db = new Database(dbPath);
+  db.exec("CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER, step_type INTEGER); INSERT INTO steps VALUES (0,3,14),(1,7,15),(2,3,17),(3,7,15),(4,3,17),(5,3,14),(6,7,15),(7,3,17),(8,7,15);");
+  const failures = (value: Awaited<ReturnType<typeof agyTranscriptPage>>) => value.turns.flatMap(turn =>
+    turn.parts.filter(part => part.kind === "text" && part.failed));
+  const retrying = await agyTranscriptPage(transcript, { prompts: 1 });
+  expect(failures(retrying)).toHaveLength(0);
+  db.exec("INSERT INTO steps VALUES (9,3,17);");
+  const finished = await agyTranscriptPage(transcript, { prompts: 1 });
+  expect(finished.version).not.toBe(retrying.version);
+  expect(failures(finished)).toMatchObject([{ kind: "text", failure_reason: "policy", failed: true }]);
+  expect(failures(await agyTranscriptPage(transcript, { before: finished.cursor!, prompts: 1 }))).toMatchObject([
+    { kind: "text", failure_reason: "policy", failed: true },
+  ]);
+  fs.appendFileSync(transcript, row(10, "USER_INPUT", "Third request")
+    + row(11, "PLANNER_RESPONSE", "", "ERROR", safety) + row(12, "PLANNER_RESPONSE", "Recovered."));
+  db.exec("INSERT INTO steps VALUES (10,3,14),(11,7,15),(12,3,15);");
+  const recovery = await agyTranscriptPage(transcript, { prompts: 1 });
+  expect(failures(recovery)).toHaveLength(0);
+  expect(recovery.turns.at(-1)?.parts).toMatchObject([{ kind: "text", text: "Recovered." }]);
+}));

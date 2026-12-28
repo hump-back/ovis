@@ -55,6 +55,8 @@ export interface Way {
    * files are called is not theirs to read. What is kept on the device is kept by the address of its PC, and not by this.
    */
   readonly home: string;
+  /** A page with no persistent preferences carries the chosen language in its address across a reload. */
+  reloadLanguage?: (language: string) => void;
   /** The app this client stands in, as the counts name its screens (`ios-app`). A browser's page has none, and tells itself what it is. */
   readonly app?: string;
   /** A PC hands out this page: its worker brings the alerts, and a page that a program there serves is under the same name. */
@@ -76,6 +78,15 @@ export interface Way {
   shows?: (pcs: readonly { readonly address: string; readonly connection: string; readonly entities: ReadonlyMap<string, Entity> }[]) => void;
   /** Why the alerts somebody wants do not reach this device: it has no address for them, or the last one was refused. undefined: that is not known yet. Without it these screens look after them themselves. */
   troubled?: () => Promise<"unmade" | "refused" | null | undefined>;
+  /**
+   * Turns them on and off and tries them, where that is not this page's own to do: the PC did not hand it out. `can`: whether this device
+   * gets any. `phone`: an app asks its phone whether it may, and no browser. `on` makes an address and tells the PC, `anew` in place of the
+   * one there was; false where none came of it. `off` gives it up. `stay`: what is wished for is otherwise now. What the settings say is written before.
+   */
+  alerts?: {
+    readonly can: boolean; readonly phone?: { now: () => NotificationPermission; ask: () => Promise<NotificationPermission> };
+    on: () => Promise<boolean>; anew: () => Promise<boolean>; off: () => Promise<void>; stay: () => Promise<void>; test: () => Promise<Tried>;
+  };
   /** Leads to the PCs that the app keeps, of which this page shows only its own and those it reaches: there somebody opens another one. */
   choosePc?: () => void;
   /** The page on which somebody connects another PC, where these screens have one of their own: then there are no earlier ones. */
@@ -97,6 +108,9 @@ export interface Way {
   /** The address of the earlier settings, at one of their pages and a `section` of that; without a page, of today's Ovis itself for something that only it does. Closing them leads to the screen `back`, which is what stands after `home`. Without it these screens do not come before today's in the app. */
   settings?: (back: string, page?: string, section?: string) => string;
 }
+
+/** What became of an alert to try them: `missing`: the PC or this browser has no address for this device. `gone`: its push service has given that address up. */
+export type Tried = "sent" | "missing" | "gone" | "watch" | "failed";
 
 /** An app's own way, or what makes one of the browser's, on a page that a PC has served. */
 export type Handed = Way | ((browsers: Way) => Way);
@@ -130,7 +144,7 @@ const browsers: Way = {
 };
 
 const way = typeof handed === "function" ? handed(browsers) : app ?? browsers;
-export const { home: HOME, app: APP, served: SERVED, page: PAGE, pcs: reached, openSocket, address, choosePc, door: DOOR, download, shows, openAlone, today, troubled, joins, signedInAs, ended, account, accountPage } = way;
+export const { home: HOME, app: APP, served: SERVED, page: PAGE, pcs: reached, openSocket, address, choosePc, door: DOOR, download, shows, openAlone, today, troubled, alerts, joins, signedInAs, ended, account, accountPage } = way;
 /** Where these screens stood on the page of a PC before they came first. */
 export const FORMER = "/next";
 /** Whether `href`, as a link has it, leads to one of these screens and not to a file or to today's. */
@@ -173,11 +187,13 @@ export async function styleIn(file: string): Promise<string> {
 export const NARROW = "(max-width: 640px)";
 export const width = (): "narrow" | "wide" => matchMedia(NARROW).matches ? "narrow" : "wide";
 
+export const reloadLanguage = way.reloadLanguage ?? (() => location.reload());
+
 /** The address of the screen that `href` leads to, which begins with HOME; `location.href` has that of the one shown. */
 export function screenAt(href: string): string {
-  const { pathname, hash } = new URL(href, location.href);
+  const { pathname, search, hash } = new URL(href, location.href);
   // what a link says of new work stands behind a `?` there too (new-link.ts)
-  return HOME.includes("#") ? pathname + (hash.replace(/\?.*$/, "") || "#/") : pathname;
+  return HOME.includes("#") ? pathname + (HOME.includes("?") ? search : "") + (hash.replace(/\?.*$/, "") || "#/") : pathname;
 }
 
 /** Where the PC stands that the page belongs to. */

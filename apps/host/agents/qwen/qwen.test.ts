@@ -75,6 +75,86 @@ test("reads user and model text while ignoring tool responses, private thoughts 
   ]);
 });
 
+test("keeps Qwen's original attached prompt on recent and previous pages", () => {
+  const { chats } = fixture();
+  const path = join(chats, "attachment.jsonl");
+  const filePath = "/tmp/isolated/.ovis/test-note.txt";
+  const original = "Read @" + filePath;
+  const attachment = {
+    type: "system", subtype: "at_command", uuid: "attach",
+    systemPayload: { status: "success", filesRead: [filePath], userText: original },
+  };
+  const expansion = {
+    ...user("u2", original), parentUuid: "attach", message: { role: "user", parts: [
+      { text: original }, { text: "\n" }, { text: "File contents:\n" }, { text: "private contents" }, { text: "\n" },
+    ] },
+  };
+  const exact = [{ kind: "text" as const, text: original }];
+  writeFileSync(path, jsonl(user("u1", "Earlier"), reply("a1", "Earlier reply"), attachment, expansion));
+  const first = transcriptPage("qwen-transcript", path, { prompts: 1 });
+  expect(first.turns[0]).toMatchObject({ parts: exact, attachments: [filePath] });
+  appendFileSync(path, jsonl(reply("a2", "File reply")));
+  expect(transcriptPage("qwen-transcript", path, { from: first.cursor! }).turns[0])
+    .toMatchObject({ parts: exact, attachments: [filePath] });
+  appendFileSync(path, jsonl(user("u3", "Newer")));
+  const newest = transcriptPage("qwen-transcript", path, { prompts: 1 });
+  expect(newest.turns[0]?.parts).toEqual([{ kind: "text", text: "Newer" }]);
+  expect(transcriptPage("qwen-transcript", path, { before: newest.cursor!, prompts: 1 }).turns[0])
+    .toMatchObject({ parts: exact, attachments: [filePath] });
+  expect(newest.turns[0]?.attachments).toBeUndefined();
+
+  // An unrelated system record must not replace any part of an ordinary prompt.
+  const single = { ...user("single", "One text part"), parentUuid: "attach" };
+  expect(parseQwenTranscript(jsonl(attachment, single))[0]?.parts)
+    .toEqual([{ kind: "text", text: "One text part" }]);
+  const unrelated = parseQwenTranscript(jsonl(attachment, { ...expansion, parentUuid: "other" }))[0];
+  expect(unrelated?.parts).toEqual([{ kind: "text", text: original + "\nFile contents:\nprivate contents" }]);
+  expect(unrelated?.attachments).toBeUndefined();
+});
+
+test("Qwen attachment descriptors keep only linked bounded local paths without rewriting the message", () => {
+  const first = "/tmp/isolated/first file.txt";
+  const otherLocal = Array.from({ length: 35 }, (_, index) => "/tmp/isolated/" + index + ".txt");
+  const paths = [first, first, "../relative.txt", "//remote/share.txt", "/tmp/control\u0000.txt",
+    "/tmp/" + "x".repeat(4096) + ".txt", ...otherLocal];
+  const original = "  Read " + paths.map(path => "@" + path).join(" ") + "\n";
+  const attachment = {
+    type: "system", subtype: "at_command", uuid: "attach",
+    systemPayload: { status: "success", filesRead: paths, userText: original },
+  };
+  const expansion = {
+    ...user("u1", original), parentUuid: "attach",
+    message: { role: "user", parts: [{ text: original }, { text: "file contents" }] },
+  };
+  expect(parseQwenTranscript(jsonl(attachment, expansion))[0]).toMatchObject({
+    parts: [{ kind: "text", text: original }], attachments: [first, ...otherLocal.slice(0, 31)],
+  });
+  const unrelated = { ...attachment, systemPayload: { ...attachment.systemPayload, filesRead: [...paths, "/not-in-original.txt"] } };
+  expect(parseQwenTranscript(jsonl(unrelated, expansion))[0]?.attachments).toBeUndefined();
+});
+
+test("a Qwen attached prompt keeps its source across a read window boundary", () => {
+  const { chats } = fixture();
+  const path = join(chats, "window-attachment.jsonl");
+  const filePath = "/tmp/isolated/.ovis/example.txt";
+  const original = "Read @" + filePath;
+  const attached = jsonl({
+    type: "system", subtype: "at_command", uuid: "attach",
+    systemPayload: { status: "success", filesRead: [filePath], userText: original },
+  });
+  const prompt = jsonl({
+    ...user("u2", original), parentUuid: "attach",
+    message: { role: "user", parts: [{ text: original }, { text: " file contents" }] },
+  });
+  const padding = { type: "system", notes: "" };
+  padding.notes = "x".repeat(16 * 1024 * 1024 - Buffer.byteLength(prompt + jsonl(padding)));
+  writeFileSync(path, jsonl(user("u1", "Earlier")) + attached + prompt + jsonl(padding));
+  const current = transcriptPage("qwen-transcript", path, { prompts: 1 });
+  expect(current.turns[0]?.parts).toEqual([{ kind: "text", text: original }]);
+  expect(transcriptPage("qwen-transcript", path, { before: current.cursor! }).turns[0]?.parts)
+    .toEqual([{ kind: "text", text: "Earlier" }]);
+});
+
 test("pages older Qwen turns and invalidates the cursor after a rewind", () => {
   const { chats } = fixture();
   const path = join(chats, "active.jsonl");
@@ -125,6 +205,31 @@ test("reports the latest recorded Qwen model, including from earlier turns and a
   expect(transcriptPage("qwen-transcript", path, { prompts: 1 }).metadata.model).toBe("qwen3.8");
 });
 
+test("reports the recorded Qwen input context without estimating or mixing model windows", () => {
+  const { chats } = fixture();
+  const path = join(chats, "context.jsonl");
+  const context = (uuid: string, model: string, used: number | undefined, window: number) => ({
+    ...reply(uuid, "Response", model), contextWindowSize: window,
+    usageMetadata: { promptTokenCount: used, candidatesTokenCount: 18, totalTokenCount: 9757, cachedContentTokenCount: 9710 },
+  });
+  writeFileSync(path, jsonl(user("u1", "Read"), context("a1", "qwen4-35b-a3b", 9739, 262144)));
+  expect(transcriptPage("qwen-transcript", path).metadata).toMatchObject({
+    model: "qwen4-35b-a3b", context: { used: 9739, window: 262144 },
+  });
+  appendFileSync(path, jsonl({ ...context("ignored", "unrelated", 1, 10), isMeta: true }));
+  expect(transcriptPage("qwen-transcript", path).metadata.context).toEqual({ used: 9739, window: 262144 });
+  appendFileSync(path, jsonl(user("u2", "Read again"), context("a2", "qwen4-35b-a3b", 10018, 262144)));
+  expect(transcriptPage("qwen-transcript", path, { prompts: 1 }).metadata.context).toEqual({ used: 10018, window: 262144 });
+  appendFileSync(path, jsonl(context("a3", "qwen-coder", undefined, 65536)));
+  const other = transcriptPage("qwen-transcript", path);
+  expect(other.metadata.model).toBe("qwen-coder");
+  expect(other.metadata.context).toBeUndefined();
+  appendFileSync(path, jsonl({ uuid: "rewind", type: "system", subtype: "rewind", parentUuid: "a1" }));
+  expect(transcriptPage("qwen-transcript", path).metadata).toMatchObject({
+    model: "qwen4-35b-a3b", context: { used: 9739, window: 262144 },
+  });
+});
+
 const call = (id: string, name: string, args: object) => ({ functionCall: { id, name, args } });
 const result = (id: string, response: object) => ({
   type: "tool_result", uuid: "result-" + id, message: { role: "user", parts: [{ functionResponse: { id, response } }] },
@@ -159,6 +264,35 @@ test("attributes a late Qwen tool result to its own turn across a mid-turn user 
   ));
   expect(turns[1]).toMatchObject({ end_ts: "2026-01-01T12:00:02Z", parts: [{ state: "ok", output: "File contents" }] });
   expect(turns[3]).toMatchObject({ end_ts: "2026-01-01T12:00:01Z", parts: [{ text: "Summary" }] });
+});
+
+test("keeps a late Qwen tool result on the same page as its call across a mid-turn message", () => {
+  const { chats } = fixture();
+  const path = join(chats, "mid-turn-pages.jsonl");
+  writeFileSync(path, jsonl(
+    user("u1", "Read the file"),
+    { type: "assistant", uuid: "a1", message: {
+      role: "model", parts: [call("read", "read_file", { file_path: "first.txt" })],
+    } },
+  ));
+  expect(transcriptPage("qwen-transcript", path, { prompts: 1 }).turns[1]!.parts[0]).toMatchObject({ state: "pending" });
+  appendFileSync(path, jsonl(
+    { ...user("u2", "Then summarize"), subtype: "mid_turn_user_message" },
+    reply("a2", "Summary"),
+    result("read", { output: "File contents" }),
+  ));
+  const current = transcriptPage("qwen-transcript", path, { prompts: 1 });
+  expect(current.cursor).toBeNull();
+  expect(current.turns).toMatchObject([
+    { role: "user", parts: [{ text: "Read the file" }] },
+    { role: "assistant", parts: [{ state: "ok", output: "File contents" }] },
+    { role: "user", parts: [{ text: "Then summarize" }] },
+    { role: "assistant", parts: [{ text: "Summary" }] },
+  ]);
+  appendFileSync(path, jsonl(user("u3", "A separate request")));
+  const next = transcriptPage("qwen-transcript", path, { prompts: 1 });
+  expect(next.turns).toMatchObject([{ role: "user", parts: [{ text: "A separate request" }] }]);
+  expect(transcriptPage("qwen-transcript", path, { before: next.cursor!, prompts: 1 }).turns).toEqual(current.turns);
 });
 
 test("keeps Qwen progress before each file read during work and after the final answer", () => {

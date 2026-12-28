@@ -1,3 +1,4 @@
+import { agyStopped } from "../agents/agy/agy.ts";
 import { compactPage, compactStarts, rememberTranscript } from "./transcript-retention.ts";
 import { remember } from "../platform/remember.ts";
 import { createHash } from "node:crypto";
@@ -7,7 +8,7 @@ import { defaultCodexHome, readRange } from "../agents/codex/codex.ts";
 import { ompBlobStore } from "../agents/omp/omp.ts";
 import { transcriptReader } from "../agents/agent-driver.ts";
 import { collectSubagentIds, type StreamReader } from "../agents/agent-transcript.ts";
-import { agyDatabasePath, withAgyHistory, type AgyProjection } from "../agents/agy/agy.ts";
+import { agyDatabasePath, agyTaskStep, withAgyHistory, type AgyProjection } from "../agents/agy/agy.ts";
 import { FileBusyError } from "../platform/file-pool.ts";
 import { withinRetentionBudget } from "../platform/retention-budget.ts";
 import { piAbandonedTurns } from "../agents/pi/pi-tree.ts";
@@ -50,7 +51,11 @@ function pageBefore(stream: TranscriptStream, source: StreamSource, to: number, 
   for (;;) {
     const starts = stream.promptStarts ? stream.promptStarts.filter((at) => at >= from && at < from + searched.length).map((at) => at - from) : turnStarts(searched, source, undefined, turnBlobs(stream, source));
     const keep = starts.length > prompts ? starts[starts.length - prompts] : from === floor ? 0 : starts[0];
-    if (keep !== undefined) return searched === bytes ? { start: from + keep, bytes: bytes.subarray(keep) } : { start: from + keep, bytes: readStream(stream, from + keep, to) };
+    if (keep !== undefined) {
+      const prompt = from + keep;
+      const start = Math.max(floor, stream.qwenAttachmentStarts?.get(prompt) ?? prompt);
+      return { start, bytes: searched === bytes && start >= from ? bytes.subarray(start - from) : readStream(stream, start, to) };
+    }
     if (!widen || to - from >= MAX_PAGE_BYTES) {
       const firstLine = bytes.indexOf(0x0a) + 1;
       return { start: to - bytes.length + firstLine, bytes: bytes.subarray(firstLine) };
@@ -375,11 +380,27 @@ async function readAgyPage(path: string, page: ConversationPage = {}, codexHome?
   try {
     return await withAgyHistory(path, (projection, fd) => {
       const read = transcriptPageRead("agy-transcript", path, page, codexHome, projection, fd);
+      // A page can start after a command was launched. Fill in its completion from
+      // the catalog-filtered ledger without bringing earlier turns into this page.
+      const turns = read.turns.map((turn) => turn.parts.some((part) => part.kind === "task_result")
+        ? { ...turn, parts: turn.parts.map((part) => part.kind !== "task_result" ? part : {
+          ...part, tasks: part.tasks.map((task) => {
+            const step = agyTaskStep(task);
+            const subagent = step === undefined ? undefined : projection.completedSubagents.get(step);
+            if (subagent?.id === task.id) return { ...task, ...subagent };
+            const completed = step === undefined ? undefined : projection.completedCommands.get(step);
+            if (completed?.id !== task.id) return task;
+            const title = task.title === task.id.split("/").at(-1) ? completed.title : task.title;
+            return { ...task, title, duration_ms: task.duration_ms ?? completed.duration_ms };
+          }),
+        }) }
+        : turn);
       const model = projection.model ?? read.metadata.model;
       const reasoning_effort = projection.model !== null ? projection.reasoning_effort : (projection.reasoning_effort ?? read.metadata.reasoning_effort);
       const metadata = { ...read.metadata, model, reasoning_effort };
       return {
         ...read,
+        turns,
         metadata,
         activity: projection.activity,
         // a stopped reply ends the turn in the database alone, the ledger unchanged: the version must still move
@@ -420,7 +441,8 @@ function transcriptPageRead(source: StreamSource, path: string, page: Conversati
     ? `${path}\0${source}\0before:${page.before}:${page.since ?? ""}:${pagePrompts(page)}`
     : `${path}\0${source}\0from:${page.from ?? ""}:${pagePrompts(page)}`;
   const catalogs = piAgentDir === undefined ? "" : `:${piAgentDir}`;
-  const signature = page.before !== undefined ? `${stream.id}${catalogs}` : `${stream.id}:${stream.length}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}${catalogs}`;
+  const agyEnd = source === "agy-transcript" ? `:${agyStopped(path) ?? ""}` : "";
+  const signature = page.before !== undefined ? `${stream.id}${catalogs}` : `${stream.id}:${stream.length}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}${catalogs}${agyEnd}`;
   const cached = cache.get(key);
   const version = answerVersion(key, signature);
   const size = page.before === undefined ? { transcript_bytes: stat.size } : {};
@@ -445,8 +467,11 @@ function transcriptPageRead(source: StreamSource, path: string, page: Conversati
       const held = page.from === undefined ? null : parseCursor(stream, page.from);
       const newest = newestPage(path, stream, source, pagePrompts(page));
       if (newest !== null) {
-        start = held !== null && held >= newest.start ? held : newest.start;
-        live = liveTurns(path, stream, source, start, newest.starts, piAgentDir);
+        const attachments = stream.qwenAttachmentStarts;
+        const newestStart = Math.max(stream.floor, attachments?.get(newest.start) ?? newest.start);
+        const starts = attachments?.size ? newest.starts.map(at => Math.max(stream.floor, attachments.get(at) ?? at)) : newest.starts;
+        start = held !== null && held >= newestStart ? held : newestStart;
+        live = liveTurns(path, stream, source, start, starts, piAgentDir);
         text = "";
       } else {
         const whole = pageBefore(stream, source, stream.length, { widen: false, prompts: pagePrompts(page) });
@@ -467,8 +492,8 @@ function transcriptPageRead(source: StreamSource, path: string, page: Conversati
     : parsed;
   let metadata = live?.metadata ?? parseConversationMetadata(`${head}\n${text}`, source, undefined, piAgentDir);
   if (source === "qwen-transcript" && page.before === undefined) {
-    const model = clearScans.get(path)?.qwenRewinds?.models.at(-1)?.model;
-    if (model !== undefined) metadata = { ...metadata, model };
+    const qwen = clearScans.get(path)?.qwenRewinds?.models.at(-1);
+    if (qwen !== undefined) metadata = { ...metadata, model: qwen.model, ...(qwen.context && { context: qwen.context }) };
   }
   // Record the stat from BEFORE the read: an append during parsing must cause
   // another read on the next poll, not permanently cache a torn tail.

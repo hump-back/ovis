@@ -26,7 +26,7 @@ afterEach(() => { forgetAbsentClaudePanes([]); mock.restore(); });
 type Knobs = {
   agent: string; status: string; screen?: string; held?: boolean; card?: boolean; leaveOnPaste?: boolean; leaveBefore?: "text" | "keys";
   /** the queue is held, or a card comes up, at that write: the one before the Enter, or the paste */
-  holdAtEnter?: boolean; cardAfterPaste?: boolean;
+  holdAtEnter?: boolean; holdAfterPaste?: boolean; cardAfterPaste?: boolean;
   /** the user typed into the pane 100 ms before, with the real settle and submit gaps and a clock that stands still */
   typedJustBefore?: boolean;
 };
@@ -71,6 +71,7 @@ function pane(knobs: Knobs) {
   spyOn(herdr, "paneSendText").mockImplementation(async (_pane, text, _socket, guard) => {
     write(`text ${JSON.stringify(text)}`, guard, knobs.leaveBefore === "text");
     if (knobs.leaveOnPaste) leaves();
+    if (knobs.holdAfterPaste) now.held = true;
     if (knobs.cardAfterPaste) now.card = true;
   });
   spyOn(herdr, "paneSendKeys").mockImplementation(async (_pane, keys, _socket, guard) => {
@@ -117,6 +118,19 @@ it.each(["codex", "claude"])("types a message queued for %s at rest at once: its
   await d.queue("hello");
   await d.until("submit-result ok");
   expect(d.trace).toEqual(["asked held last", "asked card", "asked card", "asked held fresh", paste("hello"), "asked card", "asked held fresh", "asked held fresh", "keys Enter went", "submit-result ok"]);
+});
+
+it("finishes the original Claude paste after a background turn without pasting it again", async () => {
+  const d = pane({ agent: "claude", status: "idle", holdAfterPaste: true });
+  await foregroundChoice("p");
+  const sent = d.queue("hello");
+  await d.until(paste("hello"));
+  await d.until("asked held fresh", 3);
+  expect(d.trace).not.toContain("keys Enter went");
+  d.now.held = false;
+  await sent;
+  await d.until("submit-result ok");
+  expect(d.trace.filter((line) => line.startsWith("text ") || line.startsWith("keys "))).toEqual([paste("hello"), "keys Enter went"]);
 });
 
 it("names the check when Claude's session in front is not the one the queued message was pinned to", async () => {

@@ -753,7 +753,7 @@ export function ElapsedBadge({ startTs }: { startTs: string | null }) {
   return <span ref={ref} className="work-block-elapsed empty:hidden flex-none text-text-dim font-normal [font-variant-numeric:var(--font-numeric)] whitespace-nowrap" aria-hidden="true" />;
 }
 
-export function WorkBlockView({ paneId, parts, work, memoryKey, duration, startedAt = null, live, waiting, defaultOpen, showThinking, expandThinking, pendingHead }: { paneId: string; parts: ConversationPart[]; work: TurnWork; memoryKey: string; duration: string | null; startedAt?: string | null; live: boolean; waiting: boolean; defaultOpen: boolean; showThinking: boolean; expandThinking: boolean; pendingHead: boolean }) {
+export function WorkBlockView({ paneId, parts, work, memoryKey, duration, startedAt = null, live, waiting, defaultOpen, showThinking, expandThinking, pendingHead, showLastDescription = false }: { paneId: string; parts: ConversationPart[]; work: TurnWork; memoryKey: string; duration: string | null; startedAt?: string | null; live: boolean; waiting: boolean; defaultOpen: boolean; showThinking: boolean; expandThinking: boolean; pendingHead: boolean; showLastDescription?: boolean }) {
   const t = useT();
   const visibleRef = useVisibleAnimation();
   const [chosenOpen, setOpen] = useChatRowToggle(memoryKey, null);
@@ -764,7 +764,13 @@ export function WorkBlockView({ paneId, parts, work, memoryKey, duration, starte
   const { at, groups, grouped } = work;
   const toolKey = (part: ConversationPart) => `tool:${at.get(part)}`;
   const images = useMemo(() => linePictures(parts), [parts]);
-  const activeStep = useMemo(() => (live && !waiting && !open ? activeWorkStep(parts) : null), [live, waiting, open, parts]);
+  const activeStep = useMemo(() => {
+    if (waiting || open) return null;
+    if (live) return activeWorkStep(parts);
+    if (!showLastDescription) return null;
+    const last = parts.reduce<ToolPartType | undefined>((last, part) => part.kind === "tool" ? part : last, undefined);
+    return last && !last.arguments_omitted && workRowLabel(last, last.summary).narration ? last : null;
+  }, [live, waiting, open, parts, showLastDescription]);
   const activeStepText = useMemo(() => {
     if (activeStep === null) return "";
     const stepSummary = activeStep.arguments_omitted ? "" : todoCallSummary(activeStep) ?? activeStep.summary;
@@ -774,7 +780,7 @@ export function WorkBlockView({ paneId, parts, work, memoryKey, duration, starte
   }, [activeStep, t]);
   const activeStepKind = activeStep === null ? null : toolIconKind(activeStep.name, activeStep.input);
   const ActiveStepIcon = activeStepKind === null ? null : TOOL_ICONS[activeStepKind];
-  const activeStepRunning = activeStep !== null && activeStep.state === "pending" && !activeStep.error;
+  const activeStepRunning = live && activeStep !== null && activeStep.state === "pending" && !activeStep.error;
   const visible = visibleWorkParts(parts, showThinking);
   if (visible.length === 0) return live && !waiting && pendingHead ? <PendingWorkHead title={t("Working…")} startedAt={startedAt} /> : null;
   const summary = workSummary(parts);

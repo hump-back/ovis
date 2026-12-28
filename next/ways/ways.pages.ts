@@ -474,7 +474,8 @@ export const PAGE_WAYS: Ways = {
     await linesOf(page).evaluate((box) => { box.dataset["was"] = "here"; });
     pc.off = true;
     pc.cut();
-    await see(page.getByText(/Reconnecting|Not connected|Cannot reach|Connection lost|Offline/).first());
+    // said of the PC: a terminal says that it lost its line only where it had one
+    await see(page.getByText("No connection", { exact: true }).first());
     const stands = (): Promise<unknown[]> => inBox.locator("pre.lines").evaluate((box) => [box.dataset["was"], box.scrollTop, box.textContent]);
     equal(JSON.stringify(await stands()), JSON.stringify(["here", place, pc.files.get(path)]));
     pc.off = false;
@@ -522,11 +523,13 @@ export const PAGE_WAYS: Ways = {
       await field.fill("");
       await field.focus();
       await page.keyboard.press("ControlOrMeta+v");
-      await until(async () => await field.inputValue() !== "");
+      for (let looks = 20; looks > 0 && await field.inputValue() === ""; looks--) await Bun.sleep(50);
       return field.inputValue();
     };
-    equal(await copied(1, 6, 4), "line\n\n  third, set in\n\n\nlast");
-    equal(await copied(3, 3, 7), "  third");
+    // all pages share one clipboard, and another one may copy in between, or be at it: it is done again then
+    const comes = async (from: number, to: number, end: number, wanted: string): Promise<void> => { let last = ""; for (let left = 8; left > 0 && last !== wanted; left--) last = await copied(from, to, end); equal(last, wanted); };
+    await comes(1, 6, 4, "line\n\n  third, set in\n\n\nlast");
+    await comes(3, 3, 7, "  third");
   } },
 
   "what is marked in a file before its colours come stays marked, and they come once it is not": { ...DESKTOP, async walk({ page, pc, open }) {
@@ -573,6 +576,35 @@ export const PAGE_WAYS: Ways = {
       await until(async () => await box.locator("span").count() > 0);
       if (!holds) equal(await marked(), was);
     }
+  } },
+
+  "what is marked in a file right as its colours come stays marked, however long the page takes to draw": { ...DESKTOP, async walk({ page, pc, open }) {
+    pc.gone("question:q1");
+    // React draws what it was asked for once a word of its own has come: on a busy machine that is later
+    await page.addInitScript(`{
+      delete Navigator.prototype.serviceWorker;
+      const { postMessage } = MessagePort.prototype;
+      MessagePort.prototype.postMessage = function (...what) { if (window.slow) setTimeout(() => { postMessage.apply(this, what); }, 700); else postMessage.apply(this, what); };
+    }`);
+    let go: (() => void) | undefined;
+    await page.route(/\/assets\/ts-[^/]+\.js$/, async (route) => { await new Promise<void>((done) => { go = done; }); await route.continue(); });
+    const path = "/home/me/shop/first.ts", marked = (): Promise<string> => page.evaluate(() => getSelection()!.toString());
+    pc.files.set(path, "return first;\n\n  color: red;\n\n\nreturn last;\n");
+    await open(fileAt(path));
+    await see(page.locator('[data-n="6"]'));
+    await until(() => go !== undefined);
+    await page.evaluate(() => { Object.assign(window, { slow: true }); });
+    go!();
+    await until(() => page.evaluate(() => performance.getEntriesByType("resource").some((one) => /\/assets\/ts-[^/]+\.js$/.test(one.name) && (one as PerformanceResourceTiming).responseEnd > 0)));
+    await page.waitForTimeout(200);
+    await linesOf(page).evaluate((box) => { const line = (n: number): Text => document.createTreeWalker(box.querySelector(`[data-n="${n}"]`)!, 4).nextNode() as Text; getSelection()!.setBaseAndExtent(line(1), 3, line(6), 3); });
+    const was = await marked();
+    ok(was.startsWith("urn first;") && was.endsWith("ret"), was);
+    await page.waitForTimeout(1_000);
+    equal(await marked(), was);
+    // where they were not found by the time it was marked, they come once it is not
+    await page.evaluate(() => { getSelection()!.removeAllRanges(); });
+    await until(async () => await linesOf(page).locator("span").count() > 0);
   } },
 
   "code in an answer that is marked before its colours come stays marked": { ...DESKTOP, async walk({ page, pc, open }) {

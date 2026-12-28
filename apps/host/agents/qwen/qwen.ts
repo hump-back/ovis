@@ -2,8 +2,8 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, read
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { toolSummary } from "../common/transcript-records.ts";
 import { trimOutput } from "../common/tool-output.ts";
-import type { ConversationPart, ConversationTurn } from "../../../../packages/protocol/protocol.ts";
-import { qwenPrompt, qwenRecord as record, qwenResult } from "../../../../next/agents/qwen/format.ts";
+import type { ConversationPart, ConversationTurn, PaneContext } from "../../../../packages/protocol/protocol.ts";
+import { qwenOriginalAttachedPrompt, qwenPrompt, qwenRecord as record, qwenResult, qwenTextAttachment } from "../../../../next/agents/qwen/format.ts";
 import { envEntry, processEnviron } from "../../platform/process-env.ts";
 import { fileTask, type FileOperation } from "../../platform/file-pool.ts";
 import { authorizedTranscript } from "../common/transcript-store.ts";
@@ -162,15 +162,28 @@ function finishTool(tool: Tool, entry: Record<string, unknown>, response: Record
 export function parseQwenTranscript(text: string): ConversationTurn[] {
   const turns: ConversationTurn[] = [];
   const pending = new Map<string, { tool: Tool; turn: ConversationTurn }>();
+  let attachment: ReturnType<typeof qwenTextAttachment>;
   for (const line of text.split("\n")) {
     if (!line) continue;
     let entry: Record<string, unknown>;
     try { entry = record(JSON.parse(line)); } catch { continue; }
     if (entry.isSidechain === true || entry.isMeta === true) continue;
     const ts = typeof entry.timestamp === "string" ? entry.timestamp : null;
-    const user = qwenPrompt(entry);
+    const attached = qwenTextAttachment(entry);
+    if (attached !== undefined) {
+      attachment = attached;
+      continue;
+    }
+    if (entry.subtype === "rewind") attachment = undefined;
+    const original = attachment && qwenOriginalAttachedPrompt(entry, attachment);
+    const user = original ?? qwenPrompt(entry);
     if (user !== null) {
-      turns.push({ role: "user", ts, parts: [{ kind: "text", text: user }] });
+      const paths = original === undefined ? undefined : attachment?.paths;
+      turns.push({
+        role: "user", ts, parts: [{ kind: "text", text: user }],
+        ...(paths?.length ? { attachments: paths } : {}),
+      });
+      attachment = undefined;
       continue;
     }
     const message = record(entry.message);
@@ -240,7 +253,9 @@ export function parseQwenTranscript(text: string): ConversationTurn[] {
 export interface QwenRewinds {
   ends: Map<string, number>;
   hidden: [number, number][];
-  models: { start: number; model: string }[];
+  models: { start: number; model: string; context?: PaneContext }[];
+  attachmentStarts: Map<number, number>;
+  attachment?: { at: number; value: NonNullable<ReturnType<typeof qwenTextAttachment>> };
 }
 
 /** A rewind appends a marker whose parent is the last record retained by Qwen. */
@@ -258,10 +273,29 @@ export function followQwenRewind(state: QwenRewinds, line: Buffer, start: number
       while ((state.models.at(-1)?.start ?? -1) >= from) state.models.pop();
     }
   }
-  // The model on Qwen's assistant record is the model used for that turn.
-  if (entry.type === "assistant" && record(entry.message).role === "model" && typeof entry.model === "string") {
+  // Link the separate @ record before the bounded page scanner selects
+  // its first user record. A page may start on either side of that link.
+  const attached = qwenTextAttachment(entry);
+  if (attached !== undefined) state.attachment = { at: start, value: attached };
+  else if (entry.type === "user" && state.attachment) {
+    if (qwenOriginalAttachedPrompt(entry, state.attachment.value) !== undefined) {
+      state.attachmentStarts.set(start, state.attachment.at);
+    }
+    delete state.attachment;
+  } else if (entry.subtype === "rewind") delete state.attachment;
+  // Qwen's context indicator uses the latest request's input tokens. Pair
+  // promptTokenCount with the window recorded on that same assistant entry.
+  if (entry.type === "assistant" && entry.isMeta !== true && record(entry.message).role === "model" && typeof entry.model === "string") {
     const model = entry.model.trim();
-    if (model !== "" && state.models.at(-1)?.model !== model) state.models.push({ start, model });
+    const previous = state.models.at(-1);
+    const { promptTokenCount: used } = record(entry.usageMetadata);
+    const window = entry.contextWindowSize;
+    const context = typeof used === "number" && Number.isSafeInteger(used) && used > 0
+      && typeof window === "number" && Number.isSafeInteger(window) && window > 0 ? { used, window }
+      : previous?.model === model && (window === undefined || window === previous.context?.window) ? previous.context : undefined;
+    if (model !== "" && (previous?.model !== model || previous.context?.used !== context?.used || previous.context?.window !== context?.window)) {
+      state.models.push({ start, model, ...(context && { context }) });
+    }
   }
   state.ends.set(entry.uuid, end);
 }

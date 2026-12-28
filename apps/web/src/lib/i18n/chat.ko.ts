@@ -129,6 +129,7 @@ export const CHAT_KO: Record<string, string> = {
   "{n} tokens before": "압축 전 {n} 토큰",
   "{n} tokens after": "압축 후 {n} 토큰",
   "{n} tokens saved": "{n} 토큰 절약",
+  "Model response blocked by safety policy": "안전 정책에 따라 모델 응답이 차단됨",
   "Request failed": "요청 실패",
   "{n} requests failed": "요청 {n}개 실패",
   "Request failed, then tried again": "요청 1회 실패 · 이후 다른 요청이 이어짐",
