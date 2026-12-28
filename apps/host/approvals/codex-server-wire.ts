@@ -166,20 +166,23 @@ export function codexCard(method: string, params: unknown, changes?: ReadonlyMap
   }
 }
 
-/** What Codex takes as the answer to `method` for a card's decision, as its TUI answers: No stops the turn (cancel). */
+/**
+ * What Codex takes as the answer to `method` for a card's decision, as its TUI answers: No stops the turn (cancel), and
+ * the files of a change can be allowed for the session. Any other request is allowed this once, whatever Yes it was.
+ */
 export function codexAnswer(method: string, params: unknown, decision: ApprovalDecision): Json | null {
   const input = isObject(params) ? params : {};
   switch (method) {
     case "item/commandExecution/requestApproval":
     case "item/fileChange/requestApproval": {
-      if (decision === "allow") return { decision: "accept" };
+      if (decision !== "deny") return { decision: decision === "allow-session" && method === "item/fileChange/requestApproval" ? "acceptForSession" : "accept" };
       const offered = Array.isArray(input["availableDecisions"]) ? input["availableDecisions"] : null;
       return { decision: offered === null || offered.includes("cancel") || !offered.includes("decline") ? "cancel" : "decline" };
     }
     case "item/permissions/requestApproval": {
       const asked = isObject(input["permissions"]) ? input["permissions"] : {};
       const granted = Object.fromEntries(Object.entries(asked).filter(([, value]) => value !== null));
-      return { permissions: decision === "allow" ? granted : {}, scope: "turn" };
+      return { permissions: decision === "deny" ? {} : granted, scope: "turn" };
     }
     default:
       return null;
@@ -188,10 +191,13 @@ export function codexAnswer(method: string, params: unknown, decision: ApprovalD
 
 /**
  * Yes allows once (for a grant, `Yes, grant these permissions for this turn`, the answer codexAnswer sends), No stops
- * the turn; any other option (don't ask again, a grant for the session or with strict auto review) goes to the TUI's
- * dialog as its keys. The labels are Codex 0.171.0's.
+ * the turn, and an edit's `don't ask again for these files` allows them for the session: its dialog does not show the
+ * change, so no key could go to it for the request the card showed (hub.ts `showsOnly`). Any other option (don't ask
+ * again for a command, a grant for the session or with strict auto review) goes to the TUI's dialog as its keys. The
+ * labels are Codex 0.171.0's.
  */
 export function codexDecision(label: string): ApprovalDecision | null {
+  if (/^Yes, and don't ask again for these files\b/.test(label)) return "allow-session";
   return /^Yes, proceed\b/.test(label) || /^Yes, grant these permissions for this turn\b/.test(label) ? "allow" : /^No\b/.test(label) ? "deny" : null;
 }
 

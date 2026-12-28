@@ -2,8 +2,8 @@ import { Monitor, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { ACCOUNT_OS_NAMES, accountLabel, placeName, type AccountAsker } from "../../../../packages/protocol/account-asker.ts";
 import { accountLists, useAccountList } from "../lib/account/accountLists.ts";
-import { ACCOUNT_PCS_CHANGED_EVENT } from "../lib/account/myPcs.ts";
-import { closePcNotice, pcNoticeClosed, unconfirmedPcNoticeKey } from "../lib/account/newPcNotice.ts";
+import { ACCOUNT_PCS_CHANGED_EVENT } from "../../../../next/bridge/lib/account/myPcs.ts";
+import { closePcNotice, PC_ADD_WINDOW_MS, pcNoticeClosed, unconfirmedPcNoticeKey } from "../../../../next/bridge/lib/account/newPcNotice.ts";
 import { indexedAccountService, type AccountService } from "../../../../packages/account/service.ts";
 import { AccountServiceError, type DirectoryPc } from "../../../../packages/account/service-wire.ts";
 import type { AccountProvider, AccountSession } from "../../../../packages/account/store.ts";
@@ -21,7 +21,7 @@ import "./UpdateControls.css";
  * service's own window for a listing that asks to join (`asking_until`); after it, that one's request ran out (No alone),
  * and any other unconfirmed PC (`asking_until` null: one no window applies to, which may be a PC in use) offers its removal
  */
-const ADD_WINDOW_MS = 10 * 60_000;
+const ADD_WINDOW_MS = PC_ADD_WINDOW_MS;
 /** how often the time left is drawn again */
 const TICK_MS = 15_000;
 /** the add a Sign in again was pressed for, by account, PC and listing: the sign-in comes back as a page load, which goes on with it once */

@@ -54,7 +54,7 @@ interface RosterRequest {
  * ever worked read RUN for good, and no done alert came.
  *
  * herdr keeps its own `done` across a restart of this server; what is kept here was lost
- * with it, and every omo or gjc pane that had finished read READY again after an update.
+ * with it, and every omo pane that had finished read READY again after an update.
  * So the finished panes are kept in a file too, for the herdr they were seen in: a herdr
  * started anew reuses pane ids for other panes, and its socket is then another file. The
  * panes still working are not: what became of them while this server was down (finished,
@@ -76,7 +76,7 @@ export class CompletionTracker {
   private order = 0;
 
   /**
-   * `reportedOnly` (herdr-core): a status is the program's own report (OSC 7501) or one its own session files give (OmO, GJC,
+   * `reportedOnly` (herdr-core): a status is the program's own report (OSC 7501) or one its own session files give (OmO,
    * a resting Claude), never a guess from the screen.
    */
   constructor(file: string | null = null, herdr: () => string | null = finishHerdrIdentity, private readonly reportedOnly: () => boolean = () => false) {

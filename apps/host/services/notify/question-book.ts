@@ -53,6 +53,8 @@ export class QuestionBook {
   }
 
   has(pane: string): boolean { return this.questions.has(pane); }
+  /** Who has not been told of the question it waits on; undefined where it asks nothing. */
+  owed(pane: string): readonly string[] | undefined { return this.questions.get(pane)?.owed; }
   panes(): string[] { return [...this.questions.keys()]; }
 
   /** The questions known by their cards that nobody has read again since they were doubted. */

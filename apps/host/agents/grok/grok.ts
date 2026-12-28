@@ -1,4 +1,4 @@
-import { remember } from "../../platform/remember.ts";
+import { rememberWeighed } from "../../platform/remember.ts";
 import { createHash } from "node:crypto";
 import { constants, closeSync, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname } from "node:path";
@@ -6,6 +6,7 @@ import type { ConversationTurn, ConversationResponse } from "../../../../package
 import { imageType } from "../common/codex-images.ts";
 import { digestOf, projectUpdates, UpdateUnavailable as GrokUnavailable, updatePictures } from "./grok-updates.ts";
 import { openBound } from "../common/conversation-shared.ts";
+import { LEDGER_BASE, LEDGERS_KEPT } from "../common/history-kept.ts";
 export { GrokUnavailable };
 
 type RecordValue = Record<string, unknown>;
@@ -119,7 +120,7 @@ export function grokProjection(path: string, stat: { dev: number; ino: number; s
     index = { identity, changed, size, scanned: 0, revision: 0, prompts: [], calls: new Map(), failed: false };
   }
   index.size = size; index.changed = changed;
-  remember(indexes, path, index, 16);
+  rememberWeighed(indexes, path, index, LEDGERS_KEPT.entries, (kept) => LEDGER_BASE + kept.prompts.length + kept.calls.size);
   // Known limitation: one malformed or unreconstructable record keeps this file on the
   // terminal view until it is replaced or shrinks. Skipping the line could misplace a rewind.
   if (index.failed) throw new GrokUnavailable();

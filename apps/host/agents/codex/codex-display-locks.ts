@@ -1,7 +1,7 @@
-import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { processStartIdentity } from "../../platform/process-start.ts";
-import { darwinListener } from "../../platform/unix-peer.ts";
+import { socketListener } from "../../platform/unix-peer.ts";
 import { CONTROL_SOCKET, controlSocketTarget } from "./codex-daemon.ts";
 import { type HeldThread, linuxLockKey } from "./codex-held-threads.ts";
 
@@ -68,33 +68,5 @@ export async function daemonListener(home: string, { pid: writer, windowsStart, 
   if (process.platform === "win32") {
     return controlSocket && readdirSync(join(home, "app-server-control")).includes(CONTROL_SOCKET) ? String(windowsStart) : null;
   }
-  const birth = processStartIdentity(writer);
-  if (birth === null) return null;
-  const path = await controlSocketTarget(home);
-  const listener = process.platform === "darwin" ? await darwinListener(path, writer) : linuxListener(path, writer);
-  return listener !== null && processStartIdentity(writer) === birth ? `${birth}:${listener}` : null;
-}
-
-function linuxListener(path: string, writer: number): string | null {
-  if (lstatSync(`/proc/${writer}`).uid !== process.geteuid?.()) return null;
-  let listener: string | undefined;
-  for (const line of readFileSync("/proc/net/unix", "utf8").split("\n")) {
-    const stream = /^\S+:\s+\S+\s+\S+\s+00010000\s+0001\s+01\s+(\d+)\s+(\/.*)$/.exec(line);
-    if (!stream || stream[2] !== path) continue;
-    if (listener) return null;
-    listener = stream[1];
-  }
-  if (!listener) return null;
-  const directory = `/proc/${writer}/fd`;
-  const descriptors = readdirSync(directory);
-  if (descriptors.length > 512) return null;
-  const target = `socket:[${listener}]`;
-  for (const fd of descriptors) {
-    try {
-      if (readlinkSync(`${directory}/${fd}`) === target) return listener;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
-    }
-  }
-  return null;
+  return socketListener(await controlSocketTarget(home), writer);
 }

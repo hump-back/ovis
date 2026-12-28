@@ -3,7 +3,7 @@
  * the relay's request to APNs (which takes HTTP/2 only, so only a real APNs shows it works) or to
  * FCM (after signing in to Google with the relay's service account, which only Google can check),
  * and the phone. The keys are made here, not the app's, so the phone cannot decrypt it and shows
- * the fallback line ("herdr needs you").
+ * the fallback line ("Ovis needs you").
  *
  * An FCM token FCM calls invalid (a made-up one) is answered 410, which only comes once the relay
  * has signed in to Google.
@@ -41,7 +41,7 @@ const headers: Record<string, string> = {};
 for (const [name, value] of Object.entries(details.headers)) headers[name] = String(value);
 const pushed = await fetch(details.endpoint, { method: "POST", headers, body: new Uint8Array(details.body) });
 const notes: Record<number, string> = {
-  201: `${service} took it: the phone should show "herdr needs you"`,
+  201: `${service} took it: the phone should show "Ovis needs you"`,
   410: `${service} called the token gone or invalid${fcm ? ", after the relay signed in to Google" : ""}`,
 };
 console.log(`push: ${pushed.status}${notes[pushed.status] ? ` (${notes[pushed.status]})` : ""}`);

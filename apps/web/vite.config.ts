@@ -85,12 +85,16 @@ function mermaidWithoutElk(): Plugin {
   };
 }
 
+// the new client in the hosted shell and the phone apps, which no release has yet (scripts/next-shell-build.ts)
+const withNext = process.env["OVIS_NEXT_SHELL"] === "1";
+
 export default defineConfig(async ({ mode }) => ({
   root: web,
   envDir: repo,
   // the theme boot script is emitted before compressedAssets and serviceWorkerBuild read the bundle
-  plugins: [legacyCssLayer(), mermaidWithoutElk(), tailwindcss(), react(), thirdPartyNotices, pdfjsAssets(), buildRevision, themeBootstrapBuild(), compressedAssets(), serviceWorkerBuild(mode === "shell"),
-    ...(mode === "shell" ? [(await import("../../scripts/shell-build.ts")).shellBuild()] : [])],
+  plugins: [legacyCssLayer(), mermaidWithoutElk(), tailwindcss(), react(), thirdPartyNotices, pdfjsAssets(), buildRevision, themeBootstrapBuild(),
+    ...(mode === "shell" && withNext ? [(await import("../../scripts/next-shell-build.ts")).nextShell()] : []), compressedAssets(), serviceWorkerBuild(mode === "shell"),
+    ...(mode === "shell" ? [(await import("../../scripts/shell-build.ts")).shellBuild(withNext)] : [])],
   define: {
     __APP_REVISION__: JSON.stringify(revision),
     __APP_VERSION__: JSON.stringify(version),

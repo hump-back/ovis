@@ -11,6 +11,7 @@ import { SettingsProvider, useSettings } from "./settings.ts";
 import { DEFAULT_SETTINGS, type Settings } from "./settings-model.ts";
 import { sanitizeSettings } from "./settings-sanitize.ts";
 import { currentSidebarPins, setSidebarPins } from "./sidebarPins.ts";
+import { carryMovedPane } from "./paneMove.ts";
 import { currentPaneMutes, setPaneMutes } from "./paneMutes.ts";
 import { usePreferencesSync } from "./preferencesSync.ts";
 import type { UserError } from "./userError.ts";
@@ -43,6 +44,7 @@ describe("preferences sync real send path", () => {
   });
   interface Client {
     known: boolean;
+    cut: boolean;
     settings: Settings;
     rendered: { id: string; mode: string };
     update: (patch: Partial<Settings>) => void;
@@ -157,7 +159,7 @@ describe("preferences sync real send path", () => {
     if (!again) page.window.localStorage.clear();
     page.window.localStorage.setItem("ovis:settings", JSON.stringify(raw));
     const unmounted = () => { throw new Error("not mounted"); };
-    const client: Client = { known: false, settings: sanitizeSettings(raw), rendered: { id: "amber", mode: "dark" }, update: unmounted, receive: unmounted, saveError: null, paused: false, retrying: false, retry: unmounted, resubscribed: unmounted, disconnected: unmounted, closed: unmounted, rerender: unmounted };
+    const client: Client = { known: false, cut: false, settings: sanitizeSettings(raw), rendered: { id: "amber", mode: "dark" }, update: unmounted, receive: unmounted, saveError: null, paused: false, retrying: false, retry: unmounted, resubscribed: unmounted, disconnected: unmounted, closed: unmounted, rerender: unmounted };
     function Probe() {
       const context = useSettings();
       client.settings = context.settings;
@@ -165,6 +167,7 @@ describe("preferences sync real send path", () => {
       client.update = context.update;
       const sync = usePreferencesSync(syncEnabled);
       client.known = sync.known;
+      client.cut = sync.cut;
       client.receive = sync.receive;
       client.saveError = sync.saveError;
       client.paused = sync.paused;
@@ -285,6 +288,33 @@ describe("preferences sync real send path", () => {
     expect(client.saveError).toBeNull();
   });
 
+  it("keeps what another device did to the groups of other agents since this one read them", async () => {
+    const [first, second, third, fourth] = ["local:w1:p1", "local:w1:p2", "local:w1:p3", "local:w1:p4"] as const;
+    store.set({ settings: { agentGroupOf: { [first]: "Tasks" } } });
+    const client = await open(), inBoth = () => [store.get().settings.agentGroupOf, client.settings.agentGroupOf];
+    // a PC from before revisions reads past them and takes the write
+    await act(async () => { client.update({ agentGroupOf: { [first]: "Tasks", [second]: "Tasks" } }); });
+    await windows(1);
+    expect(inBoth()).toEqual([{ [first]: "Tasks", [second]: "Tasks" }, { [first]: "Tasks", [second]: "Tasks" }]);
+    // no event comes: only the refused write tells of the other device
+    clients.length = 0;
+    const meanwhile = (agentGroupOf: Record<string, string>) => { beforeConditionalPut = () => { beforeConditionalPut = () => undefined; store.set({ settings: { agentGroupOf } }); }; };
+    meanwhile({ [second]: "Tasks" });
+    await act(async () => { client.update({ agentGroupOf: { [first]: "Tasks", [second]: "Tasks", [third]: "Agents" } }); });
+    await windows(3);
+    expect(inBoth()).toEqual([{ [second]: "Tasks", [third]: "Agents" }, { [second]: "Tasks", [third]: "Agents" }]);
+    meanwhile({ [second]: "Tasks", [third]: "Agents", [fourth]: "Tasks" });
+    await act(async () => { client.update({ agentGroupOf: { [third]: "Agents" } }); });
+    await windows(3);
+    expect(inBoth()).toEqual([{ [third]: "Agents", [fourth]: "Tasks" }, { [third]: "Agents", [fourth]: "Tasks" }]);
+    // what was taken away stays away with the next change
+    await act(async () => { client.update({ language: "ko" }); });
+    await windows(1);
+    expect(inBoth()).toEqual([{ [third]: "Agents", [fourth]: "Tasks" }, { [third]: "Agents", [fourth]: "Tasks" }]);
+    expect(bodies.map((body) => body.expected_revision)).toEqual([1, 2, 3, 4, 5, undefined]);
+    expect(client.saveError).toBeNull();
+  });
+
   it.each(["manual", "automatic"] as const)("keeps the edit after repeated revision conflicts for %s retry", async (retry) => {
     store.set({ settings: {}, pins: ["local:w1:p1"] });
     const client = await open();
@@ -305,7 +335,7 @@ describe("preferences sync real send path", () => {
     expect(client.paused).toBe(false);
   });
 
-  it("sends an expected revision only for whole-list writes, including keepalive", async () => {
+  it("sends an expected revision only for writes of a whole list or of the groups, including keepalive", async () => {
     store.set({ settings: {}, pins: [] });
     const client = await open();
     await act(async () => { client.update({ language: "ko" }); });
@@ -371,6 +401,20 @@ describe("preferences sync real send path", () => {
     await gate.absorb();
     expect(client.known).toBe(true);
     expect(client.settings.showUsage).toBe(false);
+  });
+
+  it("says that others' changes do not arrive from the stream's loss or close until a new one brought its document", async () => {
+    const client = await open();
+    expect(client.cut).toBe(false);
+    for (const loss of ["disconnected", "closed"] as const) {
+      await act(async () => { client[loss](); });
+      expect(client.cut).toBe(true);
+      // the roster read in the stream's place says so too, and brings no document
+      await act(async () => { client.resubscribed(); });
+      expect(client.cut).toBe(true);
+      await act(async () => { client.receive(store.get()); });
+      expect(client.cut).toBe(false);
+    }
   });
 
   it("keeps a migrated device-local System pair on upgrade without a correcting PUT (h3)", async () => {
@@ -855,6 +899,26 @@ describe("preferences sync real send path", () => {
     expect([currentSidebarPins(), currentPaneMutes()]).toEqual([["local:w1:p1", "local:w1:p2"], ["w1:p1"]]);
     await send();
     expect(store.get()).toMatchObject({ pins: ["local:w1:p1", "local:w1:p2"], muted_panes: ["w1:p1"], settings: { showThinking: true } });
+  });
+
+  it("leaves the mutes to the server when a pane moves: the number can be another terminal's by then", async () => {
+    store.set({ settings: {}, muted_panes: ["w1:p1"] });
+    await open();
+    // the new terminal under the old number is the muted one: word of the move came after the roster
+    await act(async () => { carryMovedPane("local", "w1:p1", "w2:p1"); });
+    await windows(3);
+    expect([store.get().muted_panes, currentPaneMutes(), sent]).toEqual([["w1:p1"], ["w1:p1"], []]);
+  });
+
+  it("does not mute a moved pane again that another tab unmuted meanwhile", async () => {
+    store.set({ settings: {}, muted_panes: ["w1:p1"] });
+    await open();
+    await act(async () => {
+      carryMovedPane("local", "w1:p1", "w2:p1");
+      store.set({ settings: {}, muted_panes: [] });
+    });
+    await windows(3);
+    expect([store.get().muted_panes, currentPaneMutes(), sent]).toEqual([[], [], []]);
   });
 
   it("says in plain words that the server cannot save, and clears it once the retried change lands", async () => {

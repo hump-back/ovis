@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, type RefObject } from "react";
-import type { GhosttyTerminal } from "./ghostty/terminal.ts";
-import { SettledCursor } from "./ghostty/settledCursor.ts";
-import { viewRows } from "./terminalScreen.ts";
+import type { GhosttyTerminal } from "../../../../packages/terminal/ghostty/terminal.ts";
+import { SettledCursor } from "../../../../packages/terminal/ghostty/settledCursor.ts";
+import { viewRows } from "../../../../packages/terminal/terminalScreen.ts";
 
 interface ActiveLift {
   term: GhosttyTerminal;

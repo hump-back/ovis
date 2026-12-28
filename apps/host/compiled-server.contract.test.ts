@@ -1,25 +1,17 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, watch, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { version } from "../../package.json";
 import { binaryName, buildBinary } from "../../scripts/server-artifact.ts";
 import type { ServerPlatform } from "../../scripts/server-manifest.ts";
-import { REMOTE_BUNDLE_VERSION } from "../../packages/protocol/machines.ts";
-import { bridgeAdapter } from "./services/machines/bridge-channel.ts";
-import { BRIDGE_ANSWER_MS } from "./services/machines/machine-setup.ts";
 
 const platform = `${process.platform === "win32" ? "windows" : process.platform}-${process.arch}` as ServerPlatform;
 const posix = process.platform !== "win32";
-// the suite's temp root; short names, so the herdr socket under it stays within the 108-byte limit of a socket path
-// canonical, as the bridge resolves its socket (apps/host/services/machines/bridge.ts socketPath): a temp root behind a symlink (macOS) would
-// otherwise name another descriptor than the one the bridge writes
-const root = realpathSync(mkdtempSync(join(tmpdir(), "ovc-")));
+const root = mkdtempSync(join(tmpdir(), "ovc-"));
 const binary = join(root, "bin", binaryName(platform));
 const probe = join(root, "probe", binaryName(platform));
 const children: ReturnType<typeof Bun.spawn>[] = [];
-const homes: string[] = [];
 
 beforeAll(async () => {
   mkdirSync(join(root, "probe-src"), { recursive: true });
@@ -35,7 +27,7 @@ beforeAll(async () => {
 afterAll(async () => {
   for (const child of children) child.kill();
   await Promise.all(children.map((child) => child.exited));
-  for (const dir of [root, ...homes]) rmSync(dir, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true });
 });
 
 function isolatedEnv(home: string): Record<string, string> {
@@ -112,56 +104,4 @@ describe("the compiled server", () => {
     expect(env["LOGIN_PROFILE_MARK"]).toBe("read");
     expect(env).not.toHaveProperty("BUN_BE_BUN");
   });
-
-  it.skipIf(!posix)("as a remote PC's bridge, keeps the bundle number for the bridge protocol and tells the app's version in /api/health", async () => {
-    const herdr = Bun.which("herdr");
-    expect(herdr).not.toBeNull();
-    // the herdr this bridge starts keeps its sockets under home, the longest herdr-client.sock: under a TMPDIR set deeper
-    // by hand it passes a socket path's 108 bytes and herdr refuses to start, so home is in /tmp (canonical, as root)
-    const home = realpathSync(mkdtempSync("/tmp/ovc-h-"));
-    homes.push(home);
-    const session = `c${process.pid % 100_000}`;
-    const env = { ...isolatedEnv(home), HERDR_REMOTE_SESSION: session, HERDR_REMOTE_START_NEW: "1", OVIS_HERDR_BIN: herdr! };
-    const socket = join(home, "x", "herdr", "sessions", session, "herdr.sock");
-    // where a bridge registers: ~/.ovis/bridges, each folder the account's alone, as the bridge's own check requires
-    const bridges = join(home, ".ovis", "bridges");
-    mkdirSync(bridges, { recursive: true, mode: 0o700 });
-    for (const folder of [home, join(home, ".ovis"), bridges]) chmodSync(folder, 0o700);
-    const descriptor = join(bridges, `${createHash("sha256").update(socket).digest("hex")}.json`);
-    const watcher = watch(bridges);
-    try {
-      const registered = new Promise<{ port: number; token: string; bundle_version: string; bridge_key: string; channel_port: number }>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("the bridge did not register within 60 s")), 60_000);
-        const check = () => {
-          if (!existsSync(descriptor)) return;
-          clearTimeout(timer);
-          resolve(JSON.parse(readFileSync(descriptor, "utf8")));
-        };
-        watcher.on("change", check);
-        const child = Bun.spawn([binary, "remote"], { cwd: home, env, stdin: "ignore", stdout: "inherit", stderr: "inherit" });
-        children.push(child);
-        void child.exited.then((code) => { clearTimeout(timer); reject(new Error(`the bridge exited with ${code} before it registered`)); });
-        check();
-      });
-      const bridge = await registered;
-      expect(bridge.bundle_version).toBe(REMOTE_BUNDLE_VERSION);
-      // the app reaches the bridge only through its protected channel (bridge-proof.ts provenTunnel's adapter); its token
-      // opens nothing on the plain port
-      const adapter = bridgeAdapter(bridge.channel_port, bridge.bridge_key, bridge.token, BRIDGE_ANSWER_MS);
-      try {
-        const health = await fetch(`http://127.0.0.1:${adapter.port}/api/health`, { headers: { authorization: `Bearer ${adapter.secret}` } });
-        expect(health.status).toBe(200);
-        expect(((await health.json()) as { version?: string }).version).toBe(version);
-      } finally { adapter.stop(); }
-      expect((await fetch(`http://127.0.0.1:${bridge.port}/api/bridge`, { headers: { authorization: `Bearer ${bridge.token}` } })).status).toBe(401);
-      const discovered = Bun.spawnSync([binary, "remote", "--discover"], { cwd: home, env, stdout: "pipe", stderr: "inherit" });
-      expect(discovered.exitCode).toBe(0);
-      expect((JSON.parse(discovered.stdout.toString()) as { socket_path: string }[]).map((found) => found.socket_path)).toContain(socket);
-      const status = Bun.spawnSync([binary, "remote", "--socket-status", socket], { cwd: home, env, stdout: "pipe", stderr: "inherit" });
-      expect(status.stdout.toString().trim()).toBe("usable");
-    } finally {
-      watcher.close();
-      Bun.spawnSync([herdr!, "--session", session, "server", "stop"], { env });
-    }
-  }, 90_000);
 });

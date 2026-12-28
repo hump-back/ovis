@@ -1,5 +1,5 @@
 import { machineOnline } from "../lib/relay/pcSession.ts";
-import { tally } from "../lib/usageCounters.ts";
+import { tally, usageCounters, useShownCount } from "../lib/usageCounters.ts";
 import type { TelemetryAction } from "../../../../packages/protocol/telemetry.ts";
 import { moveDestinations } from "../lib/layoutTargets.ts";
 import { useAppLayout, MachineContext, useMachineApi, useMachineId } from "../lib/machineContext.tsx";
@@ -505,6 +505,7 @@ export function CommandPalette({ open, initialQuery = "", onClose, machines: lis
   }, [actionsOnly, text, filter, statusOf, machines, multiMachine, selectedMachineName, machineId, branches, recentPaneIds, selectedPaneId, paletteActions, moveActions, aliasesByAction, settingsActions, plugins, t, folder?.directory, folder?.filter, query, browse, home, pins, recentFolders, snapshot, actions]);
 
   const rows = useMemo(() => sections.flatMap((section) => section.rows), [sections]);
+  useShownCount("plugin_actions", open && rows.some((row) => row.kind === "plugin"), machineId);
   const rowKeys = useMemo(() => sections.flatMap((section) => section.rows.map((row) => rowKey(section.id, row))), [sections]);
   const sectionStarts = useMemo(() => {
     const starts: number[] = [];
@@ -579,20 +580,24 @@ export function CommandPalette({ open, initialQuery = "", onClose, machines: lis
     const key = rowKeys[index] ?? null;
     setSelection((current) => (current.key === key && current.index === index ? current : { key, index }));
   };
+  const used = (): void => tally(() => usageCounters.count("palette_run"));
   const runPane = (target: MachinePane): void => {
     if (!availableTarget(machines, target)) return;
+    used();
     setRecentPaneIds((current) => storeRecent(rememberTarget({ machineId: target.machineId, paneId: target.paneId }, current)));
     navigated.current = true;
     onSelect(target.machineId, target.paneId);
     onClose();
   };
   const runAction = (action: PaletteAction): void => {
+    used();
     countPaletteRow(actions, action.id);
     action.run();
     if (!action.keepOpen) onClose();
   };
   const runPluginAction = async ({ plugin, action }: OfferedPluginAction): Promise<void> => {
     if (running !== null) return;
+    used();
     const alive = owner.current!.claim();
     setRunning(pluginActionKey({ plugin, action }));
     setPluginError(null);

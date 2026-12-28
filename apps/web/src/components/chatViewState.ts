@@ -10,7 +10,6 @@ export interface ChatState {
   messages: TranscriptMessage[];
   scrollback?: string;
   truncated: boolean;
-  hint?: ConversationResponse["hint"];
   unavailable?: ConversationResponse["unavailable"];
 }
 
@@ -70,7 +69,6 @@ export function sameChatState(a: ChatState | null, b: ChatState): { state: ChatS
     && a.conversationSource === b.conversationSource
     && a.scrollback === b.scrollback
     && a.truncated === b.truncated
-    && a.hint === b.hint
     && a.unavailable === b.unavailable
     && sameJson(a.activity, b.activity)
     && sameJson(a.messages, b.messages);

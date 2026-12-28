@@ -1,5 +1,5 @@
 /**
- * Manage account → My devices lists a second device and offers Remove at desktop and phone widths, in light and dark.
+ * Manage account → My devices lists a second device at desktop and phone widths, in light and dark.
  *
  * The demo opens the real Settings panel with a fixture PC. The browser routes the account service to an
  * in-memory fake. Nothing leaves this machine.
@@ -71,13 +71,12 @@ try {
           waitUntil: "domcontentloaded",
           checkErrors: where,
           beforeGoto: async (_page, context) => {
-            await context.addInitScript((service) => {
-              Object.defineProperty(window, "ovisAccount", { value: {
-                service, providers: ["github"],
-                start: () => { throw new Error("The fixture already has a sign-in"); },
-                open: () => { throw new Error("The fixture does not open an external page"); },
-              } });
-            }, ACCOUNT_SERVICE);
+            // a PC's own page names the account service it signs in with
+            await context.route((address) => address.href.startsWith(baseUrl), async (route) => {
+              if (route.request().resourceType() !== "document") return route.fallback();
+              const response = await route.fetch();
+              return route.fulfill({ response, body: (await response.text()).replace(/<head[^>]*>/, (head) => `${head}<meta name="ovis-pc-account-service" content="${ACCOUNT_SERVICE}">`) });
+            });
             await context.route(`${ACCOUNT_SERVICE}/**`, async (route) => {
               const cors = { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization, content-type", "access-control-allow-methods": "GET, POST, PUT, DELETE" };
               if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
@@ -101,8 +100,7 @@ try {
           await sheetRisen(page);
           await pressInSettings(page.locator("[data-section='account'] [data-action='manage-account']"));
           const devices = page.locator("[data-testid='manage-account'] [data-testid='account-devices']");
-          const mac = devices.getByRole("listitem").filter({ hasText: "New Mac" });
-          await mac.getByRole("button", { name: "Remove", exact: true }).waitFor();
+          await devices.getByRole("listitem").filter({ hasText: "New Mac" }).waitFor();
           await saveEvidence(page, evidence, `${name}.png`, { animations: "disabled" });
           await page.keyboard.press("Escape");
           await page.locator("[data-testid='manage-account']").waitFor({ state: "detached" });
@@ -111,7 +109,7 @@ try {
         });
       }
     }
-    console.log("PASS Manage account lists the second device with Remove at desktop and phone widths in light and dark");
+    console.log("PASS Manage account lists the second device at desktop and phone widths in light and dark");
   });
 } catch (error) {
   console.error(error);

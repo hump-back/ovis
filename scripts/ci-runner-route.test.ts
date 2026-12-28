@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { evaluateValue } from "./workflow-expression.ts";
 
 const script = fileURLToPath(new URL("./ci-runner-route.sh", import.meta.url));
 const heartbeat = fileURLToPath(new URL("./self-hosted-runner/heartbeat.sh", import.meta.url));
@@ -264,10 +265,14 @@ describe.skipIf(process.platform === "win32")("CI runner route", () => {
   }, 30_000);
 
   it("counts a run as ci.yml's jobs after Detect changes, without the two that end it", () => {
-    type CiJob = { strategy?: { matrix?: { shard?: unknown[] } } };
+    type CiJob = { strategy?: { matrix?: { shard?: unknown } } };
     const ci = Bun.YAML.parse(readFileSync(fileURLToPath(new URL("../.github/workflows/ci.yml", import.meta.url)), "utf8")) as { jobs: Record<string, CiJob> };
     const count = Object.entries(ci.jobs).filter(([id]) => !["changes", "integration-browser", "verdict"].includes(id))
-      .reduce((sum, [, job]) => sum + (job.strategy?.matrix?.shard?.length ?? 1), 0);
+      .reduce((sum, [, job]) => {
+        // the browser scripts' parts as a run that takes every script has them: one that takes fewer leaves room it was counted for
+        const parts = evaluateValue(job.strategy?.matrix?.shard, { needs: { changes: { outputs: {} } } });
+        return sum + (Array.isArray(parts) ? parts.length : 1);
+      }, 0);
     expect(readFileSync(script, "utf8")).toContain(`\nrun_jobs=${count}\n`);
   });
 });

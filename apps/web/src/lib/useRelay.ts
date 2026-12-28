@@ -3,11 +3,11 @@ import type { PairingCode, RelayStatus } from "../../../../packages/protocol/pro
 import { ApiError } from "@ovis/sdk/host";
 import { fetchRelay, requestRelay, requestRelayDirect } from "./api.ts";
 import { t } from "./i18n.ts";
-import { shellMode } from "./shellMode.ts";
+import { shellMode } from "../../../../next/bridge/lib/shellMode.ts";
 import { useServerStatus } from "./useServerStatus.ts";
 
 /**
- * The hosted shell names itself in its `index.html` (and the desktop app's window on a PC's page, shellMode.ts): a
+ * The hosted shell names itself in its `index.html` (shellMode.ts): a
  * device that reached this PC through the relay cannot control that relay (the server refuses every mutation over a
  * relayed session), so the relay panel stays off it.
  */

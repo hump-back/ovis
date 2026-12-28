@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { HC_UPDATE_REQUIRED } from "../../packages/protocol/hc-version.ts";
+import { quietPort } from "../../scripts/quiet-port.ts";
 import { saveRuntime } from "./herdr-core/runtime-file.ts";
 import { launcherPaths } from "./services/updates/launcher-bin.ts";
 
@@ -30,7 +31,7 @@ function pc() {
   const home = join(dir, "home");
   for (const folder of [bin, home, join(dir, "run")]) mkdirSync(folder, { recursive: true, mode: 0o700 });
   symlinkSync(process.execPath, join(bin, "bun"));
-  const port = 20_000 + Math.floor(Math.random() * 40_000);
+  const port = quietPort();
   const env = {
     PATH: bin, HOME: home, SHELL: "/bin/sh", LANG: "C.UTF-8",
     XDG_CONFIG_HOME: join(home, ".config"), XDG_STATE_HOME: join(home, ".local", "state"), XDG_RUNTIME_DIR: join(dir, "run"),
@@ -151,7 +152,7 @@ it.skipIf(process.platform === "win32")("exits, writing nothing through it, when
 // a launcher from before the rename hands on the old name of the state folder, which 0.4.x-0.5.16 left as a link to its
 // new one (#5776): an update from such an install failed its health check here
 it.skipIf(process.platform === "win32")("serves from the state folder when given the link its move left under the old name, and refuses any other link there", async () => {
-  const { dir, port, env } = pc();
+  const { dir, env } = pc();
   const next = join(env.XDG_CONFIG_HOME, "ovis");
   const legacy = join(env.XDG_CONFIG_HOME, "herdr-web-ui");
   mkdirSync(next, { recursive: true, mode: 0o700 });
@@ -163,7 +164,7 @@ it.skipIf(process.platform === "win32")("serves from the state folder when given
   expect(planted.stderr).toContain(`the state directory is a link: ${legacy}`);
   rmSync(legacy);
   symlinkSync(next, legacy);
-  const moved = await serve({ ...env, PORT: String(port + 1), OVIS_STATE_DIR: legacy }, { stay: true });
+  const moved = await serve({ ...env, PORT: String(quietPort()), OVIS_STATE_DIR: legacy }, { stay: true });
   // the account's recovery socket too, which a link was refused for (state_dir_unsafe)
   expect({ listened: moved.listened, recover: existsSync(join(next, "recover", "recover.sock")), target: readdirSync(target) }).toEqual({ listened: true, recover: true, target: [] });
 }, 90_000);
@@ -186,7 +187,7 @@ it.skipIf(process.platform === "win32")("exits, writing nothing anywhere, when t
 }, 90_000);
 
 it.skipIf(process.platform === "win32")("exits, making nothing, when XDG_CONFIG_HOME names the state folder with a `..`, and takes it unused or without one", async () => {
-  const { dir, env, port } = pc();
+  const { dir, env } = pc();
   const deep = join(dir, "a", "b");
   mkdirSync(deep, { recursive: true, mode: 0o700 });
   symlinkSync(deep, join(dir, "up"));
@@ -199,7 +200,7 @@ it.skipIf(process.platform === "win32")("exits, making nothing, when XDG_CONFIG_
   // OVIS_STATE_DIR names the folder: an XDG_CONFIG_HOME it does not use is not looked at
   const overridden = await serve({ ...env, XDG_CONFIG_HOME: `${join(dir, "up")}/../cfg` });
   // a symlinked ancestor with no `.` or `..` stays a good spelling
-  const linkedParent = await serve({ ...xdgOnly, PORT: String(port + 1), XDG_CONFIG_HOME: join(dir, "up", "cfg") });
+  const linkedParent = await serve({ ...xdgOnly, PORT: String(quietPort()), XDG_CONFIG_HOME: join(dir, "up", "cfg") });
   expect({ overridden: overridden.listened, override: existsSync(override), linkedParent: linkedParent.listened }).toEqual({ overridden: true, override: true, linkedParent: true });
 }, 90_000);
 
@@ -365,9 +366,9 @@ console.log = (...args) => {
 }, 90_000);
 
 it.skipIf(process.platform === "win32")("lets two servers that serve herdr share one state folder", async () => {
-  const { env, port } = pc();
+  const { env } = pc();
   const first = await serve(env, { stay: true });
-  const second = await serve({ ...env, PORT: String(port + 1) }, { stay: true });
+  const second = await serve({ ...env, PORT: String(quietPort()) }, { stay: true });
   expect({ first: first.listened, second: second.listened }).toEqual({ first: true, second: true });
 }, 90_000);
 

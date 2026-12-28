@@ -22,7 +22,7 @@ Not to be confused with the Ovis multimodal AI models from AIDC-AI (Alibaba); OV
 - [Accounts](https://github.com/ovis-sh/ovis/blob/main/docs/guide.md#through-an-account): signing in, adding a PC and a phone, what the account service sees
 - [Install guide](https://github.com/ovis-sh/ovis/blob/main/INSTALL.md): the install step by step for a coding agent, and what to do when a step fails
 - [Set up a PC with a coding agent](https://github.com/ovis-sh/ovis/blob/main/docs/agent-setup.md): one sentence to paste, and the [ovis-setup skill](https://github.com/ovis-sh/ovis/blob/main/skills/ovis-setup/SKILL.md) the agent follows
-- [Remote PCs](https://github.com/ovis-sh/ovis/blob/main/docs/remote-pcs.md): other computers over SSH, and Windows PCs
+- [Remote PCs](https://github.com/ovis-sh/ovis/blob/main/docs/guide.md#remote-pcs): your other computers in one sidebar, through the relay, by address or from herdr-core
 - [Browser demo](https://ovis.sh/demo/): the app on a fictional session, nothing to install
 - [Support](https://ovis.sh/support/): reaching your PC from the phone app, pairing, reporting a problem
 - [iPhone app on the App Store](https://apps.apple.com/app/id6824664162): Ovis for iPhone

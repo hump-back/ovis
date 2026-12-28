@@ -238,6 +238,8 @@ export class ComposerDraftStore {
     return this.begin(key, sent);
   }
   sendOf(key: string): number | undefined { return this.sends.get(key)?.id; }
+  /** Whether the box still holds the message `send` took from it: words typed after it leave it as it was, any other edit does not. */
+  holds(key: string, send: number): boolean { return this.sends.get(key)?.id === send && this.pending.get(key)?.edited === false; }
   /** Only a claimed composer draft, never a terminal line or a saved queue action. */
   commandKey(key: string, message: string): string | undefined {
     const claim = this.pending.get(key);

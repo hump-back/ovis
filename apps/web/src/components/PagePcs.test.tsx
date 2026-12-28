@@ -6,13 +6,13 @@ import { exportPublicKey, generateKeyPair } from "../../../../packages/mux/relay
 import type { AppActions } from "../lib/actions.ts";
 import { openPage, type Page } from "../lib/page.fixture.ts";
 import { connectionWord } from "../lib/headerConnection.ts";
-import { indexedDeviceStore } from "../lib/relay/device.ts";
+import { indexedDeviceStore } from "../../../../next/bridge/lib/relay/device.ts";
 import { installOtherPcs, otherPcId, OtherPcs, routedTransport, type OtherPcEvents, type OtherPcTransport } from "../lib/relay/otherPcs.ts";
-import * as probes from "../lib/relay/pcStatus.ts";
-import type { PcFinding } from "../lib/relay/pcStatus.ts";
-import { keyIdOf } from "../lib/relay/shellState.ts";
+import * as probes from "../../../../next/bridge/lib/relay/pcStatus.ts";
+import type { PcFinding } from "../../../../next/bridge/lib/relay/pcStatus.ts";
+import { keyIdOf } from "../../../../next/bridge/lib/relay/shellState.ts";
 import { SettingsProvider } from "../lib/settings.ts";
-import { getTransport, setTransport, type Unreached } from "../lib/transport.ts";
+import { getTransport, setTransport, type Unreached } from "../../../../next/bridge/lib/transport.ts";
 import { RECHECK_HOLD_MS } from "./MachineOffLine.tsx";
 import { MachineSidebar } from "./MachineSidebar.tsx";
 import { PagePcs } from "./PagePcs.tsx";
@@ -54,7 +54,7 @@ async function hosted() {
   function Hosted() {
     const rows = useSyncExternalStore(others.subscribe, others.rows);
     return <PagePcs shown><MachineSidebar machines={[...rows]} actions={actions} selectedMachineId="local" selectedPaneId={null}
-      activity={{ seqs: () => new Map(), status: () => undefined }} onSelect={noop} onNew={noop} onSetup={noop} onUsageLogin={noop} /></PagePcs>;
+      activity={{ seqs: () => new Map(), status: () => undefined }} onSelect={noop} onNew={noop} onUsageLogin={noop} /></PagePcs>;
   }
   await page.render(<SettingsProvider><Hosted /></SettingsProvider>);
   await until(() => state.session !== null, "the tree's session opened after the first check answered");
@@ -121,7 +121,7 @@ function ownTree() {
   const machine = { ...self, server_id: own };
   const draw = (row: Machine, { carrierLost = false, shown = false, watching = false } = {}) => page.render(<SettingsProvider><PagePcs shown={shown} carrierLost={carrierLost} watching={watching}>
     <MachineSidebar machines={[row]} actions={actions} selectedMachineId="local" selectedPaneId={null} watching={watching}
-      activity={{ seqs: () => new Map(), status: () => undefined }} onSelect={noop} onNew={noop} onSetup={noop} onUsageLogin={noop}
+      activity={{ seqs: () => new Map(), status: () => undefined }} onSelect={noop} onNew={noop} onUsageLogin={noop}
       carrierLost={carrierLost ? { at: Date.now(), retry: noop } : null} /></PagePcs></SettingsProvider>);
   const ownCheck = () => page.one('section[aria-label="PC Desk"]').querySelector<HTMLButtonElement>("button.machine-recheck");
   const press = async () => {

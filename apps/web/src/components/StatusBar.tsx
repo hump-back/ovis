@@ -11,6 +11,7 @@ import type { LogoutWarning } from "../../../../packages/protocol/protocol.ts";
 import "./StatusBar.css";
 
 import { useT } from "../lib/i18n.ts";
+import { tally, usageCounters, useShownCount } from "../lib/usageCounters.ts";
 import { DETACHED, usePaneBranch } from "../lib/paneBranch.ts";
 import { logoutWarningText, MachineLogoutMark } from "./MachineLogoutMark.tsx";
 import { badgeClasses } from "./ui/Badge.tsx";
@@ -35,6 +36,7 @@ export interface StatusBarProps {
 export function StatusBar({ machineId, workspaceId, machine, logoutWarning, place, path, session, pcLoad, watching, waiting, onNextWaiting, connection, connectionWord }: StatusBarProps) {
   const t = useT();
   const branch = usePaneBranch(machineId, workspaceId);
+  useShownCount("status_bar", true, machineId);
   const lost = connection === "reconnecting" || connection === "failed" || connection === "lost";
   return (
     <footer className="status-bar flex items-center gap-[var(--space-3)] flex-none h-[var(--status-bar-h)] px-[var(--space-3)] bg-surface-chrome border-t [border-top-width:var(--hairline)] border-border-hairline text-text-dim text-meta tabular-nums whitespace-nowrap overflow-hidden [@media(max-width:768px)]:hidden">
@@ -63,7 +65,7 @@ export function StatusBar({ machineId, workspaceId, machine, logoutWarning, plac
             { tone: "danger", radius: "pill" },
           )}
           aria-disabled={onNextWaiting === null || undefined}
-          onClick={() => onNextWaiting?.()}
+          onClick={() => { if (onNextWaiting === null) return; tally(() => usageCounters.count("status_bar_waiting")); onNextWaiting(); }}
           title={t("Open the next session waiting for you")}
         >
           <CircleHelp aria-hidden="true" />

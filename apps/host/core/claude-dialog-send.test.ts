@@ -9,7 +9,7 @@ import * as client from "../herdr/client.ts";
 import { HerdrError } from "../herdr/client.ts";
 import * as served from "../runtime/capabilities.ts";
 import { inputController, inputLedger, ovisWriter, typingOf } from "../terminal/input-ledger.ts";
-import { freeClaudeBox, InputDraftError } from "./claude-live-box.ts";
+import { claudeDialogOpen, freeClaudeBox, InputDraftError } from "./claude-live-box.ts";
 import { createSubmitText, WithheldEnterError } from "./composer.ts";
 import { holdingCore, PAINTS } from "./holding-core.fake.ts";
 import { attachedFacts, attachedQueue } from "./pending.fake.ts";
@@ -194,6 +194,21 @@ it.skipIf(!linux)("refuses a Chat send while Claude's PID record says it waits o
   }
 });
 
+it.skipIf(!linux)("knows of the dialog before a send is tried, by the same record and box, and of none it cannot prove", async () => {
+  screen = DIALOG;
+  record("waiting", "dialog open");
+  expect(await claudeDialogOpen("w:p1")).toBe(true);
+  record("idle");
+  expect(await claudeDialogOpen("w:p1")).toBe(false);
+  // the box is back before Claude wrote its record again
+  record("waiting", "dialog open");
+  screen = [RULE, "❯ ", RULE].join("\n");
+  expect(await claudeDialogOpen("w:p1")).toBe(false);
+  const unread = spyOn(client, "paneRead").mockRejectedValue(new Error("no answer"));
+  try { expect(await claudeDialogOpen("w:p1")).toBe(false); } finally { unread.mockRestore(); }
+  expect(typed()).toEqual([]);
+});
+
 const refusedTyping = async (): Promise<void> => {
   calls = [];
   await foregroundChoice("w:p1");
@@ -328,7 +343,11 @@ it.skipIf(!linux)("types a queued message refused for a dialog once the dialog h
   await settle();
   expect(typed()).toEqual([]);
   // the dialog closes; herdr tells nothing, as it read Claude at rest all along
-  const prompted = new Promise<void>((resolve) => { onCall = (call) => { if (call.method === "pane.send_text" && String(call.params["text"]).includes("hello from chat")) resolve(); }; });
+  const prompted = new Promise<void>((resolve) => { onCall = (call) => {
+    if (call.method !== "pane.send_text" || !String(call.params["text"]).includes("hello from chat")) return;
+    screen = ["● Done", "", RULE, "❯ hello from chat", RULE, "  ? for shortcuts"].join("\n");
+    resolve();
+  }; });
   screen = ["● Done", "", RULE, "❯ ", RULE, "  ? for shortcuts"].join("\n");
   const outcome = await Promise.race([prompted.then(() => "typed"), new Promise<string>((resolve) => { timer = setTimeout(() => resolve("not typed"), 3_000); })]);
   clearTimeout(timer);
@@ -596,6 +615,29 @@ it.skipIf(!linux).each([
   await expect(submit()("w:p1", "chat", "chat", Date.now(), false, undefined, { clearDraft: "a draft", confirmation, writer, afterWriteFailure }))
     .rejects.toMatchObject(answer);
   expect(uncertain).toBe(gone);
+});
+
+it.skipIf(!linux).each([
+  ["pane_not_found", true, false], ["agent_blocked", true, false],
+  // the keys may have gone
+  ["closed", false, true], ["connect_failed", false, true], ["connect_failed", true, true],
+] as const)("answers Clear it and send for what happened when the runtime let the keys go and then says %s (from its reply: %s)", async (code, fromReply, gone) => {
+  record("idle");
+  await foregroundChoice("w:p1");
+  screen = box("a draft");
+  uncertain = false;
+  const refused = await submit()("w:p1", "chat", "chat", Date.now()).then(() => null, error => error);
+  const confirmation = { draft: refused.draft, identity: refused.identity, box: refused.box };
+  let asked = 0;
+  // herdr-core asks the sender before it looks the terminal up
+  using _keys = spyOn(client, "paneSendKeys").mockImplementation(async (_pane, _keys, _socket, guard, confirm) => {
+    if ((confirm && !await confirm()) || (guard && !guard())) throw new HerdrError("cancelled", "the write was called off");
+    asked++;
+    throw new HerdrError(code, "what the runtime says", fromReply);
+  });
+  await expect(submit()("w:p1", "chat", "chat", Date.now(), false, undefined, { clearDraft: "a draft", confirmation, afterWriteFailure }))
+    .rejects.toMatchObject({ code: gone ? "submit_partial" : code });
+  expect([asked, uncertain]).toEqual([1, gone]);
 });
 
 /** Clear it and send (`text`) of "a draft", which leaves the box right before the clearing keys. `left` is told then. */

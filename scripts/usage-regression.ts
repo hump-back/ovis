@@ -397,7 +397,7 @@ async function checkRecordedAccounts(browser: Browser, origin: string): Promise<
 
   const kept = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "en-US" });
   try {
-    await staged(kept, () => ({ server_time: at(-1), providers: [{ id: "claude", key: "claude:kept", account: "kept@example.com", plan: null, problem: null, checked_at: at(-1 - 4 / 60), recorded: { by: "gjc", stale: false, signed_in: false }, windows: [
+    await staged(kept, () => ({ server_time: at(-1), providers: [{ id: "claude", key: "claude:kept", account: "kept@example.com", plan: null, problem: null, checked_at: at(-1 - 4 / 60), recorded: { by: "omp", stale: false, signed_in: false }, windows: [
       { kind: "session", scope: null, used_percent: 87, resets_at: at(2), starts_at: at(2 - 5) },
     ] }] }));
     const page = await kept.newPage();
@@ -419,7 +419,7 @@ async function checkRecordedAccounts(browser: Browser, origin: string): Promise<
     const popover = page.getByRole("dialog", { name: "Subscription usage", exact: true });
     await popover.waitFor();
     const [lines] = await notes(popover);
-    assert.match(lines?.[0] ?? "", /^Recorded by Gajae Code, /);
+    assert.match(lines?.[0] ?? "", /^Recorded by Oh My Pi, /);
     assert.equal(lines?.[1], "It may have changed since.");
   } finally {
     await kept.close();

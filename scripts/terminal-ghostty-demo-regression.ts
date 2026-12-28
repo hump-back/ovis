@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import type { Browser, Page } from "playwright-core";
 import panes from "../apps/web/site/demo/fixtures/panes.json";
 import { appContext } from "./app-context.ts";
+import { gotoFirstLoad } from "./browser-page.ts";
 import { installGhosttyFixture } from "./ghostty-demo-fixture.ts";
 import { withDemoBrowser } from "./demo-browser.ts";
-import { DEFAULT_DARK_ANSI } from "../apps/web/src/lib/ghostty/ansiPalette.ts";
-import { readableColor } from "../apps/web/src/lib/terminalFold.ts";
+import { DEFAULT_DARK_ANSI } from "../packages/terminal/ghostty/ansiPalette.ts";
+import { readableColor } from "../packages/terminal/terminalFold.ts";
 import { openSettingsPage } from "./settings-page.ts";
 import { checkGhosttySixel, ghosttyPicture as picture, squarePng } from "./terminal-demo-pictures.ts";
 
@@ -111,8 +112,9 @@ async function open(browser: Browser, server: number, prefix: string, kind: "cor
   page.on("request", (request) => { if (request.url().endsWith(".wasm")) wasm.push(request.url()); });
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => { if (message.type() === "warning" && message.text().includes("libghostty")) errors.push(message.text()); });
-  await page.goto(`http://127.0.0.1:${server}${prefix}?pane=${encodeURIComponent(panes.shell)}&view=terminal&server=${kind}`);
-  await page.locator(".pane-frame.is-current .ghostty-row", { hasText: "BEFORE-LOAD" }).filter({ visible: true }).first().waitFor();
+  await gotoFirstLoad(page, `http://127.0.0.1:${server}${prefix}?pane=${encodeURIComponent(panes.shell)}&view=terminal&server=${kind}`, {
+    waitFor: page.locator(".pane-frame.is-current .ghostty-row", { hasText: "BEFORE-LOAD" }).filter({ visible: true }).first(),
+  });
   return { page, wasm, errors };
 }
 
@@ -556,8 +558,9 @@ await withDemoBrowser({ tempPrefix: "terminal-ghostty-demo-", afterTransport: `\
     await context.addInitScript(() => localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", defaultView: "terminal", terminalInputMode: "direct", alertsOn: false })));
     await context.route(/\.wasm$/, (route) => route.abort());
     const page = await context.newPage();
-    await page.goto(`${baseUrl}?pane=${encodeURIComponent(panes.shell)}&view=terminal&server=core`);
-    await page.getByText("This terminal could not be drawn. Reload the page to try again.").waitFor({ timeout: 15000 });
+    await gotoFirstLoad(page, `${baseUrl}?pane=${encodeURIComponent(panes.shell)}&view=terminal&server=core`, {
+      waitFor: page.getByText("This terminal could not be drawn. Reload the page to try again."),
+    });
     assert.equal(await page.locator(".pane-frame.is-current .xterm-helper-textarea").evaluate((field: HTMLTextAreaElement) => field.readOnly), true, "no module: the blank grid takes no typing");
     await context.close();
     console.log("PASS libghostty that never loads: the pane says so and takes no typing");

@@ -32,7 +32,7 @@ describe("ownsOmoPin", () => {
 describe("the live pin", () => {
   it("is needed by OmO only, and not on Windows", () => {
     expect(omoRequiresLivePin("omo")).toBe(livePinned);
-    for (const agent of ["claude", "codex", "gjc", null, undefined]) expect(omoRequiresLivePin(agent)).toBe(false);
+    for (const agent of ["claude", "codex", "omp", null, undefined]) expect(omoRequiresLivePin(agent)).toBe(false);
   });
   it("counts only a session read from a live holder record", () => {
     expect(hasVerifiedOmoPin(pinned())).toBe(true);

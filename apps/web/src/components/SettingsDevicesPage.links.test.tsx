@@ -3,12 +3,12 @@ import { act } from "react";
 import type { Machine } from "../../../../packages/protocol/machines.ts";
 import { memoryAccountStore } from "../../../../packages/account/store.ts";
 import * as Api from "../lib/api.ts";
-import type { MyPc } from "../lib/account/myPcs.ts";
+import type { MyPc } from "../../../../next/bridge/lib/account/myPcs.ts";
 import type { AccountPcsSource } from "../lib/account/useAccountPcs.ts";
 import { openPage } from "../lib/page.fixture.ts";
 import { dropKeptPcFacts, keepOpenFailure } from "../lib/relay/keptPcFacts.ts";
 import { installOtherPcs, otherPcId, OtherPcs } from "../lib/relay/otherPcs.ts";
-import { readRemovals, REMOVED_PCS_KEY } from "../lib/relay/removedPcs.ts";
+import { readRemovals, REMOVED_PCS_KEY } from "../../../../next/bridge/lib/relay/removedPcs.ts";
 import { SettingsProvider } from "../lib/settings.ts";
 import { PagePcs } from "./PagePcs.tsx";
 import { MyPcRows } from "./SettingsDevicesPage.tsx";
@@ -33,7 +33,7 @@ it.each([
     open: (key) => { opened.push(key); return new Promise(() => {}); },
     events: () => noop,
   });
-  Object.assign(page.window, { ovisAccount: { service: "https://account.test", start: noop, open: noop } });
+  const health = spyOn(Api, "fetchBridgeHealth").mockRejectedValue(new Error("not asked here"));
   installOtherPcs(others);
   try {
     const id = "b".repeat(32);
@@ -50,7 +50,7 @@ it.each([
     if (state === "failed") keepOpenFailure(id, "pc-unresponsive");
     if (state === "removed") page.window.localStorage.setItem(REMOVED_PCS_KEY, JSON.stringify([{ server_id: id, account, why: "here", at: 1 }]));
     await page.render(<SettingsProvider><PagePcs browserDrive machines={machines} accountSource={source} shown>
-      <MyPcRows machines={machines} accountPcs={[pc]} accountReachable onAccountChanged={noop} relayKey="" watching={false} onSetup={noop} />
+      <MyPcRows machines={machines} accountPcs={[pc]} onAccountChanged={noop} relayKey="" watching={false} />
     </PagePcs></SettingsProvider>);
 
     const rows = [...page.container.querySelectorAll(".my-pcs li.devices-row")];
@@ -70,7 +70,7 @@ it.each([
     await page.render(null);
     installOtherPcs(null);
     dropKeptPcFacts();
-    Reflect.deleteProperty(page.window, "ovisAccount");
+    health.mockRestore();
     fetchMachines.mockRestore();
     // Refresh the SSR snapshot from the restored storage, not the test page's removal.
     try { await page.close(); } finally { readRemovals(); }

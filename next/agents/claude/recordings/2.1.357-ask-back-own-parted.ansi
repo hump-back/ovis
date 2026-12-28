@@ -1,0 +1,40 @@
+
+
+[0m[38;2;255;255;255m●[0m Done after 1 step. Look at src/app.ts.
+
+[0m[38;2;168;168;168m✻ Brewed for 0s · done 8:17 AM[0m
+
+[0m[38;2;168;168;168m[48;2;50;50;50m❯ [0m[38;2;255;255;255m[48;2;50;50;50mdecide it[0m[48;2;50;50;50m                                                                                                            [0m
+     
+[0m[38;2;255;255;255m●[0m I need to know three things.
+
+[0m[38;2;168;168;168m●[0m Answered Claude's questions:
+[0m[38;2;168;168;168m  ⎿  · Which **database** should the shop use? - It must run on *one* machine, also where nobody has set up anything [0m
+     [0m[38;2;168;168;168mbeside it and there is little room - It must keep `backups` - It must be fast → Postgres (Recommended) · note: [0m
+     [0m[38;2;168;168;168mmongo number 0, please[0m
+
+[0m[38;2;255;255;255m● [0mDone after 1 step. Look at src/app.ts.
+
+[0m[38;2;168;168;168m✻[0m [0m[38;2;168;168;168mCrunched for 0s · done 8:18 AM[0m
+
+[0m[38;2;168;168;168m[48;2;50;50;50m❯ [0m[38;2;255;255;255m[48;2;50;50;50mdecide it[0m[48;2;50;50;50m                                                                                                            [0m
+
+[0m[38;2;255;255;255m●[0m I need to know three things.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  [0m[1mAsk [0m[1m[7m Database ✔ [0m  Parts ✔   Review   Submit
+
+  [0m[2m│[0m Which **database** should the shop use?
+  [0m[2m│[0m
+  [0m[2m│[0m - It must run on *one* machine, also where nobody has set up anything beside it and there is little room
+  [0m[2m│ [0m- It must keep `backups`
+  [0m[2m│[0m - It must be fast
+    [0m[38;2;168;168;168m1.[0m [0m[38;2;78;186;101mPostgres (Recommended) ✔[0m
+       [0m[38;2;168;168;168mThe one the **rest** of the team already runs.[0m
+    [0m[38;2;168;168;168m2.[0m SQLite
+       [0m[38;2;168;168;168mOne file, nothing to run.[0m
+  [0m[38;2;177;185;249m❯ [0m[38;2;168;168;168m3. [0mthe bills
+       
+       and the letters[0m[7m [0m
+
+  [0m[38;2;168;168;168m↑/↓ to navigate · enter to submit · ctrl+g to edit in VS Code · esc to cancel[0m

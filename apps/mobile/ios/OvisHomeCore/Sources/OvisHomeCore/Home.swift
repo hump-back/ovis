@@ -276,6 +276,15 @@ public enum Home {
         return current
     }
 
+    /// The saved PC whose page `url` is, as its alerts are kept for it (OvisPush): a relay PC by its scope at `appOrigin`,
+    /// whichever way the app came there (also a page picked in the hosted app kept as the PC), any other by `current`, the
+    /// PC the app shows. Nil for a page that is no PC's: the hosted app's own, or one on another origin.
+    public static func alertsPc(_ url: URL?, current: String?, appOrigin: URL?) -> String? {
+        if let scope = relayScope(url, appOrigin: appOrigin) { return scope }
+        if let current, let saved = URL(string: current), saved.path.count > 1, relayScope(url, appOrigin: saved) == current { return current }
+        return identifiedKey(url, current: current, appOrigin: appOrigin)
+    }
+
     /// A relay ID as a page says it, 32 lowercase hex digits, or nil.
     public static func relayId(_ said: String?) -> String? {
         guard let said, said.utf8.count == 32,

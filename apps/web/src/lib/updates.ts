@@ -2,18 +2,22 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { InstalledNotes, UpdateNotes, UpdateRequest, UpdateStatus } from "../../../../packages/protocol/update.ts";
 import { ApiError } from "@ovis/sdk/host";
 import { fetchInstalledNotes, fetchUpdateNotes, fetchUpdateStatus, requestUpdate } from "./api.ts";
-import { installedUpdate, notesOffer, notesRetryDelay, notesUnboundDelay, offeredNotes, reloadedPairs, reloadPair, reloadReason, rememberReload } from "./updateNotes.ts";
+import { forgetReloadsTo, installedUpdate, notesOffer, notesRetryDelay, notesUnboundDelay, offeredNotes, reloadedPairs, reloadPair, reloadReason, rememberReload } from "./updateNotes.ts";
 import { usePageVisible } from "./visibility.ts";
 import { useServerStatus } from "./useServerStatus.ts";
 import { lazyChunkFailed, onLazyChunkFailure } from "./lazyChunk.ts";
-import { appShell } from "./appShell.ts";
-import { shellMode } from "./shellMode.ts";
+import { appShell } from "../../../../next/bridge/lib/appShell.ts";
+import { setPageBehind } from "./pageBehind.ts";
+import { shellMode } from "../../../../next/bridge/lib/shellMode.ts";
 
 declare const __APP_REVISION__: string | null;
 
 export function useUpdates(enabled: boolean) {
   const delay = useMemo(() => (status: UpdateStatus | null) => status === null ? 2_000 : status.phase === "idle" && !status.available ? 30_000 : 2_000, []);
-  const { status, setStatus, mounted, refresh } = useServerStatus({ read: fetchUpdateStatus, delay, enabled });
+  const [answers, setAnswers] = useState(true);
+  const onError = useCallback(() => { setAnswers(false); }, []);
+  const onSuccess = useCallback(() => { setAnswers(true); }, []);
+  const { status, setStatus, mounted, refresh } = useServerStatus({ read: fetchUpdateStatus, delay, enabled, onError, onSuccess });
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -110,13 +114,24 @@ export function useUpdates(enabled: boolean) {
   const failure = updateFailure(errorCode, status);
   const busy = pending || status?.phase === "checking" || status?.phase === "building" || status?.phase === "restarting";
   const appRevision = typeof __APP_REVISION__ === "string" ? __APP_REVISION__ : null;
-  const reason = reloadReason(appRevision, status, busy, chunkFailed, appShell() !== null || shellMode() === "relay");
+  const shellCopy = appShell() !== null || shellMode() === "relay";
+  const reason = reloadReason(appRevision, status, busy, chunkFailed, shellCopy);
+  // asked without `busy`: a check for the next release does not bring this page's files back. Not while the PC does not
+  // answer: a reload would bring no page at all then, and the connection is what to look at
+  const behind = answers && reloadReason(appRevision, status, false, chunkFailed, shellCopy) === "updated";
+  useEffect(() => { setPageBehind(behind); return () => setPageBehind(false); }, [behind]);
   const pair = reloadPair(appRevision, status);
   // read once: this page is what the last reload brought up
   const [reloaded] = useState(() => {
     const storage = deviceStorage();
     try { return storage === null ? [] : reloadedPairs(storage); } catch (error) { console.warn("Ovis: the reloads this device asked for could not be read", error); return []; }
   });
+  const current = appRevision !== null && status?.current_revision === appRevision ? appRevision : null;
+  useEffect(() => {
+    const storage = current === null ? null : deviceStorage();
+    if (storage === null || current === null) return;
+    try { forgetReloadsTo(storage, current); } catch (error) { console.warn("Ovis: a reload stays remembered, so its line may not come after an update made once more", error); }
+  }, [current]);
   // only "updated" is remembered: a part that failed to load is asked again each time, as no revision says it is fixed
   const remembered = reason === "updated" && pair !== null && reloaded.includes(pair);
   const reload = remembered ? (chunkFailed ? "incomplete" : null) : reason;

@@ -3,7 +3,7 @@ import type { WriteStamp } from "../../../../packages/protocol/input-ledger.ts";
 import type { HopMarks } from "../../../../packages/protocol/hop-marks.ts";
 import type { CarrierNotice, ConnectionState } from "./connectionState.ts";
 import type { ConnectionTrace } from "./connectionTrace.ts";
-import type { Transport } from "./transport.ts";
+import type { Transport } from "../../../../next/bridge/lib/transport.ts";
 import type { OvisChannel } from "../../../../packages/sdk/channel.ts";
 import type { SubmitResult } from "./ws.ts";
 
@@ -20,7 +20,7 @@ import type { SubmitResult } from "./ws.ts";
  *
  * A page that comes back from a freeze (a locked phone: its timers stood still FROZEN_MIN_MS or longer, and most of the
  * time it was hidden) likely holds a dead socket, and a person waits for it: each of the two pings gets only
- * WAKE_PROBE_RTTS of the link's round trips, at least WAKE_PROBE_MIN_MS, as a relay's carrier does (relay/transport.ts).
+ * WAKE_PROBE_RTTS of the link's round trips, at least WAKE_PROBE_MIN_MS, as a relay's carrier does (next/bridge/lib/relay/transport.ts).
  * A hidden tab whose timers run, once a minute at worst, is asked as at any other time.
  */
 export const PROBE_TIMEOUT_MS = 3_000;
@@ -72,6 +72,9 @@ export class SocketState {
   readonly zstdStreams = new Map<string, { stream: string; offset: number; next?: (base64: string, bytes: number) => Uint8Array; retired?: true }>();
   readonly inputReady = new Set<string>();
   readonly leaseChanges = new Map<string, number>();
+  /** per pane, how often this page let its terminal go or lost it, to someone else or to its end: a message that waits for the terminal does not outlive one */
+  readonly inputLosses = new Map<string, number>();
+  private inputWaiters = Promise.withResolvers<void>();
   roleChanges = 0;
   readonly attached = new Map<string, AttachState>();
   readonly announcements = new WeakSet<ServerMessage>();
@@ -198,6 +201,38 @@ export class SocketState {
     this.stoodStill = 0;
   }
 
+  /** Settles at the next change of what a message waiting for a pane's terminal goes by (wsSubmit.ts, untilInput). */
+  get inputChange(): Promise<void> { return this.inputWaiters.promise; }
+
+  noteInputChange(): void {
+    const { resolve } = this.inputWaiters;
+    this.inputWaiters = Promise.withResolvers<void>();
+    resolve();
+  }
+
+  /** The counts behind HerdrSocket.inputLease. */
+  inputLease(paneId: string): string {
+    return `${this.connectionEpoch}:${this.roleChanges}:${this.leaseChanges.get(paneId) ?? 0}`;
+  }
+
+  changeLease(paneId: string): void {
+    this.leaseChanges.set(paneId, (this.leaseChanges.get(paneId) ?? 0) + 1);
+    this.noteInputChange();
+  }
+
+  /** A page that only watches lets every terminal go, also when it takes them back. */
+  changeRole(mode: ClientRole): void {
+    this.mode = mode;
+    this.roleChanges += 1;
+    if (mode === "observe") for (const paneId of this.attached.keys()) this.loseInput(paneId);
+    this.noteInputChange();
+  }
+
+  loseInput(paneId: string): void {
+    this.inputLosses.set(paneId, (this.inputLosses.get(paneId) ?? 0) + 1);
+    this.noteInputChange();
+  }
+
   noteRunning(): void {
     const now = Date.now();
     this.stoodStill = Math.max(this.stoodStill, now - this.ranAt);
@@ -233,7 +268,6 @@ export interface SocketPorts {
   /** a frame that sets what the PC holds for a pane, never input: kept for a resume while the relay carrier is down (HerdrSocket.send) */
   send(message: ClientMessage): boolean;
   emit(message: ServerMessage): void;
-  changeLease(paneId: string): void;
   inputLease(paneId: string): string;
   accountOpensAll(): boolean;
   endProbe(answered?: boolean): void;

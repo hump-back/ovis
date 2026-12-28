@@ -11,23 +11,57 @@ import { PROBE_TIMEOUT_MS, type SocketPorts, type SocketState } from "./wsState.
  */
 
 const FEATURES_WAIT_MS = 2000;
+/** How long a message waits for its pane's terminal: on a busy PC that came up to 4 s after Chat looked live. */
+export const INPUT_WAIT_MS = 5000;
 
 export const DISCONNECTED: SubmitResult = { ok: false, code: "disconnected", message: "the connection dropped before the pane confirmed this message" };
 const NOT_TRANSMITTED: SubmitResult = { ok: false, code: "not_transmitted", message: "the connection dropped before this message was sent" };
 const CAPABILITIES_UNKNOWN: SubmitResult = { ok: false, code: "capabilities_unknown", message: "this PC has not said yet what it supports; nothing was sent" };
+const INPUT_CHANGED: SubmitResult = { ok: false, code: "input_not_ready", message: "Terminal input changed before the text left. Nothing was sent." };
+const DRAFT_CHANGED: SubmitResult = { ok: false, code: "draft_changed", message: "The message was changed before it left. Nothing was sent." };
 
-export function submit(conn: SocketState, ports: SocketPorts, paneId: string, text: string, payload: string, typed = false, delivery: SubmitDelivery = "immediate", clearDraft?: string, sendAnyway = false, resendId?: string, generation?: number, agentOnly = false, holdOnly = false, commandKey?: string, onSent?: () => void, selection?: SubmitSelection, withheld?: "send" | "take_back"): Promise<SubmitResult> | null {
+/** Whether the pane's terminal takes input: an Insert goes by it at once, a message kept for a turn waits for it. */
+const takesInput = (conn: SocketState, paneId: string): boolean => conn.inputReady.has(paneId);
+
+/**
+ * Waits for a terminal this page is attaching to: the PC keeps a message for a turn only from a page whose terminal takes
+ * input, and says so a moment after Chat looks live (a restart of Ovis, a switch of panes). Past INPUT_WAIT_MS the message
+ * goes anyway, and the PC answers. The result says, as the frame leaves, why a message that waited must stay after all.
+ * null where there is nothing to wait for: a bridge without `input-ready` never says it, and nothing attaches a pane this page does not show.
+ */
+function untilInput(conn: SocketState, ports: SocketPorts, socket: NonNullable<SocketState["socket"]>, paneId: string, asked: () => boolean): Promise<() => SubmitResult | null> | null {
+  if (takesInput(conn, paneId) || !conn.attached.has(paneId) || !conn.features.has("input-ready")) return null;
+  const losses = conn.inputLosses.get(paneId);
+  const stopped = (): SubmitResult | null => conn.inputLosses.get(paneId) !== losses ? INPUT_CHANGED : asked() ? null : DRAFT_CHANGED;
+  let late = false;
+  const bound = new Promise<void>((resolve) => window.setTimeout(() => { late = true; resolve(); }, INPUT_WAIT_MS));
+  const waits = (): boolean => !late && !takesInput(conn, paneId) && conn.socket === socket && stopped() === null;
+  return (async () => {
+    while (waits()) {
+      await Promise.race([conn.inputChange, bound]);
+      // the terminal can go again while a liveness probe is out
+      await ports.probeSettled(socket);
+    }
+    return stopped;
+  })();
+}
+
+export function submit(conn: SocketState, ports: SocketPorts, paneId: string, text: string, payload: string, typed = false, delivery: SubmitDelivery = "immediate", clearDraft?: string, sendAnyway = false, resendId?: string, generation?: number, agentOnly = false, holdOnly = false, commandKey?: string, onSent?: () => void, selection?: SubmitSelection, withheld?: "send" | "take_back", asked: () => boolean = () => true): Promise<SubmitResult> | null {
   const socket = conn.socket;
   if (!ports.connected() || socket === null || conn.mode === "observe") return null;
   if (resendId !== undefined && sendAnyway) return Promise.resolve({ ok: false, code: "invalid_delivery", message: "Use a held-copy resend id only for an immediate chat message" });
   return owned(conn, async (): Promise<SubmitResult> => {
     await Promise.race([conn.featuresSeen, new Promise((resolve) => window.setTimeout(resolve, FEATURES_WAIT_MS))]);
+    const wait = delivery === "immediate" ? null : untilInput(conn, ports, socket, paneId, asked);
+    const stopped = wait && await wait;
     // a liveness probe in flight is waited out: nothing is sent on a socket that may be dead
     if (!(await ports.probeSettled(socket))) return NOT_TRANSMITTED;
     if (conn.mode === "observe") return { ok: false, code: "read_only", message: "Observe connections cannot submit messages." };
     // the wait ended before the bridge said what it takes: one that takes `submit` would get the
     // message as raw typed input, past every check it makes before typing (#1591), so nothing is sent
     if (!conn.featuresKnown) return CAPABILITIES_UNKNOWN;
+    const stop = stopped?.();
+    if (stop) return stop;
     if (selection && !selection.current()) return { ok: false, code: "pending_target_changed", message: "The selected conversation changed. Nothing was sent." };
     // an older PC ignores `withheld` and would paste the message a second time
     if (withheld !== undefined && (!conn.features.has("submit") || !conn.features.has("withheld-enter"))) return { ok: false, code: "withheld_unsupported", message: "Update this PC to send or take back a withheld message. Nothing was pressed." };
@@ -82,10 +116,10 @@ export function insert(conn: SocketState, ports: SocketPorts, paneId: string, te
     await Promise.race([conn.featuresSeen, new Promise((resolve) => window.setTimeout(resolve, FEATURES_WAIT_MS))]);
     if (!(await ports.probeSettled(socket))) return NOT_TRANSMITTED;
     if (conn.mode === "observe") return { ok: false, code: "read_only", message: "Observe connections cannot type into the pane." };
-    if (ports.inputLease(paneId) !== lease) return { ok: false, code: "input_not_ready", message: "Terminal input changed before the text left. Nothing was sent." };
+    if (ports.inputLease(paneId) !== lease) return INPUT_CHANGED;
     if (!conn.featuresKnown) return CAPABILITIES_UNKNOWN;
     if (!conn.features.has("terminal-insert")) return { ok: false, code: "unsupported", message: "Update this PC to insert text without Enter. Nothing was sent." };
-    if (!conn.inputReady.has(paneId)) return { ok: false, code: "input_not_ready", message: "Terminal input is not ready. Nothing was sent." };
+    if (!takesInput(conn, paneId)) return { ok: false, code: "input_not_ready", message: "Terminal input is not ready. Nothing was sent." };
     return submitRequest(conn, ports, { type: "insert", id: conn.nextSubmit++, pane_id: paneId, text });
   });
 }
@@ -199,6 +233,7 @@ export function resolveRequest(conn: SocketState, ports: SocketPorts, id: number
 }
 
 export function settleSubmits(conn: SocketState, result: SubmitResult): void {
+  conn.noteInputChange();
   for (const settle of conn.submits.values()) settle(result);
   conn.submits.clear();
   conn.requests.clear();

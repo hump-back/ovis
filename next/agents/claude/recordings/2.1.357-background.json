@@ -1,0 +1,52 @@
+{
+ "entries": [
+  {
+   "id": "0.0",
+   "type": "user",
+   "at": 1798074354562,
+   "text": "Run the long suite",
+   "files": []
+  },
+  {
+   "type": "tool",
+   "id": "605.0",
+   "at": 1798074354616,
+   "name": "Bash",
+   "summary": "Run the long suite",
+   "says": true,
+   "ok": true,
+   "detail": true
+  },
+  {
+   "id": "3423.0",
+   "type": "text",
+   "at": 1798074354664,
+   "text": "ok",
+   "ends": true
+  },
+  {
+   "id": "5771.0",
+   "type": "text",
+   "at": 1798074363697,
+   "text": "ok",
+   "ends": true
+  }
+ ],
+ "shown": [
+  "Run the long suite",
+  "sleep 9",
+  "ok",
+  "ok"
+ ],
+ "before": null,
+ "after": "6963",
+ "runs": {
+  "plans": false,
+  "model": {
+   "id": "claude-haiku-4-5",
+   "name": "Haiku 4.5"
+  },
+  "context": null
+ },
+ "over": true
+}

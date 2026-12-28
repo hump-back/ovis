@@ -37,7 +37,7 @@ export function createNativeClient(options: NativeClientOptions, machineId = "lo
     async exec(options: MachineExecRequest & { readonly signal?: AbortSignal | undefined }): Promise<MachineExecResult> {
       const { signal, ...input } = options;
       if (!validMachineExec(input)) throw new OvisError({ kind: "usage", code: "invalid_exec", message: "Pass argv, cwd and optional timeoutSeconds (1 to 60)." });
-      return sendSessionChange<MachineExecResult>(transport, machinePath(id, EXEC_PATH), input, signal);
+      return sendSessionChange<MachineExecResult>(transport, "machines.exec", machinePath(id, EXEC_PATH), input, signal);
     },
     tasks: createTasksApi(transport, id),
     asks: createAsksApi(transport, id),

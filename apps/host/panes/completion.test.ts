@@ -263,7 +263,7 @@ describe("CompletionTracker", () => {
 
   it("lets an unknown with no agent left be unknown: the agent quit", () => {
     const tracker = new CompletionTracker();
-    tracker.observe("p", "working", "gjc");
+    tracker.observe("p", "working", "omo");
     expect(tracker.observe("p", "unknown", null)).toBe("unknown");
     expect(tracker.observe("p", "idle", null)).toBe("idle");
   });
@@ -279,22 +279,22 @@ describe("CompletionTracker", () => {
   it("keeps what finished across a restart of this server, and not what was still working", () => withTempDir("herdr-completion-", (dir) => {
     const file = join(dir, "completions.json");
     const before = new CompletionTracker(file, () => "herdr-a");
-    before.observe("finished", "working", "gjc");
-    expect(before.observe("finished", "idle", "gjc")).toBe("done");
+    before.observe("finished", "working", "omo");
+    expect(before.observe("finished", "idle", "omo")).toBe("done");
     before.observe("running", "working", "pi");
     const after = new CompletionTracker(file, () => "herdr-a");
-    const panes = after.present(snapshot([{ id: "finished", agent: "gjc", status: "idle" }, { id: "running", agent: "pi", status: "idle" }])).panes;
+    const panes = after.present(snapshot([{ id: "finished", agent: "omo", status: "idle" }, { id: "running", agent: "pi", status: "idle" }])).panes;
     expect(panes.map((pane) => pane.agent_status)).toEqual(["done", "idle"]);
     expect(after.seen("finished")).toBe(true);
     const again = new CompletionTracker(file, () => "herdr-a");
-    expect(again.present(snapshot([{ id: "finished", agent: "gjc", status: "idle" }])).panes[0]!.agent_status).toBe("idle");
+    expect(again.present(snapshot([{ id: "finished", agent: "omo", status: "idle" }])).panes[0]!.agent_status).toBe("idle");
   }));
 
   it("flushes the kept finishes before they replace the old file, and the folder after", () => {
     const dir = mkdtempSync(join(tmpdir(), "herdr-completion-flush-"));
     const file = join(dir, "completions.json");
     const tracker = new CompletionTracker(file, () => "herdr-a");
-    tracker.observe("p", "working", "gjc");
+    tracker.observe("p", "working", "omo");
     const order: string[] = [];
     const flush = ((fd: number) => { order.push(`fsync ${fs.fstatSync(fd).isDirectory() ? "directory" : "file"}`); }) as never;
     const fsync = spyOn(fs, "fsyncSync").mockImplementation(flush);
@@ -302,7 +302,7 @@ describe("CompletionTracker", () => {
     const rename = spyOn(fs, "renameSync");
     rename.mockImplementation(((from: string, to: string) => { order.push("rename"); rename.mockRestore(); fs.renameSync(from, to); }) as never);
     try {
-      expect(tracker.observe("p", "idle", "gjc")).toBe("done");
+      expect(tracker.observe("p", "idle", "omo")).toBe("done");
       fsync.mockRestore(); directoryFsync.mockRestore(); rename.mockRestore();
       expect(order).toEqual(process.platform === "win32" ? ["fsync file", "rename"] : ["fsync file", "rename", "fsync directory"]);
       expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ herdr: "herdr-a", finished: ["p"] });
@@ -330,9 +330,9 @@ describe("CompletionTracker", () => {
     writeFileSync(file, JSON.stringify({ herdr: "herdr-a", finished: ["idle", "unknown", "also-finished"], worked: ["running", "still-running"] }));
     const tracker = new CompletionTracker(file, () => "herdr-a");
     const shown = tracker.present(snapshot([
-      { id: "idle", agent: "gjc", status: "idle" }, { id: "unknown", agent: "codex", status: "unknown" },
-      { id: "also-finished", agent: "gjc", status: "idle" },
-      { id: "running", agent: "gjc", status: "idle" }, { id: "still-running", agent: "gjc", status: "idle" },
+      { id: "idle", agent: "omo", status: "idle" }, { id: "unknown", agent: "codex", status: "unknown" },
+      { id: "also-finished", agent: "omo", status: "idle" },
+      { id: "running", agent: "omo", status: "idle" }, { id: "still-running", agent: "omo", status: "idle" },
     ]));
     expect(shown.panes.map(pane => pane.agent_status)).toEqual(["done", "unknown", "done", "idle", "idle"]);
     expect(tracker.seen("unknown")).toBe(false);

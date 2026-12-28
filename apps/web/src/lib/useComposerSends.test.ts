@@ -1,7 +1,7 @@
 import { expect, it, spyOn } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { testTerminal } from "./ghostty/testTerminal.test-support.ts";
+import { testTerminal } from "../../../../packages/terminal/ghostty/testTerminal.test-support.ts";
 import { readFileSync } from "node:fs";
 import { claudeMainAtRest } from "./compose.ts";
 import { inputRowState, readScreen, readScreenLines } from "./inputRow.ts";
@@ -666,11 +666,10 @@ it.each([
   ["Claude blocked on a card", { agentStatus: "blocked" }, "queue"],
   ["manual delivery", { settings: { autoSendQueued: false } }, "hold"],
   ["standalone Codex", { agent: "codex" }, { queueAgent: "codex" }],
-  ["Copilot with a stale idle report", { agent: "copilot", agentStatus: "idle" }, { queueAgent: "copilot" }],
   ["omp with a stale idle report", { agent: "omp", agentStatus: "idle" }, { queueAgent: "omp" }],
   ["Hermes with a stale idle report", { agent: "hermes", agentStatus: "idle" }, { queueAgent: "hermes" }],
   ["unsupported", { agent: "omo" }, "queue"],
-  ...(["agy", "grok", "pi", "omp", "copilot", "hermes", "gemini"] as const).map(agent => [agent, { agent }, { queueAgent: agent }] as const),
+  ...(["agy", "grok", "pi", "omp", "hermes"] as const).map(agent => [agent, { agent }, { queueAgent: agent }] as const),
 ] as const)("requests native queueing by default only on a plain send to an eligible working agent (%s)", async (_name, extra, expected) => {
   const deliveries: SubmitDelivery[] = [];
   const actions = sends(`native-queue-${_name}`, { ok: true }, [], {
@@ -773,4 +772,30 @@ it("does not resend a local Claude copy without its original target", async () =
     expect(sent).toEqual([]);
     expect(pendingMessages.read(owner)).toMatchObject([{ id: copy.id, state: "held", error: { code: "pending_target_changed" } }]);
   } finally { pendingMessages.removeCopy(owner, copy.id); saved.restore(); }
+});
+
+it.each([
+  ["nothing was changed", (key: string) => { composerDrafts.set(key, "wait for it", "box"); }, true],
+  ["words were typed after it", (key: string) => { composerDrafts.set(key, "wait for it, and this next", "box"); }, true],
+  ["it was edited", (key: string) => { composerDrafts.set(key, "wait for", "box"); }, false],
+  ["it was cleared and typed again", (key: string) => { composerDrafts.set(key, "", "box"); composerDrafts.set(key, "wait for it", "box"); }, false],
+  ["its send was given up", (key: string) => { composerDrafts.end(key); }, false],
+])("lets a message that waits for its terminal go, or not, by what the box holds of it: %s", async (_what, meanwhile, goes) => {
+  const saved = savedStorage(), pane = "claude-waits-for-terminal", key = `ovis:composer-draft:${paneStorageId("local", pane)}`;
+  try {
+    composerDrafts.set(key, "wait for it", "box");
+    expect(composerDrafts.claim(key, "wait for it")).toBe(true);
+    const asks: boolean[] = [];
+    const actions = sends(pane, { ok: true }, [], {
+      agentStatus: "working",
+      submitComposerMessage: async (...args) => {
+        const asked = args[11]!;
+        meanwhile(key);
+        asks.push(asked());
+        return asked() ? { ok: true } : { ok: false, code: "draft_changed", message: "changed" };
+      },
+    });
+    expect(await actions.composerSend("wait for it")).toBe(goes ? true : "Not sent. Send it again.");
+    expect(asks).toEqual([goes]);
+  } finally { composerDrafts.end(key); composerDrafts.set(key, "", "replace"); saved.restore(); }
 });

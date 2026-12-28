@@ -1,0 +1,12 @@
+{
+ "question": {
+  "text": "Session lifetime (days)",
+  "about": "≥ 1",
+  "prose": true,
+  "many": false,
+  "write": true,
+  "options": []
+ },
+ "input": null,
+ "suggestion": null
+}

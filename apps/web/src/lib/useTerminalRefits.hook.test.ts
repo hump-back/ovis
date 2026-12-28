@@ -2,7 +2,7 @@ import { SocketListeners } from "./socketListeners.fixture.ts";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createElement, type RefObject } from "react";
 import { openPage, type Page } from "./page.fixture.ts";
-import type { GhosttyTerminal } from "./ghostty/terminal.ts";
+import type { GhosttyTerminal } from "../../../../packages/terminal/ghostty/terminal.ts";
 import { fontSettled } from "./fontFamily.ts";
 import { useTerminalRefits, type TerminalRefitsDeps } from "./useTerminalRefits.ts";
 import { HerdrSocket } from "./ws.ts";

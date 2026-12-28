@@ -11,7 +11,7 @@ import { reaches, type VouchedFeature } from "../../../../packages/protocol/hop-
 import { forwardersTo } from "./relay/otherPcs.ts";
 import { ConnectionTrace } from "./connectionTrace.ts";
 import { OvisChannel } from "../../../../packages/sdk/channel.ts";
-import { abandonNativeReads, getTransport, type Transport } from "./transport.ts";
+import { abandonNativeReads, getTransport, type Transport } from "../../../../next/bridge/lib/transport.ts";
 import { backoffDelay, type CarrierNotice, type ConnectionState } from "./connectionState.ts";
 import { defaultUrl, deviceLocal } from "./socketUrl.ts";
 import { dispatchFrame, type Link, type TerminalFrame } from "./wsDispatch.ts";
@@ -197,7 +197,6 @@ export class HerdrSocket {
       rawSend: (message) => this.rawSend(message),
       send: (message) => this.send(message),
       emit: (message) => this.emit(message),
-      changeLease: (paneId) => this.changeLease(paneId),
       inputLease: (paneId) => this.inputLease(paneId),
       accountOpensAll: () => this.accountOpensAll(),
       endProbe: (answered) => this.endProbe(answered),
@@ -225,16 +224,12 @@ export class HerdrSocket {
    * a readiness or a role that went and came back meanwhile, or a reconnect, is another lease.
    */
   inputLease(paneId: string): string {
-    return `${this.conn.connectionEpoch}:${this.conn.roleChanges}:${this.conn.leaseChanges.get(paneId) ?? 0}`;
+    return this.conn.inputLease(paneId);
   }
 
   /** Identifies the current readiness and link stretch for `paneId`; advances on attach, readiness, role, connection, or link cycles. */
   inputStretch(paneId: string): string {
     return `${this.inputLease(paneId)}:${this.conn.linkChanges}`;
-  }
-
-  private changeLease(paneId: string): void {
-    this.conn.leaseChanges.set(paneId, (this.conn.leaseChanges.get(paneId) ?? 0) + 1);
   }
 
   get state(): ConnectionState {
@@ -827,11 +822,11 @@ export class HerdrSocket {
     this.conn.outputSeen.delete(paneId);
     this.conn.paneWrites.delete(paneId);
     this.conn.inputReady.delete(paneId);
-    this.changeLease(paneId);
+    this.conn.changeLease(paneId);
     this.conn.attached.set(paneId, { cols, rows, keepSize, releaseSizeOwed: !keepSize, windowsFit, announcementOwed: keepSize || this.conn.mode === "observe" });
     this.send({ type: "attach", pane_id: paneId, cols, rows, flow_control: "ack", compress: TERMINAL_ZSTD, ...(windowsFit ? { windows_fit: true } : {}), receipt_resume_id: receiptResumeId(), ...(keepSize ? { keep_size: true } : {}) });
     if (this.conn.conversationWanted.has(paneId) && this.conn.features.has("conversation-watch")) {
-      this.send({ type: "conversation-watch", pane_id: paneId, enabled: true, visible_cards: true });
+      this.send({ type: "conversation-watch", pane_id: paneId, enabled: true });
     }
     if (this.conn.stopped) {
       this.conn.stopped = false;
@@ -846,7 +841,7 @@ export class HerdrSocket {
     if (enabled) this.conn.conversationWanted.add(paneId);
     else this.conn.conversationWanted.delete(paneId);
     if (this.conn.attached.has(paneId) && this.conn.features.has("conversation-watch")) {
-      this.send({ type: "conversation-watch", pane_id: paneId, enabled, ...(enabled ? { visible_cards: true } : {}) });
+      this.send({ type: "conversation-watch", pane_id: paneId, enabled });
     }
   }
 
@@ -940,8 +935,9 @@ export class HerdrSocket {
     this.conn.outputSeen.delete(paneId);
     this.conn.paneWrites.delete(paneId);
     this.conn.inputReady.delete(paneId);
-    this.changeLease(paneId);
+    this.conn.changeLease(paneId);
     this.conn.attached.delete(paneId);
+    this.conn.loseInput(paneId);
     const stream = this.conn.zstdStreams.get(paneId);
     if (stream) { delete stream.next; stream.retired = true; }
     this.send({ type: "detach", pane_id: paneId });
@@ -1136,10 +1132,9 @@ export class HerdrSocket {
 
   /** Sets the connection's role. Not queued: the role replays before the attaches on reconnect. */
   setMode(mode: ClientRole): void {
-    this.conn.mode = mode;
+    this.conn.changeRole(mode);
     // an observer's attach promoted before the server finished it is no longer announced to
     if (mode === "interact") for (const state of this.conn.attached.values()) if (!state.keepSize) state.announcementOwed = false;
-    this.conn.roleChanges += 1;
     if (this.connected) this.sendRole();
   }
 
@@ -1194,12 +1189,13 @@ export class HerdrSocket {
    * `clearDraft`: an immediate send over the draft an input_draft refusal named (ClientMessage `clear_draft`)
    * `sendAnyway`: an immediate send after a refusal that showed the box (ClientMessage `send_anyway`)
    * `holdOnly`: a hold that must never go on its own (the composer's Alt+Enter): refused, not queued, where the bridge cannot hold
-   * `withheld`: Send it or Take it back on this same message, whose Enter into Claude Code was withheld (ClientMessage `withheld`) */
-  submit(paneId: string, text: string, payload: string, typed = false, delivery: SubmitDelivery = "immediate", clearDraft?: string, sendAnyway = false, resendId?: string, generation?: number, agentOnly = false, holdOnly = false, commandKey?: string, onSent?: () => void, selection?: SubmitSelection, withheld?: "send" | "take_back"): Promise<SubmitResult> | null {
+   * `withheld`: Send it or Take it back on this same message, whose Enter into Claude Code was withheld (ClientMessage `withheld`)
+   * `asked`: whether the person still wants this message as it is, for one that waits for the pane's terminal first */
+  submit(paneId: string, text: string, payload: string, typed = false, delivery: SubmitDelivery = "immediate", clearDraft?: string, sendAnyway = false, resendId?: string, generation?: number, agentOnly = false, holdOnly = false, commandKey?: string, onSent?: () => void, selection?: SubmitSelection, withheld?: "send" | "take_back", asked?: () => boolean): Promise<SubmitResult> | null {
     // where the PC keeps receipts, a chat send with no draft key of its own gets one, so it can be asked about too
     const receipts = this.answersLookups();
     const key = commandKey ?? (receipts && !typed && resendId === undefined ? newReceiptId() : undefined);
-    const sent = wsSubmit.submit(this.conn, this.ports, paneId, text, payload, typed, delivery, clearDraft, sendAnyway, resendId, generation, agentOnly, holdOnly, key, onSent, selection, withheld);
+    const sent = wsSubmit.submit(this.conn, this.ports, paneId, text, payload, typed, delivery, clearDraft, sendAnyway, resendId, generation, agentOnly, holdOnly, key, onSent, selection, withheld, asked);
     return sent === null || key === undefined || !receipts ? sent : sent.then((answer) => this.recovered(key, paneId, answer));
   }
 

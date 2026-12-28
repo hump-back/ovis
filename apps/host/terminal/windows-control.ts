@@ -28,7 +28,7 @@ export async function windowsControlBinary(daemon: { version: string; protocol: 
   } catch { return null; }
 }
 
-/** One or more plain SGR wheel reports (64 up, 65 down) and nothing else: what the browser sends for a wheel (apps/web/src/lib/wheelSteps.ts). */
+/** One or more plain SGR wheel reports (64 up, 65 down) and nothing else: what the browser sends for a wheel (packages/terminal/wheelSteps.ts). */
 const WHEEL_REPORTS = /^(?:\x1b\[<6[45];\d{1,5};\d{1,5}M)+$/;
 /** herdr's `terminal.scroll` takes a cell as u16s: a report is 1-based, and a number past that is no cell the browser's grid has. */
 const CELL_MAX = 0xffff;

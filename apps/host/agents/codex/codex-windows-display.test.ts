@@ -2,8 +2,9 @@ import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as lockedFiles from "../../platform/windows-locked-files.ts";
 import * as restartManager from "../../platform/windows-restart-manager.ts";
-import type { ProcessRow } from "../../platform/windows-processes.ts";
+import * as windows from "../../platform/windows-processes.ts";
 import { statusConfigured } from "./codex-display-status.ts";
 import { heldThreadIds, windowsThreadHolder } from "./codex-held-threads.ts";
 import { windowsCodexHome } from "./codex-home.ts";
@@ -12,7 +13,7 @@ const id = "01a278c8-a4d8-7bb3-8f99-82628e04046f";
 const platform = process.platform;
 let home: string;
 let holders: Map<string, number[]> | null;
-let users: ReturnType<typeof spyOn>;
+let users: ReturnType<typeof spyOn>, locks: ReturnType<typeof spyOn>;
 
 beforeEach(() => {
   home = realpathSync(mkdtempSync(join(tmpdir(), "ovis-codex-windows-")));
@@ -22,26 +23,28 @@ beforeEach(() => {
     writeFileSync(join(home, name), "");
   }
   holders = new Map();
-  users = spyOn(restartManager, "windowsFileUsers").mockImplementation((paths) =>
+  users = spyOn(restartManager, "windowsFileUsersAsync").mockImplementation(async (paths) =>
     holders && paths.flatMap((path) => holders!.get(path.slice(home.length + 1).replaceAll("\\", "/")) ?? [])
       .map((pid) => ({ pid, started: 11_644_473_600_001n * 10_000n + 9_999n })));
+  locks = spyOn(lockedFiles, "windowsLockedFilesAsync").mockImplementation(async (folder) => lockedFiles.windowsLockedFiles(folder, () => true));
   Object.defineProperty(process, "platform", { value: "win32" });
 });
 
 afterEach(() => {
   Object.defineProperty(process, "platform", { value: platform });
   users.mockRestore();
+  locks.mockRestore();
   rmSync(home, { recursive: true, force: true });
 });
 
-const row = (pid: number, commandLine: string): ProcessRow => ({ pid, parent: 1, path: commandLine.split(" ")[0]!, commandLine, started: 1 });
+const row = (pid: number, commandLine: string): windows.ProcessRow => ({ pid, parent: 1, path: commandLine.split(" ")[0]!, commandLine, started: 1 });
 
-it("lists a store's thread locks unverified for a display lookup only, and proves the one asked for", async () => {
+it("lists a store's thread locks unverified, and proves the one asked for", async () => {
   const lock = `thread-writer-locks/${id}.lock`;
   const table = async () => [row(7, "C:\\codex.exe app-server --listen unix://"), row(8, "C:\\codex.exe exec hi"), row(9, "C:\\backup.exe")];
-  expect(await heldThreadIds(home)).toBeNull();
-  expect([...(await heldThreadIds(home, 7))!]).toEqual([[id, expect.objectContaining({ unverified: true })]]);
-  // left behind by a crash: nothing holds it
+  using _table = spyOn(windows, "tryWindowsProcessTable").mockImplementation(table);
+  for (const displayPid of [undefined, 7]) expect([...(await heldThreadIds(home, displayPid))!]).toEqual([[id, expect.objectContaining({ unverified: true })]]);
+  // nothing has it open
   expect(await windowsThreadHolder(home, id, table)).toBeNull();
   holders!.set(lock, [7]);
   expect(await windowsThreadHolder(home, id, table)).toMatchObject({ pid: 7, exec: false });
@@ -143,20 +146,20 @@ it("rejects a writer whose cached Codex PID belongs to another process or has no
   expect(await windowsThreadHolder(home, id, async () => [writer])).toBeNull();
 });
 
-it("rejects a different process with the home holder's PID", () => {
+it("rejects a different process with the home holder's PID", async () => {
   holders!.set("state_5.sqlite", [21]);
-  expect(windowsCodexHome(21, 2, home)).toBeNull();
+  expect(await windowsCodexHome(21, 2, home)).toBeNull();
 });
 
-it("places a Codex in a home only when it holds that home's database or its own launch lock", () => {
-  expect(windowsCodexHome(21, 1, home)).toBeNull();
+it("places a Codex in a home only when it holds that home's database or its own launch lock", async () => {
+  expect(await windowsCodexHome(21, 1, home)).toBeNull();
   holders!.set("state_5.sqlite", [22]);
-  expect(windowsCodexHome(21, 1, home)).toBeNull();
-  expect(windowsCodexHome(22, 1, home)).toBe(home);
+  expect(await windowsCodexHome(21, 1, home)).toBeNull();
+  expect(await windowsCodexHome(22, 1, home)).toBe(home);
   holders!.set("tmp/arg0-windows/codex-arg0A/.lock", [21]);
-  expect(windowsCodexHome(21, 1, home)).toBe(home);
+  expect(await windowsCodexHome(21, 1, home)).toBe(home);
   // remembered for that process, not for another that took its number
   holders = null;
-  expect(windowsCodexHome(21, 1, home)).toBe(home);
-  expect(windowsCodexHome(21, 2, home)).toBeNull();
+  expect(await windowsCodexHome(21, 1, home)).toBe(home);
+  expect(await windowsCodexHome(21, 2, home)).toBeNull();
 });

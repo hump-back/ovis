@@ -95,6 +95,7 @@ export const FILES_JA: Record<string, string> = {
   "Changes could not be loaded.": "変更を読み込めませんでした。",
   "This PC's bridge cannot show changes yet.": "このPCのブリッジはまだ変更を表示できません。",
   "This folder is not in a git repository.": "このフォルダは git リポジトリの中にありません。",
+  "git does not trust this repository: its folder belongs to another account. To trust it, run git config --global --add safe.directory with its path on that PC.": "git はこのリポジトリを信頼していません。フォルダが別のアカウントのものです。信頼するには、その PC で git config --global --add safe.directory にフォルダのパスを付けて実行してください。",
   "No commit by that name.": "その名前のコミットはありません。",
   "Name a commit, branch or tag.": "コミット、ブランチまたはタグの名前を入力してください。",
   "git is not installed on that PC.": "そのPCには git がインストールされていません。",
@@ -253,4 +254,5 @@ export const FILES_JA: Record<string, string> = {
   "No matching files": "一致するファイルがありません",
   "Only the first {n} are shown; type a name to find the rest.": "最初の {n} 件だけを表示しています。残りは名前を入力して探してください。",
   "Only the best {n} matches are shown.": "最もよく一致する {n} 件だけを表示しています。",
+  "{done} of {total}": "{done} / {total}",
 };

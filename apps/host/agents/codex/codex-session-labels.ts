@@ -28,9 +28,10 @@ export function codexStoredLabels(db: Database, ids: readonly string[], limits: 
   const name = columns.has("name") ? textOf("name", limits.title) : "NULL";
   const legacyTitle = !columns.has("name") && columns.has("title") ? textOf("title", limits.title) : "NULL";
   const first = columns.has("first_user_message") ? textOf("first_user_message", limits.message) : "NULL";
+  // the ids alone are gone through in an index: the rows of a long list are hundreds of megabytes
   const labels = db.query<{ readonly id: unknown; readonly name: unknown; readonly legacyTitle: unknown; readonly firstMessage: unknown }, string[]>(
     `SELECT id, ${name} AS name, ${legacyTitle} AS legacyTitle, ${first} AS firstMessage
-     FROM threads WHERE id COLLATE NOCASE IN (${ids.map(() => "?").join(", ")}) LIMIT ${ids.length}`,
+     FROM threads WHERE id IN (SELECT id FROM threads WHERE id COLLATE NOCASE IN (${ids.map(() => "?").join(", ")})) LIMIT ${ids.length}`,
   ).all(...ids);
   const text = (value: unknown) => typeof value === "string" ? value : null;
   const byId = new Map<string, Label>();

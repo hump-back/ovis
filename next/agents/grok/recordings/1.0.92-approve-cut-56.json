@@ -1,0 +1,33 @@
+{
+ "question": {
+  "text": "Clean up many",
+  "about": "rm -f part-a &&\\\n  echo again1 >> flag.txt && echo and-more-words-that-go-on-and-on-for-a-while-",
+  "cut": true,
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes, proceed",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "No, reject (type to add feedback)",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "Never allow: rm -f",
+    "detail": null
+   },
+   {
+    "id": "4",
+    "label": "Yes, and don't ask again for anything (always-approve mode)",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

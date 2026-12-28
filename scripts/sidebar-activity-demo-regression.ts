@@ -370,7 +370,7 @@ await withDemoBrowser({ tempPrefix: "herdr-sidebar-activity-demo-", afterTranspo
     console.log("PASS quiet chat history, completed replies and named background state announcements");
   }
   if (!finishCase || finishCase === "previous-answer") {
-    for (const source of ["claude-transcript", "codex-transcript", "pi-transcript", "omp-transcript", "omo-transcript", "gjc-transcript", "opencode-transcript", "grok-transcript", "devin-transcript", "hermes-transcript", "agy-transcript"] as const) if (part.next()) {
+    for (const source of ["claude-transcript", "codex-transcript", "pi-transcript", "omp-transcript", "omo-transcript", "opencode-transcript", "grok-transcript", "hermes-transcript", "agy-transcript"] as const) if (part.next()) {
       await withPage(browser, {}, async (page) => {
         await page.goto(`${url}?pane=${encodeURIComponent(panes.omp)}`);
         await page.evaluate((id) => window.sidebarFixture.finish(id, "working", 100), panes.omp);

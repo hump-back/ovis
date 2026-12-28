@@ -1,7 +1,7 @@
 import type { PaneFindMatch, PaneFindResponse } from "../../../../packages/protocol/protocol.ts";
 import { ApiError } from "@ovis/sdk/host";
-import type { GhosttyTerminal } from "./ghostty/terminal.ts";
-import { viewRows } from "./terminalScreen.ts";
+import type { GhosttyTerminal } from "../../../../packages/terminal/ghostty/terminal.ts";
+import { viewRows } from "../../../../packages/terminal/terminalScreen.ts";
 import { sameFindMatch, type FindCellRect } from "./terminalViewport.ts";
 
 /** A stale native range must not be used for the user's next search. */

@@ -384,7 +384,7 @@ export class ClaudeSubagentStatus {
       tracked.committedGen = gen;
       return;
     }
-    const state = await claudeSubagentStateAsync(path, true, this.now(), tracked.startedAt);
+    const state = await claudeSubagentStateAsync(path, true, this.now(), tracked.startedAt, undefined, () => !stale());
     if (stale()) return;
     const after = state.settled && scanAt - before.latestMs >= 1000
       ? await subagentsSignatureAsync(path, state.watch, this.now())

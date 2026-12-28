@@ -41,6 +41,7 @@ describe("pane status patches", () => {
       frame("done", { pane_id: "b", finish_id: 2, background_wait: true }),
       frame("blocked", { plan: { done: 0, total: 2, current: null } }),
       frame("idle", { turn_failed: true, context: { used: 1, window: null } }),
+      frame("done", { finish_id: 2, finish_alert: "held" }),
       frame("working", { background_tasks: 0, plan: null, context: null }),
       frame("done", { finish_epoch: "two", finish_id: 1 }),
       frame("idle", { finish_epoch: undefined, finish_id: undefined }),
@@ -77,12 +78,19 @@ describe("pane status patches", () => {
     expect(snapshotAfterStatus(ended, frame("idle", { pane_id: "gone", finish_epoch: "old" }))).toBe(ended);
   });
 
+  it("takes how a finish is alerted from every frame, and drops it with the first that does not say it", () => {
+    const told = snapshotAfterStatus(fixture(), frame("done", { finish_id: 1, finish_alert: "told" }));
+    expect(told.panes[0]?.finish_alert).toBe("told");
+    expect(snapshotAfterStatus(told, frame("done", { finish_id: 1, finish_alert: "told" }))).toBe(told);
+    expect(snapshotAfterStatus(told, frame("done", { finish_id: 1 })).panes[0]).not.toHaveProperty("finish_alert");
+  });
+
   it("rejects malformed evidence but allows future words, extensions and explicit clears", () => {
     const valid = frame("future", { plan: null, context: null, background_tasks: 0 });
     expect(isPaneStatusMessage({ ...valid, extra: true })).toBe(true);
     for (const bad of [
       { pane_id: " " }, { agent_status: null }, { agent_status: "" }, { finish_id: -1 }, { changed_at: 0.1 },
-      { background_tasks: -2 }, { background_wait: "false" }, { turn_failed: "true" },
+      { background_tasks: -2 }, { background_wait: "false" }, { turn_failed: "true" }, { finish_alert: true },
       { plan: { done: 1, total: 3, current: [] } }, { context: { used: "4", window: 5 } },
       { core_status_time: { state: "working", status_ms: -1 } },
     ]) expect(isPaneStatusMessage({ ...valid, ...bad })).toBe(false);

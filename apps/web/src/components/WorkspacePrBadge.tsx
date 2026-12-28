@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type ComponentType } from "react";
 import { ExternalLink as ExternalLinkIcon, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft } from "lucide-react";
 import type { PullRequestOverviewItem } from "../../../../packages/protocol/pull-request.ts";
-import { ExternalLink } from "../lib/externalLink.ts";
+import { ExternalLink } from "../../../../next/bridge/lib/externalLink.ts";
 import { useT } from "../lib/i18n.ts";
+import { useMachineId } from "../lib/machineContext.tsx";
+import { useShownCount } from "../lib/usageCounters.ts";
 import { isPrNeedingAttention } from "../lib/useSidebarPullRequests.ts";
 import { badgeClasses, type BadgeTone } from "./ui/Badge.tsx";
 import { cn } from "./ui/cn.ts";
@@ -131,6 +133,7 @@ export function WorkspacePrBadge({ prs, onOpenPanel }: WorkspacePrBadgeProps) {
   }, [open]);
 
   const primary = aggregatePrimaryPr(prs);
+  useShownCount("pr_badge", primary !== null, useMachineId());
   if (!primary) return null;
 
   const presentation = prPresentation(primary);

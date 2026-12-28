@@ -30,6 +30,8 @@ export class TaskReceipts {
   private readonly entries = new Map<string, Entry>();
   private readonly rows = new Map<string, string>();
   private readonly watchers = new Set<(receipt: TaskReceipt, key: string) => void>();
+  /** a person's message for the pane was accepted, typed or queued, with a receipt or without one */
+  onPersonSent: ((paneId: string) => void) | undefined;
 
   constructor(
     private readonly clients: ReadonlySet<Client>,

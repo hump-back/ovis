@@ -49,6 +49,24 @@ describe("a status belongs to the selected conversation", () => {
       } finally { send.mockRestore(); }
     });
 
+  it("says how full the context of the agent in a pane is and how far its plan, and nothing once another program is there", async () => {
+    const file = planTranscript(), h = hub(file.path), first = pane("idle", "first", "claude");
+    file.create("First session");
+    file.add({ type: "assistant", timestamp: at(3), message: { role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "ok" }], usage: { input_tokens: 100 } } });
+    expect(h.status.contextOf("p")).toBeNull();
+    h.herdrSays(first);
+    await h.snapshot();
+    await h.status.plans.refresh([first]);
+    h.status.plans.poll();
+    expect(h.status.contextOf("p")?.used).toBe(100);
+    expect(h.status.planOf("p")?.total).toBe(1);
+    expect(h.status.contextOf("gone")).toBeNull();
+    expect(h.status.planOf("gone")).toBeNull();
+    handlers.onStatus("p", "working", "aider");
+    expect(h.status.contextOf("p")).toBeNull();
+    expect(h.status.planOf("p")).toBeNull();
+  });
+
   it.each(["selection", "terminal"])("drops events from the previous %s while preserving other panes in an overlapping read", async change => {
     const h = hub();
     const first = pane("idle", "first", "aider");
@@ -170,13 +188,13 @@ describe("a status belongs to the selected conversation", () => {
 
   it("does not revive a forgotten agent when an older read arrives after an empty roster", async () => {
     const h = hub();
-    h.herdrSays(pane("working", "old", "cmd"));
+    h.herdrSays(pane("working", "old"));
     await h.snapshot();
     const release = await h.heldSnapshot();
     h.herdrSays();
     await h.snapshot();
     await release();
-    h.status.hookTurn("p", "cmd", { turn: "ended", prompt: null });
+    h.status.hookTurn("p", "codex", { turn: "ended", prompt: null, failed: true });
     expect(h.last().status).toBeUndefined();
   });
 
@@ -399,13 +417,13 @@ it.each(["unknown", "paused"])("does not lend stale readiness to %s in a passive
 
 it("stops once and accepts no late hook or read as proof of a finish after shutdown", async () => {
   const h = hub();
-  h.herdrSays(pane("working", "a", "cmd"));
+  h.herdrSays(pane("working", "a"));
   await h.snapshot();
-  h.herdrSays(pane("idle", "a", "cmd"));
+  h.herdrSays(pane("idle", "a"));
   const release = await h.heldSnapshot();
   h.status.collector.stop();
   h.status.collector.stop();
-  h.status.hookTurn("p", "cmd", { turn: "ended", prompt: null });
+  h.status.hookTurn("p", "codex", { turn: "ended", prompt: null, failed: true });
   const answer = await release();
   expect(answer.panes[0]?.agent_status).toBe("idle");
   expect(answer.panes[0]?.finish_id).toBeUndefined();

@@ -65,7 +65,8 @@ export class DeviceListeners {
     this.state.revocations.set(id, listeners);
     return () => {
       listeners.delete(close);
-      if (listeners.size === 0) this.state.revocations.delete(id);
+      // after a change of role another set stands there, of those who came since
+      if (listeners.size === 0 && this.state.revocations.get(id) === listeners) this.state.revocations.delete(id);
     };
   }
 

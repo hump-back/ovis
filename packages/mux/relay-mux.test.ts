@@ -191,7 +191,7 @@ describe("envelope boundaries", () => {
 
 describe("header and target validation", () => {
   it("preserves the complete whitelists including response security headers", () => {
-    expect(validateHeaders(REQUEST_HEADERS.map((name) => [name, name === "content-length" ? "0" : "v"]), "request").length).toBe(10);
+    expect(validateHeaders(REQUEST_HEADERS.map((name) => [name, name === "content-length" ? "0" : "v"]), "request").length).toBe(12);
     const response: HeaderList = RESPONSE_HEADERS.map((name) => [name, name === "content-length" ? "0" : "v"]);
     expect(validateHeaders(response, "response")).toEqual(response);
     for (const name of ["content-security-policy", "x-content-type-options", "cross-origin-resource-policy", "referrer-policy"]) {

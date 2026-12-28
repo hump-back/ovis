@@ -14,7 +14,12 @@ import { stateSince, type StateStamps } from "../lib/agentStateSince.ts";
 import { useAgentStateStamping, useAgentStateStamps } from "../lib/useAgentStateSince.ts";
 import type { SidebarFilter } from "../lib/sidebarFilter.ts";
 import { SidebarFilterProvider } from "../lib/sidebarFilterContext.ts";
+import { otherPcMutesTold, subscribeShownPaneMutes } from "../lib/otherPcMutes.ts";
+import { currentPaneMutes, setPaneMutes } from "../lib/paneMutes.ts";
+import { otherPcId } from "../lib/relay/otherPcs.ts";
 import { setSidebarPins } from "../lib/sidebarPins.ts";
+import { getTransport, setTransport } from "../../../../next/bridge/lib/transport.ts";
+import { usageCounters } from "../lib/usageCounters.ts";
 import { clearAgentStep, drawnAgentList, stepAgent, syncAgentStep } from "../lib/adjacentTarget.ts";
 import { AgentSidebar } from "./AgentSidebar.tsx";
 
@@ -141,6 +146,39 @@ describe("AgentSidebar phone sheet live row", () => {
       expect(all('[data-testid="agent-locked"]')).toHaveLength(0);
     } finally {
       await act(async () => { setSidebarPins([]); });
+    }
+  });
+
+  it("mutes an agent of another PC on that PC, and offers no mute where that PC keeps none (M13)", async () => {
+    const other = otherPcId("sidebar-mute-pc");
+    const machines = roster().map((machine) => machine.id === "local" ? { ...machine, id: other, kind: "relay" as const, state: "connected" as const } : machine);
+    const row = () => one(`[data-machine="${other}"][data-pane="${paneId}"]`);
+    const shown = <SettingsProvider><AgentSidebar machines={machines} selectedMachineId={other} selectedPaneId={null} stateWord={(machine) => machine.state} onSelect={() => {}} /></SettingsProvider>;
+    const open = () => act(async () => { row().querySelector<HTMLElement>(".row-menu-toggle")!.click(); });
+    const ids = () => menuItems().map((item) => item.dataset.item);
+    const puts: unknown[] = [];
+    let stop = (): void => {};
+    const original = getTransport();
+    setTransport({ ...original, fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+      puts.push(input);
+      return Response.json({ revision: 2, settings: {}, muted_panes: (JSON.parse(init!.body as string) as { muted_panes: string[] }).muted_panes });
+    } });
+    setPaneMutes([]);
+    try {
+      await page.render(shown);
+      await open();
+      expect(ids()).not.toContain("mute");
+      await act(async () => { otherPcMutesTold(other, { revision: 1, muted_panes: [] }); });
+      expect(ids()).toContain("mute");
+      const saved = new Promise<void>((resolve) => { stop = subscribeShownPaneMutes(resolve); });
+      await act(async () => { menuItem("mute").click(); await saved; });
+      expect(puts).toEqual([`/api/machines/${other}/preferences`]);
+      expect(currentPaneMutes()).toEqual([]);
+      expect(row().querySelectorAll('[data-testid="alerts-muted"]')).toHaveLength(1);
+    } finally {
+      stop();
+      setTransport(original);
+      await act(async () => { setPaneMutes(null); otherPcMutesTold(other, { revision: 0 }); });
     }
   });
 
@@ -425,7 +463,7 @@ describe("AgentSidebar fold memory", () => {
     stored.set("ovis:agents-helpers-open", JSON.stringify(["pc2:w1:p1", "local:gone:p1"]));
     const parents: Record<string, string> = { "w1E:p1": "w1C:p1", "w1F:p1": "w1D:p1" };
     const machines = roster().map((machine) => machine.snapshot === null ? machine : { ...machine, snapshot: { ...machine.snapshot, panes: machine.snapshot.panes.map((pane) => parents[pane.pane_id] ? { ...pane, parent_pane_id: parents[pane.pane_id] } : pane) } });
-    machines.push({ id: "pc2", name: "laptop", kind: "ssh", enabled: true, state: "connecting", error: null, snapshot: null } as Machine);
+    machines.push({ id: "pc2", name: "laptop", kind: "address", enabled: true, state: "connecting", error: null, snapshot: null } as Machine);
     await renderRoster(machines);
     const line = (agent: string) => one(`li[data-helpers-of="local:${agent}"] button`);
     expect(expanded(line("w1C:p1"))).toBe(false);
@@ -433,6 +471,20 @@ describe("AgentSidebar fold memory", () => {
     await act(async () => { line("w1C:p1").click(); });
     expect(JSON.parse(stored.get("ovis:agents-helpers-open")!)).toEqual(["pc2:w1:p1", "local:w1D:p1", "local:w1C:p1"]);
     expect(expanded(line("w1C:p1"))).toBe(true);
+  });
+
+  it("counts a fold of helpers on this PC's agents, and none on another PC's", async () => {
+    stored.set("ovis:fold-helpers", "true");
+    const local = roster().find((machine) => machine.id === "local")!;
+    const family = { ...local, snapshot: { ...local.snapshot!, panes: local.snapshot!.panes.map((pane) => pane.pane_id === "w1E:p1" ? { ...pane, parent_pane_id: "w1C:p1" } : pane) } };
+    await renderRoster([family, { ...family, id: "pc2", name: "laptop", kind: "address" } as Machine]);
+    const told: string[] = [];
+    using _counting = spyOn(usageCounters, "count").mockImplementation((name) => { told.push(name); });
+    const fold = async (pc: string) => { await act(async () => { one(`li[data-helpers-of="${pc}:w1C:p1"] button`).click(); }); };
+    await fold("pc2");
+    expect(told).toEqual([]);
+    await fold("local");
+    expect(told).toEqual(["agent_helpers_fold"]);
   });
 
   it("never writes the filter's temporary fold", async () => {

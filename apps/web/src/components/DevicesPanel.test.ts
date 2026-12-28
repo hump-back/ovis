@@ -1,22 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 
-import type { HealthAuth } from "../../../../packages/protocol/protocol.ts";
-import { SettingsProvider } from "../lib/settings.ts";
-import { DevicesPanel, olderSignIns } from "./DevicesPanel.tsx";
+import { olderSignIns } from "./DevicesPanel.tsx";
 import type { PairedDevice } from "../../../../packages/protocol/protocol.ts";
-
-function render(auth: HealthAuth): string {
-  const languages = Object.getOwnPropertyDescriptor(navigator, "languages");
-  Object.defineProperty(navigator, "languages", { configurable: true, value: ["en"] });
-  try {
-    return renderToStaticMarkup(createElement(SettingsProvider, { children: createElement(DevicesPanel, { auth }) }));
-  } finally {
-    if (languages) Object.defineProperty(navigator, "languages", languages);
-    else Reflect.deleteProperty(navigator, "languages");
-  }
-}
 
 describe("a device's older sign-ins", () => {
   const row = (id: string, label: string, created_at: string, over: Partial<PairedDevice> = {}): PairedDevice => ({ id, label, role: "drive", created_at, last_seen_at: null, current: false, via_relay: true, through_account: true, ...over });
@@ -50,26 +35,5 @@ describe("a device's older sign-ins", () => {
   it("does not fold two names, nor one name on two systems", () => {
     const two = [row("x", "Chrome (Linux)", "2026-12-01T00:00:00.000Z"), row("y", "Chrome (Linux)", "2026-12-02T00:00:00.000Z")];
     expect(olderSignIns(two, (d) => ({ no: d.id === "x" ? 1 : 2, os: d.id === "x" ? "linux" : "windows" })).size).toBe(0);
-  });
-});
-
-describe("how this browser got in", () => {
-  it("says who Portal's sign-in let in, and how", () => {
-    const wallet = "0x52908400098527886E0F7030069857D2E4169EE7";
-    const html = render({ required: false, authenticated: true, via: "portal", role: "drive", portal: { user: wallet, method: "siwe" } });
-    expect(html).toContain(`Signed in as ${wallet} with Ethereum wallet.`);
-    expect(render({ required: false, authenticated: true, via: "portal", role: "drive", portal: { user: "me@example.com", method: "oidc" } })).toContain("Signed in as me@example.com with Google or company login.");
-  });
-
-  it("tells a visitor Portal signed in that pairing and revoking are for the token or a paired device", () => {
-    const visitor = render({ required: false, authenticated: true, via: "portal", role: "drive", portal: { user: "alice", method: "credential" } });
-    expect(visitor).toContain("Pairing and revoking devices are for the access token or a paired device.");
-    const owner = render({ required: false, authenticated: true, via: "token", role: "drive" });
-    expect(owner).not.toContain("Pairing and revoking devices are for the access token");
-  });
-
-  it("says nothing of Portal to a browser that got in another way", () => {
-    const html = render({ required: false, authenticated: true, via: "token", role: "drive" });
-    expect(html).not.toContain("Signed in as");
   });
 });

@@ -6,19 +6,18 @@ import { indexedAccountStore } from "../../../packages/account/store.ts";
 import { SettingsDialog } from "./components/lazySurfaces.ts";
 import { installAppGlobals } from "./lib/appWindow.fixture.ts";
 import { DeviceNoticeWire, NOTICE_SNAPSHOT } from "./lib/deviceNoticeWire.fixture.ts";
-import { GhosttyTerminal } from "./lib/ghostty/terminal.ts";
-import * as targets from "./lib/notificationTarget.ts";
+import { GhosttyTerminal } from "../../../packages/terminal/ghostty/terminal.ts";
+import * as targets from "../../../next/bridge/lib/notificationTarget.ts";
 import { holdIntervals, openPage, type Page } from "./lib/page.fixture.ts";
 import { SettingsProvider } from "./lib/settings.ts";
 import { storeSelection } from "./lib/useSplitView.ts";
 
-// The page hears of a link from the desktop app's bridge and of a tapped alert from the service worker, both read
-// when lib/notificationTarget.ts loads. Neither exists in a test, so the app listens to these two instead.
+// The page hears of a tapped alert from the service worker, read when next/bridge/lib/notificationTarget.ts loads. None exists in
+// a test, so the app listens to this one instead.
 const worker = new EventTarget();
-let openLink: (query: string) => void = () => {};
-await mock.module("./lib/notificationTarget.ts", () => ({
+await mock.module("../../../next/bridge/lib/notificationTarget.ts", () => ({
   ...targets,
-  onNotificationTarget: targets.notificationTargets(worker, { onOpen: (listener) => { openLink = listener; } }),
+  onNotificationTarget: targets.notificationTargets(worker),
 }));
 const { App } = await import("./App.tsx");
 
@@ -104,7 +103,6 @@ async function withSettingsOpen(check: (desk: Desk) => Promise<void>): Promise<v
 }
 
 it.each([
-  ["a desktop link", () => openLink("?ws=w2-beta&pane=p2&view=terminal"), "Tabs of Beta"],
   ["a tapped alert", () => tapAlert("p2", "w2"), "Tabs of Beta"],
   ["a tapped alert of the pane already selected", () => tapAlert("p1", "w1"), "Tabs of Alpha"],
 ] as const)("closes Settings to show the pane of %s (#3971)", async (_landing, land, shown) => {
@@ -122,13 +120,13 @@ it.each([
   ["closes once the typed field is emptied again", null, "Terminal font", ["Fira Code", ""], null, []],
   ["closes once the typed field went with its page", null, "Terminal font", ["Fira Code"], SHORTCUTS, []],
   ["closes over a search typed into it: a search is no text to lose", null, "Search settings", ["palette"], null, []],
-] as const)("when a link lands, Settings %s (#3971)", async (_case, first, label, typed, then, dialogs) => {
+] as const)("when a tapped alert lands, Settings %s (#3971)", async (_case, first, label, typed, then, dialogs) => {
   await withSettingsOpen(async (desk) => {
     if (first !== null) await desk.press(first);
     for (const text of typed) await page.type(desk.field(label), text);
     if (then !== null) await desk.press(then);
 
-    await act(async () => { openLink("?ws=w2-beta&pane=p2&view=terminal"); });
+    await act(async () => { tapAlert("p2", "w2"); });
 
     expect([desk.dialogs(), desk.tabsOf()]).toEqual([[...dialogs], ["Tabs of Beta"]]);
   });

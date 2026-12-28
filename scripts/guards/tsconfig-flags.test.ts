@@ -26,7 +26,6 @@ const realGit = gitAt(repo);
 
 // The exceptions the record was introduced with; a base commit without the record holds it to these.
 const INTRODUCED = [
-  "apps/tui/tsconfig.json exactOptionalPropertyTypes",
   "apps/web/tsconfig.web.json exactOptionalPropertyTypes",
   "packages/crypto/vendor/paseo-e2ee/tsconfig.json exactOptionalPropertyTypes",
   "packages/tsconfig.bun.json exactOptionalPropertyTypes",
@@ -36,7 +35,6 @@ const INTRODUCED = [
   "tsconfig.tools.json exactOptionalPropertyTypes",
   "packages/crypto/vendor/paseo-e2ee/tsconfig.json noUncheckedIndexedAccess",
   "packages/crypto/vendor/paseo-e2ee/tsconfig.json verbatimModuleSyntax",
-  "apps/desktop/tsconfig.json notRun",
 ];
 
 /**
@@ -45,13 +43,6 @@ const INTRODUCED = [
  * there is none and the record compares with nothing, as the ratchets of scripts/conventions.test.ts do.
  */
 function baseAccepted(env: Record<string, string | undefined> = process.env, git: Git = realGit): Set<string> | null {
-  const found = base(env, git);
-  if (found === null) return null;
-  return found.record === null ? new Set(INTRODUCED) : new Set(exceptions(found.record));
-}
-
-/** The base commit as baseAccepted finds it, with its record (null when it has none); null with no base at all. */
-function base(env: Record<string, string | undefined> = process.env, git: Git = realGit): { at: string; record: FlagRecord | null } | null {
   const named = env["RATCHET_BASE"];
   let at: string | null = null;
   if (named) {
@@ -67,29 +58,11 @@ function base(env: Record<string, string | undefined> = process.env, git: Git = 
   }
   const listed = git("ls-tree", "--name-only", at, "--", RECORD);
   if (listed.status !== 0) throw new Error(`git ls-tree ${at} failed: ${listed.stderr}`);
-  if (listed.stdout.trim() === "") return { at, record: null };
+  if (listed.stdout.trim() === "") return new Set(INTRODUCED);
   const shown = git("show", `${at}:${RECORD}`);
   if (shown.status !== 0) throw new Error(`git show ${at}:${RECORD} failed: ${shown.stderr}`);
-  return { at, record: parseRecord(shown.stdout) };
+  return new Set(exceptions(parseRecord(shown.stdout)));
 }
-
-/** The files this checkout changes against `at`: committed since, staged, edited, and new ones git does not ignore. */
-function changedSince(at: string, git: Git = realGit): Set<string> {
-  const diffed = git("diff", "--name-only", at);
-  const added = git("ls-files", "--others", "--exclude-standard");
-  if (diffed.status !== 0 || added.status !== 0) throw new Error(`git could not list the files changed since ${at}: ${diffed.stderr}${added.stderr}`);
-  return new Set([...diffed.stdout.split("\n"), ...added.stdout.split("\n")].filter((file) => file !== ""));
-}
-
-/**
- * The exceptions in `record` that are new against `before`'s, or whose reason or decision changed, while the change does
- * not add or edit the decision file they name: an exception is the decision's, so neither comes without the other.
- */
-const unbacked = (record: FlagRecord, before: FlagRecord | null, changed: ReadonlySet<string>): string[] =>
-  Object.entries(record.exceptions).filter(([project, { reason, decision }]) => {
-    const was = before?.exceptions[project];
-    return (was === undefined || was.reason !== reason || was.decision !== decision) && !changed.has(decision);
-  }).map(([project, { decision }]) => `${project}'s exception in ${RECORD} is new or changed, but ${decision} is not added or edited in the same change: record the decision there (docs/decisions/README.md).`);
 
 /** The exceptions `record` lists that the base did not. */
 const grown = (record: FlagRecord, before: ReadonlySet<string>): string[] => exceptions(record).filter((entry) => !before.has(entry));
@@ -106,28 +79,6 @@ describe("the typecheck projects' compiler flags", () => {
     const before = baseAccepted();
     if (before === null) return;
     expect(grown(readRecord(repo), before), `${RECORD} lists exceptions the base did not: turn the flag on, or check the tsconfig from scripts/typecheck.ts, instead; the list only shrinks`).toEqual([]);
-  });
-
-  it("back each new or changed lasting exception with its decision file, added or edited in the same change", () => {
-    const found = base();
-    if (found === null) return;
-    expect(unbacked(readRecord(repo), found.record, changedSince(found.at))).toEqual([]);
-  });
-
-  it("refuse a lasting exception made or reworded without its decision file in the change", () => {
-    const DECISION = "docs/decisions/0001-a-exception.md";
-    const listed: FlagRecord = { withoutExactOptionalPropertyTypes: ["a/tsconfig.json"], exceptions: {}, withoutOtherFlags: {}, notRun: {} };
-    const excepted: FlagRecord = { ...listed, withoutExactOptionalPropertyTypes: [], exceptions: { "a/tsconfig.json": { reason: "r", decision: DECISION } } };
-    const refused = [`a/tsconfig.json's exception in ${RECORD} is new or changed, but ${DECISION} is not added or edited in the same change: record the decision there (docs/decisions/README.md).`];
-    // a transitional entry moved into exceptions: only with its decision file
-    expect(unbacked(excepted, listed, new Set())).toEqual(refused);
-    expect(unbacked(excepted, listed, new Set([DECISION]))).toEqual([]);
-    // a reason reworded by hand: only with its decision file edited too
-    const reworded: FlagRecord = { ...excepted, exceptions: { "a/tsconfig.json": { reason: "r, reworded", decision: DECISION } } };
-    expect(unbacked(reworded, excepted, new Set())).toEqual(refused);
-    expect(unbacked(reworded, excepted, new Set([DECISION]))).toEqual([]);
-    // the same exception, untouched, needs nothing
-    expect(unbacked(excepted, excepted, new Set())).toEqual([]);
   });
 
   it("read a real base commit without the record as the introduction, and one with it as its exceptions", () => {
@@ -173,9 +124,8 @@ describe("the typecheck projects' compiler flags", () => {
     // the round 2 hole: a project dropped from typecheck and put under notRun
     expect(grown({ ...seen, notRun: { ...seen.notRun, "e/tsconfig.json": "" } }, readable)).toEqual(["e/tsconfig.json notRun"]);
     // a listed project made a lasting exception is no growth; a new exception is
-    const backed = { reason: "r", decision: "docs/decisions/0001-r.md" };
-    expect(grown({ ...seen, withoutExactOptionalPropertyTypes: [], exceptions: { "a/tsconfig.json": backed } }, readable)).toEqual([]);
-    expect(grown({ ...seen, exceptions: { "c/tsconfig.json": backed } }, readable)).toEqual(["c/tsconfig.json exactOptionalPropertyTypes"]);
+    expect(grown({ ...seen, withoutExactOptionalPropertyTypes: [], exceptions: { "a/tsconfig.json": { reason: "r" } } }, readable)).toEqual([]);
+    expect(grown({ ...seen, exceptions: { "c/tsconfig.json": { reason: "r" } } }, readable)).toEqual(["c/tsconfig.json exactOptionalPropertyTypes"]);
   });
 
   describe("on a planted checkout", () => {
@@ -368,56 +318,26 @@ describe("the typecheck projects' compiler flags", () => {
 
     describe("a lasting exception", () => {
       const REASON = "Planted: a fork kept as its upstream writes it; not ours to change.";
-      const DECISION = "docs/decisions/0001-b-exception.md";
-      const DECIDED = { ...FILES, [DECISION]: "# D-0001: b stays without exactOptionalPropertyTypes\n\n- Link: tsconfig.json\n- FlagException: b/tsconfig.b.json\n" };
-      const EXCEPTED: FlagRecord = { ...CLEAN, withoutExactOptionalPropertyTypes: ["tsconfig.json"], exceptions: { "b/tsconfig.b.json": { reason: REASON, decision: DECISION } } };
-      const undecided = (decision: string): string =>
-        `b/tsconfig.b.json's exception in ${RECORD} names ${decision}, which is not a decision file under docs/decisions/ whose FlagException field is b/tsconfig.b.json: record the decision there with that field (docs/decisions/README.md).`;
+      const EXCEPTED: FlagRecord = { ...CLEAN, withoutExactOptionalPropertyTypes: ["tsconfig.json"], exceptions: { "b/tsconfig.b.json": { reason: REASON } } };
 
-      it("lets its project stay without the flag and keeps its reason and decision as written", () => {
-        expect(planted(DECIDED, EXCEPTED)).toEqual([]);
-        expect(afterWrite(DECIDED, EXCEPTED)).toEqual({ changed: false, record: EXCEPTED, problems: [] });
+      it("lets its project stay without the flag and keeps its reason as written", () => {
+        expect(planted(FILES, EXCEPTED)).toEqual([]);
+        expect(afterWrite(FILES, EXCEPTED)).toEqual({ changed: false, record: EXCEPTED, problems: [] });
       });
 
-      it("fails a decision file that is missing, outside docs/decisions, or does not name the project", () => {
-        expect(planted(FILES, EXCEPTED)).toEqual([undecided(DECISION)]);
-        expect(planted({ ...FILES, [DECISION]: "# D-0001: another project\n" }, EXCEPTED)).toEqual([undecided(DECISION)]);
-        // named only inside a longer path, as a decision about vendor/x/tsconfig.json names tsconfig.json
-        expect(planted({ ...FILES, [DECISION]: "# D-0001: b\n\n- FlagException: vendor/b/tsconfig.b.json\n" }, EXCEPTED)).toEqual([undecided(DECISION)]);
-        // the round 2 hole: a decision that only mentions the project, outside its FlagException field, grants nothing
-        const mentioned = { ...FILES, [DECISION]: "# D-0001: b/tsconfig.b.json stays without exactOptionalPropertyTypes\n\n- Reason: b/tsconfig.b.json is a fork\n" };
-        expect(planted(mentioned, EXCEPTED)).toEqual([undecided(DECISION)]);
-        inCheckout(mentioned, CLEAN, (root) => {
-          expect(() => exceptProject(root, "b/tsconfig.b.json", REASON, DECISION)).toThrow(undecided(DECISION));
-          expect(readFileSync(join(root, RECORD), "utf8")).toBe(recordText(CLEAN));
-        });
-        const elsewhere = { ...EXCEPTED, exceptions: { "b/tsconfig.b.json": { reason: REASON, decision: "tsconfig.json" } } };
-        expect(planted(DECIDED, elsewhere)).toEqual([undecided("tsconfig.json")]);
-      });
-
-      it("is made only from a listed project, with its decision, through the writer", () => {
-        inCheckout(DECIDED, CLEAN, (root) => {
-          expect(exceptProject(root, "b/tsconfig.b.json", REASON, DECISION)).toBe(true);
+      it("is made only from a listed project, with a one-line reason, through the writer", () => {
+        inCheckout(FILES, CLEAN, (root) => {
+          expect(exceptProject(root, "b/tsconfig.b.json", REASON)).toBe(true);
           expect(readRecord(root)).toEqual(EXCEPTED);
           expect(problems(root, readFileSync(join(root, RECORD), "utf8"))).toEqual([]);
         });
-        for (const [project, reason, decision, thrown] of [
-          ["a/tsconfig.json", REASON, DECISION, "a/tsconfig.json is not listed under withoutExactOptionalPropertyTypes"],
-          ["b/tsconfig.b.json", "", DECISION, "b/tsconfig.b.json needs a one-line reason"],
-          ["b/tsconfig.b.json", "first line\nsecond line", DECISION, "b/tsconfig.b.json needs a one-line reason"],
-          ["b/tsconfig.b.json", REASON, "docs/decisions/0002-missing.md", undecided("docs/decisions/0002-missing.md")],
-          // a path that is not the canonical one the record would keep, though it reaches the same file
-          ["b/tsconfig.b.json", REASON, "docs/decisions/./0001-b-exception.md", undecided("docs/decisions/./0001-b-exception.md")],
-          ["b/tsconfig.b.json", REASON, "docs//decisions/0001-b-exception.md", undecided("docs//decisions/0001-b-exception.md")],
-          // a Windows path, which posix normalize leaves as it is, and a name docs/decisions/README.md does not allow
-          ["b/tsconfig.b.json", REASON, "docs\\decisions\\0001-b-exception.md", undecided("docs\\decisions\\0001-b-exception.md")],
-          ["b/tsconfig.b.json", REASON, "docs/decisions/sub\\0001-b-exception.md", undecided("docs/decisions/sub\\0001-b-exception.md")],
-          ["b/tsconfig.b.json", REASON, "docs/decisions/B-exception.md", undecided("docs/decisions/B-exception.md")],
+        for (const [project, reason, thrown] of [
+          ["a/tsconfig.json", REASON, "a/tsconfig.json is not listed under withoutExactOptionalPropertyTypes"],
+          ["b/tsconfig.b.json", "", "b/tsconfig.b.json needs a one-line reason"],
+          ["b/tsconfig.b.json", "first line\nsecond line", "b/tsconfig.b.json needs a one-line reason"],
         ] as const) {
-          // the odd names exist as files here (a backslash is a name character on Linux), so only the path check can refuse them
-          const odd = { ...DECIDED, "docs/decisions/sub\\0001-b-exception.md": DECIDED[DECISION]!, "docs/decisions/B-exception.md": DECIDED[DECISION]! };
-          inCheckout(odd, CLEAN, (root) => {
-            expect(() => exceptProject(root, project, reason, decision)).toThrow(thrown);
+          inCheckout(FILES, CLEAN, (root) => {
+            expect(() => exceptProject(root, project, reason)).toThrow(thrown);
             expect(readFileSync(join(root, RECORD), "utf8")).toBe(recordText(CLEAN));
           });
         }
@@ -425,24 +345,18 @@ describe("the typecheck projects' compiler flags", () => {
 
       it("goes when its project gains the flag or is deleted", () => {
         const gained = { ...FILES, "b/tsconfig.b.json": '{ "extends": "../tsconfig", "compilerOptions": { "exactOptionalPropertyTypes": true }, "include": ["."] }\n' };
-        expect(planted({ ...gained, [DECISION]: DECIDED[DECISION]! }, EXCEPTED)).toEqual([MISMATCH]);
-        expect(afterWrite({ ...gained, [DECISION]: DECIDED[DECISION]! }, EXCEPTED)).toEqual({ changed: true, record: { ...EXCEPTED, exceptions: {} }, problems: [] });
-        // deleted: the exception goes, and its decision, which stays as it was, grants nothing any more
-        const deleted = { ...Object.fromEntries(Object.entries(DECIDED).filter(([file]) => file !== "b/tsconfig.b.json")), "tsconfig.build.json": '{ "files": [], "references": [{ "path": "./a" }] }\n' };
+        expect(planted(gained, EXCEPTED)).toEqual([MISMATCH]);
+        expect(afterWrite(gained, EXCEPTED)).toEqual({ changed: true, record: { ...EXCEPTED, exceptions: {} }, problems: [] });
+        const deleted = { ...Object.fromEntries(Object.entries(FILES).filter(([file]) => file !== "b/tsconfig.b.json")), "tsconfig.build.json": '{ "files": [], "references": [{ "path": "./a" }] }\n' };
         expect(afterWrite(deleted, EXCEPTED)).toEqual({ changed: true, record: { ...EXCEPTED, exceptions: {} }, problems: [] });
-      });
-
-      it("fails an exception whose decision path is not the canonical one", () => {
-        const dotted = "docs/decisions/./0001-b-exception.md";
-        expect(planted(DECIDED, { ...EXCEPTED, exceptions: { "b/tsconfig.b.json": { reason: REASON, decision: dotted } } })).toEqual([undecided(dotted)]);
       });
 
       it("fails a reason that is empty or not one line, and a project left without the flag that neither list names", () => {
         for (const reason of ["", " ", "two\nlines"]) {
-          expect(planted(DECIDED, { ...EXCEPTED, exceptions: { "b/tsconfig.b.json": { reason, decision: DECISION } } }))
+          expect(planted(FILES, { ...EXCEPTED, exceptions: { "b/tsconfig.b.json": { reason } } }))
             .toEqual([`b/tsconfig.b.json is excepted in ${RECORD} without a one-line reason: say in one line why it stays without exactOptionalPropertyTypes.`]);
         }
-        expect(planted(DECIDED, { ...EXCEPTED, exceptions: {} }))
+        expect(planted(FILES, { ...EXCEPTED, exceptions: {} }))
           .toEqual([`b/tsconfig.b.json lacks exactOptionalPropertyTypes: turn it on and fix the errors it shows (the record in ${RECORD} takes no new entries).`]);
       });
     });

@@ -3,13 +3,12 @@ import fc from "fast-check";
 import { readFileSync } from "node:fs";
 import { Window } from "happy-dom";
 import { provenanceFailures } from "../../../../scripts/herdr-theme-overrides.ts";
-import { hex, over, rgb } from "./colorMath.ts";
-import { contrastRatio } from "./terminalFold.ts";
-import { customRow, readThemeFile } from "./customThemes.ts";
+import { hex, over, rgb } from "../../../../packages/terminal/colorMath.ts";
+import { contrastRatio } from "../../../../packages/terminal/terminalFold.ts";
+import { customRow, readThemeFile } from "../../../../packages/terminal/themes/customThemes.ts";
 import { parseThemeBlocks, resolveEntry } from "./themeCss.ts";
-import { CONTRAST_PAIRS, LIGHT_ANSI_PAIRS, TEXT_FLOOR } from "./themeContrast.ts";
-import { BASE16_KEYS, deriveTheme, type Base16 } from "./themeDerive.ts";
-import { LIGHT_ANSI_ROLES } from "./themeRoles.ts";
+import { CONTRAST_PAIRS, LIGHT_ANSI_PAIRS, TEXT_FLOOR } from "../../../../packages/terminal/themes/themeContrast.ts";
+import { BASE16_KEYS, deriveTheme, type Base16 } from "../../../../packages/terminal/themes/themeDerive.ts";
 import { SUPPORTED_ENTRIES, type Mode } from "./themes.ts";
 
 const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
@@ -111,21 +110,23 @@ describe("theme contrast", () => {
     checkContrast("editorial code", paint(inline["color"]!, colors), paint(inline["background"]!, colors));
   });
 
-  it("requires AA contrast for row text, indicators, syntax and light terminal colors", () => {
-    const surfaces = ["bg", "bg-panel", "bg-elevated", "bg-input", "bg-hover"];
-    const rows = [...surfaces, "notice-tint"];
-    const requirePairs = (roles: string[], backgrounds: string[], minimum: number) => {
-      for (const fg of roles) for (const bg of backgrounds) {
-        expect(CONTRAST_PAIRS.some((pair) => pair.fg === fg && pair.bg === bg && pair.floor >= minimum), `${fg} on ${bg}`).toBe(true);
-      }
-    };
-    requirePairs(["status-working", "status-blocked", "status-done"], rows, 4.5);
-    requirePairs(["status-idle"], rows, 3);
-    requirePairs(["text", "text-dim"], surfaces, 4.5);
-    requirePairs(["primary-text"], ["primary"], 4.5);
-    requirePairs(["function", "keyword", "string", "number", "type", "variable", "meta"].map((role) => `syntax-${role}`), ["bg-panel", "bg-elevated"], 4.5);
-    const ansi = LIGHT_ANSI_PAIRS.filter(({ bg, floor }) => bg === "term-bg" && floor >= 4.5);
-    expect(ansi.map(({ fg }) => fg).sort()).toEqual(Object.values(LIGHT_ANSI_ROLES).sort());
+  it("keeps quotes and inline code readable in imported themes with a middle ground or a strong panel color", () => {
+    const paperColor = ["1c1c1c", "af005f", "5faf00", "d7af5f", "5fafd7", "808080", "d7875f", "d0d0d0", "585858", "5faf5f", "afd700", "af87d7", "ffaf00", "ff5faf", "00afaf", "5f8787"];
+    const files = [
+      { name: "Middle grey", base00: "757575", base05: "ffffff" },
+      { name: "Middle blue", base00: "5878a8", base05: "081020" },
+      { name: "Middle rose", base00: "a86878", base05: "10080c" },
+      { name: "PaperColor Dark", ...Object.fromEntries(BASE16_KEYS.map((key, at) => [key, paperColor[at]!])) },
+    ];
+    const { parts } = markdown.find(({ style }) => style === "editorial")!;
+    for (const file of files) {
+      const read = readThemeFile(JSON.stringify(file));
+      if (!("theme" in read)) throw new Error(`${file.name} did not import: ${read.error}`);
+      const { vars } = deriveTheme((read.theme.dark ?? read.theme.light)!);
+      const colors = Object.fromEntries(Object.entries(vars).map(([role, value]) => [`--${role}`, value]));
+      for (const part of ["quote", "code"]) checkContrast(`${file.name} ${part}`, paint(parts[part]!["color"]!, colors), paint(parts[part]!["background"]!, colors));
+      checkContrast(`${file.name} bubble`, vars.text, vars["bubble-bg"]);
+    }
   });
 
   it("records herdr overrides", () => {
@@ -148,10 +149,16 @@ describe("theme contrast", () => {
     const checkDerived = (label: string, seeds: Base16): void => {
       const { mode, vars } = deriveTheme(seeds);
       expect(contrastFailures(mode, (role) => vars[role as keyof typeof vars]), label).toEqual([]);
+      const colors = { ...(mode === "light" ? light : dark), ...Object.fromEntries(Object.entries(vars).map(([role, value]) => [`--${role}`, value])) };
+      const bubble = paint("var(--bubble-bg)", colors);
+      for (const role of ["text-strong", "text", "text-dim"] as const) checkContrast(`${label}: ${role} on the bubble the page paints`, vars[role], bubble);
+      if (label !== "random") checkContrast(`${label}: the bubble`, bubble, vars.bg, 1.05);
     };
 
     checkDerived("solarized-light", solarizedLight);
     checkDerived("mid-gray", midGray);
+    checkDerived("mid-gray, black text", { ...midGray, base00: "#787878", base01: "#787878", base02: "#787878", base05: "#000000", base0D: "#ffffff" });
+    checkDerived("solarized-dark", { ...solarizedLight, base00: "#002b36", base01: "#073642", base02: "#586e75", base05: "#839496" });
 
     const color = fc.integer({ min: 0, max: 0xffffff }).map((n) => `#${n.toString(16).padStart(6, "0")}`);
     const palette = fc.tuple(...BASE16_KEYS.map(() => color)).map((values) =>

@@ -36,7 +36,7 @@ let page: Page;
 beforeEach(() => {
   listed = LISTED;
   changeHolds = null;
-  page = openComposerPage({ dictation: "real" });
+  page = openComposerPage();
   composerDrafts.set(DRAFT, "", "replace");
   spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: string | URL | Request, init?: RequestInit) => {
     const { pathname } = new URL(input instanceof Request ? input.url : String(input), "http://localhost/");

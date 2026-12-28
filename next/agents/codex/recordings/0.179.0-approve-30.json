@@ -1,0 +1,28 @@
+{
+ "question": {
+  "text": "Would you like to run the following command?",
+  "about": "Environment: local\n\nReason: May I make a probe\nfile outside the sandbox?\n\n$ touch probe-1 && echo\ndone",
+  "command": "$ touch probe-1 && echo\ndone",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "detail": null,
+    "label": "Yes, proceed"
+   },
+   {
+    "id": "2",
+    "detail": null,
+    "label": "Yes, and don't ask again for commands that start with `echo done`"
+   },
+   {
+    "id": "3",
+    "detail": null,
+    "label": "No, and tell Codex what to do differently"
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

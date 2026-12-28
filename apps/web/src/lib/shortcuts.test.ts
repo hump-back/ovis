@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { SHORTCUTS, bindingDisplayKeys, closePaneKeyStep, isAppShortcut, shortcutEventKey, isMacPlatform, matchShortcut, type ShortcutEventLike, keepsArrowsForText, keepsKeyForText, settingsCommaHere, shortcutConflict, shortcutDisplayKeys, shortcutKeys } from "./shortcuts.ts";
+import { SHORTCUTS, bindingDisplayKeys, closePaneKeyStep, defaultShortcutTaken, isAppShortcut, shortcutEventKey, isMacPlatform, matchShortcut, type ShortcutEventLike, keepsArrowsForText, keepsKeyForText, settingsCommaHere, shortcutConflict, shortcutDisplayKeys, shortcutKeys } from "./shortcuts.ts";
 import { isReservedShortcutKey, sanitizeShortcutOverrides } from "./shortcutBindings.ts";
 import { sanitizeSettings } from "./settings-sanitize.ts";
 
@@ -130,7 +130,7 @@ describe("keepsArrowsForText", () => {
 describe("settings on a Mac", () => {
   const comma = (patch: Partial<ShortcutEventLike> = {}) => keyEvent(",", { code: "Comma", metaKey: true, shiftKey: false, ...patch });
 
-  it("opens with ⌘, in the Mac and desktop apps, as every Mac app's does, and still with ⌘⇧,", () => {
+  it("opens with ⌘, in the Mac app, as every Mac app's does, and still with ⌘⇧,", () => {
     expect(matchShortcut(comma(), true, {}, true)).toBe("settings");
     expect(matchShortcut(keyEvent(",", { metaKey: true }), true, {}, true)).toBe("settings");
     expect(matchShortcut(comma({ key: "<" }), true, {}, true)).toBe("settings");
@@ -141,7 +141,7 @@ describe("settings on a Mac", () => {
     expect(matchShortcut(keyEvent(",", { metaKey: true }), true, {}, false)).toBe("settings");
   });
 
-  it("is the Mac and desktop apps' page alone, on a Mac", () => {
+  it("is the Mac app's page alone, on a Mac", () => {
     const saved = Object.getOwnPropertyDescriptor(globalThis, "navigator");
     const as = (userAgent: string) => Object.defineProperty(globalThis, "navigator", { value: { userAgent, platform: "MacIntel" }, configurable: true });
     try {
@@ -149,8 +149,6 @@ describe("settings on a Mac", () => {
       expect([settingsCommaHere(true), settingsCommaHere(false)]).toEqual([true, false]);
       expect(shortcutConflict("palette", ["meta+,"], {}, true)).toBe(true);
       expect(shortcutConflict("palette", ["meta+,"], { settings: null }, true)).toBe(false);
-      as("Mozilla/5.0 (Macintosh) AppleWebKit/537.36 Chrome/140.0.0.0 Electron/38.0.0 Safari/537.36");
-      expect(settingsCommaHere(true)).toBe(true);
       as("Mozilla/5.0 (Macintosh) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36");
       expect(settingsCommaHere(true)).toBe(false);
       expect(shortcutConflict("palette", ["meta+,"], {}, true)).toBe(false);
@@ -214,17 +212,15 @@ describe("shortcutDisplayKeys", () => {
     expect(shortcutDisplayKeys("quote-chat", shortcutOverrides)).toEqual([]);
   });
 
-  it("keeps Off for both fixed chords after loading device settings", () => {
-    const overrides = sanitizeShortcutOverrides({ voice: null, "hold-message": null });
-    expect(shortcutDisplayKeys("voice", overrides)).toEqual([]);
+  it("keeps Off for the fixed chord after loading device settings", () => {
+    const overrides = sanitizeShortcutOverrides({ "hold-message": null });
     expect(shortcutDisplayKeys("hold-message", overrides)).toEqual([]);
   });
 
-  it("shows the default chord, custom chord, disabled state, and uncustomizable voice chord", () => {
+  it("shows the default chord, custom chord and disabled state", () => {
     expect(shortcutDisplayKeys("palette", {})).toEqual(["Mod", "Shift", "K"]);
     expect(shortcutDisplayKeys("toggle-view", { "toggle-view": "p" })).toEqual(["Mod", "Shift", "P"]);
     expect(shortcutDisplayKeys("settings", { settings: null })).toEqual([]);
-    expect(shortcutDisplayKeys("voice", { voice: "p" })).toEqual(["Mod", "Shift", "Space"]);
   });
 
   it("lists the composer's Alt+Enter hold, never dispatched or rebound", () => {
@@ -406,11 +402,28 @@ describe("previous and next tab and workspace", () => {
     expect(matchShortcut(bracket("{", "BracketLeft", { metaKey: true }), true)).toBe("previous-tab");
     expect(matchShortcut(bracket("}", "BracketRight", { metaKey: true }), true)).toBe("next-tab");
     expect(matchShortcut(bracket("}", "BracketRight", { ctrlKey: true }), false)).toBe("next-tab");
-    expect(matchShortcut(bracket("}", "BracketRight", { ctrlKey: true }), true)).toBeNull();
     expect(matchShortcut(keyEvent("[", { code: "BracketLeft", metaKey: true }), true)).toBe("previous-tab");
     expect(matchShortcut(keyEvent("ArrowLeft", { ctrlKey: true }), false)).toBeNull();
     expect(shortcutConflict("previous-tab", shortcutKeys("previous-tab", {}), {})).toBe(false);
     expect(matchShortcut(bracket("{", "BracketLeft", { metaKey: true }), true, { "previous-tab": null })).toBeNull();
+  });
+
+  it("switches tabs in a browser on a Mac with Control, as that takes ⇧⌘[ and ⇧⌘] for its own tabs", () => {
+    const pressed = bracket("}", "BracketRight", { ctrlKey: true }), inApp = [true, {}, true, false] as const;
+    expect(matchShortcut(pressed, true)).toBe("next-tab");
+    expect(matchShortcut(bracket("{", "BracketLeft", { ctrlKey: true }), true)).toBe("previous-tab");
+    expect(shortcutKeys("next-tab", {}, false, true)).toEqual(["]", "ctrl+shift+]"]);
+    // the Mac app gets the usual ones, and a program in a terminal has the others
+    expect(matchShortcut(pressed, ...inApp)).toBeNull();
+    // somebody chose another key, none, or this one for something else
+    expect(matchShortcut(pressed, true, { "next-tab": "ArrowRight" })).toBeNull();
+    expect(matchShortcut(pressed, true, { "next-tab": null })).toBeNull();
+    expect(matchShortcut(pressed, true, { "next-workspace": "ctrl+shift+]" })).toBe("next-workspace");
+    expect(shortcutConflict("next-workspace", ["ctrl+shift+]"], {}, true)).toBe(true);
+    // whoever gave the usual one to something else before has this one all the same
+    expect(defaultShortcutTaken("next-tab", { "next-workspace": "]" }, true)).toBe(false);
+    expect(defaultShortcutTaken("next-tab", { "next-workspace": "ctrl+shift+]" }, true)).toBe(true);
+    expect(matchShortcut(bracket("}", "BracketRight", { ctrlKey: true, altKey: true }), true)).toBeNull();
   });
 
   it("keep a key already recorded on them, and flag it as the new default's conflict", () => {

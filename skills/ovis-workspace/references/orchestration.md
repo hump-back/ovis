@@ -19,7 +19,7 @@ Any of the agents can coordinate the others. The person's request covers the who
 3. Start every part before waiting for one, each with its own UUID, and keep the task IDs:
 
    ```sh
-   ovis sdk call tasks.start --input '{"from":"PANE_ID","agent":"codex","label":"Host review","key":"UUID","prompt":"Review the diff in apps/host for recovery regressions. Give file and line for each finding, or report no findings. Do not edit or delegate."}'
+   ovis sdk call tasks.start --input '{"from":"PANE_ID","agent":"claude","label":"Host review","key":"UUID","prompt":"Review the diff in apps/host for recovery regressions. Give file and line for each finding, or report no findings. Do not edit or delegate."}'
    ```
 
 4. Wait for all of them with one command, and nothing home-made:

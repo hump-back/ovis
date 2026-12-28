@@ -3,16 +3,19 @@ import { askedOf, type Candidate, CODEX_TURN_FOOTER, completedRowsMatch, complet
 import { record, string } from "./codex-transcript-parser.ts";
 import { tipStripped } from "./tip/codex-tip.ts";
 import { CODEX_QUEUE_HEADER_RE } from "../../dialogs/codex.ts";
-import { SIDE_TABS } from "../../dialogs/codex-side-chat.ts";
+import { SIDE_EDITOR, SIDE_FOOTER, SIDE_TABS } from "../../dialogs/codex-side-chat.ts";
 import { SOLID_RULE_RE } from "../../dialogs/shared.ts";
 import { SHORTCUTS } from "./codex-display-status.ts";
 import { streamingExchange } from "./codex-preview-screen.ts";
 
-interface Columns { main: string; side: string; focus: "main" | "side" }
+/** `main` is null where the side chat has the whole screen: a pane under 100 columns, or Codex without its alternate screen. */
+export type Columns = { main: string; side: string; focus: "main" | "side" } | { main: null; side: string; focus: "side" };
 
 /** The two editors in a split Codex TUI share one PID. Only the focused editor shows its placeholder. */
 export function codexColumns(screen: string): Columns | null {
   const rows = screen.trimEnd().split("\n");
+  const alone = sideAlone(rows.map(row => row.trimEnd()));
+  if (alone) return alone;
   const left: string[] = [], right: string[] = [];
   for (const line of rows) {
     const cells = line.split("│");
@@ -34,17 +37,30 @@ export function codexColumns(screen: string): Columns | null {
   return { main: left.join("\n"), side: right.join("\n"), focus: side ? "side" : "main" };
 }
 
+/** A side chat that is all the screen shows: its own empty box, over a last row that names it, or over the ordinary hints
+ * where its tabs are the first row. Main's box says something else, and a draft of those words takes the hints away. */
+function sideAlone(rows: string[]): Columns | null {
+  const editor = lastLine(rows, row => /^[›»]/.test(row));
+  if (editor < 0 || editor < rows.length - 7 || !SIDE_EDITOR.test(rows[editor]!) || rows.slice(editor).some(row => row.includes("│"))) return null;
+  const hint = rows.at(-1)!.trim(), tabs = SIDE_TABS.test(rows[0]!);
+  if (!SIDE_FOOTER.test(hint) && !(tabs && SHORTCUTS.test(hint))) return null;
+  const side = rows.slice(0, -1);
+  if (tabs) side[0] = "";
+  side[editor] = "›";
+  return { main: null, side: side.join("\n"), focus: "side" };
+}
+
 /** Codex 0.171 to 0.179 give each column a status line of its own height, so the two editors can be on different
  * rows, and keep the hint row blank under the column without focus. Any other pairing tells no focus. */
 function tabbedColumns(left: string[], right: string[]): Columns | null {
   const editor = (cells: string[]) => lastLine(cells, row => /^[›»]/.test(row));
   const main = editor(left), side = editor(right);
   if (main < 0 || side < 0 || Math.min(main, side) < left.length - 7) return null;
-  const focused = (cells: string[], at: number, placeholder: string) =>
-    cells[at]!.slice(1) === " " + placeholder && SHORTCUTS.test(cells.at(-1)!.trim());
+  const mainFocused = left[main]!.slice(1) === " Ask Codex to do anything" && SHORTCUTS.test(left.at(-1)!.trim());
+  const sideFocused = SIDE_EDITOR.test(right[side]!) && [SHORTCUTS, SIDE_FOOTER].some(hint => hint.test(right.at(-1)!.trim()));
   const idle = (cells: string[], at: number) => cells[at]!.length === 1 && cells.at(-1) === "";
-  const onSide = focused(right, side, "Ask a follow-up question") && idle(left, main);
-  if (!onSide && !(focused(left, main, "Ask Codex to do anything") && idle(right, side))) return null;
+  const onSide = sideFocused && idle(left, main);
+  if (!onSide && !(mainFocused && idle(right, side))) return null;
   if (onSide) right.pop();
   right[0] = "";
   right[side] = "›";

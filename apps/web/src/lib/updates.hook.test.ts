@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from "bun:test";
-import { act, createElement } from "react";
+import { act, createElement, type ReactNode } from "react";
 import type { UpdateStatus } from "../../../../packages/protocol/update.ts";
+import { LazySurface } from "../components/LazySurface.tsx";
 import { UpdateNotice } from "../components/UpdateControls.tsx";
 import * as api from "./api.ts";
 import * as lazyChunk from "./lazyChunk.ts";
@@ -21,12 +22,13 @@ describe("the reload line for a PC that runs another release than this page", ()
   let hook: ReturnType<typeof useUpdates>;
   let pcRelease: string;
   let restore: () => void;
+  let status: ReturnType<typeof spyOn<typeof api, "fetchUpdateStatus">>;
 
   beforeEach(() => {
     page = null;
     pcRelease = PC_RELEASE;
     Object.assign(globalThis, { __APP_REVISION__: PAGE_BUILD });
-    const status = spyOn(api, "fetchUpdateStatus").mockImplementation(async () => managedAt(pcRelease));
+    status = spyOn(api, "fetchUpdateStatus").mockImplementation(async () => managedAt(pcRelease));
     const installed = spyOn(api, "fetchInstalledNotes").mockReturnValue(new Promise(() => {}));
     restore = () => { status.mockRestore(); installed.mockRestore(); Reflect.deleteProperty(globalThis, "__APP_REVISION__"); };
   });
@@ -34,7 +36,7 @@ describe("the reload line for a PC that runs another release than this page", ()
     try { await page?.close(); } finally { restore(); }
   });
 
-  async function open(url: string, { hosted = false, kept = new Map<string, string>() } = {}): Promise<Page> {
+  async function open(url: string, { hosted = false, kept = new Map<string, string>(), beside = null as ReactNode } = {}): Promise<Page> {
     await page?.close();
     const opened = openPage(url);
     page = opened;
@@ -49,7 +51,7 @@ describe("the reload line for a PC that runs another release than this page", ()
       hook = useUpdates(true);
       return createElement(UpdateNotice, { updates: hook, onOpen: () => undefined });
     }
-    await opened.render(createElement(SettingsProvider, null, createElement(Probe)));
+    await opened.render(createElement(SettingsProvider, null, createElement(Probe), beside));
     await act(async () => { await api.fetchUpdateStatus(); });
     expect(hook.status?.current_revision).toBe(pcRelease);
     return opened;
@@ -94,6 +96,82 @@ describe("the reload line for a PC that runs another release than this page", ()
     kept = await reloadFromLine(updated);
     await open("http://localhost/", { kept });
     expect(hook.reload).toBeNull();
+  });
+
+  it("comes again for an update made once more after going back, as its reload had brought the new release", async () => {
+    const pageOf = (revision: string): void => { Object.assign(globalThis, { __APP_REVISION__: revision }); };
+    let kept = await reloadFromLine(await open("http://localhost/"));
+    pageOf(PC_RELEASE);
+    kept = storageOf(await open("http://localhost/", { kept }));
+    expect(hook.reload).toBeNull();
+
+    pcRelease = PAGE_BUILD;
+    kept = await reloadFromLine(await open("http://localhost/", { kept }));
+    pageOf(PAGE_BUILD);
+    kept = storageOf(await open("http://localhost/", { kept }));
+    expect(hook.reload).toBeNull();
+
+    pcRelease = PC_RELEASE;
+    await open("http://localhost/", { kept });
+    expect(hook.reload).toBe("updated");
+  });
+
+  describe("a dialog whose code the server no longer has", () => {
+    const UPDATED = "App updated. Save unsent drafts before reloading.";
+    const NO_CONNECTION = "Ovis could not load. Check your connection, then try again.";
+    function Missing(): never { throw new TypeError("Failed to fetch dynamically imported module"); }
+    async function openDialog(): Promise<{ words: () => string | null | undefined; buttons: () => (string | null)[] }> {
+      const muted = spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const opened = await open("http://localhost/", { beside: createElement(LazySurface, { mode: "page", onClose: () => undefined }, createElement(Missing)) });
+        const card = () => opened.container.querySelector('[role="alert"]');
+        return { words: () => card()?.querySelector("p")?.textContent, buttons: () => [...card()?.querySelectorAll("button") ?? []].map((button) => button.textContent) };
+      } finally { muted.mockRestore(); }
+    }
+
+    it("says that the app was updated, with the reload", async () => {
+      const dialog = await openDialog();
+      expect(dialog.words()).toBe(UPDATED);
+      expect(dialog.buttons()).toEqual(["Reload app", "Close"]);
+    });
+
+    it("says so also while the PC looks for the next update", async () => {
+      status.mockImplementation(async () => ({ ...managedAt(pcRelease), phase: "checking" }));
+      expect((await openDialog()).words()).toBe(UPDATED);
+    });
+
+    it("says to check the connection while the PC that runs another release cannot be reached, and that the app was updated once it answers", async () => {
+      let chunkFails: () => void = () => {};
+      const heard = spyOn(lazyChunk, "onLazyChunkFailure").mockImplementation((listener) => { chunkFails = listener; return () => {}; });
+      const clock = spyOn(Date, "now");
+      try {
+        const dialog = await openDialog();
+        expect(dialog.words()).toBe(UPDATED);
+        status.mockRejectedValue(new TypeError("Failed to fetch"));
+        await act(async () => { chunkFails(); });
+        expect(dialog.words()).toBe(NO_CONNECTION);
+
+        status.mockImplementation(async () => managedAt(pcRelease));
+        clock.mockReturnValue(performance.timeOrigin + performance.now() + 6000);
+        await act(async () => { chunkFails(); });
+        expect(dialog.words()).toBe(UPDATED);
+      } finally { clock.mockRestore(); heard.mockRestore(); }
+    });
+
+    it("says to check the connection where the PC runs this page's release, or does not answer", async () => {
+      pcRelease = PAGE_BUILD;
+      expect((await openDialog()).words()).toBe(NO_CONNECTION);
+      await page?.close();
+      page = openPage("http://localhost/");
+      status.mockRejectedValue(new TypeError("Failed to fetch"));
+      const muted = spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const Offline = () => { useUpdates(true); return createElement(LazySurface, { mode: "page" }, createElement(Missing)); };
+        await page.render(createElement(SettingsProvider, null, createElement(Offline)));
+        await act(async () => {});
+        expect(page.container.querySelector('[role="alert"] p')?.textContent).toBe(NO_CONNECTION);
+      } finally { muted.mockRestore(); }
+    });
   });
 
   it("keeps asking to reload a part that failed to load, after its reload and under a remembered pair", async () => {

@@ -7,16 +7,15 @@ export const MACHINE_CONTROLS_FIXTURE_SCRIPT = String.raw`(() => {
   const DemoEventSource = window.EventSource;
   const sources = new Set();
   const observers = [];
-  const calls = { mutations: [], deleteAttempts: 0, deleteCount: 0, frames: 0, sessionReads: 0 };
+  const calls = { mutations: [], deleteAttempts: 0, deleteCount: 0, frames: 0 };
   let demoMachines = [];
   let remote = {
-    id: "sidebar-fixture", name: "Demo remote PC", kind: "ssh",
-    target: { destination: "fixture.invalid" }, enabled: true,
+    id: "sidebar-fixture", name: "Demo remote PC", kind: "address",
+    address: "https://fixture.invalid", enabled: true,
     state: "disconnected", error: null, snapshot: null,
   };
   const managed = {
-    id: "sidebar-managed-fixture", herdr_profile_id: "fixture-profile",
-    name: "Managed demo PC", kind: "ssh", target: { destination: "fixture.invalid" },
+    id: "sidebar-managed-fixture", name: "Managed demo PC", kind: "hc",
     enabled: true, state: "disconnected", error: null, snapshot: null,
   };
   let remoteRegistered = true;
@@ -79,7 +78,7 @@ export const MACHINE_CONTROLS_FIXTURE_SCRIPT = String.raw`(() => {
     },
     releaseMutation,
     observe,
-    // the remote PC as the server would tell it next (an SSH PC it keeps failing to reach, say)
+    // the remote PC as the server would tell it next (one it keeps failing to reach, say)
     setRemote(patch) { Object.assign(remote, patch); broadcast(); },
     observerRoster(index) { return observers[index]?.frames.at(-1) ?? null; },
   };
@@ -96,9 +95,8 @@ export const MACHINE_CONTROLS_FIXTURE_SCRIPT = String.raw`(() => {
       return json({ ...payload, machines: roster() });
     }
 
-    // a read of the remote PC: what Check again asks; the server answers a PC it has no connection to so
+    // a read of the remote PC: the server answers a PC it has no connection to so
     if (url.pathname === "/api/machines/sidebar-fixture/session" && method === "GET") {
-      calls.sessionReads++;
       return error("machine_offline", "This PC is disconnected", 503);
     }
 
@@ -108,7 +106,7 @@ export const MACHINE_CONTROLS_FIXTURE_SCRIPT = String.raw`(() => {
       const isRemote = id === "sidebar-fixture" && remoteRegistered && url.pathname === "/api/machines/sidebar-fixture";
       // Only the inert remote PC can be renamed, toggled or removed here; every other mutation fails
       // closed so none reaches the demo transport or the network. The server's refusals (a
-      // herdr-managed PC, an unknown one, a bad body) are the server's own tests' to check.
+      // herdr-core machine, an unknown one, a bad body) are the server's own tests' to check.
       if (!isRemote || (method !== "PATCH" && method !== "DELETE")) return error("not_found", "Unknown fixture PC mutation.", 404);
 
       const record = { id, method, path: url.pathname, body: await bodyOf(input, init) };

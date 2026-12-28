@@ -1,8 +1,9 @@
 import { useEffect, type RefObject } from "react";
 import { createDoubleTap } from "./doubleTap.ts";
+import { tally, usageCounters } from "./usageCounters.ts";
 
 /** A double tap on the grid pastes (Settings, a touch screen's terminal lens). */
-export function useDoubleTapPaste({ hostRef, doubleTapPaste, pasteFromBar }: { hostRef: RefObject<HTMLDivElement | null>; doubleTapPaste: boolean; pasteFromBar: () => void }): void {
+export function useDoubleTapPaste({ hostRef, doubleTapPaste, pasteFromBar, machineId }: { hostRef: RefObject<HTMLDivElement | null>; doubleTapPaste: boolean; pasteFromBar: () => void; machineId: string }): void {
   useEffect(() => {
     const host = hostRef.current;
     if (!doubleTapPaste || !host) return;
@@ -17,6 +18,7 @@ export function useDoubleTapPaste({ hostRef, doubleTapPaste, pasteFromBar }: { h
       if (!touch || event.touches.length > 0 || !taps.end(point(touch, event))) return;
       // the second tap pastes only: no word selection, zoom or focus of its own
       event.preventDefault();
+      tally(() => usageCounters.paneUse("terminal_double_tap_paste", machineId));
       pasteFromBar();
     };
     const onMove = (event: TouchEvent): void => {
@@ -34,5 +36,5 @@ export function useDoubleTapPaste({ hostRef, doubleTapPaste, pasteFromBar }: { h
       host.removeEventListener("touchend", onEnd, { capture: true });
       host.removeEventListener("touchcancel", onCancel, { capture: true });
     };
-  }, [doubleTapPaste, pasteFromBar]);
+  }, [doubleTapPaste, pasteFromBar, machineId]);
 }

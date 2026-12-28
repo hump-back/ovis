@@ -10,7 +10,6 @@ import {
   codexScreenParts,
   collapsed,
   completedAnswerMatches,
-  completedRowsMatch,
   footedView,
   idleTurnFooter,
   lastTurnOf,
@@ -23,29 +22,36 @@ import {
   type Candidate,
 } from "./codex-screen-match.ts";
 
-/** A tall answer can scroll its opening bullet away while Codex keeps the question at the
- * top. Require the exact prompt and every visible block through the end of that same turn. */
+/** The one row Codex keeps a question on: its words, cut to the pane's width with an ellipsis. Only
+ * Codex 0.159 and later mark that row with "›" (codex-rs, tui/src/transcript_view/prompt_header.rs);
+ * an earlier one draws "›" on a question itself, whose answer then follows with its bullet. */
+function keptOnTop(asked: string, row: string): boolean {
+  const words = collapsed(asked);
+  return words !== "" && (words === row || row.length > 1 && row.endsWith("…") && words.startsWith(row.slice(0, -1).trimEnd()));
+}
+
+/** A tall answer can scroll its opening bullet away while Codex keeps the question on the pane's
+ * top row, right above whichever row of the answer comes next. Require that question and every
+ * visible row through the end of that same turn. */
 function retainedQuestion(lines: string[], footer: number, candidates: Candidate[]): string | null {
   const first = lines.findIndex((line) => line.trim() !== "");
   if (first < 0 || !lines[first]!.startsWith("› ")) return null;
-  const gap = lines.findIndex((line, at) => at > first && !line.trim());
-  if (gap < 0 || gap >= footer - 1) return null;
   const rows = lines.slice(first + 1, footer);
   if (rows.some((line) => line.trim() && (!line.startsWith("  ") || /^\s+[└↳▸▾⌕]/.test(line) || CODEX_TURN_FOOTER.test(line)))) return null;
-  const prompt = lines.slice(first, gap).join("\n").slice(2);
-  const drawn = lines.slice(gap + 1, footer - 1).join("\n");
+  const kept = lines[first]!.slice(2).trim();
+  const drawn = lines.slice(first + 1, footer - 1).join("\n");
   const anchor = normalizeDisplay(drawn).slice(-160);
   if (anchor.length < 64 || new Set(anchor).size < 12) return null;
   const matches = candidates.filter((candidate) => {
     const turn = lastTurnOf(candidate);
-    return turn?.asked && turnOf(candidate) === false && completedRowsMatch(turn.asked, prompt)
+    return turn?.asked && turnOf(candidate) === false && keptOnTop(turn.asked, kept)
       && completedAnswerMatches(turn.answer, drawn, "web", true);
   });
   const own = matches[0];
   if (!own || matches.length !== 1) return null;
   const bare = bareLetters(drawn).slice(-160);
   return candidates.some((candidate) => candidate !== own && (saidBy(candidate, anchor, bare, null)
-    || askedOf(candidate).some((asked) => collapsed(asked).startsWith(collapsed(prompt))))) ? null : own.path;
+    || askedOf(candidate).some((asked) => keptOnTop(asked, kept) || collapsed(asked).startsWith(kept)))) ? null : own.path;
 }
 
 /** Codex 0.177 can show web labels without URLs and code without fences, even when the work
@@ -93,7 +99,7 @@ export async function verifyRenderedCodexMatch(input: {
 }): Promise<{ path: string; how: "inferred" } | "unmatched" | null> {
   const rendered = renderedCodexAnswer(input.screenText, input.candidates);
   if (rendered === null) return "unmatched";
-  let active = input.open;
+  let active = input.open, limit = HELD_THREAD_LIMIT;
   if (input.open.size === 0) {
     if (process.platform === "darwin") {
       const mac = await readHeldRollouts("all-codex", input.home);
@@ -103,9 +109,10 @@ export async function verifyRenderedCodexMatch(input: {
       const loaded = await input.loadedKeys();
       if (loaded === null) return null;
       active = loaded;
+      limit = Infinity; // loadedRollouts has counted the tabs among them
     }
   }
-  if (!active.has(rendered) || active.size > HELD_THREAD_LIMIT) return null;
+  if (!active.has(rendered) || active.size > limit) return null;
   const allPaths = [...new Set([...input.paths, ...active])];
   try {
     const readPane = input.readPane ?? (() => paneRead({ paneId: input.paneId, source: "recent", lines: 400, stripAnsi: true }));

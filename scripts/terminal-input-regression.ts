@@ -4,7 +4,7 @@ import { gotoFirstLoad, waitForFirstLoad } from "./browser-page.ts";
 import { openSettingsPage } from "./settings-page.ts";
 import { chromePath } from "./chrome-path.ts";
 import { shownRows } from "./shown-rows.ts";
-import { KEY_BAR_FULL_ITEMS } from "../apps/web/src/lib/keyBar.ts";
+import { KEY_BAR_FULL_ITEMS } from "../packages/terminal/keyBar.ts";
 import { ptyFrameText } from "./pty-frame-text.ts";
 import { ensureBuiltClient, runClientDir } from "./built-client.ts";
 

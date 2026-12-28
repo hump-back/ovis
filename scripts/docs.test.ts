@@ -255,7 +255,7 @@ function brokenLinks(file: string, text: string): string[] {
 }
 
 /** Source files whose comments and links cite the docs; tests and fixtures hold made-up paths as data. */
-const CODE = OWN.filter((file) => /^(?:server|apps\/web\/src|packages\/(?:protocol|crypto|mux|ghostty-wasm|hc)|scripts|apps\/(?:mobile|desktop))\//.test(file)
+const CODE = OWN.filter((file) => /^(?:server|apps\/web\/src|packages\/(?:protocol|crypto|mux|ghostty-wasm|terminal|hc)|scripts|apps\/mobile)\//.test(file)
   && /\.(?:ts|tsx|js|mjs|swift|java|kt|rs|sh|ps1|cs|css|html|xml)$/.test(file)
   && !/\.test\.|(?:^|\/)(?:fixtures|tests?|androidTest)\/|Tests\//.test(file));
 
@@ -313,9 +313,9 @@ describe("links in the docs", () => {
       "# A",
       "## Notes",
       "## Notes",
-      "### Copilot's own API (`--ui-server`)",
+      "### Codex's own API (`--ui-server`)",
       "## The `ovis-layout` document",
-      "## `<agent>/draft-*` for gjc",
+      "## `<agent>/draft-*` for omp",
       "```",
       "# not a heading",
       "```",
@@ -327,9 +327,9 @@ describe("links in the docs", () => {
       "a",
       "notes",
       "notes-1",
-      "copilots-own-api---ui-server",
+      "codexs-own-api---ui-server",
       "the-ovis-layout-document",
-      "agentdraft--for-gjc",
+      "agentdraft--for-omp",
       "the-ovis-command",
       "own",
     ]);

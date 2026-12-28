@@ -1,5 +1,4 @@
 import type { SignInMethod } from "../../../packages/protocol/account-devices-api.ts";
-import type { RelayStatus } from "../../../packages/protocol/protocol.ts";
 import type { RelayIdentity } from "../relay/identity.ts";
 
 // Account code depends only on these ports. The pairing fixture checks their signatures against RelayService.
@@ -17,8 +16,4 @@ export interface MoveRelay {
 export interface OnePressRelay {
   savedRelayAccount(): string | null;
   currentIdentity(): RelayIdentity | undefined;
-  setRelayAccount(account: string, provider?: SignInMethod | null): boolean;
-  status(): RelayStatus;
-  switchSet(): boolean;
-  start(): RelayStatus;
 }

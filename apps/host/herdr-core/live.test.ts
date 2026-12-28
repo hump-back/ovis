@@ -341,12 +341,12 @@ describe.skipIf(!bin)("hc client against a real hc", () => {
     const herdrSocket = process.env["HERDR_SOCKET"];
     process.env["HERDR_SOCKET"] = socket;
     try {
-      // a program named as gjc's script is, which reads what it is sent
-      const agent = join(dir, "gjc.js");
+      // a program named as omo's script is, which reads what it is sent
+      const agent = join(dir, "omo.js");
       writeFileSync(agent, "for await (const line of console) {}\n");
       const made = await workspaceCreate({ cwd: dir, label: "start" }, socket);
       const paneId = made.root_pane.pane_id;
-      expect(await startShellAgent("gjc", paneId, [], { command: shellCommandLine("posix", process.execPath, [agent]), timeoutMs: WAIT_MS })).toBeNumber();
+      expect(await startShellAgent("omo", paneId, [], { command: shellCommandLine("posix", process.execPath, [agent]), timeoutMs: WAIT_MS })).toBeNumber();
       // a draft holds a send for up to a minute (hc's draft_wait); without one it waits only for the quiet pause
       await hc.call("terminal.send", { terminal: paneId, text: "after-start" }, WAIT_MS, AbortSignal.timeout(WAIT_MS));
       await workspaceClose(made.workspace.workspace_id, socket);
@@ -413,7 +413,7 @@ describe.skipIf(!bin)("hc client against a real hc", () => {
     const socket = join(dir, "herdr-answer.sock");
     const adapter = startCoreWire(hc, socket);
     try {
-      // a menu that takes a key as it is pressed, as Copilot's approval takes its row's number
+      // a menu that takes a key as it is pressed, as OpenCode's question takes its row's number
       const record = await hc.call("terminal.run", { argv: ["bash", "-c", "stty -icanon -echo; echo 'menu>'; while IFS= read -rn1 key; do echo \"got:$key\"; done"] });
       let screen = "";
       // watched only: this attach types nothing

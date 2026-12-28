@@ -1,0 +1,96 @@
+{
+  "target": "apps/host/core/worker-finish.ts",
+  "slow": true,
+  "mutants": [
+    {
+      "name": "hushed-without-a-report",
+      "before": "if (work?.reported && !work.followed) return work.told ?",
+      "after": "if (work && !work.followed) return work.told || !work.reported ?",
+      "breaks": "onlyWhatWasToldIsHushed"
+    },
+    {
+      "name": "a-later-turn-counts-as-the-tasks",
+      "before": "if (work.over) work.followed = true;",
+      "after": "",
+      "breaks": "onlyWhatWasToldIsHushed"
+    },
+    {
+      "name": "typing-makes-it-no-persons",
+      "before": "if (work && !work.asking) {",
+      "after": "if (work && work.asking) {",
+      "breaks": "onlyWhatWasToldIsHushed"
+    },
+    {
+      "name": "a-late-report-takes-a-persons-turn",
+      "before": "if (work.task !== task || work.typedAfter) continue;",
+      "after": "if (work.task !== task) continue;",
+      "breaks": "onlyWhatWasToldIsHushed"
+    },
+    {
+      "name": "told-as-soon-as-the-other-goes-on-with-it",
+      "before": "work.heard = true;\n    this.givers",
+      "after": "work.heard = work.told = true;\n    this.givers",
+      "breaks": "onlyWhatWasToldIsHushed"
+    },
+    {
+      "name": "an-error-speaks-for-the-workers",
+      "before": "else if (giver && status === \"failed\") this.givers.set(paneId, \"rests\");",
+      "after": "",
+      "breaks": "onlyWhatWasToldIsHushed"
+    },
+    {
+      "name": "a-stop-to-wait-for-another-worker-speaks",
+      "before": "status === \"done\" && !found && this.alertOf(paneId) === \"long\" ?",
+      "after": "status === \"done\" && !found ?",
+      "breaks": "onlyWhatWasToldIsHushed"
+    },
+    {
+      "name": "a-finish-nobody-was-told-of-speaks",
+      "before": "status === \"done\" && !found &&",
+      "after": "status === \"done\" &&",
+      "breaks": "onlyWhatWasToldIsHushed"
+    },
+    {
+      "name": "waits-for-ever-once-the-other-knew",
+      "before": "&& (!work.heard || this.restsForGood(work.giver));",
+      "after": "&& !work.heard;",
+      "breaks": "everyFinishIsHeardOf"
+    },
+    {
+      "name": "the-other-speaks-for-them-as-it-goes",
+      "before": "this.drop(paneId);\n    this.givers.delete(paneId);",
+      "after": "if (this.givers.get(paneId) === \"spoke\") this.spoken(paneId);\n    this.drop(paneId);\n    this.givers.delete(paneId);",
+      "breaks": "onlyWhatWasToldIsHushed"
+    },
+    {
+      "name": "rings-though-somebody-saw-the-others-finish",
+      "before": "!== \"spoke\") return;\n    this.spoken(paneId);",
+      "after": "!== \"spoke\") return;",
+      "breaks": "noneIsToldTwice"
+    },
+    {
+      "name": "given-up-though-the-other-told-it",
+      "before": "if (work.heard && (this.givers.get(work.giver) === \"spoke\" ||",
+      "after": "if (work.heard && (",
+      "breaks": "noneIsToldTwice"
+    },
+    {
+      "name": "it-speaks-for-one-that-was-given-up",
+      "before": "if (this.givers.get(work.giver) === \"rests\" && !this.owes(work.giver)) this.givers.delete(work.giver);",
+      "after": "",
+      "breaks": "noneIsToldTwice"
+    },
+    {
+      "name": "it-speaks-for-them-each-time",
+      "before": "if (giver === \"spoke\" && !this.owes(paneId)) this.givers.delete(paneId);\n      else if",
+      "after": "if",
+      "breaks": "noneIsToldTwice"
+    },
+    {
+      "name": "the-wait-goes-on-when-it-is-over",
+      "before": "if (!waits) { work.stop?.(); work.stop = undefined; }",
+      "after": "if (!waits) work.stop = undefined;",
+      "breaks": "waitsEnd"
+    }
+  ]
+}

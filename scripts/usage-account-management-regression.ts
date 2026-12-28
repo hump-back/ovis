@@ -4,6 +4,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser, type Locator } from "playwright-core";
+import { appContext } from "./app-context.ts";
+import { gotoFirstLoad } from "./browser-page.ts";
 import { buildDemoApp } from "./demo-build.ts";
 import { chromePath } from "./chrome-path.ts";
 import type { UsageContext } from "../apps/host/services/usage/usage-read.ts";
@@ -87,7 +89,7 @@ for await (const code of console) {
       usageLogin: new UsageLoginService(home, { PATH: bin }, ctx),
     });
     api = start();
-    const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 1000 }, locale: "en-US", colorScheme: theme, isMobile: width === 390, hasTouch: width === 390 });
+    const context = await appContext(browser, { viewport: { width, height: width === 390 ? 844 : 1000 }, colorScheme: theme, isMobile: width === 390, hasTouch: width === 390 });
     await context.addInitScript((theme) => {
       if (!localStorage.getItem("ovis:settings")) localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", theme, showUsage: true }));
     }, theme);
@@ -102,9 +104,8 @@ for await (const code of console) {
     // a wide page shows the picked agent's details beside the list, a phone under its row
     const claudeDetails: Locator = page.locator(".agents-item[data-agent='claude'] .agents-details, .agents-detail-panel[data-agent='claude']");
     const open = async () => {
-      await page.goto(`${web?.url.origin}/?settings=agents`);
       const toggle = page.locator(".agents-item[data-agent='claude'] .agents-toggle");
-      await toggle.waitFor();
+      await gotoFirstLoad(page, `${web?.url.origin}/?settings=agents`, { waitFor: toggle });
       if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
       await claudeDetails.locator(".usage-accounts-row").first().waitFor();
     };

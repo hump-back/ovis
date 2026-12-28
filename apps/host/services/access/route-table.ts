@@ -50,7 +50,6 @@ export const ROUTES = {
   "account/pc-proof": { pc: null, local: false, watcher: "passes" },
   "account/records": { pc: "account-records", wait: "short", local: false, watcher: "passes" },
   "account/relay-account": { pc: null, local: false, watcher: "passes" },
-  "account/ssh-add": { pc: null, local: false, watcher: "passes" },
   // a Disconnect here has that PC read its account now (removeDevice.ts refreshConnectedPcs), as the hosted list does
   // over its own session; here account/routes.ts refuses a watching device itself
   "account/status": { pc: "api", wait: "short", local: false, watcher: "refused-at-hub" },
@@ -61,8 +60,6 @@ export const ROUTES = {
   "agent/rename": { pc: "api", wait: "short", local: true, watcher: "passes" },
   "agents": { pc: "api", wait: "short", local: true, watcher: "passes" },
   "agents/models": { pc: "api", wait: "short", local: true, watcher: "refused-at-admission" },
-  "alerts/webhook": { pc: null, local: false, watcher: "passes" },
-  "alerts/webhook/test": { pc: null, local: false, watcher: "passes" },
   // a Collie's questions: another PC's are answered on that PC itself (ask-routes.ts)
   "asks": { pc: null, local: false, watcher: "refused" },
   "asks/answer": { pc: null, local: false, watcher: "passes" },
@@ -71,13 +68,13 @@ export const ROUTES = {
   "asks/withdraw": { pc: null, local: false, watcher: "passes" },
   "audit": { pc: null, local: false, watcher: "passes" },
   "auth": { pc: null, local: false, watcher: "passes" },
-  "bridge": { pc: null, local: false, watcher: "passes" },
   // a paired PC's own panels, read, closed and taken over by a window here (pc-browser-panels.ts)
   "browser-panels": { pc: "panel", wait: "short", local: false, watcher: "passes", methods: ["GET"], person: false, control: false },
   "browser-panels/:panel_id": { pc: "panel", wait: "short", local: false, watcher: "passes", methods: ["GET", "DELETE"], person: false, control: false },
   "browser-panels/:panel_id/control": { pc: "panel", wait: "short", local: false, watcher: "passes", methods: ["GET"], person: false, control: true },
   "browser-panels/:panel_id/control/act": { pc: null, local: false, watcher: "passes" },
   "browser-panels/:panel_id/control/hand-back": { pc: "panel", wait: "short", local: false, watcher: "passes", methods: ["POST"], person: true, control: false },
+  "browser-panels/:panel_id/control/hand-over": { pc: null, local: false, watcher: "passes" },
   "browser-panels/:panel_id/control/input": { pc: "panel", wait: "short", local: false, watcher: "passes", methods: ["POST"], person: true, control: false },
   "browser-panels/:panel_id/display": { pc: null, local: false, watcher: "passes" },
   "cliproxy": { pc: null, local: false, watcher: "passes" },
@@ -117,21 +114,14 @@ export const ROUTES = {
   "layout/ratio": { pc: "api", wait: "short", local: true, watcher: "passes" },
   "machines": { pc: null, local: false, watcher: "passes" },
   "machines/:machine_id": { pc: null, local: false, watcher: "passes" },
-  "machines/:machine_id/forward": { pc: null, local: false, watcher: "passes" },
   "machines/:machine_id/update": { pc: null, local: false, watcher: "passes" },
-  "machines/:machine_id/update-bridge": { pc: null, local: false, watcher: "passes" },
   "machines/address": { pc: null, local: false, watcher: "passes" },
   "machines/events": { pc: null, local: false, watcher: "passes" },
-  "machines/install": { pc: null, local: false, watcher: "passes" },
-  "machines/install/:job_id": { pc: null, local: false, watcher: "passes" },
   "machines/legacy-relay": { pc: null, local: false, watcher: "passes" },
   "machines/legacy-relay/:id": { pc: null, local: false, watcher: "passes" },
   "machines/runtime/move-all": { pc: null, local: false, watcher: "passes" },
   "machines/settings": { pc: null, local: false, watcher: "passes" },
-  "machines/setup": { pc: null, local: false, watcher: "passes" },
-  "machines/setup/:job_id": { pc: null, local: false, watcher: "passes" },
   "machines/ssh-candidates": { pc: null, local: false, watcher: "passes" },
-  "machines/update-all": { pc: null, local: false, watcher: "passes" },
   "native-tasks": { pc: null, local: false, watcher: "refused" },
   "native-tasks/assign": { pc: null, local: false, watcher: "passes" },
   "native-tasks/cancel": { pc: null, local: false, watcher: "passes" },
@@ -174,10 +164,6 @@ export const ROUTES = {
   "pc-links": { pc: null, local: false, watcher: "passes" },
   "plugin/action": { pc: "api", wait: "short", local: true, watcher: "refused" },
   "plugins/actions": { pc: "api", wait: "short", local: true, watcher: "passes" },
-  "portal": { pc: null, local: false, watcher: "passes" },
-  "portal/invite": { pc: null, local: false, watcher: "passes" },
-  "portal/start": { pc: null, local: false, watcher: "passes" },
-  "portal/stop": { pc: null, local: false, watcher: "passes" },
   "preferences": { pc: null, local: false, watcher: "passes" },
   "push": { pc: null, local: false, watcher: "passes" },
   "push/status": { pc: null, local: false, watcher: "passes" },
@@ -225,12 +211,8 @@ export const ROUTES = {
   "usage/login/cancel": { pc: null, local: false, watcher: "passes" },
   "usage/login/code": { pc: null, local: false, watcher: "passes" },
   "usage/login/prompt": { pc: null, local: false, watcher: "passes" },
-  "usage/peer": { pc: null, local: false, watcher: "passes" },
   "usage/shared": { pc: "api", wait: "short", local: false, watcher: "passes" },
   "usage/statusline": { pc: "api", wait: "short", local: false, watcher: "passes" },
-  "voice": { pc: null, local: false, watcher: "passes" },
-  "voice/config": { pc: null, local: false, watcher: "passes" },
-  "voice/transcribe": { pc: null, local: false, watcher: "passes" },
   "workspace/clone": { pc: "api", wait: "long", local: true, watcher: "passes" },
   "workspace/close": { pc: "api", wait: "short", local: true, watcher: "passes" },
   "workspace/create": { pc: "api", wait: "short", local: true, watcher: "passes" },
@@ -251,12 +233,10 @@ export const ROUTES = {
   "workspace/prs": { pc: "api", wait: "short", local: true, watcher: "passes" },
   "workspace/rename": { pc: "api", wait: "short", local: true, watcher: "passes" },
   "worktree/create": { pc: "api", wait: "long", local: true, watcher: "passes" },
-  "worktree/create-checked": { pc: null, local: true, watcher: "passes" },
   "worktree/inventory": { pc: "api", wait: "short", local: true, watcher: "refused" },
   "worktree/list": { pc: "api", wait: "short", local: true, watcher: "refused" },
   "worktree/open": { pc: "api", wait: "short", local: true, watcher: "passes" },
   "worktree/remove": { pc: "api", wait: "short", local: true, watcher: "passes" },
-  "worktree/remove-checked": { pc: null, local: true, watcher: "passes" },
 } as const satisfies Readonly<Record<string, RouteRow>>;
 
 export type RoutePath = keyof typeof ROUTES;
@@ -264,7 +244,7 @@ export type RoutePath = keyof typeof ROUTES;
 /** What a parameter of a path may be; one that is not here stops the server's start. */
 const PARAMETERS: Readonly<Record<string, RegExp>> = {
   ":panel_id": BROWSER_PANEL_ID,
-  ":device_id": /^[^/]+$/, ":file": /^[^/]+$/, ":id": /^[^/]+$/, ":job_id": /^[^/]+$/, ":machine_id": /^[^/]+$/, ":media_id": /^[^/]+$/,
+  ":device_id": /^[^/]+$/, ":file": /^[^/]+$/, ":id": /^[^/]+$/, ":machine_id": /^[^/]+$/, ":media_id": /^[^/]+$/,
 };
 
 /** The paths of one route. */

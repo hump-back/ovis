@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { parseAgentRecap, supportsAgentRecap, type AgentRecap } from "./agentRecap.ts";
-import type { GhosttyTerminal } from "./ghostty/terminal.ts";
-import { frameRows, type ScreenRows } from "./terminalScreen.ts";
+import type { GhosttyTerminal } from "../../../../packages/terminal/ghostty/terminal.ts";
+import { frameRows, type ScreenRows } from "../../../../packages/terminal/terminalScreen.ts";
 import { usePageVisible } from "./visibility.ts";
 
 interface Selection {

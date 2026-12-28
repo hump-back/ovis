@@ -6,8 +6,7 @@ an Ovis host and no separate agent service.
 
 ## Find a live agent
 
-In a terminal of the desktop app, `ovis sdk` reaches that app, on whatever port it picked; elsewhere
-it asks the address `ovis status` reports, and sends the environment's `OVIS_TOKEN` or
+`ovis sdk` asks the address `ovis status` reports, and sends the environment's `OVIS_TOKEN` or
 `OVIS_DEVICE_TOKEN` there only after that address answers as an Ovis (`host_unverified` otherwise).
 For any other host (for example an Ovis whose port is set only in its own service environment), set
 `OVIS_URL`, with the usual `OVIS_TOKEN` or `OVIS_DEVICE_TOKEN`, or pass `--url`. `OVIS_URL` and
@@ -27,7 +26,7 @@ stays in `terminals.list`. A pane ID always addresses its current occupant, even
 switch. A saved conversation has its own ID.
 
 Each row keeps the host's original `status` and provides `displayStatus` for the
-[pane badge](agent-status.md). A failed turn can report `idle`, and a turn with background
+pane badge. A failed turn can report `idle`, and a turn with background
 work left can report `done`. Their badges are `failed` and `waiting`. A status alone cannot
 identify the conversation or authorize a send.
 
@@ -48,7 +47,7 @@ Close each stream you open with `pc.events()` when you finish reading.
 
 ## Send a message or change a setting
 
-Use `live.commands()` to find the [commands and skills](agent-commands.md) the agent offers.
+Use `live.commands()` to find the commands and skills the agent offers.
 Send the agent's own syntax with `live.send(message)`. Some commands need interaction in
 Terminal. Model and effort changes use the pane's existing Chat controls.
 
@@ -87,7 +86,8 @@ Examples include a Codex turn on a verified thread and commands bound to a speci
 
 For Claude Code, Pi and Antigravity, the host decides the target itself. For Claude Code, it checks the
 foreground process against its current session record. For Pi, the running extension must
-confirm the selected branch of a saved session file. For Antigravity the host checks the
+confirm the selected branch of a saved session file, or, before the first message, the file it is about to
+save its new session in. A target read before that first message stays good after it. For Antigravity the host checks the
 foreground owner and the current conversation visit before the paste and Enter. A hook report or a file path alone is
 not enough, so an older host gives these agents no target. Neither does a pane on a
 herdr-core machine bridge, a machine this PC's core reaches (`hc machine add`): its
@@ -141,8 +141,9 @@ On Windows, Ovis cannot confirm which conversation a local Codex terminal shows,
 An Antigravity terminal on Windows has the same code: Chat can read its conversation there, but
 Ovis cannot confirm where a message would go.
 On Linux and macOS the code is `codex_target_off` on herdr-core without
-[`OVIS_CODEX_SHELL=1`](#follow-codex-in-an-interactive-shell), and `codex_first_prompt` on Herdr until Codex has had its
-first prompt with Herdr's Codex integration installed.
+[`OVIS_CODEX_SHELL=1`](#follow-codex-in-an-interactive-shell), and `codex_herdr_unsupported` on Herdr. There a Codex gets
+a target from its first prompt on when Herdr's Codex integration is installed, but a message bound to it is
+refused with `session_target_unsupported`: use Terminal.
 Run `/statusline` in local Codex and enable `thread-id` to show the ID.
 When two panes show the same answer, Chat can use the visible ID to find the matching
 conversation. With `/side` open, Chat checks which editor has focus. A new thread
@@ -264,22 +265,86 @@ stands beside, in that pane's own panel. A page on a PC's `localhost` is framed 
 other site opens on this PC and is drawn by the agent browser while an agent drives it.
 
 `browser.control` starts driving the page for an agent in a pane of this PC, from this PC itself; the panel shows
-what the agent does, and the person's input there pauses it. The agent browser keeps one profile in Ovis's state
-folder, so sign-ins last from one control to the next; `fresh` gives a control an empty profile of its own.
+what the agent does, and the person's input there makes the page theirs. While they hold it the agent can neither act on
+the page nor read it: every call fails with `browser_control_paused`, one that was under way too, and `browser.state`
+says who holds the page and nothing of what is on it. That keeps out whoever asks as an agent does: a program on this PC
+that forges a window's request, on the new screens' connection to the page too, is not told apart from a window. The agent
+browser keeps one profile in Ovis's state folder, so sign-ins last from one control to the next; `fresh` gives a control
+an empty profile of its own. It does not take over the account of the computer either, as Edge would by itself in a new
+profile. A sign-in that its site keeps only until the browser closes lasts until Ovis is started again.
+
+`browser.end` gives up the control and closes nothing: the page stays open in its panel for the person. The agent that had it
+goes on there as it left it, with a `browser.control` in the same conversation. Where Ovis cannot tell that it is the same
+one, for any other agent, and with `fresh` then or now, that opens a new page at the panel's address, with nothing of what was
+written in the one before. A page that a person opened, or took while no agent had it, is theirs to leave to the agents:
+whichever starts a control of it goes on there. `browser.close` closes a page and its panel.
+
+A page that nobody uses for three hours is closed, so that it takes no more memory and processor: its control ends, the
+panel stays, and `browser.control` opens it again at the panel's address. Sign-ins stay, except with `fresh`. What stood in a
+form is gone. A page stays open for as long as a person has it or is to have it, a window of Ovis shows it, its agent works,
+asks something or waits for work of its own, or it saves a file, and hours in which the PC sleeps do not count. Each call
+begins the three hours anew.
+
+A page may open windows of its own, as for a sign-in with another account. The newest stands in front of the page until it
+closes: the panel shows it, every call reads and drives it, and what the calls answer says `window: true`. Whoever has the
+page has its windows, up to five at a time. `browser.close_window` closes the one in front and leads back to the page, as the
+person's own button does.
+
+A page may open a dialog: an `alert`, a `confirm` or a `prompt` of a script, or the question whether it may be left though
+something written there may be lost (`leave`). The page stands still until whoever has it answers, however long that takes.
+The call that the dialog opened on answers with it, as `browser.state` does, and leaves undone what it had left to do, as the
+rest of a long text: `dialog` has its `id`, its `kind`, the site it is `from` and what it `says`, in the page's words.
+`browser.answer_dialog` answers it by that `id`, with `accept` and for a prompt `text`. Until then any other call that would
+act on the page or read it fails with `browser_dialog_open`, and so does a new connection of a tool. A person who has the
+page is shown the dialog and answers it themselves.
+
+A field of the page, or of a window of it, may ask for a file, as one for a CV does. The call that it asked on answers with
+`file`, as `browser.state` does: the site it is `from`, the kinds that it `takes`, and whether that may be `many` or a whole
+`folder`. It asks on though a window comes in front of it or a dialog opens. An agent gives a page no file, nor does a tool
+through `cdp`: it hands the page over, and in the new Ovis screens the person picks one on their own device or on this PC.
+The page does not stand still meanwhile, and whoever goes on with something else there leaves the field without one. Once the
+agent has the page again it can read what the person put into it, a file too.
+
+A file that a page saves goes into this PC's folder for downloads: `~/Downloads`, or on Linux the one that its desktop has
+for them. It has its own name there, or one beside it where that is taken, whoever has the page and also with `fresh`. The new
+Ovis screens say so to the person in one line, and nothing opens or runs it. A file may have 2 GB, and ten may come between
+two things that somebody does in the page. An address that leads to a file fails with `browser_leads_to_file` in
+`browser.navigate`: the file is saved, and the page stays where it was.
+
+`browser.hand_over` gives the page to the person for what is theirs to do there, with a `reason`: one line of plain text of
+up to 160 characters, without an address. The page is theirs as if they had taken it, until they give it back or close it.
+Meanwhile the agent's pane waits for them as with a question: in the list, in its count and in their devices' alerts, which
+show the reason and never the page's address or title. Where Ovis knows no agent in that pane, as beside a script, only the
+pane itself shows it. `ovis sdk follow PANEL_ID` waits for the page without a limit, and in a program `browser.state` with
+`after`, the `seq` of the last answer, for up to 25 seconds: while the person has the page nothing is told of what they do
+there, not even that something changed.
+
+An agent is told to hand over each sign-in, code and password, and the last press that pays, sends an application, posts or
+deletes. Whoever would rather leave that last press to the agents turns off **I press the last button myself** in the
+Permissions settings of the new Ovis, for this PC: `browser.control` then answers in its `handOver` that it is the agent's.
+That is a rule the agents are told, not a lock: Ovis does not know which press pays, and stops none.
 
 ```sh
 ovis sdk call browser.open --input '{"paneId":"w1:p1","url":"https://example.com/","place":"split"}'
 ovis sdk call browser.control --input '{"panelId":"bp_...","paneId":"w1:p1"}'
 ovis sdk call browser.read --input '{"panelId":"bp_...","controlKey":"..."}'
+ovis sdk call browser.hand_over --input '{"panelId":"bp_...","controlKey":"...","reason":"Sign in, please"}'
+ovis sdk follow bp_...
 ```
 
 The `browser.control` answer's `cdp` is the same page's Chrome DevTools Protocol, a WebSocket on this PC's loopback
 that takes the control's key in the `x-ovis-browser-key` header, for Playwright's
 `chromium.connectOverCDP(url, { headers })` and other tools that speak it (`driver.cdp` in the SDK, with the header
-filled in). The tool sees one browser that holds that one page: its cookie reads are refused and the cookies requests
-carry are left out of the network events it hears (a script it runs in the page still sees what `document.cookie`
-shows), it sends no file, opens no other page and keeps the page's 1280x800 view, and while the person holds the page
-its input, navigations and scripts fail with `browser_control_paused`. The connection closes when the control ends.
+filled in). The tool sees one browser that holds that one page and the windows that it opens: its cookie reads are refused
+and the cookies requests carry are left out of the network events it hears (a script it runs in the page still sees what
+`document.cookie` shows), it sends no file, opens no page of its own and does not size this one: it is 1280x800, or as large
+as the window that shows it to the person. A page that a window stands in front of gets no input: the tool drives the window,
+or closes it first. It answers a dialog as in any Chrome, unless somebody has done so already. A window that the page opens
+waits for the tool as it does there, and for each of several, so that they hear also what the window asks at once, but for
+five seconds at most. Chrome does not hold a window that a press with Ctrl or the middle button opens: what the first script
+of its page asks may come before the tool is ready there, which then waits for good. `browser.state` says what is asked.
+While the person holds the page every command fails with `browser_control_paused`, reads too, and no event comes. The
+connection closes once the page is the agent's again, and the tool connects anew; it also closes when the control ends.
 
 The ovis-workspace skill's [browser guide](../skills/ovis-workspace/references/browser.md) walks an agent through it, refusals included.
 Ovis installs that skill for the agents on its PC and keeps it current with the running version
@@ -299,7 +364,7 @@ const own = await pc.sessions.self({
 })
 const key = crypto.randomUUID()
 const task = await pc.tasks.start({
-    from: own.paneId, agent: "codex", label: "Review", key,
+    from: own.paneId, agent: "claude", label: "Review", key,
     prompt: "Review the current diff. Do not edit. Report the checks you ran.",
 })
 const latest = await pc.tasks.wait(task.id, { waitMs: 60000 })
@@ -313,14 +378,16 @@ ovis sdk follow TASK_ID ANOTHER_TASK_ID
 ```
 
 It returns when one of them reports, ends, or shows a prompt it has not named yet, with one short text per task and the
-next step. It has no time limit unless you pass `--timeout <seconds>`. It keeps nothing, so a run that was cut off is only run
+next step. The ID of a [web page's panel](#open-and-drive-a-web-page) among them waits until the person gives that page back
+or closes it. It has no time limit unless you pass `--timeout <seconds>`. It keeps nothing, so a run that was cut off is only run
 again. The command it prints for the next wait has a mark on each ID that was told (`ID:mark`), so a prompt that is still
 open does not end the next wait at once. A plain ID is always told again, never missed.
 
 While Ovis restarts the command goes on trying for two minutes, or for its `--timeout`. Then it says that Ovis restarted, and the next run follows
 those workers by their panes: until a report, a prompt, a rest without a report, or an agent that is gone.
 
-Keep the key before starting. If the reply is lost, submit the identical request with the same
+Keep the key before starting. A reply lost to a restart of Ovis is [asked for again](#when-ovis-restarts-under-a-call)
+by itself. If the call still fails, submit the identical request with the same
 key to the same host using the same identity. A different request with that key is refused.
 `tasks.list()` and `tasks.read(id)` recover past tasks. Both the source pane and the new tab run on
 the directly connected PC. For a worker already open, use [tasks.assign](#reuse-a-worker-with-its-current-permissions).
@@ -344,7 +411,8 @@ retries by sending to an unbound occupant.
 A new agent can stop first at a question only a person may answer, such as folder trust or a
 sign-in. The task then stays `opening` with `waiting: true`, and its `reason` is `task_folder_trust`
 for Antigravity's trust prompt or `task_target_unconfirmed` for anything else that keeps the
-conversation unconfirmed, or for a confirmed agent that is not shown ready after 10 seconds.
+conversation unconfirmed, for a question a new Claude Code opens with, or for a confirmed agent that is not shown
+ready after 10 seconds.
 A wait already open returns at once. Ask the person to answer in that tab. The host answers nothing.
 Once the same process in the same tab shows a verified conversation at rest, the host sends the
 prompt, once, under the same task ID. While that agent works on what the person asked it there,
@@ -357,15 +425,16 @@ until the prompt is sent. The host follows the tab for 30 minutes, then ends the
 its verified target a new `tasks.assign` with a new key. The wait also ends if the caller
 loses access (`task_access`), and a host restart ends it as `unknown`.
 
-A new Codex whose conversation was never confirmed can have a reason of its own. The host gives it after 10 seconds:
+A task for a Codex that Ovis could never send to ends as `needs_terminal`, with a reason of its own:
 
-| `reason` | `state` | What to tell the person |
+| `reason` | When | What to tell the person |
 | --- | --- | --- |
-| `codex_target_off` | `needs_terminal` | herdr-core needs the Ovis host to run with `OVIS_CODEX_SHELL=1`. Set it, restart Ovis, then start a new task. |
-| `codex_version_unsupported` | `needs_terminal` | herdr-core needs Codex 0.169.0 or later, below 0.179.1. The tab's first lines name the version it runs. |
-| `platform_unsupported` | `needs_terminal` | Ovis cannot confirm a Codex conversation on Windows. |
-| `codex_first_prompt` | `opening`, `waiting` | On Herdr, Codex names its conversation only with its first prompt, and only with Herdr's integration (`herdr integration install codex`). After the person sends a first message in that tab, the task sends itself. |
+| `codex_herdr_unsupported` | At once | On Herdr, Codex takes no task from Ovis: a task needs the app server Ovis starts for a Codex on herdr-core. A first message or Herdr's Codex integration does not change that. |
+| `codex_target_off` | At once | herdr-core needs the Ovis host to run with `OVIS_CODEX_SHELL=1`. Set it, restart Ovis, then start a new task. `OVIS_CODEX_APP_SERVER=1` alone lets Chat send to a Codex, but no task. |
+| `platform_unsupported` | At once | Ovis cannot confirm a Codex conversation on Windows. |
+| `codex_version_unsupported` | After 10 seconds, in the new tab | herdr-core needs Codex 0.169.0 or later, below 0.179.1. The tab's first lines name the version it runs. |
 
+The first three are known before a tab opens: the answer of `tasks.start` has the reason already, and no `to`.
 Nothing was sent in any of these. An agent without this limit, such as Claude Code, can take the work instead.
 
 Each wait returns on a question, report or end state, or after at most 60 seconds. A timeout
@@ -389,8 +458,8 @@ A task can end without a report. Its `reason` says what the host saw:
 | `working` | none | The worker's turn is running, or resting on its own background work. |
 | `done` | `task_report_missing` | Codex named its turn and that turn finished. The worker reported nothing. |
 | `unknown` | `task_report_missing` | The worker went back to rest. Claude Code, Antigravity and Pi name no turn, so the host cannot say how it ended. |
-| `unknown` | `task_turn_unknown` | The worker ran, and the host lost sight of the turn: its pane closed or its time ran out. |
-| `unknown` | `task_worker_gone` | The worker's process ended while its tab stayed open, and nobody started it again there in the same conversation. |
+| `unknown` | `task_turn_unknown` | The worker ran, and the host lost sight of the turn: its pane closed, its time ran out, or a Codex on a server of its own ended. |
+| `unknown` | `task_worker_gone` | The worker's process ended while its tab stayed open, and nobody started it again there in the same conversation. A Pi that was new when it got the task counts as gone even then. |
 | `unknown` | `task_delivery_unknown` | The host did not see the worker go from rest to work. The prompt may or may not have arrived. |
 
 None of these is a result. Read the worker's conversation, and never resend a prompt whose delivery
@@ -517,7 +586,7 @@ The launch answers once the new agent is shown ready, or 10 seconds after its co
 ```ts
 const destination = client.machine(machineId)
 const worker = await destination.sessions.spawn({
-    workspaceId, agent: "codex", label: "Review", prompt: "Review the current diff",
+    workspaceId, agent: "claude", label: "Review", prompt: "Review the current diff",
 })
 if (worker.receipt?.ok) {
     const live = destination.sessions.get(worker.paneId)
@@ -541,11 +610,13 @@ Preview the two requests offline from an Ovis checkout. Replace the four IDs bel
 selected destinations. The first reviewer checks `apps/host` and the second checks `apps/web/src`.
 
 ```sh
-bun scripts/remote-reviews.ts codex HOST_PC HOST_WORKSPACE WEB_PC WEB_WORKSPACE
+bun scripts/remote-reviews.ts claude HOST_PC HOST_WORKSPACE WEB_PC WEB_WORKSPACE
 ```
 
 To launch, set `OVIS_URL` to the local controlling Ovis origin and append `--live RUN_ID` using
-the preview's `runId`. Choose `codex`, `claude` or `agy`. This starts up to two visible tabs
+the preview's `runId`. Choose `claude` or `agy`, or `codex` where both are Linux
+or macOS PCs that run Ovis on herdr-core with [`OVIS_CODEX_SHELL=1`](#follow-codex-in-an-interactive-shell)
+and a Codex version it supports. This starts up to two visible tabs
 and can consume account usage. Each PC gets one `sessions.spawn` call. A `submitted` result
 confirms the send and leaves the tab open. For a lost response, inspect that PC's tabs.
 
@@ -634,9 +705,11 @@ The underlying terminal history follows herdr-core's own retention policy.
 command examples and `ovis sdk guide recovery` for a lost response. MCP grants for
 `sessions.spawn`, `tasks.assign`, `tasks.artifact` and each `jobs.*` tool require the exact tool names in `--only`.
 
-[The live matrix](live-agent-matrix.md) checks each task operation with each agent on both runtimes.
-`bun scripts/native-agents-live.ts` reports local prerequisites without launching agents. With
-`--live` it starts a disposable host for each runtime and prints one JSON line per cell.
+`bun scripts/native-agents-live.ts` checks each task operation with each agent on both runtimes. On its
+own it reports local prerequisites without launching agents. With `--live` it starts a disposable host
+for each runtime and prints one JSON line per cell. The top of the script says what the test PC needs.
+The cells of an agent that is missing or signed out are `unsupported`: they never ran, and the command can
+still exit 0. Read the cells and the `summary` line, not only the exit code.
 
 The `handoffs` mode of the same script has one agent delegate to another, for a single ordered pair or the complete set.
 On a disposable test PC with signed-in Claude Code, Codex and Antigravity, set
@@ -647,6 +720,38 @@ of nine ordered pairs unless a single pair was selected. A failure stops the run
 its report. A case passes only when the report and the caller's output file both match.
 The script leaves its temporary workspaces and logs for inspection. Dispose of the test host
 afterward. A missing login or an unconfirmed conversation can require human attention.
+
+## When Ovis restarts under a call
+
+Ovis restarts with every update and is away for some seconds. A call that loses it waits for it at the same address, for
+up to 30 seconds, and is sent again once an Ovis answers there. It never tries another address or port, and stops waiting
+when another program answers there. This holds for the SDK, `ovis sdk call` and `ovis mcp`.
+
+| Call | After a lost connection |
+| --- | --- |
+| Every read | Sent again. |
+| `tasks.start`, `tasks.assign`, `asks.create`, `jobs.start` | Sent again. Ovis writes the key down before it answers, and takes it once, also after a restart. |
+| `tasks.report` | Sent again. The same report on the same task is taken once. |
+| `sessions.delegate` | Never sent again: Ovis keeps its key in memory and forgets it when it restarts. |
+| Every other write | Never sent again. |
+
+A write that is not sent again fails at once. Its message says that it was not sent, when the address refused the
+connection, or that its outcome is not known, with the read that shows it. The kinds and codes of errors are the same with
+and without the wait: `unreachable` or `outcome_unknown`.
+
+A shell that may not open network connections, as in Codex's default sandbox, is no restart: every call fails at once with
+`forbidden` and `network_forbidden`, and nothing was sent. Run that one command again with approval, outside the sandbox.
+`ovis status` says `unknown` there, not `down`.
+
+The two commands say in one line on stderr that they wait, and print nothing more on stdout. `--restart-wait SECONDS` sets
+the time for both, and `0` gives the error at once. In a program:
+
+```ts
+const client = createOvisClient({ url, restartWaitMs: 10_000, onRestartWait: ({ url }) => console.error(`waiting for ${url}`) })
+```
+
+`restartWaitMs: 0` turns the wait off. An aborted `signal` ends it. A client with a `transport` of its own has no wait
+unless that transport has a `restart`.
 
 ## Hand a task to another agent
 
@@ -715,6 +820,8 @@ await pc.asks.withdraw(ask.id, { by: own.paneId })
 ```
 
 `choices` holds two or three, the recommended one first. Two questions of one conversation can wait at once, for seven days.
+While one waits, the Collie's row and tab show the question mark on every page of its PC that has Collies on, and the
+person's devices get the alert for questions.
 
 | Agent | Question cards |
 | --- | --- |

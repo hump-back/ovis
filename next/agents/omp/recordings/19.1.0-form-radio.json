@@ -1,0 +1,23 @@
+{
+ "question": {
+  "text": "Where should sessions persist?",
+  "about": "Sessions live in memory and are lost on restart.\n\nQ1 · Session store",
+  "prose": true,
+  "many": false,
+  "write": true,
+  "options": [
+   {
+    "id": "1",
+    "label": "SQLite: one file, no new service",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Redis: shared across instances",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

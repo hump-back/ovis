@@ -5,11 +5,12 @@
 import assert from "node:assert/strict";
 import { chromium, type Page } from "playwright-core";
 import { contentSecurityPolicy } from "../apps/host/routes/static.ts";
-import { formatBytes } from "../apps/web/src/lib/bridgeProgress.ts";
+import { formatBytes } from "../apps/web/src/lib/formatBytes.ts";
 import { SOURCE_PREVIEW_LINES, TEXT_PREVIEW_BYTES } from "../apps/web/src/lib/filePreviewText.ts";
 import { VIRTUAL_HIGHLIGHT_LINES, VIRTUAL_SOURCE_LINES } from "../apps/web/src/lib/sourcePreview.ts";
 import { waitForFirstLoad, withBrowserPage } from "./browser-page.ts";
 import { withViteFixtureBrowser } from "./fixture-browser-harness.ts";
+import { tracePageTasks } from "./page-tasks.ts";
 
 function numberedSource(lines: number, longLines: boolean): string {
   const out: string[] = [];
@@ -227,32 +228,13 @@ await withViteFixtureBrowser({
   try {
     for (const [width, theme] of [[1440, "dark"], [1440, "light"], [390, "dark"], [390, "light"]] as const) {
       const label = `${width}px ${theme}`;
+      let tasks: Awaited<ReturnType<typeof tracePageTasks>>;
       await withBrowserPage(headless, {
         url: origin, width, height: width === 390 ? 844 : 900, phone: width === 390, theme, language: "en",
         contextOptions: { permissions: ["clipboard-read", "clipboard-write"], ...(width === 390 ? { deviceScaleFactor: 1 } : {}) },
         timeoutMs: 15_000, consoleErrors: true,
-        beforeGoto: async (_page, context) => {
-          await context.addInitScript(() => {
-            const record = window as unknown as { longTasks: { startTime: number; duration: number }[] };
-            record.longTasks = [];
-            new PerformanceObserver((list) => {
-              for (const entry of list.getEntries()) record.longTasks.push({ startTime: entry.startTime, duration: entry.duration });
-            }).observe({ type: "longtask" });
-          });
-        },
+        beforeGoto: async () => { tasks = await tracePageTasks(headless); },
       }, async ({ page, errors }) => {
-        let checkedUntil = 0;
-        const noLongTask = async (name: string): Promise<void> => {
-          const { now, tasks } = await page.evaluate(() => new Promise<{ now: number; tasks: { startTime: number; duration: number }[] }>((resolve) => {
-            requestAnimationFrame(() => setTimeout(() => resolve({
-              now: performance.now(),
-              tasks: (window as unknown as { longTasks?: { startTime: number; duration: number }[] }).longTasks ?? [],
-            }), 0));
-          }));
-          const frozen = tasks.filter(({ startTime, duration }) => startTime >= checkedUntil && duration >= 1_000).map(({ duration }) => duration);
-          checkedUntil = now;
-          assert.deepEqual(frozen, [], `${label} ${name}: no task held the page for a second`);
-        };
         await open(page, "/src/big.ts");
         await waitRows(page);
         const top = await mounted(page);
@@ -287,7 +269,7 @@ await withViteFixtureBrowser({
         assert.equal(colors.row, colors.text, `${label}: the rows read in the app's text color: ${JSON.stringify(colors)}`);
         assert.ok([colors.bg, "rgba(0, 0, 0, 0)"].includes(colors.pre) && [colors.bg, "rgba(0, 0, 0, 0)"].includes(colors.host), `${label}: no code background of the package's own: ${JSON.stringify(colors)}`);
         await close(page);
-        await noLongTask("big source");
+        await tasks.endStep(page, "big source");
         assert.deepEqual(errors, [], `${label}: no errors while opening the big source`);
         console.log(`PASS ${label}: 120 000+ lines as a bounded window of rows at the top, the middle and the end (rows ${top.rows}/${middle.rows}/${end.rows})`);
 
@@ -319,7 +301,7 @@ await withViteFixtureBrowser({
         await page.evaluate(() => window.virtualQA.settings({ wrapCode: false }));
         await settled(page, FAR_LINE, `${label} wrap off`);
         await close(page);
-        await noLongTask("far-line source");
+        await tasks.endStep(page, "far-line source");
         assert.deepEqual(errors, [], `${label}: no errors around the far line`);
         console.log(`PASS ${label}: line ${FAR_LINE} marked and in view, with wrap off and on, across a File text size change while wrapped, after a resize to ${other.width}px and back`);
 
@@ -327,7 +309,7 @@ await withViteFixtureBrowser({
         await waitRows(page);
         await settled(page, FAR_LINE, `${label} reopened`);
         await close(page);
-        await noLongTask("reopened far-line source");
+        await tasks.endStep(page, "reopened far-line source");
         await open(page, "/src/mid.ts");
         await waitRows(page);
         await waitColored(page);
@@ -335,10 +317,14 @@ await withViteFixtureBrowser({
         await assertSyntaxPalette(page);
         await shot(page, `colored-${width}-${theme}`);
         await close(page);
-        await noLongTask("colored source");
+        await tasks.endStep(page, "colored source");
         assert.deepEqual(errors, [], `${label}: no errors on reopen and colors`);
         console.log(`PASS ${label}: close and reopen, and a 3 000-line source colored in the worker`);
-        await noLongTask("closing");
+        await tasks.endStep(page, "closing");
+        // by the work in it: on a loaded CI runner a task with little work lasts past a second too (1164ms seen on CI)
+        for (const [name, ran] of await tasks.stop()) {
+          assert.deepEqual(ran.filter(({ workedMs }) => workedMs >= 1_000), [], `${label} ${name}: no task held the page for a second`);
+        }
       });
     }
 

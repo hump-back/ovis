@@ -16,7 +16,7 @@ export async function machineExecRoute(route: RouteRequest): Promise<RouteAnswer
   setRequestRoute(route.pathname);
   const { request, permissions, ctx } = route;
   if (request.method !== "POST") return badRequest("method_not_allowed", "use POST");
-  if (route.readOnly || !(permissions.owner || route.bridgeAuthorized) || !stillDrives(route)) return denied();
+  if (route.readOnly || !permissions.owner || !stillDrives(route)) return denied();
   const current = ctx.services.core.sessions.captureLifetime();
   const body: unknown = await request.json().catch(() => null);
   if (route.pathname === JOB_PATH) return jobs(route, body, current);

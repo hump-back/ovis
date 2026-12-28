@@ -6,6 +6,7 @@ import { actUntil, openPage, type Page } from "../lib/page.fixture.ts";
 import { parseMarkdown } from "../../../../packages/protocol/markdown.ts";
 import * as markdown from "../../../../packages/protocol/markdown.ts";
 import * as markdownCache from "../lib/markdownCache.ts";
+import { CollieNamesContext, WorktreeWords } from "../lib/collieWords.ts";
 import * as mermaid from "../lib/mermaid.ts";
 import { SettingsProvider, useSettings } from "../lib/settings.ts";
 import * as svgFigure from "../lib/svgFigure.ts";
@@ -311,4 +312,16 @@ test("a Mermaid block that does not draw says so above its source, but never whi
     if (page.container.querySelector(".markdown-code-failed") !== null) said.push(name);
   }
   expect(said).toEqual([]);
+});
+
+test("an ordinary word that is a worktree's name leads to it in backticks and in bold, and italic is only stress", async () => {
+  const names = { words: new WorktreeWords(new Map([["docs", "w2"], ["fix-cart", "w3"]])), beside: true, shown: null, open: () => {} };
+  await page.render(createElement(SettingsProvider, { children: createElement(CollieNamesContext, { value: names },
+    createElement(Markdown, { own: true, children: "Read the docs, the *docs*, the **docs** and `docs`, then *fix-cart*." })) }));
+  expect([...page.container.querySelectorAll(".worktree-name")].map((name) => [name.closest("strong, em")?.tagName, name.textContent])).toEqual([["STRONG", "docs"], [undefined, "docs"], ["EM", "fix-cart"]]);
+});
+
+test("a table's cell of a number and its unit is marked to stay on one line, and no other cell is", async () => {
+  await page.render(createElement(SettingsProvider, null, createElement(Markdown, { children: "| Step | Time |\n|---|---:|\n| a long description that wraps | 120 ms |\n| 2 steps in all | two<br>lines |" })));
+  expect([...page.container.querySelectorAll("td.is-measure")].map((cell) => cell.textContent)).toEqual(["120 ms"]);
 });

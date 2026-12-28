@@ -10,7 +10,6 @@ import { handleRequest } from "../routes/dispatch.ts";
 import { PairingRateLimitedError } from "../services/access/devices.ts";
 import { readDeviceRegistry } from "../services/access/device-registry.ts";
 import { machineEventsClock, machineEventsQueuedBytes } from "../routes/machine-api.ts";
-import { PortalService } from "../services/access/portal.ts";
 import { relayHeaders } from "./session-policy.ts";
 import { RELAY_ORIGIN } from "./clock.ts";
 import { bounded, deferred, relayConnection, relayDevice, relayFixture, TestClock } from "./test-helpers.ts";
@@ -320,10 +319,6 @@ it("gives every page the same origin through the relay: the hosted shell's, the 
 
 it("drops forged headers on the encrypted wire and dispatches with synthetic origin", async () => {
   const f = fixture();
-  const portal = new PortalService({ stateDir: f.stateDir });
-  f.app.context.services.options.portal = portal;
-  const proof = spyOn(portal, "vouches").mockReturnValue(true);
-  const portalRole = spyOn(portal, "roleFor").mockReturnValue("drive");
   const device = await relayDevice(f, "watch");
   const handled = deferred<Request>();
   const link = await relayConnection(f, { dispatch: async (request, context) => {
@@ -331,48 +326,38 @@ it("drops forged headers on the encrypted wire and dispatches with synthetic ori
     handled.resolve(request);
     return handleRequest(request, context);
   } });
-  try {
-    expect(await link.auth(device)).toMatchObject({ device_id: device.id, role: "watch" });
-    // Inject after mux serialization but before encryption, bypassing the client's header filter.
-    link.transformClientFrame = (bytes) => {
-      const decoded = decodeFrame(bytes);
-      if (decoded.type !== FrameType.HTTP_OPEN) return bytes;
-      const metadata = new TextEncoder().encode(JSON.stringify({
-        ...decoded.payload,
-        headers: [["cookie", "forged"], ["origin", "https://evil.example"], ["authorization", "Bearer forged"],
-          ["host", "evil.example"], ["x-forwarded-for", "127.0.0.1"], ["tailscale-user-login", "owner@example.com"],
-          ["x-portal-proof", "valid-portal-proof"], ["x-portal-user", "owner"], ["x-portal-auth", "credential"]],
-      }));
-      const frame = new Uint8Array(8 + metadata.length);
-      frame.set(bytes.subarray(0, 8));
-      frame.set(metadata, 8);
-      return frame;
-    };
-    const response = await link.open("/api/health").response;
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
-      auth: { authenticated: true, via: "relay", role: "watch" },
-      security: { observed_ingress: "relay" },
-    });
-    const request = await bounded(handled.promise);
-    expect(request.headers.get("origin")).toBe(RELAY_ORIGIN);
-    expect(request.headers.get("sec-fetch-site")).toBe("same-origin");
-    for (const name of ["cookie", "authorization", "host", "x-forwarded-for", "tailscale-user-login",
-      "x-portal-proof", "x-portal-user", "x-portal-auth"]) {
-      expect(request.headers.has(name)).toBe(false);
-    }
-    const write = await link.open("/api/preferences", { method: "PUT" }).response;
-    expect(write.status).toBe(403);
-    expect(await write.json()).toMatchObject({ error: { code: "read_only" } });
-    expect(link.channel.securityMode()).toBe("protected");
-    expect(link.daemon.securityMode()).toBe("protected");
-    expect(proof).not.toHaveBeenCalled();
-    expect(portalRole).not.toHaveBeenCalled();
-  } finally {
-    proof.mockRestore();
-    portalRole.mockRestore();
-    await portal.shutdown();
+  expect(await link.auth(device)).toMatchObject({ device_id: device.id, role: "watch" });
+  // Inject after mux serialization but before encryption, bypassing the client's header filter.
+  link.transformClientFrame = (bytes) => {
+    const decoded = decodeFrame(bytes);
+    if (decoded.type !== FrameType.HTTP_OPEN) return bytes;
+    const metadata = new TextEncoder().encode(JSON.stringify({
+      ...decoded.payload,
+      headers: [["cookie", "forged"], ["origin", "https://evil.example"], ["authorization", "Bearer forged"],
+        ["host", "evil.example"], ["x-forwarded-for", "127.0.0.1"], ["tailscale-user-login", "owner@example.com"]],
+    }));
+    const frame = new Uint8Array(8 + metadata.length);
+    frame.set(bytes.subarray(0, 8));
+    frame.set(metadata, 8);
+    return frame;
+  };
+  const response = await link.open("/api/health").response;
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    auth: { authenticated: true, via: "relay", role: "watch" },
+    security: { observed_ingress: "relay" },
+  });
+  const request = await bounded(handled.promise);
+  expect(request.headers.get("origin")).toBe(RELAY_ORIGIN);
+  expect(request.headers.get("sec-fetch-site")).toBe("same-origin");
+  for (const name of ["cookie", "authorization", "host", "x-forwarded-for", "tailscale-user-login"]) {
+    expect(request.headers.has(name)).toBe(false);
   }
+  const write = await link.open("/api/preferences", { method: "PUT" }).response;
+  expect(write.status).toBe(403);
+  expect(await write.json()).toMatchObject({ error: { code: "read_only" } });
+  expect(link.channel.securityMode()).toBe("protected");
+  expect(link.daemon.securityMode()).toBe("protected");
 });
 
 it("pairs with a valid code and stores the relay public key before AUTH_OK", async () => {
@@ -735,6 +720,15 @@ it("tells its clock only to a phone that offered to take it: an older phone refu
     const response = await link.open("/api/pane/conversation?pane_id=w1%3Ap1").response;
     expect([response.status, response.headers.get("etag"), response.headers.get("x-server-time")]).toEqual([304, 'W/"v1"', told]);
   }
+});
+
+it("tells what may be done with a file only to who asks the new API: an older phone refuses the header", async () => {
+  const f = fixture(), asked: (string | null)[] = [];
+  const link = await relayConnection(f, { dispatch: async (request) => { asked.push(request.headers.get("if-match")); return new Response(null, { status: 204, headers: { allow: "GET, PUT" } }); } });
+  await link.auth(await relayDevice(f));
+  const allows = async (path: string) => (await link.open(path, { headers: [["if-match", '"1"']] }).response).headers.get("allow");
+  expect([await allows("/v1/files?path=a.txt&pane=p"), await allows("/api/fs/file?path=a.txt")]).toEqual(["GET, PUT", null]);
+  expect(asked).toEqual(['"1"', '"1"']);
 });
 
 it("renders pages without an absolute page-media origin over the relay", async () => {

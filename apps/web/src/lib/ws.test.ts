@@ -6,9 +6,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { backoffDelay, HerdrSocket, markTyped, PTY_ACK_BATCH_BYTES, PTY_ACK_QUIET_MS } from "./ws.ts";
 import { terminalFrame, type TerminalFrame } from "./wsDispatch.ts";
 import { sendInOrder } from "./sendInOrder.ts";
-import { nativeTransport, setTransport, type WebSocketLike } from "./transport.ts";
-import { sessionLeases } from "./terminalInput/typingLease.ts";
-import { TYPIST } from "./terminalInput/predict.test-support.ts";
+import { nativeTransport, setTransport, type WebSocketLike } from "../../../../next/bridge/lib/transport.ts";
+import { sessionLeases } from "../../../../packages/terminal/terminalInput/typingLease.ts";
+import { TYPIST } from "../../../../packages/terminal/terminalInput/predict.test-support.ts";
 import type { ClientConnectionTrace, PendingMessage } from "../../../../packages/protocol/protocol.ts";
 import { OUTPUT_STALLED_CLOSE_CODE } from "../../../../packages/protocol/terminal-flow.ts";
 import { RECONNECT_GRACE_MS } from "./reconnectGrace.ts";
@@ -16,7 +16,6 @@ import { pendingMessages } from "./pendingMessages.ts";
 import { useComposerSends } from "./useComposerSends.ts";
 import { useTypedKeys, type TypedKeysDeps } from "./useTypedKeys.ts";
 import { DOUBLE_ESCAPE_GAP_MS } from "./hermesStop.ts";
-import { MACHINE_ACTIONS } from "../../../../packages/protocol/machines.ts";
 
 installFakeSockets();
 
@@ -377,11 +376,11 @@ it.each(["queued", "held", "unsupported", "sent"] as const)("keeps Stop's second
   let stop: (() => void) | undefined;
   function Composer() {
     const { abortTurn, dropSecondEscape } = useTypedKeys({
-      agent: "devin", agentStatus: "working", paneId: pane, socketRef, termRef, stopKeyRef: { current: null },
+      agent: "kilo", agentStatus: "working", paneId: pane, socketRef, termRef, stopKeyRef: { current: null },
     } as TypedKeysDeps);
     stop = abortTurn;
     actions = useComposerSends({
-      agent: "devin", agentStatus: "working", paneId: pane, paneRef, socketRef, queueOwner: pane, machineId: "local",
+      agent: "kilo", agentStatus: "working", paneId: pane, paneRef, socketRef, queueOwner: pane, machineId: "local",
       pendingScopeRef: { current: "scope" }, draftHeldForRef: { current: null }, stillOpenRef: { current: null },
       heldRef: { current: false }, secretRef: { current: null }, observeRef: { current: false }, answering: null, pendingAnswer: null,
       stillOpenNotedRef: { current: false }, chatNavigation: { current: 0 }, sessionRef: { current: null },
@@ -1593,7 +1592,7 @@ it("asks again for a visible chat's conversation pushes when its pane is attache
   client.watchConversation("w1:p1", true);
   expect(watches()).toEqual([]);
   client.attach("w1:p1", 80, 24, true);
-  expect(watches()).toEqual([{ type: "conversation-watch", pane_id: "w1:p1", enabled: true, visible_cards: true }]);
+  expect(watches()).toEqual([{ type: "conversation-watch", pane_id: "w1:p1", enabled: true }]);
   client.detach("w1:p1");
   client.attach("w1:p1", 80, 24, true);
   expect(watches()).toHaveLength(2);
@@ -1601,8 +1600,8 @@ it("asks again for a visible chat's conversation pushes when its pane is attache
   client.detach("w1:p1");
   client.attach("w1:p1", 80, 24, true);
   expect(watches()).toEqual([
-    { type: "conversation-watch", pane_id: "w1:p1", enabled: true, visible_cards: true },
-    { type: "conversation-watch", pane_id: "w1:p1", enabled: true, visible_cards: true },
+    { type: "conversation-watch", pane_id: "w1:p1", enabled: true },
+    { type: "conversation-watch", pane_id: "w1:p1", enabled: true },
     { type: "conversation-watch", pane_id: "w1:p1", enabled: false },
   ]);
 });
@@ -3722,7 +3721,7 @@ it("forgets machine event capability on disconnect before a replacement subscrib
   socket.receive({ type: "features", features: ["machine-events"], connection: "c" });
   expect(client.machineEventsAvailable).toBe(true);
   client.setMachineEvents(true);
-  expect(socket.sent.filter((frame) => frame.type === "machine-events")).toEqual([{ type: "machine-events", enabled: true, compact_agents: true, actions: MACHINE_ACTIONS, browser_panels: true }]);
+  expect(socket.sent.filter((frame) => frame.type === "machine-events")).toEqual([{ type: "machine-events", enabled: true, compact_agents: true, browser_panels: true }]);
   socket.disconnect();
   expect(client.machineEventsAvailable).toBeNull();
 });

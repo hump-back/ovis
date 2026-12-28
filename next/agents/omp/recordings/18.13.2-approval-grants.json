@@ -1,0 +1,33 @@
+{
+ "question": {
+  "text": "Allow tool: write",
+  "about": "Reason: target not yet approved\nPath: notes/fixture.txt · Content: fictional …\nFolder: /fixture/approval-home/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/cwd/notes",
+  "cut": true,
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Approve Directory: /fixture/approval-home/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/cwd/notes",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Approve File",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "Approve Once",
+    "detail": null
+   },
+   {
+    "id": "4",
+    "label": "Deny",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

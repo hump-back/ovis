@@ -1,7 +1,8 @@
-import { FakeSocket, liveClient, testClient, snapshot, installFakeSockets } from "./ws.fixture.ts";
+import { FakeSocket, liveClient, openSocket, testClient, snapshot, installFakeSockets } from "./ws.fixture.ts";
 import { afterEach, expect, it, jest } from "bun:test";
-import { nativeTransport, setTransport } from "./transport.ts";
-import { HerdrSocket } from "./ws.ts";
+import { nativeTransport, setTransport } from "../../../../next/bridge/lib/transport.ts";
+import { HerdrSocket, type SubmitDelivery } from "./ws.ts";
+import { INPUT_WAIT_MS } from "./wsSubmit.ts";
 
 // The frames HerdrSocket's submit and send paths put on the socket, what they settle with, and when the caller's
 // onSent runs. ws.test.ts pins the waits and refusals around them; this file pins the frames and outcomes themselves.
@@ -298,4 +299,167 @@ it("ignores late, malformed and mismatched receipts while honoring a replayed co
   socket.receive({ ...receipt, replayed: true, pending: copy });
   expect(await second).toEqual({ ok: true, replayed: true, pending: copy });
   expect(socket.sent.filter((frame) => ["submit", "input", "keys"].includes(frame.type))).toHaveLength(2);
+});
+
+// A message the PC keeps for a turn needs a terminal that takes input, which comes a moment after Chat looks live: just
+// after a restart of Ovis or a switch of panes. It waits for that here, and then goes once.
+const KEEPS = ["input-ready", "submit", "agent-only", "pending-input", "pending-hold"];
+const PANE = "w1:p1";
+const takesInput = { type: "input-ready", pane_id: PANE };
+/** `w1:p1` attached, its terminal not taking input yet. */
+function attaching(features = KEEPS) {
+  const client = testClient();
+  client.attach(PANE, 80, 24);
+  const socket = openSocket(client, features);
+  return { client, socket, submits: () => socket.sent.filter((frame) => frame.type === "submit").map((frame) => frame["text"]), [Symbol.dispose]: client[Symbol.dispose] };
+}
+type Attaching = ReturnType<typeof attaching>;
+/** A press of Send, with what the box and the conversation say as the message leaves. */
+const press = ({ client }: Pick<Attaching, "client">, text: string, delivery: SubmitDelivery = "queue", asked?: () => boolean, current?: () => boolean) =>
+  client.submit(PANE, text, text, false, delivery, undefined, false, undefined, undefined, false, false, undefined, undefined,
+    current && { expectedTarget: undefined, current }, undefined, asked)!;
+const turns = async () => { for (let turn = 0; turn < 20; turn++) await Promise.resolve(); };
+
+it.each(["queue", "hold", { queueAgent: "claude" }] as const)("keeps a message (%p) until the pane's terminal takes input, then sends it once", async (delivery) => {
+  using page = attaching();
+  const { socket, submits } = page;
+  const answer = press(page, "next turn", delivery);
+  await turns();
+  expect(submits()).toEqual([]);
+  socket.receive({ ...takesInput, ready: false });
+  await turns();
+  expect(submits()).toEqual([]);
+  socket.receive(takesInput);
+  socket.receive(takesInput);
+  await turns();
+  expect(submits()).toEqual(["next turn"]);
+  socket.receive({ type: "submit-result", id: 1, pane_id: PANE, ok: true });
+  expect(await answer).toEqual({ ok: true });
+});
+
+it("sends at once what needs no terminal of this page: a message for now, one to an older PC, and one to a pane this page does not show", async () => {
+  using page = attaching();
+  void press(page, "now", "immediate");
+  await turns();
+  expect(page.submits()).toEqual(["now"]);
+  using older = attaching(["submit", "pending-input"]);
+  void press(older, "older");
+  await turns();
+  expect(older.submits()).toEqual(["older"]);
+  void page.client.submit("w1:p2", "elsewhere", "elsewhere", false, "queue");
+  await turns();
+  expect(page.submits()).toEqual(["now", "elsewhere"]);
+});
+
+it("sends a message whose terminal does not come within the wait, once, and answers what the PC says of it", async () => {
+  jest.useFakeTimers();
+  using page = attaching();
+  const { socket, submits } = page;
+  const answer = press(page, "late");
+  await turns();
+  jest.advanceTimersByTime(INPUT_WAIT_MS - 1);
+  await turns();
+  expect(submits()).toEqual([]);
+  jest.advanceTimersByTime(1);
+  await turns();
+  expect(submits()).toEqual(["late"]);
+  const refusal = { ok: false, code: "input_not_ready", message: "The pane is not attached and ready" } as const;
+  socket.receive({ type: "submit-result", id: 1, pane_id: PANE, ...refusal });
+  expect(await answer).toEqual(refusal);
+  socket.receive(takesInput);
+  await turns();
+  expect(submits()).toEqual(["late"]);
+});
+
+it.each([
+  ["the page lets the pane go", ({ client }: Attaching) => { client.detach(PANE); }],
+  ["the page lets the pane go and takes it again", ({ client }: Attaching) => { client.detach(PANE); client.attach(PANE, 80, 24); }],
+  ["someone else has the pane", ({ socket }: Attaching) => { socket.receive({ type: "error", code: "attach_held", message: "held", pane_id: PANE }); socket.receive({ type: "attach-resumed", pane_id: PANE }); }],
+  ["the pane's program ended", ({ socket }: Attaching) => { socket.receive({ type: "pty-exit", pane_id: PANE, code: 0 }); }],
+])("sends nothing once %s, also when the terminal takes input after that", async (_what, happens) => {
+  using page = attaching();
+  const answer = press(page, "for the pane as it was");
+  await turns();
+  happens(page);
+  page.socket.receive(takesInput);
+  expect(await answer).toEqual({ ok: false, code: "input_not_ready", message: "Terminal input changed before the text left. Nothing was sent." });
+  expect(page.submits()).toEqual([]);
+});
+
+it("keeps waiting while the page only attaches the same pane anew for its size", async () => {
+  using page = attaching();
+  const answer = press(page, "next turn");
+  await turns();
+  page.client.attach(PANE, 120, 40);
+  await turns();
+  expect(page.submits()).toEqual([]);
+  page.socket.receive(takesInput);
+  await turns();
+  expect(page.submits()).toEqual(["next turn"]);
+  page.socket.receive({ type: "submit-result", id: 1, pane_id: PANE, ok: true });
+  expect(await answer).toEqual({ ok: true });
+});
+
+it("sends nothing when the message was changed, the conversation is another or the page only watches by the time the terminal takes input", async () => {
+  using page = attaching();
+  let asked = true, current = true;
+  const changed = press(page, "changed", "queue", () => asked), other = press(page, "other", "queue", undefined, () => current);
+  await turns();
+  asked = false; current = false;
+  page.socket.receive(takesInput);
+  expect(await changed).toMatchObject({ ok: false, code: "draft_changed" });
+  expect(await other).toMatchObject({ ok: false, code: "pending_target_changed" });
+  using watching = attaching();
+  const watched = press(watching, "watched");
+  await turns();
+  watching.client.setMode("observe");
+  expect(await watched).toMatchObject({ ok: false, code: "read_only" });
+  expect([...page.submits(), ...watching.submits()]).toEqual([]);
+});
+
+/** A message whose terminal took input while a liveness probe was out, which holds its frame back. */
+async function heldByAProbe() {
+  const page = attaching([...KEEPS, "ping"]);
+  const answer = press(page, "next turn");
+  await turns();
+  page.client.wake();
+  page.socket.receive(takesInput);
+  await turns();
+  expect(page.submits()).toEqual([]);
+  return { ...page, answer, pong: () => { page.socket.receive({ type: "pong", id: page.socket.sent.findLast((frame) => frame.type === "ping")!["id"] }); } };
+}
+
+it("sends nothing when the page only watched for a moment while a liveness probe was out", async () => {
+  using page = await heldByAProbe();
+  page.client.setMode("observe");
+  page.client.setMode("interact");
+  page.pong();
+  await turns();
+  expect(page.submits()).toEqual([]);
+  expect(await page.answer).toMatchObject({ ok: false, code: "input_not_ready" });
+});
+
+it("waits on when the terminal went while a liveness probe was out, and sends once it is back", async () => {
+  using page = await heldByAProbe();
+  page.socket.receive({ ...takesInput, ready: false });
+  page.pong();
+  await turns();
+  expect(page.submits()).toEqual([]);
+  page.socket.receive(takesInput);
+  await turns();
+  expect(page.submits()).toEqual(["next turn"]);
+  page.socket.receive({ type: "submit-result", id: 1, pane_id: PANE, ok: true });
+  expect(await page.answer).toEqual({ ok: true });
+});
+
+it("ends the wait with the connection, and sends nothing on the next one", async () => {
+  using page = attaching();
+  const answer = press(page, "for this connection");
+  await turns();
+  page.socket.disconnect();
+  expect(await answer).toMatchObject({ ok: false, code: "not_transmitted" });
+  const next = openSocket(page.client, KEEPS);
+  next.receive(takesInput);
+  await turns();
+  expect(next.sent.map((frame) => frame.type)).toEqual(["role", "attach"]);
 });

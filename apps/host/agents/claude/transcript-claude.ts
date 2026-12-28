@@ -10,7 +10,8 @@ import { coreSocket } from "../../../../packages/hc/core-socket.ts";
 import { coreSocketPath } from "../../herdr-core/runtime.ts";
 import { capabilities } from "../../runtime/capabilities.ts";
 import { processStartedAtAsync } from "../../platform/process-start.ts";
-import type { ProcessRow } from "../../platform/windows-processes.ts";
+import { descendantProcesses, type ProcessRow } from "../../platform/windows-processes.ts";
+import { recentProcessTable } from "../common/agent-processes.ts";
 import { programName } from "../../../../packages/hc/agent-identity.ts";
 import { ConversationNotStarted, ConversationUnavailable } from "../common/conversation-shared.ts";
 import { userHome } from "../../../../packages/protocol/user-home.ts";
@@ -111,6 +112,20 @@ export async function claudeProcesses(paneId: string, known?: KnownProcesses, vi
   const word = viewed ? null : hcAttachWord(leader.argv);
   if (word !== null) return reachesOwnCore(leader.pid) ? claudeProcesses(word, undefined, true) : [];
   return (await jobClaude(leader.pid)) ?? [];
+}
+
+/**
+ * The command line of the pane's one Claude (`known`: herdr's answer already read), and on Windows also those of the Claudes
+ * that started it: the session can run in a child claude.exe (windowsShellClaude). None where there is not exactly one.
+ */
+export async function claudeCommandLines(paneId: string, known?: KnownProcesses, table: () => Promise<ProcessRow[]> = recentProcessTable): Promise<(readonly string[])[]> {
+  const front = await claudeProcesses(paneId, known, false, table);
+  if (front.length !== 1) return [];
+  const { pid, argv = [] } = front[0]!, shell = known?.shell_pid;
+  if (process.platform !== "win32" || typeof shell !== "number") return [argv];
+  const rows = await table();
+  const above = descendantProcesses(rows, shell).filter((entry) => isClaudeProcess(entry) && descendantProcesses(rows, entry.pid).some((below) => below.pid === pid));
+  return [argv, ...above.map((entry) => entry.argv)];
 }
 
 export async function claudePanePid(pane: HerdrPane): Promise<number | null> {

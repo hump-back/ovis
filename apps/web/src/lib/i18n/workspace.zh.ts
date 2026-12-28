@@ -22,6 +22,7 @@ export const WORKSPACE_ZH: Record<string, string> = {
   "Creating the checkout…": "正在创建检出…",
   "Create worktree": "创建工作树",
   "This repository has no commits yet. Make its first commit, then a worktree.": "此仓库还没有任何提交。请先创建首次提交，再创建工作树。",
+  "Git can't use this branch name. Use letters, numbers, - and /, with no spaces.": "Git 无法使用此分支名。请使用字母、数字、- 和 /，不要包含空格。",
   "Reading worktrees…": "正在读取工作树…",
   "No other worktrees of this repository.": "此仓库没有其他工作树。",
   "Already open": "已打开",

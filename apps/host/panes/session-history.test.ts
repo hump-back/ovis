@@ -23,14 +23,13 @@ const WINDOWS = process.platform === "win32";
 const CWD = WINDOWS ? "C:\\work\\project" : "/work/project";
 const ID = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
 const FOLDERS: Partial<Record<SessionHistoryAgent, string>> = WINDOWS
-  ? { claude: "C--work-project", pi: "--C--work-project--", omo: "--C--work-project--", omp: "--C--work-project--", gjc: "--C--work-project--", grok: "C%3A%5Cwork%5Cproject" }
-  : { claude: "-work-project", pi: "--work-project--", omo: "--work-project--", omp: "--work-project--", gjc: "--work-project--", cmd: "work-project", grok: "%2Fwork%2Fproject" };
+  ? { claude: "C--work-project", pi: "--C--work-project--", omo: "--C--work-project--", omp: "--C--work-project--", grok: "C%3A%5Cwork%5Cproject" }
+  : { claude: "-work-project", pi: "--work-project--", omo: "--work-project--", omp: "--work-project--", grok: "%2Fwork%2Fproject" };
 const EXPECTED: Record<SessionHistoryAgent, [string, string]> = {
-  claude: [ID(2), ID(1)], codex: [ID(2), ID(1)], pi: [ID(2), ID(1)], omp: [ID(2), ID(1)], gjc: [ID(2), ID(1)], cmd: [ID(2), ID(1)],
+  claude: [ID(2), ID(1)], codex: [ID(2), ID(1)], pi: [ID(2), ID(1)], omp: [ID(2), ID(1)],
   omo: [ID(2), ID(1)], grok: [ID(2), ID(1)], agy: [ID(2), ID(1)],
   opencode: ["ses_fixture0002", "ses_fixture0001"],
   hermes: ["20261002_090000_fx0002", "20261001_090000_fx0001"],
-  devin: ["fixture-0002", "fixture-0001"],
 };
 
 const root = mkdtempSync(join(tmpdir(), "ovis-session-history-"));
@@ -77,8 +76,7 @@ const piStore = (home: string) => join(home, ".pi", "agent", "sessions", FOLDERS
 
 describe("listSessions", () => {
   for (const agent of SESSION_HISTORY_AGENTS) {
-    // Command Code's slug keeps a Windows drive's colon, which no Windows folder name may hold
-    it.skipIf(agent === "cmd" && WINDOWS)(`lists ${agent}'s own sessions of the folder, newest first, with its resume command`, async () => {
+    it(`lists ${agent}'s own sessions of the folder, newest first, with its resume command`, async () => {
       const home = newHome();
       install(agent, home);
       const rows = await listSessions(agent, CWD, { home, env: {} });
@@ -1114,23 +1112,21 @@ describe("listSessions", () => {
     expect(resolved.sort()).toEqual([cwd, home, shortTemp].sort());
   });
 
-  for (const [agent, store] of [["omp", ".omp"], ["gjc", ".gjc"]] as const) {
-    it.skipIf(!SYMLINKS || WINDOWS)(`lists ${agent}'s session recorded under the canonical folder of a cwd reached through a link`, () => {
-      const home = newHome();
-      // macOS's /var -> /private/var: the pane names the link, the agent records the folder it resolves to
-      const privateVar = join(root, `private-${homes}`, "var");
-      mkdirSync(join(privateVar, "project"), { recursive: true });
-      const link = join(root, `var-${homes}`);
-      symlinkSync(privateVar, link, "dir");
-      const canonical = join(privateVar, "project");
-      const folder = join(home, store, "agent", "sessions", `--${canonical.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`);
-      mkdirSync(folder, { recursive: true });
-      writeFileSync(join(folder, "linked.jsonl"), piHeader(ID(9), canonical) + piPrompt("linked prompt"));
-      const options = { home, env: {}, tmpdir: join(root, "no-temp-scope") };
-      expect(listSessions(agent, canonical, options).map((row) => row.id)).toEqual([ID(9)]);
-      expect(listSessions(agent, join(link, "project"), options).map((row) => row.id)).toEqual([ID(9)]);
-    });
-  }
+  it.skipIf(!SYMLINKS || WINDOWS)("lists omp's session recorded under the canonical folder of a cwd reached through a link", () => {
+    const home = newHome();
+    // macOS's /var -> /private/var: the pane names the link, the agent records the folder it resolves to
+    const privateVar = join(root, `private-${homes}`, "var");
+    mkdirSync(join(privateVar, "project"), { recursive: true });
+    const link = join(root, `var-${homes}`);
+    symlinkSync(privateVar, link, "dir");
+    const canonical = join(privateVar, "project");
+    const folder = join(home, ".omp", "agent", "sessions", `--${canonical.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "linked.jsonl"), piHeader(ID(9), canonical) + piPrompt("linked prompt"));
+    const options = { home, env: {}, tmpdir: join(root, "no-temp-scope") };
+    expect(listSessions("omp", canonical, options).map((row) => row.id)).toEqual([ID(9)]);
+    expect(listSessions("omp", join(link, "project"), options).map((row) => row.id)).toEqual([ID(9)]);
+  });
 
   it("lists a pi session only in a layout version pi documents", async () => {
     const home = newHome();

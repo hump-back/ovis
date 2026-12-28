@@ -1,0 +1,33 @@
+{
+ "question": {
+  "text": "Run this command?",
+  "about": "printf \"%s\\\\n\" item-001 item-002\nitem-003 item-004 item-005 item-006\nitem-007 item-008 item-009 item-010\nitem-011 item-012 item-013 item-014\nitem-015 item-016 item-017 item-018\nitem-019 item-020 item-021 item-022\nitem-023 item-024 item-025 item-026\nitem-027 item-028 item-029 item-030\nitem-031 item-032 item-033 item-034\nitem-035 item-036 item-037 item-038\nitem-039 item-040 item-041 item-042\nitem-043 item-044 item-045 item-046",
+  "cut": true,
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes, run command",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Yes, and always allow in this conversation for commands that start with 'printf \"%s\\\\n\" item-001 item-002 item-003 item-004 item-005 item-006 item-007 it...'",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "Yes, and always allow for commands that start with 'printf \"%s\\\\n\" item-001 item-002 item-003 item-004 item-005 item-006 item-007 it...' (Persist to settings.json)",
+    "detail": null
+   },
+   {
+    "id": "4",
+    "label": "No, cancel",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

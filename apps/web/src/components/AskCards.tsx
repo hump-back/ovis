@@ -5,8 +5,10 @@ import { ASKS_PATH, type Ask } from "../../../../packages/protocol/ask.ts";
 import { LOCAL_MACHINE } from "../../../../packages/protocol/machines.ts";
 import { postJson } from "../lib/api.ts";
 import { useT } from "../lib/i18n.ts";
+import { useShownCount } from "../lib/usageCounters.ts";
 import { currentComposerTarget } from "../lib/liveSessions.ts";
 import { useMachineId } from "../lib/machineContext.tsx";
+import { PaneShownContext } from "../lib/paneSubmitContext.ts";
 import { useMachineSessions } from "../lib/machineSessionContext.tsx";
 import { CHAT_OUTCOME_ACTION_CLS } from "./chatClasses.ts";
 import { PROMPT_HEADER_CLASS, PROMPT_HINT_CLASS, PROMPT_OPTION_BASE } from "./PromptCard.tsx";
@@ -53,6 +55,7 @@ export function AskCards({ paneId, interactive, answered, onOpenTerminal }: { pa
   /** what the PC answered to the last press here: the connection that brings its news may be gone */
   const [told, setTold] = useState<Ask | null>(null);
   const asks = useAsks().filter((ask) => on && ask.from === paneId).map((ask) => told?.id === ask.id && told.rev > ask.rev ? told : ask);
+  useShownCount("agent_ask", useContext(PaneShownContext) && asks.some((ask) => ask.state === "open"), machineId);
   const [busy, setBusy] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   /** the asks this view saw before their answer arrived: an older one's turn may only be further up than what is loaded */

@@ -20,7 +20,6 @@ export class ConversationRefresh {
   private newestAt = -Infinity;
   private deltaAt = -Infinity;
   private pushes = false;
-  private waiting = false;
   private live = false;
   /** the next read's delay the newest read asked for (soon), once */
   private soonMs: number | null = null;
@@ -52,14 +51,6 @@ export class ConversationRefresh {
     }
   }
 
-  setWaiting(waiting: boolean): void {
-    if (this.waiting === waiting) return;
-    this.waiting = waiting;
-    if (this.read === null || this.running || this.invalidated) return;
-    this.clearTimer();
-    if (!waiting) this.timer = window.setTimeout(() => this.refresh(), this.nextDelay());
-  }
-
   setLive(live: boolean): void {
     if (this.live === live) return;
     this.live = live;
@@ -77,8 +68,7 @@ export class ConversationRefresh {
   /**
    * Called from a read: the next read comes `ms` after it ends, once, instead of at the backstop (the server asked for a
    * retry soon). A push invalidation keeps its own cadence and takes its place; the read after it, asking nothing, goes
-   * back to the backstop. Pushes coming or going, or a wait ending (setWaiting), keep it; a wait holds it as it holds
-   * the backstop.
+   * back to the backstop. Pushes coming or going keep it.
    */
   soon(ms: number): void {
     this.soonMs = ms;
@@ -212,7 +202,7 @@ export class ConversationRefresh {
             this.timer = undefined;
             void this.drain();
           }, Math.max(0, this.newestAt + this.invalidationDelay() - performance.now()))
-          : this.waiting ? undefined : window.setTimeout(() => this.refresh(), this.nextDelay());
+          : window.setTimeout(() => this.refresh(), this.nextDelay());
       }
     }
   }

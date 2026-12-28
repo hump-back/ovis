@@ -19,7 +19,6 @@ export const RELAY_KO: Record<string, string> = {
   "On|pc state": "켜짐",
   "Seen recently|pc state": "최근 접속",
   "Update needed|pc state": "업데이트 필요",
-  "Waiting for your approval|pc state": "승인 대기 중",
   "Forget {name}": "{name} 지우기",
   "Forget|this phone's PC": "지우기",
   "This is the PC in use now. Forget it?": "지금 쓰는 PC예요. 지울까요?",
@@ -193,4 +192,9 @@ export const RELAY_KO: Record<string, string> = {
   "{name} is ready to open on this device.": "이제 이 기기에서 {name}에 연결할 준비가 됐습니다.",
   "Approve this device on {pc}'s screen": "{pc} 화면에서 이 기기를 승인하세요",
   "The PC shows the same code.": "PC에도 같은 코드가 보여요.",
+  "Add by address": "주소로 추가",
+  "The relay answered, but the PC did not.": "릴레이에는 닿았지만 PC가 응답하지 않았습니다.",
+  "Your account was deleted.": "계정을 삭제했습니다.",
+  "Cancel your subscription first, then delete the account.": "먼저 구독을 해지한 뒤 계정을 삭제하세요.",
+  "Open PC": "PC 열기",
 };

@@ -9,7 +9,7 @@ import { exportPublicKey, generateKeyPair } from "../../../../packages/mux/relay
 import { deriveServerId } from "../../../../packages/crypto/relay-server-proof.ts";
 import { indexedAccountStore } from "../../../../packages/account/store.ts";
 import { useLinkPageSignIn } from "../lib/account/useLinkPageSignIn.ts";
-import { handOverReturn } from "../lib/account/ownWindow.ts";
+import { handOverReturn } from "../../../../next/bridge/lib/account/ownWindow.ts";
 import { fakeIndexedDB } from "../lib/indexedDB.fake.ts";
 import { SettingsProvider } from "../lib/settings.ts";
 import type { RelayState } from "../lib/useRelay.ts";
@@ -23,16 +23,14 @@ interface FakeTab { opener: unknown; closed: boolean; location: { href: string }
 
 let page: Page;
 
-function openSignInPage(url: string, userAgent: string, advertiseService: boolean): Page {
+function openSignInPage(url: string, userAgent: string): Page {
   const view = openPage(url);
   Object.defineProperty(view.window.navigator, "userAgent", { configurable: true, value: userAgent });
   Object.defineProperty(view.window, "isSecureContext", { configurable: true, value: true });
-  if (advertiseService) {
-    const meta = view.window.document.createElement("meta");
-    meta.name = "ovis-pc-account-service";
-    meta.content = SERVICE;
-    view.window.document.head.append(meta);
-  }
+  const meta = view.window.document.createElement("meta");
+  meta.name = "ovis-pc-account-service";
+  meta.content = SERVICE;
+  view.window.document.head.append(meta);
   view.setGlobals({ indexedDB: fakeIndexedDB().factory, Event: view.window.Event });
   return view;
 }
@@ -95,7 +93,7 @@ describe("the relay tab's Sign in", () => {
     navigated = sent.promise;
     const polled = Promise.withResolvers<void>();
     firstPoll = polled.promise;
-    page = openSignInPage("https://workstation.example.ts.net/", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36", true);
+    page = openSignInPage("https://workstation.example.ts.net/", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36");
     Object.defineProperty(page.window, "open", { configurable: true, value: (url: string) => {
       opened.push(url);
       if (popupBlocked) return null;
@@ -344,7 +342,7 @@ describe("the relay tab's Sign in on the PC's own window", () => {
     tab = null;
     popupBlocked = false;
     sent = Promise.withResolvers<string>();
-    page = openSignInPage("http://127.0.0.1:7317/", userAgent, true);
+    page = openSignInPage("http://127.0.0.1:7317/", userAgent);
     Object.defineProperty(page.window, "open", { configurable: true, value: () => {
       if (popupBlocked) return null;
       let href = "about:blank";
@@ -456,10 +454,9 @@ describe("the relay tab's Sign in on the PC's own window", () => {
   });
 });
 
-describe("the relay tab's Sign in in the desktop app", () => {
+describe("the relay tab on the PC's own window, for a PC in an account", () => {
   let fake: FakeAccountService;
   let opened: ReturnType<typeof Promise.withResolvers<string>>;
-  let answer: ReturnType<typeof Promise.withResolvers<string>>;
   /** the account this PC says it is in (/api/account/status) */
   let pcAccountId: string | null;
   /** the PC says that account no longer exists (`account_gone`) */
@@ -487,14 +484,8 @@ describe("the relay tab's Sign in in the desktop app", () => {
     fake = new FakeAccountService();
     fake.offerLinkPage(["google"]);
     opened = Promise.withResolvers<string>();
-    answer = Promise.withResolvers<string>();
-    page = openSignInPage("http://127.0.0.1:7317/", "Mozilla/5.0 (X11; Linux x86_64) Electron/33.0 Chrome/130.0", false);
-    Object.defineProperty(page.window, "open", { configurable: true, value: () => null });
-    // the desktop app's bridge (apps/desktop/src/accountSignIn.ts): its loopback server brings the provider's return back
-    Object.defineProperty(page.window, "ovisAccount", { configurable: true, value: {
-      service: SERVICE, providers: ["google"], start: async () => "http://127.0.0.1:53117/callback",
-      open: (url: string) => { opened.resolve(url); return answer.promise; },
-    } });
+    page = openSignInPage("http://127.0.0.1:7317/", "Mozilla/5.0 (X11; Linux x86_64) Chrome/130.0");
+    Object.defineProperty(page.window, "open", { configurable: true, value: () => ({ closed: false, close() { this.closed = true; }, location: { set href(next: string) { opened.resolve(next); } } }) });
     const fetch = async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(String(input instanceof Request ? input.url : input), "http://127.0.0.1:7317");
       if (url.pathname === "/api/account/status") {
@@ -509,6 +500,7 @@ describe("the relay tab's Sign in in the desktop app", () => {
       if (url.pathname === "/api/account/move") return typeof init?.body === "string" ? moveRequest(JSON.parse(init.body))
         : moveStatusFails ? Response.json({ error: { code: "busy", message: "Try again" } }, { status: 503 }) : Response.json(moveStatus);
       if (url.pathname === "/api/account/pc-proof") return Response.json({});
+      if (url.pathname === "/api/health") return Response.json({ ok: true, auth: { required: false, authenticated: true }, bridge_protocol: 1, own_window: { port: 7317 } });
       if (refuseAdmit && url.pathname.endsWith("/admit")) return Response.json({ error: { code: "pc_add_cap", message: "Add limit reached" } }, { status: 429 });
       if (url.origin !== SERVICE) return Response.json({ error: { code: "not_found", message: "no" } }, { status: 404 });
       return fake.fetch(input, init);
@@ -521,26 +513,21 @@ describe("the relay tab's Sign in in the desktop app", () => {
     await page.render(<SettingsProvider><RelayTab relay={relay} closesGate={false} signedIn={false} joinBySignIn={false} account={account} phone={false} /></SettingsProvider>);
   };
   const returned = async (url: string): Promise<string> => new URL((await fake.fetch(url)).headers.get("location") ?? "").search;
+  /** the callback tab hands the provider's return over, and the page signs in until `done` */
+  const comeBack = async (done: Promise<unknown>): Promise<void> => {
+    const response = await returned(await opened.promise);
+    const stop = handOverReturn(response, () => undefined);
+    try { await act(async () => { await done; }); } finally { stop(); }
+  };
 
-  it("offers the providers and signs in through the app's own loopback", async () => {
-    const signedIn = Promise.withResolvers<void>();
-    await mount(() => signedIn.resolve());
-    expect(buttons()).toContain("Continue with Google");
-    expect(buttons()).not.toContain("Sign in to Ovis");
-    await press("Continue with Google");
-    answer.resolve(await returned(await opened.promise));
-    await act(async () => { await signedIn.promise; });
-    expect((await indexedAccountStore.get("session"))?.provider).toBe("google");
-  });
-
-  // owner #25 (packaged Mac app): signing in again on a PC that is already in that account leaves no connect dialog
-  it("a sign-in through the app's loopback on a PC already in that account says nothing is left to add", async () => {
+  // signing in again on a PC that is already in that account leaves no connect dialog
+  it("a sign-in on a PC already in that account says nothing is left to add", async () => {
     pcAccountId = "acct_mine";
     fake.signInAs("google", "acct_mine");
     const home = Promise.withResolvers<boolean>();
     await mount(home.resolve);
     await press("Continue with Google");
-    answer.resolve(await returned(await opened.promise));
+    await comeBack(home.promise);
     expect(await home.promise).toBe(true);
   });
 
@@ -550,8 +537,7 @@ describe("the relay tab's Sign in in the desktop app", () => {
     const tab = (signedIn: boolean, active = true) => <SettingsProvider><RelayTab relay={relay} closesGate={false} signedIn={signedIn} accountId={signedIn ? "acct_new" : null} joinBySignIn={false} account={account} phone={false} active={active} machines={[{ id: "local", kind: "local", name: "Mac", server_id: "srv_mac" } as never]} pcAddFromAccount onConnectMachine={() => {}} /></SettingsProvider>;
     await page.render(tab(false));
     await press("Continue with Google");
-    const response = await returned(await opened.promise);
-    await act(async () => { answer.resolve(response); await home.promise; });
+    await comeBack(home.promise);
     await page.render(tab(true));
     return { home: await home.promise, draw: (active: boolean) => page.render(tab(true, active)) };
   }
@@ -856,8 +842,7 @@ describe("the relay tab's Sign in in the desktop app", () => {
     await turnsUntil(() => journalReads() > 0);
     expect(journalReads()).toBeGreaterThan(0);
     await press("Continue with Google");
-    answer.resolve(await returned(await opened.promise));
-    await act(async () => { await signedIn.promise; });
+    await comeBack(signedIn.promise);
     // the focus moves as the signed-in tab is drawn, in its layout effect
     await page.render(tab(true));
     const focused = focusedAtCommit ?? null;
@@ -871,7 +856,9 @@ describe("the relay tab's Sign in in the desktop app", () => {
     const url = await opened.promise;
     await press("Cancel");
     const response = await returned(url);
-    await act(async () => { answer.resolve(response); });
+    const stop = handOverReturn(response, () => undefined);
+    await act(async () => {});
+    stop();
     expect(await indexedAccountStore.get("session")).toBeUndefined();
     expect(buttons()).toContain("Continue with Google");
   });

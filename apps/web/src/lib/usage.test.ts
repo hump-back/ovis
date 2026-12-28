@@ -15,8 +15,6 @@ describe("usage meters", () => {
     expect(creditsText({ kind: "spend", currency: "JPY", used: 830, limit: null, used_percent: null })).toBe("¥830 spent");
     expect(creditsText({ kind: "spend", currency: "USD", used: null, limit: null, used_percent: null })).toBe("Unlimited");
     expect(creditsText({ kind: "balance", balance: 1231.84, unlimited: false })).toBe("1,232 credits");
-    expect(creditsText({ kind: "balance", balance: 4.5, unlimited: false, currency: "USD" })).toBe("$4.50");
-    expect(creditsText({ kind: "balance", balance: -0.32, unlimited: false, currency: "USD" })).toBe("-$0.32");
     expect(creditsText({ kind: "balance", balance: null, unlimited: false })).toBe("Available");
     expect(creditsText({ kind: "balance", balance: null, unlimited: true })).toBe("Unlimited");
   });
@@ -62,7 +60,7 @@ describe("usage meters", () => {
 
   it("looks up a pi-family pane's plan by the provider its conversation runs at", () => {
     const accounts = [provider("claude", [window(40)], "c@x"), provider("codex", [window(20)], "a@x"), provider("codex", [window(80)], "b@x")];
-    for (const agent of ["gjc", "omp", "omo", "pi"]) {
+    for (const agent of ["omp", "omo", "pi"]) {
       expect(planForPane(agent, "anthropic-subscription")).toBe("claude");
       expect(planForPane(agent, "openai-codex")).toBe("codex");
       expect(composerUsage(accounts, agent, [], [], "anthropic-subscription")?.account).toBe("c@x");
@@ -83,7 +81,6 @@ describe("usage meters", () => {
     expect(statusWindows(provider("codex", [window(84)]))).toEqual([window(84)]);
     expect(statusWindows(provider("claude", [window(22, "session", "Opus"), window(84)]))).toEqual([window(84)]);
     expect(statusWindows(provider("cursor", [window(80, "month")]))).toEqual([]);
-    expect(statusWindows(provider("devin", [window(40, "day"), window(84)]))).toEqual([window(40, "day"), window(84)]);
   });
   it("keeps Codex's weekly status chip even when it has a daily window", () => {
     expect(statusWindows(provider("codex", [window(40, "day"), window(84)]))).toEqual([window(84)]);
@@ -138,7 +135,7 @@ describe("usage meters", () => {
     const record = (minutesBefore: number, by: string, stale = false): ProviderUsage => ({ ...provider("claude", [window(40)], `${by}-${minutesBefore}`), checked_at: new Date(PC - minutesBefore * 60_000).toISOString(), recorded: { by: by as "omp", stale, signed_in: false } });
     const own: ProviderUsage = { ...provider("claude", [window(40)], "own"), checked_at: new Date(PC - 180 * 60_000).toISOString() };
     const heardAt: DeviceTime = { wall: NOW, running: 5_000 };
-    const held: HeldReport = { report: { providers: [record(4, "omp"), record(10, "gjc"), record(10, "a-tool-not-known-yet"), record(180, "omp", true), own] }, serverTime: new Date(PC).toISOString(), heardAt };
+    const held: HeldReport = { report: { providers: [record(4, "omp"), record(10, "pi"), record(10, "a-tool-not-known-yet"), record(180, "omp", true), own] }, serverTime: new Date(PC).toISOString(), heardAt };
     const stale = (from: HeldReport, minutes: number) => agedReport(from, minutes * 60_000).providers.map((usage) => usage.recorded?.stale ?? null);
     expect(stale(held, 0)).toEqual([false, false, false, true, null]);
     expect(stale(held, 5)).toEqual([false, false, false, true, null]);
@@ -200,7 +197,7 @@ describe("usage meters", () => {
 
   const withProblem = (problem: ProviderUsage["problem"], recorded?: ProviderUsage["recorded"]): ProviderUsage => ({ ...provider("claude", [window(40)]), problem, ...(recorded ? { recorded } : {}) });
 
-  it("takes a number as what is used now when the server read it without a problem, a tool still records it, or a peer PC supplied a live reading", () => {
+  it("takes a number as what is used now when the server read it without a problem, a tool still records it, or another PC's live reading stands in", () => {
     expect(isCurrent(withProblem(null))).toBe(true);
     expect(isCurrent(withProblem("expired"))).toBe(false);
     expect(isCurrent({ ...withProblem("expired"), readOn: { pc: "Desk", at: NOW } })).toBe(true);
@@ -291,11 +288,10 @@ describe("usage meters", () => {
   const stored = (storage: Storage) => JSON.parse(storage.getItem("ovis.usage.readings") ?? "{}") as Record<string, { at: number; usage: { windows: UsageWindow[] } }>;
   const session = (used: number): UsageWindow => ({ ...window(used, "session"), resets_at: iso(2 * hour) });
   const weekly = (used: number): UsageWindow => ({ ...window(used, "week", "Fable"), resets_at: iso(48 * hour) });
-  const reading = (age: number, windows: UsageWindow[], skew = 0, peer?: string) => heldReport(null, {
+  const reading = (age: number, windows: UsageWindow[], skew = 0) => heldReport(null, {
     server_time: iso(skew),
     providers: [{
       ...provider("claude", windows, "me@example.com"), key, plan: "max", checked_at: iso(skew - age),
-      ...(peer === undefined ? {} : { read_on: peer }),
     }],
   }, { wall: NOW, running: 0 });
   const shown = (held: HeldReport, pc: typeof desk) => sharedReport(held.report, held, pc).providers[0]!;
@@ -330,22 +326,6 @@ describe("usage meters", () => {
       rememberReadings(second, target, NOW);
       expect(amounts(stored(storage)[key]!.usage.windows)).toEqual(merged);
     }
-  }));
-
-  it("does not resurrect a peer's evicted reading or individual window from browser storage", () => readings((storage) => {
-    rememberReadings(reading(minute, [session(85)], 0, "PC B"), desk, NOW);
-    expect(stored(storage)).toEqual({});
-    const local = reading(20 * minute, [session(15)]);
-    rememberReadings(local, desk, NOW);
-    expect(shown(local, desk).windows).toEqual([session(15)]);
-    expect(shown(reading(30 * minute, [session(10)]), laptop).windows).toEqual([session(15)]);
-
-    storage.clear();
-    const hybrid = reading(0, [{ ...session(60), checked_at: iso(-2 * minute), read_on: "PC B" }, weekly(80)]);
-    rememberReadings(hybrid, desk, NOW);
-    expect(stored(storage)[key]?.usage.windows).toEqual([weekly(80)]);
-    const restored = [{ ...session(20), checked_at: iso(-5 * minute) }, weekly(80)];
-    expect(shown(reading(0, restored), desk).windows).toEqual(restored);
   }));
 
   it("merges local and hub rows sharing same_account into one display entry, prefers healthy fresher readings, and keeps distinct accounts separate", () => {

@@ -49,7 +49,7 @@ interface Gate {
 }
 
 /**
- * The typing lease of every pane this PC owns the attach of, and the write gate it guards (docs/terminal-input.md). One
+ * The typing lease of every pane this PC owns the attach of, and the write gate it guards. One
  * holder per pane. While a lease is held, every other writer's bytes wait at `admit` (or are refused at `enter`) until
  * the holder acks a revoke or gives the lease back, or its permission has surely run out (its last grant or renewal +
  * LEASE_TTL_MS + LEASE_MARGIN_MS). Only those end the exclusion: any other ending (the holder left, its attach

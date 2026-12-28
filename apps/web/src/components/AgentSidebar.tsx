@@ -4,7 +4,7 @@ import { memo, type ReactNode, type RefObject, useCallback, useContext, useEffec
 import { ArrowDownAZ, ArrowDownUp, ArrowDownZA, BellOff, ChevronDown, ChevronRight, Clock, ClockArrowDown, ClockArrowUp, Ellipsis, Hourglass, Layers, Lock, Pin, Rows3, Terminal, X } from "lucide-react";
 
 import type { Machine } from "../../../../packages/protocol/machines.ts";
-import { paneStorageId } from "../../../../packages/protocol/machines.ts";
+import { LOCAL_MACHINE, paneStorageId } from "../../../../packages/protocol/machines.ts";
 import { paneTokenValues } from "../../../../packages/protocol/pane-tokens.ts";
 import type { AgentStatus, HerdrPane, HerdrWorkspace, PaneContext, PlanSummary, TabInfo } from "../../../../packages/protocol/protocol.ts";
 import { currentAgentRowTokens, subscribeAgentRowTokens } from "../lib/agentRowTokens.ts";
@@ -37,7 +37,7 @@ import { PanePressContext } from "../lib/paneSubmitContext.ts";
 import { registerPickedClose } from "../lib/agentPicks.ts";
 import { clearAgentStep, publishAgentRows, type AgentTarget } from "../lib/adjacentTarget.ts";
 import { closePane } from "../lib/api.ts";
-import { isMacPlatform } from "../lib/shortcutBindings.ts";
+import { isMacPlatform } from "../../../../packages/terminal/platform.ts";
 import { modalOpenBesides } from "../lib/shortcuts.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { AgentMark, hasAgentMark } from "./AgentMark.tsx";
@@ -52,6 +52,7 @@ import { RowMenu, type RowMenuItem } from "./RowMenu.tsx";
 import { BackgroundBadge, compactWorktreeName, ContextBadge, displayPaneTitle, onRowContextMenu, PlanBadge, StatusBadge } from "./SidebarParts.tsx";
 import { optimisticRoster, useOptimisticMachines } from "../lib/optimisticRoster.ts";
 import { cancelHoverPrefetch, immediatePanePrefetch, scheduleHoverPrefetch, warmPaneSwitch } from "../lib/hoverPrefetch.ts";
+import { tally, usageCounters, useShownCount } from "../lib/usageCounters.ts";
 import { badgeClasses } from "./ui/Badge.tsx";
 import { cn } from "./ui/cn.ts";
 import "./AgentSidebar.css";
@@ -550,7 +551,7 @@ export const AgentSidebar = memo(function AgentSidebar({ machines: rawStructure,
   const firstLines = useSyncExternalStore(subscribeTabLabels, shownTabLabels, shownTabLabels);
   const autoLabels = settings.autoTabNames ? firstLines : EMPTY_TAB_LABELS;
   const activity = useSidebarActivity();
-  // Settings → Agents order: herdr's order, or Activity across PCs using the hub's change times;
+  // Settings → Agents order: herdr's order, or Activity, across PCs by when each agent changed;
   // the pinned rows stand first, in the order they were pinned (lib/agentRoster.ts)
   // Settings → Agents order's By state, or the list alone (the switch's Agents)
   const stateGroups = settings.agentGroups || alone;
@@ -964,7 +965,8 @@ export const AgentSidebar = memo(function AgentSidebar({ machines: rawStructure,
       (row?.querySelector<HTMLElement>(".agent-select") ?? sectionRef.current?.querySelector<HTMLElement>(".agent-section-toggle"))?.focus({ preventScroll: true });
     }
   }, [foldedHelpers, shownGroups, stateFolds, restingLine]);
-  const toggleHelpers = (key: string): void => {
+  const toggleHelpers = (key: string, machineId: string): void => {
+    tally(() => usageCounters.paneUse("agent_helpers_fold", machineId));
     const stored = loadOpenHelpers();
     const live = new Set(machines.flatMap((machine) => machine.snapshot?.panes.map((pane) => sidebarPinKey(machine.id, pane.pane_id)) ?? []));
     const kept = pruneSidebarPins(stored.filter((held) => held !== key), live, machines, hidden);
@@ -981,7 +983,7 @@ export const AgentSidebar = memo(function AgentSidebar({ machines: rawStructure,
     const more = helpers.some((row) => !foldedHelpers.has(row));
     const helpersOfTitle = t("Helpers of {title}", { title: describe(agentRow).title });
     return <li className="agent-helpers relative" key={`helpers:${key}`} data-helpers-of={key} data-more={more ? "" : undefined} hidden={hidden || undefined}>
-      <button type="button" className="agent-helpers-toggle flex items-center gap-[var(--space-1)] w-full min-h-[var(--side-row)] py-0 pr-0 pl-[var(--space-6)] border-0 rounded-md bg-transparent text-text-dim text-meta font-[var(--fw-medium)] leading-[var(--lh-tight)] text-left cursor-pointer focus-visible:outline-offset-[calc(var(--ring-offset)*-1)] hover-fine:hover:bg-[var(--side-hover)] hover-fine:hover:text-text" aria-expanded={open} title={helpersOfTitle} onClick={() => toggleHelpers(key)}>
+      <button type="button" className="agent-helpers-toggle flex items-center gap-[var(--space-1)] w-full min-h-[var(--side-row)] py-0 pr-0 pl-[var(--space-6)] border-0 rounded-md bg-transparent text-text-dim text-meta font-[var(--fw-medium)] leading-[var(--lh-tight)] text-left cursor-pointer focus-visible:outline-offset-[calc(var(--ring-offset)*-1)] hover-fine:hover:bg-[var(--side-hover)] hover-fine:hover:text-text" aria-expanded={open} title={helpersOfTitle} onClick={() => toggleHelpers(key, agentRow.machine.id)}>
         {open ? <ChevronDown className={cn(SECTION_CARET_CLASS, "me-0")} aria-hidden="true" /> : <ChevronRight className={cn(SECTION_CARET_CLASS, "me-0")} aria-hidden="true" />}
         <span className="agent-helpers-name min-w-0 overflow-hidden text-ellipsis whitespace-nowrap" aria-hidden="true">{t("Helpers")}</span>
         <span className="visually-hidden">{helpersOfTitle}</span>
@@ -1018,7 +1020,7 @@ export const AgentSidebar = memo(function AgentSidebar({ machines: rawStructure,
     return <AgentItem key={paneStorageId(machine.id, pane.pane_id)} base={structuralRows.get(pinKey) ?? row} agent={agent} agentLabel={entry.agentLabel}
       selected={selected} picked={picked} hidden={hidden} filterContext={filterContext} depth={depth} more={line?.more} through={line?.through}
       count={machines.length} rowTokens={rowTokens} autoLabels={autoLabels} offlineWord={online ? null : stateWord(machine)} startedBy={startedBy}
-      status={status} group={group} since={since} muted={muted?.includes(paneMuteKey(machine.id, pane.pane_id)) === true} locked={locked.has(pinKey)}
+      status={status} group={group} since={since} muted={muted.includes(paneMuteKey(machine.id, pane.pane_id))} locked={locked.has(pinKey)}
       watching={watching} actions={rowActions} menuOpen={menu?.key === pinKey} setMenu={setMenu} sheet={sheet} />;
   };
 
@@ -1091,6 +1093,9 @@ export const AgentSidebar = memo(function AgentSidebar({ machines: rawStructure,
       : listItems(shownPeople);
   const pinnedItems = split.pinned.map((row) => agentItem(row));
   const backgroundItems = listItems(parts.background, backgroundFolded);
+  const ownRows = folded ? [] : rows.filter((row) => row.machine.id === LOCAL_MACHINE);
+  useShownCount("agent_pinned", ownRows.some((row) => pinned.includes(rowKey(row))), LOCAL_MACHINE);
+  useShownCount("agent_locked", ownRows.some((row) => locked.has(rowKey(row))), LOCAL_MACHINE);
   const shouldTick = pageVisible && !folded && (hasVisibleAge || Object.values(stamps).some((pc) => Object.keys(pc.rows).length > 0));
   // An opened list shows the current age before paint, not at the next half-minute tick.
   useLayoutEffect(() => { if (shouldTick) setNow(Date.now()); }, [shouldTick]);

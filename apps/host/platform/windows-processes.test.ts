@@ -52,7 +52,7 @@ it("reads the command line of a process that started since the last scan", () =>
 it("takes the parent from the process it opened, when Windows handed the number on after the list was taken", () => {
   const processes = panes(3);
   const { api } = fakeWindows(processes);
-  processes.push({ pid: 900, parent: 88, listedParent: 101, started: 9_000, commandLine: "gjc.exe" });
+  processes.push({ pid: 900, parent: 88, listedParent: 101, started: 9_000, commandLine: "omo.exe" });
   expect(nativeProcessRows(api, new Map())?.find((row) => row.pid === 900)?.parent).toBe(88);
 });
 
@@ -100,8 +100,8 @@ it("reads again a number Windows handed on to a new process", () => {
   const known = new Map();
   nativeProcessRows(api, known);
   reads.length = 0;
-  processes[1] = { pid: 101, parent: 4, started: 9_000, commandLine: "gjc.exe" };
+  processes[1] = { pid: 101, parent: 4, started: 9_000, commandLine: "omo.exe" };
   const rows = nativeProcessRows(api, known);
   expect(reads).toEqual([101]);
-  expect(rows?.find((row) => row.pid === 101)).toEqual({ pid: 101, parent: 4, path: "C:\\bin\\101.exe", commandLine: "gjc.exe", started: 9_000 });
+  expect(rows?.find((row) => row.pid === 101)).toEqual({ pid: 101, parent: 4, path: "C:\\bin\\101.exe", commandLine: "omo.exe", started: 9_000 });
 });

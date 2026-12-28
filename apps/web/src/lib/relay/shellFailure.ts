@@ -1,21 +1,21 @@
 import { AccountOpenUnsupportedError, RelayPcOfflineError, serverOf } from "../../../../../packages/mux/relay-channel.ts";
 import { MuxProtocolError } from "../../../../../packages/mux/relay-mux.ts";
 import { SignedOutError } from "../../../../../packages/account/service-wire.ts";
-import { nextOpenStep, openRefusalOf } from "../account/openPc.ts";
+import { nextOpenStep, openRefusalOf } from "../../../../../next/bridge/lib/account/openPc.ts";
 import { keepFinding } from "./keptPcFacts.ts";
-import { ServerIdentityChangedError } from "./device.ts";
+import { ServerIdentityChangedError } from "../../../../../next/bridge/lib/relay/device.ts";
 import { holdWaitMs } from "./joinHold.ts";
-import { markPcRemoved } from "./removedPcs.ts";
-import { failureOf, forgetsDevice, keyMismatch, notReadyReasonOf, offerChangedOf, offerOf, type Attempt } from "./shellState.ts";
+import { markPcRemoved } from "../../../../../next/bridge/lib/relay/removedPcs.ts";
+import { failureOf, forgetsDevice, keyMismatch, notReadyReasonOf, offerChangedOf, offerOf, type Attempt } from "../../../../../next/bridge/lib/relay/shellState.ts";
 import { ADMISSION_WAIT_MS } from "./accountController.ts";
-import { askRefusingPcVersion } from "./pcVersion.ts";
-import { issueLaunch } from "./shellRoute.ts";
+import { askRefusingPcVersion } from "../../../../../next/bridge/lib/relay/pcVersion.ts";
+import { issueLaunch } from "../../../../../next/bridge/lib/relay/shellRoute.ts";
 import { AccountPcError } from "../account/join.ts";
 import { refusalOf } from "./firstLink.ts";
-import { ACCOUNT_READ_WAIT_MS, keyRefused, pairingTakesOver } from "./pcHub.ts";
+import { ACCOUNT_READ_WAIT_MS, keyRefused, pairingTakesOver } from "../../../../../next/bridge/lib/relay/pcHub.ts";
 import { pcOpenability } from "./pcPick.ts";
 import { keepLaunchTried, launchTried } from "./shellFront.ts";
-import { appShell } from "../appShell.ts";
+import { appShell } from "../../../../../next/bridge/lib/appShell.ts";
 import type { ShellPorts } from "./shellPorts.ts";
 
 const HOLD_RETRY_MIN_MS = 1_000;
@@ -26,7 +26,7 @@ const HOLD_RETRY_MAX_MS = 30_000;
  * what is forgotten or kept, and the failure screen. Over the shell's ports (ShellPorts).
  */
 export function createShellFailure(p: ShellPorts) {
-  const { navigate } = p;
+  const { replace } = p;
   const accountOpenAgain = async (attempt: Attempt, tries: number): Promise<void> => {
     // the attempt begins with this read, not with the open after it (NetworkRetry)
     p.began();
@@ -180,10 +180,12 @@ export function createShellFailure(p: ShellPorts) {
     const mismatch = error instanceof ServerIdentityChangedError && error.saved !== undefined && error.offered !== undefined
       ? keyMismatch(attempt.offer.server_id, [{ key: error.saved, from: "saved" }, { key: error.offered, from: "link" }]) : null;
     if (p.launchedHere && attempt.paired && attempt.fresh !== true && p.app === null && failure === "pc-offline" && error instanceof RelayPcOfflineError && refused === undefined && !p.launchStays() && p.entries === 0) {
-      if (await issueLaunch(p.decisions, { resume: true }, () => p.last === attempt && p.entries === 0 && !p.launchStays())) {
-        p.cancelAttempt(); p.left = true; keepLaunchTried([...launchTried(), attempt.offer.server_id]); navigate("/"); return;
-      }
+      const goesOn = await issueLaunch(p.decisions, { resume: true }, () => p.last === attempt && p.entries === 0 && !p.launchStays());
       if (p.last !== attempt) return;
+      if (goesOn) {
+        // in place of this page: Back to a PC that is off would only connect to it again
+        p.cancelAttempt(); p.left = true; keepLaunchTried([...launchTried(), attempt.offer.server_id]); replace("/"); return;
+      }
     }
     const finalFailure = (refused === undefined ? null : refusalOf(refused)) ?? failure;
     if (finalFailure === "relay-unreachable" && attempt.paired && !attempt.fresh) {

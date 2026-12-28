@@ -227,6 +227,73 @@ describe("incremental Claude transcripts", () => {
     expect(tasks(turns).map((task) => task.result)).toEqual([pointer.replace("a3e6", "b1").trim()]);
   });
 
+  it("shows no card for a subagent waiting on its own background work, and the card of its report when it comes", () => {
+    const { handback, ended, report } = handbackRecords();
+    // Claude Code 2.1.35x: the same task notifies each time the subagent stops to wait on its own background work
+    const waiting = notification("a3e6", "toolu_a3e6", "This agent has not reported yet: it is waiting on its own background work and will deliver its report through SubagentHandback when that finishes.", "completed", 'Agent "Price the path" is waiting on its own background work')
+      .replace("<result>", "<note>This agent stopped with background work of its own still running. It may resume on its own when that work completes or reports, and the same task-id notifies again if it does; the result below may be interim.</note><result>");
+    const turns = appendRecords([user("Price it"), assistant([{ type: "text", text: "Started." }], "end_turn"), user(waiting), enqueue(waiting), user(waiting), handback, user(ended)]);
+    expect(turns.flatMap((turn) => turn.parts.filter((part) => part.kind === "notice"))).toEqual([]);
+    expect(tasks(turns).map(({ id, title, result }) => ({ id, title, result }))).toEqual([{ id: "a3e6", title: "Price the path", result: report }]);
+    expect(tasks(appendRecords([user("Price it"), user(waiting)]))).toEqual([]);
+  });
+
+  /** a notice as Claude Code 2.1.330 to 2.1.354 writes it: a run the agent resumed by itself names no tool call, and each ends with its usage */
+  const runNotice = (run: { use?: string; waiting?: boolean; status?: string; summary?: string; result: string; ms: number }) => `<task-notification>\n<task-id>a1</task-id>\n${run.use === undefined ? "" : `<tool-use-id>${run.use}</tool-use-id>\n`}<status>${run.status ?? "completed"}</status>\n<summary>${run.summary ?? `Agent "Fix the lease" ${run.waiting ? "is waiting on its own background work" : "finished"}`}</summary>\n<note>${run.waiting ? "This agent stopped with background work of its own still running. It may resume on its own when that work completes or reports, and the same task-id notifies again if it does; the result below may be interim." : "A task-notification fires each time this agent stops with no live background children of its own."}</note>\n<result>${run.result}</result>\n<usage><tool_uses>3</tool_uses><duration_ms>${run.ms}</duration_ms></usage>\n</task-notification>`;
+  const carried = (block: string) => [enqueue(block), user(block)];
+
+  it("shows the report of every run of a subagent that waited and was asked again, also where the notice names no tool call", () => {
+    const first = runNotice({ result: "Fixed in one commit", ms: 30 });
+    const turns = appendRecords([
+      user("Fix it"),
+      ...carried(runNotice({ use: "toolu_one", waiting: true, result: "Waiting for the check", ms: 10 })),
+      ...carried(runNotice({ waiting: true, result: "Waiting for the rerun", ms: 20 })),
+      enqueue(first),
+      // the next run's notice can be queued before the first one is taken in
+      enqueue(runNotice({ use: "toolu_two", waiting: true, result: "Waiting for the check", ms: 40 })),
+      user(first),
+      ...carried(runNotice({ result: "Findings closed in a second commit", ms: 50 })),
+      ...carried(runNotice({ waiting: true, result: "Waiting again", ms: 60 })),
+      ...carried(runNotice({ status: "failed", summary: 'Agent "Fix the lease" failed: API error', result: "", ms: 70 })),
+    ]);
+    expect(tasks(turns).map(({ title, status, result }) => ({ title, status, result }))).toEqual([
+      { title: "Fix the lease", status: "completed", result: "Fixed in one commit" },
+      { title: "Fix the lease", status: "completed", result: "Findings closed in a second commit" },
+      { title: "Fix the lease", status: "failed", result: "" },
+    ]);
+  });
+
+  it("keeps the card of a subagent that ended, whatever its report and its title quote", () => {
+    const quoted = 'The notice reads <note>the result below may be interim</note> and <summary>Agent "x" is waiting on its own background work</summary>';
+    const ended = [
+      notification("a1", "one", quoted),
+      notification("a2", "two", "Done", "completed", 'Agent "Hide "Agent x" is waiting on its own background work" finished'),
+      notification("a3", "three", "", "failed", 'Agent "Reviewer" is waiting on its own background work'),
+      notification("a4", "four", "", "killed", 'Agent "Reviewer" was stopped by Claude'),
+    ];
+    expect(tasks(appendRecords([user("Review"), ...ended.flatMap(carried)])).map(({ id, status }) => [id, status])).toEqual([["a1", "completed"], ["a2", "completed"], ["a3", "failed"], ["a4", "cancelled"]]);
+  });
+
+  it("leaves what a waiting subagent handed back as its message, and puts the card where the subagent ended (#7521)", () => {
+    const { handback, pointer, report } = handbackRecords();
+    const waiting = notification("a3e6", "toolu_a3e6", pointer, "completed", 'Agent "Price the path" is waiting on its own background work');
+    const ended = notification("a3e6", "toolu_a3e6", pointer, "completed", 'Agent "Price the path" finished').replace("<tool-use-id>toolu_a3e6</tool-use-id>", "");
+    const says = (text: string) => assistant([{ type: "text", text }], "end_turn");
+    const rows = (turns: ConversationTurn[]) => turns.map((turn) => turn.parts.map((part) => part.kind === "text" ? part.text : part.kind === "task_result" ? `card: ${part.tasks[0]!.result}` : part.kind).join(" "));
+    // the order Claude Code 2.1.354 wrote: the notice is queued before the message is taken in, and taken in after the answer to it
+    for (const start of [[enqueue(waiting), handback, says("It waits"), user(waiting)], [handback, enqueue(waiting), user(waiting), says("It waits")]]) {
+      expect(rows(appendRecords([user("Price it"), ...start]))).toEqual(["Price it", "notice", "It waits"]);
+      // it ends without another message: its report is the one it gave while it waited
+      expect(rows(appendRecords([user("Price it"), ...start, enqueue(ended), user(ended), says("Done")]))).toEqual(["Price it", "notice", "It waits", `card: ${report}`, "Done"]);
+      // it ends with a message of its own, taken in before its notice, or after the notice was queued
+      const last = handbackRecords(["The price is 4."]);
+      for (const end of [[last.handback, enqueue(ended), user(ended)], [enqueue(ended), last.handback, user(ended)]]) {
+        const turns = appendRecords([user("Price it"), ...start, ...end, says("Done")]);
+        expect(rows(turns)).toEqual(["Price it", "notice", "It waits", "card: The price is 4.", "Done"]);
+      }
+    }
+  });
+
   it("names a tool's pictures and a prompt that is only a picture the same live as cold", () => {
     const picture = { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgoAAAANSUhEUg==" } };
     const turns = appendRecords([

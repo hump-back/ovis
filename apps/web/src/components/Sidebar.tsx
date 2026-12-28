@@ -166,6 +166,7 @@ export const Sidebar = memo(function Sidebar({ snapshot: rawSnapshot, online, se
   }, [filtering]);
   const backgroundFolded = filtering ? backgroundFilterFold ?? false : backgroundCollapsed;
   const toggleBackground = (): void => {
+    tally(() => usageCounters.paneUse("background_workspaces", machineId));
     if (filtering) { setBackgroundFilterFold(!backgroundFolded); return; }
     setBackgroundCollapsed(!backgroundCollapsed);
     try { localStorage.setItem(backgroundFoldKey(machineId), backgroundCollapsed ? "0" : "1"); } catch { /* storage denied: this page keeps it */ }
@@ -326,6 +327,7 @@ export const Sidebar = memo(function Sidebar({ snapshot: rawSnapshot, online, se
     workspaceRoot.current?.querySelector<HTMLElement>(`.workspace-group[data-workspace="${CSS.escape(id)}"] > .workspace-header .workspace-select`)?.focus({ preventScroll: true });
   }, [pins]);
   const togglePin = (state: MenuState): void => {
+    tally(() => usageCounters.paneUse("workspace_pin", machineId));
     const id = state.workspace.workspace_id;
     const back = state.previousFocus === undefined ? state.anchor : state.previousFocus;
     if (back?.closest(`.workspace-group[data-workspace="${CSS.escape(id)}"]`)) refocusRow.current = id;
@@ -559,7 +561,7 @@ export const Sidebar = memo(function Sidebar({ snapshot: rawSnapshot, online, se
       // a tab is a drive action, so a watching device is not offered it
       ...(online && !watching ? [{ id: "new-tab", label: t("New tab with agent…"), icon: Bot, run: () => newTab(false) }] : []),
       ...(offer === undefined ? [] : [{ id: "collie", label: t(offer === null ? "Call the Collie…" : "Call the Collie"), icon: Bot, glyph: <CollieFace decorative />,
-        run: () => { if (offer === null) newTab(true); else actions.selectPane(offer); } }]),
+        run: () => { tally(() => usageCounters.paneUse("collie_call", machineId)); if (offer === null) newTab(true); else actions.selectPane(offer); } }]),
       ...(!renameOffered || !renamesWorkspace(workspace.workspace_id) ? [] : [{ id: "rename-workspace", label: t("Rename workspace"), icon: Pencil, run: () => beginWorkspaceRename(workspace) }]),
       ...(historyOffered && !watching ? [{ id: "session-history", label: t("Earlier sessions…"), icon: History, run: () => actions.openSessionHistory({ machineId, workspaceId: workspace.workspace_id, agent: (panes.length > 0 ? currentPane(workspace, panes) : null)?.agent ?? null }) }] : []),
       ...(holdsLock(closes) ? [] : [{ ...closeItem, label: t(sameRepo.length > 0 ? "Close group" : "Close workspace"), divider: false }]),

@@ -233,11 +233,9 @@ describe("a push its service did not take", () => {
     }, "blocked", { inUse: () => inUse })).toEqual([]);
   });
 
-  it("tells the chat webhook once, however often the push is tried", async () => {
-    const hooks: string[] = [];
-    await failedThen(() => fake.answerWith(503), "blocked", { webhook: { prefs: () => ({ input: true, done: "always" }), wants: () => true, generation: () => 0, destination: () => "hook", send: ({ body }) => { hooks.push(body); } } });
+  it("gives a question up after the last further try", async () => {
+    await failedThen(() => fake.answerWith(503));
     expect(fake.tries).toBe(3);
-    expect(hooks).toEqual(["waiting for your input"]);
   });
 
   it("tells again of a terminal that ended, of terminals that all stopped and of a new device", async () => {
@@ -392,6 +390,142 @@ describe("one phone, registered more than once", () => {
   });
 });
 
+describe("one phone, held by two sign-ins", () => {
+  const WATCH = "watch";
+  const all: AlertPrefs = { input: true, done: "always" };
+  const none: AlertPrefs = { input: false, done: "off" };
+  const kept = () => (JSON.parse(readFileSync(join(stateDir, "push-subscriptions.json"), "utf8")) as { endpoint: string; device_id: string | null; alerts?: AlertPrefs }[])
+    .map(({ endpoint, device_id, alerts }) => [endpoint.at(-1), device_id, alerts?.done]);
+  const both = (options: Parameters<typeof service>[0] = {}) => service({ canAnswer: (device) => device !== WATCH, ...options });
+  async function turn(push: Push, end: AgentStatus) {
+    push.seed([pane("w1:p1", "working", "claude")]);
+    await push.onStatus("w1:p1", end);
+    await push.settled();
+  }
+
+  it.each([["a pairing", "drive"], ["the PC's own sign-in", null]])("keeps what %s holds when a watch-only pairing of the phone chooses, and turns alerts off", async (_name, holder) => {
+    const push = both();
+    push.subscribe(phoneEndpoint("a"), all, holder);
+    await push.sendTest(phoneEndpoint("a").endpoint);
+    const before = push.status(phoneEndpoint("a"), holder);
+    expect(before?.last_success_at).toBeString();
+    push.subscribe(phoneEndpoint("b"), none, WATCH);
+    expect(kept()).toEqual([["a", holder, "always"], ["b", WATCH, "off"]]);
+    expect(push.status(phoneEndpoint("a"), holder)).toEqual(before);
+    await turn(push, "blocked");
+    expect(bodies()).toEqual(["Alerts are on for this device", "waiting for your input"]);
+    push.unsubscribe(phoneEndpoint("b").endpoint);
+    expect(kept()).toEqual([["a", holder, "always"]]);
+  });
+
+  it("keeps two driving pairings apart too, whichever chose last", () => {
+    const push = both();
+    push.subscribe(phoneEndpoint("a"), all, "one");
+    push.subscribe(phoneEndpoint("b"), none, "two");
+    push.subscribe(phoneEndpoint("a"), { ...all, done: "long" }, "one");
+    expect(kept()).toEqual([["b", "two", "off"], ["a", "one", "long"]]);
+    push.unsubscribe(phoneEndpoint("a").endpoint);
+    expect(kept()).toEqual([["b", "two", "off"]]);
+  });
+
+  it.each([["drive", null], [null, "drive"], [null, WATCH]])("is one phone to %p, which turns off what %p registered", (by, holder) => {
+    const push = both();
+    push.subscribe(phoneEndpoint("a"), all, holder);
+    push.subscribe(phoneEndpoint("b"), { ...all, done: "long" }, by);
+    expect(kept()).toEqual([["a", holder, "long"], ["b", by, "long"]]);
+    push.unsubscribe(phoneEndpoint("b").endpoint);
+    expect(kept()).toEqual([]);
+  });
+
+  it("keeps both phone addresses and their new alert choices across restart and revocation of the former pairing", () => {
+    const push = both();
+    push.subscribe(phoneEndpoint("a"), all, "former");
+    push.subscribe(phoneEndpoint("b"), all, "former");
+    push.subscribe(phoneEndpoint("a"), none, "again");
+    const restarted = both();
+    restarted.revokeDevice("former");
+    expect(kept()).toEqual([["b", "again", "off"], ["a", "again", "off"]]);
+  });
+
+  it("takes over what the pairing before it left when the phone paired again at the same address", () => {
+    const push = both();
+    push.subscribe(phoneEndpoint("a"), all, "former");
+    push.subscribe(phoneEndpoint("b"), all, "former");
+    push.subscribe(phoneEndpoint("c"), all, "other");
+    push.subscribe(phoneEndpoint("b"), { ...all, done: "long" }, "again");
+    expect(kept()).toEqual([["a", "again", "long"], ["c", "other", "always"], ["b", "again", "long"]]);
+    push.unsubscribe(phoneEndpoint("b").endpoint);
+    expect(kept()).toEqual([["c", "other", "always"]]);
+  });
+
+  it.each<[string, AlertPrefs, AlertPrefs, AgentStatus]>([
+    ["both want it", all, all, "blocked"],
+    ["the newest wants permissions only", all, { input: false, permission: true, done: "off" }, "blocked"],
+    ["they wait differently for a finish", all, { input: true, done: "long" }, "done"],
+    ["the newest wants no finish", { input: true, done: "long" }, none, "done"],
+  ])("rings once, for whichever of them wants the alert (%s)", async (_name, first, second, end) => {
+    const push = both({ timing: { short: 0, long: 20, longTurn: 0 } });
+    push.subscribe(phoneEndpoint("a"), first, "drive");
+    push.subscribe(phoneEndpoint("b"), second, WATCH);
+    await turn(push, end);
+    expect(bodies()).toEqual([end === "done" ? "work finished" : "waiting for your input"]);
+  });
+
+  it("still tells the other one of a question whose newest address was turned off while it waited", async () => {
+    const { push, clock } = timed({ canAnswer: (device) => device !== WATCH, timing: { ...now, short: 100 } });
+    push.subscribe(phoneEndpoint("a"), all, "drive");
+    push.subscribe(phoneEndpoint("b"), all, WATCH);
+    push.seed([pane("w1:p1", "working", "claude")]);
+    void push.onStatus("w1:p1", "blocked");
+    push.unsubscribe(phoneEndpoint("b").endpoint);
+    await clock.to(1_000);
+    expect(bodies()).toEqual(["waiting for your input"]);
+  });
+
+  it.each([
+    ["an error", (push: Push) => push.onFailed("w1:p1"), "stopped on an error"],
+    ["a terminal's end", (push: Push) => push.onEnded("w1:p1"), "terminal ended"],
+    ["the loss of all terminals", (push: Push) => push.onTerminalsLost(), "all terminals stopped, likely out of memory"],
+  ])("still tells the other one of %s when the newest was turned off while it was held", async (_name, happens, body) => {
+    let inUse = true;
+    const { push, clock } = timed({ canAnswer: (device) => device !== WATCH, inUse: () => inUse });
+    for (const [id, device] of [["a", "drive"], ["b", WATCH]] as const) push.subscribe(phoneEndpoint(id), { ...all, error: true }, device);
+    push.seed([{ ...pane("w1:p1", "idle", "claude"), agent: "claude" }]);
+    void happens(push);
+    await clock.to(1_000);
+    push.unsubscribe(phoneEndpoint("b").endpoint);
+    inUse = false;
+    await clock.to(30_000);
+    expect(bodies()).toEqual([body]);
+  });
+
+  it.each([["a", "the older"], ["b", "the newest"]])("does not tell the phone of a device it paired itself, by the address %p, %s", async (by) => {
+    const push = both();
+    const browser = { ...fake.subscription, endpoint: `${fake.subscription.endpoint}-desk` };
+    push.subscribe(browser, undefined, null, ["d".repeat(32)]);
+    push.subscribe(phoneEndpoint("a"), all, "drive", ["a".repeat(32)]);
+    push.subscribe(phoneEndpoint("b"), all, WATCH, ["b".repeat(32)]);
+    await push.devicePaired(PAIRED, [by.repeat(32)]);
+    // the desk's browser alone
+    expect(bodies()).toEqual(["New device paired: phone"]);
+    await push.devicePaired(PAIRED, ["c".repeat(32)]);
+    expect(fake.received).toHaveLength(3);
+  });
+
+  it.each([
+    ["an error", (push: Push) => push.onFailed("w1:p1"), "stopped on an error"],
+    ["a terminal's end", (push: Push) => push.onEnded("w1:p1"), "terminal ended"],
+  ])("tells %s that only the older one wants", async (_name, happens, body) => {
+    const push = both();
+    push.subscribe(phoneEndpoint("a"), { ...all, error: true }, "drive");
+    push.subscribe(phoneEndpoint("b"), { ...none, error: false }, WATCH);
+    push.seed([{ ...pane("w1:p1", "idle", "claude"), agent: "claude" }]);
+    await happens(push);
+    await push.settled();
+    expect(bodies()).toEqual([body]);
+  });
+});
+
 describe("two PCs, one phone app", () => {
   it("names the alerts of two PCs apart, so one does not take the other's question off the phone", async () => {
     for (const [index, status] of (["blocked", "done"] as const).entries()) {
@@ -446,9 +580,8 @@ describe("a very long name", () => {
     expect(sizes[0]).toBeLessThanOrEqual(4_096);
   });
 
-  it("is cut between characters, on every alert and for the chat webhook, and leaves the phone its PC", async () => {
-    const hooks: string[] = [];
-    const push = service({ webhook: { prefs: () => ({ input: true, done: "always", error: true }), wants: () => true, generation: () => 0, destination: () => "hook", send: ({ title }) => { hooks.push(title); } } });
+  it("is cut between characters, on every alert, and leaves the phone its PC", async () => {
+    const push = service();
     push.subscribe(phoneEndpoint("a"), { input: true, done: "always", error: true });
     push.seed([pane("w1:p1", "working", "🙂".repeat(3_000))]);
     for (const status of ["blocked", "working", "done"] as const) { await push.onStatus("w1:p1", status); await push.settled(); }
@@ -460,6 +593,5 @@ describe("a very long name", () => {
       expect(payload.title).toMatch(/^(?:🙂)+…$/u);
       expect(payload.endpoint).toBe(phoneEndpoint("a").endpoint);
     }
-    expect(hooks).toEqual(fake.received.map(({ payload }) => payload.title));
   });
 });

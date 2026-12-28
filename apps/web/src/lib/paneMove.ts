@@ -63,6 +63,7 @@ export function carryPaneState(machineId: string, from: string, to: string, draf
  * the move was made (the server's `pane-moved`, #1503): what carryPaneState carries, the pane's pending-message
  * rows (held as they were: nothing is sent), its place in the chat, its sidebar pin and the documents open beside it. Safe to run again for the same move (each
  * tab hears it, the moving one also from its own request): what was carried is not under the old ID any more.
+ * Its mute is not among them: the server moves that by terminal, and a change made here would be saved over its list.
  */
 export function carryMovedPane(machineId: string, from: string, to: string): void {
   if (from === to) return;

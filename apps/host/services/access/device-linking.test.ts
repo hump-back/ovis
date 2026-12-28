@@ -95,7 +95,8 @@ describe("a row that waits to link, linked (promote)", () => {
     const linked = w.store.linkAccountKey(a.id, a.key, a.key, ACCOUNT, "s1", true);
     expect(linked).toMatchObject({ id: a.id, label: "A", role: "drive", via_relay: true, current: false });
     expect(w.log).toEqual([
-      "write account-pc.json", "write account-pc.json", "write devices.json",
+      // the third write of the account file: this PC keeps a device list from here
+      "write account-pc.json", "write account-pc.json", "write devices.json", "write account-pc.json",
       "code ended", "closed B (waiting)", "paired A disk A", "write account-pc.json", "relinked A \"s1\"",
     ]);
     const row = rowOnDisk(w.dir, a.id)!;
@@ -220,10 +221,10 @@ describe("a row that waits to link, linked (promote)", () => {
     const w = world();
     const a = await waiting(w, "A");
     w.log.splice(0);
-    w.failNth.set("account-pc.json", 3);
+    w.failNth.set("account-pc.json", 4);
     quiet("error");
     expect(() => w.store.linkAccountKey(a.id, a.key, a.key, ACCOUNT, "s1", true)).toThrow("planted write failure, account-pc.json");
-    expect(w.log).toEqual(["write account-pc.json", "write account-pc.json", "write devices.json", "code ended", "paired A disk A", "fail account-pc.json"]);
+    expect(w.log).toEqual(["write account-pc.json", "write account-pc.json", "write devices.json", "write account-pc.json", "code ended", "paired A disk A", "fail account-pc.json"]);
     expect(rowOnDisk(w.dir, a.id)?.account).toBe(ACCOUNT);
     expect(w.store.failsClosed).toBe(true);
     expect(w.log).not.toContain("relinked A \"s1\"");

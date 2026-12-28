@@ -5,13 +5,14 @@
  */
 import type { AgentStatus, CoreStatusTime, HerdrPane, PaneContext, PlanSummary, ServerMessage, SessionSnapshot, TabInfo } from "../../../packages/protocol/protocol.ts";
 import { alertStatus } from "../../../packages/protocol/notify-policy.ts";
-import { holdsTaskTurn } from "../../../packages/protocol/task-agents.ts";
+import { isTaskAgent } from "../../../packages/protocol/task-agents.ts";
 import { collectorHerdr } from "../herdr/client.ts";
 import type { BackgroundWait } from "../panes/background-wait.ts";
 import type { CardWaits } from "../panes/card-waits.ts";
 import type { startStatusCollector } from "../herdr-host/collector.ts";
 import type { CompletionTracker } from "../panes/completion.ts";
-import { capabilities, readsPromptCards } from "../runtime/capabilities.ts";
+import { asksAtRest, capabilities, readsPromptCards } from "../runtime/capabilities.ts";
+import type { PaneAlert } from "./pane-alert.ts";
 import type { StatusVerification } from "./status-verification.ts";
 import type { SessionManager } from "./session-manager.ts";
 import { herdrLifetime, type Finishes } from "../panes/finishes.ts";
@@ -37,7 +38,7 @@ export type StatusCollectorHub = {
   readonly broadcastAll: (message: ServerMessage) => void;
   readonly completions: CompletionTracker;
   readonly paneStatus: (paneId: string, status: AgentStatus, about?: { background_tasks?: number; plan?: PlanSummary | null; context?: PaneContext | null; core_status_time?: CoreStatusTime; }) => ServerMessage;
-  readonly alert: (paneId: string, status: AgentStatus) => void;
+  readonly alert: PaneAlert;
   readonly waitingOn: (paneId: string) => boolean;
   readonly resting: (paneId: string, agent: string | null | undefined, status: AgentStatus) => AgentStatus;
   readonly push: PushService;
@@ -70,7 +71,7 @@ export function statusCollectorArgs(hub: StatusCollectorHub): Parameters<typeof 
   const restoreCards = (panes: readonly HerdrPane[]): void => {
     for (const { pane: paneId, card, terminal } of push.cardsLeft()) {
       const pane = panes.find((listed) => terminal === undefined ? listed.pane_id === paneId : listed.terminal_id === terminal);
-      if (pane && readsPromptCards(capabilities(), pane) && !hub.ownStatus.tracks(pane.pane_id)) hub.cards.restore(pane.pane_id, card, pane.agent_status);
+      if (pane && readsPromptCards(capabilities(), pane, asksAtRest(capabilities(), pane.agent)) && !hub.ownStatus.tracks(pane.pane_id)) hub.cards.restore(pane.pane_id, card, pane.agent_status);
     }
   };
   return [{
@@ -86,17 +87,18 @@ export function statusCollectorArgs(hub: StatusCollectorHub): Parameters<typeof 
       alert(paneId, alertStatus("idle", waitingOn(paneId)));
     },
     onBaseline: (panes, newer = new Set(), askedAt = Date.now(), created = new Map(), tabs: readonly TabInfo[] = []) => {
+      push.roster(panes, askedAt);
       // A roster may already show a terminal under its new pane ID while its move event is in transit.
       const roster = new Map<string, string | null>();
       for (const pane of panes) {
         if (pane.terminal_id) roster.set(pane.terminal_id, roster.has(pane.terminal_id) ? null : pane.pane_id);
       }
       const projected = panes.map((pane) => ({ ...pane, agent_status: resting(pane.pane_id, pane.agent, pane.agent_status) }));
-      for (const pane of projected) if (pane.agent === "claude" || pane.agent === "opencode" || holdsTaskTurn(pane.agent)) hub.waits.seed(pane.pane_id, pane.agent_status);
+      for (const pane of projected) if (pane.agent === "claude" || pane.agent === "opencode" || isTaskAgent(pane.agent)) hub.waits.seed(pane.pane_id, pane.agent_status);
       const reported = projected.map((pane) => ({ ...pane, agent_status: alertStatus(pane.agent_status, waitingOn(pane.pane_id)) }));
       const reportedByPane = new Map(reported.map((pane) => [pane.pane_id, pane.agent_status]));
       restoreCards(projected.filter((pane) => !newer.has(pane.pane_id)));
-      const alerted = reported.map((pane) => ({ ...pane, agent_status: hub.cards.alerted(pane.pane_id, pane.agent_status) }));
+      const alerted = reported.map((pane) => ({ ...pane, agent_status: alert.hears(pane.pane_id, pane.agent_status) }));
       // web push alone hears a new pane's first reading as a change from its creation; everything else takes the
       // snapshot as for any pane, the queue below included
       for (const pane of alerted) {
@@ -145,15 +147,21 @@ export function statusCollectorArgs(hub: StatusCollectorHub): Parameters<typeof 
         if (!newer.has(pane.pane_id)) gate.baseline(pane.pane_id, settled(pane), askedAt);
         gate.drain(pane.pane_id);
       }
-      for (const pane of panes) if (!newer.has(pane.pane_id) && (pane.agent === "claude" || pane.agent === "opencode" || holdsTaskTurn(pane.agent))) hub.waits.status(pane.pane_id, settled(pane));
+      for (const pane of panes) if (!newer.has(pane.pane_id) && (pane.agent === "claude" || pane.agent === "opencode" || isTaskAgent(pane.agent))) hub.waits.status(pane.pane_id, settled(pane));
       const reportedByPane = new Map(panes.map((pane) => [pane.pane_id, alertStatus(settled(pane), waitingOn(pane.pane_id))]));
-      push.resync(panes.map((pane) => ({ ...pane, agent_status: hub.cards.alerted(pane.pane_id, reportedByPane.get(pane.pane_id)!) })), newer, "local", reportedByPane, marks.get(panes));
+      for (const [paneId, status] of reportedByPane) if (!newer.has(paneId)) finishes.owners?.status(paneId, hub.cards.alerted(paneId, status), true);
+      push.resync(panes.map((pane) => ({ ...pane, agent_status: alert.hears(pane.pane_id, reportedByPane.get(pane.pane_id)!) })), newer, "local", reportedByPane, marks.get(panes));
     },
     onPaneEnded: (paneId) => {
+      // asked while the pane is still known, and told to the pages before they hear that it ended
+      const before = finishes.owners?.alertOf(paneId), status = completions.current(paneId);
+      finishes.owners?.ends(paneId);
+      const finish = finishes.owners?.alertOf(paneId);
+      if (finish !== before && status !== undefined) broadcastAll(paneStatus(paneId, status));
       paneGone(paneId);
       options.paneVacated?.(paneId);
       broadcastAll({ type: "pane-exited", pane_id: paneId });
-      push.onEnded(paneId).catch(logPushError);
+      push.onEnded(paneId, "local", finish).catch(logPushError);
     },
     onPaneClosed: (paneId) => {
       paneGone(paneId);
@@ -176,7 +184,7 @@ export function statusCollectorArgs(hub: StatusCollectorHub): Parameters<typeof 
       }
       options.paneVacated?.(from);
       // Capture the old card before retiring any reads under the old ID.
-      const ownsQuestion = hub.ownStatus.tracks(from) || hub.cards.waiting(from);
+      const ownsQuestion = hub.ownStatus.tracks(from) || hub.cards.waiting(from) || alert.asking(from);
       const renumber = finishes.moved(from, to);
       moveStatus(from, to);
       try { options.seenMoved?.(from, to, renumber); }

@@ -1,7 +1,7 @@
 /**
  * The line status engine: the status of an agent pane read from the session file the agent appends to, one record a
- * line, through the agent's own reducer (`turnAfter`). OmO, GJC and Letta Code each compose it with their identity,
- * reducer and background count (omo-status.ts, gjc-status.ts, letta-status.ts).
+ * line, through the agent's own reducer (`turnAfter`). OmO and Letta Code each compose it with their identity,
+ * reducer and background count (omo-status.ts, letta-status.ts).
  */
 import { closeSync, fstatSync, openSync } from "node:fs";
 import { basename } from "node:path";
@@ -47,8 +47,6 @@ export interface OmoStatusDeps {
   snapshot: () => Promise<SessionSnapshot>;
   onChange: (paneId: string, status: AgentStatus, background: number, turn: boolean, rest?: OmoRest) => void;
   onFound?: (paneId: string, again: boolean) => void;
-  /** discovery no longer finds the agent's process in a pane it held: none there, or another (both starts known) */
-  onLost?: (paneId: string) => void;
   agent: string;
   aliases: readonly string[];
   turnAfter: (turn: OmoTurn, line: OmoLine) => OmoTurn;
@@ -223,22 +221,8 @@ export class OmoStatus {
     return tracked === undefined ? [] : omoJobTasks(tracked.turn.jobs, tracked.startedAt);
   }
 
-  /** The pane's open detached work (a GJC session's background jobs) its background count was last read from, as running tasks. */
-  detachedOf(paneId: string): OmoTask[] {
-    return (this.panes.get(paneId)?.detached ?? []).map((cell) => ({
-      id: cell.id, title: cell.id, category: /^bg_\d+$/.test(cell.id) ? "bash" : "subagent", model: null, status: "running",
-      started_at: new Date(cell.at).toISOString(), ended_at: null, turns: null, tool_calls: null, tokens: null, detail_kind: null,
-    }));
-  }
-
   pathOf(paneId: string): string | null {
     return this.panes.get(paneId)?.path ?? null;
-  }
-
-  /** the session a pane's agent holds and when its process started, while discovery finds it there */
-  lifeOf(paneId: string): { path: string | null; startedAt: number | null } | undefined {
-    const tracked = this.panes.get(paneId);
-    return tracked && { path: tracked.path, startedAt: tracked.startedAt };
   }
 
   sessionOf(paneId: string): { cwd: string; sessionId: string } | null {
@@ -288,7 +272,6 @@ export class OmoStatus {
         if (found.has(paneId)) continue;
         this.remember(paneId, gone);
         this.panes.delete(paneId);
-        this.deps.onLost?.(paneId);
       }
       for (const paneId of [...this.last.keys()]) if (!rows.has(paneId)) this.last.delete(paneId);
       for (const [id, pane] of found) this.adopt(id, pane, rows.get(id));
@@ -307,7 +290,6 @@ export class OmoStatus {
       this.panes.delete(id);
       this.last.delete(id);
       this.running.delete(id);
-      if (before) this.deps.onLost?.(id);
       before = undefined;
       previous = undefined;
     }
@@ -319,7 +301,6 @@ export class OmoStatus {
     };
     if (!before) this.deps.onFound?.(id, this.last.has(id));
     const restarted = before?.startedAt != null && pane.startedAt !== null && pane.startedAt !== before.startedAt;
-    if (restarted) this.deps.onLost?.(id);
     if (before && before.path === pane.path) {
       before.owner = owner;
       before.startedAt = pane.startedAt ?? before.startedAt;

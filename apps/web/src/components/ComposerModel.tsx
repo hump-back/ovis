@@ -6,6 +6,8 @@ import { ModelPicker } from "./ModelPicker.tsx";
 import { cn } from "./ui/cn.ts";
 import { menuItemClasses } from "./ui/menuClasses.ts";
 import { useT } from "../lib/i18n.ts";
+import { useShownCount } from "../lib/usageCounters.ts";
+import { useMachineId } from "../lib/machineContext.tsx";
 import { PaneShownContext, PaneTerminalContext } from "../lib/paneSubmitContext.ts";
 
 interface ModelSwitchProps {
@@ -29,6 +31,7 @@ const SPINNER_AFTER_MS = 1_000;
 function ModelButton({ control, children }: ModelSwitchProps) {
   const t = useT();
   const paneShown = useContext(PaneShownContext);
+  useShownCount("model_picker", paneShown, useMachineId());
   const openTerminal = useContext(PaneTerminalContext);
   const anchor = useRef<HTMLButtonElement>(null);
   const [start, setStart] = useState<ModelPart | "search" | null>(null);

@@ -139,9 +139,9 @@ describe("ci.yml's hosted_only input", () => {
     ].sort());
   });
 
-  test("is a boolean that only pages.yml and the Release's validation pass, as true", () => {
+  test("is a boolean that only the daily run, pages.yml and the Release's validation pass, as true", () => {
     expect(ci.on["workflow_call"]!.inputs!["hosted_only"]).toMatchObject({ type: "boolean", default: false });
     const passed = workflows.flatMap(({ name, workflow }) => Object.entries(workflow.jobs).filter(([, job]) => job.uses === "./.github/workflows/ci.yml").map(([id, job]) => [name, id, (job as { with?: Record<string, unknown> }).with?.["hosted_only"]]));
-    expect(passed.sort()).toEqual([["pages.yml", "validate", true], ["relay-deploy.yml", "validate", undefined], ["release-validate.yml", "ci", true]]);
+    expect(passed.sort()).toEqual([["full-ci.yml", "ci", true], ["pages.yml", "validate", true], ["relay-deploy.yml", "validate", undefined], ["release-validate.yml", "ci", true]]);
   });
 });

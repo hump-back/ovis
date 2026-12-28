@@ -9,6 +9,7 @@ import { root, runScript } from "./shell-workflow-rules.ts";
 type Job = { if?: string; needs?: string | string[]; steps?: { name?: string; run?: string; env?: Record<string, string> }[] };
 const ci = Bun.YAML.parse(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8")) as { jobs: Record<string, Job> };
 const BROWSER = "needs.changes.outputs.code == 'true' && needs.changes.outputs.browser != 'false'";
+const RELATED = "needs.changes.outputs.browser_parts != '[]'";
 
 function reach(...paths: string[]): string {
   const result = spawnSync("bash", [join(root, "scripts/ci-browser-reach.sh")], { input: paths.map((path) => `${path}\n`).join(""), encoding: "utf8" });
@@ -47,12 +48,12 @@ function namedPaths(sources: string[]): Map<string, Set<string>> {
 describe("a pull request's reach into the browser jobs", () => {
   const KEPT: [string, string[][]][] = [
     ["the client", [["apps/web/src/App.tsx"]]],
-    ["the server beside the client", [["apps/host/index.ts", "apps/web/src/App.tsx"]]],
+    ["what the old page and the new one share", [["next/bridge/lib/transport.ts"], ["next/client/main.tsx", "next/bridge/lib/relay/channel.ts"]]],
+    ["the server, alone or beside other paths", [["apps/host/index.ts"], ["packages/hc/connection.ts"], ["apps/host/relay/test-helpers.ts"], ["apps/host/index.ts", "apps/web/src/App.tsx"], ["apps/push-relay/worker.ts", "apps/host/platform/http.ts", "changelog.d/fix.md", "apps/host/platform/http.test.ts"]]],
     ["the wire contract", [["packages/protocol/protocol.ts"]]],
     ["a browser script", [["scripts/sidebar-filter-demo-regression.ts"]]],
     ["the demo", [["apps/web/site/demo/transport.ts"]]],
     ["the relay", [["apps/relay/worker.ts"]]],
-    ["the desktop app", [["apps/desktop/src/main.ts"]]],
     ["the PTY host", [["crates/pty-sidecar/src/main.rs"]]],
     ["a dependency", [["bun.lock"]]],
     ["ci.yml itself", [[".github/workflows/ci.yml"]]],
@@ -67,7 +68,7 @@ describe("a pull request's reach into the browser jobs", () => {
     ["the attributes that decide how every script is checked out", [[".gitattributes"]]],
     ["a folder the list does not name", [["plugins/new/index.ts"]]],
     ["a test file in a folder a browser script takes in whole", [["scripts/skill-menu-cases/codex-helper.test.ts"], ["apps/web/public/render.html/example.test.ts"], ["apps/web/public/demo-transport.js/smoke.test.ts"]]],
-    ["a test file outside the folders unit tests live in", [[".env-cache.test.ts"], ["packages/protocol/copy.test.tsx"], ["apps/desktop/src/tabs.test.ts"], ["apps/web/site/demo/transport.test.ts"]]],
+    ["a test file outside the folders unit tests live in", [[".env-cache.test.ts"], ["packages/protocol/copy.test.tsx"], ["apps/web/site/demo/transport.test.ts"]]],
     ["a folder's own name, which is no path inside it", [["apps/push-relay"]]],
     ["a name git quotes", [["\"docs/\\303\\251.md\""]]],
     ["one reaching path among others that do not", [["apps/push-relay/worker.ts", "changelog.d/fix.md", "apps/web/src/lib/api.ts"]]],
@@ -78,25 +79,16 @@ describe("a pull request's reach into the browser jobs", () => {
   });
 
   it.each([
-    ["unit tests", ["apps/host/relay/service.test.ts", "apps/web/src/components/Sidebar.test.tsx", "scripts/check.test.ts", "apps/host/integrations/gjc.test.ts"]],
-    ["the terminal client", ["apps/tui/main.ts", "apps/tui/view/paint.ts"]],
+    ["the new Ovis but for what the old page shares with it", ["next/client/main.tsx", "next/bridge/pcs.ts"]],
+    ["unit tests", ["next/bridge/lib/relay/channel.test.ts", "apps/host/relay/service.test.ts", "apps/web/src/components/Sidebar.test.tsx", "scripts/check.test.ts", "apps/host/integrations/pi-ask.test.ts"]],
     ["the push worker and the site", ["apps/push-relay/worker.ts", "ovis-site/index.html"]],
     ["the phone apps' own folders", ["apps/mobile/android/app/build.gradle", "apps/mobile/ios/App/Info.plist", "apps/mobile/store/listing.json"]],
     ["the installers", ["install.sh", "install.ps1"]],
     ["the runner launcher", ["scripts/self-hosted-runner/run.sh"]],
-    ["another workflow", [".github/workflows/beta.yml", ".github/workflows/remote-bundles.yml"]],
+    ["another workflow", [".github/workflows/beta.yml", ".github/workflows/windows-install.yml"]],
     ["a changelog fragment beside a unit test", ["changelog.d/fix.md", "apps/host/store.test.ts"]],
   ])("leaves them out for %s", (_, paths) => {
     expect(reach(...paths)).toBe("browser=false\n");
-  });
-
-  it.each([
-    ["the server", ["apps/host/index.ts"]],
-    ["the hc package", ["packages/hc/connection.ts"]],
-    ["a helper of tests a live script may load", ["apps/host/relay/test-helpers.ts"]],
-    ["the server beside paths that cannot reach the jobs", ["apps/push-relay/worker.ts", "apps/host/platform/http.ts", "changelog.d/fix.md", "apps/host/platform/http.test.ts"]],
-  ])("runs only the scripts that can load the server for %s", (_, paths) => {
-    expect(reach(...paths)).toBe("browser=live\n");
   });
 
   it("reads a last line that has no newline", () => {
@@ -106,6 +98,11 @@ describe("a pull request's reach into the browser jobs", () => {
 
   const NAMED_NOT_READ: Record<string, string[]> = {
     "scripts/conventions.test.ts": ["scripts/demo-server.ts"],
+    // the word, not the folder; the last copies the folder with the host, whose own tests load it
+    "next/x": ["scripts/check.ts", "scripts/composer-draft-demo-regression.ts", "scripts/terminal-sync-output-regression.ts", "scripts/pwa-update-browser-qa.ts", "scripts/new-screens-regression.ts", "scripts/built-client.ts", /* it builds the shell with the new screens for scripts/relay-next-shell-qa.ts: as for the one below */ "scripts/relay-shell-qa-harness.ts"],
+    // builds the new client for scripts/new-screens-regression.ts, which opens it from today's: a change to next/ alone is walked by next/ways, and by that script once a day (full-ci.yml)
+    "next/client/x": ["scripts/built-client.ts"],
+    "next/bridge/vite.config.ts": ["scripts/built-client.ts"],
   };
 
   it("reads a path a script names relative to its own folder, `../` included", () => {
@@ -117,7 +114,7 @@ describe("a pull request's reach into the browser jobs", () => {
     const lane = serialBrowserScripts();
     // a script that runs as parts (scripts/script-parts.ts): each part's entry file imports it
     const whole = lane.flatMap((entry) => [...readFileSync(join(root, entry), "utf8").matchAll(/import\("\.\/([\w.-]+\.ts)"\)/g)].map((match) => `scripts/${match[1]!}`));
-    const sources = [...new Set([...lane, ...whole, "apps/web/vite.config.ts", "scripts/build-cache.ts", "scripts/ci-browser-parallel.ts", "scripts/ci-browser.sh", "scripts/demo-server.ts", "scripts/test-herdr.ts", "scripts/test-shell.ts", "scripts/ci-chromium.sh", "scripts/ci-ffmpeg.sh", "scripts/check.ts", "scripts/check/isolation.ts",
+    const sources = [...new Set([...lane, ...whole, "apps/web/vite.config.ts", "scripts/build-cache.ts", "scripts/built-client.ts", "scripts/ci-browser-parallel.ts", "scripts/ci-browser.sh", "scripts/demo-server.ts", "scripts/test-herdr.ts", "scripts/test-shell.ts", "scripts/ci-chromium.sh", "scripts/ci-ffmpeg.sh", "scripts/check.ts", "scripts/check/isolation.ts",
       // the parts scripts/ui-regression.ts and scripts/file-viewer-regression.ts run from files of their own
       "scripts/ui-composer-regression.ts", "scripts/ui-workspaces-regression.ts", "scripts/ui-parts-regression.ts",
       "scripts/file-viewer-reader-regression.ts", "scripts/file-viewer-panel-regression.ts", "scripts/file-viewer-transitions-regression.ts"])].filter((file) => existsSync(join(root, file)));
@@ -149,22 +146,16 @@ describe("a pull request's reach into the browser jobs", () => {
 });
 
 describe("ci.yml and the browser jobs a change cannot reach", () => {
-  it("skips only the two browser jobs, and only by the change's reach", () => {
+  it("skips only the two browser jobs, and only by the change's reach or, for the other scripts, when none relates to it", () => {
     expect(ci.jobs["browser-main"]!.if).toBe(BROWSER);
-    expect(ci.jobs["browser-other"]!.if).toBe(BROWSER);
+    expect(ci.jobs["browser-other"]!.if).toBe(`${BROWSER} && ${RELATED}`);
     expect(Object.entries(ci.jobs).filter(([, job]) => (job.if ?? "").includes("outputs.browser")).map(([id]) => id)).toEqual(["browser-main", "browser-other"]);
     expect(ci.jobs["integration-browser"]!.needs).toEqual(["changes", "integration", "browser-main", "browser-other"]);
   });
 
-  it("leaves the demo-only scripts out of the other scripts' jobs alone, and only for a change to the server alone", () => {
-    const env = (job: string) => ci.jobs[job]!.steps!.filter((step) => step.run?.includes("scripts/ci-browser-parallel.ts")).map((step) => step.env?.["BROWSER_LIVE_ONLY"]);
-    expect(env("browser-other")).toEqual(["${{ github.workflow == 'CI' && needs.changes.outputs.browser == 'live' }}"]);
-    expect(env("browser-main")).toEqual([undefined]);
-  });
-
   const verdict = async (env: Record<string, string>): Promise<number> => {
     const check = ci.jobs["integration-browser"]!.steps!.find((step) => step.name === "Check results")!;
-    return (await runScript(check.run!, tmpdir(), { CODE: "true", DRAFT: "false", BROWSER: "true", INTEGRATION_RESULT: "success", BROWSER_MAIN_RESULT: "success", BROWSER_OTHER_RESULT: "success", ...env })).code;
+    return (await runScript(check.run!, tmpdir(), { CODE: "true", DRAFT: "false", BROWSER: "true", BROWSER_PARTS: "", INTEGRATION: "", INTEGRATION_RESULT: "success", BROWSER_MAIN_RESULT: "success", BROWSER_OTHER_RESULT: "success", ...env })).code;
   };
   const SKIPPED = { BROWSER_MAIN_RESULT: "skipped", BROWSER_OTHER_RESULT: "skipped" };
 
@@ -176,11 +167,24 @@ describe("ci.yml and the browser jobs a change cannot reach", () => {
     expect(await verdict({ BROWSER: "False", ...SKIPPED })).toBe(1);
   });
 
-  it("asks the browser jobs to pass when only the scripts that can load the server ran", async () => {
-    expect(await verdict({ BROWSER: "live" })).toBe(0);
-    expect(await verdict({ BROWSER: "live", ...SKIPPED })).toBe(1);
-    expect(await verdict({ BROWSER: "live", BROWSER_OTHER_RESULT: "failure" })).toBe(1);
-    expect(await verdict({ BROWSER: "live", BROWSER_MAIN_RESULT: "cancelled" })).toBe(1);
+  it("asks the other scripts' job to pass when some relate to the change, and to be skipped when none does", async () => {
+    expect(await verdict({ BROWSER_PARTS: "[1,2]" })).toBe(0);
+    expect(await verdict({ BROWSER_PARTS: "[]", BROWSER_OTHER_RESULT: "skipped" })).toBe(0);
+    for (const result of ["success", "failure", "cancelled"]) expect(await verdict({ BROWSER_PARTS: "[]", BROWSER_OTHER_RESULT: result })).toBe(1);
+    for (const result of ["skipped", "failure", "cancelled"]) expect(await verdict({ BROWSER_PARTS: "[1,2]", BROWSER_OTHER_RESULT: result })).toBe(1);
+    // the UI suites run whatever relates to the change
+    for (const result of ["skipped", "failure", "cancelled"]) expect(await verdict({ BROWSER_PARTS: "[]", BROWSER_OTHER_RESULT: "skipped", BROWSER_MAIN_RESULT: result })).toBe(1);
+  });
+
+  it("asks the integration tests to be skipped when they were left to the merge queue, and to pass in any other run", async () => {
+    expect(await verdict({ INTEGRATION: "false", INTEGRATION_RESULT: "skipped" })).toBe(0);
+    expect(await verdict({ INTEGRATION: "false", INTEGRATION_RESULT: "skipped", BROWSER: "false", ...SKIPPED })).toBe(0);
+    for (const result of ["success", "failure", "cancelled", ""]) expect(await verdict({ INTEGRATION: "false", INTEGRATION_RESULT: result }), result).toBe(1);
+    for (const result of ["skipped", "failure", "cancelled", ""]) expect(await verdict({ INTEGRATION_RESULT: result }), result).toBe(1);
+    // the browser jobs still count, and a draft is still not green
+    expect(await verdict({ INTEGRATION: "false", INTEGRATION_RESULT: "skipped", BROWSER_MAIN_RESULT: "failure" })).toBe(1);
+    expect(await verdict({ INTEGRATION: "false", INTEGRATION_RESULT: "skipped", BROWSER_OTHER_RESULT: "cancelled" })).toBe(1);
+    expect(await verdict({ INTEGRATION: "false", INTEGRATION_RESULT: "skipped", DRAFT: "true" })).toBe(1);
   });
 
   it("fails it when a browser job that was to be skipped ended any other way, or the integration tests did not pass", async () => {

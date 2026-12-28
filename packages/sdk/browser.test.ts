@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { createHostClient } from "@ovis/sdk/host";
 import { BROWSER_REFUSALS, type BrowserPanel, type BrowserRefusal } from "../protocol/browser-panel.ts";
-import { KEY_HEADER } from "../protocol/browser-control.ts";
+import { KEY_HEADER, NO_REASON, type BrowserControl } from "../protocol/browser-control.ts";
 import { createNativeClient } from "./core.ts";
 import { createOvisClient } from "./index.ts";
 import { invokeSurface } from "./surface.ts";
@@ -13,9 +13,9 @@ const PANEL: BrowserPanel = {
 };
 
 function fixture(...answers: Response[]) {
-  const calls: { path: string; method: string; body: unknown; update: string | null }[] = [];
+  const calls: { path: string; method: string; body: unknown }[] = [];
   const fetch = async (path: string, init?: RequestInit): Promise<Response> => {
-    calls.push({ path, method: init?.method ?? "GET", body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined, update: new Headers(init?.headers).get("x-herdr-update") });
+    calls.push({ path, method: init?.method ?? "GET", body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined });
     const response = answers.shift();
     if (!response) throw new Error(`Unexpected request ${path}`);
     return response;
@@ -27,28 +27,26 @@ function fixture(...answers: Response[]) {
 describe("client.browser", () => {
   it("asks the server it talks to and names the PC in the request, never in the path", async () => {
     const { calls, sdk } = fixture(
-      Response.json({ panel: PANEL }), Response.json({ panels: [PANEL] }), Response.json({ panel: PANEL }),
+      Response.json({ panels: [PANEL] }), Response.json({ panel: PANEL }),
       Response.json({ url: "http://127.0.0.1:40001/" }), Response.json({ panel: PANEL }), Response.json({ panel: null }),
       Response.json({ panel: { ...PANEL, machine_id: "local" } }), Response.json({ panels: [] }),
     );
     const desk = sdk("desk");
-    expect(await desk.open("w1:p1", "http://localhost:5173/", { profile: "viewer" })).toEqual({ panel: PANEL, tabId: "w1:t1", paneId: "w1:p1" });
     expect(await desk.list()).toEqual([PANEL]);
     expect(await desk.get(PANEL.id)).toEqual(PANEL);
     expect(await desk.display(PANEL.id)).toEqual({ url: "http://127.0.0.1:40001/" });
     expect(await desk.close(PANEL.id, { tabId: "w1:t1" })).toEqual(PANEL);
     expect(await desk.close(PANEL.id)).toBeNull();
-    await sdk().open("w1:p1", "http://localhost:5173/");
+    expect(await sdk().open("w1:p1", "http://localhost:5173/", { profile: "viewer" })).toMatchObject({ tabId: "w1:t1", paneId: "w1:p1" });
     await sdk().list();
     expect(calls).toEqual([
-      { path: "/api/browser-panels", method: "POST", body: { machine_id: "desk", pane_id: "w1:p1", url: "http://localhost:5173/", placement: "pane", profile: "viewer" }, update: null },
-      { path: "/api/browser-panels?machine_id=desk", method: "GET", body: undefined, update: null },
-      { path: `/api/browser-panels/${PANEL.id}`, method: "GET", body: undefined, update: null },
-      { path: `/api/browser-panels/${PANEL.id}/display`, method: "POST", body: undefined, update: "1" },
-      { path: `/api/browser-panels/${PANEL.id}?tab_id=w1%3At1`, method: "DELETE", body: undefined, update: null },
-      { path: `/api/browser-panels/${PANEL.id}`, method: "DELETE", body: undefined, update: null },
-      { path: "/api/browser-panels", method: "POST", body: { machine_id: "local", pane_id: "w1:p1", url: "http://localhost:5173/", placement: "pane" }, update: null },
-      { path: "/api/browser-panels?machine_id=local", method: "GET", body: undefined, update: null },
+      { path: "/api/browser-panels?machine_id=desk", method: "GET", body: undefined },
+      { path: `/api/browser-panels/${PANEL.id}`, method: "GET", body: undefined },
+      { path: `/api/browser-panels/${PANEL.id}/display`, method: "POST", body: undefined },
+      { path: `/api/browser-panels/${PANEL.id}?tab_id=w1%3At1`, method: "DELETE", body: undefined },
+      { path: `/api/browser-panels/${PANEL.id}`, method: "DELETE", body: undefined },
+      { path: "/api/browser-panels", method: "POST", body: { machine_id: "local", pane_id: "w1:p1", url: "http://localhost:5173/", placement: "pane", profile: "viewer" } },
+      { path: "/api/browser-panels?machine_id=local", method: "GET", body: undefined },
     ]);
   });
 
@@ -91,7 +89,7 @@ describe("client.browser", () => {
     const browser = sdk();
     await expect(browser.open("w1:p1", "file:///etc/passwd", { place: "split" })).rejects.toMatchObject({ kind: "usage", code: "browser_not_web" });
     await expect(browser.open("w1:p1", "https://example.com/", { place: "tab", profile: "viewer" })).rejects.toMatchObject({ kind: "forbidden", code: "browser_profile_not_shared" });
-    await expect(sdk("desk").open("w1:p1", "https://example.com/", { place: "split" })).rejects.toMatchObject({ kind: "usage", code: "browser_wrong_pc" });
+    await expect(sdk("desk").open("w1:p1", "https://example.com/", { place: "split" })).rejects.toMatchObject({ kind: "usage", code: "browser_pc_unsupported" });
     expect(calls).toEqual([]);
     await expect(browser.open("w1:p1", "https://example.com/", { place: "split" })).rejects.toMatchObject({ code: "browser_panels_full" });
     expect(calls.map((call) => `${call.method} ${call.path} ${JSON.stringify(call.body ?? null)}`)).toEqual([
@@ -134,11 +132,11 @@ describe("the app's host client", () => {
   it("reads the same routes, with the host's refusal as its code", async () => {
     const { calls, app } = fixture(
       Response.json({ panels: [PANEL] }), Response.json({ panel: null }),
-      Response.json({ error: { code: "browser_viewer_elsewhere", message: "open it there" } }, { status: 501 }),
+      Response.json({ error: { code: "browser_relay_unsupported", message: "open it there" } }, { status: 501 }),
     );
     expect(await app.list()).toEqual([PANEL]);
     expect(await app.close(PANEL.id, "w1:t1")).toBeNull();
-    await expect(app.display(PANEL.id)).rejects.toMatchObject({ status: 501, code: "browser_viewer_elsewhere" });
+    await expect(app.display(PANEL.id)).rejects.toMatchObject({ status: 501, code: "browser_relay_unsupported" });
     expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([
       "GET /api/browser-panels", `DELETE /api/browser-panels/${PANEL.id}?tab_id=w1%3At1`, `POST /api/browser-panels/${PANEL.id}/display`,
     ]);
@@ -146,7 +144,7 @@ describe("the app's host client", () => {
 });
 
 describe("client.browser control", () => {
-  const CONTROL = {
+  const CONTROL: BrowserControl = {
     panel_id: PANEL.id, machine_id: "local", runs_in: "pc", profile: "agent", agent: { tab_id: "w1:t1", pane_id: "w1:p1" }, target_id: "t-1",
     holder: "agent", url: "http://localhost:5173/", title: "App", last_action: null, started_at: 1,
   };
@@ -209,6 +207,68 @@ describe("client.browser control", () => {
     expect(await invokeSurface(client, "browser.control", { panelId: PANEL.id, paneId: "w1:p1" })).toEqual({ control: CONTROL, controlKey: "k-secret", cdp });
     // a server that offers none
     expect(await invokeSurface(client, "browser.control", { panelId: PANEL.id, paneId: "w1:p1" })).toEqual({ control: CONTROL, controlKey: "k-2" });
+  });
+
+  it("hands the page over with a reason in plain words, and is told who does the last press as it starts", async () => {
+    const held = { ...CONTROL, holder: "person", url: "", title: "", last_action: { by: "agent", kind: "hand-over", reason: "Sign in, please", at: 2 } };
+    const { calls, browser, transport } = wire(
+      Response.json({ control: CONTROL, key: "k-secret", last_press: "agent" }), Response.json({ control: held }), Response.json({ seq: 7, control: held, frame: null }),
+      Response.json({ control: CONTROL, key: "k-2", last_press: "person" }), Response.json({ control: CONTROL, key: "k-3", last_press: "agent" }), Response.json({ control: held }), Response.json({ seq: 9, control: CONTROL, frame: null }),
+    );
+    const { driver, lastPress } = await browser.control(PANEL.id, "w1:p1");
+    expect(lastPress).toBe("agent");
+    // that start alone says it, by the PC whose page it is: the settings of another one are not to be read from here
+    expect("lastPress" in createNativeClient({ transport }, "desk").browser).toBe(false);
+    for (const reason of ["", "a".repeat(161), "Sign in at https://bank.test/", "At https:\u200b//bank.test/", "At https:/\u200d/bank.test/", "one\u0007"]) await expect(driver.handOver(reason)).rejects.toMatchObject({ kind: "usage", code: "invalid_arguments", message: NO_REASON });
+    expect(await driver.handOver(" Sign in,\n please ")).toEqual(held as never);
+    expect((await driver.state({ after: 6 })).seq).toBe(7);
+
+    await using client = createOvisClient({ transport });
+    const start = () => invokeSurface(client, "browser.control", { panelId: PANEL.id, paneId: "w1:p1" }) as Promise<{ handOver: string }>;
+    const [mine, theirs] = [(await start()).handOver, (await start()).handOver];
+    for (const rule of [mine, theirs]) expect(rule).toMatch(/browser\.hand_over.*sign-in, code and password/);
+    expect([mine, theirs].map((rule) => /The last press .* is yours/.test(rule))).toEqual([false, true]);
+    expect(await invokeSurface(client, "browser.hand_over", { panelId: PANEL.id, controlKey: "k-3", reason: "Sign in, please" })).toEqual({ control: held, wait: `ovis sdk follow ${PANEL.id}` });
+    expect(await invokeSurface(client, "browser.state", { panelId: PANEL.id, after: 8 })).toMatchObject({ seq: 9 });
+    await expect(invokeSurface(client, "browser.hand_over", { panelId: PANEL.id, controlKey: "k-3", reason: "Sign in" }, { readOnly: true })).rejects.toMatchObject({ code: "read_only" });
+    const at = `/api/browser-panels/${PANEL.id}/control`, started = { path: at, method: "POST", body: { pane_id: "w1:p1" }, key: null };
+    expect(calls).toEqual([
+      started, { path: `${at}/hand-over`, method: "POST", body: { reason: "Sign in, please" }, key: "k-secret" }, { path: `${at}?after=6&frame=0`, method: "GET", body: undefined, key: null },
+      started, started, { path: `${at}/hand-over`, method: "POST", body: { reason: "Sign in, please" }, key: "k-3" }, { path: `${at}?after=8&frame=0`, method: "GET", body: undefined, key: null },
+    ]);
+  });
+
+  it("closes the window in front of the page, and says of what it reads and does there that it is one", async () => {
+    const DATA = { mime: "image/png", data: "AA==", window: true }, page = { url: "u", title: "t", text: "x", cut: false, elements: [], window: true };
+    const { calls, browser, transport } = wire(Response.json({ result: { kind: "read", page } }), Response.json({ result: { kind: "screenshot", ...DATA } }), Response.json(DONE), Response.json(DONE));
+    const driver = browser.driver(PANEL.id, "k-secret");
+    expect([await driver.read(), await driver.screenshot(), await driver.closeWindow()]).toEqual([page, DATA, DONE.result] as never);
+    await using client = createOvisClient({ transport });
+    const keyed = { panelId: PANEL.id, controlKey: "k-secret" };
+    expect(await invokeSurface(client, "browser.close_window", keyed)).toEqual(DONE.result);
+    await expect(invokeSurface(client, "browser.close_window", keyed, { readOnly: true })).rejects.toMatchObject({ code: "read_only" });
+    expect(calls.slice(2)).toEqual(Array(2).fill({ path: `/api/browser-panels/${PANEL.id}/control/act`, method: "POST", body: { action: { kind: "close-window" } }, key: "k-secret" }));
+  });
+
+  it("answers the dialog that a page has open, with a text or an empty one where it asks for that", async () => {
+    const { calls, browser, transport } = wire(...Array.from({ length: 4 }, () => Response.json(DONE)));
+    const driver = browser.driver(PANEL.id, "k-secret");
+    expect([await driver.answerDialog("7", false), await driver.answerDialog("8", true, { text: "" })]).toEqual([DONE.result, DONE.result] as never);
+    expect(() => driver.answerDialog("", true)).toThrow("requires a non-empty dialog");
+    await using client = createOvisClient({ transport });
+    const keyed = { panelId: PANEL.id, controlKey: "k-secret", dialog: "9", accept: true };
+    expect(await invokeSurface(client, "browser.answer_dialog", keyed)).toEqual(DONE.result);
+    expect(await invokeSurface(client, "browser.answer_dialog", { ...keyed, text: "Kim" })).toEqual(DONE.result);
+    await expect(invokeSurface(client, "browser.answer_dialog", keyed, { readOnly: true })).rejects.toMatchObject({ code: "read_only" });
+    expect(calls.map(({ body }) => (body as { action: unknown }).action)).toEqual([
+      { kind: "answer-dialog", dialog: "7", accept: false }, { kind: "answer-dialog", dialog: "8", accept: true, text: "" }, { kind: "answer-dialog", dialog: "9", accept: true }, { kind: "answer-dialog", dialog: "9", accept: true, text: "Kim" },
+    ]);
+  });
+
+  it("names the page or the window that a person means as they press there, where it is told which", async () => {
+    const { calls, app } = fixture(...Array.from({ length: 2 }, () => Response.json({ control: CONTROL }))), input = { kind: "text", text: "Kim" } as const;
+    for (const meant of ["t-1", undefined]) await app.input(PANEL.id, input, meant);
+    expect(calls.map(({ body }) => body)).toEqual([{ input, target_id: "t-1" }, { input }]);
   });
 
   it("passes a refusal on under its own code", async () => {

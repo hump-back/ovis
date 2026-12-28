@@ -1,5 +1,5 @@
 /**
- * The typing lease (feature `typing-lease`, docs/terminal-input.md): a connection that wants to draw its own keys
+ * The typing lease (feature `typing-lease`): a connection that wants to draw its own keys
  * before the pane echoes them holds the pane's lease, granted by the PC that owns the pane's attach, one holder per
  * pane. While it is held, any other Ovis writer's bytes wait at the PC's write gate until the holder acks a
  * `lease-revoke`, leaves, or its permission has surely run out (then the PC ends the lease with `lease-end`, reason

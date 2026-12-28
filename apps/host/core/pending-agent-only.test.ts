@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import modernHermes from "../fixtures/hermes-input/modern-100.json";
-import { hermesLauncherArgv } from "../fixtures/hermes-installed-launcher.ts";
+import { hermesLauncherArgv, hermesRelaunchedArgv } from "../fixtures/hermes-installed-launcher.ts";
 import * as runtimeCapabilities from "../runtime/capabilities.ts";
 import * as herdr from "../herdr/client.ts";
 import * as processStart from "../platform/process-start.ts";
@@ -20,6 +20,7 @@ import { WithheldEnterError } from "./composer.ts";
 import { GROK_QUEUED_MESSAGE, GROK_SEND_UNCONFIRMED_MESSAGE, grokQueuedBehindMessage, NO_AGENT_MESSAGE } from "../../../packages/protocol/submit-outcome.ts";
 import { grokScreen } from "./grok-screen.fake.ts";
 import { holdingCore } from "./holding-core.fake.ts";
+import { agentProcesses as agentProcessesOf } from "../panes/transcript-paths.ts";
 
 afterEach(() => mock.restore());
 
@@ -242,7 +243,7 @@ it.each([
   expect(d.writes).toEqual([]);
 });
 
-it.each(["codex", "gemini"])("presses no Enter once %s became a shell in the same process behind its paste, and never says nothing was typed", async (agent) => {
+it.each(["codex", "cline"])("presses no Enter once %s became a shell in the same process behind its paste, and never says nothing was typed", async (agent) => {
   const d = delivery({ pid: 41001, name: agent }, "idle", undefined, agent);
   spyOn(herdr, "agentGet").mockResolvedValue(d.pane);
   spyOn(windowsProcesses, "windowsProcessTable").mockResolvedValue([{ pid: 41001, parent: 1, path: null, commandLine: "bash" }]);
@@ -255,9 +256,9 @@ it.each(["codex", "gemini"])("presses no Enter once %s became a shell in the sam
 
 it.each([
   ["an agent whose program has another name", { name: "cursor-agent" }, "cursor"],
-  ["an agent a script started", { name: "bash", argv: ["bash", "/usr/local/bin/opencode-wrapper"] }, "gemini"],
-  ["an agent behind ssh", { name: "ssh", argv: ["ssh", "box"] }, "gemini"],
-  ["an agent in tmux", { name: "tmux", argv: ["tmux", "attach"] }, "gemini"],
+  ["an agent a script started", { name: "bash", argv: ["bash", "/usr/local/bin/opencode-wrapper"] }, "cline"],
+  ["an agent behind ssh", { name: "ssh", argv: ["ssh", "box"] }, "cline"],
+  ["an agent in tmux", { name: "tmux", argv: ["tmux", "attach"] }, "cline"],
 ])("still sends a held message to %s, which is no shell (control)", async (_what, front, agent) => {
   const d = delivery({ pid: 41001, ...front }, "idle", undefined, agent);
   await d.submit(1, "hold", "hello", { agent_only: undefined });
@@ -355,150 +356,21 @@ type StandInGrok = { output: string[]; card: boolean; prompt: string; queue: str
 const held = (d: ReturnType<typeof delivery>) => (d.result("submit-result", 1) as unknown as { pending: { id: string } }).pending.id;
 
 const nativePaste = "\u001b[200~follow up\u001b[201~";
-const line = "─".repeat(80);
-const copilotPrompt = (text: string) =>
-  [line, "❯ " + text, line, " ○ Working ctrl+c interrupt" + (text ? " · ctrl+enter enqueue" : "") + "     gpt-4o"].join("\n");
-
-it.each(["working", "idle"] as const)("queues a Copilot follow-up when its composer shows work but herdr says %s", async status => {
-  const d = delivery({ pid: 41001, name: "copilot" }, status, copilotPrompt("follow up"), "copilot");
-  d.screen(copilotPrompt(""));
-  await d.submit(1, "queue", "follow up", { queue_agent: "copilot" });
-  expect(d.writes).toEqual([nativePaste, "ctrl+q"]);
-});
-
-// the frame Copilot 1.0.109 draws where it knows the terminal's background colour
-const copilotFrame = (text: string, footer = `◉ Working · 5.3 KiB ctrl+c interrupt${text ? " · ctrl+enter enqueue" : ""}`) =>
-  [`╻${"▄".repeat(79)}`, `┃ ${text}`.trimEnd(), `╹${"▀".repeat(79)}`, ` ${footer}     gpt-4o`].join("\n");
-
-it.each(["working", "idle"] as const)("queues a follow-up in Copilot's other frame, whatever herdr says (%s)", async status => {
-  const d = delivery({ pid: 41001, name: "copilot" }, status, copilotFrame("follow up"), "copilot");
-  d.screen(copilotFrame(""));
-  await d.submit(1, "queue", "follow up", { queue_agent: "copilot" });
-  expect(d.result("submit-result", 1)).toMatchObject({ ok: true });
-  expect(d.writes).toEqual([nativePaste, "ctrl+q"]);
-});
-
-it.each(["Shell · Manual Approval · ◉ Working · 25 B ctrl+c interrupt", "◉ Working · 25 B ctrl+c interrupt"])("types nothing into Copilot's box while it takes a shell command (%s)", async footer => {
-  const d = delivery({ pid: 41001, name: "copilot" }, "working", copilotFrame("follow up"), "copilot");
-  d.screen(copilotFrame("Execute shell command", footer));
-  await d.submit(1, "queue", "follow up", { queue_agent: "copilot" });
-  expect(d.writes).toEqual([]);
-});
-
-it("sends no queue key once Copilot's box turned to a shell command after the paste", async () => {
-  const d = delivery({ pid: 41001, name: "copilot" }, "working", copilotFrame("follow up", "Shell · Manual Approval · ◉ Working · 25 B ctrl+c interrupt · ctrl+enter enqueue"), "copilot");
-  d.screen(copilotFrame(""));
-  await d.submit(1, "queue", "follow up", { queue_agent: "copilot" });
-  expect(d.writes).toEqual([nativePaste]);
-  expect(d.result("submit-result", 1)).toMatchObject({ ok: false, code: "pasted_not_sent" });
-});
-
-it("queues inside Copilot on herdr-core right after the last check, not when hc lets go of a named key", async () => {
-  const d = delivery({ pid: 41001, name: "copilot" }, "working", undefined, "copilot");
-  d.screen(copilotPrompt(""));
-  using core = holdingCore("copilot", { pasted: () => d.screen(copilotPrompt("follow up")) });
-  await d.submit(1, "queue", "follow up", { queue_agent: "copilot" });
-  expect(d.result("submit-result", 1)).toMatchObject({ ok: true });
-  expect(core.input).toEqual(['"\\u001b[113;5u" on the paste']);
-});
-
-it("sends Copilot no queue key once another client typed into its box, while the key's attach opens on herdr-core", async () => {
-  const d = delivery({ pid: 41001, name: "copilot" }, "working", undefined, "copilot");
-  d.screen(copilotPrompt(""));
-  using core = holdingCore("copilot", { pasted: () => d.screen(copilotPrompt("follow up")), painted: () => d.screen(copilotPrompt("follow up, no")) });
-  await d.submit(1, "queue", "follow up", { queue_agent: "copilot" });
-  expect(core.input).toEqual([]);
-  expect(d.result("submit-result", 1)).toMatchObject({ ok: false, code: "pasted_not_sent" });
-});
-
-/** The reads that look at the box before a queue key are the ones with a limit; `look` answers them, and says how long it took. */
-function boxLooks(look: (limit: number, shown: Awaited<ReturnType<typeof herdr.paneRead>>) => { took: number; answer: Awaited<ReturnType<typeof herdr.paneRead>> | null }) {
-  const answers = (herdr.paneRead as unknown as Mock<typeof herdr.paneRead>).getMockImplementation()!;
-  const clock = performance.now.bind(performance);
-  const looks = { count: 0, ms: 0 };
-  spyOn(performance, "now").mockImplementation(() => clock() + looks.ms);
-  spyOn(herdr, "paneRead").mockImplementation(async (options) => {
-    const shown = await answers(options);
-    if (options.timeoutMs === undefined) return shown;
-    const { took, answer } = look(options.timeoutMs, shown);
-    looks.count++;
-    looks.ms += took;
-    if (answer === null) throw new herdr.HerdrError("timeout", "herdr pane.read timed out");
-    return answer;
-  });
-  return looks;
-}
-
-it("gives up on Copilot's box after two seconds when its reads stop answering, and lets go of the pane", async () => {
-  const d = delivery({ pid: 41001, name: "copilot" }, "working", undefined, "copilot");
-  d.screen(copilotPrompt(""));
-  let silent = false;
-  using core = holdingCore("copilot", { pasted: () => d.screen(copilotPrompt("follow up")), painted: () => { silent = true; } });
-  // a read nobody answers ends at its own limit, and never without one
-  const looks = boxLooks((limit, shown) => silent ? { took: limit, answer: null } : { took: 0, answer: shown });
-  await d.submit(1, "queue", "follow up", { queue_agent: "copilot" });
-  expect(looks.ms).toBeGreaterThan(1_000);
-  expect(looks.ms).toBeLessThanOrEqual(2_000);
-  expect(core.input).toEqual([]);
-  expect(d.result("submit-result", 1)).toMatchObject({ ok: false, code: "pasted_not_sent" });
-  await herdr.paneSendKeys("p", ["F2"]);
-  expect(core.input).toHaveLength(1);
-});
-
-it("has two seconds for all looks at Copilot's box before one queue key, not for each", async () => {
-  const d = delivery({ pid: 41001, name: "copilot" }, "working", undefined, "copilot");
-  d.screen(copilotPrompt(""));
-  using core = holdingCore("copilot", { pasted: () => d.screen(copilotPrompt("follow up")) });
-  const looks = boxLooks((_, shown) => ({ took: 900, answer: shown }));
-  await d.submit(1, "queue", "follow up", { queue_agent: "copilot" });
-  expect(looks.count).toBeGreaterThan(1);
-  expect(core.input).toEqual([]);
-  expect(d.result("submit-result", 1)).toMatchObject({ ok: false, code: "pasted_not_sent" });
-});
-
-it("waits for Copilot to draw the paste without typing it twice", async () => {
-  const d = delivery({ pid: 41001, name: "copilot" }, "idle", undefined, "copilot");
-  d.screen(copilotPrompt(""));
-  d.hooks.paste = () => {
-    d.hooks.read = () => {
-      d.hooks.read = undefined;
-      d.screen(copilotPrompt("follow up"));
-    };
-  };
-  await d.submit(1, "queue", "follow up", { queue_agent: "copilot" });
-  expect(d.writes).toEqual([nativePaste, "ctrl+q"]);
-});
-
-it("sends no shortcut when Copilot did not show taking the paste", async () => {
-  const d = delivery({ pid: 41001, name: "copilot" }, "idle", undefined, "copilot");
-  d.screen(copilotPrompt(""));
-  await d.submit(1, "queue", "follow up", { queue_agent: "copilot" });
-  expect(d.writes).toEqual([nativePaste]);
-  expect(d.result("submit-result", 1)).toMatchObject({ ok: false, code: "pasted_not_sent" });
-});
-
-it.each(["interactive", "plain"])("uses plain Enter when Copilot is idle (%s prompt)", async mode => {
-  const d = delivery({ pid: 41001, name: "copilot" }, "idle", undefined, "copilot");
-  d.screen(mode === "plain" ? "fixture ready" : readFileSync(join(import.meta.dir, "../fixtures/copilot-1.0.109-composer.txt"), "utf8"));
-  await d.submit(1, "queue", "follow up", { queue_agent: "copilot" });
+it("uses Enter for the current Grok prompt and waits on an autocomplete", async () => {
+  const d = delivery({ pid: 41001, name: "grok" }, "working", undefined, "grok");
+  grokStandIn(d);
+  await d.submit(1, "queue", "follow up", { queue_agent: "grok" });
+  expect(d.writes).toEqual([nativePaste, "Enter"]);
+  await d.submit(2, "queue", "look at @file", { queue_agent: "grok" });
+  expect(d.result("submit-result", 2)).toMatchObject({ ok: true, pending: { state: "queued" } });
   expect(d.writes).toEqual([nativePaste, "Enter"]);
 });
 
-it("uses Tab for the current Gemini prompt and waits on an autocomplete", async () => {
-  const d = delivery({ pid: 41001, name: "gemini" }, "working", undefined, "gemini");
-  d.screen(" ⠙ Thinking... (esc to cancel, 1s)\n Shift+Tab to accept edits\n >   Type your message or @path/to/file\n workspace (/directory)   sandbox  /model\n /tmp   no sandbox  gemini-2.5-flash");
-  await d.submit(1, "queue", "follow up", { queue_agent: "gemini" });
-  expect(d.writes).toEqual([nativePaste, "Tab"]);
-  await d.submit(2, "queue", "look at @file", { queue_agent: "gemini" });
-  expect(d.result("submit-result", 2)).toMatchObject({ ok: true, pending: { state: "queued" } });
-  expect(d.writes).toEqual([nativePaste, "Tab"]);
-});
-
 it("withholds a queue shortcut if work starts after pasting into an unrecognized idle editor", async () => {
-  const d = delivery({ pid: 41001, name: "gemini" }, "idle", undefined, "gemini");
+  const d = delivery({ pid: 41001, name: "grok" }, "idle", undefined, "grok");
   d.screen("Unrecognized interface");
   d.hooks.paste = () => { d.pane.agent_status = "working"; };
-  await d.submit(1, "queue", "follow up", { queue_agent: "gemini" });
+  await d.submit(1, "queue", "follow up", { queue_agent: "grok" });
   expect(d.writes).toEqual([nativePaste]);
   expect(d.result("submit-result", 1)).toMatchObject({ ok: false, code: "pasted_not_sent" });
 });
@@ -523,9 +395,21 @@ it.each([
 });
 
 it.each([
-  { argv: hermesLauncherArgv, accepted: true },
-  { argv: ["python3", "-I", "-c", "print('unrelated process')"], accepted: false },
-])("checks the installed Hermes launcher before an agent-only Chat send ($accepted)", async ({ argv, accepted }) => {
+  ["its installed launcher", hermesLauncherArgv, true],
+  ["itself after an update (#7040)", hermesRelaunchedArgv(), true],
+  ["itself after an update, with a command", hermesRelaunchedArgv(["chat"]), true],
+  ["itself after an update from an older install", hermesRelaunchedArgv([], { script: "/home/u/.hermes/hermes-agent/venv/bin/hermes" }), true],
+  ["its entry script under a Python named by its version", ["/home/u/v/bin/python3.14", "/home/u/v/bin/hermes"], true],
+  ["its entry script behind Python's own options", ["python3", "-u", "/home/u/v/bin/hermes", "chat"], true],
+  ["its entry script on Windows", ["C:\\Users\\u\\venv\\Scripts\\python.exe", "C:\\Users\\u\\venv\\Scripts\\hermes"], true],
+  ["other inline code", ["python3", "-I", "-c", "print('unrelated process')"], false],
+  ["other code started as Hermes goes on after an update", ["python3", "-I", "-I", "-c", hermesRelaunchedArgv().at(-1)!.replace("hermes_cli.main", "unrelated.main")], false],
+  ["another script run in the words Hermes goes on with", hermesRelaunchedArgv([], { script: "/tmp/hermes" }).map((word) => word.replace("sys.argv = ['/tmp/hermes'", "sys.argv = ['x'")), false],
+  ["a script of Hermes's name that inline code runs", ["python3", "-I", "-c", "import runpy; runpy.run_path('/tmp/hermes', run_name='__main__')"], false],
+  ["another module given Hermes as a word", ["python3", "-m", "http.server", "hermes"], false],
+  ["a script on Windows whose name only ends in Hermes's", ["C:\\v\\python.exe", "C:\\v\\nothermes"], false],
+  ["a shell in Hermes's own process", ["bash"], false],
+] as const)("checks that Hermes is in front before an agent-only Chat send: %s", async (_what, argv, accepted) => {
   const d = delivery({ pid: 41001, name: "hermes", argv: [...argv] }, "idle", undefined, "hermes");
   const paint = modernHermes.idle.join("\n");
   const visible = stripVTControlCharacters(paint);
@@ -542,6 +426,15 @@ it.each([
     expect(d.submitted).toEqual([]);
     expect(d.writes).toEqual([]);
   }
+});
+
+// a program on herdr-core names its own pane (OSC 7501 `app`), so an agent's name can be any word
+it.each(["toString", "constructor", "valueOf", "hasOwnProperty", "__proto__"])("types nothing into a shell whose pane calls its agent %s", async (agent) => {
+  expect(agentProcessesOf([{ name: "bash", argv: ["/bin/bash"] }], agent)).toEqual([]);
+  const d = delivery({ pid: 41001, name: "bash", argv: ["/bin/bash"] }, "idle", undefined, agent);
+  await d.submit(1, "immediate", "ls", { payload: "ls" });
+  expect(d.result("submit-result", 1)).toMatchObject({ ok: false, code: "agent_not_ready" });
+  expect([d.submitted, d.writes]).toEqual([[], []]);
 });
 
 function openCodeDelivery(currentLifetime?: () => string | undefined) {
@@ -585,6 +478,82 @@ it("sends OpenCode no queue key once another client typed into its box, while th
   expect(d.result("submit-result", 1)).toMatchObject({ ok: false });
 });
 
+/** The reads that look at the box before a queue key are the ones with a limit; `look` answers them, and says how long it took. */
+function boxLooks(look: (limit: number, shown: Awaited<ReturnType<typeof herdr.paneRead>>) => { took: number; answer: Awaited<ReturnType<typeof herdr.paneRead>> | null }) {
+  const answers = (herdr.paneRead as unknown as Mock<typeof herdr.paneRead>).getMockImplementation()!;
+  const clock = performance.now.bind(performance);
+  const looks = { count: 0, ms: 0 };
+  spyOn(performance, "now").mockImplementation(() => clock() + looks.ms);
+  spyOn(herdr, "paneRead").mockImplementation(async (options) => {
+    const shown = await answers(options);
+    if (options.timeoutMs === undefined) return shown;
+    const { took, answer } = look(options.timeoutMs, shown);
+    looks.count++;
+    looks.ms += took;
+    if (answer === null) throw new herdr.HerdrError("timeout", "herdr pane.read timed out");
+    return answer;
+  });
+  return looks;
+}
+
+it("gives up on OpenCode's box after two seconds when its reads stop answering, and lets go of the pane", async () => {
+  const d = openCodeDelivery();
+  let silent = false;
+  using core = holdingCore("opencode", { pasted: () => d.screen(openCodeBox("follow up")), painted: () => { silent = true; } });
+  // a read nobody answers ends at its own limit, and never without one
+  const looks = boxLooks((limit, shown) => silent ? { took: limit, answer: null } : { took: 0, answer: shown });
+  await d.submit(1, "queue", "follow up", { queue_agent: "opencode", pending_target: d.target });
+  expect(looks.ms).toBeGreaterThan(1_000);
+  expect(looks.ms).toBeLessThanOrEqual(2_000);
+  expect(core.input).toEqual([]);
+  expect(d.result("submit-result", 1)).toMatchObject({ ok: false, code: "pasted_not_sent" });
+  await herdr.paneSendKeys("p", ["F2"]);
+  expect(core.input).toHaveLength(1);
+});
+
+it("has two seconds for all looks at OpenCode's box before one queue key, not for each", async () => {
+  const d = openCodeDelivery();
+  using core = holdingCore("opencode", { pasted: () => d.screen(openCodeBox("follow up")) });
+  const looks = boxLooks((_, shown) => ({ took: 900, answer: shown }));
+  await d.submit(1, "queue", "follow up", { queue_agent: "opencode", pending_target: d.target });
+  expect(looks.count).toBeGreaterThan(1);
+  expect(core.input).toEqual([]);
+  expect(d.result("submit-result", 1)).toMatchObject({ ok: false, code: "pasted_not_sent" });
+});
+
+it("waits for OpenCode to draw the paste without typing it twice", async () => {
+  const d = openCodeDelivery();
+  let pastes = 0;
+  using core = holdingCore("opencode", { pasted: () => { pastes++; } });
+  // the first look still reads the empty box
+  const looks = boxLooks((_, shown) => {
+    if (pastes > 0) d.screen(openCodeBox("follow up"));
+    return { took: 0, answer: shown };
+  });
+  await d.submit(1, "queue", "follow up", { queue_agent: "opencode", pending_target: d.target });
+  expect(d.result("submit-result", 1)).toMatchObject({ ok: true });
+  expect(looks.count).toBeGreaterThan(1);
+  expect(pastes).toBe(1);
+  expect(core.input).toEqual(['"\\u001b[120;5u\\r" on the paste']);
+});
+
+it("sends no shortcut when OpenCode did not show taking the paste", async () => {
+  const d = openCodeDelivery();
+  using core = holdingCore("opencode");
+  boxLooks((_, shown) => ({ took: 900, answer: shown }));
+  await d.submit(1, "queue", "follow up", { queue_agent: "opencode", pending_target: d.target });
+  expect(core.input).toEqual([]);
+  expect(d.result("submit-result", 1)).toMatchObject({ ok: false, code: "pasted_not_sent" });
+});
+
+it.each(["interactive", "plain"])("uses plain Enter when OpenCode is idle (%s prompt)", async mode => {
+  const d = openCodeDelivery();
+  d.idle();
+  if (mode === "plain") d.screen("fixture ready");
+  await d.submit(1, "queue", "follow up", { queue_agent: "opencode", pending_target: d.target });
+  expect(d.writes).toEqual([nativePaste, "Enter"]);
+});
+
 it.each(["working", "idle"])("retains the entire queued OpenCode follow-up over a draft when the host sees %s", async status => {
   const d = openCodeDelivery();
   const draft = openCodeBox("leftover draft");
@@ -625,7 +594,7 @@ it("logs which check refused a Chat send, and never its text", async () => {
 });
 
 it("does not wait for the legacy OpenCode target lookup in other agents", async () => {
-  const d = delivery({ pid: 41001, name: "gjc" }, "working", undefined, "gjc");
+  const d = delivery({ pid: 41001, name: "cline" }, "working", undefined, "cline");
   const lookup = Promise.withResolvers<Awaited<ReturnType<typeof herdr.agentGet>>>();
   const asks = spyOn(herdr, "agentGet").mockReturnValue(lookup.promise);
   const pane = spyOn(herdr, "paneGet").mockResolvedValue(d.pane);
@@ -658,7 +627,7 @@ it.each(["current", "last seen", "missing", "changed", "changed during admission
 });
 
 it("refuses a legacy OpenCode queue when another agent takes over the same pane during admission", async () => {
-  const d = delivery({ pid: 41001, name: "gjc" }, "working", undefined, "gjc");
+  const d = delivery({ pid: 41001, name: "cline" }, "working", undefined, "cline");
   spyOn(herdr, "agentGet").mockResolvedValue({
     ...d.pane, agent: "opencode", agent_session: { agent: "opencode", kind: "id", source: "herdr:opencode", value: "ses_A" },
   });
@@ -668,7 +637,7 @@ it("refuses a legacy OpenCode queue when another agent takes over the same pane 
 });
 
 it("holds an older queue if the arrival read identifies OpenCode after admission to another agent", async () => {
-  const d = delivery({ pid: 41001, name: "gjc" }, "working", undefined, "gjc");
+  const d = delivery({ pid: 41001, name: "cline" }, "working", undefined, "cline");
   const lookup = Promise.withResolvers<Awaited<ReturnType<typeof herdr.agentGet>>>();
   spyOn(herdr, "agentGet").mockReturnValue(lookup.promise);
   await d.submit(1, "queue", "for OpenCode", { agent_only: undefined });
@@ -742,7 +711,7 @@ it("refuses a saved copy for an unverified OpenCode session and checks again bef
   expect(d.result("submit-result", 2)).toMatchObject({ ok: false, code: "pasted_not_sent" });
 });
 
-it.each(["copilot", "hermes", "gemini", "grok"])("keeps an unrecognized working %s screen in the Ovis queue", async agent => {
+it.each(["hermes", "grok"])("keeps an unrecognized working %s screen in the Ovis queue", async agent => {
   const d = delivery({ pid: 41001, name: agent }, "working", undefined, agent);
   d.screen("Unrecognized interface");
   spyOn(herdr, "paneScrollInfo").mockResolvedValue(null);
@@ -751,12 +720,11 @@ it.each(["copilot", "hermes", "gemini", "grok"])("keeps an unrecognized working 
   expect(d.writes).toEqual([]);
 });
 
-it.each(["grok", "gemini"])("leaves a %s draft alone during native delivery and at the next turn", async agent => {
-  const d = delivery({ pid: 41001, name: agent }, "working", undefined, agent);
-  const box = (status: string) => agent === "grok" ? grokScreen({ status, output: [], queue: [], prompt: "draft" })
-    : ` ${status}\n Shift+Tab to accept edits\n > draft\n workspace (/directory)   sandbox  /model\n /tmp   no sandbox  gemini-2.5-flash`;
+it("leaves a Grok draft alone during native delivery and at the next turn", async () => {
+  const d = delivery({ pid: 41001, name: "grok" }, "working", undefined, "grok");
+  const box = (status: string) => grokScreen({ status, output: [], queue: [], prompt: "draft" });
   d.screen(box("working"));
-  await d.submit(1, "queue", "follow up", { queue_agent: agent });
+  await d.submit(1, "queue", "follow up", { queue_agent: "grok" });
   expect(d.result("submit-result", 1)).toMatchObject({ ok: true, pending: { state: "queued" } });
   d.screen(box("idle"));
   d.setStatus("idle");
@@ -839,7 +807,7 @@ it("presses nothing at Send now while Grok's prompt holds text typed in the term
 
 it("presses nothing at Send now into Grok's approval card drawn right after the read the Enter was decided on", async () => {
   const d = delivery({ pid: 41001, name: "grok" }, "working", undefined, "grok");
-  const card = readFileSync(join(import.meta.dir, "../../web/src/lib/fixtures-input-rows/grok-1.0.77/permission-119.txt"), "utf8");
+  const card = readFileSync(join(import.meta.dir, "../fixtures/input-rows/grok-1.0.77/permission-119.txt"), "utf8");
   let reads = 0;
   const grok = grokStandIn(d, { onQueued: () => { d.hooks.read = () => { if (++reads < 2) return; d.hooks.read = undefined; d.screen(card); }; } });
   await d.submit(1, "hold");

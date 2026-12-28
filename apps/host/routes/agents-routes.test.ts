@@ -19,8 +19,8 @@ describe("GET /api/agents", () => {
   let emptyHome: string;
   const savedPath = process.env["PATH"];
   const located: string[] = [];
-  const shellAgents = { executable: async (kind: string) => { located.push(kind); return kind === "gjc" || kind === "gemini" || kind === "dsh-tui" ? `/opt/${kind}/bin/${kind}` : null; }, stop: async () => undefined } as unknown as ShellAgentLocator;
-  const manifests = spyOn(herdr, "agentManifests").mockImplementation(async () => ({ manifests: [{ agent: "codex" }, { agent: "pi" }, { agent: "someagent" }, { agent: "cmd" }, { agent: "copilot" }, { agent: "letta" }] }) as unknown as Awaited<ReturnType<typeof herdr.agentManifests>>);
+  const shellAgents = { executable: async (kind: string) => { located.push(kind); return kind === "omo" || kind === "dsh-tui" ? `/opt/${kind}/bin/${kind}` : null; }, stop: async () => undefined } as unknown as ShellAgentLocator;
+  const manifests = spyOn(herdr, "agentManifests").mockImplementation(async () => ({ manifests: [{ agent: "codex" }, { agent: "pi" }, { agent: "someagent" }, { agent: "dsh-tui" }, { agent: "qwen" }, { agent: "letta" }] }) as unknown as Awaited<ReturnType<typeof herdr.agentManifests>>);
   const url = (path: string) => `http://127.0.0.1:${server.port}${path}`;
 
   beforeAll(() => {
@@ -52,17 +52,16 @@ describe("GET /api/agents", () => {
       agents: [
         { kind: "claude", label: "Claude Code", installed: false },
         { kind: "codex", label: "Codex", installed: true },
-        { kind: "cmd", label: "Command Code", installed: false },
-        { kind: "gjc", label: "Gajae Code", installed: true },
-        { kind: "gemini", label: "Gemini CLI", installed: true },
-        { kind: "copilot", label: "GitHub Copilot", installed: false },
+        { kind: "dsh-tui", label: "DeepSeek Harness", installed: false },
         { kind: "letta", label: "Letta Code", installed: false },
         { kind: "omp", label: "Oh My Pi", installed: false },
+        { kind: "omo", label: "OmO", installed: true },
         { kind: "pi", label: "pi", installed: false },
+        { kind: "qwen", label: "Qwen Code", installed: false },
         { kind: "someagent", label: "someagent", installed: false },
       ],
     });
-    expect([...new Set(located)].sort()).toEqual(["cmd", "gemini", "gjc", "omo"]);
+    expect([...new Set(located)].sort()).toEqual(["omo"]);
   });
 
   it("offers on herdr-core only the kinds its manifests name: none of herdr's own beside them", async () => {
@@ -71,7 +70,7 @@ describe("GET /api/agents", () => {
     manifests.mockImplementationOnce(async () => ({ manifests: [] }) as unknown as Awaited<ReturnType<typeof herdr.agentManifests>>);
     try {
       const { agents } = await (await fetch(url("/api/agents"))).json() as { agents: { kind: string }[] };
-      expect(agents.map((agent) => agent.kind)).toEqual(["gjc", "gemini"]);
+      expect(agents.map((agent) => agent.kind)).toEqual(["omo"]);
     } finally {
       serving.mockRestore();
     }
@@ -113,7 +112,7 @@ describe("GET /api/agents", () => {
       const response = await fetch(`http://127.0.0.1:${found.port}/api/agents`);
       const { agents } = await response.json() as { agents: { kind: string; installed: boolean }[] };
       expect(agents.find((agent) => agent.kind === "claude")?.installed).toBe(true);
-      expect(agents.find((agent) => agent.kind === "copilot")?.installed).toBe(false);
+      expect(agents.find((agent) => agent.kind === "qwen")?.installed).toBe(false);
     } finally {
       await found.stop();
     }
@@ -144,7 +143,7 @@ describe("GET /api/agents", () => {
     } finally {
       await found.stop();
       rmSync(home, { recursive: true, force: true });
-      manifests.mockImplementation(async () => ({ manifests: [{ agent: "codex" }, { agent: "pi" }, { agent: "someagent" }, { agent: "cmd" }, { agent: "copilot" }, { agent: "letta" }] }) as unknown as Awaited<ReturnType<typeof herdr.agentManifests>>);
+      manifests.mockImplementation(async () => ({ manifests: [{ agent: "codex" }, { agent: "pi" }, { agent: "someagent" }, { agent: "dsh-tui" }, { agent: "qwen" }, { agent: "letta" }] }) as unknown as Awaited<ReturnType<typeof herdr.agentManifests>>);
     }
   });
 

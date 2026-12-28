@@ -532,4 +532,24 @@ final class HomeTests: XCTestCase {
         XCTAssertFalse(Home.ownPageCover(elapsed: 1.5, loaded: true, tries: 0))
         XCTAssertFalse(Home.ownPageCover(elapsed: 0, loaded: true, tries: 2))
     }
+
+    func testNamesThePcWhosePageIsLoadedForItsAlerts() {
+        let id = "0123456789abcdef0123456789abcdef"
+        let shell = URL(string: "capacitor://app.ovis.sh")!
+        let mine = "capacitor://app.ovis.sh/s/\(id)/", theirs = "capacitor://app.ovis.sh/s/fedcba9876543210fedcba9876543210/"
+        // relay PCs share the shell's origin: the page's own scope names the PC, whatever the app opened last
+        for current in [mine, theirs, "capacitor://app.ovis.sh", nil, "http://desktop.lan:7317"] {
+            XCTAssertEqual(Home.alertsPc(URL(string: mine + "#machine=local"), current: current, appOrigin: shell), mine)
+        }
+        XCTAssertEqual(Home.alertsPc(URL(string: "http://desktop.lan:7317/?pane=w1"), current: "http://desktop.lan:7317", appOrigin: shell), "http://desktop.lan:7317")
+        // a relay of one's own, kept by its scope
+        let own = "https://relay.example/s/\(id)/"
+        XCTAssertEqual(Home.alertsPc(URL(string: own + "#x"), current: own, appOrigin: shell), own)
+        XCTAssertNil(Home.alertsPc(URL(string: "https://relay.example/"), current: own, appOrigin: shell))
+        // no PC's page
+        XCTAssertNil(Home.alertsPc(URL(string: "capacitor://app.ovis.sh/#pcs"), current: "capacitor://app.ovis.sh", appOrigin: shell))
+        XCTAssertNil(Home.alertsPc(URL(string: "capacitor://app.ovis.sh/"), current: mine, appOrigin: shell))
+        XCTAssertNil(Home.alertsPc(URL(string: "https://evil.example/"), current: "http://desktop.lan:7317", appOrigin: shell))
+        XCTAssertNil(Home.alertsPc(nil, current: mine, appOrigin: shell))
+    }
 }

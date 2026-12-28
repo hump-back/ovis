@@ -3,10 +3,10 @@ import { QrCode as QrIcon } from "lucide-react";
 
 import "./PhonePanel.css";
 
-import { copyText } from "../lib/clipboard.ts";
+import { copyText } from "../../../../next/bridge/lib/clipboard.ts";
 import { QrCode } from "./QrCode.tsx";
 import { useT } from "../lib/i18n.ts";
-import { ExternalLink } from "../lib/externalLink.ts";
+import { ExternalLink } from "../../../../next/bridge/lib/externalLink.ts";
 
 export function PhonePanel({ url, phone = false }: { url: string; phone?: boolean }) {
   const t = useT();
@@ -23,13 +23,11 @@ export function PhonePanel({ url, phone = false }: { url: string; phone?: boolea
   );
 }
 
-/** `qr` false: the address alone, where a QR code of it is drawn already (Portal's address under Add a connection's SSH tab) */
-export function Address({ url, title, qr = true }: { url: string; title?: string; qr?: boolean }) {
+function Address({ url }: { url: string }) {
   return (
     <div className="phone-address flex items-start gap-4 max-[640px]:flex-col [&_.settings-label]:block">
-      {qr && <QrCode value={url} label={`QR code: ${url}`} />}
+      <QrCode value={url} label={`QR code: ${url}`} />
       <div>
-        {title !== undefined && <p className="settings-label">{title}</p>}
         <p className="phone-url mt-1 mb-0 mx-0 font-mono text-sm [overflow-wrap:anywhere]"><ExternalLink kind="ovis" href={url}>{url}</ExternalLink></p>
       </div>
     </div>

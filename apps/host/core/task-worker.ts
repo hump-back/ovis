@@ -5,7 +5,8 @@
  * made up to tell one look at the pane from the next (Claude Code's and Codex's selection, Antigravity's visit), which a
  * restart makes anew. What stays is what the agent itself names, in the terminal the task was sent to:
  * - Claude Code and Codex: the session ID;
- * - Pi: the session file, and the branch its extension names for as long as that Pi runs;
+ * - Pi: the session file, and the branch its extension names for as long as that Pi runs. One that was told nothing yet
+ *   is known by the file it was about to write and that same branch;
  * - Antigravity: the ledger its process holds locked. One that had no conversation yet is known by its process, and by the
  *   task as the first request of the ledger it then made.
  * The terminal keeps its name across moves and belongs to one lifetime of the runtime, so a pane ID or a terminal given out
@@ -19,6 +20,8 @@ export interface SeenWorker {
   readonly place: string;
   /** what names its conversation there, whoever asks and whenever. `null`: it has none yet, or none can be told */
   readonly conversation: string | null;
+  /** what named a Pi's conversation before its first message was written, as when it was sent a task as that message */
+  readonly before?: string | null;
   /** its process. `null`: it cannot be looked at */
   readonly run: string | null;
 }
@@ -68,9 +71,10 @@ export function recipientOf({ binding, place, conversation, run }: SeenWorker, h
 }
 
 /** Whether `seen` is the conversation the task was sent to. `first`: the first request in its own ledger, where that was read. */
-export function isRecipient(kept: Recipient, { binding, place, conversation, run }: SeenWorker, hash: Hash, first: string | null = null): boolean {
+export function isRecipient(kept: Recipient, { binding, place, conversation, before, run }: SeenWorker, hash: Hash, first: string | null = null): boolean {
   if (kept.targetHash === hash(binding)) return true;
   if (conversation === null) return false;
   return kept.conversationHash === hash([place, conversation])
+    || (before != null && kept.conversationHash === hash([place, before]))
     || (first !== null && run !== null && kept.openingHash === hash([place, run, first]));
 }

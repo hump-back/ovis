@@ -18,7 +18,6 @@ import { segmentedClasses } from "./segmented.ts";
 import { UiSegmentedControl, UiSegmentedItem } from "./SegmentedControl.tsx";
 import { UiSwitch } from "./Switch.tsx";
 import { UiTabs, UiTabsList, UiTabsPanel, UiTabsTab } from "./Tabs.tsx";
-import { UiTooltip, UiTooltipContent, UiTooltipProvider, UiTooltipTrigger } from "./Tooltip.tsx";
 
 describe("ui primitives", () => {
   let page: Page;
@@ -364,19 +363,6 @@ describe("ui primitives", () => {
       window.history.pushState = origPush;
       window.history.back = origBack;
     }
-  });
-
-  it("UiTooltip renders controlled open content and optional shortcut", async () => {
-    await page.render(
-      <UiTooltipProvider>
-        <UiTooltip open>
-          <UiTooltipTrigger>Hover me</UiTooltipTrigger>
-          <UiTooltipContent shortcut="⌘K">Shortcut hint</UiTooltipContent>
-        </UiTooltip>
-      </UiTooltipProvider>,
-    );
-    expect(document.body.textContent).toContain("Shortcut hint");
-    expect(document.querySelector("kbd")?.textContent).toBe("⌘K");
   });
 
   it("Button drops control shadow from primary, supports size variants and loading spinner", async () => {

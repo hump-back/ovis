@@ -31,7 +31,7 @@ import { createAnswers } from "./core-wire-answers.ts";
  * - `events.subscribe` from hc's own event stream: status changes per pane, and terminal and layout
  *   changes as herdr's lifecycle events.
  *
- * On a core no Herdr app arranges (its document was never written: the desktop app's own core),
+ * On a core no Herdr app arranges (its document was never written),
  * Ovis keeps names and a pane's workspace and tab in terminal labels, and the order of workspaces
  * and tabs, each tab's splits and its zoom in a document of its own, `ovis-layout`
  * (layout-doc.ts; `ping` says which in `layout`). Where the app arranges them, they are the app's.

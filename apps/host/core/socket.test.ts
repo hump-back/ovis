@@ -339,7 +339,7 @@ it("words an error frame's message by the server's view of failed herdr calls, k
 it("tells a device that may answer a whole question, any other its words and state, and nobody anything while there is none", async () => {
   const ask: Ask = { id: "a1", rev: 2, from: "p1", agent: "claude", state: "delivered", question: "Merge it?", why: "Customer X waits for it.",
     choices: [{ label: "Merge it" }, { label: "Not yet" }], choice: 0, answeredBy: "Phone", createdAt: 1, updatedAt: 2 };
-  const told = async (access: { readOnly?: boolean; bridge?: boolean; managedReceipts?: boolean }, asks: () => readonly Ask[]) => {
+  const told = async (access: { readOnly?: boolean; managedReceipts?: boolean }, asks: () => readonly Ask[]) => {
     const handler = createSocket({
       clients: new Set(), present: new Set(), stopped: () => false, admit: () => true, setRole() {}, watchable: () => true, terminalHistory: () => false, terminalModes: () => false, watchPane() {}, unwatchPane() {},
       end() {}, holdPending() {}, attachments: new Map(), asks,
@@ -353,6 +353,6 @@ it("tells a device that may answer a whole question, any other its words and sta
   expect(await told({}, () => [ask])).toEqual([ask]);
   const { id, rev, from, agent, state, question, createdAt, updatedAt } = ask;
   const watched = [{ id, rev, from, agent, state, question, choices: [], createdAt, updatedAt }];
-  for (const access of [{ readOnly: true }, { bridge: true }, { managedReceipts: true }]) expect(await told(access, () => [ask])).toEqual(watched);
+  for (const access of [{ readOnly: true }, { managedReceipts: true }]) expect(await told(access, () => [ask])).toEqual(watched);
   expect(await told({}, () => [])).toBeUndefined();
 });

@@ -22,6 +22,7 @@ export const WORKSPACE_JA: Record<string, string> = {
   "Creating the checkout…": "チェックアウトを作成しています…",
   "Create worktree": "ワークツリーを作成",
   "This repository has no commits yet. Make its first commit, then a worktree.": "このリポジトリにはまだコミットがありません。最初のコミットを作成してからワークツリーを作成してください。",
+  "Git can't use this branch name. Use letters, numbers, - and /, with no spaces.": "Git で使えないブランチ名です。空白を入れずに、文字、数字、-、/ で付けてください。",
   "Reading worktrees…": "ワークツリーを読み込んでいます…",
   "No other worktrees of this repository.": "このリポジトリに他のワークツリーはありません。",
   "Already open": "開いています",

@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useReducer, useRef } from "react";
 import { machinePath } from "../../../../../packages/protocol/machines.ts";
 import { SERVER_ID_PATTERN } from "../../../../../packages/protocol/relay-id.ts";
-import { apiFetch } from "../host.ts";
+import { apiFetch } from "../../../../../next/bridge/lib/host.ts";
 import { usePageVisible } from "../visibility.ts";
 import { otherPcId } from "./otherPcs.ts";
-import { PC_RECHECK_MS } from "./pcHub.ts";
+import { PC_RECHECK_MS } from "../../../../../next/bridge/lib/relay/pcHub.ts";
 import { keepPcLinks, keptPcLinks, pcLinksAnswer, pcLinksRead, prunePcLinks, type KeptPcLinks, type PcLinksRead } from "./pcLinksCache.ts";
 import { reportReached } from "./pcLinksReach.ts";
 import type { PcRowWord } from "./pcRow.ts";
@@ -16,7 +16,7 @@ export interface Target { readonly server_id: string; readonly word: PcRowWord; 
  * showing other PCs' state is on screen, which is what makes the page check them; this reader asks for no check itself,
  * so it stops once those surfaces close.
  */
-export function usePcLinks(shown: boolean, targets: readonly Target[], selfDeviceKey: string | null): PcLinksRead {
+export function usePcLinks(shown: boolean, targets: readonly Target[]): PcLinksRead {
   const visible = usePageVisible() && shown;
   const work = useRef(new Map<string, { machineId: string; stop(): void; answer: KeptPcLinks | null }>());
   const [answers, changed] = useReducer((n: number) => n + 1, 0);
@@ -73,7 +73,7 @@ export function usePcLinks(shown: boolean, targets: readonly Target[], selfDevic
     }
   });
 
-  // one result while no answer, no row's word and nothing else it is read from changes: the map draws nothing again
+  // one result while no answer, no row's word and nothing else it is read from changes: nothing is drawn again
   const asked = targets.map(({ server_id, machineId, word }) => `${server_id}:${machineId ?? ""}:${word}`).join(" ");
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the targets as they were when their key last changed
   const stable = useMemo(() => targets, [asked]);
@@ -87,9 +87,9 @@ export function usePcLinks(shown: boolean, targets: readonly Target[], selfDevic
       const answer = live ?? kept.current.get(id) ?? null;
       if (answer) answered.push({ id, answer, live: !!live });
     }
-    const { read, reached } = pcLinksRead(answered, selfDeviceKey, now);
+    const { read, reached } = pcLinksRead(answered);
     return { read, reachedKey: [...reached].sort().join(" ") };
-  }, [answers, stable, visible, selfDeviceKey]);
+  }, [answers, stable, visible]);
   useEffect(() => {
     reportReached(work, reachedKey === "" ? null : reachedKey.split(" "));
   }, [reachedKey]);

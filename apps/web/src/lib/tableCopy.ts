@@ -1,6 +1,6 @@
 import type { InlineNode } from "../../../../packages/protocol/markdown.ts";
 
-function inlinePlain(nodes: readonly InlineNode[]): string {
+export function inlinePlain(nodes: readonly InlineNode[]): string {
   let out = "";
   for (const node of nodes) {
     switch (node.type) {

@@ -95,6 +95,7 @@ export const FILES_KO: Record<string, string> = {
   "Changes could not be loaded.": "변경 사항을 불러오지 못했습니다.",
   "This PC's bridge cannot show changes yet.": "이 PC의 브리지는 아직 변경 사항을 보여줄 수 없습니다.",
   "This folder is not in a git repository.": "이 폴더는 git 저장소 안에 있지 않습니다.",
+  "git does not trust this repository: its folder belongs to another account. To trust it, run git config --global --add safe.directory with its path on that PC.": "git이 이 저장소를 신뢰하지 않습니다. 폴더가 다른 계정의 것입니다. 신뢰하려면 그 PC에서 git config --global --add safe.directory 뒤에 폴더 경로를 붙여 실행하세요.",
   "No commit by that name.": "그 이름의 커밋이 없습니다.",
   "Name a commit, branch or tag.": "커밋, 브랜치 또는 태그 이름을 입력하세요.",
   "git is not installed on that PC.": "그 PC에는 git이 설치되어 있지 않습니다.",
@@ -253,4 +254,5 @@ export const FILES_KO: Record<string, string> = {
   "No matching files": "맞는 파일이 없습니다",
   "Only the first {n} are shown; type a name to find the rest.": "처음 {n}개만 보입니다. 나머지는 이름을 입력해 찾으세요.",
   "Only the best {n} matches are shown.": "가장 잘 맞는 {n}개만 보입니다.",
+  "{done} of {total}": "{total} 중 {done}",
 };

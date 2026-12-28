@@ -7,8 +7,9 @@ import { dirname, join, resolve } from "node:path";
 
 export const ROOT = resolve(import.meta.dir, "../../..");
 const SOURCE = join(ROOT, "apps", "host", "panes", "pending-input.ts");
+const { LOOK_TIMEOUT_MS } = (await import(SOURCE)) as { LOOK_TIMEOUT_MS: number };
 
-export const RULES = ["QueueWaitsForTurnEvidence", "NoAutomaticEnterIntoQueuedTurn", "NativeQueuePreservesOrder"] as const;
+export const RULES = ["QueueWaitsForTurnEvidence", "NoAutomaticEnterIntoQueuedTurn", "NativeQueuePreservesOrder", "QueueGoesOn"] as const;
 export type Rule = (typeof RULES)[number];
 
 type St = "working" | "idle" | "done" | "blocked" | "unknown";
@@ -16,7 +17,7 @@ type Fault = { code: string; message: string };
 type Reply = { ok: boolean; code?: string; message?: string };
 type Resend = { id: string; paneId: string; fingerprint: string; reply: Promise<Reply>; settledAt: number | null; uncertain: boolean };
 interface Rec { owner: string; paneId: string; lease: null; identity: object; inFlight: boolean; message: { id: string; request_id: number; text: string; state: string; created_at: string; error?: Fault } }
-interface Gate { by: string; committed: boolean; sawWorking: boolean; completed: boolean; deadline: number | null; restart?: "interruption" | "working"; joined?: number; lenient?: true; since?: number }
+interface Gate { by: string; committed: boolean; sawWorking: boolean; completed: boolean; deadline: number | null; restart?: "interruption" | "working"; joined?: number; lenient?: true; since?: number; sending?: true; marks?: true; wants?: true; looking?: { evidence: boolean; told: number }; mark?: number | null; passed?: true; asked?: true; told?: { status: St; at: number }[]; byEvents?: true }
 /** The class under test, with the fields the explorer saves and puts back between steps. */
 interface Inst {
   records: Map<string, Rec>; statuses: Map<string, St>; events: Map<string, number>; gates: Map<string, Gate>;
@@ -32,9 +33,15 @@ interface Inst {
   mark(paneId: string): number;
   current(paneId: string): St | undefined;
   status(paneId: string, status: St): void;
+  heard(paneId: string, status: St): void;
+  wanted: (paneId: string, committed: boolean) => void;
+  look(paneId: string): object | null;
+  reread(paneId: string, look: object, status: St, mark: number | null): void;
+  unanswered(paneId: string, look: object): void;
   observe(paneId: string, status: St, mark: number, source?: "snapshot" | "dialog"): void;
   baseline(paneId: string, status: St, askedAt: number): void;
   typedAtOnce(paneId: string, steeringWorkingTurn: boolean): void;
+  sent(paneId: string): void;
   awaitTurn(paneId: string): object;
   turnOver(paneId: string, wait: object, told: boolean): void;
   resend(paneId: string, id: string, fingerprint: string, task: () => Promise<Reply>, generation?: number): Promise<Reply>;
@@ -67,8 +74,26 @@ export interface Config {
   overtake: boolean;
   /** an Enter that lands during a turn may wait in the agent's own queue past that turn's end, and run as a turn of its own */
   ownQueue: boolean;
-  /** a status event herdr sent may still be on its way at an Enter's `committing`, at the user's next action or when the start timeout passes */
+  /** a status event herdr sent, or the second look the queue takes for one, may still be on its way at an Enter's `committing` or at the user's next action */
   lateEvents: boolean;
+  /** with `lateEvents`: it may still be on its way when the start timeout passes too, and so come more than 10 s late */
+  pastTimeout: boolean;
+  /**
+   * the second look the class wants as an Enter is committed and, once that send is over, for herdr's events (turn-looks.ts readTurnAgain). `apart`: asked, answered
+   * and told in steps of their own, with any other step between; `at once`: all in the step that wanted it; `none`: herdr
+   * never answers and sends no event, and only the statuses Ovis reads itself and a send's reads tell of the turn (a free run)
+   */
+  looks: "apart" | "at once" | "none";
+  /** with looks `apart`: how many of them get no answer in time (LOOK_TIMEOUT_MS), or one Ovis's own evidence overrules */
+  noAnswers: number;
+  /**
+   * the turn mark herdr's readings carry (apps/host/panes/turn-mark.ts): `turn`, herdr-core's count of the times the agent
+   * left its work; `change`, Herdr 1's number of the last change at work and of the finish at rest; `none`, a runtime
+   * that gives neither
+   */
+  marks: "none" | "turn" | "change";
+  /** Send now is pressed */
+  sendNow: boolean;
   /** a Send now that read the agent at work may land its Enter after that turn has ended */
   steerPastEnd: boolean;
   /** a Send now may be pressed on another message while an earlier Send now's Codex restart has not been seen to start its turn */
@@ -77,8 +102,11 @@ export interface Config {
   baseline: boolean;
   /** a message sent to the queue and typed at once (nothing waits, the agent reads at rest) counts as the queue's Enter while an earlier Enter's wait is open */
   atOnce: boolean;
-  /** the agent or herdr may change between an Enter's `committing` and the Enter reaching the agent */
-  slowEnter: boolean;
+  /**
+   * the agent or herdr may change between an Enter's `committing` and the Enter reaching the agent. `herdr alone`: herdr reads,
+   * answers and tells its events meanwhile, and the agent does nothing until the Enter is there
+   */
+  slowEnter: boolean | "herdr alone";
   /**
    * Codex is on the server Ovis started for it (apps/host/approvals/codex.ts), which a send asks before it types: at rest it
    * takes a message as a turn and tells that turn's end, on a turn it takes nothing and tells that turn's end, and it can
@@ -105,6 +133,66 @@ export interface Config {
 
 /** Broken copies of apps/host/panes/pending-input.ts: one edit each, of text that must be there exactly once. */
 export const VARIANTS: Record<string, { what: string; find: string; put: string }> = {
+  "event-counts": {
+    what: "heard() takes a status event for evidence of the turn at once, though it may be one of the turn before that came late",
+    find: "    this.statuses.set(paneId, status);\n    const gate = this.gates.get(paneId);\n    if (!gate?.committed || gate.completed) return;",
+    put: "    this.apply(paneId, status);\n    const gate = this.gates.get(paneId);\n    if (!gate?.committed || gate.completed) return;",
+  },
+  "look-of-another-wait": {
+    what: "reread() takes the answer to a look the wait no longer goes by: one for an earlier Enter, or one another reading overtook",
+    find: "    if (!gate?.looking || gate.looking !== look) return;\n    const { evidence, told } = gate.looking;\n",
+    put: "    if (!gate?.committed) return;\n    const evidence = !gate.sending, told = 0;\n",
+  },
+  "older-look-counts": {
+    what: "a second look answered before a reading already counted is told after it, and still counts",
+    find: "    if (gate.looking) { gate[gate.looking.evidence ? \"wants\" : \"marks\"] = true; delete gate.looking; }\n",
+    put: "",
+  },
+  "early-look-counts": {
+    what: "reread() takes the answer to the look asked as the Enter was committed, which may be older than that Enter, for a word about its turn",
+    find: "    if (!evidence) return;\n",
+    put: "",
+  },
+  "early-work-is-the-mark": {
+    what: "reread() takes work read before the Enter reached the terminal for the turn mark to start from, so that work's end passes for the end of the Enter's turn",
+    find: "    if (gate.mark === undefined && (isAgentAtRest(status) || (gate.restart === \"interruption\" && mark !== null))) gate.mark = mark;\n",
+    put: "    if (gate.mark === undefined && (isAgentAtRest(status) || mark !== null)) gate.mark = mark;\n",
+  },
+  "told-end-not-looked": {
+    what: "a Send now over a turn that has been told over is waited for by events alone, though none may come",
+    find: "    if (gate.sawWorking && status !== \"working\") { gate.wants = true; gate.told = [{ status, at: this.now() }]; }\n",
+    put: "",
+  },
+  "timeout-from-the-commit": {
+    what: "sent() leaves the start timeout to run from the commit, though the Enter may have taken as long to reach the terminal",
+    find: "    if (gate.deadline !== null) gate.deadline = until;\n",
+    put: "",
+  },
+  "rest-not-looked": {
+    what: "heard() asks herdr nothing for a rest it is told, so a turn seen to start is never seen to end",
+    find: "    const wanted = isAgentAtRest(status) || (gate.sawWorking ? ",
+    put: "    const wanted = (gate.sawWorking ? ",
+  },
+  "no-answer-forgotten": {
+    what: "unanswered() throws the look away, so nothing asks herdr again and no event ends the wait",
+    find: "    gate.byEvents = true;\n    delete gate.looking; delete gate.marks; delete gate.wants; delete gate.told;\n    for (const { status, at } of told) if (!gate.completed) this.evidence(paneId, status, at);\n",
+    put: "    delete gate.looking;\n    void told;\n",
+  },
+  "told-before-no-answer-lost": {
+    what: "unanswered() goes by the events to come alone, though the last one of the turn may be the one the look was asked for",
+    find: "    for (const { status, at } of told) if (!gate.completed) this.evidence(paneId, status, at);\n",
+    put: "    void told;\n",
+  },
+  "rest-without-mark": {
+    what: "reread() takes any rest for the end of the turn, though its mark is still that of the turn before",
+    find: "    const moved = mark !== null && gate.mark !== undefined && mark !== gate.mark;\n",
+    put: "    const moved = true;\n",
+  },
+  "question-for-a-restart": {
+    what: "expire() takes work left for a question as a Codex restart's rest",
+    find: "const restarted = gate.passed && !gate.asked && gate.restart !== undefined;",
+    put: "const restarted = gate.passed && gate.restart !== undefined;",
+  },
   "claim-replaces-wait": {
     what: "claim() starts a new gate over a committed one, so a refused Send now ends the wait",
     find: "if (!this.gates.get(item.paneId)?.committed) this.gates.set(",
@@ -126,12 +214,12 @@ export const VARIANTS: Record<string, { what: string; find: string; put: string 
     put: "",
   },
   "restart-counts-old-working": {
-    what: "apply() takes a working status seen before Escape's interruption as the replacement turn",
-    find: "    if (gate.restart === \"interruption\") {\n      if (isAgentAtRest(status)) gate.restart = \"working\";\n      return;\n    }",
-    put: "    if (gate.restart === \"interruption\") {\n      if (isAgentAtRest(status)) { gate.restart = \"working\"; return; }\n      if (status !== \"working\") return;\n      delete gate.restart;\n    }",
+    what: "evidence() takes a working status seen before Escape's interruption as the replacement turn",
+    find: "    if (gate.restart === \"interruption\") {\n      if (isAgentAtRest(status)) { gate.restart = \"working\"; delete gate.mark; }\n      return;\n    }",
+    put: "    if (gate.restart === \"interruption\") {\n      if (isAgentAtRest(status)) { gate.restart = \"working\"; delete gate.mark; return; }\n      if (status !== \"working\") return;\n      delete gate.restart;\n    }",
   },
   "ready-without-working": {
-    what: "apply() completes a gate on a ready status though no working status came after the Enter",
+    what: "evidence() completes a gate on a ready status though no working status came after the Enter",
     find: "if (isAgentAtRest(status) && gate.sawWorking) {",
     put: "if (isAgentAtRest(status)) {",
   },
@@ -207,6 +295,8 @@ interface Task {
   /** the agent ended the turn this send's request became before the server's answer came */
   turnEnded?: boolean;
 }
+/** What herdr answers a second look with: its status, when it was read, its turn mark, and what that mark proves (World.worked, World.rested). */
+interface Reading { s: St; at: number; m: number; worked: number; rested: number }
 interface World {
   /** how many of the run's `via` steps the path has taken */
   via: number;
@@ -217,6 +307,19 @@ interface World {
   turn: null | "base" | "queue"; aq: string[]; blocked: boolean;
   /** herdr's reading of it, and the status events sent and not yet applied: each with when it was read and the pane id it names */
   h: St; q: { s: St; at: number; p: string }[];
+  /** the turn mark herdr's reading carries now (Config.marks), 0 where it has none: herdr-core has one from the start */
+  mark: number;
+  /** when herdr last read the agent at work, and last at rest, before a change to something else: what a moved mark can prove */
+  worked: number; rested: number;
+  /**
+   * The second looks at a pane (turn-looks.ts readTurnAgain, one at a time each) that herdr was asked for and the queue was not
+   * told yet: whether it is still the one the pane's gate looks for, whether the class takes its answer as evidence
+   * (`counts`), and what herdr answered once it has. `own`: no Enter was committed since herdr was asked, and in a free run,
+   * which has no times, the last Enter's send was over by then and nothing else was read either
+   */
+  looks: { p: string; current: boolean; counts: boolean; own: boolean; got?: Reading; /** what the class keeps with it (`told`), while a look may still get no answer */ told?: number }[];
+  /** how many looks got no answer (Config.noAnswers) */
+  noAnswers: number;
   /** a reconcile's snapshot, read and not yet told to the queue as its baseline */
   base: null | { s: St; at: number; p: string; stale?: true }; baselines: number;
   /** counts the readings of the agent and the commits, so that which came first can be told */
@@ -229,6 +332,8 @@ interface World {
    * `last` the reading last counted: a status read before either says nothing of the turn
    */
   waits: { by: string; need: string; timed: boolean; late: boolean; restart: boolean; since: number; last: number }[];
+  /** a free run: an event told a question, or no agent, since the last commit, while a Codex restart's interruption is awaited */
+  asked: boolean;
   /** the class's gate had a start deadline when the start timeout passed: its end by the timer is that timeout's */
   expiredGate: boolean;
   /**
@@ -292,9 +397,17 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
   let clock = 0;
   let nextId = "";
   const checks = (rule: Rule): boolean => config.rules.includes(rule);
+  if (config.free ? config.looks === "at once" : config.looks === "none") throw new Error(`${config.name}: a free run has no reading of herdr's to answer with at once, and with an agent described its turns show by the looks alone`);
+  if (config.lateEvents && config.looks !== "apart") throw new Error(`${config.name}: where events come late, so do the looks`);
+  if (config.noAnswers > 0 && (config.free || config.looks !== "apart")) throw new Error(`${config.name}: a look can get no answer only where it is a step of its own, and what was told meanwhile has a bound only with an agent described`);
   if (config.free && checks("NoAutomaticEnterIntoQueuedTurn")) throw new Error(`${config.name}: a free run has no agent to ask NoAutomaticEnterIntoQueuedTurn of`);
 
-  const restore = (c: World["c"]): Inst => {
+  /** the looks under way as the class knows them, by pane, and the panes it asked to be read since the state was restored */
+  const looking = new WeakMap<Inst, { tokens: Map<string, object>; wanted: Set<string> }>();
+  /** the steps of a send that has committed its Enter and is not over */
+  const COMMITTED = ["committed", "entered", "loop", "escaping", "escape_late", "escaped", "rpc_sent", "rpc_wait", "turn sent"];
+  const onItsWay = (w: World, pane: string): boolean => w.tasks.some((task) => task.lane === pane && COMMITTED.includes(task.pc));
+  const restore = ({ c, looks }: Pick<World, "c" | "looks">): Inst => {
     clock = 0;
     const inst = new Class(() => {}, () => clock, TIMEOUT, () => nextId, () => false, () => 0);
     for (const r of c.records) {
@@ -306,8 +419,16 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
     }
     for (const [pane, status] of c.statuses) inst.statuses.set(pane, status);
     for (const [pane, count] of c.events) inst.events.set(pane, count);
-    for (const [pane, gate] of c.gates) inst.gates.set(pane, { ...gate });
+    for (const [pane, gate] of c.gates) inst.gates.set(pane, { ...gate, ...(gate.told ? { told: gate.told.map((one) => ({ ...one })) } : {}) });
     for (const [pane, of] of c.turns) inst.turns.set(pane, { gate: (of === "gate" ? inst.gates.get(pane) : undefined) ?? { by: "", committed: true, sawWorking: false, completed: false, deadline: null } });
+    const asks = { tokens: new Map<string, object>(), wanted: new Set<string>() };
+    for (const look of looks) {
+      const token = { evidence: look.counts, told: look.told ?? 0 }, gate = inst.gates.get(look.p);
+      asks.tokens.set(look.p, token);
+      if (look.current && gate) gate.looking = token;
+    }
+    inst.wanted = (pane) => { asks.wanted.add(pane); };
+    looking.set(inst, asks);
     return inst;
   };
   /** The fields that decide what the class does next. Clock values and event counts are kept only as far as they compare. */
@@ -323,21 +444,55 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
       const count = inst.events.get(task.lane) ?? 0;
       task.mark = task.mark !== count ? -1 : count === 0 ? 0 : 1;
       task.enterMark = task.enterMark !== count ? -1 : count === 0 ? 0 : 1;
+      // what a send's last read said is kept while a step of it still goes by that: each of these is written again before it is read
+      const goesBy = (...pcs: string[]): boolean => pcs.includes(task.pc);
+      if (!goesBy("read", "read1")) { task.mark = -1; task.fresh = false; }
+      if (!goesBy("read2", "rpc_read", "rpc_loaded")) task.enterMark = -1;
+      if (!goesBy("read", "read1", "read2", "rpc_read", "loop")) task.ctx = null;
+      if (!goesBy("read", "read1", "read2", "rpc_read", "rpc_loaded", "loop")) task.at = 0;
+      if (!goesBy("loop", "escaping")) task.statusAtRead = "";
+      if (!goesBy("sclaimed")) delete task.rpcTried;
     }
     if (w.dialog) {
       const count = inst.events.get(w.dialog.lane) ?? 0;
       w.dialog.mark = w.dialog.mark !== count ? -1 : count === 0 ? 0 : 1;
     }
     for (const pane of [...inst.events.keys()].sort()) if ((inst.events.get(pane) ?? 0) > 0) events.push([pane, 1]);
-    // readings and commits keep their order, not their numbers
-    const times = [...new Set([...w.q.map((event) => event.at), ...(w.base ? [w.base.at] : []), ...w.waits.flatMap((wait) => [wait.since, wait.last]), ...w.tasks.flatMap((task) => [task.at, task.overAt])])]
-      .filter((time) => time > 0).sort((a, b) => a - b);
-    const rank = (time: number): number => (time <= 0 ? 0 : times.indexOf(time) + 1);
+    if (w.waits.length === 0) w.expiredGate = false;
+    // readings and commits keep their order, not their numbers. One made no later than the first commit still waited for says
+    // nothing of any wait, now or later (evidence): all of those are one
+    const first = Math.min(...w.waits.map((wait) => wait.since));
+    const times = [...new Set([...w.q.map((event) => event.at), w.worked, w.rested, ...w.looks.flatMap(({ got }) => (got ? [got.at, got.worked, got.rested] : [])), ...w.waits.flatMap((wait) => [wait.since, wait.last]), ...w.tasks.flatMap((task) => [task.at, task.overAt])])]
+      .filter((time) => time > 0 && time >= first).sort((a, b) => a - b);
+    const rank = (time: number): number => (time <= 0 || time < first ? 0 : times.indexOf(time) + 1);
     for (const event of w.q) event.at = rank(event.at);
-    if (w.base) w.base.at = rank(w.base.at);
+    // a baseline is told as asked for before every commit: when it was read decides nothing (its step below)
+    if (w.base) w.base.at = 0;
     for (const wait of w.waits) { wait.since = rank(wait.since); wait.last = rank(wait.last); }
     for (const task of w.tasks) { task.at = rank(task.at); task.overAt = rank(task.overAt); }
+    w.worked = rank(w.worked); w.rested = rank(w.rested);
+    for (const { got } of w.looks) if (got) { got.at = rank(got.at); got.worked = rank(got.worked); got.rested = rank(got.rested); }
     w.seq = times.length;
+    // turn-looks.ts readTurnAgain: a pane the class wants read again is read at once, or once the read under way was told
+    const asks = looking.get(inst)!;
+    if (config.looks === "apart") for (const [pane, gate] of inst.gates) if ((gate.marks || (gate.wants && !gate.sending)) && !w.looks.some((look) => look.p === pane)) {
+      if (!asks.wanted.has(pane)) throw new Error("the class wants a second look and has asked nobody for it");
+      const token = inst.look(pane);
+      if (token === null) continue;
+      asks.tokens.set(pane, token);
+      w.looks.push({ p: pane, current: true, counts: (token as { evidence: boolean }).evidence, own: !config.free || !onItsWay(w, pane) });
+    }
+    // what was told since herdr's last answer decides something only where a look may still get none (PendingInputs.unanswered)
+    const mayMiss = w.noAnswers < config.noAnswers;
+    for (const look of w.looks) { delete look.told; if (mayMiss && inst.gates.get(look.p)?.looking === asks.tokens.get(look.p)) look.told = (asks.tokens.get(look.p) as { told: number }).told; }
+    for (const look of w.looks) { look.current = inst.gates.get(look.p)?.looking === asks.tokens.get(look.p); look.counts &&= look.current; }
+    w.looks.sort((a, b) => a.p.localeCompare(b.p));
+    // turn marks are only ever compared as the same or not: they are named by where they stand first
+    const names = new Map<number, number>();
+    const name = (mark: number): number => { if (mark <= 0) return mark; if (!names.has(mark)) names.set(mark, names.size + 1); return names.get(mark)!; };
+    for (const gate of [...inst.gates.values()]) if (gate.mark != null) gate.mark = name(gate.mark);
+    for (const { got } of w.looks) if (got) got.m = name(got.m);
+    w.mark = name(w.mark);
     w.c = {
       records: [...inst.records.values()].map((r) => ({ id: r.message.id, o: r.owner, p: r.paneId, f: r.inFlight, s: r.message.state, rq: r.message.request_id, mv: inst.movedInFlight.has(r), ro: inst.reviewOnly.has(r) })),
       statuses: [...inst.statuses].sort(([a], [b]) => a.localeCompare(b)),
@@ -348,6 +503,15 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
         ...(gate.joined !== undefined ? { joined: Math.max(0, gate.joined - clock) } : {}), ...(gate.lenient ? { lenient: true as const } : {}),
         // when it was committed, only as far as a baseline compares it: every baseline here is told as asked before it
         ...(gate.since !== undefined ? { since: 0 } : {}),
+        ...(gate.mark !== undefined ? { mark: gate.mark } : {}), ...(gate.passed && gate.restart ? { passed: true as const } : {}),
+        // where nobody looks these decide nothing; a look taken at once leaves one wanted only until the send is over
+        ...(gate.sending && config.looks !== "none" ? { sending: true as const } : {}), ...(gate.marks && config.looks === "apart" ? { marks: true as const } : {}),
+        ...(gate.wants && (config.looks === "apart" || (gate.sending && config.looks === "at once")) ? { wants: true as const } : {}),
+        // expire() alone reads both, while a restart is awaited, and `asked` only beside `passed`, which only an interruption's wait can get
+        ...(gate.asked && gate.restart && (gate.passed || gate.restart === "interruption") ? { asked: true as const } : {}),
+        // told before or after the window of a turn a Send now joined, which starts again as its send is over (`sent`)
+        ...(gate.told && mayMiss ? { told: gate.told.map(({ status, at }) => ({ status, at: gate.joined !== undefined && (gate.sending || at < gate.joined) ? -1 : 2 * TIMEOUT })) } : {}),
+        ...(gate.byEvents ? { byEvents: true as const } : {}),
       }]),
       // a turn's wait that is gone or was replaced decides nothing more when the turn is over: only whether the pane still has it
       turns: [...inst.turns].sort(([a], [b]) => a.localeCompare(b)).map(([pane, turn]) => [pane, inst.gates.get(pane) === turn.gate ? "gate" : "gone"]),
@@ -363,11 +527,13 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
    * after that Enter's commit and not before a reading already counted for it.
    */
   const evidence = (w: World, status: St, at: number): void => {
+    if (config.free) for (const look of w.looks) look.own = false;
     for (const wait of w.waits) {
       if (!config.free && (at <= wait.since || at < wait.last)) continue;
       if ((wait.need[0] === "W" && status === "working") || (wait.need[0] === "R" && resting(status))) { wait.need = wait.need.slice(1); wait.last = at; }
     }
     w.waits = w.waits.filter((wait) => wait.need.length > 0);
+    if (!w.waits.some((wait) => wait.need === "RWR")) w.asked = false;
   };
   /**
    * An Enter is about to be typed (PendingInputs.committing). Its caller's last read of the pane, made after every
@@ -378,6 +544,8 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
     w.waits = w.waits.filter((wait) => wait.by !== task.id);
     const since = now(w);
     w.expiredGate = false;
+    w.asked = false;
+    for (const look of w.looks) look.own = false;
     w.waits.push({ by: task.id, need: mode === "start" ? "WR" : mode === "steer" ? "R" : "RWR", timed: mode !== "steer", late: false, restart: mode === "restart", since, last: since });
   };
   /** The wait may end without its evidence only where every message that waited is handed to the user. */
@@ -419,6 +587,42 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
     if (said) w.waits = w.waits.filter((open) => open.by !== by);
     // not told: the Enter's wait is by the statuses again, with a start timeout from now
     else for (const open of w.waits) if (open.by === by && open.need.includes("W")) { open.timed = true; open.late = false; }
+  };
+
+  // ---- turn marks (apps/host/panes/turn-mark.ts) --------------------------------------------------------------
+  /** turnMark of herdr's reading once it goes from `before` to `after`; a new number is one no other mark has (save names them again) */
+  const markAfter = (mark: number, before: St, after: St): number => {
+    const NEW = 1_000;
+    if (config.marks === "none") return 0;
+    if (config.marks === "turn") return before === "working" ? NEW : mark;
+    return after === "working" || (resting(after) && (before === "working" || before === "blocked")) ? NEW : 0;
+  };
+  /**
+   * The second look reached the queue. It is a reading made after its event, and its mark tells what herdr read in between:
+   * work the agent has left since, or a rest it has left since, each as late as herdr read it so
+   */
+  const looked = (w: World, got: Reading): void => {
+    if (config.marks !== "none") for (const [status, at] of ([["working", got.worked], [config.rest, got.rested]] as [St, number][]).sort(([, a], [, b]) => a - b)) if (at > 0) evidence(w, status, at);
+    evidence(w, got.s, got.at);
+  };
+
+  /** herdr's reading of the pane as it is now, for a second look */
+  const reading = (w: World): Reading => ({ s: w.h, at: ++w.seq, m: w.mark, worked: w.worked, rested: w.rested });
+  /** PendingInputs.reread, as turn-looks.ts readTurnAgain calls it with herdr's answer */
+  const reread = (w: World, inst: Inst, pane: string, token: object, status: St, mark: number): void => {
+    const before = inst.mark(pane);
+    inst.reread(pane, token, status, mark === 0 ? null : mark);
+    // a read under way across it is not told to the queue either (observe), as across an event
+    if (inst.mark(pane) !== before) for (const task of w.tasks) if (task.lane === pane) task.fresh = false;
+  };
+  /** `looks: "at once"`: the look a step wanted is answered and told before anything else happens. */
+  const lookAtOnce = (w: World, inst: Inst): void => {
+    if (config.looks !== "at once" || w.gone) return;
+    for (let token = inst.look(w.pane); token !== null; token = inst.look(w.pane)) {
+      const got = reading(w);
+      reread(w, inst, w.pane, token, got.s, got.m);
+      looked(w, got);
+    }
   };
 
   // ---- steps ------------------------------------------------------------------------------------------------
@@ -473,36 +677,52 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
     // the agent begins a turn it has in its own queue before the user's next action, and well within the start timeout
     const starting = w0.turn === null && w0.aq.length > 0;
     // and so is every status event herdr has sent, unless the run lets events come late
-    const told = config.free || config.lateEvents || w0.q.length === 0;
+    const arrived = w0.q.length === 0 && w0.looks.length === 0;
+    const told = config.free || config.lateEvents || arrived;
     const fresh = (kind: Task["kind"], id: string, owner: string, pc: string, lane: string): Task =>
       ({ lane, kind, id, owner, pc, mark: 0, fresh: false, reading: false, over: null, ctx: null, at: 0, overAt: 0, lost: false, hold: false, steering: false, statusAtRead: "", enterMark: -2 });
 
     // a status event names its pane: one sent for the id a pane had before it moved is applied to that id
-    const applied = (w: World, inst: Inst, status: St, at: number, pane: string, tracked = true): void => {
-      inst.status(pane, status);
-      if (pane === w.pane) evidence(w, status, at);
+    // `heard`: an event of herdr's, which the queue reads the pane again for (status.ts reportStatus); else a status Ovis read itself
+    const applied = (w: World, inst: Inst, status: St, at: number, pane: string, heard: boolean, tracked = true): void => {
+      if (heard) inst.heard(pane, status); else inst.status(pane, status);
+      if (pane === w.pane && !(config.free && heard)) evidence(w, status, at);
       // collector.ts: a reconcile's baseline is not told for a pane with an event since its snapshot was asked for
       if (tracked && w.base !== null && w.base.p === pane) w.base.stale = true;
       for (const task of w.tasks) if (task.lane === pane) { task.fresh = false; if (task.reading && tracked) { task.over = status; task.overAt = at; } }
     };
-    if (config.free) for (const status of EVENTS) out.push([`status event applied: ${status}`, (w, inst) => applied(w, inst, status, 0, w.pane)]);
+    if (config.free) for (const status of EVENTS) {
+      out.push([`a status Ovis read itself is told: ${status}`, (w, inst) => applied(w, inst, status, 0, w.pane, false)]);
+      // an event alone says nothing of the turn: it is the look taken for it that the rule's record counts
+      if (config.looks === "apart") out.push([`status event applied: ${status}`, (w, inst) => {
+        applied(w, inst, status, 0, w.pane, true);
+        if ((status === "blocked" || status === "unknown") && w.waits.some((wait) => wait.need === "RWR")) w.asked = true;
+      }]);
+    }
     // ---- the agent and herdr (described, not Ovis code) ----
     else {
       // nothing more is read of a pane that has ended: only the events already sent still arrive
       if (!w0.gone) {
-        if (w0.turn !== null && !w0.blocked && (w0.aq.length === 0 || config.ownQueue)) out.push(["the agent's turn ends", (w) => { ended(w); }]);
-        if (w0.turn !== null && w0.aq.length > 0) out.push(["the agent takes what waits in its own queue into the turn at work", (w) => { w.turn = "queue"; w.aq = []; }]);
-        if (w0.turn === null && w0.aq.length > 0) out.push(["the agent starts a turn with what waits in its own queue", (w) => { w.turn = "queue"; w.aq = []; }]);
-        if (w0.turn === null && w0.aq.length === 0 && w0.others < config.others) out.push(["something else starts a turn", (w) => { w.turn = "base"; w.others++; }]);
-        if (w0.turn !== null && !w0.blocked && w0.blocks < config.blocks) out.push(["the agent stops to ask", (w) => { w.blocked = true; w.blocks++; }]);
-        if (w0.blocked) out.push(["the agent is answered and works on", (w) => { w.blocked = false; }]);
-        if (statusOf(w0) !== w0.h && w0.q.length < 4) out.push([`herdr reads the agent ${statusOf(w0)}`, (w) => { w.h = statusOf(w); w.q.push({ s: w.h, at: ++w.seq, p: w.pane }); }]);
+        const waits = config.slowEnter === "herdr alone" && w0.tasks.some((task) => task.pc === "committed");
+        if (!waits && w0.turn !== null && !w0.blocked && (w0.aq.length === 0 || config.ownQueue)) out.push(["the agent's turn ends", (w) => { ended(w); }]);
+        if (!waits && w0.turn !== null && w0.aq.length > 0) out.push(["the agent takes what waits in its own queue into the turn at work", (w) => { w.turn = "queue"; w.aq = []; }]);
+        if (!waits && w0.turn === null && w0.aq.length > 0) out.push(["the agent starts a turn with what waits in its own queue", (w) => { w.turn = "queue"; w.aq = []; }]);
+        if (!waits && w0.turn === null && w0.aq.length === 0 && w0.others < config.others) out.push(["something else starts a turn", (w) => { w.turn = "base"; w.others++; }]);
+        if (!waits && w0.turn !== null && !w0.blocked && w0.blocks < config.blocks) out.push(["the agent stops to ask", (w) => { w.blocked = true; w.blocks++; }]);
+        if (!waits && w0.blocked) out.push(["the agent is answered and works on", (w) => { w.blocked = false; }]);
+        if (statusOf(w0) !== w0.h && w0.q.length < 4) out.push([`herdr reads the agent ${statusOf(w0)}`, (w) => {
+          const before = w.h, at = ++w.seq;
+          w.h = statusOf(w); w.q.push({ s: w.h, at, p: w.pane });
+          w.mark = markAfter(w.mark, before, w.h);
+          // herdr read the state it leaves until now
+          if (config.marks !== "none") { if (before === "working") w.worked = at; else if (resting(before)) w.rested = at; }
+        }]);
         // collector.ts reconcile reads the agent. For the native agents modeled here,
         // status-collector.ts passes every baseline that no later event superseded.
         if (config.baseline && w0.base === null && w0.baselines < 1) out.push([`a reconcile reads the pane ${w0.h}`, (w) => { w.base = { s: w.h, at: ++w.seq, p: w.pane }; w.baselines++; }]);
       }
       // apps/host/core/status.ts reportStatus: pending.status(paneId, ...), then drainPending
-      if (w0.q.length > 0) out.push([`status event applied: ${w0.q[0]!.s}`, (w, inst) => { const event = w.q.shift()!; applied(w, inst, event.s, event.at, event.p); }]);
+      if (w0.q.length > 0) out.push([`status event applied: ${w0.q[0]!.s}`, (w, inst) => { const event = w.q.shift()!; applied(w, inst, event.s, event.at, event.p, true); }]);
       if (w0.base !== null) out.push([`the reconcile's reading is told to the queue as its baseline: ${w0.base.s}`, (w, inst) => {
         const base = w.base!;
         w.base = null;
@@ -511,9 +731,40 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
         // keeps (readAt is not saved): the class takes it as the pane's status under an open wait, and as a snapshot read
         // with none. Its other cases (asked after the Enter, or before a later reading) are the unit tests' of
         // apps/host/core/pending-turn-gate.test.ts
-        if (!base.stale) inst.baseline(base.p, base.s, -1);
+        if (base.stale) return;
+        const before = inst.mark(base.p);
+        inst.baseline(base.p, base.s, -1);
+        // a read under way across it is not told to the queue (observe), as across an event
+        if (inst.mark(base.p) !== before) for (const task of w.tasks) if (task.lane === base.p) task.fresh = false;
       }]);
     }
+
+    // ---- turn-looks.ts readTurnAgain: agent.get, answered and then told to the queue, or that no answer came to go by ----
+    w0.looks.forEach((look0, at) => {
+      const tell = (w: World, inst: Inst, status: St, mark: number): void => {
+        const asks = looking.get(inst)!, look = w.looks.splice(at, 1)[0]!;
+        reread(w, inst, look.p, asks.tokens.get(look.p)!, status, mark);
+        // the same read goes on while the class wants one
+        asks.wanted.add(look.p);
+      };
+      if (w0.noAnswers < config.noAnswers) out.push(["the second look gets no answer the queue can go by", (w, inst) => {
+        const asks = looking.get(inst)!, look = w.looks.splice(at, 1)[0]!;
+        inst.unanswered(look.p, asks.tokens.get(look.p)!);
+        w.noAnswers++;
+        asks.wanted.add(look.p);
+      }]);
+      if (config.free) for (const status of EVENTS) for (const moved of [false, true]) {
+        out.push([`the second look says ${status}${moved ? ", under another mark" : ""}`, (w, inst) => {
+          tell(w, inst, status, moved ? 2 : 1);
+          if (!look0.own) return;
+          // work under another mark: the agent rested in between, or stopped to ask where an event told so
+          if (moved && !(status === "working" && w.asked)) evidence(w, status === "working" ? config.rest : "working", 0);
+          evidence(w, status, 0);
+        }]);
+      }
+      else if (look0.got === undefined) out.push([`herdr answers the second look: ${w0.h}`, (w) => { w.looks[at]!.got = reading(w); }]);
+      else out.push([`the second look is told to the queue: ${look0.got.s}`, (w, inst) => { tell(w, inst, look0.got!.s, look0.got!.m); looked(w, look0.got!); }]);
+    });
 
     // ---- pending.ts waitForClaudeDialog: the dialog has closed. Unless the queue was told a status since the refusal, or its
     // message is no longer queued, the pane is read as it was before the refusal, then drainPending ----
@@ -542,19 +793,20 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
     if (config.gone && live) out.push(["the pane ends", (w, inst) => {
       // status.ts paneGone: holdPendingPane, then pending.forget
       inst.holdPane(w.pane, F("pane_not_found")); inst.forget(w.pane);
-      w.gone = true; w.told = null; for (const task of w.tasks) task.lost = true;
+      // the wait a look was for is gone with the pane's gate (forget): what herdr answers it decides nothing
+      w.gone = true; w.told = null; w.looks = []; for (const task of w.tasks) task.lost = true;
       handOver(w, inst);
     }]);
     if (config.gone && live) out.push(["herdr is replaced: retire the old pane's input and leases", (w, inst) => {
       inst.replaced((pane, fault) => inst.holdPane(pane, fault));
-      w.gone = true; w.told = null; w.base = null; w.q = [];
+      w.gone = true; w.told = null; w.base = null; w.q = []; w.looks = [];
       for (const task of w.tasks) task.lost = true;
       handOver(w, inst);
     }]);
     if (config.moves && live && !w0.moved) out.push(["herdr moves the pane under a new id", (w, inst) => {
       // pending.ts movePendingPane: holdPendingPane(from), then pending.move
       inst.holdPane(w.pane, F("pane_moved")); inst.move(w.pane, "q", F("pane_moved"));
-      w.pane = "q"; w.moved = true; w.told = null; for (const task of w.tasks) task.lost = true;
+      w.pane = "q"; w.moved = true; w.told = null; w.looks = []; for (const task of w.tasks) task.lost = true;
       handOver(w, inst);
     }]);
     // server-core.ts: pending.expire() every 100 ms. A wait whose start timeout passed ends once no send is on its way,
@@ -571,10 +823,14 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
     if ([...inst0.gates.values()].some((gate) => gate.deadline !== null && gate.deadline > 0) || w0.waits.some((wait) => wait.timed)) {
       // here the whole start timeout passes at once
       // and herdr reads what the agent does, and its status event is applied, well within it
-      if (config.free || (!starting && told && w0.h === statusOf(w0))) out.push(["the start timeout passes", (w, inst) => {
+      // a look asked for or under way is waited for a little longer (expire): herdr has answered it by then, or not in time
+      const asked = [...inst0.gates.values()].some((gate) => gate.wants || gate.looking);
+      if (config.free || (!starting && (arrived || config.pastTimeout) && w0.h === statusOf(w0))) for (const more of asked ? [0, LOOK_TIMEOUT_MS] : [0]) out.push([`the start timeout passes${more ? ", and what a look may take" : ""}`, (w, inst) => {
         w.expiredGate = inst.gates.get(w.pane)?.deadline != null;
-        clock = TIMEOUT; inst.expire();
+        clock = TIMEOUT + more; inst.expire();
         for (const wait of w.waits) if (wait.timed) wait.late = true;
+        // codex-steering.ts gives a Send now 1.5 s and asks that deadline of its key as it is written (`fresh`)
+        if (!config.free) for (const task of w.tasks) if (task.pc === "escaping") task.pc = "escape_late";
         timedOut(w, inst);
         if (w.expiredGate && !inst.gates.has(w.pane)) handOver(w, inst);
       }]);
@@ -598,7 +854,7 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
     // ---- Send now and Discard: pending.ts pendingFrames["pending-action"] ----
     if (live && !starting && told && free(w0.pane)) for (const r of inst0.records.values()) {
       if (r.paneId !== w0.pane || r.inFlight) continue;
-      if ((r.message.state === "queued" || r.message.state === "held") && (config.sendNowDuringRestart || !w0.waits.some((wait) => wait.restart && wait.need.includes("W")))) {
+      if (config.sendNow && (r.message.state === "queued" || r.message.state === "held") && (config.sendNowDuringRestart || !w0.waits.some((wait) => wait.restart && wait.need.includes("W")))) {
         out.push([`Send now on ${r.message.id}`, (w) => { w.tasks.push(fresh("steer", r.message.id, r.owner, "s0", w.pane)); }]);
       }
       out.push([`Discard ${r.message.id}`, (_w, inst) => { inst.discard(item(inst, r.message.id)); }]);
@@ -662,6 +918,7 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
             atOnceBehindToldTurn(w, task);
             inst.typedAtOnce(task.lane, false);
             enterLands(w, null, false);
+            inst.sent(task.lane);
             end(w, task);
           });
           // pending.ts: a drawn waiting card or active card wait at rest holds back typing at once and accepts the row held (never auto-drained into a post-card turn)
@@ -684,6 +941,7 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
               }
             }
             inst.typedAtOnce(task.lane, task.ctx === "working");
+            inst.sent(task.lane);
             end(w, task);
           });
         }
@@ -718,7 +976,7 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
         return;
       }
       if (t0.kind === "auto" && t0.pc === "claimed") {
-        add("the queue reads the pane (mark taken)", (_w, inst, task) => { task.mark = inst.mark(task.lane); task.fresh = true; task.reading = true; task.pc = "read1"; });
+        add("the queue reads the pane (mark taken)", (w, inst, task) => { task.mark = inst.mark(task.lane); task.fresh = true; task.reading = true; task.pc = "read1"; });
         return;
       }
       if (t0.kind === "auto" && t0.pc === "read1") {
@@ -781,7 +1039,7 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
         if (!t0.lost) {
           add("pasted", (_w, _inst, task) => { task.pc = "pasted"; });
           // pending.ts steerTarget.send: checkPane takes steerMark before pendingContext, then awaits thread/loaded/list
-          if (config.agent === "codex" && !t0.rpcTried) add("Send now reads the pane for Codex's app server", (_w, inst, task) => {
+          if (config.agent === "codex" && !t0.rpcTried) add("Send now reads the pane for Codex's app server", (w, inst, task) => {
             task.enterMark = inst.mark(task.lane); task.reading = true; task.pc = "rpc_read";
           });
         }
@@ -799,10 +1057,10 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
         // Connection.startTurn's answer names the turn the message became: pending.awaitTurn, then the send is settled
         add("Codex's server answers with the turn: sent, the queue waits for that turn's own end", (w, inst, task) => {
           awaits(w, inst, task.lane, task.kind === "submit" ? null : task.id, task.turnEnded === true);
-          if (task.kind !== "submit") inst.settle(item(inst, task.id));
+          if (task.kind === "submit") inst.sent(task.lane); else inst.settle(item(inst, task.id));
           end(w, task);
         });
-        add("Codex's server's answer is lost: its outcome is not known", (w, inst, task) => { if (task.kind === "submit") end(w, task); else uncertain(w, inst, task); });
+        add("Codex's server's answer is lost: its outcome is not known", (w, inst, task) => { if (task.kind === "submit") { inst.sent(task.lane); end(w, task); } else uncertain(w, inst, task); });
         return;
       }
       if (t0.kind === "steer" && t0.pc === "rpc_loaded") {
@@ -843,7 +1101,7 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
       }
       if (t0.pc === "pasted") {
         // pending.ts: enterMark, the pane's event count as this read begins
-        add(`${typist} reads the pane before its Enter`, (_w, inst, task) => { task.enterMark = inst.mark(task.lane); task.reading = true; task.pc = "read2"; });
+        add(`${typist} reads the pane before its Enter`, (w, inst, task) => { task.enterMark = inst.mark(task.lane); task.reading = true; task.pc = "read2"; });
         add("refused after the paste: uncertain", uncertain);
         return;
       }
@@ -877,7 +1135,12 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
       }
       if (t0.pc === "committed") {
         add("its Enter is refused or fails: uncertain", uncertain);
-        if (!t0.lost) for (const [label, inQueue] of landings(t0.steering)) add(label, (w, _inst, task) => { enterLands(w, task, inQueue); task.pc = "entered"; });
+        if (!t0.lost) for (const [label, inQueue] of landings(t0.steering)) add(label, (w, _inst, task) => {
+          enterLands(w, task, inQueue);
+          // only what is read from here on can tell of its turn
+          for (const wait of w.waits) if (wait.by === task.id) { wait.since = wait.last = now(w); wait.late = false; }
+          task.pc = "entered";
+        });
         return;
       }
       if (t0.pc === "entered" || t0.pc === "escaped") {
@@ -893,7 +1156,7 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
         if (t0.pc === "entered" && t0.steering && t0.kind === "steer" && config.agent !== "codex") add("agy shows no queued row of it to send now: uncertain, its turn kept", unconfirmed);
         add(loops ? "Codex's immediate delivery is not confirmed in time: uncertain" : "the send's outcome is not known: uncertain", uncertain);
         // codex-steering.ts interruptCodexSteering: read, and Escape once the steering panel shows the message
-        if (loops) add("Send now reads the pane for Codex's steering panel", (_w, inst, task) => { task.statusAtRead = inst.current(task.lane) ?? "none"; task.reading = true; task.pc = "loop"; });
+        if (loops) add("Send now reads the pane for Codex's steering panel", (w, inst, task) => { task.statusAtRead = inst.current(task.lane) ?? "none"; task.reading = true; task.pc = "loop"; });
         return;
       }
       if (t0.pc === "loop") {
@@ -910,10 +1173,10 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
         }
         return;
       }
-      if (t0.pc === "escaping") {
+      if (t0.pc === "escaping" || t0.pc === "escape_late") {
         add("Escape is refused or fails: uncertain", uncertain);
         // pending.ts: the write is withheld when the pane's status moved since the read
-        if (!t0.lost && (inst0.current(t0.lane) ?? "none") === t0.statusAtRead) add("Escape lands", (w, _inst, task) => {
+        if (t0.pc === "escaping" && !t0.lost && (inst0.current(t0.lane) ?? "none") === t0.statusAtRead) add("Escape lands", (w, _inst, task) => {
           // Escape interrupts the turn at work; what waits in Codex's own queue then starts as a turn of its own
           if (!config.free) ended(w);
           task.pc = "escaped";
@@ -938,13 +1201,14 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
   };
 
   // ---- search -----------------------------------------------------------------------------------------------
-  const init: World = { c: { records: [], statuses: [], events: [], gates: [], turns: [] }, told: null, via: 0, turn: "base", aq: [], blocked: false, h: config.rest, q: [], base: null, baselines: 0, seq: 0, pane: "p", gone: false, moved: false, tasks: [], used: 0, others: 0, blocks: 0, waits: [], expiredGate: false, dialog: null };
+  const init: World = { c: { records: [], statuses: [], events: [], gates: [], turns: [] }, told: null, via: 0, turn: "base", aq: [], blocked: false, h: config.rest, q: [], mark: config.marks === "turn" ? 1 : 0, worked: 0, rested: 0, looks: [], noAnswers: 0, base: null, baselines: 0, seq: 0, pane: "p", gone: false, moved: false, tasks: [], used: 0, others: 0, blocks: 0, waits: [], asked: false, expiredGate: false, dialog: null };
   const take = async (from: string, step: Step): Promise<World> => {
     const next = JSON.parse(from) as World;
     next.via = taken(next.via, step[0]);
-    const inst = restore(next.c);
+    const inst = restore(next);
     const waited = step[1](next, inst, step[2] === undefined ? (null as unknown as Task) : next.tasks[step[2]]!);
     if (waited) await waited;
+    lookAtOnce(next, inst);
     if (checks("QueueWaitsForTurnEvidence") && next.waits.length > 0) for (const pane of ["p", "q"]) {
       const offered = inst.next(pane);
       if (offered !== null) throw new Violation("QueueWaitsForTurnEvidence", `the queue is offered ${offered.message.id} while ${next.waits[0]!.by}'s turn has not been seen to ${next.waits[0]!.need.includes("W") ? "start" : "finish"}`);
@@ -954,12 +1218,19 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
       if (offered !== null) throw new Violation("QueueWaitsForTurnEvidence", `the queue is offered ${offered.message.id} while Codex's server has not told the end of the turn it runs`);
     }
     save(inst, next);
+    // the agent rests, herdr reads so and nothing is on its way that could change it: no message is left queued behind a wait
+    // that only a further reading could end, nor behind work nobody is at. A start timeout that runs gives the message back
+    if (checks("QueueGoesOn") && !next.gone && next.turn === null && next.aq.length === 0 && resting(next.h) && next.q.length === 0 && next.looks.length === 0
+      && next.tasks.length === 0 && next.base === null && next.told === null && next.dialog === null && next.c.records.some((r) => r.p === next.pane && r.s === "queued")) {
+      const gate = inst.gates.get(next.pane);
+      if (gate ? gate.deadline === null : inst.current(next.pane) === "working") throw new Violation("QueueGoesOn", `a message is queued behind an agent at rest, and ${gate ? `${gate.by}'s wait has nothing left to end it` : "the queue takes the agent to be at work"}`);
+    }
     return next;
   };
   const needles = config.via ?? [];
   const taken = (count: number, label: string): number => (count < needles.length && label.includes(needles[count]!) ? count + 1 : count);
   let passed = 0;
-  const stepsOf = (from: string): Step[] => { const w = JSON.parse(from) as World; return steps(w, restore(w.c)); };
+  const stepsOf = (from: string): Step[] => { const w = JSON.parse(from) as World; return steps(w, restore(w)); };
   // a state is known by a 64-bit hash of its text; the queue keeps the text until the state has been expanded
   const seen = new HashSet();
   // for each state, the state it was reached from and the step that reached it, as its place in `stepNames`, in typed
@@ -991,7 +1262,7 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
     const rows = w.c.records.filter((r) => r.p === w.pane).map((r) => `${r.id} ${r.f ? "on its way" : r.s}`).join(", ");
     return [
       `agent ${w.blocked ? "asks" : w.turn === null ? "at rest" : w.turn === "queue" ? "on a turn of the queue's" : "on a turn of its own"}${w.aq.length ? `, ${w.aq.join(" ")} in its own queue` : ""}`,
-      `herdr reads ${w.h}${w.q.length ? `, events on their way: ${w.q.map((event) => event.s).join(" ")}` : ""}${w.base ? `, a reconcile's reading on its way: ${w.base.s}` : ""}`,
+      `herdr reads ${w.h}${w.q.length ? `, events on their way: ${w.q.map((event) => event.s).join(" ")}` : ""}${w.base ? `, a reconcile's reading on its way: ${w.base.s}` : ""}${w.looks.map((look) => `, a second look ${look.got ? `on its way: ${look.got.s}` : "asked for"}${look.current ? "" : " (to be taken again)"}`).join("")}`,
       `queue's status ${w.c.statuses.find(([pane]) => pane === w.pane)?.[1] ?? "none"}`,
       `gate ${gate ? `${gate.by}${gate.committed ? ` committed${gate.restart ? `, restart ${gate.restart}` : ""}${gate.sawWorking ? ", working seen" : ""}${gate.completed ? ", completed" : ""}${gate.deadline !== null ? `, deadline ${gate.deadline > 0 ? "running" : "passed"}` : ""}` : " claimed"}` : "none"}`,
       `rows: ${rows || "none"}`,

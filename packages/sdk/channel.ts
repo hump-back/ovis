@@ -1,4 +1,3 @@
-import { MACHINE_ACTIONS } from "../protocol/machines.ts";
 import type { ClientMessage, ClientRole, ServerMessage } from "../protocol/socket-frames.ts";
 import type { OvisSocketCloseEvent, OvisSocketMessageEvent, OvisTransport, OvisWebSocketLike } from "./transport.ts";
 
@@ -10,7 +9,8 @@ export interface OvisChannelHandlers {
   /** Traffic counts for idle detection even when a frame cannot be decoded. */
   activity?(): void;
   frame?: OvisFrameHandler;
-  error?(): void;
+  /** `cause`: what the socket names as the reason, where it names one (Bun does, a browser does not). */
+  error?(cause?: unknown): void;
   closed?(code: number, reason: string): void;
 }
 
@@ -115,8 +115,9 @@ export class OvisChannel {
         deliver([...this.subscribers], sub => sub.opened?.());
       },
       message: event => this.receive(event),
-      error: () => {
-        if (!this.retired) deliver([...this.subscribers], sub => sub.error?.());
+      error: event => {
+        const cause = (event as { error?: unknown } | undefined)?.error;
+        if (!this.retired) deliver([...this.subscribers], sub => sub.error?.(cause));
       },
       close: event => {
         if (this.ended) return;
@@ -176,7 +177,7 @@ export class OvisChannel {
   setMachineEvents(enabled: boolean, notify = false): boolean {
     if (!this.machineEventsAvailable) return false;
     return this.send({
-      type: "machine-events", enabled, compact_agents: true, actions: MACHINE_ACTIONS, browser_panels: true,
+      type: "machine-events", enabled, compact_agents: true, browser_panels: true,
       ...(notify && this.machineEventsNotify ? { notify: true } : {}),
     });
   }

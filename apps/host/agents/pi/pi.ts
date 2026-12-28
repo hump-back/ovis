@@ -432,6 +432,9 @@ export interface PiForegroundBridge {
   still(): Promise<boolean>;
 }
 
+/** That pi with the session file a request to it is meant for; null where pi names none (`--no-session`). */
+export interface PiSessionBridge extends PiForegroundBridge { session?: string | null }
+
 function nearestPiProcesses<T extends { pid: number }>(rows: readonly ProcessRow[], matches: T[]): T[] {
   if (matches.length <= 1) return matches;
   const below = new Set<number>();

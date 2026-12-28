@@ -8,8 +8,7 @@
  * A page of this PC is drawn first and the server told once its frame has loaded, so keeping it costs its first
  * display nothing.
  *
- * A page of another PC is not an address this window can frame: the server names where it is framed (a port it
- * forwards to that PC), and until it has, or when it will not, the panel says so in the page's place. A device that
+ * A page of another PC is not an address this window can frame, and the panel says so in the page's place. A device that
  * only watches has the server keep nothing: its pages are this window's alone, as every page was before.
  *
  * A page beside a pane is a tab of that pane's own panel (lib/docPanels.ts), and each such page is a panel of its own
@@ -31,12 +30,12 @@
  */
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
-import { isLoopbackHost, type BrowserPanel } from "../../../../packages/protocol/browser-panel.ts";
+import type { BrowserPanel } from "../../../../packages/protocol/browser-panel.ts";
 import { LOCAL_MACHINE, pairedPc, type Machine } from "../../../../packages/protocol/machines.ts";
 import type { HerdrPane } from "../../../../packages/protocol/protocol.ts";
 import { browserPanels, panelFailure, type BrowserPanelStore, type PanelFailure, type ShownPanel } from "./browserPanels.ts";
 import { docPanels, type DocPanels } from "./docPanels.ts";
-import { keptPage, pageAddress, panelUrl, pcPageOf, siteOf } from "./webPanel.ts";
+import { keptPage, pageAddress, pcPageOf, siteOf } from "./webPanel.ts";
 
 export interface BrowserPanelOptions {
   /** the page the popup shows (lib/useWebPanel.ts), or the placed one */
@@ -72,10 +71,10 @@ export interface BrowserPanelState {
   /** the server's panel the page is, once it keeps it */
   held: ShownPanel | null;
   /**
-   * For a page of another PC: where this window frames it, or why it does not (`failure`); both null while the
-   * server is asked. Null for a page of this PC, which is framed as it stands.
+   * For a page of another PC: why this window does not show it, null while the server is asked. Null for a page of
+   * this PC, which is framed as it stands.
    */
-  remote: { frame: string | null; failure: PanelFailure | null } | null;
+  remote: { failure: PanelFailure | null } | null;
   /**
    * The paired PC whose own Ovis keeps the panel (lib/browserPanels.ts): its control is asked of that PC, and no window
    * frames its page, a localhost page of that PC included (`remote` is null). Null for a panel the server keeps.
@@ -83,12 +82,12 @@ export interface BrowserPanelState {
   keeper: string | null;
   /** that PC is connected now: its control is read only then (components/BrowserPanelSlot.tsx) */
   keeperLive: boolean;
-  /** Asks the server again where the page is framed: after a refusal another try can end, and with every reload. */
+  /** Asks the server again: after a refusal another try can end, and with every reload. */
   reload: () => void;
 }
 
-/** What the server said of where another PC's page is framed, for the page and the try it was asked for. */
-type Answer = { page: string; tries: number } & ({ frame: string } | { failure: PanelFailure });
+/** Why another PC's page is not shown, for the page and the try it was asked for. */
+type Answer = { page: string; tries: number; failure: PanelFailure };
 
 export function useBrowserPanel({ page, drawn, watching, live, machines, machineId, pane, close, placed = false, panelId, place, panels = browserPanels, layout = docPanels }: BrowserPanelOptions): BrowserPanelState | null {
   const version = useSyncExternalStore(panels.subscribe, panels.snapshot, panels.snapshot);
@@ -116,7 +115,6 @@ export function useBrowserPanel({ page, drawn, watching, live, machines, machine
     [placed, page, servedBy, panelId, frontTab],
   );
   const held = placed ? placedAs : panels.shownAs(page);
-  const heldPanel = held?.panelId ?? null;
   // opened in this window, and not yet heard to be kept: only such a placed page is asked of the server
   const asked = placed && address !== null && frontPane !== null && layout.asked(servedBy, frontPane, address);
   // the paired PCs, whose own Ovis keeps their panels, as the roster names them, and those connected now: each one's
@@ -130,9 +128,8 @@ export function useBrowserPanel({ page, drawn, watching, live, machines, machine
   for (const machine of machines) seen.current.add(machine.id);
   // a placed page the layout knows as a panel of a paired PC is that PC's own Ovis's, which the server neither keeps nor
   // frames, whatever this window asked for meanwhile (that PC's link opened again in its pane). A page no panel is
-  // known of is the server's to answer, as before. A page of a PC no roster named yet waits for it (`known`)
+  // known of is the server's to answer, as before.
   const keeper = placed && pc !== null && panelId !== undefined && (pairedIds.includes(servedBy) || panels.keptByPc(servedBy)) ? servedBy : null;
-  const known = servedBy === LOCAL_MACHINE || machines.some((machine) => machine.id === servedBy);
   useEffect(() => {
     if (!placed) panels.trackPcs(paired === "" ? [] : paired.split("\n"), listed === "" ? [] : listed.split("\n"));
   }, [panels, paired, listed, placed]);
@@ -275,23 +272,6 @@ export function useBrowserPanel({ page, drawn, watching, live, machines, machine
     for (const kept of panels.forTab(machineId, frontTab)) if (page === null || keptPage(kept.url, kept.machine_id, window.location) !== page) place?.(kept, frontTab);
   }, [panels, version, machines, placed, place, machineId, frontTab, page]);
 
-  const reachable = machines.find((machine) => machine.id === servedBy)?.state === "connected";
-  // asked again when its PC or this window's own connection comes back: what failed while either was away is tried anew
-  useEffect(() => {
-    if (page === null || servedBy === LOCAL_MACHINE || heldPanel === null || !live || keeper !== null || !known) return;
-    let asked = true;
-    panels.display(heldPanel).then((url) => {
-      if (!asked) return;
-      // the port is forwarded on the loopback of the PC that runs the server: a window anywhere else has no such port,
-      // whatever was answered
-      const frame = isLoopbackHost(window.location.hostname) ? panelUrl(url, window.location) : null;
-      setAnswer(frame === null ? { page, tries, failure: "browser_viewer_elsewhere" } : { page, tries, frame });
-    }, (error: unknown) => {
-      if (asked) setAnswer({ page, tries, failure: panelFailure(error) });
-    });
-    return () => { asked = false; };
-  }, [panels, page, servedBy, heldPanel, tries, reachable, live, keeper, known]);
-
   if (page === null || address === null) return null;
   const reload = (): void => setTries((count) => count + 1);
   const keeperLive = keeper !== null && machines.find((machine) => machine.id === keeper)?.state === "connected";
@@ -300,11 +280,11 @@ export function useBrowserPanel({ page, drawn, watching, live, machines, machine
   // nothing the server could keep it for: this device only watches, the server keeps no panels, or the pane it was
   // opened from is another PC's. And a placed page no panel is known of, which nobody here asked for: it was closed
   const failure: PanelFailure | null = watching ? "read_only"
-    : said !== null && "failure" in said ? said.failure
+    : said !== null ? said.failure
     : held !== null ? null
     : panels.offered() === false ? "unoffered"
     : openedFrom !== null && openedFrom.machineId !== servedBy ? "pane_not_found"
     : placed && !asked ? "browser_panel_closed"
     : null;
-  return { servedBy, address, held, remote: { frame: failure === null && said !== null && "frame" in said ? said.frame : null, failure }, keeper, keeperLive, reload };
+  return { servedBy, address, held, remote: { failure }, keeper, keeperLive, reload };
 }

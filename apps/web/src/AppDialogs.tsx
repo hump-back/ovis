@@ -10,7 +10,7 @@ import { Droplet } from "./components/Droplet.tsx";
 import "./components/CommandPalette.css";
 import { MarkdownLinkMenu } from "./components/MarkdownLinkMenu.tsx";
 import { LazySurface } from "./components/LazySurface.tsx";
-import { MachineDialog, NewSessionDialog, PullRequestsOverviewDialog, SessionHistory, SettingsDialog, WorkspacePullRequestsDialog, WorktreeRequestDialog } from "./components/lazySurfaces.ts";
+import { NewSessionDialog, PullRequestsOverviewDialog, SessionHistory, SettingsDialog, WorkspacePullRequestsDialog, WorktreeRequestDialog } from "./components/lazySurfaces.ts";
 import { lazyComponent } from "./lib/lazyChunk.ts";
 
 const CommandPalette = lazyComponent(() => import("./components/CommandPalette.tsx").then((m) => m.CommandPalette));
@@ -24,7 +24,6 @@ import type { useHiddenMachines } from "./lib/hiddenMachines.ts";
 import type { useAccessState } from "./lib/useAccess.ts";
 import type { useMachinesRef, useRosterLoader, useRosterState } from "./lib/useMachineRoster.ts";
 import type { useSelectTarget, useSelectedMachine, useSelectedPane, useSelectionState } from "./lib/useSelection.ts";
-import type { useMachineDialog } from "./lib/useMachineDialog.ts";
 import type { useNewSessionMachine, useNewSessionState, useSessionHistoryList } from "./lib/useNewSessionDialog.ts";
 import type { useLocalHealth } from "./lib/useLocalHealth.ts";
 import type { useUpdates } from "./lib/updates.ts";
@@ -49,10 +48,6 @@ export interface AppDialogsProps {
   selectedMachine: ReturnType<typeof useSelectedMachine>["selectedMachine"];
   snapshot: ReturnType<typeof useSelectedMachine>["snapshot"];
   machinesRef: ReturnType<typeof useMachinesRef>["machinesRef"];
-  updateRemote: boolean;
-  machineDialog: ReturnType<typeof useMachineDialog>["machineDialog"];
-  addPcPreset: ReturnType<typeof useMachineDialog>["addPcPreset"];
-  closeMachineDialog: ReturnType<typeof useMachineDialog>["closeMachineDialog"];
   newSessionMachineId: ReturnType<typeof useNewSessionMachine>["newSessionMachineId"];
   viewOnly: (machineId: string) => boolean;
   health: ReturnType<typeof useLocalHealth>["health"];
@@ -80,6 +75,9 @@ export interface AppDialogsProps {
   settingsLinkSection: ReturnType<typeof useSettingsDialog>["settingsLinkSection"];
   settingsSection: ReturnType<typeof useSettingsDialog>["settingsSection"];
   closeSettings: ReturnType<typeof useSettingsDialog>["closeSettings"];
+  leaveSettings: ReturnType<typeof useSettingsDialog>["leaveSettings"];
+  openGuide: ReturnType<typeof useSettingsDialog>["openGuide"];
+  leaveFor: ReturnType<typeof useSettingsDialog>["leaveFor"];
   onSettingsPage: ReturnType<typeof useSettingsDialog>["onSettingsPage"];
   newSessionOpen: ReturnType<typeof useNewSessionState>["newSessionOpen"];
   newPrefill: ReturnType<typeof useNewSessionState>["newPrefill"];
@@ -124,16 +122,22 @@ export interface AppDialogsProps {
 
 /** The dialogs over the app (new workspace, history, PCs, settings, files, diffs, the palette): App opens and closes them. */
 export function AppDialogs({
-  hiddenMachines, auth, security, readBridgeHealth, machineSessions, machines, selectedMachineId, selectedMachine, snapshot, machinesRef, updateRemote,
-  machineDialog, addPcPreset, closeMachineDialog, newSessionMachineId, viewOnly, health, shownHealth, readLocalHealth, updates, selectedPaneId, terminalPeek,
+  hiddenMachines, auth, security, readBridgeHealth, machineSessions, machines, selectedMachineId, selectedMachine, snapshot, machinesRef,
+  newSessionMachineId, viewOnly, health, shownHealth, readLocalHealth, updates, selectedPaneId, terminalPeek,
   paletteOpen, paletteQuery, setPaletteOpen, setFilesOpen, viewing, openFromPopup, openFilePopup, closeFile, diffViewing, closeDiff,
   webPage, reportFileKind, showFileBeside, diffPaneObserving, settingsOpen, settingsLinkPage, settingsLinkSection,
-  settingsSection, closeSettings, onSettingsPage, newSessionOpen, newPrefill, setNewFields, newSessionPending, newTab, sessionHistory, worktreeFor, setWorktreeFor,
+  settingsSection, closeSettings, leaveSettings, openGuide, leaveFor, onSettingsPage, newSessionOpen, newPrefill, setNewFields, newSessionPending, newTab, sessionHistory, worktreeFor, setWorktreeFor,
   settingsSaveError, settingsSavePaused, settingsSaveRetrying, retrySettingsSave, fileEditable, load, afterTabCreate, enableNotifications, selectTarget, selectTargetRef, selectedPane,
   picturesByDefault, view, pickView, unsentFor, closeUnsent, recover, actions, sidebarMachines, closeNewSession, closeSessionHistory, recentResumes, rememberResume,
   sessionHistoryWorkspace, filesDialog, prOverviewOpen, onClosePrOverview, workspacePrDialog, onCloseWorkspacePr, onOpenGitUrl, onOpenNewWorkspace
 }: AppDialogsProps) {
   const t = useT();
+  const openFromSettings = (machineId: string, paneId: string): void => {
+    if (leaveFor(machineId, paneId)) return;
+    closeSettings();
+    selectTarget(machineId, paneId, "terminal");
+    void load();
+  };
   const paletteCanCloseRef = useRef<() => boolean>(() => true);
   useEffect(() => { if (!paletteOpen) paletteCanCloseRef.current = () => true; }, [paletteOpen]);
   usePhoneSheetBack(() => (paletteCanCloseRef.current() ? (setPaletteOpen(false), undefined) : false), paletteOpen);
@@ -178,7 +182,7 @@ export function AppDialogs({
           if (messageWaits || newTab?.collie) pickView(newSessionMachineId, paneId, "chat", null);
           selectTarget(newSessionMachineId, paneId);
           afterTabCreate(() => optimisticRoster.isProvisionalPane(newSessionMachineId, paneId)
-            || !machinesRef.current.find((m) => m.id === newSessionMachineId)?.snapshot?.panes.some((p) => p.pane_id === paneId));
+            || !machinesRef.current.find((m) => m.id === newSessionMachineId)?.snapshot?.panes.some((p) => p.pane_id === paneId), newSessionMachineId);
         }}
       /></LazySurface></MachineContext.Provider>}
       {sessionHistory && sessionHistoryWorkspace && <MachineContext.Provider value={sessionHistory.machineId}><LazySurface mode="sheet" label={t("Earlier sessions…")} onClose={closeSessionHistory} resetKey={sessionHistory}><SessionHistory
@@ -207,14 +211,14 @@ export function AppDialogs({
           void load();
         }}
       /></LazySurface></MachineContext.Provider>}
-      {machineDialog && <LazySurface mode="sheet" label={machineDialog === "new" ? t("Add PC") : machineDialog.name} onClose={closeMachineDialog} resetKey={machineDialog}><MachineDialog updateRemote={updateRemote} machine={machineDialog === "new" ? undefined : machineDialog} preset={machineDialog === "new" ? addPcPreset ?? undefined : undefined} onClose={closeMachineDialog} onConnected={(id) => { closeMachineDialog(); selectTarget(id, null); void load(); }} /></LazySurface>}
       <Droplet onOpen={(machineId, paneId) => {
-        if (!machinesRef.current.find((m) => m.id === machineId)?.snapshot?.panes.some((p) => p.pane_id === paneId)) return;
+        if (!machinesRef.current.find((m) => m.id === machineId)?.snapshot?.panes.some((p) => p.pane_id === paneId)) return false;
         // Files lists the pane it was opened on, and would open its paths on the new one
         setFilesOpen(false);
         selectTargetRef.current(machineId, paneId);
+        return true;
       }} />
-      {settingsOpen && <LazySurface mode="modal" onClose={closeSettings} resetKey={settingsOpen}><SettingsDialog opensAll={() => ownWindowHere(health?.auth) && machineSessions.peek("local")?.socket?.accountOpensAll() === true} withdrawn={() => machineSessions.peek("local")?.socket?.accountReleaseWithdrawn() === true} machines={machines} auth={auth} picturesByDefault={picturesByDefault} herdrVersion={shownHealth?.herdr?.version ?? null} herdrRuntime={shownHealth?.herdr ? shownHealth.herdr.runtime ?? "herdr" : null} herdrCore={shownHealth?.herdr_core ?? null} herdrRuntimeFacts={shownHealth?.herdr_runtime ?? null} herdrRestoreScreen={shownHealth?.herdr?.restore_screen === true} bootId={shownHealth?.web_ui?.boot_id ?? null} onServerRestarted={() => { void readLocalHealth(); void readBridgeHealth(); void load(); }} security={security} open={settingsOpen} section={settingsSection} linkPage={settingsLinkPage} linkSection={settingsLinkSection} onPage={onSettingsPage} onClose={closeSettings} onUsageLogin={(paneId) => { closeSettings(); selectTarget("local", paneId, "terminal"); void load(); }} onOpenPane={(machineId, paneId) => { closeSettings(); selectTarget(machineId, paneId, "terminal"); void load(); }} actions={actions} updates={updates} onEnableNotifications={enableNotifications} saveError={settingsSaveError} savePaused={settingsSavePaused} saveRetrying={settingsSaveRetrying} onRetrySave={retrySettingsSave} overPreview={viewing !== null || diffViewing !== null || webPage !== null} /></LazySurface>}
+      {settingsOpen && <LazySurface mode="modal" onClose={leaveSettings} resetKey={settingsOpen}><SettingsDialog opensAll={() => ownWindowHere(health?.auth) && machineSessions.peek("local")?.socket?.accountOpensAll() === true} withdrawn={() => machineSessions.peek("local")?.socket?.accountReleaseWithdrawn() === true} machines={machines} auth={auth} picturesByDefault={picturesByDefault} herdrVersion={shownHealth?.herdr?.version ?? null} herdrRuntime={shownHealth?.herdr ? shownHealth.herdr.runtime ?? "herdr" : null} herdrCore={shownHealth?.herdr_core ?? null} herdrRuntimeFacts={shownHealth?.herdr_runtime ?? null} herdrRestoreScreen={shownHealth?.herdr?.restore_screen === true} bootId={shownHealth?.web_ui?.boot_id ?? null} onServerRestarted={() => { void readLocalHealth(); void readBridgeHealth(); void load(); }} security={security} open={settingsOpen} section={settingsSection} linkPage={settingsLinkPage} linkSection={settingsLinkSection} onPage={onSettingsPage} onClose={leaveSettings} onOpenGuide={openGuide} onUsageLogin={(paneId) => { openFromSettings("local", paneId); }} onOpenPane={openFromSettings} actions={actions} updates={updates} onEnableNotifications={enableNotifications} saveError={settingsSaveError} savePaused={settingsSavePaused} saveRetrying={settingsSaveRetrying} onRetrySave={retrySettingsSave} overPreview={viewing !== null || diffViewing !== null || webPage !== null} /></LazySurface>}
       {filesDialog}
       {diffViewing !== null && <MachineContext.Provider value={diffViewing.machineId}><LazySurface mode="modal" onClose={closeDiff} resetKey={`${diffViewing.scope}:${diffViewing.path}`}>
         <RepoDiffViewer key={`${diffViewing.scope}:${diffViewing.path}`} target={diffViewing} onClose={closeDiff} onOpenFile={(path) => openFilePopup({ path, paneId: diffViewing.paneId, machineId: diffViewing.machineId })} keyboardActive={!settingsOpen && viewing === null} note={(() => {
@@ -232,7 +236,7 @@ export function AppDialogs({
         if (opened.agent_started === true) actions.agentStarted(machineId, opened.pane_id);
         selectTarget(machineId, opened.pane_id);
         afterTabCreate(() => optimisticRoster.isProvisionalPane(machineId, opened.pane_id)
-          || !machinesRef.current.find((m) => m.id === machineId)?.snapshot?.panes.some((p) => p.pane_id === opened.pane_id));
+          || !machinesRef.current.find((m) => m.id === machineId)?.snapshot?.panes.some((p) => p.pane_id === opened.pane_id), machineId);
       }} /></LazySurface>}
       {unsentFor && <LazySurface mode="sheet" onClose={closeUnsent} resetKey={unsentFor}><UnsentTextDialog machines={machines} target={unsentFor} canRecover={unsentFor.pane.agent != null} onClose={closeUnsent} onRecover={recover} /></LazySurface>}
       {paletteOpen && <LazySurface mode="modal" onClose={() => setPaletteOpen(false)} resetKey={selectedMachineId}><CommandPalette key={selectedMachineId} machines={sidebarMachines} onSelect={selectTarget} open={paletteOpen} initialQuery={paletteQuery} onClose={() => setPaletteOpen(false)} manageBack={false} canCloseRef={paletteCanCloseRef} snapshot={snapshot} online={selectedMachine?.state === "connected"} selectedPaneId={selectedPaneId}

@@ -4,7 +4,7 @@ import { useT } from "../lib/i18n.ts";
 import { pageLabel } from "../lib/webPanel.ts";
 import { nativeModalOver, useFocusTrap } from "../lib/useFocusTrap.ts";
 import { useSheetSwipe } from "../lib/sheets.ts";
-import { ExternalLink } from "../lib/externalLink.ts";
+import { ExternalLink } from "../../../../next/bridge/lib/externalLink.ts";
 import { cn } from "./ui/cn.ts";
 
 export interface WebPanelProps {
@@ -12,11 +12,9 @@ export interface WebPanelProps {
   onClose: () => void;
   /** a dialog stands over the popup */
   covered?: boolean;
-  /** what is framed where it is not `url` itself (a page reached at another address), or null while nothing is */
-  frame?: string | null;
   /** the PC the page is on, named beside it where it is not this one */
   source?: string | undefined;
-  /** drawn in the page's place while nothing is framed */
+  /** drawn in the page's place, where this window does not frame it */
   notice?: ReactNode;
   /** one more action in the header, after the page's own, in the class those take */
   details?: ((actionClass: string, modal: boolean) => ReactNode) | undefined;
@@ -52,14 +50,14 @@ export const WebPanelTabContext = createContext<{ reloads: number } | null>(null
  * A page served by this PC: a tab of a pane's document panel (`WebPanelTabContext`), or a closable popup where it
  * stands beside no pane. The frame is cross-origin (another port), so its scripts and storage are its own; the
  * sandbox still keeps it from navigating this window. A page of another PC is named by its address
- * there (`url`) and framed where the server forwards it (`frame`, components/BrowserPanelSlot.tsx).
+ * there (`url`), with a `notice` in its place (components/BrowserPanelSlot.tsx).
  */
-export function WebPanel({ url, onClose, covered = false, frame: framed = url, source, notice, details, onReload, onLoad }: WebPanelProps) {
+export function WebPanel({ url, onClose, covered = false, source, notice, details, onReload, onLoad }: WebPanelProps) {
   const t = useT();
   const tab = useContext(WebPanelTabContext);
   const tabbed = tab !== null;
   const [loads, setLoads] = useState(0);
-  // the panel's own Reload: the page is loaded again, and where it is framed asked again, as this header's Reload does
+  // the panel's own Reload: the page is loaded again, and the server asked again, as this header's Reload does
   const reloads = tab?.reloads ?? 0;
   const reloaded = useRef(reloads);
   useEffect(() => {
@@ -88,12 +86,13 @@ export function WebPanel({ url, onClose, covered = false, frame: framed = url, s
   }, [tabbed, covered, onClose, surface]);
   const label = pageLabel(url);
   const actionClass = tabbed ? TAB_ACTION_CLASS : MODAL_ACTION_CLASS;
-  const frame = framed === null ? notice : <iframe key={`${framed}#${loads + reloads}`} className="file-viewer-page web-panel-page flex-auto w-full min-h-0 h-auto border-0 rounded-none bg-[var(--pdf-page)]" src={framed} title={label} onLoad={onLoad}
+  const framed = notice === undefined;
+  const frame = !framed ? notice : <iframe key={`${url}#${loads + reloads}`} className="file-viewer-page web-panel-page flex-auto w-full min-h-0 h-auto border-0 rounded-none bg-[var(--pdf-page)]" src={url} title={label} onLoad={onLoad}
     sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads" />;
   const actions = <div className={tabbed ? "file-viewer-actions flex items-center flex-none gap-[var(--space-1)]"
     : "file-viewer-actions flex items-center flex-none gap-[var(--space-4)] [@media(max-width:600px)]:[grid-area:actions] [@media(max-width:600px)]:gap-0"}>
-    {framed !== null && !tabbed && <button type="button" className={actionClass} aria-label={t("Reload page")} title={t("Reload page")} onClick={() => { setLoads((count) => count + 1); onReload?.(); }}><RotateCw aria-hidden="true" /></button>}
-    {framed !== null && <ExternalLink kind="link" className={actionClass} href={framed} aria-label={t("Open in a new tab")} title={t("Open in a new tab")}><ExternalLinkIcon aria-hidden="true" /></ExternalLink>}
+    {framed && !tabbed && <button type="button" className={actionClass} aria-label={t("Reload page")} title={t("Reload page")} onClick={() => { setLoads((count) => count + 1); onReload?.(); }}><RotateCw aria-hidden="true" /></button>}
+    {framed && <ExternalLink kind="link" className={actionClass} href={url} aria-label={t("Open in a new tab")} title={t("Open in a new tab")}><ExternalLinkIcon aria-hidden="true" /></ExternalLink>}
     {details?.(actionClass, !tabbed)}
   </div>;
   const close = <button type="button" className={`${actionClass} file-viewer-close [@media(max-width:600px)]:[grid-area:close]`} aria-label={t("Close page")} title={t("Close page")} onClick={onClose}><X aria-hidden="true" /></button>;

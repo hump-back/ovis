@@ -1,8 +1,12 @@
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
+import { memo, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
 
 import { minimapCurrent, minimapFits, minimapPreview, minimapSlots, minimapSlotTarget, minimapStep, minimapTop, minimapTurnRows, minimapTurnSlot, MINIMAP_MIN_TURNS, type MinimapRow } from "../lib/chatMinimap.ts";
 import { useT } from "../lib/i18n.ts";
-import { requestShownFrame } from "../lib/shownFrame.ts";
+import { tally, usageCounters, useShownCount } from "../lib/usageCounters.ts";
+import { useMachineId } from "../lib/machineContext.tsx";
+import { useMediaQuery } from "../lib/useMediaQuery.ts";
+import { PaneShownContext } from "../lib/paneSubmitContext.ts";
+import { requestShownFrame } from "../../../../packages/terminal/shownFrame.ts";
 import { cn } from "./ui/cn.ts";
 
 export interface ChatMinimapProps {
@@ -73,6 +77,10 @@ type RailProps = Omit<ChatMinimapProps, "positions"> & {
 
 const MinimapRail = memo(function MinimapRail({ rows, turnRows, slots, currentSlot, scroller, onJump, onWheel }: RailProps) {
   const t = useT();
+  const machineId = useMachineId();
+  const paneShown = useContext(PaneShownContext);
+  const wide = useMediaQuery("(min-width: 769px)");
+  useShownCount("minimap", paneShown && wide, machineId);
   const count = turnRows.length;
   const [focusIndex, setFocusIndex] = useState<number | null>(null);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
@@ -119,7 +127,7 @@ const MinimapRail = memo(function MinimapRail({ rows, turnRows, slots, currentSl
         aria-current={isCurrent ? "true" : undefined}
         onPointerEnter={(event) => { if (event.pointerType !== "touch") setHoverIndex(index); }}
         onFocus={() => setFocusIndex(index)}
-        onClick={() => onJump(row)}
+        onClick={() => { tally(() => usageCounters.paneUse("minimap_jump", machineId)); onJump(row); }}
       />;
     })}
     {previewSlot !== null && previewTurnIndex !== null && preview && (

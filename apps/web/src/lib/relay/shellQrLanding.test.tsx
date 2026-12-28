@@ -1,4 +1,4 @@
-import { setShellRoute, shellRoute } from "./shellRoute.ts";
+import { setShellRoute, shellRoute } from "../../../../../next/bridge/lib/relay/shellRoute.ts";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { isValidElement, type ReactNode } from "react";
 import { encodeOffer } from "../../../../../packages/mux/relay-offer.ts";
@@ -6,11 +6,11 @@ import { exportPublicKey, generateKeyPair } from "../../../../../packages/mux/re
 import { deriveServerId } from "../../../../../packages/crypto/relay-server-proof.ts";
 import { newKey } from "../../../../../packages/account/store.ts";
 import { RelayShell, type RelayShellProps } from "../../components/RelayShell.tsx";
-import { nativeTransport, setTransport } from "../transport.ts";
-import type { RelayDevice, ShellDeviceStore } from "./device.ts";
+import { nativeTransport, setTransport } from "../../../../../next/bridge/lib/transport.ts";
+import type { RelayDevice, ShellDeviceStore } from "../../../../../next/bridge/lib/relay/device.ts";
 import { mountRelayShell } from "./shell.tsx";
 import { createShellTestPage } from "./shell.fixture.ts";
-import type { RelayShellMount } from "./shellState.ts";
+import type { RelayShellMount } from "../../../../../next/bridge/lib/relay/shellState.ts";
 
 const SERVICE = "https://account.ovis.sh";
 const APP = "https://app.ovis.sh";
@@ -155,10 +155,10 @@ describe("a PC's own page on a device that has no pairing for it", () => {
     const at = land(page, { listed: [page], held: true });
     await within("the account read", at.fetched);
     at.last()!.onCancel();
-    expect(at.paths).toEqual(["/"]);
     at.held.resolve();
     await within("the page's load", at.mounted);
-    expect(at.paths).toEqual(["/"]);
+    expect(at.last()!).toMatchObject({ scoped: false, state: { kind: "empty" } });
+    expect(at.paths).toEqual([]);
     expect(shellRoute().handoff).toBeUndefined();
     expect(at.opened).toEqual([]);
   });

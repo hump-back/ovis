@@ -23,7 +23,7 @@ export const SETTINGS_COMPOSER_JA: Record<string, string> = {
   "Suggestion": "提案",
   "Suggestion chip": "提案チップ",
   "Artifacts chip": "アーティファクトチップ",
-  "A chip above the message box puts the prompt the agent suggests next (Claude Code, GJC or omp) into the box. With a keyboard, Tab does it.": "入力欄の上のチップで、エージェント (Claude Code、GJC、omp) が次に提案するプロンプトを入力欄に入れます。キーボードでは Tab で入れます。",
+  "A chip above the message box puts the prompt the agent suggests next (Claude Code or omp) into the box. With a keyboard, Tab does it.": "入力欄の上のチップで、エージェント (Claude Code、omp) が次に提案するプロンプトを入力欄に入れます。キーボードでは Tab で入れます。",
   "A chip in a Claude Code pane's message box lists the pages its session published with the Artifact tool.": "Claude Code のペインの入力欄に、セッションが Artifact ツールで公開したページの一覧を出すチップを表示します。",
   "The site in that tab can see and navigate this Ovis tab.": "そのタブのサイトは、この Ovis タブを見たり移動させたりできます。",
 };

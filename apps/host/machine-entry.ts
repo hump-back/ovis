@@ -1,6 +1,6 @@
 // The server of one of the core's other machines (machine-bridge.ts starts it): herdr's API answered
 // from that machine's terminals through this PC's core, served on loopback to the server that
-// started it, as an SSH PC's bridge serves its own (apps/host/remote-entry.ts).
+// started it.
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

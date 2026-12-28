@@ -142,6 +142,7 @@ export const TERMINAL_KO: Record<string, string> = {
   "Hide keyboard": "키보드 숨기기",
   "{key}, locked": "{key}, 고정됨",
   "Recover unsent text": "보내지 않은 글 복구",
+  "Your unsent text was moved to Recover unsent text: open this pane's menu to get it back.": "보내지 않은 글을 '보내지 않은 글 복구'로 옮겼습니다. 이 패널의 메뉴에서 되찾을 수 있습니다.",
   "Codex selected this: Shift+drag copies or quotes it here": "Codex가 선택했습니다. 여기서 복사하거나 인용하려면 Shift+끌기",
   "Codex selected this: Option+drag copies or quotes it here": "Codex가 선택했습니다. 여기서 복사하거나 인용하려면 Option+끌기",
   "Pane {index} of {count}": "창 {count}개 중 {index}번째",
@@ -160,4 +161,5 @@ export const TERMINAL_KO: Record<string, string> = {
   "Selection end": "선택 끝",
   "Copy terminal text to this device?": "터미널 텍스트를 이 기기에 복사할까요?",
   "Update this PC to send comments on a reply. Your message and comments stayed here.": "답변 코멘트를 보내려면 이 PC를 업데이트하세요. 메시지와 코멘트는 그대로 남아 있습니다.",
+  "Reconnect": "다시 연결",
 };

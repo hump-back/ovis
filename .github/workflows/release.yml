@@ -611,11 +611,19 @@ jobs:
             now=$(release_files "$tag") || { echo "::error::could not read $tag's files, so nothing was uploaded; run this again." >&2; exit 1; }
             for file in "$@"; do
               if [ "$file" = -- ]; then todo+=("" --); continue; fi
-              [ -f "$file" ] || { echo "::error::there is no $file to upload, so nothing was uploaded." >&2; exit 1; }
-              name=${file##*/}
+              name=${file##*/} name=${name%%=*}
               was=$(awk -v name="$name" '$1 == name' <<<"$seen")
               is=$(awk -v name="$name" '$1 == name' <<<"$now")
               read -r _ id _ digest <<<"$is"
+              # GitHub names no digest for it: its bytes are read. Not every step that holds this sets pipefail
+              if [ "$digest" = no-digest ]; then
+                digest=sha256:$(set -o pipefail; gh api -H "Accept: application/octet-stream" "repos/$GH_REPO/releases/assets/$id" | sha256sum | cut -d ' ' -f 1) || { echo "::error::could not read $tag's $name, so nothing was uploaded; run this again." >&2; exit 1; }
+              fi
+              if [[ "$file" == *=* ]]; then
+                [ "$digest" = "${file#*=}" ] || changed+=" [was: ${file/%=/=none}; is: ${is:-no $name}]"
+                continue
+              fi
+              [ -f "$file" ] || { echo "::error::there is no $file to upload, so nothing was uploaded." >&2; exit 1; }
               own=sha256:$(sha256sum <"$file" | cut -d ' ' -f 1)
               if [ "$digest" = "$own" ]; then
                 echo "$name is on $tag already."
@@ -629,7 +637,8 @@ jobs:
               echo "::error::$tag changed after this run checked it, so nothing was uploaded:$changed. Find out what changed it before anything is uploaded again." >&2
               exit 1
             fi
-            # never --clobber: gh would delete whatever has the name by then. The id is the file checked above, and GitHub refuses a taken name
+            # never --clobber: gh would delete whatever has the name by then. The id is the file checked above, and GitHub refuses a taken name.
+            # A file renamed since keeps its id and still goes: the bytes are those checked, and GitHub has no delete with a condition
             set -- "${todo[@]}" "" --
             while [ $# -gt 0 ]; do
               if [ -n "$1" ]; then
@@ -648,7 +657,7 @@ jobs:
           # publish made the release without them: one that is there already is this job's own from an attempt before, or a stop
           release_upload "$RELEASE_TAG" "" dist-shell.tar.gz dist-shell.tar.gz.sha256
   # The store apps, built from the tag with the attested shell shell-attach put on the release: App Review (submitted,
-  # released once approved) and Google Play's production track. Called like desktop, so no token here can start a run;
+  # released once approved) and Google Play's production track. Called as workflows, so no token here can start a run;
   # each one's secrets stay in its own environment (ios-release, android-release), and each runs only while its
   # repository variable is on (docs/development.md#releasing).
   ios-store:
@@ -682,18 +691,3 @@ jobs:
       PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
     permissions:
       contents: read
-  desktop:
-    needs: publish
-    uses: ./.github/workflows/desktop.yml
-    with:
-      tag: v${{ inputs.version }}
-    secrets:
-      MAC_DEVELOPER_ID_P12: ${{ secrets.MAC_DEVELOPER_ID_P12 }}
-      MAC_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MAC_DEVELOPER_ID_P12_PASSWORD }}
-      MAC_NOTARY_KEY_P8: ${{ secrets.MAC_NOTARY_KEY_P8 }}
-      MAC_NOTARY_KEY_ID: ${{ secrets.MAC_NOTARY_KEY_ID }}
-      MAC_NOTARY_ISSUER: ${{ secrets.MAC_NOTARY_ISSUER }}
-      WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
-      WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-    permissions:
-      contents: write

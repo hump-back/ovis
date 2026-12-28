@@ -40,7 +40,8 @@ export function raised(now: Revision, base: Revision, renames: ReadonlyMap<strin
     return problems;
   };
 
-  const problems = base.roles.filter((role) => !now.roles.includes(role)).map((role) => `roles: ${role} is no longer read, the base reads it`);
+  // a role roots.json no longer names went with its folder
+  const problems = base.roles.filter((role) => role in roots && !now.roles.includes(role)).map((role) => `roles: ${role} is no longer read, the base reads it`);
   problems.push(...compare(now, base));
   if (base.bytes) {
     if (!now.bytes) problems.push("bytes: the base measures it");

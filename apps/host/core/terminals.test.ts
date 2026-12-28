@@ -16,6 +16,7 @@ import { HERDR_CORE, serveRuntime } from "../runtime/capabilities.ts";
 import type { ServerMessage } from "../../../packages/protocol/protocol.ts";
 import { LIMITS_V1 } from "../../../packages/mux/relay-mux.ts";
 import { TERMINAL_ZSTD, TERMINAL_ZSTD_MIN_BYTES, zstdStream } from "../../../packages/protocol/terminal-zstd.ts";
+import { ATTACH_ANSWER_MS } from "../terminal/attach-output.ts";
 import { inputLedger, ovisWriter, typingOf } from "../terminal/input-ledger.ts";
 import { MIRROR_ACTIVE_MS } from "../terminal/mirror.ts";
 import { LEASE_MARGIN_MS, LEASE_TTL_MS, typingLeases } from "../terminal/typing-lease.ts";
@@ -706,6 +707,22 @@ for (const onCore of [true, false]) {
   });
 }
 
+it.each([
+  ["answers herdr's questions while herdr still waits", ATTACH_ANSWER_MS - 1, ["\x1b[?1016;4$y\x1b[?1;2c"]],
+  ["leaves herdr's questions unanswered once the answer could come late and be typed into the pane", ATTACH_ANSWER_MS, []],
+] as const)("%s", async (_, readAfter, writes) => {
+  await using pane = await resizableAttach();
+  jest.advanceTimersByTime(readAfter);
+  pane.attach.onData("\x1b[?1049h\x1b[?1016$p\x1b[c");
+  pane.attach.onData(herdrScreen(80, 24, "pane text", true));
+  jest.advanceTimersByTime(terminalProcess.ATTACH_HOLD_MS);
+  expect(pane.writes).toEqual([...writes]);
+  expect(pane.ready()).toBe(true);
+  expect(pane.painted()).toContain("pane text");
+  expect(pane.painted()).not.toContain("1016$p");
+  expect(pane.painted()).not.toContain("\x1b[c");
+});
+
 it("sends a herdr-core attach's history replay as one frame once hc's paint ends, so a viewer opens it at its newest rows, then output as it comes", async () => {
   serveRuntime(HERDR_CORE);
   try {
@@ -740,7 +757,7 @@ function corePane() {
     result: { channel: 1, automatic_input: false, resize_notifications: false, terminal: {
       address: "term_0", argv: [], cols: 80, created_ms: 0, cwd: pane.cwd, labels: {}, rows: 24, screen: "", state: "running",
     } },
-    channel: { id: 1, automaticInput: false, close, credit() {}, resize() {}, write() {}, writeAutomatic() {}, focus() {}, facts() {} },
+    channel: { id: 1, close, credit() {}, resize() {}, write() {}, writeAutomatic() {}, focus() {}, facts() {} },
   };
   const open = spyOn(hc, "open").mockResolvedValue(reply);
   let opening = Promise.withResolvers<void>();

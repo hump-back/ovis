@@ -1,0 +1,27 @@
+{
+ "question": {
+  "text": "Implement this plan?",
+  "about": null,
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes, implement this plan",
+    "detail": "Switch to Default and start coding"
+   },
+   {
+    "id": "2",
+    "label": "Yes, clear context and implement",
+    "detail": "Fresh thread with this plan"
+   },
+   {
+    "id": "3",
+    "label": "No, stay in Plan mode",
+    "detail": "Continue planning with the model"
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

@@ -4,20 +4,19 @@ import { act, type ReactNode } from "react";
 
 import { exportPublicKey, generateKeyPair } from "../../../../packages/mux/relay-e2ee.ts";
 import { decodeOffer, encodeOffer } from "../../../../packages/mux/relay-offer.ts";
-import type { PairedDevice, PortalStatus, RelayStatus, RemoteAccess, TailscaleAccess } from "../../../../packages/protocol/protocol.ts";
+import type { PairedDevice, RelayStatus, RemoteAccess, TailscaleAccess } from "../../../../packages/protocol/protocol.ts";
 import { openPage, type Page } from "../lib/page.fixture.ts";
-import type { PhonePlan } from "../lib/phone.ts";
+import type { PhonePlan } from "../../../../next/bridge/lib/phone.ts";
 import { SettingsProvider } from "../lib/settings.ts";
 import { indexedAccountStore } from "../../../../packages/account/store.ts";
 import { pcAccountStatus, type PcAccountStatus } from "../lib/account/join.ts";
 import { fakeIndexedDB } from "../lib/indexedDB.fake.ts";
 import type { RelayState } from "../lib/useRelay.ts";
-import { MACHINE_ACTIONS, type Machine } from "../../../../packages/protocol/machines.ts";
-import type { AddPcPreset } from "../lib/actions.ts";
+import type { Machine } from "../../../../packages/protocol/machines.ts";
 import { PhonePanel } from "./PhonePanel.tsx";
 import { RelayPairing } from "./RelayPanel.tsx";
 
-const { closedBySignIn, ConnectPhoneDialog, connectTabs, TAILSCALE_POLL_MS, localWays, openingTab, ReachablePcList, TailscaleTab, SshTab, useFoundPcs } = await import("./ConnectPhoneDialog.tsx");
+const { closedBySignIn, ConnectPhoneDialog, connectTabs, TAILSCALE_POLL_MS, localWays, openingTab } = await import("./ConnectPhoneDialog.tsx");
 const { RelayTab } = await import("./ConnectPhoneRelayTab.tsx");
 const { CodeRoute, RelayRoute, signInLink } = await import("./ConnectPhoneParts.tsx");
 const { ACCOUNT_QR_HIDDEN_MS, ACCOUNT_QR_MAX_MS } = await import("./ConnectPhoneAccountQr.tsx");
@@ -83,11 +82,7 @@ describe("Connect a phone on a phone", () => {
   let requests: string[];
   let assigned: string[];
   const relayCodes = new Map<string, string>();
-  let extraCandidates: object[];
-  let candidatesRefused: string | null;
   /** the bodies of POST /api/machines/address, and whether the next one is refused as a wrong code */
-  /** what GET /api/portal answers; null: a PC with no Portal (404) */
-  let portalNow: PortalStatus | null;
   let addressAsked: unknown[];
   let addressRefusal: string | null;
   /** holds the next answer of POST /api/machines/address until it resolves */
@@ -125,10 +120,7 @@ describe("Connect a phone on a phone", () => {
     requests = [];
     assigned = [];
     relayCodes.clear();
-    extraCandidates = [];
-    candidatesRefused = null;
     addressAsked = [];
-    portalNow = null;
     addressRefusal = null;
     addressGate = null;
     addressAnswer = undefined;
@@ -169,12 +161,6 @@ describe("Connect a phone on a phone", () => {
         if (held.refused) return Response.json({ error: { code: "pairing_unavailable", message: "refused" } }, { status: 503 });
         return Response.json({ code: held.code, expires_at });
       }
-      if (path === "/api/machines/ssh-candidates" && candidatesRefused !== null) return Response.json({ error: { code: candidatesRefused, message: "refused" } }, { status: 403 });
-      if (path === "/api/machines/ssh-candidates") return Response.json({ pcs: [
-        { name: "nuc12", destination: "nuc12", detail: "rise@100.127.218.1", source: "ssh_config" },
-        { name: "winvm", destination: "winvm.tail.ts.net", detail: "winvm.tail.ts.net", source: "tailscale", tailnet: "winvm.tail.ts.net" },
-        ...extraCandidates,
-      ] });
       if (path === "/api/machines/address") {
         addressAsked.push(JSON.parse(String(init?.body)));
         if (addressGate) await addressGate;
@@ -182,7 +168,6 @@ describe("Connect a phone on a phone", () => {
         if (addressAnswer !== undefined) return Response.json(addressAnswer, { status: 201 });
         return Response.json({ machine: { id: "desk", name: "desk.tail.ts.net", kind: "address", address: "https://desk.tail.ts.net:7317", enabled: true, state: "connecting", error: null, snapshot: null } }, { status: 201 });
       }
-      if (path === "/api/portal") return portalNow === null ? Response.json({ error: { code: "not_found" } }, { status: 404 }) : Response.json(portalNow);
       if (path === "/api/access") return Response.json(accessNow);
       if (path === "/api/access/tailscale/serve") return serveReply();
       if (path === "/api/access/tailscale/open") return openReply();
@@ -479,19 +464,19 @@ describe("Connect a phone on a phone", () => {
     expect(qrCodes()).toHaveLength(0);
   });
 
-  it("makes no pairing code while the relay's state is still read, nor as the dialog opens on Tailscale: the relay tab's Pair with a code makes one on a press", async () => {
+  it("makes no pairing code while the relay's state is still read, nor as the dialog opens on Address: the relay tab's Pair with a code makes one on a press", async () => {
     const machines = [{ id: "local", kind: "local", name: "Desk", server_id: SERVER_ID } as unknown as Machine];
     const dialog = (relay: RelayState) => (
       <ConnectPhoneDialog plan={{ kind: "here", url: "https://desk.example.com" }} tailscale={{ kind: "served", url: "https://workstation.example.ts.net" }} pairUrl="https://desk.example.com" relay={relay} readOnly={false} closesGate={false} canPair
-        signedIn={false} joinBySignIn={false} account={null} onAddPc={() => {}} machines={machines} onConnectMachine={() => {}} onClose={() => {}} />
+        signedIn={false} joinBySignIn={false} account={null} machines={machines} onConnectMachine={() => {}} onClose={() => {}} />
     );
     const starts = () => requests.filter((path) => path === "/api/devices/pair/start").length;
     await page.render(<SettingsProvider>{dialog({ ...relayState(), status: null })}</SettingsProvider>);
     expect(all('[data-testid="connect-pending"]')).toHaveLength(1);
     expect(starts()).toBe(0);
-    // the relay's state came: the dialog opens on Tailscale (no account here), which shows no code and asks the PC for none
+    // the relay's state came: the dialog opens on Address (no account here), which shows no code and asks the PC for none
     await page.render(<SettingsProvider>{dialog(relayState())}</SettingsProvider>);
-    await until(() => all('[data-tab-panel="tailscale"]').length === 1, "the Tailscale tab");
+    await until(() => all('[data-tab-panel="address"]').length === 1, "the Address tab");
     expect([starts(), qrCodes().length]).toEqual([0, 0]);
     // the six digits are the relay tab's Pair with a code, made by a press there and not by the tab opening
     await act(async () => { one('[data-tab="relay"]').click(); });
@@ -502,47 +487,36 @@ describe("Connect a phone on a phone", () => {
     expect(starts()).toBe(1);
   });
 
-  it("keeps the Tailscale tab to its PCs, with no QR code, no code and no field to type in, and its tabs above the body that scrolls", async () => {
+  it("draws no QR code and no digits in the Address tab until a press, and keeps its tabs above the body that scrolls", async () => {
     const served = { kind: "served", url: "https://workstation.example.ts.net" } as const;
-    await page.render(<SettingsProvider><ConnectPhoneDialog asked="tailscale" plan={served} tailscale={served} pairUrl={served.url} relay={{ ...relayState(), unsupported: true }} readOnly={false} closesGate={false} canPair
-        signedIn={false} joinBySignIn={false} account={null} onAddPc={() => {}} machines={[]} onConnectMachine={() => {}} onClose={() => {}} /></SettingsProvider>);
-    await until(() => all(".connect-found-row").length > 0, "the tailnet PCs");
-    const panel = one('div[data-tab-panel="tailscale"]');
-    // what a phone scans, the six digits and the typed PC each have one place, and it is not this tab
-    expect([qrCodes(panel).length, all(".compact-pair-code", panel).length, inputs(panel).length]).toEqual([0, 0, 0]);
+    await page.render(<SettingsProvider><ConnectPhoneDialog asked="address" plan={served} tailscale={served} pairUrl={served.url} relay={{ ...relayState(), unsupported: true }} readOnly={false} closesGate={false} canPair
+        signedIn={false} joinBySignIn={false} account={null} machines={[]} onConnectMachine={() => {}} onClose={() => {}} /></SettingsProvider>);
+    const panel = one('div[data-tab-panel="address"]');
+    expect([qrCodes(panel).length, all(".compact-pair-code", panel).length]).toEqual([0, 0]);
     expect(requests).not.toContain("/api/devices/pair/start");
     const body = one('div[class*="connect-phone-body"]');
     expect(all("[data-tab]", body)).toHaveLength(0);
-    expect(all("button[data-tab]").map((each) => each.getAttribute("data-tab"))).toEqual(["tailscale", "ssh"]);
+    expect(all("button[data-tab]").map((each) => each.getAttribute("data-tab"))).toEqual(["address"]);
   });
 
-  it("puts the list of PCs under the relay tab's QR code only where Add PC over SSH adds to the account", async () => {
-    // Add PC over SSH is this PC's own window's: a mouse there, not the finger this page's other tests have
+  it("leaves Pair with a code out of the relay tab in this PC's own window, where the tab's top has the code", async () => {
+    // this PC's own window: a mouse there, not the finger this page's other tests have
     Object.defineProperty(page.window.navigator, "maxTouchPoints", { configurable: true, value: 0 });
     const served = { kind: "served", url: "https://workstation.example.ts.net" } as const;
     const machines = [{ id: "local", kind: "local", name: "Desk", server_id: SERVER_ID } as unknown as Machine];
-    const dialog = (addsOverSsh: boolean) => (
+    const dialog = (ownWindow: boolean) => (
       <ConnectPhoneDialog asked="relay" plan={served} tailscale={served} pairUrl={served.url} relay={relayState()} readOnly={false} closesGate={false} canPair
-        signedIn={false} joinBySignIn={false} account={null} onAddPc={() => {}} machines={machines} onConnectMachine={() => {}} onClose={() => {}} addsOverSsh={addsOverSsh} accountPcs={[]} />
+        signedIn={false} joinBySignIn={false} account={null} machines={machines} onConnectMachine={() => {}} onClose={() => {}} ownWindow={ownWindow} />
     );
-    const lists = () => all("section.connect-reachable");
     await page.render(<SettingsProvider>{dialog(false)}</SettingsProvider>);
     await until(() => all('[data-tab-panel="relay"]').length > 0, "the relay tab");
-    expect(lists()).toHaveLength(0);
     expect(all('[data-testid="pair-with-code"]', one('div[data-tab-panel="relay"]')).length).toBeGreaterThan(0);
     await page.render(<SettingsProvider>{dialog(true)}</SettingsProvider>);
-    await until(() => lists().length === 1 && all(".connect-found-row", lists()[0]!).length > 0, "the relay tab's list");
-    const panel = one('div[data-tab-panel="relay"]');
-    // under what the tab showed before, the phone's QR code first; its code is the tab's one code, so no Pair with a code
-    const last = panel.lastElementChild;
-    const list = "section.connect-reachable";
-    expect(last ? [last, ...all(list, last)].filter((part) => part.matches(list)) : []).toHaveLength(1);
-    expect(all('[data-testid="pair-with-code"]', panel)).toHaveLength(0);
-    expect(qrCodes(panel).length).toBeGreaterThan(0);
-    expect(all('div[data-tab-panel="tailscale"] .connect-reachable')).toHaveLength(0);
+    await until(() => all('[data-testid="pair-with-code"]').length === 0, "the relay tab without Pair with a code");
+    expect(qrCodes(one('div[data-tab-panel="relay"]')).length).toBeGreaterThan(0);
   });
 
-  describe("the Tailscale tab's step, one press each and never a terminal step until a serve is refused", () => {
+  describe("the Address tab's Tailscale step, one press each and never a terminal step until a serve is refused", () => {
     /** the intervals the page set, the Tailscale watch's among them; any other runs as usual */
     let polls: { tick: () => void; cleared: boolean }[];
     const mountStep = async (step: PhonePlan, platform: string) => {
@@ -559,10 +533,10 @@ describe("Connect a phone on a phone", () => {
         clearInterval: (id: number) => { if (id < 0) polls[-id - 1]!.cleared = true; else realClear(id); },
       });
       await page.render(<SettingsProvider><ConnectPhoneDialog plan={step} tailscale={step} platform={platform} pairUrl={null} relay={relayState()} readOnly={false} closesGate={false} canPair
-          signedIn={false} joinBySignIn={false} account={null} onAddPc={() => {}} machines={[]} onConnectMachine={() => {}} onClose={() => {}} /></SettingsProvider>);
-      expect(one('[data-tab="tailscale"]').getAttribute("aria-pressed")).toBe("true");
+          signedIn={false} joinBySignIn={false} account={null} machines={[]} onConnectMachine={() => {}} onClose={() => {}} /></SettingsProvider>);
+      expect(one('[data-tab="address"]').getAttribute("aria-pressed")).toBe("true");
     };
-    const panel = () => one('[data-tab-panel="tailscale"]');
+    const panel = () => one('[data-tab-panel="address"]');
     /** no command is on screen: `tailscale up`, a serve command or the operator one */
     const commands = () => all("code", panel()).map(text);
     const served = (url: string): RemoteAccess => tailscaleAccess({ state: "running", serving_url: url });
@@ -637,40 +611,26 @@ describe("Connect a phone on a phone", () => {
     });
   });
 
-  describe("the SSH tab holds what Direct held, but the same-Wi-Fi line; the code is the relay tab's", () => {
-    const mountDialog = async (options: { relay?: RelayState; tab?: "ssh" | "relay" } = {}) => {
+  describe("the Address tab holds another PC's address; the code is the relay tab's", () => {
+    const mountDialog = async (options: { relay?: RelayState; tab?: "address" | "relay" } = {}) => {
       const served = { kind: "served", url: "https://workstation.example.ts.net" } as const;
       await page.render(<SettingsProvider><ConnectPhoneDialog plan={served} tailscale={served} pairUrl={served.url} relay={options.relay ?? relayState()} readOnly={false} closesGate={false} canPair
-          signedIn={false} joinBySignIn={false} account={null} onAddPc={() => {}} machines={[]} onConnectMachine={() => {}} onClose={() => {}} /></SettingsProvider>);
-      await act(async () => { one(`[data-tab="${options.tab ?? "ssh"}"]`).click(); });
-      return () => one(`[data-tab-panel="${options.tab ?? "ssh"}"]`);
+          signedIn={false} joinBySignIn={false} account={null} machines={[]} onConnectMachine={() => {}} onClose={() => {}} /></SettingsProvider>);
+      await act(async () => { one(`[data-tab="${options.tab ?? "address"}"]`).click(); });
+      return () => one(`[data-tab-panel="${options.tab ?? "address"}"]`);
     };
 
-    it("is the three tabs Ovis relay, Tailscale and SSH, with no Direct tab", async () => {
+    it("is the two tabs Ovis relay and Address", async () => {
       await mountDialog();
-      expect(all("button[data-tab]").map((each) => [each.getAttribute("data-tab"), text(each)]))
-        .toEqual([["relay", "Ovis relay"], ["tailscale", "Tailscale"], ["ssh", "SSH"]]);
+      expect(all("button[data-tab]").map((each) => [each.getAttribute("data-tab"), text(each)])).toEqual([["relay", "Ovis relay"], ["address", "Address"]]);
     });
 
-    it("SSH: user@host first, Add by address a text link to the https address and its code, no same-Wi-Fi line and no code of this PC", async () => {
+    it("Address: another PC's https address and the code it shows, with no code of this PC", async () => {
       const panel = await mountDialog();
-      expect(all("label", panel()).map(text)).toEqual(["Add another PC from this one"]);
-      expect(inputs(panel()).map((each) => each.placeholder)).toEqual(["user@host"]);
-      expect(all('[data-testid="direct-lan"]', panel()).length).toBe(0);
+      expect(all("label", panel()).map(text)).toEqual(["PC address", "Pairing code"]);
+      expect(inputs(panel()).map((each) => each.getAttribute("autocomplete"))).toEqual(["off", "one-time-code"]);
       expect(all('[data-testid="connect-phone-scan"]', panel()).length).toBe(0);
       expect(all('[data-testid="pair-with-code"]', panel()).length).toBe(0);
-      // the https address takes that PC's code (#4264), behind the link
-      const link = () => matchingButton("Add by address", panel());
-      expect(link().classList.contains("connect-address-link")).toBe(true);
-      expect(link().getAttribute("aria-expanded")).toBe("false");
-      await act(async () => { link().click(); });
-      expect(link().getAttribute("aria-expanded")).toBe("true");
-      expect(inputs(panel()).map((each) => each.getAttribute("autocomplete"))).toEqual(["off", "off", "one-time-code"]);
-      // an https address typed in the SSH field moves to that form
-      await act(async () => { link().click(); });
-      await page.type(inputs(panel())[0]!, "https://desk.tail.ts.net");
-      await act(async () => { submitForm(page, forms(panel())[0]!); });
-      expect(inputs(panel()).map((each) => each.getAttribute("value"))).toEqual(["", "https://desk.tail.ts.net", null]);
     });
 
     it("the relay tab: Pair with a code makes this PC's six-digit code on a press", async () => {
@@ -681,77 +641,39 @@ describe("Connect a phone on a phone", () => {
       await until(() => /\d{3} \d{3}/.test(text(code())), "the relay tab's code");
     });
 
-    it("with no relay tab, Pair with a code sits under SSH instead, and makes its code on a press", async () => {
+    it("with no relay tab, Pair with a code sits under Address instead, and makes its code on a press", async () => {
       const panel = await mountDialog({ relay: { ...relayState(), unsupported: true } });
       const code = () => one('[data-testid="pair-with-code"]', panel());
       expect(requests).not.toContain("/api/devices/pair/start");
       await act(async () => { matchingButton("Get a pairing code", code()).click(); });
-      await until(() => text(code()).includes("482 913"), "the code under SSH");
-    });
-
-    it("Portal: always a row at the foot of the SSH tab; not installed, one line and How to install, and nothing to press", async () => {
-      const help = "https://github.com/ovis-sh/ovis/blob/main/docs/guide.md#behind-a-reverse-proxy";
-      const base = { supported: true, min_version: "v2.6.1", phase: "idle", relay: null, url: null, short_url: null, blocked: null, error: null, output: null, auth: { method: "none", issuer: null, allow: [] }, auth_methods: [] };
-      for (const [status, line, link] of [
-        [{ ...base, version: null, usable: false }, "Portal is not installed on this PC.", "How to install"],
-        [{ ...base, version: "v2.5.0", usable: false }, "Update Portal on this PC to v2.6.1 or later.", "How to install"],
-        [{ ...base, version: "v2.7.3", usable: true, blocked: "token_required" }, "Portal needs an access token on this PC.", "How to set up"],
-      ] as const) {
-        portalNow = status as unknown as PortalStatus;
-        const panel = await mountDialog();
-        await until(() => all('[data-testid="portal-row"]', panel()).length === 1, `Portal's row: ${line}`);
-        const row = () => one('[data-testid="portal-row"]', panel());
-        expect(text(row())).toBe(`Portal${line}${link}`);
-        expect(all("a", row()).map((each) => each.getAttribute("href"))).toEqual([help]);
-        expect(all<HTMLButtonElement>("button", row()).length).toBe(0);
-        await page.render(null);
-      }
-    });
-
-    it("Portal: one row at the foot of the SSH tab where this PC has it, its controls behind a press", async () => {
-      portalNow = { supported: true, usable: true, blocked: null, phase: "running", url: "https://desk.portal.example", short_url: null, relay: "https://relay.example", auth: { method: "none", issuer: null, allow: [] }, auth_methods: ["none"], error: null, output: null } as unknown as PortalStatus;
-      const panel = await mountDialog();
-      await until(() => all('[data-testid="portal-row"]', panel()).length === 1, "Portal's row");
-      const row = () => one('[data-testid="portal-row"]', panel());
-      expect(text(row())).toContain("https://desk.portal.example");
-      const toggle = () => matchingButton("Settings", row());
-      expect(toggle().getAttribute("aria-expanded")).toBe("false");
-      await act(async () => { toggle().click(); });
-      // the same one press closes it again: no second Close in a dialog that has its own
-      expect(toggle().getAttribute("aria-expanded")).toBe("true");
-      expect(text(row())).toContain("Stop");
-      await page.render(null);
-      portalNow = null;
-      const without = await mountDialog();
-      expect(all('[data-testid="portal-row"]', without()).length).toBe(0);
+      await until(() => text(code()).includes("482 913"), "the code under Address");
     });
   });
 
-  it("offers only the ways this window can use: the relay to its owner on a direct page, Tailscale and SSH where PCs are added from", () => {
+  it("offers only the ways this window can use: the relay to its owner on a direct page, Address where PCs are added from", () => {
     const off = relayState({ ...ONLINE, phase: "off" });
-    expect(connectTabs({ sshOffered: true, relay: off, readOnly: false })).toEqual(["relay", "tailscale", "ssh"]);
-    expect(connectTabs({ sshOffered: false, relay: relayState(), readOnly: false })).toEqual(["relay"]);
-    expect(connectTabs({ sshOffered: true, relay: { ...off, unsupported: true }, readOnly: false })).toEqual(["tailscale", "ssh"]);
-    // a watching device or a Portal visitor cannot use the relay, and the hosted shell already is on it: no tab at all
-    expect(connectTabs({ sshOffered: false, relay: relayState(), readOnly: true })).toEqual([]);
+    expect(connectTabs({ relay: off, readOnly: false })).toEqual(["relay", "address"]);
+    expect(connectTabs({ relay: { ...off, unsupported: true }, readOnly: false })).toEqual(["address"]);
+    // a watching device cannot use the relay, and the hosted shell already is on it: no tab at all
+    expect(connectTabs({ relay: relayState(), readOnly: true })).toEqual([]);
     inRelayShell(page);
-    expect(connectTabs({ sshOffered: false, relay: relayState(), readOnly: false })).toEqual([]);
+    expect(connectTabs({ relay: relayState(), readOnly: false })).toEqual([]);
   });
 
   it("opens on its first way, the relay only where the page has the account; a waiting notice on the relay tab only where it can show it", () => {
-    const all = ["relay", "tailscale", "ssh"] as const;
+    const all = ["relay", "address"] as const;
     expect(openingTab({ tabs: all, noticeWaiting: false, hasAccount: true })).toBe("relay");
     // without the account the relay tab is the relay's own pairing, which makes a code as it opens: not opened on it
-    expect(openingTab({ tabs: all, noticeWaiting: false, hasAccount: false })).toBe("tailscale");
+    expect(openingTab({ tabs: all, noticeWaiting: false, hasAccount: false })).toBe("address");
     expect(openingTab({ tabs: ["relay"], noticeWaiting: false, hasAccount: false })).toBe("relay");
     expect(openingTab({ tabs: all, noticeWaiting: true, hasAccount: true })).toBe("relay");
-    expect(openingTab({ tabs: ["tailscale", "ssh"], noticeWaiting: true, hasAccount: true })).toBe("tailscale");
+    expect(openingTab({ tabs: ["address"], noticeWaiting: true, hasAccount: true })).toBe("address");
     expect(openingTab({ tabs: [], noticeWaiting: false, hasAccount: true })).toBeNull();
   });
 
-  it("opens on the Ovis relay tab when the setup checklist's Connect your phone asked for it, account or not; Tailscale only when picked", async () => {
+  it("opens on the Ovis relay tab when the setup checklist's Connect your phone asked for it, account or not; Address only when picked", async () => {
     const { askAddConnection, takeAddConnection } = await import("../lib/addConnectionRequest.ts");
-    const all = ["relay", "tailscale", "ssh"] as const;
+    const all = ["relay", "address"] as const;
     let asked = 0;
     const heard = (): void => { asked += 1; };
     window.addEventListener("ovis:add-connection", heard);
@@ -762,7 +684,7 @@ describe("Connect a phone on a phone", () => {
     // taken once: a later Add a connection opens as before
     expect(takeAddConnection()).toBeNull();
     expect(openingTab({ tabs: all, noticeWaiting: false, hasAccount: false, asked: tab })).toBe("relay");
-    expect(openingTab({ tabs: ["tailscale", "ssh"], noticeWaiting: false, hasAccount: false, asked: tab })).toBe("tailscale");
+    expect(openingTab({ tabs: ["address"], noticeWaiting: false, hasAccount: false, asked: tab })).toBe("address");
   });
 
   // owner, Mac app preview: a sign-in started in Settings leaves Settings open, on the page that shows the account
@@ -781,215 +703,54 @@ describe("Connect a phone on a phone", () => {
   });
 
   it("pairs a device without signing in with the code wherever the window may pair, and with no address offers the one Tailscale step that makes one", () => {
-    const owner = { readOnly: false, canPair: true, portal: null };
-    // the desktop app on loopback with no Tailscale: the code stays (Portal, a proxy, another PC type it), beside the install step
-    expect(localWays({ ...owner, plan: { kind: "missing" } })).toEqual({ address: null, tailscaleStep: { kind: "missing" }, code: true, portal: false, any: true });
+    const owner = { readOnly: false, canPair: true };
+    // a page on loopback with no Tailscale: the code stays (a proxy, another PC type it), beside the install step
+    expect(localWays({ ...owner, plan: { kind: "missing" } })).toEqual({ address: null, tailscaleStep: { kind: "missing" }, code: true, any: true });
     const command = { kind: "command", command: "tailscale serve --bg --https=443 http://127.0.0.1:7317", url: "https://desk.example.ts.net" } as const;
     expect(localWays({ ...owner, plan: command }).tailscaleStep).toEqual(command);
     const served = localWays({ ...owner, plan: { kind: "served", url: "https://desk.example.ts.net" } });
     expect([served.address, served.tailscaleStep, served.code]).toEqual(["https://desk.example.ts.net", null, true]);
-    // Portal on a loopback page: its address and the code it asks for
-    const portal = { supported: true, phase: "running", usable: true, blocked: null } as unknown as PortalStatus;
-    expect(localWays({ ...owner, portal, plan: { kind: "unknown" } })).toEqual({ address: null, tailscaleStep: null, code: true, portal: true, any: true });
-    // a watching device or a Portal visitor starts nothing on the PC
-    expect(localWays({ readOnly: true, canPair: true, portal: null, plan: { kind: "stopped" } }).any).toBe(false);
-    expect(localWays({ readOnly: false, canPair: false, portal: null, plan: { kind: "unknown" } }).any).toBe(false);
+    // a watching device, or one the PC lets make no code, starts nothing on the PC
+    expect(localWays({ readOnly: true, canPair: true, plan: { kind: "stopped" } }).any).toBe(false);
+    expect(localWays({ readOnly: false, canPair: false, plan: { kind: "unknown" } }).any).toBe(false);
     // the hosted shell keeps its typed code, and offers no Tailscale step for a PC it does not run on
     inRelayShell(page);
-    expect(localWays({ ...owner, plan: { kind: "missing" } })).toEqual({ address: null, tailscaleStep: null, code: true, portal: false, any: true });
+    expect(localWays({ ...owner, plan: { kind: "missing" } })).toEqual({ address: null, tailscaleStep: null, code: true, any: true });
   });
 
 
+  /** the Address tab, where the address and its code are the only fields */
+  const addressTab = (onConnectMachine: (machine: Machine) => void = () => undefined) => {
+    const served = { kind: "served", url: "https://workstation.example.ts.net" } as const;
+    return page.render(<SettingsProvider><ConnectPhoneDialog asked="address" plan={served} tailscale={served} pairUrl={served.url} relay={relayState()} readOnly={false} closesGate={false} canPair
+        signedIn={false} joinBySignIn={false} account={null} machines={[]} onConnectMachine={onConnectMachine} onClose={() => {}} /></SettingsProvider>);
+  };
+  const typeAddress = async (value: string) => { await page.type(inputs()[0]!, value); };
+  const submitAddress = async () => { await act(async () => { submitForm(page, forms()[0]!); }); };
 
-  const ssh = (destination: string, extra: Partial<Machine> = {}): Machine => ({ id: destination, name: destination, kind: "ssh", target: { destination }, enabled: true, state: "disconnected", error: null, snapshot: null, ...extra });
-  // the dialog reads the found PCs once for both tabs (useFoundPcs)
-  function Tailscale({ machines, onAddPc }: { machines: readonly Machine[]; onAddPc: (preset?: AddPcPreset) => void }) {
-    return <TailscaleTab found={useFoundPcs(machines)} onAddPc={onAddPc} />;
-  }
-  function Reachable({ machines, accountPcs, onAddPc }: { machines: readonly Machine[]; accountPcs: ReadonlySet<string> | null; onAddPc: (preset?: AddPcPreset) => void }) {
-    return <ReachablePcList found={useFoundPcs(machines)} accountPcs={accountPcs} onAddPc={onAddPc} />;
-  }
-  function Ssh({ machines, onAddPc, onConnectMachine }: { machines: readonly Machine[]; onAddPc: (preset?: AddPcPreset) => void; onConnectMachine: (machine: Machine) => void }) {
-    return <SshTab found={useFoundPcs(machines)} machines={machines} onAddPc={onAddPc} onConnectMachine={onConnectMachine} />;
-  }
-  function Both({ machines, onAddPc = () => undefined }: { machines: readonly Machine[]; onAddPc?: (preset?: AddPcPreset) => void }) {
-    const found = useFoundPcs(machines);
-    return <><TailscaleTab found={found} onAddPc={onAddPc} /><SshTab found={found} machines={machines} onAddPc={onAddPc} onConnectMachine={() => undefined} /></>;
-  }
-
-  it("lists only the PCs of the Tailscale login: Connect opens Add PC with that address, an added one says so", async () => {
-    const added: (AddPcPreset | undefined)[] = [];
-    await mount(<Tailscale machines={[]} onAddPc={(preset) => { added.push(preset); }} />);
-    expect(requests).toContain("/api/machines/ssh-candidates");
-    expect(text(document.body)).not.toContain("nuc12");
-    await act(async () => { one<HTMLButtonElement>('[aria-label="Connect winvm"]').click(); });
-    expect(added).toEqual([{ destination: "winvm.tail.ts.net", name: "winvm" }]);
-    await page.render(null);
-    await mount(<Tailscale machines={[ssh("winvm.tail.ts.net", { state: "connected" })]} onAddPc={() => undefined} />);
-    expect(all<HTMLButtonElement>('[aria-label="Connect winvm"]')).toHaveLength(0);
-    expect(text(document.body)).toContain("Added");
-  });
-
-  it("lists an ssh config host written as a tailnet IP by its Tailscale name and MagicDNS name, and adds it under that name at that IP", async () => {
-    extraCandidates = [{ name: "100.123.228.51", destination: "100.123.228.51", detail: "devswha@100.123.228.51", source: "ssh_config", tailnet: "old-desktop.tail.ts.net" }];
-    const added: (AddPcPreset | undefined)[] = [];
-    await mount(<Tailscale machines={[]} onAddPc={(preset) => { added.push(preset); }} />);
-    const row = all(".connect-found-row").find((node) => text(node).includes("old-desktop"))!;
-    expect(text(one(".connect-found-name", row))).toBe("old-desktop");
-    // what Connect opens, the IP alias, before the press
-    expect(text(one(".connect-found-detail", row))).toBe("100.123.228.51 · old-desktop.tail.ts.net");
-    await act(async () => { one<HTMLButtonElement>('[aria-label="Connect old-desktop"]').click(); });
-    expect(added).toEqual([{ destination: "100.123.228.51", name: "old-desktop" }]);
-  });
-
-  it("Connect opens SSH without requesting a relay add even when the Tailscale peer is online", async () => {
-    const ssh = mock(() => {});
-    await mount(<Tailscale machines={[]} onAddPc={ssh} />);
-    requests.length = 0;
-    await act(async () => { one<HTMLButtonElement>('[aria-label="Connect winvm"]').click(); });
-    expect(ssh).toHaveBeenCalledWith({ destination: "winvm.tail.ts.net", name: "winvm" });
-    expect(requests).not.toContain("/api/machines/tailnet");
-  });
-
-  it("lists one row per Tailscale PC: the config aliases the server resolved to it go under its machine name, Connect opening the first", async () => {
-    extraCandidates = [
-      { name: "mymac", destination: "mymac", detail: "me@100.64.0.7", source: "ssh_config", tailnet: "macbookpro.tail.ts.net", user: "me" },
-      { name: "macbook", destination: "macbook", detail: "me@macbookpro.tail.ts.net", source: "ssh_config", tailnet: "macbookpro.tail.ts.net", user: "me" },
-    ];
-    const added: (AddPcPreset | undefined)[] = [];
-    await mount(<Tailscale machines={[]} onAddPc={(preset) => { added.push(preset); }} />);
-    const rows = all(".connect-found-row");
-    expect(rows.map((row) => text(one(".connect-found-name", row)))).toEqual(["winvm", "macbookpro"]);
-    expect(one("ul").matches(".connect-found-list.connect-reach-list")).toBe(true);
-    expect(all(".connect-found-detail wbr", rows[1]!).length).toBeGreaterThan(2);
-    await act(async () => { one<HTMLButtonElement>('[aria-label="Connect macbookpro"]').click(); });
-    expect(added).toEqual([{ destination: "mymac", name: "macbookpro" }]);
-    // added under either alias, the one row says so
-    await page.render(null);
-    await mount(<Tailscale machines={[ssh("macbook")]} onAddPc={() => undefined} />);
-    expect(all<HTMLButtonElement>('[aria-label="Connect macbookpro"]')).toHaveLength(0);
-  });
-
-  it("offers no Add for a saved PC while the account's PCs are not known, and offers it for one no account could name", async () => {
-    await mount(<Reachable machines={[ssh("winvm.tail.ts.net", { server_id: "srv_winvm" })]} accountPcs={null} onAddPc={() => undefined} />);
-    expect(["winvm", "nuc12"].map((name) => one<HTMLButtonElement>(`[aria-label="Add ${name}"]`).disabled)).toEqual([true, false]);
-  });
-
-  it("lists in the relay tab the Tailscale PCs and ssh config hosts as one list, each with its way: Add opens Add PC for that host", async () => {
-    extraCandidates = [
-      { name: "mymac", destination: "mymac", detail: "me@100.64.0.7", source: "ssh_config", tailnet: "macbookpro.tail.ts.net", user: "me" },
-      { name: "macbook", destination: "macbook", detail: "me@macbookpro.tail.ts.net", source: "ssh_config", tailnet: "macbookpro.tail.ts.net", user: "me" },
-    ];
-    const added: (AddPcPreset | undefined)[] = [];
-    await mount(<Reachable machines={[ssh("winvm.tail.ts.net", { server_id: "srv_winvm" })]} accountPcs={new Set(["srv_winvm"])} onAddPc={(preset) => { added.push(preset); }} />);
-    const rows = all(".connect-found-row");
-    const cell = (row: Element, className: string) => text(one(`.${className}`, row));
-    expect(rows.map((row) => [cell(row, "connect-found-name"), cell(row, "connect-found-detail")])).toEqual([
-      ["nuc12", "SSH config · rise@100.127.218.1"],
-      ["winvm", "Tailscale · winvm.tail.ts.net"],
-      ["macbookpro", "Tailscale · mymac · me@macbookpro.tail.ts.net"],
-    ]);
-    // what each row opens is its second line, whole, breaking after its dots rather than cut, in both tabs' lists
-    expect(one("ul").matches(".connect-found-list.connect-reach-list")).toBe(true);
-    expect(all(".connect-found-detail wbr", rows[2]!).length).toBeGreaterThan(2);
-    // a PC whose relay ID is the account's is in it: nothing to add
-    expect(text(rows[1]!)).toContain("In your account");
-    expect(all<HTMLButtonElement>('[aria-label="Add winvm"]')).toHaveLength(0);
-    await act(async () => { one<HTMLButtonElement>('[aria-label="Add macbookpro"]').click(); });
-    await act(async () => { one<HTMLButtonElement>('[aria-label="Add nuc12"]').click(); });
-    expect(added).toEqual([{ destination: "mymac", name: "macbookpro" }, { destination: "nuc12", name: "nuc12" }]);
-    // a PC not in the list, typed at the foot, goes the same way
-    const field = one<HTMLInputElement>("input");
-    expect(field.placeholder).toBe("user@host");
-    await page.type(field, "root@hosthatch ");
-    await act(async () => { submitForm(page, one<HTMLFormElement>("form")); });
-    expect(added.at(-1)).toEqual({ destination: "root@hosthatch" });
-    // another PC's https address is no SSH address: it is not sent on as one, and the field says what it takes
-    await page.type(one<HTMLInputElement>("input"), "https://desk.tail.ts.net:7317");
-    await act(async () => { submitForm(page, one<HTMLFormElement>("form")); });
-    expect(added).toHaveLength(3);
-    expect(text(one('[role="alert"]'))).toBe("Enter an SSH address, such as user@host.");
-    await page.type(one<HTMLInputElement>("input"), "me@desk");
-    expect(all('[role="alert"]')).toHaveLength(0);
-  });
-
-  it("in the relay tab's list, keeps an alias on another port of a Tailscale PC a row of its own: Add on the PC opens the PC", async () => {
-    extraCandidates = [{ name: "winvm-wsl", destination: "winvm-wsl", detail: "rise@winvm.tail.ts.net", source: "ssh_config", tailnet: "winvm.tail.ts.net", user: "rise", port: 2222 }];
-    const added: (AddPcPreset | undefined)[] = [];
-    await mount(<Reachable machines={[]} accountPcs={new Set()} onAddPc={(preset) => { added.push(preset); }} />);
-    const rows = all(".connect-found-row");
-    expect(rows.map((row) => text(one(".connect-found-detail", row)))).toEqual(["SSH config · rise@100.127.218.1", "Tailscale · winvm.tail.ts.net", "Tailscale · rise@winvm.tail.ts.net:2222"]);
-    await act(async () => { one<HTMLButtonElement>('[aria-label="Add winvm"]').click(); });
-    await act(async () => { one<HTMLButtonElement>('[aria-label="Add winvm-wsl"]').click(); });
-    expect(added).toEqual([{ destination: "winvm.tail.ts.net", name: "winvm" }, { destination: "winvm-wsl", name: "winvm-wsl" }]);
-  });
-
-  it("in the relay tab's list, says what keeps a PC from being added: here already, or in the account", async () => {
-    await mount(<Reachable machines={[ssh("nuc12"), ssh("winvm.tail.ts.net", { server_id: "srv_winvm" })]} accountPcs={new Set(["srv_winvm"])} onAddPc={() => undefined} />);
-    const rows = all(".connect-found-row");
-    expect(rows.map((row) => row.getAttribute("data-reachable-state"))).toEqual(["added", "in-account"]);
-    expect(text(rows[0]!)).toContain("Added");
-    expect(text(rows[1]!)).toContain("In your account");
-    expect(all('button[aria-label^="Add "]')).toHaveLength(0);
-  });
-
-  // r14b: an SSH add that stopped at the account (an old sign-in) leaves the PC saved here: Add stays, on that same PC entry
-  it("in the relay tab's list, offers Add again for a PC saved here whose own Ovis is not in the account, on the PC already saved", async () => {
-    const added: (AddPcPreset | undefined)[] = [];
-    await mount(<Reachable machines={[ssh("nuc12", { server_id: "srv_nuc" })]} accountPcs={new Set()} onAddPc={(preset) => { added.push(preset); }} />);
-    const rows = all(".connect-found-row");
-    expect(rows[0]!.getAttribute("data-reachable-state")).toBe("open");
-    await act(async () => { one<HTMLButtonElement>('[aria-label="Add nuc12"]').click(); });
-    expect(added).toEqual([{ destination: "nuc12", name: "nuc12", machine_id: "nuc12" }]);
-  });
-
-  const openByAddress = async () => { await act(async () => { matchingButton("Add by address", document.body).click(); }); };
-  /** the field and the form of Add by address, once opened: after the SSH field and its form */
-  const typeAddress = async (value: string) => { await page.type(inputs()[1]!, value); };
-  const submitAddress = async () => { await act(async () => { submitForm(page, forms()[1]!); }); };
-
-  it("takes user@host in its field, and another PC's https address behind Add by address with the code that PC shows, opening it here", async () => {
-    const added: (AddPcPreset | undefined)[] = [];
+  it("takes another PC's https address with the code that PC shows, opening it here", async () => {
     const connected: Machine[] = [];
-    await page.render(<SettingsProvider><Ssh machines={[]} onAddPc={(preset) => { added.push(preset); }} onConnectMachine={(machine) => { connected.push(machine); }} /></SettingsProvider>);
-    const kind = () => all("[data-address-kind]").map((node) => node.getAttribute("data-address-kind"));
-    expect(kind()).toEqual([]);
-    await openByAddress();
-    expect(kind()).toEqual(["ovis"]);
+    await addressTab((machine) => { connected.push(machine); });
     // one short line: where that PC shows its code
     expect(text(one('[data-address-kind="ovis"]'))).toBe("The code is on that PC under Pair with a code.");
     await typeAddress("https://desk.tail.ts.net:7317");
-    expect(inputs()[2]!.getAttribute("autocomplete")).toBe("one-time-code");
     addressRefusal = "address_pc_wrong_code";
     await page.type(one<HTMLInputElement>('input[autocomplete="one-time-code"]'), "123450 ");
     await submitAddress();
-    expect(addressAsked).toEqual([{ address: "https://desk.tail.ts.net:7317", code: "123450", actions: [...MACHINE_ACTIONS] }]);
+    expect(addressAsked).toEqual([{ address: "https://desk.tail.ts.net:7317", code: "123450" }]);
     expect(text(one('[role="alert"]'))).toBe("That code is wrong, spent or expired. Show a new code on that PC and type it.");
     expect(one<HTMLInputElement>('input[autocomplete="one-time-code"]').value).toBe("123450 ");
     expect(connected).toEqual([]);
     addressRefusal = null;
     await page.type(one<HTMLInputElement>('input[autocomplete="one-time-code"]'), "123456");
     await submitAddress();
-    expect(addressAsked.at(-1)).toEqual({ address: "https://desk.tail.ts.net:7317", code: "123456", actions: [...MACHINE_ACTIONS] });
+    expect(addressAsked.at(-1)).toEqual({ address: "https://desk.tail.ts.net:7317", code: "123456" });
     expect(connected.map((machine) => [machine.id, machine.kind])).toEqual([["desk", "address"]]);
     expect(one<HTMLInputElement>('input[autocomplete="one-time-code"]').value).toBe("");
-    expect(added).toEqual([]);
-    // the SSH field never adds an https address over SSH: one written in any case moves to the address form
-    for (const written of ["https:desk.tail.ts.net", "HTTP:/desk"]) {
-      await page.type(inputs()[0]!, written);
-      await act(async () => { submitForm(page, forms()[0]!); });
-      expect(inputs()[1]!.value).toBe(written);
-    }
-    expect(added).toEqual([]);
-    await page.type(inputs()[0]!, " dev@10.0.0.5 ");
-    expect(kind()).toContain("ssh");
-    await act(async () => { submitForm(page, forms()[0]!); });
-    expect(added).toEqual([{ destination: "dev@10.0.0.5" }]);
   });
 
   it("words every refusal of an address in the app's language, and pairs once however often Connect is pressed", async () => {
-    await page.render(<SettingsProvider><Ssh machines={[]} onAddPc={() => undefined} onConnectMachine={() => undefined} /></SettingsProvider>);
-    await openByAddress();
+    await addressTab();
     await typeAddress("https://desk.tail.ts.net");
     await page.type(one<HTMLInputElement>('input[autocomplete="one-time-code"]'), "123456");
     const submit = submitAddress;
@@ -1014,7 +775,7 @@ describe("Connect a phone on a phone", () => {
     let open = () => undefined as void;
     addressGate = new Promise((resolve) => { open = resolve; });
     await act(async () => {
-      const form = forms()[1]!;
+      const form = forms()[0]!;
       submitForm(page, form);
       submitForm(page, form);
     });
@@ -1023,40 +784,35 @@ describe("Connect a phone on a phone", () => {
   });
 
   it("sends a pairing code only from a secure page, never one typed for another address, and takes it as that PC shows it", async () => {
-    const mountDirect = async () => {
-      await page.render(<SettingsProvider><Ssh machines={[]} onAddPc={() => undefined} onConnectMachine={() => undefined} /></SettingsProvider>);
-      await openByAddress();
-    };
     const type = typeAddress;
     const submit = submitAddress;
     (window as { isSecureContext: boolean }).isSecureContext = false;
-    await mountDirect();
+    await addressTab();
     await type("https://desk.tail.ts.net");
-    expect(inputs()[2]!.disabled).toBe(true);
-    expect(one<HTMLButtonElement>('[type="submit"]', forms()[1]!).disabled).toBe(true);
+    expect(inputs()[1]!.disabled).toBe(true);
+    expect(one<HTMLButtonElement>('[type="submit"]', forms()[0]!).disabled).toBe(true);
     expect(text(document.body)).toContain("Needs HTTPS or localhost.");
     await page.type(one<HTMLInputElement>('input[autocomplete="one-time-code"]'), "123456");
     await submit();
     expect(addressAsked).toEqual([]);
     await page.render(null);
     (window as { isSecureContext: boolean }).isSecureContext = true;
-    await mountDirect();
+    await addressTab();
     await type("https://desk.tail.ts.net");
     await page.type(one<HTMLInputElement>('input[autocomplete="one-time-code"]'), "012 345");
     await type("https://other.tail.ts.net");
     expect(one<HTMLInputElement>('input[autocomplete="one-time-code"]').value).toBe("");
     await page.type(one<HTMLInputElement>('input[autocomplete="one-time-code"]'), "012 345");
     await submit();
-    expect(addressAsked).toEqual([{ address: "https://other.tail.ts.net", code: "012345", actions: [...MACHINE_ACTIONS] }]);
+    expect(addressAsked).toEqual([{ address: "https://other.tail.ts.net", code: "012345" }]);
   });
 
   it("drops an answer for an address that was changed meanwhile, and words a malformed one", async () => {
     const connected: string[] = [];
-    await page.render(<SettingsProvider><Ssh machines={[]} onAddPc={() => undefined} onConnectMachine={(machine) => { connected.push(machine.id); }} /></SettingsProvider>);
+    await addressTab((machine) => { connected.push(machine.id); });
     const type = typeAddress;
     const submit = submitAddress;
     const alerts = () => all('[role="alert"]').map(text);
-    await openByAddress();
     await type("https://alpha.tail.ts.net");
     let open = () => undefined as void;
     addressGate = new Promise((resolve) => { open = resolve; });
@@ -1079,66 +835,6 @@ describe("Connect a phone on a phone", () => {
     await submit();
     expect(alerts()).toEqual(["That PC could not be added. Try again."]);
     expect(connected).toEqual([]);
-  });
-
-  it("offers the ssh config hosts and the PCs saved in herdr one press each, and no outside guide link (the docs keep it)", async () => {
-    const added: (AddPcPreset | undefined)[] = [];
-    const connected: string[] = [];
-    const machines = [ssh("build-box", { herdr_profile_id: "p1", action_required: "connect" })];
-    await mount(<Ssh machines={machines} onAddPc={(preset) => { added.push(preset); }} onConnectMachine={(machine) => { connected.push(machine.id); }} />);
-    // the Tailscale PC is the Tailscale tab's
-    expect(buttons()).toEqual(["Connect", "Add by address", "build-box", "nuc12"]);
-    await act(async () => { button("nuc12").click(); });
-    expect(added).toEqual([{ destination: "nuc12", name: "nuc12" }]);
-    await act(async () => { button("build-box").click(); });
-    expect(connected).toEqual(["build-box"]);
-    expect(all("a")).toEqual([]);
-  });
-
-  it("in SSH, says an added host is added and offers an open config host", async () => {
-    extraCandidates = [{ name: "lab", destination: "lab", detail: "rise@winvm.tail.ts.net", source: "ssh_config", tailnet: "winvm.tail.ts.net" }];
-    const added: (AddPcPreset | undefined)[] = [];
-    await mount(<Ssh machines={[ssh("nuc12")]} onAddPc={(preset) => { added.push(preset); }} onConnectMachine={() => undefined} />);
-    expect(buttons()).toEqual(["Connect", "Add by address", "lab"]);
-    expect(button("lab").disabled).toBe(false);
-    expect(text(document.body)).toContain("nuc12 · Added");
-    await act(async () => { button("lab").click(); });
-    expect(added).toEqual([{ destination: "lab", name: "lab" }]);
-  });
-
-  it("reads the found PCs once for both tabs, so they agree, and the one Try again, the Tailscale tab's, reads them again for both", async () => {
-    candidatesRefused = "boom";
-    extraCandidates = [{ name: "lab", destination: "lab", detail: "rise@winvm.tail.ts.net", source: "ssh_config", tailnet: "winvm.tail.ts.net" }];
-    await mount(<Both machines={[]} />);
-    const reads = () => requests.filter((path) => path === "/api/machines/ssh-candidates").length;
-    expect(reads()).toBe(1);
-    expect(all<HTMLButtonElement>("button").filter((node) => text(node).includes("Try again"))).toHaveLength(1);
-    candidatesRefused = null;
-    await act(async () => { all<HTMLButtonElement>("button").filter((node) => text(node).includes("Try again"))[0]!.click(); });
-    expect(reads()).toBe(2);
-    expect(all<HTMLButtonElement>("button").filter((node) => text(node).includes("Try again"))).toHaveLength(0);
-    expect(all<HTMLButtonElement>('[aria-label="Connect winvm"]')).toHaveLength(1);
-    expect(button("lab").disabled).toBe(false);
-  });
-
-  it("says where the list can be seen when the server keeps it from this window, and still takes a typed address", async () => {
-    // the server's own words for the refusal (apps/host/routes/dispatch.ts)
-    const hint = "See the PCs this PC knows on this PC itself, or from a device paired with it directly.";
-    const added: (AddPcPreset | undefined)[] = [];
-    // an open LAN window: the one window that shows these tabs and is refused the list
-    candidatesRefused = "owner_only";
-    await mount(<Both machines={[]} onAddPc={(preset) => { added.push(preset); }} />);
-    // said once, where the list would be; the SSH tab's field needs no list
-    expect(all("p").filter((node) => text(node) === hint)).toHaveLength(1);
-    await page.type(one<HTMLInputElement>("input"), "mymac");
-    await act(async () => { submitForm(page, one<HTMLFormElement>("form")); });
-    expect(added).toEqual([{ destination: "mymac" }]);
-    await page.render(null);
-    // a watching device adds no PC: it is told nothing new
-    candidatesRefused = "read_only";
-    await mount(<Tailscale machines={[]} onAddPc={() => {}} />);
-    expect(text(document.body)).not.toContain(hint);
-    expect(text(document.body)).not.toContain("No other PC of this Tailscale login was found.");
   });
 
   it("without the Ovis account here, the relay tab keeps the relay's own pairing: its switch, QR code, link copy, and PC ID", async () => {
@@ -1270,11 +966,11 @@ describe("the relay tab's QR code behind a press", () => {
     await page.close();
   });
 
-  interface TabOptions { signedIn?: boolean; accountId?: string | null; joinBySignIn?: boolean; relay?: RelayState; active?: boolean; pcAdd?: PcAccountStatus["pcAddFromAccount"]; provider?: "github" | "google"; addsOverSsh?: boolean }
+  interface TabOptions { signedIn?: boolean; accountId?: string | null; joinBySignIn?: boolean; relay?: RelayState; active?: boolean; pcAdd?: PcAccountStatus["pcAddFromAccount"]; provider?: "github" | "google"; ownWindow?: boolean }
   const thisPc = { id: "local", kind: "local", name: "Desk", server_id: SERVER_ID } as unknown as Machine;
-  const tab = ({ signedIn = true, accountId = signedIn ? ACCOUNT_ID : null, joinBySignIn = false, relay = relayState(), active = true, pcAdd, provider, addsOverSsh = false }: TabOptions = {}) => (
+  const tab = ({ signedIn = true, accountId = signedIn ? ACCOUNT_ID : null, joinBySignIn = false, relay = relayState(), active = true, pcAdd, provider, ownWindow = false }: TabOptions = {}) => (
     <SettingsProvider>
-      <RelayTab relay={relay} closesGate={false} signedIn={signedIn} accountId={accountId} joinBySignIn={joinBySignIn} machines={[thisPc]} {...(provider ? { provider } : {})} account={pcAdd ? { ...SERVICE, opensAll: () => true } : SERVICE} phone={false} active={active} addsOverSsh={addsOverSsh}
+      <RelayTab relay={relay} closesGate={false} signedIn={signedIn} accountId={accountId} joinBySignIn={joinBySignIn} machines={[thisPc]} {...(provider ? { provider } : {})} account={pcAdd ? { ...SERVICE, opensAll: () => true } : SERVICE} phone={false} active={active} ownWindow={ownWindow}
         {...(pcAdd ? { onConnectMachine: () => {}, pcAddFromAccount: pcAdd } : {})}
         onPairingHeld={(next) => { held.push(next); }} onRevokedAll={() => { revokedAll += 1; }} />
     </SettingsProvider>
@@ -1319,7 +1015,7 @@ describe("the relay tab's QR code behind a press", () => {
     const url = signInLink(ONLINE.app, SERVER_ID, null);
     pcAccount = ACCOUNT_ID;
     // the second is the tab that also pairs from here (beside its six digits), the third the QR code alone
-    for (const options of [{ pcAdd: true, joinBySignIn: true, provider: "github" }, { pcAdd: true, joinBySignIn: true, provider: "github", addsOverSsh: true }, { signedIn: true, joinBySignIn: true }] as const) {
+    for (const options of [{ pcAdd: true, joinBySignIn: true, provider: "github" }, { pcAdd: true, joinBySignIn: true, provider: "github", ownWindow: true }, { signedIn: true, joinBySignIn: true }] as const) {
       copied.length = 0;
       await renderTab(options);
       const line = all('[data-testid="connect-pc-address"]', section());
@@ -1372,9 +1068,9 @@ describe("the relay tab's QR code behind a press", () => {
     expect(all('[data-testid="connect-phone-scan"]')).toHaveLength(1);
     expect(minted()).toEqual([]);
   });
-  it("in this PC's own window where Add PC over SSH adds to the account, puts the account QR code first with the six digits beside it, made only on a press", async () => {
+  it("in this PC's own window, puts the account QR code first with the six digits beside it, made only on a press", async () => {
     pcAccount = ACCOUNT_ID;
-    await renderTab({ joinBySignIn: true, provider: "github", addsOverSsh: true });
+    await renderTab({ joinBySignIn: true, provider: "github", ownWindow: true });
     const scan = () => one('[data-testid="connect-phone-scan"]');
     // the QR code is the account's, as on main: it opens this PC's page in the Ovis app, which signs in to the account and
     // joins it there; nothing that admits a device by itself is made as the tab opens
@@ -1394,17 +1090,17 @@ describe("the relay tab's QR code behind a press", () => {
     // with the relay off there is nothing a phone could use, and nothing is made
     await page.render(null);
     requests.length = 0;
-    await renderTab({ joinBySignIn: true, provider: "github", addsOverSsh: true, relay: relayState({ ...ONLINE, phase: "off" }) });
+    await renderTab({ joinBySignIn: true, provider: "github", ownWindow: true, relay: relayState({ ...ONLINE, phase: "off" }) });
     expect(qrCodes()).toHaveLength(0);
     expect(minted()).toEqual([]);
   });
   /** the whole sheet in this PC's own window, signed in to the account this PC is in */
   const served = { kind: "served", url: "https://workstation.example.ts.net" } as const;
-  const sheet = (addsOverSsh: boolean) => (
+  const sheet = (ownWindow: boolean) => (
     <SettingsProvider>
       <ConnectPhoneDialog asked="relay" plan={served} tailscale={served} pairUrl={served.url} relay={relayState()} readOnly={false} closesGate={false} canPair
-        signedIn accountId={ACCOUNT_ID} provider="github" joinBySignIn account={SERVICE} onAddPc={() => {}} machines={[thisPc]} onConnectMachine={() => {}} onClose={() => {}}
-        addsOverSsh={addsOverSsh} accountPcs={[SERVER_ID]} />
+        signedIn accountId={ACCOUNT_ID} provider="github" joinBySignIn account={SERVICE} machines={[thisPc]} onConnectMachine={() => {}} onClose={() => {}}
+        ownWindow={ownWindow} />
     </SettingsProvider>
   );
   it("on a touch screen, draws no QR code to scan off the screen itself: this PC's address stays, and the six digits are Pair with a code's", async () => {
@@ -1420,8 +1116,8 @@ describe("the relay tab's QR code behind a press", () => {
   // device pass r14 (h): right after a fresh account's first add, the sheet drew six digits nobody pressed for. The setup
   // guide under it showed its relay QR code once the add turned the relay on, and that offer's code was announced to the page
   describe("a code another place of the page made, right after Add this PC", () => {
-    const open = async (addsOverSsh: boolean) => {
-      await page.render(sheet(addsOverSsh));
+    const open = async (ownWindow: boolean) => {
+      await page.render(sheet(ownWindow));
     };
     const relayPanel = () => one('div[data-tab-panel="relay"]');
     const digits = () => all(".compact-pair-code", relayPanel()).map(text);

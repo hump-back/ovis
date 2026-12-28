@@ -1,5 +1,5 @@
 import type { PaneFindMatch, PaneScrollInfo } from "../../../../packages/protocol/protocol.ts";
-import type { GhosttyTerminal } from "./ghostty/terminal.ts";
+import type { GhosttyTerminal } from "../../../../packages/terminal/ghostty/terminal.ts";
 
 /** A new controller still displays the old owner's grid. Adopt its grant before drawing the first
  * frame; otherwise an active driver ignores geometry echoes, which may lag a later local fit. */

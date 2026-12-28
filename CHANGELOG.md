@@ -950,6 +950,7 @@ between releases do not reach them. Remote-PC runtime bundles are versioned sepa
 - Renaming a tab in its tab row now saves when a phone keyboard submits the name with its own action key, or sends
   Enter in a form some keyboards use, instead of closing the field unsaved. The keyboard is asked for Done, nothing is
   saved while an input method is still composing, and Enter, Escape and leaving the field work as before.
+  (by @Yoonwoo-Ha)
   ([#7272](https://github.com/ovis-sh/ovis/pull/7272))
 - If the connection drops as you resume an idle terminal, Ovis keeps your typing in order for
   review. Swipes while disconnected no longer scroll the terminal when it reconnects.

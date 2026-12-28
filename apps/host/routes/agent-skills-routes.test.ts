@@ -12,7 +12,7 @@ const TOKEN = "agent-skills-token";
 
 describe("/api/agent-skills", () => {
   let root: string;
-  // two Ovis servers of one person on one PC, each with its own state folder (the desktop app and the herdr plugin)
+  // two Ovis servers of one person on one PC, each with its own state folder (an install and the herdr plugin)
   let servers: ReturnType<typeof createServer>[];
   const ask = (server: ReturnType<typeof createServer>, init: RequestInit = {}) =>
     fetch(`http://127.0.0.1:${server.port}/api/agent-skills`, { ...init, headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" } });

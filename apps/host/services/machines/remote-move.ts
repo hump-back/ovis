@@ -1,4 +1,4 @@
-import type { Machine, MoveAllResponse, PcMoveOffer, PcMoveStatus } from "../../../../packages/protocol/machines.ts";
+import type { MoveAllResponse, PcMoveOffer, PcMoveStatus } from "../../../../packages/protocol/machines.ts";
 import type { MoveUnavailable } from "../../../../packages/protocol/runtime-move.ts";
 import { isJsonObject } from "../../platform/http.ts";
 import type { MachineManager } from "./machines.ts";
@@ -17,12 +17,11 @@ export function answerCode(body: Uint8Array | null): string | null {
 
 /**
  * Whether a PC's answer to a move route says its Ovis predates moves from another PC: it knows no such
- * route (`not_found`, its answer to every unknown one; a herdr error on a known route is a 404 too), or,
- * over SSH, it does not take the bridge token there. A relay PC's 401 or 403 is that PC refusing this
- * server's device, which an update would not change.
+ * route (`not_found`, its answer to every unknown one; a herdr error on a known route is a 404 too). An address
+ * PC's 401 or 403 is that PC refusing this server's device, which an update would not change.
  */
-export function tooOldToMove(kind: Machine["kind"] | undefined, status: number, code: string | null): boolean {
-  return status === 404 ? code === "not_found" : kind === "ssh" && (status === 401 || status === 403);
+export function tooOldToMove(status: number, code: string | null): boolean {
+  return status === 404 && code === "not_found";
 }
 
 const MOVE_STEPS = new Set(["ending_agents", "building", "starting_agents", "switching"]);
@@ -85,7 +84,7 @@ async function startMove(manager: MachineManager, id: string, revision: string):
   if (response.status === 502 || response.status === 504) { await discard(response); manager.moveOfferSoon(id); return { outcome: "unknown", message: MOVE_UNKNOWN }; }
   const body = await readCapped(response, REMOTE_LIMITS.bridgeError).catch(() => null);
   const code = answerCode(body);
-  if (tooOldToMove(machine.kind, response.status, code)) return { outcome: "refused", code: "pc_update_required", message: PC_UPDATE_REQUIRED };
+  if (tooOldToMove(response.status, code)) return { outcome: "refused", code: "pc_update_required", message: PC_UPDATE_REQUIRED };
   let message: unknown;
   try { message = body ? parseJson<{ error?: { message?: unknown } }>(body).error?.message : undefined; } catch { message = undefined; }
   return {

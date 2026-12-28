@@ -9,13 +9,13 @@ import { importPublicKey } from "../../../../../packages/mux/relay-e2ee.ts";
 import type { RelayOffer } from "../../../../../packages/mux/relay-offer.ts";
 import { ApiError } from "@ovis/sdk/host";
 import { fetchBridgeHealth, fetchHealth, fetchRelay } from "../api.ts";
-import { apiFetch } from "../host.ts";
-import { tailedName } from "../pcNames.ts";
-import { deviceOs, isLoopbackHost } from "../phone.ts";
-import { serverIdOfPath } from "../shellMode.ts";
+import { apiFetch } from "../../../../../next/bridge/lib/host.ts";
+import { tailedName } from "../../../../../next/bridge/lib/pcNames.ts";
+import { deviceOs, isLoopbackHost } from "../../../../../next/bridge/lib/phone.ts";
+import { serverIdOfPath } from "../../../../../next/bridge/lib/shellMode.ts";
 import { ADDED_POLL_MS } from "../useRelay.ts";
 import { AddPcWaitOver, AddPcWaitToken, RELIST_MS, type AddPcWaitHost, type AddPcWaiting } from "./addPcWait.ts";
-import { AccountPcError, pcAccountStatus } from "./join.ts";
+import { AccountPcError, pcAccountStatus, type PcAccountStatus } from "./join.ts";
 import { noteAct } from "./seenPcs.ts";
 import { ownPcProof } from "../../../../../packages/account/pcProof.ts";
 import type { AccountService } from "../../../../../packages/account/service.ts";
@@ -41,6 +41,18 @@ function approvalUntilOf(pc: DirectoryPc): number | undefined {
  */
 export function ownWindowHere(auth: { readonly via?: string } | null | undefined, hostname: string = typeof location === "undefined" ? "" : location.hostname): boolean {
   return auth?.via === "local" || (auth?.via === "token" && isLoopbackHost(hostname));
+}
+
+/**
+ * Whether this is this PC's own window (ownWindowHere), signed in to the very account this PC is in, on a PC whose
+ * account rules are on and readable (`pc_add_from_account: true`).
+ */
+export function ownWindowOfAccount(here: {
+  pcAddFromAccount: PcAccountStatus["pcAddFromAccount"]; auth: { readonly via?: string } | null | undefined; hostname?: string;
+  signedInAccount: string | null; pcAccount: string | null;
+}): boolean {
+  const own = here.hostname === undefined ? ownWindowHere(here.auth) : ownWindowHere(here.auth, here.hostname);
+  return here.pcAddFromAccount === true && own && here.pcAccount !== null && here.signedInAccount === here.pcAccount;
 }
 
 export async function thisPcAccount(): Promise<string | null> {

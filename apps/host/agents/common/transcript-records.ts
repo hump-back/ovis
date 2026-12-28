@@ -193,21 +193,20 @@ export function piImageBlock(message: Row, toolCallId: string, index: number): {
 export const MAX_TURNS = 100;
 
 /**
- * Internal IRC deliveries between panes, stored as custom messages. gjc 0.18.12 and omp 18.8.7 write
- * each with `attribution: "agent"`; an older gjc build wrote no attribution, and gjc's own IRC reader
- * takes every record of these types as a delivery.
+ * Internal IRC deliveries between panes, stored as custom messages. omp 18.8.7 writes
+ * each with `attribution: "agent"`; one with no attribution is a delivery too.
  */
-const GJC_IRC_MESSAGES = new Set(["irc:incoming", "irc:autoreply", "irc:relay"]);
+const IRC_MESSAGES = new Set(["irc:incoming", "irc:autoreply", "irc:relay"]);
 
 /**
- * gjc wakes the agent with a `custom_message` (a background job's result, `display: true`)
+ * omp wakes the agent with a `custom_message` (a background job's result, `display: true`)
  * in the user's seat: the answer before it is final and the work after it is a new turn.
  * Merging across it buried that answer in the work block.
  */
 export function piNotice(value: unknown): Extract<ConversationPart, { kind: "notice" }> | null {
   const entry = record(value);
   if (entry.type !== "custom_message" || entry.display === false || typeof entry.content !== "string") return null;
-  if ((entry.attribution === "agent" || entry.attribution === undefined) && typeof entry.customType === "string" && GJC_IRC_MESSAGES.has(entry.customType)) return null;
+  if ((entry.attribution === "agent" || entry.attribution === undefined) && typeof entry.customType === "string" && IRC_MESSAGES.has(entry.customType)) return null;
   const text = entry.content.trim().replace(/^<system-notice>\s*/, "").replace(/\s*<\/system-notice>$/, "").trim();
   if (text.length === 0) return null;
   return typeof entry.customType === "string" ? { kind: "notice", text, source: entry.customType } : { kind: "notice", text };
@@ -272,7 +271,7 @@ export function omoTaskTitles(message: Row, titles: Map<string, string>): void {
 /**
  * OmO wakes its agent when a background task ends with a `custom_message` (`omo-senpi:wake`,
  * `display: false`) whose details hold one `senpi-task.completion` per task. It is the only
- * record that the task ended and what it found, so it is drawn in the user's seat as gjc's
+ * record that the task ended and what it found, so it is drawn in the user's seat as omp's
  * notice is; a wake that carries no task result (a monitor's event) stays the runtime's.
  */
 export function omoTaskResults(value: unknown, titles: ReadonlyMap<string, string>): OmoTaskResult[] | null {
@@ -411,17 +410,16 @@ export interface TranscriptParser {
 }
 
 /** `images`: the pictures of prompts and tool results are named, inline ones (pi) and, with `blobs`,
- * those omp keeps in that blob store. `callIds`: each tool part carries its call's own id (gjc, whose
- * rewrites the chat matches by it). `omoAskIds`: open OmO ask ids carried across a session, enabling
+ * those omp keeps in that blob store. `omoAskIds`: open OmO ask ids carried across a session, enabling
  * OmO late-answer frame stripping and user-word resolution only for `omo-transcript` reads. */
-type OmpTranscriptOptions = { images?: boolean; blobs?: string | null; callIds?: boolean; taskTitles?: Map<string, string> | undefined; omoAskIds?: Map<string, OmoAskState> };
+type OmpTranscriptOptions = { images?: boolean; blobs?: string | null; taskTitles?: Map<string, string> | undefined; omoAskIds?: Map<string, OmoAskState> };
 
 interface OmpParseState {
   turns: ConversationTurn[];
   pending: Map<string, Extract<ConversationPart, { kind: "tool" }>>;
   /** The caller's map when parsing a page in stretches; previews must never write to it. */
   taskTitles: Map<string, string>;
-  /** Open OmO ask ids when reading an OmO session; null for Pi, omp, GJC and Command Code. */
+  /** Open OmO ask ids when reading an OmO session; null for Pi and omp. */
   omoAskIds: Map<string, OmoAskState> | null;
   settled: boolean;
   wait: number | null;
@@ -437,10 +435,10 @@ function ompParseState(options: OmpTranscriptOptions): OmpParseState {
  * notification. Merging across it folded the answer before it into the next turn's work block.
  */
 export function createOmpTranscriptParser(options: OmpTranscriptOptions = {}): TranscriptParser {
-  return ompTranscriptParser(ompParseState(options), options.images === true, options.callIds === true, options.blobs ?? null);
+  return ompTranscriptParser(ompParseState(options), options.images === true, options.blobs ?? null);
 }
 
-function ompTranscriptParser(state: OmpParseState, images: boolean, callIds: boolean, blobs: string | null): TranscriptParser {
+function ompTranscriptParser(state: OmpParseState, images: boolean, blobs: string | null): TranscriptParser {
   const { turns, pending, taskTitles } = state;
   const endWait = (): void => {
     if (state.wait !== null) turns.splice(state.wait, 1);
@@ -605,7 +603,6 @@ function ompTranscriptParser(state: OmpParseState, images: boolean, callIds: boo
               summary: summary.slice(0, 120),
               input: JSON.stringify(input, null, 2),
               output: "",
-              ...(callIds && typeof b.id === "string" ? { call_id: b.id } : {}),
             };
             turn.parts.push(part);
             if (typeof b.id === "string") pending.set(b.id, part);
@@ -631,7 +628,7 @@ function ompTranscriptParser(state: OmpParseState, images: boolean, callIds: boo
         // Clone the whole graph together: pending must point at the preview's tool parts,
         // and neither speculative title updates nor settled boundaries may escape it.
         const preview = structuredClone(state);
-        ompTranscriptParser(preview, images, callIds, blobs).write(tail);
+        ompTranscriptParser(preview, images, blobs).write(tail);
         return preview.turns.filter((turn) => turn.parts.length > 0);
       }
       return structuredClone(turns.filter((turn) => turn.parts.length > 0));
@@ -651,6 +648,6 @@ function compactionTokens(entry: object): { tokens_before?: number; tokens_after
 
 export function parseOmpTranscript(text: string, maxTurns = MAX_TURNS, options: OmpTranscriptOptions = {}): ConversationTurn[] {
   const state = ompParseState(options);
-  ompTranscriptParser(state, options.images === true, options.callIds === true, options.blobs ?? null).write(text);
+  ompTranscriptParser(state, options.images === true, options.blobs ?? null).write(text);
   return state.turns.filter((turn) => turn.parts.length > 0).slice(-maxTurns);
 }

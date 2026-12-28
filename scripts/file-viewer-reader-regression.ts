@@ -13,6 +13,8 @@ import { closeDocuments } from "./doc-panel.ts";
 import { drawsNoDroplet } from "./draws-no-droplet.ts";
 import { sheetEntryLeft, sheetsSettled } from "./sheets-settled.ts";
 import { chromePath } from "./chrome-path.ts";
+import { appContext } from "./app-context.ts";
+import { FIRST_LOAD_TIMEOUT_MS, gotoFirstLoad } from "./browser-page.ts";
 import { recordHistory, tracedWait } from "./history-trace.ts";
 import type { FileViewerShared } from "./file-viewer-regression.ts";
 import { runClientDir } from "./built-client.ts";
@@ -48,12 +50,12 @@ export async function fileViewerReader(m: FileViewerShared) {
     await Bun.sleep(50);
   }
   await herdrRpc("pane.report_agent", { pane_id: sidePane, source: "manual", agent: "codex", state: "idle", agent_session_path: sideTranscript });
-  m.server = createServer({ distDir: runClientDir(), port: 0, hostname: "127.0.0.1", token: "", stateDir, codexHome, sshCandidates: { sshDir: join(root, "no-ssh"), readStatus: async () => null } });
+  m.server = createServer({ distDir: runClientDir(), port: 0, hostname: "127.0.0.1", token: "", stateDir, codexHome });
   const origin = `http://127.0.0.1:${m.server.port}`;
   m.browser = await chromium.launch({ executablePath: chromePath(), headless: true, args: ["--no-sandbox"] });
   // the launched browser itself, which this part and the later ones read: `m.browser` stays possibly undefined for the cleanup
   const browser = m.browser;
-  const context = await withoutWorker(await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }));
+  const context = await withoutWorker(await appContext(browser, { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: "allow" }));
   await drawsNoDroplet(context);
   const page = await context.newPage();
   await page.addInitScript(() => {
@@ -113,8 +115,7 @@ export async function fileViewerReader(m: FileViewerShared) {
     stepStart, frozen, context, contentsLink };
   if (!m.units.firstVisit) return reader;
   await page.goto(`${origin}/api/health`);
-  await page.goto(`${origin}/?pane=${encodeURIComponent(pane)}`);
-  await page.locator(".conn-live").waitFor();
+  await gotoFirstLoad(page, `${origin}/?pane=${encodeURIComponent(pane)}`, { waitFor: ".conn-live", timeoutMs: FIRST_LOAD_TIMEOUT_MS });
   assert.equal(await page.evaluate(() => {
     const probe = document.body.appendChild(Object.assign(document.createElement("div"), { className: "droplet" }));
     const visibility = getComputedStyle(probe).visibility;
@@ -335,32 +336,29 @@ export async function fileViewerReader(m: FileViewerShared) {
   await openSettingsPage(page, "PCs & devices");
   await settingsOverPreview.getByRole("button", { name: "Add a connection", exact: true }).click();
   const connectDevice = page.getByRole("dialog", { name: "Add a connection", exact: true });
-  await connectDevice.locator('.connect-tabs [data-tab="ssh"]').click();
-  await connectDevice.getByLabel("Add another PC from this one", { exact: true }).fill("qa@pc.invalid");
-  await connectDevice.locator(".connect-ssh-form").getByRole("button", { name: "Connect", exact: true }).click();
-  const addPc = page.locator("dialog.machine-dialog");
-  await addPc.waitFor();
-  await settingsOverPreview.waitFor({ state: "hidden" });
-  assert.equal(await page.locator(".file-viewer").count(), 1, "the preview stays beneath Add PC");
-  await page.waitForFunction(() => Boolean(document.activeElement?.closest("dialog.machine-dialog")));
-  const addPcFocus: string[] = [];
+  await connectDevice.locator('.connect-tabs [data-tab="address"]').click();
+  await connectDevice.getByLabel("PC address", { exact: true }).fill("https://pc.invalid");
+  assert.equal(await page.locator(".file-viewer").count(), 1, "the preview stays beneath Add a connection");
+  const connectFocus: string[] = [];
   for (let press = 0; press < 3; press++) {
     await page.keyboard.press("Tab");
-    addPcFocus.push(await page.evaluate(() => {
+    connectFocus.push(await page.evaluate(() => {
       const active = document.activeElement;
-      return active?.closest("dialog.machine-dialog") ? active.outerHTML.slice(0, 120) : `outside: ${active?.outerHTML.slice(0, 80)}`;
+      return active?.closest(".connect-phone-dialog") ? active.outerHTML.slice(0, 120) : `outside: ${active?.outerHTML.slice(0, 80)}`;
     }));
   }
-  assert.ok(addPcFocus.every((entry) => !entry.startsWith("outside")), `Tab stays inside Add PC over a preview: ${addPcFocus.join(" | ")}`);
-  assert.ok(new Set(addPcFocus).size >= 2, `Tab moves through Add PC over a preview: ${addPcFocus.join(" | ")}`);
-  const previewUnderAddPc = await page.evaluate(() => history.state["ovis:file-preview"]);
+  assert.ok(connectFocus.every((entry) => !entry.startsWith("outside")), `Tab stays inside Add a connection over a preview: ${connectFocus.join(" | ")}`);
+  assert.ok(new Set(connectFocus).size >= 2, `Tab moves through Add a connection over a preview: ${connectFocus.join(" | ")}`);
   await page.keyboard.press("Escape");
-  await addPc.waitFor({ state: "hidden" });
-  assert.equal(await page.locator(".file-viewer").count(), 1, "Escape over Add PC leaves the preview beneath it");
-  assert.deepEqual(await page.evaluate(() => history.state["ovis:file-preview"]), previewUnderAddPc, "Escape over Add PC preserves the preview entry");
+  await connectDevice.waitFor({ state: "hidden" });
+  assert.equal(await settingsOverPreview.isVisible(), true, "Escape over Add a connection leaves Settings open");
+  assert.equal(await page.locator(".file-viewer").count(), 1, "and the preview beneath it");
+  await settingsOverPreview.getByRole("button", { name: "Close settings", exact: true }).click();
+  await settingsOverPreview.waitFor({ state: "hidden" });
+  await page.waitForFunction(() => history.state?.["ovis:settings"] === undefined);
   await preview.getByRole("button", { name: "Close file", exact: true }).click();
   await preview.waitFor({ state: "hidden" });
-  console.log("PASS Add PC opened from Settings over a preview keeps Tab inside Add PC, and its Escape closes Add PC alone");
+  console.log("PASS Add a connection opened from Settings over a preview keeps Tab inside it, and its Escape closes it alone");
 
   await page.setViewportSize({ width: 1280, height: 800 });
   await openSettingsByKeys(page);

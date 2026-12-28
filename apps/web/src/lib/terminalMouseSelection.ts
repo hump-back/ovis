@@ -1,10 +1,10 @@
 import { fetchPaneConversation, fetchPaneScroll, fetchPaneSelection, scrollPane } from "./api.ts";
-import { copyText, hasNativeClipboardWrite } from "./clipboard.ts";
+import { copyText, hasNativeClipboardWrite } from "../../../../next/bridge/lib/clipboard.ts";
 import { cancelPulseSelection, pulseSelection } from "./copyPulse.ts";
-import { unwrapAgentRows } from "./agentCopy.ts";
-import { trimCopiedText } from "./trimCopiedText.ts";
-import { wheelSteps } from "./wheelSteps.ts";
-import { terminalScreen } from "./terminalScreen.ts";
+import { unwrapAgentRows } from "../../../../packages/terminal/agentCopy.ts";
+import { trimCopiedText } from "../../../../packages/terminal/trimCopiedText.ts";
+import { wheelSteps } from "../../../../packages/terminal/wheelSteps.ts";
+import { terminalScreen } from "../../../../packages/terminal/terminalScreen.ts";
 import { copyOnSelect } from "./herdrUi.ts";
 import type { TerminalMount, Cell, Disposable } from "./terminalMountContext.ts";
 

@@ -42,12 +42,11 @@ async function advanceTo(at: number) {
   now = at;
 }
 
-async function reader({ pushes = true, live = false, waiting = false, soon = false } = {}) {
+async function reader({ pushes = true, live = false, soon = false } = {}) {
   installClock();
   const refresh = new ConversationRefresh();
   refresh.setPushes(pushes);
   refresh.setLive(live);
-  refresh.setWaiting(waiting);
   const starts: number[] = [];
   refresh.setRead(async () => {
     starts.push(now);
@@ -106,42 +105,27 @@ describe("ConversationRefresh live streaming cadence", () => {
     stop();
   });
 
-  it("keeps the 2 s poll and 10 s backstop while live and suspends both during a wait", async () => {
+  it("keeps the 2 s poll and 10 s backstop while live", async () => {
     const { refresh, at, stop } = await reader({ pushes: false, live: true });
     expect(await at(2_000)).toEqual([0, 2_000]);
     refresh.setPushes(true);
     expect(await at(12_000)).toEqual([0, 2_000, 12_000]);
-    refresh.setWaiting(true);
-    expect(await at(42_000)).toEqual([0, 2_000, 12_000]);
     stop();
   });
 });
 
 describe("ConversationRefresh retries", () => {
   it.each([
-    { change: "enable pushes", pushes: false, waiting: false, next: 11_000 },
-    { change: "disable pushes", pushes: true, waiting: false, next: 3_000 },
-    { change: "end a wait", pushes: true, waiting: true, next: 11_000 },
-    { change: "pause and resume", pushes: true, waiting: false, next: 11_000 },
-  ])("keeps a requested retry due at 1 s through a change to the schedule ($change)", async ({ change, pushes, waiting, next }) => {
-    const { refresh, at, stop } = await reader({ pushes, waiting, soon: true });
+    { change: "enable pushes", pushes: false, next: 11_000 },
+    { change: "disable pushes", pushes: true, next: 3_000 },
+  ])("keeps a requested retry due at 1 s through a change to the schedule ($change)", async ({ pushes, next }) => {
+    const { refresh, at, stop } = await reader({ pushes, soon: true });
     await at(100);
-    if (change === "pause and resume") { refresh.setWaiting(true); await at(200); }
-    if (change === "pause and resume" || waiting) refresh.setWaiting(false);
-    else refresh.setPushes(!pushes);
+    refresh.setPushes(!pushes);
     expect(await at(999)).toEqual([0]);
     expect(await at(1_000)).toEqual([0, 1_000]);
     expect(await at(next - 1)).toEqual([0, 1_000]);
     expect(await at(next)).toEqual([0, 1_000, next]);
-    stop();
-  });
-
-  it("runs an overdue retry as soon as the wait ends", async () => {
-    const { refresh, at, stop } = await reader({ waiting: true, soon: true });
-    expect(await at(5_000)).toEqual([0]);
-    refresh.setWaiting(false);
-    expect(await at(5_000)).toEqual([0, 5_000]);
-    expect(await at(15_000)).toEqual([0, 5_000, 15_000]);
     stop();
   });
 

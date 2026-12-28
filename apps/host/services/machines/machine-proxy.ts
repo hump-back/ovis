@@ -123,8 +123,12 @@ export async function forwardMachineRequest(manager: Pick<MachineManager, "endpo
   const watchedPrompt = readOnly && path === "pane/prompt";
   const target = new URL(`${endpoint.url}/api/${passiveRoster ? "session/passive" : path}${url.search}`);
   if (watchedPrompt) target.searchParams.set("plan", "0");
-  // nor a browser panel's page: only who holds it and what was done there (packages/protocol/browser-control.ts)
-  if (readOnly && /^browser-panels\/[^/]+\/control$/.test(path)) target.searchParams.set("frame", "0");
+  // nor a browser panel's page: only who holds it and what was done there (packages/protocol/browser-control.ts).
+  // An older PC knows only how to leave the picture out
+  if (readOnly && /^browser-panels\/[^/]+\/control$/.test(path)) {
+    target.searchParams.set("frame", "0");
+    target.searchParams.set("watches", "1");
+  }
   // nor has it the PC run its shell profile again: the PC sees this server's full token, not the watch
   if (readOnly && (path === "agent-catalog" || path === "agents")) {
     target.searchParams.delete("recheck");
@@ -136,12 +140,12 @@ export async function forwardMachineRequest(manager: Pick<MachineManager, "endpo
   if (path === "account/status" && target.searchParams.get("reason") !== "disconnect") target.searchParams.delete("fresh");
   let sent: ReadableStream | string | null = ["GET", "HEAD"].includes(request.method) ? null : request.body;
   // Older peers may interpret a named card as an owner-only action. For a visitor,
-  // forward only native prompt IDs (prompt-askings.ts) and command cards (cmd-card.ts).
+  // forward only native prompt IDs (prompt-askings.ts).
   if (path === "pane/prompt/answer" && request.method === "POST" && !owner) {
     const text = await request.text();
     let answer: unknown = null;
     try { answer = JSON.parse(text); } catch { /* passed on: that PC answers a body it cannot read */ }
-    if (isJsonObject(answer) && typeof answer.prompt_id === "string" && !/^(?:cmd\.|[0-9a-f]{12}(?:$|[.@]))/.test(answer.prompt_id)) return fail("owner_only", "Only the owner may answer this card.", 403);
+    if (isJsonObject(answer) && typeof answer.prompt_id === "string" && !/^[0-9a-f]{12}(?:$|[.@])/.test(answer.prompt_id)) return fail("owner_only", "Only the owner may answer this card.", 403);
     sent = text;
   }
   const untrack = manager.trackTerminal(id, () => abort.abort());
@@ -159,7 +163,7 @@ export async function forwardMachineRequest(manager: Pick<MachineManager, "endpo
     const retryAfter = response.status === 503 ? response.headers.get("retry-after") : null;
     // held whole before it is passed on (and parsed, for a watcher's prompt), so only up to a size
     let body: Uint8Array<ArrayBuffer> | null = response.status === 304 ? null : await readCapped(response, watchedPrompt ? REMOTE_LIMITS.watchedPrompt : REMOTE_LIMITS.proxy);
-    if (movePath && tooOldToMove(manager.list().find((machine) => machine.id === id)?.kind, response.status, answerCode(body))) return fail("pc_update_required", PC_UPDATE_REQUIRED, 409);
+    if (movePath && tooOldToMove(response.status, answerCode(body))) return fail("pc_update_required", PC_UPDATE_REQUIRED, 409);
     if (watchedPrompt && response.ok && body) {
       const answer = parseJson<PanePromptResponse>(body);
       if (answer.prompt?.plan_file !== undefined) {

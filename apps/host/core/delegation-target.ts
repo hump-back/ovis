@@ -6,13 +6,14 @@
  */
 import { sidebarAgents } from "../../../packages/protocol/agent-roster.ts";
 import { sessionBinding } from "../../../packages/protocol/live-session.ts";
-import type { SessionSnapshot } from "../../../packages/protocol/protocol.ts";
+import type { HerdrPane, SessionSnapshot } from "../../../packages/protocol/protocol.ts";
 import { agentProcessInFront, processesInFront } from "../panes/agent-process.ts";
 import { agyLedger } from "../panes/agy-selection.ts";
 import { exitedUnreaped } from "../platform/process-owner.ts";
 import { processAlive, processStartIdentity, processStartUpperBound } from "../platform/process-start.ts";
 import { windowsProcessStarted, windowsProcessTable } from "../platform/windows-processes.ts";
 import type { DelegationPin } from "./delegations.ts";
+import { piBinding, piFirstBinding, piTarget } from "./pi-target.ts";
 import { confirmedTargets } from "./session-targets.ts";
 import { conversationIn, placeOf, type SeenWorker } from "./task-worker.ts";
 
@@ -27,6 +28,8 @@ export interface PinnedTarget {
   /** the roster's name for the agent, as Chat shows it */
   readonly agent: string;
   readonly status: string;
+  /** what a Pi's branch was bound to before its first message was written (pi-target.ts piFirstBinding): the same conversation */
+  readonly first?: string | undefined;
 }
 
 /** One run of an agent: its pid, what tells it from a later process with that pid, and a time it had begun by. */
@@ -48,18 +51,37 @@ export async function pinTarget(snapshot: SessionSnapshot, paneId: string): Prom
   const agent = row?.canonicalAgent ?? null;
   const pane = row?.pane;
   if (!pane || agent === null || !BOUND_SENDS.has(agent) || !pane.agent || !pane.terminal_id) return null;
-  const binding = agent !== "codex" ? (await confirmedTargets({ ...snapshot, panes: [pane] }))[paneId] : sessionBinding(pane, snapshot.herdr_lifetime);
+  const branch = BRANCHES.get(agent);
+  const shown = await branch?.(pane, snapshot.herdr_lifetime);
+  const binding = branch ? shown?.binding
+    : agent !== "codex" ? (await confirmedTargets({ ...snapshot, panes: [pane] }))[paneId] : sessionBinding(pane, snapshot.herdr_lifetime);
   if (!binding) return null;
   const run = await agentInFront(paneId, pane.agent);
-  return { pin: { binding, terminal: pane.terminal_id, agent: pane.agent, pid: run?.pid ?? null, start: run?.start ?? null }, agent, status: pane.agent_status };
+  return { pin: { binding, terminal: pane.terminal_id, agent: pane.agent, pid: run?.pid ?? null, start: run?.start ?? null }, agent, status: pane.agent_status,
+    ...(shown?.first && { first: shown.first }) };
 }
+
+/** What confirmedTargets binds a Pi pane to, and what its branch was bound to before its first message, from one look. */
+async function piBindings(pane: HerdrPane, lifetime: string | undefined) {
+  // a machine bridge's Pi runs on the other PC
+  if (process.env["OVIS_HC_MACHINE"]) return undefined;
+  const { seen } = await piTarget(pane.pane_id);
+  return { binding: piBinding(pane, seen, lifetime), first: piFirstBinding(pane, seen, lifetime) };
+}
+
+/** The agents bound by the branch they show, which has a binding before its first message is written. */
+const BRANCHES: ReadonlyMap<string, typeof piBindings> = new Map([["pi", piBindings]]);
+
+/** Whether `binding` names the conversation the pane shows: a Pi's also as it was bound before its first message. */
+export const boundTo = ({ pin, first }: PinnedTarget, binding: string): boolean => pin.binding === binding || first === binding;
 
 /** The agents whose binding does not name their conversation: it is the ledger their process holds. */
 const LEDGERS: ReadonlyMap<string, (paneId: string, binding: string) => string | null> = new Map([["agy", (paneId, binding) => agyLedger(paneId, binding)]]);
 
 /** What a native task knows its worker by (task-worker.ts). It waits for nothing, so it tells of the conversation just pinned. */
-export function seenWorker({ agent, pin: { binding, terminal, pid, start } }: PinnedTarget, paneId: string, lifetime: string): SeenWorker {
+export function seenWorker({ agent, first, pin: { binding, terminal, pid, start } }: PinnedTarget, paneId: string, lifetime: string): SeenWorker {
   return { binding, place: placeOf(lifetime, terminal), conversation: LEDGERS.get(agent)?.(paneId, binding) ?? conversationIn(binding),
+    ...(first && { before: conversationIn(first) }),
     run: pid === null || start === null ? null : `${pid}@${start}` };
 }
 
@@ -101,7 +123,9 @@ export async function successorOf(snapshot: SessionSnapshot, pin: DelegationPin)
   const front = await agentInFront(pane.pane_id, pin.agent);
   if (!front) return front;
   const target = await pinTarget(snapshot, pane.pane_id);
-  const same = target?.pin.agent === pin.agent ? sameConversation(pin.binding, target.pin.binding) : undefined;
+  // a Pi still unused as it got its task is not followed into a new process: nothing proves that one shows the same branch,
+  // and one still unused itself has nothing of the task, though both are bound to the file they would write
+  const same = target?.pin.agent === pin.agent ? target.first !== target.pin.binding && sameConversation(pin.binding, target.pin.binding) : undefined;
   return same ? target!.pin : same === false ? null : undefined;
 }
 

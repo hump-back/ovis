@@ -109,7 +109,7 @@ describe("the chat of a conversation its PC can only read", () => {
     // its row goes only with the pane's own Discard: what was held can be read, not edited or sent
     expect(page.one<HTMLTextAreaElement>(".composer-queue-text").readOnly).toBe(true);
     expect(page.one(".composer-queue-caption").textContent).toBe("1 message");
-    expect(buttons().filter((label) => /send|attach|model|dictat|comment|quote/i.test(label))).toEqual([]);
+    expect(buttons().filter((label) => /send|attach|model|comment|quote/i.test(label))).toEqual([]);
     const open = [...page.container.querySelectorAll<HTMLButtonElement>(".composer.is-read-only button")];
     expect(open.map((button) => button.textContent)).toEqual(["Open Terminal"]);
     await act(async () => { open[0]!.click(); });

@@ -13,18 +13,10 @@ const held = (key: string): number => Math.max(0, (heldUntil.get(key) ?? 0) - pe
 
 /**
  * Check again for one PC, held RECHECK_HOLD_MS from its press by the monotonic clock. `run` only asks: what it
- * finds arrives as the PC's next state. A failed ask is told on the off row; it goes with the next press, and when
- * the PC stops being away (`away` false), as does any ask still unanswered then. The hold stays either way.
+ * finds arrives as the PC's next state.
  */
-export function useRecheck(key: string, run: () => Promise<void>, away: boolean): { checking: boolean; failure: string | null; check(): void } {
+export function useRecheck(key: string, run: () => void): { checking: boolean; check(): void } {
   const [checking, setChecking] = useState(() => held(key) > 0);
-  const [failure, setFailure] = useState<string | null>(null);
-  const asked = useRef(0);
-  useEffect(() => {
-    if (away) return;
-    asked.current++;
-    setFailure(null);
-  }, [away]);
   useEffect(() => {
     if (!checking) return;
     const timer = setTimeout(() => setChecking(false), held(key));
@@ -34,12 +26,9 @@ export function useRecheck(key: string, run: () => Promise<void>, away: boolean)
     if (held(key) > 0) return;
     heldUntil.set(key, performance.now() + RECHECK_HOLD_MS);
     setChecking(true);
-    setFailure(null);
-    const ask = ++asked.current;
-    // only the latest ask may say it failed: an earlier one answering late is old news
-    run().catch((e: unknown) => { if (ask === asked.current) setFailure(e instanceof Error ? e.message : String(e)); });
+    run();
   };
-  return { checking, failure, check };
+  return { checking, check };
 }
 
 /**
@@ -81,7 +70,7 @@ export function SpokenBreak() {
  * row explains and offers nothing. `retryAt`: when the server tries it again on its own (retryDeadline), said as
  * the time left, so nobody presses Check again only to wait.
  */
-export function MachineOffLine({ word, reason, nextStep = null, title, retryAt, checking, failure = null, onCheck, onAddBack, returnFocus }: { word: string; reason: string | null; nextStep?: string | null; title?: string; retryAt?: number | null; checking: boolean; failure?: string | null; onCheck?: (() => void) | undefined; onAddBack?: (() => void) | undefined; returnFocus?: () => HTMLElement | null }) {
+export function MachineOffLine({ word, reason, nextStep = null, title, retryAt, checking, onCheck, onAddBack, returnFocus }: { word: string; reason: string | null; nextStep?: string | null; title?: string; retryAt?: number | null; checking: boolean; onCheck?: (() => void) | undefined; onAddBack?: (() => void) | undefined; returnFocus?: () => HTMLElement | null }) {
   const t = useT();
   const retryIn = useRetryIn(retryAt ?? null);
   const button = useRef<HTMLButtonElement>(null);
@@ -102,6 +91,5 @@ export function MachineOffLine({ word, reason, nextStep = null, title, retryAt, 
     {onCheck !== undefined && <button ref={button} type="button" className="btn machine-recheck flex-none aria-disabled:cursor-default aria-disabled:opacity-55 hover:aria-disabled:bg-elevated" aria-disabled={checking || undefined} aria-busy={checking || undefined} onClick={() => { if (!checking) onCheck(); }}>{t(checking ? "Checking…" : "Check again")}</button>}
     {/* a removed PC: its one way back (PagePcs.addBack) */}
     {onAddBack !== undefined && <button type="button" className="btn machine-recheck flex-none" onClick={onAddBack}>{t("Add back")}</button>}
-    {failure !== null && <p className="machine-error machine-recheck-failure m-0 text-xs wrap-anywhere text-status-blocked" role="alert">{failure}</p>}
   </div>;
 }

@@ -1,8 +1,8 @@
 /**
  * Targeted AST pin for `.claude/skills/verify-turn-gate`: hashes only the covered turn-gate
- * declarations in `apps/host/panes/pending-input.ts`, `apps/host/agents/codex/codex-steering.ts`, `apps/host/panes/completion.ts`
+ * declarations in `apps/host/panes/pending-input.ts`, `apps/host/panes/turn-mark.ts`, `apps/host/agents/codex/codex-steering.ts`, `apps/host/panes/completion.ts`
  * and `apps/host/core/input.ts` plus the call sites and control-flow guards in
- * `apps/host/core/{pending,pending-dispatch,pending-frames,status,status-collector,status-raw-snapshot,server-core,session-manager,agent-controller}.ts` and `apps/host/herdr-host/collector.ts` that read or mutate the
+ * `apps/host/core/{pending,pending-dispatch,pending-frames,status,turn-looks,status-collector,status-raw-snapshot,server-core,session-manager,agent-controller}.ts` and `apps/host/herdr-host/collector.ts` that read or mutate the
  * turn gate, with comments stripped. Unrelated edits in those shared files leave the pin unchanged,
  * while an unverified turn-gate change fails `scripts/verify-turn-gate.test.ts` in `check fast`.
  */
@@ -21,9 +21,10 @@ const PENDING_INPUT_MEMBERS = new Set([
   "typedAtOnce", "settle", "confirmRecorded", "discard", "mark", "current", "status", "baseline",
   "observe", "read", "waiting", "forget", "apply", "hold", "holdItem", "rehold", "holdPane",
   "move", "replaced", "close", "expire", "blocksQueue", "awaitTurn", "turnOver", "finished",
+  "heard", "toldNow", "wanted", "awaitSent", "sending", "sent", "look", "reread", "unanswered", "evidence",
 ]);
 
-const PENDING_INPUT_VARS = new Set(["PENDING_START_TIMEOUT_MS"]);
+const PENDING_INPUT_VARS = new Set(["PENDING_START_TIMEOUT_MS", "LOOK_TIMEOUT_MS"]);
 
 const CODEX_STEERING_DECLS = new Set([
   "codexSteeringPending", "agySteeringPending", "SEND_NOW", "interruptCodexSteering",
@@ -38,6 +39,7 @@ const CALLER_FILES = [
   "apps/host/core/pending-dispatch.ts",
   "apps/host/core/pending-frames.ts",
   "apps/host/core/status.ts",
+  "apps/host/core/turn-looks.ts",
   "apps/host/core/status-collector.ts",
   "apps/host/core/status-raw-snapshot.ts",
   "apps/host/core/server-core.ts",
@@ -46,7 +48,7 @@ const CALLER_FILES = [
   "apps/host/herdr-host/collector.ts",
 ] as const;
 
-const GATE_CALL_PATTERN = /\bpending\.(?:status|observe|baseline|mark|current|waiting|next|claim|committing|typedAtOnce|settle|confirmRecorded|discard|enqueue|hold|holdQueued|holdItem|rehold|holdPane|move|forget|expire|resend|close|awaitTurn|turnOver)\b|\b(?:committing|behindCodexTurn|createPendingTextDispatch|createPendingFrames|interruptCodexSteering|pendingContext|holdPending|holdPendingPane|movePendingPane|drainPending|deliverySnapshot|clientSnapshot|reconcileCodexDeliveries|steerMark|enterMark)\b|\bhandlers\.onBaseline\b|\bonBaseline\b|\bdeps\.snapshot\b|\bgate\.(?:status|baseline|drain)\b|\bstatusCollectorArgs\b/;
+const GATE_CALL_PATTERN = /\bpending\.(?:status|observe|baseline|mark|current|waiting|next|claim|committing|typedAtOnce|settle|confirmRecorded|discard|enqueue|hold|holdQueued|holdItem|rehold|holdPane|move|forget|expire|resend|close|awaitTurn|turnOver|heard|wanted|sending|sent|look|reread|unanswered)\b|\b(?:committing|behindCodexTurn|createPendingTextDispatch|createPendingFrames|interruptCodexSteering|pendingContext|holdPending|holdPendingPane|movePendingPane|drainPending|deliverySnapshot|clientSnapshot|reconcileCodexDeliveries|steerMark|enterMark)\b|\bhandlers\.onBaseline\b|\bonBaseline\b|\bdeps\.snapshot\b|\bgate\.(?:status|baseline|drain)\b|\bstatusCollectorArgs\b|\bcreateTurnLooks\b|\bturnLooks\.heard\b/;
 
 const sha256 = (text: string): string => new Bun.CryptoHasher("sha256").update(text).digest("hex");
 
@@ -235,6 +237,9 @@ export function extractInputSerializeSlice(code: string): string {
 /** Properties that hand the gate a function: the baseline handler, and the snapshot a send's gate reads (AgentController.delivery) */
 const GATE_PROPERTIES = new Set(["onBaseline", "clientSnapshot", "deliverySnapshot"]);
 
+/** Pinned whole: who reads herdr again for the turn a wait is for, where the one await stands and what the answer is taken as */
+const GATE_FUNCTIONS = new Set(["readTurnAgain", "queueReading", "turnMark"]);
+
 export function extractCallerGateSlice(file: string, code: string): string {
   const sf = parseSource(file, code);
   const hits: string[] = [];
@@ -255,6 +260,8 @@ export function extractCallerGateSlice(file: string, code: string): string {
       }
     } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && GATE_CALL_PATTERN.test(node.name.text) && node.initializer && !ts.isCallExpression(node.initializer)) {
       hits.push(`${controlContextPath(node, sf)} => decl:${node.name.text} = ${elideBlockBodies(node.initializer)}`);
+    } else if (ts.isFunctionDeclaration(node) && node.name && GATE_FUNCTIONS.has(node.name.text)) {
+      hits.push(`${controlContextPath(node, sf)} => fn:${printNode(node)}`);
     } else if (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name) && GATE_PROPERTIES.has(node.name.text)) {
       hits.push(`${controlContextPath(node, sf)} => prop:${elideBlockBodies(node)}`);
     } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === "gate" && node.initializer) {
@@ -272,6 +279,7 @@ export function computeTurnGatePins(readText: (relPath: string) => string = (rel
   const pins: Record<string, string> = {
     "packages/protocol/agent-status.ts#evidence": sha256(extractAgentStatusSlice(readText("packages/protocol/agent-status.ts"))),
     "apps/host/panes/pending-input.ts#TurnGate": sha256(extractPendingInputGateSlice(readText("apps/host/panes/pending-input.ts"))),
+    "apps/host/panes/turn-mark.ts#turnMark": sha256(extractCallerGateSlice("apps/host/panes/turn-mark.ts", readText("apps/host/panes/turn-mark.ts"))),
     "apps/host/agents/codex/codex-steering.ts#SEND_NOW": sha256(extractCodexSteeringSlice(readText("apps/host/agents/codex/codex-steering.ts"))),
     "apps/host/panes/completion.ts#readSnapshot": sha256(extractCompletionSlice(readText("apps/host/panes/completion.ts"))),
     "apps/host/core/input.ts#serialize": sha256(extractInputSerializeSlice(readText("apps/host/core/input.ts"))),

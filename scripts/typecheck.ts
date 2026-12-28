@@ -31,11 +31,10 @@ const run = async (args: readonly string[]): Promise<number> =>
 
 // One composite project per environment, checked with `bun check -b` (tsconfig.build.json lists them). The
 // browser code (apps/web/tsconfig.web.json) has no Bun or Node types: what runs in a browser must not call them; its
-// ES2024.Promise is Promise.withResolvers, which apps/web/src/lib/builtins.ts fills in where Safari lacks it. The
-// server (tsconfig.server.json) and the terminal screen (apps/tui/tsconfig.json) have no DOM library: what runs on Bun
-// must not use document or window. A package file is checked once per environment that imports it: each package has a
+// ES2024.Promise is Promise.withResolvers, which next/bridge/lib/builtins.ts fills in where Safari lacks it. The
+// server (tsconfig.server.json) has no DOM library: what runs on Bun must not use document or window. A package file is checked once per environment that imports it: each package has a
 // project per environment it runs in, <package>/tsconfig.web.json and tsconfig.bun.json (packages/hc runs on Bun alone,
-// packages/account in the browser alone), and an app reaches a package only through its environment's project. A file
+// packages/account, packages/ghostty-wasm and packages/terminal in the browser alone), and an app reaches a package only through its environment's project. A file
 // that cannot run in the browser stays out of its package's web project (protocol's four Node-only files), so a browser
 // import of it is refused (TS6307). A Cloudflare Worker (apps/telemetry, apps/push-relay, the relay's worker.ts) runs
 // in neither: its project has the WebWorker library and no Bun or Node types, so it can use neither Bun nor document,
@@ -44,8 +43,7 @@ const run = async (args: readonly string[]): Promise<number> =>
 // deploy wrapper (scripts/with-relay-build-layout.ts) copies apps/relay one directory down, where a tsconfig.json's
 // relative paths would point outside the checkout, and scripts/relay-deploy-fingerprint.ts hashes that file. The command
 // line (apps/cli/tsconfig.json) runs on Bun but reaches the browser's packages/account through its plugin: it has both
-// the DOM and Bun's types, as tsconfig.json does, and reads the server, the terminal screen and account through their
-// projects (the terminal screen's own project keeps the four plugin files it starts).
+// the DOM and Bun's types, as tsconfig.json does, and reads the server and account through their projects.
 // The vendor boundary (packages/crypto/vendor/paseo-e2ee) keeps its own config so importing it does not recheck upstream
 // sources with the application's noUncheckedIndexedAccess policy. `bun check` reads referenced projects directly from
 // source and never emits JavaScript or .d.ts files (only .bun-check.tsbuildinfo caches in .tsbuild/ and vendor dist/,
@@ -53,7 +51,7 @@ const run = async (args: readonly string[]): Promise<number> =>
 //
 // The tests, fixtures, fakes and test helpers of every root run on Bun beside the DOM, and reach into the code under
 // test, so tsconfig.json checks them with the sources. tsconfig.tools.json checks the scripts and the command line's
-// tests, and reads the command line's and the terminal screen's sources through their projects. formal/tsconfig.json
+// tests, and reads the command line's sources through its project. formal/tsconfig.json
 // checks the TLA-ts formal models in formal/. Each keeps what it learned in disjoint .tsbuild/*.bun-check.tsbuildinfo
 // files, so all checks run in parallel.
 const codes = await Promise.all([

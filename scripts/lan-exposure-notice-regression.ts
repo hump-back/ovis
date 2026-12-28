@@ -47,7 +47,7 @@ async function notice(page: Page): Promise<Found> {
   return { visible, text, tint, settings: (await title.innerText()).trim() };
 }
 
-async function read(browser: Browser, root: string, hostname: string): Promise<Found> {
+async function read(browser: Browser, root: string, hostname: string, pane: string): Promise<Found> {
   const stateDir = join(root, hostname === "0.0.0.0" ? "exposed" : "loopback");
   mkdirSync(stateDir, { recursive: true });
   // no token and nothing paired in both cases: the only difference is where it is reachable.
@@ -61,7 +61,7 @@ async function read(browser: Browser, root: string, hostname: string): Promise<F
       // the absent case must not pass on a page that never asked: wait for the health answer the
       // notice is drawn from, and for the session to be live, before looking
       const health = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/health" && response.status() === 200, { timeout: FIRST_LOAD_TIMEOUT_MS });
-      await gotoFirstLoad(page, `http://127.0.0.1:${server.port}`, { waitUntil: "load" });
+      await gotoFirstLoad(page, `http://127.0.0.1:${server.port}/?pane=${encodeURIComponent(pane)}`, { waitUntil: "load" });
       await health;
       await waitForFirstLoad(page);
       return notice(page);
@@ -73,8 +73,11 @@ async function read(browser: Browser, root: string, hostname: string): Promise<F
 
 await ensureBuiltClient("lan-exposure-notice-regression");
 
-await withLiveBrowser({ tempPrefix: "herdr-lan-", server: false }, async ({ browser, root }) => {
-  const exposed = await read(browser, root, "0.0.0.0");
+await withLiveBrowser({ tempPrefix: "herdr-lan-", server: false }, async (live) => {
+  const { browser, root } = live;
+  // a page opened without a pane shows the one herdr has in focus: beside another script on the lane's session, that script's, whose attach it then takes
+  const pane = (await live.createWorkspace({ cwd: root, label: "ovis-test-lan-exposure" })).root_pane.pane_id;
+  const exposed = await read(browser, root, "0.0.0.0", pane);
   console.log(`exposed   : ${JSON.stringify(exposed)}`);
   assert.ok(exposed.visible, "the notice appears on a server reachable from the network");
   assert.ok(exposed.text?.includes("0.0.0.0"), "the notice names the address it is reachable at");
@@ -83,7 +86,7 @@ await withLiveBrowser({ tempPrefix: "herdr-lan-", server: false }, async ({ brow
   assert.equal(exposed.settings, "PCs & devices", "the notice's button opens Settings on the devices page");
   console.log("PASS the open-to-the-network notice appears, names the address and opens PCs & devices");
 
-  const loopback = await read(browser, root, "127.0.0.1");
+  const loopback = await read(browser, root, "127.0.0.1", pane);
   console.log(`loopback  : ${JSON.stringify(loopback)}`);
   assert.ok(!loopback.visible, "the same empty configuration on a loopback bind shows no notice");
   console.log("PASS a loopback bind with no token and nothing paired shows no notice");

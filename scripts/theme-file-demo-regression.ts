@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
 import panes from "../apps/web/site/demo/fixtures/panes.json";
-import { readThemeFile } from "../apps/web/src/lib/customThemes.ts";
-import { deriveTheme } from "../apps/web/src/lib/themeDerive.ts";
+import { readThemeFile } from "../packages/terminal/themes/customThemes.ts";
+import { deriveTheme } from "../packages/terminal/themes/themeDerive.ts";
 import { withDemoBrowser } from "./demo-browser.ts";
 
 // All files and HTTP traffic stay in this disposable, loopback-only app; no herdr session is opened.
@@ -78,7 +78,7 @@ await withDemoBrowser({ tempPrefix: "herdr-theme-file-demo-" }, async ({ openPag
         await waitDrawn(page, () => document.documentElement.dataset["palette"] === "custom", undefined, "the example file's import");
         await dialog.getByRole("status").filter({ hasText: "Imported Lamplight." }).waitFor();
         const want = deriveTheme(example.theme[scheme]!).vars;
-        for (const role of ["bg", "bg-elevated", "text", "text-dim", "accent", "notice", "notice-tint", "term-bg", "syntax-keyword"] as const) {
+        for (const role of ["bg", "bg-elevated", "text", "text-dim", "accent", "notice", "notice-tint", "bubble-bg", "primary", "primary-hover", "term-bg", "syntax-keyword"] as const) {
           assert.equal(await token(page, `--${role}`), want[role], `${where}: --${role} is the colour derived from the file`);
         }
         assert.equal(await page.evaluate(() => document.documentElement.dataset["theme"]), scheme);

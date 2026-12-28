@@ -1,0 +1,33 @@
+{
+ "question": {
+  "text": "Which synthetic targets should be checked?",
+  "about": null,
+  "many": true,
+  "write": false,
+  "prose": true,
+  "options": [
+   {
+    "id": "1",
+    "label": "Desktop",
+    "detail": "Wide terminal layout."
+   },
+   {
+    "id": "2",
+    "label": "Phone",
+    "detail": "Narrow terminal layout."
+   },
+   {
+    "id": "3",
+    "label": "Tablet",
+    "detail": "Medium terminal layout."
+   },
+   {
+    "id": "4",
+    "label": "Other (type your own)",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

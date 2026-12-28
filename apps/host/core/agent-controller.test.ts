@@ -212,7 +212,7 @@ it("types no side question into an Antigravity whose conversation is known only 
 it("parallelizes and deduplicates has(kind) calls in available()", async () => {
   const agents = new AgentController({}, new SessionManager(() => "one"));
   const manifests = spyOn(herdr, "agentManifests").mockResolvedValue({
-    manifests: [{ agent: "codex" }, { agent: "cmd" }],
+    manifests: [{ agent: "codex" }, { agent: "dsh-tui" }],
   } as unknown as Awaited<ReturnType<typeof herdr.agentManifests>>);
   const which = spyOn(Bun, "which").mockReturnValue(null);
   const counts = new Map<string, number>();
@@ -226,13 +226,13 @@ it("parallelizes and deduplicates has(kind) calls in available()", async () => {
       peak = Math.max(peak, active);
       await new Promise<void>((resolve) => { gates.push(resolve); setImmediate(resolve); });
       active--;
-      return kind === "gjc";
+      return kind === "omo";
     });
     const list = await pending;
     expect(peak).toBeGreaterThan(1);
     for (const [, count] of counts) expect(count).toBe(1);
-    expect(list.find((entry) => entry.kind === "gjc")?.installed).toBe(true);
-    expect(list.find((entry) => entry.kind === "cmd")?.installed).toBe(false);
+    expect(list.find((entry) => entry.kind === "omo")?.installed).toBe(true);
+    expect(list.find((entry) => entry.kind === "dsh-tui")?.installed).toBe(false);
   } finally {
     for (const wake of gates) wake();
     which.mockRestore();

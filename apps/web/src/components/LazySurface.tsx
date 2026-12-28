@@ -1,5 +1,6 @@
 import { Suspense, useEffect, useRef, type ReactNode } from "react";
 import { useT } from "../lib/i18n.ts";
+import { useLoadFailureText } from "../lib/pageBehind.ts";
 import { clearFilesFolder } from "../lib/paletteFolders.ts";
 import { usePhoneSheetBack } from "../lib/sheetHistory.ts";
 import { RenderBoundary } from "./RenderBoundary.tsx";
@@ -53,11 +54,11 @@ interface FallbackProps {
 
 function LazyLoadError({ mode, label, hidden, onClose }: FallbackProps) {
   const t = useT();
+  const message = useLoadFailureText();
   // a hidden surface keeps its failure for when it is shown again
   useEscapeClose(hidden || mode === "pane" ? undefined : onClose);
   if (hidden) return null;
 
-  const message = t("Ovis could not load. Check your connection, then try again.");
   const card = (
     <div className="error-state m-[var(--space-2)] p-[var(--space-3)] border [border-width:var(--hairline)] border-status-blocked rounded-md bg-danger-tint" role="alert">
       <p className="error-message m-0 mb-[var(--space-3)] text-sm text-danger-text [overflow-wrap:anywhere]">{message}</p>

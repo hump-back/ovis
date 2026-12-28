@@ -16,7 +16,7 @@ export interface FolderTrust {
  * answers in the user's language, over the folder and the agent's own words. The rows keep the agent's order and its
  * highlight, and are answered with its arrows and Enter; a cursor moved in the terminal moves the highlight only.
  */
-export function folderTrustPrompt(agent: string, responder: "agy-trust" | "devin-trust", trust: FolderTrust): ParsedPrompt {
+export function folderTrustPrompt(agent: string, responder: "agy-trust", trust: FolderTrust): ParsedPrompt {
   return finishPrompt(agent, {
     kind: "approval",
     title: own("Folder access"),

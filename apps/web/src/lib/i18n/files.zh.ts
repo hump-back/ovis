@@ -95,6 +95,7 @@ export const FILES_ZH: Record<string, string> = {
   "Changes could not be loaded.": "无法加载更改。",
   "This PC's bridge cannot show changes yet.": "这台电脑的桥接尚不能显示更改。",
   "This folder is not in a git repository.": "此文件夹不在 git 仓库中。",
+  "git does not trust this repository: its folder belongs to another account. To trust it, run git config --global --add safe.directory with its path on that PC.": "git 不信任此仓库：其文件夹属于另一个账户。若要信任它，请在那台电脑上运行 git config --global --add safe.directory 并加上该文件夹的路径。",
   "No commit by that name.": "没有该名称的提交。",
   "Name a commit, branch or tag.": "请输入提交、分支或标签名称。",
   "git is not installed on that PC.": "那台电脑未安装 git。",
@@ -253,4 +254,5 @@ export const FILES_ZH: Record<string, string> = {
   "No matching files": "没有匹配的文件",
   "Only the first {n} are shown; type a name to find the rest.": "仅显示前 {n} 项；输入名称可查找其余项。",
   "Only the best {n} matches are shown.": "仅显示最匹配的 {n} 项。",
+  "{done} of {total}": "{done} / {total}",
 };

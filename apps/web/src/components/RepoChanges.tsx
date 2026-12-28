@@ -14,6 +14,7 @@ import { segmentedClasses } from "./ui/segmented.ts";
 import type { RepoDiffFile, RepoDiffFileList, RepoDiffRefs, RepoDiffScope } from "../../../../packages/protocol/protocol.ts";
 import { changeTree, changeTreeFolders, type ChangeTreeEntry } from "../lib/changeTree.ts";
 import { useLocale, useT } from "../lib/i18n.ts";
+import { tally, usageCounters } from "../lib/usageCounters.ts";
 import { useMachineApi, useMachineId } from "../lib/machineContext.tsx";
 import { diffErrorMessage, nothingChangedWord, refName, shortHash, STATUS_MARK, statusWord, type RepoComparison } from "../lib/repoDiff.ts";
 import { diffReviewScopeKey, isTestDiffFile, useDiffReviewScope, useHideTestDiffFiles } from "../lib/repoDiffReview.ts";
@@ -163,6 +164,7 @@ export function RepoChanges({ paneId, directory, onOpenDiff, shown: inView = tru
     event.preventDefault();
     const from = base.trim();
     if (from === "") return;
+    tally(() => usageCounters.paneUse("commit_compare", machineId));
     setAsked({ scope: "commit", base: from, head: head.trim() || null, comparison: null });
   };
   const compareBranch = (event: FormEvent): void => {

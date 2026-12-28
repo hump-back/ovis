@@ -100,8 +100,8 @@ export function withoutHiddenTokens(layout: AgentRowTokens | null, machines: Mac
  * One PC's snapshot as a browser is told it, wherever it goes (#2160): the session read, the /ws
  * snapshot frame and the relayed or proxied ones, without the token values herdr's rows hide, as
  * withoutHiddenTokens tells the roster. Copied where a value leaves; the same object when none does.
- * Another Ovis server reading this PC with its bridge token gets the snapshot whole: it applies its
- * own rows, as herdr's sidebar is the client's config.
+ * The server that reads a herdr-core machine through its own (`bridgeOnly`) gets the snapshot whole: it applies
+ * its own rows, as herdr's sidebar is the client's config.
  */
 export function snapshotWithoutHiddenTokens<S extends Pick<SessionSnapshot, "panes" | "agents">>(layout: AgentRowTokens | null, snapshot: S): S {
   if (layout === null) return snapshot;

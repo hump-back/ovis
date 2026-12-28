@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { contrast } from "./colorMath.ts";
+import { contrast } from "../../../../packages/terminal/colorMath.ts";
 import { mermaidThemeCss, mermaidThemeVariables, narrowFlowchart } from "./mermaidTheme.ts";
 
 const codexDark: Record<string, string> = {

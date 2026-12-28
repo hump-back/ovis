@@ -224,7 +224,7 @@ describe("ConversationMonitor transcript LRU", () => {
     const events: string[] = [];
     const monitor = new ConversationMonitor(
       (paneId) => events.push(paneId),
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined,
       async (path) => {
         if (path === fastPath) {
           fastStatCalls += 1;

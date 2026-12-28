@@ -43,6 +43,31 @@ function OptionMark({ kind }: { kind: string }) {
   return kind ? <AgentMark agent={kind} size={16} /> : <span className="agent-picker-shell inline-flex flex-none"><Terminal className="h-[var(--icon-size-md)] w-[var(--icon-size-md)] text-text-dim" aria-hidden="true" /></span>;
 }
 
+/** how long a pause ends the word typed to find a row, and the next letter starts another */
+const TYPED_PAUSE_MS = 1000;
+
+/** the letter of a key, or null: a layout without Latin letters says the letter its key has on one with them */
+function typedLetter(event: KeyboardEvent): string | null {
+  if (event.ctrlKey || event.metaKey || event.altKey) return null;
+  if (/^[\x20-\x7e]$/.test(event.key)) return event.key.toLowerCase();
+  return /^Key[A-Z]$/.test(event.code) ? event.code.slice(3).toLowerCase() : null;
+}
+
+/**
+ * The row `typed` goes to, as a native select has it: the first from `from` on whose name starts with it, round the end. One
+ * letter alone, pressed again or not, goes to the next row it starts. -1: no row starts with it.
+ */
+export function typedRow(labels: readonly string[], typed: string, from: number): number {
+  const again = typed === typed[0]!.repeat(typed.length);
+  const word = again ? typed[0]! : typed;
+  const start = again ? from + 1 : from;
+  for (let step = 0; step < labels.length; step += 1) {
+    const index = (start + step) % labels.length;
+    if (labels[index]!.toLowerCase().startsWith(word)) return index;
+  }
+  return -1;
+}
+
 /**
  * A select whose rows carry each agent's mark: a native <option> cannot hold an icon.
  */
@@ -55,6 +80,7 @@ export const AgentPicker = forwardRef<HTMLButtonElement, AgentPickerProps>(funct
   const [place, setPlace] = useState<CSSProperties>({});
   // where the anchor stood when the list was placed
   const placedAt = useRef<{ top: number; left: number } | null>(null);
+  const typed = useRef({ word: "", at: 0 });
   const options: AgentKind[] = shell ? [{ kind: "", label: SHELL_LABEL }, ...agents] : agents;
   const selectedIndex = Math.max(0, options.findIndex((option) => option.kind === value));
   const selected = options[selectedIndex]!;
@@ -120,6 +146,7 @@ export const AgentPicker = forwardRef<HTMLButtonElement, AgentPickerProps>(funct
   }, [open, active, listId]);
 
   const show = (): void => {
+    typed.current = { word: "", at: 0 };
     const rect = rootRef.current!.getBoundingClientRect();
     placedAt.current = { top: rect.top, left: rect.left };
     const below = window.innerHeight - rect.bottom - 16;
@@ -144,6 +171,19 @@ export const AgentPicker = forwardRef<HTMLButtonElement, AgentPickerProps>(funct
 
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>): void => {
     const last = addIndex ?? options.length - 1;
+    // a word ends with the list it was typed in
+    const word = open && event.timeStamp - typed.current.at < TYPED_PAUSE_MS ? typed.current.word : "";
+    const letter = typedLetter(event);
+    const row = letter === null ? -1 : typedRow(options.map((option) => option.label), word + letter, open ? active : selectedIndex);
+    // a space takes the row, unless a name goes on with it after the letters typed
+    if (letter !== null && (letter !== " " || (word !== "" && row !== -1))) {
+      event.preventDefault();
+      if (!open) show();
+      typed.current = { word: word + letter, at: event.timeStamp };
+      if (row !== -1) setActive(row);
+      return;
+    }
+    typed.current = { word: "", at: 0 };
     if (!open) {
       if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Enter" || event.key === " ") {
         event.preventDefault();

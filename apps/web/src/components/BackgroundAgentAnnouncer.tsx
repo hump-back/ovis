@@ -6,7 +6,7 @@ import type { AgentStatus } from "../../../../packages/protocol/protocol.ts";
 import { agentDisplayLabel } from "../lib/compose.ts";
 import { useT } from "../lib/i18n.ts";
 import { shownStatus } from "../lib/sidebarOrder.ts";
-import { currentPaneMutes } from "../lib/paneMutes.ts";
+import { shownPaneMutes } from "../lib/otherPcMutes.ts";
 import { useAnnouncedText } from "../lib/useAnnouncedText.ts";
 import { usePageVisible } from "../lib/visibility.ts";
 import { alertPaneTitle } from "./SidebarParts.tsx";
@@ -49,7 +49,7 @@ export function BackgroundAgentAnnouncer({ machines, openMachineId, openPaneId, 
         if (!samePane || (finish > 0 && finish <= lastDone)) continue;
         const newFinish = finish > lastDone && lastDone > 0;
         if (before.status === status && !newFinish && !(before.unnamed && pane.agent_kind)) continue;
-        if (paneAlertsMuted(currentPaneMutes(), machine.id, pane.pane_id) || !alertPcAllowed(alertsRef.current, pcAlertKey(machine), machine.name) || !alertsAllow(alertsRef.current, status, pane.agent_kind)) continue;
+        if (paneAlertsMuted(shownPaneMutes(), machine.id, pane.pane_id) || !alertPcAllowed(alertsRef.current, pcAlertKey(machine), machine.name) || !alertsAllow(alertsRef.current, status, pane.agent_kind)) continue;
         const workspace = workspaces.find((row) => row.workspace_id === pane.workspace_id)?.label || pane.workspace_id;
         // Name the pane as its alert does, so two agents of one kind in a workspace stay apart.
         const title = alertPaneTitle(pane);

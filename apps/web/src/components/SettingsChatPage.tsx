@@ -1,18 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppWindow, AudioLines, Brain, ClipboardPaste, CornerDownLeft, ExternalLink as ExternalLinkIcon, FileClock, FilePen, Forward, Globe, Languages, Layers, ListCollapse, MessageSquareReply, Mic, MoveHorizontal, PanelRight, Plus, Send, Sparkles, TextCursorInput, WandSparkles, WrapText, X, type LucideIcon } from "lucide-react";
+import { AppWindow, Brain, ClipboardPaste, CornerDownLeft, ExternalLink as ExternalLinkIcon, FileClock, FilePen, Forward, Globe, Layers, ListCollapse, MessageSquareReply, MoveHorizontal, PanelRight, Plus, Send, Sparkles, TextCursorInput, WrapText, X, type LucideIcon } from "lucide-react";
 
 import { FILE_OPEN_TARGETS } from "../lib/filePresentation.ts";
 import { WEB_LINK_TARGETS } from "../lib/webPanel.ts";
-import { canReuseExternalLinkTab } from "../lib/externalLink.ts";
+import { canReuseExternalLinkTab } from "../../../../next/bridge/lib/externalLink.ts";
 import { enterSendsOn, useSettings, forgetPaneViews } from "../lib/settings.ts";
-import { CHAT_WIDTHS, DEFAULT_SETTINGS, DICTATION_LANGUAGES, VOICE_BUTTONS, VOICE_ENGINES, type DictationLanguage, type VoiceButton } from "../lib/settings-model.ts";
+import { CHAT_WIDTHS, DEFAULT_SETTINGS } from "../lib/settings-model.ts";
 import { QUICK_REPLIES_MAX, QUICK_REPLY_MAX_CHARS } from "../lib/settings-sanitize.ts";
-import { useLocale, useT } from "../lib/i18n.ts";
+import { useT } from "../lib/i18n.ts";
 import { LinkBrowserRow } from "./LinkBrowserRow.tsx";
-import { SETTINGS_CHIP_CLASS, SettingsBare, Segmented, SettingsFold, SettingsGroup, SettingsRow, SettingsSelect, Toggle, useTouchPhone } from "./SettingsControls.tsx";
-import { fetchVoiceStatus, saveVoiceConfig } from "../lib/api.ts";
-import type { VoiceStatus } from "../../../../packages/protocol/voice.ts";
-import { dictationLocale, VOICE_CONFIG_EVENT } from "../lib/voice.ts";
+import { SETTINGS_CHIP_CLASS, SettingsBare, Segmented, SettingsFold, SettingsGroup, SettingsRow, Toggle, useTouchPhone } from "./SettingsControls.tsx";
 import { useMediaQuery } from "../lib/useMediaQuery.ts";
 import { DOC_PANEL_QUERY } from "../lib/panelWidth.ts";
 
@@ -77,7 +73,7 @@ export function ChatPage() {
         <SettingsRow icon={TextCursorInput} label={t("Composer buttons")} description={touch
           ? t("Optional buttons for the message box, each off until you turn it on. Paste and send sends the text copied on this device as a message; Artifacts lists the pages a Claude Code session published; Suggestion offers the prompt the agent suggests next.")
           : t("Optional buttons for the message box, each off until you turn it on. Paste and send sends the text copied on this device as a message; Artifacts lists the pages a Claude Code session published.")} wide reset={touch ? ["composerPasteSend", "composerArtifacts", "suggestionChip"] : ["composerPasteSend", "composerArtifacts"]}
-          keywords={[t("Paste and send button"), t("A button in the empty message box sends the text copied on this device as a message."), t("Artifacts chip"), t("A chip in a Claude Code pane's message box lists the pages its session published with the Artifact tool."), ...(touch ? [t("Suggestion chip"), t("A chip above the message box puts the prompt the agent suggests next (Claude Code, GJC or omp) into the box. With a keyboard, Tab does it.")] : [])].join(" ")}>
+          keywords={[t("Paste and send button"), t("A button in the empty message box sends the text copied on this device as a message."), t("Artifacts chip"), t("A chip in a Claude Code pane's message box lists the pages its session published with the Artifact tool."), ...(touch ? [t("Suggestion chip"), t("A chip above the message box puts the prompt the agent suggests next (Claude Code or omp) into the box. With a keyboard, Tab does it.")] : [])].join(" ")}>
           <span className="settings-chips">
             {chip(ClipboardPaste, t("Paste and send"), settings.composerPasteSend, (composerPasteSend) => update({ composerPasteSend }))}
             {chip(Layers, t("Artifacts (Claude Code)"), settings.composerArtifacts, (composerArtifacts) => update({ composerArtifacts }))}
@@ -125,15 +121,13 @@ export function ChatPage() {
         {filePanelAvailable && <SettingsRow icon={PanelRight} label={t("Open files")} description={t("Where a file opens when you press its name in the chat, the terminal or Files. Beside the pane keeps each file you open, pictures, PDFs and videos too, as a tab next to its pane until you close it. Changes opened from Files go there too, and the Files button at the top right opens the lists of files, changes and the pull request there. A folder opens in a popup.")} wide reset={["fileOpen"]}>
           <Segmented label={t("Open files")} value={settings.fileOpen} onChange={(fileOpen) => update({ fileOpen })} options={FILE_OPEN_TARGETS.map((fileOpen) => ({ value: fileOpen, label: fileOpen === "split" ? t("Beside the pane") : t("In a popup") }))} />
         </SettingsRow>}
-        <SettingsRow icon={Globe} label={t("Web links")} description={t(filePanelAvailable ? "Where a web address opens when you click it; Shift-click opens it the other way. Only a page the pane's PC serves on its own localhost, such as a dev server, opens beside the pane: any other site opens in a new tab. The page is kept for its pane's tab until you close it. A page of an SSH PC shows only in a window on the PC that runs Ovis, through a port Ovis forwards: the port closes once no tab keeps a page on it." : "Where a web address opens when you press it; Shift-click opens it the other way. Only a page the pane's PC serves on its own localhost, such as a dev server, opens in the app: any other site opens in a new tab. The page is kept for its pane's tab until you close it. A page of an SSH PC shows only in a window on the PC that runs Ovis, through a port Ovis forwards: the port closes once no tab keeps a page on it.")} wide reset={["webLinks"]}>
+        <SettingsRow icon={Globe} label={t("Web links")} description={t(filePanelAvailable ? "Where a web address opens when you click it; Shift-click opens it the other way. Only a page the pane's PC serves on its own localhost, such as a dev server, opens beside the pane: any other site opens in a new tab. The page is kept for its pane's tab until you close it." : "Where a web address opens when you press it; Shift-click opens it the other way. Only a page the pane's PC serves on its own localhost, such as a dev server, opens in the app: any other site opens in a new tab. The page is kept for its pane's tab until you close it.")} wide reset={["webLinks"]}>
           <Segmented label={t("Web links")} value={settings.webLinks} onChange={(webLinks) => update({ webLinks })} options={WEB_LINK_TARGETS.map((webLinks) => ({ value: webLinks, label: webLinks === "panel" ? t(filePanelAvailable ? "Beside the pane" : "In the app") : t("In a new tab") }))} />
         </SettingsRow>
         <LinkBrowserRow />
       </SettingsGroup>
 
-      <VoiceMain />
-
-      <SettingsFold kind="more" keys={["autoSendQueued", "wrapCode", "editTextFiles", "reopenFileOnReturn", "reuseExternalLinkTab", ...(settings.voiceInput === "off" ? [] : ["voiceLanguage", "voiceEngine", "voicePolishChat", "voicePolishTerminal"] as const)]}>
+      <SettingsFold kind="more" keys={["autoSendQueued", "wrapCode", "editTextFiles", "reopenFileOnReturn", "reuseExternalLinkTab"]}>
         <SettingsGroup title={t("Composer")} section="composer-more">
           <SettingsRow icon={Send} label={t("Send queued messages automatically")} description={t("On every device, follow-ups go to the agent's own queue when available. Otherwise, Ovis waits for the turn to end and can still send after you disconnect. Turn this off to wait for Send now.")} reset={["autoSendQueued"]}>
             <Toggle label={t("Send queued messages automatically")} checked={settings.autoSendQueued} onChange={(autoSendQueued) => update({ autoSendQueued })} />
@@ -154,136 +148,7 @@ export function ChatPage() {
             <Toggle label={t("Reuse tab for external links")} checked={settings.reuseExternalLinkTab} onChange={(reuseExternalLinkTab) => update({ reuseExternalLinkTab })} />
           </SettingsRow>}
         </SettingsGroup>
-        <VoiceMore />
       </SettingsFold>
     </SettingsBare.Provider>
-  );
-}
-
-function languageName(names: Intl.DisplayNames | null, tag: string): string {
-  try { return names?.of(tag) ?? tag; } catch { return tag; }
-}
-
-function DictationLanguageSelect() {
-  const { settings, resolvedLanguage, update } = useSettings();
-  const t = useT();
-  const locale = useLocale();
-  const names = useMemo(() => { try { return new Intl.DisplayNames([locale], { type: "language" }); } catch { return null; } }, [locale]);
-  const auto = languageName(names, dictationLocale("auto", settings.language, resolvedLanguage, navigator.languages));
-  const choices = useMemo(() => DICTATION_LANGUAGES.map((tag) => ({ tag, name: languageName(names, tag) })).sort((a, b) => a.name.localeCompare(b.name, locale)), [names, locale]);
-  return (
-    <SettingsSelect id="settings-voice-language" value={settings.voiceLanguage} onChange={(event) => update({ voiceLanguage: event.target.value as DictationLanguage })}>
-      <option value="auto">{t("Auto ({language})", { language: auto })}</option>
-      {choices.map(({ tag, name }) => <option key={tag} value={tag}>{name}</option>)}
-    </SettingsSelect>
-  );
-}
-
-function VoiceMain() {
-  const { settings, update } = useSettings();
-  const t = useT();
-  const [micDenied, setMicDenied] = useState(false);
-  /**
-   * On asks now, so the first dictation does not stop at the browser's permission prompt. Not in an
-   * iPhone home-screen app, which this request closed or reloaded (#2343): there the first tap of the mic asks.
-   */
-  const chooseVoiceInput = async (voiceInput: VoiceButton) => {
-    update({ voiceInput });
-    setMicDenied(false);
-    const homeScreenApp = (navigator as Navigator & { standalone?: boolean }).standalone === true;
-    if (voiceInput !== "on" || homeScreenApp || !window.isSecureContext || !navigator.mediaDevices?.getUserMedia) return;
-    try { (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach((track) => track.stop()); }
-    catch { setMicDenied(true); }
-  };
-  const micProblem = settings.voiceInput === "off" ? null : !window.isSecureContext ? t("Voice input needs HTTPS") : micDenied ? t("Microphone permission was denied") : null;
-  return (
-    <SettingsGroup title={t("Voice input")} section="voice">
-      <SettingsRow icon={Mic} label={t("Microphone button")} description={t("The button for dictating a message. Auto shows it in the chat on a desktop, where dictation can work; On also shows it on a phone and in the terminal's input line.")} condition={micProblem !== null ? <span className="voice-error block text-danger-text">{micProblem}</span> : undefined} wide>
-        <Segmented label={t("Microphone button")} value={settings.voiceInput} onChange={(voiceInput) => void chooseVoiceInput(voiceInput)} options={VOICE_BUTTONS.map((voiceInput) => ({ value: voiceInput, label: t(voiceInput === "auto" ? "Auto" : voiceInput === "on" ? "On" : "Off") }))} />
-      </SettingsRow>
-    </SettingsGroup>
-  );
-}
-
-function VoiceMore() {
-  const { settings, update } = useSettings();
-  const t = useT();
-  // the server only says whether it holds a key; the key typed here lives in its field alone, read at
-  // Save and cleared once saved, never in state (G-108).
-  const [voice, setVoice] = useState<VoiceStatus | null>(null);
-  const voiceKeyRef = useRef<HTMLInputElement>(null);
-  const [voiceKeyTyped, setVoiceKeyTyped] = useState(false);
-  const voiceKeyField = useCallback((field: HTMLInputElement | null) => {
-    voiceKeyRef.current = field;
-    return () => { voiceKeyRef.current = null; setVoiceKeyTyped(false); };
-  }, []);
-  const [voiceBusy, setVoiceBusy] = useState(false);
-  const [voiceError, setVoiceError] = useState<string | null>(null);
-  useEffect(() => { fetchVoiceStatus().then(setVoice, () => setVoice(null)); }, []);
-  const changeVoiceKey = async (api_key: string | null) => {
-    setVoiceBusy(true);
-    try {
-      const saved = await saveVoiceConfig({ api_key });
-      if (voiceKeyRef.current) voiceKeyRef.current.value = "";
-      setVoiceKeyTyped(false);
-      setVoiceError(null);
-      setVoice(saved);
-      window.dispatchEvent(new Event(VOICE_CONFIG_EVENT));
-    } catch (e) { setVoiceError(e instanceof Error ? e.message : String(e)); }
-    finally { setVoiceBusy(false); }
-  };
-  return (
-    <>
-      {settings.voiceInput !== "off" && <>
-        <SettingsGroup title={t("Voice input")} section="voice-more">
-          <SettingsRow icon={Languages} label={t("Dictation language")} description={t("The language the microphone listens for. Auto is the app's language, or the browser's when the app is not translated into it.")} htmlFor="settings-voice-language" wide>
-            <DictationLanguageSelect />
-          </SettingsRow>
-          <SettingsRow icon={AudioLines} label={t("Speech recognition")} description={t("What turns speech into text. Auto uses the OpenAI API key when one is saved and the browser's own recognition when none is; Browser and API key keep to the one chosen.")} condition={settings.voiceEngine === "server" && voice && !voice.configured ? <span className="voice-error block text-danger-text">{t("Save an API key to use the mic")}</span> : undefined} wide>
-            <Segmented label={t("Speech recognition")} value={settings.voiceEngine} onChange={(voiceEngine) => update({ voiceEngine })} options={VOICE_ENGINES.map((voiceEngine) => ({ value: voiceEngine, label: t(voiceEngine === "auto" ? "Auto" : voiceEngine === "browser" ? "Browser" : "API key") }))} />
-          </SettingsRow>
-        </SettingsGroup>
-        {settings.voiceEngine !== "browser" && (
-          <SettingsGroup section="tidy-dictation">
-            <SettingsRow icon={WandSparkles} label={t("Tidy dictated text")} description={t("Drops filler words and fixes spacing in what you dictated, in the chat, the terminal's input line or both; code and paths stay as spoken. Where it is off, the text stays exactly as transcribed.")} wide>
-              <Segmented label={t("Tidy dictated text")} value={settings.voicePolishChat ? (settings.voicePolishTerminal ? "both" : "chat") : settings.voicePolishTerminal ? "terminal" : "off"} onChange={(where) => update({ voicePolishChat: where === "chat" || where === "both", voicePolishTerminal: where === "terminal" || where === "both" })} options={[{ value: "off", label: t("Off") }, { value: "chat", label: t("Chat") }, { value: "terminal", label: t("Terminal") }, { value: "both", label: t("Both") }] as const} />
-            </SettingsRow>
-          </SettingsGroup>
-        )}
-      </>}
-      <SettingsGroup title={t("OpenAI API key")} section="openai-key">
-        <div className="settings-item">
-          {voice && (
-            <p className="settings-label voice-status">
-              {voice.configured ? t(voice.source === "env" ? "OpenAI key set by OVIS_OPENAI_API_KEY" : "OpenAI key saved on this PC") : t(settings.voiceEngine === "server" ? "No OpenAI key saved" : "No OpenAI key: the browser's speech recognition is used")}
-            </p>
-          )}
-          {voice && voice.source !== "env" && (
-            <form className="voice-key flex flex-wrap gap-2 items-center" onSubmit={(event) => { event.preventDefault(); const typed = voiceKeyRef.current?.value.trim() ?? ""; if (typed) void changeVoiceKey(typed); }}>
-              <input
-                ref={voiceKeyField}
-                className="input voice-key-input flex-[1_1_12rem] [@media(max-width:640px)]:basis-full min-w-0"
-                type="password"
-                placeholder="sk-..."
-                aria-label={t("OpenAI API key")}
-                autoComplete="off"
-                spellCheck={false}
-                autoCapitalize="off"
-                autoCorrect="off"
-                onChange={(event) => setVoiceKeyTyped(event.target.value.trim() !== "")}
-              />
-              <button type="submit" className="btn voice-key-save" disabled={voiceBusy || !voiceKeyTyped}>{t("Save key")}</button>
-              <button type="button" className="btn btn-ghost voice-key-remove" disabled={voiceBusy || !voice.configured} onClick={() => void changeVoiceKey(null)}>{t("Remove key")}</button>
-            </form>
-          )}
-          {voiceError && <p className="settings-hint voice-error block text-danger-text" role="alert">{voiceError}</p>}
-          <p className="settings-hint voice-privacy">
-            {settings.voiceEngine === "browser" || (voice && !voice.configured && settings.voiceEngine === "auto")
-              ? t("Without a key the browser recognizes the speech: Chrome and Edge send the audio to Google or Microsoft. Nothing is recorded until you press the mic.")
-              : t("Audio is sent to OpenAI with your key. Nothing is recorded until you press the mic.")}
-          </p>
-        </div>
-      </SettingsGroup>
-    </>
   );
 }

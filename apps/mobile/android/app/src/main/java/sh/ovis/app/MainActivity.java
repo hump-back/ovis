@@ -25,6 +25,7 @@ import android.widget.TextView;
 import android.webkit.CookieManager;
 import android.webkit.ServiceWorkerClient;
 import android.webkit.ServiceWorkerController;
+import android.webkit.ValueCallback;
 import android.webkit.WebBackForwardList;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -55,10 +56,12 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import sh.ovis.push.AccountRing;
+import sh.ovis.push.AlertPages;
 import sh.ovis.push.AlertProof;
 import sh.ovis.push.OvisMessagingService;
+import sh.ovis.push.PcPage;
 
-public class MainActivity extends BridgeActivity {
+public class MainActivity extends BridgeActivity implements PcPage {
     private static final String BAR_COLOR_SCRIPT =
         "(() => {" +
         "  if (window !== window.top) return;" +
@@ -194,6 +197,8 @@ public class MainActivity extends BridgeActivity {
     private boolean checked;
     private String checkAfter;
 
+    private final HostedBack hostedBack = new HostedBack();
+
     /**
      * Back while the page has an entry behind it goes to that entry in the WebView: a pane before, a sheet closing, or the
      * page a relay PC's More left for the hosted app's Add a PC (`#add`, a new document, BackToPageTest). With nothing
@@ -213,6 +218,13 @@ public class MainActivity extends BridgeActivity {
             // a press while the step back an earlier press took is still landing is that same press (BackRacesTest): a
             // second step would pass the page meant, or, landing on a first page still loading, leave the app
             if (stepAt >= 0 && (now - stepAt < STEP_COALESCE_MS || (!stepLanded && now - stepAt < STEP_WAIT_MS))) return;
+            if (!PCStore.sameOrigin(view.getUrl(), BuildConfig.APP_ORIGIN)) step(view);
+            else hostedBack.ask(view, () -> { if (!leaving && !isDestroyed()) step(view); });
+        }
+
+        /** Back once the page had nothing of its own for it (HostedBack). */
+        private void step(WebView view) {
+            long now = SystemClock.uptimeMillis();
             // a press while the page goes elsewhere (Add a PC opening) and before that has an entry: stays on the page,
             // whose entry is often the first, with nothing behind it that would keep Back in the app. Only once a page
             // is on screen: a freshly launched page still leaves the app on Back
@@ -294,6 +306,14 @@ public class MainActivity extends BridgeActivity {
     /** Whether the page of the PC `origin` is what this activity shows (Home.pcShown): where an SSH tunnel's failure may put its error page. */
     boolean showsPc(String origin) {
         return Home.pcShown(screen, home) && origin != null && origin.equals(PCStore.current(this));
+    }
+
+    /** The saved PC whose page is loaded now, for its alerts (OvisPush): null for the app's own pages and an error page. */
+    @Override
+    public String shownPc() {
+        WebView view = bridge == null ? null : bridge.getWebView();
+        String url = view == null ? null : view.getUrl();
+        return url == null || url.equals(bridge.getErrorUrl()) ? null : Home.alertsPc(url, PCStore.current(this), BuildConfig.APP_ORIGIN);
     }
 
     /** Whether this activity is on its way out to another screen (reopen). */
@@ -1288,7 +1308,8 @@ public class MainActivity extends BridgeActivity {
             PCStore.saved(this),
             PCStore.current(this),
             shown,
-            intent.getStringExtra(OvisMessagingService.EXTRA_ORIGIN),
+            AlertPages.of(intent),
+            PCStore.ids(this),
             intent.getStringExtra(OvisMessagingService.EXTRA_SERVER_ID),
             intent.getStringExtra(OvisMessagingService.EXTRA_MACHINE),
             intent.getStringExtra(OvisMessagingService.EXTRA_WORKSPACE),
@@ -1333,7 +1354,7 @@ public class MainActivity extends BridgeActivity {
 
     /**
      * A tapped ring of the account's doorbell (OvisMessagingService.ACTION_OPEN_RING): the shell
-     * answers it (apps/web/src/lib/account/doorbell.ts) by opening the PC where a join waits, read from the
+     * answers it (next/bridge/lib/account/doorbell.ts) by opening the PC where a join waits, read from the
      * account service, never from the ring. A page of the shell on screen is told at once; any other
      * screen gives way to the shell's first screen, the current PC kept to go back to (true: reopen).
      * The shell's page also takes the ring as it starts (OvisPush takeRing), so before the bridge is
@@ -1350,7 +1371,7 @@ public class MainActivity extends BridgeActivity {
         WebView view = bridge.getWebView();
         String url = view == null ? null : view.getUrl();
         if (openingView == null && url != null && !url.equals(bridge.getErrorUrl()) && PCStore.sameOrigin(url, BuildConfig.APP_ORIGIN)) {
-            // ACCOUNT_RING_EVENT in apps/web/src/lib/account/doorbell.ts
+            // ACCOUNT_RING_EVENT in next/bridge/lib/account/doorbell.ts
             view.evaluateJavascript("window.dispatchEvent(new Event('ovis-account-ring'))", null);
             return false;
         }

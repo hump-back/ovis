@@ -5,6 +5,7 @@ import {
   type OvisClient,
   type OvisClientHttpOptions,
 } from "../../packages/sdk/index.ts";
+import { HAND_OVER } from "../../packages/protocol/browser-control.ts";
 import { EXPECTED_PASSIVE_READ_ONLY_TOOLS, makeFakeClient } from "../../packages/sdk/client.fixture.ts";
 import { mcpHelp } from "./mcp-server.ts";
 import { parseCommand } from "./plugin-cli.ts";
@@ -136,12 +137,9 @@ describe("ovis sdk CLI", () => {
     ];
     expect(named.map((run) => run.code)).toEqual([0, 0]);
     expect(asked).toBe(0);
-    const own = await runCaptured(["call", "workspaces.list"], { createClient, ownHost: async () => ({ origin: "http://127.0.0.1:4192", desktop: null }) });
+    const own = await runCaptured(["call", "workspaces.list"], { createClient, ownHost: async () => "http://127.0.0.1:4192" });
     expect(own.code, own.stderr).toBe(0);
     expect(urls).toEqual(["http://127.0.0.1:4190", "http://127.0.0.1:4191", "http://127.0.0.1:4192"]);
-    const closed = await runCaptured(["call", "workspaces.list"], { createClient, ownHost: async () => ({ origin: null, desktop: { record: "", identity: null } }) });
-    expect(closed.code).toBe(1);
-    expect(JSON.parse(closed.stderr).error.code).toBe("host_not_running");
   });
 
   it("prints help for top-level and subcommands", async () => {
@@ -188,12 +186,27 @@ describe("ovis sdk CLI", () => {
     }
   });
 
-  it("serves the seven bundled workspace guides without opening a connection or reading a caller's path", async () => {
-    const topics = ["sdk", "agents", "machines", "orchestration", "worktrees", "browser", "recovery"];
+  it("ends the guide on web pages with what the person has set on this PC, where its Ovis says so", async () => {
+    let settings: Record<string, unknown> | null = null;
+    const guide = async () => (await runCaptured(["guide", "browser"], { createClient: makeFakeFetchClient((url) => {
+      if (!settings || new URL(url).pathname !== "/api/preferences") throw new TypeError("nobody answers");
+      return Response.json({ revision: 1, settings });
+    }) })).stdout;
+    const alone = await guide();
+    expect(alone).toContain("browser.hand_over");
+    settings = {};
+    const theirs = await guide();
+    expect([theirs.startsWith(alone), theirs.slice(alone.length)]).toEqual([true, `\n### On this PC\n\n${HAND_OVER.person}\n`]);
+    settings = { pressLastMyself: false };
+    expect((await guide()).slice(alone.length)).toContain("The last press that pays, sends an application, posts or deletes is yours on this PC");
+  });
+
+  it("serves the seven bundled workspace guides without a connection, and reads no caller's path", async () => {
+    const topics = ["sdk", "agents", "machines", "orchestration", "worktrees", "browser", "recovery"], createClient = () => { throw new Error("there is none"); };
     const help = await runCaptured(["guide"]);
     for (const topic of topics) {
       expect(help.stdout).toContain(topic);
-      const result = await runCaptured(["guide", topic]);
+      const result = await runCaptured(["guide", topic], { createClient });
       expect(result.code).toBe(0);
       expect(result.stdout).toContain("# ");
     }
@@ -446,6 +459,35 @@ describe("ovis sdk CLI", () => {
     expect(JSON.parse(fileReadBlocked.stderr)).toMatchObject({ error: { kind: "forbidden", code: "read_only" } });
   });
 
+  it("waits for an Ovis that restarts and says so on stderr alone, or tells the error at once with --restart-wait 0", async () => {
+    const serve = (port: number) => Bun.serve({ port, hostname: "127.0.0.1", fetch: (request) =>
+      Response.json(new URL(request.url).pathname === "/api/health" ? { ok: true, bridge_protocol: 1 } : { tasks: [] }) });
+    const first = serve(0);
+    const port = first.port!;
+    const url = `http://127.0.0.1:${port}`;
+    await first.stop(true);
+    const at = ["call", "tasks.list", "--url", url];
+    const down = await runCaptured([...at, "--restart-wait", "0"]);
+    expect([down.code, down.stdout]).toEqual([1, ""]);
+    expect(JSON.parse(down.stderr)).toEqual({ error: {
+      kind: "unreachable", code: "upstream_error", message: `Ovis at ${url} did not answer.`,
+      hint: "A read changes nothing. `ovis status` says whether Ovis runs.", retryable: true,
+    } });
+    const told: string[] = [];
+    const printed: string[] = [];
+    const says = Promise.withResolvers<void>();
+    const waiting = runSdkCommand([...at, "--restart-wait=5"], { env: {}, stdout: (text) => { printed.push(text); }, stderr: (text) => { told.push(text); says.resolve(); } });
+    await says.promise;
+    const back = serve(port);
+    try {
+      expect([await waiting, printed, told]).toEqual([0, ["[]\n"], [`ovis: ${url} does not answer, as while Ovis restarts. Asking again for up to 5 s.\n`]]);
+    } finally { await back.stop(true); }
+    for (const value of ["soon", "-1", "", "601"]) {
+      const refused = await runCaptured([...at, `--restart-wait=${value}`]);
+      expect([refused.code, JSON.parse(refused.stderr).error.code]).toEqual([2, "invalid_arguments"]);
+    }
+  });
+
   it("rejects flag swallowing, conflicting --read-only switches, prototype pollution, and secret leaks in errors", async () => {
     let clientCreated = 0;
     let capturedBody = "";
@@ -538,13 +580,12 @@ describe("ovis sdk CLI", () => {
   });
 
   it("delegates ovis sdk --help and ovis mcp --help in plugin-cli to full sdkHelp() and mcpHelp()", () => {
-    const ctx = { tui: true };
-    expect(parseCommand(["sdk", "--help"], ctx)).toEqual({ kind: "help", text: sdkHelp() });
-    expect(parseCommand(["sdk", "-h"], ctx)).toEqual({ kind: "help", text: sdkHelp() });
-    expect(parseCommand(["help", "sdk"], ctx)).toEqual({ kind: "help", text: sdkHelp() });
-    expect(parseCommand(["mcp", "--help"], ctx)).toEqual({ kind: "help", text: mcpHelp() });
-    expect(parseCommand(["mcp", "-h"], ctx)).toEqual({ kind: "help", text: mcpHelp() });
-    expect(parseCommand(["help", "mcp"], ctx)).toEqual({ kind: "help", text: mcpHelp() });
+    expect(parseCommand(["sdk", "--help"])).toEqual({ kind: "help", text: sdkHelp() });
+    expect(parseCommand(["sdk", "-h"])).toEqual({ kind: "help", text: sdkHelp() });
+    expect(parseCommand(["help", "sdk"])).toEqual({ kind: "help", text: sdkHelp() });
+    expect(parseCommand(["mcp", "--help"])).toEqual({ kind: "help", text: mcpHelp() });
+    expect(parseCommand(["mcp", "-h"])).toEqual({ kind: "help", text: mcpHelp() });
+    expect(parseCommand(["help", "mcp"])).toEqual({ kind: "help", text: mcpHelp() });
     expect(sdkHelp()).toContain(DEFAULT_OVIS_URL);
     expect(sdkHelp("call")).toContain(DEFAULT_OVIS_URL);
     expect(mcpHelp()).toContain(DEFAULT_OVIS_URL);

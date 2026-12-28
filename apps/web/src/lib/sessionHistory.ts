@@ -24,7 +24,7 @@ export { claudeResumeRequest, observeRecentResume, RECENT_RESUME_MS, resumeTabRe
 
 /**
  * A pane's request (its chat's /resume) lists that pane's
- * own agent or nothing: a Copilot chat never gets Claude's sessions, whose Resume would start another
+ * own agent or nothing: a Cursor chat never gets Claude's sessions, whose Resume would start another
  * agent.
  */
 export function sessionHistoryListAgent(request: { agent?: string | null | undefined; scope?: "pane" | "workspace" } | undefined, front: string | null | undefined, workspaceAgents: readonly (string | null | undefined)[]): SessionHistoryAgent | null {

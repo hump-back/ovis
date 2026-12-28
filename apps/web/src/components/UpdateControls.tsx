@@ -1,6 +1,6 @@
 import { Suspense, useContext, useEffect, useState } from "react";
 import { Download, FlaskConical, Info, X } from "lucide-react";
-import { CHECKOUT_CHANGED_REASON, DESKTOP_APP_UPDATES, SUMMARY_GROUPS, type SummaryGroup, type UpdateChannel, type UpdateNotes, type UpdateStatus } from "../../../../packages/protocol/update.ts";
+import { CHECKOUT_CHANGED_REASON, SUMMARY_GROUPS, type SummaryGroup, type UpdateChannel, type UpdateNotes, type UpdateStatus } from "../../../../packages/protocol/update.ts";
 import { BUN_GONE, readBunRefusal } from "../../../../packages/protocol/bun-requirement.ts";
 import { readHcRefusal } from "../../../../packages/protocol/hc-version.ts";
 import { useHerdrUpdate } from "../lib/herdrUpdate.ts";
@@ -9,8 +9,7 @@ import { useResolvedLanguage } from "../lib/settingsSelectors.ts";
 import { announcesUpdate, readAnnounced, readOfferClosed, summaryFor, watchAnnounced, watchOfferClosed, writeAnnounced, writeOfferClosed } from "../lib/updateNotes.ts";
 import { describeUpdate } from "../lib/updateProgress.ts";
 import type { UpdatesModel } from "../lib/updates.ts";
-import { useDesktopAppUpdate, type DesktopAppUpdate, type DesktopUpdateLine } from "../lib/desktopUpdate.ts";
-import { usePreviewAppUpdate } from "../lib/previewAppUpdate.ts";
+import { usePreviewAppUpdate, type PhoneAppUpdate } from "../lib/previewAppUpdate.ts";
 import { lazyChunkFailed, lazyComponent, onLazyChunkFailure } from "../lib/lazyChunk.ts";
 import { ProgressLine } from "./ProgressBar.tsx";
 import { RenderBoundary } from "./RenderBoundary.tsx";
@@ -18,7 +17,7 @@ import { SettingsBare, SettingsRow, Toggle } from "./SettingsControls.tsx";
 import "./Machines.css";
 import "./UpdateControls.css";
 import { useLocale, useT, type Translate } from "../lib/i18n.ts";
-import { ExternalLink } from "../lib/externalLink.ts";
+import { ExternalLink } from "../../../../next/bridge/lib/externalLink.ts";
 
 const BLOCKED_REASONS: ReadonlyArray<{ is: (reason: string) => boolean; words: (t: Translate) => string }> = [
   { is: (reason) => reason === "Start with bun run start or the herdr plugin to enable updates.", words: (t) => t("Start with bun run start or the herdr plugin to enable updates.") },
@@ -111,8 +110,8 @@ function UpdateProgress({ status, fallback, inline = false }: { status: UpdateSt
   return <ProgressLine className={className} label={label} count={view?.step ?? null} percent={view?.percent ?? null} />;
 }
 
-/** The app's own version and check, in About's row (desktop app): the app downloads updates by itself, and this checks now */
-function AppUpdateRow({ app }: { app: DesktopAppUpdate }) {
+/** The phone app's own version and check, in About's row */
+function AppUpdateRow({ app }: { app: PhoneAppUpdate }) {
   const t = useT();
   const { state } = app;
   const update = state.update ?? "";
@@ -121,7 +120,7 @@ function AppUpdateRow({ app }: { app: DesktopAppUpdate }) {
       case "off": return t("This build of the app does not update itself.");
       case "idle": case "failed": return null;
       case "checking": return t("Checking for updates…");
-      case "latest": return state.update === null ? t("Up to date.") : t("Up to date. Ovis {version} goes to some installs first and reaches this one later.", { version: state.update });
+      case "latest": return t("Up to date.");
       case "downloading": return state.percent === null ? t("Downloading Ovis {version}…", { version: update }) : t("Downloading Ovis {version}… {percent}%", { version: update, percent: state.percent });
       case "ready": return t("Ovis {version} is ready.", { version: update });
     }
@@ -133,21 +132,17 @@ function AppUpdateRow({ app }: { app: DesktopAppUpdate }) {
     <span className="settings-fact">{t("Running {version}", { version: `v${state.version}` })}</span>
     {error !== null ? <span className="settings-hint update-app-error flex-[1_0_100%] order-1 min-w-0 overflow-hidden [overflow-wrap:normal] text-ellipsis whitespace-nowrap" role="alert" title={state.error ?? undefined}>{error}</span>
       : line !== null && <span className="settings-hint" role="status">{line}</span>}
-    {state.phase === "ready" ? <button type="button" className="btn btn-primary" disabled={app.installing} onClick={app.install}>{t("Restart to Update")}</button>
+    {state.phase === "ready" ? <button type="button" className="btn btn-primary" onClick={app.install}>{t("Restart to Update")}</button>
       : state.phase !== "off" && <button type="button" className="btn" disabled={busy} onClick={app.check}>{t("Check for updates")}</button>}
   </>;
 }
 
-/**
- * Get beta updates. Desktop app: also the beta builds made between releases; off downgrades nothing, the app waits for
- * the next release. Android Nightly (`phone`): off, the app no longer checks for the next beta when it opens.
- */
-function BetaUpdatesRow({ channel, setChannel, phone = false }: { channel: UpdateChannel; setChannel: (channel: UpdateChannel) => void; phone?: boolean }) {
+/** Get beta updates, in the Android Nightly: off, the app no longer checks for the next beta when it opens. */
+function BetaUpdatesRow({ channel, setChannel }: { channel: UpdateChannel; setChannel: (channel: UpdateChannel) => void }) {
   const t = useT();
   const label = t("Get beta updates");
-  return <SettingsRow label={label} description={phone ? t("When the app opens, it checks for the next beta and offers to install it.") : t("Also installs the beta builds made between releases, and checks for one at once.")} icon={FlaskConical}>
+  return <SettingsRow label={label} description={t("When the app opens, it checks for the next beta and offers to install it.")} icon={FlaskConical}>
     <Toggle label={label} checked={channel === "beta"} onChange={(on) => setChannel(on ? "beta" : "stable")} />
-    {!phone && <span className="settings-hint update-channel-note flex-[1_0_100%] order-1">{t("Turning it off keeps this version until the next stable release.")}</span>}
   </SettingsRow>;
 }
 
@@ -161,40 +156,33 @@ export function PreviewAppUpdate() {
       <SettingsRow label={preview.name} description={t("This app on this phone. A check downloads a newer build, and Restart to Update installs it.")} icon={Info}>
         <AppUpdateRow app={preview} />
       </SettingsRow>
-      {preview.setChannel && preview.state.channel !== null && <BetaUpdatesRow channel={preview.state.channel} setChannel={preview.setChannel} phone />}
+      {preview.setChannel && preview.state.channel !== null && <BetaUpdatesRow channel={preview.state.channel} setChannel={preview.setChannel} />}
     </div>
   </section>;
 }
 
-export function UpdateControls({ updates, bridgesFollow = false }: { updates: UpdatesModel; bridgesFollow?: boolean }) {
+export function UpdateControls({ updates }: { updates: UpdatesModel }) {
   const t = useT();
-  const app = useDesktopAppUpdate();
   const { status, error, busy, needsReload, reload, notes, installed, request, failure, offered } = updates;
   const locale = useLocale();
   const installing = busy && (status?.phase === "building" || status?.phase === "restarting");
   const tabVersion = staleClientVersion(status, __APP_VERSION__);
   const restart = needsReload && reload === "restart";
-  const reason = status?.blocked_reason === DESKTOP_APP_UPDATES ? t("This server is part of the Ovis app, which updates them together: updates come with the app, not from here.")
-    : status?.blocked_reason ? blockedReasonWords(status.blocked_reason, t) : null;
+  const reason = status?.blocked_reason ? blockedReasonWords(status.blocked_reason, t) : null;
   const blocked = restart && status?.blocked_reason === CHECKOUT_CHANGED_REASON ? null : reason;
   const bare = useContext(SettingsBare);
-  // the desktop app's own server: the app's row, with its own check, in place of the sentence that updates come with the app
-  const desktop = status?.blocked_reason === DESKTOP_APP_UPDATES ? app : null;
-  if (bare && !installing && !needsReload && failure === null && !error && !status?.error && (!blocked || desktop) && !tabVersion) {
+  if (bare && !installing && !needsReload && failure === null && !error && !status?.error && !blocked && !tabVersion) {
     const state = busy ? t("Checking for updates…") : status?.available ? t("Version {version} is available.", { version: versionLabel(status.latest_version, status.latest_revision) ?? "" }) : status?.checked_at ? t("Up to date.") : null;
     return <section className={SETTINGS_UPDATES_CLASS} data-section="updates" tabIndex={-1} aria-labelledby="settings-updates-title">
       <h3 id="settings-updates-title" className="visually-hidden">{t("Updates")}</h3>
       <div className="settings-card">
-        {desktop ? <SettingsRow label="Ovis" description={t("The version of the Ovis app on this PC. The app downloads updates by itself, and Restart to Update installs one.")} icon={Info}>
-          <AppUpdateRow app={desktop} />
-        </SettingsRow> : <SettingsRow label="Ovis" description={t("The version of Ovis running on this PC. Update and restart installs the release shown and then restarts Ovis.")} icon={Info}>
+        <SettingsRow label="Ovis" description={t("The version of Ovis running on this PC. Update and restart installs the release shown and then restarts Ovis.")} icon={Info}>
           <span className="settings-fact">{t("Running {version}", { version: runningAppVersion(status, __APP_VERSION__) })}</span>
           {state && <span className="settings-hint" role="status">{state}</span>}
           {status?.managed && (status.available
             ? <button type="button" className="btn btn-primary" disabled={busy || offered === null} onClick={() => { if (offered) void request({ command: "install", expected_revision: offered }); }}>{t("Update and restart")}</button>
             : <button type="button" className="btn" disabled={busy} onClick={() => void request({ command: "check" })}>{t("Check for updates")}</button>)}
-        </SettingsRow>}
-        {desktop?.setChannel && desktop.state.channel !== null && <BetaUpdatesRow channel={desktop.state.channel} setChannel={desktop.setChannel} />}
+        </SettingsRow>
         {notes && <div className="settings-item"><ReleaseNotes notes={notes} label={t("What's new")} /></div>}
         {installed && installed.releases.length > 0 && <div className="settings-item"><ReleaseNotes notes={installed} label={t("What the last update brought")} /></div>}
       </div>
@@ -214,7 +202,7 @@ export function UpdateControls({ updates, bridgesFollow = false }: { updates: Up
     {notes && <ReleaseNotes notes={notes} label={t("What's new")} />}
     {installed && installed.releases.length > 0 && <ReleaseNotes notes={installed} label={t("What the last update brought")} />}
     {status?.managed && <>
-      <p className="settings-hint">{t("Checks for new releases every 5 minutes.")} {t(status.auto_update ? "Automatic installation is enabled." : "Install when you are ready; the bridge briefly reconnects and herdr sessions keep running.")}{bridgesFollow ? ` ${t("Remote PCs' bridges are updated afterwards when the new version needs it.")}` : ""}</p>
+      <p className="settings-hint">{t("Checks for new releases every 5 minutes.")} {t(status.auto_update ? "Automatic installation is enabled." : "Install when you are ready; the bridge briefly reconnects and herdr sessions keep running.")}</p>
       <div className={UPDATE_ACTIONS_CLASS}>
         <button type="button" className="btn" disabled={busy} onClick={() => void request({ command: "check" })}>{t("Check for updates")}</button>
         <button type="button" className="btn btn-primary" disabled={busy || offered === null || failure !== null} onClick={() => { if (offered) void request({ command: "install", expected_revision: offered }); }}>{t("Update and restart")}</button>
@@ -338,21 +326,6 @@ export function UpdateNotice({ updates, onOpen }: { updates: UpdatesModel; onOpe
       writeOfferClosed(offer); setClosedOffer(offer);
       if (focused) document.querySelector<HTMLElement>(".header-more-button")?.focus();
     }}><X /></button>}
-  </div>;
-}
-
-export function DesktopUpdateNotice({ update }: { update: DesktopUpdateLine | null }) {
-  const t = useT();
-  if (update === null) return null;
-  const text = t("Ovis {version} is ready.", { version: update.version });
-  return <div className="update-notice is-line" role="status">
-    <span title={text}>{text}</span>
-    <button type="button" className="btn btn-primary" disabled={update.installing} onClick={update.install}>{t("Restart to Update")}</button>
-    <button type="button" className="icon-button update-notice-dismiss" aria-label={t("Dismiss")} title={t("Dismiss")} onClick={(event) => {
-      const focused = event.currentTarget === document.activeElement;
-      update.close();
-      if (focused) document.querySelector<HTMLElement>(".header-more-button")?.focus();
-    }}><X /></button>
   </div>;
 }
 

@@ -42,7 +42,7 @@ function agentModelsHandler(detector: AgentDetector): ReturnType<typeof createAg
 
 /** The handlers asked in turn, each answering only the paths it knows, with the routes between them. */
 export async function askedRoutes(route: RouteRequest): Promise<RouteAnswer> {
-  const { request, url, pathname, ctx, access, bridgeAuthorized, forwarded, requestHost, client, readOnly } = route;
+  const { request, url, pathname, ctx, access, forwarded, requestHost, client, readOnly } = route;
   const { options, agentDetector, agentOffered, agentInstaller, openCodeState, approvals, piReader, orderSequence } = ctx.services;
   const { serialize, settleAfterTyping, personTyped, machines, agents } = ctx.services.core;
   // A PC proxy sends its full token for watchers too, with an opt-out from profile refresh.
@@ -65,7 +65,7 @@ export async function askedRoutes(route: RouteRequest): Promise<RouteAnswer> {
 
   const fileScope = serverFileScope(options);
 
-  const filesResponse = await handleFileRequest(request, url, pathname, { bridgeAuthorized, requestHost, forwarded, client, access }, fileScope);
+  const filesResponse = await handleFileRequest(request, url, pathname, { requestHost, forwarded, client, access }, fileScope);
   if (filesResponse) return filesResponse;
 
   const workspaceResponse = await handleWorkspaceRequest(request, url, pathname, ctx, ctx.services.core, () => {
@@ -84,8 +84,8 @@ export async function askedRoutes(route: RouteRequest): Promise<RouteAnswer> {
   }, agents);
   if (paneResponse) return paneResponse;
 
-  const { omo, gjc, claudeAgents, opencodeAgents, taskAgents, plans } = ctx.services.core.readPaneServices();
-  const tasksResponse = await handleTasksRequest(request, url, pathname, { omo, claudeAgents, opencodeAgents, taskAgents, gjc });
+  const { omo, claudeAgents, opencodeAgents, taskAgents, plans } = ctx.services.core.readPaneServices();
+  const tasksResponse = await handleTasksRequest(request, url, pathname, { omo, claudeAgents, opencodeAgents, taskAgents });
   if (tasksResponse) return tasksResponse;
 
   // a GET a watching device may make on purpose: a subagent's prose and tool-call arguments (which can carry file

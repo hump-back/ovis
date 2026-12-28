@@ -7,8 +7,10 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
 import panes from "../apps/web/site/demo/fixtures/panes.json";
+import { waitForFirstLoad } from "./browser-page.ts";
 import { withDemoBrowser } from "./demo-browser.ts";
 import { partUnits } from "./script-parts.ts";
+import { sheetEntryLeft } from "./sheets-settled.ts";
 
 const evidence = process.env["UI_EVIDENCE_DIR"] ? join(process.env["UI_EVIDENCE_DIR"], "agent-entry-points") : null;
 if (evidence) mkdirSync(evidence, { recursive: true });
@@ -41,7 +43,7 @@ await withDemoBrowser({ tempPrefix: "ovis-agent-entry-" }, async ({ openPage, ba
         };
         const press = (locator: ReturnType<Page["locator"]>) => phone ? locator.tap() : locator.click();
         const dialog = page.getByRole("dialog", { name: /^New workspace · / });
-        await dialog.waitFor();
+        await waitForFirstLoad(dialog);
         await press(dialog.locator(".agent-picker-trigger"));
         const options = page.getByRole("option");
         await options.last().waitFor();
@@ -67,6 +69,7 @@ await withDemoBrowser({ tempPrefix: "ovis-agent-entry-" }, async ({ openPage, ba
         await page.waitForFunction(() => document.activeElement?.classList.contains("agent-picker-trigger") ?? false);
         await page.keyboard.press("Escape");
         await dialog.waitFor({ state: "detached" });
+        await sheetEntryLeft(page);
         console.log(`PASS Add another agent… shows ${names.length} agents the PC lacks as tiles, Install asks the PC, and Back returns to the picker (${at})`);
 
         await page.goto(`${base}&settings=agents`);
@@ -99,6 +102,7 @@ await withDemoBrowser({ tempPrefix: "ovis-agent-entry-" }, async ({ openPage, ba
         await shot("5-guide-reopened");
         await page.keyboard.press("Escape");
         await guide.waitFor({ state: "detached" });
+        await sheetEntryLeft(page);
         console.log(`PASS Settings lists ${installed.map((row) => `${row.name} ${row.version}`).join(", ")} and the tiles to install; Setup guide opens the guide (${at})`);
 
         if (width === 1280) {
@@ -145,6 +149,10 @@ await withDemoBrowser({ tempPrefix: "ovis-agent-entry-" }, async ({ openPage, ba
         await options.last().waitFor();
         assert.notEqual((await options.last().textContent())?.trim(), ADD_ROW, `no ${ADD_ROW} once watching ${at}`);
         await page.keyboard.press("Escape");
+        await options.first().waitFor({ state: "detached" });
+        await page.keyboard.press("Escape");
+        await opened.waitFor({ state: "detached" });
+        await sheetEntryLeft(page);
         await driveAgain();
         if (width === 1280) {
           // New worktree is not offered to a watching device: an open one closes
@@ -175,6 +183,10 @@ await withDemoBrowser({ tempPrefix: "ovis-agent-entry-" }, async ({ openPage, ba
         assert.ok(offered.length > 1, `a watching device still sees the agents ${at}`);
         assert.ok(!offered.includes(ADD_ROW), `a watching device gets no ${ADD_ROW} ${at}: ${offered.join(", ")}`);
         await page.keyboard.press("Escape");
+        await options.first().waitFor({ state: "detached" });
+        await page.keyboard.press("Escape");
+        await watched.waitFor({ state: "detached" });
+        await sheetEntryLeft(page);
         await page.goto(`${root}&demo_devices=watch&settings=agents`);
         await body.locator(".agents-item").first().waitFor();
         assert.equal(await body.locator(".setup-tile-install").count(), 0, `a watching device gets no Install ${at}`);

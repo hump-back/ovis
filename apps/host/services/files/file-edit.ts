@@ -47,14 +47,11 @@ export const textSaveHooks: { platform?: NodeJS.Platform; beforeRename?: () => v
 const platform = (): NodeJS.Platform => textSaveHooks.platform ?? process.platform;
 
 /**
- * Who may read a file to edit it and save it: a device that drives this PC, never a watching one, a
- * Portal visitor (even one given drive) or a window of an open LAN install, which signed in as
- * nobody. The connection server reaching this PC with its bridge token (an SSH PC) has checked its
- * own caller already; that token opens only this PC's own route, never a PC behind it.
+ * Who may read a file to edit it and save it: a device that drives this PC, never a watching one
+ * or a window of an open LAN install, which signed in as nobody.
  */
-export function textEditAllowed(access: Access, bridgeAuthorized: boolean, proxied: boolean): boolean {
-  if (access.level === "full") return access.role === "drive" && access.via !== "portal" && access.via !== "open";
-  return bridgeAuthorized && !proxied;
+export function textEditAllowed(access: Access): boolean {
+  return access.level === "full" && access.role === "drive" && access.via !== "open";
 }
 
 /** The request body's limit: 1 MiB of text with every character escaped as JSON may grow about six times. */

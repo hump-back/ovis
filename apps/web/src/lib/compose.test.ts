@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { paneCommands } from "../../../host/panes/command-catalog.ts";
-import { NO_AGENT_MESSAGE, PASTED_NOT_SENT_MESSAGE } from "../../../../packages/protocol/submit-outcome.ts";
+import { AGENT_NOT_STARTED_MESSAGE, NO_AGENT_MESSAGE, PASTED_NOT_SENT_MESSAGE } from "../../../../packages/protocol/submit-outcome.ts";
 import { setCurrentLanguage, translate } from "./i18n.ts";
 
 describe("menu rows", () => {
@@ -103,29 +103,18 @@ describe("omo command completion", () => {
     expect(slashCommandReplacement(skill, "pi", slash)).toBe("/skill:mass-ulw ");
   });
 
-  it("only offers Gemini and Grok slash skills at the start of a prompt", () => {
-    for (const agent of ["gemini", "grok"]) {
-      expect(commandsForTrigger(commands, agent, slash)).toEqual(commands);
-      expect(commandsForTrigger(commands, agent, { ...slash, start: 4, end: 5 })).toEqual([]);
-    }
+  it("only offers Grok slash skills at the start of a prompt", () => {
+    expect(commandsForTrigger(commands, "grok", slash)).toEqual(commands);
+    expect(commandsForTrigger(commands, "grok", { ...slash, start: 4, end: 5 })).toEqual([]);
   });
 
   it("keeps a namespaced skill menu open past the colon", () => {
     const options = (agent: string) => ({ skills: skillSyntax(agent).skillTriggers.includes("$"), namespaced: skillSyntax(agent).namespaced });
     expect(activeTrigger("/plugin:bra", 11, options("claude"))).toEqual({ kind: "slash", query: "plugin:bra", start: 0, end: 11 });
-    expect(activeTrigger("/plugin:bra", 11, options("gemini"))).toEqual({ kind: "slash", query: "plugin:bra", start: 0, end: 11 });
     expect(activeTrigger("/prompts:rev", 12, options("codex"))).toEqual({ kind: "slash", query: "prompts:rev", start: 0, end: 12 });
     expect(activeTrigger("/skill:pd", 9, options("pi"))).toEqual({ kind: "slash", query: "skill:pd", start: 0, end: 9 });
     expect(activeTrigger("x $", 3, options("pi"))).toBeNull();
     expect(applyCompletion("/skill:pd", activeTrigger("/skill:pd", 9, options("pi"))!, slashCommandReplacement(skill, "pi", slash))).toEqual({ text: "/skill:mass-ulw ", caret: 16 });
-  });
-
-  it("keeps Command Code mode completion open after a colon", () => {
-    const syntax = skillSyntax("cmd");
-    const options = { skills: syntax.skillTriggers.includes("$"), namespaced: syntax.namespaced };
-    for (const text of ["/mode:", "/mode:pl"]) {
-      expect(activeTrigger(text, text.length, options)).toEqual({ kind: "slash", query: text.slice(1), start: 0, end: text.length });
-    }
   });
 
   it("offers omp inline /skill: but not /model or dollar triggers", () => {
@@ -180,6 +169,7 @@ describe("composerMessage and submitNote", () => {
     expect(submitNotTyped("not_transmitted")).toBe(true);
     expect(submitNote("not_transmitted", "the connection dropped before this message was sent")).toBe("Not sent: the connection dropped before this message left. Send it again.");
     expect(submitNotTyped("capabilities_unknown")).toBe(true);
+    expect(submitNotTyped("draft_changed")).toBe(true);
     expect(submitNote("capabilities_unknown", "this PC has not said yet what it supports; nothing was sent")).toBe("Not sent: this PC has not said yet what it supports. Send it again.");
     expect(insertNote("invalid_insert_text", "the text holds a control character")).toBe("Not inserted: the line holds a control character. Remove it, then insert again.");
     expect(insertNote("capabilities_unknown", "this PC has not said yet what it supports; nothing was sent")).toBe("Not inserted: this PC has not said yet what it supports. Insert it again.");
@@ -199,7 +189,9 @@ describe("composerMessage and submitNote", () => {
     expect(submitNote("first_message_launch_ended", ended)).not.toContain(ended);
     expect(submitNote("pending_target_changed", changed)).not.toContain(changed);
     expect(submitNote("first_message_launch_ended", "x")).not.toBe(submitNote("pending_target_changed", "x"));
-    expect(submitNote("typed_while_waiting", "x")).toBe("Not sent: something was typed in the terminal while omp was starting. Check its input line there, then send this message.");
+    expect(submitNote("typed_while_waiting", "x", "omp")).toBe("Not sent: something was typed in the terminal while Omp was starting. Check its input line there, then send this message.");
+    expect(submitNote("typed_while_waiting", "x", "claude")).toContain("while Claude was starting");
+    expect(submitNote("agent_not_ready", AGENT_NOT_STARTED_MESSAGE, "claude")).toBe("Not sent: Claude has not finished starting. Check it in the terminal, then send this message.");
     expect(submitNotTyped("submit_changed")).toBe(false);
     expect(submitNotTyped("pending_uncertain")).toBe(false);
     expect(submitNotTyped("submit_partial")).toBe(false);
@@ -228,8 +220,8 @@ describe("composerMessage and submitNote", () => {
 
   it("offers to send anyway only when the server showed the box and named no draft", () => {
     // a refusal over another agent's box keeps its note where herdr labels the pane Claude Code (an OmO with its SDK child)
-    expect(submitNote("input_draft", AGENT_INPUT_DRAFT_MESSAGE, "claude")).toBe(submitNote("input_draft", "x", "gjc"));
-    expect(submitNote("input_draft", "x", "claude")).not.toBe(submitNote("input_draft", "x", "gjc"));
+    expect(submitNote("input_draft", AGENT_INPUT_DRAFT_MESSAGE, "claude")).toBe(submitNote("input_draft", "x", "pi"));
+    expect(submitNote("input_draft", "x", "claude")).not.toBe(submitNote("input_draft", "x", "pi"));
     // Claude Code's box holding a folded paste has a note of its own, saying why nothing can be sent over it
     expect(submitNote("input_draft", CLAUDE_FOLDED_DRAFT_MESSAGE, "claude")).not.toBe(submitNote("input_draft", "x", "claude"));
     expect(submitRefusal("input_draft", "x", undefined, "! ls")).toEqual({ note: "Not sent: Claude Code's input box in the terminal may not be empty. It shows “! ls”.", anyway: true });

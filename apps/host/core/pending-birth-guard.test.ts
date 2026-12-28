@@ -26,7 +26,7 @@ afterEach(() => {
 
 const PROMPT = "Enter passphrase for key '/tmp/key': ";
 
-async function drain({ after = () => {}, afterPaste = () => {}, mode = "gjc", tabRace = "none", screen = "", beforeDrain = () => {}, afterDrain, behind = 0, boxCheck = false, herdrStatus = "idle" }: { after?: (pane: Pane) => void; afterPaste?: (pane: Pane) => void; mode?: Mode; tabRace?: "none" | "birth" | "masked" | "live"; screen?: string;
+async function drain({ after = () => {}, afterPaste = () => {}, mode = "cline", tabRace = "none", screen = "", beforeDrain = () => {}, afterDrain, behind = 0, boxCheck = false, herdrStatus = "idle" }: { after?: (pane: Pane) => void; afterPaste?: (pane: Pane) => void; mode?: Mode; tabRace?: "none" | "birth" | "masked" | "live"; screen?: string;
   boxCheck?: boolean;
   beforeDrain?: (pane: Pane) => void;
   afterDrain?: (pane: Pane, turn: () => Promise<void>) => Promise<void>;
@@ -43,7 +43,7 @@ async function drain({ after = () => {}, afterPaste = () => {}, mode = "gjc", ta
   if (mode === "claude") { spyOn(claude, "claudeForegroundSession").mockResolvedValue("session-a"); spyOn(claudeLiveBox, "freeClaudeBox").mockResolvedValue(undefined as never); }
   if (mode === "skill" && !boxCheck) spyOn(composer, "freeAgentInput").mockResolvedValue(undefined);
   if (mode === "skill") { spyOn(prompt, "prepareCommandSend").mockReturnValue({} as never); spyOn(prompt, "bindCommandProcess").mockImplementation(() => {}); spyOn(opencode, "startOpenCodeWatch").mockReturnValue(null); }
-  const shown: Pane = { birth: 1_000 as number | null, screen, foreground: [{ pid: 41001, name: "gjc", argv: ["gjc"] }] };
+  const shown: Pane = { birth: 1_000 as number | null, screen, foreground: [{ pid: 41001, name: "cline", argv: ["cline"] }] };
   spyOn(processStart, "processStartedAtAsync").mockImplementation(async () => shown.birth);
   spyOn(client, "paneProcessInfo").mockImplementation(async () => {
     shown.onProcessRead?.();
@@ -86,7 +86,7 @@ async function drain({ after = () => {}, afterPaste = () => {}, mode = "gjc", ta
     }
   });
 
-  const agent = mode === "skill" || mode === "missing" ? "gjc" : mode === "codex-queued" || mode === "codex-first" ? "codex" : mode === "devin-queued" ? "devin" : mode === "kiro-queued" ? "kiro" : mode;
+  const agent = mode === "skill" || mode === "missing" ? "cline" : mode === "codex-queued" || mode === "codex-first" ? "codex" : mode;
   const pane = {
     pane_id: "p", terminal_id: "p", workspace_id: "w", tab_id: "t", agent, agent_status: "working", cwd: "/tmp", focused: false, revision: 0,
     ...(mode === "pi" ? { agent_session: { agent: "pi", source: "herdr:pi", kind: "path", value: path } } : {}),
@@ -130,17 +130,17 @@ async function drain({ after = () => {}, afterPaste = () => {}, mode = "gjc", ta
 let told: ServerMessage[] = [];
 const listed = (): Array<[string, string | undefined, string | undefined]> => told.flatMap((frame) => frame.type === "pending-messages" ? [frame.messages] : []).at(-1)
   ?.map((message) => [message.state, message.error?.code, message.error?.message]) ?? [];
-type Mode = "gjc" | "claude" | "pi" | "codex" | "codex-queued" | "codex-first" | "devin-queued" | "kiro-queued" | "letta" | "skill" | "missing";
+type Mode = "cline" | "claude" | "pi" | "codex" | "codex-queued" | "codex-first" | "letta" | "skill" | "missing";
 interface Pane { birth: number | null; screen: string; foreground: Array<{ pid: number; name: string; argv: string[] }>; onProcessRead?: () => void; onScreenRead?: () => void }
 
-it("holds a queued message rather than pasting it over text typed in GJC's box (composer.ts freeAgentInput)", async () => {
-  const typedBox = readFileSync(join(import.meta.dir, "../../web/src/lib/fixtures-input-rows/gjc/draft-typed-119.ansi"), "utf8");
+it("holds a queued message rather than pasting it over text typed in Cline's box (composer.ts freeAgentInput)", async () => {
+  const typedBox = readFileSync(join(import.meta.dir, "../fixtures/input-rows/cline/draft-typed-119.ansi"), "utf8");
   expect(await drain({ screen: typedBox })).toEqual([]);
   expect(listed()[0]?.slice(0, 2)).toEqual(["held", "input_draft"]);
 });
 
-it("holds a queued message with an OpenCode skill rather than typing it over text typed in GJC's box", async () => {
-  const typedBox = readFileSync(join(import.meta.dir, "../../web/src/lib/fixtures-input-rows/gjc/draft-typed-119.ansi"), "utf8");
+it("holds a queued message with an OpenCode skill rather than typing it over text typed in Cline's box", async () => {
+  const typedBox = readFileSync(join(import.meta.dir, "../fixtures/input-rows/cline/draft-typed-119.ansi"), "utf8");
   expect(await drain({ mode: "skill", boxCheck: true, screen: typedBox })).toEqual([]);
   expect(listed()[0]?.slice(0, 2)).toEqual(["held", "input_draft"]);
 });
@@ -248,7 +248,7 @@ it("queues a message again when such a prompt comes up during the last checks be
 it.each(["0.167.0 at 40 columns", "0.177.4 at startup"])("holds a message when the folder question opens while herdr reports Codex at rest (%s)", async (version) => {
   // At rest there is no status event when the person answers this screen.
   const asked = version === "0.177.4 at startup" ? CODEX_STARTUP_TRUST
-    : readFileSync(join(import.meta.dir, "../../web/src/lib/fixtures-input-rows/codex-0.167.0/trust-40.txt"), "utf8");
+    : readFileSync(join(import.meta.dir, "../fixtures/input-rows/codex-0.167.0/trust-40.txt"), "utf8");
   expect(await drain({ mode: "codex-queued", screen: CODEX_COMPOSER, beforeDrain: (pane) => { pane.screen = asked; },
     afterDrain: async (pane, turn) => { pane.screen = CODEX_COMPOSER; await turn(); } })).toEqual([]);
   expect(listed()).toEqual(HELD_FOR_SCREEN);
@@ -300,7 +300,7 @@ it("answers a held message's Send now over one of Codex's own screens with the r
 });
 
 it("holds a message queued over /model's levels, a card of a list the user opened, as over any screen of Codex's own", async () => {
-  const levels = readFileSync(join(import.meta.dir, "../../web/src/lib/fixtures-input-rows/codex-0.167.0/model-effort-100.txt"), "utf8");
+  const levels = readFileSync(join(import.meta.dir, "../fixtures/input-rows/codex-0.167.0/model-effort-100.txt"), "utf8");
   expect(await drain({ mode: "codex-queued", screen: CODEX_COMPOSER, beforeDrain: (pane) => { pane.screen = levels; } })).toEqual([]);
   expect(listed()).toEqual(HELD_FOR_SCREEN);
 });
@@ -316,49 +316,24 @@ it("types no queued message into a screen of Codex's own that opens during the l
   expect(listed()).toEqual(HELD_FOR_SCREEN);
 });
 
-// Devin's folder trust (Devin 3000.12.43), which herdr reports as Devin at rest: a paste and its Enter would pick "Yes, trust"
-const DEVIN_TRUST = readFileSync(join(import.meta.dir, "../fixtures/devin-3000.12.43-trust.txt"), "utf8");
-const DEVIN_COMPOSER = readFileSync(join(import.meta.dir, "../fixtures/devin-3000.12.43-composer.txt"), "utf8");
+// a folder trust (drawn as Antigravity 1.5.6 does) of an agent no reader knows, which herdr reports at rest: a paste and its
+// Enter would pick "Yes, I trust"
+const FOLDER_TRUST = readFileSync(join(import.meta.dir, "../fixtures/agy-1.5.6-trust.txt"), "utf8");
+const CLINE_COMPOSER = readFileSync(join(import.meta.dir, "../fixtures/input-rows/cline/draft-empty-119.ansi"), "utf8");
 const HELD_FOR_PICKER: ReturnType<typeof listed> = [["held", "agent_blocked", composer.AGENT_PICKER_MESSAGE]];
 
-it("pastes a queued message into Devin's composer and sends it", async () => {
-  expect(await drain({ mode: "devin-queued", screen: DEVIN_COMPOSER })).toEqual(["paste", "Enter"]);
+it("pastes a queued message into Cline's composer and sends it", async () => {
+  expect(await drain({ screen: CLINE_COMPOSER })).toEqual(["paste", "Enter"]);
 });
 
-it("types no queued message into Devin's folder trust when the turn ends with it up, and holds the message with that reason", async () => {
-  expect(await drain({ mode: "devin-queued", screen: DEVIN_COMPOSER, beforeDrain: (pane) => { pane.screen = DEVIN_TRUST; },
-    afterDrain: async (pane, turn) => { pane.screen = DEVIN_COMPOSER; await turn(); } })).toEqual([]);
+it("types no queued message into an agent's folder trust when the turn ends with it up, and holds the message with that reason", async () => {
+  expect(await drain({ screen: CLINE_COMPOSER, beforeDrain: (pane) => { pane.screen = FOLDER_TRUST; },
+    afterDrain: async (pane, turn) => { pane.screen = CLINE_COMPOSER; await turn(); } })).toEqual([]);
   expect(listed()).toEqual(HELD_FOR_PICKER);
 });
 
-it("types no queued message into Devin's folder trust that comes up during the last checks before the paste", async () => {
-  expect(await drain({ mode: "devin-queued", screen: DEVIN_COMPOSER, after: (pane) => { pane.screen = DEVIN_TRUST; } })).toEqual([]);
-  expect(listed()).toEqual(HELD_FOR_PICKER);
-});
-
-// Kiro's tool approval: herdr reports it blocked, but a turn's end can be seen before that; a paste and its Enter would
-// pick the row under the cursor and run the tool. V2's rows (kiro-cli 2.35.2) have no card; V3's (dialogs/kiro.ts) have one
-const KIRO_APPROVAL = readFileSync(join(import.meta.dir, "../fixtures/kiro-2.35.2-approval.txt"), "utf8");
-const KIRO_V3_APPROVAL = " Print a test string requires approval\n shell → echo hello-permission-test\n\n ❯ Allow\n   Always allow\n   Deny\n   Always deny\n"
-  + `${"─".repeat(60)}\n esc to close · ↑↓ to navigate · ↵ to select · Tab to edit\n`;
-const KIRO_V3_6_APPROVAL = " Echo test requires approval\n shell → echo hello-permission-test\n\n ❯ Allow once\n   Deny once\n   Create allow rule to approve future similar actions\n   Create deny rule to block future similar actions\n"
-  + `${"─".repeat(60)}\n esc to close · ↑↓ to navigate · ↵ to select · Tab to edit\n`;
-const KIRO_V3_6_RULE_FOCUSED = " Echo test requires approval\n shell → echo hello-permission-test\n\n   Allow once\n   Deny once\n ❯ Create allow rule to approve future similar actions\n   Create deny rule to block future similar actions\n"
-  + `${"─".repeat(60)}\n esc to close · Enter to see more options\n`;
-const KIRO_COMPOSER = readFileSync(join(import.meta.dir, "../fixtures/kiro-2.35.2-composer.txt"), "utf8");
-
-it("pastes a queued message into Kiro's input and sends it", async () => {
-  expect(await drain({ mode: "kiro-queued", screen: KIRO_COMPOSER })).toEqual(["paste", "Enter"]);
-});
-
-it("types no queued message into Kiro's tool approval when the turn ends with it up, and holds the message with that reason", async () => {
-  expect(await drain({ mode: "kiro-queued", screen: KIRO_COMPOSER, beforeDrain: (pane) => { pane.screen = KIRO_APPROVAL; },
-    afterDrain: async (pane, turn) => { pane.screen = KIRO_COMPOSER; await turn(); } })).toEqual([]);
-  expect(listed()).toEqual(HELD_FOR_PICKER);
-});
-
-it.each([["V2", KIRO_APPROVAL], ["V3 (2.32)", KIRO_V3_APPROVAL], ["V3 (3.6.2)", KIRO_V3_6_APPROVAL], ["V3 (3.6.2 rule-focused)", KIRO_V3_6_RULE_FOCUSED]])("types no queued message into Kiro's %s tool approval that comes up during the last checks before the paste", async (_version, approval) => {
-  expect(await drain({ mode: "kiro-queued", screen: KIRO_COMPOSER, after: (pane) => { pane.screen = approval; } })).toEqual([]);
+it("types no queued message into an agent's folder trust that comes up during the last checks before the paste", async () => {
+  expect(await drain({ screen: CLINE_COMPOSER, after: (pane) => { pane.screen = FOLDER_TRUST; } })).toEqual([]);
   expect(listed()).toEqual(HELD_FOR_PICKER);
 });
 

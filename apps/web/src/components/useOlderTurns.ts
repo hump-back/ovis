@@ -12,12 +12,12 @@ export function useOlderTurns({
   autoTabNames, conversationRefresh, dropOlder, fetchPaneConversation, heldFrom, history, lastAnswer, loadingOlder,
   machineId, older, olderCount, olderCursor, olderGeneration, pagePrompts, paneId, prependAnchor, renderedState,
   restoring, scroller, setLoaded, setOlder, setOlderCursor, setOlderState, setPollKey, setState, shownPane, slots,
-  stale, timeline
-}: Pick<ChatViewScope, "autoTabNames" | "conversationRefresh" | "dropOlder" | "fetchPaneConversation" | "heldFrom" | "history" | "lastAnswer" | "loadingOlder" | "machineId" | "older" | "olderCount" | "olderCursor" | "olderGeneration" | "pagePrompts" | "paneId" | "prependAnchor" | "renderedState" | "restoring" | "scroller" | "setLoaded" | "setOlder" | "setOlderCursor" | "setOlderState" | "setPollKey" | "setState" | "shownPane" | "slots" | "stale" | "timeline">): ChatViewScope["loadOlder"] {
+  timeline
+}: Pick<ChatViewScope, "autoTabNames" | "conversationRefresh" | "dropOlder" | "fetchPaneConversation" | "heldFrom" | "history" | "lastAnswer" | "loadingOlder" | "machineId" | "older" | "olderCount" | "olderCursor" | "olderGeneration" | "pagePrompts" | "paneId" | "prependAnchor" | "renderedState" | "restoring" | "scroller" | "setLoaded" | "setOlder" | "setOlderCursor" | "setOlderState" | "setPollKey" | "setState" | "shownPane" | "slots" | "timeline">): ChatViewScope["loadOlder"] {
   const loadOlder = useCallback(async (from?: { before: string; prompts: number }): Promise<ConversationResponse | null> => {
     const node = scroller.current;
     const before = from?.before ?? olderCursor;
-    if (node === null || loadingOlder.current || stale || typeof before !== "string") return null;
+    if (node === null || loadingOlder.current || typeof before !== "string") return null;
     const generation = olderGeneration.current;
     let laid: ConversationResponse | null = null;
     loadingOlder.current = true;
@@ -67,7 +67,7 @@ export function useOlderTurns({
       if (olderGeneration.current === generation) { loadingOlder.current = false; setOlderState("idle"); }
     });
     return laid;
-  }, [fetchPaneConversation, olderCursor, paneId, pagePrompts, conversationRefresh, stale]);
+  }, [fetchPaneConversation, olderCursor, paneId, pagePrompts, conversationRefresh]);
 
   useLayoutEffect(() => {
     const anchor = prependAnchor.current;

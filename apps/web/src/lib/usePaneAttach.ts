@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from "react";
-import type { GhosttyFit, GhosttyTerminal } from "./ghostty/terminal.ts";
+import type { GhosttyFit, GhosttyTerminal } from "../../../../packages/terminal/ghostty/terminal.ts";
 import type { HerdrSocket } from "./ws.ts";
 import { EMPTY_DRAFT, holdBefore, restoreDraft, type InputDraft } from "./draft.ts";
 import { paneStorageId } from "../../../../packages/protocol/machines.ts";

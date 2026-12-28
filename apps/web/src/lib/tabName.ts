@@ -47,7 +47,7 @@ function isGenericAgentTitle(
 
 /**
  * The agents whose terminal title names the conversation: Codex's "<thread> | <folder>", Claude
- * Code's "\u2733 <topic>". Another agent's says what it is doing ("\u25c7 Ready (app)"), which names no tab.
+ * Code's "\u2733 <topic>". Another agent's says what it is doing ("\u03c0 \u280b app"), which names no tab.
  */
 const CONVERSATION_TITLES: ReadonlySet<string> = new Set(["codex", "claude"]);
 

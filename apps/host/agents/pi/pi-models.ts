@@ -179,7 +179,7 @@ const CATALOGS: { name: string; parse: (p: unknown) => Catalog | null }[] = [
  * is in it because a chmod that makes the file readable again changes nothing else. A catalog that
  * cannot be stat'ed (a link loop, no permission) counts as absent, as readCatalog reads it.
  */
-export function catalogVersion(path: string): string {
+function catalogVersion(path: string): string {
   try {
     const stat = statSync(path);
     return modelCatalogFingerprint(stat);

@@ -14,7 +14,7 @@ import { APP_HOME, APP_ORIGIN, homeHost, knownLogins, listedProviders, loopbackH
 import { phoneSavedPcs } from "../apps/web/src/components/ConnectStart.tsx";
 import { addressOf, openFailureText, sshTarget } from "../apps/web/src/components/RelayAddPc.tsx";
 import type { Translate } from "../apps/web/src/lib/i18n.ts";
-import { isLoopbackHost, tailnetHost as webTailnetHost } from "../apps/web/src/lib/phone.ts";
+import { isLoopbackHost, tailnetHost as webTailnetHost } from "../next/bridge/lib/phone.ts";
 import { exportPublicKey, generateKeyPair } from "../packages/mux/relay-e2ee.ts";
 import { SHELL_META, shellHeaders, shellPolicies } from "./shell-build.ts";
 import { encodeOffer } from "../packages/mux/relay-offer.ts";
@@ -346,8 +346,9 @@ describe("why an address did not open", () => {
   it("keeps the loading spinner the native apps wait on in index.html's root", () => {
     // MainActivity (PAGE_SCRIPT) lifts its cover once #root no longer holds .boot: a page whose
     // root starts without it would lift the cover before the client is up
-    const page = readFileSync(join(import.meta.dir, "../apps/web/index.html"), "utf8");
-    expect(page).toMatch(/<div id="root">\s*<div class="boot"/);
+    for (const page of ["apps/web/index.html", "next/client/index.html"]) {
+      expect([page, readFileSync(join(import.meta.dir, "..", page), "utf8")]).toEqual([page, expect.stringMatching(/<div id="root">\s*<div class="boot"/)]);
+    }
   });
 
   it("says nothing for a cancelled open and something for every other refusal", () => {
@@ -872,6 +873,10 @@ describe("the hosted origin a build gives the native apps", () => {
     expect(existsSync(inApp("shell/index.shellpage"))).toBe(true);
     const project = readFileSync(join(app, "ios/App/App.xcodeproj/project.pbxproj"), "utf8");
     expect(project).toContain('\\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\\" \\"$ACTION\\"');
+    // the new screens, in a shell that has them (nextFile)
+    writeFileSync(join(dir, "bundled-shell/shell/next.html"), "<!doctype html><p>");
+    expect(carry("bundled").status).toBe(0);
+    expect(readFileSync(inApp("shell/next.shellpage"), "utf8")).toBe("<!doctype html><p>");
     // a page the app has no route for fails the build, where it would otherwise sit under the app's own host as a page
     writeFileSync(join(dir, "bundled-shell/shell/other.html"), "<!doctype html>");
     const other = carry("bundled");

@@ -1,4 +1,4 @@
-import type { GhosttyTerminal } from "./ghostty/terminal.ts";
+import type { GhosttyTerminal } from "../../../../packages/terminal/ghostty/terminal.ts";
 import { HerdrSocket } from "./ws.ts";
 import { userErrorMessage } from "./userError.ts";
 

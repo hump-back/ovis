@@ -6,7 +6,7 @@ import { docPanels, type DiffDocument, type WebDocument } from "../lib/docPanels
 import { openPage, type Page } from "../lib/page.fixture.ts";
 import { SettingsProvider } from "../lib/settings.ts";
 import { stubGlobals } from "../lib/test-helpers.ts";
-import { nativeTransport, setTransport } from "../lib/transport.ts";
+import { nativeTransport, setTransport } from "../../../../next/bridge/lib/transport.ts";
 import { DocPanel } from "./DocPanel.tsx";
 import { WebPanelTabContext } from "./WebPanel.tsx";
 
@@ -26,6 +26,8 @@ describe("a pane's document panel", () => {
   let stats: string[];
   let gone: Set<string>;
   let refused: Set<string>;
+  /** how many of the next requests for a file never reach the PC */
+  let lost: number;
   let opened: string[];
   let popups: string[];
   let pages: string[];
@@ -45,6 +47,7 @@ describe("a pane's document panel", () => {
     stats = [];
     gone = new Set();
     refused = new Set();
+    lost = 0;
     opened = [];
     popups = [];
     pages = [];
@@ -60,6 +63,7 @@ describe("a pane's document panel", () => {
         const name = path.split("/").at(-1) ?? "";
         if (url.pathname === "/api/fs/stat") {
           stats.push(path);
+          if (lost > 0) { lost -= 1; throw new TypeError("Failed to fetch"); }
           if (gone.has(name) || name.startsWith("folder")) return Response.json({ error: { code: "not_found", message: "no readable file at that path" } }, { status: 404 });
           if (refused.has(name)) return Response.json({ error: { code: "open_refused", message: "Target could not be opened safely." } }, { status: 403 });
           const picture = name.startsWith("picture");
@@ -279,6 +283,38 @@ describe("a pane's document panel", () => {
     await flush(() => state() === "forbidden");
   });
 
+  it("asks again by itself for a file whose request was lost while the PC stayed connected", async () => {
+    lost = 2;
+    await open("docs/a.md");
+    await draw();
+    const state = () => page.container.querySelector<HTMLElement>(".file-viewer-gone")?.dataset["failure"];
+    await flush(() => state() === "offline");
+    const deadline = Date.now() + 9_000;
+    while (!shownBody().includes("Body of a.md.") && Date.now() < deadline) await act(async () => { await Bun.sleep(50); });
+    expect(shownBody()).toContain("Body of a.md.");
+    expect(state()).toBeUndefined();
+    // the first read, one question that was lost too, one that was answered, and the read after it
+    expect(stats).toHaveLength(4);
+  }, 12_000);
+
+  it("asks no more by itself once Check again brought the file back", async () => {
+    const waits: (() => void)[] = [], timeout = page.window.setTimeout.bind(page.window);
+    // its first wait to ask again (LOST_ASK_MS), held here
+    Object.defineProperty(page.window, "setTimeout", { configurable: true, value: (run: () => void, ms?: number) => ms === 2_000 ? waits.push(run) : timeout(run, ms) });
+    lost = 1;
+    await open("docs/a.md");
+    await draw();
+    await flush(() => page.container.querySelector(".file-viewer-gone") !== null && waits.length === 1);
+    await act(async () => { [...page.container.querySelectorAll<HTMLButtonElement>(".file-viewer-gone button")].find((item) => item.textContent === "Check again")!.click(); });
+    await flush(() => shownBody().includes("Body of a.md."));
+    const asked = stats.length;
+    // the next request would be lost too, and take the file away again
+    lost = 1;
+    await act(async () => { waits[0]!(); });
+    expect(stats).toHaveLength(asked);
+    expect(shownBody()).toContain("Body of a.md.");
+  });
+
   it("keeps a picture in a tab of its own, drawn as a picture", async () => {
     await open("docs/a.md");
     await open("docs/picture.png");
@@ -390,7 +426,7 @@ describe("a pane's document panel", () => {
     await open("docs/a.md");
     await act(async () => { docPanels.open("local", P1, { kind: "web", url: PAGE }); });
     await draw();
-    expect(page.one<HTMLElement>('[role="tabpanel"]:not([hidden]) .web-panel-notice').dataset["failure"]).toBe("browser_wrong_pc");
+    expect(page.one<HTMLElement>('[role="tabpanel"]:not([hidden]) .web-panel-notice').dataset["failure"]).toBe("browser_not_web");
     await act(async () => { button("Close localhost:5173/app")!.click(); });
     expect(tabs()).toEqual(["a.md"]);
   });

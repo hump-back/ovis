@@ -114,6 +114,9 @@ function ConnectionChip({ connected, word, title, quiet }: { connected: boolean;
   );
 }
 
+/** the header's quiet dot on a button: something behind it is not set up */
+const ACCENT_DOT_CLS = "header-more-dot absolute top-[var(--space-1)] right-[var(--space-1)] w-[var(--dot-size)] h-[var(--dot-size)] rounded-pill bg-accent pointer-events-none";
+
 function SidebarBrand({ dark }: { dark: boolean }) {
   return (
     <div className={`${BRAND_CLS} sidebar-brand [@media(min-width:769px)]:[.app:not(.sidebar-collapsed)_&]:mr-auto`}>
@@ -200,7 +203,10 @@ export interface AppHeaderProps {
   clearCloseTabRequest: ReturnType<typeof useRenameRequest>["clearRenameRequest"];
   addPcTo: ReturnType<typeof addPcExit>;
   paneActionsRef: RefObject<PaneActions | null>;
-  guideShown: boolean;
+  /** the setup guide is open with no pane behind it */
+  guideAlone: boolean;
+  /** the parts the sidebar's "Setup: N left" counts, 0 without that row: a phone's menu button, which hides the row, carries a dot for them */
+  setupParts: number;
   drawerHead: boolean;
   picks: ReturnType<typeof useSelectTarget>["picks"];
   selectPane: ReturnType<typeof useSelectPane>["selectPane"];
@@ -255,7 +261,7 @@ export interface AppHeaderProps {
 export function AppHeader({
   settings, resolvedTheme, auth, selectedMachineId, selectedMachine, snapshot, viewOnly, health, localFreshness, terminalPeek, note, drawerOpen, setDrawerOpen,
   toggleDrawerByButton, secondTapOfOpening, wideScreen, sidebarCollapsed, setSidebarCollapsed, peekToggleRef, peekToggleHandlers, openPalette, renameRequest,
-  clearRenameRequest, closeTabRequest, clearCloseTabRequest, addPcTo, paneActionsRef, guideShown, drawerHead, picks, selectPane, selectedPane,
+  clearRenameRequest, closeTabRequest, clearCloseTabRequest, addPcTo, paneActionsRef, guideAlone, setupParts, drawerHead, picks, selectPane, selectedPane,
   selectedWorkspace, targetHerdr, shownHerdr, selectedAgent, terminalAttach, view, pressPane, setView, alertsOffDot, headerConnection, chipConnected,
   connWord, session, sessionLines, sessionShort, position, actions, herdrPrefixWaiting, pcSwitch, shortcutTitle, isSheetWidth, tabsInHeader, tabSheet,
   toggleTabSheet, closeTabSheet, more, toggleMore, closeMore, moreGroup, closeMoreGroup, groupItems, moreItems, chatShown, preloadFiles, phoneTabRow,
@@ -278,7 +284,7 @@ export function AppHeader({
       >
         <Ellipsis />
       </button>
-      {waitingDot ? <span className="header-more-dot is-waiting absolute top-[var(--space-1)] right-[var(--space-1)] w-[var(--dot-size)] h-[var(--dot-size)] rounded-pill bg-status-blocked pointer-events-none after:content-[attr(data-count)] after:absolute after:top-1/2 after:right-0 after:-translate-y-1/2 after:box-border after:min-w-[calc(1em*var(--lh-tight))] after:px-[var(--space-half)] after:rounded-pill after:bg-status-blocked after:text-status-ink after:text-meta after:font-semibold after:leading-[var(--lh-tight)] after:text-center after:[font-variant-numeric:var(--font-numeric)]" data-count={waiting} aria-hidden="true" /> : alertsOffDot && <span className="header-more-dot absolute top-[var(--space-1)] right-[var(--space-1)] w-[var(--dot-size)] h-[var(--dot-size)] rounded-pill bg-accent pointer-events-none" aria-hidden="true" />}
+      {waitingDot ? <span className="header-more-dot is-waiting absolute top-[var(--space-1)] right-[var(--space-1)] w-[var(--dot-size)] h-[var(--dot-size)] rounded-pill bg-status-blocked pointer-events-none after:content-[attr(data-count)] after:absolute after:top-1/2 after:right-0 after:-translate-y-1/2 after:box-border after:min-w-[calc(1em*var(--lh-tight))] after:px-[var(--space-half)] after:rounded-pill after:bg-status-blocked after:text-status-ink after:text-meta after:font-semibold after:leading-[var(--lh-tight)] after:text-center after:[font-variant-numeric:var(--font-numeric)]" data-count={waiting} aria-hidden="true" /> : alertsOffDot && <span className={ACCENT_DOT_CLS} aria-hidden="true" />}
     </span>
     );
   }}</SessionSummaryContext.Consumer>;
@@ -290,8 +296,8 @@ export function AppHeader({
           <button
             type="button"
             id="drawer-toggle"
-            className={cn("icon-button drawer-toggle hidden [@media(max-width:768px)]:inline-flex", HEADER_ICON_BASE_CLS, drawerHead && "is-mark")}
-            aria-label={t(drawerOpen ? "Close workspace list" : "Open workspace list")}
+            className={cn("icon-button drawer-toggle relative hidden [@media(max-width:768px)]:inline-flex", HEADER_ICON_BASE_CLS, drawerHead && "is-mark")}
+            aria-label={drawerOpen ? t("Close workspace list") : setupParts > 0 ? `${t("Open workspace list")} · ${t("Setup: {count} left", { count: setupParts })}` : t("Open workspace list")}
             aria-haspopup="dialog"
             aria-expanded={drawerOpen}
             aria-controls="workspace-drawer"
@@ -302,6 +308,7 @@ export function AppHeader({
             }}
           >
             {drawerHead ? <OvisMark width="22" height="22" /> : drawerOpen ? <X /> : <Menu />}
+            {setupParts > 0 && !drawerOpen && <span className={ACCENT_DOT_CLS} aria-hidden="true" />}
           </button>
           {wideScreen && !sidebarCollapsed && settings.sidebarRows !== "two" && <button type="button" className={`icon-button new-workspace-button ${HEADER_ICON_BASE_CLS}`} disabled={viewOnly(selectedMachineId) || selectedMachine?.state !== "connected"} aria-label={t("New workspace")} title={viewOnly(selectedMachineId) ? `${t("New workspace")} · ${t("View only")}` : t("New workspace")} onClick={() => { actions.counted?.("new_workspace", "button"); actions.openNewSession(); }}>
             <Plus aria-hidden="true" />
@@ -357,7 +364,7 @@ export function AppHeader({
             if (drawerHead) return <DrawerHeadTitle machineId={selectedMachineId} machine={crumb.machine} workspace={crumb.workspace} connection={headerConnection} watching={viewOnly(selectedMachineId)} pcSwitch={pcSwitch} />;
             const showWatch = viewOnly(selectedMachineId) && !statusBarShown;
             const stacked = headerConnection !== null || showWatch;
-            const hasTabs = tabsInHeader && selectedWorkspace !== null && !guideShown;
+            const hasTabs = tabsInHeader && selectedWorkspace !== null && !guideAlone;
             return (
           <div className={`${CONTEXT_BASE_CLS}${headerConnection === null ? "" : " has-connection"} ${hasTabs ? "has-tabs [--tabs-pad:max(0px,calc((var(--touch-target)-var(--context-line))/2))] relative [:root[data-fold-rail=top]_&]:absolute [:root[data-fold-cover][data-fold-rail]_&]:absolute max-h-[calc(var(--context-line)+2*var(--tabs-pad))] my-[calc(-1*var(--tabs-pad))] py-[var(--tabs-pad)]" : "max-h-[var(--context-line)]"} ${stacked ? CONTEXT_STACKED_CLS : "flex-wrap"}`} title={crumb.tooltip}>
             <div className={`${CONTEXT_TITLE_CLS}${stacked ? ` ${CONTEXT_TITLE_STACKED_CLS}` : ""}`}>
@@ -427,7 +434,7 @@ export function AppHeader({
           </button>
         )}
         <div className="header-meta inline-flex items-center gap-[var(--space-2)] flex-none ml-auto text-meta [:root[data-fold-rail]_&]:ml-0 [:root[data-fold-rail=left]_&]:flex-col [:root[data-fold-rail=right]_&]:flex-col">
-          {!guideShown && <ConnectionChip
+          {!guideAlone && <ConnectionChip
             connected={chipConnected}
             word={connWord}
             quiet={((headerConnection === "reconnecting" || headerConnection === "failed") && note === null && ((selectedPane !== null && !stripInHeader) || (phoneTabRow && stripInHeader))) || statusBarShown}

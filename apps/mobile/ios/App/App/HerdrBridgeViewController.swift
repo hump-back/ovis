@@ -72,7 +72,7 @@ enum PCStore {
             let kept = Home.withoutHosted(saved: saved, names: names, ids: ids, current: current, last: last, hosted: appOrigin)
             guard !kept.dead.isEmpty else { return }
             setAside(kept.dead, as: "herdr.hosted")
-            moveAlerts = kept.dead.contains { defaults.object(forKey: "ovis.push.endpoint." + $0) != nil }
+            moveAlerts = kept.dead.contains(where: OvisPushPlugin.hasEndpoint)
             (saved, names, ids, current, last) = (kept.saved, kept.names, kept.ids, kept.current, kept.last)
             moveNotice = true
         } else {
@@ -1332,15 +1332,15 @@ class HerdrBridgeViewController: CAPBridgeViewController {
     /// Only the most recent tap may fall back to loading an address if its JavaScript did not run.
     private static var alertAttempt: UUID?
 
-    /// A tapped alert (OvisPushPlugin.tapped, `stored` the key its endpoint was kept under): its pane on the saved PC
+    /// A tapped alert (OvisPushPlugin.tapped, `stored` the pages that lead to the PC its endpoint was kept for): its pane on the saved PC
     /// that sent it (Alert.link). The page of that PC on screen and up is handed the pane, nothing loaded; otherwise that
     /// PC opens at the alert's address, as a PC picked does, after a PC's page on screen kept what it holds in memory
     /// alone. Nothing happens for an alert that names no pane or no saved PC, nor while a sheet is over the page (an
     /// SSH setup, the scanner), which stays as the person left it. Before the app's first screen is made (a tap that
     /// launched the app) that PC is only made the one it opens.
-    static func openAlert(_ alert: Alert.Payload, stored: String?) {
-        guard let link = Alert.link(saved: PCStore.saved, stored: stored, alert: alert, shell: PCStore.shellOrigin,
-                                    knownServerId: stored.flatMap { PCStore.ids[$0] }) else { return }
+    static func openAlert(_ alert: Alert.Payload, stored: [String]) {
+        guard let link = Alert.link(saved: PCStore.saved, pages: stored, alert: alert, shell: PCStore.shellOrigin,
+                                    ids: PCStore.ids, current: PCStore.current) else { return }
         guard let root = window?.rootViewController else {
             PCStore.open(link.pc, start: link.address)
             return
@@ -1373,7 +1373,7 @@ class HerdrBridgeViewController: CAPBridgeViewController {
         shown.carryThenOpen(link, from: webView)
     }
 
-    /// A tapped ring of the account's doorbell (OvisPushPlugin.tapped): the shell answers it (apps/web/src/lib/account/doorbell.ts)
+    /// A tapped ring of the account's doorbell (OvisPushPlugin.tapped): the shell answers it (next/bridge/lib/account/doorbell.ts)
     /// by opening the PC where a join waits, read from the account service, never from the ring. A page of the shell on
     /// screen is told at once; any other screen (a PC at its own address, the app's own page) gives way to the shell's
     /// first screen, the current PC kept to go back to. The shell's page also takes the ring as it starts (OvisPush
@@ -1408,7 +1408,7 @@ class HerdrBridgeViewController: CAPBridgeViewController {
         }
     }
 
-    /// ACCOUNT_RING_EVENT in apps/web/src/lib/account/doorbell.ts.
+    /// ACCOUNT_RING_EVENT in next/bridge/lib/account/doorbell.ts.
     private static let ringScript = "window.dispatchEvent(new Event('ovis-account-ring')); true"
 
     /// Opens `link`'s PC once the page in `webView` kept what it holds in memory alone, or a second on, whichever comes

@@ -1,13 +1,13 @@
-import { matchesDirectoryTarget } from "../account/myPcs.ts";
+import { matchesDirectoryTarget } from "../../../../../next/bridge/lib/account/myPcs.ts";
 import { keepFinding, keptOpenFailure } from "./keptPcFacts.ts";
-import { serverScopePath } from "../shellMode.ts";
-import type { RelayDevice } from "./device.ts";
-import type { RelayShellState } from "./shellState.ts";
-import type { RelayTransport } from "./transport.ts";
-import { PC_LIST_URL, firstTabVisit, markTabVisited, issueLaunch, setShellRoute, shellRoute } from "./shellRoute.ts";
+import { serverScopePath } from "../../../../../next/bridge/lib/shellMode.ts";
+import type { RelayDevice } from "../../../../../next/bridge/lib/relay/device.ts";
+import type { RelayShellState } from "../../../../../next/bridge/lib/relay/shellState.ts";
+import type { RelayTransport } from "../../../../../next/bridge/lib/relay/transport.ts";
+import { PC_LIST_URL, firstTabVisit, markTabVisited, issueLaunch, setShellRoute, shellRoute } from "../../../../../next/bridge/lib/relay/shellRoute.ts";
 import { CHECK_GAP_MS } from "./pcSweepOpen.ts";
-import type { ProbeTarget } from "./pcStatus.ts";
-import { ACCOUNT_READ_WAIT_MS } from "./pcHub.ts";
+import type { ProbeTarget } from "../../../../../next/bridge/lib/relay/pcStatus.ts";
+import { ACCOUNT_READ_WAIT_MS } from "../../../../../next/bridge/lib/relay/pcHub.ts";
 import { accountOpenablePcs, lastFirst, openablePcs, pcOpenability } from "./pcPick.ts";
 import { PAGE_LEAVING_EVENT } from "../paneLifetime.ts";
 import type { LaunchTarget, ShellPorts } from "./shellPorts.ts";
@@ -73,8 +73,8 @@ export function createShellFront(p: ShellPorts) {
     const [devices] = await Promise.all([p.store.list(), p.lastRead]);
     if (p.shown !== before) return;
     if (devices.length > 0 || p.account.state?.kind === "signed-in") p.keepSaved();
-    const order = p.left || p.launched || p.launchStays() || p.entries !== 0 ? null : launchOrder(devices, p.launching, p.lastPc, p.signedInNow, p.launchResumed);
-    if (order !== null || (p.signedInNow && !p.accountTried && !p.left && !p.launchStays() && p.entries === 0)) p.accountLaunch = true;
+    const order = p.left || p.launched || p.launchStays() || p.frontMoved ? null : launchOrder(devices, p.launching, p.lastPc, p.signedInNow, p.launchResumed);
+    if (order !== null || (p.signedInNow && !p.accountTried && !p.left && !p.launchStays() && !p.frontMoved)) p.accountLaunch = true;
     if (order !== null && order.length > 0) {
       p.launched = true;
       p.launchAsked = order.map(pc => pc.server_id);
@@ -87,7 +87,7 @@ export function createShellFront(p: ShellPorts) {
     } else if (order !== null && p.launchResumed) p.noneOnline = true;
     if (p.left) return;
     p.launched = p.launched || order !== null;
-    if (p.accountLaunch && (p.launchStays() || p.entries !== 0)) { p.accountLaunch = false; }
+    if (p.accountLaunch && (p.launchStays() || p.frontMoved)) { p.accountLaunch = false; }
     if (p.accountLaunch) {
       const view = p.account.state;
       const unread = p.account.enabled && (!p.accountRead || view?.kind === "signing-in" || (view?.kind === "signed-in" && view.pcs === null && view.error === null));
@@ -189,7 +189,8 @@ export function createShellFront(p: ShellPorts) {
   };
   const leaveFor = async (serverId: string, pressed = false): Promise<void> => {
     const loaded = p.entries, screen = p.shown;
-    if (!await issueLaunch(p.decisions, { launchedPc: serverId }, () => p.entries === loaded && p.shown === screen && !p.left && !p.launchStays() && (pressed || keptOpenFailure(serverId) === undefined))) return;
+    const wanted = (): boolean => p.entries === loaded && p.shown === screen && !p.left && !p.launchStays() && (pressed || keptOpenFailure(serverId) === undefined);
+    if (!await issueLaunch(p.decisions, { launchedPc: serverId }, wanted) || !wanted()) return;
     p.left = true; navigate(serverScopePath(serverId));
   };
   const findPc = async (picked?: string): Promise<void> => {

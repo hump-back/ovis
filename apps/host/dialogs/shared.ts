@@ -87,14 +87,11 @@ export const KEY = {
   left: "left",
   backtab: "shift+tab",
   backspace: "backspace",
-  // opens Codex's queue on its first question, and closes it back to the main prompt
-  // (herdr's own alt+arrow bindings apply to the keyboard, not to keys sent to the pane)
+  // Opens OmO's pending form. Codex displays its own queue shortcuts.
   openQueue: "alt+up",
-  closeQueue: "alt+down",
 } as const;
 
 type Responder =
-  | "copilot-question"
   | "codex-question"
   | "codex-async-question"
   | "codex-queued-question"
@@ -107,6 +104,7 @@ type Responder =
   | "claude-approval"
   | "claude-plan"
   | "claude-confirm"
+  | "claude-auto-check"
   | "claude-held"
   | "claude-goal"
   | "claude-scrolled"
@@ -134,10 +132,8 @@ type Responder =
   | "agy-question"
   | "agy-approval"
   | "agy-trust"
-  | "devin-trust"
   | "hermes-approval"
   | "dsh-question"
-  | "kiro-approval"
   | "hermes-help"
   | "hermes-status"
   | "hermes-version"
@@ -150,14 +146,13 @@ type Responder =
   | "opencode-permission"
   | "opencode-v1-question"
   | "fallback-menu"
-  | "fallback-gjc-menu"
-  | "fallback-keys"
-  | "cmd-question";
+  | "fallback-keys";
 
 export type ParsedPrompt = InteractivePrompt & {
   resultText?: string;
   catalogChanged?: true;
   responder: Responder;
+  codexCloseKey?: string | null;
   omoQuestion?: { call: string; index: number } | undefined;
   /**
    * An OmO question its call asks alone, and does not wait on: the key OmO files its answer under and its options' labels
@@ -202,12 +197,6 @@ export type ParsedPrompt = InteractivePrompt & {
   ompFormPositionUnverified?: true;
   /** The uniquely matched radio group in the bound omp form call, stable as the box scrolls. */
   ompFormRadioGroup?: number;
-  /** gjc's selector: its title's rows as drawn, top to bottom, which the card splits into a question and a body (apps/host/panes/gjc-ask.ts) */
-  gjcTitleRows?: string[];
-  /** gjc's selector: the width of its outer border rule, when framed, for width-consistent soft-wrap checks (apps/host/panes/gjc-ask.ts) */
-  gjcTitleWidth?: number;
-  /** gjc: the pane's one open ask call and question index this card was bound to (apps/host/panes/gjc-ask.ts), rechecked before committing keys */
-  gjcCall?: string;
   claudeUltracode?: boolean | null;
   /**
    * the shell command of an approval dialog the approval hub binds a held request to (apps/host/approvals/hub.ts): Claude's
@@ -226,7 +215,8 @@ export type ParsedPrompt = InteractivePrompt & {
   approvalHeldOnly?: true;
   /** the pending request in the agent's own record whose command the card shows (dialogs/record.ts), checked again before each key */
   record?: RecordRequest;
-  copilotAsk?: RecordRequest;
+  /** a generic card's rows as its id covers them, each with its number on the screen: which of them changed is what a refusal's log line names */
+  idRows?: readonly (readonly [row: number, text: string])[];
   /** A Codex request bound to this card. A paged question can only be answered on the same live selection, never by keys. */
   servedAsk?: { key: string; pageSelection?: string | undefined };
   menuLabels: string[];
@@ -378,6 +368,11 @@ export type CardWords = string | CardText;
 
 export function own(key: CardTextKey, vars?: CardText["vars"]): CardText {
   return vars === undefined ? { key } : { key, vars };
+}
+
+/** The rows under a review of the answers. Its own two words are known, so the card says them in the person's language. */
+export function reviewOptions(rows: readonly NumberedRow[]): PromptDraft["options"] {
+  return rows.map(({ label }) => ({ label: label === "Submit answers" || label === "Cancel" ? own(label) : label, description: null }));
 }
 
 export function englishOf(words: CardWords): string {

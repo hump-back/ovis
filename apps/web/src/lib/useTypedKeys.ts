@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from "react";
-import type { GhosttyTerminal } from "./ghostty/terminal.ts";
-import { hasModifiers, navigationSequence, stepModifier, terminalChord, type ModifierLatch, type StickyModifiers } from "./keys.ts";
-import { keyBarInputSequence, type KeyBarKeyItem } from "./keyBar.ts";
+import type { GhosttyTerminal } from "../../../../packages/terminal/ghostty/terminal.ts";
+import { hasModifiers, navigationSequence, stepModifier, terminalChord, type ModifierLatch, type StickyModifiers } from "../../../../packages/terminal/keys.ts";
+import { keyBarInputSequence, type KeyBarKeyItem } from "../../../../packages/terminal/keyBar.ts";
 import { DOUBLE_ESCAPE_GAP_MS, hermesCtrlCTooSoon, stopKey } from "./hermesStop.ts";
-import { frameRows } from "./terminalScreen.ts";
+import { frameRows } from "../../../../packages/terminal/terminalScreen.ts";
 import type { Translate } from "./i18n.ts";
 import { markTyped, type HerdrSocket } from "./ws.ts";
 import { isAgentBusy } from "../../../../packages/protocol/agent-status.ts";

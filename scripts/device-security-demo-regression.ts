@@ -46,16 +46,10 @@ async function reveal(target: Locator): Promise<void> {
   await target.evaluate((node) => node.scrollIntoView({ block: "end" }));
 }
 
-/**
- * With no device paired the list says so, and the connection map over it, which then draws this PC alone, says it in
- * the list's own words (`words`): once each, and nowhere else on the page.
- */
+/** With no device paired the list says so (`words`), once on the page. */
 async function nonePaired(page: Page, words: string): Promise<void> {
-  const map = page.locator('[data-testid="relay-orbit-map"]');
   await page.locator(".devices-panel").getByText(words, { exact: true }).waitFor();
-  await map.getByText(words, { exact: true }).waitFor();
-  assert.equal(await page.getByText(words, { exact: true }).count(), 2, "the list and the map say it once each");
-  assert.equal(await map.locator("[data-orbit-node]").count(), 0, "the map draws this PC alone");
+  assert.equal(await page.getByText(words, { exact: true }).count(), 1, "the list says it once");
 }
 
 /**
@@ -245,9 +239,9 @@ await withDemoBrowser({ tempPrefix: "herdr-device-security-demo-" }, async ({ ne
       const press = async (target: Locator): Promise<void> => { if (phone) await target.tap(); else await target.click(); };
       const startCode = async (page: Page): Promise<void> => {
         await press(page.locator('.settings-dialog [data-section="devices"]').getByRole("button", { name: label("Add a connection"), exact: true }));
-        // Pair with a code is under the relay tab, or under SSH where the PC has no relay tab
+        // Pair with a code is under the relay tab, or under Address where the PC has no relay tab
         const relayTab = page.locator('.connect-phone-dialog .connect-tabs [data-tab="relay"]');
-        await press((await relayTab.count()) > 0 ? relayTab : page.locator('.connect-phone-dialog .connect-tabs [data-tab="ssh"]'));
+        await press((await relayTab.count()) > 0 ? relayTab : page.locator('.connect-phone-dialog .connect-tabs [data-tab="address"]'));
         const pairByCode = page.locator('.connect-phone-dialog .connect-tab:not([hidden]) [data-testid="pair-with-code"]');
         const getCode = pairByCode.getByRole("button", { name: label("Get a pairing code"), exact: true });
         await pairByCode.locator(".compact-pair-code").or(getCode).first().waitFor();

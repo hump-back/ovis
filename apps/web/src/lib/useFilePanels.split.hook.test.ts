@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "bun:test";
+import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import { act, createElement } from "react";
 import { browserPanels } from "./browserPanels.ts";
 import { docPanels } from "./docPanels.ts";
@@ -7,6 +7,7 @@ import { FILE_PREVIEW_KEY, WEB_PANEL_KEY } from "./historyKeys.ts";
 import { openPage, type Page } from "./page.fixture.ts";
 import { stubGlobals } from "./test-helpers.ts";
 import { DEFAULT_SETTINGS, type Settings } from "./settings-model.ts";
+import { usageCounters } from "./usageCounters.ts";
 import { useFilePanels, type FilePanelsParams } from "./useFilePanels.ts";
 
 const PANE = { pane_id: "p1", tab_id: "t1", terminal_id: "p1:term" };
@@ -462,6 +463,17 @@ it("gives the keyboard to the pane when the popup's file went beside it and clos
   await act(async () => { await new Promise((done) => { requestAnimationFrame(done); }); });
   expect(tabs()).toEqual(["file docs/guide.md"]);
   expect(page.window.document.activeElement?.className).toBe("xterm-helper-textarea");
+});
+
+it("counts an HTML file that somebody opens, beside its pane or over the app, and no other file", async () => {
+  const counted = spyOn(usageCounters, "paneUse").mockImplementation(() => {});
+  try {
+    for (const fileOpen of ["split", "popup"] as const) {
+      await mount({}, { fileOpen });
+      for (const path of ["out/report.html", "notes.md"]) await act(async () => { panels.openFile({ path, paneId: "p1", machineId: "local" }); });
+    }
+    expect(counted.mock.calls).toEqual([["html_page", "local"], ["html_page", "local"]]);
+  } finally { counted.mockRestore(); }
 });
 
 it("remembers no page a paired PC's own Ovis keeps: this window never asks that PC to open one", async () => {

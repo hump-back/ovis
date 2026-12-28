@@ -28,6 +28,15 @@ public class BundledShellTest {
     }
 
     @Test
+    public void theNewScreensOfAPcAreTheirOwnPageAndTheShellWhereItHasNone() {
+        Route next = get("/s/" + ID + "/next/");
+        assertEquals("text/html", next.type);
+        assertFalse(next.render);
+        assertEquals("next.html", BundledShell.plan(next, false, PAGE, RENDER, (file) -> true).asset);
+        assertEquals("index.html", BundledShell.plan(next, false, PAGE, RENDER, "index.html"::equals).asset);
+    }
+
+    @Test
     public void aPcsRenderHostIsRenderHtmlWithItsOwnPolicyNotTheShell() {
         Route render = get("/s/" + ID + "/~render");
         assertEquals(Route.Kind.FILE, render.kind);

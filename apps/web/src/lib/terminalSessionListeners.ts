@@ -1,6 +1,6 @@
 import { EMPTY_DRAFT, draftIsEmpty, holdBefore } from "./draft.ts";
 import { demoBuild } from "./demo.ts";
-import { fitLineHeight } from "./terminalLineHeight.ts";
+import { fitLineHeight } from "../../../../packages/terminal/terminalLineHeight.ts";
 import { adoptPaneGrid } from "./terminalViewport.ts";
 import { VIEW_BUFFER_MAX, inUse, releaseViews } from "./paneTerminalShared.ts";
 import { herdrUiKnown, loadHerdrUi } from "./herdrUi.ts";

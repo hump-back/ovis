@@ -71,11 +71,12 @@ const mark = (at: number, row: number, on: string): string => at === row ? on : 
 const CARDS = {
   codex: (command: string, at = 0) => `\nWould you like to run the following command?\n${command}\n${mark(at, 0, "›")} 1. Yes, proceed\n${mark(at, 1, "›")} 2. Yes, and don't ask again for this command\n${mark(at, 2, "›")} 3. No, cancel\nPress enter to confirm or esc to cancel\n`,
   claude: (command: string, at = 0) => `\nBash command\n\n  ${command}\n  Fetch HTTP headers.\n\nThis command requires approval\n\nDo you want to proceed?\n${mark(at, 0, "❯")} 1. Yes\n${mark(at, 1, "❯")} 2. No\n\nEsc to cancel · Tab to amend · ctrl+e to explain\n`,
-  copilot: (command: string) => readFileSync(new URL("../fixtures/copilot-1.0.109-run-command.txt", import.meta.url), "utf8").replaceAll("echo audit-check > out.txt", command),
+  letta: (command: string) => (JSON.parse(readFileSync(new URL("../fixtures/record-cards/letta.json", import.meta.url), "utf8")) as { turns: { turn: string; screen: string }[] }).turns
+    .find(({ turn }) => turn === "short-d")!.screen.replaceAll("touch am-short-letta-short-d.flag", command),
 };
 
 test.each([
-  ["codex", 1, ['"\\u001b[B" on 0', '"\\r" on 1']], ["claude", 1, ['"\\u001b[B" on 0', '"\\r" on 1']], ["copilot", 1, ['"\\u001b[27u" on 0']],
+  ["codex", 1, ['"\\u001b[B" on 0', '"\\r" on 1']], ["claude", 1, ['"\\u001b[B" on 0', '"\\r" on 1']], ["letta", 2, ['"\\u001b[27u" on 0']],
 ] as const)("presses %s's approval keys at once on herdr-core, none on a card that comes up while a key's attach opens", async (agent, option, keys) => {
   const draw = CARDS[agent];
   for (const changesAt of [null, ...keys.keys()]) await withPane(agent, "blocked", draw("echo first"), async (pane) => {

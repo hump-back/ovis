@@ -1,5 +1,5 @@
 import { machineReadError, machineRoster } from "../services/machines/machine-profile.ts";
-import { connectionData } from "../core/index.ts";
+import { connectionData, markSdkConnection } from "../core/index.ts";
 import { bearerMatches, isSecureRequest, unauthorizedJson } from "../services/access/auth.ts";
 import { newStreamKey, streamCookie, streamKeys } from "../services/access/devices.ts";
 import { errorResponse } from "../herdr/worded-errors.ts";
@@ -9,11 +9,10 @@ import type { MachineRelay } from "../services/machines/machine-relay.ts";
 import { badRequest, jsonResponse, setRequestRoute } from "../platform/http.ts";
 import { sameOrigin } from "../services/access/machine-security.ts";
 import { auditConnection } from "../services/access/audit-log.ts";
+import { fromSdkCaller } from "../../../packages/protocol/delegation.ts";
 import { NO_ROUTE, type RouteAnswer, type RouteRequest } from "./route-request.ts";
 import { paneContext } from "../agents/common/pane-context.ts";
 import { handleMachineFileRequest } from "../services/files/machine-files.ts";
-import { bridgeIdentity } from "../services/machines/bridge.ts";
-import { discoverHerdrSessions } from "../herdr-host/herdr-discovery.ts";
 import type { MachineRoster } from "../../../packages/protocol/machines.ts";
 import { pcLinks } from "../../../packages/protocol/pc-links.ts";
 import { listedDevices } from "../services/access/listed-devices.ts";
@@ -22,7 +21,7 @@ import { RECEIPT_RESUME_ID } from "../../../packages/protocol/receipt-resume.ts"
 import { visitSurface } from "../services/telemetry-records.ts";
 import type { TelemetryIngress } from "../../../packages/protocol/telemetry.ts";
 
-const OTHER_MACHINE_FILES = /^\/api\/(?:fs\/|pane\/(?:files|docs|image)$|workspace\/(?:diff\/|git\/|directories$|pr(?:$|\/)))/;
+const OTHER_MACHINE_FILES = /^\/api\/(?:fs\/|pane\/(?:files|docs|image)$|workspace\/(?:diff\/|git\/|git-resolve$|clone$|directories$|prs?$|pr\/))/;
 
 // the panes' files are on another machine: this disk's would be shown, listed, diffed or written as theirs,
 // so what is read there is read there (herdr-core/machine-files.ts), and the rest is refused
@@ -41,27 +40,15 @@ async function otherMachineFileResponse(
   return jsonResponse({ error: { code: "unsupported", message: "Diffs, git, edits and searches of another machine of herdr-core are not reachable from Ovis yet" } }, 501);
 }
 
-/** Another PC's files, this PC as another server's bridge, its PCs and their links, and terminal sockets. */
+/** Another PC's files, this PC's PCs and their links, and terminal sockets. */
 export function pcRoutes(route: RouteRequest): RouteAnswer | Promise<RouteAnswer> {
-  const { request, url, ctx, target, permissions, access, bridgeAuthorized, ownWindow, profileRoster, engineRefusal, pathname } = route;
-  const { options, token, bootId, devices, preferences, herdrSidebar, browserSnapshot, seen } = ctx.services;
-  const { sidecar, clientSnapshot, machines } = ctx.services.core;
+  const { request, url, ctx, target, permissions, access, ownWindow, profileRoster, engineRefusal, pathname } = route;
+  const { options, bootId, devices, preferences, herdrSidebar, browserSnapshot, seen } = ctx.services;
+  const { clientSnapshot, machines } = ctx.services.core;
   if (options.localFiles === false && OTHER_MACHINE_FILES.test(pathname)) {
     return otherMachineFileResponse(request, url, pathname, options);
   }
 
-  if (pathname === "/api/bridge") return (async () => {
-    setRequestRoute(pathname);
-    const discover = url.searchParams.get("discover") === "herdr";
-    // discovery is the owner's (a paired driving device, their Tailscale login, this PC) or the bridge token's, on a
-    // tokenless installation too; the identity alone stays the bridge token's there
-    if (discover && !bridgeAuthorized && !permissions.owner) return jsonResponse({ error: { code: "forbidden", message: "Only the owner can discover this PC's sessions" } }, 403);
-    if (token === "" && !bridgeAuthorized && !discover) return unauthorizedJson();
-    try {
-      const identity = await bridgeIdentity(sidecar);
-      return jsonResponse(discover ? { ...identity, found_herdr_sessions: await discoverHerdrSessions() } : identity);
-    } catch (error) { return errorResponse(error); }
-  })();
   if (profileRoster || pathname === "/api/pc-links") return (async () => {
     setRequestRoute(pathname);
     if (!sameOrigin(request)) return jsonResponse({ error: { code: "invalid_origin", message: "Use PC controls from this app" } }, 403);
@@ -96,7 +83,7 @@ export function pcRoutes(route: RouteRequest): RouteAnswer | Promise<RouteAnswer
       const response = await handleMachineRequest(request, machines, {
         target, preferences, herdrSidebar, seen, browserPanels: ctx.services.browserPanels ?? undefined, pairings, relayBudget: ctx.relayBodyBudget,
         readOnly: permissions.readOnly, owner: permissions.owner, ownWindow,
-        onRevoke: permissions.streamLifetime(devices), accountOpensAll: devices.opensAll(), ovisPort: ctx.port,
+        onRevoke: permissions.streamLifetime(devices), accountOpensAll: devices.opensAll(),
         person: personCaller(route, { device: false }),
       });
       response.headers.set("cache-control", "no-store");
@@ -117,7 +104,7 @@ function eventSubscription(route: RouteRequest, issue: boolean) {
 }
 
 async function terminalSocket(route: RouteRequest, machineId: string | null): Promise<Response | undefined> {
-  const { request, pathname, url, headers, ctx, permissions, access, bridgeAuthorized, loopback, requestIngress } = route;
+  const { request, pathname, url, headers, ctx, permissions, access, loopback, requestIngress } = route;
   const { options, token, preferences, herdrSidebar, browserSnapshot, seen } = ctx.services;
   const { machines } = ctx.services.core;
   const { deviceId, readOnly } = permissions;
@@ -135,7 +122,7 @@ async function terminalSocket(route: RouteRequest, machineId: string | null): Pr
       });
       if (!relay) return jsonResponse({ error: { code: "machine_offline", message: "This PC is disconnected" } }, 503);
       request.signal.throwIfAborted();
-      const upgraded = ctx.upgrade(request, { headers, data: connectionData({ relay, ...permissions.terminalGrant(false) }) });
+      const upgraded = ctx.upgrade(request, { headers, data: connectionData({ relay, ...permissions.terminalGrant() }) });
       if (upgraded) return undefined;
       relay.close();
     } catch {
@@ -145,25 +132,27 @@ async function terminalSocket(route: RouteRequest, machineId: string | null): Pr
     return new Response("websocket upgrade required", { status: 426 });
   }
   // what the daily active message counts of this visit: the page's kind of screen and the way it came in;
-  // nothing for another server's bridge, or for a surface no page names (visitSurface)
-  const surface = bridgeAuthorized ? false : visitSurface(url.searchParams.get("surface"));
-  const observed = surface === false ? undefined : requestIngress(false);
+  // nothing for a surface no page names (visitSurface)
+  const surface = visitSurface(url.searchParams.get("surface"));
+  const observed = surface === false ? undefined : requestIngress();
   const ingress: TelemetryIngress | undefined = observed === "direct" ? (loopback ? "local" : "lan") : observed;
   // Reuse the terminal socket for the same authorized event document as /api/machines/events.
-  const useMachineEvents = machines && !bridgeAuthorized && process.env["OVIS_MACHINE_EVENTS_WS"] !== "0";
+  const useMachineEvents = machines && process.env["OVIS_MACHINE_EVENTS_WS"] !== "0";
   const events = useMachineEvents ? eventSubscription(route, true) : undefined;
   if (events?.issuedKey) headers.append("set-cookie", streamCookie(events.issuedKey, isSecureRequest(request)));
   const machineEvents = machines && events ? {
-    manager: machines, viewer: permissions, preferences, herdrSidebar, seen, browserPanels: ctx.services.browserPanels ?? undefined, pairings: events.pairings,
+    manager: machines, preferences, herdrSidebar, seen, browserPanels: ctx.services.browserPanels ?? undefined, pairings: events.pairings,
   } : undefined;
   const managedReceipts = options.bridgeOnly === true && ctx.peer.kind !== "relay" && bearerMatches(request, token);
-  const upgraded = ctx.upgrade(request, { headers, data: auditConnection(connectionData({
-    ...permissions.terminalGrant(bridgeAuthorized), bridge: bridgeAuthorized, managedReceipts,
+  const data = connectionData({
+    ...permissions.terminalGrant(), managedReceipts,
     ...(machineEvents === undefined ? {} : { machineEvents }),
     ...(commandBrowser === undefined ? {} : { commandBrowser }),
     ...(ctx.peer.kind === "relay" && ctx.peer.device.id === deviceId && ctx.peer.key ? { provedKey: ctx.peer.key } : {}),
     ...(surface ? { surface } : {}), ...(ingress === undefined ? {} : { ingress }),
-  }), ctx.services.auditLog, route.actor) });
+  });
+  if (fromSdkCaller(request.headers)) markSdkConnection(data);
+  const upgraded = ctx.upgrade(request, { headers, data: auditConnection(data, ctx.services.auditLog, route.actor) });
   if (upgraded) return undefined;
   return new Response("websocket upgrade required", { status: 426 });
 }

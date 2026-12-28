@@ -113,13 +113,10 @@ const CAPABILITIES: Readonly<Record<string, LaunchCapabilities>> = {
   "dsh-tui": { ...NO_CAPABILITIES, efforts: DSH_EFFORTS },
   // the other agents' own `--help`, 2026-11-30: a model flag each, and an effort flag with the levels it lists
   agy: { ...MODEL_ONLY, efforts: ["low", "medium", "high", "xhigh", "max"] }, // 1.5.20
-  copilot: { ...MODEL_ONLY, efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"], effortFlag: "--reasoning-effort" }, // 1.0.109
-  muse: { ...MODEL_ONLY, efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"], effortFlag: "--reasoning-effort" }, // 1.4.25
   hermes: { ...MODEL_ONLY, efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"], effortFlag: "--reasoning" }, // 0.21.5
   "prime-agent": { ...MODEL_ONLY, efforts: ["off", "minimal", "low", "medium", "high", "xhigh", "max"], effortFlag: "--thinking" }, // 0.10.5
-  cmd: { ...MODEL_ONLY, efforts: ["low", "medium", "high"] }, // 1.88.2
-  devin: MODEL_ONLY, grok: MODEL_ONLY, omp: MODEL_ONLY, omo: MODEL_ONLY, gjc: MODEL_ONLY,
-  pi: MODEL_ONLY, letta: MODEL_ONLY, gemini: MODEL_ONLY, kimi: MODEL_ONLY, qwen: MODEL_ONLY,
+  grok: MODEL_ONLY, omp: MODEL_ONLY, omo: MODEL_ONLY,
+  pi: MODEL_ONLY, letta: MODEL_ONLY, qwen: MODEL_ONLY,
 };
 
 const MODEL_ALIASES: Readonly<Record<string, readonly string[]>> = {

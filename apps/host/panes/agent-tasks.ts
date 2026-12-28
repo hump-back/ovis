@@ -6,7 +6,7 @@ export { agyTasks, readTaskLine, taskCount, type SessionTasks, type TaskCount } 
 import { piRunLive, piSubagentTasks, readPiRuns, sessionRuns, type PiRun } from "../agents/pi/pi-subagents.ts";
 import { recordedRows } from "../agents/common/recorded-task-ledger.ts";
 import type { AgyStore } from "../agents/agy/agy-store.ts";
-import { isTaskAgent, listOnlyAgent, type TaskAgent } from "../../../packages/protocol/task-agents.ts";
+import { isTaskAgent, type TaskAgent } from "../../../packages/protocol/task-agents.ts";
 
 /**
  * The pane's background count and task list (GET /api/pane/omo-tasks). Only agy, grok
@@ -54,8 +54,6 @@ interface Tracked extends SessionTasks {
   pane: HerdrPane & { agent: TaskAgent }; agent: TaskAgent; path: string; started: number | null; owner: string | null; resolvedAt: number;
   ino: number; offset: number; decoder: StringDecoder; partial: string; told: string | null; running: number;
   readComplete?: boolean;
-  /** Keep the last published rows and count until the replay reaches the end of the file. */
-  beforeReplay?: OmoTask[];
   /** pi: the folder its runs are kept in, and what was read of it */
   runs?: string; runCache?: Map<string, { stamp: string; run: PiRun | null }>; listCache?: Map<string, { stamp: string; run: PiRun | null }>;
 }
@@ -84,27 +82,22 @@ function readOn(tracked: Tracked, now: number): void {
     if (!stat.isFile()) return;
     const { ino, size } = stat;
     if (ino !== tracked.ino || size < tracked.offset) {
-      delete tracked.beforeReplay;
       delete tracked.grokReminder;
       delete tracked.agyHistory;
       delete tracked.agyDispatch;
       delete tracked.ended;
-      delete tracked.museLinks;
       Object.assign(tracked, { ino, offset: 0, told: null, running: 0, decoder: new StringDecoder("utf8"), partial: "", promptAt: null, tasks: new Map() });
     }
-    // a list-only agent's large log is read a chunk per poll; a turn-holding agent's at once, as its hold depends on the whole read
-    const end = listOnlyAgent(agent) ? Math.min(size, tracked.offset + READ_CHUNK) : size;
-    if (end < size) tracked.beforeReplay ??= transcriptRows(tracked, now);
-    const buffer = Buffer.alloc(Math.min(READ_CHUNK, Math.max(0, end - tracked.offset)));
-    while (tracked.offset < end) {
-      const read = readSync(fd, buffer, 0, Math.min(buffer.length, end - tracked.offset), tracked.offset);
+    // read at once: a hold depends on the whole read
+    const buffer = Buffer.alloc(Math.min(READ_CHUNK, Math.max(0, size - tracked.offset)));
+    while (tracked.offset < size) {
+      const read = readSync(fd, buffer, 0, Math.min(buffer.length, size - tracked.offset), tracked.offset);
       if (read <= 0) break;
       tracked.offset += read;
       const lines = (tracked.partial + tracked.decoder.write(buffer.subarray(0, read))).split("\n");
       tracked.partial = lines.pop()!;
       for (const line of lines) readTaskLine(agent, tracked, line);
     }
-    if (tracked.offset === size) delete tracked.beforeReplay;
     tracked.readComplete = size > 0 && tracked.offset === size && tracked.partial === "";
   } catch {} finally { closeSync(fd); }
 }
@@ -173,7 +166,7 @@ export class AgentTaskStatus {
     if (!tracked || (expected !== undefined && tracked.agent !== expected)) return null;
     if (tracked.agent === "pi") return piSubagentTasks(readPi(tracked, this.now(), true), this.now());
     this.poll(paneId);
-    return tracked.beforeReplay ?? transcriptRows(tracked, this.now());
+    return transcriptRows(tracked, this.now());
   }
 
   /** A pi pane's subagent runs for its task list, read now; null for a pane not known to run pi. */
@@ -252,17 +245,10 @@ export class AgentTaskStatus {
     }
     this.failed.delete(pane.pane_id);
     if (current !== undefined && current.agent === agent && current.path === found.path && current.runs === found.runs
-      && (current.owner === found.owner || listOnlyAgent(agent))) {
-      const rebound = current.owner !== found.owner || current.started !== found.started;
+      && current.owner === found.owner) {
       current.resolvedAt = this.now();
       current.pane = { ...pane, agent };
       current.started = found.started ?? current.started;
-      current.owner = found.owner;
-      if (rebound && listOnlyAgent(agent)) {
-        // The log cursor belongs to the file. The visible jobs belong to the new birth.
-        if (current.beforeReplay) { current.beforeReplay = []; current.running = 0; current.told = null; }
-        this.poll(pane.pane_id);
-      }
       return;
     }
     if (current !== undefined) this.deps.onReset(pane.pane_id, agent);
@@ -274,7 +260,6 @@ export class AgentTaskStatus {
     for (const [paneId, tracked] of this.panes) {
       if (only !== undefined && paneId !== only) continue;
       readOn(tracked, this.now());
-      if (tracked.beforeReplay) continue;
       const count = taskCount(tracked, tracked.started, this.now(), tracked.agent === "agy" || tracked.agent === "pi" ? START_SLACK_MS : 0);
       // a timer is held past the hold's limit only while its process lasts: no event tells that of a pane at rest.
       // Nor does any bring the lookup after one that failed, which keeps what the pane holds or lets it go

@@ -40,7 +40,7 @@ export function bridgePins(hc: Hc, store: PinStore, machineId: string, stateDir:
   const keyOf = (address: string) => `${machineId}:${address}`;
   const agreedKey = (address: string) => `${core}/${address}`;
   /**
-   * An Ovis pin keeps only a terminal's address, which another core's terminal may share (the desktop app moving to
+   * An Ovis pin keeps only a terminal's address, which another core's terminal may share (a server that moves to
    * another hc session keeps its pins): it is the core's that agreed it pinned, and of another core it is not listed
    * here until this core agrees it too. It is neither copied to this core's terminal nor dropped from the list.
    */

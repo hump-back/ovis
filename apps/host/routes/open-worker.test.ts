@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, mock, spyOn } fro
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as claude from "../agents/claude/claude-selection.ts";
+import * as box from "../core/claude-live-box.ts";
 import * as herdr from "../herdr/client.ts";
 import * as agy from "../panes/agy-selection.ts";
 import * as starts from "../platform/process-start.ts";
@@ -12,7 +13,6 @@ import { openWorker } from "./native-task-routes.ts";
 const HARNESSES = ["claude", "codex", "agy"] as const;
 type Harness = typeof HARNESSES[number];
 const UNCONFIRMED = "task_target_unconfirmed";
-const FIRST_PROMPT = "codex_first_prompt";
 const PERSON_WAIT = 30 * 60;
 // on Windows every Codex is refused for its platform before its runtime or setting is looked at
 const windows = process.platform === "win32";
@@ -25,8 +25,11 @@ afterAll(() => {
 });
 afterEach(() => mock.restore());
 
-/** What the new tab shows: `named`, whether the agent told its conversation; `detected`, whether the runtime names the agent. */
-const NEW = { detected: true, named: false, session: "first", status: "unknown", readable: true, screen: "" };
+/**
+ * What the new tab shows: `named`, whether the agent told its conversation; `detected`, whether the runtime names the agent;
+ * `dialog`, whether Claude's own record says that it waits at one; `drawn`, whether its screen can be read then.
+ */
+const NEW = { detected: true, named: false, session: "first", status: "unknown", readable: true, screen: "", dialog: false, drawn: true };
 /** Changes of the tab, each from its second on. */
 type Changes = readonly (readonly [second: number, change: Partial<typeof NEW>])[];
 
@@ -38,6 +41,11 @@ async function open(runtime: RuntimeCapabilities, agent: Harness, changes: Chang
   spyOn(served, "capabilities").mockReturnValue(runtime);
   spyOn(claude, "selectedClaudePane").mockImplementation(async pane => ({ ...pane, agent_session: tab().named ? session("ovis:claude") : null }));
   spyOn(claude, "claudeSelectionCurrent").mockReturnValue(true);
+  spyOn(box, "claudeDialogOpen").mockImplementation(async () => tab().drawn && tab().dialog);
+  spyOn(box, "claudeDialogClosed").mockImplementation(async () => {
+    if (!tab().drawn) throw new Error("no answer");
+    return !tab().dialog;
+  });
   spyOn(agy, "agySelection").mockImplementation(async () => tab().named ? tab().session : null);
   spyOn(herdr, "paneRead").mockImplementation(async () => ({ text: tab().screen }) as never);
   spyOn(herdr, "paneProcessInfo").mockImplementation(async id => {
@@ -76,11 +84,16 @@ for (const runtime of [HERDR, HERDR_CORE]) describe(`a new worker's tab on ${run
   });
 
   it.skipIf(windows).each(HARNESSES)("asks for a person after 10 seconds when its %s names no conversation, and ends 30 minutes later", async agent => {
-    const reason = agent === "codex" && runtime === HERDR ? FIRST_PROMPT : UNCONFIRMED;
+    // no person can help a Codex on herdr: it is never bound there
+    const never = agent === "codex" && runtime === HERDR;
+    const reason = never ? "codex_herdr_unsupported" : UNCONFIRMED;
     const opened = await open(runtime, agent, [[0, { status: "idle" }]]);
-    expect(opened).toMatchObject({ sent: false, state: "needs_terminal", reason, reasons: [reason] });
-    between(opened.told[0]!.second, 9, 10);
-    between(opened.second, opened.told[0]!.second + PERSON_WAIT, opened.told[0]!.second + PERSON_WAIT + 2);
+    expect(opened).toMatchObject({ sent: false, state: "needs_terminal", reason, reasons: never ? [] : [reason] });
+    if (never) between(opened.second, 9, 10);
+    else {
+      between(opened.told[0]!.second, 9, 10);
+      between(opened.second, opened.told[0]!.second + PERSON_WAIT, opened.told[0]!.second + PERSON_WAIT + 2);
+    }
     const spawned = await open(runtime, agent, [[0, { status: "idle" }]], { spawn: true });
     expect(spawned).toMatchObject({ sent: false, state: "needs_terminal", reason });
     between(spawned.second, 9, 10);
@@ -150,33 +163,26 @@ for (const runtime of [HERDR, HERDR_CORE]) describe(`a new worker's tab on ${run
   });
 });
 
-describe.skipIf(windows)("the first prompt a new Codex needs on herdr", () => {
-  const first = (...changes: Changes) => open(HERDR, "codex", [[0, { status: "idle" }], ...changes]);
+describe("the question a new Claude opens with, which herdr calls idle", () => {
+  const asks = { named: true, status: "idle", dialog: true };
 
-  it("is asked for only until it confirmed the conversation, whatever the status is then", async () => {
-    for (const status of ["working", "unknown"]) {
-      const opened = await first([60, { named: true, status }], [66, { status: "idle" }]);
-      expect(opened).toMatchObject({ sent: true, reasons: [FIRST_PROMPT, undefined] });
-      between(opened.told[1]!.second, 60, 62);
-      between(opened.second, 66, 68);
-    }
+  it("is told as one for its person at once, and its task goes by itself after the answer", async () => {
+    const opened = await open(HERDR, "claude", [[0, { named: true }], [4, asks], [300, { dialog: false }]]);
+    expect(opened).toMatchObject({ sent: true, reasons: [UNCONFIRMED] });
+    between(opened.told[0]!.second, 4, 5);
+    between(opened.second, 300, 302);
   });
 
-  it("is not the reason of a task that ends while its confirmed Codex still works", async () => {
-    const opened = await first([60, { named: true, status: "working" }]);
-    expect(opened).toMatchObject({ sent: false, state: "needs_terminal", reason: UNCONFIRMED, reasons: [FIRST_PROMPT, undefined] });
-    between(opened.second, opened.told[0]!.second + PERSON_WAIT, opened.told[0]!.second + PERSON_WAIT + 2);
+  it("goes on waiting while its screen cannot be read: only Claude's own box ends the wait", async () => {
+    const opened = await open(HERDR, "claude", [[0, asks], [60, { drawn: false }], [90, { drawn: true }], [300, { dialog: false }]]);
+    expect(opened).toMatchObject({ sent: true, reasons: [UNCONFIRMED] });
+    between(opened.second, 300, 302);
   });
 
-  it("still leaves a person to look while nothing tells which process is in front", async () => {
-    const opened = await first([60, { named: true, status: "working", readable: false }], [90, { readable: true }], [120, { status: "idle" }]);
-    expect(opened).toMatchObject({ sent: true, reasons: [FIRST_PROMPT, UNCONFIRMED, undefined] });
-    expect(await first([60, { named: true, status: "idle", readable: false }]))
-      .toMatchObject({ sent: false, state: "needs_terminal", reason: UNCONFIRMED, reasons: [FIRST_PROMPT, UNCONFIRMED] });
-  });
-
-  it("is not followed by a call for a person over one missed read of the conversation", async () => {
-    const opened = await first([60, { named: true, status: "working" }], [80, { named: false }], [83, { named: true }], [120, { status: "idle" }]);
-    expect(opened).toMatchObject({ sent: true, reasons: [FIRST_PROMPT, undefined] });
+  it("ends the task unsent when nobody answers it, or when another Claude runs there after it", async () => {
+    const left = await open(HERDR, "claude", [[0, asks]]);
+    expect(left).toMatchObject({ sent: false, state: "needs_terminal", reason: UNCONFIRMED, reasons: [UNCONFIRMED] });
+    between(left.second, PERSON_WAIT, PERSON_WAIT + 2);
+    expect(await open(HERDR, "claude", [[0, asks], [60, { dialog: false, session: "second" }]])).toMatchObject({ sent: false, reasons: [UNCONFIRMED] });
   });
 });

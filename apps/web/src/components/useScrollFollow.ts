@@ -1,7 +1,7 @@
-import { LAYOUT_SCROLL_END, LAYOUT_SCROLL_START, layoutScroll } from "../lib/layoutScroll.ts";
+import { LAYOUT_SCROLL_END, LAYOUT_SCROLL_START, layoutScroll } from "../../../../packages/terminal/layoutScroll.ts";
 import { useCallback, useEffect, useLayoutEffect } from "react";
 import { dropPendingListScroll } from "../lib/followScroll.ts";
-import { dismissKeyboardOn } from "../lib/keyboard.ts";
+import { dismissKeyboardOn } from "../../../../packages/terminal/keyboard.ts";
 import { useFacesArrived } from "../lib/fontFaces.ts";
 import type { ChatViewScope } from "./chatViewScope.ts";
 

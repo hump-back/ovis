@@ -1,16 +1,13 @@
 # Moving herdr's session to herdr-core
 
-The current runtime differences and migration warnings are tracked in
-[the runtime capability matrix](runtime-capability-matrix.md).
-
 In Settings > Runtime, the herdr-core row's button reads "Move…" on a PC whose Ovis serves herdr's
 TUI, has herdr-core 0.1.23 or newer, can switch its runtime (Linux and macOS, started by Ovis's launcher) and has no
 Herdr app installed (the app arranges a core in a document Ovis never writes). It opens "Move
 everything to herdr-core", which moves all of herdr's session or nothing. The plan there also offers
 "Switch the view only, without moving": the plain runtime switch, which leaves the work in herdr.
 Where no move is offered but the runtime can still switch, the row offers that plain switch as "Use this".
-The row has no button when the runtime cannot switch (`OVIS_RUNTIME` in the server's environment, the
-desktop app, a server not started by the launcher) or when herdr-core is already in use.
+The row has no button when the runtime cannot switch (`OVIS_RUNTIME` in the server's environment,
+a server not started by the launcher) or when herdr-core is already in use.
 
 On such a PC without herdr-core (Linux and macOS, x64 and arm64), the herdr-core row's button reads
 "Install and move…" instead. It installs the herdr-core pinned in
@@ -112,33 +109,9 @@ To go back after a move, switch the runtime to herdr in Settings: herdr's worksp
 shells are where they were, but the agents the move ended there stay ended (their conversations
 run on herdr-core); end those on herdr-core first, then reopen them in herdr from Earlier sessions.
 
-## Bringing herdr's work into the desktop app
-
-The desktop app's server always serves its own herdr-core and never switches. When herdr's own socket is
-on the PC (`herdr.sock` in herdr's config folder or `~/.config/herdr`; never `HERDR_SOCKET`, which there
-names the app's adapter), the same move runs as an import: the plan is read from that herdr, everything
-is built on the app's core, and there is no switch at the end. Settings > Runtime offers it on the herdr
-TUI row as "Bring in…", and the app's own window suggests it once, as the move is suggested elsewhere.
-Not on Windows.
-
-The import only reads herdr. It types nothing there and ends nothing there: every agent waits for the
-person to close it in herdr, then reopens on its conversation in the app, and a running command waits
-for the person to end it in herdr (End, Force end and End all are not offered, and the server refuses
-them). A start pins the herdr its plan was read from (its socket's real path, behind any linked folder) together
-with that herdr's move lock, so an Ovis serving that herdr does not move it meanwhile; if discovery later
-resolves to another herdr, the wait is dropped and nothing is built. A herdr whose socket is still there
-but answers nothing offers no import, ends a waiting one (nothing is built yet, and its lock is let go of),
-and an interrupted one is still shown. A socket file that is itself a link is refused: an Ovis serving herdr
-by that name locks the link's folder, so the two locks would not exclude each other. The import builds only on the core the app's server has held since it
-started, never on one hc's settings name later, and none is started without one. Its journal is kept as
-`runtime-move-import.json`, so an import a crash interrupted is shown after the app comes back on another
-port, and while herdr is closed. A rollback that cannot confirm the app's copies are gone says so. The
-import's terminals on the app's core are the person's work from then on: they are never offered for
-ending, and a second import is refused while any of them runs.
-
 ## One move at a time
 
-Two Ovis servers can serve one herdr session: the PC's own and a connection server's bridge, say. Only one
+Two Ovis servers can serve one herdr session: the installed one and one started from a checkout, say. Only one
 moves it at a time: each takes an `flock(2)` lock on `runtime-move.lock` in the folder of that session's
 socket (`apps/host/services/machines/runtime-move-lock.ts`), and a second server is refused (409 `already_moving`) while the
 holder lives. Where the lock cannot be taken safely, no move starts (409 `move_lock_unsafe`). The server
@@ -148,11 +121,11 @@ once every Ovis on the PC runs this version. Moves run on Linux and macOS only.
 
 ## On another PC
 
-A PC connected over SSH or through the relay is moved from the PC in front of you, with the same
+A PC added by its address or open through the relay is moved from the PC in front of you, with the same
 plan, wait and stops; this server forwards that PC's own `/api/runtime/move` routes under
 `/api/machines/:id/`. Only the owner may move another PC, from this PC, with the app's token, through
 the owner's Tailscale login, or from a device paired to drive: the plan names every pane's folder and
-conversation. An open LAN visitor, a Portal visitor and a device that only watches are refused.
+conversation. An open LAN visitor and a device that only watches are refused.
 
 **Move all PCs** starts each listed PC's move at once from the plans the person previewed. A PC whose
 answer never came may still have started: look at its move status before trying again.

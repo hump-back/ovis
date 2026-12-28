@@ -1,19 +1,18 @@
-import { isCmdProcess, SHELL_AGENT_KINDS } from "../../../packages/hc/agent-identity.ts";
+import { SHELL_AGENT_KINDS } from "../../../packages/hc/agent-identity.ts";
 import type { HerdrPane, SlashCommand } from "../../../packages/protocol/protocol.ts";
 import type { PaneProcessInfoProcess } from "../../../packages/protocol/runtime-api.ts";
 import { userHome } from "../../../packages/protocol/user-home.ts";
 import type { SessionHistoryAgent } from "../../../packages/protocol/session-history.ts";
 import { claudeApprovals, claudeHookSelection } from "../approvals/claude.ts";
+import { agyRunningVersion } from "./agy/agy-version.ts";
 import { claudeGeneration } from "./claude/claude-selection.ts";
-import { cmdApprovals, cmdLauncher } from "../approvals/cmd.ts";
 import type { CodexServers } from "../approvals/codex-servers.ts";
-import { copilotApprovals } from "../approvals/copilot.ts";
-import type { ApprovalAdapter, ApprovalHub } from "../approvals/hub.ts";
+import type { ApprovalAdapter } from "../approvals/hub.ts";
 import { omoApprovals } from "../approvals/omo.ts";
 import { ompApprovals } from "../approvals/omp.ts";
 import { piApprovals } from "../approvals/pi.ts";
 import { answerServed, questionClosed, withServedAsk } from "./codex/codex-question.ts";
-import { boundCopilotQuestion, dialogs, ownDialogs, recordedApproval, type Keyboard, type PromptDriver } from "./agent-prompt.ts";
+import { dialogs, ownDialogs, recordedApproval, type Keyboard, type PromptDriver } from "./agent-prompt.ts";
 import { commandSource, type AgentCommandSource, type CommandAgent } from "../skills/index.ts";
 import { cliProbe, codexProbe, type ModelProbe } from "./agent-model-probe.ts";
 import { codexModel, socketModel, type ModelHost } from "./agent-model.ts";
@@ -28,14 +27,11 @@ import { ConversationUnavailable, type StreamSource } from "./common/conversatio
 import type { ModelControl } from "./common/model-control.ts";
 import { sessionResume } from "./common/resume.ts";
 import { isDshProcess } from "./dsh/dsh.ts";
-import { isGjcProcess } from "./gjc/gjc-runtime.ts";
-import { isGeminiProcess } from "./gemini/store.ts";
 import { isHermesForeground } from "./hermes/hermes-process.ts";
-import { isKiroChatProcess } from "./kiro/kiro.ts";
 import { isOmoProcess, omoProcessIdentity } from "./omo/omo.ts";
 import { startDshTui } from "./dsh/dsh-launch.ts";
 import { omoCommand, sendOmoCommand } from "./omo/omo-send.ts";
-import { parseGjcSuggestion, parseOmpSuggestion } from "./omp/omp-input.ts";
+import { parseOmpSuggestion } from "./omp/omp-input.ts";
 import { isPiProcess } from "./pi/pi.ts";
 import { openCodeCommand, sendOpenCodeCommand, type OpenCodeCommandContext } from "./opencode/opencode-send.ts";
 
@@ -47,7 +43,6 @@ interface ShellLaunch {
   readonly process: (argv: readonly string[]) => boolean;
   readonly foreground?: (entry: PaneProcessInfoProcess) => boolean;
   readonly start?: typeof startDshTui;
-  readonly mod?: (hub: ApprovalHub, paneId: string, executable: string, args: string[] | undefined, plain: string[] | undefined) => Launcher | undefined;
 }
 interface NativeLaunch {
   readonly shell?: false;
@@ -73,6 +68,8 @@ interface CommandDriver {
 export interface AgentDriver {
   readonly source: AgentCommandSource | undefined;
   readonly readVersion: VersionReader | undefined;
+  /** The version of the agent among a pane's foreground processes, for one whose store names none. For its command list only. */
+  readonly runningVersion?: (processes: readonly { pid?: number | undefined; name?: string | undefined }[] | undefined) => string | null;
   readonly commands?: CommandDriver;
   readonly text?: {
     readonly sessionBound?: true;
@@ -99,8 +96,7 @@ export interface AgentDriver {
   readonly page?: (typeof pageReaders)[keyof typeof pageReaders];
 }
 
-export const HOST_SHELL_KINDS = [...SHELL_AGENT_KINDS, "gemini"] as const;
-type ShellKind = (typeof HOST_SHELL_KINDS)[number];
+type ShellKind = (typeof SHELL_AGENT_KINDS)[number];
 type DriverKind = CommandAgent | ShellKind | keyof typeof streamReaders | Exclude<keyof typeof pageReaders, "dsh">;
 type Registration = Omit<AgentDriver, "source" | "readVersion" | "launch"> & { launch?: NativeLaunch | ShellLaunch };
 type Registry = {
@@ -112,7 +108,7 @@ type Registry = {
 };
 
 const omoCommands = { route: omoCommand, send: sendOmoCommand };
-/** Antigravity and Devin: one the terminal started as its first program stands where a shell would, so only an idle shell tells that it left. */
+/** Antigravity: one the terminal started as its first program stands where a shell would, so only an idle shell tells that it left. */
 const unlessIdleShell = { afterTrust: true, fallback: true } satisfies Keyboard;
 const drivers = {
   claude: {
@@ -155,49 +151,25 @@ const drivers = {
     rewriteCommand: text => text.trim() === "/model" ? "/switch" : text,
     terminalModelReason: () => "omp lists its models only by refreshing its sign-in: pick one in its terminal with /model",
   },
-  copilot: {
-    approval: copilotApprovals, prompt: dialogs("copilot", { blockedOnly: true, question: boundCopilotQuestion }), stream: streamReaders.copilot,
-    terminalModelReason: () => "Copilot lists its models only in a new session: pick one in its terminal with /model",
-  },
-  cmd: {
-    models: cliProbe("cmd"),
-    approval: cmdApprovals, prompt: dialogs("cmd"), stream: streamReaders.cmd, resume: sessionResume("cmd"),
-    launch: { shell: true, windows: false, process: isCmdProcess, mod(hub, paneId, executable, args, plain) {
-      if (args?.[0] !== "--mod" || !args[1] || args.length !== (plain?.length ?? 0) + 2) return undefined;
-      return { program: cmdLauncher(args[1], executable, plain ?? []), abandon: hub.launchCleanup(paneId) };
-    } },
-  },
-  gjc: {
-    launch: { shell: true, windows: true, process: isGjcProcess }, prompt: dialogs("gjc", { suggestion: parseGjcSuggestion }),
-    stream: streamReaders.gjc, resume: sessionResume("gjc"),
-  },
   "dsh-tui": { launch: { shell: true, windows: false, process: isDshProcess, start: startDshTui }, prompt: dialogs("dsh-tui", { blockedOnly: true }), page: pageReaders.dsh },
   opencode: {
     commands: { sessionBound: true, route: openCodeCommand, send: sendOpenCodeCommand }, prompt: dialogs("opencode"),
     page: pageReaders.opencode, resume: sessionResume("opencode"),
   },
-  devin: { models: cliProbe("devin"), prompt: ownDialogs("devin", unlessIdleShell), page: pageReaders.devin, resume: sessionResume("devin") },
   hermes: {
     // on Windows its cards stay for the terminal, as an approval its reader leaves out
     prompt: dialogs("hermes", { approval: recordedApproval("hermes"), keyboard: { runs: isHermesForeground, windows: false, fallback: true, below: true } }),
     page: pageReaders.hermes, resume: sessionResume("hermes"),
   },
+  qwen: { stream: streamReaders.qwen },
   grok: { models: cliProbe("grok"), stream: streamReaders.grok, resume: sessionResume("grok") },
   agy: {
     models: cliProbe("agy"), prompt: ownDialogs("agy", unlessIdleShell, recordedApproval("agy")), stream: streamReaders.agy, resume: sessionResume("agy"),
-    model: (_pane, host) => host.agy(), typedModel: true,
+    model: (_pane, host) => host.agy(), typedModel: true, runningVersion: agyRunningVersion,
     terminalModelReason: (canType) => canType
       ? "Ovis could not read Antigravity's models or its status row: pick one in its terminal with /model"
       : "Ovis types /model for Antigravity only on herdr-core: pick one in its terminal",
   },
-  kiro: {
-    prompt: ownDialogs("kiro", { runs: ({ argv }) => Array.isArray(argv) && isKiroChatProcess(argv), windows: true, fallback: true, below: true }, recordedApproval("kiro")),
-    page: pageReaders.kiro,
-  },
-  kimi: { stream: streamReaders.kimi },
-  qwen: { stream: streamReaders.qwen },
-  gemini: { launch: { shell: true, windows: true, process: isGeminiProcess }, stream: streamReaders.gemini },
-  muse: { stream: streamReaders.muse },
 } satisfies Registry;
 
 const registrations: Readonly<Record<string, Registration>> = drivers;

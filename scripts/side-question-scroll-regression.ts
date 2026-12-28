@@ -14,6 +14,7 @@
  */
 import assert from "node:assert/strict";
 import type { Page } from "playwright-core";
+import { waitForFirstLoad } from "./browser-page.ts";
 import { withViteFixtureBrowser } from "./fixture-browser-harness.ts";
 
 interface Card {
@@ -78,7 +79,7 @@ await withViteFixtureBrowser({ tempPrefix: "ovis-side-question-scroll-", fixture
       const fail = (what: string): void => { failures.push(`${where}: ${what}`); };
       const phone = width < 600;
       await fixture.openPage({ url: `${fixture.origin}/${follow ? "?follow" : ""}`, width, height: phone ? 844 : 900, phone, language: "en", timeoutMs: 15_000, checkErrors: where }, async ({ page }) => {
-        await page.getByText(`This is the last paragraph of the ${follow ? "follow-up" : "first"} answer.`).waitFor({ state: "attached" });
+        await waitForFirstLoad(page.getByText(`This is the last paragraph of the ${follow ? "follow-up" : "first"} answer.`), { state: "attached" });
         await page.evaluate(async () => { await document.fonts.ready; });
         await page.getByRole("button", { name: "Show more" }).click();
 

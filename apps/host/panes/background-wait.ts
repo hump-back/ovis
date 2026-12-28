@@ -78,7 +78,7 @@ export class BackgroundWait {
 
   /**
    * A count that rose while the pane was at rest, with no status between: a whole turn began and came to rest
-   * between two reads (a GJC transcript read at once), seen only in the work it left running. That rest is now.
+   * between two reads, seen only in the work it left running. That rest is now.
    * A pane with no status seen yet is a baseline, which starts no hold. Called before `running` takes the count.
    */
   restedUnseen(paneId: string, turnRunning: number, promptAt: number | null = null): void {

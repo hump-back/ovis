@@ -99,9 +99,10 @@ function stringHash(text: string): number {
 }
 
 export function claudeProjectDir(cwd: string): string {
-  const name = cwd.replace(/[^a-zA-Z0-9]/g, "-");
+  const folder = cwd.normalize("NFC");
+  const name = folder.replace(/[^a-zA-Z0-9]/g, "-");
   if (name.length <= MAX_PROJECT_NAME) return name;
-  return `${name.slice(0, MAX_PROJECT_NAME)}-${Math.abs(stringHash(cwd)).toString(36)}`;
+  return `${name.slice(0, MAX_PROJECT_NAME)}-${Math.abs(stringHash(folder)).toString(36)}`;
 }
 
 async function folderIdentity(path: string): Promise<string> {

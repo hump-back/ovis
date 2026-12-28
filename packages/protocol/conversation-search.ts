@@ -182,7 +182,7 @@ export function searchedTurnChanged(turn: ConversationTurn, match: ConversationS
  * still have them, the one that says exactly what was searched, unless another may have said it then
  * and changed since: any turn went on from the match's words (its name too may have changed), or a
  * turn of its role and time has a progress note (Codex marks an answer's parts commentary later, so
- * what it said then is not known). Turns without a time (Kimi's prompts) go by name and their whole
+ * what it said then is not known). Turns without a time go by name and their whole
  * searched text: the first of the name that still says it, else the one of the name that changed
  * since; by name only for a match of an older server, which has no digest. A match with a store row
  * (Hermes) opens the turn with a text part read from it, whatever either was named from: a page

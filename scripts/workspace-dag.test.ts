@@ -64,7 +64,7 @@ describe("packages/hc", () => {
     const extensions = SOURCE_EXTENSIONS.map((ext) => ext.slice(1)).join(",");
     const sources = new Set([...hc, ...new Bun.Glob(`packages/hc/**/*.{${extensions}}`).scanSync({ cwd: repo })].filter((file) => !file.split("/").includes("node_modules") && (!isTestCode(file) || hc.has(file))));
     fail(hcLeaks(sources, hcSource),
-      `These files belong to packages/hc, which the terminal screen imports, so they may import only each other and protocol (packages/protocol/). For each line: move the function or type the hc file needs into an hc file and import it from there on both sides, or, when the whole file belongs to hc, add its row to ${ROWS}. A type-only import counts. Never import the server's own code from an hc file.`);
+      `These files belong to packages/hc, so they may import only each other and protocol (packages/protocol/). For each line: move the function or type the hc file needs into an hc file and import it from there on both sides, or, when the whole file belongs to hc, add its row to ${ROWS}. A type-only import counts. Never import the server's own code from an hc file.`);
   });
 
   it("finds a value, a type, a dynamic and every computed import that leave hc, keeps literal ones, and does not follow protocol", () => {
@@ -107,7 +107,7 @@ interface Manifest { name: string; license?: unknown; dependencies?: Record<stri
 
 /**
  * The workspaces a manifest declares it may import. An app in `bundled` (workspace-dag.json) ships a bundle, so it lists
- * what it bundles among its devDependencies and electron-builder packs none of those folders; every other workspace
+ * what it bundles among its devDependencies; every other workspace
  * imports at run time, so only its dependencies count.
  */
 function declaredWorkspaces(dir: string, json: Manifest, bundled: readonly string[]): string[] {
@@ -184,7 +184,7 @@ async function realGraph(): Promise<Graph> {
     deps: declaredWorkspaces(dir, json, policy.bundled).map((dep) => dirOf.get(dep) ?? dep),
   }));
   // the files git keeps or would keep: a workspace's ignored build output (the phone shell's www/ and the pages copied
-  // into its native projects, the desktop bundle in out/) is no source of its own
+  // into its native projects) is no source of its own
   const git = Bun.spawnSync(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...dirs], { cwd: repo });
   if (git.exitCode !== 0) throw new Error(`git ls-files could not list the workspaces' files: ${git.stderr.toString()}`);
   const listed = git.stdout.toString().split("\0");
@@ -314,8 +314,8 @@ describe("the workspace graph", () => {
 
     it("counts a bundled app's devDependencies as what it imports, and no other workspace's", () => {
       const manifest = { name: "@ovis/x", dependencies: { "@ovis/crypto": "workspace:*", react: "^19" }, devDependencies: { "@ovis/protocol": "workspace:*", typescript: "^7" } };
-      expect(declaredWorkspaces("apps/desktop", manifest, ["apps/desktop"])).toEqual(["@ovis/crypto", "@ovis/protocol"]);
-      expect(declaredWorkspaces("packages/mux", manifest, ["apps/desktop"])).toEqual(["@ovis/crypto"]);
+      expect(declaredWorkspaces("apps/mobile", manifest, ["apps/mobile"])).toEqual(["@ovis/crypto", "@ovis/protocol"]);
+      expect(declaredWorkspaces("packages/mux", manifest, ["apps/mobile"])).toEqual(["@ovis/crypto"]);
     });
   });
 });

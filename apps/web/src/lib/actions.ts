@@ -3,9 +3,6 @@ import type { ZoomMode } from "./layoutMap.ts";
 import type { Machine } from "../../../../packages/protocol/machines.ts";
 import type { TelemetryAction, TelemetryActionSource, TelemetryViewSource } from "../../../../packages/protocol/telemetry.ts";
 
-/** `machine_id`: the PC saved here at that address, which the add reaches again rather than saving a second one */
-export interface AddPcPreset { destination: string; name?: string; machine_id?: string }
-
 export type PaneView = "chat" | "terminal";
 
 export interface PaneControls {
@@ -38,9 +35,10 @@ export interface AppActions {
   agentStarted: (machineId: string, paneId: string) => void;
   openFind: () => void;
   openSettings: () => void;
-  openAddPc: (preset?: AddPcPreset) => void;
-  /** a PC's setup (`update`: its bridge's update), or a paired PC selected */
-  connectPc: (machine: Machine, update?: boolean) => void;
+  /** Settings → PCs & devices, on Add a connection's address */
+  openAddPc: () => void;
+  /** a PC just added selected, with Settings closed */
+  connectPc: (machine: Machine) => void;
   toggleSidebar: () => void;
   openSidebarFilter: () => void;
   /**

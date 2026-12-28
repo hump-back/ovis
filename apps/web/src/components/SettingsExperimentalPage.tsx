@@ -1,4 +1,4 @@
-import { Bot, Lock, MessageSquare, MessagesSquare, MousePointer2, Server, Tags } from "lucide-react";
+import { Bot, Lock, MessageSquare, MessagesSquare, MousePointer2, Tags } from "lucide-react";
 
 import { useSettings } from "../lib/settings.ts";
 import { useT } from "../lib/i18n.ts";
@@ -37,11 +37,6 @@ export function ExperimentalPage() {
       </SettingsRow>
       <SettingsRow label={t("OMP on macOS herdr-core: chat from the session it holds open")} icon={MessageSquare} description={t("On a Mac running herdr-core, the Herdr app's core, an OMP pane's chat is read from the session file its omp has open, so omp -c and resumed sessions show their chat. When off, such a pane shows the terminal instead.")} reset={["ompHeldFiles"]}>
         <Toggle label={t("OMP on macOS herdr-core: chat from the session it holds open")} checked={settings.ompHeldFiles} onChange={(ompHeldFiles) => update({ ompHeldFiles })} />
-      </SettingsRow>
-    </SettingsGroup>
-    <SettingsGroup title={t("PCs")} section="experimental-pcs" heading>
-      <SettingsRow label={t("Start a replaced server again")} icon={Server} description={t("When Ovis is installed on another PC over SSH in place of one started by hand, and that install fails or is cancelled, the old one is started again as it was. When off, it stays stopped.")} reset={["restoreReplacedServer"]}>
-        <Toggle label={t("Start a replaced server again")} checked={settings.restoreReplacedServer} onChange={(restoreReplacedServer) => update({ restoreReplacedServer })} />
       </SettingsRow>
     </SettingsGroup>
     </SettingsBare.Provider>

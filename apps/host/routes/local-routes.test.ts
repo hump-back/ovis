@@ -23,7 +23,7 @@ function makeSessionRoute(
 ): RouteRequest {
   const url = new URL(path, "http://127.0.0.1:17421");
   const request = new Request(url.toString(), { method: "GET" });
-  const permissions = new PermissionManager(access, { loopback: true, forwarded: false, untilRefused: undefined, portalRecheckMs: undefined });
+  const permissions = new PermissionManager(access, { loopback: true, forwarded: false, untilRefused: undefined });
   return {
     request,
     url,
@@ -41,8 +41,6 @@ function makeSessionRoute(
     target: { kind: "host" },
     permissions,
     access,
-    bridgeAuthorized: false,
-    bridgeUpdatePath: false,
     loopback: true,
     forwarded: false,
     funnel: false,
@@ -162,6 +160,28 @@ describe("GET /api/session passive roster projection (A3-1)", () => {
     const settled = () => lane;
     return { h, delivery, dispatched, firstDispatched, lettaPane, core, settled };
   }
+
+  it("includes send targets only on the SDK's explicit passive request and leaves queued input alone", async () => {
+    const { h, lettaPane, core, dispatched, delivery, settled } = await lettaQueued(() => "herdr-letta-targets");
+    h.herdrSays({ ...lettaPane, terminal_title: "Tutor" });
+    const read = async (path: string) => {
+      const response = await localRoutes(makeSessionRoute(path, ownerAccess, core));
+      if (!(response instanceof Response) || !response.ok) throw new Error(`Could not read ${path}`);
+      return await response.json() as { targets?: Record<string, string>; refusals?: Record<string, unknown> };
+    };
+    // A Letta pane has no confirmed send target. Only the SDK request gets the empty maps.
+    const { targets, refusals } = await read("/api/session/passive?targets=1");
+    expect(targets).toEqual({});
+    expect(refusals).toEqual({});
+    for (const path of ["/api/session/passive", "/api/session?passive=1&targets=1"]) {
+      const body = await read(path);
+      expect(body).not.toHaveProperty("targets");
+      expect(body).not.toHaveProperty("refusals");
+    }
+    await settled();
+    expect(dispatched).toEqual([]);
+    expect(delivery.pending.waiting("w1:p1")).toBe(true);
+  });
 
   it("returns the SessionSnapshot roster on ?passive=1 and for watch callers without dispatching queued pane input on a Letta title ready transition", async () => {
     const { h, delivery, dispatched, firstDispatched, lettaPane, core, settled } = await lettaQueued(() => "herdr-letta-passive-test");

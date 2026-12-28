@@ -48,6 +48,20 @@ describe.skipIf(process.platform === "win32")("AgentDetector", () => {
     expect(runsOf("claude")).toBe(2);
   });
 
+  it("keeps the full prerelease tag on probe() while state.version stays numeric", async () => {
+    const preBin = mkdtempSync(join(tmpdir(), "ovis-catalog-pre-"));
+    try {
+      writeFileSync(join(preBin, "codex"), "#!/bin/sh\necho 'codex-cli 0.181.0-alpha.3'\n");
+      chmodSync(join(preBin, "codex"), 0o755);
+      const detector = new AgentDetector({ home: emptyHome, locate: async (b) => Bun.which(b, { PATH: preBin }) });
+      const probed = await detector.probe(entry("codex"), "linux");
+      expect(probed.state.version).toBe("0.181.0");
+      expect((probed as { reportedVersion?: string | null }).reportedVersion).toBe("0.181.0-alpha.3");
+    } finally {
+      rmSync(preBin, { recursive: true, force: true });
+    }
+  });
+
   it("reads Antigravity auth mode afresh while keeping its version cached", async () => {
     const initialRuns = runsOf("agy");
     const dir = join(emptyHome, ".gemini", "antigravity-cli");
@@ -80,21 +94,21 @@ describe.skipIf(process.platform === "win32")("AgentDetector", () => {
   });
 
   it("reads the version again when the executable is replaced by another file of the same size and time", async () => {
-    stub("copilot", "echo 'copilot 0.10.0'");
-    const target = join(bin, "copilot");
+    stub("droid", "echo 'droid 0.10.0'");
+    const target = join(bin, "droid");
     utimesSync(target, 1_700_000_000, 1_700_000_000);
     const detector = new AgentDetector({ home: emptyHome, locate });
-    expect(await detector.state(entry("copilot"), "linux")).toMatchObject({ version: "0.10.0" });
+    expect(await detector.state(entry("droid"), "linux")).toMatchObject({ version: "0.10.0" });
     const before = statSync(target);
-    const next = join(bin, "copilot.next");
+    const next = join(bin, "droid.next");
     writeFileSync(next, readFileSync(target, "utf8").replace("0.10.0", "0.20.0"));
     chmodSync(next, 0o755);
     utimesSync(next, 1_700_000_000, 1_700_000_000);
     renameSync(next, target);
     const after = statSync(target);
     expect([after.size, after.mtimeMs]).toEqual([before.size, before.mtimeMs]);
-    expect(await detector.state(entry("copilot"), "linux")).toMatchObject({ version: "0.20.0" });
-    expect(runsOf("copilot")).toBe(2);
+    expect(await detector.state(entry("droid"), "linux")).toMatchObject({ version: "0.20.0" });
+    expect(runsOf("droid")).toBe(2);
   });
 
   it("runs one version flag for readers that ask at once", async () => {
@@ -165,22 +179,22 @@ describe.skipIf(process.platform === "win32")("AgentDetector", () => {
   });
 
   it("kills a version flag that hangs, and asks again only after a while", async () => {
-    stub("gjc", "exec sleep 10");
+    stub("qwen", "exec sleep 10");
     let now = 1_000;
     const detector = new AgentDetector({ home: emptyHome, locate, timeoutMs: 300, now: () => now });
-    expect(await detector.state(entry("gjc"), "linux")).toEqual({ installed: true, binary: "gjc", on_path: true, version: null, version_error: "timeout", meets_min_version: null });
-    await detector.state(entry("gjc"), "linux");
-    expect(runsOf("gjc")).toBe(1);
+    expect(await detector.state(entry("qwen"), "linux")).toEqual({ installed: true, binary: "qwen", on_path: true, version: null, version_error: "timeout", meets_min_version: null });
+    await detector.state(entry("qwen"), "linux");
+    expect(runsOf("qwen")).toBe(1);
     now += TIMEOUT_KEPT_MS;
-    await detector.state(entry("gjc"), "linux");
-    expect(runsOf("gjc")).toBe(2);
+    await detector.state(entry("qwen"), "linux");
+    expect(runsOf("qwen")).toBe(2);
   });
 
   it("reports an agent not on PATH as not installed, and runs nothing where its name proves nothing", async () => {
     const looked: string[] = [];
     const detector = new AgentDetector({ home: emptyHome, locate: async (binary) => { looked.push(binary); return locate(binary); } });
     expect(await detector.state(entry("grok"), "linux")).toEqual({ installed: false, binary: null, on_path: null, version: null, version_error: null, meets_min_version: null });
-    expect(await detector.state(entry("cmd"), "windows")).toEqual({ installed: null, binary: null, on_path: null, version: null, version_error: null, meets_min_version: null });
+    expect(await detector.state(entry("dsh-tui"), "windows")).toEqual({ installed: null, binary: null, on_path: null, version: null, version_error: null, meets_min_version: null });
     expect(looked).toEqual(["grok"]);
   });
 
@@ -208,12 +222,12 @@ describe.skipIf(process.platform === "win32")("AgentDetector", () => {
     try {
       // an interpreter only the login shell's PATH has, as nvm's node is for a server run as a service,
       // and an npm-style agent run by it through env
-      script(join(runtime, "ovis-fake-node"), "#!/bin/sh\necho 'cmd 1.88.2'\n");
-      script(join(agents, "cmd"), "#!/usr/bin/env ovis-fake-node\n");
+      script(join(runtime, "ovis-fake-node"), "#!/bin/sh\necho 'droid 1.88.2'\n");
+      script(join(agents, "droid"), "#!/usr/bin/env ovis-fake-node\n");
       const locateWithLogin = catalogLocator({ probe: async () => ({ path: `${agents}${delimiter}${runtime}` }), servicePath: () => "/usr/bin/nonexistent" });
-      expect(await new AgentDetector({ home: emptyHome, locate: locateWithLogin }).state(entry("cmd"), "linux")).toMatchObject({ installed: true, version: "1.88.2", version_error: null });
+      expect(await new AgentDetector({ home: emptyHome, locate: locateWithLogin }).state(entry("droid"), "linux")).toMatchObject({ installed: true, version: "1.88.2", version_error: null });
       // an interpreter beside the agent, as npm's global folder has node: found whatever the PATH
-      script(join(agents, "ovis-fake-node"), "#!/bin/sh\necho 'cmd 1.88.3'\n");
+      script(join(agents, "ovis-fake-node"), "#!/bin/sh\necho 'letta 1.88.3'\n");
       script(join(agents, "letta"), "#!/usr/bin/env ovis-fake-node\n");
       expect(await new AgentDetector({ home: emptyHome, locate: async (binary) => binary === "letta" ? join(agents, "letta") : null }).state(entry("letta"), "linux")).toMatchObject({ installed: true, version_error: null });
     } finally {

@@ -37,25 +37,38 @@
  * (`alerted`), until a read under the new conversation tells. The same card is then a wait again, with no second alert.
  * Another card, none at two reads in a row, or another status reported since ends it (told as a wait's end), and what the
  * pane asks after that is alerted for. A question is not carried once it was answered from a card or a turn began under it.
+ *
+ * Some agents are called at rest while they ask (`CardRead.rests`, Pi on herdr). The rest told over a card is no turn's
+ * end, and it still stands for a moment once the card was answered. So such a wait goes on without its card until the agent
+ * is told to be at work (`resumed`), or until a read begun RESUME_MS later finds none: then it rests indeed. Its next card is
+ * told as `next`.
  */
+import { isAgentAtRest } from "../../../packages/protocol/agent-status.ts";
 import { agentSessionKey } from "../../../packages/protocol/live-session.ts";
 import type { AgentStatus, HerdrPane, SessionSnapshot } from "../../../packages/protocol/protocol.ts";
 
 export type WaitingKind = "permission" | "question" | null;
-/** what one read found: the agent's asking (its kind, content id, and per-asking identity), none (null), or nothing to go by (undefined) */
-export type CardRead = { kind: WaitingKind; id: string; asking?: string } | null | undefined;
+/**
+ * what one read found: the agent's asking (its kind, content id, and per-asking identity), none (null), or nothing to go by
+ * (undefined). `rests`: the runtime calls the agent at rest while it asks this
+ */
+export type CardRead = { kind: WaitingKind; id: string; asking?: string; rests?: true } | null | undefined;
 
 /** reads in a row that find no card before a wait ends, unless an answer went to the pane */
 const EMPTY_READS_END = 2;
 /** reads in a row that say nothing before a wait ends */
-const FAILED_READS_END = 10;
+export const FAILED_READS_END = 10;
 const READS_AT_ONCE = 4;
+/** how long an agent called at rest over its card may take to be told at work again once the card has gone (herdr: 0.2 s measured) */
+export const RESUME_MS = 3_000;
 /** answered askings kept for a pane until a read tells which are gone; the reads of some agents never do */
 const ANSWERS_KEPT = 8;
 
 /** the agent a read or a wait is for: its name, and its session where the pane says one */
 interface Asker { readonly agent: string; readonly session: string | undefined }
-interface Wait { readonly kind: WaitingKind; readonly id: string; asking: string | undefined; readonly generation: number; readonly lifetime: number; asker: Asker; empty: number; failed: number; status: AgentStatus; turned: boolean }
+interface Wait { readonly kind: WaitingKind; readonly id: string; asking: string | undefined; readonly generation: number; readonly lifetime: number; asker: Asker; empty: number; failed: number; status: AgentStatus; turned: boolean;
+  /** of an agent called at rest while it asks: whether it was told at work since its card was last read, since when no read finds the card (anew from each answer), and whether it is known to have gone */
+  readonly rests: boolean; worked: boolean; gone: number | undefined; over: boolean }
 /** a question alerted for under the pane's former conversation, by its card's id and the status the pane reported at the switch */
 interface Carried { readonly id: string; readonly status: AgentStatus; empty: number; failed: number }
 /** the answer to an asking, delivered before a wait for it existed: the pane's lifetime and the read count at delivery */
@@ -101,9 +114,10 @@ export class CardWaits {
 
   constructor(
     private readonly read: (pane: HerdrPane, panes: HerdrPane[]) => Promise<CardRead>,
-    /** a wait began (true), or it or a carried question ended (false) */
-    private readonly changed: (paneId: string, waiting: boolean) => void,
+    /** a wait began (true), or it or a carried question ended (false). `next`: another one begins right after it */
+    private readonly changed: (paneId: string, waiting: boolean, next?: true) => void,
     private readonly sidebar?: (snapshot: SessionSnapshot) => SessionSnapshot,
+    private readonly now: () => number = () => performance.now(),
   ) {}
 
   waiting(paneId: string): boolean {
@@ -143,6 +157,8 @@ export class CardWaits {
    */
   answer(paneId: string, generation: number | undefined, asking?: string, lifetime?: number, beganAsking?: string): void {
     const wait = this.waits.get(paneId);
+    // its agent has RESUME_MS from this answer on, whichever card it was for
+    if (wait) wait.gone = undefined;
     if (generation !== undefined && wait?.generation === generation) {
       this.answered.set(paneId, this.reads);
       if (asking !== undefined && lifetime !== undefined && wait.asking !== undefined && wait.asking !== asking) {
@@ -185,7 +201,7 @@ export class CardWaits {
    */
   carry(paneId: string, status: AgentStatus): boolean {
     const wait = this.waits.get(paneId);
-    if (!wait || wait.turned || this.answered.has(paneId)) return false;
+    if (!wait || wait.turned || wait.over || this.answered.has(paneId)) return false;
     this.forget(paneId);
     this.carried.set(paneId, { id: wait.id, status, empty: wait.empty, failed: wait.failed });
     return true;
@@ -220,12 +236,19 @@ export class CardWaits {
     if (wait) {
       if (status === "working" && wait.status !== "working") wait.turned = true;
       wait.status = status;
+      if (!isAgentAtRest(status)) wait.worked = true;
     }
     const carried = this.carried.get(paneId);
     if (carried && carried.status !== status) {
       this.reading.delete(paneId);
       this.drop(paneId);
     }
+  }
+
+  /** The status last `reported` is known everywhere: a wait whose card had gone, and whose agent works again, ends. */
+  resumed(paneId: string): void {
+    const wait = this.waits.get(paneId);
+    if (wait?.over && !isAgentAtRest(wait.status)) this.end(paneId);
   }
 
   private drop(paneId: string): void {
@@ -283,16 +306,17 @@ export class CardWaits {
       const picked = candidates.slice(at, at + READS_AT_ONCE);
       const batch = picked.filter(still);
       const started: number[] = [];
+      const began = this.now();
       const found = await Promise.all(batch.map(({ pane }, index) => {
         started[index] = ++this.reads;
         return this.read(pane, panes).catch((): CardRead => undefined);
       }));
-      batch.forEach((candidate, index) => { if (still(candidate)) this.settle(candidate, found[index], started[index]!); });
+      batch.forEach((candidate, index) => { if (still(candidate)) this.settle(candidate, found[index], started[index]!, began); });
       for (const { pane } of picked) this.reading.delete(pane.pane_id);
     }
   }
 
-  private settle({ pane: { pane_id: paneId, agent_status: begun }, asker, lifetime }: Picked, read: CardRead, readStarted: number): void {
+  private settle({ pane: { pane_id: paneId, agent_status: begun }, asker, lifetime }: Picked, read: CardRead, readStarted: number, began: number): void {
     const wait = this.waits.get(paneId);
     this.letGo(paneId, (answer) => answer.lifetime !== lifetime);
     this.settleCarried(paneId, read);
@@ -305,8 +329,9 @@ export class CardWaits {
     if (read === null) {
       if (!wait) return;
       wait.failed = 0;
+      wait.gone ??= this.now();
       const answeredAt = this.answered.get(paneId);
-      if ((answeredAt !== undefined && readStarted > answeredAt) || ++wait.empty >= EMPTY_READS_END) this.end(paneId);
+      if ((answeredAt !== undefined && readStarted > answeredAt) || ++wait.empty >= EMPTY_READS_END) this.over(paneId, wait, began);
       return;
     }
     if (read.asking !== undefined && this.answeredAskings.get(paneId)?.has(read.asking)) {
@@ -316,7 +341,7 @@ export class CardWaits {
         wait.failed = 0;
         return;
       }
-      if (wait) this.end(paneId);
+      if (wait) this.over(paneId, wait, began);
       return;
     }
     const sameAsking = wait !== undefined && wait.id === read.id
@@ -325,19 +350,30 @@ export class CardWaits {
       if (!this.answered.has(paneId) && read.asking !== undefined) wait.asking = read.asking;
       wait.empty = 0;
       wait.failed = 0;
+      wait.worked = false;
+      wait.gone = undefined;
+      wait.over = false;
       return;
     }
     // another card where one was waited on (its answer brought the next asking before a read found the screen
     // without a card): that wait is over, an answer to it with it, and this card's begins
-    if (wait) this.end(paneId);
-    this.waits.set(paneId, { kind: read.kind, id: read.id, asking: read.asking, generation: ++this.generations, lifetime, asker, empty: 0, failed: 0, status: this.reading.get(paneId) ?? begun, turned: false });
+    if (wait) this.end(paneId, wait.rests || undefined);
+    this.waits.set(paneId, { kind: read.kind, id: read.id, asking: read.asking, generation: ++this.generations, lifetime, asker, empty: 0, failed: 0, status: this.reading.get(paneId) ?? begun, turned: false, rests: read.rests === true, worked: false, gone: undefined, over: false });
     this.changed(paneId, true);
   }
 
-  private end(paneId: string): void {
+  private end(paneId: string, next?: true): void {
     this.waits.delete(paneId);
     this.answered.delete(paneId);
-    this.changed(paneId, false);
+    this.changed(paneId, false, next);
+  }
+
+  /** A read that `began` then found the wait's card gone. Its end waits while the rest told of the agent may be the one it was called at over that card. */
+  private over(paneId: string, wait: Wait, began: number): void {
+    if (!wait.rests || wait.worked || !isAgentAtRest(wait.status)) return this.end(paneId);
+    wait.over = true;
+    wait.gone ??= this.now();
+    if (began - wait.gone >= RESUME_MS) this.end(paneId);
   }
 
   /** What a status shows as while its pane waits on a card: blocked, unless the agent said so itself. */

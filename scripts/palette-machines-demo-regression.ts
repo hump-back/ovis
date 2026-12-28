@@ -13,7 +13,7 @@ const patch = `(() => {
   const json = (value) => new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
   const roster = (original) => ["local", "remote", "offline"].map((id) => {
     const machine = structuredClone(original.find((item) => item.id === "local"));
-    machine.id = id; machine.kind = id === "local" ? "local" : "ssh";
+    machine.id = id; machine.kind = id === "local" ? "local" : "address";
     machine.name = id === "local" ? "Laptop" : id === "remote" ? "Build PC" : "Old PC";
     machine.state = id === "offline" || (id === "remote" && offline) ? "disconnected" : "connected";
     if (id === "remote") machine.snapshot.panes.find((pane) => pane.pane_id === ${JSON.stringify(panes.api)}).label = "Remote migration";

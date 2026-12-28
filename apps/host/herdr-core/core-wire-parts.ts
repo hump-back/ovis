@@ -34,7 +34,7 @@ export const cwdOf = (params: Record<string, unknown>): string | undefined => ty
 export const envOf = (params: Record<string, unknown>): Record<string, string> | undefined => isRecord(params["env"]) ? Object.fromEntries(Object.entries(params["env"]).filter((entry): entry is [string, string] => typeof entry[1] === "string")) : undefined;
 
 /** An agent whose command is not its kind, as the Herdr app runs it (herdr-app defaults/programs.json): the Cursor IDE is `cursor`. */
-export const AGENT_COMMANDS: Readonly<Record<string, string>> = { cursor: "cursor-agent", kiro: "kiro-cli" };
+export const AGENT_COMMANDS: Readonly<Record<string, string>> = { cursor: "cursor-agent" };
 
 /**
  * Whether a program's words (its name and first arguments, each split at `/`) name the agent `kind`: its command whole,

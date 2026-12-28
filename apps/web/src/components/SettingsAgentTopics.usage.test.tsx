@@ -142,7 +142,7 @@ test("lets UsagePage pick a connected PC as the usage source and shows its limit
   const now = Date.now();
   const machines = [
     { id: "local", name: "MacBook", kind: "local" as const, state: "connected" as const, enabled: true, workspaces: 1, agents: 0, waiting: 0, unread: 0, working: 0 },
-    { id: "home-server", name: "Home Server", kind: "ssh" as const, state: "connected" as const, enabled: true, workspaces: 2, agents: 1, waiting: 0, unread: 0, working: 0 },
+    { id: "home-server", name: "Home Server", kind: "address" as const, state: "connected" as const, enabled: true, workspaces: 2, agents: 1, waiting: 0, unread: 0, working: 0 },
   ];
   let waiting = new Set<string>();
   let fetched = Promise.withResolvers<void>();

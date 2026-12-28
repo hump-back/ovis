@@ -1,4 +1,4 @@
-/** The transcript a gjc or omp process holds, from its store's sessions and terminal breadcrumbs. */
+/** The transcript an omp process holds, from its store's sessions and terminal breadcrumbs. */
 
 import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync } from "node:fs";
 import nodePath, { join, type PlatformPath } from "node:path";
@@ -6,7 +6,7 @@ import nodePath, { join, type PlatformPath } from "node:path";
 import { darwinTerminal } from "../../platform/darwin-process.ts";
 import { processStartedAt } from "../../platform/process-start.ts";
 
-export interface GjcTerminal { id: string; startedAt: number }
+interface OmpTerminal { id: string; startedAt: number }
 
 /**
  * Where `file` sits inside `root`, as path segments, or null when it is not inside. The
@@ -22,10 +22,10 @@ export function storeRelative(root: string, file: string, paths: PlatformPath = 
 }
 
 /**
- * GJC's native terminal-sessions key, not the most recently written cwd session. `environ`, when
+ * omp's native terminal-sessions key, not the most recently written cwd session. `environ`, when
  * given (null: unreadable), stands in for /proc/<pid>/environ, which is then never read here.
  */
-export function gjcTerminal(pid: number, environ?: readonly string[] | null): GjcTerminal | null {
+export function ompTerminal(pid: number, environ?: readonly string[] | null): OmpTerminal | null {
   if (!Number.isSafeInteger(pid) || pid <= 0) return null;
   try {
     if (process.platform === "linux") {
@@ -50,7 +50,7 @@ export function gjcTerminal(pid: number, environ?: readonly string[] | null): Gj
 }
 
 /**
- * The cwd a gjc or omp transcript names in its header (`{"type":"session",...}`), or null when
+ * The cwd an omp transcript names in its header (`{"type":"session",...}`), or null when
  * the file is not one. omp writes a title record before the header. Read bounded: only the
  * header decides, and a rejected candidate can be megabytes.
  */
@@ -80,12 +80,12 @@ export function transcriptHeader(path: string): { cwd: string; version: unknown 
 }
 
 /**
- * Shared breadcrumb/descriptor lookup: GJC and omp subagents live beside their session file, so
+ * Breadcrumb/descriptor lookup: omp's subagents live beside their session file, so
  * this helper maps such a path to its parent, which must itself be a session inside the store once
  * links are followed. `depth` is where sessions sit: 2 for `<cwd>/<id>.jsonl`, 1 for a session
  * directory of omp's own holding `<id>.jsonl`.
  */
-export function gjcSessionFile(root: string, path: string, paths: PlatformPath = nodePath, depth: 1 | 2 = 2): string | null {
+export function ompSessionFile(root: string, path: string, paths: PlatformPath = nodePath, depth: 1 | 2 = 2): string | null {
   const parts = path.endsWith(".jsonl") ? storeRelative(root, path, paths) : null;
   if (!parts) return null;
   if (parts.length === depth) return path;
@@ -121,7 +121,7 @@ export function terminalBreadcrumb(store: string | StoreRoots, cwd: string, term
     const root = realpathSync(roots.sessions);
     const saved = realpathSync(savedPath);
     if (!statSync(saved).isFile()) return null;
-    const path = gjcSessionFile(root, saved, nodePath, roots.depth);
+    const path = ompSessionFile(root, saved, nodePath, roots.depth);
     if (!path) return null;
     const headerCwd = transcriptCwd(path);
     return headerCwd && realpathSync(headerCwd) === realpathSync(cwd) ? path : null;
@@ -129,8 +129,7 @@ export function terminalBreadcrumb(store: string | StoreRoots, cwd: string, term
 }
 
 /**
- * The transcript an agent's processes show, from its store's `roots` (GJC and omp lay theirs out
- * alike): an exact open transcript first, then the terminal-scoped breadcrumb written
+ * The transcript an agent's processes show, from its store's `roots`: an exact open transcript first, then the terminal-scoped breadcrumb written
  * during the process's lifetime. A directory descriptor or cwd proves only the store, not the
  * active session; never infer ownership from cwd or session recency. `path` is null unless
  * exactly one transcript qualifies; `found` says how many did. `environOf` supplies a process's
@@ -151,7 +150,7 @@ export function heldTranscript(roots: StoreRoots, cwd: string, pids: readonly nu
   const breadcrumbs = new Set<string>();
   let unreadable = false;
   for (const pid of pids) {
-    const terminal = gjcTerminal(pid, environOf?.(pid));
+    const terminal = ompTerminal(pid, environOf?.(pid));
     if (terminal) {
       const path = terminalBreadcrumb(roots, cwd, terminal.id, terminal.startedAt);
       if (path) breadcrumbs.add(path);
@@ -176,7 +175,7 @@ export function heldTranscript(roots: StoreRoots, cwd: string, pids: readonly nu
       }
       try {
         const file = realpathSync(readlinkSync(entry));
-        const target = statSync(file).isFile() ? gjcSessionFile(root, file, nodePath, roots.depth) : null;
+        const target = statSync(file).isFile() ? ompSessionFile(root, file, nodePath, roots.depth) : null;
         if (target && transcriptCwd(target) === cwd) open.add(target);
       } catch { }
     }
@@ -209,7 +208,7 @@ function listedSession(roots: StoreRoots, root: string, entry: string): string |
     // a subagent's parent transcript that is a link may name any session of the store
     if (parts.length === roots.depth + 1 && !lstatSync(join(base, ...parts.slice(0, -2), `${parts.at(-2)!}.jsonl`)).isFile()) return "unproved";
   } catch { return "unproved"; }
-  return gjcSessionFile(root, join(root, ...parts), nodePath, roots.depth);
+  return ompSessionFile(root, join(root, ...parts), nodePath, roots.depth);
 }
 
 function sameCwd(header: string, cwd: string): boolean | null {

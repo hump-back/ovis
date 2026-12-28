@@ -10,10 +10,13 @@ import { parseCachedMarkdown } from "../lib/markdownCache.ts";
 import { splitStreamingMarkdownBlocks } from "../lib/markdownStreamBlocks.ts";
 import { CHAT_CODE_MORE_CLS } from "./chatClasses.ts";
 import { tableToCsv, tableToMarkdown } from "../lib/tableCopy.ts";
+import { isMeasure } from "../lib/tableMeasure.ts";
 import { classifyExternalLink, isBareUrlLink, linkHasVisibleText, type ExternalLinkKind } from "../lib/linkMeta.ts";
 import { extractMarkdownAlert, type MarkdownAlertKind } from "../lib/markdownAlerts.ts";
 import { codeIsFilePath, OpenFileContext, splitFilePaths } from "../lib/filePaths.ts";
 import { CodeFileName, FilePathLink, linkFilePaths, MARKDOWN_FILE_CLS } from "./FilePathLink.tsx";
+import { WorktreeName } from "./WorktreeName.tsx";
+import { CollieNamesContext, type CollieNames } from "../lib/collieWords.ts";
 import { fileUriPath } from "../../../../packages/protocol/fileUri.ts";
 import { shouldOpenWebPage, WebPanelContext } from "../lib/webPanel.ts";
 import { MachineContext } from "../lib/machineContext.tsx";
@@ -26,23 +29,25 @@ import { useT } from "../lib/i18n.ts";
 import { useResourceUrlState } from "../lib/useResourceUrl.ts";
 import { type MarkdownImagePreview } from "../lib/markdownImages.ts";
 import { imageSlotStyle, standaloneImage } from "../lib/imageBox.ts";
-import { formatBytes } from "../lib/bridgeProgress.ts";
+import { formatBytes } from "../lib/formatBytes.ts";
 import { MermaidLightbox } from "./MermaidLightbox.tsx";
 import { drawnMermaid } from "../lib/mermaidCache.ts";
 import { mermaidThemeVariables, narrowFlowchart, type MermaidThemeVariables } from "../lib/mermaidTheme.ts";
 import { useMediaQuery } from "../lib/useMediaQuery.ts";
 import { useDarkTheme, useThemeKey } from "../lib/documentTheme.ts";
 import { svgFigurePalette, svgFigureUrl } from "../lib/svgFigure.ts";
-import { copyText } from "../lib/clipboard.ts";
+import { copyText } from "../../../../next/bridge/lib/clipboard.ts";
 import { lazyChunk } from "../lib/lazyChunk.ts";
 import type { SkillMatcher } from "../lib/skillMentions.ts";
 import type { ImageMention, ImageTokens } from "../lib/chatImages.ts";
 import { previewChunks } from "../lib/textPreview.ts";
 import type { GalleryImage } from "../lib/imageViewer.ts";
 import { useSettingsRef } from "../lib/settings.ts";
-import { ExternalLink, isWebLink, openExternal } from "../lib/externalLink.ts";
+import { ExternalLink, isWebLink, openExternal } from "../../../../next/bridge/lib/externalLink.ts";
 
 const SkillMatcherContext = createContext<SkillMatcher | null>(null);
+/** The worktrees a name leads to, in a Collie's own reply (`Markdown own`); null in all other text. */
+const OwnNamesContext = createContext<CollieNames | null>(null);
 
 /**
  * The images a user message's words (`text`) name, held as tokens through the parse (lib/chatImages.ts):
@@ -353,6 +358,8 @@ function Inline({ nodes, interactive = true, standalone = false }: { nodes: Inli
   const imageResolver = useContext(MarkdownImageContext);
   const skillMatcher = useContext(SkillMatcherContext);
   const images = useContext(InlineImagesContext);
+  const ownNames = useContext(OwnNamesContext);
+  const names = interactive ? ownNames : null;
   const openWebPage = useContext(WebPanelContext);
   const machineId = useContext(MachineContext);
   const settingsRef = useSettingsRef();
@@ -363,20 +370,31 @@ function Inline({ nodes, interactive = true, standalone = false }: { nodes: Inli
       openExternal(href, "link", true);
     }
   };
+  // bold words that are a worktree's name and nothing else
+  const setApart = ([only, ...more]: InlineNode[]): ReactNode => {
+    const id = only?.type === "text" && more.length === 0 ? names?.words.whole(only.value) : undefined;
+    return names === null || only?.type !== "text" || id === undefined ? null : <WorktreeName names={names} id={id} name={only.value} />;
+  };
   return <>{nodes.map((node, index) => {
     const key = `${node.type}-${index}`;
     switch (node.type) {
       case "text": {
-        const words = (value: string) => (interactive && skillMatcher !== null ? skillMatcher(value) : [value]).map((piece, p) => {
-          if (typeof piece !== "string") return <span key={p} className="markdown-skill"><BookOpen aria-hidden="true" />{piece.raw}</span>;
+        const plain = (piece: string, p: number) => {
           if (open === null) return piece;
           return <Fragment key={p}>{splitFilePaths(piece).map((part, n) => typeof part === "string" ? part : <FilePathLink key={n} path={part.path} code={false} open={open} />)}</Fragment>;
+        };
+        const words = (value: string) => (interactive && skillMatcher !== null ? skillMatcher(value) : [value]).map((piece, p) => {
+          if (typeof piece !== "string") return <span key={p} className="markdown-skill"><BookOpen aria-hidden="true" />{piece.raw}</span>;
+          if (names === null) return plain(piece, p);
+          return <Fragment key={p}>{names.words.split(piece).map((part, n) => typeof part === "string" ? plain(part, n) : <WorktreeName key={n} names={names} id={part.id} name={part.name} />)}</Fragment>;
         });
         return <span key={key}>{images === null ? words(node.value) : images.split(node.value).map((piece, i) => typeof piece === "string"
           ? <Fragment key={i}>{words(piece)}</Fragment>
           : <ImageChip key={i} mention={piece} onOpen={interactive ? images.open : undefined} />)}</span>;
       }
       case "code": {
+        const worktree = names?.words.whole(node.value);
+        if (names !== null && worktree !== undefined) return <WorktreeName key={key} names={names} id={worktree} name={node.value} code />;
         const file = fileUriPath(node.value);
         if (open !== null && file !== null) return <FilePathLink key={key} path={file} code open={open} />;
         if (interactive && /^https?:\/\/\S+$/i.test(node.value)) return <ExternalLink kind="link" key={key} className="markdown-code-link no-underline [&_code]:text-accent [&_code]:underline [&_code]:decoration-dotted [&_code]:decoration-text-dim [&_code]:underline-offset-[0.2em] focus-visible:[&_code]:decoration-solid focus-visible:[&_code]:decoration-current hover:[&_code]:decoration-solid hover:[&_code]:decoration-current" href={node.value} onClick={webClick(node.value)}><code>{node.value}</code></ExternalLink>;
@@ -389,7 +407,7 @@ function Inline({ nodes, interactive = true, standalone = false }: { nodes: Inli
           ? <Inline key={key} nodes={node.fallback} interactive={interactive} />
           : <MarkdownImage src={node.src} alt={node.alt} width={node.width} resolve={imageResolver} interactive={interactive} standalone={standalone} fallback={<Inline nodes={node.fallback} interactive={interactive} />} />}</span>;
       }
-      case "strong": return <strong key={key}><Inline nodes={node.children} interactive={interactive} /></strong>;
+      case "strong": return <strong key={key}>{setApart(node.children) ?? <Inline nodes={node.children} interactive={interactive} />}</strong>;
       case "em": return <em key={key}><Inline nodes={node.children} interactive={interactive} /></em>;
       case "del": return <del key={key}><Inline nodes={node.children} interactive={interactive} /></del>;
       case "link": {
@@ -570,7 +588,7 @@ function TableBlock({ block }: { block: Extract<MarkdownBlock, { type: "table" }
     <div className="markdown-table-card group/table w-full mb-[var(--space-3)]">
       <div className="markdown-table-wrap w-full mb-0 [.markdown-list_&]:my-[var(--space-1)] overflow-x-auto overflow-y-hidden rounded-lg border [border-width:var(--hairline)] border-border-hairline bg-surface-frame-panel bg-clip-padding [&_thead_th]:bg-surface-well [&_tbody_tr:last-child_td]:border-b-0">
         <table><thead><tr>{header.map((cell, cellIndex) => <th key={cellIndex}><Inline nodes={cell} /></th>)}</tr></thead>
-          <tbody>{rows.map((row, rowIndex) => <tr key={rowIndex}>{row.map((cell, cellIndex) => <td key={cellIndex}><Inline nodes={cell} /></td>)}</tr>)}</tbody>
+          <tbody>{rows.map((row, rowIndex) => <tr key={rowIndex}>{row.map((cell, cellIndex) => <td key={cellIndex} className={isMeasure(cell) ? "is-measure" : undefined}><Inline nodes={cell} /></td>)}</tr>)}</tbody>
         </table>
       </div>
       <div className="markdown-table-bar flex items-center justify-end gap-[var(--space-1)] mt-[var(--space-1)] opacity-0 transition-opacity duration-[var(--dur-fast)] ease-out select-none group-focus-within/table:opacity-100 group-hover/table:opacity-100 [@media(pointer:coarse)]:opacity-100">
@@ -746,11 +764,13 @@ const SettledMarkdownBlock = memo(function SettledMarkdownBlock({
  * (healStreamingMarkdown), and each block fades in as it is first drawn (MarkdownStream.css).
  * `seen`: the reader has already seen the text this mounts with (a chat opened mid-reply, a row the
  * list draws again), so those blocks stay still and only what streams in after them fades.
+ * `own`: the words are this Chat's agent's own, so a Collie's names for its worktrees lead to them (lib/collieWords.ts).
  */
-export const Markdown = memo(function Markdown({ children, className, html = false, skills = null, visualizations = false, streaming = false, seen = false }: {
+export const Markdown = memo(function Markdown({ children, className, html = false, skills = null, visualizations = false, streaming = false, seen = false, own = false }: {
   children: string; className?: string; html?: boolean; skills?: SkillMatcher | null;
-  visualizations?: boolean; streaming?: boolean; seen?: boolean;
+  visualizations?: boolean; streaming?: boolean; seen?: boolean; own?: boolean;
 }) {
+  const names = useContext(CollieNamesContext);
   const images = useContext(InlineImagesContext);
   const held = images !== null && images.text === children ? images : null;
   const seenText = useRef(seen ? children : null);
@@ -784,6 +804,7 @@ export const Markdown = memo(function Markdown({ children, className, html = fal
   const wrapperClass = className === undefined ? `markdown ${streamFade}` : `markdown ${className} ${streamFade}`;
   return (
     <SkillMatcherContext.Provider value={skills ?? around}>
+      <OwnNamesContext.Provider value={own ? names : null}>
       <TableCellBreaksContext.Provider value={true}>
       <div className={wrapperClass} data-cell-breaks="" data-streaming={animateStreaming ? "true" : undefined}>
         {useIncremental ? (
@@ -802,6 +823,7 @@ export const Markdown = memo(function Markdown({ children, className, html = fal
         )}
       </div>
       </TableCellBreaksContext.Provider>
+      </OwnNamesContext.Provider>
     </SkillMatcherContext.Provider>
   );
 });

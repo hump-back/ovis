@@ -103,7 +103,13 @@ describe.skipIf(!posix)("launchArgs", () => {
     expect([...plain, readFileSync(path, "utf8")].join(" ")).not.toContain(key);
     expect(settings.ultracode).toBeUndefined();
 
+    expect(hooks.launchedAs("p1", ["/usr/bin/claude", ...plain])).toBe(true);
     const merged = launch(hooks, "p1", ["--model", "opus", "--settings", ULTRACODE, "--", "--settings"])!;
+    // each launch has a file of its own: an earlier one's names another agent, as another pane's does
+    expect(hooks.launchedAs("p1", ["claude", ...merged])).toBe(true);
+    expect(hooks.launchedAs("p1", ["claude", ...plain])).toBe(false);
+    expect(hooks.launchedAs("p2", ["claude", ...merged])).toBe(false);
+    expect(hooks.launchedAs("p1", ["claude"])).toBe(false);
     expect(merged.slice(0, 2)).toEqual(["--model", "opus"]);
     expect(merged.slice(2, 3)).toEqual(["--settings"]);
     expect(merged.slice(4)).toEqual(["--", "--settings"]);

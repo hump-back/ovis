@@ -13,6 +13,7 @@ import { useWebPanel } from "./useWebPanel.ts";
 import { browserPanels } from "./browserPanels.ts";
 import { keptPage, pageAddress, pcPageOf, wantsPanel, webPage as pageFor } from "./webPanel.ts";
 import type { Settings } from "./settings-model.ts";
+import { tally, usageCounters } from "./usageCounters.ts";
 
 export interface FilePanelsParams {
   settings: Settings;
@@ -61,6 +62,9 @@ function sameClosedPanel(a: ClosedPanel, b: ClosedPanel): boolean {
  */
 export const fileViewerKey = (preview: { machineId: string; paneId: string | null; path: string }): string =>
   `${preview.machineId}\n${preview.paneId ?? ""}\n${preview.path}`;
+
+/** An HTML file is drawn as a page. Counted as somebody asks for it: a tab that stands open is drawn again by itself. */
+const countPage = ({ path, machineId }: { path: string; machineId: string }): void => { if (/\.html?$/i.test(path)) tally(() => usageCounters.paneUse("html_page", machineId)); };
 
 /**
  * What the app shows of files, repository diffs, pages and Files. A document stands as a tab of the panel beside a pane
@@ -175,6 +179,7 @@ export function useFilePanels({ settings, filePanelAvailable, selectedPaneId, se
    * file, though its name does not say so.
    */
   const openFile = useCallback(({ presentation, ...file }: { path: string; paneId: string | null; machineId: string; presentation?: "popup" | "split" }) => {
+    if (presentation !== "popup") countPage(file);
     if (presentation !== "popup" && (splitsFile(file.path) || (splitOn && presentation === "split")) && openBeside(file.machineId, file.paneId, { kind: "file", path: file.path })) return;
     if (presentation === "popup") openPreview(file);
     else openUntilKnown(file);
@@ -202,6 +207,7 @@ export function useFilePanels({ settings, filePanelAvailable, selectedPaneId, se
   const openFromPopup = useCallback((path: string) => {
     if (viewing === null) return;
     const next = { path, paneId: viewing.paneId, machineId: viewing.machineId };
+    countPage(next);
     if (splitsFile(path) && moveBeside(next)) return;
     if (viewing.over === undefined) openUntilKnown(next);
     else openFilePopup(next);

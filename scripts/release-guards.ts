@@ -1,12 +1,11 @@
 /**
- *   bun scripts/release-guards.ts --base <sha>      CI (ci.yml, Fast checks): a remote-vN tag may still be unpublished
- *   bun scripts/release-guards.ts --release X.Y.Z   release.yml preflight: remote-vN must be published from this tree,
- *                                                   its manifest and archives downloadable, not only tagged
+ *   bun scripts/release-guards.ts --base <sha>      CI (ci.yml, Fast checks): a tree that is not a release is left alone
+ *   bun scripts/release-guards.ts --release X.Y.Z   release.yml preflight: this tree, checked as the release X.Y.Z
  *   bun scripts/release-guards.ts --worker-deployed after `wrangler deploy`: records the Worker in apps/telemetry/deployed.json
  *   bun scripts/release-guards.ts --gates-at <sha> --artifact <kind>[,<kind>...]
  *                                                   a workflow that publishes a commit the release check never saw (beta,
- *                                                   the site, previews, remote bundles, the relay): every release gate that
- *                                                   applies to a kind it ships, pending ones included, on that commit
+ *                                                   the site, previews, the relay): every release gate that applies to a
+ *                                                   kind it ships, pending ones included, on that commit
  *
  * Reads tags, so a shallow checkout fetches them first (ci.yml does).
  */
@@ -17,114 +16,11 @@ import * as ts from "typescript/ast";
 import { parseSourceFile } from "./ts-api.ts";
 import { releaseNotes } from "./release-notes.ts";
 import { SUMMARIES_FILE } from "../apps/host/services/updates/release-notes.ts";
-import { discard, readCappedJson, REMOTE_LIMITS, RemoteResponseInvalid, RemoteResponseTooLarge } from "../apps/host/platform/remote-json.ts";
 import { type ArtifactKind, gateProblems, GATES_FILE, gatesFor, missingGates, readArtifactKinds, readGates } from "./release-gates.ts";
 
 const root = resolve(import.meta.dir, "..");
-const MACHINES = "packages/protocol/machines.ts";
 
-export const BUNDLE_PATHSPECS = ["apps/host", "apps/cli", "server", "packages/hc", "packages/protocol", "packages/crypto", "packages/mux", "packages/ghostty-wasm", "patches", "bun.lock", "scripts/build-remote-bundle.ts", "scripts/server-artifact.ts", "scripts/install-gjc-integration.ts", "scripts/install-pi-integration.ts", "scripts/pty-sidecar.ts", "crates/pty-sidecar"];
-export const bundleInput = (path: string): boolean => BUNDLE_PATHSPECS.some((spec) => path === spec || path.startsWith(`${spec}/`))
-  && !path.endsWith(".test.ts") && !path.endsWith(".md") && !path.startsWith("apps/host/fixtures/");
-export const BUNDLE_WORKFLOW = ".github/workflows/remote-bundles.yml";
-export const bunPins = (workflow: string): string => [...workflow.matchAll(/bun-version:\s*(\S+)/g)].map((match) => match[1]).join(" ");
-const DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "patchedDependencies", "overrides", "trustedDependencies"];
-export const dependencies = (packageJson: string): string => {
-  const parsed = JSON.parse(packageJson) as Record<string, unknown>;
-  return JSON.stringify(DEPENDENCY_FIELDS.map((field) => parsed[field] ?? null));
-};
-
-export const bundleVersion = (machines: string): string => {
-  const version = /^export const REMOTE_BUNDLE_VERSION = "(\d+)";$/m.exec(machines)?.[1];
-  if (!version) throw new Error(`REMOTE_BUNDLE_VERSION not found in ${MACHINES}`);
-  return version;
-};
-
-export interface BundleFacts {
-  version: number;
-  published: number[];
-  changed: string[] | null;
-  publishing: boolean;
-}
-
-export function bundleProblems({ version, published, changed, publishing }: BundleFacts): string[] {
-  const latest = Math.max(0, ...published);
-  const next = Math.max(version, latest) + 1;
-  if (version < latest) return [`REMOTE_BUNDLE_VERSION is ${version} but remote-v${latest} exists: raise it to ${next} in ${MACHINES}.`];
-  if (changed === null) {
-    return publishing ? [`remote-v${version} is not published. Push the tag remote-v${version} on this commit, wait for the Remote PC bundles workflow to publish it, then run Release again (docs/remote-pcs.md).`] : [];
-  }
-  if (changed.length === 0) return [];
-  const shown = changed.slice(0, 10).join(", ") + (changed.length > 10 ? `, and ${changed.length - 10} more` : "");
-  return [`The remote bundle's inputs changed since remote-v${version} (${shown}), so remote PCs would keep the old server. Raise REMOTE_BUNDLE_VERSION in ${MACHINES} from ${version} to ${next} in the release PR (or, when it already merged, in a follow-up PR); after it merges, push remote-v${next} on the merged commit and wait for the Remote PC bundles workflow before running Release (docs/development.md#releasing).`];
-}
-
-export const manifestUrl = (version: number): string => `https://github.com/ovis-sh/ovis/releases/download/remote-v${version}/manifest.json`;
-export const BUNDLE_PLATFORMS = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64"];
-export type Get = (url: string, init: RequestInit) => Promise<Response>;
-
-/**
- * Why remote-v<version>, tagged, is not published yet: the Remote PC bundles workflow uploads the
- * manifest and the archives only after building and testing them, so a Release run started in
- * between would ship an app whose remote PCs find no bundle.
- */
-export async function publishedProblems(version: number, get: Get = fetch): Promise<string[]> {
-  const url = manifestUrl(version);
-  const wait = `Wait for the Remote PC bundles workflow of the tag remote-v${version} to publish it (rerun it if it failed), then run Release again (docs/development.md#releasing).`;
-  const signal = AbortSignal.timeout(60_000);
-  const read = async (target: string, headers: Record<string, string> = {}): Promise<Response | string> => {
-    try {
-      const response = await get(target, { headers, signal });
-      if (response.ok) return response;
-      await discard(response);
-      return `${target} answered ${response.status}`;
-    } catch (error) {
-      return `${target} could not be read (${(error as Error).message})`;
-    }
-  };
-  const answer = await read(url);
-  if (typeof answer === "string") return [`remote-v${version} is tagged but not published: ${answer}. ${wait}`];
-  let manifest: { version?: unknown; assets?: Record<string, { url?: unknown; sha256?: unknown } | undefined> } | null;
-  try { manifest = await readCappedJson<typeof manifest>(answer, REMOTE_LIMITS.bundleManifest); } catch (error) {
-    const why = error instanceof RemoteResponseTooLarge ? "is larger than remote PCs accept" : error instanceof RemoteResponseInvalid ? "is not JSON" : `could not be read (${(error as Error).message})`;
-    return [`remote-v${version} is not published: ${url} ${why}. ${wait}`];
-  }
-  if (manifest?.version !== String(version)) return [`remote-v${version} is not published: ${url} names version ${JSON.stringify(manifest?.version ?? null)}. ${wait}`];
-  const missing: string[] = [];
-  const assets: string[] = [];
-  for (const platform of BUNDLE_PLATFORMS) {
-    const asset = manifest?.assets?.[platform];
-    if (typeof asset?.url === "string" && asset.url.startsWith("https://") && typeof asset.sha256 === "string" && /^[a-f0-9]{64}$/.test(asset.sha256)) assets.push(asset.url);
-    else missing.push(platform);
-  }
-  if (missing.length > 0) return [`remote-v${version} is not published for every platform: ${url} has no bundle for ${missing.join(", ")}. ${wait}`];
-  // the GET remote PCs download with, for its first byte only: the archive answers, says it is not
-  // empty and delivers that byte (headers alone are not a download)
-  const unreachable = (await Promise.all(assets.map(async (asset) => {
-    const response = await read(asset, { range: "bytes=0-0" });
-    if (typeof response === "string") return response;
-    // the size the answer declares; null when it declares none (a chunked 200 from a host without ranges)
-    const declared = /\/(\d+)$/.exec(response.headers.get("content-range") ?? "")?.[1] ?? (response.status === 200 ? response.headers.get("content-length") : null);
-    const size = declared === null ? null : Number(declared);
-    let received = 0;
-    const reader = response.body?.getReader();
-    try {
-      while (reader && received === 0) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        received += value.byteLength;
-      }
-    } catch (error) {
-      return `${asset} failed before its first byte (${(error as Error).message})`;
-    } finally {
-      await reader?.cancel().catch(() => {});
-    }
-    return received > 0 && size !== 0 ? null : `${asset} is empty`;
-  }))).filter((result) => result !== null);
-  return unreachable.length > 0 ? [`remote-v${version} is not published: ${unreachable.join("; ")}. ${wait}`] : [];
-}
-
-export const WORKER_SOURCES = ["apps/telemetry/worker.ts", "packages/protocol/telemetry.ts"];
+export const WORKER_SOURCES = ["apps/telemetry/worker.ts", "packages/protocol/telemetry.ts", "packages/protocol/telemetry-settings.ts"];
 export const DEPLOYED_FILE = "apps/telemetry/deployed.json";
 /**
  * A relative import's folders say where a file sits, not what the Worker runs, so it counts as `./<file name>`:
@@ -223,40 +119,16 @@ export function check(cwd: string, publishing: boolean, base?: string): Verdict 
   const before = base && !publishing ? git(cwd, "show", `${base}:package.json`) : null;
   if (before?.ok && (JSON.parse(before.out) as { version: string }).version === version) return { version: null, problems: [] };
 
-  const bundle = Number(bundleVersion(read(MACHINES)));
-  const published = tags.flatMap((tag) => /^remote-v(\d+)$/.exec(tag)?.[1] ?? []).map(Number);
-  let changed: string[] | null = null;
-  if (published.includes(bundle)) {
-    const tag = `remote-v${bundle}`;
-    const diff = git(cwd, "diff", "--name-only", `${tag}^{commit}`, "HEAD", "--", ...BUNDLE_PATHSPECS);
-    if (!diff.ok) throw new Error(`Cannot compare with ${tag}: fetch its commit first (git fetch --depth=1 origin tag ${tag}).`);
-    changed = diff.out.split("\n").filter((path) => path && bundleInput(path));
-    const tagged = git(cwd, "show", `${tag}^{commit}:package.json`);
-    if (tagged.ok && dependencies(tagged.out) !== dependencies(read("package.json"))) changed.push("package.json dependencies");
-    const workflow = git(cwd, "show", `${tag}^{commit}:${BUNDLE_WORKFLOW}`);
-    let pins = "";
-    try { pins = bunPins(read(BUNDLE_WORKFLOW)); } catch { /* no workflow in this tree */ }
-    if (workflow.ok && bunPins(workflow.out) !== pins) changed.push(`${BUNDLE_WORKFLOW} bun-version`);
-  }
-
   let deployed: string | undefined;
   try { deployed = (JSON.parse(read(DEPLOYED_FILE)) as { sha256?: string }).sha256; } catch { /* never recorded */ }
   return {
     version,
     problems: [
       ...metadataProblems(read, version),
-      ...bundleProblems({ version: bundle, published, changed, publishing }),
       ...workerProblems(workerFingerprint(WORKER_SOURCES.map(read)), deployed),
       ...gateProblems(readOrNull, existsSync(join(cwd, GATES_FILE)) ? readGates(read(GATES_FILE)) : publishing ? missingGates() : []),
     ],
   };
-}
-
-export async function releaseCheck(cwd: string, get: Get = fetch): Promise<Verdict> {
-  const verdict = check(cwd, true);
-  const bundle = Number(bundleVersion(readFileSync(join(cwd, MACHINES), "utf8")));
-  if (git(cwd, "rev-parse", "-q", "--verify", `refs/tags/remote-v${bundle}`).ok) verdict.problems.push(...await publishedProblems(bundle, get));
-  return verdict;
 }
 
 if (import.meta.main) {
@@ -284,11 +156,11 @@ if (import.meta.main) {
     const publishing = args[0] === "--release";
     const base = args[0] === "--base" ? args[1] : undefined;
     if (base && !git(root, "show", `${base}:package.json`).ok) console.log(`::warning::Cannot read package.json at --base ${base}; checking HEAD as a release.`);
-    const verdict = publishing ? await releaseCheck(root) : check(root, false, base || undefined);
+    const verdict = check(root, publishing, base || undefined);
     if (publishing && verdict.version !== args[1]) verdict.problems.unshift(`package.json version ${verdict.version} is not the requested ${args[1] ?? "(none)"}.`);
     if (verdict.version === null) console.log("Not a release (package.json's version is tagged, or the base already has it): nothing to check.");
     for (const problem of verdict.problems) console.error(`::error::${problem}`);
     if (verdict.problems.length > 0) process.exit(1);
-    if (verdict.version !== null) console.log(`Release ${verdict.version}: remote bundle, telemetry Worker, release gates and release metadata are in order.`);
+    if (verdict.version !== null) console.log(`Release ${verdict.version}: telemetry Worker, release gates and release metadata are in order.`);
   }
 }

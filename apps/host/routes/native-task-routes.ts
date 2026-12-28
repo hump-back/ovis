@@ -8,7 +8,7 @@ import { DELEGATION_ENDED } from "../../../packages/protocol/delegation.ts";
 import { sameBoundSession } from "../../../packages/protocol/live-session.ts";
 import type { HerdrPane, SessionSnapshot } from "../../../packages/protocol/protocol.ts";
 import { firstMessageFault, hasNoControlCharacters } from "../../../packages/protocol/launch-rules.ts";
-import { agentInFront, agentOf, type AgentRun, CODEX_FIRST_PROMPT, codexVersionRefusal, DelegationRefused, NativeTaskError, pinTarget, seenWorker, targetRefusals } from "../core/index.ts";
+import { agentInFront, agentOf, type AgentRun, boundTo, claudeDialogClosed, claudeDialogOpen, codexHostRefusal, codexVersionRefusal, DelegationRefused, NativeTaskError, pinTarget, seenWorker, targetRefusals } from "../core/index.ts";
 import { agyFirstTask, agySameConversation } from "../panes/agy-selection.ts";
 import { claudeInputBoxContent } from "../agents/claude/claude-input.ts";
 import { codexStartScreenUnused } from "../agents/common/start-screen.ts";
@@ -20,6 +20,15 @@ import { NO_ROUTE, stillDrives, type RouteAnswer, type RouteRequest } from "./ro
 
 const text = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
 const only = (body: Record<string, unknown>, keys: string[]) => Object.keys(body).every(key => keys.includes(key));
+/** Why this host can never hand that agent a task, for one whose conversation it may be unable to confirm. */
+const HOST_REFUSAL: { readonly [agent in TaskAgent]?: () => { code: string } | null } = { codex: () => codexHostRefusal() };
+/**
+ * Whether that agent shows a dialog while its status says it rests: herdr calls the one a new Claude opens with idle. One
+ * `seen` before is over only once Claude's box is back, and a screen that cannot be read then rejects: neither ends a wait.
+ */
+const RESTING_DIALOG: { readonly [agent in TaskAgent]?: (paneId: string, seen: boolean) => Promise<boolean> } = {
+  claude: async (paneId, seen) => seen ? !await claudeDialogClosed(paneId) : claudeDialogOpen(paneId),
+};
 const taskAgent = (value: unknown): value is TaskAgent => TASK_AGENTS.some(agent => agent === value);
 const answer = (body: unknown, status = 200) => jsonResponse(body, status, { "cache-control": "no-store" });
 const denied = () => answer({ error: { code: "task_access", message: "Drive this PC directly to use native tasks." } }, 403);
@@ -136,6 +145,7 @@ export async function openWorker(route: RouteRequest, input: WorkerLaunch, lifet
    * prompt is drawn, and on herdr-core the agent reports it. Either refuses a prompt for an agent of unknown status.
    */
   let tellBy: number | undefined;
+  let dialog = false;
   // Some TUIs report their conversation after the foreground process appears. Never follow
   // a replacement runtime, tab, or another agent that appeared while waiting for this one.
   const look = async () => {
@@ -146,7 +156,7 @@ export async function openWorker(route: RouteRequest, input: WorkerLaunch, lifet
     const target = await pinTarget(roster, to);
     if (target && target.agent !== input.agent) return "changed" as const;
     if (target && target.pin.binding !== (binding ??= target.pin.binding)) {
-      const same = input.agent === "agy" ? await agySameConversation(pane, lifetime, binding, target.pin.binding) : sameBoundSession(binding, target.pin.binding);
+      const same = input.agent === "agy" ? await agySameConversation(pane, lifetime, binding, target.pin.binding) : boundTo(target, binding) || sameBoundSession(binding, target.pin.binding);
       if (!same) return "changed" as const;
       binding = target.pin.binding;
     }
@@ -154,7 +164,9 @@ export async function openWorker(route: RouteRequest, input: WorkerLaunch, lifet
     const same = waiting && await sameRun(to, input.agent, waiting);
     if (same === false) return "changed" as const;
     const status = pane.agent_status;
-    const asking = status === "blocked" || delegations.asks(to);
+    const resting = !!target && isAgentAtRest(status);
+    if (resting) dialog = await RESTING_DIALOG[input.agent]?.(to, dialog) ?? false;
+    const asking = status === "blocked" || delegations.asks(to) || (resting && dialog);
     const untold = !!target && !asking && !isAgentAtRest(status) && !isAgentBusy(status);
     tellBy = untold ? tellBy ?? clock.now() + CONFIRM_MS : undefined;
     const overdue = tellBy !== undefined && clock.now() >= tellBy;
@@ -189,13 +201,13 @@ export async function openWorker(route: RouteRequest, input: WorkerLaunch, lifet
       const refusal = late && !seen.asking ? await codexRefusal(seen.refusal) : undefined;
       const reason = seen.trust ? "task_folder_trust" : refusal ?? "task_target_unconfirmed";
       // a wait is for what a person can do in that tab: the host's own setting or the installed Codex is not
-      if (!held || (refusal && refusal !== CODEX_FIRST_PROMPT)) return unready(reason);
+      if (!held || refusal) return unready(reason);
       // known before the caller hears of it: from then on the person may quit that agent and start another
       const before = waiting?.reason;
       waiting ??= { reason, since: now, run: await agentInFront(to, input.agent) ?? undefined };
       waiting.reason = reason;
       if (reason !== before) held(reason);
-    } else if (waiting && seen?.confirmed && (!seen.same || seen.busy || waiting.reason === CODEX_FIRST_PROMPT)) {
+    } else if (waiting && seen?.confirmed && (!seen.same || seen.busy)) {
       // the person did their part, unless nothing tells whether this is still the agent they were asked for
       const reason = seen.same || (!waiting.reason && now + delay < confirmBy) ? undefined : "task_target_unconfirmed";
       if (reason !== waiting.reason) held?.(reason);
@@ -213,7 +225,7 @@ async function openOnPc(route: RouteRequest): Promise<Response> {
   const { request, ctx, permissions } = route;
   setRequestRoute(WORKER_PATH);
   if (request.method !== "POST") return badRequest("method_not_allowed", "use POST");
-  if (route.readOnly || !(permissions.owner || route.bridgeAuthorized) || !stillDrives(route)) return denied();
+  if (route.readOnly || !permissions.owner || !stillDrives(route)) return denied();
   const input: unknown = await request.json().catch(() => null);
   if (!isJsonObject(input) || !only(input, ["workspaceId", "agent", "label"]) || !text(input["workspaceId"])
     || !taskAgent(input["agent"]) || (input["label"] !== undefined && (!text(input["label"]) || input["label"].length > 80 || !hasNoControlCharacters(input["label"])))) {
@@ -252,7 +264,7 @@ function workerAtRest(pane: HerdrPane | undefined): boolean {
 async function existingWorker(snapshot: SessionSnapshot, pane: HerdrPane | undefined, input: TaskAssignRequest) {
   const { to } = input;
   const target = pane?.agent === input.agent ? await pinTarget(snapshot, to) : null;
-  if (!target || target.pin.binding !== input.target) {
+  if (!target || !boundTo(target, input.target)) {
     return { failure: { state: "needs_terminal" as const, reason: "task_target_changed" } };
   }
   if (!workerAtRest(pane)) return { failure: { state: "needs_terminal" as const, reason: "task_worker_busy" } };
@@ -262,6 +274,12 @@ async function existingWorker(snapshot: SessionSnapshot, pane: HerdrPane | undef
 /** Both paths send through the guarded Chat handoff with the caller's own access. */
 async function handoff(route: RouteRequest, input: TaskStart | TaskAssignRequest, id: string): Promise<void> {
   const { nativeTasks: tasks, sessions, passiveSnapshot, delegations } = route.ctx.services.core;
+  // no tab is opened for a worker that could never get its task: the caller's own answer says why
+  const never = HOST_REFUSAL[input.agent]?.();
+  if (never) {
+    tasks.opening(id, { state: "needs_terminal", reason: never.code });
+    return;
+  }
   const leave = delegations.admit();
   // the wait for a person can outlast the caller's access: it ends with the grant, as an open stream does
   let granted = true;
@@ -306,7 +324,7 @@ async function handoff(route: RouteRequest, input: TaskStart | TaskAssignRequest
         return;
       }
       const message = input.prompt + "\n\nOvis task " + id + ". Before finishing, use the ovis-workspace skill to report the result with tasks.report. Include relative paths to any artifacts.";
-      const made = delegations.delegate({ pane: parent.pane_id, terminal: source.terminal_id, grant: route.permissions.terminalGrant(false) },
+      const made = delegations.delegate({ pane: parent.pane_id, terminal: source.terminal_id, grant: route.permissions.terminalGrant() },
         to, message, id, ["native-task", id], { from: agentOf(current, parent.pane_id), to: target.agent, status: worker.agent_status, taskId: id }, target.pin);
       tasks.attach(id, seen, made.delegation, message);
       return;
@@ -326,7 +344,7 @@ export async function nativeTaskRoutes(route: RouteRequest): Promise<RouteAnswer
   if (pathname === ARTIFACT_PATH) {
     setRequestRoute(pathname);
     if (request.method !== "POST") return badRequest("method_not_allowed", "use POST");
-    if (route.readOnly || !(route.permissions.owner || route.bridgeAuthorized) || !stillDrives(route)) return denied();
+    if (route.readOnly || !route.permissions.owner || !stillDrives(route)) return denied();
     const body: unknown = await request.json().catch(() => null);
     if (!isJsonObject(body) || !only(body, ["id", "path"]) || !text(body["id"]) || !text(body["path"])) {
       return badRequest("invalid_task", "Pass the task ID and a published artifact path.");
@@ -340,7 +358,7 @@ export async function nativeTaskRoutes(route: RouteRequest): Promise<RouteAnswer
   const action = pathname.slice(TASK_PATH.length);
   if (!["", "/start", "/assign", "/cancel", "/report"].includes(action)) return NO_ROUTE;
   setRequestRoute(pathname);
-  if (route.readOnly || route.bridgeAuthorized || ctx.peer.kind === "channel" || !stillDrives(route)) return denied();
+  if (route.readOnly || !stillDrives(route)) return denied();
   const { nativeTasks: tasks, delegations, passiveSnapshot } = ctx.services.core;
   try {
     if (action === "") {

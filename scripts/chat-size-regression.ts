@@ -54,13 +54,22 @@ async function withSizeScope(tempPrefix: string, run: (scope: SizeScope) => Prom
 }
 
 /**
- * Installs the page clock and pauses it. The pause time is read from the page, plus a margin for the
- * round trip: the installed clock follows the page's real time, which can already be past a time
- * taken here, and pausing at a past time throws (#766).
+ * Pauses an already-installed page clock without racing the page's real time: fixing the clock at
+ * the page's current time first keeps it from advancing across the Playwright round trip, so
+ * pauseAt() never sees a past timestamp even on a loaded runner, and setSystemTime() restores
+ * advancing behaviour for subsequent runFor() calls.
  */
+async function freezeClock(page: Page): Promise<void> {
+  const at = await page.evaluate(() => Date.now());
+  await page.clock.setFixedTime(at);
+  await page.clock.pauseAt(at);
+  await page.clock.setSystemTime(at);
+}
+
+/** Installs the page clock and pauses it at the page's current time. */
 async function pauseClock(page: Page): Promise<void> {
   await page.clock.install();
-  await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1_000);
+  await freezeClock(page);
 }
 
 async function stopHolder(holder: PtySession): Promise<void> {
@@ -381,7 +390,8 @@ export async function checkBackgroundTabKeepsTerminalSize(browser: Browser, orig
     const desktop = await open({ viewport: { width: 1280, height: 800 } }, { terminalFontFamily: "ovis-test-no-such-font" });
     await attached(desktop);
     const desktopSize = await size();
-    const phone = await open({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    // the phone stays attached throughout the desktop's background checks rather than timing out on its own idle timer
+    const phone = await open({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }, { releasePaneAway: false });
     await attached(phone);
     const deadline = Date.now() + 10_000;
     let phoneSize = desktopSize;
@@ -512,13 +522,16 @@ export async function checkInactiveAttachLifecycle(browser: Browser, origin: str
         const reconnect = scenario.endsWith("reconnect");
         const legacy = scenario.startsWith("legacy-");
         const watchFirst = fresh && !legacy && scenario !== "mirrored-mount";
-        const queuePane = queueScenario ? (await createPaneWorkspace(scenario, `ovis-test-${scenario}`)).root_pane : null;
-        const first = queuePane?.pane_id ?? panes[0]!;
-        const firstTerminal = queuePane?.terminal_id ?? terminals.get(first)!;
+        // the page of the scenario before can still size the pane it had, after it has closed
+        const ownPane = queueScenario || watchFirst ? (await createPaneWorkspace(scenario, `ovis-test-${scenario}`)).root_pane : null;
+        const first = ownPane?.pane_id ?? panes[0]!;
+        const firstTerminal = ownPane?.terminal_id ?? terminals.get(first)!;
+        // one asker a scenario: each new one numbers its questions from 1 and would find an earlier one's answer
+        const firstSize = shellSize(first);
         if (watchFirst) {
           await paneSendText(first, "stty cols 140 rows 40");
           await paneSendKeys(first, ["Enter"]);
-          assert.equal(await shellSize(first)(), "40 140");
+          assert.equal(await firstSize(), "40 140");
         }
         if (queueScenario) {
           const profile = join(root, scenario);
@@ -712,7 +725,7 @@ export async function checkInactiveAttachLifecycle(browser: Browser, origin: str
           // window on, the tab lets go of the pane after 10 s without typing or a click in it, and the key that
           // takes it back reaches the pane, once, through the new attach. Off, nothing changes.
           await attached(page);
-          await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1_000);
+          await freezeClock(page);
           await page.clock.runFor(6_000);
           const idlePage = page;
           const detaches = async () => (await framesOf(idlePage)).filter((f) => f.dir === "out" && f.type === "detach").length;
@@ -840,7 +853,7 @@ export async function checkInactiveAttachLifecycle(browser: Browser, origin: str
           await viewing(scenario === "hidden-mount");
           assert.deepEqual(await sent(page), [], "an out-of-use mount watches without ever acquiring an attach");
           assert.equal(attachRunning(firstTerminal), false, "watching must not start a sidecar");
-          assert.equal(await shellSize(first)(), "40 140", "watching preserves the real size, not the layout rectangle");
+          assert.equal(await firstSize(), "40 140", "watching preserves the real size, not the layout rectangle");
           if (scenario === "key-resume") {
             await page.locator(".xterm-helper-textarea").dispatchEvent("keydown", { key: "Shift", code: "ShiftLeft", bubbles: true });
             await attached(page);
@@ -849,7 +862,7 @@ export async function checkInactiveAttachLifecycle(browser: Browser, origin: str
             await page.locator(".terminal-banner", { hasText: "View only while you use another window" }).waitFor();
             await viewing(scenario === "hidden-mount");
             assert.deepEqual(await sent(page), [], "a background reload never acquires an attach");
-            assert.equal(await shellSize(first)(), "40 140");
+            assert.equal(await firstSize(), "40 140");
             await page.evaluate(() => {
               Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
               Object.defineProperty(document, "hasFocus", { configurable: true, value: () => true });

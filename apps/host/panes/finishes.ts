@@ -1,6 +1,7 @@
 import { HerdrLifetime } from "../herdr-host/herdr-lifetime.ts";
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
+import type { FinishAlert } from "../../../packages/protocol/notify-policy.ts";
 import type { AgentStatus, HerdrPane, SessionSnapshot } from "../../../packages/protocol/protocol.ts";
 import type { CompletionTracker } from "./completion.ts";
 import { herdrSocketPath } from "../herdr/client.ts";
@@ -10,14 +11,15 @@ import { coreIdentity } from "../herdr-core/runtime.ts";
 /**
  * The same socket identity evidence as CompletionTracker; include creation time against inode
  * reuse. Windows replaces the pid:start marker's contents, not necessarily its file identity.
- * An unreadable file is not proof of a restart. herdr-core's adapter on Windows is a named pipe with
- * no file behind it, and reading one connects to the adapter and waits for an answer it never
- * sends, blocking the server: pipeIdentity stands instead. Under herdr-core it is the core's (coreIdentity), not that
- * of the adapter each server start makes anew.
+ * An unreadable file is not proof of a restart. Under herdr-core it is the core's (coreIdentity), not that of the
+ * adapter each server start makes anew. A named pipe on Windows has no file behind it, and reading one connects to
+ * the adapter and waits for an answer it never sends, blocking the server: a core there is told by its process, and
+ * pipeIdentity, this server's run alone, stands where that is not known.
  */
 export function finishHerdrIdentity(path?: string, platform = process.platform): string | null {
   const core = path === undefined ? coreIdentity() : null;
   if (core === null) return socketIdentity(path ?? herdrSocketPath(), platform);
+  if (core.started !== undefined) return `${core.socket}:${core.pid}:${core.started}`;
   const file = socketIdentity(core.socket, platform);
   return file === null ? null : `${file}:${core.pid}`;
 }
@@ -40,13 +42,29 @@ export function herdrLifetime(identity: string): string {
   return createHash("sha256").update(`herdr-lifetime:${identity}`).digest("hex").slice(0, 32);
 }
 
+/** Whose finish each pane's is, which core/worker-finish.ts decides. */
+export interface FinishOwners {
+  /** how a finish of the pane is alerted, where that is not as anybody's */
+  alertOf(paneId: string): FinishAlert | undefined;
+  /** `found`: a status a later roster has, which no frame told: as an alert takes it */
+  status(paneId: string, status: AgentStatus, found: true): void;
+  /** somebody at a page saw the pane's last finish */
+  seen(paneId: string): void;
+  /** the pane's terminal ends, and is still known */
+  ends(paneId: string): void;
+  /** another agent or conversation is in the pane, or no roster lists it any more */
+  left(paneId: string): void;
+  /** the pane has another ID now, whether herdr told so yet or not */
+  moved(from: string, to: string): void;
+}
+
 export class Finishes {
   private readonly lifetime: HerdrLifetime;
   private readonly standalone: boolean;
   private readonly panes: Map<string, { status: AgentStatus; id: number }>;
   private readonly movedTo: Map<string, string>;
 
-  constructor(source: HerdrLifetime | (() => string | null) = finishHerdrIdentity) {
+  constructor(source: HerdrLifetime | (() => string | null) = finishHerdrIdentity, readonly owners?: FinishOwners) {
     this.standalone = typeof source === "function";
     this.lifetime = typeof source === "function" ? new HerdrLifetime(source) : source;
     this.panes = this.lifetime.map();

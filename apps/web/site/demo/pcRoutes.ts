@@ -4,16 +4,13 @@
  */
 import { pcLinks } from "../../../../packages/protocol/pc-links.ts";
 import { resolveHerdrKeys } from "../../../../packages/protocol/herdr-keys.ts";
-import type { DevicePairedEvent, DevicePairedSeenEvent, DevicesRevokedAll, HealthAuth, IntegrationsResponse, OmoActivity, PairedDevice, PairingCode, PluginActionsResponse, PortalStatus, RelayStatus, RelayUsage, UsageReport, WorktreeEntry, WorktreeInventory, WorktreeListing, WorktreeOpened, WorktreeRemoved } from "../../../../packages/protocol/protocol.ts";
+import type { DevicePairedEvent, DevicePairedSeenEvent, DevicesRevokedAll, HealthAuth, IntegrationsResponse, OmoActivity, PairedDevice, PairingCode, PluginActionsResponse, RelayStatus, RelayUsage, UsageReport, WorktreeEntry, WorktreeInventory, WorktreeListing, WorktreeOpened, WorktreeRemoved } from "../../../../packages/protocol/protocol.ts";
 import type { PushSubscriptionStatus, SessionHistoryAgent, SessionHistoryResponse, SessionResumeResponse } from "../../../../packages/protocol/protocol.ts";
 import type { GitHubCliStatus, GitResolveResponse, PullRequestsOverviewResponse, WorkspaceCloneResponse } from "../../../../packages/protocol/pull-request.ts";
 import type { SystemReport } from "../../../../packages/protocol/system.ts";
 import type { AgentSkillsResponse } from "../../../../packages/protocol/agent-skills.ts";
-import { VOICE_DEFAULTS, type VoiceStatus } from "../../../../packages/protocol/voice.ts";
-import { ALERT_WEBHOOK_PRESETS, type AlertWebhookSave, type AlertWebhookView } from "../../../../packages/protocol/alert-webhook.ts";
-import { DEFAULT_ALERTS } from "../../../../packages/protocol/notify-policy.ts";
 import { encodeOffer } from "../../../../packages/mux/relay-offer.ts";
-import { thisDeviceLabel } from "../../src/lib/phone.ts";
+import { thisDeviceLabel } from "../../../../next/bridge/lib/phone.ts";
 import { DEMO_AGENT_CATALOG, DEMO_AGENT_CATALOG_EMPTY, DEMO_AGENT_CATALOG_NONE, DEMO_PUSH, PROMPT, SESSION_HISTORY_AGENTS, sessionHistoryRows, SPECS } from "./fixtures.ts";
 import agentsFixture from "./fixtures/agents.json";
 import { error, json, noStore, noContent, demoOk, readOnly, bodyOf, layoutBodyOf } from "./respond.ts";
@@ -233,8 +230,6 @@ function demoDevicePairs(): void {
 }
 
 
-const NO_PORTAL: PortalStatus = { supported: false, version: null, min_version: "v2.6.1", usable: false, phase: "idle", relay: null, url: null, blocked: null, error: null, output: null, auth: { method: "none", allow: [], issuer: null, client_id: null }, auth_methods: [], oidc_secret: false };
-
 
 /** Nothing here opens a socket or holds a credential. */
 const DEMO_RELAY = "wss://relay.ovis.sh";
@@ -285,19 +280,6 @@ function demoRelayOffer(): Response {
   const url = encodeOffer({ v: 1, server_id: demoRelayServerId(), server_public_key: demoRelayPublicKey(), relay: DEMO_RELAY, code: pairing.code }, DEMO_RELAY_APP);
   return json({ url, expires_at: pairing.expires_at }, 200, { "cache-control": "no-store" });
 }
-/**
- * The demo opens no public address, so its Portal section stays hidden. A QA script may stage a
- * fictional status (a recovering Portal, say) as JSON in sessionStorage["ovis:demo-portal"]
- * before the app loads; starting and stopping stay refused either way.
- */
-function demoPortal(): PortalStatus {
-  try {
-    const staged = window.sessionStorage.getItem("ovis:demo-portal");
-    if (staged !== null) return { ...NO_PORTAL, supported: true, ...(JSON.parse(staged) as Partial<PortalStatus>) };
-  } catch { }
-  return NO_PORTAL;
-}
-
 const sameRoutes = (paths: string[], reply: (paneId: string) => Response): Record<string, (paneId: string) => Response> =>
   Object.fromEntries(paths.map((path) => [path, reply]));
 
@@ -332,20 +314,18 @@ const STATIC_ROUTES: Record<string, (paneId: string) => Response> = {
   // the demo's PCs never restart: nothing was stopped, and a restore has nothing to start
   "/api/sessions/stopped": () => noStore({ restart: null, sessions: [] }),
   "/api/herdr/update": () => noStore({ supported: false, phase: "idle", server_version: null, binary_version: null, stale: false, output: null, finished_at: null }),
-  "/api/portal": () => noStore(demoPortal()),
   "/api/relay": () => noStore({ ...demoRelayStatus(), ...(demoAuth.via === "device" ? {} : {
     server_id: demoRelayServerId(), public_key: demoRelayPublicKey(), name: local.name, relay_account: null,
   }) } satisfies RelayStatus),
   "/api/relay/usage": () => noStore(demoRelayUsage()),
   "/api/devices/tailnet-nodes": () => noStore({ pending: null, nodes: [] }),
-  ...sameRoutes(["/api/portal/start", "/api/portal/stop", "/api/portal/invite"], () => error("portal_unsupported", "The demo opens no public address.", 409)),
   "/api/herdr-ui": () => noStore({ copy_on_select: true, keys: resolveHerdrKeys(undefined) }),
   "/api/ghostty-config": () => demoAuth.role === "watch" ? readOnly() : noStore({ error: { code: "ghostty_config_unreadable", message: "Not a readable Ghostty config", paths: ["~/.config/ghostty/config.ghostty"] } }, 404),
   // the own window's Tailscale controls: the demo serves at once, and has the app "opened" (its /api/access then says what it says)
   "/api/access/tailscale/serve": () => json({ port: 7317, platform: "darwin", relay: demoRelayStatus(), tailscale: { state: "running", dns_name: "workstation.example.ts.net", serving_url: "https://workstation.example.ts.net", serve_command: null, serve_url: null } }),
   "/api/system": () => noStore(systemReport()),
   ...sameRoutes(["/api/cliproxy/login", "/api/cliproxy/callback"], () => error("demo", "Sign in from an installed server, not the public demo.", 409)),
-  "/api/machines/settings": () => json({ auto_update_bridges: true }),
+  "/api/machines/settings": () => json({}),
   "/api/pane/prompt": (paneId) => json({ prompt: keyOfPane.get(paneId) === "web" && promptOpen ? { ...PROMPT, id: promptId } : null, outcomes: outcomesByPane.get(paneId) ?? [] }),
   "/api/pane/commands": (paneId) => json({ commands: paneCommandRows(paneId) }),
   "/api/pane/artifacts": () => json({ artifacts: [] }),
@@ -353,15 +333,12 @@ const STATIC_ROUTES: Record<string, (paneId: string) => Response> = {
   "/api/pane/omo-tasks": (paneId) => json({ tasks: keyOfPane.get(paneId) === "flaky" ? BACKGROUND_TASKS : [], runs: [], server_time: new Date().toISOString() } satisfies OmoActivity),
   ...sameRoutes(["/api/pane/input", "/api/pane/keys"], demoOk),
   "/api/plugins/actions": () => json({ plugins: PLUGINS } satisfies PluginActionsResponse),
-  "/api/voice": () => noStore({ configured: false, source: null, ...VOICE_DEFAULTS } satisfies VoiceStatus),
-  "/api/voice/config": () => error("demo", "the demo saves no OpenAI key", 409),
   "/api/commands/artifact": () => error("artifact_missing", "No worker files in the demo.", 404),
   "/api/commands/worker": () => error("task_unavailable", "The demo does not start workers.", 409),
   "/api/commands/jobs": () => error("exec_unsupported", "The demo does not run jobs.", 409),
   "/api/commands/exec": () => error("exec_unsupported", "The demo does not run commands.", 409),
   ...sameRoutes(["/api/native-tasks", "/api/native-tasks/start", "/api/native-tasks/cancel", "/api/native-tasks/report"],
     () => error("task_unavailable", "The demo does not run native workers.", 409)),
-  "/api/voice/transcribe": () => error("voice_not_configured", "transcription is unavailable in the demo", 409),
 };
 
 export async function route(url: URL, method: string, init: RequestInit | undefined, input: RequestInfo | URL): Promise<Response> {
@@ -580,7 +557,6 @@ export async function route(url: URL, method: string, init: RequestInit | undefi
     return error("demo", "Connect CLIProxyAPI from an installed server, not the public demo.", 409);
   }
   if (path === "/api/push" || path.startsWith("/api/push/")) return pushRoute(path, method, init);
-  if (path === "/api/alerts/webhook" || path === "/api/alerts/webhook/test") return alertWebhookRoute(path, method, init);
   if (path.startsWith("/api/machines/")) {
     const sharedMatch = /^\/api\/machines\/([^/]+)\/usage\/shared$/u.exec(path);
     if (USAGE_STATE === "multi-pc" && sharedMatch) {
@@ -815,34 +791,6 @@ async function pushRoute(path: string, method: string, init: RequestInit | undef
     return notFound();
   }
   return error("method_not_allowed", `${method} is not supported on ${path}`, 400);
-}
-
-/** Settings → Alerts → Also send to: kept in this page only, and never posted anywhere. */
-const NO_WEBHOOK: AlertWebhookView = { configured: false, preset: null, target: null, chat_id: null, alerts: DEFAULT_ALERTS, link: true, reachable_link: false, last_success_at: null, last_failure_at: null, last_error: null };
-let demoWebhook: AlertWebhookView = NO_WEBHOOK;
-const demoMask = (preset: string, secret: string): string => { if (preset === "telegram") return "…"; try { return `${new URL(secret).host}/…`; } catch { return "…"; } };
-
-function alertWebhookRoute(path: string, method: string, init: RequestInit | undefined): Response {
-  if (path === "/api/alerts/webhook/test" && method === "POST") {
-    if (!demoWebhook.configured) return error("webhook_not_configured", "no destination is set", 404);
-    demoWebhook = { ...demoWebhook, last_success_at: new Date().toISOString(), last_error: null };
-    return noContent();
-  }
-  if (path !== "/api/alerts/webhook") return error("method_not_allowed", `${method} is not supported on ${path}`, 400);
-  if (method === "GET") return noStore(demoWebhook);
-  if (method === "DELETE") { demoWebhook = NO_WEBHOOK; return noContent(); }
-  if (method !== "PUT") return error("method_not_allowed", `${method} is not supported on ${path}`, 400);
-  const body = (typeof init?.body === "string" ? JSON.parse(init.body) : {}) as Partial<AlertWebhookSave>;
-  const preset = body.preset;
-  if (!preset || !(ALERT_WEBHOOK_PRESETS as readonly string[]).includes(preset)) return error("invalid_webhook", "unknown destination", 400);
-  const secret = preset === "telegram" ? body.token : body.url;
-  const same = demoWebhook.configured && demoWebhook.preset === preset;
-  if (!secret && !same) return error("invalid_webhook", preset === "telegram" ? "a bot token is required" : "a URL is required", 400);
-  demoWebhook = { ...NO_WEBHOOK, configured: true, preset, target: secret ? demoMask(preset, secret) : demoWebhook.target,
-    chat_id: preset === "telegram" ? body.chat_id ?? (same ? demoWebhook.chat_id : null) : null, alerts: body.alerts ?? demoWebhook.alerts,
-    link: body.link ?? (same ? demoWebhook.link : true),
-    reachable_link: demoWebhook.reachable_link || !/^(?:localhost|.+\.localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1?\]|\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\])\.?$/i.test(location.hostname) };
-  return noStore(demoWebhook);
 }
 
 declare const __APP_VERSION__: string;

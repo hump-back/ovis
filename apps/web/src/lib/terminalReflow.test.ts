@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { selectionText, wrappedRange } from "./ghostty/selection.ts";
-import { testTerminal } from "./ghostty/testTerminal.test-support.ts";
+import { selectionText, wrappedRange } from "../../../../packages/terminal/ghostty/selection.ts";
+import { testTerminal } from "../../../../packages/terminal/ghostty/testTerminal.test-support.ts";
 
 // Ovis keeps scrollback 0, so a narrower pane reflows wrapped rows with no history to push them into.
 describe("Ghostty reflow with no scrollback", () => {

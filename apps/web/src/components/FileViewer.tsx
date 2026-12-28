@@ -23,11 +23,11 @@ import type { FileInfo } from "../../../../packages/protocol/protocol.ts";
 import { MAX_EDITABLE_TEXT_BYTES } from "../../../../packages/protocol/files.ts";
 import { ApiError } from "@ovis/sdk/host";
 import { errorFrom } from "../lib/api.ts";
-import { formatBytes } from "../lib/bridgeProgress.ts";
+import { formatBytes } from "../lib/formatBytes.ts";
 import { LOCAL_MACHINE, paneStorageId } from "../../../../packages/protocol/machines.ts";
 import { useOpeningPaneLane } from "../lib/chatLane.ts";
 import { useMachineApi, useMachineId } from "../lib/machineContext.tsx";
-import { copyText, selectContents } from "../lib/clipboard.ts";
+import { copyText, selectContents } from "../../../../next/bridge/lib/clipboard.ts";
 import { hasDraft } from "../lib/fileDrafts.ts";
 import { fileLineTarget, pathParts } from "../lib/filePaths.ts";
 import { lineRequest, readBudget, shownSource, sourceLayout, virtualHighlightable } from "../lib/sourcePreview.ts";
@@ -36,7 +36,7 @@ import { useLocale, useT } from "../lib/i18n.ts";
 import { useAnnouncedText } from "../lib/useAnnouncedText.ts";
 import { MAX_INLINE_IMAGE_BYTES, markdownImagePreview } from "../lib/markdownImages.ts";
 import { useAppWindow } from "../lib/install.ts";
-import { fileFromResponse, FileSaveTooLargeError, fileSaveRoute, pcFile, SAVE_MAX_BYTES, saveInApp, shareFile } from "../lib/saveImage.ts";
+import { fileFromResponse, FileSaveTooLargeError, fileSaveRoute, pcFile, SAVE_MAX_BYTES, saveInApp, shareFile } from "../../../../next/bridge/lib/saveImage.ts";
 import type { MarkdownBlock } from "../../../../packages/protocol/markdown.ts";
 import { knownPreview, parsePreviewOffThread } from "../lib/markdownPreview.ts";
 import { outlineOf } from "../lib/markdownOutline.ts";
@@ -47,12 +47,12 @@ import { readFilePreviewText, SOURCE_PREVIEW_LINES, type FilePreviewText } from 
 import { readerHref } from "../lib/fileReader.ts";
 import type { ViewedKind } from "../lib/filePresentation.ts";
 import { keepScripts, scriptsKept } from "../lib/pageScripts.ts";
-import { apiFetch } from "../lib/host.ts";
-import { getTransport, usesRelay } from "../lib/transport.ts";
+import { apiFetch } from "../../../../next/bridge/lib/host.ts";
+import { getTransport, usesRelay } from "../../../../next/bridge/lib/transport.ts";
 import { useResourceUrl, useResourceUrlState } from "../lib/useResourceUrl.ts";
-import { RelayResourceTooLargeError } from "../lib/relay/resources.ts";
+import { RelayResourceTooLargeError } from "../../../../next/bridge/lib/relay/resources.ts";
 import { fileFailure, fileFailureText, type FileFailure } from "../lib/fileFailure.ts";
-import { ExternalLink } from "../lib/externalLink.ts";
+import { ExternalLink } from "../../../../next/bridge/lib/externalLink.ts";
 import { useMediaQuery } from "../lib/useMediaQuery.ts";
 import { useWideEnough } from "../lib/useWideEnough.ts";
 import PdfView from "./PdfView.tsx";
@@ -109,7 +109,7 @@ export interface FileViewerProps {
   onKind?: (kind: ViewedKind, path: string) => void;
   /** moves a popup's file beside its pane, where it can stand there */
   onShowBeside?: (() => void) | undefined;
-  /** this browser drives the PC (not a watching device, a Portal visitor or an open LAN window): with Settings → Edit text files on, a text file can be edited */
+  /** this browser drives the PC (not a watching device or an open LAN window): with Settings → Edit text files on, a text file can be edited */
   editable?: boolean;
 }
 
@@ -432,8 +432,7 @@ export function FileViewer({ path: asked, paneId, onClose, onOpen, keyboardActiv
   // A PDF is shown by the browser's own viewer (zoom, find, print) where that draws every page in a frame: a
   // desktop browser. Elsewhere PdfView draws the pages itself: Chrome on Android and Android's WebView have no
   // built-in viewer (pdfViewerEnabled false) and draw nothing in a frame, and iOS Safari and the app's WebKit
-  // views (a touch screen) draw only the first page there. The desktop app's window says for itself
-  // whether it has the viewer (pdfViewerEnabled).
+  // views (a touch screen) draw only the first page there.
   const touch = useMediaQuery("(pointer: coarse)");
   const builtInPdf = navigator.pdfViewerEnabled === true && !touch && (!relay || getTransport().kind === "relay");
   const download = useResourceUrlState(savedHere || info === null || mediaDownload ? null : fileUrl(info.path, paneId, true));
@@ -441,7 +440,7 @@ export function FileViewer({ path: asked, paneId, onClose, onOpen, keyboardActiv
   // Where a download link saves nothing (the Android app's WebView drops it) or would load the file
   // over the app (the iOS app, a home-screen app), Download is a button: the file is read through
   // the transport, then saved by the Android app to Downloads or handed to the share sheet, as the
-  // image viewer's Download does (lib/saveImage.ts). Its bytes cross the app's bridge at once, so a
+  // image viewer's Download does (next/bridge/lib/saveImage.ts). Its bytes cross the app's bridge at once, so a
   // file past SAVE_MAX_BYTES is not offered there: the viewer says to download it on the PC.
   const savePath = info?.path ?? null;
   const saveSrc = info === null ? null : fileUrl(info.path, paneId, false);

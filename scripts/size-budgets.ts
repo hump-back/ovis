@@ -1,9 +1,8 @@
-// Holds the web app's initial JS and the desktop app's app.asar under the limits in size-budgets.json.
+// Holds the web app's initial JS under the limits in size-budgets.json.
 //   bun scripts/size-budgets.ts web [dist]          after `bun --bun vite build apps/web --manifest`
-//   bun scripts/size-budgets.ts asar <app.asar>     after the desktop build (apps/desktop: bun run dist)
 // Prints each measure against its limit, and exits 1 over a limit or when the build output is missing, 2 when a limit in
 // the budget file is missing or not a positive whole number.
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
@@ -11,7 +10,6 @@ export const BUDGETS = join(import.meta.dir, "size-budgets.json");
 
 export type Budgets = {
   initialJs: { comment: string; rawBytes: number; gzipBytes: number };
-  appAsar: { comment: string; bytes: number };
 };
 export type Manifest = Record<string, { file: string; isEntry?: boolean; isDynamicEntry?: boolean; imports?: string[]; dynamicImports?: string[]; css?: string[] }>;
 type Row = { name: string; measured: number; limit: number };
@@ -20,7 +18,7 @@ export type Result = { rows: Row[]; over: string[]; lines: string[] };
 /** A budget file that cannot be compared against: the command exits 2 on it, not 1, since nothing was measured. */
 export class BudgetsError extends Error {}
 
-const LIMITS = [["initialJs", "rawBytes"], ["initialJs", "gzipBytes"], ["appAsar", "bytes"]] as const;
+const LIMITS = [["initialJs", "rawBytes"], ["initialJs", "gzipBytes"]] as const;
 
 /** The budgets, once every limit is a positive whole number: a misspelled or missing one would compare false and pass anything. */
 export function loadBudgets(path: string = BUDGETS): Budgets {
@@ -86,25 +84,18 @@ export function checkInitialJs(dist: string, budgets: Budgets): Result {
   );
 }
 
-export function checkAsar(asar: string, budgets: Budgets): Result {
-  if (!existsSync(asar)) throw new Error(`${asar} is missing: build the desktop app (apps/desktop: bun run dist) first`);
-  const stat = lstatSync(asar);
-  if (!stat.isFile()) throw new Error(`${asar} is not a regular file: the desktop build packs app.asar as one`);
-  return verdict([{ name: "app.asar", measured: stat.size, limit: budgets.appAsar.bytes }], { "app.asar": "appAsar.bytes" });
-}
-
 if (import.meta.main) {
   const args = process.argv.slice(2);
   const at = args.indexOf("--budgets");
   const budgetsPath = at === -1 ? BUDGETS : args.splice(at, 2)[1];
   const [kind, path] = args;
-  if ((kind !== "web" && kind !== "asar") || (kind === "asar" && !path) || args.length > 2 || !budgetsPath) {
-    console.error("Usage: bun scripts/size-budgets.ts web [dist] | asar <app.asar> [--budgets <file>]");
+  if (kind !== "web" || args.length > 2 || !budgetsPath) {
+    console.error("Usage: bun scripts/size-budgets.ts web [dist] [--budgets <file>]");
     process.exit(2);
   }
   try {
     const budgets = loadBudgets(budgetsPath);
-    const result = kind === "web" ? checkInitialJs(path ?? join(import.meta.dir, "..", "dist"), budgets) : checkAsar(path!, budgets);
+    const result = checkInitialJs(path ?? join(import.meta.dir, "..", "dist"), budgets);
     if (result.over.length === 0) {
       console.log(result.lines.join("\n"));
     } else {

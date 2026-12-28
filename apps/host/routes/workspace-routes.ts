@@ -14,7 +14,7 @@ import type { DirectoryCreated, TabMoved, TabMovedToWorkspace, WorkspaceMoved } 
 import { type CollieCall, CollieExists, FirstMessageInterrupted, type AgentLaunch } from "../core/index.ts";
 import type { MoveReceipt } from "../platform/order-sequence.ts";
 import { agentFault, type AgentPayload } from "../panes/agent-launch.ts";
-import { createDirectory, expandedDirectory, listDirectories } from "../services/files/directories.ts";
+import { chosenDirectory, createDirectory, expandedDirectory, listDirectories } from "../services/files/directories.ts";
 import { scopeToPolicy, type FileSafetyScope } from "../services/files/file-view.ts";
 import { FileSafetyError } from "../services/files/fs-safety.ts";
 import { HerdrError, paneClose, sessionSnapshot, tabCreate, tabMove, tabRename, workspaceCreate, workspaceMove, workspaceRename, worktreeCreate, worktreeList, worktreeOpen, worktreeRemove } from "../herdr/client.ts";
@@ -264,7 +264,7 @@ export async function handleWorkspaceRequest(request: Request, url: URL, pathnam
       };
       const body = pathname.endsWith("/log")
         ? await pullRequestLog(cwd, url.searchParams.get("job_id") ?? "", url.searchParams.get("host") ?? "github.com", prOptions)
-        : await pullRequestView(cwd, prOptions);
+        : await pullRequestView(cwd, { ...prOptions, refresh: url.searchParams.get("refresh") === "1" });
       return jsonResponse(body, 200, { "cache-control": "private, no-store" });
     } catch (error) {
       if (error instanceof PullRequestError) return jsonResponse({ error: { code: error.code, message: error.message } }, error.status);
@@ -343,8 +343,12 @@ export async function handleWorkspaceRequest(request: Request, url: URL, pathnam
     if (envProblem !== null) return badRequest("invalid_env", envProblem);
     if (payload.cwd !== undefined && typeof payload.cwd !== "string") return badRequest("invalid_cwd", "cwd must be an existing directory");
     // the folder of a create request is one the user picked and sees: a share too
-    const cwd = payload.cwd === undefined ? undefined : localFolders ? expandedDirectory(payload.cwd, "chosen") : payload.cwd;
-    if (payload.cwd !== undefined && cwd === null) return badRequest("invalid_cwd", "cwd must be an existing directory");
+    const folder = payload.cwd === undefined ? undefined : localFolders ? chosenDirectory(payload.cwd) : { path: payload.cwd };
+    if (folder !== undefined && "error" in folder) {
+      return folder.error === "invalid_cwd" ? badRequest("invalid_cwd", "cwd must be an existing directory")
+        : badRequest("permission_denied", `cwd cannot be opened (${folder.reason})`);
+    }
+    const cwd = folder?.path;
     if (payload.label !== undefined && typeof payload.label !== "string") return badRequest("missing_label", "label must be a string");
     if (typeof payload.label === "string") {
       // a blank name is no name: herdr names the workspace after its folder, the tab by its number
@@ -461,10 +465,10 @@ export async function handleWorkspaceRequest(request: Request, url: URL, pathnam
     return jsonResponse({ entries }, 200, wordedHeaders());
   }
 
-  if (pathname === "/api/worktree/remove" || pathname === "/api/worktree/remove-checked") {
+  if (pathname === "/api/worktree/remove") {
     setRequestRoute(pathname);
     if (request.method !== "POST") return badRequest("method_not_allowed", "use POST");
-    const payload = await readJsonObject<{ workspace_id?: unknown; force?: unknown; expected_core?: unknown; expected_repo?: unknown; expected_checkout?: unknown; expected_git_id?: unknown }>(request);
+    const payload = await readJsonObject<{ workspace_id?: unknown; force?: unknown; expected_checkout?: unknown; expected_git_id?: unknown }>(request);
     if (payload instanceof Response) return payload;
     if (typeof payload.workspace_id !== "string" || payload.workspace_id.length === 0) {
       return badRequest("missing_workspace_id", "workspace_id is required");
@@ -473,25 +477,16 @@ export async function handleWorkspaceRequest(request: Request, url: URL, pathnam
     // git can take a while to delete a large checkout; Bun's default idle timeout is shorter.
     bunServer.timeout(request, 75);
     try {
-      const { expected_core, expected_repo, expected_checkout, expected_git_id } = payload;
-      let removed;
-      if (pathname === "/api/worktree/remove-checked") {
-        if (typeof expected_core !== "string" || !expected_core || typeof expected_repo !== "string" || !expected_repo
-          || typeof expected_checkout !== "string" || !isAbsolute(expected_checkout) || typeof expected_git_id !== "string" || !expected_git_id) {
-          return badRequest("invalid_worktree_target", "the confirmed core, repository, checkout and git directory identity are required");
-        }
-        removed = await worktreeRemove(payload.workspace_id, false, undefined, { expected_core, expected_repo, expected_checkout, expected_git_id });
-      } else {
-        // the checkout the confirmation showed: a core refuses the delete when the workspace names another by now
-        if (expected_checkout !== undefined && (typeof expected_checkout !== "string" || !isAbsolute(expected_checkout))) {
-          return badRequest("invalid_expected_checkout", "expected_checkout must be an absolute path");
-        }
-        if (expected_git_id !== undefined && (typeof expected_git_id !== "string" || !expected_git_id)) {
-          return badRequest("invalid_expected_git_id", "expected_git_id must be a non-empty string");
-        }
-        const confirmed = { ...(expected_checkout === undefined ? {} : { expected_checkout }), ...(expected_git_id === undefined ? {} : { expected_git_id }) };
-        removed = await worktreeRemove(payload.workspace_id, payload.force === true, undefined, Object.keys(confirmed).length === 0 ? undefined : confirmed);
+      const { expected_checkout, expected_git_id } = payload;
+      // the checkout the confirmation showed: a core refuses the delete when the workspace names another by now
+      if (expected_checkout !== undefined && (typeof expected_checkout !== "string" || !isAbsolute(expected_checkout))) {
+        return badRequest("invalid_expected_checkout", "expected_checkout must be an absolute path");
       }
+      if (expected_git_id !== undefined && (typeof expected_git_id !== "string" || !expected_git_id)) {
+        return badRequest("invalid_expected_git_id", "expected_git_id must be a non-empty string");
+      }
+      const confirmed = { ...(expected_checkout === undefined ? {} : { expected_checkout }), ...(expected_git_id === undefined ? {} : { expected_git_id }) };
+      const removed = await worktreeRemove(payload.workspace_id, payload.force === true, undefined, Object.keys(confirmed).length === 0 ? undefined : confirmed);
       broadcastAll({ type: "session-changed" });
       return jsonResponse({ ok: true, path: removed.path, forced: removed.forced });
     } catch (error) {
@@ -499,10 +494,10 @@ export async function handleWorkspaceRequest(request: Request, url: URL, pathnam
     }
   }
 
-  if (pathname === "/api/worktree/create" || pathname === "/api/worktree/create-checked" || pathname === "/api/worktree/open") {
+  if (pathname === "/api/worktree/create" || pathname === "/api/worktree/open") {
     setRequestRoute(pathname);
     if (request.method !== "POST") return badRequest("method_not_allowed", "use POST");
-    const payload = await readJsonObject<{ workspace_id?: unknown; branch?: unknown; base?: unknown; label?: unknown; path?: unknown; agent?: AgentPayload | null; expected_core?: unknown; expected_repo?: unknown; fetch_ref?: unknown; first_message?: unknown; first_message_connection?: unknown }>(request);
+    const payload = await readJsonObject<{ workspace_id?: unknown; branch?: unknown; base?: unknown; label?: unknown; path?: unknown; agent?: AgentPayload | null; fetch_ref?: unknown; first_message?: unknown; first_message_connection?: unknown }>(request);
     if (payload instanceof Response) return payload;
     if (typeof payload.workspace_id !== "string" || payload.workspace_id.length === 0) {
       return badRequest("missing_workspace_id", "workspace_id is required");
@@ -526,11 +521,7 @@ export async function handleWorkspaceRequest(request: Request, url: URL, pathnam
       if (payload.path !== "") path = payload.path;
     }
     if (path !== undefined && !isAbsolute(path)) return badRequest("invalid_path", "path must be absolute");
-    const checked = pathname === "/api/worktree/create-checked";
-    const creating = checked || pathname === "/api/worktree/create";
-    const { expected_core, expected_repo } = payload;
-    const expected = checked && typeof expected_core === "string" && expected_core && typeof expected_repo === "string" && expected_repo ? { expected_core, expected_repo } : undefined;
-    if (checked && !expected) return badRequest("invalid_worktree_target", "the selected core and repository are required");
+    const creating = pathname === "/api/worktree/create";
     const agent = creating ? payload.agent ?? undefined : undefined;
     const fault = agentFault(agent);
     if (fault !== null) return badRequest("invalid_agent", fault);
@@ -559,7 +550,7 @@ export async function handleWorkspaceRequest(request: Request, url: URL, pathnam
       const current = sessions.captureLifetime();
       const asked = payload.workspace_id;
       const from = (workspaceId: string) => creating
-        ? worktreeCreate({ workspaceId, branch: branch as string, base, label, path, ...(expected ? { expected } : {}) }, undefined, current)
+        ? worktreeCreate({ workspaceId, branch: branch as string, base, label, path }, undefined, current)
         : worktreeOpen({ workspaceId, path, branch, label }, undefined, current);
       // herdr starts a worktree only from the workspace on the repository's main checkout. Asked
       // from a workspace on another checkout (herdr does not mark one it did not open as a

@@ -5,7 +5,7 @@ import { isSharedUsageKey } from "./usage.ts";
 export const ALL_USAGE_MACHINES = "*";
 
 /**
- * Display-enriched account usage produced by merging across local, hub, peer, or multi-PC sources.
+ * Display-enriched account usage produced by merging across local, hub, or multi-PC sources.
  */
 export type MergedUsage = ProviderUsage & {
   readonly readOn?: { readonly pc: string; readonly at: number };
@@ -193,7 +193,6 @@ export function mergeUsageReports(
     for (const raw of snapshot.report.providers) {
       if (snapshot.isLocal && options.localHidden?.has(raw.key)) continue;
       const deviceAt = readAtOnDeviceMs(raw.checked_at, snapshot.serverTime, snapshot.heardAtMs);
-      const serverReadOn = raw.read_on !== undefined && deviceAt !== null ? { pc: raw.read_on, at: deviceAt } : undefined;
       const normalizedWindows = raw.windows.map((window) => {
         if (window.checked_at === undefined) return window;
         const winAt = readAtOnDeviceMs(window.checked_at, snapshot.serverTime, snapshot.heardAtMs);
@@ -203,7 +202,6 @@ export function mergeUsageReports(
         ...raw,
         windows: normalizedWindows,
         ...(deviceAt !== null ? { checked_at: new Date(deviceAt).toISOString(), checkedAtOnDevice: deviceAt } : {}),
-        ...(serverReadOn !== undefined ? { readOn: serverReadOn } : {}),
       };
       rows.push({
         usage,

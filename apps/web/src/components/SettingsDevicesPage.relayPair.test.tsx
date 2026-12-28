@@ -8,7 +8,7 @@ import { act } from "react";
 import type { Machine } from "../../../../packages/protocol/machines.ts";
 import type { PairedDevice } from "../../../../packages/protocol/access.ts";
 import { openPage, type Page } from "../lib/page.fixture.ts";
-import { indexedDeviceStore } from "../lib/relay/device.ts";
+import { indexedDeviceStore } from "../../../../next/bridge/lib/relay/device.ts";
 import { sweepLocks } from "../lib/relay/pcSweepLocks.fixture.ts";
 import { SettingsProvider } from "../lib/settings.ts";
 import { until } from "../lib/test-helpers.ts";
@@ -62,7 +62,7 @@ it.each([
     <SettingsProvider><PagePcs machines={[host]} shown>
       <div className="settings-dialog">
         <DevicesPage auth={{ required: true, authenticated: true, via: "relay", role: "drive" }} security={{ state: "unknown" } as never} onSignOut={null} onRevokedAll={noop} machines={[host]} pcSettings={null}
-          pcSettingsError={null} onPcSettings={noop} openAddPc={noop} connectPc={noop} onHome={noop} onShowDevicesFromSearch={noop} />
+          connectPc={noop} onHome={noop} />
       </div>
     </PagePcs></SettingsProvider>,
   );

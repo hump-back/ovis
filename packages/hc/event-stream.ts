@@ -1,7 +1,7 @@
 /**
  * hc's event stream, read line by line: each event, and one signal for every reason what was read
  * can no longer be trusted. Its reader decides what a resync means (the adapter ends herdr's
- * subscription; the terminal screen reads the core afresh).
+ * subscription).
  */
 
 import { makeLineReader } from "./line-reader.ts";

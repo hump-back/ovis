@@ -24,7 +24,7 @@ final class NotificationService: UNNotificationServiceExtension {
         }
         content.title = "Ovis"
         content.body = Locale.preferredLanguages.first?.hasPrefix("ko") == true
-            ? "herdr가 확인을 기다리고 있습니다" : "herdr needs you"
+            ? "Ovis가 확인을 기다리고 있습니다" : "Ovis needs you"
         content.threadIdentifier = "herdr"
         lock.lock()
         handler = contentHandler

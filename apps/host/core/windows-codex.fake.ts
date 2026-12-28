@@ -29,6 +29,8 @@ export class WindowsCodex {
   /** the box of a Side Chat beside it, and whether that one takes the keys */
   side: WindowsCodex | null = null;
   sideInFront = false;
+  /** a pane under 100 columns: the one that takes the keys has the whole screen (recorded on Linux) */
+  narrow = false;
   /** Opens one, by default in front as Codex does; `draft`: what a person left in it. */
   openSide(sideInFront = true, draft = ""): WindowsCodex {
     this.side = Object.assign(new WindowsCodex(this.keyMs, this.now), { hint: "Ask a follow-up question", framed: this.framed, text: draft });
@@ -69,6 +71,10 @@ export class WindowsCodex {
       front ? `  ${[drawn ? "" : "← for agents · ? for shortcuts", key].filter(Boolean).join(" · ")}`.trimEnd() : ""];
   }
   screen(): string {
+    if (this.side && this.narrow && this.over === null) {
+      if (!this.sideInFront) return this.column(true, " · Main [default]", "ctrl+/ for side").join("\n");
+      return [" Side chat  ×                     +  ›", "", ...this.side.column(true, " · Agent", "Side from main thread · ctrl+/ to switch · ctrl+c to archive")].join("\n");
+    }
     if (this.side && this.over === null) {
       const left = this.column(!this.sideInFront, " · Main [default]", "ctrl+/ for side"), right = this.side.column(this.sideInFront, " · Agent", ""), rows = Math.max(left.length, right.length);
       const row = (column: string[], at: number): string => column[at - rows + column.length] ?? "";

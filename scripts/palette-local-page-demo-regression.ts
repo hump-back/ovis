@@ -6,6 +6,7 @@ import { appContext } from "./app-context.ts";
 import { withDemoBrowser } from "./demo-browser.ts";
 import { closeDocuments } from "./doc-panel.ts";
 import { assertSearchFocusLine } from "./search-focus-line.ts";
+import { sheetsSettled } from "./sheets-settled.ts";
 
 const EVIDENCE = process.env.UI_EVIDENCE_DIR;
 
@@ -64,6 +65,11 @@ async function run(browser: Browser, origin: string, port: number, width: number
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `${tag}: no sideways scroll`);
   if (EVIDENCE) await page.screenshot({ path: join(EVIDENCE, `local-page-panel-${width}-${theme}.png`) });
   if (phone) {
+    // each page opened rises in a popup of its own: a press while it rises can come up beside the button and close nothing
+    const pressClosePage = async (): Promise<void> => {
+      await sheetsSettled(page);
+      await page.getByRole("button", { name: "Close page", exact: true }).click();
+    };
     await page.keyboard.press("ControlOrMeta+Shift+K");
     await search.fill(`localhost:${port}/second`);
     await search.press("Enter");
@@ -83,7 +89,7 @@ async function run(browser: Browser, origin: string, port: number, width: number
       await page.getByRole("dialog", { name: "Command palette" }).waitFor({ state: "detached" });
       await page.waitForFunction((end) => window.history.state?.["ovis:web-panel"]?.url?.endsWith(end) === true && window.history.state?.["ovis:sheet"] === undefined, path);
     }
-    await page.getByRole("button", { name: "Close page", exact: true }).click();
+    await pressClosePage();
     await page.locator(".web-panel-popup").waitFor({ state: "detached" });
     await page.waitForFunction(() => window.history.state?.["ovis:web-panel"] === undefined);
     assert.equal(await page.locator(".web-panel-popup").count(), 0, `${tag}: Close page closes the popup over two pages`);
@@ -91,7 +97,7 @@ async function run(browser: Browser, origin: string, port: number, width: number
 
     const paneEntry = await page.evaluate(() => (window as unknown as { navigation: { currentEntry: { index: number } } }).navigation.currentEntry.index);
     const closePage = async (what: string): Promise<void> => {
-      await page.getByRole("button", { name: "Close page", exact: true }).click();
+      await pressClosePage();
       await page.waitForFunction((index) => (window as unknown as { navigation: { currentEntry: { index: number } } }).navigation.currentEntry.index <= index, paneEntry, { timeout: 5_000 })
         .catch(() => assert.fail(`${tag}: ${what} goes back to the pane's entry`));
       await page.locator(".web-panel-popup").waitFor({ state: "detached" });

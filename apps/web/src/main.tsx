@@ -1,5 +1,5 @@
-// first: every module below may call a built-in older browsers lack (lib/builtins.ts)
-import "./lib/builtins.ts";
+// first: every module below may call a built-in older browsers lack (next/bridge/lib/builtins.ts)
+import "../../../next/bridge/lib/builtins.ts";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
@@ -19,11 +19,11 @@ import { RenderBoundary } from "./components/RenderBoundary.tsx";
 import { SignInReturn } from "./components/SignInReturn.tsx";
 import { browserOtherPcs } from "./lib/account/browserPcs.ts";
 import { installOtherPcs, routedTransport } from "./lib/relay/otherPcs.ts";
-import { nativeTransport, setTransport } from "./lib/transport.ts";
-import { CALLBACK_PATH, takeReturn } from "./lib/account/ownWindow.ts";
+import { nativeTransport, setTransport } from "../../../next/bridge/lib/transport.ts";
+import { CALLBACK_PATH, takeReturn } from "../../../next/bridge/lib/account/ownWindow.ts";
 import { readerFromSearch, reloadWhenReaderChanges } from "./lib/fileReader.ts";
 import { monoFaceArrived } from "./lib/fontFamily.ts";
-import { preloadGhostty } from "./lib/ghostty/vt.ts";
+import { preloadGhostty } from "../../../packages/terminal/ghostty/vt.ts";
 import { lazyComponent } from "./lib/lazyChunk.ts";
 import { pageSearch } from "./lib/pageQuery.ts";
 import { reloadRestoredAppPage } from "./lib/pageRestore.ts";
@@ -33,7 +33,7 @@ import { loadLanguage, resolveLanguage } from "./lib/i18n.ts";
 import { loadRelayShell } from "./lib/relay.ts";
 import { loadSettings, mobileTerminalViewport, SettingsProvider, terminalFontSize } from "./lib/settings.ts";
 import { DEFAULT_SETTINGS } from "./lib/settings-model.ts";
-import { shellMode } from "./lib/shellMode.ts";
+import { shellMode } from "../../../next/bridge/lib/shellMode.ts";
 import { isReportableWindowError } from "./lib/uncaughtErrors.ts";
 import "./lib/viewport.ts";
 import { watchSheetExits } from "./lib/sheets.ts";
@@ -124,7 +124,7 @@ const opening = (signInReturn !== null ? null : reader !== null ? FileReader.pre
   : query.get("settings") ? SettingsDialog.preload() : null)?.catch(() => undefined);
 if (shellMode() === "relay") bootRelayShell(mount, renderApp, () => Promise.all([loadRelayShell(), languageReady, opening]).then(([shell]) => shell));
 else {
-  // Install before the first roster, selection and socket. Both the desktop app and regular browsers drive other PCs directly (via account or browser-saved pairings).
+  // Install before the first roster, selection and socket. A browser drives other PCs directly (via account or browser-saved pairings).
   if (signInReturn === null && reader === null) {
     const peers = browserOtherPcs();
     installOtherPcs(peers);

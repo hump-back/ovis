@@ -1,12 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { withTempDir } from "../packages/protocol/fs-test-helpers.ts";
 import { gzipSync } from "node:zlib";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { parseWorkflow, root } from "./shell-workflow-rules.ts";
-import { BudgetsError, checkAsar, checkInitialJs, initialChunks, loadBudgets, type Budgets, type Manifest } from "./size-budgets.ts";
-import { evaluateValue, type Contexts } from "./workflow-expression.ts";
+import { BudgetsError, checkInitialJs, initialChunks, loadBudgets, type Budgets, type Manifest } from "./size-budgets.ts";
 
 // a manifest of the shape `vite build apps/web --manifest` writes: the page's entry, a chunk it imports statically
 // (and one that chunk imports), and a lazy surface the entry only imports dynamically
@@ -19,7 +18,6 @@ const MANIFEST: Manifest = {
 
 const BUDGETS: Budgets = {
   initialJs: { comment: "fixture", rawBytes: 1000, gzipBytes: 1000 },
-  appAsar: { comment: "fixture", bytes: 1000 },
 };
 
 function dist(files: Record<string, string>, manifest: Manifest | null = MANIFEST): string {
@@ -96,62 +94,21 @@ describe("size budgets", () => {
     }
   });
 
-  test("measures app.asar against its limit, and refuses a missing one", () => withTempDir("size-budgets-asar-", (dir) => {
-    writeFileSync(join(dir, "under.asar"), Buffer.alloc(999));
-    writeFileSync(join(dir, "over.asar"), Buffer.alloc(1001));
-    expect(checkAsar(join(dir, "under.asar"), BUDGETS)).toMatchObject({ over: [], rows: [{ name: "app.asar", measured: 999, limit: 1000 }] });
-    expect(checkAsar(join(dir, "over.asar"), BUDGETS).over).toEqual(["app.asar"]);
-    expect(() => checkAsar(join(dir, "missing.asar"), BUDGETS)).toThrow("missing.asar");
-    mkdirSync(join(dir, "folder.asar"));
-    expect(() => checkAsar(join(dir, "folder.asar"), BUDGETS)).toThrow("not a regular file");
-  }));
-
   test("the command exits 1 over a limit or with no build output, and 0 under", () => withTempDir("size-budgets-cli-", (dir) => {
     const run = (...args: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, "size-budgets.ts"), ...args], { stdout: "pipe", stderr: "pipe" });
     writeFileSync(join(dir, "budgets.json"), JSON.stringify(BUDGETS));
-    writeFileSync(join(dir, "app.asar"), Buffer.alloc(10));
-    writeFileSync(join(dir, "big.asar"), Buffer.alloc(5000));
-    expect(run("asar", join(dir, "app.asar"), "--budgets", join(dir, "budgets.json")).exitCode).toBe(0);
-    const over = run("asar", join(dir, "big.asar"), "--budgets", join(dir, "budgets.json"));
-    expect([over.exitCode, over.stderr.toString()]).toEqual([1, expect.stringContaining("app.asar")]);
-    expect(run("web", join(dir, "no-dist"), "--budgets", join(dir, "budgets.json")).exitCode).toBe(1);
-    // a glob that matched twice: the second archive must not go unmeasured
-    expect(run("asar", join(dir, "app.asar"), join(dir, "big.asar"), "--budgets", join(dir, "budgets.json")).exitCode).toBe(2);
-  }));
-
-  test.skipIf(process.platform === "win32")("desktop-check measures its own platform's one app.asar, and fails on none, two, or a directory", () => {
-    const job = parseWorkflow(join(root, ".github/workflows/desktop-check.yml")).jobs["check"]!;
-    const step = job.steps!.find((each) => each.name === "Hold app.asar to its budget")!;
-    const unpacked = (target: string) => evaluateValue(step.env!["UNPACKED"], { matrix: { target } } as Contexts);
-    expect([unpacked("linux-x64"), unpacked("win32-x64")]).toEqual(["linux-unpacked", "win-unpacked"]);
-    const archive = (folder: string) => `apps/desktop/dist/${folder}/resources/app.asar`;
-    const cases: [string, Record<string, "file" | "dir">, string | null][] = [
-      ["linux-unpacked", { [archive("linux-unpacked")]: "file" }, archive("linux-unpacked")],
-      ["win-unpacked", { [archive("win-unpacked")]: "file" }, archive("win-unpacked")],
-      ["linux-unpacked", {}, null],
-      ["linux-unpacked", { [archive("linux-unpacked")]: "file", [archive("win-unpacked")]: "file" }, null],
-      ["linux-unpacked", { [archive("win-unpacked")]: "file" }, null],
-      ["linux-unpacked", { [archive("linux-unpacked")]: "dir" }, null],
-    ];
-    for (const [folder, layout, measured] of cases) {
-      const dir = mkdtempSync(join(tmpdir(), "size-budgets-step-"));
-      try {
-        for (const [path, kind] of Object.entries(layout)) {
-          mkdirSync(join(dir, kind === "dir" ? path : dirname(path)), { recursive: true });
-          if (kind === "file") writeFileSync(join(dir, path), "asar");
-        }
-        // the step's `bun`, standing in for the checker: it records what it was asked to measure
-        mkdirSync(join(dir, "bin"));
-        writeFileSync(join(dir, "bin", "bun"), `#!/bin/sh\nprintf '%s\\n' "$*" > "${join(dir, "called")}"\n`);
-        chmodSync(join(dir, "bin", "bun"), 0o755);
-        const result = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", step.run!], { cwd: dir, env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env["PATH"]}`, UNPACKED: folder }, stdout: "pipe", stderr: "pipe" });
-        const called = Bun.file(join(dir, "called")).size > 0 ? readFileSync(join(dir, "called"), "utf8").trim() : null;
-        expect([folder, Object.keys(layout), result.exitCode === 0, called]).toEqual([folder, Object.keys(layout), measured !== null, measured && `scripts/size-budgets.ts asar ${measured}`]);
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
+    const under = dist(small), big = dist({ ...small, "assets/index-a.js": "x".repeat(2000) });
+    try {
+      expect(run("web", under, "--budgets", join(dir, "budgets.json")).exitCode).toBe(0);
+      const over = run("web", big, "--budgets", join(dir, "budgets.json"));
+      expect([over.exitCode, over.stderr.toString()]).toEqual([1, expect.stringContaining("initial JS (raw)")]);
+      expect(run("web", join(dir, "no-dist"), "--budgets", join(dir, "budgets.json")).exitCode).toBe(1);
+      expect(run("web", under, big, "--budgets", join(dir, "budgets.json")).exitCode).toBe(2);
+    } finally {
+      rmSync(under, { recursive: true, force: true });
+      rmSync(big, { recursive: true, force: true });
     }
-  });
+  }));
 
   // Every file a shipped entry reaches by import must select its budget's workflow, or a pull request growing it skips the check.
   // Packages resolve into node_modules, which only bun.lock and the patches change.
@@ -167,7 +124,7 @@ describe("size budgets", () => {
       const code = readFileSync(file, "utf8");
       for (const { path } of (file.endsWith("x") ? tsx : typescript).scanImports(code)) {
         const specifier = path.replace(/\?.*$/, "");
-        if (specifier.startsWith("bun:") || specifier.startsWith("node:") || specifier === "electron") continue;
+        if (specifier.startsWith("bun:") || specifier.startsWith("node:")) continue;
         queue.push(Bun.resolveSync(specifier, dirname(file)));
       }
     }
@@ -178,8 +135,6 @@ describe("size budgets", () => {
 
   for (const [workflow, entries, extra] of [
     ["size-budgets.yml", ["apps/web/src/main.tsx", "apps/web/src/pwa.ts", "apps/web/vite.config.ts"], ["apps/web/index.html"]],
-    // app.asar holds the main process and preload bundles, renderer/ (where build.ts copies the logo) and package.json
-    ["desktop-check.yml", ["apps/desktop/src/main.ts", "apps/desktop/src/preload.ts"], ["apps/mobile/web/ovis-logo.png", "apps/desktop/electron-builder.yml"]],
   ] as const) {
     test(`${workflow} runs for a change to anything its budgeted output is built from`, () => {
       const patterns = filters(workflow);
@@ -192,25 +147,23 @@ describe("size budgets", () => {
       writeFileSync(join(dir, "budgets.json"), raw ?? JSON.stringify(budgets));
       return () => loadBudgets(join(dir, "budgets.json"));
     };
-    const withAsar = (appAsar: unknown) => ({ ...BUDGETS, appAsar });
-    expect(load(withAsar({ comment: "x", byte: 1000 }))).toThrow(new BudgetsError("appAsar.bytes is missing or not a positive whole number of bytes"));
-    expect(load({ appAsar: BUDGETS.appAsar })).toThrow("initialJs.rawBytes");
-    expect(load({ ...BUDGETS, initialJs: { comment: "x", rawBytes: 1000 } })).toThrow("initialJs.gzipBytes");
-    for (const bytes of ["1000", 0, -1, 1.5, null]) expect(load(withAsar({ comment: "x", bytes }))).toThrow("appAsar.bytes");
+    const withGzip = (gzipBytes: unknown) => ({ initialJs: { comment: "x", rawBytes: 1000, gzipBytes } });
+    expect(load({ initialJs: { comment: "x", rawBytes: 1000, gzipByte: 1000 } })).toThrow(new BudgetsError("initialJs.gzipBytes is missing or not a positive whole number of bytes"));
+    expect(load({})).toThrow("initialJs.rawBytes");
+    for (const bytes of ["1000", 0, -1, 1.5, null]) expect(load(withGzip(bytes))).toThrow("initialJs.gzipBytes");
     // JSON has no NaN or Infinity: a number too large to hold reads as Infinity
-    expect(load(null, JSON.stringify(withAsar({ comment: "x", bytes: 1 })).replace('"bytes":1', '"bytes":1e999'))).toThrow("appAsar.bytes");
-    expect(load(null, JSON.stringify(withAsar({ comment: "x", bytes: 1 })).replace('"bytes":1', '"bytes":NaN'))).toThrow();
+    expect(load(null, JSON.stringify(withGzip(1)).replace('"gzipBytes":1', '"gzipBytes":1e999'))).toThrow("initialJs.gzipBytes");
+    expect(load(null, JSON.stringify(withGzip(1)).replace('"gzipBytes":1', '"gzipBytes":NaN'))).toThrow();
     expect(load([1, 2])).toThrow("initialJs.rawBytes");
     expect(load(BUDGETS)()).toEqual(BUDGETS);
 
-    writeFileSync(join(dir, "app.asar"), Buffer.alloc(10));
-    writeFileSync(join(dir, "budgets.json"), JSON.stringify(withAsar({ comment: "x", byte: 1000 })));
-    const run = Bun.spawnSync([process.execPath, join(import.meta.dir, "size-budgets.ts"), "asar", join(dir, "app.asar"), "--budgets", join(dir, "budgets.json")], { stdout: "pipe", stderr: "pipe" });
-    expect([run.exitCode, run.stderr.toString()]).toEqual([2, expect.stringContaining("appAsar.bytes")]);
+    writeFileSync(join(dir, "budgets.json"), JSON.stringify(withGzip(0)));
+    const run = Bun.spawnSync([process.execPath, join(import.meta.dir, "size-budgets.ts"), "web", dir, "--budgets", join(dir, "budgets.json")], { stdout: "pipe", stderr: "pipe" });
+    expect([run.exitCode, run.stderr.toString()]).toEqual([2, expect.stringContaining("initialJs.gzipBytes")]);
   }));
 
   test("the repository's budget file holds a positive limit for every item", () => {
     const budgets = loadBudgets();
-    for (const limit of [budgets.initialJs.rawBytes, budgets.initialJs.gzipBytes, budgets.appAsar.bytes]) expect(limit).toBeGreaterThan(0);
+    for (const limit of [budgets.initialJs.rawBytes, budgets.initialJs.gzipBytes]) expect(limit).toBeGreaterThan(0);
   });
 });

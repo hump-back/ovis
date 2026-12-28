@@ -11,7 +11,7 @@ afterEach(() => mock.restore());
 
 const command = { cwd: process.cwd(), argv: ["git", "log", "--", "a; echo hello"] };
 function fixture() {
-  const state = { owner: true, readOnly: false, drive: true, live: true, bridge: false, breakOnWrite: false, lose: false };
+  const state = { owner: true, readOnly: false, drive: true, live: true, breakOnWrite: false, lose: false };
   const sent: unknown[] = [];
   spyOn(caps, "capabilities").mockReturnValue(caps.HERDR_CORE);
   spyOn(runtime, "coreConnection").mockReturnValue({
@@ -29,7 +29,7 @@ function fixture() {
     async fetch(path, init) {
       const url = new URL(path, "http://localhost");
       const request = new Request(url, init);
-      const response = await machineExecRoute({ pathname: path, request, readOnly: state.readOnly, bridgeAuthorized: state.bridge,
+      const response = await machineExecRoute({ pathname: path, request, readOnly: state.readOnly,
         permissions: { owner: state.owner, terminalGrant: () => ({ deviceId: "d", readOnly: state.readOnly }) },
         ctx: { services: { core: { sessions: { captureLifetime: () => () => state.live } }, devices: { canDrive: () => state.drive } }, timeout() {} },
       } as never);
@@ -57,7 +57,7 @@ describe("machine commands", () => {
     await expect(invokeSurface(client, "machines.exec", command, { readOnly: true })).rejects.toMatchObject({ code: "read_only" });
     state.owner = false;
     await expect(client.exec(command)).rejects.toMatchObject({ code: "owner_only" });
-    state.bridge = true;
+    state.owner = true;
     state.readOnly = true;
     await expect(client.exec(command)).rejects.toMatchObject({ code: "owner_only" });
     state.readOnly = false;

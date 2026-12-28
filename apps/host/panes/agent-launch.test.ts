@@ -12,7 +12,6 @@ import { dshEffortArgs } from "../agents/dsh/dsh-launch.ts";
 import { forgetClaudePath } from "../agents/claude/claude-program.ts";
 import { agentLaunch, readAgentAliases, useApprovalHub } from "./agent-launch.ts";
 import { ApprovalHub, type ApprovalAdapter } from "../approvals/hub.ts";
-import { cmdApprovals } from "../approvals/cmd.ts";
 import { CodexServers } from "../approvals/codex-servers.ts";
 import { launchedAgents } from "./launched-agents.ts";
 import { requestIdContext } from "../platform/http.ts";
@@ -166,34 +165,6 @@ describe("agentLaunch", () => {
     } finally { forgetClaudePath(); start.mockRestore(); connection.mockRestore(); local.mockRestore(); runtimeHere.mockRestore(); }
   });
 
-  it("hands --mod only to the cmd executable probed, not a workspace PATH override", async () => {
-    const dir = dirname(settingsDir());
-    const other = join(dir, "workspace bin");
-    mkdirSync(other);
-    for (const bin of [dir, other]) writeFileSync(join(bin, "cmd"), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o700 });
-    const hub = new ApprovalHub(join(dir, "h"), [cmdApprovals]);
-    useApprovalHub(hub, async () => ({ version: "1.93.4", executable: join(dir, "cmd") }));
-    const runtime = spyOn(served, "capabilities").mockReturnValue(served.HERDR_CORE);
-    // the server's own PATH lookup (#3843), not this machine's
-    const found = spyOn(shellAgent, "shellAgentExecutable").mockReturnValue(join(dir, "cmd"));
-    try {
-      const plain = ["--name", "a user's run"];
-      const start = await launch("cmd", plain, { platform: "linux", settingsDir: dir });
-      for (const path of [dir, other]) {
-        const proc = Bun.spawn([start.program!], { env: { ...process.env, PATH: path }, stdout: "pipe" });
-        const words = (await new Response(proc.stdout).text()).trimEnd().split("\n");
-        expect(await proc.exited).toBe(0);
-        expect(words).toEqual(path === dir ? ["--mod", expect.stringMatching(/ovis-chat-bridge\.ts$/), ...plain] : plain);
-      }
-      starts.length = 0;
-      runtime.mockReturnValue(served.HERDR);
-      // on herdr the pane's shell starts Command Code (shell-agents.ts), without the mod
-      using typed = spyOn(shellAgent, "startShellAgent").mockResolvedValue(null);
-      expect(await agentLaunch(PANE, { kind: "cmd", name: "cmd-launch-test", args: plain }, undefined, undefined, { platform: "linux", settingsDir: dir })).toEqual({ agent_started: true });
-      expect(typed.mock.calls.map((call) => call[2])).toEqual([plain]);
-    } finally { found.mockRestore(); runtime.mockRestore(); useApprovalHub(null); hub.stop(); }
-  });
-
   it.skipIf(process.platform === "win32")("adds the Codex thread ID before a native launch or resume and respects later removal", async () => {
     const snapshot = spyOn(herdr, "sessionSnapshot").mockResolvedValue({ version: "0.9.5", protocol: 22, panes: [], workspaces: [], tabs: [], layouts: [], agents: [] });
     const here = spyOn(served, "capabilities");
@@ -345,7 +316,7 @@ describe("agentLaunch", () => {
       expect(started.program).toBeUndefined();
       expect(launches).toEqual([]);
       starts.length = 0;
-      expect((await launch("gemini", [], { platform: "linux", settingsDir: settingsDir() })).agentProgram).toBeUndefined();
+      expect((await launch("opencode", [], { platform: "linux", settingsDir: settingsDir() })).agentProgram).toBeUndefined();
       starts.length = 0;
       runtimeHere.mockReturnValue(served.HERDR);
       expect((await launch("claude", [], { platform: "linux", settingsDir: settingsDir() })).agentProgram).toBeUndefined();
@@ -404,7 +375,7 @@ describe("agentLaunch", () => {
       const shell = shellStarts(root);
       try {
         const answers = [
-          agentLaunch(PANE, { kind: "gjc", args: ["--effort", "low"] }, undefined, undefined, { home: root }),
+          agentLaunch(PANE, { kind: "omo", args: ["--effort", "low"] }, undefined, undefined, { home: root }),
           agentLaunch(PANE, { kind: "dsh-tui", args: ["--", "--effort", "bogus"] }, undefined, undefined, { home: root }),
         ];
         await shell.called(2);
@@ -522,7 +493,7 @@ describe("agentLaunch", () => {
   it("refuses a shell-started agent on another machine of the core, typing nothing into its shell", async () => {
     using _machine = spyOn(runtime, "hcMachine").mockReturnValue({ name: "lab", id: "lab-id" });
     using typed = spyOn(herdr, "paneSendText").mockImplementation(async () => ({}) as never);
-    const answer = await agentLaunch(PANE, { kind: "gjc" });
+    const answer = await agentLaunch(PANE, { kind: "omo" });
     expect(answer).toMatchObject({ agent_started: false, error: { code: "other_machine" } });
     expect(typed).not.toHaveBeenCalled();
   });

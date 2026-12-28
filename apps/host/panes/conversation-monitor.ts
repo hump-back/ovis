@@ -63,11 +63,9 @@ export class ConversationMonitor {
   constructor(
     private readonly changed: (paneId: string, signature: string) => void,
     private readonly codexHome?: string,
-    private readonly devinDbPath?: string,
     private readonly opencodeDb?: string,
     private readonly hermesHome?: string,
     private readonly grokHome?: string,
-    private readonly museData?: string,
     private readonly emitPreview?: (frame: ConversationDeltaMessage) => void,
     private readonly fileIdentity: StatIdentity = defaultFileIdentity,
   ) {}
@@ -145,7 +143,7 @@ export class ConversationMonitor {
       }
       return false;
     }
-    const database = transcript.source === "devin-transcript" || transcript.source === "opencode-transcript" || transcript.source === "hermes-transcript";
+    const database = transcript.source === "opencode-transcript" || transcript.source === "hermes-transcript";
     const needsWal = database || (transcript.source === "grok-transcript" && transcript.grokDatabase);
     const catalog = transcript.source === "agy-transcript" ? agyDatabasePath(transcript.path) : null;
     const [identity, wal, catalogMain, catalogWal] = await Promise.all([
@@ -156,14 +154,13 @@ export class ConversationMonitor {
     ]);
     if (this.panes.get(paneId) !== state || state.transcript !== transcript) return false;
     const session = transcript.source === "hermes-transcript" ? transcript.sessionId : database ? transcript.session : "";
-    const cwd = transcript.source === "devin-transcript" ? transcript.cwd : "";
     const catalogIdentity = catalog === null ? "" : `${catalogMain}:${catalogWal}`;
     // Settings-only changes do not touch the file. They still need to wake a chat using push
     // updates, but only for the thread this chat reads and not for every token-usage notification.
     const served = transcript.source === "codex-transcript" ? servedStatus(paneId) : null;
     const settings = served?.settings !== undefined && rolloutThread(transcript.path) === served.threadId.toLowerCase()
       ? JSON.stringify(served.settings) : "";
-    const observed = `${transcript.source}\0${transcript.path}\0${session}\0${cwd}\0${identity}\0${wal}\0${catalogIdentity}\0${settings}`;
+    const observed = `${transcript.source}\0${transcript.path}\0${session}\0${identity}\0${wal}\0${catalogIdentity}\0${settings}`;
     if (identity === "missing" && observed !== state.observed) state.nextResolve = 0;
     this.publish(paneId, state, observed);
     if (transcript.source === "claude-transcript" && this.emitPreview && !state.readingScreen) {
@@ -276,7 +273,7 @@ export class ConversationMonitor {
       const pane = snapshot.panes.find((candidate) => candidate.pane_id === paneId);
       const known = pane ? snapshotProcessInfo(pane) : undefined;
       const transcript = await withKnownClaudePane(pane, () =>
-        paneTranscript(paneId, this.codexHome, snapshot, this.devinDbPath, this.opencodeDb, this.hermesHome, this.grokHome, this.museData, known),
+        paneTranscript(paneId, this.codexHome, snapshot, this.opencodeDb, this.hermesHome, this.grokHome, known),
       );
       if (this.panes.get(paneId) !== state) return;
       state.transcript = transcript;

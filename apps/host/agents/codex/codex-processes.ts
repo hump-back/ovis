@@ -56,7 +56,9 @@ export async function windowsShellCodex(
   const rows = await table();
   if (rows.length === 0) return null;
   const candidates = descendantProcesses(rows, shellPid).filter(
-    (entry) => Number.isSafeInteger(entry.pid) && entry.pid > 1 && isCodexExecutable(entry.argv),
+    (entry) => Number.isSafeInteger(entry.pid) && entry.pid > 1 && isCodexExecutable(entry.argv)
+      // the app servers a Codex runs beside its terminal are no Codex of the pane
+      && !(localCodexCommand(entry.argv) === "app-server" && !isCodexInterpreter(entry.argv[0] ?? "")),
   );
   return currentWindowsProcesses(rows, candidates, [shellPid]);
 }

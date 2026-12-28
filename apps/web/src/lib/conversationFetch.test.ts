@@ -108,7 +108,7 @@ describe("conversation polling", () => {
       requests.push({ history: new URL(url, "http://fixture").searchParams.get("history_id"), etag: new Headers(init?.headers).get("if-none-match") });
       if (status === 304) return new Response(null, { status });
       if (status !== 200) return Response.json({ error: { code: status === 409 ? "history_changed" : "conversation_read_pending", message: "retry" } }, { status });
-      return Response.json({ source: "copilot-transcript", history_id: history, cursor: null, turns: [] }, { headers: { etag: `"${history}"` } });
+      return Response.json({ source: "pi-transcript", history_id: history, cursor: null, turns: [] }, { headers: { etag: `"${history}"` } });
     }) as typeof fetch;
     const first = await fetchPaneConversation("retained-history");
     const displayed = { history_id: first.history_id };
@@ -418,7 +418,7 @@ describe("conversation read started by a press", () => {
     const sent: string[] = [];
     globalThis.fetch = (async (url: string) => {
       sent.push(url);
-      return Response.json({ source: "copilot-transcript", history_id: history, cursor: null, turns: [] }, { headers: { etag: `"${history}"` } });
+      return Response.json({ source: "pi-transcript", history_id: history, cursor: null, turns: [] }, { headers: { etag: `"${history}"` } });
     }) as typeof fetch;
     named("local", { "press:unnamed": null });
     prefetchPaneConversation("press:unnamed", "local", 10);

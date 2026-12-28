@@ -1,5 +1,5 @@
 import { MACHINE_DIRECT_CARRIER_ENABLED, MachineCodeForAccountError } from "../services/machines/machine-profile.ts";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import type { DeviceConnection } from "../../../packages/protocol/access.ts";
@@ -220,19 +220,11 @@ export class RelayService {
   }
 
   /**
-   * This PC's public relay fields (ID, public key, advertised relay and name) for `GET /api/relay` and SSH account adds.
+   * This PC's public relay fields (ID, public key, advertised relay and name) for `GET /api/relay`.
    */
   publicFields(): { server_id: string; public_key: string; relay: string; name?: string } | null {
     const identity = this.currentIdentity();
     return identity ? { server_id: identity.server_id, public_key: identity.public_key, relay: this.advertised, ...offerName() } : null;
-  }
-
-  /**
-   * An explicit SSH add of a PC whose relay never started (an SSH install skips onboarding): its identity, created when
-   * none is saved yet. A damaged one is never replaced (RelayIdentityError).
-   */
-  ensureIdentity(): RelayIdentity {
-    return this.currentIdentity() ?? loadRelayIdentity(this.options.stateDir);
   }
 
   private get advertised(): string {
@@ -609,11 +601,6 @@ export class RelayService {
     this.passRefused = next.passRefused;
   }
 
-  /** Whether this PC's relay switch was ever set (start or stop saved it): an Ovis installed over SSH never set it. */
-  switchSet(): boolean {
-    return existsSync(join(this.options.stateDir, "relay", "state.json"));
-  }
-
   /** Boot never enables a missing or damaged state file and never replaces a damaged identity. */
   resume(services: RequestServices, port: number): void {
     this.services = services;
@@ -756,9 +743,10 @@ export class RelayService {
    * stays as it was. The answer names the code it carries by its id (`pairing.id`).
    * The answer to an offer asked for with `noAccountOnly` also names, as `account`, the account named for this PC as its
    * code was made, the one a device that pairs with it is taken into (the relay tab lists the PC there, and only there,
-   * beside the QR code).
+   * beside the QR code). `atPc`: asked for in this PC's own window or command line; with `account` or `pairing: new` a
+   * person asked for it, which starts a new device list on a PC whose list is gone (DeviceStore.startOver).
    */
-  offer(by: string | null = null, options: { noAccountOnly?: boolean; account?: string; pairing?: string } = {}): { url: string; expires_at: string; pairing: { id: string }; account?: string | null } & Partial<AccountPairing> {
+  offer(by: string | null = null, options: { noAccountOnly?: boolean; account?: string; pairing?: string; atPc?: boolean } = {}): { url: string; expires_at: string; pairing: { id: string }; account?: string | null } & Partial<AccountPairing> {
     if (!this.enabled || !this.identity || !this.services || this.blocked) throw new Error("Start the relay before pairing.");
     if (options.account === undefined && this.services.options.profile === "machine") throw new MachineCodeForAccountError();
     const devices = this.services.devices;
@@ -768,6 +756,11 @@ export class RelayService {
     if (options.noAccountOnly && devices.account() === null && saved === null) throw new NoAccountNamedError();
     // a PC in an account says so itself (pairingForAccount, pairingForNoAccount)
     if ((options.account !== undefined || options.noAccountOnly) && devices.account() === null && this.services.accountMailbox.serviceOff()) throw new AccountServiceOffError();
+    // its device list gone, this PC starts a new one for a code a person asked for at the PC itself (`new`, or one for a
+    // named account), past every refusal: a PC in an account makes neither code that puts it in one (below). Any other
+    // offer may be a page's own as it opens, and starts none
+    const asked = options.pairing === "new" || options.account !== undefined;
+    if (options.atPc && asked && (devices.account() === null || (options.account === undefined && !options.noAccountOnly))) devices.startOver();
     const { code, expires_at, ...named } = options.account !== undefined ? devices.pairingForAccount(options.account, by, Date.now(), options.pairing)
       : options.noAccountOnly ? devices.pairingForNoAccount(by, Date.now(), saved ?? undefined) : devices.pairingForOffer(by, Date.now(), options.pairing);
     const id = devices.pairingId()!;

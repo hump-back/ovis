@@ -1,0 +1,129 @@
+{
+ "entries": [
+  {
+   "id": "604.0",
+   "type": "user",
+   "at": 1798044326670,
+   "text": "hello there",
+   "files": []
+  },
+  {
+   "id": "801.0",
+   "type": "text",
+   "at": 1798044326729,
+   "text": "Understood: hello there",
+   "ends": true
+  },
+  {
+   "id": "1355.0",
+   "type": "user",
+   "at": 1798044327948,
+   "text": "call bash {\"command\":\"echo one && echo two\"}",
+   "files": []
+  },
+  {
+   "id": "1589.0",
+   "type": "text",
+   "at": 1798044327954,
+   "text": "Here it comes."
+  },
+  {
+   "type": "tool",
+   "id": "1589.1",
+   "at": 1798044327954,
+   "name": "bash",
+   "summary": "echo one && echo two",
+   "ok": true,
+   "detail": true
+  },
+  {
+   "id": "2507.0",
+   "type": "text",
+   "at": 1798044327972,
+   "text": "Result was: \"one\\ntwo\\n\"",
+   "ends": true
+  },
+  {
+   "id": "3065.0",
+   "type": "user",
+   "at": 1798044329436,
+   "text": "call read {\"path\":\"no/such/file.ts\"}",
+   "files": []
+  },
+  {
+   "id": "3291.0",
+   "type": "text",
+   "at": 1798044329440,
+   "text": "Here it comes."
+  },
+  {
+   "type": "tool",
+   "id": "3291.1",
+   "at": 1798044329440,
+   "name": "read",
+   "summary": "no/such/file.ts",
+   "ok": false,
+   "detail": true
+  },
+  {
+   "id": "4302.0",
+   "type": "text",
+   "at": 1798044329447,
+   "text": "Result was: \"ENOENT: no such file or directory, access '/tmp/nxa/home/g-pi-talk-1798044325369/no/such/file.ts'\"",
+   "ends": true
+  },
+  {
+   "id": "4946.0",
+   "type": "user",
+   "at": 1798044330930,
+   "text": "! echo by hand",
+   "files": []
+  },
+  {
+   "id": "4946.1",
+   "type": "note",
+   "at": 1798044330930,
+   "text": "by hand",
+   "of": "output"
+  },
+  {
+   "id": "6010.0",
+   "type": "user",
+   "at": 1798044336405,
+   "text": "a message that is taken back",
+   "files": []
+  },
+  {
+   "id": "6224.0",
+   "type": "text",
+   "at": 1798044336409,
+   "text": "Understood: a message that is taken back",
+   "ends": true
+  }
+ ],
+ "shown": [
+  "hello there",
+  "Understood: hello there",
+  "call bash {\"command\":\"echo one && echo two\"}",
+  "Here it comes.",
+  "echo one && echo two",
+  "Result was: \"one\\ntwo\\n\"",
+  "call read {\"path\":\"no/such/file.ts\"}",
+  "Here it comes.",
+  "no/such/file.ts",
+  "Result was: \"ENOENT: no such file or directory, access '/tmp/nxa/home/g-pi-talk-1798044325369/no/such/file.ts'\"",
+  "! echo by hand",
+  "a message that is taken back",
+  "Understood: a message that is taken back"
+ ],
+ "before": null,
+ "after": "6795",
+ "runs": {
+  "model": {
+   "id": "stub/stub-small",
+   "name": "stub-small"
+  },
+  "effort": "medium"
+ },
+ "over": true
+}

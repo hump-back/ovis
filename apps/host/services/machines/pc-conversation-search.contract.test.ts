@@ -26,7 +26,7 @@ it("finds what was said in a Claude chat on another PC, earlier pages included, 
     const file = join(home, ".claude", "projects", claudeProjectDir(home), `${SESSION}.jsonl`);
     mkdirSync(join(file, ".."), { recursive: true });
     writeFileSync(file, transcript(home));
-    await withEnv({ HOME: home }, async () => {
+    await withEnv({ HOME: home, CLAUDE_CONFIG_DIR: undefined }, async () => {
       forgetTranscriptState();
       const { workspace, root_pane: { pane_id: paneId } } = await workspaceCreate({ cwd: home, label: "ovis-test-pc-conversation-search" });
       try {

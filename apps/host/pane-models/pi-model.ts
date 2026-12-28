@@ -9,8 +9,8 @@ import { connect } from "node:net";
 import { PI_BRIDGE_MODEL_VERSION, type PiBridgeModelChange, type PiBridgeModelError, type PiBridgeModelState } from "../../../packages/protocol/pi-ask-bridge.ts";
 import { providerModelState } from "./provider-models.ts";
 import type { ModelChange } from "../../../packages/protocol/pane-model.ts";
-import { fetchPiBridge, piBridgeConnection, type PiForegroundBridge } from "../agents/pi/pi.ts";
-import { ModelChangeFailed, ModelChangeUnconfirmed, selectableModels, type MayWrite, type ModelControl } from "../agents/common/model-control.ts";
+import { fetchPiBridge, piBridgeConnection, type PiSessionBridge } from "../agents/pi/pi.ts";
+import { AGENT_CHANGED, ModelChangeFailed, ModelChangeUnconfirmed, selectableModels, type MayWrite, type ModelControl } from "../agents/common/model-control.ts";
 
 const READ_MS = 1_000;
 /** pi confirms a model switch after it saved its settings */
@@ -25,6 +25,7 @@ const text = (value: unknown): string | null => typeof value === "string" && val
 const REFUSALS: Record<PiBridgeModelError, string> = {
   invalid_request: "pi refused the change",
   wrong_process: "Another pi answers in this pane now; try again",
+  wrong_session: AGENT_CHANGED,
   not_offered: "pi no longer offers this model",
   unknown_model: "pi does not know this model",
   no_login: "pi has no login for this model's provider: sign in with /login in its terminal",
@@ -124,18 +125,19 @@ const READ_FROM_MAX = 1_000;
  * The model controls of a plain pi terminal, whose bridge `target` finds again before every read and change: the pane's
  * foreground pi may have changed since. The first read that answers binds the control to that pi process: a change is
  * sent only to it, after its choices were read, and only when the pane's lists were last read from it too; a pi that
- * took its place reads as no control. A change asks `mayWrite` right before its request goes.
+ * took its place reads as no control. A change asks `mayWrite` right before its request goes, and names the `session`
+ * it is for where `target` knows one: pi may move to another while it is on its way.
  */
 export function piModelControl(
   paneId: string,
-  target: () => Promise<PiForegroundBridge | null>,
+  target: () => Promise<PiSessionBridge | null>,
   changeMs = CHANGE_MS,
   mayWrite: MayWrite = () => true,
   platform: NodeJS.Platform = process.platform,
 ): ModelControl {
   const shown = readFrom.get(paneId);
   let bound: number | null = null;
-  const front = async (): Promise<PiForegroundBridge | null> => {
+  const front = async (): Promise<PiSessionBridge | null> => {
     const pi = await target();
     return pi !== null && (bound === null || pi.pid === bound) ? pi : null;
   };
@@ -159,7 +161,7 @@ export function piModelControl(
         readFrom.set(paneId, shown);
         throw new ModelChangeFailed("Another pi runs in this pane now: pick again from its list");
       }
-      const answer = await post(pi.socket, changeMs, { pid: pi.pid, ...change }, mayWrite, platform);
+      const answer = await post(pi.socket, changeMs, { pid: pi.pid, ...change, ...(pi.session && { sessionFile: pi.session }) }, mayWrite, platform);
       if (answer === "unsent") throw new ModelChangeFailed("pi's extension could not be reached; nothing was sent");
       // pi sets the model before it awaits other extensions' model_select hooks, and answers after them: the read
       // that follows tells whether it took the change

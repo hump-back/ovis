@@ -11,11 +11,11 @@ import { Check, Copy, ExternalLink as ExternalLinkIcon, SquareTerminal, X } from
 import type { UsageLoginPrompt, UsageLoginRequest } from "../../../../packages/protocol/usage-login.ts";
 import { ApiError } from "@ovis/sdk/host";
 import { cancelUsageLogin, fetchUsageLoginAccounts, fetchUsageLoginPrompt, followUsageLogin, sendUsageLoginCode, startUsageLogin } from "../lib/api.ts";
-import { copyText } from "../lib/clipboard.ts";
+import { copyText } from "../../../../next/bridge/lib/clipboard.ts";
 import { useT } from "../lib/i18n.ts";
 import { followedOutcome, type SignInOutcome } from "../lib/signInOutcome.ts";
 import { PROVIDER_NAME } from "../lib/usage.ts";
-import { ExternalLink } from "../lib/externalLink.ts";
+import { ExternalLink } from "../../../../next/bridge/lib/externalLink.ts";
 import { Button } from "./ui/Button.tsx";
 import { UiDialog, UiDialogBody, UiDialogFooter, UiDialogHeader, UiDialogTitle } from "./ui/Dialog.tsx";
 
@@ -139,8 +139,10 @@ export function UsageSignInDialog({ request, onOpenTerminal, onSignedIn, onClose
     const input = codeInput.current;
     if (login === null || input === null || sending) return;
     setSending(true); setCodeError(null);
-    // the code is read from the input once and sent; nothing keeps it after
-    void sendUsageLoginCode({ login, code: input.value }).then(() => { input.value = ""; answered.current = false; sentRef.current = true; setSent(true); })
+    // the code is read from the input once and sent; nothing keeps it, not even a send that fails
+    const code = input.value;
+    input.value = "";
+    void sendUsageLoginCode({ login, code }).then(() => { answered.current = false; sentRef.current = true; setSent(true); })
       .catch((cause: unknown) => setCodeError(cause instanceof ApiError ? cause.detail : t("Could not send the code")))
       .finally(() => setSending(false));
   };

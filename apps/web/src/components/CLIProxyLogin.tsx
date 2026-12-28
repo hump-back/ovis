@@ -3,7 +3,7 @@ import { Network } from "lucide-react";
 import type { CLIProxyLogin, CLIProxyLoginStatus, CLIProxyProvider } from "../../../../packages/protocol/protocol.ts";
 import { cliProxyRequest } from "../lib/api.ts";
 import { useT } from "../lib/i18n.ts";
-import { ExternalLink, reserveTab } from "../lib/externalLink.ts";
+import { ExternalLink, reserveTab } from "../../../../next/bridge/lib/externalLink.ts";
 import { Button } from "./ui/Button.tsx";
 
 type Pending = CLIProxyLogin & { readonly provider: CLIProxyProvider };
@@ -108,10 +108,11 @@ export function CLIProxyAccountLogin({ provider, active, onStarted, onAccountsCh
           <form onSubmit={(event) => {
             event.preventDefault();
             const form = event.currentTarget;
+            // the address has a one-time code in it: nothing keeps it, not even a send that fails
             const redirect = new FormData(form).get("redirect_url");
+            form.reset();
             setError(null); setBusy(true);
             void cliProxyRequest("/callback", json("POST", { provider: pending.provider, state: pending.state, redirect_url: redirect }))
-              .then(() => form.reset())
               .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : t("Hub request failed")))
               .finally(() => setBusy(false));
           }}>

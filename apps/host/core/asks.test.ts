@@ -24,6 +24,8 @@ function book(dir?: string) {
   const orders: Parameters<AskPorts["send"]>[0][] = [];
   const ends: PromiseWithResolvers<SendResult>[] = [];
   const journal = askJournal(dir);
+  /** what alerts hear of the questions, since the last look */
+  const waits: string[] = [];
   const asks = new AskBook({
     ...journal,
     store: rows => { if (state.full) throw new Error("No space left on device"); journal.store(rows); },
@@ -34,12 +36,13 @@ function book(dir?: string) {
       return { abort() {}, done: end.promise, scope: "scope" };
     },
     publish: all => { state.asks = all; },
+    waits: (paneId, waiting) => { waits.push(`${paneId} ${waiting ? "asks" : "over"}`); },
     now: () => state.now,
     roster: async () => { state.looks++; if (state.down) throw new Error("The runtime did not answer"); return { lifetime: state.lifetime, panes: new Map(state.panes) }; },
     gone: async () => state.gone,
   });
   const end = async (result: SendResult) => { ends.at(-1)!.resolve(result); await until(() => !state.asks.some((ask) => ask.state === "sending")); };
-  return { asks, state, orders, end };
+  return { asks, state, orders, end, waits: () => waits.splice(0) };
 }
 const refusal = (run: () => unknown) => { try { run(); } catch (error) { return (error as { code: string }).code; } return null; };
 
@@ -336,3 +339,27 @@ it.skipIf(process.platform === "win32")("types no answer whose record a power cu
   asks.answer({ id: ask.id, rev: 1, choice: 0 }, at("talk-1"), person);
   expect(orders).toHaveLength(1);
 }));
+
+it("tells who alerts of each question once, of an answer that did not arrive, and of each end, over a restart too", async () => {
+  await withTempDir("ask-waits", async (dir) => {
+    const first = book(dir);
+    const ask = first.asks.create("o", input, source);
+    expect(first.asks.waitsIn("term-A")).toBe(true);
+    first.asks.create("o", input, source);
+    expect(first.waits()).toEqual(["A asks"]);
+    first.asks.answer({ id: ask.id, rev: 1, choice: 0 }, at("talk-1"), person);
+    expect([first.asks.waitsIn("term-A"), ...first.waits()]).toEqual([false, "A over"]);
+    await first.end({ refused: { code: "agent_waiting", message: "" } });
+    expect(first.waits()).toEqual(["A asks"]);
+    // its pane moved: the same question
+    first.asks.observe({ type: "pane-moved", from: "A", to: "B" });
+    expect(first.waits()).toEqual([]);
+    const next = book(dir);
+    expect([next.asks.waitsIn("term-A"), next.asks.waitsIn("term-B")]).toEqual([true, false]);
+    next.asks.create("o", { ...input, key: "k2" }, { ...source, ...at("talk-1", "B") });
+    expect(next.waits()).toEqual(["B asks"]);
+    next.state.now += ASK_OPEN_MS + 1;
+    expect(next.asks.list().map(({ state }) => state)).toEqual(["expired", "expired"]);
+    expect(next.waits()).toEqual(["B over", "B over"]);
+  });
+});

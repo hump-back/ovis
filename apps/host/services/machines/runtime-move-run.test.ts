@@ -266,46 +266,18 @@ describe("runMove, before anything is ended", () => {
   });
 });
 
-describe("runMove, the desktop app's import", () => {
-  it("builds everything and starts the agents on the core it is given, asks no switch, and commits", async () => {
-    const dir = stateDir();
-    const { world, source, destination, options } = fakes();
-    const { switchRuntime: _switch, ...imports } = options;
-    const steps: string[] = [];
-    const journal = await runMove(dir, PORT, "i1", plan, source, destination, { ...imports, onStep: (status) => { if (status.state === "moving") steps.push(status.step); } });
-    expect([journal.state, journal.reason]).toEqual(["committed", undefined]);
-    expect(world.calls).not.toContain("switch");
-    expect(world.calls.at(-1)).toBe("core start P3 codex");
-    expect(steps).not.toContain("switching");
-    expect(readJournal(dir, PORT)?.state).toBe("committed");
-    // the server serves that core already: the import is done there, never interrupted
-    expect(journalStatus(settled(dir, PORT, "herdr-core"))).toEqual({ state: "done" });
-  });
-
+describe("runMove, a build that fails and cannot be ended", () => {
   const shellsOnly: MovePlan = { ...plan, panes: plan.panes.map((pane) => ({ ...pane, verdict: { kind: "shell" } })) };
 
-  it("says what may still run on the destination when its build fails and the move's terminals cannot be ended there", async () => {
-    const dir = stateDir();
+  it("says what may still run on herdr-core, with no agent ended in herdr", async () => {
     const { world, source, destination, options } = fakes();
-    const { switchRuntime: _switch, ...imports } = options;
     destination.split = async () => { throw new Error("split failed"); };
     destination.endMove = async () => { throw new Error("terminals still running"); };
-    const journal = await runMove(dir, PORT, "i2", shellsOnly, source, destination, imports);
+    const journal = await runMove(stateDir(), PORT, "m2", shellsOnly, source, destination, options);
     expect([journal.state, journal.reason]).toEqual(["rolled_back", "failed: split failed"]);
     expect(world.calls).toContain("core workspace ovis /a");
-    // no agent was ended in the source, and still the result names what was left on the destination
     expect(journal.ended).toEqual([]);
     expect(journalStatus(journal)).toEqual({ state: "rolled_back", reason: "failed: split failed", left: [], uncleared: true });
-  });
-
-  it("acts on no source at all for an import: an agent to end stops the run before anything is built", async () => {
-    const dir = stateDir();
-    const { world, destination, options } = fakes();
-    const { switchRuntime: _switch, ...imports } = options;
-    const journal = await runMove(dir, PORT, "i3", plan, null, destination, imports);
-    expect([journal.state, journal.reason]).toEqual(["rolled_back", "read_only"]);
-    expect(journal.ended).toEqual([]);
-    expect(world.calls.filter((call) => call.startsWith("herdr") || call.startsWith("core workspace"))).toEqual([]);
   });
 });
 

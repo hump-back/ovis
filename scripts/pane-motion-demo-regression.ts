@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import type { Page } from "playwright-core";
 import panes from "../apps/web/site/demo/fixtures/panes.json";
+import { waitForFirstLoad } from "./browser-page.ts";
 import { withDemoBrowser } from "./demo-browser.ts";
 import { installGhosttyFixture } from "./ghostty-demo-fixture.ts";
 
@@ -45,7 +46,7 @@ await withDemoBrowser({
     }, async ({ page }) => {
       const tiles = page.locator(frames);
       const moving = page.locator("[data-pane-motion]");
-      await page.locator(`.pane-terminal[data-renderer-kind="${renderer}"] .ghostty-row`, { hasText: "BEFORE-LOAD" }).first().waitFor();
+      await waitForFirstLoad(page.locator(`.pane-terminal[data-renderer-kind="${renderer}"] .ghostty-row`, { hasText: "BEFORE-LOAD" }).first());
       const grid = tiles.first().locator(".ghostty-layer");
       const start = (await tiles.first().boundingBox())!;
       const cols = (await grid.boundingBox())!.width;

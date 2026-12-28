@@ -40,6 +40,8 @@ import { AskBook } from "./asks.ts";
 import { DelegationBook, type DelegationPorts } from "./delegations.ts";
 import { successorOf, workerRuns } from "./delegation-target.ts";
 import { NativeTasks } from "./native-tasks.ts";
+import { StartedPanes } from "./started-panes.ts";
+import { WorkerFinishes } from "./worker-finish.ts";
 import { MachineJobs } from "./machine-jobs.ts";
 import { CollieBook, namingCollies, type Runtime as CollieRuntime } from "./collies.ts";
 import { launchedAgent } from "./launched-agent.ts";
@@ -51,11 +53,14 @@ const COLLIE_WAIT_MS = 1_000;
 
 type CoreOptions = Parameters<typeof createTerminalRegistry>[0]["options"] & ConstructorParameters<typeof AgentController>[0] & Parameters<typeof createStatusHub>[0]["options"] & {
     herdrIdentity?: () => string | null;
-    chatLeft?: () => void;
     terminalAttach?: boolean | (() => Promise<boolean>);
     sidecar?: boolean | (() => boolean);
     attachRetryForMs?: number;
     attachHeldRetryMs?: number;
+    /** has the new screens of this Ovis let go of a pane they hold: whether they did (next/server/terminals.ts) */
+    giveWay?: (paneId: string) => Promise<boolean>;
+    /** what the pane's agent asks its person to do in a web page that it handed over, for as long as it waits for that (browser-control.ts `askedBy`) */
+    handedOver?: (paneId: string) => string | undefined;
     attachRelookupForMs?: number;
     attachHoldMs?: number | undefined;
     accountOpensAll?: boolean;
@@ -68,7 +73,7 @@ export function createCore({ options, shellAgents, devices, preferences, usage, 
   preferences: PreferenceStore;
   usage: UsageService;
   usageLogin: UsageLoginService;
-  /** a snapshot as a browser's /ws is told it (apps/host/herdr-host/herdr-sidebar.ts snapshotWithoutHiddenTokens); a bridge connection gets it whole */
+  /** a snapshot as a browser's /ws is told it (apps/host/herdr-host/herdr-sidebar.ts snapshotWithoutHiddenTokens); a `bridgeOnly` server's gets it whole */
   browserSnapshot: (snapshot: SessionSnapshot) => SessionSnapshot;
   TYPED_SETTLE_MS: number;
   KEY_SETTLE_MS: number;
@@ -93,7 +98,7 @@ export function createCore({ options, shellAgents, devices, preferences, usage, 
   const { attachments, conversations, notifyConversation, notifyConversationDelta, reconcileOutput, closeAttachments, paneMoved, detachClaimed, dropClaims, releaseFit, sight, poke, drainOutput, terminalFrames } = createTerminalRegistry({ options, clients, stopped: () => stopped, terminalAttach, nativeControl, holdFor, heldRetry, retryFor, relookupFor, holdPending: (owner, paneId) => holdPending(owner, paneId), holdPendingPane: (paneId, fault) => holdPendingPane(paneId, fault), attached: (client, paneId) => attached(client, paneId), transcriptChanged: (paneId) => { void Promise.all([reconcilePiDeliveries(paneId), reconcileCodexDeliveries(paneId), reconcileAgyDeliveries(paneId)]); }, inputReady: (paneId) => drainPending(paneId), end: (client, reason) => end(client, reason) });
   const stopConversationDeltas = onConversationDelta(notifyConversationDelta);
 
-  const { serialize, laneBusy, settleAfterTyping, lastTyped, typedInto, personTyped, inputFrames } = createInputLane({ TYPED_SETTLE_MS, KEY_SETTLE_MS, clients, sight, poke, terminalAttach, terminalAttachKnown, captureLifetime: sessions.captureLifetime, mayType: (client) => mayType(client), authorizeSocket: (client) => authorizeSocket(client) });
+  const { serialize, laneBusy, settleAfterTyping, lastTyped, typedInto, personTyped, onTyped, inputFrames } = createInputLane({ TYPED_SETTLE_MS, KEY_SETTLE_MS, clients, sight, poke, terminalAttach, terminalAttachKnown, captureLifetime: sessions.captureLifetime, mayType: (client) => mayType(client), authorizeSocket: (client) => authorizeSocket(client) });
 
   const { pending, holdPending, holdPendingPane, movePendingPane, drainPending, pendingFrames, queueFirstMessage, askFirstMessage,
     attached, resumeQueued, closeConnection, stopPending, reconcilePiDeliveries, reconcileCodexDeliveries, reconcileAgyDeliveries } = agents.delivery({
@@ -112,7 +117,7 @@ export function createCore({ options, shellAgents, devices, preferences, usage, 
     shownPromptText(pane, panes, { codexHome: options.codexHome, openCodeStateDir: options.openCodeStateDir, openCodeState: watchedOpenCode, ompLookups: watchedOmp, answers: options.openCodeState }),
   });
 
-  const { mayType, chatConnected, authorizeSocket, admit, setRole, watchPane, unwatchPane, killWatches, end } = createConnections({ clients, present, pending: { close: closeConnection }, devices, detachClaimed,
+  const { mayType, authorizeSocket, admit, setRole, watchPane, unwatchPane, killWatches, end } = createConnections({ clients, present, pending: { close: closeConnection }, devices, detachClaimed,
     dropClaims: (client) => { dropClaims(client); promptWatch.drop(client); typingLeases.leave(client.data.connectionId); } });
   // the one Ovis on its runtime: this server holds its herdr-core's lock (S3). On herdr, or a core another Ovis holds, none
   const leaseAuthority = () => heldCoreEndpoint() !== null;
@@ -120,6 +125,22 @@ export function createCore({ options, shellAgents, devices, preferences, usage, 
   // the tasks agents hand each other (delegations.ts): their sends' receipts, their targets' statuses and the book's own
   // deadlines move them; with no task it runs nothing
   const nativeTasks = new NativeTasks(options.stateDir);
+  // whose finish a finish is, for every alert: told by the tasks, their reports, what is typed and the panes' statuses
+  const workers = new WorkerFinishes({
+    atWork: (paneId) => status.atWork(paneId),
+    changed: (paneId) => status.finishAlertChanged(paneId),
+    after: (ms, run) => {
+      const timer = setTimeout(run, ms);
+      timer.unref();
+      return () => clearTimeout(timer);
+    },
+  });
+  nativeTasks.onReport = ({ id }) => workers.reported(id);
+  // which agent each pane was opened for: the new client shows a helper under it
+  const started = new StartedPanes();
+  nativeTasks.onOpened = (paneId, from) => started.opened(paneId, from);
+  onTyped((paneId) => workers.typed(paneId));
+  pendingFrames.tasks.onPersonSent = (paneId) => workers.typed(paneId);
   const jobs = new MachineJobs(options.stateDir);
   const collieRuntime: CollieRuntime = {
     roster: () => sessionSnapshot(),
@@ -142,14 +163,15 @@ export function createCore({ options, shellAgents, devices, preferences, usage, 
     ...askJournal(options.stateDir),
     send: sendAsPage,
     publish: (all) => { for (const client of clients) send(client, asksFrame(client, all)); },
+    waits: (paneId, waiting) => { status.askChanged(paneId, waiting); },
     now: () => Date.now(),
     roster: async () => askRoster(await passiveSnapshot()),
     gone: (paneId) => paneGet(paneId).then(() => false, (error: unknown) => error instanceof HerdrError && error.code === "pane_not_found"),
   });
   const delegations = new DelegationBook({
-    waiting: (paneId) => status.cards.waiting(paneId),
+    waiting: (paneId) => status.cards.waiting(paneId) || options.handedOver?.(paneId) !== undefined,
     send: sendAsPage,
-    publish: (frame) => { nativeTasks.observe(frame.delegations, (id) => delegations.ending(id)); status.broadcastAll(frame); },
+    publish: (frame) => { nativeTasks.observe(frame.delegations, (id) => delegations.ending(id)); workers.tasks(frame.delegations); status.broadcastAll(frame); },
     now: () => Date.now(),
     newId: () => crypto.randomUUID(),
     running: workerRuns,
@@ -162,13 +184,16 @@ export function createCore({ options, shellAgents, devices, preferences, usage, 
   });
   pendingFrames.tasks.watch((receipt, key) => delegations.receipt(receipt, key));
   const status = createStatusHub({ options, sessions, devices, preferences, clients, present, pending, drainPending, holdPendingPane, usage, usageLogin, collies,
+    // a journal that cannot be read must not cost an alert
+    asking: (terminal) => { try { return asks.waitsIn(terminal); } catch { return false; } },
+    handedOver: options.handedOver,
     // the messages first: the old ID's terminal closing holds what it still leases
     paneMoved: (from, to) => { movePendingPane(from, to); paneMoved(from, to); },
-    observed: (message) => { delegations.observe(message); asks.observe(message); },
-    paneGone: (paneId) => { delegations.paneGone(paneId); void asks.settle(); } });
+    observed: (message) => { delegations.observe(message); asks.observe(message); workers.observe(message); started.observe(message); },
+    paneGone: (paneId) => { delegations.paneGone(paneId); void asks.settle(); workers.left(paneId); started.gone(paneId); }, workers });
   // the hub's one herdr lifetime: a pane ID the herdr before used names no pane of the next one
-  sessions.lifetime.onReplace(() => { watchedOpenCode = new OpenCodePromptState(); watchedOmp = new Map(); promptWatch.replaced(); delegations.runtimeReplaced(); asks.runtimeReplaced(); });
-  const { push, alertWebhook, currentHerdrLifetime, countVisit, machines, broadcastAll, logPushError, collector, hookTurn, contextChanged } = status;
+  sessions.lifetime.onReplace(() => { watchedOpenCode = new OpenCodePromptState(); watchedOmp = new Map(); promptWatch.replaced(); delegations.runtimeReplaced(); asks.runtimeReplaced(); workers.clear(); started.clear(); });
+  const { push, finishRead, inUse, usedTill, lostAt, currentHerdrLifetime, countVisit, machines, broadcastAll, logPushError, collector, hookTurn, contextChanged, contextOf, planOf, handedChanged } = status;
   function batchUntilReadStarts(read: () => Promise<SessionSnapshot>) {
     let queued: Promise<SessionSnapshot> | undefined;
     return () => queued ??= setImmediate().then(() => {
@@ -180,7 +205,6 @@ export function createCore({ options, shellAgents, devices, preferences, usage, 
   const clientSnapshot = batchUntilReadStarts(namingCollies(collies, status.clientSnapshot, () => sessions.lifetime.epoch));
   const passiveSnapshot = batchUntilReadStarts(namingCollies(collies, status.passiveSnapshot, () => sessions.lifetime.epoch));
   const socketHandlers = createSocket({
-    chatLeft: options.chatLeft,
     delegations: () => delegations.list(),
     asks: () => { try { return asks.list(); } catch { return []; } },
     typingLease: leaseAuthority,
@@ -228,8 +252,7 @@ export function createCore({ options, shellAgents, devices, preferences, usage, 
 
   return {
     readPaneServices: () => { sessions.lifetime.observe(); return status; },
-    sessions, agents, delegations, asks, nativeTasks, jobs, collies, sidecar, serialize, settleAfterTyping, personTyped, push, alertWebhook, logPushError, clientSnapshot, passiveSnapshot, machines, broadcastAll, collector, websocket, queueFirstMessage, askFirstMessage, hookTurn,
-    chatConnected,
+    sessions, agents, delegations, workers, started, asks, nativeTasks, jobs, collies, sidecar, serialize, settleAfterTyping, personTyped, push, finishRead, inUse, usedTill, lostAt, logPushError, clientSnapshot, passiveSnapshot, machines, broadcastAll, collector, websocket, contextOf, planOf, countVisit, queueFirstMessage, askFirstMessage, hookTurn, handedChanged,
     /**
      * Readies an agent's input box before typing a command (such as Claude Code's `/model` switch).
      */
@@ -266,6 +289,7 @@ export function createCore({ options, shellAgents, devices, preferences, usage, 
     stop(beforeTerminals: () => void): Promise<void> | undefined {
       stopped = true;
       nativeTasks.stop();
+      workers.clear();
       jobs.stop();
       stopPending();
       stopConversationDeltas();

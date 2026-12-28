@@ -6,19 +6,18 @@ import { pressInSettings } from "./settings-page.ts";
 import { closeSettings, openSettings } from "./settings-pages-harness.ts";
 
 const SERVICE = "https://account.fixture.test";
-const MAP = '[data-testid="relay-orbit-map"]';
 const LIST = '[data-section="devices"]';
 
 // Settings opens at the top of PCs & devices, where the browser anchors no scroll: a block arriving above moves what
 // is under it on screen, so the tops are read there, with the body's own scroll position beside them.
-const tops = (page: Page) => page.evaluate(([map, list]) => {
+const tops = (page: Page) => page.evaluate((list) => {
   const top = (selector: string) => {
     const element = document.querySelector(selector);
     if (element === null) throw new Error(`Missing ${selector}`);
     return element.getBoundingClientRect().top;
   };
-  return { map: top(map), list: top(list), scrolled: document.querySelector(".settings-body:not([hidden])")?.scrollTop ?? null };
-}, [MAP, LIST] as const);
+  return { list: top(list), scrolled: document.querySelector(".settings-body:not([hidden])")?.scrollTop ?? null };
+}, LIST);
 
 /** PCs & devices from Settings' own list, as a person opens it: no fold opened, nothing scrolled. */
 async function openDevices(page: Page): Promise<void> {
@@ -90,7 +89,6 @@ await withDemoBrowser({
       });
       await page.locator('html[data-account-read-held="true"]').waitFor({ state: "attached" });
       await openDevices(page);
-      await page.locator(MAP).waitFor();
       await page.locator(LIST).waitFor();
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
       assert.equal(await head.count(), 0, "the signed-in row has not yet appeared");
@@ -102,12 +100,12 @@ await withDemoBrowser({
       const settled = await tops(page);
       await saveEvidence(page, evidence, `account-layout-${width}-${theme}-settled.png`);
       assert.deepEqual([pending.scrolled, settled.scrolled], [0, 0], "PCs & devices is read at its top, where no scroll anchoring hides a move");
-      const shift = { map: settled.map - pending.map, list: settled.list - pending.list };
-      changes.push({ width, theme, ...shift });
+      const shift = settled.list - pending.list;
+      changes.push(shift);
       console.log(JSON.stringify({ width, theme, pending, settled, shift }));
     } finally {
       await context.close();
     }
   }
-  assert.deepEqual(changes.map(({ map, list }) => [map, list]), [[0, 0], [0, 0], [0, 0], [0, 0]], "reading the account must not move the map or the list");
+  assert.deepEqual(changes, [0, 0, 0, 0], "reading the account must not move the list");
 });

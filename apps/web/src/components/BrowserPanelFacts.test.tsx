@@ -24,7 +24,7 @@ afterEach(async () => {
 });
 
 describe("BrowserPanelDetails", () => {
-  const facts: PanelFacts = { address: "localhost:5173/app", pc: "Desk", forwarded: true, tab: { name: "build", workspace: "ovis" } };
+  const facts: PanelFacts = { address: "localhost:5173/app", pc: "Desk", tab: { name: "build", workspace: "ovis" } };
 
   async function card(given: PanelFacts): Promise<HTMLElement> {
     await page.render(<SettingsProvider><BrowserPanelDetails facts={given} className="icon-button" modal={false} /></SettingsProvider>);
@@ -44,14 +44,14 @@ describe("BrowserPanelDetails", () => {
     expect(told[2]).toContain("ovis");
   });
 
-  it("says something else of closing for a page of this PC, one forwarded from another, and one the server does not keep", async () => {
+  it("says something else of closing for a page the server keeps and one it does not", async () => {
     const closing = async (given: PanelFacts): Promise<string> => {
       const told = (await card(given)).querySelectorAll("dd")[3]!.textContent ?? "";
       await page.render(null);
       return told;
     };
-    const said = [await closing(facts), await closing({ ...facts, forwarded: false }), await closing({ ...facts, tab: null })];
-    expect(new Set(said).size).toBe(3);
+    const said = [await closing(facts), await closing({ ...facts, tab: null })];
+    expect(new Set(said).size).toBe(2);
   });
 });
 
@@ -70,15 +70,15 @@ describe("BrowserPanelNotice", () => {
 
   it("is an alert that names the refusal, and offers another try only where one can end it", async () => {
     let retried = 0;
-    for (const failure of ["unanswered", "machine_offline", "machine_not_found", "browser_forward_failed"] as const) {
+    for (const failure of ["unanswered", "machine_not_found"] as const) {
       const shown = await notice(failure, () => { retried += 1; });
       expect(shown.getAttribute("data-failure")).toBe(failure);
       expect(shown.querySelectorAll('[role="alert"]')).toHaveLength(1);
       await act(async () => { shown.querySelector("button")!.click(); });
     }
-    expect(retried).toBe(4);
-    for (const failure of ["browser_panel_closed", "browser_panels_full", "browser_pc_unsupported", "browser_relay_unsupported", "browser_viewer_elsewhere", "pane_not_found",
-      "owner_only", "read_only", "unoffered", "browser_wrong_pc", "browser_profile_not_shared"] as const) {
+    expect(retried).toBe(2);
+    for (const failure of ["browser_panel_closed", "browser_panels_full", "browser_pc_unsupported", "browser_relay_unsupported", "pane_not_found",
+      "read_only", "unoffered", "browser_not_web", "browser_profile_not_shared"] as const) {
       const shown = await notice(failure);
       expect(shown.getAttribute("data-failure")).toBe(failure);
       expect(shown.querySelector('[role="alert"]')?.textContent).not.toBe("");

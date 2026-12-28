@@ -51,6 +51,7 @@ import { cn } from "./ui/cn.ts";
 import { framePanelClasses } from "./ui/Frame.tsx";
 import { UiMenu, UiMenuContent, UiMenuRadioGroup, UiMenuRadioItem, UiMenuTrigger } from "./ui/Menu.tsx";
 import { UiMeterBar, type MeterTone } from "./ui/Meter.tsx";
+import { tally, usageCounters } from "../lib/usageCounters.ts";
 import { UiPopover, UiPopoverContent, UiPopoverTrigger } from "./ui/Popover.tsx";
 import { segmentedClasses } from "./ui/segmented.ts";
 import { UsageSignInAgain } from "./UsageLocalLogin.tsx";
@@ -517,7 +518,7 @@ export function UsageMeters({ onLocalLogin, watching = false }: { /** opens a si
     <div className="usage flex flex-auto justify-end min-w-0" ref={rootRef}>
       <UiPopover
         open={open}
-        onOpenChange={(nextOpen) => setOpen(nextOpen)}
+        onOpenChange={(nextOpen) => { if (nextOpen) tally(() => usageCounters.count("usage_open")); setOpen(nextOpen); }}
         onClose={() => setOpen(false)}
       >
         <UiPopoverTrigger

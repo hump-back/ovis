@@ -1,0 +1,24 @@
+{
+ "question": {
+  "text": "Which database should the cart use?",
+  "topic": "Database",
+  "about": null,
+  "many": false,
+  "write": true,
+  "prose": true,
+  "options": [
+   {
+    "id": "1",
+    "label": "SQLite (Recommended)",
+    "detail": "One file, nothing to run"
+   },
+   {
+    "id": "2",
+    "label": "Postgres",
+    "detail": "Needs a server, scales further"
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

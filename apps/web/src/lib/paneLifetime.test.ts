@@ -618,6 +618,65 @@ describe("pane state per herdr lifetime", () => {
     expect(lifetimes.generation("local")).toBe("herdr-b");
   });
 
+  it("says that a PC's text went to recovery until the person has read so or has it back, and says nothing of the copy of a row still shown", () => {
+    const storage = new MemoryStorage();
+    const lifetimes = page(storage), other = page(storage);
+    for (const tab of [lifetimes, other]) tab.observe([pc("local", "herdr-a")], title);
+    lifetimes.paneStorage.setItem(DRAFT, "for herdr a's pane");
+    lifetimes.keep("local", "w1:p1", "pending", "not confirmed", true);
+    for (const key of storage.data.keys()) other.storageChanged(key);
+    for (const tab of [lifetimes, other]) expect(tab.movedFrom("local")).toBe(false);
+    lifetimes.observe([pc("local", "herdr-b")], title);
+    // the tab beside it, whose box empties as well
+    for (const key of storage.data.keys()) other.storageChanged(key);
+    for (const tab of [lifetimes, other]) {
+      expect(tab.movedFrom("local")).toBe(true);
+      expect(tab.movedFrom("office")).toBe(false);
+    }
+    other.movedRead("local");
+    expect(other.movedFrom("local")).toBe(false);
+    expect(lifetimes.movedFrom("local")).toBe(true);
+    lifetimes.discard(lifetimes.unsent().find(({ kind }) => kind === "message")!.id);
+    expect(lifetimes.movedFrom("local")).toBe(false);
+  });
+
+  it("says nothing in the other tabs when a discard is undone, as no text left a pane then", () => {
+    const storage = new MemoryStorage();
+    const lifetimes = page(storage), other = page(storage);
+    for (const tab of [lifetimes, other]) tab.observe([pc("local", "herdr-a")], title);
+    lifetimes.paneStorage.setItem(DRAFT, "for herdr a's pane");
+    lifetimes.observe([pc("local", "herdr-b")], title);
+    const { id } = lifetimes.unsent()[0]!;
+    const key = `ovis:unsent:${id}`;
+    other.storageChanged(key);
+    for (const tab of [lifetimes, other]) tab.movedRead("local");
+    lifetimes.discard(id);
+    other.storageChanged(key);
+    lifetimes.restore(id);
+    other.storageChanged(key);
+    for (const tab of [lifetimes, other]) {
+      expect(tab.unsent().map(({ text }) => text)).toEqual(["for herdr a's pane"]);
+      expect(tab.movedFrom("local")).toBe(false);
+    }
+  });
+
+  it.each(["ovis:queue:w1:p1", "ovis:pending:w1:p1"])("says in every tab that waiting messages alone went to recovery (%s)", (list) => {
+    const storage = new MemoryStorage();
+    const [first, early, late] = [page(storage), page(storage), page(storage)];
+    for (const tab of [first, early, late]) tab.observe([pc("local", "herdr-a")], title);
+    first.paneStorage.setItem(list, JSON.stringify({ messages: [{ id: "one", text: "deploy it" }] }));
+    first.observe([pc("local", "herdr-b")], title);
+    // one tab hears of the record before it reads the new herdr itself, the other after
+    late.observe([pc("local", "herdr-b")], title);
+    for (const tab of [early, late]) for (const key of storage.data.keys()) tab.storageChanged(key);
+    early.observe([pc("local", "herdr-b")], title);
+    expect(storage.getItem(list)).toBeNull();
+    for (const tab of [first, early, late]) {
+      expect(tab.unsent().map(({ kind, text }) => `${kind}:${text}`)).toEqual(["pending:deploy it"]);
+      expect(tab.movedFrom("local")).toBe(true);
+    }
+  });
+
   it("settles a send begun for a pane of the herdr before nothing in the draft its pane ID holds now", () => {
     const storage = new MemoryStorage();
     const lifetimes = page(storage);

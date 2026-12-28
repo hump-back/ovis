@@ -12,7 +12,7 @@ const VERB_LABEL: Record<ToolVerbKind, string> = {
 /**
  * The tool ids a verb stands for, by exact name (case aside): Claude's Read / Edit / MultiEdit /
  * NotebookEdit / Write / Bash, Codex's exec / exec_command / shell / local_shell / apply_patch,
- * and the lowercase read / edit / write / bash / patch of pi, omp, gjc and omo. Anything else
+ * and the lowercase read / edit / write / bash / patch of pi, omp and omo. Anything else
  * (Grep, a web or task tool, a todo or goal call, an MCP tool) keeps its own name: a guess by
  * substring would call `mcp__files__read_all` a read.
  */

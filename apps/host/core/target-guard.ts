@@ -18,12 +18,14 @@ import { boxOnScreen } from "../dialogs/own-box.ts";
 import { withCheck } from "../herdr/channel.ts";
 import { HerdrError, paneRead, type ProcessInfo } from "../herdr/client.ts";
 import { CONSOLE_HOSTS, startShellOf, windowsProgram } from "../herdr-core/core-wire-parts.ts";
-import { agyBinding, agySelection } from "../panes/agy-selection.ts";
+import { agyBinding } from "../panes/agy-selection.ts";
+import { agySelectionToSend } from "./agy-redraw.ts";
+import { codexChatShown, type ShownCodexChat } from "../panes/codex-chat-shown.ts";
 import type { PendingIdentity } from "../panes/pending-input.ts";
 import { plainPosixShell, POSIX_SHELL_NAME } from "../platform/shell-quote.ts";
 import * as windowsProcesses from "../platform/windows-processes.ts";
 import { ovisWriter, type OvisSource, type Writer, type WriteTargetGuard } from "../terminal/input-ledger.ts";
-import { checkPiTarget, piBinding, piPinLost, piTarget, submittedPi } from "./pi-target.ts";
+import { checkPiTarget, piBoundTo, piPinLost, piTarget, submittedPi } from "./pi-target.ts";
 import { queueBoxHolds } from "./native-queue.ts";
 import { omoRequiresLivePin, omoSwitchedFrom } from "./omo-target.ts";
 
@@ -31,6 +33,12 @@ export const TARGET_CHANGED_FAULT = {
   code: "pending_target_changed",
   message: "The pane's terminal or agent session changed; review the message before sending it again",
 } as const;
+
+/** The refusal of a message for one of Codex's two chats while the other one has the keys on this screen. */
+export function otherChatFault(identity: Pick<PendingIdentity, "agent" | "codexChat">, screen: string): HerdrError | null {
+  const message = boxOnScreen(identity.agent)?.otherChat(screen, identity.codexChat);
+  return message ? withCheck(new HerdrError(TARGET_CHANGED_FAULT.code, message), "codex-other-chat-in-front") : null;
+}
 
 /** Immutable target facts captured when a Chat submit frame arrives, before any async lane/roster wait. */
 export interface SubmittedTarget {
@@ -43,6 +51,8 @@ export interface SubmittedTarget {
   readonly codexSelection: string | null | undefined;
   readonly codexServedAtArrival: boolean;
   readonly codexReport?: CodexResumeHint | undefined;
+  /** Which of Codex's two chats Chat showed as the frame came. */
+  readonly codexChat?: ShownCodexChat | undefined;
   /** The OmO session shown on this pane at submit time, before any due tracker refresh can move it (#6647). */
   readonly omoDisplayedSession: string | null;
   readonly pi: ReturnType<typeof submittedPi> | undefined;
@@ -66,6 +76,7 @@ export function captureSubmittedTarget(
     codexServedAtArrival: codexServed,
     codexReport: typed || codexServed ? undefined : codexResumeHint(paneId) ?? undefined,
     codexSelection: codexServed ? (servedSelection(paneId)?.selection ?? null) : undefined,
+    codexChat: typed ? undefined : codexChatShown(paneId),
     omoDisplayedSession,
     pi: withPi ? submittedPi(paneId) : undefined,
   };
@@ -201,14 +212,13 @@ export async function windowsShellIdle(
  * Only a shell takes what is typed there, with nothing below it on Windows: a chat message would run as a command. The
  * pane's processes say so, not the page and not herdr, which can go on naming an agent that has exited (one its hooks
  * reported) and names none a moment before the page hears of it. `recognized`: the agent's own program is in front. Any
- * other program, such as a wrapper of the agent's, and processes that could not be read are no known shell. Nor is `cmd`
- * anywhere but on Windows: it is Command Code's own command there. What else is listed beside a shell at its prompt is a
+ * other program, such as a wrapper of the agent's, and processes that could not be read are no known shell. What else is listed beside a shell at its prompt is a
  * helper of its own (`exec > >(tee log)`), and the shell still takes the line; a program it started has a job of its own.
+ * Of a pane on another PC only that PC can say it (`farPid`): a shell where it names one, and where it names nothing.
  */
-export async function onlyShellInFront({ processPid }: Pick<PendingIdentity, "processPid">, recognized: boolean, processes: ProcessInfo | undefined): Promise<boolean> {
-  const entry = processes?.foreground_processes?.find((candidate) => candidate.pid === processPid);
-  const commandCode = process.platform !== "win32" && /(?:^|\/)cmd$/u.test(entry?.argv?.[0] ?? entry?.name?.trim() ?? "");
-  return !recognized && !commandCode && isKnownShellForeground(processes, processPid) && await windowsShellIdle(processPid, processes);
+export async function onlyShellInFront({ processPid, farPid }: Pick<PendingIdentity, "processPid" | "farPid">, recognized: boolean, processes: ProcessInfo | undefined): Promise<boolean> {
+  if (farPid !== undefined) return farPid === null;
+  return !recognized && isKnownShellForeground(processes, processPid) && await windowsShellIdle(processPid, processes);
 }
 
 export interface TargetWriterDeps {
@@ -282,7 +292,7 @@ export function createTargetWriter(
     if (identity.agent === "agy" && identity.pendingTarget !== undefined &&
         (!pane || agyBinding(pane, identity.agySelection, deps.currentLifetime?.()) !== identity.pendingTarget)) return fail(targetChanged("agy-binding-changed"));
     if (identity.agent === "pi" && identity.pendingTarget !== undefined &&
-        (!pane || piBinding(pane, identity.piSession, deps.currentLifetime?.()) !== identity.pendingTarget)) return fail(targetChanged("pi-binding-changed"));
+        (!pane || !piBoundTo(pane, identity.piSession, deps.currentLifetime?.(), identity.pendingTarget))) return fail(targetChanged("pi-binding-changed"));
     if (identity.codexSelection !== undefined || identity.agent === "codex") {
       const token = identity.codexSelection;
       if (token === undefined || (options.standaloneCodexCommand && token === null)) {
@@ -327,7 +337,7 @@ export function createTargetWriter(
       if (!proven) return fail(targetChanged("omo-owner-unproven"));
     }
     if (identity.agySelection !== undefined) {
-      const live = await agySelection(paneId, identity.agyPasted).catch(() => null);
+      const live = await agySelectionToSend(paneId, identity.agyPasted).catch(() => null);
       if (live !== identity.agySelection) return fail(targetChanged("agy-selection-changed"));
     }
     if (identity.requireProgram === true || identity.processPid != null || identity.farPid !== undefined) {
@@ -345,6 +355,8 @@ export function createTargetWriter(
     const ownBox = boxOnScreen(identity.agent);
     if (ownBox && ((deps.platform ?? process.platform) === "win32" || identity.farPid !== undefined)) {
       const screen = await paneRead({ paneId, source: "detection", format: "text" }).then((read) => read.text, () => "");
+      const other = otherChatFault(identity, screen);
+      if (other) return fail(other);
       const holds = () => options.text !== undefined && queueBoxHolds(identity.agent, screen, options.text);
       if (!ownBox.shown(screen, holds)) return fail(withCheck(new HerdrError("agent_blocked", ownBox.refusal), "own-box-not-shown"));
     }

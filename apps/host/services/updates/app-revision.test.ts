@@ -14,19 +14,11 @@ function app(build?: unknown): string {
   return root;
 }
 const A = "a".repeat(40), B = "b".repeat(40);
-const desktop = { OVIS_DESKTOP_APP: "1" };
 
-it("names the desktop app's own build, from a clean tree, where no supervisor sets OVIS_REVISION", () => {
-  expect(buildRevision(app({ revision: B, dirty: false }), desktop)).toBe(B);
-});
-
-it("takes the release the supervisor runs first, and names no build it cannot vouch for", () => {
-  expect(buildRevision(app({ revision: B, dirty: false }), { ...desktop, OVIS_REVISION: A })).toBe(B);
-  expect(buildRevision(app({ revision: B, dirty: false }), { OVIS_REVISION: A })).toBe(A);
-  for (const build of [{ revision: B, dirty: true }, { revision: B }]) expect(buildRevision(app(build), desktop)).toBeUndefined();
-  expect(buildRevision(app({ revision: B, dirty: false }), {})).toBeUndefined();
-  for (const build of [undefined, "", "not json", {}, { revision: "abc", dirty: false }]) expect(buildRevision(app(build), desktop)).toBeUndefined();
-  expect(buildRevision(app(), { OVIS_REVISION: "main" })).toBeUndefined();
+it("names the release the supervisor runs, and no build it cannot vouch for", () => {
+  expect(buildRevision({ OVIS_REVISION: A })).toBe(A);
+  expect(buildRevision({})).toBeUndefined();
+  expect(buildRevision({ OVIS_REVISION: "main" })).toBeUndefined();
 });
 
 it("is the version the build stamped, a beta's where package.json names the release before it, else package.json's", () => {

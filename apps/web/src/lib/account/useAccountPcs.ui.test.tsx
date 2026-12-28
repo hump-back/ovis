@@ -1,15 +1,16 @@
-import { afterEach, beforeEach, expect, it } from "bun:test";
+import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import { act } from "react";
 
 import { PagePcs, usePagePcs } from "../../components/PagePcs.tsx";
 import { SidebarAccountPcs } from "../../components/SidebarAccountPcs.tsx";
 import type { Machine } from "../../../../../packages/protocol/machines.ts";
 import { memoryAccountStore, type AccountSession } from "../../../../../packages/account/store.ts";
-import { openPage, type Page } from "../page.fixture.ts";
+import * as Api from "../api.ts";
+import { actUntil, openPage, type Page } from "../page.fixture.ts";
 import { SettingsProvider } from "../settings.ts";
 import { installOtherPcs, OtherPcs, type OtherPcCandidate } from "../relay/otherPcs.ts";
 import { pagePcDeps } from "../relay/pagePcDeps.ts";
-import type { MyPc } from "./myPcs.ts";
+import type { MyPc } from "../../../../../next/bridge/lib/account/myPcs.ts";
 import type { AccountPcsSource } from "./useAccountPcs.ts";
 
 const OWN_ID = "a".repeat(32);
@@ -56,8 +57,10 @@ it("lists account PCs directly in the sidebar even when this PC's own relay is o
   expect(row.textContent).toContain("Desk");
 });
 
-it("uses local browser mode on Electron desktop and feeds verified candidates to OtherPcs even without local ownId", async () => {
-  Object.assign(page.window, { ovisAccount: { service: "https://account.test", start: () => {}, open: () => {} } });
+it("uses local browser mode on the PC's own window and feeds verified candidates to OtherPcs even without local ownId", async () => {
+  await page.close();
+  page = openPage("http://127.0.0.1:7317/");
+  using _health = spyOn(Api, "fetchBridgeHealth").mockResolvedValue({ ok: true, auth: { required: false, authenticated: true }, bridge_protocol: 1, own_window: { port: 7317 } });
   const modes: unknown[] = [];
   const candidates: OtherPcCandidate[][] = [];
   const others = new OtherPcs({
@@ -74,7 +77,7 @@ it("uses local browser mode on Electron desktop and feeds verified candidates to
     account: async () => "acct",
     list: async (_view, browser) => {
       modes.push(browser);
-      return { account: "acct", pcs: [PEER], browserSignInId: "desktop-signin" };
+      return { account: "acct", pcs: [PEER], browserSignInId: "window-signin" };
     },
   };
   await page.render(
@@ -84,11 +87,12 @@ it("uses local browser mode on Electron desktop and feeds verified candidates to
       </PagePcs>
     </SettingsProvider>,
   );
+  await actUntil(() => (candidates.at(-1)?.length ?? 0) > 0, "the account's PC to be handed on");
   expect(modes).toEqual(["local"]);
   expect(candidates.at(-1)?.map((pc) => pc.server_id)).toEqual([OTHER_ID]);
 });
 
-it("exposes signInAgain and removedSignIn on PagePcs when a desktop sign-in lacks a registered key or was removed", async () => {
+it("exposes signInAgain and removedSignIn on PagePcs when a sign-in lacks a registered key or was removed", async () => {
   const session: AccountSession = {
     service: "https://account.test",
     account: "acct",

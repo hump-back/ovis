@@ -1,14 +1,17 @@
 import type { RelayOffer } from "../../../../../packages/mux/relay-offer.ts";
-import { accountDevice, withAccountDevice } from "../account/accountDevice.ts";
+import { accountDevice, withAccountDevice } from "../../../../../next/bridge/lib/account/accountDevice.ts";
 import { noteSession, SEEN_PCS_MAX } from "../account/seenPcs.ts";
 import { keepFinding } from "./keptPcFacts.ts";
 import { importPublicKey } from "../../../../../packages/mux/relay-e2ee.ts";
+import { ACCOUNT_SIGN_OUT_EVENT } from "../../../../../packages/account/service.ts";
 import { SignedOutError } from "../../../../../packages/account/service-wire.ts";
-import { setTransport } from "../transport.ts";
-import type { SavedDevice } from "./device.ts";
-import { clearPcRemoved } from "./removedPcs.ts";
-import { failureOf, forgetsDevice, markRemovedPc, offerDigest, openWayOf, type Attempt } from "./shellState.ts";
-import type { RelayTransport } from "./transport.ts";
+import { forgetShown } from "../../../../../next/bridge/lib/nextKept.ts";
+import { goOnToNext, inBuild, stayOnceUsed } from "../../../../../next/bridge/lib/nextShell.ts";
+import { setTransport } from "../../../../../next/bridge/lib/transport.ts";
+import type { SavedDevice } from "../../../../../next/bridge/lib/relay/device.ts";
+import { clearPcRemoved } from "../../../../../next/bridge/lib/relay/removedPcs.ts";
+import { failureOf, forgetsDevice, markRemovedPc, offerDigest, openWayOf, type Attempt } from "../../../../../next/bridge/lib/relay/shellState.ts";
+import type { RelayTransport } from "../../../../../next/bridge/lib/relay/transport.ts";
 import { installOtherPcs, routedTransport } from "./otherPcs.ts";
 import { shellOtherPcs } from "./otherPcsShell.ts";
 import { ConsentChangedError } from "./accountController.ts";
@@ -30,6 +33,7 @@ export class PcForgotten extends Error {
  * and the app it starts. Over the shell's ports (ShellPorts): the shell keeps every value these read and write.
  */
 export function createShellConnect(p: ShellPorts) {
+  if (inBuild()) window.addEventListener(ACCOUNT_SIGN_OUT_EVENT, forgetShown);
   // the mount's callbacks, called as plain functions, as the shell calls them: never with the ports as their receiver
   const { open, countOpen } = p;
   /** The PC's relay key as this device's record of its PCs names it (account/seenPcs.ts). */
@@ -198,6 +202,7 @@ export function createShellConnect(p: ShellPorts) {
     if (p.openedBy !== null) { countOpen(p.openedBy); p.openedBy = null; }
     p.shell?.unmount(); p.shell = null;
     p.app = p.mount.renderApp(); p.account.armRefresh();
+    stayOnceUsed();
     p.keepSaved();
     p.registerPending(attempt.offer.server_id);
     p.last = { ...attempt, fresh: false };
@@ -218,10 +223,11 @@ export function createShellConnect(p: ShellPorts) {
       p.markedPairings.delete(attempt.offer.server_id);
       if (p.app === null && p.last === attempt && p.shown?.kind === "ready") p.show({ ...p.shown, enrollment });
     }, (error: unknown) => {
-      if (linkRefused(opened, attempt, error)) return;
+      if (linkRefused(opened, attempt, error)) return "failed" as const;
       console.warn("Ovis: this PC did not join the account yet", error instanceof Error ? error.name : error);
       if (p.app === null && p.last === attempt && p.shown?.kind === "ready") p.show({ ...p.shown, enrollment: "failed" });
-    }).finally(() => { p.enrolling.delete(opened); if (p.transport !== opened) opened.close(); });
+      return "failed" as const;
+    }).finally(() => { p.enrolling.delete(opened); if (p.transport !== opened) opened.close(); }).then((failed) => { if (p.transport === opened) goOn(opened, attempt, failed === "failed"); });
     if (attempt.fresh === true && p.markedPairings.has(attempt.offer.server_id)) {
       const settledLink = done.then(() => undefined, () => undefined);
       p.linking.set(attempt.offer.server_id, settledLink);
@@ -250,6 +256,13 @@ export function createShellConnect(p: ShellPorts) {
     }
     enterApp(opened, attempt);
     enroll(opened, attempt);
+    goOn(opened, attempt);
+  };
+  /** To the new screens, once this page has done all that is today's: nothing of it is left half done. */
+  const goOn = (opened: RelayTransport, attempt: Attempt, failed = false): void => {
+    if (!inBuild() || p.app === null || p.enrolling.has(opened)) return;
+    void p.decisions.get("session").then((session) => goOnToNext(attempt.offer.server_id, opened, failed || (attempt.accountless && session) ? null : session?.sign_in_id ?? ""))
+      .catch((error: unknown) => { console.warn("Ovis: the new screens were not opened", error instanceof Error ? error.name : error); });
   };
   return { connect, endpointOf, enroll, keepOwnAnswer, enterApp, accepted };
 }

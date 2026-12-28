@@ -22,25 +22,27 @@ interface MovePageOptions {
   answer: () => MovePlanResponse;
   /** the runtime the rows show; herdr with a move to herdr-core when left out */
   rows?: Rows;
+  /** the boot GET /api/health names; "boot-1" when left out */
+  boot?: () => string;
   /** the test's own answer to another request, which gets a 503 without one */
   respond?: (path: string, init?: RequestInit) => Response | undefined;
 }
 
 /** Settings' runtime rows and the move dialog they open, over a fake bridge. No repeating timer fires: a test runs its own. */
-export function openMovePage({ answer, rows = ON_HERDR, respond }: MovePageOptions) {
+export function openMovePage({ answer, rows = ON_HERDR, boot = () => "boot-1", respond }: MovePageOptions) {
   const page = openPage();
   // the dialog's focus trap asks for the window's own classes and animations, as in a browser
   page.setGlobals({ Event: page.window.Event, matchMedia: page.window.matchMedia.bind(page.window) });
   Object.defineProperty(page.window.HTMLElement.prototype, "getAnimations", { configurable: true, value: () => [] });
   const fetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: string | URL | Request, init?: RequestInit) => {
     const path = new URL(input instanceof Request ? input.url : input, "http://localhost").pathname;
-    if (path === "/api/health") return Response.json({ herdr_runtime: rows.facts, web_ui: { boot_id: "boot-1" } });
+    if (path === "/api/health") return Response.json({ herdr_runtime: rows.facts, web_ui: { boot_id: boot() }, accepted: true });
     if (path === "/api/runtime/move") return Response.json(answer());
     return respond?.(path, init) ?? new Response(null, { status: 503 });
   }, { preconnect: () => {} }));
   const intervals = spyOn(globalThis, "setInterval").mockImplementation((() => 1) as unknown as typeof setInterval);
 
-  const render = () => page.render(createElement(SettingsProvider, null, createElement(RuntimeFacts, { ...rows, bootId: "boot-1", onOpenPane: () => {} })));
+  const render = (bootId = "boot-1") => page.render(createElement(SettingsProvider, null, createElement(RuntimeFacts, { ...rows, bootId, onOpenPane: () => {} })));
   return {
     page, fetch, intervals, render,
     /** Renders the rows and opens the dialog with the row's button `label`. */

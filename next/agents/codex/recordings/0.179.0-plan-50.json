@@ -1,0 +1,27 @@
+{
+ "question": {
+  "text": "Implement this plan?",
+  "about": null,
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "detail": null,
+    "label": "Yes, implement this plan"
+   },
+   {
+    "id": "2",
+    "detail": null,
+    "label": "Yes, clear context and implement"
+   },
+   {
+    "id": "3",
+    "detail": null,
+    "label": "No, stay in Plan mode"
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

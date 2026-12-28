@@ -1,4 +1,4 @@
-import { layoutScroll } from "../lib/layoutScroll.ts";
+import { layoutScroll } from "../../../../packages/terminal/layoutScroll.ts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { SquareTerminal } from "lucide-react";
 import { CopyButton, type OutcomeActions, OutcomeChip, OutcomeRow, Turn } from "./ChatTurn.tsx";

@@ -5,6 +5,7 @@ import type { Browser, Page } from "playwright-core";
 import panes from "../apps/web/site/demo/fixtures/panes.json";
 import { appContext } from "./app-context.ts";
 import { withDemoBrowser } from "./demo-browser.ts";
+import { sheetsSettled } from "./sheets-settled.ts";
 
 const evidence = process.env.UI_EVIDENCE_DIR;
 const PANE = panes.api;
@@ -34,6 +35,7 @@ async function openDiff(page: Page, phone: boolean, path: string): Promise<void>
   await page.locator(".repo-change").filter({ has: page.locator(".repo-change-path", { hasText: path }) }).first().click();
   await page.locator(".repo-diff-viewer").waitFor();
   await page.waitForFunction(() => (document.querySelector(".repo-diff diffs-container")?.shadowRoot?.querySelectorAll("[data-line]").length ?? 0) > 0);
+  if (phone) await sheetsSettled(page);
 }
 
 async function closeFiles(page: Page): Promise<void> {

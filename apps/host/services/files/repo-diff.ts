@@ -29,6 +29,7 @@ import type { RepoBranchComparison, RepoDiffFile, RepoDiffFileList, RepoDiffFile
 import { gitEnvironment as buildGitEnvironment } from "../../../../packages/hc/worktrees.ts";
 import { jsonResponse } from "../../platform/http.ts";
 import { errorResponse } from "../../herdr/worded-errors.ts";
+import { folderToTrust, NOT_TRUSTED } from "./git-refusal.ts";
 import { fastGitInfo, gitIndexStamp, gitRefsStamp, type FastGitInfo } from "./git-fast.ts";
 
 export const REPO_DIFF_MAX_FILES = 2_000;
@@ -808,12 +809,19 @@ export async function repoDiffRefs(cwd: string, options: RepoDiffOptions = {}): 
   return result;
 }
 
+/** `error` as the person is told it: git's words are dropped by `runGit`, so a repository git does not trust is asked for here. A 400 is about the request alone. */
+export async function repoRefusal(error: unknown, cwd: string): Promise<unknown> {
+  if (!(error instanceof RepoDiffError) || error.status === 400 || error.code === "git_unavailable" || error.code === "git_timeout") return error;
+  return await folderToTrust(cwd) === null ? error : new RepoDiffError(NOT_TRUSTED.code, NOT_TRUSTED.message, NOT_TRUSTED.status);
+}
+
 /** The HTTP answer of any of the routes, with every refusal in the `{ error: { code, message } }` envelope. */
 export async function repoDiffResponse(kind: "files" | "file" | "refs", cwd: string, params: URLSearchParams, options: RepoDiffOptions = {}): Promise<Response> {
   try {
     const body = kind === "files" ? await repoDiffFiles(cwd, params, options) : kind === "file" ? await repoDiffFile(cwd, params, options) : await repoDiffRefs(cwd, options);
     return jsonResponse(body, 200, { "cache-control": "private, no-store" });
-  } catch (error) {
+  } catch (caught) {
+    const error = await repoRefusal(caught, cwd);
     if (error instanceof RepoDiffError) return jsonResponse({ error: { code: error.code, message: error.message } }, error.status);
     return errorResponse(error);
   }

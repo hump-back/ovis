@@ -27,6 +27,8 @@ const CHECK_MS = 3_000;
  * cleanup that follows (push subscriptions, page media) works from those ids, never from the path.
  */
 export async function handleDeviceRequest(request: Request, pathname: string, store: DeviceStore, access: Access, relayKey: string | null, onRevoked?: (ids: string[]) => void, lanHttps = false, connections?: DeviceConnections, ownWindow = false): Promise<Response> {
+  // its list gone, this PC starts a new one when a person pairs a device at the PC itself, and for nobody else
+  if (pathname === "/api/devices/pair/start" && request.method === "POST" && ownWindow && sameOrigin(request) && request.headers.get("x-herdr-machine") === "1") store.startOver();
   if (store.error !== null) return jsonResponse({ error: { code: "device_store_unavailable", message: access.level === "full" ? store.error : "Device pairing is unavailable; ask the owner to check Settings → Devices on the host." } }, 503);
   const json = async (): Promise<Record<string, unknown> | Response> => {
     try {
@@ -81,7 +83,7 @@ export async function handleDeviceRequest(request: Request, pathname: string, st
     if (request.method !== "GET") return badRequest("method_not_allowed", "use GET");
     const drive = access.level === "full" && access.role === "drive";
     // how the other devices are connected, and pinging them all, is for a caller that may manage them:
-    // not a watching device, nor a Portal visitor, who see the list as before
+    // not a watching device, which sees the list as before
     if (managesDevices(access) && connections && new URL(request.url).searchParams.get("check") === "1") await connections.check(CHECK_MS);
     // Callers without PC-level Revoke authority get their verdict for each row (T19, T20).
     const callerId = access.level === "full" ? access.device?.id ?? null : null;
@@ -150,7 +152,7 @@ export async function handleDeviceRequest(request: Request, pathname: string, st
     // and the revoke are one step here, so no link comes between them. Membership is what the row says: a first
     // member linked itself and named its account, which nothing here proves (docs/account.md, rule 4)
     const unless = request.headers.get("x-ovis-unless-account");
-    if (restrictedRevoke && store.has(id)) {
+    if (restrictedRevoke && (store.has(id) || store.removalUnsaved(id))) {
       const verdict = store.remoteRevoke(access.device?.id ?? null, id);
       if (verdict === "older") return jsonResponse({ error: { code: "older_device", message: "removing an older device is done from that PC or from an older device" } }, 403);
       if (verdict === "unorderable") return jsonResponse({ error: { code: "local_required", message: "Remove this device at that PC" } }, 403);

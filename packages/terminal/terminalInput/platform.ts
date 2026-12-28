@@ -1,0 +1,28 @@
+// Copyright (c) The xterm.js authors. MIT License.
+// Adapted for Ovis.
+
+export interface InputPlatform {
+  readonly isMac: boolean;
+  readonly isWindows: boolean;
+  readonly isLinux: boolean;
+  readonly isAndroid: boolean;
+  readonly isChromeOS: boolean;
+  readonly isFirefox: boolean;
+  readonly isAppleWebKit: boolean;
+  /** An iPad calls itself a Mac, and only this tells the two apart. */
+  readonly isTouch: boolean;
+}
+
+export function detectInputPlatform(navigator: { readonly userAgent: string; readonly platform: string; readonly maxTouchPoints?: number } | undefined): InputPlatform {
+  const { userAgent = "", platform = "", maxTouchPoints = 0 } = navigator ?? {};
+  const isMac = ["Macintosh", "MacIntel", "MacPPC", "Mac68K"].includes(platform);
+  const isIOS = platform === "iPad" || platform === "iPhone";
+  const isSafari = /^((?!chrome|android).)*safari/i.test(userAgent);
+  return {
+    isMac, isWindows: ["Windows", "Win16", "Win32", "WinCE"].includes(platform),
+    isLinux: platform.includes("Linux"), isAndroid: /\bAndroid\b/.test(userAgent), isChromeOS: /\bCrOS\b/.test(userAgent),
+    isFirefox: userAgent.includes("Firefox"),
+    isAppleWebKit: (isMac || isIOS) && (isSafari || (/AppleWebKit\//.test(userAgent) && !/chrome|android/i.test(userAgent))),
+    isTouch: maxTouchPoints > 1,
+  };
+}

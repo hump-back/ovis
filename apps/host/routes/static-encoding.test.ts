@@ -11,7 +11,7 @@ const WASM = Buffer.concat([Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x0
 async function fixture(check: (serve: (path: string, encoding?: string | null) => Promise<Response>, distDir: string) => Promise<void>) {
   const root = mkdtempSync(join(tmpdir(), "herdr-static-encoding-"));
   // each copy sits where it sits in the repository, so the imports between them hold
-  for (const file of ["apps/host/routes/static.ts", "apps/host/platform/entries.ts", "packages/protocol/web-policy.ts", "packages/protocol/render-host.ts", "packages/protocol/relay-regions.ts"]) {
+  for (const file of ["apps/host/routes/static.ts", "apps/host/platform/entries.ts", "apps/host/runtime/capabilities.ts", "apps/host/herdr/version.ts", "packages/protocol/agent-status.ts", "packages/protocol/hc-version.ts", "packages/protocol/web-policy.ts", "packages/protocol/render-host.ts", "packages/protocol/relay-regions.ts", "next/protocol/first.ts"]) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     writeFileSync(join(root, file), readFileSync(join(import.meta.dir, "../../..", file)));
   }
@@ -67,6 +67,15 @@ test("serves the terminal's WebAssembly module compressed, as application/wasm",
   const plain = await serve("/assets/module-hash.wasm", null);
   expect(plain.headers.get("content-encoding")).toBeNull();
   expect(plain.headers.get("content-type")).toBe("application/wasm");
+}));
+
+test("the new client's files are kept for good and packed on their way, its terminal's module too", () => fixture(async (serve, distDir) => {
+  mkdirSync(join(distDir, "next", "assets"), { recursive: true });
+  writeFileSync(join(distDir, "next", "assets", "module-hash.wasm"), WASM);
+  const request = new Request("http://127.0.0.1/next/assets/module-hash.wasm", { headers: { "accept-encoding": "gzip" } });
+  const sent = (await compressResponse(request, await serve("/next/assets/module-hash.wasm", "gzip")))!;
+  expect(["content-type", "content-encoding", "cache-control"].map((name) => sent.headers.get(name))).toEqual(["application/wasm", "gzip", "public, max-age=31536000, immutable"]);
+  expect(gunzipSync(await sent.arrayBuffer())).toEqual(WASM);
 }));
 
 test("honors encoding preferences, explicit exclusions, wildcards and identity fallback", () => fixture(async serve => {

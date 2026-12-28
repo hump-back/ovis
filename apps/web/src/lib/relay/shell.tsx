@@ -3,41 +3,41 @@ import { createElement, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { encodeOffer, type RelayOffer } from "../../../../../packages/mux/relay-offer.ts";
 import { RelayShell } from "../../components/RelayShell.tsx";
-import { withAccountDevice } from "../account/accountDevice.ts";
-import { directoryProbeTargets } from "../account/myPcs.ts";
+import { withAccountDevice } from "../../../../../next/bridge/lib/account/accountDevice.ts";
+import { directoryProbeTargets } from "../../../../../next/bridge/lib/account/myPcs.ts";
 import { keptAbsence, keptOpenFailure } from "./keptPcFacts.ts";
 import { knownPcs } from "../account/knownPcs.ts";
 import { t } from "../i18n.ts";
 import { sameSignIn } from "../../../../../packages/account/service-wire.ts";
 import { indexedAccountStore, type AccountProvider, type AccountSession, type PendingPairing, type SignInKey } from "../../../../../packages/account/store.ts";
 import { SIGN_IN_MS, signInReturn } from "../../../../../packages/account/signin.ts";
-import { inNativeApp } from "../nativeApp.ts";
-import { thisDeviceLabel } from "../phone.ts";
-import { registerPendingPush } from "../push.ts";
+import { APP_BACK_EVENT, inNativeApp } from "../../../../../next/bridge/lib/nativeApp.ts";
+import { thisDeviceLabel } from "../../../../../next/bridge/lib/phone.ts";
+import { registerPendingPush } from "../../../../../next/bridge/lib/push.ts";
 import { alertPrefs, loadSettings, SettingsProvider } from "../settings.ts";
-import { readAlertFilters, withAlertFilters } from "../alertFilters.ts";
+import { readAlertFilters, withAlertFilters } from "../../../../../next/bridge/lib/alertFilters.ts";
 import { onLazyChunkFailure } from "../lazyChunk.ts";
-import { serverScopePath } from "../shellMode.ts";
+import { serverScopePath } from "../../../../../next/bridge/lib/shellMode.ts";
 import { takeEntryUrl, watchNavigation } from "./boot.ts";
-import { nativeDirectSocket, nativeDirectTailnet } from "./directSocket.ts";
-import { enrollmentOf, indexedDeviceStore, indexedPendingPush, type RelayDevice, type SavedDevice } from "./device.ts";
-import { pcRemoval, readRemovals } from "./removedPcs.ts";
-import { signInEntry, forgedOffer, iosBrowserTab, keyMismatch, offerOf, shellEntry, oldDashboardHash, type AccountView, type Attempt, type RelayShellMount, type RelayShellState } from "./shellState.ts";
+import { nativeDirectSocket, nativeDirectTailnet } from "../../../../../next/bridge/lib/relay/directSocket.ts";
+import { enrollmentOf, indexedDeviceStore, indexedPendingPush, type RelayDevice, type SavedDevice } from "../../../../../next/bridge/lib/relay/device.ts";
+import { pcRemoval, readRemovals } from "../../../../../next/bridge/lib/relay/removedPcs.ts";
+import { signInEntry, forgedOffer, iosBrowserTab, keyMismatch, offerOf, shellEntry, oldDashboardHash, type AccountView, type Attempt, type RelayShellMount, type RelayShellState } from "../../../../../next/bridge/lib/relay/shellState.ts";
 import { LOCAL_MACHINE } from "../../../../../packages/protocol/machines.ts";
 import type { TelemetryOpenWay } from "../../../../../packages/protocol/telemetry.ts";
 import { usageCounters } from "../usageCounters.ts";
-import { clearPcRefusal } from "./pcRefusals.ts";
-import { openRelayTransport, type RelayTransport } from "./transport.ts";
+import { clearPcRefusal } from "../../../../../next/bridge/lib/relay/pcRefusals.ts";
+import { openRelayTransport, type RelayTransport } from "../../../../../next/bridge/lib/relay/transport.ts";
 import { currentOtherPcs, otherPcId } from "./otherPcs.ts";
 import { refreshAccountPeers } from "./removalRefresh.ts";
 import { createAccountController } from "./accountController.ts";
 import { pairingSubject, endPairingSubject, prepareHandoff, takeHandoff, type PairingHandoff } from "./pairingHandoff.ts";
-import { PC_LIST_URL, firstTabVisit, markTabVisited, takeLaunch, goToShell, reloadOnForeignTraversal, setShellRoute, shellRoute } from "./shellRoute.ts";
+import { PC_LIST_URL, firstTabVisit, markTabVisited, takeLaunch, goToShell, reloadOnForeignTraversal, returnToList, setShellRoute, shellRoute } from "../../../../../next/bridge/lib/relay/shellRoute.ts";
 import { keepShellAccount } from "../account/hostedSignIn.ts";
 import { createPcSweep } from "./pcSweepOpen.ts";
-import type { PcFinding, ProbeTarget } from "./pcStatus.ts";
-import { accountLaunchOff } from "./pcOpenability.ts";
-import { ACCOUNT_READ_WAIT_MS } from "./pcHub.ts";
+import type { PcFinding, ProbeTarget } from "../../../../../next/bridge/lib/relay/pcStatus.ts";
+import { accountLaunchOff } from "../../../../../next/bridge/lib/relay/pcOpenability.ts";
+import { ACCOUNT_READ_WAIT_MS } from "../../../../../next/bridge/lib/relay/pcHub.ts";
 import { PAGE_LEAVING_EVENT } from "../paneLifetime.ts";
 import { createUpdateFlow, loadObservedVersions, observedVersions, reloadPage, freshShellNext, forgetSavedPc } from "./updateFlow.ts";
 import { createShellFront } from "./shellFront.ts";
@@ -46,7 +46,7 @@ import { failedByNetwork, NetworkRetry } from "./shellNetworkRetry.ts";
 import { createShellFailure } from "./shellFailure.ts";
 import { createShellConnect } from "./shellConnect.ts";
 import type { LaunchTarget, ShellPorts } from "./shellPorts.ts";
-export type { RelayShellMount } from "./shellState.ts";
+export type { RelayShellMount } from "../../../../../next/bridge/lib/relay/shellState.ts";
 declare const __APP_VERSION__: string;
 const UNSEEN_KEY_RETRY_MS = 65_000;
 const UNSEEN_KEY_TRIES = 5;
@@ -80,7 +80,7 @@ export async function mountRelayShell(mount: RelayShellMount): Promise<void> {
   const shellVersion = mount.shellVersion ?? __APP_VERSION__;
   let entry = shellEntry(mount.entryUrl);
   if (commanded && !claimed && entry.serverId !== null && entry.serverId === incoming.launchedPc && entry.offer === null) { replace("/"); return; }
-  let entries = 0;
+  let entries = 0, frontAt = 0;
   let handoff: PairingHandoff | undefined;
   let transition = 0;
   const sendOffer = async (offer: RelayOffer, data: Omit<PairingHandoff, "digest" | "sent">, send: (path: string) => void): Promise<void> => {
@@ -101,10 +101,11 @@ export async function mountRelayShell(mount: RelayShellMount): Promise<void> {
       console.warn("Ovis: the pairing handoff could not be saved", error);
     }
   };
-  const scoped = entry.serverId !== null;
+  let scoped = entry.serverId !== null;
   const linkedHash = new URL(mount.entryUrl).hash;
   const oldPage = !scoped && oldDashboardHash(linkedHash) && !(linkedHash === "#pcs" && inNativeApp());
   const entryHash = oldPage ? "" : linkedHash;
+  const addEntry = !scoped && entryHash === "#add";
   if (!scoped && oldDashboardHash(linkedHash)) window.history.replaceState(window.history.state, "", "/");
   const picked = scoped && entryHash === "#picked";
   if (picked) window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
@@ -313,15 +314,21 @@ export async function mountRelayShell(mount: RelayShellMount): Promise<void> {
   let ownOffline: { readonly id: string; readonly finding: PcFinding } | null = null;
   const sweep = createPcSweep(store, { active: frontUp, redraw: () => { if (shown) show(shown); } }, { ...(mount.checkPc ? { probe: mount.checkPc } : {}), ...(directSocket ? { directSocket: (url: string) => directSocket(url, false) } : {}), extraTargets: accountProbeTargets, extraOwner: () => account.signedInAs?.account ?? null, deferOnVisible: () => account.state?.kind === "signed-in" });
   const checkPcs = (): void => { void sweep.check(); };
+  /**
+   * From a PC's page, or from a page on its way to one, to Your PCs. Drawn in the document that is up: a page of its own
+   * has to load first, which keeps the PC given up on screen as long as that takes, or ends on the browser's error (#7021).
+   */
   const toFront = (): void => {
-    entries++;
-    if (shown?.kind === "ready") {
-      cancelAttempt(); entry = { serverId: null, offer: null, damaged: false };
-      window.history.replaceState(window.history.state, "", "/");
-      void loadAccountWithin().then(showFront);
-      return;
-    }
-    cancelAttempt(); navigate("/");
+    // the page load that was to open the PC, begun (goToShell) and not here yet
+    if (left) window.stop();
+    entries++; frontAt = entries;
+    cancelAttempt();
+    left = scoped = launching = launched = launchResumed = accountLaunch = accountTried = noneOnline = false;
+    launchCard = null; launchAsked = []; handoff = undefined; unpaired = null; refusal = null; refusalProvider = null;
+    entry = { serverId: null, offer: null, damaged: false };
+    returnToList(decisions);
+    void showFront();
+    void loadAccountWithin().then(() => { if (frontUp()) void showFront(); });
   };
   const show = (screen: RelayShellState, attempt?: Attempt | null): void => {
     const state = attempt?.accountOpen === undefined ? screen : { ...screen, accountSignIn: true as const };
@@ -341,7 +348,7 @@ export async function mountRelayShell(mount: RelayShellMount): Promise<void> {
     }
     shell ??= (mount.createRoot ?? createRoot)(mount.container);
     shell.render(createElement(StrictMode, null, createElement(SettingsProvider, null, createElement(RelayShell, {
-      state: displayed, scoped, iosTab, wiped, addEntry: !scoped && entryHash === "#add", pcStatus, onCheckPcs: checkPcs, onFindPc: () => void findPc(), onPair: confirmed, onRetry: retry, onCancel: cancel, onBack: toFront, onForget: forget, onForgetSaved: forgetSaved,
+      state: displayed, scoped, iosTab, wiped, addEntry, pcStatus, onCheckPcs: checkPcs, onFindPc: () => void findPc(), onPair: confirmed, onRetry: retry, onCancel: cancel, onBack: toFront, onForget: forget, onForgetSaved: forgetSaved,
       onCheckPc: (id: string, reopen = keptOpenFailure(id) !== undefined) => void (reopen ? findPc(id) : sweep.checkOne(id, "front", { devices: state.kind === "list" ? state.devices : [] })), onUpdate: updates.update, onOpenPc: openPc,
       onWaitAgain: () => void waitAgain(),
       ...(account.enabled ? { onSignIn: signInFirst ? signInToPair : unpaired !== null ? signInForPc : account.signIn,
@@ -371,6 +378,7 @@ export async function mountRelayShell(mount: RelayShellMount): Promise<void> {
     get awayCheckAt() { return awayCheckAt; }, set awayCheckAt(value) { awayCheckAt = value; },
     get checked() { return checked; }, set checked(value) { checked = value; },
     get entries() { return entries; },
+    get frontMoved() { return entries !== frontAt; },
     get last() { return last; }, set last(value) { last = value; },
     get lastPc() { return lastPc; }, set lastPc(value) { lastPc = value; },
     get launchCard() { return launchCard; }, set launchCard(value) { launchCard = value; },
@@ -485,10 +493,11 @@ export async function mountRelayShell(mount: RelayShellMount): Promise<void> {
     void connect({ ...last });
   };
   const cancel = (): void => {
+    if (scoped || left || shown?.kind === "ready") { toFront(); return; }
     entries++; accountLaunch = false; launchCard = null;
-    if (shown?.kind === "ready") { toFront(); return; }
     cancelAttempt(); handoff = undefined;
-    if (scoped) toFront(); else void showFront();
+    returnToList(decisions);
+    void showFront();
   };
   const forget = (): void => {
     const serverId = last?.offer.server_id ?? entry.serverId, name = last?.offer.name ?? null;
@@ -605,6 +614,11 @@ export async function mountRelayShell(mount: RelayShellMount): Promise<void> {
     if (account.state?.kind === "signed-out") await entrySignIn(signInForPc);
   };
 
+  window.addEventListener(APP_BACK_EVENT, (event) => {
+    if (app !== null || shown?.kind !== "connecting") return;
+    event.preventDefault();
+    cancel();
+  });
   window.addEventListener("online", () => { network.online(); });
   window.addEventListener("offline", () => { network.offline(); });
   document.addEventListener("visibilitychange", () => { network.step(); });

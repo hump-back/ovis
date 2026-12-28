@@ -8,12 +8,12 @@ import { SocketListeners } from "./socketListeners.fixture.ts";
 import { afterEach, beforeEach, spyOn } from "bun:test";
 import { act, createElement, type ReactNode, type RefObject } from "react";
 import { EMPTY_DRAFT } from "./draft.ts";
-import type { GhosttyFit, GhosttyTerminal } from "./ghostty/terminal.ts";
+import type { GhosttyFit, GhosttyTerminal } from "../../../../packages/terminal/ghostty/terminal.ts";
 import { FrameGate } from "./inputRow.ts";
-import { NO_STICKY_MODIFIERS } from "./keys.ts";
+import { NO_STICKY_MODIFIERS } from "../../../../packages/terminal/keys.ts";
 import { MachineSessionRegistry } from "./machineSession.ts";
 import { openPage, type Page } from "./page.fixture.ts";
-import { hyperlinkFilter } from "./terminalFileLinks.ts";
+import { hyperlinkFilter } from "../../../../packages/terminal/terminalSelection/fileLinks.ts";
 import { useTerminalMount, type TerminalMountDeps } from "./useTerminalMount.ts";
 
 export class FakeSocket extends SocketListeners {
@@ -207,6 +207,7 @@ export function terminalMountHarness() {
       HTMLDivElement: page.window.HTMLDivElement,
       HTMLInputElement: page.window.HTMLInputElement,
       HTMLTextAreaElement: page.window.HTMLTextAreaElement,
+      NodeFilter: page.window.NodeFilter,
       Event: page.window.Event,
       CustomEvent: page.window.CustomEvent,
       KeyboardEvent: page.window.KeyboardEvent,

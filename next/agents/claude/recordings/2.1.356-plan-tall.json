@@ -1,0 +1,24 @@
+{
+ "question": {
+  "text": "Would you like to proceed?",
+  "about": "Discounts\n\n1. Step number 1\n2. Step number 2\n3. Step number 3\n4. Step number 4\n5. Step number 5\n6. Step number 6\n7. Step number 7\n8. Step number 8\n9. Step number 9\n10. Step number 10\n11. Step number 11\n12. Step number 12\n13. Step number 13\n14. Step number 14\n15. Step number 15\n16. Step number 16\n17. Step number 17\n18. Step number 18\n19. Step number 19\n20. Step number 20\n21. Step number 21\n22. Step number 22",
+  "plan": true,
+  "cut": true,
+  "many": false,
+  "write": true,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes, and use auto mode",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Yes, manually approve edits",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

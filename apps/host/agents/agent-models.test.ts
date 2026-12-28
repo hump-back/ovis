@@ -38,8 +38,6 @@ it("does not present partial or endless model lists", async () => {
 
 it.each([
   ["grok", "Available models:\n  * grok-code (default)\n", "grok-code", "grok-code"],
-  ["cmd", "Available models · 1 model\n team/model  200k\nPass the full id, including the provider.", "team/model", "team/model"],
-  ["devin", '{"families":[{"models":[{"model_uid":"two","label":"Two"}]}]}', "two", "Two"],
   ["omp", '{"models":[{"selector":"p/m","name":"Model"}]}', "p/m", "Model"],
   ["agy", "gemini-4-neon-high\tGemini 4 Neon (High)\n", "gemini-4-neon-high", "Gemini 4 Neon (High)"],
 ] as const)("reads %s launch IDs without treating labels as launch arguments", (agent, output, id, label) => {

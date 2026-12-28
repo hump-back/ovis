@@ -223,7 +223,9 @@ export function paneGrid(snapshot: Pick<SessionSnapshot, "layouts">, pane: Pick<
   return rect ? { width: rect.width, height: rect.height } : null;
 }
 
-export function createSpawnAttachment({ attachments, retiringAttachments, terminalAttach, nativeControl, isStopped, closeAttachment, broadcast, sendOutput, reconcileOutput, holdPendingPane, inputReady, holdFor, heldRetry, retryFor, relookupFor, herdrFailure }: {
+export function createSpawnAttachment({ attachments, retiringAttachments, terminalAttach, nativeControl, isStopped, closeAttachment, broadcast, sendOutput, reconcileOutput, holdPendingPane, inputReady, holdFor, heldRetry, retryFor, relookupFor, herdrFailure, giveWay }: {
+  /** has the new screens of this same Ovis let go of the pane, if they hold it (next/server/terminals.ts); they look on then */
+  giveWay?: ((paneId: string) => Promise<boolean>) | undefined;
   nativeControl?: ((socket: string) => Promise<string | null>) | undefined;
   herdrFailure?: HerdrFailureView | undefined;
   attachments: Map<string, PaneAttachment>;
@@ -558,17 +560,24 @@ export function createSpawnAttachment({ attachments, retiringAttachments, termin
           // Another web bridge holds herdr's one attach slot (two bridges on one herdr, e.g. a
           // second install beside the first). Its attach is left alone; this pane waits for it
           // to let go, trying again while anyone here still has it open, instead of ending.
-          if (!attachment.held) broadcast(paneId, { type: "error", code: "attach_held", message: ATTACH_HELD_MESSAGE, pane_id: paneId });
-          attachment.held = true;
-          // Displaced after attaching: a click this attach waited on is spent, only a new one takes it back.
-          if (!displaced && mayTakeOver(takeoverWanted)) {
-            takeover = takeoverWanted;
-            takeoverWanted = null;
-            again();
-          } else {
-            takeoverWanted = null;
-            attachment.retry = setTimeout(again, heldRetry);
-          }
+          const wait = (): void => {
+            if (!attachment.held) broadcast(paneId, { type: "error", code: "attach_held", message: ATTACH_HELD_MESSAGE, pane_id: paneId });
+            attachment.held = true;
+            // Displaced after attaching: a click this attach waited on is spent, only a new one takes it back.
+            if (!displaced && mayTakeOver(takeoverWanted)) {
+              takeover = takeoverWanted;
+              takeoverWanted = null;
+              again();
+            } else {
+              takeoverWanted = null;
+              attachment.retry = setTimeout(again, heldRetry);
+            }
+          };
+          if (displaced || !giveWay) return wait();
+          void giveWay(paneId).catch(() => false).then((gave) => {
+            if (gave) again();
+            else if (attachments.get(paneId) === attachment && !trying) wait();
+          });
           return;
         }
         takeoverWanted = null;

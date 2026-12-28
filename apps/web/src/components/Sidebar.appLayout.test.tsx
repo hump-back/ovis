@@ -542,7 +542,7 @@ describe("the sidebar on a PC the Herdr app lays out", () => {
         { pane_id: "ops:shell", workspace_id: "ops", tab_id: "ops:t1", terminal_id: "t3", revision: 1, focused: true, agent_status: "idle", label: "Deploy scripts" },
       ],
     };
-    const machine = { id: "local", kind: "local", name: "Desk", enabled: true, state: "connected", snapshot, error: null, action_required: null, remote_ovis: null } as unknown as Machine;
+    const machine = { id: "local", kind: "local", name: "Desk", enabled: true, state: "connected", snapshot, error: null, remote_ovis: null } as unknown as Machine;
     const frames: FrameRequestCallback[] = [];
     Object.defineProperty(page.window, "requestAnimationFrame", { configurable: true, value: (cb: FrameRequestCallback) => { frames.push(cb); return frames.length; } });
     const mountSidebar = async (stored: Record<string, string>) => {
@@ -554,7 +554,7 @@ describe("the sidebar on a PC the Herdr app lays out", () => {
       await page.render(createElement(SettingsProvider, null, createElement(ReorderContext.Provider, { value: new ReorderCoordinator() },
         createElement(MachineSidebar, {
           machines: [machine], selectedMachineId: "local", selectedPaneId: "ops:shell", activity, actions,
-          appLayout: () => TUI, onSelect: () => {}, onNew: () => {}, onSetup: () => {}, onUsageLogin: () => {},
+          appLayout: () => TUI, onSelect: () => {}, onNew: () => {}, onUsageLogin: () => {},
         }))));
       await act(async () => { for (const frame of frames.splice(0)) frame(0); });
     };
@@ -613,7 +613,7 @@ describe("the sidebar on a PC the Herdr app lays out", () => {
       panes: [
         { pane_id: "api:agy", workspace_id: "api", tab_id: "api:t1", terminal_id: "t1", revision: 1, focused: true, agent: "agy", agent_status: "idle", title: "agy", terminal_title: "agy", cwd: "/work/prj_ovis" },
         { pane_id: "api:resumed", workspace_id: "api", tab_id: "api:t2", terminal_id: "t2", revision: 1, focused: false, agent: "agy", agent_status: "idle", title: "cd '/work/prj_ovis' && agy --conversation ", terminal_title: "cd '/work/prj_ovis' && agy --conversation ", cwd: "/work/prj_ovis" },
-        { pane_id: "api:gemini", workspace_id: "api", tab_id: "api:t3", terminal_id: "t3", revision: 1, focused: false, agent: "gemini", agent_status: "idle", title: "\u25c7  Ready (prj_ovis)", terminal_title: "\u25c7  Ready (prj_ovis)", cwd: "/work/prj_ovis" },
+        { pane_id: "api:droid", workspace_id: "api", tab_id: "api:t3", terminal_id: "t3", revision: 1, focused: false, agent: "droid", agent_status: "idle", title: "Factory Droid", terminal_title: "Factory Droid", cwd: "/work/prj_ovis" },
         { pane_id: "api:codex", workspace_id: "api", tab_id: "api:t4", terminal_id: "t4", revision: 1, focused: false, agent: "codex", agent_status: "idle", title: "Investigate flaky retry | prj_ovis", terminal_title: "Investigate flaky retry | prj_ovis", cwd: "/work/prj_ovis" },
       ],
     };
@@ -622,7 +622,7 @@ describe("the sidebar on a PC the Herdr app lays out", () => {
       setTabLabels({
         "api:agy|t1": "First prompt summary\u2026",
         "api:resumed|t2": "Resumed task summary\u2026",
-        "api:gemini|t3": "Gemini task summary\u2026",
+        "api:droid|t3": "Droid task summary\u2026",
         "api:codex|t4": "Should not cover codex",
       });
       page.window.localStorage.setItem("ovis:sidebar-agent-tree", "true");
@@ -630,7 +630,7 @@ describe("the sidebar on a PC the Herdr app lays out", () => {
       expect(titles()).toEqual([
         "First prompt summary\u2026",
         "Resumed task summary\u2026",
-        "Gemini task summary\u2026",
+        "Droid task summary\u2026",
         "Investigate flaky retry | prj_ovis",
       ]);
       // Hover tooltip preserves the original generic title alongside the learned one.
@@ -652,7 +652,7 @@ describe("the sidebar on a PC the Herdr app lays out", () => {
       expect(titles()).toEqual([
         "Custom tab",
         "cd '/work/prj_ovis' && agy --conversation",
-        "\u25c7  Ready (prj_ovis)",
+        "Factory Droid",
         "Investigate flaky retry | prj_ovis",
       ]);
 
@@ -788,13 +788,13 @@ describe("the sidebar on a PC the Herdr app lays out", () => {
     const sorted: string[] = [];
     const pcMenu = async (offer: LayoutOffer, given: { watching?: boolean; sort?: AppActions["sortWorkspacesByName"]; workspaces?: number } = {}): Promise<(string | null)[]> => {
       const shown = roster([workspace("a"), workspace("b")].slice(0, given.workspaces ?? 2));
-      const pc = (id: string, name: string) => ({ id, kind: id === "local" ? "local" : "ssh", name, enabled: true, state: "connected", snapshot: shown, error: null, action_required: null, remote_ovis: null }) as unknown as Machine;
+      const pc = (id: string, name: string) => ({ id, kind: id === "local" ? "local" : "address", name, enabled: true, state: "connected", snapshot: shown, error: null, remote_ovis: null }) as unknown as Machine;
       const sorting = new Proxy({ sortWorkspacesByName: given.sort === undefined ? (machineId: string) => { sorted.push(machineId); } : given.sort }, { get: (own, key) => key in own ? own[key as keyof typeof own] : () => {} }) as unknown as AppActions;
       await page.render(null);
       await page.render(createElement(SettingsProvider, null, createElement(ReorderContext.Provider, { value: new ReorderCoordinator() },
         createElement(MachineSidebar, {
           machines: [pc("local", "Desk"), pc("far", "Far")], selectedMachineId: "local", selectedPaneId: null, activity, actions: sorting, watching: given.watching,
-          appLayout: () => offer, onSelect: () => {}, onNew: () => {}, onSetup: () => {}, onUsageLogin: () => {},
+          appLayout: () => offer, onSelect: () => {}, onNew: () => {}, onUsageLogin: () => {},
         }))));
       await act(async () => { page.one<HTMLButtonElement>('[aria-label="PC Far"] .machine-menu-reader').click(); });
       return menuButtons().map((item) => item.getAttribute("data-item"));

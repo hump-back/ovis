@@ -8,14 +8,17 @@
  * which the server lays over what it holds, so a setting nobody changed stays each device's own.
  */
 export const SHARED_SETTING_KEYS = [
-  "theme", "palette", "darkTheme", "lightTheme", "customThemes", "markdownStyle", "language", "sidebarRows", "agentOrder", "agentMarks", "agentLocks", "lockedAgents", "pinnedTabs", "opencodeParentEnds", "ompHeldFiles", "restoreReplacedServer", "agentNamedGroups", "agentGroupNames", "agentGroupOf", "autoSendQueued", "autoTabNames",
+  "theme", "palette", "darkTheme", "lightTheme", "customThemes", "markdownStyle", "language", "sidebarRows", "agentOrder", "agentMarks", "agentLocks", "lockedAgents", "pinnedTabs", "opencodeParentEnds", "ompHeldFiles", "agentNamedGroups", "agentGroupNames", "agentGroupOf", "autoSendQueued", "autoTabNames",
   "showThinking", "quickReplies", "showQuickReplies", "showUsage", "showPullRequests", "usageCount",
   "usageGlance", "usageSort", "usageSource", "usageOrder", "usageHidden", "claudeLaunchMode", "codexLaunchMode",
   "claudeLaunchModel", "claudeLaunchEffort", "codexLaunchModel", "codexLaunchEffort",
   "piApprovals", "agentPermissions", "agentModels",
-  "restoreLostScreen",
+  "restoreLostScreen", "pressLastMyself",
 ] as const;
 export type SharedSettingKey = (typeof SHARED_SETTING_KEYS)[number];
+
+/** Who does the last press on a web page (browser-control.ts HAND_OVER): the person, until they leave it to the agents. */
+export const lastPressOf = ({ pressLastMyself }: SharedPreferences["settings"]): "person" | "agent" => pressLastMyself === false ? "agent" : "person";
 
 export interface SharedPreferences {
   /** 0 until a browser first writes; each write adds one */

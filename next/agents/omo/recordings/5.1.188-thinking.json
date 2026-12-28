@@ -1,0 +1,37 @@
+{
+ "question": {
+  "text": "Thinking level",
+  "about": "Now: medium",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "off",
+    "detail": "No reasoning"
+   },
+   {
+    "id": "2",
+    "label": "minimal",
+    "detail": "Very brief reasoning (~1k tokens)"
+   },
+   {
+    "id": "3",
+    "label": "low",
+    "detail": "Light reasoning (~2k tokens)"
+   },
+   {
+    "id": "4",
+    "label": "medium",
+    "detail": "Moderate reasoning (~8k tokens)"
+   },
+   {
+    "id": "5",
+    "label": "high",
+    "detail": "Deep reasoning (~16k tokens)"
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

@@ -14,55 +14,14 @@ import { grokQueue } from "./grok-queue.ts";
 import type { PendingContextRead } from "./pending-dispatch.ts";
 
 const rule = /^─{10,}$/u;
-/** Copilot's row under its box in a turn: a pulse, the work in words of its own or the model's (cut in a narrow pane), and the key that ends it. */
-const COPILOT_BUSY = /(?:^\s*|· )[◎◉●○] (?:\S.* )?ctrl\+c interrupt\b/u;
-const COPILOT_PULSE = /(?:^\s*|· )[◎◉●○] /u;
-const COPILOT_IDLE = /^\s*(?:← open sidebar · )?(?:Interactive|Plan|Autopilot(?: \(limited\))?)(?: ·| {2,}|$)|\bInteractive\b.*\/ commands/u;
-const COPILOT_SHELL = /^\s*(?:← open sidebar · )?Shell(?: ·| {2,}|$)/u;
 const AGY_STATUS = /^(?:esc to cancel|\? for shortcuts|Press up to edit queued messages)\b/iu;
 
-function promptBetweenRules(rows: string[], mark: "❯" | ">"): string | null {
+function promptBetweenRules(rows: string[]): string | null {
   const bottom = rows.length - 2;
   if (!rule.test(rows[bottom] ?? "")) return null;
   const top = findLastIndex(rows, (line, i) => i < bottom && rule.test(line));
-  if (top < 0 || !rows[top + 1]?.trimStart().startsWith(mark)) return null;
+  if (top < 0 || !rows[top + 1]?.trimStart().startsWith(">")) return null;
   return rows.slice(top + 1, bottom).join("\n").trim().slice(1).trim();
-}
-
-/**
- * The rows of Copilot's box right over the last row. It draws a frame with a bar where it knows the terminal's background
- * colour, and two rules with a `❯` elsewhere (recorded: 1.0.109); search fields and forms have the same frames, so what
- * box it is, only the row under it says.
- */
-function copilotBox(rows: string[]): string[] | null {
-  const bottom = rows.length - 2;
-  if (!/^╹▀{10,}$/u.test(rows[bottom] ?? "")) {
-    const text = promptBetweenRules(rows, "❯");
-    return text === null ? null : text.split("\n");
-  }
-  const top = findLastIndex(rows, (line, i) => i < bottom && !line.startsWith("┃"));
-  return top >= 0 && top < bottom - 1 && /^╻▄{10,}$/u.test(rows[top]!) ? rows.slice(top + 1, bottom).map(line => line.slice(1)) : null;
-}
-
-/**
- * What the row under Copilot's box says. Its mode stands before the pulse of a turn too, so the pulse is asked first.
- * `shell`: what stands in the box runs as a command. A narrow pane drops the mode in a turn: there only the hint in an
- * empty box, or its `!` between the rules, tells, and a shell opened right before our paste is not seen.
- */
-function copilotFooter(row: string): "shell" | "working" | "idle" | null {
-  if (COPILOT_SHELL.test(row)) return "shell";
-  if (COPILOT_PULSE.test(row)) return COPILOT_BUSY.test(row) ? "working" : null;
-  return COPILOT_IDLE.test(row) ? "idle" : null;
-}
-
-/** herdr can report idle while Copilot offers to enqueue the pasted message. */
-export function copilotAfterPaste(screen: string): "idle" | "working" | "waiting" | null {
-  const rows = screen.trimEnd().split(/\r?\n/u).map(line => line.trimEnd());
-  const state = copilotFooter(rows.at(-1) ?? "");
-  if (state !== "working") return state === "idle" ? "idle" : null;
-  const text = copilotBox(rows)?.join("").trim();
-  if (text === "") return "waiting";
-  return text && /\bctrl\+(?:enter|q) enqueue\b/iu.test(rows.at(-1)!) ? "working" : null;
 }
 
 export function queuePane(pane: HerdrPane, agent: string | null, screen: string): HerdrPane {
@@ -73,7 +32,6 @@ export function queuePane(pane: HerdrPane, agent: string | null, screen: string)
 function queueEditorWorking(agent: string | null, screen: string): boolean {
   if (!checkQueueEditor(agent)) return false;
   const rows = screen.trimEnd().split(/\r?\n/u);
-  if (agent === "copilot") return COPILOT_BUSY.test(rows.at(-1) ?? "");
   if (agent === "hermes") return /^☤ /u.test(rows[hermesInputLine(rows)] ?? "");
   const editor = findLastIndex(rows, row => /^╰─(?: |$)/u.test(row));
   return editor >= 2 && /^\s*⎋ \S/u.test(rows[editor - 2]!) && /^\s*[\u2801-\u28ff] \S+ > .+▶/u.test(rows[editor - 1]!);
@@ -101,13 +59,6 @@ export function nativeQueueInput(agent: QueueAgent, context: PendingContextRead,
       if (/^☤ (?:❯ )?type to queue a message for after this turn$/iu.test(prompt)) return "enter";
       return /^☤ (?:❯ )?type to (?:redirect|steer) this turn · Tab queues\b/iu.test(prompt) ? "ready" : "unknown";
     }
-    case "gemini": {
-      const prompt = findLastIndex(rows, line => /^\s*>(?: |$)/u.test(line));
-      if (prompt < 1 || rows.length - prompt > 5) return "unknown";
-      const framed = /^▄{10,}$/u.test(rows[prompt - 1]!) && /^▀{10,}$/u.test(rows[prompt + 1] ?? "");
-      if (!framed && !rows.slice(prompt + 1).some(line => /\bworkspace .*\/model/u.test(line))) return "unknown";
-      return /^\s*>(?:\s+Type your message(?: or @path\/to\/file)?)?$/u.test(rows[prompt]!) ? "ready" : "draft";
-    }
     case "grok": {
       const queue = grokQueue(screen);
       if (!queue) return "unknown";
@@ -118,14 +69,8 @@ export function nativeQueueInput(agent: QueueAgent, context: PendingContextRead,
       const state = inputRowState("grok", screenFromAnsi(screen));
       return state === "ready" || state === "draft" ? state : "unknown";
     }
-    case "copilot": {
-      const state = copilotFooter(last);
-      if (state === "shell") return "draft";
-      const text = state === null ? undefined : copilotBox(rows)?.join("").trim();
-      return text === undefined ? "unknown" : text ? "draft" : "ready";
-    }
     case "agy": {
-      const text = AGY_STATUS.test(last) ? promptBetweenRules(rows, ">") : null;
+      const text = AGY_STATUS.test(last) ? promptBetweenRules(rows) : null;
       return text === null ? "unknown" : text ? "draft" : "ready";
     }
     case "opencode": {
@@ -147,7 +92,7 @@ const PI_BOX_TOP = /^(?:── [\u2800-\u28ff] .+ ─+|─{10,}|─+ ↑ \d+ mor
 const PI_BOX_CUT = / ↑ \d+ more ─+$/u;
 const OMP_BOX_TOP = /^ ?(?:π|[\u2800-\u28ff] \S+) > .+▶/u;
 const OMP_EMPTY_HINT = /^\s*⇧⇥ to change thinking effort$/u;
-/** omp, OpenCode and Copilot show the end of a tall box with no sign of the rows above it; a lower box shows all its text. */
+/** omp and OpenCode show the end of a tall box with no sign of the rows above it; a lower box shows all its text. */
 const TALL_BOX_ROWS = 4;
 
 /** Codex's prompt mark (`»` at Ultra effort, `!` for a shell command), and its sign for rows out of sight above the box. */
@@ -164,7 +109,7 @@ const CODEX_EMPTY_ROW = /^ {2}(?:← for agents|\? for s)/u;
 
 /**
  * The box of each agent that queues with a key of its own, in the style it draws by default (recorded: Pi 1.4.0, omp
- * 18.14.0, OpenCode 2.2.2, Copilot 1.0.109 in both frames). None: another style, or something drawn over the box or under
+ * 18.14.0, OpenCode 2.2.2). None: another style, or something drawn over the box or under
  * it. Several: a row of the text can look like the box's own edge, so every such row counts as one.
  */
 const QUEUE_BOXES: Readonly<Record<string, (rows: string[]) => DrawnBox[]>> = {
@@ -185,15 +130,6 @@ const QUEUE_BOXES: Readonly<Record<string, (rows: string[]) => DrawnBox[]>> = {
     if (!box || rows.length - box.end > 2) return [];
     const text = rows.slice(box.start, box.end - 2).map(row => row.replace(/^\s*┃/u, ""));
     return [{ rows: text, cut: text.filter(row => row !== "").length >= TALL_BOX_ROWS }];
-  },
-  copilot: (rows) => {
-    const lower = rows.length - 2;
-    if (!rule.test(rows[lower] ?? "")) {
-      const text = copilotBox(rows);
-      return text === null ? [] : [{ rows: text, cut: text.length >= TALL_BOX_ROWS }];
-    }
-    return rows.slice(0, lower).flatMap((line, top) => rule.test(line) && rows[top + 1]!.trimStart().startsWith("❯")
-      ? [{ rows: [rows[top + 1]!.trimStart().slice(1), ...rows.slice(top + 2, lower)], cut: lower - top > TALL_BOX_ROWS }] : []);
   },
 };
 
@@ -229,7 +165,7 @@ const PICTURE_PATH = /^\S[^\n]*\.(?:png|jpe?g|gif|webp|bmp|tiff?|ico|avif|heic|h
  * agent's own count of our text: another client's paste of another length is not ours. omp has a sign without a count,
  * its icon and `#1` (18.14.0 draws that one; the other is in its text), and so has Codex for a message that is the path of
  * a picture alone: a paste put in the place of ours is not seen there, nor is one of our own length in the others. Read
- * from the code of Pi 1.4.0, omp 18.14.0, OpenCode 2.2.2, Copilot 1.0.109 and Codex 0.179.0, and checked against what
+ * from the code of Pi 1.4.0, omp 18.14.0, OpenCode 2.2.2 and Codex 0.179.0, and checked against what
  * they draw.
  */
 const PASTE_SIGNS: Readonly<Record<string, (sent: string) => RegExp>> = {
@@ -242,11 +178,6 @@ const PASTE_SIGNS: Readonly<Record<string, (sent: string) => RegExp>> = {
     return new RegExp(`^(?:(?:📄|[\\ue000-\\uf8ff]|[\\u{f0000}-\\u{ffffd}]) ?#\\d+|\\[Paste #\\d+, ${lines > 10 ? `\\+${lines} lines` : `${kept.length} chars`}\\])$`, "u");
   },
   opencode: (sent) => new RegExp(`^\\[Pasted ~${rowCount(lineFeeds(sent).trim())} lines\\]$`, "u"),
-  copilot: (sent) => {
-    const kept = typedPart(sent.replace(/[\u0085\u2028\u2029]/gu, "\n"), "    ").replace(/[\x7f-\x9f]/gu, "");
-    // over 20 KB it goes to a file, and the sign has its size
-    return new RegExp(`^\\[(?:Paste #\\d+ - ${rowCount(kept.replace(/\n$/u, ""))} lines|Saved pasted content to workspace \\(${(Buffer.byteLength(kept) / 1024).toFixed(1).replace(".", "\\.")} KB\\) id=\\d+)\\]$`, "u");
-  },
   codex: (sent) => {
     const characters = Array.from(lineFeeds(sent)).length;
     // numbered when the box has another one of that length

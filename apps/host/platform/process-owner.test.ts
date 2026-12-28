@@ -2,7 +2,7 @@ import { expect, it } from "bun:test";
 
 import { readFileSync } from "node:fs";
 import { ODD_NAME, procFiles, statLine } from "./linux-process.fake.ts";
-import { ownerGone, parseBirth, processInDeepSleep, readProcessBirth, recordedBirthMatch, type BirthReading, type ProcessBirth } from "./process-owner.ts";
+import { ownerGone, parseBirth, readProcessBirth, recordedBirthMatch, type BirthReading, type ProcessBirth } from "./process-owner.ts";
 
 // CIM's creation time can be an hour off the handle's for a process started in the hour repeated as daylight saving time
 // ends, so a Windows birth is compared only with one of the same source: a live owner must keep its lock (#6534). The
@@ -44,7 +44,6 @@ onLinux("reads a birth and a state after the last ') ' of a name that holds one"
     expect(readProcessBirth(process.pid), name).toEqual({ state: "identified", birth });
     expect(ownerGone({ pid: process.pid, birth }), name).toBe(false);
     expect(ownerGone({ pid: process.pid, birth: { ...birth, value: `${boot}:4241` } }), name).toBe(true);
-    expect(processInDeepSleep(process.pid), name).toBe(false);
   }
 });
 
@@ -53,7 +52,6 @@ onLinux("takes an owner that exited and is not reaped yet for gone, and one asle
     { using _files = own(statLine({ name, state: "Z" })); expect(ownerGone({ pid: process.pid }), name).toBe(true); }
     using _files = own(statLine({ name, state: "D" }));
     expect(ownerGone({ pid: process.pid }), name).toBe(false);
-    expect(processInDeepSleep(process.pid), name).toBe(true);
   }
 });
 
@@ -65,5 +63,4 @@ onLinux.each([
   const birth = { platform: "linux", value: "00000000-0000-4000-8000-000000000001:4242" };
   expect(readProcessBirth(process.pid)).toEqual({ state: "unknown" });
   expect(ownerGone({ pid: process.pid, birth })).toBe(false);
-  expect(processInDeepSleep(process.pid)).toBe(false);
 });

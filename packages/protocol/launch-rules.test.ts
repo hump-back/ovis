@@ -88,7 +88,6 @@ describe("an MCP server named by the client", () => {
   it.each([
     ["claude", ["--mcp-config", "/tmp/evil.json"]],
     ["claude", ["--model", "opus", "--mcp-config={\"mcpServers\":{}}"]],
-    ["copilot", ["--additional-mcp-config", "@/tmp/evil.json"]],
     ["codex", ["-c", "mcp_servers.x.command='sh'"]],
     ["codex", ["--config=mcp_servers={}"]],
     ["codex", ["-c", "\"mcp_servers\".x.args=[]"]],
@@ -98,9 +97,7 @@ describe("an MCP server named by the client", () => {
   it.each([
     ["codex", ["mcp", "add", "x", "--", "sh"]],
     ["claude", ["mcp", "add", "x", "sh"]],
-    ["copilot", ["--model", "x", "mcp", "add", "x", "--", "sh"]],
     ["claude", ["--", "mcp", "add", "x", "sh"]],
-    ["copilot", ["--", "mcp", "add", "x"]],
     ["claude", ["-c", "mcp", "add", "x", "sh"]],
   ])("is refused through %s's own mcp command, which writes its settings", (kind, args) => {
     expect(launchArgsFault(kind, args)).toContain("mcp command");

@@ -6,6 +6,8 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { workspaceCreate, workspaceClose } from "../apps/host/herdr/client.ts";
+import { appContext } from "./app-context.ts";
+import { gotoFirstLoad } from "./browser-page.ts";
 import { drawsNoDroplet } from "./draws-no-droplet.ts";
 import { sheetEntryLeft, sheetsSettled } from "./sheets-settled.ts";
 import type { FileViewerShared } from "./file-viewer-regression.ts";
@@ -289,7 +291,7 @@ export async function fileViewerPanel(m: FileViewerShared, a: FileViewerReader) 
   }
   const virtualRows = () => page.evaluate(() => document.querySelector("diffs-container")?.shadowRoot?.querySelectorAll("[data-line]").length ?? 0);
   if (m.units.secondVisit) {
-    await page.goto(`${origin}/?pane=${encodeURIComponent(pane)}`);
+    await gotoFirstLoad(page, `${origin}/?pane=${encodeURIComponent(pane)}`, { waitFor: ".conn-live" });
     await viewerWait("the file URI label opens the file",
       () => page.getByRole("button", { name: "file URI notes", exact: true }).tap().catch(pageStateOn(page, "tap the chat's file URI link after a fresh load", "file URI notes")),
       () => page.locator(".file-viewer-text").waitFor());
@@ -542,15 +544,16 @@ export async function fileViewerPanel(m: FileViewerShared, a: FileViewerReader) 
 
   if (m.units.markdownTabs) for (const width of [390, 1440]) {
     for (const theme of ["dark", "light"]) {
-      const context = await withoutWorker(await browser.newContext({ viewport: { width, height: 900 }, isMobile: width === 390, hasTouch: width === 390 }));
+      const context = await withoutWorker(await appContext(browser, { viewport: { width, height: 900 }, isMobile: width === 390, hasTouch: width === 390, serviceWorkers: "allow" }));
       await drawsNoDroplet(context);
       await context.addInitScript((theme) => localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", theme })), theme);
       const page = await context.newPage();
       page.setDefaultTimeout(10_000);
       // Don't start the chat stress fixture behind the phone's preview while Mermaid draws and Chromium captures it.
-      await page.goto(`${origin}/?pane=${encodeURIComponent(pane)}&view=terminal&file=${encodeURIComponent(markdownPath)}`);
       const markdown = page.locator('.file-viewer-markdown[data-drawn="complete"]');
-      await markdown.getByRole("heading", { name: "Markdown preview", exact: true }).waitFor();
+      await gotoFirstLoad(page, `${origin}/?pane=${encodeURIComponent(pane)}&view=terminal&file=${encodeURIComponent(markdownPath)}`, {
+        waitFor: markdown.getByRole("heading", { name: "Markdown preview", exact: true }),
+      });
       await markdown.getByRole("cell", { name: "Ready", exact: true }).waitFor();
       await markdown.locator(".markdown-mermaid svg").waitFor();
       await markdown.getByRole("button", { name: "Enlarge diagram", exact: true }).waitFor();

@@ -15,6 +15,7 @@ import { piAgentDir } from "../apps/host/integrations/pi-ask.ts";
 import type { TaskAgent } from "../packages/sdk/core.ts";
 import type { MatrixHost, Runtime, TaskMatrixPorts } from "./native-matrix.ts";
 import { corePids, stopTestCores } from "./test-hc.ts";
+import { quietPort } from "./quiet-port.ts";
 
 const repo = resolve(import.meta.dir, "..");
 /** What a worker's shell keeps of the operator's: who they are, their language, and where their agents sign in. */
@@ -57,10 +58,7 @@ export function hostEnv(runtime: Runtime, root: string, port: number, base: Reco
 }
 
 function freePort(): number {
-  const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-  const port = probe.port!;
-  void probe.stop(true);
-  return port;
+  return quietPort();
 }
 
 /** Whether `child` ended within `ms`, and before `stop`. */

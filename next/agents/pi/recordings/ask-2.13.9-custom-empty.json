@@ -1,0 +1,23 @@
+{
+ "question": {
+  "text": "结果使用哪种类型？",
+  "about": null,
+  "many": false,
+  "write": true,
+  "prose": true,
+  "options": [
+   {
+    "id": "1",
+    "label": "允许结构化单元格",
+    "detail": "单元格可包含列表或对象。"
+   },
+   {
+    "id": "2",
+    "label": "只允许普通单值",
+    "detail": "仅数字、文字和布尔值。"
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

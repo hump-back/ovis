@@ -11,7 +11,7 @@ import { PaneCanvas } from "./PaneCanvas.tsx";
 
 const stylesCss = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
 const paneCanvasCss = readFileSync(new URL("./PaneCanvas.css", import.meta.url), "utf8");
-const paneTerminalCss = readFileSync(new URL("./PaneTerminal.css", import.meta.url), "utf8");
+const paneTerminalCss = readFileSync(new URL("../../../../packages/terminal/terminal.css", import.meta.url), "utf8");
 
 const TUI = appLayoutOf({ version: "0.9.5", protocol: 22 });
 
@@ -122,7 +122,9 @@ describe("pane cards and 3-level surface hierarchy", () => {
     expect(paneCanvasCss).toMatch(/\.pane-frame\.is-current[^{]*\{[^}]*border-color:\s*var\(--border-hairline-active\)/);
     expect(paneCanvasCss).toMatch(/\.pane-frame\.is-current:not\(\.is-single\)\s*\{[^}]*border-color:\s*color-mix\(in srgb,\s*var\(--accent\)\s*42%,\s*var\(--border-hairline-active\)\)/);
     expect(paneCanvasCss).not.toMatch(/\.pane-frame\.is-current:not\(\.is-single\)\s*\{[^}]*box-shadow:/);
-    expect(stylesCss).toMatch(/@media\s*\(max-width:\s*768px\),\s*\(max-height:\s*500px\)\s*\{[\s\S]*--pane-gutter:\s*0px;/);
+    const edgeToEdge = "@media (max-width: 768px), (pointer: coarse) and (max-width: 979px) and (max-height: 500px) {";
+    expect(stylesCss).toContain(`${edgeToEdge}\n  :root {\n    --pane-gutter: 0px;\n    --pane-card-radius: 0px;`);
+    expect(paneCanvasCss).toContain(`${edgeToEdge}\n  .pane-frame { border: 0; }`);
     expect(stylesCss).toMatch(/\.terminal-host\s*\{[^}]*background:\s*var\(--term-bg\);/);
     expect(paneTerminalCss).toContain(".pane-canvas[data-backdrop] > .pane-frame[data-backdrop-pane]::before");
   });

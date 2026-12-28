@@ -5,19 +5,17 @@ import { t as inCurrentLanguage, type Translate } from "./i18n.ts";
 
 /**
  * An option's name as its card shows it, the one reading the card's rendering and a typed answer share
- * (#2220): an omp or gjc card in Markdown shows its label whole (InlineMarkdown) without stripping
- * literal `(Recommended)` text — only options explicitly carrying `recommended: true` show the
- * Recommended tag. Plain-text cards read a leading or trailing "(Recommended)" off as that tag
+ * (#2220): an omp card in Markdown shows its label whole (InlineMarkdown) without stripping
+ * literal `(Recommended)` text. Plain-text cards read a leading or trailing "(Recommended)" off as that tag
  * (Claude draws its own pick as "Redis (Recommended)").
  */
 export function optionName(prompt: InteractivePrompt, option: string | InteractivePromptOption): { text: string; recommended: boolean; words: string } {
   const label = typeof option === "string" ? option : option.label;
-  const marked = typeof option !== "string" && option.recommended === true;
   if (prompt.text_format === "markdown") {
-    return { text: label, recommended: marked, words: shownText(parseInline(label, false)) ?? label };
+    return { text: label, recommended: false, words: shownText(parseInline(label, false)) ?? label };
   }
   const text = label.replace(/^\(recommended\)\s+|\s*\(recommended\)$/i, "");
-  return { text, recommended: marked || text !== label, words: text };
+  return { text, recommended: text !== label, words: text };
 }
 
 /** What an approval's option grants: this one call, every call like it from now on, or nothing. */

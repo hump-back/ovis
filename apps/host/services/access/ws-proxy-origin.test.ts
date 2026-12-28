@@ -12,6 +12,7 @@ describe("Traefik secure WebSocket origin", () => {
   it("maps the forwarded wss upgrade to its https browser Origin", () => {
     expect(sameOrigin(upgrade())).toBe(true);
     expect(sameOrigin(upgrade({ upgrade: "WebSocket", connection: "keep-alive, uPgRaDe" }))).toBe(true);
+    expect(sameOrigin(upgrade({}, "/v1/panes/p1/terminal"))).toBe(true);
     expect(sameOrigin(upgrade({ origin: "https://public.example:443" }))).toBe(true);
   });
   it("still refuses different hosts, ports, schemes, cross-site requests and forwarded-host overrides", () => {
@@ -22,7 +23,7 @@ describe("Traefik secure WebSocket origin", () => {
     expect(sameOrigin(upgrade({ "sec-fetch-site": "same-site" }))).toBe(false);
     expect(sameOrigin(upgrade({ origin: "https://other.example", "x-forwarded-host": "other.example" }))).toBe(false);
   });
-  it("accepts wss only for a real GET /ws upgrade, never unrelated HTTP requests", () => {
+  it("accepts wss only for a real GET upgrade, never unrelated HTTP requests", () => {
     expect(sameOrigin(upgrade({}, "/api/pane/close", "POST"))).toBe(false);
     expect(sameOrigin(upgrade({}, "/api/session"))).toBe(false);
     expect(sameOrigin(upgrade({}, "/ws", "POST"))).toBe(false);

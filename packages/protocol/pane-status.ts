@@ -6,17 +6,24 @@ export type PaneStatusMessage = Extract<ServerMessage, { type: "pane-status" }>;
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const count = (value: unknown): boolean => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
+/** Whether a pane's plan or context reads as the wire types give it; null, which clears one, does too. */
+export const readablePlan = (plan: unknown): boolean =>
+  plan == null || (record(plan) && count(plan.done) && count(plan.total) && (plan.current === null || typeof plan.current === "string"));
+export const readableContext = (context: unknown): boolean =>
+  context == null || (record(context) && count(context.used) && (context.window === null || count(context.window)));
+
 /** Known fields on both snapshots and deltas. Deltas also use null to clear a plan or context. */
 export function validStatusDetails(row: Record<string, unknown>): boolean {
-  const { finish_id, changed_at, background_tasks, background_wait, turn_failed, core_status_time, plan, context } = row;
+  const { finish_id, changed_at, background_tasks, background_wait, turn_failed, finish_alert, core_status_time, plan, context } = row;
   return (finish_id === undefined || count(finish_id))
     && (changed_at === undefined || count(changed_at))
     && (background_tasks === undefined || count(background_tasks))
     && (background_wait === undefined || typeof background_wait === "boolean")
     && (turn_failed === undefined || typeof turn_failed === "boolean")
+    && (finish_alert === undefined || typeof finish_alert === "string")
     && (core_status_time === undefined || (record(core_status_time) && typeof core_status_time.state === "string" && count(core_status_time.status_ms)))
-    && (plan == null || (record(plan) && count(plan.done) && count(plan.total) && (plan.current === null || typeof plan.current === "string")))
-    && (context == null || (record(context) && count(context.used) && (context.window === null || count(context.window))));
+    && readablePlan(plan)
+    && readableContext(context);
 }
 
 /** Older bridges omit the epoch and counter. Future status words must survive the wire. */
@@ -46,7 +53,6 @@ export function paneWithReport(pane: HerdrPane, status: AgentStatus, time?: Core
     delete next.agent_kind;
     delete next.agent_message;
     if (interrupted || !isAgentBusy(status) || !isAgentBusy(pane.agent_status)) delete next.agent_progress;
-    if (status === "working" && pane.copilot_processing === false) delete next.copilot_processing;
   }
   return next;
 }
@@ -66,8 +72,9 @@ export function paneAfterStatus(pane: HerdrPane, message: PaneStatusMessage): He
   const changed = message.changed_at ?? pane.changed_at;
   const waiting = message.background_wait === true;
   const failed = message.turn_failed === true;
+  const { finish_alert: finish } = message;
   if (report === pane && pane.changed_at === changed && pane.finish_id === finish_id && pane.background_tasks === tasks
-    && (pane.background_wait === true) === waiting && (pane.turn_failed === true) === failed && samePlan(pane.plan, progress)
+    && (pane.background_wait === true) === waiting && (pane.turn_failed === true) === failed && pane.finish_alert === finish && samePlan(pane.plan, progress)
     && pane.context?.used === filled?.used && pane.context?.window === filled?.window) return pane;
 
   const next = report === pane ? { ...pane } : report;
@@ -78,6 +85,7 @@ export function paneAfterStatus(pane: HerdrPane, message: PaneStatusMessage): He
   if (filled) next.context = filled; else delete next.context;
   if (waiting) next.background_wait = true; else delete next.background_wait;
   if (failed) next.turn_failed = true; else delete next.turn_failed;
+  if (finish !== undefined) next.finish_alert = finish; else delete next.finish_alert;
   return next;
 }
 

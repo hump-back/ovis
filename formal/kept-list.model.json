@@ -1,0 +1,17 @@
+{
+  "target": "apps/host/services/access/kept-list.ts",
+  "mutants": [
+    {
+      "name": "the-note-comes-before-the-list",
+      "before": "  files.writeList();\n  if (closed) files.note();",
+      "after": "  if (closed) files.note();\n  files.writeList();",
+      "breaks": "aNewPcIsNeverCalledLost"
+    },
+    {
+      "name": "a-missing-list-is-a-new-pc",
+      "before": "return read === \"missing\" && noted;",
+      "after": "return false;",
+      "breaks": "aLostListOpensToNobody"
+    }
+  ]
+}

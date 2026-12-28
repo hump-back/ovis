@@ -1,0 +1,22 @@
+{
+ "question": {
+  "text": "Trust this folder?",
+  "about": "/home/user/work/storefront\n\nFiles here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "No, exit",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Yes, I trust this folder",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

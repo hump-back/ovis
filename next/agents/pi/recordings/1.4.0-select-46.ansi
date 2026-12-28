@@ -1,0 +1,40 @@
+
+ [0m[38;2;228;138;122m[48;2;79;142;179m▀[0m[38;2;228;138;122m▀█[0m  [0m[2mv1.4.0[0m                                                                                                           
+ [0m[38;2;79;142;179m█▀[0m [0m[38;2;234;182;93m█[0m [0m[2mescape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash · ctrl+o more[0m                                  
+ [0m[2mPress ctrl+o to show full startup help and loaded resources.[0m                                                          
+                                                                                                                       
+ [0m[2mPi can explain its own features and look up its docs. Ask it how to use or extend Pi.[0m                                 
+
+[0m[38;5;3m[Extensions][0m                                                                                                           
+[0m[2m  ask.ts[0m                                                                                                               
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[0m[38;5;4m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+
+ [0m[1m[38;5;5mThe cart keeps its rows in a file today, and that file is read whole each time somebody looks at a page. Which of     [0m
+ [0m[1m[38;5;5mthese should take its place in the next version?[0m                                                                      
+
+ [0m[38;5;5m→ Leave it[0m                                                                                                            
+   A table                                                                                                             
+
+ [0m[2m↑↓ navigate[0m  [0m[2menter select[0m  [0m[2mescape/ctrl+c cancel[0m                                                                       
+
+[0m[38;5;4m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+[0m[2m~/g-pi-long-1798044283252 (master)[0m
+[0m[2m0.0%/128k (auto)                                                                                    stub-small • medium[0m

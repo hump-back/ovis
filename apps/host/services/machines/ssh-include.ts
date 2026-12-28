@@ -1,5 +1,5 @@
 /**
- * The files an ssh config's Include lines name, read for the SSH tab's list (apps/host/services/machines/ssh-candidates.ts): only what
+ * The files an ssh config's Include lines name, read for the list of PCs this PC knows (apps/host/services/machines/ssh-candidates.ts): only what
  * really is inside the home or ssh folder, within one budget of files, bytes, folder entries and matching work per
  * config. A file or folder is opened first and what was opened is checked, so nothing swapped in on the way after a
  * check stands in for it: Linux names the opened object itself (/proc/self/fd); elsewhere a file's path is resolved

@@ -109,7 +109,7 @@ async function uiSetup() {
   }
   const [paneA, paneB] = panes as [string, string];
   // no provider is asked with the test machine's own sign-ins
-  server = createServer({ distDir: runClientDir(), port: 0, hostname: "127.0.0.1", token: "", stateDir: join(root, "push"), usage: new UsageService({ ...systemUsageContext(), home: root, env: {} }, []), sshCandidates: { sshDir: join(root, "no-ssh"), readStatus: async () => null } });
+  server = createServer({ distDir: runClientDir(), port: 0, hostname: "127.0.0.1", token: "", stateDir: join(root, "push"), usage: new UsageService({ ...systemUsageContext(), home: root, env: {} }, []) });
   const origin = `http://127.0.0.1:${server.port}`;
   browser = await chromium.launch({
     executablePath: chromePath(),
@@ -131,8 +131,8 @@ async function uiDesktopPage(s: UiSetup) {
   {
     const context = await appContext(browser, { viewport: { width: 1280, height: 800 } });
     await context.addInitScript((ids) => {
-      // The pending-input cases exercise automatic queue delivery, and the dictation cases the mic, both opt-in.
-      if (!localStorage.getItem("ovis:settings")) localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", autoSendQueued: true, voiceInput: "auto" }));
+      // The pending-input cases exercise automatic queue delivery, which is opt-in.
+      if (!localStorage.getItem("ovis:settings")) localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", autoSendQueued: true }));
       for (const id of ids) localStorage.setItem(`ovis:view:${id}`, "chat");
     }, panes);
     await context.addInitScript(rewriteMachinesFrames);
@@ -281,8 +281,6 @@ async function uiMainA(s: UiSetup, a: UiDesktopPage) {
   const { origin, paneA, paneB, browser } = s;
   const { page, context, composer, pendingReady, inputs, workspaceHeader, agentRow, workspaceGroup, planned, paneFrames, inputStates } = a;
   {
-    await page.locator(".composer .voice-mic").waitFor();
-    console.log("PASS a desktop's chat on Auto offers the mic before Settings is asked");
     assert.equal(await workspaceHeader(workspaces[0]!).locator(".workspace-name").textContent(), "ovis-test-browser-a",
       "Spaces names the workspace rather than its current pane");
     assert.equal(await workspaceGroup(workspaces[0]!).locator(".pane-select").count(), 1, "a workspace has one representative selector");

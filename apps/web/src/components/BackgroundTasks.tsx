@@ -14,6 +14,7 @@ import { clockOffsetMs, endedSummary, formatElapsed, runGoing, spanMs } from "..
 import { formatTokens } from "../lib/compose.ts";
 import { planWaves } from "../lib/plan.ts";
 import { useT } from "../lib/i18n.ts";
+import { tally, usageCounters, useShownCount } from "../lib/usageCounters.ts";
 import { modelText } from "../lib/modelName.ts";
 import { useLiveElapsedRef } from "../lib/liveClock.ts";
 import { useServerStatus } from "../lib/useServerStatus.ts";
@@ -147,7 +148,7 @@ export function BackgroundTasks({ paneId, count, omo, subagents = false, plan = 
     </span>;
     if (task.status === "running") {
       return <li key={key} className={`bg-task is-${task.status} is-openable`}>
-        <button type="button" className="bg-task-open" aria-haspopup="dialog" aria-expanded={detail?.key === key} onClick={(event) => { event.currentTarget.focus(); setDetail({ task, key }); }}>
+        <button type="button" className="bg-task-open" aria-haspopup="dialog" aria-expanded={detail?.key === key} onClick={(event) => { event.currentTarget.focus(); tally(() => usageCounters.paneUse("subagent_open", machineId)); setDetail({ task, key }); }}>
           <Icon className={taskIconClass(task.status)} aria-hidden="true" />
           {main}
           <ChevronRight className="bg-task-caret w-[var(--icon-size-sm)] h-[var(--icon-size-sm)] flex-none self-center text-text-dim" aria-hidden="true" />
@@ -229,6 +230,7 @@ export function BackgroundTasks({ paneId, count, omo, subagents = false, plan = 
   const dotRef = useVisibleAnimation((planShown || tasksShown) && pillState === "working" && count > 0);
 
   useEffect(() => { if (open && !planShown && !tasksShown) setOpen(false); }, [open, planShown, tasksShown]);
+  useShownCount("subagents", paneShown && tasksShown && count > 0, machineId);
   if (!planShown && !tasksShown) return null;
   const tasksLabel = count === 0 ? t("Background tasks") : t(count === 1 ? "{n} background task" : "{n} background tasks", { n: count });
   const planLabel = plan ? t("Plan: {done} of {total} done", { done: plan.done, total: plan.total }) : null;

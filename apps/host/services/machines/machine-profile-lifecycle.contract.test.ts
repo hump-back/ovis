@@ -4,6 +4,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { basename, dirname, join, relative } from "node:path";
 import { createServer } from "../../index.ts";
 import { FakeHcCore } from "../../../../packages/hc/core.fake.ts";
+import { quietPort } from "../../../../scripts/quiet-port.ts";
 import { claimServerState, MachineProfileError } from "./machine-profile.ts";
 import { cleanup, cookieRow, headers, it, launch, owner, root, scratch, state, token } from "./machine-profile.test-helpers.ts";
 import { guardLibrary, holdFolderForLife } from "../../platform/owner-guard.ts";
@@ -77,10 +78,7 @@ it("a second machine start on another port and canonical spelling leaves the fir
   cleanup.push(() => rmSync(alias));
   const first = launch(dir, {});
   await bounded(first.ready, 20_000);
-  const reservation = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
-  const port = reservation.port;
-  reservation.stop();
-  const second = launch(alias, { PORT: String(port) });
+  const second = launch(alias, { PORT: String(quietPort()) });
   const outcome = await bounded(Promise.race([second.exited.then((code) => ({ code })), second.ready.then(() => ({ code: 0 }), () => second.exited.then((code) => ({ code })))]), 20_000);
   expect(outcome.code).toBe(1);
   expect(await refused(second)).toContain("already owns this Ovis state directory");

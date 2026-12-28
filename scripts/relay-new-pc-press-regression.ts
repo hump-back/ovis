@@ -56,26 +56,13 @@ fake.opensAll = true;
 
 const shot = (page: Page, name: string): Promise<void> => saveEvidence(page, evidence, `relay-new-pc-press-${name}.png`);
 
-async function checkSidebarMap(page: Page, serverId: string, name: string): Promise<void> {
-  const map = page.getByTestId("relay-orbit-map");
-  const edge = map.locator('[data-orbit-tie^="viewer:"][data-route="relay"]');
-  await edge.waitFor({ timeout: 10_000 });
-  const source = await edge.getAttribute("data-from");
-  const target = await edge.getAttribute("data-to");
-  assert.ok(source && source !== "center" && target?.endsWith(serverId), "the device connects to the sidebar PC");
-  assert.equal(await map.locator(`[data-orbit-node="${source}"]`).count(), 1);
-  const label = map.locator(`[data-orbit-node="${target}"]`);
-  await label.locator(".relay-orbit-sub").filter({ hasText: /Relay · [1-9]\d* ms/ }).waitFor({ timeout: 10_000 });
-  await shot(page, `sidebar-map-${name}`);
-}
-
 const relay = startBunRelay({ port: 0, limits: { perAddressPerMinute: 10_000, globalPerMinute: 10_000 } });
 cleanup.push(() => relay.stop());
 const relayUrl = (url: string): string => { const target = new URL(url); return `ws://127.0.0.1:${relay.port}${target.pathname}${target.search}`; };
 
 /**
- * A PC of `account` of its own: its relay on, then added to that account in one press, as `ovis add` and the Mac app's
- * add over SSH end. One a device, so no join or row of another device is in its way (a PC asks the account service about
+ * A PC of `account` of its own: its relay on, then added to that account in one press, as `ovis add` ends.
+ * One a device, so no join or row of another device is in its way (a PC asks the account service about
  * a join at most once in 10 seconds).
  */
 async function newPc(account: string, label = "Desk") {
@@ -87,8 +74,7 @@ async function newPc(account: string, label = "Desk") {
     return socket;
   } });
   const pc = createServer({ distDir: runClientDir(), port: 0, hostname: "127.0.0.1", stateDir: dir, token: "", tailscaleOwner: null, sidecar: false, registerBridge: false,
-    relay: relayService, accountService: { url: ACCOUNT_SERVICE, fetch: (request) => fake.fetch(request) }, usage: new UsageService(undefined, []),
-    sshCandidates: { sshDir: join(dir, "no-ssh"), readStatus: async () => null } });
+    relay: relayService, accountService: { url: ACCOUNT_SERVICE, fetch: (request) => fake.fetch(request) }, usage: new UsageService(undefined, []) });
   let stopped = false;
   const stop = async (): Promise<void> => { if (stopped) return; stopped = true; await relayService.shutdown(); await pc.stop(); rmSync(dir, { recursive: true, force: true }); };
   cleanup.push(stop);
@@ -233,7 +219,6 @@ async function device(browser: Browser, site: PagesSite, size: Size, way: Way): 
       await verifyTerminal(page, pc.id, workspace);
       await page.keyboard.press("ControlOrMeta+Shift+Comma");
       await openSettingsPage(page, "PCs & devices");
-      await checkSidebarMap(page, pc.id, "account");
       await page.getByRole("button", { name: "Sign out of GitHub", exact: true }).click();
       await bounded(closed.promise, 5_000, "peer session close after sign-out");
       await page.locator('.machine-group[aria-label="PC Desk"]').waitFor({ state: "detached", timeout: 5_000 });
@@ -300,9 +285,9 @@ async function accountDisabledBrowserMigration(browser: Browser): Promise<void> 
     return socket;
   } });
   const peer = createServer({ distDir: runClientDir(), port: 0, hostname: "127.0.0.1", stateDir: peerDir, token: "", tailscaleOwner: null, sidecar: false, registerBridge: false,
-    relay: peerRelay, usage: new UsageService(undefined, []), sshCandidates: { sshDir: join(peerDir, "no-ssh"), readStatus: async () => null } });
+    relay: peerRelay, usage: new UsageService(undefined, []) });
   const host = createServer({ distDir: runClientDir(), port: 0, hostname: "127.0.0.1", stateDir: hostDir, token: "", tailscaleOwner: null, sidecar: false, registerBridge: false,
-    usage: new UsageService(undefined, []), sshCandidates: { sshDir: join(hostDir, "no-ssh"), readStatus: async () => null } });
+    usage: new UsageService(undefined, []) });
   const hostOrigin = `http://127.0.0.1:${host.port}`;
   const peerOrigin = `http://127.0.0.1:${peer.port}`;
   try {
@@ -389,7 +374,6 @@ async function accountDisabledBrowserMigration(browser: Browser): Promise<void> 
     await verifyTerminal(page, identity.server_id, workspace);
     await page.keyboard.press("ControlOrMeta+Shift+Comma");
     await openSettingsPage(page, "PCs & devices");
-    await checkSidebarMap(page, identity.server_id, "saved");
     assert.deepEqual(errors, [], "no page errors during account-disabled migration");
     assertCspClean([cspWatch], "account-disabled browser migration under enforcing CSP");
     await closeMarked(context);

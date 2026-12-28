@@ -21,7 +21,7 @@ import {
   type OvisSurfaceEntry,
 } from "../../packages/sdk/index.ts";
 import { mcpHelp } from "./sdk-help.ts";
-import { commandClient, resolveOvisConnection, type CliEnv, type ConnectionFlagInput, type SdkCommandDeps } from "./sdk-cmd.ts";
+import { commandClient, parseRestartWait, resolveOvisConnection, type CliEnv, type ConnectionFlagInput, type SdkCommandDeps } from "./sdk-cmd.ts";
 import { exitAfterOutput } from "./cli-output.ts";
 
 export { mcpHelp };
@@ -148,6 +148,8 @@ export interface ParsedMcpArgs {
   };
   /** the flags `connection` was resolved from, for runMcpCommand to resolve again for its own Ovis (commandClient) */
   readonly connectionFlags: ConnectionFlagInput;
+  /** how long a tool call waits for an Ovis that restarts; without it the SDK's own time */
+  readonly restartWaitMs?: number;
   readonly filter: SurfaceFilter;
 }
 
@@ -710,6 +712,7 @@ const MCP_FLAGS = {
   url: { type: "string" },
   "ovis-token-env": { type: "string" },
   "ovis-device-token-env": { type: "string" },
+  "restart-wait": { type: "string" },
   "read-only": { type: "boolean" },
   "no-read-only": { type: "boolean" },
   only: { type: "string" },
@@ -769,6 +772,7 @@ export function parseMcpArgs(argv: readonly string[], env: CliEnv = process.env)
   let url: string | undefined;
   let ovisTokenEnv: string | undefined;
   let ovisDeviceTokenEnv: string | undefined;
+  let restartWaitMs: number | undefined;
   let readOnly = false;
   let readOnlySetting: boolean | undefined;
   const only: string[] = [];
@@ -808,6 +812,9 @@ export function parseMcpArgs(argv: readonly string[], env: CliEnv = process.env)
         break;
       case "--ovis-device-token-env":
         ovisDeviceTokenEnv = mcpFlagValue(name, value, inlineValue);
+        break;
+      case "--restart-wait":
+        restartWaitMs = parseRestartWait(mcpFlagValue(name, value, inlineValue));
         break;
       case "--read-only": {
         if (value !== undefined) {
@@ -970,6 +977,7 @@ export function parseMcpArgs(argv: readonly string[], env: CliEnv = process.env)
     ...(httpToken !== undefined ? { httpToken } : {}),
     connection,
     connectionFlags,
+    ...(restartWaitMs === undefined ? {} : { restartWaitMs }),
     filter,
   };
 }
@@ -1039,7 +1047,7 @@ export async function runMcpCommand(
       return runStdio(rpcHandler({ kind: "codex-statusline", footer }), stdio);
     }
     parsed = parseMcpArgs(argv, deps.env);
-    client = await commandClient(parsed.connectionFlags, deps, caller.current);
+    client = await commandClient(parsed.connectionFlags, deps, caller.current, parsed.restartWaitMs);
   } catch (error) {
     process.off("SIGINT", onStartupSignal);
     process.off("SIGTERM", onStartupSignal);

@@ -1,5 +1,5 @@
 import { displayWidth } from "../../../../packages/protocol/secret-prompt.ts";
-import type { ScreenRows } from "./terminalScreen.ts";
+import type { ScreenRows } from "../../../../packages/terminal/terminalScreen.ts";
 
 export interface AgentRecap {
   summary: string;
@@ -18,7 +18,6 @@ const recapReaders = {
   codex: codexRecap,
   claude: (read: ReadRow) => ruledRecap(read, "claude"),
   qwen: (read: ReadRow) => ruledRecap(read, "qwen"),
-  muse: (read: ReadRow) => ruledRecap(read, "muse"),
   omp: ompRecap,
   grok: grokRecap,
 };
@@ -35,10 +34,7 @@ export function parseAgentRecap(agent: string | null, screen: Pick<ScreenRows, "
   let row = Math.min(top + rows, screen.length) - 1;
   return recapReaders[agent](() => {
     if (row < top) return undefined;
-    const line = screen.getLine(row--);
-    const text = line?.translateToString(true).trimEnd();
-    if (agent === "muse" && text?.startsWith("◆ Recap: ") && line?.getCell(0)?.isBold()) return undefined;
-    return text;
+    return screen.getLine(row--)?.translateToString(true).trimEnd();
   });
 }
 
@@ -92,7 +88,6 @@ function codexRecap(read: ReadRow): AgentRecap | null {
 const AWAY_RECAP = /^※\uFE0E? recap: (\S.*)$/u;
 const INDENTED_QWEN_RECAP = /^  ※\uFE0E? recap: (\S.*)$/u;
 const QWEN_RULE = /^  ─+(?: [^─]+ ─+)?$/u;
-const MUSE_RECAP = /^◆ Recap: (\S.*)$/u;
 const CLAUDE_COMMAND_RECAP = /^  ⎿[ \u00A0]+(\S.*)$/u;
 const CLAUDE_RECAP_ERROR = /^(?:Nothing to recap yet\b|(?:API )?Error:|(?:Failed to|Could not|Couldn't) generate (?:a )?recap\b)/i;
 const CLAUDE_EFFORT = /^ +[◐◑◒◓◔◕●◯] +\S+ · \/effort$/u;
@@ -116,7 +111,7 @@ function readSummary(read: ReadRow, text: string | undefined, label: RegExp, con
   return null;
 }
 
-function ruledRecap(read: ReadRow, agent: "claude" | "qwen" | "muse"): AgentRecap | null {
+function ruledRecap(read: ReadRow, agent: "claude" | "qwen"): AgentRecap | null {
   let text = readNonblank(read);
   const status: string[] = [];
   while (text && !COMPOSER_RULE.test(text) && !(agent === "qwen" && QWEN_RULE.test(text))) {
@@ -126,7 +121,6 @@ function ruledRecap(read: ReadRow, agent: "claude" | "qwen" | "muse"): AgentReca
   }
   if (!text || !status.length) return null;
   if (agent === "qwen" && !status.at(-1)?.startsWith("  ➜ ")) return null;
-  if (agent === "muse" && (status.length !== 1 || !status[0]?.includes(" · "))) return null;
 
   const indented = agent === "qwen" && text.startsWith("  ");
   let prompt = read();
@@ -158,11 +152,9 @@ function ruledRecap(read: ReadRow, agent: "claude" | "qwen" | "muse"): AgentReca
     return { summary };
   }
   if (!separated) return null;
-  const summary = agent === "muse"
-    ? readSummary(read, text, MUSE_RECAP, /^ {9}(\S.*)$/)
-    : indented
-      ? readSummary(readAbove, text, INDENTED_QWEN_RECAP, /^ {4,}(\S.*)$/)
-      : readSummary(read, text, AWAY_RECAP, /^ {2}(\S.*)$/);
+  const summary = indented
+    ? readSummary(readAbove, text, INDENTED_QWEN_RECAP, /^ {4,}(\S.*)$/)
+    : readSummary(read, text, AWAY_RECAP, /^ {2}(\S.*)$/);
   return summary === null ? null : { summary };
 }
 

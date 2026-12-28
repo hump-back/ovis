@@ -1,5 +1,5 @@
 // `bun scripts/bench/run.ts [--only <dimension>[,<dimension>]] [--base <tree>] [--runs 30] [--out <folder>] [--max-load <n>]`
-// measures how close this tree is to the Ovis the definition describes (docs/benchmark.md). It writes result.json and
+// measures how close this tree is to the Ovis scripts/bench/definition.ts describes. It writes result.json and
 // summary.md into the folder and prints both. `--base` names a checkout with its dependencies installed: speed is then
 // measured on both trees in turns, and the differences are what counts. Exit 0: every asked dimension ran to its end.
 // Exit 1: one failed. Exit 4: the machine was busier than `--max-load` allows, so the numbers are no measurement.

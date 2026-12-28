@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { openPage, type Page } from "../lib/page.fixture.ts";
 import { SettingsProvider } from "../lib/settings.ts";
 import { predictionStatus } from "../lib/predictionStatus.ts";
-import type { PredictStatus } from "../lib/terminalInput/predict.ts";
+import type { PredictStatus } from "../../../../packages/terminal/terminalInput/predict.ts";
 import { PredictiveEchoSetting } from "./PredictiveEchoSetting.tsx";
 
 let page: Page;

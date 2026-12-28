@@ -18,7 +18,7 @@ const evidenceRoot = join(process.env.UI_EVIDENCE_DIR || join(repo, "evidence"),
 const WIDTHS = [1280, 390] as const;
 
 const named = process.argv.slice(2);
-const names = named.length > 0 ? named : readdirSync(caseDir).filter((file) => file.endsWith(".ts")).map((file) => file.slice(0, -".ts".length)).sort();
+const names = named.length > 0 ? named : readdirSync(caseDir).filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts")).map((file) => file.slice(0, -".ts".length)).sort();
 // a case runs in the demo's hermes pane, shown as its agent, or in a pane it names whose demo agent is its own
 const cases: (SkillMenuCase & { name: string; target: string; transcript: string })[] = [];
 for (const name of names) {

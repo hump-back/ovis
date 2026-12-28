@@ -1,4 +1,5 @@
-import { readdirSync, readlinkSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { processStartIdentity } from "./process-start.ts";
 
 /** A socket inode as `ss` prints it. The `ss` of iproute2 6.1 (Ubuntu 24.04) prints it as a signed 32-bit
  * number, so past 2^31 inode 2154015387 reads -2140951909; /proc/net/unix always prints it unsigned. */
@@ -53,6 +54,38 @@ export async function darwinListener(path: string, pid: number): Promise<string 
     if (line.startsWith("f")) address = undefined;
     else if (/^d0x[0-9a-f]+$/.test(line)) address = line.slice(1);
     else if (line === `n${path}` && address !== undefined && BigInt(address) === listener) return address;
+  }
+  return null;
+}
+
+/** What proves that `writer` listens on the unix socket at `path`, links resolved, or null. Linux and macOS. */
+export async function socketListener(path: string, writer: number): Promise<string | null> {
+  const birth = processStartIdentity(writer);
+  if (birth === null) return null;
+  const listener = process.platform === "darwin" ? await darwinListener(path, writer) : linuxListener(path, writer);
+  return listener !== null && processStartIdentity(writer) === birth ? `${birth}:${listener}` : null;
+}
+
+function linuxListener(path: string, writer: number): string | null {
+  if (lstatSync(`/proc/${writer}`).uid !== process.geteuid?.()) return null;
+  let listener: string | undefined;
+  for (const line of readFileSync("/proc/net/unix", "utf8").split("\n")) {
+    const stream = /^\S+:\s+\S+\s+\S+\s+00010000\s+0001\s+01\s+(\d+)\s+(\/.*)$/.exec(line);
+    if (!stream || stream[2] !== path) continue;
+    if (listener) return null;
+    listener = stream[1];
+  }
+  if (!listener) return null;
+  const directory = `/proc/${writer}/fd`;
+  const descriptors = readdirSync(directory);
+  if (descriptors.length > 512) return null;
+  const target = `socket:[${listener}]`;
+  for (const fd of descriptors) {
+    try {
+      if (readlinkSync(`${directory}/${fd}`) === target) return listener;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
+    }
   }
   return null;
 }

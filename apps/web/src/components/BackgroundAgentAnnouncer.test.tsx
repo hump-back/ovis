@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, it } from "bun:test";
 import type { Machine } from "../../../../packages/protocol/machines.ts";
 import { DEFAULT_ALERTS, type AlertPrefs } from "../../../../packages/protocol/notify-policy.ts";
+import { otherPcMutesTold } from "../lib/otherPcMutes.ts";
 import { setPaneMutes } from "../lib/paneMutes.ts";
+import { otherPcId } from "../lib/relay/otherPcs.ts";
 import { openPage, type Page } from "../lib/page.fixture.ts";
 import { SettingsProvider } from "../lib/settings.ts";
 import { BackgroundAgentAnnouncer } from "./BackgroundAgentAnnouncer.tsx";
@@ -12,7 +14,7 @@ beforeEach(() => {
   page.setGlobals({ requestAnimationFrame: (cb: FrameRequestCallback) => { cb(0); return 1; }, cancelAnimationFrame() {} });
 });
 afterEach(async () => {
-  setPaneMutes([]);
+  setPaneMutes(null);
   await page.close();
 });
 
@@ -46,6 +48,17 @@ it("says nothing of a muted pane, a PC turned off or a kind not chosen", async (
   expect(await heard("blocked", { ...DEFAULT_ALERTS, pcs_off: ["Desk"] })).toBe("");
   setPaneMutes(["w1:p1"]);
   expect(await heard("blocked", DEFAULT_ALERTS)).toBe("");
+});
+
+it("says nothing of a pane muted on another PC of the account, whose list is its own", async () => {
+  const other = otherPcId("announcer-pc");
+  const there = (status: string): Machine[] => roster(status).map((machine) => ({ ...machine, id: other }));
+  otherPcMutesTold(other, { revision: 1, muted_panes: ["w1:p1"] });
+  try {
+    expect((await said(DEFAULT_ALERTS, there("working"), there("blocked"))).at(-1)).toBe("");
+    otherPcMutesTold(other, { revision: 2, muted_panes: [] });
+    expect((await said(DEFAULT_ALERTS, there("working"), there("done"))).at(-1)).toBe("build finished in api");
+  } finally { otherPcMutesTold(other, { revision: 0 }); }
 });
 
 it("says a permission once the roster names it, where only permissions are chosen", async () => {

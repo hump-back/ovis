@@ -38,7 +38,7 @@ export const FRAME_FACTS = 5;
  * Bytes no person typed, so hc passes them to the program as DATA but does not count them as the
  * viewer's activity or a draft: reply bytes the viewer's terminal made itself (a query's answer),
  * and the keys Ovis presses for a card a person answered (herdr-core adapter, #5518). Only on a stream
- * both ends confirmed it for (`Channel.automaticInput`): a core that does not know the kind drops
+ * both ends confirmed it for: a core that does not know the kind drops
  * the frame, and the bytes with it.
  */
 export const FRAME_AUTOMATIC_INPUT = 6;
@@ -207,11 +207,6 @@ export interface ChannelHandlers {
 
 export interface Channel {
   readonly id: number;
-  /**
-   * Whether hc takes FRAME_AUTOMATIC_INPUT on this stream: its hello named the feature and its
-   * attach answer confirmed it, as hc's protocol requires before a client may send the kind.
-   */
-  readonly automaticInput: boolean;
   write: (payload: Uint8Array | string) => void;
   /** On a terminal attach, whether hc read through the preceding input on this channel's original line. */
   confirmInput?: () => Promise<boolean>;
@@ -342,12 +337,12 @@ export class HcConnection {
     const live = () => !line.dead && opened !== undefined && line.channels.get(id) === opened && opened.closing === undefined;
     const attached = "terminal" in result ? result.terminal : null;
     const features = (await line.hello).features;
+    // hc takes the kind once its hello named the feature and its attach answer confirmed it
     const automaticInput = features.includes(AUTOMATIC_INPUT_FEATURE) && "automatic_input" in result && result.automatic_input === true;
     return {
       result,
       channel: {
         id,
-        automaticInput,
         // hc reads viewer input synchronously before reading the next RPC.
         // Its answer fences DATA at hc, not at the program. Never ask a reconnected line for this proof.
         confirmInput: async () => {

@@ -547,58 +547,27 @@ describe("pi's slash commands", () => {
 
 // The catalog reads files above the skill roots; a FIFO named like one of them must not block the
 // server. Discovery runs in a child with a deadline, since a blocking read would hang this process.
-// Command Code's discovery reads settings a repository may commit; it must stay bounded however they
+// Claude Code's discovery reads command folders a repository may commit; it must stay bounded however they
 // are made. In a child with a deadline, since a blocking read or walk would hang this process.
-describe.skipIf(process.platform === "win32")("Command Code discovery stays bounded", () => {
-  const cmdInChild = (home: string, cwd: string) => {
+describe.skipIf(process.platform === "win32")("Claude Code discovery stays bounded", () => {
+  const claudeInChild = (home: string, cwd: string) => {
     const script = `const { AGENT_SOURCES } = await import(${JSON.stringify(join(import.meta.dir, "../skills/index.ts"))});`
-      + `console.log(JSON.stringify(AGENT_SOURCES.cmd.discover(${JSON.stringify({ home, cwd, repoRoot: null, env: null, roots: {}, version: null })}).map((row) => row.name)));`;
+      + `console.log(JSON.stringify(AGENT_SOURCES.claude.discover(${JSON.stringify({ home, cwd, repoRoot: null, env: null, roots: {}, version: null })}).map((row) => row.name)));`;
     const child = Bun.spawnSync([process.execPath, "-e", script], { timeout: 5_000, stdout: "pipe", stderr: "pipe" });
     return { exitCode: child.exitCode, names: child.exitCode === 0 ? JSON.parse(child.stdout.toString()) as string[] : [] };
   };
-  const repoIn = (root: string) => {
-    const repo = join(root, "repo");
-    mkdirSync(join(repo, ".git"), { recursive: true });
-    mkdirSync(join(repo, ".commandcode"), { recursive: true });
-    return repo;
-  };
-
-  it("skips a FIFO committed as the project's settings", () => {
-    const repo = repoIn(temp("cmd-settings-fifo-"));
-    expect(Bun.spawnSync(["mkfifo", join(repo, ".commandcode", "settings.json")]).exitCode).toBe(0);
-    const result = cmdInChild(temp("cmd-home-"), repo);
-    expect(result.exitCode).toBe(0);
-    expect(result.names).toContain("agent-browser");
-  });
-
-  it("walks a configured skill folder whose sibling links share folders in bounded time", () => {
-    const repo = repoIn(temp("cmd-lattice-"));
-    const level = (index: number) => join(repo, "lattice", `l${index}`);
-    for (let index = 0; index <= 20; index += 1) mkdirSync(level(index), { recursive: true });
-    for (let index = 0; index < 20; index += 1) for (const name of ["a", "b"]) symlinkSync(level(index + 1), join(level(index), name), "dir");
-    writeFileSync(join(level(20), "SKILL.md"), "---\nname: deep-skill\ndescription: Deep\n---\n");
-    writeFileSync(join(repo, ".commandcode", "settings.json"), JSON.stringify({ skills: ["./lattice/l0"] }));
-    const result = cmdInChild(temp("cmd-home-"), repo);
-    expect(result.exitCode).toBe(0);
-    expect(result.names).toContain("deep-skill");
-    writeFileSync(join(repo, ".commandcode", "settings.json"), JSON.stringify({ skills: Array.from({ length: 1000 }, () => "./lattice/l0") }));
-    const repeated = cmdInChild(temp("cmd-home-"), repo);
-    expect(repeated.exitCode).toBe(0);
-    expect(repeated.names).toContain("deep-skill");
-  });
 
   it("counts links back to an ancestor and every project folder up to the root against one budget", () => {
-    const root = temp("cmd-flood-");
+    const root = temp("claude-flood-");
     const level = (index: number) => join(root, "lattice", `l${index}`);
     for (let index = 0; index <= 14; index += 1) mkdirSync(level(index), { recursive: true });
     for (let index = 0; index < 14; index += 1) for (const name of ["a", "b"]) symlinkSync(level(index + 1), join(level(index), name), "dir");
     for (let index = 0; index < 200; index += 1) symlinkSync(level(14), join(level(14), `self${index}`), "dir");
-    const repo = repoIn(root);
-    let cwd = repo;
+    let cwd = join(root, "repo");
+    mkdirSync(join(cwd, ".git"), { recursive: true });
     for (let depth = 0; depth < 24; depth += 1) {
-      mkdirSync(join(cwd, ".commandcode"), { recursive: true });
-      symlinkSync(level(0), join(cwd, ".commandcode", "skills"), "dir");
-      symlinkSync(level(0), join(cwd, ".commandcode", "commands"), "dir");
+      mkdirSync(join(cwd, ".claude"), { recursive: true });
+      symlinkSync(level(0), join(cwd, ".claude", "commands"), "dir");
       cwd = join(cwd, `p${depth}`);
       mkdirSync(cwd, { recursive: true });
     }
@@ -612,21 +581,22 @@ describe.skipIf(process.platform === "win32")("Command Code discovery stays boun
       return list(...args);
     }) as typeof list);
     using looks = spyOn(fs, "statSync");
-    const names = AGENT_SOURCES.cmd!.discover({ home: temp("cmd-home-"), cwd, repoRoot: null, env: null, roots: {} }).map((row) => row.name);
-    expect(names).toContain("skill:agent-browser");
+    const names = AGENT_SOURCES.claude!.discover({ home: temp("claude-home-"), cwd, repoRoot: null, env: null, roots: {} }).map((row) => row.name);
+    expect(names).toContain("code-review");
     expect(lists.mock.calls.length).toBeGreaterThan(0);
     // every folder the walk came to, a link back to an ancestor too: the tree holds far more of them than the budget
-    expect(visits.mock.calls.length).toBe(budget.folders);
+    // the other 27 of the budget go first to the skill folders Claude looks for: 25 in the project, the managed one and the home's
+    expect(visits.mock.calls.length).toBe(budget.folders - 27);
     expect(looks.mock.calls.length).toBeLessThanOrEqual(budget.entries);
   });
 
   it("reads custom commands whose header is never closed in bounded time", () => {
-    const home = temp("cmd-unclosed-");
+    const home = temp("claude-unclosed-");
     for (const name of ["one", "two", "three"]) {
-      mkdirSync(join(home, ".commandcode", "commands"), { recursive: true });
-      writeFileSync(join(home, ".commandcode", "commands", `${name}.md`), `---\n${"\n".repeat(65536)}---\nA normal command body.\n`);
+      mkdirSync(join(home, ".claude", "commands"), { recursive: true });
+      writeFileSync(join(home, ".claude", "commands", `${name}.md`), `---\n${"\n".repeat(65536)}---\nA normal command body.\n`);
     }
-    const result = cmdInChild(home, temp("cmd-cwd-"));
+    const result = claudeInChild(home, temp("claude-cwd-"));
     expect(result.exitCode).toBe(0);
     expect(result.names).toContain("three");
   });

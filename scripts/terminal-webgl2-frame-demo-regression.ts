@@ -8,6 +8,7 @@ import type { Browser, Page } from "playwright-core";
 import panes from "../apps/web/site/demo/fixtures/panes.json";
 import { join } from "node:path";
 import { appContext } from "./app-context.ts";
+import { gotoFirstLoad } from "./browser-page.ts";
 import { withDemoBrowser } from "./demo-browser.ts";
 import { installGhosttyFixture } from "./ghostty-demo-fixture.ts";
 import { squarePng } from "./terminal-demo-pictures.ts";
@@ -29,8 +30,9 @@ async function open(browser: Browser, server: number, prefix: string, renderer: 
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
   const force = renderer ? `&renderer=${renderer}` : "";
-  await page.goto(`http://127.0.0.1:${server}${prefix}?pane=${encodeURIComponent(pane)}&view=terminal&server=core${force}`);
-  await page.locator(`${PANE} .ghostty-row`, { hasText: "BEFORE-LOAD" }).first().waitFor();
+  await gotoFirstLoad(page, `http://127.0.0.1:${server}${prefix}?pane=${encodeURIComponent(pane)}&view=terminal&server=core${force}`, {
+    waitFor: page.locator(`${PANE} .ghostty-row`, { hasText: "BEFORE-LOAD" }).first(),
+  });
   return page;
 }
 

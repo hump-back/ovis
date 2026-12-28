@@ -1,0 +1,22 @@
+{
+ "question": {
+  "text": "Trust this folder?",
+  "about": "/home/user/projects/custom\n/web/app/work/storefront\n\nFiles here can run code\nwithout asking.\nLearn more",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "No, exit",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Yes, I trust this folder",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

@@ -1,56 +1,95 @@
+/**
+ * Two other PCs added by their addresses, on the real client: what is typed, attached and queued for one never reaches
+ * the other, though both have a pane of the same ID; then a PC's own New workspace and Add a connection's Address tab at
+ * a desktop's and a phone's size, light and dark. This PC and the two others are three servers of this process, on a
+ * herdr session of the script's own.
+ * Usage: bun scripts/machines-browser-qa.ts   (screenshots in evidence/machines)
+ */
 import assert from "node:assert/strict";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium } from "playwright-core";
-import { herdrRpc } from "../apps/host/herdr/client.ts";
-import { paneStorageId } from "../packages/protocol/machines.ts";
+import { chromium, type Browser } from "playwright-core";
+import { herdrRpc, workspaceCreate } from "../apps/host/herdr/client.ts";
+import { createServer, type ServerInstance } from "../apps/host/index.ts";
+import { systemUsageContext } from "../apps/host/services/usage/usage-system.ts";
+import { UsageService } from "../apps/host/services/usage/usage.ts";
+import { type Machine, paneStorageId } from "../packages/protocol/machines.ts";
+import { ensureBuiltClient, runClientDir } from "./built-client.ts";
 import { openPcMenu, pcHeaderOf } from "./pc-menu.ts";
 import { openSettingsPage } from "./settings-page.ts";
 import { gotoFirstLoad } from "./browser-page.ts";
 import { chromePath } from "./chrome-path.ts";
 import { drawsNoDroplet } from "./draws-no-droplet.ts";
-const fixture = JSON.parse(readFileSync(process.argv[2]!, "utf8")) as { root: string; remoteHome: string; port: number; machineId: string; secondMachineId: string; paneId: string };
-const { machineId: a, secondMachineId: b, paneId } = fixture;
-const origin = `http://127.0.0.1:${fixture.port}`;
+import { privateTestHerdr } from "./test-herdr.ts";
+
+await ensureBuiltClient("machines-browser-qa");
 const evidence = join(process.cwd(), "evidence/machines"); mkdirSync(evidence, { recursive: true });
-const browser = await chromium.launch({ executablePath: chromePath(), headless: true, args: ["--no-sandbox"] });
-const context = await browser.newContext({ viewport: { width: 1440, height: 960 } });
-await drawsNoDroplet(context);
-const page = await context.newPage(); page.setDefaultTimeout(15_000);
-const errors: string[] = []; page.on("pageerror", (e) => errors.push(e.message));
-const inputs: { machine: string; pane: string }[] = [];
-const pendingActions: { machine: string; pane: string; action: string }[] = [];
-page.on("websocket", (socket) => socket.on("framesent", ({ payload }) => {
-  const message = JSON.parse(String(payload));
-  const machine = new URL(socket.url()).searchParams.get("machine_id")!;
-  if (message.type === "input" || message.type === "submit") inputs.push({ machine, pane: message.pane_id });
-  if (message.type === "pending-action") pendingActions.push({ machine, pane: message.pane_id, action: message.action });
-}));
-async function until(check: () => boolean | Promise<boolean>, label: string) {
-  const deadline = Date.now() + 15_000;
-  while (!(await check())) {
-    if (Date.now() > deadline) throw new Error(`Timed out: ${label}`);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-}
-async function select(name: string) {
-  const group = page.getByRole("region", { name: `PC ${name}`, exact: true });
-  await group.locator(`.pane-select[title^="${paneId} —"]`).click();
-  await page.locator(".context .machine-context-name").filter({ hasText: name }).waitFor();
-  await page.getByRole("button", { name: "Chat", exact: true }).click();
-  await page.getByRole("textbox", { name: "Message", exact: true }).waitFor();
-}
-async function addPcOverSsh() {
-  const sheet = page.getByRole("dialog", { name: "Add a connection", exact: true });
-  await sheet.locator('.connect-tabs [data-tab="ssh"]').click();
-  await sheet.getByLabel("Add another PC from this one", { exact: true }).fill("qa@pc.invalid");
-  await sheet.locator(".connect-ssh-form").getByRole("button", { name: "Connect", exact: true }).click();
-}
-const composer = page.getByRole("textbox", { name: "Message", exact: true });
+const root = mkdtempSync(join(tmpdir(), "ovis-machines-qa-"));
+const servers: ServerInstance[] = [];
+let herdr: Awaited<ReturnType<typeof privateTestHerdr>> | undefined;
+let browser: Browser | undefined;
 let releaseUpload = () => {};
-const socket = join(fixture.remoteHome, ".config/herdr/sessions/ssh-qa/herdr.sock");
-let pendingProgramRunning = false;
+let endPendingProgram = async () => {};
+function serve(name: string, token: string): ServerInstance {
+  const server = createServer({ distDir: runClientDir(), port: 0, hostname: "127.0.0.1", stateDir: join(root, name), token, tailscaleOwner: null, registerBridge: false,
+    // no provider is asked with the test machine's own sign-ins
+    usage: new UsageService({ ...systemUsageContext(), home: root, env: {} }, []) });
+  servers.push(server);
+  return server;
+}
+const addressOf = (server: ServerInstance): string => `http://127.0.0.1:${server.port}`;
+async function addPc(origin: string, pc: ServerInstance, name: string): Promise<string> {
+  const response = await fetch(`${origin}/api/machines/address`, {
+    method: "POST", headers: { origin, "x-herdr-machine": "1", "x-herdr-update": "1", "content-type": "application/json" },
+    body: JSON.stringify({ address: addressOf(pc), code: pc.context.services.devices.startPairing().code, name }),
+  });
+  assert.equal(response.status, 201, `${name} was added by its address`);
+  return ((await response.json()) as { machine: Machine }).machine.id;
+}
 try {
+  herdr = await privateTestHerdr(join(root, "h"));
+  const { socket } = herdr;
+  process.env["HERDR_SOCKET"] = socket;
+  const paneId = (await workspaceCreate({ cwd: root, label: "ovis-test-machines" }, socket)).root_pane.pane_id;
+  const origin = addressOf(serve("this-pc", ""));
+  const a = await addPc(origin, serve("pc-a", "qa-token-a"), "QA remote");
+  const b = await addPc(origin, serve("pc-b", "qa-token-b"), "QA second PC");
+  browser = await chromium.launch({ executablePath: chromePath(), headless: true, args: ["--no-sandbox"] });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 960 } });
+  await drawsNoDroplet(context);
+  const page = await context.newPage(); page.setDefaultTimeout(15_000);
+  const errors: string[] = []; page.on("pageerror", (e) => errors.push(e.message));
+  const inputs: { machine: string; pane: string }[] = [];
+  const pendingActions: { machine: string; pane: string; action: string }[] = [];
+  page.on("websocket", (socket) => socket.on("framesent", ({ payload }) => {
+    const message = JSON.parse(String(payload));
+    const machine = new URL(socket.url()).searchParams.get("machine_id")!;
+    if (message.type === "input" || message.type === "submit") inputs.push({ machine, pane: message.pane_id });
+    if (message.type === "pending-action") pendingActions.push({ machine, pane: message.pane_id, action: message.action });
+  }));
+  async function until(check: () => boolean | Promise<boolean>, label: string) {
+    const deadline = Date.now() + 15_000;
+    while (!(await check())) {
+      if (Date.now() > deadline) throw new Error(`Timed out: ${label}`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+  async function select(name: string) {
+    const group = page.getByRole("region", { name: `PC ${name}`, exact: true });
+    await group.locator(`.pane-select[title^="${paneId} —"]`).click();
+    await page.locator(".context .machine-context-name").filter({ hasText: name }).waitFor();
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
+    await page.getByRole("textbox", { name: "Message", exact: true }).waitFor();
+  }
+  async function openAddressForm() {
+    await page.getByRole("dialog", { name: "Settings", exact: true }).getByRole("button", { name: "Add a connection", exact: true }).click();
+    const sheet = page.getByRole("dialog", { name: "Add a connection", exact: true });
+    await sheet.locator('.connect-tabs [data-tab="address"]').click();
+    await sheet.locator(".connect-address-form").getByLabel("PC address", { exact: true }).fill("https://pc.invalid");
+    return sheet;
+  }
+  const composer = page.getByRole("textbox", { name: "Message", exact: true });
   await gotoFirstLoad(page, `${origin}/?machine=${a}&pane=${encodeURIComponent(paneId)}`, { waitFor: ".conn-live" });
   await page.getByRole("button", { name: "Chat", exact: true }).click();
   await composer.fill("PC A draft");
@@ -79,15 +118,15 @@ try {
   await page.getByRole("button", { name: "Send message", exact: true }).click();
   assert.deepEqual(inputs.at(-1), { machine: b, pane: paneId });
   await select("QA remote");
-  // SSH_TEST_KEEP creates a loopback fixture with a private remoteHome.
-  assert.match(fixture.root, /\/herdr-ssh-qa-[^/]+$/);
-  assert.equal(fixture.remoteHome, join(fixture.root, "remote"));
-  const program = join(fixture.remoteHome, "claude"); copyFileSync(process.execPath, program); chmodSync(program, 0o755);
-  const log = join(fixture.remoteHome, "browser-pending.jsonl");
-  const script = join(fixture.remoteHome, "browser-pending.cjs");
+  const program = join(root, "claude"); copyFileSync(process.execPath, program); chmodSync(program, 0o755);
+  const log = join(root, "browser-pending.jsonl");
+  const script = join(root, "browser-pending.cjs");
   writeFileSync(script, `const fs=require("node:fs");const log=process.argv[2];process.stdin.setRawMode(true);process.stdin.resume();process.stdout.write("\\x1b[?2004h\\n› Message\\n",()=>fs.writeFileSync(log,""));process.stdin.on("data",c=>{if(c.includes(3))process.exit(0);fs.appendFileSync(log,JSON.stringify(c.toString("utf8"))+"\\n");});`);
   await herdrRpc("pane.send_text", { pane_id: paneId, text: `'${program}' '${script}' '${log}'\n` }, socket);
-  pendingProgramRunning = true;
+  endPendingProgram = async () => {
+    endPendingProgram = async () => {};
+    await herdrRpc("pane.send_text", { pane_id: paneId, text: "\u0003" }, socket);
+  };
   await until(() => existsSync(log), "remote pending recorder");
   const bytes = () => readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as string).join("");
   await herdrRpc("pane.report_agent", { pane_id: paneId, source: "manual", agent: "claude", state: "working" }, socket);
@@ -100,7 +139,7 @@ try {
     await until(async () => await pendingRows.count() === index + 1 && await composer.inputValue() === "", "remote pending accepted");
     assert.deepEqual(inputs.at(-1), { machine: a, pane: paneId });
   }
-  assert.equal(bytes(), "", "working Send retains text at the bridge");
+  assert.equal(bytes(), "", "working Send retains text at that PC's Ovis");
   await pendingRows.first().getByRole("button", { name: /^Send now:/ }).click();
   await until(async () => await pendingRows.count() === 1 && bytes().endsWith("\r"), "remote explicit Send now");
   const delivered = "\u001b[200~PENDING_A_SEND_NOW\u001b[201~\r";
@@ -136,7 +175,7 @@ try {
   const heldToggle = page.locator(".composer-queue-toggle");
   if (await heldToggle.count() && await heldToggle.getAttribute("aria-expanded") !== "true") await heldToggle.click();
   await page.getByRole("button", { name: "Discard", exact: true }).click();
-  await herdrRpc("pane.send_text", { pane_id: paneId, text: "\u0003" }, socket); pendingProgramRunning = false;
+  await endPendingProgram();
   console.log("PASS remote Send/Send now targets its PC once; saved pending and legacy held input never replay or cross PCs");
 
   await (await openPcMenu(pcHeaderOf(page, "QA second PC"))).locator('[data-item="new"]').click();
@@ -144,11 +183,10 @@ try {
   await create.waitFor(); await create.getByRole("button", { name: "Close dialog", exact: true }).click();
   await page.locator(".sidebar-footer").getByRole("button", { name: "Settings", exact: true }).click();
   await openSettingsPage(page, "PCs & devices");
-  await page.getByRole("dialog", { name: "Settings", exact: true }).getByRole("button", { name: "Add a connection", exact: true }).click();
-  await addPcOverSsh();
-  const dialog = page.getByRole("dialog", { name: "Add PC", exact: true }); await dialog.waitFor();
+  const sheet = await openAddressForm();
   await page.screenshot({ path: join(evidence, "desktop-add-pc-dark.png") });
-  await dialog.getByRole("button", { name: "Close PC setup" }).click();
+  await sheet.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByRole("button", { name: "Close settings", exact: true }).click();
   await page.screenshot({ path: join(evidence, "desktop-dark.png") });
   await page.locator(".sidebar-footer").getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("dialog", { name: "Settings", exact: true }).getByRole("button", { name: "Light", exact: true }).click();
@@ -160,12 +198,11 @@ try {
   await page.screenshot({ path: join(evidence, "mobile-light.png") });
   await page.locator(".sidebar-footer").getByRole("button", { name: "Settings", exact: true }).click();
   await openSettingsPage(page, "PCs & devices");
-  await page.getByRole("dialog", { name: "Settings", exact: true }).getByRole("button", { name: "Add a connection", exact: true }).click();
-  await addPcOverSsh();
-  await page.getByRole("dialog", { name: "Add PC", exact: true }).waitFor();
+  const phoneSheet = await openAddressForm();
   await page.screenshot({ path: join(evidence, "mobile-add-pc-light.png") });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
-  await page.getByRole("button", { name: "Close PC setup" }).click();
+  await phoneSheet.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByRole("button", { name: "Close settings", exact: true }).click();
   await page.getByRole("button", { name: "Open workspace list", exact: true }).click();
   await page.locator(".sidebar-footer").getByRole("button", { name: "Settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
@@ -176,9 +213,12 @@ try {
   await page.waitForFunction(() => Math.abs(document.querySelector(".sidebar.is-open")!.getBoundingClientRect().x) < 1);
   await page.screenshot({ path: join(evidence, "mobile-dark.png") });
   assert.deepEqual(errors, []);
-  console.log("PASS desktop/mobile, light/dark, PC creation target and setup modal; no browser errors");
+  console.log("PASS desktop/mobile, light/dark, PC creation target and the address form; no browser errors");
 } finally {
   releaseUpload();
-  if (pendingProgramRunning) await herdrRpc("pane.send_text", { pane_id: paneId, text: "\u0003" }, socket).catch(() => {});
-  await browser.close();
+  await endPendingProgram().catch(() => {});
+  await browser?.close();
+  for (const server of servers) await server.stop();
+  await herdr?.stop();
+  rmSync(root, { recursive: true, force: true });
 }

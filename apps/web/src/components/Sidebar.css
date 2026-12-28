@@ -384,5 +384,3 @@
 .sidebar-shell.is-workspaces-only > .pcs-sidebar,
 .sidebar-shell.is-agents-only > .agents-sidebar { flex: 1 1 auto; min-height: 0; max-height: none; }
 .sidebar-shell.is-agents-only > .pcs-sidebar { display: none; }
-.sidebar-alone-pc { flex: none; --machine-indent: var(--side-gutter); }
-.sidebar-alone-pc-name { margin: var(--space-2) var(--side-gutter) var(--space-1); color: var(--text-dim); font-size: var(--fs-sm); }

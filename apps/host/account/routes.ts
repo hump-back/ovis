@@ -1,12 +1,10 @@
 import { isAccountId } from "../../../packages/crypto/account-records.ts";
 import { isSignInMethod } from "../../../packages/protocol/account-devices-api.ts";
 import { ACCOUNT_ENROLL_MAX, ACCOUNT_RECORDS_MAX, isAccountKeyEncoding } from "../../../packages/crypto/account-records.ts";
-import type { AccountAddRelay, AccountAddTaken } from "../../../packages/protocol/machines.ts";
 import type { Access } from "../services/access/access.ts";
 import type { ServerContext } from "../routes/dispatch.ts";
 import { jsonResponse, readJsonObject, setRequestRoute } from "../platform/http.ts";
 import { sameOrigin } from "../services/access/machine-security.ts";
-import { AccountAddError } from "../services/machines/machines.ts";
 import { notePressAsk, pressOnce, waitingForAdd } from "./one-press.ts";
 import { applyAccountRecords, applyLink, type LinkRefusal, type RecordOutcome } from "./records.ts";
 
@@ -123,32 +121,6 @@ export async function handleAccountRequest(request: Request, pathname: string, c
       const pressed = await pressOnce(context.services, account);
       notePressAsk(devices, pressed);
       return "refused" in pressed ? fail(pressed.refused.code, pressed.refused.message, pressed.refused.status) : reply(pressed);
-    }
-    case "/api/account/ssh-add": {
-      if (!devices.opensAll()) return fail("not_found", "Unknown account action", 404);
-      setRequestRoute(pathname);
-      // only this PC's owner here vouches for another PC with this PC's account (dispatch.ts ownWindow refuses the rest)
-      if (peer.kind === "relay") return fail("owner_only", "Add another PC to your account from this PC itself.", 403);
-      // the account comes from this PC's own binding, never from the request
-      const account = devices.account();
-      if (account === null || devices.accountError !== null) return fail("not_in_account", "Add another PC to your account from a PC that is in it.", 409);
-      const { job_id: jobId, server_id: target } = body;
-      if (typeof jobId !== "string" || typeof target !== "string") return fail("invalid_body", "Name the setup job and the PC it reached", 400);
-      if (target === context.services.relay.currentIdentity()?.server_id) return fail("self", "That is this PC.", 409);
-      const machines = context.services.core.machines;
-      if (!machines) return fail("not_found", "This PC adds no other PCs", 404);
-      // that PC waits up to ADDED_RELAY_ONLINE_MS for its relay after its press: more than the default budget of an API call
-      context.timeout(request, 120);
-      let taken: { account: string; relay: AccountAddRelay | null; unanswered?: true };
-      try {
-        taken = await machines.accountTake(jobId, target, account);
-      } catch (error) {
-        if (!(error instanceof AccountAddError)) throw error;
-        return fail(error.code, error.message, error.code === "job_not_found" ? 404 : 409);
-      }
-      // this PC left or changed its account while that PC took it: that PC is in the account named then, and says so
-      if (devices.account() !== taken.account) return fail("account_changed", "This PC's account changed while the other PC was being added.", 409);
-      return reply({ account: taken.account, server_id: target, relay: taken.relay, ...(taken.unanswered ? { unanswered: true as const } : {}) } satisfies AccountAddTaken);
     }
     case "/api/account/link": {
       setRequestRoute(pathname);

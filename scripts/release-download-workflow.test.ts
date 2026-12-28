@@ -4,14 +4,9 @@ import { join } from "node:path";
 import { root, workflowAndActionFiles, type Job, type Step, type Workflow } from "./shell-workflow-rules.ts";
 
 const actionlint = "bun ./scripts/actionlint-asset.ts";
-const bundle = "bun ./scripts/remote-bundle-assets.ts";
 const allowed: Record<string, string> = {
   "ci.yml/fast/Pinned actionlint": actionlint,
   "release-validate.yml/fast/Pinned actionlint": actionlint,
-  "remote-bundles.yml/bundle/Pinned bundle herdr": bundle,
-  "remote-bundles.yml/bundle-linux/Pinned bundle herdr": bundle,
-  "remote-bundles.yml/ssh/Pinned bundle herdr": bundle,
-  "remote-bundles-platforms.yml/bundle/Pinned bundle herdr": bundle,
   "setup-ci/action.yml/composite/Fetch released Rust PTY host": "bash ./scripts/ci-pty-host.sh",
   "setup-ci/action.yml/composite/Install checksum-pinned herdr 0.9.3": [
     "release_token=${GITHUB_TOKEN-}",
@@ -24,7 +19,6 @@ const allowed: Record<string, string> = {
     'echo "$RUNNER_TEMP/herdr-bin" >> "$GITHUB_PATH"',
   ].join("\n"),
   "ci.yml/browser-other/Pinned ffmpeg for the relay media run": "bash scripts/ci-ffmpeg.sh --pinned",
-  "soak.yml/soak/Pinned ffmpeg for the relay media run": "bash scripts/ci-ffmpeg.sh --pinned",
   "windows-terminal-qa.yml/qa/Install checksum-pinned herdr 0.9.3": [
     "$zip = Join-Path $env:RUNNER_TEMP 'herdr-windows-x86_64.zip'",
     "$dir = Join-Path $env:RUNNER_TEMP 'herdr-bin'",
@@ -92,18 +86,14 @@ const otherUses = [
   "beta.yml/pick/Find the Rust PTY host",
   "beta.yml/host-publish/Attach the binaries to their crate trees' prerelease",
   "beta.yml/tag/Tag the beta",
-  "beta.yml/desktop-publish/Upload to the desktop-beta prerelease",
   "beta.yml/android-publish/Upload to the android-nightly prerelease",
-  "ci-flakes.yml/report/Update the CI flakes issue",
-  "ci-flakes.yml/report/Write the flake ledger's daily report",
+  "ci.yml/changes/Ask whether the merge queue has let the pull request go",
   "ci.yml/changes/Choose the Linux runners",
   "ci.yml/changes/Find the last main commit CI passed",
   "ci.yml/changes/Find the merge queue run that passed this commit",
   "ci.yml/verdict/Check the pull request's current title and description",
-  "desktop-rollout.yml/plan/Work out the release's share",
-  "desktop-rollout.yml/attach/Replace the release's update feeds",
-  "desktop.yml/attach/Attach the desktop app to the release",
-  "desktop.yml/feed/Read the release's files",
+  "full-ci.yml/moved/Compare main with the commit that last passed here",
+  "full-ci.yml/report/Open an issue, or add to the open one",
   "ios-testflight.yml/verify/Verify release and download attested shell",
   "ios-testflight.yml/upload/Prepare signing keychain, build number and App Store profiles",
   "ios-testflight.yml/submit/Wait for the build and submit it for review",
@@ -113,17 +103,12 @@ const otherUses = [
   "pages.yml/deploy/Verify deployment SHA is current",
   "pty-sidecar-attach.yml/attach/Attach the Rust PTY host to the release",
   "pty-sidecar-attach.yml/prepare/Stage the Rust PTY host for the release",
-  "queue-flakes.yml/import/Fold pr-merge's flakes.log in",
-  "queue-flakes.yml/import/Fold the old tracking issue in and close it",
-  "queue-flakes.yml/record/Look for anything to record",
-  "queue-flakes.yml/record/Record the run's flakes in the ledger",
   "relay-deploy.yml/changes/Compare with the newest deploy's receipt",
   "release-validate.yml/reuse/Ask whether main's CI already passed this commit",
   "release-validate.yml/render/Find the last published Ovis release",
   "release.yml/publish/Publish the validated commit",
   "release.yml/shell-attach/Attach the shell tarball and its SHA-256 to the release",
   "release.yml/shell-deploy/Fetch the previous release's shell",
-  "remote-bundles.yml/release/Publish versioned bundles",
   "shell-preview.yml/shell-deploy/Fetch the previous release's shell",
 ];
 

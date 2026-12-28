@@ -215,46 +215,6 @@ exec -a claude /bin/bash -c 'if [ "$1" = refused ]; then sleep 2; exit 1; fi; wh
       expect(pane).not.toBe("");
     }), TEST_MS);
 
-    // the desktop app's server: herdr-core, locked, with HERDR_SOCKET naming another herdr (a stand-in for its own
-    // adapter); the import reads the herdr whose socket it is given
-    it("imports herdr's own session into the desktop app's core with no switch, and builds no second copy", async () => {
-      const desktop: HerdrRuntimeFacts = { serving: "herdr-core", source: "env", tui: { installed: true, running: true }, app_installed: false, switch_to: null, locked: "desktop" };
-      const asked: unknown[] = [];
-      const runtimeService: RuntimeService = { facts: () => desktop, request: (target) => { asked.push(target); return { ok: false, status: 409, code: "runtime_locked", message: "the desktop app always serves its own herdr-core" }; } };
-      const work = join(root, "imported");
-      mkdirSync(work);
-      const created = await workspaceCreate({ cwd: work, label: "imported" }, own!.socket);
-      const ownPanes = (await sessionSnapshot(own!.socket)).panes.length;
-      const server = createServer({ port: 0, hostname: "127.0.0.1", token: "test-import", stateDir: mkdtempSync(join(root, "import-")), runtimeService, herdrImport: { source: () => own!.socket, core: reservedCore } });
-      const headers = { authorization: "Bearer test-import", "content-type": "application/json", "x-herdr-update": "1" };
-      const url = `http://127.0.0.1:${server.port}/api/runtime/move`;
-      const read = async () => (await (await fetch(url, { headers })).json()) as Extract<MovePlanResponse, { available: true }> & { mode?: string };
-      const before = new Set((await live()).map((terminal) => terminal.address));
-      try {
-        const shown = await read();
-        expect([shown.available, shown.mode]).toEqual([true, "import"]);
-        expect(shown.plan.workspaces.map((workspace) => workspace.name)).toContain("imported");
-        expect(shown.plan.panes.length).toBe(ownPanes);
-        expect((await fetch(url, { method: "POST", headers, body: JSON.stringify({ revision: shown.plan.revision }) })).status).toBe(202);
-        // each read is a round trip to the server, which runs the import meanwhile: read until it says done, bounded
-        for (const deadline = Date.now() + 30_000; (await read()).status.state !== "done";) {
-          if (Date.now() > deadline) throw new Error(`the import's status stayed ${JSON.stringify((await read()).status)}`);
-        }
-        expect(asked).toEqual([]);
-        const built = (await live()).filter((terminal) => !before.has(terminal.address));
-        expect(built.length).toBe(ownPanes);
-        expect(built.map((terminal) => terminal.cwd)).toContain(work);
-        // herdr is read only: its panes are where they were
-        expect((await sessionSnapshot(own!.socket)).panes.length).toBe(ownPanes);
-        const again = await fetch(url, { method: "POST", headers, body: JSON.stringify({ revision: (await read()).plan.revision }) });
-        expect([again.status, ((await again.json()) as { error?: { code: string } }).error?.code]).toEqual([409, "previous_move_running"]);
-        await endBuilt(built.map((terminal) => terminal.address));
-      } finally {
-        await server.stop();
-        await workspaceClose(created.workspace.workspace_id, own!.socket).catch(() => undefined);
-      }
-    }, TEST_MS);
-
   });
 
   // a resumed agent in a split whose folder is gone: its shell starts home, not in the first pane's folder,

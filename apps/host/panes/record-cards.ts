@@ -1,24 +1,17 @@
 import type { InteractivePrompt } from "../../../packages/protocol/protocol.ts";
-import { lstatSync } from "node:fs";
-import { copilotHistoryIdentity } from "./transcript-stream.ts";
-import { paneTranscript, type NativeTranscript } from "./transcript-paths.ts";
+import { paneTranscript } from "./transcript-paths.ts";
 import { ConversationUnavailable } from "../agents/common/conversation-shared.ts";
 import { grokHeldTranscript } from "../agents/grok/grok-store.ts";
-import { paneProcessInfo, sessionSnapshot } from "../herdr/client.ts";
-import { readKiroV3MessagesTail } from "../agents/kiro/kiro.ts";
+import { sessionSnapshot } from "../herdr/client.ts";
 import { FileBusyError, fileTask, type FileOperation } from "../platform/file-pool.ts";
 import { AgyUnavailable, agyPendingStepsOffThread } from "../agents/agy/agy.ts";
 import { hermesPendingMessagesOffThread } from "../agents/hermes/hermes.ts";
 import { SnapshotUnavailable } from "../platform/sqlite-snapshot.ts";
 import { type AgentRecord, type RecordRequest, commandCut, withRecord } from "../dialogs/record.ts";
 import { parsedByPublicPrompt, publicPrompt } from "../dialogs/shared.ts";
-import { gjcRecord } from "../dialogs/gjc-record.ts";
 import { grokRecord } from "../dialogs/grok-record.ts";
-import { copilotAskRecord, copilotRecord } from "../dialogs/copilot-record.ts";
-import { museRecord } from "../dialogs/muse-record.ts";
 import { agyRecord } from "../dialogs/agy-record.ts";
 import { hermesRecord } from "../dialogs/hermes-record.ts";
-import { kiroRecord } from "../dialogs/kiro-record.ts";
 
 /**
  * Where an agent's record of a pane's session says which command waits (`read`), and the dialog that shows it.
@@ -32,11 +25,6 @@ interface RecordSource {
 /** A request named by the record it is read from too, so the same call id in another session is another request. */
 function within(record: string, request: RecordRequest | null): RecordRequest | null {
   return request === null ? null : { ...request, id: `${record}\0${request.id}` };
-}
-
-/** A record kept in a session file the agent appends to, found as the pane's conversation is: its last lines are read. */
-function sessionFile(record: AgentRecord, file: (transcript: NativeTranscript) => string | null): RecordSource {
-  return { record, read: async (paneId) => { const path = file(await paneTranscript(paneId)); return path === null ? undefined : within(path, record.pending(await tail(path))); } };
 }
 
 /** Grok's session as herdr names it, or else the one its process holds (grok-store.ts `grokHeldTranscript`). */
@@ -53,28 +41,6 @@ async function grokSessionFile(paneId: string): Promise<string | null> {
 
 /** The agents that answer their approvals in their own dialog only (no hook Ovis can hold them with). */
 const RECORDS: Readonly<Record<string, RecordSource>> = {
-  gjc: sessionFile(gjcRecord, (found) => found.source === "gjc-transcript" ? found.path : null),
-  muse: sessionFile(museRecord, (found) => found.source === "muse-transcript" ? found.path : null),
-  copilot: sessionFile(copilotRecord, (found) => found.source === "copilot-transcript" ? found.path : null),
-  "copilot-question": { record: copilotAskRecord, read: async paneId => {
-    const found = await paneTranscript(paneId);
-    if (found.source !== "copilot-transcript") return undefined;
-    const identity = `${found.path}\0${found.binding}\0${copilotHistoryIdentity(found.path)}`;
-    const stat = () => lstatSync(found.path, { bigint: true, throwIfNoEntry: false });
-    const before = stat();
-    if (!before?.isFile()) return null;
-    const unchanged = () => {
-      const after = stat();
-      return after?.dev === before.dev && after.ino === before.ino && after.ctimeNs === before.ctimeNs && after.size === before.size;
-    };
-    const call = within(identity, copilotAskRecord.pending(await tail(found.path)));
-    const stillForeground = async () => {
-      const current = await paneTranscript(paneId);
-      return current.source === "copilot-transcript" && current.path === found.path && current.binding === found.binding;
-    };
-    // a binding that cannot say its generation still stands (a hook or a held session) gives no card: its answers could never go
-    return call && found.foregroundUnchanged?.() === true && unchanged() ? { ...call, unchanged, stillForeground, foregroundUnchanged: found.foregroundUnchanged } : null;
-  } },
   grok: { record: grokRecord, read: async (paneId) => { const path = await grokSessionFile(paneId); return path === null ? undefined : within(path, grokRecord.pending(await tail(path))); } },
   // the conversation database, read from a private copy on a file thread (agy.ts)
   agy: { record: agyRecord, read: async (paneId) => {
@@ -87,13 +53,6 @@ const RECORDS: Readonly<Record<string, RecordSource>> = {
     const found = await paneTranscript(paneId);
     return found.source === "hermes-transcript"
       ? within(`${found.path}\0${found.sessionId}`, hermesRecord.pending(await hermesPendingMessagesOffThread(found.path, found.sessionId))) : undefined;
-  } },
-  // Kiro CLI V3's messages.jsonl, read under a single lease- and inode-verified binding (kiro.ts)
-  // its own approval card takes it (prompt-read.ts), the generic card too
-  kiro: { record: kiroRecord, read: async (paneId) => {
-    const info = await paneProcessInfo(paneId).catch(() => null);
-    const found = await readKiroV3MessagesTail(info);
-    return found === null ? undefined : within(`${found.path}\0${found.identity}`, kiroRecord.pending(found.text));
   } },
 };
 
@@ -171,28 +130,6 @@ export async function withAgentRecord(paneId: string, agent: string, card: Inter
   if (source === undefined || parsed === undefined || !parsed.responder.startsWith("fallback")) return card;
   if (commandCut(screen, source.record)) return null;
   const shown = withRecord(parsed, await recordRequest(paneId, agent), screen, source.record);
-  return shown === parsed ? card : publicPrompt(shown);
-}
-
-/** Same as `withAgentRecord`, reusing an already-resolved gjc session file path so callers avoid a second transcript lookup. */
-export async function withGjcRecordAt(paneId: string, card: InteractivePrompt, screen: string, path: string | null): Promise<InteractivePrompt | null> {
-  const parsed = parsedByPublicPrompt.get(card);
-  if (parsed === undefined || !parsed.responder.startsWith("fallback")) return card;
-  if (commandCut(screen, gjcRecord)) return null;
-  if (path === null) return card;
-  let request: RecordRequest | null = null;
-  try {
-    request = within(path, gjcRecord.pending(await tail(path)));
-  } catch (error) {
-    if (!(error instanceof FileBusyError) && (error as NodeJS.ErrnoException).code !== "ENOENT") {
-      const kind = `gjc\0${error instanceof Error ? error.name : typeof error}`;
-      if (!unreadable.has(kind)) {
-        unreadable.add(kind);
-        console.warn(`prompt: gjc's record could not be read for pane ${paneId}; its card stays the screen's (${error instanceof Error ? error.message : String(error)})`);
-      }
-    }
-  }
-  const shown = withRecord(parsed, request, screen, gjcRecord);
   return shown === parsed ? card : publicPrompt(shown);
 }
 

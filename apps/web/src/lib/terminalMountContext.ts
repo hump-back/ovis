@@ -8,9 +8,9 @@ import type { RefObject } from "react";
 import type { HerdrSocket } from "./ws.ts";
 import type { PaneWaitList } from "./paneWaitList.ts";
 import type { MachineSession } from "./machineSession.ts";
-import type { createSecretScreen, throttledReads } from "./secretScreen.ts";
-import type { createTerminalFold } from "./terminalFold.ts";
-import type { GhosttyFit, GhosttyTerminal } from "./ghostty/terminal.ts";
+import type { createSecretScreen, throttledReads } from "../../../../packages/terminal/secretScreen.ts";
+import type { createTerminalFold } from "../../../../packages/terminal/terminalFold.ts";
+import type { GhosttyFit, GhosttyTerminal } from "../../../../packages/terminal/ghostty/terminal.ts";
 import type { createOutputRecovery } from "./terminalOutput.ts";
 import type { TerminalMountDeps } from "./useTerminalMount.ts";
 

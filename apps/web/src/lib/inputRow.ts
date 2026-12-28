@@ -1,5 +1,5 @@
 import type { ScreenCell, ScreenRow, ScreenSnapshot } from "../../../../packages/protocol/input-row.ts";
-import type { ScreenCell as GridCell, ScreenRows } from "./terminalScreen.ts";
+import type { ScreenCell as GridCell, ScreenRows } from "../../../../packages/terminal/terminalScreen.ts";
 
 export { inputRowState, readsInputRow, type InputRowRecognizer, type InputRowState, type ScreenCell, type ScreenRow, type ScreenSnapshot } from "../../../../packages/protocol/input-row.ts";
 

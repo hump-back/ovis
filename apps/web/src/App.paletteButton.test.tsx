@@ -7,7 +7,7 @@ import type { SessionSnapshot } from "../../../packages/protocol/protocol.ts";
 import { indexedAccountStore } from "../../../packages/account/store.ts";
 import { installAppGlobals } from "./lib/appWindow.fixture.ts";
 import { DeviceNoticeWire, NOTICE_SNAPSHOT } from "./lib/deviceNoticeWire.fixture.ts";
-import { GhosttyTerminal } from "./lib/ghostty/terminal.ts";
+import { GhosttyTerminal } from "../../../packages/terminal/ghostty/terminal.ts";
 import { holdIntervals, openPage, type Page } from "./lib/page.fixture.ts";
 import { SettingsProvider } from "./lib/settings.ts";
 import { storeSelection } from "./lib/useSplitView.ts";

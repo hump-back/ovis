@@ -1,0 +1,28 @@
+{
+ "question": {
+  "text": "Region",
+  "about": null,
+  "prose": true,
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Europe",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "United States",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "Asia Pacific",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

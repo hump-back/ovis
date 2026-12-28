@@ -40,8 +40,8 @@ export const FOLDERS: Record<string, Layer> = {
  * helper the tests of every folder share.
  */
 export const TOP_LEVEL: readonly string[] = [
-  "index.ts", "managed.ts", "supervisor.ts", "launch-plan.ts", "remote-entry.ts", "machine-entry.ts",
-  "ssh-askpass.ts", "windows-launch.ts", "file-worker.ts", "layers.ts", "server-test-helpers.ts",
+  "index.ts", "managed.ts", "supervisor.ts", "launch-plan.ts", "machine-entry.ts",
+  "windows-launch.ts", "file-worker.ts", "layers.ts", "server-test-helpers.ts",
 ];
 
 /** The only folders whose files FILE_LAYER places one by one. */

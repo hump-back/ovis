@@ -2,9 +2,9 @@
  * How starved the runner was while the tests ran, read from the job's own cgroup: the CPU throttling of its quota
  * (`cpu.stat`: the share of the scheduler's periods in which the quota ran out) and the time its tasks stalled on
  * memory (`memory.pressure`, else the host's /proc/pressure/memory, which is said to be the host's). The test runners
- * (scripts/ci-tests.ts, scripts/ci-browser-parallel.ts) take a sample when they start; each flake record carries what
- * changed from then to the moment it failed, and the job summary what changed over the whole run. A record over
- * INFRA_SUSPECT_PERCENT throttled is `infraSuspect`: the runner, not only the test, may be to blame.
+ * (scripts/ci-tests.ts, scripts/ci-browser-parallel.ts) take a sample when they start, and the job summary carries what
+ * changed over the whole run. A run over INFRA_SUSPECT_PERCENT throttled is `infraSuspect`: the runner, not only the
+ * test, may be to blame.
  *
  * The cgroup's folder is found through /proc/self/mountinfo: a cgroup filesystem mounted at P from its root R holds the
  * process's cgroup C at P + (C less R), and only when C is under R (a container sees its own cgroup at its mount's root;
@@ -156,8 +156,7 @@ export function resourcesBetween(start: CgroupSample, end: CgroupSample): Resour
   const throttled = delta(cpu?.start.throttled, cpu?.end.throttled);
   const share = periods !== null && throttled !== null && periods > 0 && throttled <= periods ? (100 * throttled) / periods : null;
   const memory = start.memory && end.memory && start.memory.source === end.memory.source ? { start: start.memory.value, end: end.memory.value, source: start.memory.source } : null;
-  // the mark follows the share as shown, to two places, so that writer and reader of a record agree on it: a share
-  // that rounds to 5.00% (5.004%, say) is not over the line
+  // the mark follows the share as shown, to two places: a share that rounds to 5.00% (5.004%, say) is not over the line
   const throttledPercent = share === null ? null : rounded(share, 2);
   const throttledSeconds = delta(cpu?.start.throttledSeconds, cpu?.end.throttledSeconds);
   const memorySome = delta(memory?.start.someSeconds, memory?.end.someSeconds);
@@ -176,26 +175,6 @@ export function resourcesBetween(start: CgroupSample, end: CgroupSample): Resour
 export function resourceClock(read: ReadFile = readText, now: () => number = () => performance.now()): { since: () => Resources } {
   const start = readSample(read, now());
   return { since: () => resourcesBetween(start, readSample(read, now())) };
-}
-
-const measure = (value: unknown, max = Number.POSITIVE_INFINITY): boolean => value === null || (typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= max);
-
-/**
- * `value` as Resources when it has their shape and its numbers are possible (a record read back from a warning is text
- * a run wrote, not a measurement this reader took), else null; the suspect mark is worked out again from the share.
- */
-export function resourcesOf(value: unknown): Resources | null {
-  if (typeof value !== "object" || value === null) return null;
-  const { seconds, throttledPercent, throttledSeconds, memorySomeSeconds, memoryFullSeconds, memoryScope } = value as Record<string, unknown>;
-  if (typeof seconds !== "number" || !measure(seconds) || !measure(throttledPercent, 100)) return null;
-  if (![throttledSeconds, memorySomeSeconds, memoryFullSeconds].every((number) => measure(number))) return null;
-  const percent = throttledPercent as number | null;
-  return {
-    seconds, throttledPercent: percent, throttledSeconds: throttledSeconds as number | null,
-    memorySomeSeconds: memorySomeSeconds as number | null, memoryFullSeconds: memoryFullSeconds as number | null,
-    memoryScope: memoryScope === "host" || memoryScope === "cgroup" ? memoryScope : null,
-    infraSuspect: percent !== null && percent > INFRA_SUSPECT_PERCENT,
-  };
 }
 
 /** The run's line in the log and, best effort, the job summary: a summary that cannot be written changes no result. */

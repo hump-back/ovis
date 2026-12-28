@@ -1,0 +1,78 @@
+{
+  "target": "apps/host/core/claude-start.ts",
+  "slow": true,
+  "mutants": [
+    {
+      "name": "looks-tell-of-the-question-out-of-order",
+      "before": "start.looks.then(async () => {",
+      "after": "Promise.resolve().then(async () => {",
+      "breaks": "anAnswerIsNoTyping"
+    },
+    {
+      "name": "an-answer-counts-as-typing",
+      "before": "if (up || start.asks) start.from",
+      "after": "if (up) start.from",
+      "breaks": "anAnswerIsNoTyping"
+    },
+    {
+      "name": "every-look-forgets-what-was-typed",
+      "before": "if (up || start.asks) start.from",
+      "after": "start.from",
+      "breaks": "goesOnlyWhereItWasMeantTo"
+    },
+    {
+      "name": "typing-holds-nothing",
+      "before": "      if (!untouched) hold(item, TYPED_WHILE_CLAUDE_STARTED);\n",
+      "after": "",
+      "breaks": "goesOnlyWhereItWasMeantTo"
+    },
+    {
+      "name": "a-named-conversation-wakes-nobody",
+      "before": "            there = true;\n            drain(paneId);\n",
+      "after": "            there = true;\n",
+      "breaks": "goesByItself"
+    },
+    {
+      "name": "stops-looking-without-a-word",
+      "before": "        if (starting(item) && item.message.state === \"queued\") hold(item, CLAUDE_NOT_STARTED);\n",
+      "after": "",
+      "breaks": "neverWaitsUnseen"
+    },
+    {
+      "name": "keeps-the-first-conversation-it-saw-for-send-now",
+      "before": "      if (unbound(item)) {\n",
+      "after": "      if (unnamed(item)) {\n",
+      "breaks": "sendNowIsNoDeadButton"
+    },
+    {
+      "name": "a-press-while-it-starts-holds-the-message",
+      "before": "item.message.state === \"queued\" && watched.has(item)",
+      "after": "false && watched.has(item)",
+      "breaks": "goesByItself"
+    },
+    {
+      "name": "a-later-message-is-not-seen",
+      "before": " && now.sent === start.from.sent",
+      "after": "",
+      "breaks": "goesOnlyWhereItWasMeantTo"
+    },
+    {
+      "name": "a-later-message-counts-as-an-answer",
+      "before": "start.from = { ...start.from, typed: input(item.paneId).typed };",
+      "after": "start.from = input(item.paneId);",
+      "breaks": "goesOnlyWhereItWasMeantTo"
+    },
+    {
+      "name": "takes-the-first-claude-it-sees-for-the-launched-one",
+      "before": "proven: item.identity.processPid != null }",
+      "after": "proven: true }",
+      "breaks": "goesOnlyWhereItWasMeantTo"
+    },
+    {
+      "name": "what-the-last-look-saw-is-called-not-started",
+      "before": "            if (!there) until = Date.now() + startMs;\n",
+      "after": "",
+      "breaks": "holdsOnlyLateOnes"
+    }
+  ]
+}

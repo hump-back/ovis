@@ -2,13 +2,15 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { IsolatedCore, coreFolder, stoppedCleanly } from "../../../scripts/test-hc.ts";
+import { quietPort } from "../../../scripts/quiet-port.ts";
+import type { Entity } from "../../../next/protocol/v1.ts";
 import type { Machine } from "../../../packages/protocol/machines.ts";
 import type { SessionSnapshot } from "../../../packages/protocol/protocol.ts";
 import { createOvisClient, type OvisClient } from "../../../packages/sdk/index.ts";
 
 /**
  * What a launch through this server starts on a real runtime: the mode saved in Settings on the agent's command line, and
- * the project's Collie. This server's own process, a runtime of the test's own (Herdr 1, and herdr-core where
+ * the project's Collie; and what the new screens are told of terminals that were lost. This server's own process, a runtime of the test's own (Herdr 1, and herdr-core where
  * OVIS_TEST_HC_BIN names it), and stand-in agents that write down the arguments they were started with.
  */
 const HC = process.env["OVIS_TEST_HC_BIN"];
@@ -60,7 +62,7 @@ function pc(root: string, env: Record<string, string>) {
 }
 
 async function serve(root: string, env: Record<string, string>): Promise<{ url: string; client: OvisClient; stop: () => Promise<void> }> {
-  const port = 20_000 + Math.floor(Math.random() * 40_000);
+  const port = quietPort();
   const server = Bun.spawn([process.execPath, join(import.meta.dir, "../index.ts")], {
     env: { ...env, HOST: "127.0.0.1", PORT: String(port), OVIS_STATE_DIR: join(root, "ovis-state") }, stdin: "ignore", stdout: "ignore", stderr: "pipe",
   });
@@ -158,6 +160,40 @@ async function checkCollie(root: string, env: Record<string, string>, runtime: R
   expect(await collies()).toEqual([(await again.json() as { pane_id: string }).pane_id]);
 }
 
+/** What the new screens (next/) are told of this PC as they open, and while they stay open until it is as `wanted`. */
+async function pcAt(url: string, wanted: (pc: Entity & { kind: "pc" }) => boolean = () => true): Promise<Entity & { kind: "pc" }> {
+  const decoder = new TextDecoder(), over = AbortSignal.timeout(20_000);
+  let told = "", last: Entity | undefined;
+  try {
+    for await (const bytes of (await fetch(`${url}/v1/events`, { signal: over })).body!) {
+      const events = (told += decoder.decode(bytes, { stream: true })).split("\n\n");
+      told = events.pop()!;
+      for (const event of events) {
+        if (!event.startsWith("data: ")) continue;
+        const { entities, put } = JSON.parse(event.slice("data: ".length)) as { entities?: Entity[]; put?: Entity[] };
+        const pc = (entities ?? put)?.find((entity) => entity.kind === "pc");
+        if (pc && wanted(pc)) return pc;
+        last = pc ?? last;
+      }
+    }
+  } catch (error) { if (!over.aborted) throw error; }
+  throw new Error(`the server never told what is wanted of this PC, but ${JSON.stringify(last)}`);
+}
+
+/** Ovis opens its terminals so that a shell comes back in the place of a lost program: herdr-core itself says nothing of the loss then. */
+async function checkLost(root: string, env: Record<string, string>, runtime: Record<string, string>): Promise<void> {
+  const { url } = await serve(root, { ...env, ...runtime });
+  const hc = (...args: string[]) => JSON.parse(Bun.spawnSync([HC!, ...args], { env: JSON.parse(runtime["OVIS_HC_ENV"]!) as Record<string, string>, stderr: "inherit" }).stdout.toString()) as Record<string, unknown>;
+  const { address, pid } = hc("run", "--bg", "--no-parent", "--keep", "sleep", "600") as { address: string; pid: number };
+  expect(await pcAt(url)).not.toHaveProperty("lost");
+  const begun = Date.now(), { holder } = hc("server", "status") as { holder: { pid: number } };
+  process.kill(holder.pid, "SIGKILL");
+  await until(() => { const now = hc("get", address); return (now["pid"] && now["pid"] !== pid && !now["reason"]) || undefined; }, "a shell in its place");
+  // the server hears of it from herdr-core, which may be after the shell is there: a page that is open by then is told a moment later
+  const { lost } = await pcAt(url, (pc) => pc.lost !== undefined);
+  expect(lost).toBeWithin(begun, Date.now() + 1);
+}
+
 type Check = typeof check;
 
 async function onCore(checked: Check): Promise<void> {
@@ -196,4 +232,8 @@ describe.skipIf(process.platform === "win32")("the saved launch mode on an SDK c
 describe.skipIf(process.platform === "win32")("a project's Collie", () => {
   it.skipIf(!HC)("is one agent, kept over a restart and ended with its process, on herdr-core", () => onCore(checkCollie), TEST_MS);
   it.skipIf(NO_HERDR)("is one agent, kept over a restart and ended with its process, on Herdr 1", () => onHerdr1(checkCollie), TEST_MS);
+});
+
+describe.skipIf(process.platform === "win32")("terminals that were lost while no page was open", () => {
+  it.skipIf(!HC)("are told of once somebody opens the new screens, though each has a shell again", () => onCore(checkLost), TEST_MS);
 });

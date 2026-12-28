@@ -16,7 +16,7 @@ afterEach(() => { mock.restore(); });
 const question = { from: "A", key: "k1", question: "Merge the worker list?", choices: [{ label: "Merge it" }, { label: "Not yet" }] };
 
 function host() {
-  const state = { readOnly: false, bridge: false, drive: true, session: "talk-1", peer: "socket", agent: "claude", collies: undefined as string[] | undefined, listed: true, pane: "A" };
+  const state = { readOnly: false, drive: true, session: "talk-1", agent: "claude", collies: undefined as string[] | undefined, listed: true, pane: "A" };
   const orders: Parameters<AskPorts["send"]>[0][] = [];
   // this host's own look at the process in front, which confirms Claude's conversation
   spyOn(targets, "confirmedTargets").mockImplementation(async ({ panes, herdr_lifetime }) => Object.fromEntries(panes.flatMap(pane => {
@@ -24,7 +24,7 @@ function host() {
     return binding ? [[pane.pane_id, binding]] : [];
   })));
   spyOn(herdr, "paneProcessInfo").mockResolvedValue({ pane_id: "A", shell_pid: 1, foreground_processes: [{ pid: 2, name: "claude", argv: ["claude"] }] } as never);
-  const asks = new AskBook({ ...askJournal(), send: order => { orders.push(order); return { abort() {}, done: Promise.resolve({ sent: true }), scope: "s" }; }, publish() {}, now: () => Date.now(),
+  const asks = new AskBook({ ...askJournal(), send: order => { orders.push(order); return { abort() {}, done: Promise.resolve({ sent: true }), scope: "s" }; }, publish() {}, waits() {}, now: () => Date.now(),
     roster: async () => askRoster(await passiveSnapshot() as never), gone: async () => false });
   const session = (value: string) => value ? { agent: "claude", kind: "id", value, selection: value, source: "ovis:claude" } : null;
   const passiveSnapshot = async () => ({ herdr_lifetime: "r1", collies: state.collies ?? [state.pane], workspaces: [{ workspace_id: "w" }], tabs: [], agents: [], panes: [
@@ -33,10 +33,10 @@ function host() {
   ] });
   const call = async (path: string, init: RequestInit = {}) => {
     const url = new URL(path, "http://host");
-    return askRoutes({ request: new Request(url, init), url, pathname: url.pathname, loginOwner: "token", readOnly: state.readOnly, bridgeAuthorized: state.bridge,
+    return askRoutes({ request: new Request(url, init), url, pathname: url.pathname, loginOwner: "token", readOnly: state.readOnly,
       pairedDevice: { id: "phone", label: "Phone", role: "drive" }, relayPeer: undefined,
       permissions: { terminalGrant: () => ({ deviceId: "phone", readOnly: state.readOnly }) },
-      ctx: { services: { core: { asks, passiveSnapshot }, devices: { canDrive: () => state.drive } }, peer: { kind: state.peer } } } as never);
+      ctx: { services: { core: { asks, passiveSnapshot }, devices: { canDrive: () => state.drive } }, peer: { kind: "socket" } } } as never);
   };
   const client = createOvisClient({ transport: {
     openSocket() { throw new Error("unexpected socket"); },
@@ -112,17 +112,17 @@ it("takes a question only from a project's Collie, and none from Codex", async (
   expect(await (await call("/api/asks") as Response).json()).toEqual({ asks: [] });
 });
 
-it("refuses a conversation it cannot verify, a watching device and another PC", async () => {
+it("refuses a conversation it cannot verify, a watching device and one that may not drive", async () => {
   const { client, state } = host();
   state.session = "";
   await expect(client.asks.create(question)).rejects.toMatchObject({ code: "ask_target_required" });
   state.session = "talk-1";
   await expect(client.asks.create({ ...question, choices: [{ label: "/clear" }, { label: "No" }] })).rejects.toMatchObject({ code: "invalid_ask" });
-  for (const change of [{ readOnly: true }, { bridge: true }, { drive: false }, { peer: "channel" }]) {
+  for (const change of [{ readOnly: true }, { drive: false }]) {
     Object.assign(state, change);
     await expect(client.asks.create(question)).rejects.toMatchObject({ code: "ask_access" });
     await expect(client.asks.list()).rejects.toMatchObject({ code: "ask_access" });
-    Object.assign(state, { readOnly: false, bridge: false, drive: true, peer: "socket" });
+    Object.assign(state, { readOnly: false, drive: true });
   }
 });
 

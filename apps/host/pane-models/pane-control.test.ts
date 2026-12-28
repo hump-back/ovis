@@ -6,6 +6,7 @@ import type { HerdrPane } from "../../../packages/protocol/protocol.ts";
 import type { PaneModelState } from "../../../packages/protocol/pane-model.ts";
 import type { LeaseServerFrame } from "../../../packages/protocol/typing-lease.ts";
 import * as herdr from "../herdr/client.ts";
+import { createPiAskBridge, type PiSessionContext } from "../integrations/pi-ask.ts";
 import * as codex from "../approvals/codex.ts";
 import * as omoSocket from "../panes/omo-pane-socket.ts";
 import * as omoControl from "../agents/omo/omo-control.ts";
@@ -224,8 +225,10 @@ describe("a pane's model controls, as each agent offers them (today's paths, kep
     expect((await json(await route(hermes))).body).toEqual({ error: { code: "no_model_control", message: "This pane's agent takes no model change from here" } });
   });
 
-  function claudeTerminal(read: () => { model: string | null; history: string }, send: (text: string) => void) {
+  function claudeTerminal(read: () => { model: string | null; effort?: string | null; answered?: true; history: string }, send: (text: string) => void) {
     const foreground = { pid: 7 };
+    // a screen with no header: a test of a fresh Claude draws its own
+    spy(herdr, "paneRead", (async () => ({ text: "" })) as unknown as typeof herdr.paneRead);
     useTerminalCommandDeps({ heldApprovals: () => [], freeInput: async () => {}, inputEmpty: async () => true });
     restores.push(() => useTerminalCommandDeps(null));
     spy(runtime, "coreConnection", (() => ({
@@ -242,8 +245,8 @@ describe("a pane's model controls, as each agent offers them (today's paths, kep
     })) as unknown as typeof runtime.coreConnection);
     spy(claude, "claudeModelList", async () => STATE.models.map(({ id }) => ({ value: id, resolvedModel: id })));
     spy(conversation, "paneConversation", async () => {
-      const { model, history } = read();
-      return { metadata: { model, reasoning_effort: null }, history_id: history, source: "claude-transcript", turns: [], cursor: null, version: "1" };
+      const { model, effort = null, answered, history } = read();
+      return { metadata: { model, reasoning_effort: effort, ...(answered && { context: { used: 1, window: null } }) }, history_id: history, source: "claude-transcript", turns: [], cursor: null, version: "1" };
     });
     return foreground;
   }
@@ -326,6 +329,77 @@ describe("a pane's model controls, as each agent offers them (today's paths, kep
     }, () => { now = { model: "m1", history: "A" }; polls = 0; });
     const binding = (await json(await route(paneId))).body["binding"];
     expect(await json(await route(paneId, { binding, model: "m2" }))).toMatchObject({ status: 409, body: { error: { code: "outcome_unknown" } } });
+  });
+
+  /** The live screen of a Claude 2.1.354 nobody has prompted: its header names `runs`. Call it after claudeTerminal. */
+  const headerNames = (runs: () => string) => {
+    spy(claude, "claudeModelList", async () => [
+      { value: "opus", resolvedModel: "claude-opus-5-6", supportedEffortLevels: ["low", "medium", "high", "max"] },
+      { value: "sonnet", resolvedModel: "claude-sonnet-5-6", supportedEffortLevels: ["low", "medium", "high"] },
+    ]);
+    spy(herdr, "paneRead", (async ({ source }: { source: string }) => ({
+      text: source === "detection" ? ` ▐▛███▛█   Claude Code v2.1.354\n▝▜██████▀  ${runs()} · Claude Max\n ▝▝   ▝▝   ~/project\n\n❯` : "",
+    })) as unknown as typeof herdr.paneRead);
+  };
+  const efforts = (body: Record<string, unknown>) => (body as unknown as PaneModelState).efforts.map(({ id }) => id);
+
+  it("offers a fresh Claude's reasoning levels, shows what its header names, and types a pick of the very level it shows", async () => {
+    const paneId = freshPane();
+    panes({ [paneId]: showing("s1", "claude") });
+    const sent: string[] = [];
+    let now: { model: string | null; effort?: string; history: string } = UNUSED;
+    claudeTerminal(() => now, text => { sent.push(text); now = { model: null, effort: text.slice("/effort ".length), history: "written" }; });
+    headerNames(() => "Opus 5.6 with high effort");
+    const listed = (await json(await route(paneId))).body;
+    expect([listed["current"], efforts(listed)]).toEqual([{ model: "claude-opus-5-6", effort: "high" }, ["low", "medium", "high", "max"]]);
+    // the transcript its first /effort writes names no model: the header still does
+    expect(await json(await route(paneId, { binding: listed["binding"], effort: "high" }))).toMatchObject({
+      status: 200, body: { applied: true, current: { model: "claude-opus-5-6", effort: "high" } },
+    });
+    expect(sent).toEqual(["/effort high"]);
+    // now the transcript itself says it
+    expect((await route(paneId, { effort: "high" }))!.status).toBe(200);
+    expect(sent).toEqual(["/effort high"]);
+  });
+
+  it("offers the levels every model takes where the header is not readable, and none is said to be in force", async () => {
+    for (const screen of [async () => ({ text: "      Claude Code v2.1.354\n ▐▛███▛█   Opus 5.6 with\n▝▜██████▀  high effort" }), async () => { throw new herdr.HerdrError("timeout", "no answer"); }]) {
+      const paneId = freshPane();
+      panes({ [paneId]: showing("s1", "claude") });
+      const sent: string[] = [];
+      let now: { model: string | null; effort?: string; history: string } = UNUSED;
+      claudeTerminal(() => now, text => { sent.push(text); now = { model: null, effort: "medium", history: "written" }; });
+      headerNames(() => "");
+      spy(herdr, "paneRead", screen as unknown as typeof herdr.paneRead);
+      const listed = (await json(await route(paneId))).body;
+      expect([listed["current"], efforts(listed)]).toEqual([{ model: null, effort: null }, ["low", "medium", "high"]]);
+      expect(await json(await route(paneId, { binding: listed["binding"], effort: "medium" }))).toMatchObject({ status: 200, body: { applied: true, current: { model: null, effort: "medium" } } });
+      expect(sent).toEqual(["/effort medium"]);
+    }
+  });
+
+  it("takes the effort in the header only for the model beside it, and none once Claude answered", async () => {
+    const shown = async (now: { model: string; answered?: true }) => {
+      const paneId = freshPane();
+      panes({ [paneId]: showing("s1", "claude") });
+      claudeTerminal(() => ({ ...now, history: "written" }), () => {});
+      headerNames(() => "Opus 5.6 with high effort");
+      return (await json(await route(paneId))).body["current"];
+    };
+    expect(await shown({ model: "claude-opus-5-6" })).toEqual({ model: "claude-opus-5-6", effort: "high" });
+    expect(await shown({ model: "claude-sonnet-5-6" })).toEqual({ model: "claude-sonnet-5-6", effort: null });
+    expect(await shown({ model: "claude-opus-5-6", answered: true })).toEqual({ model: "claude-opus-5-6", effort: null });
+  });
+
+  it("types no effort into a fresh Claude whose session is not identified, whatever its header names", async () => {
+    const paneId = freshPane();
+    panes({ [paneId]: showing("s1", "claude") });
+    const sent: string[] = [];
+    claudeTerminal(() => ({ model: null, history: "unwritten:other" }), text => sent.push(text));
+    headerNames(() => "Opus 5.6 with medium effort");
+    const binding = (await json(await route(paneId))).body["binding"];
+    expect(await json(await route(paneId, { binding, effort: "high" }))).toMatchObject({ status: 409, body: { error: { code: "model_change_failed" } } });
+    expect(sent).toEqual([]);
   });
 
   it.each(["unwritten:launch:pane:1", "unwritten:other"])("types nothing into a Claude whose session is not identified yet (%s)", async (history) => {
@@ -713,11 +787,13 @@ describe("a model change at the pane's write gate", () => {
     const socket = join(dir, "4242.sock");
     let session = "/sessions/a.jsonl";
     let posts = 0;
+    let asked: unknown;
     const server = Bun.serve({
       unix: socket,
-      fetch: (request) => {
+      fetch: async (request) => {
         if (new URL(request.url).pathname === "/v1/state") return Response.json({ version: 1, flows: [], pid: 4242, sessionFile: session });
-        if (request.method === "POST") { posts++; return Response.json({ version: PI_BRIDGE_MODEL_VERSION, pid: 4242, ok: true }); }
+        // as an extension from before `sessionFile` answers: it reads the pid and the pick
+        if (request.method === "POST") { posts++; asked = await request.json(); return Response.json({ version: PI_BRIDGE_MODEL_VERSION, pid: 4242, ok: true }); }
         return Response.json({ version: PI_BRIDGE_MODEL_VERSION, pid: 4242, models: [{ id: "p/a", label: "A", levels: ["off", "low", "high"] }, { id: "p/b", label: "B", levels: [] }], current: "p/a", thinkingLevel: "low" });
       },
     });
@@ -743,6 +819,7 @@ describe("a model change at the pane's write gate", () => {
     expect(updated?.binding).not.toBe(listing!.binding);
     await again.change({ effort: "high" });
     expect([posts, inputLedger.mark(paneId)]).toEqual([1, before + 1]);
+    expect(asked).toEqual({ pid: 4242, effort: "high", sessionFile: "/sessions/b.jsonl" });
   });
 
   it("sends nothing to a pi whose session changed in the same terminal", async () => {
@@ -758,6 +835,96 @@ describe("a model change at the pane's write gate", () => {
     const before = inputLedger.mark(paneId);
     await expect(control.change({ effort: "high" })).rejects.toThrow("The agent in this pane changed: pick again from its list");
     expect(inputLedger.mark(paneId)).toBe(before);
+  });
+});
+
+describe("a pick on its way to a pi whose person moves to another session, with the extension pi loads", () => {
+  type Session = { file: string; model: string; level: string };
+
+  /**
+   * A pi with Ovis's own extension on a real socket. `move` is the person's /new or /resume: pi 0.69 and later end the
+   * extension of the session they leave and load another for the next one, as pi 1.4.0 does live; `keeps`: a pi that goes
+   * on with the one it has. `wait` runs wherever a change waits on something, so a test can move at each of these points.
+   */
+  async function movingPi(keeps: boolean, wait: () => void | Promise<void>) {
+    const left: Session = { file: "/sessions/a.jsonl", model: "p/a", level: "low" }, next: Session = { file: "/sessions/b.jsonl", model: "p/a", level: "low" };
+    let shown = left;
+    const models = ["a", "b"].map((id) => ({ provider: "p", id, name: id.toUpperCase() }));
+    const socket = join(newDir(), "4242.sock");
+    const extension = (own: () => Session) => createPiAskBridge({
+      events: { on: () => () => {}, emit: () => {} }, socketPath: socket, pid: 4242,
+      models: {
+        getThinkingLevel: () => own().level,
+        setModel: async (model) => { own().model = `p/${(model as { id: string }).id}`; return true; },
+        setThinkingLevel: (level) => { own().level = level; },
+        // pi ends an extension only once its requests are answered: the move goes on beside this one
+        levels: async () => { void wait(); return ["low", "high"]; },
+      },
+    });
+    const context = (own: Session): PiSessionContext => ({
+      hasUI: true, sessionManager: { getSessionFile: () => own.file, getBranch: () => [] },
+      get model() { return models.find(({ id }) => own.model === `p/${id}`); },
+      // the first thing the extension reads once a request came in
+      get scopedModels() { void wait(); return models.map((model) => ({ model })); },
+      modelRegistry: { find: (_provider, id) => models.find((model) => model.id === id) },
+    });
+    let loaded = extension(keeps ? () => shown : () => left);
+    await loaded.start(context(left));
+    restores.push(() => { void loaded.stop(); });
+    return { left, next, socket, move: (): Promise<void> => {
+      shown = next;
+      return keeps ? loaded.start(context(next)) : loaded.stop().then(() => { loaded = extension(() => next); return loaded.start(context(next)); });
+    } };
+  }
+
+  /** What became of a change for which the person moved at its `at`-th wait (0: never), and how often it waited. */
+  async function pickedAndMoved(at: number, keeps: boolean, named: boolean, change: { model: string } | { effort: string }) {
+    const paneId = freshPane();
+    let waits = Number.NEGATIVE_INFINITY, moved: Promise<void> | undefined;
+    const wait = () => { if (++waits === at) moved = live.move(); return moved; };
+    const live = await movingPi(keeps, wait);
+    // herdr's own pi integration names the session on Herdr 1, and here the old one to the end; herdr-core names none
+    seen.set(paneId, { agent: "pi", ...(named ? { agent_session: { agent: "pi", source: "herdr:pi", kind: "path", value: live.left.file } } : {}) });
+    bridges.set(paneId, { pid: 4242, socket: live.socket, still: async () => { await wait(); return true; } });
+    const control = (await paneControl(paneId, lane))!;
+    expect(await control.read()).not.toBeNull();
+    waits = 0;
+    const said = await control.change(change).then(() => "applied", (error: Error) => error.message);
+    const waited = waits;
+    await moved;
+    const { left, next } = live;
+    return { waited, end: { said, left: [left.model, left.level], next: [next.model, next.level] } };
+  }
+
+  let seen: ReturnType<typeof panes>;
+  const bridges = new Map<string, pi.PiForegroundBridge>();
+  function herdrWithPis() {
+    seen = panes({});
+    spy(omoSocket, "omoPaneSocket", (async () => null) as typeof omoSocket.omoPaneSocket);
+    spy(pi, "piForegroundBridge", (async (paneId: string) => bridges.get(paneId) ?? null) as typeof pi.piForegroundBridge);
+  }
+
+  const cases = [true, false].flatMap((named) => [true, false].flatMap((keeps) => [{ effort: "high" }, { model: "p/b" }].map((change) =>
+    [named ? "Herdr 1" : "herdr-core", keeps ? "one extension for both" : "an extension for each", "model" in change ? "model" : "level", { named, keeps, change }] as const)));
+  it.each(cases)("%s, %s: changes the %s of the session it was picked for or of none, and says which", async (_runtime, _extension, _what, { named, keeps, change }) => {
+    herdrWithPis();
+    const untouched = ["p/a", "low"], picked = "model" in change ? ["p/b", "low"] : ["p/a", "high"];
+    const applied = { said: "applied", left: picked, next: untouched };
+    const calm = await pickedAndMoved(0, keeps, named, change);
+    expect(calm.end).toEqual(applied);
+    // the first three waits are Ovis reading the choices again, before anything is sent. Bun's server, unlike the Node pi
+    // runs on, leaves such a read without an answer once it closes, and each would take its whole time limit
+    const first = keeps ? 1 : 4;
+    const ends = await Promise.all(Array.from({ length: calm.waited - first + 1 }, (_, index) => pickedAndMoved(first + index, keeps, named, change)));
+    const refused = ends.filter(({ end }) => end.said !== "applied");
+    for (const { end } of ends) if (end.said === "applied") expect(end).toEqual(applied);
+    for (const { end } of refused) expect(end).toEqual({ said: expect.any(String), left: untouched, next: untouched });
+    // never a word about models or levels, which were not the reason
+    expect([...new Set(refused.map(({ end }) => end.said))].filter((said) => ![
+      "The agent in this pane changed: pick again from its list", "pi is no longer the one program in this pane", "pi's extension could not be reached; nothing was sent",
+    ].includes(said))).toEqual([]);
+    // the person moved both before the change took hold and after it
+    expect([refused.length >= 5, refused.length < ends.length]).toEqual([true, true]);
   });
 });
 

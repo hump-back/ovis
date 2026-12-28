@@ -1,5 +1,6 @@
 import { createContext, useContext, useMemo, useSyncExternalStore, type ReactNode, type SetStateAction } from "react";
 import type { Machine } from "../../../../packages/protocol/machines.ts";
+import { alignStatusRows } from "../../../../packages/protocol/pane-status.ts";
 import type { AgentInfo, HerdrPane, SessionSnapshot } from "../../../../packages/protocol/protocol.ts";
 import { isDagViewerPane } from "./dagPane.ts";
 
@@ -47,19 +48,44 @@ const SNAPSHOT_CONTENT = new Set(["panes", "agents", "tabs", "workspaces"]);
 const ROLLUP = new Set(["agent_status"]);
 const DETAILS = new Set([
   "agent_status", "title", "terminal_title", "terminal_title_stripped", "revision",
-  "changed_at", "core_status_time", "finish_id", "background_tasks", "background_wait", "turn_failed",
-  "plan", "context", "copilot_processing", "agent_progress", "agent_kind", "agent_message", "state_change_seq",
+  "changed_at", "core_status_time", "finish_id", "background_tasks", "background_wait", "turn_failed", "finish_alert",
+  "plan", "context", "agent_progress", "agent_kind", "agent_message", "state_change_seq", "told",
 ]);
 /** Per-pane display fields that never affect activity/waiting/badge state across the roster. */
 const VOLATILE_DETAILS = new Set([
   "terminal_title", "terminal_title_stripped", "revision",
-  "background_tasks", "plan", "context", "agent_progress", "agent_kind", "agent_message",
+  "background_tasks", "finish_alert", "plan", "context", "agent_progress", "agent_kind", "agent_message",
 ]);
 
 function sameRollups<T>(before: T[], after: T[]): boolean {
   return before === after || (before.length === after.length && before.every((row, i) => sameData(row, after[i], ROLLUP)));
 }
 
+type Told = Pick<HerdrPane, "agent_status" | "turn_failed">;
+/** `told`: what the agent itself says, on a pane shown as waiting for the answer to its question card. */
+type AskingPane = HerdrPane & { readonly told?: Told };
+
+/**
+ * What the agent itself says, for what a message to it goes by: a Collie is at rest while its card waits, and takes one.
+ * Everything else reads the row, which says that it asks.
+ */
+export const toldStatus = (pane: HerdrPane): Told => (pane as AskingPane).told ?? pane;
+
+/** The panes a question card waits in, each shown as any agent that waits for an answer. */
+function withAsking(machine: Machine, asking: ReadonlySet<string> | undefined): Machine {
+  if (!asking || !machine.snapshot) return machine;
+  let { snapshot } = machine;
+  for (const id of asking) {
+    const pane = snapshot.panes.find((row) => row.pane_id === id);
+    if (!pane?.agent || pane.agent_status === "blocked") continue;
+    const { turn_failed, ...rest } = pane;
+    const row: AskingPane = { ...rest, agent_status: "blocked", agent_kind: "question", told: { agent_status: pane.agent_status, ...(turn_failed && { turn_failed }) } };
+    snapshot = alignStatusRows({ ...snapshot, panes: snapshot.panes.map((other) => other === pane ? row : other) }, row);
+  }
+  return snapshot === machine.snapshot ? machine : { ...machine, snapshot };
+}
+
+const NO_PANES: ReadonlySet<string> = new Set();
 type Listener = () => void;
 const NOOP_SUBSCRIBE = (_listener: Listener) => () => {};
 const ZERO = () => 0;
@@ -69,6 +95,9 @@ const address = (machine: string, pane: string) => JSON.stringify([machine, pane
 export class RosterStore {
   roster: Machine[] = [];
   others: readonly Machine[] = [];
+  /** the same rows as the PCs told them, which the next word of a PC is applied to */
+  private readonly told: { roster: Machine[]; others: readonly Machine[] } = { roster: this.roster, others: this.others };
+  private readonly asking = new Map<string, ReadonlySet<string>>();
   private readonly listeners = new Set<Listener>();
   private readonly attentionListeners = new Set<Listener>();
   private readonly watching = new Map<string, Set<Listener>>();
@@ -141,13 +170,42 @@ export class RosterStore {
     });
   }
 
+  /** `machines`, each as its PC told it. */
+  toldMachines(list: readonly Machine[]): Machine[] {
+    if (this.asking.size === 0) return this.machines(list);
+    const told = new Map([...this.told.roster, ...this.told.others].map(({ id, snapshot }) => [id, snapshot]));
+    return list.map((machine) => ({ ...machine, snapshot: told.get(machine.id) ?? machine.snapshot }));
+  }
+
+  askingOf = (id: string): ReadonlySet<string> => this.asking.get(id) ?? NO_PANES;
+
+  /** The panes of a PC whose agent asks its person with a question card (useWaitingAsks.ts). */
+  setAsking(id: string, panes: ReadonlySet<string>) {
+    const before = this.askingOf(id);
+    if (panes.size === before.size && [...panes].every((pane) => before.has(pane))) return;
+    if (panes.size > 0) this.asking.set(id, panes); else this.asking.delete(id);
+    this.show("roster", this.told.roster);
+    this.show("others", [...this.told.others]);
+  }
+
   setMachines = (action: SetStateAction<Machine[]>) => {
-    const next = typeof action === "function" ? action(this.roster) : action;
-    if (next !== this.roster) this.publish("roster", next);
+    const next = typeof action === "function" ? action(this.told.roster) : action;
+    if (next !== this.told.roster) this.show("roster", next);
   };
 
   setOthers(next: readonly Machine[]) {
-    if (next !== this.others) this.publish("others", [...next]);
+    if (next !== this.told.others) this.show("others", [...next]);
+  }
+
+  private show(source: "roster" | "others", next: Machine[]) {
+    if (this.asking.size === 0) {
+      this.publish(source, next);
+      // the rows it kept from before
+      this.told[source] = this[source] as Machine[];
+      return;
+    }
+    this.told[source] = next;
+    this.publish(source, next.map((machine) => withAsking(machine, this.asking.get(machine.id))));
   }
 
   private publish(source: "roster" | "others", next: Machine[]) {

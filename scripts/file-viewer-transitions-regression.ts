@@ -6,6 +6,8 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import type { Locator, Request } from "playwright-core";
 import { pageFileHooks, pageMediaResponse, PAGE_MEDIA_LIFETIME_MS, forgetPageMedia } from "../apps/host/services/files/file-page.ts";
+import { appContext } from "./app-context.ts";
+import { FIRST_LOAD_TIMEOUT_MS, gotoFirstLoad, waitForFirstLoad } from "./browser-page.ts";
 import { sheetRisen } from "./settings-page.ts";
 import { drawsNoDroplet } from "./draws-no-droplet.ts";
 import { sheetsSettled } from "./sheets-settled.ts";
@@ -38,13 +40,14 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
     assert.deepEqual(longTasks, [], `${name}: no task held the page for two seconds`);
   };
   if (m.units.standalone) for (const width of [1280, 601, 600, 390]) {
-    const readerContext = await withoutWorker(await browser.newContext({ viewport: { width, height: 800 } }));
+    const readerContext = await withoutWorker(await appContext(browser, { viewport: { width, height: 800 }, serviceWorkers: "allow" }));
     await drawsNoDroplet(readerContext);
     try {
       const readerPage = await readerContext.newPage();
-      await readerPage.goto(`${origin}/?read=${encodeURIComponent(join(root, "long.md"))}`);
       const readerBody = readerPage.locator(".file-reader-body");
-      await readerBody.locator(".file-viewer-markdown p").first().waitFor();
+      await gotoFirstLoad(readerPage, `${origin}/?read=${encodeURIComponent(join(root, "long.md"))}`, {
+        waitFor: readerBody.locator(".file-viewer-markdown p").first(),
+      });
       const readerPreview = readerBody.locator('.file-viewer-markdown[data-drawn="complete"]');
       // A loaded runner can take longer to draw this large file; the signal ends the wait early (#4185).
       await readerPreview.waitFor({ timeout: 30_000 });
@@ -98,7 +101,7 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
   assert.ok(local?.snapshot);
   const remote: Machine = { ...local, id: "remote-fixture", name: "Remote fixture", snapshot: { ...local.snapshot, panes: [], workspaces: [], tabs: [], layouts: [], agents: [] } };
   if (m.units.standalone) for (const target of ["remote-fixture", "local", "missing-fixture"]) {
-    const ownerContext = await withoutWorker(await browser.newContext());
+    const ownerContext = await withoutWorker(await appContext(browser, { serviceWorkers: "allow" }));
     await drawsNoDroplet(ownerContext);
     const fileRequests: string[] = [];
     await ownerContext.addInitScript(({ stored, pane }) => {
@@ -122,15 +125,20 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
       await route.continue();
     });
     const ownerPage = await ownerContext.newPage();
-    ownerPage.setDefaultTimeout(10_000);
-    await ownerPage.goto(`${origin}/?machine=${target}&file=${encodeURIComponent(markdownPath)}`);
+    // each load starts the whole app, which took a starved runner past 10 s; the document's text ends the wait early
+    ownerPage.setDefaultTimeout(30_000);
+    await gotoFirstLoad(ownerPage, `${origin}/?machine=${target}&file=${encodeURIComponent(markdownPath)}`, {
+      waitFor: target === "missing-fixture"
+        ? ownerPage.getByText("That link's PC is not set up here", { exact: true })
+        : ownerPage.locator(".file-viewer-markdown").getByRole("heading", { name: "Markdown preview", exact: true }),
+    });
     if (target === "missing-fixture") {
-      await ownerPage.getByText("That link's PC is not set up here", { exact: true }).waitFor();
       assert.equal(await ownerPage.locator(".file-viewer").count(), 0);
       assert.equal(fileRequests.length, 0, "an unknown PC never reads the local file");
       const readerPage = await ownerContext.newPage();
-      await readerPage.goto(`${origin}/?read=${encodeURIComponent(markdownPath)}&machine=${target}`);
-      await readerPage.locator(".file-reader .file-viewer-note[role=alert]").waitFor();
+      await gotoFirstLoad(readerPage, `${origin}/?read=${encodeURIComponent(markdownPath)}&machine=${target}`, {
+        waitFor: ".file-reader .file-viewer-note[role=alert]",
+      });
       assert.deepEqual(await readerPage.locator(".file-reader .file-viewer-note").allTextContents(), ["That PC is not reachable right now."]);
       assert.equal(fileRequests.some((path) => path.startsWith("/api/fs/")), false, "the reader never reads the local file for another PC");
       const rawLink = await readerPage.getByRole("link", { name: "Open raw file", exact: true }).getAttribute("href");
@@ -140,7 +148,6 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
       assert.equal(rawUrl.searchParams.get("path"), markdownPath, "recovery keeps the requested file");
       await readerPage.close();
     } else {
-      await ownerPage.locator(".file-viewer-markdown").getByRole("heading", { name: "Markdown preview", exact: true }).waitFor();
       const prefix = target === "local" ? "/api/fs/" : "/api/machines/remote-fixture/fs/";
       assert.ok(fileRequests.length >= 2 && fileRequests.every((path) => path.startsWith(prefix)), fileRequests.join(", "));
       await ownerPage.waitForFunction((path) => new URLSearchParams(location.search).get("file") === path, markdownPath);
@@ -149,8 +156,9 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
       assert.equal(new URL(link, origin).searchParams.get("machine") ?? "local", target);
       fileRequests.length = 0;
       const readerPage = await ownerContext.newPage();
-      await readerPage.goto(new URL(link, origin).href);
-      await readerPage.locator(".file-reader .file-viewer-markdown").getByRole("heading", { name: "Markdown preview", exact: true }).waitFor();
+      await gotoFirstLoad(readerPage, new URL(link, origin).href, {
+        waitFor: readerPage.locator(".file-reader .file-viewer-markdown").getByRole("heading", { name: "Markdown preview", exact: true }),
+      });
       assert.ok(fileRequests.length >= 2 && fileRequests.every((path) => path.startsWith(prefix)), fileRequests.join(", "));
       await readerPage.close();
       await ownerPage.reload();
@@ -293,10 +301,10 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
       await sheetsSettled(page);
       await contents.getByRole("button", { name: "Run scripts", exact: true }).click();
       await frame.getByText("contents ran", { exact: true }).waitFor();
-      // the sheet is still rising when the page shows: a click aimed into the frame meanwhile lands beside the anchor
-      await sheetsSettled(page);
       const opened = await page.evaluate(() => history.length);
-      await frame.locator("#toc").click();
+      // the frame's own navigation is under test: a pointer's click into a frame this new is now and then lost, on a
+      // still sheet and in a page without Ovis too, and then no entry is made
+      await frame.locator("#toc").dispatchEvent("click");
       await page.waitForFunction((length) => history.length === length + 1, opened);
       if (close === "scrim") await page.locator(".file-viewer-scrim").evaluate((scrim) => scrim.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
       else await contents.getByRole("button", { name: "Close file", exact: true }).click();
@@ -439,8 +447,8 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
       }).observe(document, { childList: true, subtree: true });
     });
     const brokenImage = imagePage.getByRole("button", { name: "Chat broken inline", exact: true }).and(imagePage.locator(".markdown-file"));
-    const brokenFallback = brokenImage.waitFor({ state: "attached", timeout: 10_000 });
-    await imagePage.goto(`${origin}/?pane=${encodeURIComponent(pane)}&view=chat`);
+    const brokenFallback = waitForFirstLoad(brokenImage, { state: "attached" });
+    await gotoFirstLoad(imagePage, `${origin}/?pane=${encodeURIComponent(pane)}&view=chat`);
     await brokenFallback;
     // Every picture of the chat drawn before a press on it or beside it: a picture whose size is not yet known holds a
     // slot of its own shape, and drawn under a press it moves what lies under the pointer between the press's down and
@@ -504,8 +512,7 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
         throw new Error(`${what}: ${error instanceof Error ? error.message : String(error)}; report page: ${JSON.stringify({ state, frames: reportPage.frames().map((frame) => frame.url()), navigations: reportNavigations.slice(-30) })}`, { cause: error });
       });
     };
-    await reportPage.goto(`${origin}/?pane=${encodeURIComponent(pane)}&view=chat`);
-    await reportPage.locator(".conn-live").waitFor();
+    await gotoFirstLoad(reportPage, `${origin}/?pane=${encodeURIComponent(pane)}&view=chat`, { waitFor: ".conn-live" });
     const webReportLink = reportPage.getByRole("link", { name: "web report", exact: true });
     const conversationUrl = reportPage.url();
     for (const close of ["button", "back"] as const) {
@@ -632,8 +639,7 @@ export async function fileViewerTransitions(m: FileViewerShared, a: FileViewerRe
     try {
       await page.setViewportSize({ width: 1280, height: 800 });
       await page.goto(reportUrl);
-      await page.goto(`${origin}/?pane=${encodeURIComponent(pane)}&view=chat`);
-      await page.locator(".conn-live").waitFor();
+      await gotoFirstLoad(page, `${origin}/?pane=${encodeURIComponent(pane)}&view=chat`, { waitFor: ".conn-live", timeoutMs: FIRST_LOAD_TIMEOUT_MS });
       const beside = page.locator(".doc-panel:not(.is-hidden)");
       const screen = async (): Promise<Screen> => {
         if (page.url().startsWith(reportUrl)) return "previous";

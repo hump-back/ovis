@@ -30,6 +30,8 @@ export interface Pane {
   /** what an ANSI read shows instead of `screen`: the pane's viewport, scrolled off its live screen */
   viewport?: string;
   visibleScreen?: string;
+  /** the styles an ANSI read gives `screen` (codexQueueColors): none without it */
+  colors?: (screen: string) => string;
   nextRead?: { text: string; delay: number } | undefined;
   replyLostOn?: string | undefined;
   holdSend?: Promise<unknown> | undefined;
@@ -50,6 +52,12 @@ export interface Pane {
   onProcessInfo?: (() => void) | undefined;
 }
 
+/** `screen` with the styles Codex 0.179 gives its collapsed queue, as both runtimes hand them on */
+export const codexQueueColors = (screen: string): string => screen
+  .replace(/^• (?=Queued follow-up inputs$)/m, "\u001b[0m\u001b[2m• \u001b[0m")
+  .replace(/^ {2}\? (\d+ questions?)(.*)$/m, "\u001b[0m\u001b[2m  ? \u001b[0m\u001b[1m$1\u001b[0m\u001b[2m$2\u001b[0m")
+  .replace(/^ {4}(\S+) to answer$/m, "    \u001b[0m\u001b[1m\u001b[38;2;255;255;255m$1\u001b[0m\u001b[2m to answer\u001b[0m");
+
 export async function withPane(agent: string, status: string, screen: string, run: (pane: Pane) => Promise<void>): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "herdr-prompt-answer-"));
   const path = join(root, "herdr.sock");
@@ -69,7 +77,7 @@ export async function withPane(agent: string, status: string, screen: string, ru
         pane.nextReadFails = false;
         return void socket.destroy();
       }
-      const screen = () => request.params.source === "visible" && pane.visibleScreen !== undefined ? pane.visibleScreen : request.params.format === "ansi" ? pane.viewport ?? pane.screen : pane.screen;
+      const screen = () => request.params.source === "visible" && pane.visibleScreen !== undefined ? pane.visibleScreen : request.params.format === "ansi" ? pane.viewport ?? pane.colors?.(pane.screen) ?? pane.screen : pane.screen;
       const gate = pane.holdRead;
       if (gate) {
         pane.holdRead = undefined;
@@ -91,7 +99,6 @@ export async function withPane(agent: string, status: string, screen: string, ru
         : pane.agent === "omp" ? [pane.ompStopped ? { pid: 4100, argv: ["/bin/bash"] } : { pid: 4242, argv: ["omp"] }]
         : pane.agent === "pi" ? [pane.piGone ? { pid: 4100, argv: ["/bin/bash"] } : { pid: 4343, argv: ["node", "/usr/local/bin/pi"] }]
         : pane.agent === "hermes" ? [pane.hermesStopped ? { pid: 4100, argv: ["/bin/zsh"] } : { pid: 4444, argv: pane.hermesArgv ?? ["/usr/local/bin/hermes"] }]
-        : pane.agent === "kiro" ? [{ pid: 4545, argv: ["kiro-cli", "chat"] }]
         // a Codex pane runs Codex: its rollout is read only while one does
         : pane.agent === "codex" ? [{ pid: 2147483647, argv: ["/usr/bin/codex"] }] : [] } });
     }
@@ -251,9 +258,6 @@ export const RESUME = ["Resume the task", "Start over", "Quit"];
 
 export const DELETE = ["Keep the branch", "Delete the branch", "Quit"];
 
-export const gjcSelector = (at = 0, rows = ["OpenAI-compatible", "Anthropic-compatible"]) =>
-    `Step 1: Compatibility\n\n${rows.map((row, index) => `${index === at ? "❯" : " "} ${row}`).join("\n")}\n[↑↓ to navigate, Enter to select, Esc to cancel]\n`;
-
 export function moving(pane: Pane, rows: string[], draw: (at: number) => string = (at) => menu(rows, at), start = 0): void {
     let at = start;
     pane.onSent = (sent) => {
@@ -262,9 +266,6 @@ export function moving(pane: Pane, rows: string[], draw: (at: number) => string 
       pane.screen = draw(at) + (sent.startsWith("text:") ? `\n${sent.slice(5)}\n` : "");
     };
   }
-
-export const gjcCustomScreen = (at = 0, draft: string | null = null, question = "Which scope?") =>
-    `──────────────\n\n${question}\n\n──────────────\n${["Read only", "Other (type your own)", "Ask about these choices"].map((label, index) => `│${at === index ? "" : " "} ${label} │`).join("\n")}\n──────────────\n\n${draft === null ? "↑/↓ select enter esc PgUp/PgDn/Ctrl+u/d: question · Wheel: transcript" : `> ${draft}\n\nenter submit esc back to options ctrl+g external editor PgUp/PgDn: question · Wheel: transcript`}\n\n──────────────\n`;
 
 export async function pastSettle(run: (advance: (ms: number) => void) => Promise<void>): Promise<void> {
     let now = Date.now() + 60_000;

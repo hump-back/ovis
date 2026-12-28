@@ -11,7 +11,7 @@ import { HerdrError } from "../herdr/client.ts";
 import { serveWire } from "../herdr/wire.ts";
 import * as served from "../runtime/capabilities.ts";
 import { inputLedger, ovisWriter, typingOf, type Writer } from "../terminal/input-ledger.ts";
-import { ClaudeRedraw, REDRAW_POLL_MS } from "./claude-redraw.ts";
+import { ClaudeRedraw, PASTE_DRAW_MS, REDRAW_POLL_MS } from "./claude-redraw.ts";
 import { PASTE_VOUCHED_MS, PasteWatch } from "./paste-watch.ts";
 import { claudeBox, claudeBoxHolds, claudeBoxWords } from "./claude-box.ts";
 import { createSubmitText } from "./composer.ts";
@@ -102,6 +102,15 @@ const inTurn = (...screens: readonly Screen[]): Screen => {
   let reads = 0;
   return { get plain() { return screens[Math.min(reads++, screens.length - 1)]!.plain; }, ansi: screens[0]!.ansi };
 };
+
+/** A pause takes no time here, but the clock counts it: a Claude that never draws the paste is waited for PASTE_DRAW_MS. */
+function hurried(): Disposable {
+  const now = performance.now.bind(performance);
+  let ahead = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => now() + ahead);
+  const pauses = spyOn(Bun, "sleep").mockImplementation(async (ms) => { ahead += Number(ms); });
+  return { [Symbol.dispose]() { pauses.mockRestore(); clock.mockRestore(); } };
+}
 
 let root: string;
 let claude: ReturnType<typeof Bun.spawn>;
@@ -287,6 +296,15 @@ describe.each(runtimes)("on %s", (name, serve) => {
     expect(writes).toEqual(["paste", "Enter"]);
   });
 
+  // v0.5.19 pressed Enter over the empty box at once, and Claude took both in order
+  it.each<[string, Screen, () => Promise<string>]>([
+    ["at once, over an empty box", BARE, () => send()], ["at once, over Claude's own tip", EMPTY, () => send()], ["queued, over an empty box", BARE, () => queue()],
+  ])("sends a message that a slow Claude draws only after 1.4 seconds: %s", async (_how, undrawn, go) => {
+    during("Enter", [lasting(1_400, undrawn, PASTED)]);
+    expect(await go()).toBe("sent");
+    expect(writes).toEqual(["paste", "Enter"]);
+  });
+
   it("presses Enter on a paste Claude folds, once its box shows more than Claude's own tip", async () => {
     during("Enter", [EMPTY, REDRAW, FOLDED]);
     expect(await send(LONG)).toBe("sent");
@@ -312,6 +330,7 @@ describe.each(runtimes)("on %s", (name, serve) => {
       ["our folded paste, and empty again in the same look", () => inTurn(FOLDED, BARE)],
       ["our folded paste, and gone in the same look", () => inTurn(FOLDED, NO_BOX)],
     ])("leaves the paste without Enter when its box stays %s", async (_what, box) => {
+      using _clock = hurried();
       const looks = during("Enter", [box]);
       const since = performance.now();
       expect(await send(LONG)).toBe("submit_partial");
@@ -371,6 +390,7 @@ describe.each(runtimes)("on %s", (name, serve) => {
       ["the message above a prompt with nothing in it", [reader(`$  ${TEXT}`, "$")]],
       ["another folded paste that took the place of ours", [reader("$  [Pasted text #1 +2 lines]"), reader("$  [Pasted text #2 +2 lines]")]],
     ])("leaves the paste without Enter while its prompt shows %s", async (what, looks) => {
+      using _clock = hurried();
       after(...looks);
       expect(await send(what.startsWith("another") ? LONG : TEXT)).toBe("submit_partial");
       expect(writes).toEqual(["paste"]);
@@ -409,6 +429,7 @@ describe.each(runtimes)("on %s", (name, serve) => {
       ["the last of two with the same message", [...SAME, ...SAME, "$"], [...SAME, `$  ${TEXT}`]],
       ["between two others", [...ONE, ...SAME, ...ONE, "$"], [`$  ${TEXT}`]],
     ])("takes no old prompt with the same message for the live one: %s", async (_which, above, left) => {
+      using _clock = hurried();
       after(screenOf(...left));
       const enter = shown;
       shown = () => writes.length === 0 ? screenOf(...above) : enter();
@@ -436,6 +457,7 @@ describe.each(runtimes)("on %s", (name, serve) => {
       ["but not under other rows", ["claude: before", "claude: ok", STATUS], "submit_partial"],
       ["but not with fewer rows than before", ["claude: ok", STATUS], "submit_partial"],
     ])("takes the same message for a new one when its rows pushed the old one out at the top, %s", async (_what, kept, result) => {
+      using _clock = hurried();
       shown = () => writes.length === 0 ? screenOf(...WRAPPED, "claude: ok", STATUS, "$") : screenOf(...kept, ...WRAPPED);
       expect(await send()).toBe(result);
       expect(writes).toEqual(result === "sent" ? ["paste", "Enter"] : ["paste"]);
@@ -543,11 +565,12 @@ describe.each(runtimes)("on %s", (name, serve) => {
       expect(JSON.stringify(told)).not.toContain(check);
     });
 
-    it("stays without Enter when its box stays empty for a second", async () => {
+    it("stays without Enter when its box stays empty for five seconds", async () => {
+      using _clock = hurried();
       during("Enter", [BARE]);
       const since = performance.now();
       expect(await queue()).toBe("submit_changed");
-      expect(performance.now() - since).toBeGreaterThan(900);
+      expect(performance.now() - since).toBeGreaterThan(PASTE_DRAW_MS);
       expect(writes).toEqual(["paste"]);
     });
 
@@ -615,6 +638,7 @@ describe.each(runtimes)("on %s", (name, serve) => {
         ["a masked prompt came up", () => busy(PASTED_ROWS, PASTED_ROWS, { under: () => ["[sudo] password for dev:"] })],
         ["a card came up", () => ({ get plain() { return `${CARD.plain}\n  ${performance.now()} tokens`; }, ansi: CARD.ansi })],
       ])("leaves its paste without Enter when %s", async (_what, box) => {
+        using _clock = hurried();
         before(busy("❯ "), box());
         expect(await go()).not.toBe("sent");
         expect(writes).toEqual(["paste"]);
@@ -727,6 +751,7 @@ describe.each(runtimes)("on %s", (name, serve) => {
       ["one more word at the end", (rows) => rows.map((row, at) => rows[at + 1]?.startsWith("──") ? `${row.trimEnd()} now` : row)],
       ["no bottom line", (rows) => rows.map((row) => row.startsWith("──") ? "" : row)],
     ])("leaves it without Enter while the screen shows %s", async (_what, change) => {
+      using _clock = hurried();
       const plain = change(after.plain.split("\n")).join("\n");
       low([{ plain, ansi: plain, stored: after.stored.replace(after.plain.trimEnd(), plain.trimEnd()) }]);
       await withheld(send(sent));

@@ -12,7 +12,7 @@ let touch = true;
 
 beforeEach(() => {
   touch = true;
-  page = openComposerPage({ dictation: "real" });
+  page = openComposerPage();
   const matchMedia = page.window.matchMedia.bind(page.window);
   Object.defineProperty(page.window, "matchMedia", { configurable: true, value: (query: string) => {
     const media = matchMedia(query);

@@ -1,0 +1,69 @@
+## a tip under the answer
+› Tell me the tall export story again
+  Point 17: the export job reads its input before the import has finished, so step 17 of the export
+  report has to wait for it and is written later.
+
+  Point 18: the export job reads its input before the import has finished, so step 18 of the export
+  report has to wait for it and is written later.
+
+  Point 19: the export job reads its input before the import has finished, so step 19 of the export
+  report has to wait for it and is written later.
+
+  Point 20: the export job reads its input before the import has finished, so step 20 of the export
+  report has to wait for it and is written later.
+
+  Point 21: the export job reads its input before the import has finished, so step 21 of the export
+  report has to wait for it and is written later.
+
+  Point 22: the export job reads its input before the import has finished, so step 22 of the export
+  report has to wait for it and is written later.
+
+  Point 23: the export job reads its input before the import has finished, so step 23 of the export
+  report has to wait for it and is written later.
+
+  Point 24: the export job reads its input before the import has finished, so step 24 of the export
+  report has to wait for it and is written later.
+  └ Tip: Use /side to start a side conversation in a fork without polluting the main thread.
+
+  Worked for <1s • 1:34 AM
+
+
+› Ask Codex to do anything
+
+  stub default · C:\ov7555\work · Why did the nightly report fail
+  ← for agents · ? for shortcuts                                           ⚠ 1 warning · f2 to view
+
+## a question longer than the pane
+› Tell me the tall backup story once more, and please keep every single step of it in the order in…
+
+  Point 17: the backup job reads its input before the import has finished, so step 17 of the backup
+  report has to wait for it and is written later.
+
+  Point 18: the backup job reads its input before the import has finished, so step 18 of the backup
+  report has to wait for it and is written later.
+
+  Point 19: the backup job reads its input before the import has finished, so step 19 of the backup
+  report has to wait for it and is written later.
+
+  Point 20: the backup job reads its input before the import has finished, so step 20 of the backup
+  report has to wait for it and is written later.
+
+  Point 21: the backup job reads its input before the import has finished, so step 21 of the backup
+  report has to wait for it and is written later.
+
+  Point 22: the backup job reads its input before the import has finished, so step 22 of the backup
+  report has to wait for it and is written later.
+
+  Point 23: the backup job reads its input before the import has finished, so step 23 of the backup
+  report has to wait for it and is written later.
+
+  Point 24: the backup job reads its input before the import has finished, so step 24 of the backup
+  report has to wait for it and is written later.
+
+  Worked for <1s • 1:37 AM
+
+
+› Ask Codex to do anything
+
+  stub default · C:\ov7555\work · Why did the weekly report fail?
+  ← for agents · ? for shortcuts                                           ⚠ 1 warning · f2 to view

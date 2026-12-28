@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
 import { OPENCODE_LAST_SEEN_SOURCE } from "./opencode-session.ts";
-import { agentSessionKey, boundConversation, sameAgentSession, sameBoundSession, samePaneSession, sessionBinding } from "./live-session.ts";
+import { agentSessionKey, boundConversation, keyedConversation, paneSessionKey, sameAgentSession, sameBoundSession, samePaneSession, sessionBinding } from "./live-session.ts";
 
 const session = { agent: "claude", kind: "id", source: "herdr:claude", value: "s" };
 const pane = { terminal_id: "term", pane_id: "p", agent: "claude", agent_session: session };
@@ -84,4 +84,10 @@ it("names the same conversation across a moved pane, a new host's selection and 
     .toBe(bound("codex", "thread", "thread"));
   // one Pi file holds every branch
   expect(bound("pi", "file", "branch-1")).not.toBe(bound("pi", "file", "branch-2"));
+});
+
+it("names no conversation for a pane the host names none for, and otherwise the one a binding of it names", () => {
+  const claude = { ...pane, agent_session: { ...session, selection: "chosen" } };
+  expect(keyedConversation(paneSessionKey(claude))).toBe(boundConversation(sessionBinding(claude, "original")!));
+  expect(keyedConversation(paneSessionKey({ ...pane, agent_session: null }))).toBeNull();
 });

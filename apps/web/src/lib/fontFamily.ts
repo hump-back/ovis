@@ -1,8 +1,8 @@
-// Ovis Powerline is a ~904 B subset of Symbols Nerd Font Mono covering only the eight Powerline
+// Ovis Powerline is a ~860 B subset of Symbols Nerd Font Mono covering only the eight Powerline
 // separators (U+E0A0-E0A3, U+E0B0-E0B3), placed first so prompts using Powerline separators never
 // fetch the 1.23 MB icon font.
 export const POWERLINE_FONT = '"Ovis Powerline"';
-// Symbols Nerd Font Mono is the app's own (PaneTerminal.css) and covers only the private use
+// Symbols Nerd Font Mono is the app's own (packages/terminal/terminal.css) and covers only the private use
 // area (minus Powerline), so it never sizes a cell: it draws the Nerd Font icons a prompt or `ls`
 // replacement prints, which no system font has and Safari will not take from a font the user installed.
 // It stays ahead of a chosen font too, so the icons draw even when that font has none.

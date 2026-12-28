@@ -121,4 +121,4 @@ export const COMPOSER_NOTE_ACTION_CLS =
   "btn composer-note-action h-[var(--bar-control-h)] min-h-[var(--bar-control-h)] [@media(pointer:coarse)]:min-h-[var(--touch-target)] px-[var(--space-2-5)] text-meta";
 
 export const COMPOSER_GREETING_BASE_CLS =
-  "composer-greeting absolute bottom-full inset-x-[var(--space-4)] max-w-[var(--content-w)] mx-auto pb-[var(--space-4)] text-center [text-wrap:balance] [overflow-wrap:anywhere] [@media(pointer:coarse)]:pointer-events-none [.composer[data-dictating]_&]:invisible";
+  "composer-greeting absolute bottom-full inset-x-[var(--space-4)] max-w-[var(--content-w)] mx-auto pb-[var(--space-4)] text-center [text-wrap:balance] [overflow-wrap:anywhere] [@media(pointer:coarse)]:pointer-events-none";

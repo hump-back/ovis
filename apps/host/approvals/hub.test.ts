@@ -62,19 +62,6 @@ function ask(hook: { command: string; args: string[] }, event: unknown) {
 }
 
 describe("which launches get the hook", () => {
-  it("does not drop a replacement launch when the old one abandons the same pane", () => {
-    const { hub } = hubIn();
-    hub.launchArgs("fake", "p1", undefined, "1.0.0");
-    const abandoned = hub.launchCleanup("p1");
-    hub.forgetPanes();
-    const replacement = hookOf(hub.launchArgs("fake", "p1", undefined, "1.0.0")!);
-    const cleanup = hub.launchCleanup("p1");
-    abandoned();
-    expect(existsSync(keyFile(replacement))).toBe(true);
-    cleanup();
-    expect(existsSync(keyFile(replacement))).toBe(false);
-  });
-
   it("adds none to an agent the hub has no adapter for, and opens no listener for it", () => {
     const { hub } = hubIn();
     expect(hub.handles("codex")).toBe(false);

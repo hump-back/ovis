@@ -496,13 +496,9 @@ describe("jobs that hold a write permission, an environment or a secret", () => 
     expect(GITHUB_HOSTED_LABELS.filter((label) => !coveredLabels(repository).includes(label))).toEqual([]);
   });
 
-  test("the Pages deploy, the release's publish job and the desktop app's build count as privileged", () => {
+  test("the Pages deploy and the release's publish job count as privileged", () => {
     expect(privileges(repository, "pages.yml", repository["pages.yml"]!.jobs.deploy!)).toEqual(["pages: write", "id-token: write", "environment"]);
     expect(privileges(repository, "release.yml", repository["release.yml"]!.jobs.publish!)).toEqual(["contents: write"]);
-    // Release hands the desktop workflow the Mac and Windows signing secrets; its build reads them
-    expect(repository["release.yml"]!.jobs.desktop!.secrets).toBeDefined();
-    const build = privileges(repository, "desktop.yml", repository["desktop.yml"]!.jobs.build!);
-    expect(build).toEqual(["secrets.MAC_NOTARY_KEY_P8", "secrets.MAC_DEVELOPER_ID_P12", "secrets.MAC_DEVELOPER_ID_P12_PASSWORD", "secrets.MAC_NOTARY_KEY_ID", "secrets.MAC_NOTARY_ISSUER", "secrets.WIN_CSC_LINK", "secrets.WIN_CSC_KEY_PASSWORD"]);
   });
 
   const cases: [string, Workflows, number][] = [
@@ -528,7 +524,7 @@ describe("jobs that hold a write permission, an environment or a secret", () => 
     ["refuses a called job that reads a secret its caller passes with secrets: inherit", called({ secrets: "inherit" }, { "runs-on": VARIABLE, permissions: { contents: "read" }, env: { KEY: "${{ secrets.KEY }}" } }), 1],
     ["refuses secrets.GITHUB_TOKEN with a write permission", one({ "runs-on": LIGHT, permissions: { contents: "write" }, env: { TOKEN: "${{ secrets.GITHUB_TOKEN }}" } }), 1],
     ["allows hosted labels written literally", one({ "runs-on": "ubuntu-24.04-arm", permissions: { contents: "write", "id-token": "write" }, environment: "production", env: { KEY: "${{ secrets.KEY }}" } }), 0],
-    ["allows a matrix of hosted labels only", one({ "runs-on": "${{ matrix.os }}", env: { KEY: "${{ secrets.KEY }}" }, strategy: { matrix: { os: ["windows-2025"], include: [{ os: "macos-15-intel" }, { os: "ubuntu-24.04" }] } } }), 0],
+    ["allows a matrix of hosted labels only", one({ "runs-on": "${{ matrix.os }}", env: { KEY: "${{ secrets.KEY }}" }, strategy: { matrix: { os: ["windows-2025"], include: [{ os: "macos-15" }, { os: "ubuntu-24.04" }] } } }), 0],
     ["allows any runner for a read-only job without a secret", one({ "runs-on": LIGHT, permissions: { contents: "read", actions: "read" }, env: { TOKEN: "${{ secrets.GITHUB_TOKEN }}", OUT: "${{ steps.secrets.outputs.x }}" } }), 0],
     ["lets a job's read-only permissions override its workflow's write token", one({ "runs-on": LIGHT, permissions: { contents: "read" } }, { contents: "write" }), 0],
     ["allows any runner for a called job whose caller grants only reads", called({ permissions: { contents: "read" } }, { "runs-on": VARIABLE }), 0],
@@ -776,7 +772,7 @@ describe("a whole-run run (a Pages run, or one whose privileged job takes an art
   });
 
   test("finds every whole-run run in the repository: Pages, and each run with a privileged job that takes an artifact", () => {
-    expect(wholeRunRoots(repository)).toEqual(["android-play.yml", "beta.yml", "desktop-rollout.yml", "desktop.yml", "ios-testflight.yml", "pages.yml", "pty-sidecar-attach.yml", "pty-sidecar.yml", "release.yml", "remote-bundles.yml", "shell-preview.yml"]);
+    expect(wholeRunRoots(repository)).toEqual(["android-play.yml", "beta.yml", "ios-testflight.yml", "pages.yml", "pty-sidecar-attach.yml", "pty-sidecar.yml", "release.yml", "shell-preview.yml"]);
   });
 
   test("does not throw on a null environment", () => {

@@ -6,7 +6,7 @@ import type { PairedDevice } from "../../../../packages/protocol/protocol.ts";
 import * as Api from "../lib/api.ts";
 import * as Leave from "../lib/account/leave.ts";
 import { registeredDevices } from "../../../../packages/account/registeredDevices.ts";
-import { ACCOUNT_PCS_CHANGED_EVENT } from "../lib/account/myPcs.ts";
+import { ACCOUNT_PCS_CHANGED_EVENT } from "../../../../next/bridge/lib/account/myPcs.ts";
 import { AccountService } from "../../../../packages/account/service.ts";
 import { AccountServiceError, type DirectoryPc } from "../../../../packages/account/service-wire.ts";
 import * as Store from "../../../../packages/account/store.ts";
@@ -195,7 +195,7 @@ describe("Manage account's devices and PCs", () => {
       { key: "phone-key", no: 2, label: "Phone", os: "android", lastUse: null, current: false },
       { key: "tablet-key", no: 3, label: "Tablet", os: "android", lastUse: "2026-12-01", current: false }];
     devices = [...devices.filter(d => d.account_key !== "phone-key"), device("Lost phone", { account: "acct", account_key: "phone-key", through_account: true, last_seen_at: "2026-12-07T00:00:00.000Z" })];
-    reportRead({ byPc: new Map(), connectedDevices: new Set(), deviceDays: new Map([[pcLinksDeviceKey("tablet-key"), "2026-12-08"], [pcLinksDeviceKey("phone-key"), "2026-12-06"]]) });
+    reportRead({ deviceDays: new Map([[pcLinksDeviceKey("tablet-key"), "2026-12-08"], [pcLinksDeviceKey("phone-key"), "2026-12-06"]]) });
     try {
       const root = await mount();
       const metas = [...one(root, '[data-testid="account-devices"]').querySelectorAll(".account-device-meta")].map(el => el.textContent);

@@ -1,5 +1,4 @@
 import { holdingCore, PAINTS } from "./holding-core.fake.ts";
-import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, it, jest, setSystemTime, spyOn } from "bun:test";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -9,17 +8,14 @@ import * as claudeSessions from "../agents/claude/claude-sessions.ts";
 import * as transcriptClaude from "../agents/claude/transcript-claude.ts";
 import { claudeShowing } from "../agents/claude/claude-box.fake.ts";
 import * as transcriptPaths from "../panes/transcript-paths.ts";
-import { CopilotActivity } from "../panes/copilot-activity.ts";
-import * as copilot from "../agents/copilot/copilot-foreground.ts";
 import * as documents from "../platform/state-document.ts";
 import type { SubscribeHandlers } from "../herdr/channel.ts";
 import * as herdr from "../herdr/client.ts";
-import * as gjc from "../agents/gjc/gjc-status.ts";
 import * as omo from "../agents/omo/omo.ts";
 import * as records from "../agents/common/omo-records.ts";
 import * as service from "../agents/opencode/opencode-service.ts";
 import * as agyStore from "../agents/agy/agy-store.ts";
-import { BackgroundWait, WAIT_LIMIT_MS } from "../panes/background-wait.ts";
+import { WAIT_LIMIT_MS } from "../panes/background-wait.ts";
 import * as grokStore from "../agents/grok/grok-store.ts";
 import * as processStart from "../platform/process-start.ts";
 import { closeOpenCodeNative, openCodeNativeState, openCodePaneService, PANE_VERIFIED_MS, trackVerifiedOpenCodePanes } from "../panes/opencode-native.ts";
@@ -415,21 +411,21 @@ it("never persists an old reply when it first observes a replacement herdr", asy
   expect(saved.filter(state => state.herdr === "new").flatMap(state => state.finished)).toEqual([]);
 });
 
-it("does not carry a Copilot stop or queued input into a replacement herdr", async () => {
+it("does not carry a Claude stop or queued input into a replacement herdr", async () => {
   let identity = "old";
   const h = hub(undefined, undefined, undefined, () => identity);
-  const pane = { ...claude, agent: "copilot", agent_session: null, agent_status: "working" };
-  const path = join(root, "copilot-replacement.jsonl");
-  writeFileSync(path, "{}\n");
-  h.herdrSays(pane);
-  handlers.onStatus(pane.pane_id, "working", "copilot");
-  h.status.hookTurn(pane.pane_id, "copilot", { turn: "began", prompt: null });
-  h.status.hookTurn(pane.pane_id, "copilot", { turn: "ended", prompt: null, transcript: path });
-  expect(h.status.queueHeld(pane.pane_id, true)).toBe(true);
-  h.pending.enqueue("owner", pane.pane_id, 1, "old input", null, { agent: "copilot", terminalId: "test", session: null });
+  h.herdrSays(claude);
+  handlers.onBaseline([claude]);
+  await h.snapshot();
+  h.herdrSays({ ...claude, agent_status: "working" });
+  handlers.onStatus(claude.pane_id, "working", "claude");
+  h.status.hookTurn(claude.pane_id, "claude", { turn: "began", prompt: null });
+  h.status.hookTurn(claude.pane_id, "claude", { turn: "ended", prompt: null });
+  expect(h.status.queueHeld(claude.pane_id, true)).toBe(true);
+  h.pending.enqueue("owner", claude.pane_id, 1, "old input", null, { agent: "claude", terminalId: "test", session: null });
   identity = "new";
   const shown = await h.status.clientSnapshot();
-  expect({ status: shown.panes[0]?.agent_status, held: h.status.queueHeld(pane.pane_id, true), queued: h.pending.list("owner", pane.pane_id).length })
+  expect({ status: shown.panes[0]?.agent_status, held: h.status.queueHeld(claude.pane_id, true), queued: h.pending.list("owner", claude.pane_id).length })
     .toEqual({ status: "working", held: false, queued: 0 });
 });
 
@@ -542,77 +538,6 @@ it("startup snapshot does not wait again when the herdr identity changes", async
     reconnect.resolve();
     await reconnect.read;
     source.mockRestore();
-  }
-});
-
-it.skipIf(process.platform !== "linux")("exposes a Copilot badge change without announcing a Chat session change", async () => {
-  jest.useFakeTimers();
-  const h = hub(undefined, undefined, undefined, () => "copilot-herdr");
-  const pane: HerdrPane = { pane_id: "w1:p1", workspace_id: "w1", tab_id: "w1:t1", terminal_id: "copilot-term", agent: "copilot", agent_status: "idle", focused: false, revision: 1 };
-  const info = spyOn(herdr, "paneProcessInfo").mockResolvedValue({
-    pane_id: pane.pane_id, shell_pid: 41000,
-    foreground_processes: [{ pid: 41001, name: "copilot", argv: ["/usr/bin/copilot", "--ui-server"] }],
-  });
-  const foreground = spyOn(copilot, "readCopilotForeground").mockResolvedValue({ state: "selected", sessionId: "copilot-session", binding: "fixture", processing: true });
-  const settled = Promise.withResolvers<void>();
-  const tick = CopilotActivity.prototype.tick;
-  const sampled = spyOn(CopilotActivity.prototype, "tick").mockImplementation(function (this: CopilotActivity, ...args: Parameters<typeof tick>) {
-    return tick.apply(this, args).then(settled.resolve, settled.reject);
-  });
-  try {
-    handlers.herdrLive?.onChange("copilot-herdr");
-    h.herdrSays(pane);
-    await h.snapshot();
-    const before = h.sessionChanges();
-    jest.advanceTimersByTime(3000);
-    await settled.promise;
-    expect((await h.snapshot()).panes[0]?.copilot_processing).toBe(true);
-    expect(h.sessionChanges()).toBe(before);
-  } finally {
-    sampled.mockRestore();
-    foreground.mockRestore();
-    info.mockRestore();
-    jest.useRealTimers();
-  }
-});
-
-it.skipIf(process.platform !== "linux")("drops a cached Copilot idle sample when Herdr reports new work", async () => {
-  jest.useFakeTimers();
-  const h = hub(undefined, undefined, undefined, () => "copilot-herdr");
-  const pane: HerdrPane = { pane_id: "w1:p1", workspace_id: "w1", tab_id: "w1:t1", terminal_id: "copilot-term", agent: "copilot", agent_status: "idle", focused: false, revision: 1 };
-  const info = spyOn(herdr, "paneProcessInfo").mockResolvedValue({
-    pane_id: pane.pane_id, shell_pid: 41000,
-    foreground_processes: [{ pid: 41001, name: "copilot", argv: ["/usr/bin/copilot", "--ui-server"] }],
-  });
-  const foreground = spyOn(copilot, "readCopilotForeground").mockResolvedValue({ state: "selected", sessionId: "copilot-session", binding: "fixture", processing: false });
-  let settled = Promise.withResolvers<void>();
-  const tick = CopilotActivity.prototype.tick;
-  const sampled = spyOn(CopilotActivity.prototype, "tick").mockImplementation(function (this: CopilotActivity, ...args: Parameters<typeof tick>) {
-    return tick.apply(this, args).then(settled.resolve, settled.reject);
-  });
-  try {
-    handlers.herdrLive?.onChange("copilot-herdr");
-    h.herdrSays(pane);
-    await h.snapshot();
-    jest.advanceTimersByTime(3000);
-    await settled.promise;
-    expect((await h.snapshot()).panes[0]?.copilot_processing).toBe(false);
-
-    h.herdrSays({ ...pane, agent_status: "working" });
-    handlers.onStatus(pane.pane_id, "working", "copilot");
-    const snapshot = await h.snapshot();
-    expect(snapshot.panes[0]?.agent_status).toBe("working");
-    expect(snapshot.panes[0]?.copilot_processing).toBeUndefined();
-
-    settled = Promise.withResolvers<void>();
-    jest.advanceTimersByTime(3000);
-    await settled.promise;
-    expect((await h.snapshot()).panes[0]?.copilot_processing).toBe(false);
-  } finally {
-    sampled.mockRestore();
-    foreground.mockRestore();
-    info.mockRestore();
-    jest.useRealTimers();
   }
 });
 
@@ -1011,42 +936,38 @@ describe("native OpenCode verification in flight", () => {
 });
 
 describe("pane end during native transcript replay", () => {
-  for (const agent of ["omo", "gjc"] as const) {
-    it(`drops a suspended ${agent} replay when the collector reports pane end`, async () => {
-      const h = hub();
-      const pane: HerdrPane = { ...claude, agent, agent_status: "idle", agent_session: null, focused: false, revision: 0, terminal_id: "test" };
-      const path = join(root, `${agent}-ended.jsonl`);
-      writeFileSync(path, line({ type: "message", message: { role: "user" } })
-        + line({ type: "message", message: { role: "toolResult", content: [{ type: "text", text: "x".repeat(2 * 1024 * 1024) }] } }));
-      const started = Promise.withResolvers<void>();
-      const read = records.readOmoLinesCooperatively;
-      let reduced = 0;
-      const reader = spyOn(records, "readOmoLinesCooperatively").mockImplementation((fd, from, size, each, current) =>
-        read(fd, from, size, (entry) => { each(entry); reduced++; started.resolve(); }, current));
-      const discovery = agent === "omo"
-        ? spyOn(omo, "omoPanes").mockResolvedValue(new Map([[pane.pane_id, { path, startedAt: null }]]))
-        : spyOn(gjc, "gjcPanes").mockResolvedValue(new Map([[pane.pane_id, { path, startedAt: null }]]));
-      const tracker = h.status[agent];
-      const replay = tracker.refresh([pane]);
-      try {
-        await started.promise;
-        expect(reader).toHaveBeenCalled();
-        expect(reduced).toBe(1);
-        expect(h.last().status).toBeUndefined();
-        handlers.onPaneEnded(pane.pane_id);
-        await replay;
-        expect(h.last().status).toBeUndefined();
-        expect(h.alerts).toEqual([]);
-        expect(tracker.runs(pane.pane_id)).toBe(false);
-        expect(reduced).toBe(1);
-      } finally {
-        tracker.stop();
-        await replay;
-        reader.mockRestore();
-        discovery.mockRestore();
-      }
-    }, 5000);
-  }
+  it("drops a suspended OmO replay when the collector reports pane end", async () => {
+    const h = hub();
+    const pane: HerdrPane = { ...claude, agent: "omo", agent_status: "idle", agent_session: null, focused: false, revision: 0, terminal_id: "test" };
+    const path = join(root, "omo-ended.jsonl");
+    writeFileSync(path, line({ type: "message", message: { role: "user" } })
+      + line({ type: "message", message: { role: "toolResult", content: [{ type: "text", text: "x".repeat(2 * 1024 * 1024) }] } }));
+    const started = Promise.withResolvers<void>();
+    const read = records.readOmoLinesCooperatively;
+    let reduced = 0;
+    const reader = spyOn(records, "readOmoLinesCooperatively").mockImplementation((fd, from, size, each, current) =>
+      read(fd, from, size, (entry) => { each(entry); reduced++; started.resolve(); }, current));
+    const discovery = spyOn(omo, "omoPanes").mockResolvedValue(new Map([[pane.pane_id, { path, startedAt: null }]]));
+    const tracker = h.status.omo;
+    const replay = tracker.refresh([pane]);
+    try {
+      await started.promise;
+      expect(reader).toHaveBeenCalled();
+      expect(reduced).toBe(1);
+      expect(h.last().status).toBeUndefined();
+      handlers.onPaneEnded(pane.pane_id);
+      await replay;
+      expect(h.last().status).toBeUndefined();
+      expect(h.alerts).toEqual([]);
+      expect(tracker.runs(pane.pane_id)).toBe(false);
+      expect(reduced).toBe(1);
+    } finally {
+      tracker.stop();
+      await replay;
+      reader.mockRestore();
+      discovery.mockRestore();
+    }
+  }, 5000);
 });
 
 describe("the status hub's OpenCode subagents", () => {
@@ -1454,7 +1375,7 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
     fires(h.path); resumes(h.path); h.poll();
     queue(h);
     expect(h.pending.next(id)).toBeNull();
-    const between = spyOn(h.status.gjc, "poll").mockImplementationOnce(async () => { turnEnds(h); });
+    const between = spyOn(h.status.letta, "poll").mockImplementationOnce(async () => { turnEnds(h); });
     const told = drained.length;
     try { handlers.onStatus(id, "idle", "claude"); } finally { between.mockRestore(); }
     expect(h.status.queueHeld(id, false)).toBe(false);
@@ -1468,7 +1389,7 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
     const id = h.pane.pane_id;
     queue(h);
     expect(h.pending.next(id)).not.toBeNull();
-    const between = spyOn(h.status.gjc, "poll").mockImplementationOnce(async () => { fires(h.path); });
+    const between = spyOn(h.status.letta, "poll").mockImplementationOnce(async () => { fires(h.path); });
     try { handlers.onStatus(id, "idle", "claude"); } finally { between.mockRestore(); }
     expect(h.status.queueHeld(id, false)).toBe(true);
     expect(h.pending.current(id)).toBe("working");
@@ -2779,224 +2700,126 @@ describe("the status hub's Claude turn at rest under its background subagent", (
   });
 });
 
-describe("the status hub's GJC turn at rest under its background job", () => {
-  const pane: HerdrPane = { ...claude, agent: "gjc", agent_status: "working", agent_session: null, focused: false, revision: 0, terminal_id: "gjc-bg" };
+describe("the status hub's OmO turn at rest under its background task", () => {
+  const session = "abcdef12-3456-4789-8abc-def012345678";
   const prompt = (ms: number) => line({ type: "message", timestamp: ts(ms), message: { role: "user" } });
   const answer = (ms: number) => line({ type: "message", timestamp: ts(ms), message: { role: "assistant", stopReason: "stop" } });
-  const started = (ms: number) => line({ type: "message", timestamp: ts(ms), message: { role: "toolResult", toolName: "task", toolCallId: "t",
-    content: [{ type: "text", text: "Started 1 background task job using executor.\n- `0-Cleanup` (job `0-Cleanup`)" }],
-    details: { async: { state: "running", jobId: "0-Cleanup", type: "task" } } } });
-  const delivered = (ms: number) => line({ type: "custom_message", customType: "async-result", display: true, timestamp: ts(ms), details: { jobs: [{ jobId: "0-Cleanup", type: "task" }] } });
-  let transcripts = 0;
+  const woken = (ms: number) => line({ type: "custom_message", customType: "omo-senpi:wake", display: true, timestamp: ts(ms) });
+  let projects = 0;
   let discovery: { mockRestore(): void } | undefined;
   afterEach(() => { discovery?.mockRestore(); discovery = undefined; setSystemTime(); });
-  /** GJC found in the hub's pane, its transcript holding `records` */
-  async function gjcPane(records: string, h = hub()) {
-    const path = join(root, `gjc-background-${++transcripts}.jsonl`);
+  /** OmO found in the hub's pane, its session file holding `records` */
+  async function omoPane(records: string, h = hub()) {
+    const cwd = join(root, `omo-background-${++projects}`);
+    const tasks = join(cwd, ".omo", "senpi-task", "tasks");
+    mkdirSync(tasks, { recursive: true });
+    const path = join(cwd, `2026-11-15T00-00-00_${session}.jsonl`);
     writeFileSync(path, records);
-    let running: { path: string | null; startedAt: number | null } | null = { path, startedAt: null };
-    discovery = spyOn(gjc, "gjcPanes").mockImplementation(async () => new Map(running ? [[pane.pane_id, running]] : []));
+    const pane: HerdrPane = { ...claude, agent: "omo", agent_status: "working", agent_session: null, cwd, focused: false, revision: 0, terminal_id: "omo-bg" };
+    discovery = spyOn(omo, "omoPanes").mockResolvedValue(new Map([[pane.pane_id, { path, startedAt: null }]]));
     h.herdrSays(pane);
-    await h.status.gjc.refresh([pane]);
-    return { ...h,
+    await h.status.omo.refresh([pane]);
+    return { ...h, pane,
       append: (...records: string[]) => appendFileSync(path, records.join("")),
-      /** the gjc process discovery finds in the pane from now on (its start, and its transcript: this one unless said), or none */
-      runs: (process: { path?: string | null; startedAt: number | null } | null) => { running = process && { path, ...process }; },
+      /** the record OmO keeps of the background task its session started */
+      task: (status: "running" | "completed") => writeFileSync(join(tasks, "st_1.json"), JSON.stringify({ status, parent_session_id: session })),
     };
   }
-  /** a GJC pane whose turn started a background job and came to rest */
+  /** an OmO pane whose turn started a background task and came to rest */
   async function waiting(h = hub()) {
-    const g = await gjcPane(prompt(0), h);
+    const g = await omoPane(prompt(0), h);
     expect(g.last().status).toBe("working");
-    g.append(started(100), answer(200));
-    await g.status.gjc.poll();
+    g.task("running");
+    g.append(answer(200));
+    await g.status.omo.poll();
     return g;
   }
 
-  it("shows a wait herdr reports now over GJC's tracked working status in a passive read, pane and agent row (A3-1)", async () => {
-    // Given GJC's own record says its turn is working.
-    const g = await gjcPane(prompt(0));
+  it("shows a wait herdr reports now over OmO's tracked working status in a passive read, pane and agent row (A3-1)", async () => {
+    // Given OmO's own record says its turn is working.
+    const g = await omoPane(prompt(0));
+    const { pane } = g;
     expect(g.last().status).toBe("working");
     // When herdr now reports the pane waiting on an approval, before any event or refresh tells the tracker.
     const blocked = { ...pane, agent_status: "blocked" as const, revision: 1 };
     g.herdrSays(blocked);
-    g.herdrAgents({ pane_id: pane.pane_id, workspace_id: pane.workspace_id, tab_id: pane.tab_id, agent: "gjc", agent_status: "blocked" });
+    g.herdrAgents({ pane_id: pane.pane_id, workspace_id: pane.workspace_id, tab_id: pane.tab_id, agent: "omo", agent_status: "blocked" });
     // Then a passive read shows the wait in both arrays.
     const read = await g.status.passiveSnapshot();
     expect(read.panes.find((row) => row.pane_id === pane.pane_id)?.agent_status).toBe("blocked");
     expect(read.agents.find((row) => row.pane_id === pane.pane_id)?.agent_status).toBe("blocked");
   });
 
-  it("does not label a replacement as GJC on a passive read before discovery catches up", async () => {
-    const g = await gjcPane(prompt(0));
+  it("does not label a replacement as OmO on a passive read before discovery catches up", async () => {
+    const g = await omoPane(prompt(0));
     await g.snapshot();
-    const replacement = { ...pane, agent: "codex", agent_status: "idle" };
+    const replacement = { ...g.pane, agent: "codex", agent_status: "idle" };
     g.herdrSays(replacement);
     g.herdrAgents(replacement);
     const read = await g.status.passiveSnapshot();
     for (const row of [read.panes[0], read.agents[0]]) expect(row).toMatchObject({ agent: "codex", agent_status: "idle" });
-    expect(g.status.gjc.tracks(pane.pane_id)).toBe(true);
+    expect(g.status.omo.tracks(g.pane.pane_id)).toBe(true);
   });
 
-  it("keeps a historical GJC failure discovered before the first roster without alerting or lending it to another program", async () => {
+  it("keeps a historical OmO failure discovered before the first roster without alerting or lending it to another program", async () => {
     const h = hub();
     const notify = spyOn(h.status.push, "onFailed").mockResolvedValue(undefined);
     const failed = line({ type: "message", timestamp: ts(100), message: { role: "assistant", stopReason: "error" } });
     try {
-      const g = await gjcPane(prompt(0) + failed, h);
+      const g = await omoPane(prompt(0) + failed, h);
       expect(g.lastFailed()).toBe(true);
-      g.herdrSays({ ...pane, agent: "codex", agent_status: "idle" });
+      g.herdrSays({ ...g.pane, agent: "codex", agent_status: "idle" });
       expect((await g.status.passiveSnapshot()).panes[0]?.turn_failed).toBeUndefined();
-      g.herdrSays(pane);
+      g.herdrSays(g.pane);
       expect((await g.snapshot()).panes[0]?.turn_failed).toBe(true);
       expect((await g.status.passiveSnapshot()).panes[0]?.turn_failed).toBe(true);
       expect(notify).not.toHaveBeenCalled();
     } finally { notify.mockRestore(); }
   });
 
-  it("ends the wait when gjc leaves the pane, herdr telling it before discovery does", async () => {
-    // Given a GJC pane at rest on a job.
-    const h = await waiting();
-    expect(h.last()).toEqual({ status: "done", tasks: 1, bg: true });
-    // When gjc exits: herdr says the shell is back, and only then does discovery stop finding gjc.
-    const shell = { ...pane, agent: null, agent_status: "unknown" };
-    h.herdrSays(shell);
-    handlers.onStatus(pane.pane_id, "unknown", null);
-    h.runs(null);
-    await h.status.gjc.refresh([shell]);
-    // Then nothing holds the pane, in frames or in the snapshot.
-    expect(h.last().bg).toBe(false);
-    expect((await h.snapshot()).panes[0]?.background_wait).toBeUndefined();
-  });
-
-  /** a GJC pane at rest on a job, whose process's start periodic discovery has read twice: the same process holds its wait */
-  async function waitingOnProcess() {
-    const h = await waiting();
-    const from = Date.now();
-    h.runs({ startedAt: at - 60_000 });
-    setSystemTime(from + 6_000);
-    await h.status.gjc.refresh([pane]);
-    setSystemTime(from + 12_000);
-    await h.status.gjc.refresh([pane]);
-    expect((await h.status.clientSnapshot()).panes[0]).toMatchObject({ background_tasks: 1, background_wait: true });
-    return { ...h, from };
-  }
-
-  it("ends the wait when gjc exits and a new gjc starts in the pane before discovery looks again", async () => {
-    // Given a GJC pane at rest on a job.
-    const h = await waitingOnProcess();
-    // When gjc exits and a fresh gjc, with no transcript record yet, starts there before the next discovery:
-    // herdr's words for both come while the old one is still tracked.
-    handlers.onStatus(pane.pane_id, "unknown", null);
-    handlers.onStatus(pane.pane_id, "idle", "gjc");
-    h.runs({ path: null, startedAt: h.from + 14_000 });
-    setSystemTime(h.from + 18_000);
-    await h.status.gjc.refresh([pane]);
-    // Then nothing holds the new gjc, and none of the old one's work is counted.
-    expect(h.last().bg).toBe(false);
-    const after = (await h.status.clientSnapshot()).panes[0];
-    expect(after?.background_wait).toBeUndefined();
-    expect(after?.background_tasks ?? 0).toBe(0);
-  });
-
-  it("keeps the wait OmO holds in a pane it took from GJC when GJC's discovery then drops the pane", async () => {
-    // Given GJC tracked in a pane, at rest on nothing.
-    const h = await gjcPane(prompt(0) + answer(100));
-    const proj = join(root, "omo-takeover");
-    mkdirSync(join(proj, ".omo", "senpi-task", "tasks"), { recursive: true });
-    const taken: HerdrPane = { ...pane, agent_status: "idle", cwd: proj };
-    h.herdrSays(taken);
-    // When OmO's own discovery finds native OmO there, and its turn ends while a task it started runs.
-    const session = "abcdef12-3456-4789-8abc-def012345678";
-    const omoPath = join(root, `2026-11-15T00-00-00_${session}.jsonl`);
-    writeFileSync(omoPath, prompt(1000));
-    using _omoFound = spyOn(omo, "omoPanes").mockResolvedValue(new Map([[pane.pane_id, { path: omoPath, startedAt: null }]]));
-    await h.status.omo.refresh([taken]);
-    expect(h.last().status).toBe("working");
-    writeFileSync(join(proj, ".omo", "senpi-task", "tasks", "st_1.json"), JSON.stringify({ status: "running", parent_session_id: session }));
-    appendFileSync(omoPath, answer(2000));
-    await h.status.omo.poll();
-    expect(h.last()).toEqual({ status: "done", tasks: 1, bg: true });
-    const told = h.alerts.length;
-    // And GJC's next discovery (a snapshot reads OmO first, then GJC on the panes OmO named) no longer finds GJC there.
-    await h.status.clientSnapshot();
-    expect(h.status.gjc.runs(pane.pane_id)).toBe(false);
-    // Then OmO's wait stands, and no finish is alerted while its task runs.
-    expect(h.last().bg).toBe(true);
-    expect(h.alerts.slice(told)).not.toContain("done");
-    await h.status.omo.poll();
-    expect((await h.status.clientSnapshot()).panes[0]?.background_wait).toBe(true);
-  });
-
-  it("ends the wait when a new gjc started in the pane resumes the same session", async () => {
-    // Given a GJC pane at rest on a job.
-    const h = await waitingOnProcess();
-    // When gjc exits and a fresh gjc resumes that session before the next discovery.
-    h.runs({ startedAt: h.from + 14_000 });
-    setSystemTime(h.from + 18_000);
-    await h.status.gjc.refresh([pane]);
-    // Then the old process's job holds nothing: no wait, not even its grace.
-    expect(h.last().bg).toBe(false);
-    const after = (await h.status.clientSnapshot()).panes[0];
-    expect(after?.background_wait).toBeUndefined();
-    expect(after?.background_tasks ?? 0).toBe(0);
-  });
-
-  it("ends the wait when the same gjc switches to another session whose transcript is not read yet", async () => {
-    // Given a GJC pane at rest on a job.
-    const h = await waitingOnProcess();
-    // When the same gjc process moves to a new session (/new, /resume), whose transcript cannot be read yet.
-    h.runs({ path: join(root, "gjc-background-unwritten.jsonl"), startedAt: at - 60_000 });
-    setSystemTime(h.from + 18_000);
-    await h.status.gjc.refresh([pane]);
-    // Then the old session's job holds nothing in the pane.
-    const after = (await h.status.clientSnapshot()).panes[0];
-    expect(after?.background_wait).toBeUndefined();
-    expect(after?.background_tasks ?? 0).toBe(0);
-  });
-
-  it("keeps the wait through herdr's word while the transcript's last record is half written", async () => {
-    // Given a GJC pane at rest on a job, whose transcript's next record is only partly written.
+  it("keeps the wait through herdr's word while the session file's last record is half written", async () => {
+    // Given an OmO pane at rest on a task, whose session file's next record is only partly written.
     const h = await waiting();
     const record = JSON.stringify({ type: "custom", customType: "note" });
     h.append(record.slice(0, 10));
-    await h.status.gjc.poll();
-    // When herdr reports the provider child at work and at rest meanwhile, and the record is then complete.
-    handlers.onStatus(pane.pane_id, "working", "gjc");
-    handlers.onStatus(pane.pane_id, "idle", "gjc");
+    await h.status.omo.poll();
+    // When herdr reports the Claude child at work and at rest meanwhile, and the record is then complete.
+    handlers.onStatus(h.pane.pane_id, "working", "claude");
+    handlers.onStatus(h.pane.pane_id, "idle", "claude");
     h.append(`${record.slice(10)}\n`);
-    await h.status.gjc.poll();
-    // Then the pane still waits on its job: BG, alerted as working, not a finish.
+    await h.status.omo.poll();
+    // Then the pane still waits on its task: BG, alerted as working, not a finish.
     expect(h.last()).toMatchObject({ status: "done", bg: true });
     expect(h.alerts.at(-1)).toBe("working");
     expect((await h.snapshot()).panes[0]).toMatchObject({ background_tasks: 1, background_wait: true });
   });
 
-  it("reads BG, not DONE, while a job the turn started runs, and alerts the finish once its delivery is answered", async () => {
-    // Given a GJC pane whose turn starts a background subagent and ends.
+  it("reads BG, not DONE, while a task the turn started runs, and alerts the finish once its wake is answered", async () => {
+    // Given an OmO pane whose turn starts a background task and ends.
     const h = await waiting();
-    // Then the pane waits on its job: BG, alerted as working, in frames and in the snapshot.
+    // Then the pane waits on its task: BG, alerted as working, in frames and in the snapshot.
     expect(h.last()).toEqual({ status: "done", tasks: 1, bg: true });
     expect(h.alerts.at(-1)).toBe("working");
     expect((await h.snapshot()).panes[0]).toMatchObject({ background_tasks: 1, background_wait: true });
-    // When herdr reports its provider child at work and at rest meanwhile.
-    handlers.onStatus(pane.pane_id, "working", "gjc");
-    handlers.onStatus(pane.pane_id, "idle", "gjc");
-    // Then the wait is still the transcript's.
+    // When herdr reports its Claude child at work and at rest meanwhile.
+    handlers.onStatus(h.pane.pane_id, "working", "claude");
+    handlers.onStatus(h.pane.pane_id, "idle", "claude");
+    // Then the wait is still OmO's own.
     expect((await h.snapshot()).panes[0]).toMatchObject({ background_tasks: 1, background_wait: true });
-    // When the job's delivery wakes the session and its answer ends the turn.
-    h.append(delivered(5000));
-    await h.status.gjc.poll();
+    // When the task's end wakes the session and its answer ends the turn.
+    h.task("completed");
+    h.append(woken(5000));
+    await h.status.omo.poll();
     expect(h.last()).toEqual({ status: "working", tasks: 0, bg: false });
     h.append(answer(6000));
-    await h.status.gjc.poll();
+    await h.status.omo.poll();
     // Then that rest is the finish.
     expect(h.last()).toEqual({ status: "done", tasks: 0, bg: false });
     expect(h.alerts.at(-1)).toBe("done");
   });
 
-  it("keeps waiting on its job when the Claude session herdr named in the pane before ends there", async () => {
-    // Given a pane herdr named Claude, whose session the hub looked up, that GJC then took, at rest on a job.
+  it("keeps waiting on its task when the Claude session herdr named in the pane before ends there", async () => {
+    // Given a pane herdr named Claude, whose session the hub looked up, that OmO then took, at rest on a task.
     const h = hub();
     h.herdrSays(claude);
     await h.snapshot();
@@ -3004,125 +2827,43 @@ describe("the status hub's GJC turn at rest under its background job", () => {
     expect(g.last()).toEqual({ status: "done", tasks: 1, bg: true });
     // When a snapshot ends that Claude session's lifetime in the pane, with no Claude work counted there.
     await g.snapshot();
-    // Then the GJC wait stands, told as before.
+    // Then the OmO wait stands, told as before.
     expect((await g.snapshot()).panes[0]).toMatchObject({ background_tasks: 1, background_wait: true });
     expect(g.last()).toEqual({ status: "done", tasks: 1, bg: true });
   });
 
-  it("holds nothing on what a Claude turn left running in the pane before GJC took it", async () => {
+  it("holds nothing on what a Claude turn left running in the pane before OmO took it", async () => {
     // Given a Claude pane at rest on its background subagent.
     const h = await workingClaude();
     h.rest();
     h.poll();
     expect(h.last()).toEqual({ status: "done", tasks: 1, bg: true });
-    // When GJC is found in the pane, at rest with no job.
-    const g = await gjcPane(prompt(0) + answer(100), h);
+    // When OmO is found in the pane, at rest with no task.
+    const g = await omoPane(prompt(0) + answer(100), h);
     // Then nothing holds the pane.
     expect((await g.status.clientSnapshot()).panes[0]?.background_wait).toBeUndefined();
   });
 
-  async function openCodeAfterLateGjcRead() {
-    const h = hub();
-    const taken = opencode("ses_parent");
-    const named = { ...opencode(null), agent: "gjc" };
-    const path = join(root, `gjc-background-${++transcripts}.jsonl`);
-    writeFileSync(path, prompt(0) + answer(100));
-    const found = spyOn(gjc, "gjcPanes").mockResolvedValue(new Map([[named.pane_id, { path, startedAt: null }]]));
-    discovery = found;
-    h.herdrSays(named);
-    handlers.onBaseline([named]);
-    await h.snapshot();
-    const late = await h.heldSnapshot();
-    // When gjc exits, OpenCode starts there and its turn ends while its subagent runs.
-    handlers.onStatus(named.pane_id, "unknown", null);
-    h.herdrSays(taken);
-    handlers.onStatus(named.pane_id, "working", "opencode");
-    handlers.onStatus(named.pane_id, "idle", "opencode");
-    await h.settle();
-    expect(h.last()).toEqual({ status: "done", tasks: 1, bg: true });
-    const told = h.alerts.length;
-    // GJC discovery still finds the agent on the old read.
-    await late();
-    // The late reply leaves the newer background wait in place.
-    expect(h.last()).toEqual({ status: "done", tasks: 1, bg: true });
-    const forgetGjc = () => {
-      found.mockResolvedValue(new Map());
-    };
-    return { h, named, taken, told, forgetGjc };
-  }
-
-  it("keeps the wait of the agent that took the pane when a snapshot read begun while herdr named gjc there is answered late", async () => {
-    const { h, told, forgetGjc } = await openCodeAfterLateGjcRead();
-    forgetGjc();
-    expect((await h.snapshot()).panes[0]?.background_wait).toBe(true);
-    expect(h.alerts.slice(told)).not.toContain("done");
-  });
-
-  it("alerts the finish of the agent that took the pane when its subagent ends while a late read named gjc there", async () => {
-    const { h, named, taken, forgetGjc } = await openCodeAfterLateGjcRead();
-    // When OpenCode's subagent ends before GJC's next discovery, which then finds no gjc there.
-    const db = new Database(join(root, "opencode.db"));
-    db.query("INSERT INTO session_message VALUES ('msg_child_done', 'ses_child', 'assistant', 2, ?, ?, ?)").run(at + 2000, at + 2000, JSON.stringify({ time: { created: at + 2000, completed: at + 2000 }, finish: "stop" }));
-    const tick = BackgroundWait.prototype.tick;
-    const ranOut = Promise.withResolvers<void>();
-    const timer = spyOn(BackgroundWait.prototype, "tick").mockImplementation(function (this: BackgroundWait) {
-      const out = tick.call(this);
-      if (out.includes(named.pane_id)) ranOut.resolve();
-      return out;
-    });
-    try {
-      await h.status.opencodeAgents.poll();
-      forgetGjc();
-      await h.status.gjc.refresh([taken as HerdrPane]);
-      setSystemTime(Date.now() + 90_000);
-      await ranOut.promise;
-      // Then the wait ends, and its finish is alerted.
-      expect(h.last()).toMatchObject({ tasks: 0, bg: false });
-      expect(h.alerts.at(-1)).not.toBe("working");
-    } finally {
-      timer.mockRestore();
-      db.query("DELETE FROM session_message WHERE id = 'msg_child_done'").run();
-      db.close();
-    }
-  });
-
-  it("reads DONE and alerts the finish once a job gjc wrote no end for has held the rest as long as a wait is held", async () => {
-    // Given a GJC pane at rest on a job whose end never comes (paused, or a result gjc never wrote).
-    const h = await waiting();
-    expect(h.last()).toEqual({ status: "done", tasks: 1, bg: true });
-    const tick = BackgroundWait.prototype.tick;
-    const ranOut = Promise.withResolvers<void>();
-    using _timer = spyOn(BackgroundWait.prototype, "tick").mockImplementation(function (this: BackgroundWait) {
-      const out = tick.call(this);
-      if (out.includes(pane.pane_id)) ranOut.resolve();
-      return out;
-    });
-    // When the hub's wait timer finds the limit past.
-    setSystemTime(Date.now() + WAIT_LIMIT_MS);
-    await ranOut.promise;
-    // Then the rest is the finish.
-    expect(h.last()).toMatchObject({ status: "done", bg: false });
-    expect(h.alerts.at(-1)).toBe("done");
-  });
-
-  it("reads BG for a whole turn read by one poll that left a job running, though the rest before it is older than a wait is held", async () => {
-    // Given a GJC pane whose last turn came to rest, read at its rest, longer ago than a wait is held.
-    const h = await gjcPane(prompt(0));
+  it("reads BG for a whole turn read by one poll that left a task running, though the rest before it is older than a capped wait is held", async () => {
+    // Given an OmO pane whose last turn came to rest, read at its rest, longer ago than a capped wait is held.
+    const h = await omoPane(prompt(0));
     h.append(answer(100));
-    await h.status.gjc.poll();
+    await h.status.omo.poll();
     expect(h.last()).toEqual({ status: "done", tasks: 0, bg: false });
     setSystemTime(Date.now() + WAIT_LIMIT_MS);
-    // When a next turn's prompt, its job's start and its answer are all read by one poll.
-    h.append(prompt(5000), started(5100), answer(5200));
-    await h.status.gjc.poll();
-    // Then the pane waits on that job, alerted as working.
+    // When a next turn's prompt and its answer are read by one poll, the task it started running.
+    h.task("running");
+    h.append(prompt(5000), answer(5200));
+    await h.status.omo.poll();
+    // Then the pane waits on that task, alerted as working.
     expect(h.last()).toEqual({ status: "done", tasks: 1, bg: true });
     expect(h.alerts.at(-1)).toBe("working");
-    // And the finish is alerted once the job's delivery is answered.
-    h.append(delivered(9000));
-    await h.status.gjc.poll();
+    // And the finish is alerted once the task's wake is answered.
+    h.task("completed");
+    h.append(woken(9000));
+    await h.status.omo.poll();
     h.append(answer(9100));
-    await h.status.gjc.poll();
+    await h.status.omo.poll();
     expect(h.last()).toEqual({ status: "done", tasks: 0, bg: false });
     expect(h.alerts.at(-1)).toBe("done");
   });

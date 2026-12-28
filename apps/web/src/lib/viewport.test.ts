@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { keyboardHoldsGrid, keyboardViewportReference, keyboardVisible } from "./keyboard.ts";
+import { keyboardHoldsGrid, keyboardViewportReference, keyboardVisible } from "../../../../packages/terminal/keyboard.ts";
 
 describe("keyboard viewport reference", () => {
   test.each([

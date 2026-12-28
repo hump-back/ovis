@@ -184,4 +184,15 @@ describe("the end of a row's authority (onRevoke)", () => {
     store.closeAccountSessions(listed.id);
     expect(log).toEqual(["unknown closed undefined", "registered", "waiting closed true", "device closed undefined", "listed closed"]);
   });
+
+  it("is held for who registers at a change of role, whenever one from before lets go", () => {
+    const dir = folder(), id = "d0d0d0d0d0d0d0d0", log: string[] = [];
+    writeFileSync(join(dir, "devices.json"), JSON.stringify({ gate_closed_at: day(1), devices: [row(id, {})] }), { mode: 0o600 });
+    const store = new DeviceStore(dir), before = store.onRevoke(id, () => log.push("before"));
+    store.update(id, { role: "watch" });
+    store.onRevoke(id, () => log.push("since"));
+    before();
+    store.revoke(id);
+    expect(log).toEqual(["before", "since"]);
+  });
 });

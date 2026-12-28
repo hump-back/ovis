@@ -7,6 +7,7 @@ import { socketAddress } from "../apps/host/herdr/legacy/socket.ts";
 import { guardPath } from "../apps/host/platform/owner-guard.ts";
 import { descendantProcesses, windowsProcessTable } from "../apps/host/platform/windows-processes.ts";
 import { updateStateDir } from "../apps/host/platform/update-state.ts";
+import { quietPort } from "./quiet-port.ts";
 
 /**
  * Removes a fixture's scratch folder, again while Windows still holds something in it: a process the
@@ -132,9 +133,7 @@ it.skipIf(process.platform !== "win32")("starts after its launcher exits, stops 
     });
   });
   await new Promise<void>((resolve, reject) => { peer.once("error", reject); peer.listen(socketAddress(socket), resolve); });
-  const reservation = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-  const port = reservation.port!;
-  await reservation.stop(true);
+  const port = quietPort();
   const config = join(scratch, "config");
   const state = join(scratch, "plugin-state");
   mkdirSync(config);

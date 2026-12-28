@@ -37,10 +37,8 @@ describe("SCREEN_AUTO_RETURN", () => {
     codex: ["permissions", "theme", "statusline", "resume", "review", "rename", "new", "fork", "usage", "diff"],
     omp: ["settings", "hotkeys", "tree", "resume", "extensions", "agents", "usage", "context", "btw"],
     pi: ["settings", "tree", "resume", "scoped-models"],
-    gjc: ["settings", "theme", "tree", "resume", "sessions", "transcript", "routing"],
     omo: ["settings", "tree", "thinking", "scoped-models", "favorite-models", "sessions", "resume", "rename", "share", "trust"],
     hermes: ["model", "reload-mcp", "new", "reset", "clear"],
-    devin: ["model", "models", "config", "resume", "theme", "shortcuts", "mode", "btw"],
     agy: ["model", "resume", "config", "permissions", "mcp", "skills", "usage", "context", "help", "tasks", "rewind", "artifact", "codesearch", "diff", "changelog"],
     grok: ["settings", "sessions", "resume", "plugins", "skills", "hooks", "help", "usage", "context", "history"],
   };

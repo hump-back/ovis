@@ -1,11 +1,9 @@
 import { afterEach, beforeEach, expect, it, jest } from "bun:test";
 import { act, type ReactNode } from "react";
 
-import type { MachineUpdate } from "../../../../packages/protocol/machines.ts";
 import { openPage, type Page } from "../lib/page.fixture.ts";
 import { SettingsProvider } from "../lib/settings.ts";
 import { JoinWait } from "./JoinWait.tsx";
-import { BridgeUpdateProgress } from "./MachineSidebar.tsx";
 
 const START = Date.parse("2026-12-22T12:00:00.000Z");
 let page: Page;
@@ -40,18 +38,6 @@ it("JoinWait counts the seconds down to nothing, and starts over with a new time
   expect(words()).toContain("again in 10 s");
   await pass(1_000);
   expect(words()).toContain("again in 9 s");
-});
-
-it("a bridge update's stage says its seconds, right again as soon as the page shows", async () => {
-  const update = { job_id: "j", step: "Updating", progress: { stage: "install", done: 0, total: null, rate: null, elapsed_ms: 4_000 } } as unknown as MachineUpdate;
-  await show(<BridgeUpdateProgress update={update} />);
-  expect(words()).toContain("4 s");
-  await pass(2_000);
-  expect(words()).toContain("6 s");
-  await turn("hidden");
-  await pass(30_500);
-  await turn("visible");
-  expect(words()).toMatch(/3[67] s/);
 });
 
 it("a countdown rests while the page is hidden and is right as soon as it shows again", async () => {

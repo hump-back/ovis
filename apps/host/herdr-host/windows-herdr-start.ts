@@ -1,14 +1,8 @@
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { homedir } from "node:os";
 import { realpathSync } from "node:fs";
 import { dlopen } from "bun:ffi";
 import { COMPILED, entryCommand, ROOT } from "../platform/entries.ts";
-
-export const WAITING_FOR_WINDOWS_LOGIN = "Waiting for Windows sign-in on this PC.";
-
-export function windowsStartupStatus(registry: string, session?: string): string {
-  return join(registry, `bridge${session ? `-${session}` : ""}.startup`);
-}
 
 const desktopLauncher = `
 import { readFileSync, rmSync, openSync, closeSync } from "node:fs";
@@ -153,24 +147,4 @@ export function windowsSessionId(): number {
     if (!kernel.symbols.ProcessIdToSessionId(process.pid, session)) throw new Error("Windows could not tell this process's session");
   } finally { kernel.close(); }
   return session[0]!;
-}
-
-/** WMI keeps existing headless hosts independent of the bridge's kill-on-close job. */
-export async function startHeadlessWindowsHerdr(exe: string, args: string[], log: string): Promise<void> {
-  for (const value of [exe, ...args, log]) if (/["\r\n\0]/.test(value)) throw new Error(`Invalid characters in ${value}`);
-  const line = `cmd.exe /d /c ""${exe}" ${args.join(" ")} >> "${log}" 2>&1"`;
-  const environment = Object.entries(process.env).filter(([name, value]) => value !== undefined && !/[\r\n\0=]/.test(name) && !/[\r\n\0]/.test(value)).map(([name, value]) => `${name}=${value}`);
-  const script = [
-    "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'",
-    "[Console]::InputEncoding = [Text.Encoding]::UTF8; $payload = [Console]::In.ReadToEnd() | ConvertFrom-Json",
-    "$startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0; EnvironmentVariables = [string[]]$payload.environment }",
-    "$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $payload.line; CurrentDirectory = $payload.cwd; ProcessStartupInformation = $startup }",
-    "exit $r.ReturnValue",
-  ].join("\n");
-  const ps = Bun.spawn(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { stdin: "pipe", stdout: "ignore", stderr: "pipe", windowsHide: true });
-  // a PowerShell that closed its input fails below, on its exit code
-  Promise.resolve(ps.stdin.write(JSON.stringify({ line, environment, cwd: homedir() }))).catch(() => {});
-  Promise.resolve(ps.stdin.end()).catch(() => {});
-  const [code, stderr] = await Promise.all([ps.exited, new Response(ps.stderr).text()]);
-  if (code !== 0) throw new Error(`herdr could not be started through WMI (${code}): ${stderr.trim()}`);
 }

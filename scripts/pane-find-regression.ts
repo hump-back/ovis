@@ -6,7 +6,7 @@ import type { Browser } from "playwright-core";
 import type { PaneFindResponse } from "../packages/protocol/protocol.ts";
 import { herdrRpc, workspaceClose, workspaceCreate } from "../apps/host/herdr/client.ts";
 import { TERMINAL_FONT_DEFAULT_MOBILE } from "../apps/web/src/lib/settings-model.ts";
-import { ensureEvidenceDir, saveEvidence, waitUntil, withBrowserPage } from "./browser-page.ts";
+import { ensureEvidenceDir, saveEvidence, waitForFirstLoad, waitUntil, withBrowserPage } from "./browser-page.ts";
 import { withLiveBrowser } from "./live-browser-harness.ts";
 import { shownRows } from "./shown-rows.ts";
 
@@ -38,6 +38,7 @@ export async function checkPaneFind(browser: Browser, origin: string): Promise<v
       storage: { [`ovis:view:${pane}`]: "terminal" },
       timeoutMs: 10000,
       url: `${origin}/?pane=${encodeURIComponent(pane)}`,
+      waitForLive: true,
       beforeGoto: async (page) => {
         page.on("websocket", (socket) => {
           socket.on("framesent", ({ payload }) => {
@@ -88,7 +89,7 @@ export async function checkPaneFind(browser: Browser, origin: string): Promise<v
           geometry.addEventListener("output", done);
           signal.addEventListener("abort", aborted, { once: true });
         });
-        await page.locator(shownRows(), { hasText: "find_browser_ready" }).waitFor();
+        await waitForFirstLoad(page.locator(shownRows(), { hasText: "find_browser_ready" }));
         await page.evaluate(() => document.fonts.ready.then(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))));
         const resizesBeforeOpen = resizeFrames.length;
         const geometryBeforeOpen = latestGeometry;

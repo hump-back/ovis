@@ -70,7 +70,7 @@ export class AgentChanges {
    * another status than the one last seen is a change now; an agent seen for the first time has no
    * time, as nothing says when it last changed; a lower counter is a new herdr run, which starts the
    * agent over; agents the snapshot no longer has are forgotten. A roster that is not live (one
-   * cached in machines.json, a PC away) may be older than the times kept: it only shows them.
+   * cached in address-pcs.json, a PC away) may be older than the times kept: it only shows them.
    */
   snapshot(machineId: string, snapshot: SessionSnapshot, live: boolean): SessionSnapshot {
     // a partial roster (an older bridge's) says nothing of its agents: nothing is dated or forgotten

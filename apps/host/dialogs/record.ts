@@ -9,15 +9,12 @@ import { CARD_BODY_MAX, cleanLine, isDivider, plainLines, type ParsedPrompt } fr
 export interface RecordRequest {
   readonly id: string;
   readonly command: string;
-  unchanged?: () => boolean;
-  stillForeground?: () => Promise<boolean>;
-  foregroundUnchanged?: (() => boolean) | undefined;
 }
 
 /**
  * How an agent's record names its pending approval: `pending` reads the record (a session file's tail, or its rows);
  * `dialog` is the line the agent's approval dialog starts with on the screen, or absent where the generic card
- * itself is the dialog (gjc's selector, read from its opening border); `wrapMark` is what the agent draws at the
+ * itself is the dialog (Hermes's panel); `wrapMark` is what the agent draws at the
  * end of a row it wrapped a command at; `lead` is what starts the command's first row, where the agent draws one (a
  * shell's `$ `), so no other row is taken for it; `before` and `after` are the dialog's own rows that may stand
  * right above and right under the command, beside a blank or box-drawn row, the `dialog` line, and the dialog's
@@ -187,26 +184,4 @@ export class OpenRequests {
   only(): RecordRequest | null {
     return this.#open.size === 1 ? [...this.#open.values()][0]! : null;
   }
-}
-
-/**
- * The shell call a session file of pi's shape (`{"type":"message","message":{…}}` lines, as gjc writes
- * them) holds open: an assistant's `toolCall` to a tool named in `tools` with no `toolResult` for its
- * id after it, and no other call open beside it. Calls are issued before they are approved, so this is a pending
- * approval only while the screen shows the dialog for it (withRecord).
- */
-export function pendingToolCall(text: string, tools: ReadonlySet<string>): RecordRequest | null {
-  const calls = new OpenRequests();
-  for (const entry of jsonLines(text)) {
-    const message = object(entry.message);
-    if (message?.role === "toolResult") calls.close(message.toolCallId);
-    if (message?.role === "user") calls.clear();
-    if (message?.role !== "assistant" || !Array.isArray(message.content)) continue;
-    for (const part of message.content.map(object)) {
-      if (part?.type !== "toolCall" || typeof part.id !== "string") continue;
-      const command = object(part.arguments)?.command;
-      calls.open(part.id, typeof part.name === "string" && tools.has(part.name) && typeof command === "string" ? command : null);
-    }
-  }
-  return calls.only();
 }

@@ -41,11 +41,11 @@ const state = (held: Held): ControlState => ({
   },
 });
 
-const FACTS: PanelFacts = { address: "example.com/reports/2026/quarterly-review", pc: "This PC", forwarded: false, site: true, agent: true, tab: { name: "shell", workspace: "ovis" } };
+const FACTS: PanelFacts = { address: "example.com/reports/2026/quarterly-review", pc: "This PC", site: true, agent: true, tab: { name: "shell", workspace: "ovis" } };
 const TAB = { reloads: 0 };
 
 function Panel({ held }: { held: Held }) {
-  return <WebPanel url={ADDRESS} frame={null} onClose={noop}
+  return <WebPanel url={ADDRESS} onClose={noop}
     details={(className, modal) => <BrowserPanelDetails facts={FACTS} className={className} modal={modal} />}
     notice={<BrowserControlView state={state(held)} onInput={noop} onHandBack={noop} />} />;
 }

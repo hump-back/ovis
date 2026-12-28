@@ -6,7 +6,7 @@
  * Antigravity terminal on this PC's herdr-core (its own `/model` and `/effort`, typed at rest and confirmed from what
  * it reports back: Claude Code's transcript, Antigravity's status row). Every other pane answers 404
  * `no_model_control`, or `model_in_terminal` with the reason as its message where the agent's own terminal is the
- * place to pick (omp, Copilot), and its pill stays display-only.
+ * place to pick (omp), and its pill stays display-only.
  */
 
 export type PaneModelVia = "codex" | "omo" | "claude" | "pi" | "agy";

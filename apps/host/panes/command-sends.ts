@@ -219,13 +219,15 @@ export function commandSendFrom(pane: HerdrPane, agent: string, commands: SlashC
   const row = text.trim().toLocaleLowerCase() === `/${first.name.toLocaleLowerCase()}`
     ? commands.find((row) => (row.trigger ?? "/") === "/" && row.name.toLocaleLowerCase() === first.name.toLocaleLowerCase()) : undefined;
   const pickerOnly = (row?.forms?.length ?? 0) > 0 && !row!.forms!.some((form) => form.match === "bare");
+  const words = text.trim().toLocaleLowerCase().split(/\s+/u);
+  const viewOnly = agentDriver(agent).source?.views?.some((view) => `/${view}` === `${words[0]} ${words[1]}`) === true;
   const sessionChange = !withheld && /^\/(?:clear|new|reset|resume)(?:\s|$)/iu.test(text.trim())
     && commands.some((row) => row.source === "builtin" && row.name === first.name);
   return { id: randomBytes(12).toString("hex"), text, at: Date.now(), agent, identity: outcomeIdentity(pane),
     visibility: { terminalId: pane.terminal_id, discovering: pane.agent_session == null, identity: outcomeIdentity(pane), label: pane.agent },
     screen, invocations, form: first.form ?? null, store: null,
     ...(withheld ? { withheld: true as const } : {}),
-    ...(withheld || pickerOnly ? { terminalRequired: true as const } : {}),
+    ...(withheld || pickerOnly || viewOnly ? { terminalRequired: true as const } : {}),
     ...(sessionChange ? { sessionChange: { terminalId: pane.terminal_id } } : {}) };
 }
 

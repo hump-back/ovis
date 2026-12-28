@@ -45,6 +45,22 @@ describe("UnsentTextDialog", () => {
     expect(lead.textContent).toContain("Nothing here is sent.");
   });
 
+  it("says of a message that nobody knows to have arrived that it may have, also after an undone discard", async () => {
+    const pane = { pane_id: "w1:p1", workspace_id: "w1", label: "chat", title: "Pi" } as HerdrPane;
+    const machine: Machine = { id: "target-pc", name: "Build PC", kind: "local", enabled: true, state: "connected", error: null, snapshot: { protocol: 22, version: "test", workspaces: [{ workspace_id: "w1", label: "release", active_tab_id: "w1:t1", number: 1, pane_count: 1, tab_count: 1, agent_status: "idle", focused: false }], panes: [pane], tabs: [], agents: [], layouts: [] } };
+    // as next/client/earlier.ts writes them
+    const record = { machine_id: "gone-pc", pane_id: "p1", kind: "pending", at: 1, copy: true };
+    localStorage.setItem("ovis:unsent:maybe", JSON.stringify({ ...record, text: "maybe there", message_id: "a", unsure: true }));
+    localStorage.setItem("ovis:unsent:never", JSON.stringify({ ...record, text: "never left", message_id: "b" }));
+    await page.render(<SettingsProvider><UnsentTextDialog machines={[machine]} target={{ machineId: "target-pc", pane }} canRecover onRecover={() => true} onClose={() => undefined} /></SettingsProvider>);
+    const told = (): string[] => [...document.querySelectorAll(".unsent-item")].filter((item) => item.textContent!.includes("May have arrived already")).map((item) => one(".unsent-text", item).textContent!);
+    expect(told()).toEqual(["maybe there"]);
+    const press = (name: string): Promise<void> => act(async () => { [...[...document.querySelectorAll(".unsent-item")].find((item) => item.textContent!.includes("maybe there"))!.querySelectorAll("button")].find((button) => button.textContent === name)!.click(); });
+    await press("Discard");
+    await press("Undo");
+    expect(told()).toEqual(["maybe there"]);
+  });
+
   it("updates relative timestamps while the dialog stays open (#3458)", async () => {
     const pane = { pane_id: "w1:p1", workspace_id: "w1", label: "chat", title: "Pi" } as HerdrPane;
     const machine: Machine = { id: "target-pc", name: "Build PC", kind: "local", enabled: true, state: "connected", error: null, snapshot: { protocol: 22, version: "test", workspaces: [{ workspace_id: "w1", label: "release", active_tab_id: "w1:t1", number: 1, pane_count: 1, tab_count: 1, agent_status: "idle", focused: false }], panes: [pane], tabs: [], agents: [], layouts: [] } };

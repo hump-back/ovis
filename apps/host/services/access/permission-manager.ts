@@ -1,4 +1,5 @@
 import { ownerAccess, type Access } from "./access.ts";
+import { nextPath } from "./auth.ts";
 import type { DeviceStore } from "./devices.ts";
 import type { HostTarget } from "../machines/machine-routing.ts";
 import { textEditAllowed } from "../files/file-edit.ts";
@@ -23,6 +24,9 @@ export const proxyReadNeedsDrive = (path: string): boolean => REFUSED_AT_HUB.tes
 
 const readNeedsDrive = (path: string): boolean => REFUSED_AT_ADMISSION.test(path) || DRIVE_STARTS.test(path);
 
+/** What a watching device reads of the new Ovis (next/): what is open, what is said there, what is left of the accounts, what the PC has to do, what one ought to know, and its own alerts. The files, and whatever comes next, need a driving one. */
+const NEXT_WATCHED = /^\/v1\/(?:(?:events|look|limits|load|notices|alerts|here|counts)$|panes\/[^/]+\/(?:chat(?:\/|$)|(?:terminal|browser|writing)$))/;
+
 export interface PermissionRefusal {
   route: "watch-refusal" | "drive-refusal" | "owner-refusal" | "open-refusal";
   code: "read_only" | "drive_only" | "owner_only";
@@ -37,8 +41,6 @@ export interface SocketGrant {
   readOnly: boolean;
   /** An open LAN socket ends when the first device is paired or the relay turns on. */
   open?: boolean;
-  /** A Portal visitor reconnects through sign-in after this many milliseconds. */
-  recheckMs?: number;
   /** A grant subject to later refusal ends when that refusal fires. */
   untilLock?: EndSubscription;
 }
@@ -46,7 +48,6 @@ export interface SocketGrant {
 interface GrantSource {
   loopback: boolean;
   forwarded: boolean;
-  portalRecheckMs: number | undefined;
   untilRefused: EndSubscription | undefined;
 }
 
@@ -59,7 +60,6 @@ export class PermissionManager {
   readonly deviceId: string | undefined;
   readonly loginOwner: string | null;
   readonly alertOwner: string | null | undefined;
-  private readonly recheckMs: number | undefined;
 
   constructor(readonly access: Access, private readonly source: GrantSource) {
     const { loopback, forwarded } = source;
@@ -71,7 +71,6 @@ export class PermissionManager {
     this.loginOwner = access.level === "full" ? (access.device ? `device:${access.device.id}` : `${access.via}:${access.login ?? ""}`) : null;
     // A paired device owns its own alerts. An open LAN subscription expires with the gate.
     this.alertOwner = this.deviceId ?? (this.open ? undefined : null);
-    this.recheckMs = access.level === "full" && access.via === "portal" ? source.portalRecheckMs : undefined;
   }
 
   /** Browser receipt IDs on another PC are scoped to the identity this server verified. */
@@ -79,33 +78,27 @@ export class PermissionManager {
     const { access, deviceId } = this;
     if (access.level === "none") return undefined;
     if (deviceId !== undefined) return JSON.stringify(["device", deviceId]);
-    if (access.portal) return JSON.stringify(["portal", access.portal.method, access.portal.user]);
     if (access.login !== undefined) return JSON.stringify(["tailscale", access.login.toLowerCase()]);
     return undefined;
   }
 
   /** A socket's authority is rechecked by the core on admission, after the upgrade. */
-  terminalGrant(bridge: boolean): SocketGrant {
+  terminalGrant(): SocketGrant {
     const { untilRefused } = this.source;
     return {
       deviceId: this.deviceId, readOnly: this.readOnly,
       ...(untilRefused ? { untilLock: untilRefused } : {}),
-      ...(this.open && !bridge ? { open: true } : {}),
-      ...(this.recheckMs === undefined ? {} : { recheckMs: this.recheckMs }),
+      ...(this.open ? { open: true } : {}),
     };
   }
 
   /** A stream ends with its grant, and independently when a tailnet node is blocked. */
   streamLifetime(devices: Pick<DeviceStore, "onRevoke" | "endWithGate">): EndSubscription | undefined {
-    const { deviceId, recheckMs } = this;
+    const { deviceId } = this;
     const { untilRefused } = this.source;
     let endsWith: EndSubscription | undefined;
     if (deviceId) endsWith = (close) => devices.onRevoke(deviceId, close);
     else if (this.open) endsWith = (close) => devices.endWithGate(close);
-    else if (recheckMs !== undefined) endsWith = (close) => {
-      const timer = setTimeout(close, recheckMs);
-      return () => clearTimeout(timer);
-    };
     if (!untilRefused) return endsWith;
     return (close) => {
       const stopRefusals = untilRefused(close);
@@ -114,47 +107,29 @@ export class PermissionManager {
     };
   }
 
-  refusal(pathname: string, method: string, target: HostTarget, facts: {
-    bridgeAuthorized: boolean; funnel: boolean; provisional: boolean;
-  }): PermissionRefusal | null {
+  refusal(pathname: string, method: string, target: HostTarget, facts: { funnel: boolean; provisional: boolean }): PermissionRefusal | null {
     const { access, ownWindow } = this;
-    const { funnel, bridgeAuthorized } = facts;
+    const { funnel } = facts;
     const mutating = mutatingMethod(method);
     const path = target.kind === "machines" ? target.path : pathname.startsWith("/api/") ? pathname.slice(5) : "";
+    // the new Ovis of this PC or of another one behind it: a watcher here watches there too
+    const next = nextPath(pathname);
     // Watchers may change their own alert preferences and report connection metadata.
-    const ownPreferences = pathname === "/api/auth" || pathname === "/api/push/subscribe" || pathname === "/api/push/status" || pathname === "/api/connection-diagnostics";
+    const ownPreferences = pathname === "/api/auth" || pathname === "/api/push/subscribe" || pathname === "/api/push/status" || pathname === "/api/connection-diagnostics" || pathname === "/v1/alerts" || pathname === "/v1/here" || pathname === "/v1/look" || pathname === "/v1/counts";
     const ownLink = facts.provisional && method === "POST" && pathname === "/api/account/link";
-    if (this.readOnly && (readNeedsDrive(path) || mutating && !ownPreferences && !ownLink)) {
+    if (this.readOnly && (readNeedsDrive(path) || next !== null && !NEXT_WATCHED.test(next) || mutating && !ownPreferences && !ownLink)) {
       return { route: "watch-refusal", code: "read_only", message: "this device can only watch" };
     }
-    if (path === "fs/text" && !textEditAllowed(access, bridgeAuthorized, target.kind === "machines")) {
+    if ((path === "fs/text" || next === "/v1/files" && mutating) && !textEditAllowed(access)) {
       return { route: "drive-refusal", code: "drive_only", message: "Only a device that drives this PC can edit its files" };
     }
-    // Portal visitors use the same watch checks above as paired watch devices. Even a Portal
-    // identity explicitly given drive in local state cannot use these controls to leave access
-    // behind: device changes (including redeeming a pairing code), relay controls (a relay offer
-    // carries a pairing code), push subscriptions and their status, and Portal controls require
-    // the owner's app credential.
-    const standingAccess = mutating && (
-      pathname.startsWith("/api/portal/")
-      || pathname.startsWith("/api/devices/")
-      || pathname === "/api/relay" || pathname.startsWith("/api/relay/")
-      || pathname.startsWith("/api/account/")
-      || (method === "POST" && (pathname === "/api/push/subscribe" || pathname === "/api/push/status"))
-      // a destination keeps getting alerts after the visitor who set it lost access, as a push subscription would
-      || pathname === "/api/alerts/webhook" || pathname === "/api/alerts/webhook/test"
-    );
-    // the account's members are standing access, like devices: never a Portal visitor's or an open LAN window's
+    // the account's members are standing access, like devices: never an open LAN window's
     const postingAccountRecords = method === "POST" && pathname === "/api/account/records";
     if (access.level === "full" && pathname.startsWith("/api/account/") &&
-        (postingAccountRecords && access.role === "drive" ? !this.owner : access.via === "open" || access.via === "portal")) {
+        (postingAccountRecords && access.role === "drive" ? !this.owner : access.via === "open")) {
       return { route: "owner-refusal", code: "owner_only", message: ACCOUNT_OWNER_ONLY };
     }
-    // Binding this PC to an account and vouching for another PC over SSH require the local window.
-    if (pathname === "/api/account/ssh-add" && !ownWindow) {
-      return { route: "owner-refusal", code: "owner_only", message: "Add another PC to your account from this PC itself." };
-    }
-    // so does this PC's own proof for its listing, which lists it again after `ovis logout` left the account
+    // Binding this PC to an account requires the local window, and so does its own proof for its listing, which lists it again after `ovis logout` left the account
     if ((pathname === "/api/account/one-press" || pathname === "/api/account/pc-proof") && !ownWindow) {
       return { route: "owner-refusal", code: "owner_only", message: "Add this PC to your account on this PC itself." };
     }
@@ -162,12 +137,9 @@ export class PermissionManager {
       return { route: "owner-refusal", code: "owner_only", message: "Move this PC from its own window." };
     }
     // Only a direct client may use this PC's SSH list or add a PC by address.
-    if (access.level === "full" && (access.via === "open" || access.via === "portal" || access.via === "relay")) {
+    if (access.level === "full" && (access.via === "open" || access.via === "relay")) {
       const message = DIRECT_PC_ACTIONS.get(pathname);
       if (message) return { route: "owner-refusal", code: "owner_only", message };
-    }
-    if (access.level === "full" && access.via === "portal" && standingAccess) {
-      return { route: "owner-refusal", code: "owner_only", message: "A visitor signed in through Portal cannot pair devices, subscribe to alerts or control Portal or the relay here. Use the access token or a paired device." };
     }
     return null;
   }

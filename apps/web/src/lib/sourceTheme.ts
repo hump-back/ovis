@@ -75,8 +75,9 @@ export const SCROLL_CONFIG = { overscrollSize: 600, intersectionObserverMargin: 
  * windowed rows) or diff, and ended after the last. Its two
  * result caches (files, diffs) hold 12 entries each, not the package's 100: one colored file can
  * be megabytes of heap, and stepping through a repository's changes keeps the pool alive.
+ * Worker startup compiles the WASM highlighter; the package's 5 s default can trip under heavy CPU load.
  */
-export const POOL_OPTIONS = { workerFactory: (): Worker => new Worker(new URL("@pierre/diffs/worker/worker.js", import.meta.url), { type: "module" }), poolSize: 2, totalASTLRUCacheSize: 12 };
+export const POOL_OPTIONS = { workerFactory: (): Worker => new Worker(new URL("@pierre/diffs/worker/worker.js", import.meta.url), { type: "module" }), poolSize: 2, totalASTLRUCacheSize: 12, workerInitializationTimeout: 15_000 };
 /**
  * tokenizeMaxLineLength 0 draws every row whole: past its limit Pierre cuts a row to a prefix and a
  * "show full line" button, so Find's match (and a copy) past column 1 000 would not be on the page.

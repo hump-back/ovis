@@ -51,7 +51,7 @@ describe("growth measurements", () => {
       'new Set(["pi"]).has(agent);',
       'const selected = new Set<string>(["omo", "omp"]);',
       'if (selected.has(agent)) act();',
-      'const unrelated = ["gemini"]; log("pi");',
+      'const unrelated = ["qwen"]; log("pi");',
       '// ["codex"].includes(agent)',
       'const example = \'new Set(["codex"])\';',
     ].join("\n");

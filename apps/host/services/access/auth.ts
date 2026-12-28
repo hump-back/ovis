@@ -112,10 +112,16 @@ export function bearerMatches(request: Request, token: string): boolean {
   return matches(authorization.slice(BEARER_PREFIX.length), token);
 }
 
+/** The path in the new Ovis's own API (next/), of this PC or, behind `/pc/:id`, of another one it passes requests on to. null: none of it. */
+export const nextPath = (pathname: string): string | null => /^(?:\/pc\/[^/]+)?(\/v1\/.*)$/.exec(pathname)?.[1] ?? null;
+
+/** No caller reaches it without signing in. */
+export const isNextApi = (pathname: string): boolean => nextPath(pathname) !== null;
+
 /** /api/health, /api/auth and /api/devices/pair stay open so a client can discover the gate and pass it. */
 export function requiresAuth(pathname: string): boolean {
   if (pathname === "/ws") return true;
-  if (!pathname.startsWith("/api/")) return false;
+  if (!pathname.startsWith("/api/")) return isNextApi(pathname);
   // a rendered page's media address is its own credential, kept to the client that rendered it for a fixed time
   // (file-page.ts): the page has no origin and sends no cookie
   if (PAGE_MEDIA_ROUTE.test(pathname)) return false;

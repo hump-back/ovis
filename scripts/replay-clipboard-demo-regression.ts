@@ -252,7 +252,7 @@ async function newContext(browser: Browser, url: string, options: { phone?: bool
   await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(url).origin });
   await context.addInitScript((value) => { if (localStorage.getItem("ovis:settings") === null) localStorage.setItem("ovis:settings", value); }, settings({ theme: options.theme ?? "dark", language: options.language ?? "en", ...options.extra }));
   // these cases read GhosttyTerminal.oscStringState, so every OSC reaches libghostty's parser hooks
-  // (apps/web/src/lib/ghostty/hooks.ts) here: the clipboard guard is applied at that boundary
+  // (packages/terminal/ghostty/hooks.ts) here: the clipboard guard is applied at that boundary
   return context;
 }
 

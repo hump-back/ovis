@@ -13,6 +13,7 @@ import type {
 } from "../../../packages/protocol/protocol.ts";
 import type { AgentInfo, AgentManifestInfo, AgentStartParams, PaneInfo, PaneLayoutSnapshot, PaneProcessInfo, PaneScrollInfo, TabInfo, WorkspaceInfo } from "../../../packages/protocol/runtime-api.ts";
 import type { HerdrMethod, HerdrMethods, SingleHerdrMethod, UntypedHerdrMethod } from "./methods.ts";
+import { withoutLeftOut } from "./left-out.ts";
 import type { HerdrIdentity } from "../../../packages/protocol/machines.ts";
 import { capabilities, runtimeIdentity } from "../runtime/capabilities.ts";
 import type { WorktreeInfo } from "../../../packages/hc/worktree-info.ts";
@@ -170,7 +171,7 @@ export async function sessionSnapshot(socketPath?: string, timeoutMs?: number): 
   }
   // A legacy runtime may omit the separate agent roster entirely. Keep its
   // panes and process evidence intact without inventing an agent or status.
-  return result.snapshot.agents == null ? { ...result.snapshot, agents: [] } : result.snapshot;
+  return withoutLeftOut(result.snapshot.agents == null ? { ...result.snapshot, agents: [] } : result.snapshot);
 }
 
 /** One pane's metadata; an unknown pane rejects with herdr's `pane_not_found`. */
@@ -330,7 +331,7 @@ export async function tabClose(tabId: string, socketPath?: string, guard?: () =>
 
 /**
  * `program`: what the pane's shell runs in place of the agent's command name, the herdr-core adapter's only
- * (the Command Code executable or a Codex launcher Ovis wrote); herdr itself takes none. `agentProgram`: the agent's own
+ * (a Codex launcher Ovis wrote); herdr itself takes none. `agentProgram`: the agent's own
  * file, run with its args, the adapter's only too (one only an alias of the user's shell names, agent-launch.ts).
  */
 export async function agentStart(
@@ -391,16 +392,11 @@ const WORKTREE_GIT_TIMEOUT_MS = 60_000;
 
 /**
  * `git worktree remove` of the workspace's checkout; herdr closes the workspace with it and keeps the branch.
- * A browser's confirmed checkout goes with worktree.remove (herdr-core refuses another, herdr ignores it); the
- * screen's, with its core and repository, asks worktree.remove_checked, which a herdr without it refuses
- * instead of deleting unchecked.
+ * The confirmed checkout goes with worktree.remove (herdr-core refuses another, herdr ignores it).
  */
-export async function worktreeRemove(workspaceId: string, force: boolean, socketPath?: string, expected?: { expected_checkout?: string; expected_git_id?: string } | (WorktreeExpectation & { expected_checkout: string; expected_git_id: string })): Promise<{ type: "worktree_removed"; workspace_id: string; path: string; forced: boolean }> {
-  const method = expected && "expected_core" in expected ? "worktree.remove_checked" : "worktree.remove";
-  return queueFocusIfNeeded(socketPath, (socket) => herdrRpc(method, { workspace_id: workspaceId, force, ...expected }, socket, WORKTREE_GIT_TIMEOUT_MS));
+export async function worktreeRemove(workspaceId: string, force: boolean, socketPath?: string, expected?: { expected_checkout?: string; expected_git_id?: string }): Promise<{ type: "worktree_removed"; workspace_id: string; path: string; forced: boolean }> {
+  return queueFocusIfNeeded(socketPath, (socket) => herdrRpc("worktree.remove", { workspace_id: workspaceId, force, ...expected }, socket, WORKTREE_GIT_TIMEOUT_MS));
 }
-
-interface WorktreeExpectation { readonly expected_core: string; readonly expected_repo: string }
 
 export interface WorktreeSourceInfo {
   repo_key: string;
@@ -421,18 +417,17 @@ export interface WorktreeOpenResult {
 }
 
 export async function worktreeCreate(
-  options: { workspaceId: string; branch: string; base?: string | undefined; label?: string | undefined; path?: string | undefined; expected?: WorktreeExpectation },
+  options: { workspaceId: string; branch: string; base?: string | undefined; label?: string | undefined; path?: string | undefined },
   socketPath?: string,
   guard?: () => boolean,
 ): Promise<WorktreeOpenResult> {
-  return herdrRpc(options.expected ? "worktree.create_checked" : "worktree.create", {
+  return herdrRpc("worktree.create", {
     workspace_id: options.workspaceId,
     branch: options.branch,
     ...(options.base === undefined ? {} : { base: options.base }),
     ...(options.label === undefined ? {} : { label: options.label }),
     ...(options.path === undefined ? {} : { path: options.path }),
     focus: false,
-    ...options.expected,
   }, socketPath, WORKTREE_GIT_TIMEOUT_MS, guard);
 }
 
@@ -588,8 +583,8 @@ export function processInfoAskedAt(info: ProcessInfo): number | undefined {
   return processInfoAsks.get(info);
 }
 
-export async function agentGet(paneId: string, socketPath?: string): Promise<AgentInfo> {
-  return (await herdrRpc("agent.get", { target: paneId }, socketPath)).agent;
+export async function agentGet(paneId: string, socketPath?: string, timeoutMs?: number): Promise<AgentInfo> {
+  return (await herdrRpc("agent.get", { target: paneId }, socketPath, timeoutMs)).agent;
 }
 
 /**

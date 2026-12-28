@@ -217,7 +217,7 @@ describe("pickedTurn", () => {
     expect(pickedTurn(prompts, searchTurns(prompts, searchPattern("run tests")!)[1]!)).toBe(0);
   });
 
-  it("tells apart prompts without a time that begin alike by their whole words (Kimi)", () => {
+  it("tells apart prompts without a time that begin alike by their whole words", () => {
     const lead = "y".repeat(90);
     const older = user(`${lead} the first way`, null), later = user(`${lead} the second way`, null);
     expect(conversationTurnAnchor(older)).toBe(conversationTurnAnchor(later));

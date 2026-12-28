@@ -1,0 +1,33 @@
+{
+ "question": {
+  "text": "Do you want to proceed?",
+  "about": "Bash command\nTip: auto mode handles these prompts for you — choose \"switch to auto mode\" below\nWrite short git status output to status.txt\n\ngit status --short > status.txt",
+  "command": "git status --short > status.txt",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Yes, and always allow access to /home/user/demo/repo                          from this project",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "Yes, and switch to auto mode · auto mode handles these prompts for you",
+    "detail": null
+   },
+   {
+    "id": "4",
+    "label": "No",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

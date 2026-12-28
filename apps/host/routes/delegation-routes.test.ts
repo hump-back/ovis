@@ -1,16 +1,13 @@
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { DELEGATE_PATH, DELEGATION_CANCEL_PATH, DELEGATIONS_PATH, SDK_CLIENT_HEADER } from "../../../packages/protocol/delegation.ts";
-import { withEnv, withTempDir } from "../../../packages/protocol/fs-test-helpers.ts";
+import { DELEGATE_PATH, DELEGATION_CANCEL_PATH, SDK_CLIENT_HEADER } from "../../../packages/protocol/delegation.ts";
 import { sessionBinding } from "../../../packages/protocol/live-session.ts";
 import { createHttpTransport, createNativeClient, type OvisTransport } from "../../../packages/sdk/core.ts";
 import { DELEGATION_REQUESTS, DelegationBook, type SendResult } from "../core/delegations.ts";
-import * as collector from "../herdr-host/collector.ts";
 import * as herdr from "../herdr/client.ts";
-import { withTestServer } from "../server-test-helpers.ts";
 import { forwardMachineRequest } from "../services/machines/machine-proxy.ts";
 import { forwardKind, machineRoute } from "../services/machines/machine-routing.ts";
 import { delegationRoutes } from "./delegation-routes.ts";
-import { handleRequest } from "./dispatch.ts";
+import { handleMachineRequest } from "./machine-api.ts";
 import { NO_ROUTE } from "./route-request.ts";
 
 afterEach(() => mock.restore());
@@ -19,7 +16,7 @@ type Pane = { pane_id: string; workspace_id: string; tab_id: string; terminal_id
 
 /** A host's routes over a stub core: a roster it reads, and a book whose sends are recorded. */
 function host() {
-  const state = { thread: "first", drives: true, throughPc: false };
+  const state = { thread: "first", drives: true };
   const sends: { id: string; paneId: string; binding: string; grant: unknown; end: (result: SendResult) => void }[] = [];
   let arrived = Promise.withResolvers<void>();
   /** settles once the book handed its port a send */
@@ -56,7 +53,7 @@ function host() {
     const headers: Record<string, string> = { "content-type": "application/json", ...(who === "page" ? { origin: "http://host" } : { [SDK_CLIENT_HEADER]: who }) };
     const payload = body instanceof ReadableStream ? body : JSON.stringify(body);
     const request = new Request(url, body === undefined ? { headers, ...(signal ? { signal } : {}) } : { method: "POST", headers, body: payload, ...(signal ? { signal } : {}) });
-    const answer = await delegationRoutes({ url, pathname: url.pathname, request, bridgeAuthorized: state.throughPc,
+    const answer = await delegationRoutes({ url, pathname: url.pathname, request,
       permissions: { terminalGrant: () => ({ deviceId: "phone", readOnly: false }) },
       ctx: { services: { core, devices }, peer: { kind: "direct" }, timeout() {} } } as never);
     if (answer === NO_ROUTE) return { status: 0, code: "no_route", json: null as Record<string, unknown> | null };
@@ -261,15 +258,18 @@ describe("delegations on another PC", () => {
     }
   });
 
-  it("refuses to make or cancel a task another PC passed on with this PC's credential, and still answers its reads", async () => {
-    const { ask, book, state, sends } = host();
-    const { delegation } = book.delegate({ pane: "A", terminal: "term-A" }, "B", "review", "k0", null, { from: "claude", to: "codex" }, { binding: "x", terminal: "term-B", agent: "codex", pid: null, start: null });
-    state.throughPc = true;
-    expect(await ask(DELEGATE_PATH, { from: "A", to: "B", message: "review", key: "k1" })).toMatchObject({ status: 409, code: "delegation_remote_unsupported" });
-    expect(await ask(DELEGATION_CANCEL_PATH, { id: delegation.id, by: "A" })).toMatchObject({ status: 409, code: "delegation_remote_unsupported" });
-    expect(await ask(DELEGATIONS_PATH)).toMatchObject({ status: 200 });
-    expect(sends).toHaveLength(1);
-    expect(book.get(delegation.id)?.state).toBe("sent");
+  it("refuses to make or cancel a task on another PC through this one, and passes its reads on", async () => {
+    const forwarded: string[] = [];
+    const machine = { endpoint: () => ({ url: "https://worker.invalid", token: "fake" }), trackTerminal: () => () => {} };
+    spyOn(globalThis, "fetch").mockImplementation((async (url: RequestInfo | URL) => { forwarded.push(new URL(url instanceof Request ? url.url : url).pathname); return Response.json({ delegations: [] }); }) as typeof fetch);
+    const ask = (path: string, method: string) => handleMachineRequest(new Request(`http://127.0.0.1/api/machines/worker/${path}`, { method, headers: { "content-type": "application/json", "x-herdr-machine": "1" },
+      ...(method === "POST" ? { body: "{}" } : {}) }), machine as never, { owner: true });
+    for (const path of ["delegations/create", "delegations/cancel"]) {
+      const refused = await ask(path, "POST");
+      expect([refused.status, ((await refused.json()) as { error: { code: string } }).error.code]).toEqual([409, "delegation_remote_unsupported"]);
+    }
+    expect((await ask("delegations", "GET")).status).toBe(200);
+    expect(forwarded).toEqual(["/api/delegations"]);
   });
 
   it("keeps an SDK caller's name through another PC's proxy, so the receiving PC tells it from a person's page", async () => {
@@ -286,29 +286,4 @@ describe("delegations on another PC", () => {
     await transport.fetch("/api/machines/worker/pane/keys", { method: "POST", body: JSON.stringify({ pane_id: "B", keys: ["enter"] }) });
     expect(forwarded).toEqual(["sdk"]);
   });
-});
-
-const quietCollector = () => spyOn(collector, "startStatusCollector").mockImplementation(() =>
-  ({ ready: Promise.resolve(), structureReady: Promise.resolve(), focusReady: Promise.resolve(), refresh() {}, trackPane() {}, stop() {} }) as never);
-
-describe("delegations through the real host", () => {
-  it("serves a forwarding PC's bridge the delegation reads, and refuses it making or cancelling a task", () => {
-    quietCollector();
-    return withTempDir("delegation-bridge-", (dir) => withEnv({ HOME: dir, HERDR_SOCKET: `${dir}/missing.sock` }, async () => {
-      const bridgeToken = crypto.randomUUID();
-      await withTestServer({ token: crypto.randomUUID(), bridgeToken, machines: false, tailscaleOwner: null, sidecar: false, registerBridge: false }, async (server) => {
-        const ctx = { ...server.context, peer: { kind: "channel" }, timeout() {} };
-        const statuses: (number | undefined)[] = [];
-        for (const path of [DELEGATIONS_PATH, DELEGATE_PATH, DELEGATION_CANCEL_PATH]) {
-          const post = path !== DELEGATIONS_PATH;
-          const request = new Request(`http://127.0.0.1${path}`, { headers: { host: "127.0.0.1", authorization: `Bearer ${bridgeToken}`, [SDK_CLIENT_HEADER]: "sdk", "content-type": "application/json" },
-            ...(post ? { method: "POST", body: "{}" } : {}) });
-          statuses.push((await handleRequest(request, ctx as never))?.status);
-        }
-        // the reads are served; making or cancelling a task through another PC is refused, plainly
-        expect(statuses).toEqual([200, 409, 409]);
-      });
-    }));
-  });
-
 });

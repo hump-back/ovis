@@ -128,10 +128,11 @@ export function releaseAgyPane(paneId: string, visit: string | undefined): void 
   visits.set(paneId, { store: null, id: crypto.randomUUID() });
 }
 
-export async function resolveAgyStore(pane: Pick<HerdrPane, "agent" | "pane_id">): Promise<AgyStore | null> {
+/** `unheld` is given the process in front (as agyUnusedProcess names it) when it holds no one conversation. */
+export async function resolveAgyStore(pane: Pick<HerdrPane, "agent" | "pane_id">, unheld?: (process: string) => void): Promise<AgyStore | null> {
   const id = pane.pane_id;
   const before = visits.get(id);
-  const store = await readAgyStore(pane);
+  const store = await readAgyStore(pane, undefined, unheld);
   const current = visits.get(id);
   if (current) {
     if (store ? sameAgyStore(store, current.store) : !current.store) return store;
@@ -153,7 +154,7 @@ export async function resolveAgyStore(pane: Pick<HerdrPane, "agent" | "pane_id">
 }
 
 /** The store the pane's Agy holds locked now, read without counting as a visit (agyVisit): for a reader outside Chat. */
-export async function readAgyStore(pane: Pick<HerdrPane, "agent" | "pane_id">, socket?: string): Promise<AgyStore | null> {
+export async function readAgyStore(pane: Pick<HerdrPane, "agent" | "pane_id">, socket?: string, unheld?: (process: string) => void): Promise<AgyStore | null> {
   if (pane.agent !== "agy" || (process.platform !== "linux" && process.platform !== "darwin")) return null;
   try {
     const readOwner = () => agyPaneProcess(pane.pane_id, undefined, undefined, socket);
@@ -169,11 +170,16 @@ export async function readAgyStore(pane: Pick<HerdrPane, "agent" | "pane_id">, s
     if (current?.pid !== pid) return null;
     const paths = await heldPaths(pid);
     const store = paths ? agyStoreFromLocks(paths) : null;
-    if (!store) return null;
+    if (!store) {
+      unheld?.(unwrittenAgy(pane.pane_id, pid, before.started));
+      return null;
+    }
     const after = processIdentity(pid);
     return before.started === after?.started ? { ...store, pid, started: before.started } : null;
   } catch { return null; }
 }
+
+const unwrittenAgy = (paneId: string, pid: number, started: string): string => `unwritten:agy:${paneId}:${pid}:${started}`;
 
 const AGY_SESSION_FLAGS = new Set(["-c", "--continue", "--conversation", "--remote-agent", "-p", "--print", "--prompt", "-i", "--prompt-interactive"]);
 
@@ -204,8 +210,13 @@ function agyFirstScreen(screen: string, pasted?: string): boolean {
 }
 
 export async function agyFreshSession(pane: Pick<HerdrPane, "agent" | "pane_id">, screen: string, pasted?: string): Promise<string | null> {
+  return agyFirstScreen(screen, pasted) ? await agyUnusedProcess(pane) : null;
+}
+
+/** The Agy in front of the pane that has begun no conversation, by its process alone: agyFreshSession asks for its screen too. */
+export async function agyUnusedProcess(pane: Pick<HerdrPane, "agent" | "pane_id">): Promise<string | null> {
   // Windows names held locks from a shared, cached scan: an empty answer there proves no absence
-  if (process.platform === "win32" || pane.agent !== "agy" || !agyFirstScreen(screen, pasted)) return null;
+  if (process.platform === "win32" || pane.agent !== "agy") return null;
   try {
     const owner = await agyPaneProcess(pane.pane_id);
     if (!owner || !agyStartedOnNoSession(owner)) return null;
@@ -218,7 +229,7 @@ export async function agyFreshSession(pane: Pick<HerdrPane, "agent" | "pane_id">
     const paths = await heldPaths(owner.pid);
     if (paths?.length !== 0) return null;
     const after = processIdentity(owner.pid);
-    return before.started === after?.started ? `unwritten:agy:${pane.pane_id}:${owner.pid}:${before.started}` : null;
+    return before.started === after?.started ? unwrittenAgy(pane.pane_id, owner.pid, before.started) : null;
   } catch { return null; }
 }
 

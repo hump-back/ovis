@@ -176,18 +176,16 @@ describe("layout-doc document parsing and reconciliation", () => {
       schema: OVIS_LAYOUT_SCHEMA,
       workspaces: [{
         id: "w1",
-        collapsed: true,
         tabs: [{
           id: "t1",
           zoomed: "p1",
-          passthrough: ["p1"],
           root: { split: "right", ratio: 0.1, first: { leaf: "p1" }, second: { leaf: "p2" } },
         }],
       }],
     });
   });
 
-  it("reconciles pruned panes, orphans, sideBySide, zoom, and passthrough across tabs", () => {
+  it("reconciles pruned panes, orphans, sideBySide, and zoom across tabs", () => {
     expect(sideBySide(["a", "b", "c"])).toEqual({
       split: "right",
       ratio: 1 / 3,
@@ -199,9 +197,8 @@ describe("layout-doc document parsing and reconciliation", () => {
       schema: OVIS_LAYOUT_SCHEMA,
       workspaces: [{
         id: "w1",
-        collapsed: true,
         tabs: [
-          { id: "t1", root: right(leaf("p1"), leaf("p2")), zoomed: "p2", passthrough: ["p2"] },
+          { id: "t1", root: right(leaf("p1"), leaf("p2")), zoomed: "p2" },
         ],
       }],
     };
@@ -216,10 +213,9 @@ describe("layout-doc document parsing and reconciliation", () => {
       schema: OVIS_LAYOUT_SCHEMA,
       workspaces: [{
         id: "w1",
-        collapsed: true,
         tabs: [
           { id: "t1", root: right(leaf("p1"), leaf("p3"), 0.5), zoomed: null },
-          { id: "t2", root: leaf("p2"), zoomed: null, passthrough: ["p2"] },
+          { id: "t2", root: leaf("p2"), zoomed: null },
         ],
       }],
     });

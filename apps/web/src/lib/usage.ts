@@ -76,7 +76,7 @@ export const WARN_PERCENT = 65;
 export const HIGH_PERCENT = 80;
 
 export const PROVIDER_MARK: Readonly<Record<UsageProviderId, string>> = {
-  claude: "claude", codex: "codex", cursor: "cursor", copilot: "copilot", grok: "grok", antigravity: "agy", opencode: "opencode", devin: "devin", kimi: "kimi",
+  claude: "claude", codex: "codex", cursor: "cursor", copilot: "copilot", grok: "grok", antigravity: "agy", opencode: "opencode",
 };
 
 export const WINDOW_LABEL: Readonly<Record<UsageWindow["kind"], string>> = {
@@ -86,7 +86,7 @@ export const WINDOW_LABEL: Readonly<Record<UsageWindow["kind"], string>> = {
   month: "Monthly",
 };
 
-export const RECORDER_NAME: Readonly<Record<UsageRecorder, string>> = { omp: "Oh My Pi", gjc: "Gajae Code" };
+export const RECORDER_NAME: Readonly<Record<UsageRecorder, string>> = { omp: "Oh My Pi" };
 
 function recorderName(by: string): string {
   return (RECORDER_NAME as Readonly<Record<string, string | undefined>>)[by] ?? by;
@@ -97,7 +97,7 @@ export function providerForAgent(agent: string | null | undefined): UsageProvide
 }
 
 /**
- * The providers a pi-family harness (gjc, omp, omo, pi) names that only a subscription signs in to:
+ * The providers a pi-family harness (omp, omo, pi) names that only a subscription signs in to:
  * `openai-codex` is ChatGPT's sign-in, `anthropic-subscription` OmO's Claude one (it runs Claude
  * Code). A plain `anthropic` is recorded the same for a Claude sign-in and an API key, so it, like
  * any other provider, is no plan.
@@ -136,7 +136,7 @@ export function composerUsage(
 }
 
 export function statusWindows(usage: ProviderUsage): UsageWindow[] {
-  return (usage.id === "devin" ? ["session", "day", "week"] as const : ["session", "week"] as const)
+  return (["session", "week"] as const)
     .map((kind) => usage.windows.find((window) => window.kind === kind && window.scope === null))
     .filter((window): window is UsageWindow => window !== undefined);
 }
@@ -300,9 +300,7 @@ export function creditsText(credits: UsageCredits): string {
   if (credits.kind === "balance") {
     if (credits.unlimited) return t("Unlimited");
     if (credits.balance === null) return t("Available");
-    return credits.currency === undefined
-      ? t("{n} credits", { n: new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(credits.balance) })
-      : money(credits.balance, credits.currency);
+    return t("{n} credits", { n: new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(credits.balance) });
   }
   if (credits.limit !== null) return `${credits.used === null ? "—" : money(credits.used, credits.currency)} / ${money(credits.limit, credits.currency)}`;
   return credits.used === null ? t("Unlimited") : t("{amount} spent", { amount: money(credits.used, credits.currency) });
@@ -522,14 +520,10 @@ function normalizeStoredWindows(held: HeldReport, windows: readonly UsageWindow[
 export function rememberReadings(held: HeldReport, pc: UsagePc, now = Date.now()): void {
   const kept = readStored<KeptReading>(READINGS_KEY);
   for (const usage of held.report.providers) {
-    // Never store peer-borrowed server readings (`read_on`) or peer-derived individual windows in browser storage,
-    // so revoking or disabling a peer on the server cannot be undone by a cached copy in localStorage.
-    if (!sharedKey(usage) || usage.checked_at === null || usage.read_on !== undefined) continue;
-    const nativeWindows = usage.windows.filter((window) => window.read_on === undefined);
-    if (!usageHasNumbers({ ...usage, windows: nativeWindows })) continue;
+    if (!sharedKey(usage) || usage.checked_at === null || !usageHasNumbers(usage)) continue;
     const at = readAtOnDevice(held, usage.checked_at);
     if (!Number.isFinite(at)) continue;
-    const normalizedWindows = normalizeStoredWindows(held, nativeWindows);
+    const normalizedWindows = normalizeStoredWindows(held, usage.windows);
     const before = kept[usage.key];
     // Never overwrite a newer reading with an older one, even from the same PC (e.g. after a restart or fallback).
     if (before === undefined || before.at <= at) {
@@ -568,8 +562,8 @@ function borrowedRecord(own: ProviderUsage, other: KeptUsage): { recorded: Usage
 
 /**
  * The report with each shared account's numbers swapped for a newer reading another PC made of the same account, so
- * every PC's page shows the account's latest numbers (from peer-PC server sync via `read_on`, or from this device's
- * browser storage when `pc` is known). This PC's own problem with its sign-in stays its own.
+ * every PC's page shows the account's latest numbers (from this device's browser storage, when `pc` is
+ * known). This PC's own problem with its sign-in stays its own.
  */
 export function sharedReport(report: UsageReport, held: HeldReport, pc: UsagePc | null): UsageReport {
   const kept = pc === null ? {} : readStored<KeptReading>(READINGS_KEY);
@@ -599,7 +593,7 @@ export function sharedReport(report: UsageReport, held: HeldReport, pc: UsagePc 
             ? { ...w, checked_at: toPcClockIso(Date.parse(checked_at)) }
             : w,
         );
-      const { resets: _resets, credits: _credits, recorded: _recorded, read_on: _readOn, ...own } = usage;
+      const { resets: _resets, credits: _credits, recorded: _recorded, ...own } = usage;
       return {
         ...own, plan: eligibleStored.usage.plan ?? usage.plan, windows: mergedWindows, checked_at: toPcClockIso(eligibleStored.at),
         ...(eligibleStored.usage.resets ? { resets: eligibleStored.usage.resets } : {}), ...(eligibleStored.usage.credits ? { credits: eligibleStored.usage.credits } : {}),
@@ -621,13 +615,11 @@ export function sharedReport(report: UsageReport, held: HeldReport, pc: UsagePc 
       );
       if (merged.changed) nextWindows = merged.windows;
     }
-    const serverReadOn = usage.read_on !== undefined && ownAt !== null && Number.isFinite(ownAt) ? { pc: usage.read_on, at: ownAt } : undefined;
     const deviceAt = ownAt !== null && Number.isFinite(ownAt) && held.serverTime !== undefined ? ownAt : undefined;
-    if (nextWindows === usage.windows && serverReadOn === undefined && deviceAt === undefined) return usage;
+    if (nextWindows === usage.windows && deviceAt === undefined) return usage;
     return {
       ...usage,
       ...(nextWindows !== usage.windows ? { windows: nextWindows } : {}),
-      ...(serverReadOn !== undefined ? { readOn: serverReadOn } : {}),
       ...(deviceAt !== undefined ? { checkedAtOnDevice: deviceAt } : {}),
     };
   });
@@ -672,7 +664,7 @@ export function useUsage(enabled: boolean, source = "") {
 
   const report = useMemo(() => {
     if (!enabled || snap.held === null) { lastReport.current = null; return null; }
-    // All-PCs reports are already clock-normalized & merged across PCs; remote reports normalize server read_on without localStorage.
+    // All-PCs reports are already clock-normalized & merged across PCs; remote reports are put on this device's clock without localStorage.
     const normalized = snap.status.kind === "all"
       ? snap.held.report
       : sharedReport(snap.held.report, snap.held, snap.status.kind === "remote" ? null : pc);

@@ -1,80 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { parseGjcSuggestion, parseOmpSuggestion } from "./omp-input.ts";
+import { parseOmpSuggestion } from "./omp-input.ts";
 
 const fg = (r: number, g: number, b: number) => `\u001b[38;2;${r};${g};${b}m`;
 const RESET = "\u001b[0m";
-
-describe("gjc's suggested next prompt", () => {
-  // gjc 0.20.0 as herdr reads it with ANSI at 120 columns: its box (red-claw theme) ends the screen
-  const BORDER = fg(255, 59, 48);
-  const DIM = fg(111, 71, 67);
-  const top = `${RESET}${BORDER}╭${"─".repeat(116)}╮${RESET} `;
-  const bottom = `${RESET}${BORDER}╰${"─".repeat(116)}╯${RESET} `;
-  const row = (input: string, width = 40) => {
-    const shown = input.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "");
-    return `${RESET}${BORDER}│ ${RESET}${fg(255, 106, 61)}>${RESET} ${input}${" ".repeat(Math.max(0, width - shown.length))}${RESET}${BORDER} │${RESET} `;
-  };
-  const ghost = (text: string) => `${RESET}${DIM}${text}${RESET}`;
-  const screen = (...box: string[]) => [
-    " 다 끝났습니다. 테스트도 모두 통과했어요.",
-    "",
-    `${RESET}${fg(255, 231, 220)}\u001b[48;2;42;21;21m ${RESET}${fg(255, 106, 61)}\u001b[48;2;42;21;21m⬢ opus-5.5 · ◕ high · ${RESET}${fg(125, 211, 199)}\u001b[48;2;42;21;21m3.4%${RESET}`,
-    ...box,
-    "",
-  ].join("\r\n");
-
-  test("reads the ghost text in the empty box", () => {
-    expect(parseGjcSuggestion(screen(top, row(ghost("커밋하고 PR 올려줘")), bottom))).toBe("커밋하고 PR 올려줘");
-    expect(parseGjcSuggestion(screen(top, row(ghost("run the tests again")), bottom))).toBe("run the tests again");
-    const ascii = (input: string) => row(input).replace("│ ", "| ").replace(" │", " |");
-    expect(parseGjcSuggestion(screen(`+${"-".repeat(116)}+`, ascii(ghost("run the tests again")), `+${"-".repeat(116)}+`))).toBe("run the tests again");
-  });
-
-  test("past gjc's own cursor, drawn when the hardware cursor is off", () => {
-    expect(parseGjcSuggestion(screen(top, row(`\u001b[5m▏${RESET}${ghost("run the tests again")}`), bottom))).toBe("run the tests again");
-  });
-
-  test("nothing while text is typed, for the placeholder, or for an empty box", () => {
-    expect(parseGjcSuggestion(screen(top, row("hello typed text"), bottom))).toBeNull();
-    expect(parseGjcSuggestion(screen(top, row(`hello ${ghost("typed text")}`), bottom))).toBeNull();
-    expect(parseGjcSuggestion(screen(top, row(ghost("Type your message... ⌥↩: Queue (busy) · ⌃C: Clear")), bottom))).toBeNull();
-    expect(parseGjcSuggestion(screen(top, row(""), bottom))).toBeNull();
-  });
-
-  test("nothing for a colored glyph alone: gjc's microphone while it records speech is no prompt", () => {
-    // gjc draws its speech-to-text cursor as the theme's mic icon in a color of its own, by itself in the empty box
-    expect(parseGjcSuggestion(screen(top, row(`${fg(200, 40, 40)}🎤${RESET}`), bottom))).toBeNull();
-    expect(parseGjcSuggestion(screen(top, row(ghost("●")), bottom))).toBeNull();
-    expect(parseGjcSuggestion(screen(top, row(ghost("계속")), bottom))).toBe("계속");
-    expect(parseGjcSuggestion(screen(top, row(ghost("2")), bottom))).toBe("2");
-  });
-
-  test("nothing for a suggestion cut short at the box's edge: only part of it would go into the box", () => {
-    expect(parseGjcSuggestion(screen(top, row(ghost("공통 규칙이랑 화면 줄 수정 커밋하고, 새 강의 몇 개로 한 번씩만 돌려서 원…")), bottom))).toBeNull();
-  });
-
-  test("only the box that ends the screen, with one row", () => {
-    expect(parseGjcSuggestion(screen(top, row(ghost("first row")), row(ghost("second row")), bottom))).toBeNull();
-    expect(parseGjcSuggestion(screen(top, row(ghost("run the tests")), bottom, "  /review  Review the changes"))).toBeNull();
-    expect(parseGjcSuggestion(screen(row(ghost("run the tests")), bottom))).toBeNull();
-    expect(parseGjcSuggestion(screen(top, ghost("│ > run the tests │"), bottom))).toBeNull();
-  });
-  test("a suggestion with a character outside the BMP", () => {
-    expect(parseGjcSuggestion(screen(top, row(ghost("🚀 ship it, 𠮷野家 다음")), bottom))).toBe("🚀 ship it, 𠮷野家 다음");
-  });
-
-  test("a typed `|` or `▏` is no cursor: it does not blink", () => {
-    expect(parseGjcSuggestion(screen(top, row(`|${ghost("continue")}`), bottom))).toBeNull();
-    expect(parseGjcSuggestion(screen(top, row(`▏${ghost("continue")}`), bottom))).toBeNull();
-    expect(parseGjcSuggestion(screen(top, row(ghost("▏continue")), bottom))).toBe("▏continue");
-  });
-
-  test("colors in their colon form, and a background whose channels look like codes", () => {
-    expect(parseGjcSuggestion(screen(top, row(`\u001b[38:2::111:71:67mrun the tests${RESET}`), bottom))).toBe("run the tests");
-    expect(parseGjcSuggestion(screen(top, row(`\u001b[48:2::0:7:2mhello typed${RESET}`), bottom))).toBeNull();
-    expect(parseGjcSuggestion(screen(top, row(`\u001b[48;2;0;7;2mhello typed${RESET}`), bottom))).toBeNull();
-  });
-});
 
 describe("omp's predicted next prompt", () => {
   // omp 18.18.3 as herdr reads it with ANSI at 120 columns, in the default band composer
@@ -142,6 +70,12 @@ describe("omp's predicted next prompt", () => {
     expect(parseOmpSuggestion(screen(status, band(`${DARK_DIM}update the changelog, then open the PR and ask for a rev…${RESET}`)))).toBeNull();
   });
 
+  test("nothing for a colored glyph alone: it is no prompt", () => {
+    expect(parseOmpSuggestion(screen(status, band(`${DARK_DIM}●${RESET}`)))).toBeNull();
+    expect(parseOmpSuggestion(screen(status, band(`${DARK_DIM}계속${RESET}`)))).toBe("계속");
+    expect(parseOmpSuggestion(screen(status, band(`${DARK_DIM}2${RESET}`)))).toBe("2");
+  });
+
   test("nothing for typed text in a theme's own text color, a named color, or a custom theme's color", () => {
     // dark-poimandres sets text #a6accd; the 16 named colors are the terminal's to pick
     expect(parseOmpSuggestion(screen(status, band(`${fg(166, 172, 205)}hello typed text${RESET}`)))).toBeNull();
@@ -176,11 +110,13 @@ describe("omp's predicted next prompt", () => {
     expect(parseOmpSuggestion(screen(status, band(`|${DARK_DIM}continue${RESET}`)))).toBeNull();
   });
 
-  test("colors in their colon form", () => {
+  test("colors in their colon form, and a background whose channels look like codes", () => {
     expect(parseOmpSuggestion(screen(status, band(`\u001b[38:2::95:102:115mopen the PR${RESET}`)))).toBe("open the PR");
     expect(parseOmpSuggestion(screen(status, band(`\u001b[38:2:95:102:115mopen the PR${RESET}`)))).toBe("open the PR");
     expect(parseOmpSuggestion(screen(status, band(`\u001b[38:2::229:229:231mhello typed text${RESET}`)))).toBeNull();
     expect(parseOmpSuggestion(screen(status, band(`${fg(229, 229, 231)}\u001b[4:3m\u001b[58:2::255:95:95mhelo\u001b[4:0m\u001b[59m${RESET}`)))).toBeNull();
+    expect(parseOmpSuggestion(screen(status, band(`\u001b[48:2::0:7:2m${DARK_DIM}open the PR${RESET}`)))).toBe("open the PR");
+    expect(parseOmpSuggestion(screen(status, band(`\u001b[48;2;0;7;2m${DARK_DIM}open the PR${RESET}`)))).toBe("open the PR");
   });
 
   test("only a composer that ends the screen", () => {

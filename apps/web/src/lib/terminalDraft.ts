@@ -63,6 +63,18 @@ export function writeTerminalDraft(owner: string, text: string): void {
 if (typeof window !== "undefined") {
   paneLifetimes.forgetLineKeys();
   paneLifetimes.forgetUncheckedHeldInput();
+  // the new screens (next/) keep a pane's line in the same place, open in another tab: what is typed or sent there is so here
+  window.addEventListener("storage", ({ key, newValue }) => {
+    const owner = key?.startsWith(PREFIX) ? key.slice(PREFIX.length) : null;
+    // a line that this page could not or may not write down is not what stands there
+    if (owner === null || memory.get(owner) === (newValue ?? "") || unsaved.has(owner) || keyLifetimes.has(owner)) return;
+    // what goes out from here took nothing of the new words with it
+    const sent = pending.get(owner);
+    if (sent) sent.canClear = false;
+    memory.delete(owner);
+    versions.set(owner, terminalDraftVersion(owner) + 1);
+    notify();
+  });
 }
 
 // another herdr took the PC's pane IDs: its lines are read again from where they now are

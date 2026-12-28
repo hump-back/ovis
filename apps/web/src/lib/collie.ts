@@ -39,7 +39,8 @@ export const collieTabs = (settings: Switch, snapshot: Pick<SessionSnapshot, "co
   return new Set(shown.length === 0 ? NONE : snapshot!.panes.filter((pane) => shown.includes(pane.pane_id)).map((pane) => pane.tab_id));
 };
 
-const projectOf = (workspace: Pick<WorkspaceInfo, "workspace_id" | "worktree">): string => workspace.worktree?.repo_key ?? workspace.workspace_id;
+/** A repository with all its worktrees, else the one workspace. */
+export const projectOf = (workspace: Pick<WorkspaceInfo, "workspace_id" | "worktree">): string => workspace.worktree?.repo_key ?? workspace.workspace_id;
 
 /**
  * What a project's row offers: calling its Collie (`null`), showing the one it has (its pane), or neither (`undefined`): a

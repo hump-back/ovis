@@ -2,7 +2,7 @@ import type { Translate } from "../lib/i18n.ts";
 import { lastSeen } from "../lib/lastSeen.ts";
 import { pcWayWord, type PcWay } from "../lib/pcWay.ts";
 import { pcRow, type PcRow, type PcRowWord } from "../lib/relay/pcRow.ts";
-import type { Unreached } from "../lib/transport.ts";
+import type { Unreached } from "../../../../next/bridge/lib/transport.ts";
 
 export function pcWordText(word: PcRowWord | "in-use", t: Translate): string {
   switch (word) {
@@ -18,7 +18,6 @@ export function pcWordText(word: PcRowWord | "in-use", t: Translate): string {
     case "reconnecting": return t("Reconnecting…");
     case "failed": return t("Could not reach this machine");
     case "pairing-refused": return t("Pairing refused");
-    case "approval": return t("Waiting for your approval|pc state");
     case "in-use": return t("In use now|pc state");
   }
 }

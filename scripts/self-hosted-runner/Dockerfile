@@ -32,8 +32,7 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright-browsers
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl git jq unzip xz-utils tar ffmpeg python3 tini \
-      openssh-client openssh-server iproute2 binutils tmux procps \
- && mkdir -p /run/sshd \
+      openssh-client iproute2 binutils tmux procps \
  && rm -rf /var/lib/apt/lists/*
 
 # Install fixed Bun and Node releases system-wide so the unprivileged runner can use them.
@@ -109,7 +108,7 @@ RUN for version in ${PLAYWRIGHT_VERSIONS}; do \
  && chmod -R a+rX "${PLAYWRIGHT_BROWSERS_PATH}" \
  && rm -rf /root/.bun /root/.cache /var/lib/apt/lists/*
 
-# Rust for the Rust PTY host job and for the static (musl) Linux PTY host a remote bundle carries (scripts/pty-sidecar.ts
+# Rust for the Rust PTY host job and for the static (musl) Linux PTY host a release carries (scripts/pty-sidecar.ts
 # build linux-x64, so its target is installed here), after every other tool so a change here reuses the layers before
 # it. The toolchain is root's and read-only to jobs; cargo keeps a job's registry downloads in the runner's own
 # ~/.cargo (CARGO_HOME is left unset), which ends with the container. gcc links.

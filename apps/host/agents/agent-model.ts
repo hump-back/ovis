@@ -7,14 +7,14 @@ import { servedConnection, type Connection } from "../approvals/codex.ts";
 import { paneGet } from "../herdr/client.ts";
 import { codexDisagrees, codexSelectionCurrent } from "./codex/codex-send.ts";
 import { AGENT_CHANGED, ModelChangeFailed, ModelChangeUnconfirmed, type ModelControl, type MayWrite } from "./common/model-control.ts";
-import { bridgeState, piForegroundBridge, type PiForegroundBridge } from "./pi/pi.ts";
+import { bridgeState, piForegroundBridge, type PiForegroundBridge, type PiSessionBridge } from "./pi/pi.ts";
 
 /** The pane supplies the write gate and transports that depend on its terminal and transcript. */
 export interface ModelHost {
   live(channel: LiveControl): ModelControl;
   omoSocket(pane: HerdrPane): Promise<string | null>;
   omo(socket: string, mayWrite: MayWrite, bind: (id: string | null, path: string | null) => string): ModelControl;
-  pi(paneId: string, front: () => Promise<PiForegroundBridge | null>, changeMs: number | undefined, mayWrite: MayWrite): ModelControl;
+  pi(paneId: string, front: () => Promise<PiSessionBridge | null>, changeMs: number | undefined, mayWrite: MayWrite): ModelControl;
   claude(): Promise<ModelControl | null>;
   agy(): Promise<ModelControl | null>;
 }
@@ -89,7 +89,7 @@ export function codexModel(pane: HerdrPane, host: ModelHost): ModelControl | nul
   });
 }
 
-/** Where herdr names no pi session, the extension's session file identifies it. */
+/** The session file pi names through the extension: all there is where herdr names no session, and herdr names the next one late. */
 async function piExtensionSession(bridge: PiForegroundBridge): Promise<string | null> {
   const state = await bridgeState(bridge.socket);
   return state?.pid === bridge.pid && typeof state.sessionFile === "string" && state.sessionFile !== "" ? state.sessionFile : null;
@@ -113,14 +113,14 @@ export async function socketModel(pane: HerdrPane, host: ModelHost): Promise<Mod
   if (bridge === null) return null;
   const file = socketFile(bridge.socket);
   if (file === null) return null;
-  const session = pane.agent_session == null ? await piExtensionSession(bridge) : null;
+  const session = await piExtensionSession(bridge);
   if (pane.agent_session == null && session === null) return null;
   const connected = () => socketFile(bridge.socket) === file;
   const holds = async () => samePaneSession(pane, await paneGet(pane.pane_id).catch(() => null))
     && (session === null || await piExtensionSession(bridge) === session) && connected();
   const front = async () => {
     const now = await piForegroundBridge(pane.pane_id);
-    return now?.pid === bridge.pid && now.socket === bridge.socket && await holds() ? now : null;
+    return now?.pid === bridge.pid && now.socket === bridge.socket && await holds() ? { ...now, session } : null;
   };
   return host.live({
     binding: { token: modelBinding(pane, "pi", bridge.pid, bridge.socket, file, session), connected, holds, lost: AGENT_CHANGED },

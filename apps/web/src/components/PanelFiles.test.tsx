@@ -7,7 +7,7 @@ import { openPage, type Page } from "../lib/page.fixture.ts";
 import { panelLists } from "../lib/panelLists.ts";
 import { SettingsProvider } from "../lib/settings.ts";
 import { stubGlobals } from "../lib/test-helpers.ts";
-import { nativeTransport, setTransport } from "../lib/transport.ts";
+import { nativeTransport, setTransport } from "../../../../next/bridge/lib/transport.ts";
 import { DocPanel } from "./DocPanel.tsx";
 
 const P1 = { pane_id: "p1", workspace_id: "w1", tab_id: "t1", terminal_id: "p1:term", revision: 1, focused: true, agent_status: "idle", label: "p1", agent: "codex", cwd: "/w" } as HerdrPane;
@@ -370,6 +370,27 @@ describe("the files of a pane in its document panel", () => {
     await frameDrawn();
     expect(now()).toBe(frame.querySelector("textarea"));
     frame.remove();
+  });
+
+  it("leaves the second press of a double-click on a file out of the document that opened under it", async () => {
+    await show();
+    await press("README.md");
+    await flush(() => opened.length === 1);
+    const under = page.container.querySelector<HTMLElement>(".doc-panel-content")!;
+    let pressed = 0;
+    under.addEventListener("click", () => { pressed += 1; });
+    /** whether the browser goes on with it: a mousedown it goes on with selects the word of a double-click */
+    const mouse = (type: string, detail: number): boolean => under.dispatchEvent(new page.window.MouseEvent(type, { bubbles: true, cancelable: true, detail }) as unknown as Event);
+    expect(mouse("mousedown", 2)).toBe(false);
+    mouse("click", 2);
+    expect(pressed).toBe(0);
+    // a press of its own, and a double-click made in the document, are the document's
+    expect(mouse("mousedown", 1)).toBe(true);
+    mouse("click", 1);
+    expect(pressed).toBe(1);
+    expect(mouse("mousedown", 2)).toBe(true);
+    mouse("click", 2);
+    expect(pressed).toBe(2);
   });
 
   it("goes with a press on the file already in front, with a press elsewhere and with Escape, and stays for its own menu", async () => {

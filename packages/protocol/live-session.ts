@@ -82,7 +82,13 @@ const BRANCHED: Readonly<Record<string, boolean>> = { pi: true };
  */
 export function boundConversation(binding: string): string {
   const [, , key] = JSON.parse(binding) as [string, string, string];
-  const [terminal, agent, session] = JSON.parse(key) as [string, string, string];
+  return keyedConversation(key)!;
+}
+
+/** The conversation a paneSessionKey names, as boundConversation says it; null while the host names none for the pane. */
+export function keyedConversation(key: string): string | null {
+  const [terminal, agent, session] = JSON.parse(key) as [string, string, string | null];
+  if (session === null) return null;
   const [, kind, , value, selection] = JSON.parse(session) as string[];
   return JSON.stringify([terminal, agent, kind, value, ...(BRANCHED[agent] ? [selection] : [])]);
 }

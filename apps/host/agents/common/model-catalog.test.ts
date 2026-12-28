@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { flatModelWindows, modelCatalogFingerprint, readModelCatalogText } from "./model-catalog.ts";
-import { cmdContextWindow } from "../cmd/cmd.ts";
 import { piContextWindow } from "../pi/pi-models.ts";
 
 const root = mkdtempSync(join(tmpdir(), "herdr-model-catalog-"));
@@ -50,15 +49,7 @@ describe("shared model catalog primitives", () => {
     expect(modelCatalogFingerprint(statSync(path))).not.toBe(first);
   });
 
-  it("keeps Command Code JSON and pi JSONC parsing and the commandcode provider distinct", () => {
-    const commandPath = join(root, "command-models.json");
-    writeFileSync(commandPath, "\uFEFF{\"models\":[{\"id\":\"cmd-model\",\"contextWindow\":32000}]}\n");
-    expect(cmdContextWindow("cmd-model", commandPath)).toBe(32_000);
-
-    const jsoncPath = join(root, "command-models-jsonc.json");
-    writeFileSync(jsoncPath, `\uFEFF{ // pi's provider cache accepts JSONC\n  "models": [{ "id": "pi-model", "contextWindow": 64000, },],\n}\n`);
-    expect(cmdContextWindow("pi-model", jsoncPath)).toBeNull();
-
+  it("reads pi's JSONC cache for the commandcode provider alone", () => {
     const agentDir = join(root, "pi-agent");
     mkdirSync(agentDir);
     writeFileSync(join(agentDir, "commandcode-models.json"), `\uFEFF{\n  // commandcode cache's flat model list\n  "models": [{ "id": "pi-model", "contextWindow": 64000, },],\n}\n`);

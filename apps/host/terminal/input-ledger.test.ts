@@ -33,6 +33,19 @@ describe("InputLedger stamps: someone else's write is known, everything else is 
     }
   });
 
+  test("counts the messages of the composer and the queue apart from typing, answers and the agent's own input", () => {
+    const ledger = new InputLedger();
+    const start = ledger.messageMark("p");
+    for (const writer of [typingOf("c", "text"), typingOf("c", "\r"), ovisWriter("card"), ovisWriter("http")]) ledger.record("p", writer);
+    expect(ledger.messageMark("p")).toBe(start);
+    ledger.record("q", ovisWriter("pending"));
+    expect(ledger.messageMark("p")).toBe(start);
+    for (const [index, source] of (["composer", "pending"] as const).entries()) {
+      ledger.record("p", ovisWriter(source));
+      expect(ledger.messageMark("p"), source).toBe(start + index + 1);
+    }
+  });
+
   test("another connection's typing is known foreign; a connection's own typing says nothing", () => {
     const ledger = new InputLedger();
     ledger.record("p", typingOf("c"));

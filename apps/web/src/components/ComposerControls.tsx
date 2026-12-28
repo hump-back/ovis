@@ -18,7 +18,6 @@ import {
   COMPOSER_SUGGESTION_CLS,
 } from "./composerClasses.ts";
 import { OmpBtw } from "./OmpBtw.tsx";
-import { MicButton, type useDictation } from "./VoiceInput.tsx";
 
 export interface ComposerQuickRowsProps {
   /** the agent's suggestion, drawn as a chip that fills the box; null draws none */
@@ -73,7 +72,6 @@ export interface ComposerLeftControlsProps {
   pasteReading: boolean;
   pasteSendDisabled: boolean;
   onPasteSend: () => void;
-  dictation: ReturnType<typeof useDictation>;
   paneId: string;
   agent: string | null;
   kind: string | null;
@@ -83,9 +81,9 @@ export interface ComposerLeftControlsProps {
   backgroundWait: boolean;
 }
 
-/** The card's last row, left of the status: attach, paste and send, the microphone, background tasks and the agent's own panels. */
+/** The card's last row, left of the status: attach, paste and send, background tasks and the agent's own panels. */
 export function ComposerLeftControls({
-  viewOnly, connected, uploading, onPick, onAttach, pasteSendShown, pasteReading, pasteSendDisabled, onPasteSend, dictation,
+  viewOnly, connected, uploading, onPick, onAttach, pasteSendShown, pasteReading, pasteSendDisabled, onPasteSend,
   paneId, agent, kind, backgroundTasks, plan, agentStatus, backgroundWait,
 }: ComposerLeftControlsProps) {
   const t = useT();
@@ -128,7 +126,6 @@ export function ComposerLeftControls({
           <ClipboardPaste aria-hidden="true" />
         </button>
       )}
-      {dictation.shown && <MicButton dictation={dictation} disabled={viewOnly} />}
       <BackgroundTasks paneId={paneId} count={backgroundTasks} omo={kind === "omo"} subagents={kind === "claude" || kind === "opencode" || isTaskAgent(kind)} plan={plan} agentStatus={agentStatus} backgroundWait={backgroundWait} />
       {agent === "claude" && <Artifacts paneId={paneId} status={agentStatus} />}
       {agent === "omp" && <OmpBtw paneId={paneId} />}

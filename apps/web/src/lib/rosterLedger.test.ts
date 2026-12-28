@@ -5,7 +5,7 @@ import { RosterLedger } from "./rosterLedger.ts";
 import { PaneStatusBuffer } from "./snapshot.ts";
 
 const pc = (id: string, state: Machine["state"], agent_status = "idle"): Machine => ({
-  id, name: id, kind: id === "local" ? "local" : "ssh", enabled: true, state, error: null,
+  id, name: id, kind: id === "local" ? "local" : "address", enabled: true, state, error: null,
   snapshot: { workspaces: [], tabs: [], agents: [], focused_pane_id: null, panes: [{ pane_id: "p1", agent_status }] } as unknown as Machine["snapshot"],
 });
 const status = (agent_status: string) => ({ type: "pane-status", pane_id: "p1", agent_status }) as Extract<ServerMessage, { type: "pane-status" }>;

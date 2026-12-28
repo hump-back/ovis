@@ -17,7 +17,6 @@ export interface UsageAccountSummary {
   readonly plan: string | null;
   readonly problem: ProviderUsage["problem"];
   readonly checked_at: string | null;
-  readonly read_on?: string;
 }
 
 export interface UsageAccountsReport {
@@ -47,7 +46,6 @@ function toAccountSummary(provider: ProviderUsage): UsageAccountSummary {
     plan: provider.plan,
     problem: provider.problem,
     checked_at: provider.checked_at,
-    ...(provider.read_on !== undefined ? { read_on: provider.read_on } : {}),
   };
 }
 
@@ -94,11 +92,11 @@ export function createUsageApi(transport: OvisTransport, machineId = "local"): U
     },
     async removeAccount(account: string, options?: { readonly signal?: AbortSignal | undefined }): Promise<void> {
       requireAccountKey(account, "usage.removeAccount");
-      await sendJson<void>(transport, "DELETE", pathOf("usage/accounts"), { account }, options?.signal);
+      await sendJson<void>(transport, "DELETE", pathOf("usage/accounts"), { account }, options?.signal, "usage.remove_account");
     },
     async restoreAccount(account: string, options?: { readonly signal?: AbortSignal | undefined }): Promise<void> {
       requireAccountKey(account, "usage.restoreAccount");
-      await sendJson<void>(transport, "POST", pathOf("usage/accounts"), { account }, options?.signal);
+      await sendJson<void>(transport, "POST", pathOf("usage/accounts"), { account }, options?.signal, "usage.restore_account");
     },
   };
 }

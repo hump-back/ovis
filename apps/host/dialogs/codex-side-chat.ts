@@ -3,6 +3,14 @@ import { findLastIndex } from "./shared.ts";
 
 /** The side column's top row since Codex 0.171: its tabs, each with a "×", then "+" ("+  ›" from 0.177). */
 export const SIDE_TABS = /^ \S.* × .*\+(?: {2}›)?$/;
+/** What the last row says while a side chat has the keys: `Side from main thread · ^/ to switch · ^c to archive`, with how the
+ * main one ended behind its first words, or without the alternate screen `Side 1/1 from main · ^/ to cycle · ^c to stop & leave`.
+ * The hints of an empty box stand before it where there is room, and alone in its place below some 64 columns. */
+const SIDE_KEY = /(?:\^|ctrl\+)\S/.source;
+export const SIDE_FOOTER = new RegExp(`^(?:← for agents · )?(?:(?:\\? for shortcuts|esc to interrupt) · )?`
+  + `Side (?:from main thread|\\d+/\\d+ from main)(?: · main [a-z ]+)? · ${SIDE_KEY} to (?:switch|cycle) · ${SIDE_KEY} to (?:archive|close|stop & leave)(?:\\s+⚠ .*)?$`);
+export const SIDE_EDITOR = /^[›»] Ask a follow-up question$/;
+
 const tabsRow = (rows: string[]): number => findLastIndex(rows, (row) => SIDE_TABS.test(row.split("│")[1]?.trimEnd() ?? ""));
 
 export function codexSidebarVisible(screen: string): boolean {
@@ -44,4 +52,19 @@ export function codexColumnsOf(screen: string): BoxColumns {
   const main = cut.map(([left]) => left).join("\n"), side = cut.map(([, right]) => right).join("\n");
   const foot = cut.at(-1)![0];
   return { main, side, front: FOR_SIDE.test(foot) ? "main" : foot === "" && codexBoxShown(main) ? "side" : null };
+}
+
+/** Codex's main conversation or the side chat opened from it: one terminal, a box for each, and the keys go to one of them. */
+export type CodexChat = "main" | "side";
+
+/** Which of Codex's two chats the keys go to; null when the screen does not say. */
+export function codexChatInFront(screen: string): CodexChat | null {
+  if (codexSidebarVisible(screen)) return codexColumnsOf(screen).front;
+  const rows = screen.trimEnd().split("\n").map((row) => row.trimEnd()), foot = rows.at(-1)!;
+  const box = rows[findLastIndex(rows, (row) => /^[›»]/.test(row))] ?? "";
+  // any footer that names the side chat counts, also one with words not recorded: taken for the main one, it would get its messages
+  if (/(?:^| · )Side (?:\d+\/\d+ )?from main/.test(foot.trim()) || SIDE_EDITOR.test(box)) return "side";
+  if (/^[›»] Ask Codex to do anything$/.test(box) || FOR_SIDE.test(foot)) return "main";
+  // over a draft in a narrow pane its tabs alone tell; what a conversation quotes stands further in, and a read can begin above the pane
+  return rows.some((row) => SIDE_TABS.test(row)) ? "side" : null;
 }

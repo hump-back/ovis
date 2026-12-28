@@ -6,7 +6,7 @@
  * release once it answers, and back when it keeps stopping. Windows keeps the installer: its installed folder is the
  * release itself, held open while the server runs, so there is nothing to point.
  *
- * The installer's code (scripts/) is imported only when it runs: the remote PC bundle carries server/ and shared/ alone.
+ * The installer's code (scripts/) is imported only when it runs.
  */
 import { lstatSync, realpathSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";

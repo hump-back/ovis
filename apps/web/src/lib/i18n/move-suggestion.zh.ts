@@ -22,11 +22,4 @@ export const MOVE_SUGGESTION_ZH: Record<string, string> = {
   "To go back, switch to herdr in Settings → Runtime. That changes which engine Ovis shows: it does not move terminals back or reopen the agents the move closed.": "要撤回，请在设置 → 运行时中切换到 herdr。这只会改变 Ovis 显示的引擎，不会把终端移回去，也不会重新打开迁移时关闭的 Agent。",
   "Move to herdr-core": "迁移到 herdr-core",
 
-  "herdr on this PC has work open. Bring its workspaces, terminals and agents into the app?": "这台电脑的 herdr 里有打开的工作。要把它的工作区、终端和 Agent 导入应用吗？",
-  "Bring in…|move suggestion": "导入…",
-  "Bring herdr's work into the app?": "把 herdr 的工作导入应用？",
-  "Agents at work and running commands in herdr: the import waits for them.": "herdr 中正在工作的 Agent 和正在运行的命令：导入会等它们结束。",
-  "Close each agent in herdr yourself once it is done: the import then goes on and reopens its conversation in the app.": "Agent 完成后请在 herdr 中手动关闭，导入随后继续，并在应用中重新打开它的对话。",
-  "herdr keeps running as it is: its shells stay open there, and nothing switches. Agents you close in herdr for the import stay closed there.": "herdr 保持原样运行：它的 Shell 仍然打开，也不会切换任何东西。为导入而在 herdr 中关闭的 Agent 在 herdr 中保持关闭。",
-  "Bring it in": "导入",
 };

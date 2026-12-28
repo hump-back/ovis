@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { HerdrPane } from "../../../../packages/protocol/protocol.ts";
 import { windowsArgv } from "../../platform/windows-processes.ts";
-import { windowsFileUsers } from "../../platform/windows-restart-manager.ts";
+import { windowsFileUsersAsync } from "../../platform/windows-restart-manager.ts";
 import { recentProcessTable } from "../common/agent-processes.ts";
 import { LOCK } from "./agy-presence.ts";
 import { agyPaneProcess, agyStoreFromLocks, resolveAgyStore, type AgyStore } from "./agy-store.ts";
@@ -63,15 +63,15 @@ function namedSession(pane: ReadPane, argv: readonly string[]): string | null {
 const startedMs = (filetime: bigint) => Number(filetime / 10_000n - 11_644_473_600_000n);
 
 /** agy has none of these files open. A question that fails is no answer. */
-function opensNone(agy: PaneAgy, locks: readonly string[]): boolean {
+async function opensNone(agy: PaneAgy, locks: readonly string[]): Promise<boolean> {
   for (let at = 0; at < locks.length; at += BATCH) {
-    if (windowsFileUsers(locks.slice(at, at + BATCH))?.every((user) => user.pid !== agy.pid) !== true) return false;
+    if ((await windowsFileUsersAsync(locks.slice(at, at + BATCH)))?.every((user) => user.pid !== agy.pid) !== true) return false;
   }
   return true;
 }
 
-function opensAlone(agy: PaneAgy, lock: string): boolean {
-  const users = windowsFileUsers([lock])?.filter((user) => user.pid !== process.pid);
+async function opensAlone(agy: PaneAgy, lock: string): Promise<boolean> {
+  const users = (await windowsFileUsersAsync([lock]))?.filter((user) => user.pid !== process.pid);
   return users?.length === 1 && users[0]!.pid === agy.pid && startedMs(users[0]!.started) === agy.born;
 }
 
@@ -86,13 +86,13 @@ async function windowsAgyReading(pane: ReadPane): Promise<AgyReading | null> {
     const own = locks.find((name) => name.toLowerCase() === `${session}.lock`);
     if (own === undefined || locks.length > MOST_LOCKS) return null;
     const lock = join(folder, own);
-    if (!opensNone(agy, locks.filter((name) => name !== own).map((name) => join(folder, name)))) return null;
+    if (!await opensNone(agy, locks.filter((name) => name !== own).map((name) => join(folder, name)))) return null;
     const now = await paneAgy(pane.pane_id);
     if (now?.pid !== agy.pid || now.born !== agy.born) return null;
     // the positive look is the last evidence: agy may have left the conversation while the others were asked about
     const store = lstatSync(lock).isFile() ? agyStoreFromLocks([lock]) : null;
     // an unwritten conversation is told only by a lock's owner
-    if (!store || store.ledgerIdentity == null || !opensAlone(agy, lock)) return null;
+    if (!store || store.ledgerIdentity == null || !await opensAlone(agy, lock)) return null;
     return { ...store, pid: agy.pid, started: `win32:${agy.born}`, readOnly: true };
   } catch { return null; }
 }

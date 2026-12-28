@@ -37,7 +37,7 @@ function waitTime(options: Wait): number {
 
 export function createJobsApi(transport: OvisTransport, machineId: string): JobsApi {
   const post = <T>(action: JobAction, args: object, signal?: AbortSignal) =>
-    sendSessionChange<T>(transport, machinePath(machineId, JOB_PATH), { ...args, action }, signal);
+    sendSessionChange<T>(transport, `jobs.${action}`, machinePath(machineId, JOB_PATH), { ...args, action }, signal);
   return {
     async start(options) {
       const { signal, ...job } = options;

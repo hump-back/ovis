@@ -42,7 +42,7 @@ export function createAsksApi(transport: OvisTransport, machineId: string): Asks
       if (!filled(from) || !filled(key)) throw usage("Pass your own pane as from, and a key.");
       const fault = askFault({ question, why, choices });
       if (fault) throw usage(fault);
-      return sendSessionChange<Ask>(transport, `${ASKS_PATH}/create`, { from, key, question, why, choices }, signal).catch(worded);
+      return sendSessionChange<Ask>(transport, "asks.create", `${ASKS_PATH}/create`, { from, key, question, why, choices }, signal).catch(worded);
     },
     async list(options = {}) {
       local();
@@ -55,7 +55,7 @@ export function createAsksApi(transport: OvisTransport, machineId: string): Asks
       local();
       assertKnownKeys({ ...options }, ["by", "signal"], "asks.withdraw");
       if (!filled(id) || !filled(options.by)) throw usage("Pass the question's id, and your own pane as by.");
-      return sendSessionChange<Ask>(transport, `${ASKS_PATH}/withdraw`, { id, by: options.by }, options.signal);
+      return sendSessionChange<Ask>(transport, "asks.withdraw", `${ASKS_PATH}/withdraw`, { id, by: options.by }, options.signal);
     },
   };
 }

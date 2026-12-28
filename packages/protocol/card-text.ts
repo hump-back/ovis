@@ -27,6 +27,7 @@ const CARD_TEXT = [
   "Waiting for input",
   "Submit these answers?",
   "Submit your answers?",
+  "Submit answers",
   "The message waits in its input. Send it as it is now?",
   "No goal set",
   "The question is out of view in the terminal.",

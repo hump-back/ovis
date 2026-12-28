@@ -60,8 +60,8 @@ describe("sessions.history and sessions.resume", () => {
 
   it("launches only the exact listed arguments in the listed folder for each non-Claude agent", async () => {
     const flags = {
-      codex: "resume", pi: "--session", omp: "--resume", gjc: "--resume", cmd: "--session", omo: "--session-id",
-      opencode: "--session", hermes: "--resume", grok: "--resume", agy: "--conversation", devin: "--resume",
+      codex: "resume", pi: "--session", omp: "--resume", omo: "--session-id",
+      opencode: "--session", hermes: "--resume", grok: "--resume", agy: "--conversation",
     } satisfies Record<Exclude<SessionHistoryAgent, "claude">, string>;
     for (const agent of Object.keys(flags) as (keyof typeof flags)[]) {
       const args = [flags[agent], id];

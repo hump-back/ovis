@@ -523,7 +523,6 @@ describe("who may revoke as this PC (canRevokeAsPc)", () => {
       expect(store.canRevokeAsPc(access("tailscale"))).toBe(trusted);
       expect(store.canRevokeAsPc(access("relay"))).toBe(false);
       expect(store.canRevokeAsPc(access("open"))).toBe(false);
-      expect(store.canRevokeAsPc(access("portal"))).toBe(false);
       expect(store.canRevokeAsPc(access("local", "watch"))).toBe(false);
       expect(store.canRevokeAsPc({ level: "none", reason: "pairing_required" } as Access)).toBe(false);
     }

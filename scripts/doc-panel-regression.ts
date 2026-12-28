@@ -55,7 +55,7 @@ async function reloaded(page: Page): Promise<void> {
 
 await withLiveBrowser({
   tempPrefix: "ovis-doc-panel-",
-  server: (root) => ({ codexHome: join(root, "codex-home"), sshCandidates: { sshDir: join(root, "no-ssh"), readStatus: async () => null } }),
+  server: (root) => ({ codexHome: join(root, "codex-home") }),
 }, async (live) => {
   const { root, origin } = live;
   const work = join(root, "work");

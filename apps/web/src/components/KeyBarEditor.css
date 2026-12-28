@@ -28,7 +28,7 @@
   cursor: grabbing;
 }
 
-/* The lifted key, following the pointer (lib/keyBarDrag.ts puts it in document.body). */
+/* The lifted key, following the pointer (keyBarDrag.ts of packages/terminal puts it in document.body). */
 .key.key-bar-editor-ghost {
   position: fixed;
   top: 0;

@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import type { MyPc } from "../account/myPcs.ts";
+import type { MyPc } from "../../../../../next/bridge/lib/account/myPcs.ts";
 import { pcRow, sameMachine, type PcRowFacts, type PcRowWord } from "./pcRow.ts";
 
 it("says Checking for a newly joined PC until its first relay finding", () => {
@@ -37,14 +37,14 @@ it("words a route as its PC, keeping the route's own finding as its detail and n
 
 it("lets every stronger fact of a row outrank a newly joined PC's Checking state", () => {
   const pc = { listed: true, joined: true, last_seen_at: null } as const;
-  const resting = { resting: true, errorState: false, state: "disconnected" as const, away: null, update: false };
+  const resting = { resting: true, errorState: false, state: "disconnected" as const };
   const trying = { ...resting, resting: false, state: "reconnecting" as const };
   const cases: { name: string; facts: PcRowFacts; word: PcRowWord }[] = [
     { name: "account off", facts: { pc: { ...pc, offline: true } }, word: "off" },
     { name: "kept failed open", facts: { pc, failure: "pc-unresponsive" as const }, word: "failed" },
     { name: "removed", facts: { pc, removed: true }, word: "removed" },
     { name: "pairing refused", facts: { pc, session: { ...trying, state: "error" as const, errorState: true, pairingRefused: true } }, word: "pairing-refused" },
-    { name: "session away", facts: { pc, session: { ...trying, away: "off" as const } }, word: "off" },
+    { name: "session trying again", facts: { pc, session: trying }, word: "reconnecting" },
     { name: "outdated", facts: { pc: { ...pc, outdated: true } }, word: "update" },
     { name: "saved pairing outdated", facts: { pc, savedOutdated: true }, word: "update" },
   ];
@@ -117,7 +117,7 @@ it("offers Check again on a session in error only where the page can check or re
 });
 
 it("words a folded tree's PC as its check found it, and as a link row with no check before one answers", () => {
-  const resting = { resting: true, errorState: false, state: "disconnected" as const, away: null, update: false };
+  const resting = { resting: true, errorState: false, state: "disconnected" as const };
   expect(pcRow({ session: resting, probe: { kind: "answered", route: "relay", rttMs: 9 } }).word).toBe("on");
   expect(pcRow({ session: resting, probe: { kind: "offline", reason: "pc", at: 1 } }).word).toBe("off");
   // before any check: the word a link row with no check says, checking while one runs; never a session word

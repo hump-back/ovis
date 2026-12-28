@@ -219,7 +219,7 @@ test("an old moveSuggestionDismissed in this origin's settings is ignored", asyn
 
 const refused = (reason: "not_herdr" | "no_herdr_core" | "runtime_locked" | "herdr_app"): MovePlanResponse => ({ available: false, reason, status: { state: "idle" } });
 test.each([
-  ["Windows or the desktop app's own server (the runtime is locked)", refused("runtime_locked"), false, false],
+  ["Windows (the runtime is locked)", refused("runtime_locked"), false, false],
   ["a PC already on herdr-core", refused("not_herdr"), false, false],
   ["a PC with the Herdr app", refused("herdr_app"), false, false],
   ["no herdr-core and no install offered", refused("no_herdr_core"), false, false],
@@ -239,15 +239,9 @@ test.each([
   expect(answerPosts).toBe(0);
 });
 
-/** sets what the page is: its user agent, the hosted shell's marker, the desktop app's account bridge */
-function surface(kind: "desktop" | "desktop-pc-page" | "relay-shell" | "phone"): void {
-  const agent = kind === "phone" ? "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1"
-    : kind === "desktop" ? "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Ovis/0.6.0 Chrome/130.0 Electron/33.0.0 Safari/537.36" : null;
-  if (agent !== null) Object.defineProperty(page.window.navigator, "userAgent", { configurable: true, value: agent });
-  if (kind === "desktop-pc-page") {
-    Object.defineProperty(page.window, "ovisAccount", { configurable: true, value: { service: "https://account.ovis.sh", start: () => {}, open: () => {} } });
-    page.window.history.replaceState(null, "", "/s/0123456789abcdef0123456789abcdef/");
-  }
+/** sets what the page is: its user agent, the hosted shell's marker */
+function surface(kind: "relay-shell" | "phone"): void {
+  if (kind === "phone") Object.defineProperty(page.window.navigator, "userAgent", { configurable: true, value: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1" });
   if (kind === "relay-shell") {
     const meta = doc().createElement("meta");
     meta.setAttribute("name", "ovis-shell");
@@ -256,8 +250,8 @@ function surface(kind: "desktop" | "desktop-pc-page" | "relay-shell" | "phone"):
   }
 }
 
-test.each([["desktop-pc-page"], ["relay-shell"]] as const)("never suggests it, nor asks, on the %s surface, though the app enables it", async (kind) => {
-  surface(kind);
+test("never suggests it, nor asks, on the hosted shell, though the app enables it", async () => {
+  surface("relay-shell");
   await render();
   expect(phase()).toBe("off");
   await act(async () => { await Promise.resolve(); });
@@ -269,53 +263,6 @@ test("a phone's browser on the PC's own page gets the suggestion", async () => {
   surface("phone");
   await render();
   await until(() => phase() === "shown");
-});
-
-/** the desktop app's own server: herdr's session on this PC, to bring into the app's own core */
-const importPlan: MovePlan = { ...plan, workspaces: [{ workspace_id: "w1", name: "web", tabs: [{ tab_id: "t1", name: "1", root: { pane: "p3" } }] }] };
-const importOffered: MovePlanResponse = { available: true, mode: "import", plan: importPlan, status: { state: "idle" } };
-
-test("the desktop app's own window suggests bringing herdr's work in once, with Bring in… and Not now", async () => {
-  surface("desktop");
-  answers = [importOffered];
-  await render();
-  await until(() => phase() === "shown");
-  expect(line()?.textContent).toContain("Bring its workspaces, terminals and agents into the app?");
-  expect(button(line(), "Bring in…")).not.toBeNull();
-  await click(button(line(), "Not now"));
-  expect(line()).toBeNull();
-  await until(() => server.answered);
-  expect(answerPosts).toBe(1);
-});
-
-test.each([
-  ["a move to herdr-core in the desktop app", "desktop", offered],
-  ["an import in a browser", "phone", importOffered],
-  ["an import of a herdr with no workspace", "desktop", { ...importOffered, plan: { ...importPlan, workspaces: [], panes: [] } } satisfies MovePlanResponse],
-  ["a herdr that is not running", "desktop", { available: false, reason: "no_herdr_tui", mode: "import", status: { state: "idle" } } satisfies MovePlanResponse],
-  ["an import already done", "desktop", { ...importOffered, status: { state: "done" } } satisfies MovePlanResponse],
-] as const)("never suggests %s", async (_case, kind, given) => {
-  surface(kind);
-  answers = [given];
-  await render();
-  await until(() => phase() === "none");
-  expect(line()).toBeNull();
-});
-
-test("Bring in… says once what comes along and that herdr stays, then starts the import with one request", async () => {
-  surface("desktop");
-  answers = [importOffered];
-  await render();
-  await until(() => phase() === "shown");
-  await click(button(line(), "Bring in…"));
-  expect(confirm()?.querySelector("h2")?.textContent).toBe("Bring herdr's work into the app?");
-  expect(confirm()?.textContent).toContain("Claude Code");
-  expect(confirm()?.textContent).toContain("herdr keeps running as it is");
-  expect(confirm()?.textContent).not.toContain("Settings → Runtime. That changes which engine");
-  await click(button(confirm(), "Bring it in"));
-  await until(() => started === 1);
-  expect(starts).toEqual([{ revision: "rev-1" }]);
-  await until(() => server.answered);
 });
 
 test("Move… asks once what moves and what does not, then starts the existing move with one request", async () => {
@@ -413,4 +360,35 @@ test("with no herdr-core yet, the confirm installs it and waits for approval of 
   await until(() => started === 1);
   expect(installs).toBe(1);
   expect(starts).toEqual([{ revision: "rev-1" }]);
+});
+
+/** the shown line's own read of the PC, as it does every ten seconds */
+const lineReads = async () => {
+  const poll = polls.findLast((entry) => entry.ms === 10_000);
+  expect(poll).toBeDefined();
+  await act(async () => { poll!.run(); });
+};
+
+test("a move another device started takes the line away, and the focus it held goes to the next control", async () => {
+  await render();
+  await until(() => phase() === "shown");
+  boxed("Next control");
+  await lineReads();
+  expect(phase()).toBe("shown");
+  act(() => button(line(), "Not now")!.focus());
+  answers = [{ ...offered, status: { state: "waiting", revision: "rev-1" } }];
+  await lineReads();
+  await until(() => phase() === "none");
+  expect(line()).toBeNull();
+  expect(doc().activeElement?.textContent).toBe("Next control");
+  expect([answerPosts, starts.length]).toEqual([0, 0]);
+});
+
+test("an answer another device gave takes the line away", async () => {
+  await render();
+  await until(() => phase() === "shown");
+  server.answered = true;
+  await lineReads();
+  await until(() => line() === null);
+  expect(answerPosts).toBe(0);
 });

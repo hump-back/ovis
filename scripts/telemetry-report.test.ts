@@ -4,7 +4,10 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TELEMETRY_HARNESSES } from "../packages/protocol/telemetry.ts";
+import { FEATURE_USE, FEATURES_COLUMN_QUERY } from "./telemetry-features-report.ts";
 import { atDay, COUNTER_SHARES, COUNTS_BUCKETS, COUNTS_INSTALLS, COUNTS_PER_INSTALL, COUNTS_SHOWN, RUNTIME_SHARE, RUNTIME_ACTIVITY, RUNTIME_CHANGES, SWITCH_DAYS_BY_VERSION, SWITCHES_BY_AGENT, counterShares, html, QUERIES, table } from "./telemetry-report.ts";
+import { SCREENS_COLUMN_QUERY } from "./telemetry-screens-report.ts";
+import { SETTING_CHOICES, SETTING_OUTCOMES, SETTING_SIDES, SETTING_USES, SETTINGS_QUERIES, SETTINGS_TABLE_QUERY } from "./telemetry-settings-report.ts";
 
 /** scripts/telemetry-report.ts with a stand-in bunx on a private PATH: no wrangler, no D1. */
 const SCRIPT = join(import.meta.dir, "telemetry-report.ts");
@@ -46,12 +49,12 @@ describe("telemetry report queries", () => {
     const usage = (surfaces: string[], ingress: string[], answers: number, delivered: number, opened: number) =>
       JSON.stringify({ surfaces, ingress, prompt_answers: answers, alerts_delivered: delivered, alerts_opened: opened });
     insert.run(day(0), "a", usage(["browser", "ios-app"], ["local", "tailscale"], 3, 2, 1));
-    insert.run(day(1), "a", usage(["ios-app"], ["tailscale"], 1, 0, 0));
+    insert.run(day(1), "a", JSON.stringify({ ...JSON.parse(usage(["ios-app"], ["tailscale"], 1, 0, 0)) as object, next_surfaces: ["ios-app"] }));
     insert.run(day(0), "b", usage(["ios-app"], ["lan"], 4, 5, 2));
     insert.run(day(0), "c", null);
     insert.run(day(40), "d", usage(["mac-app"], ["funnel"], 7, 7, 7));
     const rows = (title: string) => db.query(QUERIES.find((query) => query.title === title)!.sql).all();
-    expect(rows("Installs per kind of screen, the last 30 days")).toEqual([{ surface: "ios-app", installs: 2 }, { surface: "browser", installs: 1 }]);
+    expect(rows("Installs per kind of screen, the last 30 days")).toEqual([{ surface: "ios-app", installs: 2, new_screens: 1, todays_screens: 2 }, { surface: "browser", installs: 1, new_screens: 0, todays_screens: 1 }]);
     expect(rows("Installs per way in, the last 30 days")).toEqual([{ ingress: "lan", installs: 1 }, { ingress: "local", installs: 1 }, { ingress: "tailscale", installs: 1 }]);
     expect(rows("Prompt answers and pane alerts per day")).toEqual([
       { day: day(40), installs: 1, prompt_answers: 7, alerts_delivered: 7, alerts_opened: 7 },
@@ -217,6 +220,9 @@ describe.skipIf(process.platform === "win32")("telemetry report", () => {
       "SELECT day, country, COUNT(*) FROM active WHERE day >= date('now', '-27 days') GROUP BY day, country ORDER BY day, country;",
       ...[RUNTIME_SHARE, RUNTIME_ACTIVITY, RUNTIME_CHANGES].map((title) => QUERIES.find((query) => query.title === title)!.sql),
       ...[COUNTS_INSTALLS, COUNTS_BUCKETS, COUNTS_SHOWN, COUNTS_PER_INSTALL, SWITCHES_BY_AGENT, SWITCH_DAYS_BY_VERSION].map((title) => QUERIES.find((query) => query.title === title)!.sql),
+      SETTINGS_TABLE_QUERY.sql,
+      FEATURES_COLUMN_QUERY.sql,
+      SCREENS_COLUMN_QUERY.sql,
     ]);
     expect(QUERIES).toHaveLength(19);
     // from apps/telemetry/, where wrangler finds wrangler.toml and the database's id
@@ -240,8 +246,22 @@ describe.skipIf(process.platform === "win32")("telemetry report", () => {
       RUNTIME_SHARE, RUNTIME_ACTIVITY, RUNTIME_CHANGES,
       ...[COUNTS_INSTALLS, COUNTS_BUCKETS, COUNTS_SHOWN, SWITCHES_BY_AGENT, SWITCH_DAYS_BY_VERSION],
       COUNTER_SHARES,
+      FEATURE_USE,
+      SETTING_SIDES, SETTING_OUTCOMES, SETTING_CHOICES, SETTING_USES,
     ]);
     expect(result.report).toContain("| 2026-10-18 | 5 |");
+    expect(result.report).toContain("no setting_states table yet: nothing is known of any setting");
+    expect(result.report).toContain("| theme | system | yes | 0 | not known |");
+    expect(result.report).toContain("no host column yet: nothing is known of any feature");
+  });
+
+  it("reads the settings, the features and the new screens too where the receiver keeps them", async () => {
+    const result = await run(false, '[{"results":[{"tables":1}],"success":true}]');
+    expect(result.exitCode).toBe(0);
+    expect(result.calls).toHaveLength(QUERIES.length + 1 + SETTINGS_QUERIES.length + 2 + 2);
+    expect(result.calls.some((call) => /\b(INSERT|UPDATE|DELETE|DROP|ALTER)\b/i.test(call))).toBe(false);
+    expect(result.report).not.toContain("no setting_states table yet");
+    expect(result.report).not.toContain("no host column yet");
   });
 
   it("also writes the page with --html", async () => {
@@ -250,7 +270,7 @@ describe.skipIf(process.platform === "win32")("telemetry report", () => {
     const result = await run(false, undefined, ["--html", scratchPage]);
     expect(result.exitCode).toBe(0);
     const page = readFileSync(scratchPage, "utf8");
-    expect([...page.matchAll(/<h2>/g)]).toHaveLength(19);
+    expect([...page.matchAll(/<h2>/g)]).toHaveLength(24);
     expect(page).toContain(`<h2>${COUNTER_SHARES}</h2>`);
   });
 

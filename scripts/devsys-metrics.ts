@@ -11,14 +11,12 @@
  * --max-calls calls are spent. A read the server caps (a search past 1000 results, a day of runs past 1000, more than 100
  * queue removals of one pull request) is never taken for the whole: the section names it under `incomplete`.
  * --issue <title> then replaces the body of the one open issue of that exact title the workflow's token opened
- * (issueAction, as for the CI flakes issue), or creates it with the label LABEL; without it nothing is written.
+ * (issueAction), or creates it with the label LABEL; without it nothing is written.
  * .github/workflows/metrics.yml runs it once a day.
  *
  * Every computation below is a pure function over fixture-shaped data; buildReport alone does the I/O.
  */
 import { parseArgs } from "node:util";
-import { gh } from "./ci-flakes.ts";
-import { ISSUE_AUTHOR, issueAction, type ListedIssue } from "./ci-flakes-issue.ts";
 import { matrixJobs } from "./release-ci-reuse.ts";
 
 export interface Run {
@@ -468,6 +466,16 @@ export function renderMarkdown(r: Report): string {
   return lines.join("\n");
 }
 
+/** `input` is the call's standard input. */
+async function gh(args: string[], input?: string): Promise<string> {
+  const child = Bun.spawn(["gh", ...args], { stdin: input === undefined ? "ignore" : new Blob([input]), stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+  ]);
+  if (code !== 0) throw new Error(stderr.trim() || stdout.trim());
+  return stdout;
+}
+
 type Get = <T>(args: string[]) => Promise<T>;
 
 /**
@@ -486,7 +494,7 @@ export async function attempts(budget: Budget, what: string, call: () => Promise
 }
 
 const client = (budget: Budget): Get => async <T>(args: string[]): Promise<T> =>
-  JSON.parse(await attempts(budget, args.find((arg) => !arg.startsWith("-")) ?? "a call", () => gh(["api", ...args], { attempts: 1 }))) as T;
+  JSON.parse(await attempts(budget, args.find((arg) => !arg.startsWith("-")) ?? "a call", () => gh(["api", ...args]))) as T;
 
 /** Every page of a REST list, one counted call each, and the total the first page reports (else what was read). */
 async function restPages<B, T>(get: Get, path: string, pick: (body: B) => { items: readonly T[]; total?: number }): Promise<{ items: T[]; total: number }> {
@@ -641,6 +649,26 @@ export async function buildReport(opts: Options, now: Date, budget: Budget): Pro
   return { repo: opts.repo, generated_at: iso(now), window: { since: iso(w.since), until: iso(w.until), days: opts.days }, api_calls: budget.used, api_budget: budget.limit, throughput: t, ci };
 }
 
+const ISSUE_AUTHOR = "github-actions[bot]";
+
+interface ListedIssue {
+  readonly number: number;
+  readonly title: string;
+  readonly user: { readonly login: string } | null;
+  /** Set on a pull request, which the issues endpoint lists too. */
+  readonly pull_request?: unknown;
+}
+
+type IssueAction = { readonly kind: "create" } | { readonly kind: "update"; readonly number: number };
+
+/** Update the oldest open issue titled `title` exactly that ISSUE_AUTHOR opened, or create one when there is none. */
+function issueAction(open: readonly ListedIssue[], title: string): IssueAction {
+  const [number] = open
+    .filter((issue) => issue.pull_request === undefined && issue.title === title && issue.user?.login === ISSUE_AUTHOR)
+    .map((issue) => issue.number).sort((a, b) => a - b);
+  return number === undefined ? { kind: "create" } : { kind: "update", number };
+}
+
 /**
  * Replaces the body of the issue titled `title` that the workflow's token opened, or creates it with LABEL. Only that
  * account's open issues are listed, every page of them: a list cut short by the budget throws, so it never reads as
@@ -653,11 +681,11 @@ async function writeIssue(budget: Budget, repo: string, title: string, body: str
   // a write is not repeated on a server error: it may have been done
   switch (action.kind) {
     case "create": {
-      const created: { html_url: string } = JSON.parse(await gh(["api", "-X", "POST", `repos/${repo}/issues`, "--input", "-"], { attempts: 1, input: JSON.stringify({ title, body, labels: [LABEL] }) }));
+      const created: { html_url: string } = JSON.parse(await gh(["api", "-X", "POST", `repos/${repo}/issues`, "--input", "-"], JSON.stringify({ title, body, labels: [LABEL] })));
       return `Created ${created.html_url}`;
     }
     case "update":
-      await gh(["api", "-X", "PATCH", `repos/${repo}/issues/${action.number}`, "--input", "-", "--silent"], { attempts: 1, input: JSON.stringify({ body }) });
+      await gh(["api", "-X", "PATCH", `repos/${repo}/issues/${action.number}`, "--input", "-", "--silent"], JSON.stringify({ body }));
       return `Updated https://github.com/${repo}/issues/${action.number}`;
     default: return action satisfies never;
   }

@@ -8,6 +8,7 @@ import { openOmoAsks } from "../agents/omo/omo-questions.ts";
 
 import { promptWaitEnded } from "./prompt-askings.ts";
 import { isHermesForeground } from "../agents/hermes/hermes-process.ts";
+import { answerKeys } from "./prompt-answer-keys.ts";
 import { parseInteractivePrompt, onPromptAnswering } from "./prompt-read.ts";
 import { handlePromptRequest } from "./prompt.ts";
 
@@ -19,34 +20,9 @@ import { hermesLauncherArgv } from "../fixtures/hermes-installed-launcher.ts";
 import { MOVES, plays } from "./card-moves.fixture.ts";
 import { CODEX_HEAD, labels, CLAUDE_EFFORT_HINT, claudeEffort, claudeModelList, CODEX_LEVELS, CODEX_OPENS, CODEX_PICKS, codexLevels, codexList, codexModels } from "./prompt.fixture.ts";
 
-import { answer, card, dismiss, expectAnswer, withCard, withPane, omoWidget, omoFormScreen, omoTypingScreen, omoCall, heldScreen, twoShared, decoyShared, clippedSharedForm, menu, RESUME, DELETE, gjcSelector, moving, gjcCustomScreen, QUESTION, DATASETS, editorCases, FOOTER, dialog, CHECKS, KINDS, ompPicker, rows, withOmo, pastSettle } from "./prompt.answers.fixture.ts";
+import { answer, card, dismiss, expectAnswer, withCard, withPane, omoWidget, omoFormScreen, omoTypingScreen, omoCall, heldScreen, twoShared, decoyShared, clippedSharedForm, menu, RESUME, DELETE, moving, QUESTION, DATASETS, editorCases, FOOTER, dialog, CHECKS, KINDS, ompPicker, rows, withOmo, pastSettle } from "./prompt.answers.fixture.ts";
 
 describe("an answer and the menu it was made for (4/4)", () => {
-  test.each(["whole", "heading-only", "command-only", "command-middle"])("refuses an old cmd heredoc card with a quoted native frame (%s)", async (layout) => {
-    const screen = (prefix: string) => {
-      const shown = [
-        "─".repeat(60), "", "Execute Shell Command",
-        `Command Code needs to execute ${prefix}; cat <<'EOF'`,
-        "─".repeat(40), "", "Execute Shell Command", "Command Code needs to execute echo quoted.", "EOF.",
-        "", "Press [ctrl+e] to explain this command", "",
-        "❯ 1. Yes", "  2. Yes, don't ask again for `printf` commands in this project",
-        "  3. No, tell Command Code what to do differently", "",
-        "↑/↓ navigate · enter select · ctrl+e explain · Run cmd --yolo to bypass all permissions (Docs ↗)",
-      ];
-      if (layout === "command-middle") return ["  printf a", `  ${prefix}`, "  cat <<'EOF'", ...shown.slice(4)].join("\n");
-      return layout === "command-only"
-        ? [`  ${prefix}; cat <<'EOF'`, ...shown.slice(4)].join("\n")
-        : shown.slice(layout === "heading-only" ? 2 : 0).join("\n");
-    };
-    await withPane("cmd", "blocked", screen("printf harmless"), async (pane) => {
-      const first = await card();
-      expect(first).not.toBeNull();
-      if (first === null) throw new Error("cmd permission fixture did not produce a card");
-      pane.screen = screen("printf secrets >/tmp/leaked");
-      await expectAnswer(pane, first.id, { option_index: 0 }, 409, []);
-    });
-  });
-
   test("never presses Ctrl+C for a Discard tapped before Claude went to work", async () => {
     await withPane("claude", "idle", heldScreen("❯ helloworld test"), async (pane) => {
       const shown = (await card())!;
@@ -125,43 +101,6 @@ describe("an answer and the menu it was made for (4/4)", () => {
       expect((await card())?.fallback).toBe(true);
     });
   }));
-
-  test("rejects a GJC editor whose question body changes beyond the display cap", async () => {
-    const body = "Approval details ".repeat(800);
-    const draw = (at: number, draft: string | null, suffix: string) =>
-      gjcCustomScreen(at, draft, `${body}${suffix}\nWhich scope?`);
-    for (const changedAfterPaste of [false, true]) {
-      await withPane("gjc", "blocked", draw(0, null, "Original"), async (pane) => {
-        pane.onSent = (sent) => {
-          if (sent === "down") pane.screen = draw(1, null, "Original");
-          else if (sent === "enter") pane.screen = draw(1, "", changedAfterPaste ? "Original" : "Changed");
-          else if (sent.startsWith("text:")) pane.screen = draw(1, "My answer", "Changed");
-        };
-        const prompt = (await card())!;
-        expect(prompt.body).toHaveLength(12_000);
-        expect(await answer(prompt.id, { custom_text: "My answer" })).toEqual({ status: 409, code: "prompt_changed", answerTyped: changedAfterPaste ? true : undefined });
-        expect(pane.sent).toEqual(changedAfterPaste
-          ? ["down", "enter", "text:\u001b[200~My answer\u001b[201~"]
-          : ["down", "enter"]);
-      });
-    }
-  });
-
-  test("shows a GJC startup selector even before the pane is reported blocked", async () => {
-    await withPane("gjc", "idle", gjcSelector().replace("[↑↓ to navigate, Enter to select, Esc to cancel]", "up/down navigate  enter select  esc cancel"), async () => {
-      const prompt = (await card())!;
-      expect(labels(prompt)).toEqual(["OpenAI-compatible", "Anthropic-compatible", "Esc"]);
-      expect(await answer(prompt.id, { option_index: 0 })).toEqual({ status: 200, code: undefined });
-    });
-  });
-
-  test("refuses a framed GJC answer when its approval details change during navigation", async () => {
-    const screen = (target: string, at = 0) => `──────────────\n\n Delete ${target}.\n\n ────────── \n\n Proceed?\n\n${at === 0 ? "❯" : " "} Yes\n${at === 1 ? "❯" : " "} No\n\nup/down navigate  enter select  esc cancel\n\n──────────────\n`;
-    await withCard("gjc", "blocked", screen("staging"), async (pane, prompt) => {
-      pane.onSent = (sent) => { if (sent === "down") pane.screen = screen("production", 1); };
-      await expectAnswer(pane, prompt.id, { option_index: 1 }, 409, ["down"]);
-    });
-  });
 
   test("tells no listener an answer to a picker the user opened was delivered to a card the agent waits on", async () => {
     await withPane("claude", "idle", claudeModelList(1), async () => {
@@ -462,11 +401,11 @@ describe("an answer and the menu it was made for (4/4)", () => {
   }, 20_000);
 
   test("offers no fallback card, and holds pending input, over an effort slider whose hint the reader cannot take", async () => {
-    // a hint cut inside a word, and one without the session-only key: the slider's Enter still
-    // saves the level as the default, so neither the fallback card nor a pending message may press it
+    // a hint without the session-only key: the slider's Enter still saves the level as the
+    // default, so neither the fallback card nor a pending message may press it
     const unread = [
-      claudeEffort(2, "  ←/→ to adjust · Enter to confirm · s for this ses\n  sion only · Esc to cancel"),
       claudeEffort(2, "  ←/→ to adjust · Enter to confirm · Esc to cancel"),
+      claudeEffort(2, "  ←/→ to adjust · Enter to confirm · Esc to\n  cancel"),
     ];
     for (const screen of unread) {
       expect(parseInteractivePrompt("claude", screen)).toBeNull();
@@ -476,7 +415,11 @@ describe("an answer and the menu it was made for (4/4)", () => {
         expect(await card()).toBeNull();
       });
     }
-    expect(registry.waits("claude", `${unread[1]}Some later output\n`)).toBe(false);
+    expect(registry.waits("claude", `${unread[0]}Some later output\n`)).toBe(false);
+    // one cut inside a word names the session-only key all the same: its card picks with that key
+    const cut = parseInteractivePrompt("claude", claudeEffort(2, "  ←/→ to adjust · Enter to confirm · s for this ses\n  sion only · Esc to cancel"))!;
+    expect(cut).toEqual(parseInteractivePrompt("claude", claudeEffort(2))!);
+    expect(answerKeys(cut, { option_index: 2 })).toEqual([{ text: "s" }]);
   });
 
   test("goes on ticking a multiple choice whose descriptions a narrowed pane wraps", async () => {

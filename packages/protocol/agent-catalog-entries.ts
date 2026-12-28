@@ -6,7 +6,6 @@ const method = (shell: InstallShell, command: string, requires: readonly Install
   ({ shell, command, requires, admin: extra.admin ?? false, known_issues: extra.known_issues ?? [], tested: extra.tested ?? [] });
 const only = (primary: InstallMethod, ...alternatives: InstallMethod[]): PlatformInstall => ({ primary, alternatives });
 
-const DEVIN_LOGIN = "Ends by starting its own sign-in (devin setup): with no browser it stops at \"Login canceled\" and exits 1, or waits until you press Ctrl+C. Devin is installed either way: sign in afterwards with devin auth login.";
 const OMP_BUN = "Stops when an older Bun (before 1.4.4) is on PATH, as Ovis's own installer may have put there: run bun upgrade first.";
 const PI_NODE = "Needs Node.js 22.19 or later: without it, it asks in the terminal whether to install it, and without a terminal it stops.";
 const PI_NODE_SUDO = "Needs Node.js 22.19 or later: without it, it asks in the terminal whether to install it (which may ask for sudo), and without a terminal it stops.";
@@ -16,7 +15,6 @@ const DSH_VERSIONS = "dsh 0.2.1-rc.5 refuses dsh-tui 0.17.0 as an untested pair 
 const CURL_BASH: readonly InstallRequirement[] = [{ tool: "curl" }, { tool: "bash" }];
 const CURL_SH: readonly InstallRequirement[] = [{ tool: "curl" }, { tool: "sh" }];
 const POWERSHELL: readonly InstallRequirement[] = [{ tool: "powershell" }];
-const GEMINI_NODE: readonly InstallRequirement[] = [{ tool: "node", min: "20.0.0" }, { tool: "npm" }];
 
 export const CATALOG_ENTRIES: readonly AgentCatalogEntry[] = [
   {
@@ -64,26 +62,6 @@ export const CATALOG_ENTRIES: readonly AgentCatalogEntry[] = [
     min_version: { version: "0.157.0", reason: "skills in the composer menu, read from Codex's app-server" },
   },
   {
-    id: "copilot",
-    name: "GitHub Copilot",
-    vendor: "GitHub",
-    kind: "harness",
-    description: "GitHub Copilot's coding agent in the terminal, with your Copilot plan.",
-    install: {
-      macos: only(method("posix", "curl -fsSL https://gh.io/copilot-install | bash", CURL_BASH, { known_issues: ["Run as root it installs to /usr/local/bin; otherwise to ~/.local/bin, which must be on PATH."] }), method("posix", "brew install copilot-cli", [{ tool: "brew" }]), method("posix", "npm install -g @github/copilot", [{ tool: "node" }, { tool: "npm" }])),
-      linux: only(method("posix", "curl -fsSL https://gh.io/copilot-install | bash", CURL_BASH, { known_issues: ["Run as root it installs to /usr/local/bin; otherwise to ~/.local/bin, which must be on PATH."] }), method("posix", "brew install copilot-cli", [{ tool: "brew" }]), method("posix", "npm install -g @github/copilot", [{ tool: "node" }, { tool: "npm" }])),
-      windows: only(method("powershell", "winget install GitHub.Copilot", [{ tool: "winget" }, { tool: "powershell", min: "6" }]), method("powershell", "npm install -g @github/copilot", [{ tool: "node" }, { tool: "npm" }])),
-    },
-    no_install: {},
-    url_prefixes: ["https://gh.io/copilot-install"],
-    packages: ["brew:copilot-cli", "npm:@github/copilot", "winget:GitHub.Copilot"],
-    sources: [source("https://github.com/github/copilot-cli/blob/84ee80ea6490ce02d6000439356a609fcefbb9ae/README.md")],
-    detect: { binaries: ["copilot"], version_args: ["--version"], install_dirs: { macos: ["~/.local/bin"], linux: ["~/.local/bin"] } },
-    sign_in: { provider: "copilot", command: ["copilot", "login"], in_agent: "/login", api_keys: ["GH_TOKEN", "GITHUB_TOKEN"], required: true },
-    after_install: ["Needs an active GitHub Copilot plan."],
-    min_version: null,
-  },
-  {
     id: "opencode",
     name: "OpenCode",
     vendor: "Anomaly (SST)",
@@ -105,26 +83,6 @@ export const CATALOG_ENTRIES: readonly AgentCatalogEntry[] = [
       "Its installer for macOS and Linux puts ~/.opencode/bin first on PATH in your shell's startup file (~/.bashrc, ~/.zshrc): an opencode command of your own elsewhere (a wrapper in ~/.local/bin) is no longer the one that runs.",
     ],
     min_version: { version: "2.0.0", reason: "answering its questions from Chat" },
-  },
-  {
-    id: "devin",
-    name: "Devin CLI",
-    vendor: "Cognition",
-    kind: "harness",
-    description: "Cognition's Devin, working in your local terminal.",
-    install: {
-      macos: only(method("posix", "curl -fsSL https://cli.devin.ai/install.sh | bash", CURL_BASH, { known_issues: [DEVIN_LOGIN] }), method("posix", "brew install --cask devin-cli", [{ tool: "brew" }])),
-      linux: only(method("posix", "curl -fsSL https://cli.devin.ai/install.sh | bash", CURL_BASH, { known_issues: [DEVIN_LOGIN] })),
-      windows: only(method("powershell", "irm https://static.devin.ai/cli/setup.ps1 | iex", POWERSHELL)),
-    },
-    no_install: {},
-    url_prefixes: ["https://cli.devin.ai/install.sh", "https://static.devin.ai/cli/setup.ps1"],
-    packages: ["brew:devin-cli"],
-    sources: [source("https://docs.devin.ai/cli/index"), source("https://docs.devin.ai/cli/reference/commands")],
-    detect: { binaries: ["devin"], version_args: ["--version"], install_dirs: { macos: ["~/.local/bin"], linux: ["~/.local/bin"] } },
-    sign_in: { provider: "devin", command: ["devin", "auth", "login"], in_agent: null, api_keys: [], required: true },
-    after_install: [],
-    min_version: null,
   },
   {
     id: "grok",
@@ -167,46 +125,6 @@ export const CATALOG_ENTRIES: readonly AgentCatalogEntry[] = [
     min_version: null,
   },
   {
-    id: "gemini",
-    name: "Gemini CLI",
-    vendor: "Google",
-    kind: "harness",
-    description: "Google's open-source coding agent for the terminal.",
-    install: {
-      macos: only(method("posix", "npm install -g @google/gemini-cli", GEMINI_NODE), method("posix", "brew install gemini-cli", [{ tool: "brew" }])),
-      linux: only(method("posix", "npm install -g @google/gemini-cli", GEMINI_NODE), method("posix", "brew install gemini-cli", [{ tool: "brew" }])),
-      windows: only(method("powershell", "npm install -g @google/gemini-cli", GEMINI_NODE)),
-    },
-    no_install: {},
-    url_prefixes: [],
-    packages: ["npm:@google/gemini-cli", "brew:gemini-cli"],
-    sources: [{ url: "https://geminicli.com/docs/get-started/installation", checked: "2026-11-27" }, { url: "https://github.com/google-gemini/gemini-cli/blob/main/README.md", checked: "2026-11-27" }],
-    detect: { binaries: ["gemini"], version_args: ["--version"] },
-    sign_in: { provider: null, command: null, in_agent: "/auth", api_keys: ["GEMINI_API_KEY", "GOOGLE_API_KEY"], required: true },
-    after_install: [],
-    min_version: null,
-  },
-  {
-    id: "kiro",
-    name: "Kiro CLI",
-    vendor: "Amazon Web Services",
-    kind: "harness",
-    description: "Kiro's coding agent for the terminal.",
-    install: {
-      macos: only(method("posix", "curl -fsSL https://cli.kiro.dev/install | bash", CURL_BASH)),
-      linux: only(method("posix", "curl -fsSL https://cli.kiro.dev/install | bash", CURL_BASH, { known_issues: ["Needs glibc 2.34 or later; on an older or musl-based Linux the vendor's page offers a musl build instead."] })),
-      windows: only(method("powershell", "irm 'https://cli.kiro.dev/install.ps1' | iex", POWERSHELL, { known_issues: ["Windows 11 only, in PowerShell or Windows Terminal, not cmd."] })),
-    },
-    no_install: {},
-    url_prefixes: ["https://cli.kiro.dev/install", "https://cli.kiro.dev/install.ps1"],
-    packages: [],
-    sources: [{ url: "https://kiro.dev/docs/getting-started/installation/", checked: "2026-11-27" }, { url: "https://kiro.dev/docs/cli/v3/acp-migration/", checked: "2026-11-27" }],
-    detect: { binaries: ["kiro-cli"], version_args: ["--version"], install_dirs: { macos: ["~/.local/bin"], linux: ["~/.local/bin"] } },
-    sign_in: { provider: null, command: ["kiro-cli", "login"], in_agent: null, api_keys: ["KIRO_API_KEY"], required: true },
-    after_install: [],
-    min_version: null,
-  },
-  {
     id: "omp",
     name: "Oh My Pi",
     vendor: "can1357",
@@ -244,26 +162,6 @@ export const CATALOG_ENTRIES: readonly AgentCatalogEntry[] = [
     detect: { binaries: ["omo"], version_args: ["--version"], install_dirs: { macos: ["~/.local/bin"], linux: ["~/.local/bin"] } },
     sign_in: { provider: null, command: null, in_agent: "/login", api_keys: [], required: true },
     after_install: [],
-    min_version: null,
-  },
-  {
-    id: "gjc",
-    name: "Gajae Code",
-    vendor: "Yeachan Heo",
-    kind: "harness",
-    description: "A coding agent that uses your coding-plan subscriptions or API keys.",
-    install: {
-      macos: only(method("posix", "curl -fsSL https://raw.githubusercontent.com/Yeachan-Heo/gajae-code/v0.15.3/scripts/install.sh -o gjc-install.sh && sh gjc-install.sh", CURL_SH)),
-      linux: only(method("posix", "curl -fsSL https://raw.githubusercontent.com/Yeachan-Heo/gajae-code/v0.15.3/scripts/install.sh -o gjc-install.sh && sh gjc-install.sh", CURL_SH, { known_issues: ["Prebuilt for glibc Linux only (x64, arm64): Alpine and other musl systems are not supported."] })),
-      windows: only(method("powershell", "Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/Yeachan-Heo/gajae-code/v0.15.3/scripts/install.ps1 -OutFile gjc-install.ps1; powershell -File gjc-install.ps1", POWERSHELL, { known_issues: ["Its shell tools need a bash: Git Bash, WSL, Cygwin or MSYS2."] })),
-    },
-    no_install: {},
-    url_prefixes: ["https://raw.githubusercontent.com/Yeachan-Heo/gajae-code/v0.15.3/scripts/install.sh", "https://raw.githubusercontent.com/Yeachan-Heo/gajae-code/v0.15.3/scripts/install.ps1"],
-    packages: [],
-    sources: [source("https://github.com/Yeachan-Heo/gajae-code/blob/main/docs/install.md"), source("https://github.com/Yeachan-Heo/gajae-code/blob/86cbbabff39336ccc67adccc76936cb5d951fe01/README.md")],
-    detect: { binaries: ["gjc"], version_args: ["--version"], install_dirs: { macos: ["~/.local/bin"], linux: ["~/.local/bin"] } },
-    sign_in: { provider: null, command: null, in_agent: "/login", api_keys: [], required: true },
-    after_install: ["For Chat and done alerts, install Ovis's GJC extension and restart GJC (Supported agents in the guide)."],
     min_version: null,
   },
   {
@@ -316,26 +214,6 @@ export const CATALOG_ENTRIES: readonly AgentCatalogEntry[] = [
     min_version: null,
   },
   {
-    id: "cmd",
-    name: "Command Code",
-    vendor: "Command Code",
-    kind: "harness",
-    description: "A coding agent that learns how you like code written.",
-    install: {
-      macos: only(method("posix", "npm i -g command-code", [{ tool: "node" }, { tool: "npm" }])),
-      linux: only(method("posix", "npm i -g command-code", [{ tool: "node" }, { tool: "npm" }])),
-      windows: only(method("powershell", "npm i -g command-code", [{ tool: "node" }, { tool: "npm" }], { known_issues: ["Its command is cmd, the name of Windows' own command prompt: Ovis cannot tell on Windows whether it is installed."] })),
-    },
-    no_install: {},
-    url_prefixes: [],
-    packages: ["npm:command-code"],
-    sources: [source("https://github.com/CommandCodeAI/command-code"), source("https://commandcode.ai/docs/quickstart")],
-    detect: { binaries: ["cmd"], version_args: ["--version"], unreliable_on: { windows: "cmd is Windows' own command prompt" } },
-    sign_in: { provider: null, command: null, in_agent: "sign-in on first start", api_keys: [], required: true },
-    after_install: [],
-    min_version: null,
-  },
-  {
     id: "droid",
     name: "Droid",
     vendor: "Factory",
@@ -352,26 +230,6 @@ export const CATALOG_ENTRIES: readonly AgentCatalogEntry[] = [
     sources: [source("https://docs.factory.ai/cli/getting-started/quickstart")],
     detect: { binaries: ["droid"], version_args: ["--version"], install_dirs: { macos: ["~/.local/bin"], linux: ["~/.local/bin"] } },
     sign_in: { provider: null, command: null, in_agent: "/login", api_keys: ["FACTORY_API_KEY"], required: true },
-    after_install: [],
-    min_version: null,
-  },
-  {
-    id: "muse",
-    name: "Muse Code",
-    vendor: "Meta",
-    kind: "harness",
-    description: "Meta's coding agent for the terminal.",
-    install: { macos: null, linux: null, windows: null },
-    no_install: {
-      macos: "Meta publishes no public install command for Muse Code.",
-      linux: "Meta publishes no public install command for Muse Code.",
-      windows: "Meta publishes no public install command for Muse Code.",
-    },
-    url_prefixes: [],
-    packages: [],
-    sources: [],
-    detect: { binaries: ["muse"], version_args: ["--version"] },
-    sign_in: { provider: null, command: null, in_agent: "Meta account sign-in on first start", api_keys: [], required: true },
     after_install: [],
     min_version: null,
   },
@@ -399,33 +257,6 @@ export const CATALOG_ENTRIES: readonly AgentCatalogEntry[] = [
     // Sign in opens dsh-tui itself: the key goes into its own first-run prompt; Ovis has no field that asks for it
     sign_in: { provider: null, command: null, in_agent: "on its first start: a DeepSeek API key from https://platform.deepseek.com/api_keys typed into its own prompt, or an OpenAI- or Anthropic-compatible provider", api_keys: ["DEEPSEEK_API_KEY"], required: true },
     after_install: ["It needs a model before it can work: a DeepSeek API key (https://platform.deepseek.com/api_keys) or an OpenAI- or Anthropic-compatible provider, entered in dsh-tui's own first-run prompt: Ovis does not ask for the key."],
-    min_version: null,
-  },
-  {
-    id: "kimi",
-    name: "Kimi Code",
-    vendor: "Moonshot AI",
-    kind: "harness",
-    description: "Moonshot AI's terminal coding agent for Kimi models and compatible providers.",
-    install: {
-      macos: only(method("posix", "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash", CURL_BASH), method("posix", "npm install -g @moonshot-ai/kimi-code", [{ tool: "node", min: "22.19.0" }, { tool: "npm" }])),
-      linux: only(method("posix", "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash", CURL_BASH), method("posix", "npm install -g @moonshot-ai/kimi-code", [{ tool: "node", min: "22.19.0" }, { tool: "npm" }])),
-      windows: only(method("powershell", "irm https://code.kimi.com/kimi-code/install.ps1 | iex", POWERSHELL), method("powershell", "npm install -g @moonshot-ai/kimi-code", [{ tool: "node", min: "22.19.0" }, { tool: "npm" }])),
-    },
-    no_install: {},
-    url_prefixes: ["https://code.kimi.com/kimi-code/install.sh", "https://code.kimi.com/kimi-code/install.ps1"],
-    packages: ["npm:@moonshot-ai/kimi-code"],
-    sources: [
-      { url: "https://github.com/MoonshotAI/kimi-code#install", checked: "2026-11-19" },
-      { url: "https://moonshotai.github.io/kimi-code/en/guides/getting-started", checked: "2026-11-19" },
-    ],
-    detect: {
-      binaries: ["kimi"],
-      version_args: ["--version"],
-      install_dirs: { macos: ["~/.kimi-code/bin"], linux: ["~/.kimi-code/bin"], windows: ["%USERPROFILE%/.kimi-code/bin"] },
-    },
-    sign_in: { provider: "kimi", command: ["kimi", "login"], in_agent: "/login", api_keys: [], required: true },
-    after_install: ["On Windows, install Git for Windows before starting Kimi Code so it can use Git Bash."],
     min_version: null,
   },
   {

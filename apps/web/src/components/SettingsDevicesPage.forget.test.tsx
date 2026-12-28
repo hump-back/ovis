@@ -8,7 +8,7 @@ import { act } from "react";
 import type { SecuritySummary } from "../../../../packages/protocol/access.ts";
 import type { Machine } from "../../../../packages/protocol/machines.ts";
 import { openPage, type Page } from "../lib/page.fixture.ts";
-import { indexedDeviceStore } from "../lib/relay/device.ts";
+import { indexedDeviceStore } from "../../../../next/bridge/lib/relay/device.ts";
 import { sweepLocks } from "../lib/relay/pcSweepLocks.fixture.ts";
 import { SettingsProvider } from "../lib/settings.ts";
 import type { SecurityFacts } from "../lib/useAccess.ts";
@@ -67,8 +67,8 @@ it("forgets this device's saved pairing with the PC whose page it is, and goes t
   await page.render(
     <SettingsProvider><PagePcs machines={[host]} shown>
       <div className="settings-dialog">
-        <DevicesPage auth={null} security={closed} onSignOut={null} onRevokedAll={noop} machines={[host]} pcSettings={null} pcSettingsError={null}
-          onPcSettings={noop} openAddPc={noop} connectPc={noop} onHome={noop} onShowDevicesFromSearch={noop} />
+        <DevicesPage auth={null} security={closed} onSignOut={null} onRevokedAll={noop} machines={[host]} pcSettings={null}
+          connectPc={noop} onHome={noop} />
       </div>
     </PagePcs></SettingsProvider>,
   );

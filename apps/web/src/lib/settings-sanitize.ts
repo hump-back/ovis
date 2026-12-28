@@ -2,23 +2,23 @@
 
 import { MAX_PINS, mirrorPalette } from "../../../../packages/protocol/preferences.ts";
 import { cutText } from "../../../../packages/protocol/cut-text.ts";
-import { sanitizeCustomThemes } from "./customThemes.ts";
-import { LANGUAGE_SETTINGS, type LanguageSetting } from "./i18n/language.ts";
+import { sanitizeCustomThemes } from "../../../../packages/terminal/themes/customThemes.ts";
+import { LANGUAGE_SETTINGS, type LanguageSetting } from "../../../../next/bridge/lib/i18n/language.ts";
 import { AGENT_GROUP_SORTS, type AgentGroupSort } from "../../../../packages/protocol/attention.ts";
 import { sanitizeFontFamily } from "./fontFamily.ts";
 import { sanitizeUiFontSize } from "./typography.ts";
-import { sanitizeKeyBarExtras } from "./keys.ts";
-import { DEFAULT_KEY_BAR_ITEMS, migrateKeyBarItems, sanitizeKeyBarItems } from "./keyBar.ts";
+import { sanitizeKeyBarExtras } from "../../../../packages/terminal/keys.ts";
+import { recordedKeyBar, sanitizeKeyBarItems } from "../../../../packages/terminal/keyBar.ts";
 import { sanitizeAppearance, sanitizeMarkdownStyle } from "./themeBoot.ts";
-import { PREDICTIVE_ECHO_CHOICES, type PredictiveEcho } from "./terminalInput/predict.ts";
-import { RENDERER_CHOICES } from "./ghostty/rendererPick.ts";
+import { PREDICTIVE_ECHO_CHOICES, type PredictiveEcho } from "../../../../packages/terminal/terminalInput/predict.ts";
+import { RENDERER_CHOICES } from "../../../../packages/terminal/ghostty/rendererPick.ts";
 import { sanitizeShortcutOverrides } from "./shortcutBindings.ts";
 import { sanitizeGroupNames, sanitizeGroupOf } from "./namedAgentGroups.ts";
 import { sanitizeTabPins } from "./tabPins.ts";
 import { WEB_LINK_TARGETS } from "./webPanel.ts";
 import { FILE_OPEN_TARGETS } from "./filePresentation.ts";
 import { CLAUDE_EFFORTS, CLAUDE_LAUNCH_MODES, CODEX_EFFORTS, CODEX_LAUNCH_MODES, launchChoiceFault, sanitizeAgentModels, sanitizeAgentPermissions } from "./agentLaunchMode.ts";
-import { CHAT_WIDTHS, DEFAULT_SETTINGS, DIFF_STYLES, isDictationLanguage, TERMINAL_DISPLAY_MODES, VOICE_BUTTONS, VOICE_ENGINES, WORKING_STYLES, type AgentSort, type ChatWidth, type FileFontBase, type Settings, type TerminalDisplayMode, type VoiceButton, type VoiceEngineChoice, type WorkingStyle } from "./settings-model.ts";
+import { CHAT_WIDTHS, DEFAULT_SETTINGS, DIFF_STYLES, TERMINAL_DISPLAY_MODES, WORKING_STYLES, type AgentSort, type ChatWidth, type FileFontBase, type Settings, type TerminalDisplayMode, type WorkingStyle } from "./settings-model.ts";
 
 export const QUICK_REPLIES_MAX = 12;
 export const USAGE_KEYS_MAX = 64;
@@ -33,13 +33,6 @@ function usageKeys(value: unknown): string[] {
   return [...new Set(value.filter((key): key is string => typeof key === "string" && key.length > 0 && key.length <= 512))].slice(0, USAGE_KEYS_MAX);
 }
 export const QUICK_REPLY_MAX_CHARS = 200;
-
-function voiceButton(value: unknown): VoiceButton {
-  if (value === true) return "on";
-  // a saved switch from before the three places: off was the switch's default, and Auto took its place (#559)
-  if (value === false) return "auto";
-  return VOICE_BUTTONS.includes(value as VoiceButton) ? value as VoiceButton : DEFAULT_SETTINGS.voiceInput;
-}
 
 export const TERMINAL_FONT_MIN = 9;
 export const TERMINAL_FONT_MAX = 22;
@@ -78,14 +71,10 @@ export function sanitizeSettings(raw: unknown): Settings {
   const lineHeight = record["terminalLineHeight"];
   const chatFont = record["chatFontSize"];
   const keyBarExtras = sanitizeKeyBarExtras(record["keyBarExtras"], DEFAULT_SETTINGS.keyBarExtras);
-  const keyBarFallback = Array.isArray(record["keyBarExtras"])
-    ? migrateKeyBarItems(keyBarExtras)
-    : DEFAULT_KEY_BAR_ITEMS;
   return {
     terminalInputMode: record["terminalInputMode"] === "line" || record["terminalInputMode"] === "direct" ? record["terminalInputMode"] : "auto",
     keyBarExtras,
-    keyBarItems: sanitizeKeyBarItems(record["keyBarItems"], keyBarFallback),
-    keyBarCustomItems: Array.isArray(record["keyBarCustomItems"]) ? sanitizeKeyBarItems(record["keyBarCustomItems"], []) : null,
+    ...recordedKeyBar(record),
     keyBarOwnKeys: sanitizeKeyBarItems(record["keyBarOwnKeys"], []),
     keyBarRevision: sanitizeKeyBarRevision(record["keyBarRevision"]),
     keyBarCustomStyle: record["keyBarCustomStyle"] === "lean" ? "lean" : "full",
@@ -110,8 +99,8 @@ export function sanitizeSettings(raw: unknown): Settings {
     agentLocks: typeof record["agentLocks"] === "boolean" ? record["agentLocks"] : DEFAULT_SETTINGS.agentLocks,
     opencodeParentEnds: typeof record["opencodeParentEnds"] === "boolean" ? record["opencodeParentEnds"] : DEFAULT_SETTINGS.opencodeParentEnds,
     ompHeldFiles: typeof record["ompHeldFiles"] === "boolean" ? record["ompHeldFiles"] : DEFAULT_SETTINGS.ompHeldFiles,
-    restoreReplacedServer: typeof record["restoreReplacedServer"] === "boolean" ? record["restoreReplacedServer"] : DEFAULT_SETTINGS.restoreReplacedServer,
     restoreLostScreen: typeof record["restoreLostScreen"] === "boolean" ? record["restoreLostScreen"] : DEFAULT_SETTINGS.restoreLostScreen,
+    pressLastMyself: typeof record["pressLastMyself"] === "boolean" ? record["pressLastMyself"] : DEFAULT_SETTINGS.pressLastMyself,
     lockedAgents: Array.isArray(record["lockedAgents"])
       ? [...new Set(record["lockedAgents"].filter((key): key is string => typeof key === "string" && key.length > 0))].slice(0, MAX_PINS)
       : [...DEFAULT_SETTINGS.lockedAgents],
@@ -205,11 +194,6 @@ export function sanitizeSettings(raw: unknown): Settings {
     defaultView: record["defaultView"] === "chat" || record["defaultView"] === "terminal" || record["defaultView"] === "auto" ? record["defaultView"] : DEFAULT_SETTINGS.defaultView,
     usageOrder: usageKeys(record["usageOrder"]),
     usageHidden: usageKeys(record["usageHidden"]),
-    voiceInput: voiceButton(record["voiceInput"]),
-    voiceLanguage: isDictationLanguage(record["voiceLanguage"]) ? record["voiceLanguage"] : DEFAULT_SETTINGS.voiceLanguage,
-    voiceEngine: VOICE_ENGINES.includes(record["voiceEngine"] as VoiceEngineChoice) ? record["voiceEngine"] as VoiceEngineChoice : DEFAULT_SETTINGS.voiceEngine,
-    voicePolishChat: typeof record["voicePolishChat"] === "boolean" ? record["voicePolishChat"] : DEFAULT_SETTINGS.voicePolishChat,
-    voicePolishTerminal: typeof record["voicePolishTerminal"] === "boolean" ? record["voicePolishTerminal"] : DEFAULT_SETTINGS.voicePolishTerminal,
     wrapCode: typeof record["wrapCode"] === "boolean" ? record["wrapCode"] : DEFAULT_SETTINGS.wrapCode,
     editTextFiles: typeof record["editTextFiles"] === "boolean" ? record["editTextFiles"] : DEFAULT_SETTINGS.editTextFiles,
     reopenFileOnReturn: record["reopenFileOnReturn"] === true,

@@ -128,6 +128,8 @@ interface Records {
    * No token or key; a new sign-in drops it.
    */
   removed_signin: LinkSignIn;
+  /** The sign-in that came to its end by itself, as one nobody used for long; until somebody signs in here again. */
+  ended_signin: LinkSignIn;
   /** what this phone put as the doorbell of its sign-in (account/doorbell.ts), which its sign-out takes away (service.ts) */
   doorbell: Doorbell;
 }

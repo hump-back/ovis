@@ -1,7 +1,7 @@
 import { lstatSync, opendirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { windowsFileUsers } from "./windows-restart-manager.ts";
+import { type FileUser, windowsFileUsersAsync } from "./windows-restart-manager.ts";
 
 /**
  * The one transcript a pane's agent holds open on Windows, proved through the Restart Manager: Windows has no /proc to
@@ -43,9 +43,10 @@ function fileId(path: string): string | null {
   return stat.isFile() ? `${stat.dev}:${stat.ino}` : null;
 }
 
-type Holder = NonNullable<ReturnType<typeof windowsFileUsers>>[number];
-type Proof = { readonly name: string; readonly id: string; readonly users: readonly Holder[] };
-function sameHolders(expected: readonly Holder[], current: readonly Holder[] | null): boolean {
+/** Who has any of these files open: asked on a file thread, or by a test at once. */
+export type HolderQuery = (paths: readonly string[]) => FileUser[] | null | Promise<FileUser[] | null>;
+type Proof = { readonly name: string; readonly id: string; readonly users: readonly FileUser[] };
+function sameHolders(expected: readonly FileUser[], current: readonly FileUser[] | null): boolean {
   return current !== null && current.length === expected.length && expected.every(user =>
     current.some(other => user.pid === other.pid && user.started === other.started));
 }
@@ -54,6 +55,8 @@ function sameHolders(expected: readonly Holder[], current: readonly Holder[] | n
 // putting its hint back after a newer refresh or after the pane is forgotten.
 const proofHints = new Map<string, { proof?: Proof }>();
 const MAX_PROOF_HINTS = 128;
+/** A query takes up to 1.5 s on a busy PC, and one waits for the two that other panes may have under way. */
+const HELD_FILE_MS = 12_000;
 
 export function forgetWindowsHeldFile(key?: string): void {
   if (key === undefined) proofHints.clear();
@@ -67,7 +70,7 @@ export function forgetWindowsHeldFile(key?: string): void {
  * PID, not the pane's process. Only an exclusive, unambiguous session can be returned.
  */
 export async function windowsHeldFile(layout: HeldLayout, pids: readonly number[], askedAt: number | undefined, key: string | undefined,
-  holders = windowsFileUsers, expectedStarts?: ReadonlyMap<number, number>): Promise<HeldFile | null> {
+  holders: HolderQuery = windowsFileUsersAsync, expectedStarts?: ReadonlyMap<number, number>): Promise<HeldFile | null> {
   const hint = key === undefined ? undefined : proofHints.get(key)?.proof;
   const slot: { proof?: Proof } = {};
   if (key !== undefined) {
@@ -82,11 +85,15 @@ export async function windowsHeldFile(layout: HeldLayout, pids: readonly number[
   const before = BigInt(askedAt + 11_644_473_600_000) * 10_000n;
   const births = new Map<number, bigint>();
   const found = new Map<string, { id: string; pids: number[] }>();
-  const deadline = performance.now() + 3000;
+  const deadline = performance.now() + HELD_FILE_MS;
   let queries = 0;
-  function owners(paths: string[], exclusive = false) {
-    if (++queries > 64 || performance.now() >= deadline) return null;
-    const raw = holders(paths);
+  async function owners(paths: string[], exclusive = false) {
+    const left = deadline - performance.now();
+    if (++queries > 64 || left <= 0) return null;
+    // the file threads give a query longer than is left here, waiting for a thread included
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>(resolve => { timer = setTimeout(resolve, left, null); });
+    const raw = await Promise.race([holders(paths), late]).finally(() => clearTimeout(timer));
     if (!raw) return null;
     if (exclusive && raw.some(user => user.pid !== process.pid && !pids.includes(user.pid))) return [];
     const matched = raw.filter(user => pids.includes(user.pid));
@@ -104,7 +111,7 @@ export async function windowsHeldFile(layout: HeldLayout, pids: readonly number[
     await setImmediate();
     const one = paths.length === 1 ? paths[0] : undefined;
     const id = one === undefined ? null : fileId(one);
-    const held = owners(paths, one !== undefined);
+    const held = await owners(paths, one !== undefined);
     if (held === null) return false;
     if (!held.length) return true;
     if (one !== undefined) {
@@ -123,7 +130,7 @@ export async function windowsHeldFile(layout: HeldLayout, pids: readonly number[
     // Recompute the candidate universe and newest-1024 membership: opening an existing
     // transcript need not change any directory mtime, and a file write can change the ranking.
     if (hint && paths.includes(hint.name) && hint.users.every(user => pids.includes(user.pid)) && fileId(hint.name) === hint.id) {
-      const confirmed = owners([hint.name], true);
+      const confirmed = await owners([hint.name], true);
       // A failed hint lookup is not a failed proof: the full scan may find a different file.
       if (confirmed !== null && fileId(hint.name) !== hint.id) return null;
       if (sameHolders(hint.users, confirmed)) proof = hint;
@@ -134,7 +141,7 @@ export async function windowsHeldFile(layout: HeldLayout, pids: readonly number[
       const match = found.entries().next().value;
       if (!match) return null;
       const [name, { id, pids: heldBy }] = match;
-      const confirmed = owners([name], true);
+      const confirmed = await owners([name], true);
       if (!confirmed || !heldBy.every(pid => confirmed.some(user => user.pid === pid)) || fileId(name) !== id) return null;
       proof = { name, id, users: confirmed.filter(user => heldBy.includes(user.pid)) };
     }
@@ -143,11 +150,11 @@ export async function windowsHeldFile(layout: HeldLayout, pids: readonly number[
     // also of a file older than the newest 1024 (asked in batches of that size).
     const others = [...paths.filter(path => path !== name), ...store.rest];
     for (let at = 0; at < others.length; at += 1024) {
-      if (owners(others.slice(at, at + 1024))?.length !== 0) return null;
+      if ((await owners(others.slice(at, at + 1024)))?.length !== 0) return null;
     }
     // The positive probe, warm or cold, preceded exclusion; the file may no longer have its exclusive holder (a /new or
     // a resume let go of it meanwhile).
-    if (!sameHolders(users, owners([name], true))) return null;
+    if (!sameHolders(users, await owners([name], true))) return null;
     if (fileId(name) !== id) return null;
     if (key !== undefined && proofHints.get(key) === slot) slot.proof = proof;
     return { name, id, pids: users.map(user => user.pid) };

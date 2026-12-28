@@ -12,6 +12,7 @@
  * - `noneHangs`: a press on an open question answers it, and what waits for the host has a send or a look on its way.
  * - `onlyAnEndCloses`: the host closes a question only when its terminal really ended.
  * - `thePageIsTold`: an open page has heard all that a page connecting now is told.
+ * - `theAlertsFollowTheCards`: who alerts was told of each question that waits, once, and of its end, also over a restart.
  *
  * Bounds: 1 terminal, 2 conversations with a question each, 1 "Send again" that finds the terminal, and 2 mishaps after the
  * first question, out of: the other conversation, the terminal's end, its runtime replaced, a restart (the terminal open or
@@ -51,6 +52,8 @@ let sendsAgain = 0;
 /** the journal on disk, and the questions as the page was last told */
 let journal: string | null = null;
 let page: readonly Card[] = [];
+/** how many questions wait in the pane, by what the books said of each (`waits`) */
+let alerted = 0;
 const asked: { [question in Question]?: { readonly runtime: 1 | 2; pick: Talk; typed: number } } = {};
 let sends: { readonly ask: Question; readonly binding: string; end(result: SendResult): void }[] = [];
 let reads: { readonly of: "roster" | "pane"; readonly gone: boolean; end(how: "right" | "misses" | "fails"): void }[] = [];
@@ -88,6 +91,7 @@ const ports: AskPorts = {
     return { scope: undefined, abort: () => {}, done };
   },
   publish: tell,
+  waits: (_paneId, waiting) => { alerted += waiting ? 1 : -1; },
   now: () => clock,
   newId: () => naming ?? "send",
   digest: (value) => Array.isArray(value) ? value.join("|") : String(value),
@@ -276,6 +280,7 @@ export const typedOnlyWherePicked = (): boolean => strayed === null;
 export const endedStaysEnded = (): boolean => reopened === null;
 export const onlyAnEndCloses = (): boolean => both((question) => card(question)?.reason !== "terminal_ended" || ended(question));
 export const thePageIsTold = (): boolean => untold === null;
+export const theAlertsFollowTheCards = (): boolean => alerted === page.filter(({ state }) => state === "open" || state === "undelivered").length;
 
 /**
  * What a waiting question waits for is on its way, so none hangs: a send that ends, or a look at a terminal that is gone.

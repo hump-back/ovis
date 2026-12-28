@@ -223,14 +223,14 @@ describe("AgentSidebar one-line row titles", () => {
         "w1:p2|term-w1:p2": "Resume refactor\u2026",
         "w1:p3|term-w1:p3": "Ignored for real title",
         "w1:p4|term-w1:p4": "Ignored for manual label",
-        "w1:p5|term-w1:p5": "Gemini prompt\u2026",
+        "w1:p5|term-w1:p5": "Droid prompt\u2026",
       });
       const rows = machine([
         pane("w1:p1", { agent: "agy", agent_status: "working", title: "agy", terminal_title: "agy" }),
         pane("w1:p2", { agent: "agy", agent_status: "working", title: "cd '/work/app' && agy --conversation ", terminal_title: "cd '/work/app' && agy --conversation " }),
         pane("w1:p3", { agent: "codex", agent_status: "working", title: "Real thread title | app", terminal_title: "Real thread title | app" }),
         pane("w1:p4", { agent: "agy", agent_status: "working", label: "Pinned name", title: "agy", terminal_title: "agy" }),
-        pane("w1:p5", { agent: "gemini", agent_status: "working", title: "\u25c7  Ready (app)", terminal_title: "\u25c7  Ready (app)" }),
+        pane("w1:p5", { agent: "droid", agent_status: "working", title: "Factory Droid", terminal_title: "Factory Droid" }),
       ]);
       const html = render([rows]);
       expect(texts(html, "agent-title")).toEqual([
@@ -238,7 +238,7 @@ describe("AgentSidebar one-line row titles", () => {
         "Resume refactor\u2026",
         "Real thread title | app",
         "Pinned name",
-        "Gemini prompt\u2026",
+        "Droid prompt\u2026",
       ]);
       expect(texts(html, "agent-context")).toEqual(["checkout-api", "checkout-api", "checkout-api", "checkout-api", "checkout-api"]);
       expect(tooltips(html)[0]).toContain("agy");
@@ -250,7 +250,7 @@ describe("AgentSidebar one-line row titles", () => {
         "cd '/work/app' && agy --conversation",
         "Real thread title | app",
         "Pinned name",
-        "\u25c7  Ready (app)",
+        "Factory Droid",
       ]);
 
       // A custom tab name still leads on one line, with the learned title shown after it when panes share the tab.

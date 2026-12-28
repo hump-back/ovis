@@ -17,10 +17,7 @@ import { exportPublicKey, generateKeyPair } from "../../packages/mux/relay-e2ee.
 import { trustRefusal } from "../host/herdr-core/discovery.ts";
 import { profileGroups } from "../host/herdr-host/herdr-discovery.ts";
 import { decodeOffer, encodeOffer } from "../../packages/mux/relay-offer.ts";
-import { writeSaved } from "../desktop/src/children.ts";
-import { processStartSync } from "../../packages/protocol/desktop-process.ts";
 import { testGitEnv } from "../../scripts/test-git.ts";
-import { recordDesktopListener } from "../host/services/desktop-listener.ts";
 import { RENAMED } from "../host/platform/legacy-env.ts";
 import { filterSurfaceEntries } from "../../packages/sdk/index.ts";
 
@@ -116,8 +113,8 @@ function launchEnv(extra: Record<string, string | undefined> = {}): Record<strin
   const env: Record<string, string | undefined> = { ...process.env, PATH: `${bin}:${process.env["PATH"] ?? ""}`, HOME: scratch, HERDR_PLUGIN_STATE_DIR: join(scratch, "state") };
   // a shell that runs this PC as a machine profile (OVIS_PREVIEW=fleet, OVIS_PROFILE=machine) would send every command
   // to the profile's door: a test that wants that profile passes both in `extra`
-  // and one that names the host or the desktop app (OVIS_URL, OVIS_DESKTOP_COMMAND) would send `ovis sdk` and `ovis mcp` there
-  for (const key of ["HERDR_PLUGIN_CONFIG_DIR", "PORT", "HOST", "OVIS_TOKEN", "OVIS_STATE_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "OVIS_PREVIEW", "OVIS_PROFILE", "OVIS_URL", "OVIS_DEVICE_TOKEN", "OVIS_DESKTOP_COMMAND", "OVIS_DESKTOP_COMMAND_RECORD"]) delete env[key];
+  // and one that names the host (OVIS_URL) would send `ovis sdk` and `ovis mcp` there
+  for (const key of ["HERDR_PLUGIN_CONFIG_DIR", "PORT", "HOST", "OVIS_TOKEN", "OVIS_STATE_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "OVIS_PREVIEW", "OVIS_PROFILE", "OVIS_URL", "OVIS_DEVICE_TOKEN"]) delete env[key];
   if (!("PORT" in extra)) env["PORT"] = String(quietPort());
   env["BUN_OPTIONS"] = `${process.env["BUN_OPTIONS"] ?? ""} --preload ${GUARD}`.trim();
   env["OVIS_TEST_REAL_PORTS_LOG"] = join(scratch, "real-ports.log");
@@ -436,7 +433,7 @@ describe("the herdr socket", () => {
     }
   }, 30_000);
 
-  it("detects the bound socket of a standalone server from its live bridge descriptor without leaking its token", async () => {
+  it("detects the bound socket of a standalone server from its live registration, without leaking the token an older one holds", async () => {
     const aliceSocket = join(scratch, ".config", "herdr", "sessions", "alice", "herdr.sock");
     const bobSocket = join(scratch, ".config", "herdr", "sessions", "bob", "herdr.sock");
     const server = serveOffRealPorts({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json(APP_HEALTH) });
@@ -487,24 +484,20 @@ describe("the herdr socket", () => {
       expect(staleStart.exitCode, staleStart.err).toBe(0);
       expect(staleStart.out).toContain(`Ovis already running at http://127.0.0.1:${server.port}`);
 
-      // a bridge of this version registers in ~/.ovis/bridges
+      // a server of this version registers in ~/.ovis/bridges
       rmSync(join(bridges, "alice.json"));
       const strict = join(scratch, ".ovis", "bridges");
       mkdirSync(strict, { recursive: true, mode: 0o700 });
       writeFileSync(join(strict, "alice.json"), JSON.stringify({
-        managed_remote: false,
         port: server.port,
-        token: secret,
         pid: sleeper.pid,
+        generation: "this-version",
         ...(reading.state === "identified" ? { birth: reading.birth } : {}),
         socket_path: aliceSocket,
-        bridge_protocol: 1,
-        bundle_version: "1",
       }));
       const strictStatus = await run("status", { ...cleanSocketEnv, PORT: String(server.port) });
       expect(strictStatus.exitCode, strictStatus.err).toBe(0);
       expect(strictStatus.out).toContain(`herdr socket: ${aliceSocket} (session alice)\n`);
-      expect(strictStatus.out + strictStatus.err).not.toContain(secret);
     } finally {
       try { process.kill(sleeper.pid!, "SIGKILL"); } catch {}
       await server.stop(true);
@@ -640,16 +633,6 @@ describe.skipIf(process.platform === "win32")("the Rust launcher", () => {
     expect(existsSync(join(scratch, "managed-ran"))).toBe(true);
     expect(started.out).toContain("stopped before Ovis answered; starting the TypeScript launcher instead");
     expect(readFileSync(join(scratch, "state", "server.log"), "utf8")).toContain("start: the Rust launcher");
-  });
-
-  it("hands the server no OVIS_APP_SESSION_FILE it inherited: only the desktop app names its core's session to its server", async () => {
-    const root = checkout();
-    const launcher = join(scratch, "ovis-launcher");
-    // answers the identity probe as the launcher does, then records the environment it was started in
-    writeFileSync(launcher, `#!/bin/sh\n[ $# -eq 0 ] && { echo "Usage: ovis-launcher PLAN" >&2; exit 2; }\nenv > ${JSON.stringify(join(scratch, "launcher-env"))}\nexit 1\n`);
-    chmodSync(launcher, 0o755);
-    await run("start", { HERDR_PLUGIN_ROOT: root, OVIS_LAUNCHER_BIN: launcher, OVIS_APP_SESSION_FILE: join(scratch, "hc-session"), PORT: String(quietPort()) });
-    expect(readFileSync(join(scratch, "launcher-env"), "utf8").split("\n").filter((line) => line.startsWith("OVIS_APP_SESSION_FILE="))).toEqual([]);
   });
 
   it("runs only the TypeScript launcher with OVIS_NATIVE_LAUNCHER=0", async () => {
@@ -1292,25 +1275,6 @@ describe("port", () => {
 });
 
 describe("stop", () => {
-  it("leaves the desktop app's server to the app: its ovis command neither starts nor stops one", async () => {
-    const server = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
-    try {
-      mkdirSync(join(scratch, "state"));
-      writeFileSync(join(scratch, "state", "server.pid"), `${server.pid}\n`);
-      const stopped = await run("stop", { OVIS_DESKTOP_COMMAND: "1", PORT: "1" });
-      expect({ code: stopped.exitCode, out: stopped.out }).toEqual({ code: 1, out: "" });
-      expect(stopped.err).toBe("The Ovis app stops its own server: quit the app from its menu or tray.\n");
-      expect(() => process.kill(server.pid!, 0)).not.toThrow();
-      expect(readFileSync(join(scratch, "state", "server.pid"), "utf8")).toBe(`${server.pid}\n`);
-      rmSync(join(scratch, "state", "server.pid"));
-      const started = await run("start", { OVIS_DESKTOP_COMMAND: "1", PORT: "1" });
-      expect({ code: started.exitCode, err: started.err }).toEqual({ code: 1, err: "The Ovis app starts its own server: open the app.\n" });
-      expect(existsSync(join(scratch, "state", "server.pid"))).toBe(false);
-    } finally {
-      try { process.kill(-server.pid!, "SIGKILL"); } catch {}
-    }
-  });
-
   it("stops the server an install started under its old id after herdr updated the plugin to the new id", async () => {
     const plugins = join(scratch, "plugins");
     const legacy = join(plugins, "devswha.herdr-web-ui");
@@ -1513,8 +1477,8 @@ describe("ovis sdk and ovis mcp in a terminal of an Ovis", () => {
   });
 
   /** `ovis mcp` kept running over stdio: `call` sends one request and waits for its reply */
-  function liveMcp(env: Record<string, string | undefined>) {
-    const child = Bun.spawn(["bun", "apps/cli/plugin.ts", "mcp"], { cwd: ROOT, env: launchEnv(env), stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  function liveMcp(env: Record<string, string | undefined>, args: string[] = []) {
+    const child = Bun.spawn(["bun", "apps/cli/plugin.ts", "mcp", ...args], { cwd: ROOT, env: launchEnv(env), stdin: "pipe", stdout: "pipe", stderr: "pipe" });
     const lines = (async function* () {
       let rest = "";
       for await (const chunk of child.stdout) {
@@ -1580,35 +1544,10 @@ describe("ovis sdk and ovis mcp in a terminal of an Ovis", () => {
     }
   }, 30_000);
 
-  it.skipIf(process.platform === "win32")("exits on one SIGTERM while MCP starts through a desktop record", async () => {
-    const record = join(scratch, "mcp-desktop.json");
-    const seen: string[] = [];
-    const server = standIn(seen);
-    const desktop = { PORT: String(server.port), OVIS_DESKTOP_COMMAND: "1", OVIS_DESKTOP_COMMAND_RECORD: record };
-    writeSaved(record, { port: Number(server.port), server: { pid: process.pid, ready: true, bun: process.execPath, started: processStartSync(process.pid) } });
-    const withdraw = recordDesktopListener(record, process.pid);
-    try {
-      for (let attempt = 0; attempt < 20; attempt++) {
-        seen.length = 0;
-        const child = Bun.spawn(["bun", "apps/cli/plugin.ts", "mcp"], { cwd: ROOT, env: launchEnv(desktop), stdin: "pipe", stdout: "pipe", stderr: "pipe", timeout: 30_000, killSignal: "SIGKILL" });
-        await child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "workspaces.list", arguments: {} } })}\n`);
-        await child.stdin.flush();
-        const deadline = Date.now() + 30_000;
-        while (seen.length === 0 && Date.now() < deadline) await new Promise<void>((resolve) => setImmediate(resolve));
-        expect(seen.length).toBeGreaterThan(0);
-        child.kill("SIGTERM");
-        expect(await child.exited).toBe(0);
-      }
-    } finally {
-      withdraw();
-      await server.stop(true);
-    }
-  }, 30_000);
-
   it("starts `ovis mcp` with a token while its Ovis is down, and sends that Ovis the token once it answers as one", async () => {
     const port = quietPort();
     const sent: string[] = [];
-    const mcp = liveMcp({ PORT: String(port), OVIS_TOKEN: "SENTINEL_TOKEN" });
+    const mcp = liveMcp({ PORT: String(port), OVIS_TOKEN: "SENTINEL_TOKEN" }, ["--restart-wait", "0"]);
     let ovis: ReturnType<typeof Bun.serve> | undefined;
     try {
       // answered only once the client is made, with nothing on the port yet
@@ -1628,74 +1567,70 @@ describe("ovis sdk and ovis mcp in a terminal of an Ovis", () => {
     }
   });
 
-  it("asks the desktop app's live server for the app's own command, and none while the app is closed", async () => {
-    const seen: string[] = [];
-    const server = standIn(seen);
-    const record = join(scratch, "desktop.json");
-    const desktop = { PORT: String(server.port), OVIS_DESKTOP_COMMAND: "1", OVIS_DESKTOP_COMMAND_RECORD: record };
-    try {
-      const closed = await run("sdk", desktop, { args: LIST });
-      expect(closed.exitCode).toBe(1);
-      expect(JSON.parse(closed.err).error.code).toBe("host_not_running");
-      expect(seen).toEqual([]);
-      writeSaved(record, { port: Number(server.port), server: { pid: process.pid, ready: true, bun: process.execPath, started: processStartSync(process.pid) } });
-      const withdraw = recordDesktopListener(record, process.pid);
-      try {
-        const open = await run("sdk", desktop, { args: LIST });
-        expect(open.exitCode, open.err).toBe(0);
-        expect(seen).toEqual(["/api/session/passive"]);
-      } finally { withdraw(); }
-    } finally { await server.stop(true); }
-  });
-
-  it.each(["withdrawn", "replaced", "moved"])("stops MCP requests when the desktop listener is %s", async (change) => {
-    const record = join(scratch, "desktop.json");
-    const seen: string[] = [];
-    const server = serveOffRealPorts({ hostname: "127.0.0.1", port: 0, fetch(request) {
-      seen.push(new URL(request.url).pathname);
-      if (seen.length === 1) {
-        withdraw();
-        if (change === "replaced") withdraw = listen(child.pid);
-        if (change === "moved") withdraw = listen(process.pid, quietPort());
-      }
-      return Response.json(EMPTY_SNAPSHOT);
-    } });
-    function listen(pid: number, port = Number(server.port)) {
-      writeSaved(record, { port, server: { pid, ready: true, bun: process.execPath, started: processStartSync(pid) } });
-      return recordDesktopListener(record, pid);
+  it.each([["with a token", { OVIS_TOKEN: "SENTINEL_TOKEN" }], ["without one", {}]])("tells at once that a sandbox forbids the connection, and never that Ovis is down (%s)", async (_name, token) => {
+    // what Bun's fetch gives in Codex's sandbox and in macOS seatbelt; each request is written down
+    const asked = join(scratch, "asked");
+    const preload = join(scratch, "no-network.ts");
+    writeFileSync(preload, `import { appendFileSync } from "node:fs";
+globalThis.fetch = (async (_url, init) => {
+  appendFileSync(${JSON.stringify(asked)}, (new Headers(init?.headers).get("authorization") ?? "none") + "\\n");
+  throw Object.assign(new TypeError("EPERM: Was there a typo in the url or port?"), { code: "EPERM" });
+}) as typeof fetch;\n`);
+    const env = { PORT: String(quietPort()), ...token };
+    const inSandbox = (command: string, args: string[] = []) => run(command, env, { args, preload });
+    const [list, report, follow, status, json, pair] = await Promise.all([
+      inSandbox("sdk", LIST),
+      inSandbox("sdk", ["call", "tasks.report", "--input", JSON.stringify({ id: crypto.randomUUID(), by: "w1:p1", outcome: "completed", summary: "done" })]),
+      inSandbox("sdk", ["follow", crypto.randomUUID()]),
+      inSandbox("status"), inSandbox("status", ["--json"]), inSandbox("pair"),
+    ]);
+    const at = `http://127.0.0.1:${env.PORT}`;
+    const why = "this shell may not open network connections, as in an agent's sandbox";
+    for (const { out, err, exitCode } of [list, report, follow]) {
+      expect([out, exitCode]).toEqual(["", 1]);
+      expect(err).not.toContain("restarts");
+      expect(JSON.parse(err.slice(err.indexOf("{"))).error).toMatchObject({ kind: "forbidden", code: "network_forbidden", retryable: false, message: `Nothing was sent to Ovis at ${at}: ${why}.` });
     }
-    let withdraw = listen(process.pid);
-    const stdin = [1, 2].map(id => JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "workspaces.list" } })).join("\n");
-    const child = launch("mcp", { PORT: String(server.port), OVIS_DESKTOP_COMMAND: "1", OVIS_DESKTOP_COMMAND_RECORD: record, OVIS_TOKEN: "test-token" }, { stdin });
-    try {
-      const [out, err, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-      expect(exit, err).toBe(0);
-      expect(seen).toEqual(["/api/session/passive"]);
-      const [first, second] = out.trim().split("\n").map(line => JSON.parse(line));
-      expect(first.result.content[0].text).toBe("[]");
-      expect(second.result.isError).toBe(true);
-      expect(JSON.parse(second.result.content[0].text).error.code).toBe("desktop_listener_changed");
-    } finally { withdraw(); await server.stop(true); }
-  });
+    expect([status.exitCode, status.out.split("\n")[0]]).toEqual([0, `unknown ${at}: ${why}`]);
+    expect(JSON.parse(json.out)).toMatchObject({ running: null, problem: expect.stringContaining(why) });
+    expect(pair.exitCode).toBe(1);
+    expect(pair.err).toContain(`Ovis was not asked at ${at}: ${why}`);
+    // a host that did not answer as an Ovis is never given the token, here either
+    if ("OVIS_TOKEN" in token) expect(readFileSync(asked, "utf8")).not.toContain("SENTINEL_TOKEN");
+  }, 20_000);
 
-  it.each(["immediate", "queue"])("stops an SDK send if the desktop listener closes during the screen read (%s)", async (delivery) => {
-    const record = join(scratch, "desktop.json");
-    const withdraw = recordDesktopListener(record, process.pid);
-    const seen: string[] = [];
-    const server = serveOffRealPorts({ hostname: "127.0.0.1", port: 0, fetch(request) {
-      seen.push(new URL(request.url).pathname);
-      withdraw();
-      return Response.json({ read: { text: "ready" } });
-    } });
+  it.each([["with a token", { OVIS_TOKEN: "SENTINEL_TOKEN" }], ["without one", {}]])("keeps a call waiting while its Ovis restarts, and says so in one line on stderr (%s)", async (_name, token) => {
+    const port = quietPort();
+    const sent: string[] = [];
+    const env = { PORT: String(port), ...token };
+    const mcp = liveMcp(env);
+    const lines: string[] = [];
+    const heard = (async () => { for await (const chunk of mcp.child.stderr) lines.push(new TextDecoder().decode(chunk)); })();
+    let ovis: ReturnType<typeof Bun.serve> | undefined;
     try {
-      writeSaved(record, { port: Number(server.port), server: { pid: process.pid, ready: true, bun: process.execPath, started: processStartSync(process.pid) } });
-      const args = ["call", "terminals.send", "--paneId", "p1", "--expect", "ready", "--text", "hello", "--delivery", delivery];
-      const result = await run("sdk", { PORT: String(server.port), OVIS_DESKTOP_COMMAND: "1", OVIS_DESKTOP_COMMAND_RECORD: record }, { args });
-      expect(seen).toEqual(["/api/pane/read"]);
-      expect(result.exitCode).toBe(1);
-      expect(JSON.parse(result.err).error.code).toBe("desktop_listener_changed");
-    } finally { withdraw(); await server.stop(true); }
-  });
+      expect((await mcp.call("ping")).result).toEqual({});
+      const sdk = run("sdk", env, { args: LIST });
+      const tool = mcp.call("tools/call", LIST_CALL);
+      const deadline = Date.now() + 10_000;
+      while (lines.length === 0) {
+        if (Date.now() > deadline) throw new Error("the server never said that it waits");
+        await Bun.sleep(20);
+      }
+      expect(sent).toEqual([]);
+      ovis = hostAt("ovis", port, sent);
+      expect((await tool).result.content[0].text).toBe("[]");
+      const { out, err, exitCode } = await sdk;
+      expect({ out, exitCode }).toEqual({ out: "[]\n", exitCode: 0 });
+      const notice = `ovis: http://127.0.0.1:${port} does not answer, as while Ovis restarts. Asking again for up to 30 s.\n`;
+      expect(err === "" || err === notice).toBe(true);
+      expect(await mcp.end()).toBe(0);
+      await heard;
+      expect(lines.join("")).toBe(notice);
+    } finally {
+      mcp.child.kill();
+      await ovis?.stop(true);
+    }
+  }, 20_000);
 
   it("reads the state folder the settings name over an old name the shell sets, as `ovis status` does", async () => {
     const seen: string[] = [];

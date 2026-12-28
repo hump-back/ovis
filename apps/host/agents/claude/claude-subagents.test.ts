@@ -9,7 +9,7 @@ import type { HerdrPane, OmoTask } from "../../../../packages/protocol/protocol.
 import { BackgroundWait, WAIT_LIMIT_MS } from "../../panes/background-wait.ts";
 import { taskNotification } from "./claude-command-ends.ts";
 import { DETAIL_LIMITS } from "../common/subagent-detail.ts";
-import { backgroundCommand, claudeSubagentState, claudeSubagentStateAsync, forgetSubagents, lineNotifications, subagentDetails, wholeClaudeSubagents, within } from "./claude-subagents.ts";
+import { backgroundCommand, claudeSubagentState, claudeSubagentStateAsync, forgetSubagents, lineNotifications, parents, subagentDetails, wholeClaudeSubagents, within } from "./claude-subagents.ts";
 import { scanClaudeTasks } from "./claude-task-scan.ts";
 import { commandHistory, commandHistorySize, holdCommandHistory, waitCommandHistory, watchCommandHistory } from "./claude-command-history.ts";
 import { runFileTask } from "../../services/files/file-tasks.ts";
@@ -3506,6 +3506,160 @@ describe("ClaudeSubagentStatus async off-event-loop polling and parity (#5891)",
     };
     return { root, path, dir, file, pane, start, status, events, add, tick, advance: (ms: number) => { clock += ms; } };
   }
+
+  /** Counts what is read, and the most of it that nothing else had a turn between. */
+  function countReads() {
+    const read = fs.readSync, seen = { all: 0, most: 0 };
+    let bytes = 0;
+    const spy = spyOn(fs, "readSync").mockImplementation(((...of: Parameters<typeof read>) => { const n = read(...of); bytes += n; seen.all += n; seen.most = Math.max(seen.most, bytes); return n; }) as typeof read);
+    let on = true;
+    const others = () => { bytes = 0; if (on) setImmediate(others); };
+    setImmediate(others);
+    return { seen, [Symbol.dispose]: () => { spy.mockRestore(); on = false; } };
+  }
+  const says = (minute: number, text: string, stop: string | null = null) => json({ isSidechain: true, type: "assistant", timestamp: at(minute), message: { id: `s${minute}:${text.length}`, model: "claude-opus-5", stop_reason: stop, usage: { input_tokens: 1, output_tokens: 1 }, content: [{ type: "text", text }] } });
+  const MIB = 1024 * 1024;
+
+  it("reads long records in pieces, and says at each poll what one that reads all at once says", async () => {
+    const s = session();
+    s.bash("b1", 1);
+    // of more than a poll reads of it, and what it reads begins in the midst of a long line
+    s.parent({ type: "user", timestamp: at(1), message: { role: "user", content: "x".repeat(3 * MIB) } });
+    padTranscript(s.path, 2, 14);
+    const file = (id: string, ...lines: string[]) => { const path = s.agent(id); writeFileSync(path, lines.join("")); utimesSync(path, NOW / 1000 - id.length, NOW / 1000 - id.length); };
+    const small = Array.from({ length: 90 }, (_, n) => says(3, `${n}${"y".repeat(32 * 1024)}`));
+    file("a", ...small, says(4, "done", "end_turn"));
+    file("bb", ...small, says(4, "z".repeat(2 * MIB)), says(5, "goes on"));
+    file("ccc", says(3, "begins"), says(4, "q".repeat(9 * MIB)), says(6, "after a line too long to read"));
+    file("dddd", says(3, "begins"), says(4, "u".repeat(3 * MIB)).slice(0, -20));
+    file("eeeee", ...small, ...small, ...small);
+    s.notify("a", 10);
+    const told = ({ tasks, watch, ...state }: ReturnType<typeof claudeSubagentState>) => ({ ...state, running: null, turnRunning: null, tasks: tasks.toSorted((a, b) => a.id < b.id ? -1 : 1), watch: watch.toSorted(), turns: structuredClone(parents.get(s.path)!.starts) });
+    const once = Array.from({ length: 5 }, () => told(claudeSubagentState(s.path, true, NOW)));
+    expect(once.map(({ settled }) => settled)).toEqual([false, false, false, true, true]);
+    expect(once.at(-1)!.tasks.map((task) => task.status)).toEqual(["completed", "running", "running", "running", "running"]);
+    forgetSubagents();
+    for (const expected of once) {
+      const got = told(await claudeSubagentStateAsync(s.path, true, NOW));
+      if (expected.settled) { expect(got).toEqual(expected); continue; }
+      // which of several that are behind is read first may differ, and so which are told yet
+      expect({ ...got, tasks: null }).toEqual({ ...expected, tasks: null });
+      for (const task of got.tasks) if (task.turns !== null) expect(once.at(-1)!.tasks).toContainEqual(task);
+    }
+  }, 30_000);
+
+  it("lets others have a turn after each piece", async () => {
+    const s = session();
+    padTranscript(s.path, 2, 5);
+    for (const id of ["a1", "a2"]) padTranscript(s.agent(id), 3, 3);
+    using reads = countReads();
+    await claudeSubagentStateAsync(s.path, true, Date.now());
+    expect(reads.seen.all).toBeGreaterThan(10 * MIB);
+    expect(reads.seen.most).toBeLessThan(MIB);
+  });
+
+  it("tries a line that is too long for what is left once in a poll", async () => {
+    const s = session();
+    const file = (id: string, ...lines: string[]) => { const path = s.agent(id); writeFileSync(path, lines.join("")); return path; };
+    for (let n = 0; n < 6; n++) file(`long${n}`, says(3, "begins"), says(4, "p".repeat(5 * MIB)));
+    file("half", says(3, "begins"), says(4, "h".repeat(MIB)).slice(0, -20));
+    padTranscript(file("small", says(3, "begins")), 4, 6);
+    using reads = countReads();
+    await claudeSubagentStateAsync(s.path, true, Date.now());
+    // 8 are taken, and what does not fit of the seven others is read in steps of twice as much
+    expect(reads.seen.all).toBeLessThan(100 * MIB);
+    expect(reads.seen.most).toBeLessThan(17 * MIB);
+    forgetSubagents();
+    for (let n = 0; n < 9; n++) claudeSubagentState(s.path, true, NOW);
+    const whole = claudeSubagentState(s.path, true, NOW);
+    forgetSubagents();
+    for (let n = 0; n < 9; n++) await claudeSubagentStateAsync(s.path, true, NOW);
+    expect(await claudeSubagentStateAsync(s.path, true, NOW)).toEqual(whole);
+    expect(whole).toMatchObject({ settled: true, running: 8 });
+  }, 30_000);
+
+  it("reads the ends of many files, and a transcript that was written anew, in pieces too", async () => {
+    const s = session();
+    for (let n = 0; n < 60; n++) writeFileSync(s.agent(`a${n}`), says(3, "x".repeat(4000)).repeat(40));
+    const long = s.agent("a0");
+    padTranscript(long, 3, 5);
+    using reads = countReads();
+    expect((await claudeSubagentStateAsync(s.path, true, Date.now())).running).toBe(60);
+    expect(reads.seen.most).toBeLessThan(2 * MIB);
+    padTranscript(s.path, 2, 6);
+    await claudeSubagentStateAsync(s.path, true, Date.now());
+    const now = readFileSync(s.path);
+    rmSync(s.path);
+    writeFileSync(s.path, now);
+    reads.seen.all = 0;
+    await claudeSubagentStateAsync(s.path, true, Date.now());
+    expect(reads.seen.all).toBeGreaterThan(5 * MIB);
+    // an agent's file as long as it was, but of another time
+    utimesSync(long, new Date(), new Date(Date.now() - 60_000));
+    reads.seen.all = 0;
+    await claudeSubagentStateAsync(s.path, true, Date.now());
+    expect(reads.seen.all).toBeGreaterThan(5 * MIB);
+    expect(reads.seen.most).toBeLessThan(2 * MIB);
+  }, 30_000);
+
+  it("counts the first agent of all, begun while the transcript was read", async () => {
+    const s = session();
+    const dir = join(s.path.replace(/\.jsonl$/, ""), "subagents");
+    rmSync(dir, { recursive: true });
+    padTranscript(s.path, 2, 6);
+    let turns = 0;
+    const poll = claudeSubagentStateAsync(s.path, true, Date.now(), null, undefined, () => { if (++turns === 6) { mkdirSync(dir); s.agent("a1"); } return true; });
+    expect((await poll).running).toBe(1);
+  });
+
+  it("goes on where another poll was, which looked at the file later, while that grows", async () => {
+    const s = session();
+    const file = s.agent("a1");
+    padTranscript(file, 3, 5);
+    let grown = 0, on = false;
+    const write = () => { if (on) { appendFileSync(file, says(4, `more ${++grown}`)); setImmediate(write); } };
+    using reads = countReads();
+    let older: ReturnType<typeof claudeSubagentState> | undefined;
+    await overlapLstat(
+      async () => { older = await claudeSubagentStateAsync(s.path, true, Date.now()); on = false; },
+      (path) => path.endsWith("agent-a1.jsonl"),
+      async () => {
+        appendFileSync(file, says(4, "one more"));
+        expect((await claudeSubagentStateAsync(s.path, true, Date.now())).running).toBe(1);
+        reads.seen.all = 0;
+        on = true;
+        write();
+      },
+    );
+    expect(older!.running).toBe(1);
+    // the end of it is looked at once more, and none of the rest
+    expect(reads.seen.all).toBeLessThan(MIB);
+    forgetSubagents();
+    const whole = claudeSubagentState(s.path, true, Date.now());
+    expect((await claudeSubagentStateAsync(s.path, true, Date.now())).tasks).toEqual(whole.tasks);
+  });
+
+  it("still counts an agent whose next line is a long one", async () => {
+    const s = session();
+    const file = s.agent("a1");
+    const poll = async () => (await claudeSubagentStateAsync(s.path, true, Date.now())).running;
+    expect(await poll()).toBe(1);
+    appendFileSync(file, says(4, "a picture".repeat(MIB / 4)));
+    expect(await poll()).toBe(1);
+    // of a program that was cut off while it wrote
+    appendFileSync(file, says(5, "half of one".repeat(MIB / 4)).slice(0, -9));
+    expect([await poll(), await poll()]).toEqual([1, 1]);
+  });
+
+  it("reads no further for a pane that is gone", async () => {
+    const s = session();
+    padTranscript(s.path, 2, 10);
+    padTranscript(s.agent("a1"), 3, 5);
+    using reads = countReads();
+    let asked = 0;
+    expect(await claudeSubagentStateAsync(s.path, true, Date.now(), null, undefined, () => ++asked < 6)).toMatchObject({ settled: false, tasks: [] });
+    expect(reads.seen.all).toBeLessThan(2 * MIB);
+  });
 
   it("performs zero synchronous lstatSync calls during steady-state pollAsync and zero on agent files during changed pollAsync (#5891)", async () => {
     const f = makeAsyncFixture(true);

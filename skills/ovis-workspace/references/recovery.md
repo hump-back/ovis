@@ -4,10 +4,11 @@ Recover your own work without asking. A missing answer can mean that the action 
 
 | What happened | What to do |
 | --- | --- |
+| A call failed while Ovis restarted | Read what the error says: `was not sent`, or that the outcome is not known, with the read that shows it. See [below](#when-ovis-restarts-under-a-call). |
 | A call lost its reply | Look up the original task or job by its ID on the same PC. Without an ID, send the exact same request with the same key, parent and identity, within the journal's 24 hours. |
 | `ovis sdk follow` was cut off, or its output was lost | Run the same command again. It keeps nothing, and reads the tasks as they are now. |
 | `jobs.wait` timed out | The work still runs. Wait again on the same ID. |
-| Ovis restarted (`host_restarted`) | Its workers run on. `ovis sdk follow` with the same IDs follows them by their panes. They can still report. If a report is refused, read the worker's reply. |
+| Ovis restarted (`host_restarted`) | Its workers run on. `ovis sdk follow` with the same IDs follows them by their panes. They can still report. If a report is refused, read the worker's reply. A task without a `to` stopped before Ovis named its worker: look for a tab with its label in `machines.list` (entry `local`, `snapshot.tabs`; step 3 of the workspace skill). Its `tab_id` finds the pane in `terminals.list`. Only without such a tab start it under a new key. |
 | A task reads any other `unknown` | It may have been sent. Read the worker's conversation. If your prompt is a turn there, follow it to its end. If it is still in the input box, see [below](#a-prompt-left-in-the-box). Never send it to a second worker. |
 | A worker's agent ended in the middle of the work (`task_worker_gone`) | Read what it left in its folder first. Start a new agent there with that state in its brief. |
 | `tasks.cancel` or a closed view | The worker may still run. Check before you take over its files. |
@@ -19,17 +20,33 @@ exit code, signal and expected files before you call a build successful.
 
 A question, an approval or an unclear conversation is no lost reply: `ovis sdk guide orchestration`.
 
+## When Ovis restarts under a call
+
+Ovis restarts with every update and is away for about three seconds. `ovis sdk call` and `ovis mcp` wait for it by
+themselves, at the same address, for up to 30 seconds. While they wait they say so in one line on stderr. Do not write a
+loop of your own around a call.
+
+- **Asked again:** every read, and the writes Ovis takes once: `tasks.start`, `tasks.assign`, `asks.create` and `jobs.start`
+  by their key, `tasks.report` by its task. If the error still comes, send exactly the same call later, with the same key.
+- **Never sent twice:** every other write, `sessions.delegate` too, since Ovis forgets its key when it restarts. The error
+  comes at once and says one of two things. `… was not sent`: nothing happened, so send it again once a read answers.
+  `The outcome of … is not known`: it may have happened. Do the read the error names, and send it again only when that
+  shows it did not.
+
+`--restart-wait SECONDS` sets another time, and `--restart-wait 0` gives you the error at once.
+
 ## What an error means
 
 | `kind` or `code` | What to do |
 | --- | --- |
-| `unreachable` | `ovis status` says whether this terminal's Ovis runs, and where. When it does not, tell the person: starting or restarting it is theirs. |
+| `unreachable` | The call has waited for a restart only if the message says for how long it was asked again. If not, do a read, which waits. If that fails too, `ovis status` says whether this terminal's Ovis runs, and where. When it does not, tell the person: starting or restarting it is theirs. |
 | `unauthorized`, `token_required` | This Ovis wants a token your environment does not hold. Tell the person. |
+| `forbidden` with `network_forbidden` | Your shell is in a sandbox that opens no network connection. Nothing was sent, and Ovis may well run. Run that one command again with approval, outside the sandbox. Do not wait, and change no sandbox setting. |
 | `forbidden` with `read_only` | Your connection may only watch. Report what you read. |
 | `conflict` with `layout_not_saved` | The split's shell started but its place was not saved. Run `terminals.list`, and do not split again. |
 | `not_found` with `unknown_tool` | The installed `ovis` is older than this skill. `ovis sdk list` shows what it has. |
 | `workspace_not_found`, `pane_not_found` | The layout changed since your read. Read again, and do not pick another target. |
-| `timeout`, `outcome_unknown` | The change may have happened. Run `terminals.list` and see. For a task, see above. |
+| `timeout`, `outcome_unknown` | The change may have happened, unless the message says it was not sent. Do the read the message names. For a task, see above. |
 
 ## A prompt left in the box
 

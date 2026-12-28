@@ -644,7 +644,7 @@ export class Connection {
       if (this.following !== following || answer === "unknown" || !isObject(answer["result"])) return;
       const loaded = answer["result"]["data"];
       if (Array.isArray(loaded) && loaded.includes(threadId)) await this.subscribe(threadId, following);
-    }).finally(() => {
+    }).catch(() => this.close()).finally(() => {
       if (this.following === following) this.following = null;
     });
   }
@@ -977,7 +977,11 @@ export class Connection {
     this.retireRequests();
     this.tellTurnEnds(false);
     publishConversationDelta(this.paneId, { reset: true });
-    if (this.thread !== null) changed(this.paneId);
+    if (this.thread !== null) {
+      // a listener that fails must not keep the calls below waiting, nor the pane on a connection that is gone
+      try { changed(this.paneId); }
+      catch (error) { console.error("A listener failed as the connection to a pane's Codex server ended:", error); }
+    }
     for (const resolve of this.calls.values()) resolve({ error: { message: "closed" }, closed: true });
     this.calls.clear();
     this.onClose();

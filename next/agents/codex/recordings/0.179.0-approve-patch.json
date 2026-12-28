@@ -1,0 +1,27 @@
+{
+ "question": {
+  "text": "Would you like to make the following edits?",
+  "about": "Description: Apply proposed file edits\nDestination: /tmp/nxa/home/c-patch-1798042878320/new.ts",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "detail": null,
+    "label": "Yes, proceed"
+   },
+   {
+    "id": "2",
+    "detail": null,
+    "label": "Yes, and don't ask again for these files"
+   },
+   {
+    "id": "3",
+    "detail": null,
+    "label": "No, and tell Codex what to do differently"
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

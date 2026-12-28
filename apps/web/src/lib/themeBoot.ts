@@ -1,5 +1,6 @@
-import { shellMode } from "./shellMode.ts";
-import { INDICATOR_ROLES, LIGHT_ANSI_ROLES, ROLES } from "./themeRoles.ts";
+import { SETTINGS_STORAGE_KEY } from "../../../../next/bridge/lib/settingsKey.ts";
+import { shellMode } from "../../../../next/bridge/lib/shellMode.ts";
+import { INDICATOR_ROLES, LIGHT_ANSI_ROLES, ROLES } from "../../../../packages/terminal/themes/themeRoles.ts";
 import { DEFAULT_THEME, isThemeId, type DrawnTheme, type Mode, type ThemeId } from "./themes.ts";
 import { themeFor } from "./themeFor.ts";
 
@@ -37,7 +38,7 @@ export interface Appearance {
   lightTheme: ThemeId;
 }
 
-export const SETTINGS_STORAGE_KEY = "ovis:settings";
+export { SETTINGS_STORAGE_KEY };
 export const THEMES_STORAGE_KEY = "ovis:themes";
 
 export const DEFAULT_APPEARANCE: Appearance = { theme: "system", darkTheme: DEFAULT_THEME, lightTheme: DEFAULT_THEME };
@@ -104,7 +105,7 @@ export const CUSTOM_THEMES_STORAGE_KEY = "ovis:custom-themes";
 
 export const CUSTOM_ROWS_STORAGE_KEY = "ovis:custom-theme-rows";
 
-export const THEME_VARS: readonly string[] = [...Object.keys(ROLES), "notice-tint", ...INDICATOR_ROLES, ...Object.values(LIGHT_ANSI_ROLES)];
+export const THEME_VARS: readonly string[] = [...Object.keys(ROLES), "notice-tint", "bubble-bg", ...INDICATOR_ROLES, ...Object.values(LIGHT_ANSI_ROLES)];
 
 /** A stored colour or shadow as the derivation writes them: hex, rgba(), lengths and var(--border), and nothing that fetches. */
 const SAFE_VALUE = /^[#a-z0-9(),.\s-]{1,120}$/i;

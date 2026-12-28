@@ -3,14 +3,12 @@ import { Check } from "lucide-react";
 
 import type { MoveLeft, MovePane, MovePlan, MoveReadinessCode, MoveStatus, MoveStopAllOffer, MoveStopping } from "../../../../packages/protocol/runtime-move.ts";
 import type { Translate } from "../lib/i18n.ts";
-import { agentName, blockingPanes, moveReasonText, moveStepText, moveWhyText, paneAgent, paneTitle, tabPaneIds, verdictTag, type MoveMode } from "../lib/runtimeMove.ts";
+import { agentName, blockingPanes, moveReasonText, moveStepText, moveWhyText, paneAgent, paneTitle, tabPaneIds, verdictTag } from "../lib/runtimeMove.ts";
 import { UiBadge, type BadgeTone } from "./ui/Badge.tsx";
 import { UiFrame, UiFramePanel } from "./ui/Frame.tsx";
 import { UiMeterBar } from "./ui/Meter.tsx";
 
 const STEPS = ["ending_agents", "building", "starting_agents", "switching"] as const;
-/** an import builds on the core the app already serves: nothing switches */
-const IMPORT_STEPS: readonly (typeof STEPS)[number][] = STEPS.filter((step) => step !== "switching");
 
 const TAG_BADGE_TONE: Record<"ok" | "plain" | "warn" | "wait" | "you", BadgeTone> = {
   ok: "success",
@@ -87,8 +85,7 @@ function PaneLine({ t, pane, action }: { t: Translate; pane: MovePane; action?: 
 interface WaitActions {
   stopping: readonly MoveStopping[];
   pending: boolean;
-  /** null: the desktop app's import, which ends nothing in herdr */
-  onStop: ((pane: MovePane, force: boolean) => void) | null;
+  onStop: (pane: MovePane, force: boolean) => void;
   onOpenPane: ((paneId: string) => void) | null;
 }
 
@@ -96,7 +93,6 @@ interface WaitActions {
 function PaneAction({ t, pane, stopping, pending, onStop, onOpenPane }: WaitActions & { t: Translate; pane: MovePane }) {
   const { verdict } = pane;
   if (verdict.kind === "busy" && verdict.reason === "command_running") {
-    if (onStop === null) return null;
     const tried = stopping.find((entry) => entry.pane_id === pane.pane_id);
     if (tried?.force) return <button type="button" className="btn btn-danger" disabled={pending} onClick={() => onStop(pane, true)}>{t("Force end")}</button>;
     if (tried) return <button type="button" className="btn" disabled>{t("Ending…")}</button>;
@@ -107,9 +103,9 @@ function PaneAction({ t, pane, stopping, pending, onStop, onOpenPane }: WaitActi
 }
 
 /** Consent applies to the displayed revision only, including after an installation or a poll. */
-export function useFreshStartReview(t: Translate, plan: MovePlan | null, mode: MoveMode) {
+export function useFreshStartReview(t: Translate, plan: MovePlan | null) {
   const [accepted, setAccepted] = useState<string | null>(null);
-  const revision = mode === "move" && plan?.panes.some(pane => pane.verdict.kind === "fresh") ? plan.revision : null;
+  const revision = plan?.panes.some(pane => pane.verdict.kind === "fresh") ? plan.revision : null;
   if (accepted !== null && revision !== accepted) setAccepted(null);
   return {
     pending: revision !== null && accepted !== revision,
@@ -151,7 +147,7 @@ export function PlanView({ t, plan, leadId }: { t: Translate; plan: MovePlan; le
   );
 }
 
-export function WaitingView({ t, plan, leadId, confirming, mode, ...actions }: WaitActions & { t: Translate; plan: MovePlan; leadId: string; confirming: MoveStopAllOffer["panes"] | null; mode: MoveMode }) {
+export function WaitingView({ t, plan, leadId, confirming, ...actions }: WaitActions & { t: Translate; plan: MovePlan; leadId: string; confirming: MoveStopAllOffer["panes"] | null }) {
   const held = blockingPanes(plan);
   return (
     <>
@@ -164,7 +160,7 @@ export function WaitingView({ t, plan, leadId, confirming, mode, ...actions }: W
         </UiFramePanel>
       </UiFrame>
       {confirming === null
-        ? <p className={NOTE_CLASS}>{mode === "import" ? t("End each command and close each agent marked above in herdr yourself; the import goes on by itself once nothing runs there.") : t("End an agent marked above yourself; the move goes on by itself once nothing runs.")}</p>
+        ? <p className={NOTE_CLASS}>{t("End an agent marked above yourself; the move goes on by itself once nothing runs.")}</p>
         : <div className="runtime-move-confirm m-0 mt-2 py-2 px-3 rounded-md bg-danger-tint text-danger-text text-sm" role="alert">
             {confirming.length === 1 ? t("Ends 1 running command. Unsaved work may be lost.") : t("Ends {n} running commands. Unsaved work may be lost.", { n: confirming.length })}
             {/* each pane the server's token covers, which may differ from the last poll's rows: its command and where */}
@@ -180,14 +176,13 @@ export function WaitingView({ t, plan, leadId, confirming, mode, ...actions }: W
   );
 }
 
-export function MovingView({ t, status, leadId, mode }: { t: Translate; status: Extract<MoveStatus, { state: "moving" }>; leadId: string; mode: MoveMode }) {
-  const steps: readonly (typeof STEPS)[number][] = mode === "import" ? IMPORT_STEPS : STEPS;
-  const at = steps.indexOf(status.step);
+export function MovingView({ t, status, leadId }: { t: Translate; status: Extract<MoveStatus, { state: "moving" }>; leadId: string }) {
+  const at = STEPS.indexOf(status.step);
   return (
     <UiFrame>
       <UiFramePanel className="overflow-hidden">
         <ol className="runtime-move-steps flex flex-col m-0 p-0 list-none divide-y divide-border-hairline" id={leadId} aria-live="polite">
-          {steps.map((step, index) => {
+          {STEPS.map((step, index) => {
             const state = index < at ? "done" : index === at ? "now" : "later";
             return (
               <li key={step} className="flex flex-col gap-[var(--space-1-5)] px-[var(--space-3)] py-[var(--space-2)] text-text-dim text-sm data-[state=now]:text-text-strong data-[state=now]:font-medium" data-state={state}>
@@ -195,7 +190,7 @@ export function MovingView({ t, status, leadId, mode }: { t: Translate; status: 
                   <span className="runtime-move-mark inline-flex flex-none items-center justify-center w-[var(--icon-size-md)] h-[var(--icon-size-md)] text-status-done [&_svg]:w-[var(--icon-size-sm)] [&_svg]:h-[var(--icon-size-sm)]" aria-hidden="true">
                     {state === "done" ? <Check /> : <span className={`block w-[var(--dot-size)] h-[var(--dot-size)] rounded-pill ${state === "now" ? "bg-status-working" : "bg-border-strong"}`} />}
                   </span>
-                  <span>{moveStepText(t, step, mode)}</span>
+                  <span>{moveStepText(t, step)}</span>
                   {state === "now" && <span className="runtime-move-count ml-auto text-text-dim font-mono text-meta tabular-nums">{status.done}/{status.total}</span>}
                 </div>
                 {state === "now" && status.total > 0 && (
@@ -239,18 +234,18 @@ function PaneList({ t, items, byId, why }: { t: Translate; items: MoveLeft[]; by
   );
 }
 
-/** what the move or import started may still run, its rollback not having confirmed it gone */
-function Uncleared({ t, mode }: { t: Translate; mode: MoveMode }) {
-  return <p className={NOTE_CLASS}>{mode === "import" ? t("Some terminals the import started in the app may still run.") : t("Some terminals the move started on herdr-core may still run.")}</p>;
+/** what the move started may still run, its rollback not having confirmed it gone */
+function Uncleared({ t }: { t: Translate }) {
+  return <p className={NOTE_CLASS}>{t("Some terminals the move started on herdr-core may still run.")}</p>;
 }
 
-export function ResultView({ t, plan, status, leadId, mode }: { t: Translate; plan: MovePlan; status: Extract<MoveStatus, { state: "rolled_back" | "interrupted" }>; leadId: string; mode: MoveMode }) {
+export function ResultView({ t, plan, status, leadId }: { t: Translate; plan: MovePlan; status: Extract<MoveStatus, { state: "rolled_back" | "interrupted" }>; leadId: string }) {
   const byId = new Map(plan.panes.map((pane) => [pane.pane_id, pane]));
   if (status.state === "rolled_back") {
     return (
       <>
         <p className="runtime-move-lead m-0 mb-3 text-text-strong text-sm" id={leadId} role="status">{t("Could not move. Ovis put back what it could; anything it could not is listed below.")}</p>
-        <p className="runtime-move-reason m-0 text-text text-sm [overflow-wrap:anywhere]">{moveReasonText(t, status.reason, mode)}</p>
+        <p className="runtime-move-reason m-0 text-text text-sm [overflow-wrap:anywhere]">{moveReasonText(t, status.reason)}</p>
         {status.left.length > 0 && (
           <UiFrame className="mt-3">
             <p className="runtime-move-note m-0 px-[var(--space-2)] py-[var(--space-1)] text-text-dim text-meta">{t("Not reopened in herdr:")}</p>
@@ -259,7 +254,7 @@ export function ResultView({ t, plan, status, leadId, mode }: { t: Translate; pl
             </UiFramePanel>
           </UiFrame>
         )}
-        {status.uncleared === true && <Uncleared t={t} mode={mode} />}
+        {status.uncleared === true && <Uncleared t={t} />}
       </>
     );
   }
@@ -272,14 +267,14 @@ export function ResultView({ t, plan, status, leadId, mode }: { t: Translate; pl
     reopenable: t("Their copy on herdr-core has ended, and no herdr pane holds their conversation. Ovis can reopen these in their own panes:"),
     ended: t("Their copy on herdr-core has ended:"),
     running: status.reason === "core_taken" ? t("Still running on herdr-core, which another Ovis now serves:") : t("Still running on herdr-core:"),
-    unknown: mode === "import" ? t("Ovis could not check whether these run in the app.") : t("Ovis could not check whether these still run on herdr-core."),
+    unknown: t("Ovis could not check whether these still run on herdr-core."),
     reopened: t("Reopened in herdr:"),
     unconfirmed: t("Ovis began reopening these in herdr and could not confirm it. Check each one's herdr pane before you start it yourself:"),
     other: t("Not reopened in herdr:"),
   };
   return (
     <>
-      <p className="runtime-move-reason m-0 text-text text-sm [overflow-wrap:anywhere]" id={leadId} role="status">{moveReasonText(t, status.reason, mode)}</p>
+      <p className="runtime-move-reason m-0 text-text text-sm [overflow-wrap:anywhere]" id={leadId} role="status">{moveReasonText(t, status.reason)}</p>
       {ORDER.map((group) => {
         const items = status.left.filter((item) => groupOf(item) === group);
         return items.length === 0 ? null : (
@@ -291,8 +286,8 @@ export function ResultView({ t, plan, status, leadId, mode }: { t: Translate; pl
           </UiFrame>
         );
       })}
-      {status.uncleared === true && <Uncleared t={t} mode={mode} />}
-      <p className={NOTE_CLASS}>{mode === "import" ? t("Agents that reopened in the app run there. To go on with an ended conversation, reopen it from herdr yourself.") : t("To reach the agents still running, open the Ovis that serves herdr-core. To go on with an ended conversation, reopen it from herdr yourself.")}</p>
+      {status.uncleared === true && <Uncleared t={t} />}
+      <p className={NOTE_CLASS}>{t("To reach the agents still running, open the Ovis that serves herdr-core. To go on with an ended conversation, reopen it from herdr yourself.")}</p>
     </>
   );
 }

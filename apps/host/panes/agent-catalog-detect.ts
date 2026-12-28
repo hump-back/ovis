@@ -7,7 +7,7 @@ import { defaultAgentPathProbe } from "../agents/common/shell-agent.ts";
 import { loginShell, type LoginPathProbe } from "../platform/login-shell.ts";
 import { shellCommandLine } from "../platform/shell-quote.ts";
 
-export const VERSION_TIMEOUT_MS = 5_000;
+const VERSION_TIMEOUT_MS = 5_000;
 const VERSION_OUTPUT_BYTES = 4096;
 const ANTIGRAVITY_SETTINGS_BYTES = 1024 * 1024;
 const PARALLEL_RUNS = 4;
@@ -245,6 +245,7 @@ export async function captureAgentCommand(executable: string, args: readonly str
 interface Kept {
   fingerprint: string;
   version: string | null;
+  reported: string | null;
   error: AgentInstallState["version_error"];
   retryAt: number | null;
 }
@@ -268,6 +269,7 @@ export class AgentDetector {
   readonly #timeoutMs: number;
   readonly #kept = new Map<string, Kept>();
   readonly #running = new Map<string, Promise<Kept>>();
+  readonly #found = new Map<string, AgentInstallState>();
   #active = 0;
   readonly #waiting: (() => void)[] = [];
   readonly #lifetime = new AbortController();
@@ -319,17 +321,17 @@ export class AgentDetector {
     if (running) return running;
     const read = this.#slot(async (): Promise<Kept> => {
       try {
-        if (this.#lifetime.signal.aborted) return { fingerprint, version: null, error: "failed", retryAt: null };
+        if (this.#lifetime.signal.aborted) return { fingerprint, version: null, reported: null, error: "failed", retryAt: null };
         const run = await this.#run(executable, args, timeoutMs, path, this.#lifetime.signal);
-        if (run.timedOut) return { fingerprint, version: null, error: "timeout", retryAt: this.#now() + TIMEOUT_KEPT_MS };
+        if (run.timedOut) return { fingerprint, version: null, reported: null, error: "timeout", retryAt: this.#now() + TIMEOUT_KEPT_MS };
         // a flag that failed proves the agent does not run: its error (a wrapper's missing target,
         // with Node's version in the path) is never read for a version. A failure is asked again
         // after a while: a wrapper's target can be repaired while the wrapper stays the same file.
-        if (run.exitCode !== 0) return { fingerprint, version: null, error: "failed", retryAt: this.#now() + TIMEOUT_KEPT_MS };
+        if (run.exitCode !== 0) return { fingerprint, version: null, reported: null, error: "failed", retryAt: this.#now() + TIMEOUT_KEPT_MS };
         const version = parseVersion(run.stdout);
-        return { fingerprint, version, error: version === null ? "unreadable" : null, retryAt: null };
+        return { fingerprint, version, reported: parseVersion(run.stdout, "reported"), error: version === null ? "unreadable" : null, retryAt: null };
       } catch {
-        return { fingerprint, version: null, error: "failed", retryAt: this.#now() + TIMEOUT_KEPT_MS };
+        return { fingerprint, version: null, reported: null, error: "failed", retryAt: this.#now() + TIMEOUT_KEPT_MS };
       }
     }).then((result) => {
       this.#kept.set(executable, result);
@@ -377,27 +379,38 @@ export class AgentDetector {
    * Where another program has the binary's name (detect.unreliable_on), nothing is looked up or run;
    * while a program it needs (detect.needs) is missing, it is not installed and nothing is run either.
    */
-  async state(entry: AgentCatalogEntry, platform: CatalogPlatform | null, checkProfile = true): Promise<AgentInstallState> {
-    return (await this.probe(entry, platform, checkProfile)).state;
+  async state(entry: AgentCatalogEntry, platform: CatalogPlatform | null): Promise<AgentInstallState> {
+    return (await this.probe(entry, platform)).state;
+  }
+
+  /** What the last look at the agent found, null before the first: nothing is looked up or run for it. */
+  found(entry: AgentCatalogEntry): AgentInstallState | null {
+    return this.#found.get(entry.id) ?? null;
   }
 
   /** Keep the executable and its version together for launches; only the public state goes to the browser. */
-  async probe(entry: AgentCatalogEntry, platform: CatalogPlatform | null, checkProfile = true): Promise<{ state: AgentInstallState; executable: string | null }> {
+  async probe(entry: AgentCatalogEntry, platform: CatalogPlatform | null, checkProfile = true): Promise<{ state: AgentInstallState; executable: string | null; reportedVersion: string | null }> {
+    const result = await this.#look(entry, platform, checkProfile);
+    this.#found.set(entry.id, result.state);
+    return result;
+  }
+
+  async #look(entry: AgentCatalogEntry, platform: CatalogPlatform | null, checkProfile: boolean): Promise<{ state: AgentInstallState; executable: string | null; reportedVersion: string | null }> {
     const missing: AgentInstallState = { installed: false, binary: null, on_path: null, version: null, version_error: null, meets_min_version: null };
     if (platform !== null && entry.detect.unreliable_on?.[platform] !== undefined) {
-      return { state: { ...missing, installed: null }, executable: null };
+      return { state: { ...missing, installed: null }, executable: null, reportedVersion: null };
     }
     const dirs = platform === null ? [] : entry.detect.install_dirs?.[platform] ?? [];
-    for (const needed of entry.detect.needs ?? []) if ((await this.executable(needed, dirs, platform, checkProfile)) === null) return { state: missing, executable: null };
+    for (const needed of entry.detect.needs ?? []) if ((await this.executable(needed, dirs, platform, checkProfile)) === null) return { state: missing, executable: null, reportedVersion: null };
     for (const binary of entry.detect.binaries) {
       const onPath = await this.#locate(binary, checkProfile);
       const executable = onPath ?? (platform === null ? null : this.#inInstallDirs(binary, entry.detect.install_dirs?.[platform] ?? [], platform));
       if (executable === null) continue;
       const fingerprint = fingerprintOf(executable);
       if (fingerprint === null) continue;
-      const { version, error } = await this.#version(executable, fingerprint, entry.detect.version_args, entry.detect.version_timeout_ms ?? this.#timeoutMs, this.commandPath(executable));
+      const { version, reported, error } = await this.#version(executable, fingerprint, entry.detect.version_args, entry.detect.version_timeout_ms ?? this.#timeoutMs, this.commandPath(executable));
       const authMode = entry.id === "agy" ? await antigravityAuthMode(this.#home, this.#env["ANTIGRAVITY_APP_DATA_DIR"]) : undefined;
-      return { executable, state: {
+      return { executable, reportedVersion: reported, state: {
         installed: true,
         binary,
         on_path: onPath !== null,
@@ -407,6 +420,6 @@ export class AgentDetector {
         ...(authMode === undefined ? {} : { auth_mode: authMode }),
       } };
     }
-    return { state: missing, executable: null };
+    return { state: missing, executable: null, reportedVersion: null };
   }
 }

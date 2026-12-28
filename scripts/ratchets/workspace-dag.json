@@ -3,7 +3,6 @@
     "packages/protocol"
   ],
   "bundled": [
-    "apps/desktop",
     "apps/mobile"
   ],
   "leaves": [
@@ -14,16 +13,6 @@
     "apps/cli": {
       "apps/host": [
         "**"
-      ],
-      "apps/tui": [
-        "**"
-      ]
-    },
-    "apps/desktop": {
-      "apps/host": [
-        "platform/legacy-env.ts",
-        "platform/native-binary.ts",
-        "services/desktop-activity.ts"
       ]
     }
   },

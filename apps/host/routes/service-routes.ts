@@ -1,4 +1,4 @@
-import { jsonResponse, setRequestRoute } from "../platform/http.ts";
+import { setRequestRoute } from "../platform/http.ts";
 import { handleTelemetryRequest } from "../services/telemetry.ts";
 import { handlePreferencesRequest } from "../services/preferences.ts";
 import { handleSeenRequest } from "../services/notify/seen.ts";
@@ -6,7 +6,6 @@ import { handleSystemRequest } from "../services/system-stats.ts";
 import { USER_FONTS_PATH } from "../../../packages/protocol/user-fonts.ts";
 import { handleUserFontsRequest } from "../services/user-fonts.ts";
 import { handleSharedUsageRequest, handleStatuslineRequest, handleUsageRequest, legacyGrokPlaceKey } from "../services/usage/usage.ts";
-import { bearerMatches } from "../services/access/auth.ts";
 import { NO_ROUTE, type RouteAnswer, type RouteRequest } from "./route-request.ts";
 
 /** What this PC keeps for its browsers: connection reports, telemetry, preferences, finishes seen, its load and fonts. */
@@ -25,17 +24,14 @@ export function serviceRoutes(route: RouteRequest): RouteAnswer | Promise<RouteA
   return NO_ROUTE;
 }
 
-/** Plan usage: this PC's readings, a peer PC's exchange, its accounts, the status line and the sign-in a reading needs. */
+/** Plan usage: this PC's readings, its accounts, the status line and the sign-in a reading needs. */
 export function usageRoutes(route: RouteRequest): RouteAnswer | Promise<RouteAnswer> {
-  const { request, url, pathname, ctx, relayPeer, access, bridgeAuthorized, readOnly, loginOwner } = route;
-  const { options, token, preferences, usageLogin, usage } = ctx.services;
+  const { request, url, pathname, ctx, readOnly, loginOwner } = route;
+  const { preferences, usageLogin, usage } = ctx.services;
   const { collector } = ctx.services.core;
   if (pathname === "/api/usage") {
     setRequestRoute(pathname);
     return handleUsageRequest(request, url, ctx.services.usageAccounts, {
-      peerSync: ctx.services.peerUsageSync,
-      isEnabled: () => preferences.get().settings.showUsage === true,
-      excludedKeys: () => ctx.services.usageAccounts.peerExcludedKeys(preferences.get().settings.usageHidden),
       onReport: (report) => {
         const currentHidden = preferences.get().settings.usageHidden;
         if (!Array.isArray(currentHidden) || currentHidden.length === 0) return;
@@ -84,7 +80,6 @@ export function usageRoutes(route: RouteRequest): RouteAnswer | Promise<RouteAns
   if (pathname === "/api/usage/shared") {
     setRequestRoute(pathname);
     return handleSharedUsageRequest(request, url, ctx.services.usageAccounts, {
-      peerSync: ctx.services.peerUsageSync,
       isEnabled: () => preferences.get().settings.showUsage === true,
       excludedKeys: () => ctx.services.usageAccounts.peerExcludedKeys(preferences.get().settings.usageHidden),
       order: () => {
@@ -92,42 +87,6 @@ export function usageRoutes(route: RouteRequest): RouteAnswer | Promise<RouteAns
         return Array.isArray(saved) ? saved.filter((key): key is string => typeof key === "string") : [];
       },
     });
-  }
-  if (pathname === "/api/usage/peer") {
-    setRequestRoute(pathname);
-    if (request.method !== "POST") return jsonResponse({ error: { code: "method_not_allowed", message: "Use POST /api/usage/peer" } }, 405, { allow: "POST" });
-    // Managed SSH / hc bridges authenticate with the single-purpose bearer written into their descriptor (`bridgeOnly`).
-    const managedBridgeAuthorized = options.bridgeOnly === true && relayPeer === undefined && ctx.lanHttps !== true && bearerMatches(request, token);
-    const verifiedPeerPc = bridgeAuthorized || managedBridgeAuthorized
-      ? { senderId: "bridge", canPublish: true }
-      : access.level === "full" && !readOnly && access.device !== undefined
-        ? { senderId: `device:${access.device.id}`, canPublish: false }
-        : null;
-    if (verifiedPeerPc === null) {
-      return jsonResponse({ error: { code: "forbidden", message: "Only an authenticated peer connection can exchange usage readings" } }, 403);
-    }
-    if (request.headers.get("x-herdr-machine") !== "1") {
-      return jsonResponse({ error: { code: "invalid_machine_request", message: "Use peer usage sync from a connected PC" } }, 403);
-    }
-    // Bilateral explicit opt-in everywhere: Plan limits (`showUsage === true`) must be explicitly enabled
-    // on this server (including managed SSH/hc bridges, whose state dir is independent of any standalone app).
-    const peerSyncEnabled = () => preferences.get().settings.showUsage === true;
-    return ctx.services.peerUsageSync
-      ? ctx.services.peerUsageSync.handleSync(request, {
-        senderId: verifiedPeerPc.senderId,
-        canPublish: verifiedPeerPc.canPublish,
-        isEnabled: peerSyncEnabled,
-        excludedKeys: () => ctx.services.usageAccounts.peerExcludedKeys(preferences.get().settings.usageHidden),
-        report: async (refresh) => {
-          const { report, removedReadable } = await ctx.services.usageAccounts.reportWithStatus(refresh);
-          return { report, peerEligible: removedReadable };
-        },
-        cachedReport: () => {
-          const { report, removedReadable } = ctx.services.usageAccounts.cachedReportWithStatus();
-          return { report, peerEligible: removedReadable };
-        },
-      })
-      : jsonResponse({ boot_id: ctx.services.bootId, enabled: false, ...(verifiedPeerPc.canPublish ? {} : { can_publish: false }), matched: [], accepted: [], readings: [] }, 200, { "cache-control": "no-store" });
   }
   if (pathname === "/api/usage/accounts") { setRequestRoute(pathname); return ctx.services.usageAccounts.handle(request); }
   // on or off only: the server decides what is installed and where (apps/host/agents/claude/statusline-install.ts)

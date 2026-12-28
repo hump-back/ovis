@@ -59,6 +59,21 @@ describe("Windows omp ownership", () => {
       return state === "closed" ? [] : [owner, foreign];
     })).toBeNull();
   });
+  it("does not wait past its 12 s for a query begun shortly before their end", async () => {
+    const mine = transcript("mine");
+    let passed = 0, queries = 0;
+    const now = performance.now.bind(performance);
+    using _clock = spyOn(performance, "now").mockImplementation(() => now() + passed);
+    const asked = bound(() => {
+      if (++queries > 1) return new Promise(() => {});
+      passed = 11_950;
+      return [owner];
+    });
+    expect(await Promise.race([asked, Bun.sleep(2000).then(() => "still waiting")])).toBeNull();
+    expect(queries).toBe(2);
+    passed = 0;
+    expect(await bound(async paths => paths.includes(mine) ? [owner] : []), "a look in time finds it").toBe(mine);
+  });
   it("scans for the resumed transcript when the cached file query fails", async () => {
     const mine = transcript("mine");
     utimesSync(mine, 1, 1);

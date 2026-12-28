@@ -35,13 +35,14 @@ export class FakeRelease {
     }
   } });
 
-  constructor(readonly tag: string, assets: Record<string, string> = {}) {
+  /** Without `digests`, GitHub names no SHA-256 for a file, as for one from before it kept them. */
+  constructor(readonly tag: string, assets: Record<string, string> = {}, private readonly digests = true) {
     for (const [name, bytes] of Object.entries(assets)) this.put(name, bytes);
   }
 
   /** What anyone else does to the release: the file of this name is there with these bytes, whatever was there. */
   put(name: string, bytes: string, over: Partial<FakeAsset> = {}): FakeAsset {
-    const asset: FakeAsset = { id: this.nextId++, name, size: bytes.length, digest: sha256(bytes), state: "uploaded", bytes, ...over };
+    const asset: FakeAsset = { id: this.nextId++, name, size: bytes.length, digest: this.digests ? sha256(bytes) : null, state: "uploaded", bytes, ...over };
     this.assets.set(name, asset);
     return asset;
   }
@@ -60,6 +61,8 @@ export class FakeRelease {
       'jq="" args=("$@")',
       'while [ $# -gt 0 ]; do [ "$1" != --jq ] || jq=$2; shift; done',
       `answer() { printf '%s\\0' "$PWD" "\${args[@]}" | curl -sS --fail-with-body --data-binary @- http://127.0.0.1:${this.server.port}/; }`,
+      // a file's bytes as they are, or gh's error body and its status
+      'case "${args[*]}" in *application/octet-stream*) answer; exit ;; esac',
       'if ! out=$(answer); then echo "$out" >&2; exit 1; fi',
       '[ -n "$out" ] || exit 0',
       'if [ -n "$jq" ]; then jq -r "$jq" <<<"$out"; else printf "%s\\n" "$out"; fi',
@@ -70,8 +73,8 @@ export class FakeRelease {
   stop(): void { void this.server.stop(true); }
 
   private request(): void {
-    if (this.requests >= this.dies) throw new Refused("the job stopped here");
     this.between?.(this.requests, this);
+    if (this.requests >= this.dies) throw new Refused("the job stopped here");
     this.requests++;
   }
 
@@ -91,6 +94,12 @@ export class FakeRelease {
       if (!asset) throw new Refused("gh: Not Found (HTTP 404)");
       this.remove(asset);
       return "";
+    }
+    if (id !== undefined && args.includes("Accept: application/octet-stream")) {
+      this.request();
+      const asset = [...this.assets.values()].find((candidate) => candidate.id === Number(id) && candidate.state === "uploaded");
+      if (!asset) throw new Refused("gh: Not Found (HTTP 404)");
+      return asset.bytes;
     }
     if (path.endsWith(`/releases/tags/${this.tag}`)) { this.request(); return view(); }
     if (path.endsWith("/releases/latest")) return JSON.stringify({ tag_name: this.latest });

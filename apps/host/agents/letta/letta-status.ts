@@ -3,8 +3,8 @@
  * read from Letta's own local record of the conversation the pane shows.
  *
  * Letta's transcript is written only when a turn ends, so it cannot say a turn runs. Its local
- * backend appends each message to the conversation's `messages.jsonl` as the turn goes, in the
- * shape gjc's transcript has (letta-code 0.34.44): a user prompt, a tool result or an assistant
+ * backend appends each message to the conversation's `messages.jsonl` as the turn goes
+ * (letta-code 0.34.44): a user prompt, a tool result or an assistant
  * message that stopped for a tool means work; one that stopped for good is rest, one that errored
  * or was aborted a rest after a failure. A cloud conversation keeps its messages on the server:
  * its status stays unknown.
@@ -20,16 +20,26 @@ import { readOmoLinesCooperatively, type OmoLine } from "../common/omo-records.t
 import { OmoStatus, type OmoFile, type OmoPane, type OmoStatusDeps, type OmoTurn } from "../common/line-status.ts";
 
 /**
- * Letta's local messages share gjc's record shape, so gjc's reducer reads their turns; but no Letta
- * tool is a prompt waiting on the user, whatever its name (gjc's `ask` is). That Letta waits shows
- * only in its title (titleStatus), so no question is ever opened from the file. The caller, which builds both
- * trackers, hands gjc's reducer in: an agent's folder imports no other agent's.
+ * One local message applied to the turn so far. No Letta tool is a prompt waiting on the user, whatever its name:
+ * that Letta waits shows only in its title (titleStatus), so no question is ever opened from the file.
  */
-export function lettaTurnAfter(gjcTurnAfter: TurnAfter): TurnAfter {
-  return (turn, line) => ({ ...gjcTurnAfter(turn, line), asks: [] });
+export function lettaTurnAfter(turn: OmoTurn, line: OmoLine): OmoTurn {
+  const text = "text" in line ? line.text : line.record;
+  if (text === undefined) return turn;
+  let entry: { type?: unknown; timestamp?: unknown; message?: { role?: unknown; stopReason?: unknown } } | null;
+  try { entry = JSON.parse(text); } catch { return turn; }
+  if (typeof entry !== "object" || entry === null || entry.type !== "message") return turn;
+  const parsed = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : NaN;
+  const at = Number.isFinite(parsed) ? parsed : turn.at;
+  const role = entry.message?.role;
+  if (role === "user" || role === "toolResult") return { status: "working", at, asks: [] };
+  if (role !== "assistant") return turn;
+  const stopReason = entry.message?.stopReason;
+  if (stopReason === "toolUse") return { status: "working", at, asks: [] };
+  if (stopReason === "stop" || stopReason === "length") return { status: "idle", at, asks: [] };
+  if (stopReason === "error" || stopReason === "aborted") return { status: "idle", failed: true, at, asks: [] };
+  return turn;
 }
-
-type TurnAfter = (turn: OmoTurn, line: OmoLine) => OmoTurn;
 
 export const LETTA_MESSAGES_BYTES = 4 * 1024 * 1024;
 
@@ -165,14 +175,14 @@ export function lettaTitleName(pane: HerdrPane | undefined): string {
   return (pane?.terminal_title ?? "").replace(LETTA_ASKING_TITLE, "").replace(LETTA_BUSY_TITLE, "");
 }
 
-export function createLettaStatus(deps: Omit<OmoStatusDeps, "agent" | "aliases" | "turnAfter" | "ready" | "background" | "staleIsFailure" | "refreshMs" | "refreshKey" | "file">, gjcTurnAfter: TurnAfter): OmoStatus {
+export function createLettaStatus(deps: Omit<OmoStatusDeps, "agent" | "aliases" | "turnAfter" | "ready" | "background" | "staleIsFailure" | "refreshMs" | "refreshKey" | "file">): OmoStatus {
   return new OmoStatus({
     ...deps,
     refreshKey: lettaRefreshKey,
     file: lettaMessagesFile(),
     agent: "letta",
     aliases: [],
-    turnAfter: lettaTurnAfter(gjcTurnAfter),
+    turnAfter: lettaTurnAfter,
     ready: ({ turn, available, complete }) => turn.status !== null && available && complete,
     background: () => new Map(),
     staleIsFailure: true,

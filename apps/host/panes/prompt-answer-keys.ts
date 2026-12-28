@@ -75,12 +75,6 @@ export function answerKeys(prompt: InteractivePrompt, answer: Pick<PromptAnswer,
       // says it takes them (pi-ask's form, answered through its bridge) would type the text and drop the ticks
       if (!parsed.customSteps) throw new InvalidAnswer("This prompt does not take ticks and typed text together.");
     }
-    if (parsed.responder === "fallback-gjc-menu") {
-      if (/[\r\n]/.test(text)) throw new InvalidAnswer("Use the terminal for a multiline GJC custom answer.");
-      if (/[\u0000-\u0008\u000b-\u001f\u007f]/.test(text)) throw new InvalidAnswer("Custom text contains unsupported control characters.");
-      // GJC handles bracketed paste atomically without /, @ or # autocomplete, as in core/pending.ts.
-      return [...keySteps([...navigationKeys(parsed.customMenuIndex - parsed.selectedIndex), KEY.enter]), { text: `\u001b[200~${text}\u001b[201~` }, ...keySteps([KEY.enter])];
-    }
     if (parsed.customSteps) return parsed.customSteps(text, picked);
     // Claude's multiple choice: typing into the row ticks it, and Enter on Submit, the row under
     // it, sends the choice (→ in the row would move the text's cursor; measured on 2.1.301)
@@ -150,7 +144,10 @@ export async function piAskRefusesKeys(paneId: string, signal?: AbortSignal): Pr
   return await piAskActivity(paneId, signal) !== "absent";
 }
 
-export class KeyRefused extends Error {}
+/** No key goes: the pane no longer shows the card, or is not known to. `part` says what changed, for the log alone. */
+export class KeyRefused extends Error {
+  constructor(readonly part?: string) { super(part); }
+}
 
 class PiAskFormOpen extends KeyRefused {}
 
@@ -195,9 +192,9 @@ export class MoveLapsed extends KeyRefused {}
  * on the foreground.
  */
 export async function beforeKey(paneId: string, agent: string, deadline: AbortSignal): Promise<void> {
-  if (agent === "pi" && await piAskRefusesKeys(paneId, deadline)) throw new PiAskFormOpen();
+  if (agent === "pi" && await piAskRefusesKeys(paneId, deadline)) throw new PiAskFormOpen("pi-ask form");
   const keyboard = agentDriver(agent).prompt?.keyboard;
-  if (keyboard && keyboard.cards === undefined && !(await ownsInput(keyboard, paneId, deadline))) throw new NotInFront();
+  if (keyboard && keyboard.cards === undefined && !(await ownsInput(keyboard, paneId, deadline))) throw new NotInFront("foreground");
 }
 
 export class DshNotAsking extends KeyRefused {}
@@ -222,12 +219,16 @@ export async function ompCallStillOpen(paneId: string, cwd: string, call: string
 }
 export const ompAskReader = new OmoAskReader(ompAsksAfter);
 
-/** One line per answer that got as far as the pane: the pane, whether the card's prompt still stood, and the
- * refusal's own code (prompt_changed, invalid_answer, agent_blocked, a herdr error...). Never the answer. The pane
+/** What an answer's line in the log says of it; `changed` is the part of the card a refusal found changed (card-parts.ts). */
+export interface AnswerLog { paneId: string; matched: boolean; record?: RecordOutcome; changed?: string }
+
+/** One line per answer that got as far as the pane: the pane, whether the card's prompt still stood, the
+ * refusal's own code (prompt_changed, invalid_answer, agent_blocked, a herdr error...), and for a prompt that changed
+ * which part of it did (card-parts.ts). Never the answer, nor a word of the screen. The pane
  * id is the client's until the snapshot has checked it, so it is logged as a JSON string: one field, whatever it holds. */
-export async function logAnswer(log: { paneId: string; matched: boolean; record?: RecordOutcome }, response: Response): Promise<void> {
+export async function logAnswer(log: AnswerLog, response: Response): Promise<void> {
   const outcome = response.ok ? "ok" : ((await response.clone().json().catch(() => null)) as { error?: { code?: string } } | null)?.error?.code ?? `status_${response.status}`;
   // quoted as JSON: a space or a newline in the client's id cannot pass for a field of the line
   const pane = JSON.stringify(log.paneId.slice(0, 80));
-  console.log(`[prompt/answer] pane=${pane} prompt_matched=${log.matched} outcome=${outcome}${log.record === undefined ? "" : ` record=${log.record}`}`);
+  console.log(`[prompt/answer] pane=${pane} prompt_matched=${log.matched} outcome=${outcome}${log.record === undefined ? "" : ` record=${log.record}`}${outcome === "prompt_changed" && log.changed !== undefined ? ` changed=${JSON.stringify(log.changed)}` : ""}`);
 }

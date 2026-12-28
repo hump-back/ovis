@@ -40,14 +40,14 @@ describe("slow structural roster refreshes", () => {
         });
         await ready.promise;
         unsubscribe();
-        type TestRuntime = { machine: Machine; endpoint?: { url: string; token: string }; ssh?: { close(): void; onExit?: () => void } };
+        type TestRuntime = { machine: Machine; endpoint?: { url: string; token: string } };
         const drive = manager as unknown as {
           machines: Map<string, TestRuntime>;
           runtime(machine: Machine): TestRuntime;
           refresh(runtime: TestRuntime): Promise<void>;
           observe(runtime: TestRuntime): Promise<void>;
         };
-        const runtime = drive.runtime({ id: "remote", name: "Slow fixture", kind: "ssh", enabled: true, state: "connected", error: null, snapshot: null });
+        const runtime = drive.runtime({ id: "remote", name: "Slow fixture", kind: "address", address: "https://pc.example", enabled: true, state: "connected", error: null, snapshot: null, herdr: { version: "fixture", protocol: 22 } });
         let observer: { send(data: string): unknown } | undefined;
         if (remote) {
           const observing = Promise.withResolvers<void>();
@@ -65,7 +65,6 @@ describe("slow structural roster refreshes", () => {
             },
           });
           runtime.endpoint = { url: `http://127.0.0.1:${bridge.port}`, token: "fixture" };
-          runtime.ssh = { close() {} };
           drive.machines.set("remote", runtime);
           await drive.observe(runtime);
           await observing.promise;
@@ -141,7 +140,7 @@ it("cancels a deferred remote question when a refresh sees it answered without a
   try {
     type TestRuntime = { machine: Machine; endpoint?: { url: string; token: string } };
     const drive = manager as unknown as { runtime(machine: Machine): TestRuntime; refresh(runtime: TestRuntime): Promise<void> };
-    const runtime = drive.runtime({ id: "remote", name: "Fixture", kind: "ssh", enabled: true, state: "connected", error: null, snapshot: null });
+    const runtime = drive.runtime({ id: "remote", name: "Fixture", kind: "address", address: "https://pc.example", enabled: true, state: "connected", error: null, snapshot: null, herdr: { version: "fixture", protocol: 22 } });
     runtime.endpoint = { url: `http://127.0.0.1:${bridge.port}`, token: "fixture" };
     await drive.refresh(runtime);
     expect(runtime.machine.snapshot?.panes.find((pane) => pane.pane_id === paneId)?.agent_status).toBe("idle");
@@ -181,11 +180,10 @@ describe("workspace order evidence across a real bridge", () => {
     try {
       const url = `http://127.0.0.1:${bridge.port}`;
       const sourceBoot = ((await (await fetch(`${url}/api/health`, { headers: { authorization: `Bearer ${token}` } })).json()) as { web_ui: { boot_id: string } }).web_ui.boot_id;
-      type TestRuntime = { machine: Machine; endpoint?: { url: string; token: string }; ssh?: { close(): void } };
+      type TestRuntime = { machine: Machine; endpoint?: { url: string; token: string } };
       const drive = manager as unknown as { machines: Map<string, TestRuntime>; runtime(machine: Machine): TestRuntime; observe(runtime: TestRuntime): Promise<void> };
-      const runtime = drive.runtime({ id: "remote", name: "Order fixture", kind: "ssh", enabled: true, state: "connected", error: null, snapshot: null });
+      const runtime = drive.runtime({ id: "remote", name: "Order fixture", kind: "address", address: "https://pc.example", enabled: true, state: "connected", error: null, snapshot: null });
       runtime.endpoint = { url, token };
-      runtime.ssh = { close() {} };
       drive.machines.set("remote", runtime);
       const remoteWhere = (check: (machine: Machine) => boolean) => new Promise<Machine>((resolve) => {
         const stop = manager.subscribe((event) => {

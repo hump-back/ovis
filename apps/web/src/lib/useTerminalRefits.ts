@@ -5,12 +5,12 @@ import { modalOpen } from "./focus.ts";
 import { addServedFonts } from "./userFonts.ts";
 import { inUse, keepsCoreGrid, takeKeptCoreGrid } from "./paneTerminalShared.ts";
 import { TERMINAL_LINE_HEIGHT_DEFAULT_DESKTOP } from "./settings-model.ts";
-import { fitLineHeight } from "./terminalLineHeight.ts";
+import { fitLineHeight } from "../../../../packages/terminal/terminalLineHeight.ts";
 import type { TerminalPeek } from "./terminalPeek.ts";
 import type { HerdrSocket } from "./ws.ts";
-import type { GhosttyFit, GhosttyTerminal } from "./ghostty/terminal.ts";
+import type { GhosttyFit, GhosttyTerminal } from "../../../../packages/terminal/ghostty/terminal.ts";
 import { typeAheadFocused } from "./typeAhead.ts";
-import { terminalScreen } from "./terminalScreen.ts";
+import { terminalScreen } from "../../../../packages/terminal/terminalScreen.ts";
 
 export interface TerminalRefitsDeps {
   activeRef: RefObject<boolean>;

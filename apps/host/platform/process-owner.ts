@@ -168,11 +168,6 @@ export function ownerGone(owner: { pid: number; birth?: unknown }, match: typeof
   return now === "absent" || now === "other";
 }
 
-/** Linux: the process is in an uninterruptible sleep (state D), as while the kernel reads a page of it from disk. */
-export function processInDeepSleep(pid: number): boolean {
-  return statOf(pid)?.[0] === "D";
-}
-
 /**
  * Linux: the PID holds a process that has exited but whose parent has not reaped it yet (state Z).
  * It runs no code and holds nothing, whoever it was, yet it still answers signal 0 with its birth.

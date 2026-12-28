@@ -5,19 +5,19 @@ import { usePageAccountCheck, type ListedAccountPc, type AccountPcsSource } from
 import { useBrowserTrees } from "../lib/account/browserPcs.ts";
 import { currentOtherPcs, otherPcId, otherPcServer, useAccountOtherPcs, useAccountPcsSettled, useOtherPcFailures, type AccountOtherPc, type OtherPcs } from "../lib/relay/otherPcs.ts";
 import { accountRowFacts, pcRow, sameMachine, type PcRow, type PcRowFacts } from "../lib/relay/pcRow.ts";
-import { connectedPcSessions, machineOnline, pcSession, sshRouteUp } from "../lib/relay/pcSession.ts";
+import { connectedPcSessions, machineOnline, pcSession, addressRouteUp } from "../lib/relay/pcSession.ts";
 import { forgetAnswer, forgetOpenFailure, keepOpenFailure, keptOpenFailure, onKeptPcFacts } from "../lib/relay/keptPcFacts.ts";
-import { NO_ROSTER_MS } from "../lib/relay/pcHub.ts";
-import type { PcOpenReason } from "../lib/relay/pcOpenability.ts";
-import { clearPcRemoved, pcRemoval, useRemovals } from "../lib/relay/removedPcs.ts";
+import { NO_ROSTER_MS } from "../../../../next/bridge/lib/relay/pcHub.ts";
+import type { PcOpenReason } from "../../../../next/bridge/lib/relay/pcOpenability.ts";
+import { clearPcRemoved, pcRemoval, useRemovals } from "../../../../next/bridge/lib/relay/removedPcs.ts";
 import { reportRead, useReachedPcs } from "../lib/relay/pcLinksReach.ts";
 import { usePcLinks, type Target } from "../lib/relay/pcLinks.ts";
-import type { RelayFailure } from "../lib/relay/shellState.ts";
-import { serverIdOfPath, serverScopePath, shellMode } from "../lib/shellMode.ts";
+import type { RelayFailure } from "../../../../next/bridge/lib/relay/shellState.ts";
+import { serverIdOfPath, serverScopePath, shellMode } from "../../../../next/bridge/lib/shellMode.ts";
 import { otherPcRows, rowReach, useShellPcs, type ShellPcsView } from "./ShellPcs.tsx";
 import { useT } from "../lib/i18n.ts";
 import { useUnreached } from "../lib/headerConnection.ts";
-import { getTransport } from "../lib/transport.ts";
+import { getTransport } from "../../../../next/bridge/lib/transport.ts";
 import { fetchMachines, fetchSession } from "../lib/api.ts";
 import { snapshotTimeoutMs } from "../lib/snapshot.ts";
 import type { HerdrSocket } from "../lib/ws.ts";
@@ -40,13 +40,13 @@ interface PageFacts extends Pick<ShellPcsView, "status" | "accountOff" | "rechec
   /** a removal the account service said of this window's own sign-in, not of one PC: its rows give that reason */
   readonly removedBy: (serverId: string) => "account" | undefined;
   /**
-   * a removed PC's one way back, its rows' Add back: on a browser or desktop window, a PC removed here, which ends the
+   * a removed PC's one way back, its rows' Add back: in a browser, a PC removed here, which ends the
    * removal; on the hosted page, a PC that removed this device, whose own page asks to join it again
    */
   readonly addBack: (serverId: string) => (() => void) | undefined;
   /** the PCs another PC of the account reaches live now (pcLinksReach): every row of one reads it (pcRow `reached`) */
   readonly reached: ReadonlySet<string>;
-  /** this page's carrier to its host is lost: the host's roster is what it last said, no live route (sshRouteUp) */
+  /** this page's carrier to its host is lost: the host's roster is what it last said, no live route (addressRouteUp) */
   readonly carrierLost: boolean;
 }
 export interface PageAccountRow {
@@ -157,7 +157,7 @@ export function PagePcs({ browserDrive = false, machines = NO_ROWS, shown, watch
   // Include a saved watch connection when it is still up after the browser's own open failed.
   const hostRoutes = new Set(machines.flatMap(machine => {
     const id = pcServerId(machine);
-    return id && (sshRouteUp(machine, carrierLost) || liveWatchRoute(machine, carrierLost)) ? [id] : [];
+    return id && (addressRouteUp(machine, carrierLost) || liveWatchRoute(machine, carrierLost)) ? [id] : [];
   }));
   const directory = accountCheck?.pcs.directory.filter(pc => !self.has(pc.server_id)).map(pc => {
     const session = live.get(pc.server_id);
@@ -221,7 +221,7 @@ function useSessionLossCheck(others: OtherPcs | null, check: (serverId: string) 
 
 export const usePagePcs = () => useContext(PageContext);
 
-/** Register a surface only while its PC state is visible (several menus or a map may coexist). */
+/** Register a surface only while its PC state is visible (several menus may coexist). */
 export function usePagePcDemand(shown: boolean): void {
   const { addDemand } = usePagePcs();
   useEffect(() => { if (shown) return addDemand(); }, [shown, addDemand]);
@@ -294,9 +294,9 @@ function pagePcRow(page: PageFacts, id: string | undefined, given: PcRowFacts): 
 }
 
 /**
- * The row of a PC of the roster, as every place that shows one says it (Settings' list, the tree, the header's switch, the
- * map): its session, and this page's check and failed open of it (usePagePcRow). `facts`: what one place adds, such as
- * whether its Check again may ask. A registration of a PC of the account (SSH, address, a relay tree, one an older PC
+ * The row of a PC of the roster, as every place that shows one says it (Settings' list, the tree, the header's switch):
+ * its session, and this page's check and failed open of it (usePagePcRow). `facts`: what one place adds, such as
+ * whether its Check again may ask. A registration of a PC of the account (address, a relay tree, one an older PC
  * forwards) is that PC: its word and dot are the account row's, its own session a detail of its route (sameMachine).
  */
 export function useMachineRow() {
@@ -313,8 +313,8 @@ export function useMachineRow() {
       ...(id !== undefined && (session.resting || listed !== undefined) ? { pc: accountRowFacts(page.accountOff, listed ?? { server_id: id }) } : {}),
       // a removal is this device's own way to the PC: a tree another PC's server holds to it is that server's connection
       ...(otherPcServer(machine.id) === null ? { removed: false } : {}),
-      // its own session up over SSH or an address is another route than a relay open the page kept a failure of
-      ...(sshRouteUp(machine, page.carrierLost) || liveWatchRoute(machine, page.carrierLost) ? { otherRouteUp: true } : {}),
+      // its own session up by its address is another route than a relay open the page kept a failure of
+      ...(addressRouteUp(machine, page.carrierLost) || liveWatchRoute(machine, page.carrierLost) ? { otherRouteUp: true } : {}),
       ...facts,
     });
     // this PC itself is the one machine no account row speaks for here; a PC no account row lists that another PC reaches
@@ -330,8 +330,8 @@ function pageLinks(page: Pick<PageFacts, "hosted">, listed: readonly Pick<Machin
 
 /**
  * The other PCs this page opens itself that no PC of `listed` stands for: the sidebar's link rows (otherPcRows), each
- * with the row every list says of it (rowReach: this page's check, why it could not open it). The sidebar and the map
- * draw these.
+ * with the row every list says of it (rowReach: this page's check, why it could not open it). The sidebar draws
+ * these.
  */
 export function useLinkPcs(listed: readonly Pick<Machine, "server_id" | "relay" | "view_only">[]) {
   const page = usePagePcs();
@@ -357,20 +357,17 @@ export function AddBack({ run }: { run: (() => void) | undefined }) {
 
 /**
  * The one reader of a page (PagePcs mounts it, reading while any surface shows other PCs' state): every On PC's answer
- * over the sessions this page already has, one request per PC a minute, which the list, the sidebar and the map all read (reached, usePageLinksRead).
+ * over the sessions this page already has, one request per PC a minute, which the list and the sidebar read (reached, usePageLinksRead).
  */
 export function PageLinksReader({ shown, machines }: { readonly shown: boolean; readonly machines: readonly Machine[] }) {
-  const read = useMapPcLinks(shown, machines, null);
+  const read = useAccountPcLinks(shown, machines);
   useEffect(() => { reportRead(read); }, [read]);
   useEffect(() => () => reportRead(null), []);
   return null;
 }
 
-/**
- * The map supplies its roster and this device's pcLinksDeviceKey. Only the viewing device's own sessions are read. The
- * map's own PC is not read: its roster is its answer (orbitInventory projects it with pcLinks, as its server would).
- */
-export function useMapPcLinks(shown: boolean, machines: readonly Machine[], selfDeviceKey: string | null) {
+/** Only the viewing device's own sessions are read, and never the page's own PC: its roster is its answer. */
+function useAccountPcLinks(shown: boolean, machines: readonly Machine[]) {
   const page = usePagePcs(), rowOf = useMachineRow(), links = useLinkPcs(machines);
   const own = page.ownPc ?? page.ownId;
   const ids = new Set([...page.account, ...(page.accountCheck?.pcs.directory ?? [])].map(pc => pc.server_id));
@@ -383,5 +380,5 @@ export function useMapPcLinks(shown: boolean, machines: readonly Machine[], self
     const row = listed ? rowOf(listed) : page.accountPcs.find(item => item.pc.server_id === id)?.row ?? links.rowOf(id);
     targets.push({ server_id: id, word: row.word, machineId: machine ? machineId : null });
   }
-  return usePcLinks(shown, targets, selfDeviceKey);
+  return usePcLinks(shown, targets);
 }

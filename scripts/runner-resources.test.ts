@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { withTempDir } from "../packages/protocol/fs-test-helpers.ts";
-import { cgroupMounts, folderOf, parsePressure, readSample, reportResources, resourceClock, resourcesBetween, resourcesLine, resourcesOf, type ReadFile } from "./runner-resources.ts";
+import { cgroupMounts, folderOf, parsePressure, readSample, reportResources, resourceClock, resourcesBetween, resourcesLine, type ReadFile } from "./runner-resources.ts";
 
 const files = (map: Record<string, string>): ReadFile => (path) => map[path] ?? null;
 const V2_MOUNT = (root: string) => `30 24 0:26 ${root} /sys/fs/cgroup rw,nosuid shared:4 - cgroup2 cgroup2 rw,nsdelegate\n`;
@@ -106,18 +106,6 @@ describe("what changed between two samples", () => {
     now = 9_000; periods = 5100;
     expect(atFailure).toMatchObject({ seconds: 5, throttledPercent: 10 });
     expect(clock.since()).toMatchObject({ seconds: 9 });
-  });
-});
-
-describe("numbers read back from a warning", () => {
-  const good = { seconds: 60, throttledPercent: 0, throttledSeconds: 0, memorySomeSeconds: 0.4, memoryFullSeconds: null, memoryScope: "host" as const, infraSuspect: true };
-
-  it("keep only possible values, and the suspect mark is worked out from the share, not taken", () => {
-    expect(resourcesOf(good)).toEqual({ ...good, infraSuspect: false });
-    expect(resourcesOf({ ...good, throttledPercent: 12.5 })?.infraSuspect).toBe(true);
-    for (const bad of [{ ...good, throttledPercent: 120 }, { ...good, seconds: -1 }, { ...good, memorySomeSeconds: "1" }, { ...good, throttledSeconds: Number.NaN }, null, "x"]) {
-      expect(resourcesOf(bad)).toBeNull();
-    }
   });
 });
 

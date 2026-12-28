@@ -60,6 +60,8 @@ export interface Commit { repository: string; sha: string }
 export interface Run { id: number; status: string; conclusion: string | null; attempt: number; branch?: string }
 export type Finding = { answer: "yes"; run: number; base?: string } | { answer: "wait"; why: string } | { answer: "no"; why: string; failed?: true };
 export interface Outcome { green: boolean; run: number | null; why: string; failed?: true }
+/** Whether the commits after `base` up to `head` change next/ alone. */
+export type NextOnly = (base: string, head: string) => boolean;
 export interface Clock { now: () => number; sleep: (ms: number) => Promise<unknown>; log: (line: string) => void; timeout?: (ms: number) => AbortSignal }
 
 const no = (why: string, failed = false): Finding => ({ answer: "no", why, ...(failed ? { failed: true as const } : {}) });
@@ -190,8 +192,26 @@ export function runProblem(run: Run): Finding | null {
   return no(`main's run ${run.id} is ${shown(run.status)}, which is not a run to wait for`);
 }
 
-export function namesProblem(names: string[]): string | null {
-  const expected = [...CI_JOBS, ...matrixJobs(CI_BROWSER_SHARDS)];
+/**
+ * The jobs a merge queue run skips for a change to next/ alone (ci.yml's Detect changes). GitHub lists a matrix job that
+ * was skipped once, its name's expressions unread and written GitHub's way.
+ */
+export const NEXT_ONLY_SKIPS = [
+  "Native macOS session identity",
+  "Rust PTY host",
+  "Hook kill tests (container)",
+  "Integration tests (${{ matrix.shard }}/${{ strategy.job-total }})",
+  "Browser regression (ui-regression)",
+  "Browser regression (other scripts${{ (((strategy.job-total > 1) && format(' {0}/{1}', matrix.shard, strategy.job-total)) || '') }})",
+];
+/** Such a run's other jobs: Fast checks has one part, of its own name, so no run that lost a part passes for one. */
+export const NEXT_ONLY_JOBS = [
+  ...CI_JOBS.filter((name) => !NEXT_ONLY_SKIPS.includes(name) && !/^(?:Fast checks|Integration tests) \(/.test(name)),
+  "Fast checks (next)",
+];
+
+export function namesProblem(names: string[], nextOnly = false): string | null {
+  const expected = nextOnly ? NEXT_ONLY_JOBS : [...CI_JOBS, ...matrixJobs(CI_BROWSER_SHARDS)];
   const missing = expected.filter((name) => !names.includes(name));
   const unexpected = names.filter((name, index) => !expected.includes(name) || names.indexOf(name) !== index);
   if (missing.length + unexpected.length === 0) return null;
@@ -205,14 +225,16 @@ export function namesProblem(names: string[]): string | null {
 /**
  * A run still going is waited for while none of its jobs
  * has ended without passing; a completed one is a yes only when every job belongs to that attempt
- * of that run, passed, and the names are ci.yml's. A skipped job is not a passed one.
+ * of that run, passed, and the names are ci.yml's. A skipped job is not a passed one, but with
+ * `nextOnly` (a merge queue run of a change to next/ alone): then NEXT_ONLY_SKIPS may be skipped,
+ * each of them and nothing else, beside exactly NEXT_ONLY_JOBS.
  */
-export function jobsFinding(answer: unknown, run: Run, commit: Commit): Finding {
+export function jobsFinding(answer: unknown, run: Run, commit: Commit, nextOnly = false): Finding {
   const list = record(answer);
   const entries = list?.["jobs"];
   if (!list || !Array.isArray(entries) || !whole(list["total_count"])) return no(`GitHub's list of the jobs of run ${run.id} is not { total_count, jobs }`);
   if (list["total_count"] !== entries.length) return no(`GitHub listed ${entries.length} of the ${list["total_count"]} jobs of run ${run.id}`);
-  const jobs: Array<{ name: string; status: string; conclusion: string | null }> = [];
+  let jobs: Array<{ name: string; status: string; conclusion: string | null }> = [];
   for (const entry of entries) {
     const job = record(entry);
     const name = job?.["name"];
@@ -226,12 +248,15 @@ export function jobsFinding(answer: unknown, run: Run, commit: Commit): Finding 
     }
     jobs.push({ name, status, conclusion });
   }
+  const skips = jobs.filter((job) => job.conclusion === "skipped");
+  const meant = nextOnly && skips.length === NEXT_ONLY_SKIPS.length && NEXT_ONLY_SKIPS.every((name) => skips.some((job) => job.name === name));
+  if (meant) jobs = jobs.filter((job) => !skips.includes(job));
   const ended = jobs.find((job) => job.status === "completed" && job.conclusion !== "success");
   if (ended) return no(`${shown(ended.name)} ended ${shown(ended.conclusion)} in main's run ${run.id}`, failure(ended.conclusion));
   if (run.status !== "completed") return { answer: "wait", why: `main's run ${run.id} is ${run.status} and no job of it has failed` };
   const unfinished = jobs.find((job) => job.status !== "completed");
   if (unfinished) return no(`${shown(unfinished.name)} is ${shown(unfinished.status)} although run ${run.id} is completed`);
-  const problem = namesProblem(jobs.map((job) => job.name));
+  const problem = namesProblem(jobs.map((job) => job.name), meant);
   return problem ? no(`run ${run.id}: ${problem}`) : { answer: "yes", run: run.id };
 }
 
@@ -243,17 +268,19 @@ export async function observe(commit: Commit, read: (path: string) => Promise<un
 
 /**
  * The merge queue run that stands for main's push run of this commit (ci.yml's Detect changes): the one merge queue run
- * of ci.yml that passed this exact commit, on its first or second attempt, with every job of ci.yml passed, whose group
+ * of ci.yml that passed this exact commit, on its first or second attempt, with every job of ci.yml passed (or, where
+ * `nextOnly` says that the group changed next/ alone, without the jobs ci.yml skips for that), whose group
  * is main's queue of pull requests from this repository merged into main, each commit of it the merge commit of its
  * own. Anything else, or anything GitHub does not say plainly, is a no, and main's push run then validates in full.
  */
-export async function queueCovers(commit: Commit, read: (path: string) => Promise<unknown>): Promise<Finding> {
+export async function queueCovers(commit: Commit, read: (path: string) => Promise<unknown>, nextOnly: NextOnly = () => false): Promise<Finding> {
   const queue = queueRun(await read(queueRunsPath(commit)), commit);
   if (typeof queue === "string") return no(queue);
-  const finding = runProblem(queue) ?? jobsFinding(await read(jobsPath(commit, queue.id)), queue, commit);
+  const base = QUEUE_BRANCH.exec(queue.branch!)![2]!;
+  const finding = runProblem(queue) ?? jobsFinding(await read(jobsPath(commit, queue.id)), queue, commit, nextOnly(base, commit.sha));
   if (finding.answer !== "yes") return finding;
   const outside = await groupProblem(commit, queue.branch!, read);
-  return outside ? no(`merge queue run ${queue.id}: ${outside}`) : { ...finding, base: QUEUE_BRANCH.exec(queue.branch!)![2]! };
+  return outside ? no(`merge queue run ${queue.id}: ${outside}`) : { ...finding, base };
 }
 
 /** The most main commits a chain may walk (each link costs a handful of API reads inside Detect changes' bounded step). */
@@ -266,7 +293,7 @@ export const MAX_CHAIN = 10;
  * tested its base plus its pull requests, so the chain checks every step from the last passed commit. Anything GitHub
  * does not say plainly, a merge commit's side branch, or more than MAX_CHAIN commits is a no.
  */
-export async function chainProblem(commit: Commit, lastGreen: string, read: (path: string) => Promise<unknown>): Promise<string | null> {
+export async function chainProblem(commit: Commit, lastGreen: string, read: (path: string) => Promise<unknown>, nextOnly?: NextOnly): Promise<string | null> {
   if (!/^[0-9a-f]{40}$/.test(lastGreen)) return "main has no passed commit to start from";
   const compared = record(await read(comparePath(commit, lastGreen, commit.sha)));
   const commits = compared?.["commits"];
@@ -283,7 +310,7 @@ export async function chainProblem(commit: Commit, lastGreen: string, read: (pat
     // one line of main: each commit's one parent is the one before it
     if (!Array.isArray(parents) || parents.length !== 1 || record(parents[0])?.["sha"] !== parent) return `main's commit ${sha} does not follow ${parent} alone`;
     parent = sha;
-    const finding = await queueCovers({ repository: commit.repository, sha }, read);
+    const finding = await queueCovers({ repository: commit.repository, sha }, read, nextOnly);
     if (finding.answer !== "yes") return `main's commit ${sha} has no passed merge queue run of its own (${finding.answer === "wait" ? "it is not done" : finding.why})`;
   }
   return parent === commit.sha ? null : `main's commits from ${lastGreen} do not end with ${commit.sha}`;

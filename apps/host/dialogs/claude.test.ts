@@ -288,6 +288,7 @@ describe("Claude's question beside its fullscreen diff panel", () => {
       answers: [{ question: "How far should the change go?", answer: "Only a.txt" }, { question: "Add a regression test?", answer: "Skip" }],
     });
     expect(labels(review)).toEqual(["Submit answers", "Cancel"]);
+    expect(review?.own_text?.labels).toEqual({ 0: { key: "Submit answers" }, 1: { key: "Cancel" } });
   });
 
   test("reads short English options", () => {
@@ -561,7 +562,7 @@ describe("Claude Code's question tabs as the card's steps", () => {
       expect(review).toMatchObject({
         kind: "menu", title: "Review your answers", question: "Submit your answers?",
         answers: [{ question: "Pick a color", answer: "Red" }, { question: "Pick a size", answer: "Large" }],
-        own_text: { title: { key: "Review your answers" }, question: { key: "Submit your answers?" } },
+        own_text: { title: { key: "Review your answers" }, question: { key: "Submit your answers?" }, labels: { 0: { key: "Submit answers" }, 1: { key: "Cancel" } } },
       });
       expect(review?.options.map((option) => option.label)).toEqual(["Submit answers", "Cancel"]);
       expect(answerKeys(review!, { option_index: 0 })).toEqual([{ keys: ["enter"] }]);
@@ -673,6 +674,7 @@ describe("Claude Code 2.1.340's question panel", () => {
       answers: [{ question: "Checks", answer: "Lint, docs" }, { question: "Branch", answer: "main" }],
     });
     expect(review?.options.map((option) => option.label)).toEqual(["Submit answers", "Cancel"]);
+    expect(review?.own_text?.labels).toEqual({ 0: { key: "Submit answers" }, 1: { key: "Cancel" } });
     expect(steps(review)).toEqual([["Checks", true, false, true], ["Branch", true, false, true], ["Submit", false, true, false]]);
     expect(answerKeys(review!, { option_index: 0 })).toEqual([{ keys: ["enter"] }]);
     const narrow = parseInteractivePrompt("claude", askPanel("tabs-review", 50));

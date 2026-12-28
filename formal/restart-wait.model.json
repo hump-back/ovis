@@ -1,0 +1,65 @@
+{
+  "target": "packages/sdk/restart.ts",
+  "mutants": [
+    {
+      "name": "a-write-without-a-kept-key-is-sent-again",
+      "before": "!call.repeat || ",
+      "after": "",
+      "breaks": "nothingHappensTwice"
+    },
+    {
+      "name": "a-taken-call-is-told-to-be-unsent",
+      "before": "const sent = !first.lost.unsent;",
+      "after": "const sent = false;",
+      "breaks": "whatIsToldIsTrue"
+    },
+    {
+      "name": "a-later-try-that-was-taken-is-told-to-be-unsent",
+      "before": "        sent ||= !tried.lost.unsent;\n",
+      "after": "",
+      "breaks": "whatIsToldIsTrue"
+    },
+    {
+      "name": "gives-up-on-the-first-look",
+      "before": "if (!await call.back()) continue;",
+      "after": "if (!await call.back()) return { gaveUp: { error, sent, waited: true } };",
+      "breaks": "whatIsToldIsTrue"
+    },
+    {
+      "name": "the-last-look-is-not-used",
+      "before": "if (!await call.back()) continue;",
+      "after": "if (!await call.back()) continue;\n        if (this.now() >= end) return { gaveUp: { error, sent, waited: true } };",
+      "breaks": "whatIsToldIsTrue"
+    },
+    {
+      "name": "the-last-pause-outlasts-the-wait",
+      "before": "call.pause(Math.min(pause, left))",
+      "after": "call.pause(pause)",
+      "breaks": "everyWaitEnds"
+    },
+    {
+      "name": "each-pause-begins-the-wait-anew",
+      "before": "const left = end - this.now();",
+      "after": "const left = this.waitMs;",
+      "breaks": "everyWaitEnds"
+    },
+    {
+      "name": "a-stopped-call-is-sent-again",
+      "before": "        if (call.stopped()) return { gaveUp: { error, sent, waited: false } };\n        const tried",
+      "after": "        const tried",
+      "breaks": "whatIsToldIsTrue"
+    },
+    {
+      "name": "each-call-tells-the-same-wait",
+      "before": "if (this.waiting === 0) this.tell();",
+      "after": "this.tell();",
+      "breaks": "whatIsToldIsTrue"
+    },
+    {
+      "name": "the-wait-is-told-only-the-first-time",
+      "before": "      this.waiting -= 1;\n",
+      "after": "",
+      "breaks": "whatIsToldIsTrue"
+    }
+  ]
+}

@@ -3,8 +3,8 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
-  CI_BROWSER_SHARDS, CI_JOBS, CI_MATRIX_JOB, CI_WORKFLOW, type Finding, type Get, jobsFinding, jobsPath, main, matrixJobs, namesProblem,
-  chainProblem, comparePath, MAX_CHAIN, observe, outputLines, pullsPath, pushRun, queueCovers, queueRunsPath, type Run, reuse, runProblem, runsPath,
+  CI_BROWSER_SHARDS, CI_JOBS, CI_MATRIX_JOB, CI_WORKFLOW, type Finding, type Get, jobsFinding, jobsPath, main, matrixJobs, namesProblem, NEXT_ONLY_JOBS,
+  chainProblem, comparePath, MAX_CHAIN, NEXT_ONLY_SKIPS, observe, outputLines, pullsPath, pushRun, queueCovers, queueRunsPath, type Run, reuse, runProblem, runsPath,
 } from "./release-ci-reuse.ts";
 import { coveringRun } from "./ci-queue-covered.ts";
 import { root, runScript } from "./shell-workflow-rules.ts";
@@ -686,7 +686,7 @@ describe("ci.yml", () => {
       const matrix = job.strategy?.matrix;
       // the browser matrix is checked separately below
       if (matrix === undefined || id === "browser-other") return [job.name ?? id];
-      const parts = matrix["shard"];
+      const parts = typeof matrix["shard"] === "string" ? evaluateValue(matrix["shard"], { needs: { changes: { outputs: {} } } }) : matrix["shard"];
       if (!Array.isArray(parts)) throw new Error(`Unrecognized CI matrix for ${id}`);
       return parts.map((part) => evaluateValue(job.name ?? id, {
         matrix: { shard: part }, strategy: { "job-total": parts.length },
@@ -695,10 +695,19 @@ describe("ci.yml", () => {
     expect(names.sort(), UPDATE).toEqual([...CI_JOBS, CI_MATRIX_JOB].sort());
   });
 
+  it("has the jobs a merge queue run skips for a change to next/ alone, under the names GitHub lists them by", () => {
+    // GitHub puts brackets of its own into an expression
+    const plain = (name: string): string => name.replace(/[()\s]/g, "");
+    expect(NEXT_ONLY_SKIPS.map(plain)).toEqual(["macos-session", "rust-pty-host", "hook-kill-tests", "integration", "browser-main", "browser-other"].map((id) => plain(ci.jobs[id]!.name!)));
+    const run = (id: string) => evaluateValue(ci.jobs[id]!.if ?? "true", { needs: { changes: { outputs: { code: "true", covered: "", browser: "false", integration: "false", next_only: "true" } } } }, true);
+    const names = Object.keys(ci.jobs).filter(run).map((id) => (id === "fast" ? "Fast checks (next)" : ci.jobs[id]!.name!));
+    expect(names.sort()).toEqual([...NEXT_ONLY_JOBS].sort());
+  });
+
   it("splits the browser matrix into as many parts as the check requires", () => {
     const browser = ci.jobs["browser-other"];
     expect(browser?.name, UPDATE).toBe(CI_MATRIX_JOB);
-    expect(browser?.strategy?.matrix?.["shard"], UPDATE).toEqual(Array.from({ length: CI_BROWSER_SHARDS }, (_, index) => index + 1));
+    expect(evaluateValue(browser?.strategy?.matrix?.["shard"], { needs: { changes: { outputs: {} } } }), UPDATE).toEqual(Array.from({ length: CI_BROWSER_SHARDS }, (_, index) => index + 1));
   });
 
   it("calls no other workflow, whose jobs a run would list under another name", () => {
@@ -708,7 +717,12 @@ describe("ci.yml", () => {
   it("gives a job only a condition that a push run meets", () => {
     // covered: a push run whose commit a merge queue run passed skips them (scripts/ci-queue-covered.ts); a release then
     // finds a skipped job in main's run and runs CI in full, as for any other no
-    const met = [undefined, "needs.changes.outputs.covered == ''", "needs.changes.outputs.code == 'true'", "needs.changes.outputs.code == 'true' && needs.changes.outputs.browser != 'false'", "needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false'", "always()"];
+    // next_only: a pull request's own run and a merge queue run alone say it, for a change to next/ alone
+    const met = [undefined, "needs.changes.outputs.covered == ''", "needs.changes.outputs.covered == '' && needs.changes.outputs.next_only != 'true'",
+      "needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false' && needs.changes.outputs.next_only != 'true'", "needs.changes.outputs.code == 'true'", "needs.changes.outputs.code == 'true' && needs.changes.outputs.browser != 'false'", "needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false'", "always()",
+      // only a pull request's own run has a list of parts; it and a merge queue run may leave the integration tests out
+      "needs.changes.outputs.code == 'true' && needs.changes.outputs.integration != 'false'",
+      "needs.changes.outputs.code == 'true' && needs.changes.outputs.browser != 'false' && needs.changes.outputs.browser_parts != '[]'"];
     const conditional = Object.entries(ci.jobs).filter(([, job]) => !met.includes(job.if)).map(([id, job]) => `${id}: ${job.if}`);
     expect(conditional, "A push run of main may skip these jobs, and a skipped job is not a passed one: a Release run would then never take main's run. Give the job a condition a push always meets, or teach scripts/release-ci-reuse.ts which jobs a push run skips").toEqual([]);
     expect(ci.jobs["changes"]!.if).toBeUndefined();
@@ -760,6 +774,8 @@ describe("ci.yml", () => {
     "jobs.changes.steps.filter.env.EVENT_NAME": "${{ github.event_name }}",
     "jobs.changes.steps.filter.env.PR_DRAFT": "${{ github.event.pull_request.draft }}",
     "jobs.changes.steps.filter.env.BASE_SHA": "${{ github.event.pull_request.base.sha }}",
+    // which files a merge queue run changes: it may leave jobs out, and is no push run a release could take
+    "jobs.changes.steps.filter.env.QUEUE_BASE": "${{ github.event.merge_group.base_sha }}",
     // which pull request's installer Native Windows install runs for real: empty for a push to main and a Release run alike
     "jobs.changes.steps.filter.env.HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
     "jobs.changes.steps.filter.env.HEAD_REPO": "${{ github.event.pull_request.head.repo.full_name }}",
@@ -811,10 +827,15 @@ describe("ci.yml", () => {
     // only CI's own push run of main looks for the merge queue run that covers it; a Release run's own ci.yml finds none
     // and validates in full, and a release never takes a covered push run (scripts/release-ci-reuse.ts)
     "scripts/ci-queue-covered.ts", "scripts/ci-queue-covered.test.ts",
+    // only CI's own run of a pull request leaves the integration tests and browser scripts out; main's push run and a
+    // Release run take them all
+    "scripts/ci-browser-select.test.ts",
+    // the test of full-ci.yml, which calls ci.yml and is no run a release could take
+    "scripts/full-ci-workflow.test.ts",
   ];
 
   it("reads the event from the runner's environment only where a push run may differ from Release's own", () => {
-    const reading = [...new Set(under([HOME.web, HOME.shared, HOME.hc, HOME.host, HOME.scripts, HOME.telemetry, HOME.pushRelay, HOME.relay, HOME.integrations, HOME.tui], "**/*.{ts,tsx,js,mjs,cjs,sh}"))].sort()
+    const reading = [...new Set(under([HOME.web, HOME.shared, HOME.hc, HOME.host, HOME.scripts, HOME.telemetry, HOME.pushRelay, HOME.relay, HOME.integrations], "**/*.{ts,tsx,js,mjs,cjs,sh}"))].sort()
       .filter((file) => file !== "scripts/release-ci-reuse.test.ts" && /\bGITHUB_EVENT_(?:NAME|PATH)\b/.test(read(file)));
     expect(reading, "A script or a test reads the event from the runner's environment somewhere new, or no longer where it did. What it does with it differs between main's push run and the Release run's own ci.yml: list the file in EVENT_VARIABLE_READS with why a Release run may still take main's run").toEqual([...EVENT_VARIABLE_READS].sort());
     expect(read(".github/actions/setup-ci/action.yml")).not.toMatch(/\bgithub\.event|\bGITHUB_EVENT_/);
@@ -823,7 +844,7 @@ describe("ci.yml", () => {
   it.skipIf(process.platform === "win32")("runs CI for pushes and server fixture changes and skips heavy checks for docs-only PRs", async () => {
     const filter = ci.jobs["changes"]!.steps!.find((step) => step.id === "filter")!;
     expect(filter.env).toEqual({ COVERED: "${{ steps.covered.outputs.run }}", EVENT_NAME: "${{ github.event_name }}", PR_DRAFT: "${{ github.event.pull_request.draft }}", BASE_SHA: "${{ github.event.pull_request.base.sha }}",
-      HEAD_SHA: "${{ github.event.pull_request.head.sha }}", HEAD_REPO: "${{ github.event.pull_request.head.repo.full_name }}", REPOSITORY: "${{ github.repository }}" });
+      QUEUE_BASE: "${{ github.event.merge_group.base_sha }}", HEAD_SHA: "${{ github.event.pull_request.head.sha }}", HEAD_REPO: "${{ github.event.pull_request.head.repo.full_name }}", REPOSITORY: "${{ github.repository }}" });
     const dir = mkdtempSync(join(tmpdir(), "release-ci-reuse-filter-"));
     try {
       const git = (...args: string[]): string => {
@@ -837,6 +858,7 @@ describe("ci.yml", () => {
       mkdirSync(join(dir, "scripts"));
       copyFileSync(join(root, "scripts/ci-browser-reach.sh"), join(dir, "scripts/ci-browser-reach.sh"));
       copyFileSync(join(root, "scripts/ci-server-reach.sh"), join(dir, "scripts/ci-server-reach.sh"));
+      copyFileSync(join(root, "scripts/ci-next-only.sh"), join(dir, "scripts/ci-next-only.sh"));
       mkdirSync(join(dir, "docs"));
       writeFileSync(join(dir, "docs/guide.md"), "# Guide\n");
       git("add", "docs/guide.md");
@@ -898,6 +920,37 @@ describe("ci.yml", () => {
       expect(await decided({ EVENT_NAME: "pull_request", PR_DRAFT: "false", BASE_SHA: seen })).toBe("draft=false\ncode=false\nbrowser=true\nserver=true\n");
       merged("client-code", "apps/web/src/Mine.tsx", "docs/theirs.md");
       expect(await decided({ EVENT_NAME: "pull_request", PR_DRAFT: "false", BASE_SHA: seen })).toBe("draft=false\ncode=true\nbrowser=true\nserver=false\n");
+
+      // A merge queue run leaves the old Ovis's tests out for a change to next/ alone, and takes everything
+      // for any other, also for a file moved from the old code into next/ and for a base it cannot compare with
+      const put = (...paths: string[]): string => {
+        const from = git("rev-parse", "HEAD");
+        for (const path of paths) { mkdirSync(dirname(join(dir, path)), { recursive: true }); writeFileSync(join(dir, path), `${from}\n`); }
+        git("add", ...paths);
+        git("commit", "-q", "-m", paths.join(" "));
+        return from;
+      };
+      const queued = (QUEUE_BASE: string): Promise<string> => decided({ EVENT_NAME: "merge_group", PR_DRAFT: "", BASE_SHA: "", QUEUE_BASE });
+      const [LEFT_OUT, ALL] = ["draft=false\ncode=true\nbrowser=false\nintegration=false\nnext_only=true\n", "draft=false\ncode=true\nbrowser=true\n"];
+      const old = put("next/server/list.ts");
+      put("next/client/page.tsx");
+      expect(await queued(old)).toBe(LEFT_OUT);
+      for (const base of ["", "a".repeat(40), git("rev-parse", "HEAD")]) expect(await queued(base)).toBe(ALL);
+      for (const event of ["push", "schedule", "workflow_dispatch"]) expect(await decided({ EVENT_NAME: event, PR_DRAFT: "", BASE_SHA: "", QUEUE_BASE: old })).toBe(ALL);
+      // so does the pull request's own run, by the base it was made on
+      const own = (BASE_SHA: string): Promise<string> => decided({ EVENT_NAME: "pull_request", PR_DRAFT: "false", BASE_SHA });
+      expect(await own(old)).toBe("draft=false\nintegration=false\nnext_only=true\ncode=true\nbrowser=false\nserver=true\n");
+      expect(await own(git("rev-parse", `${old}^`))).not.toContain("next_only");
+      for (const beside of ["package.json", "bun.lock", ".github/workflows/ci.yml", "apps/host/next.ts", "docs/next/a.md"]) expect(await queued(put("next/server/list.ts", beside)), beside).toBe(ALL);
+      // next/bridge/lib/ is built into the old Ovis's page too, so a change to it takes all of that one's tests
+      for (const both of ["next/bridge/lib/transport.ts", "next/bridge/lib/relay/channel.test.ts"]) expect(await queued(put("next/client/page.tsx", both)), both).toBe(ALL);
+      const shared = put("next/bridge/lib/relay/channel.ts");
+      expect(await own(shared)).toBe("draft=false\ncode=true\nbrowser=true\nserver=true\n");
+      expect(await queued(put("next/bridge/pcs.ts"))).toBe(LEFT_OUT);
+      const unmoved = git("rev-parse", "HEAD");
+      git("mv", "apps/host/next.ts", "next/moved.ts");
+      git("commit", "-q", "-m", "moved in");
+      expect(await queued(unmoved)).toBe(ALL);
 
       // A pull request that changes the Windows installer has Native Windows install run it at its head (installer: that
       // commit); a fork's head is not among the repository's refs herdr's plugin install clones, and other changes run none
@@ -1088,6 +1141,40 @@ describe("the merge queue run that stands for main's push run (queueCovers)", ()
   it("refuses a queue run with any job skipped, cancelled or missing", async () => {
     const plants: Array<Record<string, Fields | null>> = [{ "Fast checks (1/3)": { conclusion: "skipped" } }, { "Native Windows install": { conclusion: "cancelled" } }, { "Hook kill tests (container)": null }];
     for (const changed of plants) expect(await verdict({ [jobsPath(commit, QUEUE)]: queueJobs(changed) })).toBe("no");
+  });
+
+  it("takes a queue run that skipped the old Ovis's jobs only for a change to next/ alone, and only those", async () => {
+    const ran = ["Detect changes", "Native Windows install", "herdr-core live contract", "Fast checks (next)", "Integration and browser", "CI verdict"];
+    const job = (name: string, conclusion: string) => listedJob(name, { run_id: QUEUE, conclusion });
+    const answer = async (list: unknown[], nextOnly: boolean) => {
+      const asked: string[][] = [];
+      const finding = await queueCovers(commit, github(answers({ [jobsPath(commit, QUEUE)]: jobs(list) })).read, (...range) => { asked.push(range); return nextOnly; });
+      expect(asked).toEqual([[BASE, SHA]]);
+      return finding.answer;
+    };
+    const left = NEXT_ONLY_SKIPS.map((name) => job(name, "skipped"));
+    const passing = ran.map((name) => job(name, "success"));
+    expect(await answer([...passing, ...left], true)).toBe("yes");
+    expect(await answer([...passing, ...left], false)).toBe("no");
+    // Detect changes could not tell, so everything ran
+    expect(await answer(queueJobs().jobs, true)).toBe("yes");
+    for (const conclusion of ["failure", "cancelled"]) {
+      expect(await answer([...passing, job(NEXT_ONLY_SKIPS[0]!, conclusion), ...left.slice(1)], true)).toBe("no");
+      expect(await answer([...passing.slice(1), job(ran[0]!, conclusion), ...left], true)).toBe("no");
+    }
+    // another job skipped with them, instead of one of them or missing, and one of them neither skipped nor run
+    expect(await answer([...passing.slice(1), job(ran[0]!, "skipped"), ...left], true)).toBe("no");
+    expect(await answer([...passing.slice(1), job(ran[0]!, "skipped"), ...left.slice(1)], true)).toBe("no");
+    expect(await answer([...passing.slice(1), ...left], true)).toBe("no");
+    expect(await answer([...passing, ...left.slice(1)], true)).toBe("no");
+    expect(await answer([...passing, ...left.slice(1), job("Integration tests (${{ matrix.other }})", "skipped")], true)).toBe("no");
+    // one of the three usual parts in place of the one, or beside it
+    const three = ["Fast checks (1/3)", "Fast checks (2/3)", "Fast checks (3/3)"].map((name) => job(name, "success"));
+    for (const parts of [three, three.slice(0, 1), [...three, job("Fast checks (next)", "success")]]) {
+      expect(await answer([...ran.filter((name) => name !== "Fast checks (next)").map((name) => job(name, "success")), ...parts, ...left], true)).toBe("no");
+    }
+    // the one part in a run that skipped nothing
+    expect(await answer([...queueJobs().jobs.filter((entry) => !(entry as { name: string }).name.startsWith("Fast checks")), job("Fast checks (next)", "success")], true)).toBe("no");
   });
 
   it("refuses a group with a fork's pull request, one not merged into main, a commit that is no pull request's merge commit, or a range it cannot read whole", async () => {

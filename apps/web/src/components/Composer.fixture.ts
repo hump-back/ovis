@@ -6,12 +6,10 @@ import * as settingsModule from "../lib/settings.ts";
 import * as commandsModule from "../lib/usePaneCommands.ts";
 import * as usageModule from "../lib/usage.ts";
 import * as facesModule from "../lib/fontFaces.ts";
-import * as voiceModule from "./VoiceInput.tsx";
 
 interface ComposerOptions {
   settings?: () => Settings;
   commands?: ReturnType<typeof commandsModule.usePaneCommands>;
-  dictation?: "real";
   frames?: "immediate";
   globals?: ("Event" | "CustomEvent" | "MutationObserver")[];
   storage?: Map<string, string>;
@@ -46,8 +44,5 @@ export function openComposerPage(options: ComposerOptions = {}): Page {
   spyOn(commandsModule, "usePaneCommands").mockReturnValue(options.commands ?? []);
   spyOn(usageModule, "useUsage").mockReturnValue({ report: null, sourceStatus: { kind: "local" } } as ReturnType<typeof usageModule.useUsage>);
   spyOn(facesModule, "useFacesArrived").mockReturnValue(0);
-  if (options.dictation !== "real") {
-    spyOn(voiceModule, "useDictation").mockReturnValue({ shown: false, voice: { state: "idle" }, forget() {} } as unknown as ReturnType<typeof voiceModule.useDictation>);
-  }
   return page;
 }

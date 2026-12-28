@@ -4,6 +4,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { createServer } from "../index.ts";
+import { TOKEN_COOKIE } from "../services/access/auth.ts";
 import * as herdrClient from "./client.ts";
 import { herdrRpc, paneRead, sessionSnapshot } from "./client.ts";
 import { leftByEndedRuns, runLabel, testSocketPath, closeTestWorkspaces } from "../../../scripts/test-herdr.ts";
@@ -100,6 +101,15 @@ export async function pendingInputFixture() {
   const sendText = herdrClient.paneSendText;
   const sendKeys = herdrClient.paneSendKeys;
   const processInfo = herdrClient.paneProcessInfo;
+  const agentGet = herdrClient.agentGet;
+  const agentReads: { pane: string; read: Promise<unknown> }[] = [];
+  /** every read of the pane's agent the server has asked for is answered, with those an answer led to */
+  const looked = async (pane: string): Promise<void> => {
+    for (let answered = -1; answered !== agentReads.length;) {
+      answered = agentReads.length;
+      await Promise.allSettled(agentReads.filter((entry) => entry.pane === pane).map((entry) => entry.read));
+    }
+  };
   const failedPiIdentityLookups = new Set<string>();
   let connectHold: { rpc: "text" | "keys"; reached: () => void; release: Promise<void> } | null = null;
   const holding = async (rpc: "text" | "keys"): Promise<void> => {
@@ -112,6 +122,7 @@ export async function pendingInputFixture() {
   const originalHerdrClient = { ...herdrClient };
   await mock.module("./client.ts", () => ({
     ...originalHerdrClient,
+    agentGet: (...args: Parameters<typeof agentGet>) => { const read = agentGet(...args); agentReads.push({ pane: args[0], read }); return read; },
     agentPrompt: async (...args: Parameters<typeof agentPrompt>) => { herdrWrites.push(`prompt ${args[0]}`); return agentPrompt(...args); },
     paneSendText: async (...args: Parameters<typeof sendText>) => { herdrWrites.push(`text ${args[0]}`); if (args[1].startsWith("\u001b[200~")) await holding("text"); return sendText(...args); },
     paneSendKeys: async (...args: Parameters<typeof sendKeys>) => { herdrWrites.push(`keys ${args[0]}`); await holding("keys"); return sendKeys(...args); },
@@ -164,6 +175,7 @@ process.stdin.setRawMode(true);process.stdin.resume();process.stdout.write("\\x1
       try { await closeTestWorkspaces(items.map(item => item.workspace)); }
       finally {
         connectHold = null;
+        agentReads.length = 0;
         fakePiTranscripts.clear();
         failedPiIdentityLookups.clear();
         forgetAbsentClaudePanes([]);
@@ -217,7 +229,9 @@ process.stdin.setRawMode(true);process.stdin.resume();process.stdout.write("\\x1
     // the collector hears every status report from here on. On a busy PC the test's first report could otherwise reach herdr
     // before the collector's first snapshot: that snapshot would already hold it, and no pane-status would ever be sent
     await server.statusReady;
-    const socket = new Socket(server.port); entry.sockets.push(socket);
+    // a server with a token lets its own page in with the token's cookie
+    const cookie = options.token ? `${TOKEN_COOKIE}=${options.token}` : undefined;
+    const socket = new Socket(server.port, "/ws", cookie); entry.sockets.push(socket);
     await socket.attach(pane);
     const bytes = () => readFileSync(log, "utf8").split("\n").slice(0, -1).filter(Boolean).map((line) => JSON.parse(line) as string).join("");
     const waitBytes = async (ending: string) => {
@@ -244,6 +258,9 @@ process.stdin.setRawMode(true);process.stdin.resume();process.stdout.write("\\x1
           const front = info?.foreground_processes?.map((entry) => ({ pid: entry.pid, argv: entry.argv?.map((arg) => basename(arg)) }));
           throw new Error(`${error instanceof Error ? error.message : String(error)}; reported ${value} as ${agent}, herdr had ${before} before it; herdr's pane: ${JSON.stringify(told)}; in front: ${JSON.stringify(front)}`, { cause: error });
         });
+      // the page hears of the event before the queue has the turn's begin or end, which it takes from herdr's answer to a
+      // look of its own (apps/host/core/turn-looks.ts): a message sent in between is queued, not typed or refused at once
+      await looked(pane);
     };
     const showScreen = async (text: string, ending = text) => {
       const drawn = async () => (await paneRead({ paneId: pane, source: "visible", format: "ansi" })).text;
@@ -261,7 +278,7 @@ process.stdin.setRawMode(true);process.stdin.resume();process.stdout.write("\\x1
     };
     const removed = (id: string, outcome = "sent", reader = socket) => reader.wait((frame) => frame.type === "pending-messages" && frame.pane_id === pane
       && (outcome === "held" ? frame.held?.includes(id) : frame.removed?.some((entry: any) => entry.id === id && entry.outcome === outcome)));
-    const another = async (attach = true, chat = false) => { const reader = new Socket(server.port); entry.sockets.push(reader); if (attach) await reader.attach(pane, chat); else await reader.wait((frame) => frame.type === "snapshot"); return reader; };
+    const another = async (attach = true, chat = false) => { const reader = new Socket(server.port, "/ws", cookie); entry.sockets.push(reader); if (attach) await reader.attach(pane, chat); else await reader.wait((frame) => frame.type === "snapshot"); return reader; };
     return { screenFile, pane, port: server.port, server, socket, bytes, waitBytes, state, showScreen, queue, removed, another, replacementLog, ompReports };
   }
 

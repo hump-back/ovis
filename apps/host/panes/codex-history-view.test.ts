@@ -9,9 +9,10 @@ import * as pages from "./transcript-pages.ts";
 import * as herdr from "../herdr/client.ts";
 import { handleSessionHistoryRequest } from "../routes/session-history-routes.ts";
 import { AgentController } from "../core/agent-controller.ts";
-import { HistoryChanged } from "../agents/common/conversation-shared.ts";
+import { type ConversationPage, ConversationReadPending, HistoryChanged } from "../agents/common/conversation-shared.ts";
 import { codexDisplayPage, loadedCodexView, readCodexHistoryView } from "./codex-history-view.ts";
 import { codexSidebarVisible } from "../dialogs/codex-side-chat.ts";
+import { codexChatOn, codexChatShown } from "./codex-chat-shown.ts";
 import { codexDisplayProcess, codexDisplayRollout } from "../agents/codex/codex-display.ts";
 import * as runtime from "../runtime/capabilities.ts";
 import { resumeReport } from "../agents/resume-report.ts";
@@ -496,17 +497,26 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
     const shown = (id: string) => footer(`gpt-5.4 default · ${id} · Context 90% left`);
     const appended = (message = "more") => fs.appendFileSync(file(main), JSON.stringify({ type: "event_msg", payload: { type: "agent_message", message } }) + "\n");
     // a read looks at the pane before and after reading the rollout; one read again after an append looks twice more
-    async function reading(onLook: (look: number, text: { value: string }) => void) {
+    async function reading(onLook: (look: number, text: { value: string }) => void, page: ConversationPage = {}, screen = shown(main)) {
       writeFileSync(join(home, "config.toml"), '[tui]\nstatus_line = ["thread-id"]');
       const pane = (await herdr.sessionSnapshot()).panes[0]!;
       let looks = 0;
-      const text = { value: shown(main) };
+      const text = { value: screen };
       const read = spyOn(herdr, "paneRead").mockImplementation(async () => { looks += 1; onLook(looks, text); return { text: text.value, truncated: false } as never; });
       try {
-        return await codexDisplayPage(pane, {}, home, herdr.herdrSocketPath());
+        return await codexDisplayPage(pane, page, home, herdr.herdrSocketPath());
       } finally { read.mockRestore(); }
     }
     const said = (answer: Awaited<ReturnType<typeof reading>>) => JSON.stringify(answer?.turns ?? []);
+    const caught = (read: ReturnType<typeof reading>) => read.catch((error: unknown) => error);
+    /** what Chat asks for while it shows the conversation of `screen`: its page again, by the ID of its history */
+    const refresh = async (screen = shown(main)): Promise<ConversationPage> => ({ history_id: (await reading(() => {}, {}, screen))!.history_id, prompts: 3 });
+    const sideShown = [
+      "  clipped answer │  clipped answer", "                 │", "›                │› Ask a follow-up question",
+      "                 │", "  " + main + " │  " + side + " · Agent",
+      "                 │  Side from main thread · ^/ to switch · ^c to archive",
+    ].join("\n");
+    const sideMore = () => fs.appendFileSync(file(side), JSON.stringify({ type: "event_msg", payload: { type: "agent_message", message: "side more" } }) + "\n");
 
     it("reads the page once more when Codex appended while it was read, and shows that read", async () => {
       const answer = await reading((look) => { if (look === 2) appended("appended meanwhile"); });
@@ -514,27 +524,131 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
       expect(said(answer)).toContain("appended meanwhile");
     });
 
-    it("refuses a rollout deleted and written again, cut, or written over as it grows", async () => {
+    // Codex writes a call when it starts and its output when it ends, as two lines
+    it("shows the output a running call got while the page was read", async () => {
+      const entry = (payload: object) => JSON.stringify({ type: "response_item", timestamp: "2026-12-15T01:00:05.000Z", payload }) + "\n";
+      const call = (id: string, cmd = "ls") => entry({ type: "function_call", name: "exec_command", call_id: id, arguments: JSON.stringify({ cmd }) });
+      const output = (id: string, text: string) => entry({ type: "function_call_output", call_id: id, output: text });
+      const calls = (...ids: string[]) => writeFileSync(file(main), rootText() + ids.map(id => call(id)).join(""));
+      calls("call_1");
+      expect(said(await reading((look) => { if (look === 2) fs.appendFileSync(file(main), output("call_1", "listed")); }))).toContain("listed");
+      calls("call_1", "call_2");
+      expect(said(await reading((look) => { if (look === 2) fs.appendFileSync(file(main), output("call_1", "first of two")); })), "one of two calls").toContain("first of two");
+      calls("call_1");
+      const other = reading((look) => { if (look === 2) writeFileSync(file(main), rootText() + call("call_1", "rm") + output("call_1", "removed")); });
+      expect(await other, "another command under the same call").toBeNull();
+    });
+
+    it("refuses a rollout deleted and written again, or cut", async () => {
       const replaced = () => { const text = fs.readFileSync(file(main), "utf8"); fs.rmSync(file(main)); writeFileSync(file(main), text + "\n"); };
       expect(await reading((look) => { if (look === 2) replaced(); }), "deleted and written again").toBeNull();
       writeFileSync(file(main), rootText());
       expect(await reading((look) => { if (look === 2) fs.truncateSync(file(main), 40); }), "cut").toBeNull();
-      writeFileSync(file(main), rootText());
-      const inode = fs.statSync(file(main)).ino;
-      expect(await reading((look) => { if (look === 2) writeFileSync(file(main), lines(main, ["parent changed", "and more"])); }), "written over as it grows").toBeNull();
-      expect(fs.statSync(file(main)).ino).toBe(inode);
     });
 
-    it("refuses the read again when the file was replaced before it, or moved again through it", async () => {
+    it("refuses the read again when the file was replaced before it", async () => {
       const swapped = () => { const next = `${file(main)}.next`; writeFileSync(next, fs.readFileSync(file(main), "utf8")); fs.renameSync(next, file(main)); };
       expect(await reading((look) => { if (look === 2) appended(); if (look === 3) swapped(); }), "replaced before the second read").toBeNull();
-      writeFileSync(file(main), rootText());
-      expect(await reading((look) => { if (look === 2) appended(); if (look === 4) appended("again"); }), "grown again through the second read").toBeNull();
-      writeFileSync(file(main), rootText());
-      expect(await reading((look) => {
-        if (look === 2) appended();
-        if (look === 4) writeFileSync(file(main), lines(main, ["parent changed", "and more", "and more again"]));
-      }), "written over through the second read").toBeNull();
+    });
+
+    // Codex without its alternate screen clears the input box and draws it again below the lines it adds
+    it("looks at the screen again when a Codex at work was caught between clearing its input box and drawing it", async () => {
+      const whole = shown(main), cut = whole.split("\n").slice(0, 1).join("\n");
+      for (const at of [1, 2]) {
+        const answer = await reading((look, text) => { text.value = look === at ? cut : whole; });
+        expect(said(answer), `half-drawn on look ${at}`).toContain("parent only");
+      }
+      expect(await reading((_, text) => { text.value = cut; }), "a screen that stays without its box").toBeNull();
+    });
+
+    // measured with Codex 0.179: each of its database locks is let go now and then, for 2 to 5 ms
+    it.skipIf(process.platform !== "linux" || process.getuid?.() === 0)("looks at the locks again when a Codex at work let go of its database for a moment", async () => {
+      const state = join(home, "state_5.sqlite"), ino = String(fs.statSync(state).ino);
+      mkdirSync(join(home, "tmp", "arg0-linux"), { recursive: true, mode: 0o700 });
+      const tui = Bun.spawn(["python3", "-c", [
+        "import ctypes, fcntl, sys",
+        "files = [open(path, 'a+') for path in sys.argv[1:]]",
+        "for file in files: fcntl.lockf(file, fcntl.LOCK_SH, 510, 1073741826)",
+        "assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0",
+        "print('ready', flush=True)",
+        "sys.stdin.read()",
+      ].join("\n"), state, join(home, "goals_1.sqlite")], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
+      foreground = tui.pid;
+      let gap = 0;
+      const readFile = fs.readFileSync;
+      const table = spyOn(fs, "readFileSync").mockImplementation(new Proxy(readFile, {
+        apply(target, receiver, args) {
+          const text = Reflect.apply(target, receiver, args);
+          if (args[0] !== "/proc/locks" || gap <= 0) return text;
+          gap -= 1;
+          // a look on a slow PC
+          for (const end = Date.now() + 40; Date.now() < end;);
+          return String(text).split("\n").filter(line => !(line.includes(` ${tui.pid} `) && line.includes(`:${ino} `))).join("\n");
+        },
+      }));
+      try {
+        expect((await tui.stdout.getReader().read()).done).toBe(false);
+        expect((await reading(() => {}))?.turns, "no gap").toHaveLength(2);
+        gap = 1;
+        expect((await reading(() => {}))?.turns, "a gap over the first look").toHaveLength(2);
+        expect(gap).toBe(0);
+        gap = Infinity;
+        expect(await reading(() => {}), "a Codex that never holds the database").toBeNull();
+      } finally {
+        table.mockRestore();
+        tui.kill();
+        await tui.exited;
+      }
+    });
+
+    // an unavailable conversation empties Chat; one still being read leaves on screen what is there (#6973)
+    it("says the page is still being read, not that there is none, when Codex appends through both reads", async () => {
+      const page = await refresh();
+      const twice = (look: number) => { if (look === 2) appended("first"); if (look === 4) appended("second"); };
+      expect(await caught(reading(twice, page))).toBeInstanceOf(ConversationReadPending);
+      expect(said(await reading(() => {}, page)), "the next read").toContain("second");
+      expect(await reading(twice), "to one that names no conversation it shows").toBeNull();
+    });
+
+    it("lets go of the conversation on screen when the one that grows is another", async () => {
+      const shownMain = await refresh(), shownSide = await refresh(sideShown);
+      const twice = (look: number) => { if (look === 2) appended("first"); if (look === 4) appended("second"); };
+      expect(await caught(reading((look) => { if (look === 2) sideMore(); }, shownMain, sideShown)), "a side chat opened over the main one").toBeInstanceOf(HistoryChanged);
+      expect(await caught(reading(twice, shownSide)), "back on the main one").toBeInstanceOf(HistoryChanged);
+      const settled = await reading((look) => { if (look === 2) appended("third"); }, shownSide);
+      expect(said(settled), "a second read that stands is shown").toContain("third");
+    });
+
+    it("says so for the turns between two pages and for older ones, which are not read again at once", async () => {
+      writeFileSync(file(main), lines(main, ["first", "second", "third"]));
+      const latest = (await reading(() => {}, { prompts: 1 }))!;
+      for (const page of [{ before: latest.cursor! }, { since: latest.cursor! }]) {
+        for (const named of [{ history_id: latest.history_id }, {}]) {
+          expect(await caught(reading((look) => { if (look === 2) appended(); }, { ...page, ...named })), JSON.stringify({ ...page, ...named })).toBeInstanceOf(ConversationReadPending);
+        }
+        expect((await reading(() => {}, { ...page, history_id: latest.history_id }))?.turns.length).toBeGreaterThan(0);
+      }
+    });
+
+    it("says so for a side chat Codex appends to", async () => {
+      const page = await refresh(sideShown);
+      const more = (look: number) => { if (look === 2) sideMore(); };
+      expect(await caught(reading(more, page, sideShown))).toBeInstanceOf(ConversationReadPending);
+      expect(said(await reading(() => {}, page, sideShown))).toContain("side more");
+      expect(await reading(more, {}, sideShown), "to one that names no conversation it shows").toBeNull();
+    });
+
+    it("shows nothing of a rollout written over in place as it grows", async () => {
+      const over = (turns: string[]) => writeFileSync(file(main), lines(main, turns));
+      const inode = fs.statSync(file(main)).ino;
+      const once = (look: number) => { if (look === 2) over(["parent changed", "and more"]); };
+      expect(await reading(once), "through the first read").toBeNull();
+      over(["parent only"]);
+      expect(await caught(reading(once, await refresh())), "through the first read, on screen").toBeInstanceOf(HistoryChanged);
+      over(["parent only"]);
+      const twice = (look: number) => { if (look === 2) appended(); if (look === 4) over(["parent changed", "and more", "and more again"]); };
+      expect(await reading(twice), "through the second").toBeNull();
+      expect(fs.statSync(file(main)).ino).toBe(inode);
     });
 
     it("refuses the read again when the latest editor contradicts the page", async () => {
@@ -711,6 +825,58 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
     }
     using named = await displayOf("project");
     expect(await named.of(screen)).toBeNull();
+  });
+
+  /** Each screen of a side chat's layouts in 0.179.0, by its name. */
+  const layouts = () => Object.fromEntries(recorded("codex-side-chat-layouts-0.179.0", { "01a29f92-1246-79d2-81e7-5863164067fe": main, "01a29f92-3b2c-75a0-955c-ad5789301a95": side })
+    .split(/^## /m).slice(1).map((section) => [section.slice(0, section.indexOf("\n")), section.slice(section.indexOf("\n") + 1).trimEnd()]));
+
+  it("follows the chat on the screen in every layout of a side chat: columns, one column, no alternate screen", async () => {
+    using display = await displayOf();
+    const screens = Object.entries(layouts());
+    expect(screens).toHaveLength(23);
+    for (const [name, screen] of screens) {
+      // the question whether to archive has the hints' place: nothing says which chat has the keys
+      const shown = name.endsWith(": asked to archive") ? null : name.includes(": main") ? main : side;
+      expect([name, await display.of(screen)]).toEqual([name, shown && file(shown)]);
+    }
+  });
+
+  it("refuses a side chat alone on the screen that it cannot prove", async () => {
+    using display = await displayOf();
+    const all = layouts(), screen = all["herdr-core, 90 columns: side"]!, inline = all["herdr-core, 110 columns, --no-alt-screen: side"]!;
+    for (const [why, changed] of Object.entries({
+      "a draft in its box": screen.replace("› Ask a follow-up question", "› a draft"),
+      "the main box under the side chat's footer": screen.replace("› Ask a follow-up question", "› Ask Codex to do anything"),
+      "no tabs over ordinary hints": all["herdr-core, 50 columns: side"]!.split("\n").slice(1).join("\n"),
+      "a question in place of the hints": screen.replace(/← for agents.*$/, "Press enter to confirm or esc to cancel"),
+      "the main thread's ID": screen.replace(side, main),
+      "the main thread's ID without the alternate screen": inline.replace(side, main),
+      "a thread this process does not hold": screen.replace(side, unavailable),
+    })) {
+      expect([screen, inline], why).not.toContain(changed);
+      expect(await display.of(changed), why).toBeNull();
+    }
+    const held = (await locks.heldThreadIds(home, child.pid))!;
+    using holders = spyOn(locks, "heldThreadIds").mockResolvedValue(new Map([[side, held.get(side)!]]));
+    expect(await display.of(screen), "its main thread is not this process's").toBeNull();
+    holders.mockResolvedValue(held);
+    expect(await display.of(screen)).toBe(file(side));
+    writeFileSync(file(side), lines(side, ["side first"], { ...sideHead(), thread_source: "user" }));
+    expect(await display.of(screen), "its file does not call it a side chat").toBeNull();
+  });
+
+  it("notes which of the two chats Chat was given, for the message written in it", async () => {
+    using display = await displayOf();
+    const all = layouts(), pane = (await herdr.sessionSnapshot()).panes[0]!;
+    const page = () => codexDisplayPage(pane, {}, home, herdr.herdrSocketPath());
+    await display.of(all["herdr-core, 90 columns: side"]!);
+    expect(await page()).not.toBeNull();
+    expect(codexChatOn(codexChatShown(pane.pane_id), pane.terminal_id)).toBe("side");
+    expect(codexChatOn(codexChatShown(pane.pane_id), "another terminal")).toBeUndefined();
+    await display.of(all["herdr-core, 90 columns: main"]!);
+    expect(await page()).not.toBeNull();
+    expect(codexChatOn(codexChatShown(pane.pane_id), pane.terminal_id)).toBe("main");
   });
 
   it("sees a side column by its tabs once a draft has replaced its placeholder", () => {

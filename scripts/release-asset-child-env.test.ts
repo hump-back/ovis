@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { actionlintArchive } from "./actionlint-asset.ts";
@@ -63,48 +63,6 @@ linux("two downloads can use the job token without passing it to a child", () =>
   expect(ran.stdout.toString()).toBe("archive\narchive\n");
   expect(ran.exitCode).toBe(0);
   expect(f.seen()).toEqual(["after-download:"]);
-});
-
-linux("the bundle archives in-process without spawning tar or leaking the job token", () => {
-  using f = fixture();
-  const script = f.copy("scripts/build-remote-bundle.ts");
-  f.copy("scripts/release-asset.ts");
-  f.copy("scripts/pty-sidecar.ts");
-  f.copy("scripts/remote-bundle-assets.ts");
-  f.write("packages/protocol/machines.ts", "export const REMOTE_BUNDLE_VERSION = 1;");
-  f.write("dist/index.html", "");
-  f.write("package.json", '{"version":"1.0.0"}');
-  // No compiler or external download is needed to exercise the real bundle archive creation.
-  f.write("scripts/server-artifact.ts", `
-    import { mkdirSync } from "node:fs";
-    export const binaryName = () => "server";
-    export const stageServerArtifact = ({ dir }) => mkdirSync(dir, { recursive: true });
-  `);
-  f.plant("bin/tar", "bundle-tar", 'exec /usr/bin/tar "$@"');
-  const ran = f.run([bin, script, "win32-x64"]);
-  expect(ran.stderr.toString()).toBe("");
-  expect(ran.exitCode).toBe(0);
-  expect(existsSync(join(f.dir, "remote-bundles/herdr-web-ui-win32-x64.tgz"))).toBe(true);
-  expect(f.seen()).toEqual([""]);
-});
-
-linux("the CI bundle rechecks its prefetched herdr before starting the build", () => {
-  using f = fixture();
-  const script = f.copy("scripts/build-remote-bundle.ts");
-  f.copy("scripts/release-asset.ts");
-  f.copy("scripts/pty-sidecar.ts");
-  f.copy("scripts/remote-bundle-assets.ts");
-  f.write("packages/protocol/machines.ts", "export const REMOTE_BUNDLE_VERSION = 1;");
-  f.write("dist/index.html", "");
-  f.write("node_modules/.cache/bundle-herdr-0.9.3/herdr-linux-x86_64", "corrupt fixture");
-  f.write("scripts/server-artifact.ts", `
-    export const binaryName = () => "server";
-    export const stageServerArtifact = () => { throw new Error("started before checking herdr"); };
-  `);
-  const ran = f.run([bin, script, "linux-x64"]);
-  expect(ran.exitCode).toBe(1);
-  expect(ran.stderr.toString()).toContain("Runtime checksum mismatch");
-  expect(ran.stderr.toString()).not.toContain("started before checking herdr");
 });
 
 linux("check's Git identity probe and normal steps do not inherit the job token", () => {

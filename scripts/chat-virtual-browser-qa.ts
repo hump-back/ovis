@@ -7,6 +7,7 @@ import { chromium, type Locator, type Page } from "playwright-core";
 import type { ConversationTurn } from "../packages/protocol/protocol.ts";
 import type {} from "./chat-virtual-fixture.tsx";
 import { appContext } from "./app-context.ts";
+import { gotoFirstLoad } from "./browser-page.ts";
 import { applyFixtureTailwindToCss, skipTailwindCssPlugin } from "./fixture-css.ts";
 import { partUnits } from "./script-parts.ts";
 
@@ -280,14 +281,13 @@ try {
   const part = partUnits();
   for (const [width, status, reducedMotion] of part.own([[1440, "idle", "no-preference"], [390, "idle", "no-preference"], [1440, "working", "no-preference"], [390, "working", "no-preference"], [1440, "working", "reduce"], [390, "working", "reduce"]] as const)) {
     longRead = { asked: Promise.withResolvers<void>(), answer: Promise.withResolvers<void>() };
-    const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 900 }, locale: "en-US", reducedMotion });
+    const context = await appContext(browser, { viewport: { width, height: width === 390 ? 844 : 900 }, reducedMotion });
     await context.addInitScript(() => localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", theme: "dark" })));
     const page = await context.newPage();
     activePage = page;
     page.setDefaultTimeout(15_000);
     await throttled(page);
-    await page.goto(`http://127.0.0.1:${server.port}/`);
-    await page.getByText("REVISION-0", { exact: true }).waitFor();
+    await gotoFirstLoad(page, `http://127.0.0.1:${server.port}/`, { waitFor: page.getByText("REVISION-0", { exact: true }) });
     await page.evaluate((narrow) => window.chatQa.resize(543, narrow ? 478 : undefined), width > 478);
     await page.evaluate((status) => { window.chatQa.status(status); window.chatQa.machine("long"); }, status);
     const unasked = setTimeout(() => longRead.asked.reject(new Error("the long chat never asked for its conversation")), 15_000);
@@ -326,14 +326,13 @@ try {
   }
   if (part.next()) {
     longRead = { asked: Promise.withResolvers<void>(), answer: Promise.withResolvers<void>() };
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "en-US" });
+    const context = await appContext(browser, { viewport: { width: 1440, height: 900 } });
     await context.addInitScript(() => localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", theme: "dark" })));
     const page = await context.newPage();
     activePage = page;
     page.setDefaultTimeout(15_000);
     await throttled(page);
-    await page.goto(`http://127.0.0.1:${server.port}/`);
-    await page.getByText("REVISION-0", { exact: true }).waitFor();
+    await gotoFirstLoad(page, `http://127.0.0.1:${server.port}/`, { waitFor: page.getByText("REVISION-0", { exact: true }) });
     await page.evaluate(() => window.chatQa.resize(543, 478));
     await page.evaluate(() => { window.chatQa.status("idle"); window.chatQa.machine("long"); });
     const unasked = setTimeout(() => longRead.asked.reject(new Error("the long chat never asked for its conversation")), 15_000);
@@ -390,14 +389,13 @@ try {
     await context.close();
   }
   for (const width of part.own([1440, 390] as const)) {
-    const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 900 }, locale: "en-US" });
+    const context = await appContext(browser, { viewport: { width, height: width === 390 ? 844 : 900 } });
     await context.addInitScript(() => localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", theme: "dark" })));
     const page = await context.newPage();
     activePage = page;
     page.setDefaultTimeout(15_000);
     await throttled(page);
-    await page.goto(`http://127.0.0.1:${server.port}/`);
-    await page.getByText("REVISION-0", { exact: true }).waitFor();
+    await gotoFirstLoad(page, `http://127.0.0.1:${server.port}/`, { waitFor: page.getByText("REVISION-0", { exact: true }) });
     await page.evaluate(() => { window.chatQa.status("idle"); window.chatQa.machine("fold"); });
     await page.getByText("FOLD-CHAT-END", { exact: true }).waitFor();
     const newest = page.locator("[data-chat-row]").filter({ hasText: "FOLD-CHAT-END" });
@@ -509,8 +507,7 @@ try {
     activePage = page;
     page.setDefaultTimeout(15_000);
     await throttled(page);
-    await page.goto(`http://127.0.0.1:${server.port}/`);
-    await page.getByText("REVISION-0", { exact: true }).waitFor();
+    await gotoFirstLoad(page, `http://127.0.0.1:${server.port}/`, { waitFor: page.getByText("REVISION-0", { exact: true }) });
     await page.evaluate(() => { window.chatQa.status("idle"); window.chatQa.machine("code"); });
     await page.getByText("CODE-CHAT-END", { exact: true }).waitFor();
     const code = page.locator("[data-chat-row]").filter({ hasText: "CODE-CHAT-END" }).locator(".markdown-code");
@@ -540,7 +537,7 @@ try {
   for (const [width, theme] of part.own([[1440, "dark"], [1440, "light"], [390, "dark"], [390, "light"]] as const)) {
     revision = 0; epoch = 1; holdOlder = false; olderReads = 0; wholeReads = 0;
     newestStart = 0; beginsAtOrigin = false; slideReads = 0;
-    const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 900 }, colorScheme: theme, locale: "en-US" });
+    const context = await appContext(browser, { viewport: { width, height: width === 390 ? 844 : 900 }, colorScheme: theme });
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     await context.addInitScript((theme) => localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", theme })), theme);
     const page = await context.newPage();
@@ -549,8 +546,7 @@ try {
     const errors: string[] = [];
     page.on("pageerror", (error) => { errors.push(error.message); console.error(error.message); });
     await throttled(page);
-    await page.goto(`http://127.0.0.1:${server.port}/`);
-    await page.getByText("REVISION-0", { exact: true }).waitFor();
+    await gotoFirstLoad(page, `http://127.0.0.1:${server.port}/`, { waitFor: page.getByText("REVISION-0", { exact: true }) });
     await settleBottom(page);
     const initial = await metrics(page);
     assert.ok(initial.mounted > 0 && initial.mounted < 80, JSON.stringify(initial));

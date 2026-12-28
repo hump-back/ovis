@@ -3,14 +3,13 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { HC_UPDATE_FIRST, HC_UPDATE_REQUIRED, MIN_HC_VERSION } from "../../../../packages/protocol/hc-version.ts";
-import { DESKTOP_APP_UPDATES, type InstalledNotes, type UpdateNotes, type UpdateStatus } from "../../../../packages/protocol/update.ts";
-import * as desktopUpdate from "../lib/desktopUpdate.ts";
+import type { InstalledNotes, UpdateNotes, UpdateStatus } from "../../../../packages/protocol/update.ts";
 import { SettingsProvider } from "../lib/settings.ts";
 import { withGlobals, withLanguages } from "../lib/test-helpers.ts";
 import type { UpdatesModel } from "../lib/updates.ts";
 import * as herdrUpdate from "../lib/herdrUpdate.ts";
 import { SettingsBare } from "./SettingsControls.tsx";
-import { DesktopUpdateNotice, HerdrUpdateControls, UpdateControls, UpdateNotice } from "./UpdateControls.tsx";
+import { HerdrUpdateControls, UpdateControls, UpdateNotice } from "./UpdateControls.tsx";
 
 Object.assign(globalThis, { __APP_VERSION__: "0.4.22" });
 
@@ -179,92 +178,6 @@ describe("update failure announcements", () => {
       createElement(SettingsBare.Provider, { value: bare }, createElement(HerdrUpdateControls, { enabled: true, herdrVersion: "1.0" })))));
     expect(html).toContain('role="alert"');
     expect(html).toContain("Update herdr");
-  });
-});
-
-describe("About's row for the desktop app itself", () => {
-  const desktopServer = updates({ ...blocked, managed: false, blocked_reason: DESKTOP_APP_UPDATES });
-  const idle: desktopUpdate.AppUpdate = { version: "0.5.8", phase: "idle", update: null, percent: null, error: null, channel: null };
-  const row = (state: desktopUpdate.AppUpdate | null, model = desktopServer): string => {
-    using _hook = spyOn(desktopUpdate, "useDesktopAppUpdate").mockReturnValue(state && { state, installing: false, check: () => undefined, install: () => undefined, setChannel: null });
-    return render(true, model);
-  };
-
-  it("puts the app's version and Check for updates where the sentence said updates come with the app", () => {
-    const html = row(idle);
-    expect(html).toContain("Running v0.5.8");
-    expect(html).toMatch(/<button type="button" class="btn">Check for updates<\/button>/);
-    expect(html).not.toContain("updates come with the app");
-  });
-
-  it("keeps the sentence in a browser, where there is no app to check", () => {
-    expect(row(null)).toContain("updates come with the app");
-  });
-
-  it("is the server's own row on a server that is not the app's", () => {
-    const html = row(idle, updates({ ...blocked, blocked_reason: null }));
-    expect(html).toContain("Running v0.4.22");
-    expect(html).not.toContain("Running v0.5.8");
-  });
-
-  it("holds Check for updates while it checks and downloads, with the download's progress", () => {
-    expect(row({ ...idle, phase: "checking" })).toMatch(/Checking for updates…<\/span><button type="button" class="btn" disabled="">Check for updates<\/button>/);
-    const downloading = row({ ...idle, phase: "downloading", update: "0.5.9", percent: 42 });
-    expect(downloading).toContain("Downloading Ovis 0.5.9… 42%");
-    expect(downloading).toContain('disabled="">Check for updates');
-    expect(row({ ...idle, phase: "downloading", update: "0.5.9" })).toContain("Downloading Ovis 0.5.9…<");
-  });
-
-  it("offers Restart to Update once the app holds the update", () => {
-    const html = row({ ...idle, phase: "ready", update: "0.5.9" });
-    expect(html).toContain("Ovis 0.5.9 is ready.");
-    expect(html).toMatch(/<button type="button" class="btn btn-primary">Restart to Update<\/button>/);
-    expect(html).not.toContain(">Check for updates<");
-  });
-
-  it("says a failed check in one line, the whole error in its title, and offers the check again", () => {
-    const html = row({ ...idle, phase: "failed", error: "net::ERR_INTERNET_DISCONNECTED\n    at SimpleURLLoaderWrapper" });
-    expect(html).toContain('role="alert"');
-    expect(html).toContain(">The update did not go through: net::ERR_INTERNET_DISCONNECTED<");
-    expect(html).toContain('title="net::ERR_INTERNET_DISCONNECTED');
-    expect(html).toContain(">Check for updates<");
-  });
-
-  it("offers no check from a build that does not update itself", () => {
-    const html = row({ ...idle, phase: "off" });
-    expect(html).toContain("This build of the app does not update itself.");
-    expect(html).not.toContain("<button");
-  });
-});
-
-describe("the desktop app's update line", () => {
-  const line = (update: Parameters<typeof DesktopUpdateNotice>[0]["update"], language = "en"): string => withLanguages([language], () =>
-    renderToStaticMarkup(createElement(SettingsProvider, null, createElement(DesktopUpdateNotice, { update }))));
-  const ready = { version: "0.5.3", installing: false, install: () => undefined, close: () => undefined };
-
-  it("names the version, with Restart to Update and a Close", () => {
-    const html = line(ready);
-    expect(html).toContain('class="update-notice is-line"');
-    expect(html).toContain("Ovis 0.5.3 is ready.");
-    expect(html).toMatch(/<button type="button" class="btn btn-primary">Restart to Update<\/button>/);
-    expect(html).toContain('aria-label="Dismiss"');
-  });
-
-  it("holds its button while the app installs", () => {
-    expect(line({ ...ready, installing: true })).toMatch(/<button type="button" class="btn btn-primary" disabled="">Restart to Update<\/button>/);
-  });
-
-  it("is not drawn with no update, a closed line or in a browser", () => {
-    expect(line(null)).toBe("");
-  });
-
-  it("names Restart to Update as the app's tray does, in every language", async () => {
-    const { desktopText } = await import("../../../desktop/src/text.ts");
-    for (const language of ["ko", "ja", "zh"] as const) {
-      const html = line(ready, language);
-      expect(html).toContain(`>${desktopText(language)("Restart to Update")}</button>`);
-      expect(html).toContain(`${desktopText(language)("Ovis {version} is ready", { version: "0.5.3" })}`);
-    }
   });
 });
 

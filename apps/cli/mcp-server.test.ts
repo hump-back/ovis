@@ -65,6 +65,9 @@ describe("MCP security primitives & arg validation", () => {
     expect(() => parseMcpArgs(["--http", "--port", "0", "--token-env", "MCP_TOKEN"], {})).toThrow(/unset or empty/);
     expect(() => parseMcpArgs(["--http", "--port", "0", "--token-env", "MCP_TOKEN"], { MCP_TOKEN: "   " })).toThrow(/unset or empty/);
     expect(() => parseMcpArgs(["--http", "--token-env", "MCP_TOKEN"], { MCP_TOKEN: "ok" })).toThrow(/--port/);
+    expect(() => parseMcpArgs(["--restart-wait", "soon"], {})).toThrow(/--restart-wait/);
+    expect(parseMcpArgs(["--restart-wait", "0"], {}).restartWaitMs).toBe(0);
+    expect(parseMcpArgs([], {})).not.toHaveProperty("restartWaitMs");
     expect(() =>
       parseMcpArgs(["--http", "--port", "0", "--host", "0.0.0.0", "--token-env", "MCP_TOKEN"], { MCP_TOKEN: "ok" }),
     ).toThrow(/non-loopback/);
@@ -170,7 +173,7 @@ describe("MCP security primitives & arg validation", () => {
     expect(await run(["--url", "http://127.0.0.1:4190"], unreadable)).toBe(0);
     expect(await run([], unreadable, { OVIS_URL: "http://127.0.0.1:4191" })).toBe(0);
     expect(asked).toBe(0);
-    expect(await run([], async () => ({ origin: "http://127.0.0.1:4192", desktop: null }))).toBe(0);
+    expect(await run([], async () => "http://127.0.0.1:4192")).toBe(0);
     expect(urls).toEqual(["http://127.0.0.1:4190", "http://127.0.0.1:4191", "http://127.0.0.1:4192"]);
   });
 });

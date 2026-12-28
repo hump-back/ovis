@@ -1,0 +1,40 @@
+
+[0m[38;2;215;119;87m ▐[0m[38;2;215;119;87m[48;2;0;0;0m▛███▛█   [0m[1mClaude Code [0m[38;2;168;168;168mv2.1.354[0m
+[0m[38;2;215;119;87m▝▜[0m[38;2;215;119;87m[48;2;0;0;0m█████[0m[38;2;215;119;87m█▀  [0m[38;2;168;168;168mOpus 5.6 · API Usage Billing[0m
+[0m[38;2;215;119;87m ▝▝   ▝▝   [0m[38;2;168;168;168m~/x-model[0m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [0m[1mSelect model[0m
+  [0m[38;2;168;168;168mYour pick is the default for new sessions. For other models, use --model.[0m
+
+    [0m[38;2;168;168;168m1. [0mDefault (recommended)  [0m[38;2;168;168;168mUse the default model (currently [0m[38;2;215;119;87mOpus 5.6[0m[38;2;168;168;168m) · $4/$20 per Mtok[0m
+  [0m[38;2;177;185;249m❯[0m [0m[38;2;168;168;168m2. [0m[38;2;78;186;101mOpus[0m [0m[38;2;78;186;101m✔[0m                 [0m[38;2;215;119;87mOpus 5.6[0m[38;2;168;168;168m · For complex work and everyday tasks · $4/$20 per Mtok[0m
+    [0m[38;2;168;168;168m3. [0mFable                  [0m[38;2;168;168;168mFable 5.2 · For your toughest challenges · $8/$40 per Mtok[0m
+    [0m[38;2;168;168;168m4. [0mSonnet                 [0m[38;2;168;168;168mSonnet 5.6 · Most efficient for simpler tasks · $2/$10 per Mtok[0m
+    [0m[38;2;168;168;168m5. [0mHaiku                  [0m[38;2;168;168;168mHaiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok ($0.50/$2.50 for prompts [0m
+                              [0m[38;2;168;168;168mover 100k)[0m
+
+  [0m[38;2;215;119;87m◐[0m[38;2;168;168;168m Medium effort (default) ←/→ to adjust[0m
+
+  [0m[38;2;168;168;168m↑/↓ to navigate · s to use this session only · enter to save · esc to cancel[0m

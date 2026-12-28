@@ -4,6 +4,7 @@ import { accountDeviceId, exportAccountKey } from "../../../packages/crypto/acco
 import { FakeAccountService } from "../../../packages/mux/account-service-fake.ts";
 import { importPublicKey } from "../../../packages/mux/relay-e2ee.ts";
 import { rotateRelayIdentity } from "../relay/identity.ts";
+import type { RelayService } from "../relay/service.ts";
 import { pressOnce, type PressServices } from "./one-press.ts";
 import { relayAccountFixture, relayFixture, type TestClock } from "../relay/test-helpers.ts";
 
@@ -20,7 +21,7 @@ export async function registerSnapshotPc(service: FakeAccountService, fixture: {
  * a listing of its own, admitted by a fresh two-step sign-in, and bound by its own press, so its binding names the
  * admitted listing and every later read confirms it.
  */
-export async function pressInto(service: FakeAccountService, services: PressServices, account = ACCOUNT): Promise<void> {
+export async function pressInto(service: FakeAccountService, services: PressServices & { readonly relay: Pick<RelayService, "setRelayAccount"> }, account = ACCOUNT): Promise<void> {
   const identity = services.relay.currentIdentity();
   if (!identity) throw new Error("The PC has no relay identity");
   service.opensAll = true;

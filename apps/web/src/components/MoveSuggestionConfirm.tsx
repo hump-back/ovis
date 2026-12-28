@@ -1,7 +1,6 @@
 /**
  * The move suggestion's one-time confirm (MoveSuggestion.tsx): what moves and what stays behind, as the move's plan lists
- * them, what switching back does (for the desktop app's import: that herdr stays as it is), then the move's own start,
- * sent once.
+ * them, what switching back does, then the move's own start, sent once.
  */
 import { useId, useRef, useState, type MutableRefObject } from "react";
 import { X } from "lucide-react";
@@ -10,12 +9,11 @@ import type { MovePlan, MovePlanResponse } from "../../../../packages/protocol/r
 import { fetchMovePlan, installHerdrCore, startMove } from "../lib/api.ts";
 import { useT, type Translate } from "../lib/i18n.ts";
 import { PlanView, useFreshStartReview } from "./RuntimeMoveViews.tsx";
-import { said, type MoveMode } from "../lib/runtimeMove.ts";
+import { said } from "../lib/runtimeMove.ts";
 import { UiDialog, UiDialogBody, UiDialogFooter, UiDialogHeader, UiDialogTitle } from "./ui/Dialog.tsx";
 
 interface ConfirmProps {
   answer: MovePlanResponse;
-  mode: MoveMode;
   /** held from the start's press until it fails: no second start, and no close, while it is on its way */
   sending: MutableRefObject<boolean>;
   /** the dialog while it is open, so the suggestion can tell whether it holds the focus */
@@ -25,7 +23,7 @@ interface ConfirmProps {
   onStarted: () => void;
 }
 
-export function MoveConfirm({ answer, mode, sending, holder, onAnswer, onClose, onStarted }: ConfirmProps) {
+export function MoveConfirm({ answer, sending, holder, onAnswer, onClose, onStarted }: ConfirmProps) {
   const t = useT();
   const id = useId();
   const first = useRef<HTMLButtonElement>(null);
@@ -34,7 +32,7 @@ export function MoveConfirm({ answer, mode, sending, holder, onAnswer, onClose, 
   const [error, setError] = useState<string | null>(null);
 
   const plan = current.available ? current.plan : null;
-  const fresh = useFreshStartReview(t, plan, mode);
+  const fresh = useFreshStartReview(t, plan);
   const install = current.available ? null : current.install ?? null;
 
   const move = async (): Promise<void> => {
@@ -81,7 +79,7 @@ export function MoveConfirm({ answer, mode, sending, holder, onAnswer, onClose, 
       data-testid="move-suggestion-confirm"
     >
       <UiDialogHeader>
-        <UiDialogTitle id={`${id}-title`}>{mode === "import" ? t("Bring herdr's work into the app?") : t("Move to herdr-core?")}</UiDialogTitle>
+        <UiDialogTitle id={`${id}-title`}>{t("Move to herdr-core?")}</UiDialogTitle>
         <button type="button" className="icon-button" aria-label={t("Close")} disabled={pending} onClick={onClose}><X aria-hidden="true" /></button>
       </UiDialogHeader>
       <UiDialogBody>
@@ -98,32 +96,24 @@ export function MoveConfirm({ answer, mode, sending, holder, onAnswer, onClose, 
         </ul>
         </>}
         {fresh.notice}
-        {plan !== null && <PlanWait t={t} plan={plan} mode={mode} />}
+        {plan !== null && <PlanWait t={t} plan={plan} />}
         {install !== null && <p className="move-suggestion-note m-0 mb-2 text-text-dim text-xs">{t("First installs herdr-core {version} into ~/.local/bin.", { version: install.version })}</p>}
-        <p className="move-suggestion-note m-0 mb-2 text-text-dim text-xs">{mode === "import"
-          ? t("herdr keeps running as it is: its shells stay open there, and nothing switches. Agents you close in herdr for the import stay closed there.")
-          : t("To go back, switch to herdr in Settings → Runtime. That changes which engine Ovis shows: it does not move terminals back or reopen the agents the move closed.")}</p>
+        <p className="move-suggestion-note m-0 mb-2 text-text-dim text-xs">{t("To go back, switch to herdr in Settings → Runtime. That changes which engine Ovis shows: it does not move terminals back or reopen the agents the move closed.")}</p>
         {error !== null && <p className="move-suggestion-error m-0 mt-2 text-status-blocked text-xs [overflow-wrap:anywhere]" role="alert">{error}</p>}
       </UiDialogBody>
       <UiDialogFooter>
         <button ref={first} type="button" className="btn" disabled={pending} onClick={onClose}>{t("Cancel")}</button>
-        <button type="button" className="btn btn-primary" disabled={pending || fresh.pending} aria-busy={pending} onClick={() => void move()}>{install ? t("Install and review") : mode === "import" ? t("Bring it in") : t("Move to herdr-core")}</button>
+        <button type="button" className="btn btn-primary" disabled={pending || fresh.pending} aria-busy={pending} onClick={() => void move()}>{install ? t("Install and review") : t("Move to herdr-core")}</button>
       </UiDialogFooter>
     </UiDialog>
   );
 }
 
 /** why the move would not go at once: busy panes (an agent waiting for you included), and input Ovis cannot see is empty */
-function PlanWait({ t, plan, mode }: { t: Translate; plan: MovePlan; mode: MoveMode }) {
+function PlanWait({ t, plan }: { t: Translate; plan: MovePlan }) {
   const busy = plan.panes.some((pane) => pane.verdict.kind === "busy");
   const yours = plan.panes.some((pane) => pane.verdict.kind === "needs_you");
   if (!busy && !yours) return null;
-  // the import types nothing into herdr: every agent there is the person's to close
-  if (mode === "import") return <>
-    {busy && <p className="move-suggestion-note m-0 mb-2 text-text-dim text-xs">{t("Agents at work and running commands in herdr: the import waits for them.")}</p>}
-    {yours && <p className="move-suggestion-note m-0 mb-2 text-text-dim text-xs">{t("Close each agent in herdr yourself once it is done: the import then goes on and reopens its conversation in the app.")}</p>}
-    <p className="move-suggestion-note m-0 mb-2 text-text-dim text-xs">{t("Settings → Runtime shows the wait.")}</p>
-  </>;
   return <>
     {busy && <p className="move-suggestion-note m-0 mb-2 text-text-dim text-xs">{t("Agents at work or waiting for you, and running commands: the move waits for them.")}</p>}
     {yours && <p className="move-suggestion-note m-0 mb-2 text-text-dim text-xs">{t("Agents with input Ovis can't see is empty, or that Ovis can't close: clear or send the draft, or close the agent, and the move goes on.")}</p>}

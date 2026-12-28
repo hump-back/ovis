@@ -36,6 +36,20 @@ describe("agent-only chat submit", () => {
     expect(sent).toEqual([]);
   });
 
+  it("says that nothing was sent where the shell may not open the socket", async () => {
+    const { transport, ws, sent } = fixture();
+    ws.readyState = ws.CONNECTING;
+    const result = submitAgentMessageNow({ ...transport, baseUrl: "http://127.0.0.1:7317" }, undefined, pane, "hi");
+    ws.onerror?.({ error: Object.assign(new Error("Failed to connect"), { code: "EPERM" }) });
+    await expect(result).rejects.toMatchObject({ kind: "forbidden", code: "network_forbidden", retryable: false });
+    expect(sent).toEqual([]);
+
+    const other = fixture();
+    const lost = submitAgentMessageNow(other.transport, undefined, pane, "hi");
+    other.ws.onerror?.({});
+    await expect(lost).rejects.toMatchObject({ kind: "unreachable", code: "socket_error" });
+  });
+
   it("pins an optional target to a machine and pane, or stops before submission", async () => {
     const { transport, receive, sent, paths } = fixture();
     const target = { machineId: "east", paneId: pane, binding: "seen-session" };

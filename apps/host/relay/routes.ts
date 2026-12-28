@@ -8,7 +8,7 @@ import { updateRequestAllowed } from "../services/updates/update-api.ts";
 import { ACCOUNT_ID, AccountServiceOffError, NoAccountNamedError, ResetRegistryUnavailableError } from "./service.ts";
 
 /**
- * Drive authority and the outer origin gate are shared with Portal in dispatch.ts. `caller`: the paired device
+ * Drive authority and the outer origin gate are checked before this (dispatch.ts). `caller`: the paired device
  * the request came from, null for this PC itself: it holds the pairing code an offer gives it.
  */
 export async function handleRelayRequest(request: Request, pathname: string, context: ServerContext, caller: string | null = null, local = false, own = false): Promise<Response> {
@@ -37,7 +37,7 @@ export async function handleRelayRequest(request: Request, pathname: string, con
   }
   if (request.method !== "POST") return fail("method_not_allowed", "Use GET for status and POST for relay actions.", 405);
   if (!updateRequestAllowed(request)) return fail("invalid_relay_request", "Use the relay controls from this app.", 403);
-  // A relayed session would hold the relay it runs on; Portal visitors are refused in dispatch.ts (owner_only).
+  // A relayed session would hold the relay it runs on.
   if (context.peer.kind === "relay") return fail("local_required", "Control the relay from a direct connection to this PC.", 403);
   // the account this PC is to join, named by the call that makes the code (docs/relay.md, "Who gets
   // in"): a device that pairs with it is taken into that account alone.
@@ -75,7 +75,7 @@ export async function handleRelayRequest(request: Request, pathname: string, con
         // pending, and nothing is started), or `new`: a fresh one
         const want = request.headers.get("x-ovis-pairing");
         if (want !== null && !/^(new|[0-9a-f]{32})$/.test(want)) return fail("invalid_pairing", "x-ovis-pairing names no pairing.", 400);
-        const carry = want === null ? {} : { pairing: want };
+        const carry = { atPc: own, ...(want === null ? {} : { pairing: want }) };
         return reply(service.offer(caller, account !== null ? { account, ...carry } : { noAccountOnly: request.headers.get("x-ovis-no-account-only") === "1", ...carry }));
       }
       case RELAY_CONTROLS.keep: {
@@ -127,6 +127,9 @@ export async function handleRelayRequest(request: Request, pathname: string, con
     if (error instanceof AccountServiceOffError) return fail(error.code, error.message, 409);
     // a machine makes a code for an account only: its command line says how a device is added there
     if (error instanceof MachineCodeForAccountError) return fail(error.code, error.message, 409);
+    // the device list cannot be read or is gone: the page is told what to do, as GET /api/devices tells it
+    const { error: unread } = context.services.devices;
+    if (unread !== null && error instanceof Error && error.message === unread) return fail("device_store_unavailable", unread, 503);
     return errorResponse(error);
   }
 }

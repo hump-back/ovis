@@ -6,7 +6,6 @@ import { join } from "node:path";
 import type { AgentStatus, HerdrPane, SessionSnapshot } from "../../../../packages/protocol/protocol.ts";
 import { CompletionTracker } from "../../panes/completion.ts";
 import { Finishes } from "../../panes/finishes.ts";
-import { createGjcStatus } from "../gjc/gjc-status.ts";
 import { createServer } from "../../index.ts";
 import { paneAfterStatus } from "../../../../packages/protocol/pane-status.ts";
 import { earliestStart, holderStartedAt } from "./omo.ts";
@@ -728,7 +727,7 @@ describe("OmO panes' status in place of herdr's", () => {
     }
   });
 
-  for (const agent of ["omo", "gjc"] as const) {
+  for (const agent of ["omo", "letta"] as const) {
     it(`publishes one ${agent} baseline and coalesces polls during a large replay`, async () => {
       const path = join(root, `${agent}-baseline.jsonl`);
       writeFileSync(path, lines(message("user"), message("assistant", "stop", undefined, "x".repeat(2 * 1024 * 1024))));
@@ -752,23 +751,26 @@ describe("OmO panes' status in place of herdr's", () => {
           },
         },
       };
-      const tracker = agent === "omo" ? createOmoStatus(deps) : createGjcStatus(deps);
+      // Letta's gate (letta-status.ts): herdr's status stands until the whole file is read
+      const tracker = createOmoStatus(agent === "omo" ? deps : {
+        ...deps, agent, aliases: [], ready: ({ turn, available, complete }) => turn.status !== null && available && complete,
+      });
       const replay = tracker.refresh(herdr().panes);
       try {
         await started.promise;
         const poll = tracker.poll();
         expect(reads).toBe(1);
         expect(told).toEqual([]);
-        if (agent === "gjc") expect(tracker.tracks("omo")).toBe(false);
+        if (agent === "letta") expect(tracker.tracks("omo")).toBe(false);
         release.resolve();
         await Promise.all([replay, poll]);
         expect(told).toEqual([]);
         expect(tracker.tracks("omo")).toBe(true);
         appendFileSync(path, lines(message("user")));
         const append = tracker.poll();
-        if (agent === "gjc") {
+        if (agent === "letta") {
           expect(tracker.tracks("omo")).toBe(false);
-          expect(tracker.apply(snapshotOf(pane("omo", "gjc", "working"))).panes[0]?.agent_status).toBe("working");
+          expect(tracker.apply(snapshotOf(pane("omo", "letta", "working"))).panes[0]?.agent_status).toBe("working");
         }
         await append;
         expect(told).toEqual(["working"]);

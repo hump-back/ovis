@@ -8,7 +8,6 @@ import type { InteractivePrompt } from "../../../packages/protocol/protocol.ts";
 import { openOmoAsks } from "../agents/omo/omo-questions.ts";
 
 import { promptWaitEnded } from "./prompt-askings.ts";
-import { answerKeys } from "./prompt-answer-keys.ts";
 import { currentPrompt, parseInteractivePrompt, onPromptAnswering, readPrompt } from "./prompt-read.ts";
 
 import { parseFallbackPrompt } from "../dialogs/fallback.ts";
@@ -18,7 +17,7 @@ import { hermesLauncherArgv } from "../fixtures/hermes-installed-launcher.ts";
 
 import { labels, CLAUDE_EFFORT_HINT, CLAUDE_MODEL_CLOSED, CLAUDE_MODEL_HINT, CLAUDE_ULTRACODE_SET, claudeEffort, claudeFruitQuestion, claudeModelList, codexModels, piThinking } from "./prompt.fixture.ts";
 
-import { answer, card, claudesWithNoSession, dismiss, expectAnswer, withCard, withPane, heldScreen, twoShared, decoyShared, clippedSharedForm, menu, RESUME, gjcSelector, moving, gjcCustomScreen, openCodeEditorCases, dialog, ALLOW, rows, input, CHECKS, KINDS, ompPicker, pastSettle, type Pane } from "./prompt.answers.fixture.ts";
+import { answer, card, claudesWithNoSession, dismiss, expectAnswer, withCard, withPane, heldScreen, twoShared, decoyShared, clippedSharedForm, menu, RESUME, moving, openCodeEditorCases, dialog, ALLOW, rows, input, CHECKS, KINDS, ompPicker, pastSettle, type Pane } from "./prompt.answers.fixture.ts";
 
 describe("an answer and the menu it was made for (3/4)", () => {
   // #2106 review: omp 18.13's approval menu on a terminal without extended key reporting, where Ctrl+J and Ctrl+M arrive
@@ -145,41 +144,6 @@ describe("an answer and the menu it was made for (3/4)", () => {
       expect(shown.options.map((option) => option.label)).toContain("Enter");
     });
   }));
-
-  test.each([
-    ["Original draft", "Original\ndraft"],
-    ["Original draft", "Orig\ninal draft"],
-    ["Original > draft", "Original\n> draft"],
-    ["Original  draft", "Original \n draft"],
-  ])("submits soft-wrapped GJC draft %s from the live drawing while the viewport shows history", async (text, draft) => {
-    await withPane("gjc", "blocked", gjcCustomScreen(), async (pane) => {
-      pane.visibleScreen = "Earlier output\n\n❯ ";
-      pane.onSent = (sent) => {
-        if (sent === "down") pane.screen = gjcCustomScreen(1);
-        else if (sent === "enter") pane.screen = gjcCustomScreen(1, "");
-        else if (sent.startsWith("text:")) pane.screen = gjcCustomScreen(1, draft);
-      };
-      expect(await answer((await card())!.id, { custom_text: text })).toEqual({ status: 200, code: undefined });
-      expect(pane.sent).toEqual(["down", "enter", `text:\u001b[200~${text}\u001b[201~`, "enter"]);
-    });
-  });
-
-  test("recognizes numbered GJC Other before the clarification row and refuses control characters", () => {
-    const prompt = parseFallbackPrompt("gjc", gjcCustomScreen().replace("Other (type your own)", "2. Other (type your own)"));
-    expect(prompt.custom_option_index).toBe(1);
-    expect(() => answerKeys(prompt, { option_index: 1 })).toThrow();
-    expect(() => answerKeys(prompt, { custom_text: "bad\u001b[201~input" })).toThrow();
-    expect(() => answerKeys(prompt, { custom_text: "Use\nthe terminal" })).toThrow();
-  });
-
-  test("answers a framed GJC question across unrelated output and status redraws", async () => {
-    const screen = (at: number, tick: number) => `Output ${tick}\n◷ 12h${tick}m\n──────────────\n\n${gjcSelector(at)}\n──────────────\n`;
-    await withCard("gjc", "blocked", screen(0, 23), async (pane, prompt) => {
-      pane.screen = screen(0, 24);
-      pane.onSent = (sent) => { if (sent === "down") pane.screen = screen(1, 25); };
-      await expectAnswer(pane, prompt.id, { option_index: 1 }, 200, ["down", "enter"]);
-    });
-  });
 
   test("tells its listeners as an answer begins, before any key, and once it was delivered to a card the agent waits on", async () => {
     await withPane("codex", "blocked", menu(RESUME), async (pane) => {

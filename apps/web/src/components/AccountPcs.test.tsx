@@ -3,8 +3,8 @@ import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { openPage, reactProps, type Page } from "../lib/page.fixture.ts";
 
-import type { MyPc } from "../lib/account/myPcs.ts";
-import type { PcStatus } from "../lib/relay/pcStatus.ts";
+import type { MyPc } from "../../../../next/bridge/lib/account/myPcs.ts";
+import type { PcStatus } from "../../../../next/bridge/lib/relay/pcStatus.ts";
 import { SettingsProvider } from "../lib/settings.ts";
 import { AccountPcList, AccountSignIn, CheckPcsButton, accountPcStateText, listedPcStateText } from "./AccountPcs.tsx";
 
@@ -182,7 +182,7 @@ describe("listedPcStateText", () => {
     expect(accountPcStateText(pc({ joined: true }), t as never)).toBe("Checking… · Needs approval");
   });
 
-  // r14b: an SSH add refused for an old sign-in left the PC listed, and this list already said it was in the account
+  // r14b: an add refused for an old sign-in left the PC listed, and this list already said it was in the account
   it("never says in your account for a PC that is only listed or admitted: it has not taken its place there", () => {
     expect(listedPcStateText(pc(), t as never)).toBe("Waiting to be added");
   });

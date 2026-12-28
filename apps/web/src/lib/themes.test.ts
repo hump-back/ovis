@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
-import { contrastRatio } from "./terminalFold.ts";
+import { contrastRatio } from "../../../../packages/terminal/terminalFold.ts";
 import { resolveEntry } from "./themeCss.ts";
 import { DEFAULT_THEME, isThemeId, pickTheme, rowFor, terminalColors, THEME_IDS, themeColor } from "./themes.ts";
 

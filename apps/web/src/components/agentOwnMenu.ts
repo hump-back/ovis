@@ -7,7 +7,9 @@ import { useHiddenMachines } from "../lib/hiddenMachines.ts";
 import { useT } from "../lib/i18n.ts";
 import { assignAgentGroup, liveGroupKeys, rowAgentGroup } from "../lib/namedAgentGroups.ts";
 import { lockedPinKeys, locksAfterPinToggle, toggleAgentLock } from "../lib/paneLocks.ts";
-import { currentPaneMutes, paneMuteKey, prunePaneMutes, setPaneMutes, subscribePaneMutes, togglePaneMute } from "../lib/paneMutes.ts";
+import { tally, usageCounters } from "../lib/usageCounters.ts";
+import { muteOffered, shownPaneMutes, subscribeShownPaneMutes, togglePaneAlerts } from "../lib/otherPcMutes.ts";
+import { paneMuteKey } from "../lib/paneMutes.ts";
 import { useSettings } from "../lib/settings.ts";
 import { currentSidebarPins, pruneSidebarPins, setSidebarPins, sidebarPinKey, subscribeSidebarPins, toggleSidebarPin } from "../lib/sidebarPins.ts";
 import type { RowMenuItem } from "./RowMenu.tsx";
@@ -17,7 +19,7 @@ import type { RowMenuItem } from "./RowMenu.tsx";
  * Pin / Unpin, Lock, the named groups and Mute alerts.
  * A watching device sees them disabled (it sends no settings); a locked agent keeps its pin.
  */
-export function agentOwnMenuItems({ pinnable = true, pinned, locked, locks, groups, muted, watching, run, t }: {
+export function agentOwnMenuItems({ pinnable = true, pinned, locked, locks, groups, muted, mutable = true, watching, run, t }: {
   /** false leaves Pin / Unpin out, where a pin would change nothing in sight */
   pinnable?: boolean;
   pinned: boolean;
@@ -26,8 +28,10 @@ export function agentOwnMenuItems({ pinnable = true, pinned, locked, locks, grou
   locks: boolean;
   /** the named groups it can move to and the one it was put in; null without named groups, or for a background agent */
   groups: { names: readonly string[]; current: string | null; own: string | undefined } | null;
-  /** null where this browser keeps no mutes */
+  /** null where the pane's PC keeps no mutes */
   muted: boolean | null;
+  /** false while the pane's PC takes no change of its mutes from this device */
+  mutable?: boolean;
   watching: boolean;
   run: { pin(): void; lock(): void; group(name: string | null): void; mute(): void };
   t: (key: string, vars?: Record<string, string | number>) => string;
@@ -48,7 +52,7 @@ export function agentOwnMenuItems({ pinnable = true, pinned, locked, locks, grou
     }]),
     // one switch for every alert channel and every browser (lib/paneMutes.ts)
     ...(muted === null ? [] : [{
-      id: "mute", label: muted ? t("Unmute alerts") : t("Mute alerts"), icon: muted ? Bell : BellOff, checked: muted, disabled: watching, run: run.mute,
+      id: "mute", label: muted ? t("Unmute alerts") : t("Mute alerts"), icon: muted ? Bell : BellOff, checked: muted, disabled: !mutable, run: run.mute,
     }]),
   ];
 }
@@ -62,7 +66,7 @@ export function useAgentOwnMenu(machines: readonly Machine[], watching: boolean)
   const t = useT();
   const { settings, update: updateSettings } = useSettings();
   const pinned = useSyncExternalStore(subscribeSidebarPins, currentSidebarPins, currentSidebarPins);
-  const muted = useSyncExternalStore(subscribePaneMutes, currentPaneMutes, currentPaneMutes);
+  const muted = useSyncExternalStore(subscribeShownPaneMutes, shownPaneMutes, shownPaneMutes);
   const locked = useMemo(() => lockedPinKeys(settings.lockedAgents, pinned, settings.agentLocks), [settings.lockedAgents, pinned, settings.agentLocks]);
   // the PCs this device hides are not in `machines`: their pins are kept, not taken for gone panes
   const hidden = useHiddenMachines();
@@ -70,6 +74,8 @@ export function useAgentOwnMenu(machines: readonly Machine[], watching: boolean)
   const groupNames = settings.agentNamedGroups ? settings.agentGroupNames : [];
 
   const togglePin = (key: string): void => {
+    const row = allRows.find(({ machine, entry }) => sidebarPinKey(machine.id, entry.pane.pane_id) === key);
+    if (row) tally(() => usageCounters.paneUse("agent_pin", row.machine.id));
     // pins of panes gone from this server leave with a change of the user's, never by themselves: the
     // list is shared, and a pane this page has not seen yet (a PC still loading) is not gone
     const live = new Set(allRows.map(({ machine, entry }) => sidebarPinKey(machine.id, entry.pane.pane_id)));
@@ -78,9 +84,6 @@ export function useAgentOwnMenu(machines: readonly Machine[], watching: boolean)
     // a lock leaves with its pin, so a pane that later takes the same id is not locked by it; a fresh pin starts unlocked,
     // also of a lock only another tab of this browser saved (lib/settings.ts: a change made from the stored settings)
     updateSettings(({ lockedAgents }) => ({ lockedAgents: locksAfterPinToggle(lockedAgents, next, key) }));
-  };
-  const toggleMute = (machineId: string, paneId: string): void => {
-    if (muted !== null) setPaneMutes(togglePaneMute(prunePaneMutes(muted, machines), paneMuteKey(machineId, paneId)));
   };
   const setGroup = (key: string, name: string | null): boolean => {
     const kept = liveGroupKeys(settings.agentGroupOf, machines, hidden);
@@ -100,6 +103,7 @@ export function useAgentOwnMenu(machines: readonly Machine[], watching: boolean)
     const { machine, entry } = row;
     const key = sidebarPinKey(machine.id, entry.pane.pane_id);
     const isPinned = pinned.includes(key);
+    const mutable = muteOffered(machine, watching);
     const background = groupNames.length > 0 && splitBackgroundRows([row], () => undefined, allRows).background.length > 0;
     return agentOwnMenuItems({
       pinnable: listed || settings.agentLocks,
@@ -107,13 +111,18 @@ export function useAgentOwnMenu(machines: readonly Machine[], watching: boolean)
       locked: locked.has(key),
       locks: settings.agentLocks,
       groups: !listed || groupNames.length === 0 || background ? null : { names: groupNames, current: rowAgentGroup(row, settings.agentGroupOf, groupNames, allRows), own: settings.agentGroupOf[key] },
-      muted: muted === null ? null : muted.includes(paneMuteKey(machine.id, entry.pane.pane_id)),
+      muted: mutable === null ? null : muted.includes(paneMuteKey(machine.id, entry.pane.pane_id)),
+      mutable: mutable === true,
       watching,
       run: {
         pin: options.pin ?? (() => togglePin(key)),
-        lock: () => updateSettings({ lockedAgents: toggleAgentLock(settings.lockedAgents, pinned, key) }),
-        group: (name) => { if (setGroup(key, name) && name !== null) options.grouped?.(name); },
-        mute: () => toggleMute(machine.id, entry.pane.pane_id),
+        lock: () => { tally(() => usageCounters.paneUse("agent_lock", machine.id)); updateSettings({ lockedAgents: toggleAgentLock(settings.lockedAgents, pinned, key) }); },
+        group: (name) => {
+          if (!setGroup(key, name)) return;
+          tally(() => usageCounters.paneUse("agent_group", machine.id));
+          if (name !== null) options.grouped?.(name);
+        },
+        mute: () => { void togglePaneAlerts(machine.id, entry.pane.pane_id, machines); },
       },
       t,
     });

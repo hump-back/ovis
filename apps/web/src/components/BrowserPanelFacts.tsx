@@ -7,7 +7,7 @@
 import { Globe, Info, Lock, TriangleAlert, WifiOff } from "lucide-react";
 
 import type { PanelFailure } from "../lib/browserPanels.ts";
-import { ExternalLink } from "../lib/externalLink.ts";
+import { ExternalLink } from "../../../../next/bridge/lib/externalLink.ts";
 import { useT, type Translate } from "../lib/i18n.ts";
 import { UiPopover, UiPopoverContent, UiPopoverTrigger } from "./ui/Popover.tsx";
 
@@ -15,8 +15,6 @@ export interface PanelFacts {
   /** the page as its PC names it, without the scheme: `localhost:5173/app` */
   address: string;
   pc: string;
-  /** a page of an SSH PC, reached through a port the server forwards while a tab holds it */
-  forwarded: boolean;
   /** the tab that holds it on the server; null for a page of this window alone */
   tab: { name: string; workspace: string | null } | null;
   /** an agent drives it: the panel shows the agent's own browser on that PC, not this window's page */
@@ -25,16 +23,14 @@ export interface PanelFacts {
   site?: boolean;
 }
 
-function closing(t: Translate, { forwarded, tab }: PanelFacts): string {
+function closing(t: Translate, { tab }: PanelFacts): string {
   if (tab === null) return t("Closes the page in this window. What serves the page keeps running.");
-  return forwarded
-    ? t("Ends the page for that tab, and closes the SSH port Ovis opened for it once nothing else shows that port. What serves the page keeps running.")
-    : t("Ends the page for that tab. What serves the page keeps running.");
+  return t("Ends the page for that tab. What serves the page keeps running.");
 }
 
 export function BrowserPanelDetails({ facts, className, modal }: { facts: PanelFacts; className: string; modal: boolean }) {
   const t = useT();
-  const { address, pc, forwarded, tab, agent = false, site = false } = facts;
+  const { address, pc, tab, agent = false, site = false } = facts;
   const label = t("About this page");
   return (
     <UiPopover>
@@ -46,7 +42,7 @@ export function BrowserPanelDetails({ facts, className, modal }: { facts: PanelF
         <dl className="m-0 flex flex-col divide-y divide-border-hairline [&_dd]:m-0 [&_dd]:wrap-anywhere [&_dd]:text-text [&_dt]:text-text-dim">
           {!site && (
             <div className="grid grid-cols-[auto_1fr] gap-x-[var(--space-3)] py-[var(--space-1-5)] first:pt-0 last:pb-0">
-              <dt>{t("Served by")}</dt><dd>{forwarded ? t("{pc}, over SSH", { pc }) : pc}</dd>
+              <dt>{t("Served by")}</dt><dd>{pc}</dd>
             </div>
           )}
           <div className="grid grid-cols-[auto_1fr] gap-x-[var(--space-3)] py-[var(--space-1-5)] first:pt-0 last:pb-0">
@@ -65,26 +61,21 @@ export function BrowserPanelDetails({ facts, className, modal }: { facts: PanelF
   );
 }
 
-/** Failures another try can end: the request went unanswered, or the PC or its port was not there just then. */
-const RETRIED: ReadonlySet<PanelFailure> = new Set(["unanswered", "machine_offline", "machine_not_found", "browser_forward_failed"]);
+/** Failures another try can end: the request went unanswered, or the PC was not there just then. */
+const RETRIED: ReadonlySet<PanelFailure> = new Set(["unanswered", "machine_not_found"]);
 
 function refusal(t: Translate, failure: PanelFailure, pc: string): string {
   switch (failure) {
     case "browser_panel_closed": return t("This page was closed.");
     case "browser_panels_full": return t("{pc} already keeps as many pages as Ovis shows for one PC. Close one first.", { pc });
-    case "browser_pc_unsupported": return t("Ovis shows pages of this PC and of PCs connected over SSH. {pc} is reached another way.", { pc });
+    case "browser_pc_unsupported": return t("Ovis shows only this PC's own pages, and this one is on {pc}.", { pc });
     case "browser_relay_unsupported": return t("A page on a PC's localhost cannot be shown through the relay. Open Ovis at the PC's own address.");
-    case "browser_viewer_elsewhere": return t("This page is forwarded to the PC that runs Ovis. Open Ovis on that PC to see it.");
-    case "browser_forward_failed": return t("Ovis could not open an SSH port to {pc} for this page.", { pc });
     case "pane_not_found": return t("The pane this page was opened from is closed.");
-    case "machine_offline":
     case "machine_not_found": return t("{pc} is disconnected.", { pc });
-    case "owner_only": return t("Only the owner's own signed-in or paired devices can open a page of an SSH PC.");
     case "read_only": return t("This device can only watch.");
     case "unoffered": return t("Update Ovis to open pages of other PCs.");
     case "pc_page": return t("A page on {pc}'s own localhost shows here while an agent there drives it. Open Ovis at {pc}'s own address to see it at other times.", { pc });
     case "browser_not_web":
-    case "browser_wrong_pc":
     case "browser_profile_not_shared":
     case "browser_control_unavailable":
     case "browser_control_not_yours":
@@ -93,6 +84,8 @@ function refusal(t: Translate, failure: PanelFailure, pc: string): string {
     case "browser_control_person_only":
     case "browser_control_paused":
     case "browser_control_ended":
+    case "browser_dialog_open":
+    case "browser_leads_to_file":
     case "browser_action_failed":
     case "unanswered": return t("The page could not be opened.");
   }
@@ -116,9 +109,9 @@ export function BrowserPanelNotice({ address, pc, failure, onRetry }: { address:
   const t = useT();
   const Glyph = failure === null
     ? Globe
-    : failure === "owner_only" || failure === "read_only"
+    : failure === "read_only"
       ? Lock
-      : failure === "machine_offline" || failure === "machine_not_found"
+      : failure === "machine_not_found"
         ? WifiOff
         : TriangleAlert;
   return (

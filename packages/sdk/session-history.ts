@@ -36,7 +36,7 @@ const resumesByTransport = new WeakMap<OvisTransport, Resumes>();
 
 export function createSessionHistoryApi(transport: OvisTransport, machineId = "local") {
   assertValidMachineId(machineId);
-  const post = <T>(url: string, body: unknown, signal?: AbortSignal) => sendSessionChange<T>(transport, url, body, signal);
+  const post = <T>(url: string, body: unknown, signal?: AbortSignal) => sendSessionChange<T>(transport, "sessions.resume", url, body, signal);
   const state = resumesByTransport.get(transport) ?? { pending: new Set<string>(), recent: new Map<string, RecentResume>() };
   resumesByTransport.set(transport, state);
 

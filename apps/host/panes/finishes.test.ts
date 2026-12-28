@@ -1,8 +1,9 @@
-import { expect, it } from "bun:test";
+import { expect, it, spyOn } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentStatus, SessionSnapshot } from "../../../packages/protocol/protocol.ts";
 import machines from "../../web/site/demo/fixtures/machines.json";
+import * as coreRuntime from "../herdr-core/runtime.ts";
 import { CompletionTracker } from "./completion.ts";
 import { Finishes, finishHerdrIdentity, herdrLifetime } from "./finishes.ts";
 import { LaunchedAgents } from "./launched-agents.ts";
@@ -135,6 +136,22 @@ it("recognizes a replaced socket file and Windows marker incarnation, never just
   expect(finishHerdrIdentity(join(dir, "missing"), "linux")).toBeNull();
 }));
 
+it("tells a Windows core by its process, whose pipe has no file to read", () => {
+  const core = { socket: "\\\\.\\pipe\\herdr-core-me-work.sock", pid: 4_120, started: 1_790_829_888_292 };
+  const reached = spyOn(coreRuntime, "coreIdentity").mockReturnValue(core);
+  try {
+    const named = finishHerdrIdentity(undefined, "win32");
+    expect(named).not.toBeNull();
+    // the next Ovis reads the same process, and another core can get the last one's pid
+    reached.mockReturnValue({ ...core });
+    expect(finishHerdrIdentity(undefined, "win32")).toBe(named);
+    reached.mockReturnValue({ ...core, started: core.started + 60_000 });
+    expect(finishHerdrIdentity(undefined, "win32")).not.toBe(named);
+    reached.mockReturnValue({ ...core, pid: core.pid + 4 });
+    expect(finishHerdrIdentity(undefined, "win32")).not.toBe(named);
+  } finally { reached.mockRestore(); }
+});
+
 it("keeps a moved pane's finish count under its new ID, so a finish read before the move stays read (#1503)", () => {
   const finishes = new Finishes(() => "daemon-a");
   finishes.status("w1:p1", "working");
@@ -154,6 +171,8 @@ it("counts a moved pane's finishes above what a reused new ID had, and renumbers
   finishes.status("w1:p1", "working");
   expect(finishes.status("w1:p1", "done").finish_id).toBe(1);
   const renumber = finishes.moved("w1:p1", "w2:p1");
+  // SeenStore uses the new number before another status frame can advance the counter.
+  expect(finishes.current("w2:p1")).toBe(5);
   expect(finishes.status("w2:p1", "done").finish_id).toBe(5);
   expect(renumber(1)).toBe(5);
   expect(renumber(0)).toBe(0);

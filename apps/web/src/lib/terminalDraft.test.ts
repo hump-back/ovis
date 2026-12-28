@@ -3,6 +3,7 @@ import { paneStorageId, type Machine } from "../../../../packages/protocol/machi
 import { composerDraftKey, composerDrafts } from "./composerDraft.ts";
 import { HELD_RECORD_VERSION } from "./draft.ts";
 import { paneLifetimes } from "./paneLifetime.ts";
+import { memoryStorage, stubGlobals } from "./test-helpers.ts";
 import { acknowledgeTerminalDraft, readTerminalDraft, setTerminalDraftSending, terminalDraftSending, terminalDraftVersion, writeTerminalDraft } from "./terminalDraft.ts";
 
 it("preserves edits across remounts and confines acknowledgements to the submitting PC/pane", () => {
@@ -113,6 +114,22 @@ it("keeps a line that holds an API key or token in this page alone, never in sto
   expect([...data.values()].some((value) => value.includes(SK))).toBe(false);
   expect(paneLifetimes.unsent().some((item) => item.text.includes(SK))).toBe(false);
 }));
+
+it("shows each change of a line that the new screens make in another tab, also one it never wrote itself", async () => {
+  const localStorage = memoryStorage(), heard: ((event: { key: string; newValue: string }) => void)[] = [], file = Bun.resolveSync("./terminalDraft.ts", import.meta.dir), mine = require.cache[file]!;
+  const restore = stubGlobals({ localStorage, window: { localStorage, addEventListener: (name: string, listener: () => void) => { if (name === "storage") heard.push(listener); } } });
+  delete require.cache[file];
+  try {
+    herdr("shared", "shared-herdr");
+    const line = await import("./terminalDraft.ts"), owner = paneStorageId("shared", "w1:p1"), shown: string[] = [];
+    line.subscribeTerminalDraft(() => shown.push(line.readTerminalDraft(owner)));
+    for (const text of ["make", "make release"]) {
+      localStorage.setItem(`ovis:terminal-line:${owner}`, text);
+      for (const listener of heard) listener({ key: `ovis:terminal-line:${owner}`, newValue: text });
+    }
+    expect(shown).toEqual(["make", "make release"]);
+  } finally { restore(); require.cache[file] = mine; }
+});
 
 it("carries an older server's unsent draft when the app replaces the page, and nothing of a line that holds a key (#2523)", () => withStorage((data, written) => {
   paneLifetimes.observe([{ id: "older", snapshot: { panes: [] } } as unknown as Machine]);

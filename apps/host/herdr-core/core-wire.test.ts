@@ -842,7 +842,7 @@ describe("herdr-core adapter", () => {
     core.notify(channel, "event", { seq: 2, type: "status", terminal: "t1", data: { status: { state: "working" } } });
     core.notify(channel, "event", { seq: 3, type: "foreground", terminal: "t1", data: { ...letta, pid: 12 } });
     core.notify(channel, "event", { seq: 4, type: "foreground", terminal: "t1", data: { pid: 13, name: "bash", argv: ["bash"] } });
-    core.notify(channel, "event", { seq: 5, type: "foreground", terminal: "t1", data: { pid: 14, name: "devin", argv: ["devin"] } });
+    core.notify(channel, "event", { seq: 5, type: "foreground", terminal: "t1", data: { pid: 14, name: "qwen", argv: ["qwen"] } });
     core.notify(channel, "missed", { seq: 9, terminals: [] });
     await ended.promise;
     expect(frames).toEqual([
@@ -850,7 +850,7 @@ describe("herdr-core adapter", () => {
       { event: "pane.updated", data: { type: "pane_updated", pane_id: "t1" } },
       { event: "pane.agent_status_changed", data: { pane_id: "t1", agent_status: "working", agent: null } },
       { event: "pane.updated", data: { type: "pane_updated", pane_id: "t1" } },
-      { event: "pane.agent_status_changed", data: { pane_id: "t1", agent_status: "working", agent: "devin" } },
+      { event: "pane.agent_status_changed", data: { pane_id: "t1", agent_status: "working", agent: "qwen" } },
     ]);
   });
 
@@ -1502,19 +1502,9 @@ describe("herdr-core adapter, new and closed terminals", () => {
     expect(git("-C", repo, "worktree", "add", "-q", "-b", "a", a).exitCode).toBe(0);
     expect(git("-C", repo, "worktree", "add", "-q", "-b", "b", b).exitCode).toBe(0);
     const { socket } = await labeling([terminal("t1", { cwd: b, labels: { "herdr.space": "S", "herdr.tab": "T" } })]);
-    await expect(herdrRpc("worktree.remove", { workspace_id: "S", expected_core: "c1", expected_checkout: a }, socket))
+    await expect(herdrRpc("worktree.remove", { workspace_id: "S", expected_checkout: a }, socket))
       .rejects.toMatchObject({ code: "worktree_target_changed" });
     expect([existsSync(a), existsSync(b)]).toEqual([true, true]);
-  });
-
-  it("does not create a branch on another core with the same workspace address", async () => {
-    const { dir, repo, git } = repository();
-    const checkout = join(dir, "misdirected");
-    const { socket } = await labeling([terminal("t1", { cwd: repo, labels: { "herdr.space": "S", "herdr.tab": "T" } })]);
-    await expect(herdrRpc("worktree.create", { workspace_id: "S", branch: "misdirected", path: checkout, expected_core: "other-core" }, socket))
-      .rejects.toMatchObject({ code: "worktree_other_core", message: "The Ovis server serves another core" });
-    expect(existsSync(checkout)).toBeFalse();
-    expect(git("-C", repo, "show-ref", "--verify", "--quiet", "refs/heads/misdirected").exitCode).toBe(1);
   });
 
   it.each(["clean", "dirty", "committed", "locked"])("rolls back only an unchanged checkout after runtime loss (%s)", async state => {
@@ -2378,18 +2368,14 @@ describe("herdr-core adapter, agents", () => {
     await expect(agentStart({ name: "hermes-1", kind: "hermes", paneId: "t1" }, socket)).resolves.toMatchObject({ type: "agent_started", pane_id: "t1" });
   });
 
-  it.each([
-    ["cmd", "cmd", { pid: 11, name: "command-code", argv: ["command-code"] }],
-    ["cursor", "cursor-agent", { pid: 11, name: "cursor-agent" }],
-    ["kiro", "kiro-cli", { pid: 11, name: "kiro-cli" }],
-  ] as const)("starts %s with %s and recognizes the foreground process", async (kind, command, agent) => {
+  it("starts Cursor with cursor-agent and recognizes the foreground process", async () => {
     const shell = { pid: 10, name: "bash" };
     const record = terminal("t1", { pid: 10, argv: ["/bin/bash"], foreground: shell });
     const { socket, cores } = await posix([record], {
-      "terminal.get": () => ({ ...record, foreground: cores[0]?.typed.length ? agent : shell }),
+      "terminal.get": () => ({ ...record, foreground: cores[0]?.typed.length ? { pid: 11, name: "cursor-agent" } : shell }),
     });
-    await expect(agentStart({ name: `${kind}-1`, kind, paneId: "t1" }, socket)).resolves.toMatchObject({ type: "agent_started" });
-    expect(cores[0]!.typed.map((write) => write.text).join("")).toBe(`\u0015'${command}'\r`);
+    await expect(agentStart({ name: "cursor-1", kind: "cursor", paneId: "t1" }, socket)).resolves.toMatchObject({ type: "agent_started" });
+    expect(cores[0]!.typed.map((write) => write.text).join("")).toBe("\u0015'cursor-agent'\r");
   });
 
   it("lets what is typed after a start reach the pane while the start waits for its agent", async () => {
@@ -2547,25 +2533,6 @@ describe("herdr-core adapter, agents", () => {
     expect(kinds).toContain("claude");
     expect(kinds).toContain("codex");
     expect(kinds).not.toContain("omo");
-    expect(kinds).toContain("cmd");
-  });
-
-  it("starts Command Code and names the pane from its process title", async () => {
-    const shell = { pid: 10, name: "bash" };
-    const record = terminal("t1", { pid: 10, argv: ["/bin/bash"], foreground: shell });
-    const title = { pid: 11, name: "command-code" };
-    let typed = () => "";
-    let looks = 0;
-    const ready = await posix([record], {
-      "terminal.get": () => ({ ...record, foreground: typed() === "" ? shell : looks++ === 0 ? { pid: 12, name: "node", argv: ["node", "/srv/app/cmd.js"] } : title }),
-      "terminal.list": () => ({ terminals: [{ ...record, foreground: looks > 1 ? title : shell }] }),
-    });
-    typed = () => ready.cores[0]!.typed.map((write) => write.text).join("");
-
-    await agentStart({ name: "cmd-1", kind: "cmd", paneId: "t1", program: "/opt/agent tools/cmd", args: ["a b"] }, ready.socket);
-
-    expect(typed()).toBe("\u0015'/opt/agent tools/cmd' 'a b'\r");
-    expect((await sessionSnapshot(ready.socket)).panes[0]?.agent).toBe("cmd");
   });
 });
 
@@ -2593,15 +2560,11 @@ describe("herdr-core adapter, agents on Windows", () => {
   }
 
   it("offers the agents Ovis knows by kind, leaving the ones Ovis starts itself to the server", async () => {
-    const { socket, typed } = await windows(HC_SHELL, () => idle);
+    const { socket } = await windows(HC_SHELL, () => idle);
     const kinds = (await agentManifests(socket)).manifests.map((manifest) => manifest.agent);
     expect(kinds).toContain("claude");
     expect(kinds).toContain("codex");
     expect(kinds).not.toContain("omo");
-    // Command Code's command `cmd` is cmd.exe here: not offered, and not started when asked
-    expect(kinds).not.toContain("cmd");
-    await expect(agentStart({ name: "x", kind: "cmd", paneId: "t1" }, socket)).rejects.toMatchObject({ code: "invalid_params" });
-    expect(typed()).toBe("");
   });
 
   it("starts an agent in hc's own PowerShell by typing a call, and answers once it runs below the shell", async () => {
@@ -2770,7 +2733,6 @@ describe("herdr-core adapter, agents on Windows", () => {
       const kinds = (await agentManifests(socket)).manifests.map((m) => m.agent);
       expect(kinds).toContain("claude");
       expect(kinds).toContain("codex");
-      expect(kinds).not.toContain("cmd");
       await agentStart({ name: "x", kind: "claude", paneId: "t1" }, socket);
       expect(cores[0]!.typed.map((w) => w.text).join("")).toBe("\u0015'claude'\r");
     }
@@ -2784,7 +2746,6 @@ describe("herdr-core adapter, agents on Windows", () => {
         "terminal.get": () => ({ ...record, foreground: holder.cores[0]?.typed.length ? { pid: 42, name: "Claude.exe", argv: ["C:\\bin\\Claude.exe"] } : shell }),
       }, undefined, "lab", { platform: "win32", processTable: async () => { reads += 1; return idle; } });
       holder.cores = cores;
-      await expect(agentStart({ name: "x", kind: "cmd", paneId: "t1" }, socket)).rejects.toMatchObject({ code: "invalid_params" });
       await agentStart({ name: "x", kind: "claude", paneId: "t1" }, socket);
       expect(cores[0]!.typed.map((w) => w.text).join("")).toBe("& 'claude'\r");
     }
@@ -3630,7 +3591,6 @@ describe("another machine of the core, as its own PC (#2497)", () => {
       const kinds = (await agentManifests(ready.socket)).manifests.map((manifest) => manifest.agent);
       expect(kinds).toContain("claude");
       expect(kinds).toContain("codex");
-      expect(kinds).not.toContain("cmd");
       await agentStart({ name: "x", kind: "claude", paneId: "t1" }, ready.socket);
       expect(ready.cores[0]!.typed.map((write) => write.text).join("")).toBe("\u0015'claude'\r");
     }
@@ -3645,7 +3605,7 @@ describe("another machine of the core, as its own PC (#2497)", () => {
     );
     core.notify(channel, "event", { seq: 2, type: "status", terminal: "lab/t1", data: { status: { state: "working" } } });
     core.notify(channel, "event", { seq: 3, type: "foreground", terminal: "lab/t1", data: { ...shim, pid: 43, cwd: "C:\\Users\\u" } });
-    core.notify(channel, "event", { seq: 4, type: "foreground", terminal: "lab/t1", data: { pid: 44, name: "cmd", argv: ["cmd"], cwd: "/home/u" } });
+    core.notify(channel, "event", { seq: 4, type: "foreground", terminal: "lab/t1", data: { ...shim, pid: 44, cwd: "/home/u" } });
     core.notify(channel, "missed", { seq: 9, terminals: [] });
     await ended.promise;
     expect(frames).toEqual([
@@ -3653,7 +3613,7 @@ describe("another machine of the core, as its own PC (#2497)", () => {
       { event: "pane.updated", data: { type: "pane_updated", pane_id: "t1" } },
       { event: "pane.agent_status_changed", data: { pane_id: "t1", agent_status: "working", agent: "letta" } },
       { event: "pane.updated", data: { type: "pane_updated", pane_id: "t1" } },
-      { event: "pane.agent_status_changed", data: { pane_id: "t1", agent_status: "working", agent: "cmd" } },
+      { event: "pane.agent_status_changed", data: { pane_id: "t1", agent_status: "working", agent: null } },
     ]);
   });
 

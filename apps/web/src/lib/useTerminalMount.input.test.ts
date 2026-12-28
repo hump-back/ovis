@@ -1,18 +1,18 @@
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { act } from "react";
 import * as api from "./api.ts";
-import * as clipboard from "./clipboard.ts";
+import * as clipboard from "../../../../next/bridge/lib/clipboard.ts";
 import { applyToDraft, EMPTY_DRAFT, type InputDraft } from "./draft.ts";
-import { TERMINAL_FAILED_EVENT } from "./ghostty/terminal.ts";
+import { TERMINAL_FAILED_EVENT } from "../../../../packages/terminal/ghostty/terminal.ts";
 import * as herdrUi from "./herdrUi.ts";
-import { NO_STICKY_MODIFIERS, terminalChord } from "./keys.ts";
+import { NO_STICKY_MODIFIERS, terminalChord } from "../../../../packages/terminal/keys.ts";
 import { MachineSessionRegistry } from "./machineSession.ts";
 import { IDLE_RELEASE_MS } from "./paneTerminalShared.ts";
 import { RESUME_HOLD_HINT_MS } from "./paneWaitList.ts";
 import { readFileSync } from "node:fs";
 import { TOUCH_STROKE_CLAIMED } from "./touchClaim.ts";
-import { codexTranscriptRow } from "./terminalTouchSelection.ts";
-import { terminalScreen } from "./terminalScreen.ts";
+import { codexTranscriptRow } from "../../../../packages/terminal/codexTranscript.ts";
+import { terminalScreen } from "../../../../packages/terminal/terminalScreen.ts";
 import { dispatchTouch, FakeSocket, PANE, terminalMountHarness } from "./useTerminalMount.fixture.ts";
 import type { TerminalPasteReview, TerminalSelectionOffer } from "./useTerminalMount.ts";
 import { HerdrSocket } from "./ws.ts";
@@ -311,7 +311,7 @@ describe("useTerminalMount input controllers", () => {
       expect(draftRow!).toBeLessThan(9);
 
       // Real Codex Ultra fixture (40-col screen with `» Ask Codex to do anything` at row 11, rows 0..10 transcript)
-      const ultraLines = readFileSync(new URL("./fixtures-input-rows/codex-0.167.0/composer-ultra-empty-40.txt", import.meta.url), "utf8").split("\n");
+      const ultraLines = readFileSync(new URL("../../../host/fixtures/input-rows/codex-0.167.0/composer-ultra-empty-40.txt", import.meta.url), "utf8").split("\n");
       const ultraRecord: Record<number, { text: string }> = {};
       ultraLines.forEach((text, i) => { ultraRecord[i] = { text }; });
       const ultraComposerRow = ultraLines.findIndex((line) => line.startsWith("» "));

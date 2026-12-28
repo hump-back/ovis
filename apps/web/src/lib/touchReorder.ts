@@ -7,10 +7,9 @@
  * capture phase runs before).
  */
 
-export const HOLD_MS = 400;
+import { edgeScrollStep, HOLD_MS } from "../../../../packages/terminal/edgeScroll.ts";
+
 export const HOLD_SLOP_PX = 8;
-export const EDGE_ZONE_PX = 48;
-export const EDGE_SPEED_PX = 14;
 
 export interface RowBox { id: string; top: number; bottom: number }
 
@@ -26,14 +25,6 @@ export function rowAt(y: number, rows: readonly RowBox[]): string | null {
     if (best === null || distance < best.distance) best = { id: row.id, distance };
   }
   return best?.id ?? null;
-}
-
-export function edgeScrollStep(y: number, top: number, bottom: number): number {
-  const zone = Math.min(EDGE_ZONE_PX, (bottom - top) / 4);
-  if (zone <= 0) return 0;
-  if (y < top + zone) return -Math.round(EDGE_SPEED_PX * Math.min(1, (top + zone - y) / zone));
-  if (y > bottom - zone) return Math.round(EDGE_SPEED_PX * Math.min(1, (y - (bottom - zone)) / zone));
-  return 0;
 }
 
 export interface TouchReorderHandlers {

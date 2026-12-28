@@ -28,7 +28,7 @@ import type { AgentStatus, HerdrPane } from "../../../../packages/protocol/proto
 import { agentGroup, type AgentGroup } from "./agentRoster.ts";
 import { BLIND_MS } from "./agentStateWatch.ts";
 import { sidebarAgents, type SidebarAgent } from "./sidebarAgents.ts";
-import { copilotBadge, stateSeqs } from "./sidebarOrder.ts";
+import { shownStatus, stateSeqs } from "./sidebarOrder.ts";
 import { knownStatus } from "./status.ts";
 
 export type StampState = Exclude<AgentGroup, "done" | "unknown">;
@@ -46,6 +46,20 @@ export function reportedSince(pane: HerdrPane, group: AgentGroup): number | null
   if (!time) return null;
   const state = stampState(group);
   return stampState(agentGroup(time.state)) === state && stampState(agentGroup(pane.agent_status)) === state ? time.status_ms : null;
+}
+
+/**
+ * The time Activity orders an agent by: the core's own for its state, which its row shows, so opening a finished
+ * agent does not move it. Where the core dates nothing, the server's `changed_at`, which such an opening does move.
+ * A core dates by its own PC's clock, so another PC's time is compared with that PC's own alone (lib/sidebarActivity.tsx).
+ */
+export function changeTime(pane: HerdrPane): number | undefined {
+  return reportedSince(pane, agentGroup(shownStatus(pane, null))) ?? pane.changed_at;
+}
+
+/** A PC's change times by pane, for a runtime that counts no changes (herdr-core). Never beside counters, another scale. */
+export function changeTimes(panes: readonly HerdrPane[] | undefined): Map<string, number> {
+  return new Map((panes ?? []).flatMap((pane) => { const at = changeTime(pane); return at === undefined ? [] : [[pane.pane_id, at] as const]; }));
 }
 
 export interface StateStamp {
@@ -111,7 +125,6 @@ export function stateLooks(machines: readonly Machine[], status: (machineId: str
       epoch: machine.snapshot.finish_epoch ?? null,
       rows: sidebarAgents(machine.snapshot).map(({ pane }) => {
         const shown = status(machine.id, pane);
-        const badge = copilotBadge(pane);
         return {
           pane: pane.pane_id,
           terminal: pane.terminal_id,
@@ -121,7 +134,7 @@ export function stateLooks(machines: readonly Machine[], status: (machineId: str
           finish: pane.finish_id,
           done: knownStatus(pane.agent_status) === "done",
           wait: pane.background_wait === true,
-          own: ownsItsStatus(pane.agent) || (badge !== undefined && badge === shown),
+          own: ownsItsStatus(pane.agent),
         };
       }),
     };

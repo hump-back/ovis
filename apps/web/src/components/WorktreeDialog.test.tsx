@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:te
 import { act } from "react";
 
 import type { WorkspaceInfo, WorktreeOpened } from "../../../../packages/protocol/protocol.ts";
-import { openPage, type Page } from "../lib/page.fixture.ts";
+import { actUntil, openPage, type Page } from "../lib/page.fixture.ts";
 import { SettingsProvider } from "../lib/settings.ts";
 import { SETTINGS_STORAGE_KEY } from "../lib/themeBoot.ts";
 import { MachineContext } from "../lib/machineContext.tsx";
@@ -177,5 +177,28 @@ describe("WorktreeDialog", () => {
     expect(row).not.toBeNull();
     expect(row?.querySelector(".worktree-branch.is-literal")?.textContent).toBe("feat/ui");
     expect(row?.querySelector(".worktree-path")?.textContent).toBe("~/wt/feat");
+  });
+
+  it("says that git takes no such branch name, and leaves git's other refusals as they are", async () => {
+    let refusal = "Preparing worktree (new branch 'bad..name')\nfatal: 'bad..name' is not a valid branch name\nhint: See `man git check-ref-format`";
+    const answers = globalThis.fetch;
+    spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: string | URL | Request, init?: RequestInit) =>
+      String(input instanceof Request ? input.url : input).includes("/worktree/create")
+        ? Response.json({ error: { code: "worktree_create_failed", message: refusal } }, { status: 400 })
+        : answers(input, init), { preconnect: answers.preconnect }));
+    await page.render(<SettingsProvider><MachineContext.Provider value="local"><WorktreeDialog workspace={workspace} mode="create" onClose={() => {}} onOpened={() => {}} onOpenPane={() => {}} /></MachineContext.Provider></SettingsProvider>);
+    const alert = () => document.querySelector(".worktree-modal [role=alert]")?.textContent;
+    const create = async (branch: string): Promise<string | null | undefined> => {
+      await page.type(document.querySelector<HTMLInputElement>(".worktree-code-input")!, branch);
+      await act(async () => { document.querySelector<HTMLButtonElement>(".worktree-modal button[type=submit]")!.click(); });
+      await actUntil(() => alert() !== undefined);
+      return alert();
+    };
+    expect(await create("bad..name")).toContain("Git can't use this branch name. Use letters, numbers, - and /, with no spaces.");
+    refusal = "fatal: a branch named 'feat/x' already exists";
+    expect(await create("feat/x")).toContain(refusal);
+    // a base git does not know is refused before the name is looked at
+    refusal = "fatal: invalid reference: nope";
+    for (const branch of ["feat/y", "bad..name"]) expect(await create(branch)).toContain(refusal);
   });
 });

@@ -129,7 +129,7 @@ const STEPS: readonly Step[] = [
     }
   }),
   on(["role-ack"], (message, conn) => {
-    conn.mode = message.mode; conn.hostMode = message.mode; conn.roleChanges += 1;
+    conn.changeRole(message.mode); conn.hostMode = message.mode;
     if (message.mode === "observe") for (const state of conn.attached.values()) if (state.fitOffered) state.keepSize = true;
   }),
   every((message, conn, _ports, frame) => {
@@ -180,7 +180,7 @@ const STEPS: readonly Step[] = [
     // never send an unknown frame to an older bridge or replay a hidden/detached chat.
     if (first && conn.features.has("conversation-watch")) {
       for (const paneId of conn.attached.keys()) {
-        if (conn.conversationWanted.has(paneId)) ports.send({ type: "conversation-watch", pane_id: paneId, enabled: true, visible_cards: true });
+        if (conn.conversationWanted.has(paneId)) ports.send({ type: "conversation-watch", pane_id: paneId, enabled: true });
       }
     }
     if (conn.features.has("watch")) {
@@ -233,9 +233,10 @@ const STEPS: readonly Step[] = [
   }),
   on(["input-ready", "pty-exit", "error"], (message, conn) => {
     if ((message.type === "input-ready" && message.ready === false) || message.type === "pty-exit" || (message.type === "error" && message.pane_id && ["attach_held", "input_not_ready"].includes(message.code))) conn.inputReady.delete(message.pane_id!);
+    if (message.type === "pty-exit" || (message.type === "error" && message.pane_id && message.code === "attach_held")) conn.loseInput(message.pane_id!);
   }),
-  every((message, conn, ports, frame) => {
-    if (frame.readyPane !== null && (message.type === "input-ready" || frame.wasReady !== conn.inputReady.has(frame.readyPane))) ports.changeLease(frame.readyPane);
+  every((message, conn, _ports, frame) => {
+    if (frame.readyPane !== null && (message.type === "input-ready" || frame.wasReady !== conn.inputReady.has(frame.readyPane))) conn.changeLease(frame.readyPane);
   }),
   on(["submit-result", "pending-messages"], (frame, conn, ports) => {
     for (const message of submitReceipts(frame, (id) => conn.requests.get(id))) {

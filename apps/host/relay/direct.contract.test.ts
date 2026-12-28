@@ -722,7 +722,6 @@ describe("signed-in sessions over every way in", () => {
     const connections = { list: () => sessions.connections(), check: (ms: number) => sessions.check(ms) };
     const read = async (access: Access) => ((await (await handleDeviceRequest(new Request("http://127.0.0.1/api/devices?check=1"), "/api/devices", store, access, null, undefined, false, connections)).json()) as { devices: PairedDevice[] }).devices[0]?.connection;
     expect(await read({ level: "full", via: "relay", role: "watch" })).toBeUndefined();
-    expect(await read({ level: "full", via: "portal", role: "drive" })).toBeUndefined();
     expect(measured).toBe(0);
     expect(await read({ level: "full", via: "local", role: "drive" })).toEqual({ route: "tailscale", rtt_ms: 33, since: new Date(0).toISOString() });
     expect(measured).toBe(1);

@@ -1,6 +1,6 @@
 import { shouldSyncViewportOnResume } from "./viewportResume.ts";
-import { keyboardTypingField, keyboardViewportReference, keyboardVisible, notifyKeyboardChange } from "./keyboard.ts";
-import { keyboardControl } from "./keyboardControl.ts";
+import { keyboardTypingField, keyboardViewportReference, keyboardVisible, notifyKeyboardChange } from "../../../../packages/terminal/keyboard.ts";
+import { keyboardControl } from "../../../../packages/terminal/keyboardControl.ts";
 import { iosDeviceCornerRadius } from "./deviceCorner.ts";
 import { safeAreaInsets } from "./safeArea.ts";
 

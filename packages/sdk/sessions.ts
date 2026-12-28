@@ -147,7 +147,7 @@ export function createSessionsApi(transport: OvisTransport, terminals: Terminals
       if (typeof choice !== "string" || !choice.trim()) {
         throw new OvisError({ kind: "usage", code: "invalid_model_choice", message: "Choose a model or effort offered by this pane." });
       }
-      return updatePaneModel((url, data, signal) => sendSessionChange(transport, url, data, signal), machineId, body, options.signal);
+      return updatePaneModel((url, data, signal) => sendSessionChange(transport, "model" in body ? "sessions.set_model" : "sessions.set_reasoning", url, data, signal), machineId, body, options.signal);
     };
     return {
       paneId,
@@ -177,7 +177,7 @@ export function createSessionsApi(transport: OvisTransport, terminals: Terminals
         if (typeof body.prompt_id !== "string" || !body.prompt_id.trim()) {
           throw new OvisError({ kind: "usage", code: "invalid_prompt", message: "Pass the id of the prompt being answered." });
         }
-        return answerPrompt((url, data, signal) => sendSessionChange(transport, url, data, signal), machineId, { ...body, pane_id: paneId }, options.signal);
+        return answerPrompt((url, data, signal) => sendSessionChange(transport, "sessions.answer", url, data, signal), machineId, { ...body, pane_id: paneId }, options.signal);
       },
       async commands(options = {}) {
         assertKnownKeys({ ...options }, ["signal"], "sessions.commands");
@@ -194,7 +194,6 @@ export function createSessionsApi(transport: OvisTransport, terminals: Terminals
   }
 
   const { history, resume, observe } = createSessionHistoryApi(transport, machineId);
-  const post = <T>(url: string, body: unknown, signal?: AbortSignal) => sendSessionChange<T>(transport, url, body, signal);
 
   async function delegations(options: DelegationsOptions = {}): Promise<Delegation[]> {
     assertKnownKeys({ ...options }, ["paneId", "id", "since", "waitMs", "signal"], "sessions.delegations");
@@ -219,7 +218,7 @@ export function createSessionsApi(transport: OvisTransport, terminals: Terminals
       if (!filled(workspaceId) || !TASK_AGENTS.includes(agent) || (prompt !== undefined && (!filled(prompt) || firstMessageFault(prompt, agent)))) {
         throw new OvisError({ kind: "usage", code: "invalid_task", message: "Pass a workspace, agent and optional plain-text prompt." });
       }
-      const opened = await sendSessionChange<WorkerOpened>(transport, machinePath(machineId, WORKER_PATH), { workspaceId, agent, label }, signal);
+      const opened = await sendSessionChange<WorkerOpened>(transport, "sessions.spawn", machinePath(machineId, WORKER_PATH), { workspaceId, agent, label }, signal);
       if (opened?.workspaceId !== workspaceId || opened.agent !== agent || !filled(opened.paneId) || !filled(opened.terminalId)) {
         throw new OvisError({ kind: "outcome_unknown", code: "worker_unconfirmed", message: "The worker launch was not confirmed. Inspect the destination tabs." });
       }
@@ -273,13 +272,13 @@ export function createSessionsApi(transport: OvisTransport, terminals: Terminals
       }
       const body = { from, to, message, key, ...(target === undefined ? {} : { target: target.binding }) };
       // one request: the host pins, sends and answers. Asked again under the same key, it answers that task, never sending twice
-      return (await post<DelegateAccepted>(machinePath(assertValidMachineId(machineId), "delegations/create"), body, options.signal)).delegation;
+      return (await sendSessionChange<DelegateAccepted>(transport, "sessions.delegate", machinePath(assertValidMachineId(machineId), "delegations/create"), body, options.signal)).delegation;
     },
     async cancelDelegation(id, options = {}) {
       assertKnownKeys({ ...options }, ["by", "takeBack", "signal"], "sessions.cancelDelegation");
       if (machineId !== LOCAL_MACHINE) throw remoteDelegation();
       if (!filled(id)) throw invalidDelegation("Pass the delegated task's id.");
-      return (await post<{ delegation: Delegation }>(machinePath(assertValidMachineId(machineId), "delegations/cancel"),
+      return (await sendSessionChange<{ delegation: Delegation }>(transport, "sessions.cancel_delegation", machinePath(assertValidMachineId(machineId), "delegations/cancel"),
         { id, ...(options.by === undefined ? {} : { by: options.by }), ...(options.takeBack ? { take_back: true } : {}) }, options.signal)).delegation;
     },
     async list(options = {}) {

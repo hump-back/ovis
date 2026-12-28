@@ -71,8 +71,13 @@ export function observeClaude(paneId: string) {
   };
 }
 
+/** The pane's Claude as the newest read saw it. Asks nothing. */
+export function claudeSeen(paneId: string): ClaudeChoice | null {
+  return observations.get(paneId)?.choice ?? null;
+}
+
 export function claudeGeneration(paneId: string, value?: string): string | undefined {
-  const current = observations.get(paneId)?.choice;
+  const current = claudeSeen(paneId);
   return value === undefined || current?.value === value ? current?.selection : undefined;
 }
 

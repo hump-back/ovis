@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { ACCOUNT_OS_NAMES } from "../../../../packages/protocol/account-asker.ts";
 import { newRecordId, signAccountRecord } from "../../../../packages/crypto/account-records.ts";
 import { keepAddPcWaiting } from "../lib/account/addThisPc.ts";
-import { desktopAccount } from "../lib/account/desktop.ts";
 import { shellAccountActions } from "../lib/account/hostedSignIn.ts";
 import { accountDeviceDay, type RegisteredDevice } from "../../../../packages/account/registeredDevices.ts";
 import { registeredDeviceLastUse, registeredDeviceName } from "../lib/account/deviceWords.ts";
@@ -14,7 +13,7 @@ import { refreshConnectedPcs, removableInAccount } from "../lib/account/removeDe
 import { indexedAccountService } from "../../../../packages/account/service.ts";
 import { AccountServiceError, sameSignIn, SignedOutError } from "../../../../packages/account/service-wire.ts";
 import { indexedAccountStore, type AccountSession } from "../../../../packages/account/store.ts";
-import { ExternalLink } from "../lib/externalLink.ts";
+import { ExternalLink } from "../../../../next/bridge/lib/externalLink.ts";
 import { currentLocale, useT } from "../lib/i18n.ts";
 import { useIntervalRead } from "../lib/useIntervalRead.ts";
 import { availableFrom } from "../lib/account/methodSettling.ts";
@@ -28,7 +27,7 @@ export const DEVICES_REREAD_MS = 60_000;
 
 export function RegisteredDevices({ account, pcHere, settling, legacy, onSignedOut, leaveButton, revokePairings, otherPairings, hostDevices = [] }: {
   account: string; pcHere: boolean; settling: boolean; legacy: ReactNode; onSignedOut?: (() => void) | undefined;
-  /** this PC's rows of devices (GET /api/devices), whose days word a device as the map does (accountDeviceDay) */
+  /** this PC's rows of devices (GET /api/devices), whose days word a device (accountDeviceDay) */
   hostDevices?: readonly PairedDevice[];
   leaveButton?: ReactNode;
   revokePairings?: (key: string, session: AccountSession) => Promise<void>;
@@ -119,7 +118,7 @@ export function RegisteredDevices({ account, pcHere, settling, legacy, onSignedO
       throw new Error(t("{name} could not be removed. Try again.", { name: name(row) }));
     }
   };
-  const canManage = !!shell || desktopAccount() !== null;
+  const canManage = !!shell;
   const canRemove = (row: RegisteredDevice) => typeof list === "object" && list.signerNo !== null &&
     (row.current || removableInAccount(row, list, canManage, settling));
   return <><section className="account-manage-part" aria-label={t("My devices")}>

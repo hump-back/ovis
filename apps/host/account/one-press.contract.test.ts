@@ -17,7 +17,9 @@ import { ask, firstPairingRead, linkRecord, memberRow, pairingPc, phone, sendLin
 import { bounded, relayConnection, TestClock } from "../relay/test-helpers.ts";
 import { ACCOUNT_OPENS_ALL_FEATURE, FrameType } from "../../../packages/mux/relay-mux.ts";
 import { privateStateFs } from "../platform/private-state.ts";
+import { DeviceStore } from "../services/access/devices.ts";
 import { pressOnce } from "./one-press.ts";
+import { PcAccountState } from "./pc-binding.ts";
 
 const pcs: Pc[] = [];
 afterEach(async () => { for (const pc of pcs.splice(0)) await pc.close(); });
@@ -301,7 +303,7 @@ const bindingOf = (stateDir: string) => JSON.parse(readFileSync(join(stateDir, "
  * The PC stopped, and started again from a copy of its state folder. `legacy`: its binding names no listing, as every
  * binding made before 0.5.10. `receipt`: the completion receipt of its bind was never taken.
  */
-async function restartedFrom(f: Pc, options: { legacy?: boolean; receipt?: boolean; pull?: boolean; fetch?: (request: Request) => Promise<Response>; edit?: (state: { clears: Record<string, unknown>[] }) => void } = {}) {
+async function restartedFrom(f: Pc, options: { legacy?: boolean; receipt?: boolean; pull?: boolean; loseList?: true; fetch?: (request: Request) => Promise<Response>; edit?: (state: { clears: Record<string, unknown>[] }) => void } = {}) {
   await f.app.stop();
   const stateDir = mkdtempSync(join(tmpdir(), "ovis-upgrade-listing-"));
   cpSync(f.stateDir, stateDir, { recursive: true });
@@ -311,6 +313,7 @@ async function restartedFrom(f: Pc, options: { legacy?: boolean; receipt?: boole
   if (options.legacy) writeFileSync(path, JSON.stringify({ ...state, binding }));
   if (options.edit) { options.edit(state); writeFileSync(path, JSON.stringify(state)); }
   if (options.receipt) writeFileSync(join(stateDir, "account-completion.json"), JSON.stringify({ account: binding.account, listing_id: listing }));
+  if (options.loseList) rmSync(join(stateDir, "devices.json"));
   const app = createServer({ stateDir, port: 0, hostname: "127.0.0.1", token: "", tailscaleOwner: null, registerBridge: false, sidecar: false,
     accountOpensAll: true, accountService: { url: "https://account.test", fetch: options.fetch ?? f.account.fetch } });
   const closes: (() => void)[] = [];
@@ -635,6 +638,26 @@ test("the completion receipt is kept until the service takes it or says its list
   answer = null;
   await f.app.context.services.accountMailbox.pull();
   expect(kept()).toBeNull();
+});
+
+test("a bound PC's completion receipt the service did not take is sent again after its next pull, and the directory then shows it completed", async () => {
+  // the first read asks about the listing, then the receipt is sent: both fail once the service is down
+  let refuse = 2;
+  const f = await pc({ accountFetch: async (request, service) => {
+    if (pathOf(request) === "/v1/pc/complete" && refuse-- > 0) return Response.json({ error: { code: "unavailable", message: "down" } }, { status: 503 });
+    return await service.fetch(request);
+  } });
+  await setUpFor(f, "acct_1");
+  await admitAt(f, "acct_1");
+  expect((await press(f, "acct_1")).status).toBe(200);
+  const serverId = f.app.context.services.relay.currentIdentity()!.server_id;
+  const completedAt = async () => {
+    const answer = await f.account.fetch(new Request("https://account.test/v1/pcs", { headers: { authorization: `Bearer ${f.account.issueToken("acct_1")}` } }));
+    return ((await answer.json()) as { pcs: { server_id: string; completed_at?: string | null }[] }).pcs.find((listed) => listed.server_id === serverId)?.completed_at;
+  };
+  expect(await completedAt()).toBeNull();
+  await f.app.context.services.accountMailbox.pull();
+  expect(await completedAt()).toEqual(expect.any(String));
 });
 
 test.each([
@@ -1495,4 +1518,38 @@ test("PADD-1: a relay identity reset that finishes while the press waits on the 
   expect(f.app.context.services.relay.currentIdentity()?.server_id).not.toBe(before);
   expect([pressed.status, pressed.body.error?.code]).toEqual([409, "identity_changed"]);
   expect(f.devices.account()).toBeNull();
+});
+
+test("lost list: adding the PC to the account at the PC starts a new one behind the closed gate, and a refused add writes none", async () => {
+  const said = spyOn(console, "error").mockImplementation(() => {}), warned = spyOn(console, "warn").mockImplementation(() => {});
+  const f = await pc({ prepare: (stateDir) => {
+    new DeviceStore(stateDir, null, null, { pc: PcAccountState.open(stateDir) }).closeGate();
+    rmSync(join(stateDir, "devices.json"));
+  } });
+  f.closes.push(() => { said.mockRestore(); warned.mockRestore(); });
+  const list = join(f.stateDir, "devices.json");
+  expect(f.devices.error).toContain("devices.json is gone");
+  await setUpFor(f, "acct_1");
+  expect((await press(f, "acct_1")).body).toMatchObject({ error: { code: "no_admission" } });
+  expect(existsSync(list)).toBe(false);
+  await admitAt(f, "acct_1");
+  expect((await press(f, "acct_1")).status).toBe(200);
+  expect([f.devices.error, f.devices.gated, f.devices.account()]).toEqual([null, true, "acct_1"]);
+  expect(JSON.parse(readFileSync(list, "utf8"))).toEqual({ gate_closed_at: expect.any(String), devices: [] });
+});
+
+test("lost list: a PC its account removed meanwhile leaves it, and a new list started at the PC takes devices again", async () => {
+  const said = spyOn(console, "error").mockImplementation(() => {}), warned = spyOn(console, "warn").mockImplementation(() => {});
+  const f = await pc();
+  f.closes.push(() => { said.mockRestore(); warned.mockRestore(); });
+  const { device, serverId, remove } = await firstPcWithPhone(f);
+  await remove();
+  const now = await restartedFrom(f, { loseList: true });
+  expect(now.devices.error).toContain("devices.json is gone");
+  expect([bindingOf(now.stateDir), now.devices.accountError]).toEqual([null, null]);
+  expect(await signIn(now, serverId, device)).not.toBe("admitted");
+  expect(now.devices.gated).toBe(true);
+  now.devices.startOver();
+  expect(now.devices.pair(now.devices.startPairing().code, "Phone", "drive")).not.toBeNull();
+  expect(now.devices.revokeAll()).toHaveLength(1);
 });

@@ -11,6 +11,7 @@ import * as transcriptPaths from "../panes/transcript-paths.ts";
 import * as herdr from "../herdr/client.ts";
 import * as service from "../agents/opencode/opencode-service.ts";
 import { PendingInputs } from "../panes/pending-input.ts";
+import type { PreferenceStore } from "../services/preferences.ts";
 import type { AlertTiming } from "../services/notify/push-payload.ts";
 import { connectionData, type Client } from "./connections.ts";
 import { SessionManager } from "./session-manager.ts";
@@ -67,7 +68,7 @@ export function useStatusFixtures() {
 
   let hubs = 0;
   type Lifecycle = Pick<Parameters<typeof createStatusHub>[0]["options"], "stateDir" | "paneVacated" | "hookContextOf" | "observeHookAgent">;
-  function hub<Owner = unknown, Lease = unknown>(path = transcript, queued?: PendingInputs<Owner, Lease>, drain?: (paneId: string) => void, herdrIdentity?: () => string | null, alertTiming?: Partial<AlertTiming>, lifecycle?: Lifecycle) {
+  function hub<Owner = unknown, Lease = unknown>(path = transcript, queued?: PendingInputs<Owner, Lease>, drain?: (paneId: string) => void, herdrIdentity?: () => string | null, alertTiming?: Partial<AlertTiming>, lifecycle?: Lifecycle, preferences?: PreferenceStore) {
     let panes: unknown[] = [];
     let agents: unknown[] = [];
     let gate: Promise<void> | null = null;
@@ -79,10 +80,14 @@ export function useStatusFixtures() {
       spyOn(herdr, "sessionSnapshot").mockImplementation(async () => { const read = answer(); reading?.(); if (gate) await gate; return read as never; }),
       spyOn(herdr, "paneGet").mockImplementation(() => { const read = Promise.resolve(structuredClone(panes[0]) as never); lookups.push(read); return read; }),
       spyOn(herdr, "paneProcessInfo").mockResolvedValue(undefined),
-      // what the herdr this run talks to says of these panes, which it does not have. Asked of it, a Codex pane's plan
-      // read, which no snapshot waits for, waited on its socket, and its answer could come during a later test, whose
-      // process stubs then took that read's lookups
-      spyOn(herdr, "agentGet").mockRejectedValue(new herdr.HerdrError("agent_not_found", "no agent in this pane")),
+      // the agent of a pane herdr shows, never asked of the herdr this run talks to: a Codex pane's plan read, which no
+      // snapshot waits for, waited on its socket, and its answer could come during a later test, whose process stubs then
+      // took that read's lookups
+      spyOn(herdr, "agentGet").mockImplementation(async (paneId) => {
+        const shown = (panes as HerdrPane[]).find((pane) => pane.pane_id === paneId && pane.agent != null);
+        if (!shown) throw new herdr.HerdrError("agent_not_found", "no agent in this pane");
+        return structuredClone({ ...shown, ...(agents as { pane_id: string }[]).find((agent) => agent.pane_id === paneId) }) as never;
+      }),
       spyOn(service, "readOpenCodeService").mockReturnValue(null),
       spyOn(transcriptClaude, "claudePaneSession").mockResolvedValue({ path, startedAt: null, pid: null } as never),
       spyOn(transcriptClaude, "claudePanePid").mockResolvedValue(null as never),
@@ -100,7 +105,7 @@ export function useStatusFixtures() {
     const status = (() => { try { return createStatusHub({
       sessions: new SessionManager(herdrIdentity),
       options: { stateDir: join(root, `state${++hubs}`), opencodeDb: store, machines: false, cardTimer: (tick) => { cardTick = tick; return () => {}; }, ...(alertTiming ? { alertTiming } : {}), ...lifecycle },
-      devices: { gated: false, has: () => true, onPaired: () => {} } as never, preferences: { get: () => ({ revision: 0, settings: {}, muted_panes: [] }), subscribe: () => () => {} } as never,
+      devices: { gated: false, has: () => true, onPaired: () => {} } as never, preferences: preferences ?? { get: () => ({ revision: 0, settings: {}, muted_panes: [] }), subscribe: () => () => {} } as never,
       clients: new Set([client]), present, pending, drainPending: drain ?? (() => {}), holdPendingPane: (paneId, fault) => { held.push({ paneId, code: fault.code }); },
       usage: { invalidate() {} } as never, usageLogin: { ended: () => false, forgetPanes() {} } as never,
     }); } finally { fake.mockRestore(); } })();

@@ -25,9 +25,8 @@ it("starts Codex with a sandbox and an approval policy together", () => {
 it("leaves other agents and a plain shell alone", () => {
   const set = { claudeLaunchMode: "plan", codexLaunchMode: "fullAccess", agentPermissions: {} } as const;
   expect(launchArgs("omp", set)).toBeUndefined();
-  expect(launchAgent("copilot", set, { prompt: "Fix it" })).toEqual({ kind: "copilot" });
-  expect(firstPromptDelivery("copilot", "Fix it")).toBe("pending");
-  expect(launchAgent("gemini", set)).toEqual({ kind: "gemini" });
+  expect(launchAgent("hermes", set, { prompt: "Fix it" })).toEqual({ kind: "hermes" });
+  expect(firstPromptDelivery("hermes", "Fix it")).toBe("pending");
   expect(launchAgent("", set)).toBeNull();
 });
 
@@ -37,8 +36,8 @@ it("names a model and an effort for the agents whose CLI documents them, and a p
   // clap takes everything after `--` as the PROMPT positional (codex -- logout started the TUI)
   expect(launchCapabilities("codex")).toEqual({ model: true, efforts: CODEX_EFFORTS, ultracode: false, positionalPrompt: true });
   // Letta Code takes a prompt only with `-p`, its headless mode (letta-code 0.34.23, apps/web/src/cli/args.ts)
-  for (const kind of ["opencode", "kiro", "droid", ""]) expect(launchCapabilities(kind)).toEqual({ model: false, efforts: [], ultracode: false, positionalPrompt: false });
-  for (const kind of ["omp", "pi", "gemini", "letta"]) expect(launchCapabilities(kind)).toEqual({ model: true, efforts: [], ultracode: false, positionalPrompt: false });
+  for (const kind of ["opencode", "droid", ""]) expect(launchCapabilities(kind)).toEqual({ model: false, efforts: [], ultracode: false, positionalPrompt: false });
+  for (const kind of ["omp", "pi", "letta"]) expect(launchCapabilities(kind)).toEqual({ model: true, efforts: [], ultracode: false, positionalPrompt: false });
   expect(modelSuggestions("claude")).toEqual(["sonnet", "opus", "haiku"]);
   expect(modelSuggestions("codex")).toEqual([]);
 });
@@ -116,13 +115,13 @@ it("starts a new agent on the model and effort Settings > Agents sets for it, an
   expect(launchDefaults("claude", set)).toEqual({ model: "opus[1m]", effort: "high" });
   expect(launchAgent("codex", plain, launchDefaults("codex", set))).toEqual({ kind: "codex", args: ["--model", "gpt-5-codex", "-c", "model_reasoning_effort=xhigh"] });
   expect(launchDefaults("codex", { ...none, claudeLaunchModel: "opus", claudeLaunchEffort: "max" })).toEqual({ model: "", effort: "" });
-  for (const kind of ["omp", "copilot", "gemini", ""]) expect(launchDefaults(kind, set)).toEqual({ model: "", effort: "" });
-  // another agent's own model and effort, each on its own flag (agy's --effort, Copilot's --reasoning-effort)
-  const agents = { ...none, agentModels: { agy: { model: "gemini-3-pro", effort: "xhigh" }, copilot: { model: "", effort: "low" } } };
+  for (const kind of ["omp", "grok", ""]) expect(launchDefaults(kind, set)).toEqual({ model: "", effort: "" });
+  // another agent's own model and effort, each on its own flag (agy's --effort, Hermes's --reasoning)
+  const agents = { ...none, agentModels: { agy: { model: "gemini-3-pro", effort: "xhigh" }, hermes: { model: "", effort: "low" } } };
   expect(launchAgent("agy", plain, launchDefaults("agy", agents))).toEqual({ kind: "agy", args: ["--model", "gemini-3-pro", "--effort", "xhigh"] });
-  expect(launchAgent("copilot", plain, launchDefaults("copilot", agents))).toEqual({ kind: "copilot", args: ["--reasoning-effort", "low"] });
-  expect(sanitizeAgentModels({ agy: { model: "x --yolo", effort: "ultra" }, opencode: { model: "m", effort: "" }, claude: { model: "opus", effort: "" }, gemini: { model: "gemini-2.5-pro", effort: "high" } }))
-    .toEqual({ gemini: { model: "gemini-2.5-pro", effort: "" } });
+  expect(launchAgent("hermes", plain, launchDefaults("hermes", agents))).toEqual({ kind: "hermes", args: ["--reasoning", "low"] });
+  expect(sanitizeAgentModels({ agy: { model: "x --yolo", effort: "ultra" }, opencode: { model: "m", effort: "" }, claude: { model: "opus", effort: "" }, pi: { model: "gemini-2.5-pro", effort: "high" } }))
+    .toEqual({ pi: { model: "gemini-2.5-pro", effort: "" } });
   expect(launchDefaults("claude", { ...none, claudeLaunchModel: "opus --dangerously-skip-permissions", claudeLaunchEffort: "ultra" })).toEqual({ model: "", effort: "" });
 });
 
@@ -133,15 +132,12 @@ it("keeps a model being typed that --model would refuse when another device chan
 });
 
 it("starts each other agent on the permission flag Settings > Permissions chose for it, and on nothing it does not take", () => {
-  const chosen = { ...plain, agentPermissions: { copilot: "on", kiro: "on", devin: "dangerous", omp: "write", muse: "sideways" } };
-  expect(launchArgs("copilot", chosen)).toEqual(["--allow-all"]);
-  // Kiro takes it on chat only, and herdr types kiro-cli for the kind
-  expect(launchArgs("kiro", chosen)).toEqual(["chat", "--trust-all-tools"]);
-  expect(launchArgs("devin", chosen)).toEqual(["--permission-mode", "dangerous"]);
+  const chosen = { ...plain, agentPermissions: { agy: "on", qwen: "yolo", omp: "write", grok: "sideways" } };
+  expect(launchArgs("agy", chosen)).toEqual(["--dangerously-skip-permissions"]);
+  expect(launchArgs("qwen", chosen)).toEqual(["--approval-mode", "yolo"]);
   expect(launchAgent("omp", chosen)).toEqual({ kind: "omp", args: ["--approval-mode", "write"] });
-  expect(launchArgs("muse", chosen)).toBeUndefined();
+  expect(launchArgs("grok", chosen)).toBeUndefined();
   expect(launchArgs("opencode", chosen)).toBeUndefined();
-  expect(launchArgs("gjc", { ...plain, agentPermissions: { gjc: "on" } })).toBeUndefined();
 });
 
 it("changes one launch's permission from a dialog without touching what Settings keeps", () => {

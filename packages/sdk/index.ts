@@ -91,6 +91,7 @@ export {
   type BrowserPlace,
   type CloseBrowserPanelOptions,
   type ControlOptions,
+  type ControlStateOptions,
   type OpenBrowserPanelOptions,
 } from "./browser.ts";
 
@@ -160,7 +161,7 @@ export {
 } from "./surface.ts";
 
 export type { BrowserPanel, BrowserPanelDisplay, BrowserPanelOwner, BrowserRefusal } from "../protocol/browser-panel.ts";
-export type { ActionResult, AgentAction, BrowserControl, ControlAction, ControlCdp, ControlFrame, ControlStarted, ControlState, PageElement, PageRead, PersonInput } from "../protocol/browser-control.ts";
+export type { ActionResult, AgentAction, BrowserControl, ControlAction, ControlCdp, ControlFrame, ControlHolder, ControlStarted, ControlState, PageElement, PageRead, PersonInput } from "../protocol/browser-control.ts";
 export type { ConversationSearchResponse } from "../protocol/conversation-search.ts";
 export type { EditableText, FileInfo } from "../protocol/files.ts";
 export { machinePath, type Machine, type MachineRoster } from "../protocol/machines.ts";

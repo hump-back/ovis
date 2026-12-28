@@ -49,7 +49,7 @@ export function layoutActions({ selectedPaneId, offer, paneSplits, selection, ro
           }
           void load();
           // herdr focused the new pane: the app follows, unless another pane or PC was opened
-          // while herdr answered (over SSH, say): what the user went to is theirs to keep
+          // while herdr answered (over a slow link, say): what the user went to is theirs to keep
           if (current && focus && selectionStill(asked, selection.current)) selectPane(pane.pane_id);
         })
         .catch((err) => layoutRefused("pane split failed", err));

@@ -287,7 +287,7 @@ it.skipIf(process.platform !== "linux")("recognizes a custom launcher only by ve
   const resolved = omoTranscriptsOfCwd(root, stale, new Map([[paneId, withoutCwd]]), root).get(paneId);
   expect(resolved?.path).toBe(realpathSync(written));
   expect(resolved?.pending).toBeNull();
-  for (const agent of ["codex", "devin", "gjc"]) {
+  for (const agent of ["codex", "cline", "omp"]) {
     const relabelled = { ...snapshot, panes: snapshot.panes.map((entry) => entry.pane_id === paneId ? { ...entry, agent } : entry) };
     expect((await omoPanes(relabelled.panes)).get(paneId)?.path).toBe(realpathSync(written));
     expect((await paneTranscript(paneId, undefined, relabelled)).source).toBe("omo-transcript");

@@ -3,17 +3,15 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { herdrCliVersion, MIN_HERDR_VERSION, supportedHerdrVersion } from "../apps/host/herdr/version.ts";
 import { installerSandbox, ROOT } from "./install-sh.test-helpers.ts";
-import { BUNDLE_HERDR_VERSION } from "./remote-bundle-assets.ts";
 
 const { pc, sh, cleanup } = installerSandbox(["fail", "at_least", "require_herdr_version", "write_plugin"], "ovis-install-herdr-", ["MIN_HERDR_VERSION"]);
 afterAll(cleanup);
 
-it("uses one herdr minimum for the plugin, both installers and SSH", () => {
+it("uses one herdr minimum for the plugin and both installers", () => {
   const plugin = Bun.TOML.parse(readFileSync(join(ROOT, "herdr-plugin.toml"), "utf8"));
   expect(plugin).toMatchObject({ min_herdr_version: MIN_HERDR_VERSION });
   const windows = readFileSync(join(ROOT, "install.ps1"), "utf8");
   expect(windows).toContain(`$minHerdrVersion = '${MIN_HERDR_VERSION}'`);
-  expect(supportedHerdrVersion(BUNDLE_HERDR_VERSION)).toBe(true);
 });
 
 it("reads the CLI version from its own line and rejects missing or unrelated output", () => {

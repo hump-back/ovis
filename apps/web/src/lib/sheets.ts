@@ -7,7 +7,8 @@
  * looks as it did.
  */
 import { useEffect, useRef, type MutableRefObject, type RefObject } from "react";
-import { DRAWER_EASE, prefersReducedMotion, settleDurationMs, smoothVelocity } from "./drawerMotion.ts";
+import { prefersReducedMotion } from "../../../../packages/terminal/platform.ts";
+import { DRAWER_EASE, settleDurationMs, smoothVelocity } from "./drawerMotion.ts";
 
 export const SHEET_QUERY = "(max-width: 640px)";
 
@@ -40,7 +41,7 @@ function scrolledUnder(target: EventTarget | null, surface: HTMLElement): number
 }
 
 function ownsStroke(target: EventTarget | null, surface: HTMLElement): boolean {
-  // any element, a drawing's too: a node of the connection map is dragged where it lies in a sheet
+  // any element, a drawing's too
   for (let node = target instanceof Element ? target : null; node && node !== surface; node = node.parentElement) {
     if (node.getAttribute("data-sheet-stroke") === "own") return true;
     if (node instanceof HTMLElement && (node.isContentEditable || /^(?:INPUT|TEXTAREA|SELECT)$/.test(node.tagName))) return true;

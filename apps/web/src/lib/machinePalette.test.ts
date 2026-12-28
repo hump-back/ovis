@@ -8,7 +8,7 @@ const t = (key: string, params?: Record<string, string | number>) => translate("
 const pane = (label: string, status = "idle"): HerdrPane => ({ pane_id: "p1", workspace_id: "w1", tab_id: "t1", terminal_id: "term1", revision: 1, focused: false, label, agent_status: status });
 const workspace = (label: string): WorkspaceInfo => ({ workspace_id: "w1", label, active_tab_id: "t1", focused: false, number: 1, pane_count: 1, tab_count: 1, agent_status: "idle" });
 function machine(id: string, name: string, label = "Shell", state: Machine["state"] = "connected"): Machine {
-  return { id, name, kind: id === "local" ? "local" : "ssh", enabled: true, state, error: null,
+  return { id, name, kind: id === "local" ? "local" : "address", enabled: true, state, error: null,
     snapshot: { panes: [pane(label)], workspaces: [workspace("project")], tabs: [{ tab_id: "t1", workspace_id: "w1", label: "logs", focused: false, number: 1, pane_count: 1, agent_status: "idle" }], agents: [], layouts: [] } as unknown as SessionSnapshot };
 }
 const machines = [machine("local", "Laptop", "Dashboard"), machine("remote", "Build PC", "Database migration"), machine("offline", "Old PC", "Database migration", "disconnected")];

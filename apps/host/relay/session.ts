@@ -10,6 +10,7 @@ import type { ResumeHost, ResumeRegistration } from "./resume.ts";
 import type { HttpStream, MuxClock, SessionFrame, WsStream } from "../../../packages/mux/relay-mux-engine.ts";
 import { ACCOUNT_FEATURE, ACCOUNT_LISTING_ERRORS, ACCOUNT_OPENS_ALL_FEATURE, DIRECT_CARRIER, DIRECT_TAILNET, E2EE_REKEY, E2EE_RESUME, E2EE_SUITE, FrameType, LARGE_WS_MESSAGES, LIMITS_V1, MuxProtocolError, RELAY_HINTS, RELAY_PROTOCOL, RESPONSE_HEADERS, SERVER_TIME_HEADER, WS_CONTINUATION_CAPACITY } from "../../../packages/mux/relay-mux.ts";
 import type { SessionError } from "../../../packages/mux/relay-mux.ts";
+import { isNextApi } from "../services/access/auth.ts";
 import { PairingRateLimitedError, type DeviceMatch } from "../services/access/devices.ts";
 import type { ListingVerdict } from "../account/mailbox.ts";
 import { pullForRefusedSignIn } from "./refused-signin.ts";
@@ -611,9 +612,10 @@ export class RelaySession implements ResumeHost {
     }
   }
 
-  private responseHeaders(headers: Headers): [string, string][] {
+  /** `next`: an answer of the new API, which only a device that knows `allow` asks for. */
+  private responseHeaders(headers: Headers, next = false): [string, string][] {
     const allowed: readonly string[] = RESPONSE_HEADERS;
-    return [...headers].filter(([name]) => allowed.includes(name) && (name !== "x-server-time" || this.serverTime));
+    return [...headers].filter(([name]) => allowed.includes(name) && (name !== "x-server-time" || this.serverTime) && (name !== "allow" || next));
   }
 
   private context(device: DeviceMatch, timeout: ServerContext["timeout"], upgrade: ServerContext["upgrade"],
@@ -675,7 +677,7 @@ export class RelaySession implements ResumeHost {
       if (!stream.live || stream.final) { await response?.body?.cancel(); return; }
       if (!response) { stream.reset("internal_error"); return; }
       reader = response.body?.getReader();
-      stream.headers(response.status, this.responseHeaders(response.headers));
+      stream.headers(response.status, this.responseHeaders(response.headers, isNextApi(new URL(request.url).pathname)));
       if (!stream.live) return;
       if (!reader || stream.noBody) {
         await reader?.cancel();

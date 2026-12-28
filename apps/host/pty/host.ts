@@ -4,8 +4,6 @@ import { join } from "node:path";
 import { ROOT } from "../platform/entries.ts";
 import { answersUsage, exitText, installedBinaryVouched, runBounded, type BinaryVerdict } from "../platform/native-binary.ts";
 
-export { installedBinaryVouched as installedHostVouched } from "../platform/native-binary.ts";
-
 export const RUST_SIDECAR_BUILD = join(ROOT, "crates", "pty-sidecar", "target", "release", "ovis-pty-sidecar");
 export const RUST_SIDECAR_INSTALLED = join(ROOT, "bin", "ovis-pty-sidecar");
 

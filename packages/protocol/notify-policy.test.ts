@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { alertBodyIn, ENDED_NOTIFICATION_BODY, ERROR_NOTIFICATION_BODY, parseAlerts, PERMISSION_NOTIFICATION_BODY, statusNotificationBody, TERMINALS_LOST_NOTIFICATION_BODY, type AlertLanguage } from "./notify-policy.ts";
+import { alertBodyIn, ENDED_NOTIFICATION_BODY, ERROR_NOTIFICATION_BODY, finishDue, parseAlerts, PERMISSION_NOTIFICATION_BODY, statusNotificationBody, TERMINALS_LOST_NOTIFICATION_BODY, type AlertLanguage } from "./notify-policy.ts";
 
 const BODIES = [statusNotificationBody("blocked"), statusNotificationBody("done"), PERMISSION_NOTIFICATION_BODY, ENDED_NOTIFICATION_BODY, ERROR_NOTIFICATION_BODY, TERMINALS_LOST_NOTIFICATION_BODY];
 
@@ -35,5 +35,18 @@ describe("an alert's words", () => {
     expect(parseAlerts({ language: "fr" })).toEqual({ input: true, done: "long" });
     expect(parseAlerts({ language: 7 })).toEqual({ input: true, done: "long" });
     expect(parseAlerts({})).toEqual({ input: true, done: "long" });
+  });
+});
+
+describe("the finish of an agent that works for another one", () => {
+  it.each([["told", "never"], ["held", "wait"], ["long", "now"], [undefined, "now"], ["a word of a later version", "now"]] as const)("of which its pane says %s is due %s", (alert, due) => {
+    expect(finishDue({}, alert)).toBe(due);
+    expect(finishDue({ workers: false }, alert)).toBe(due);
+    expect(finishDue({ workers: true }, alert)).toBe("now");
+  });
+
+  it("is a choice a device's registration keeps, and none in one from before there was the choice", () => {
+    expect(parseAlerts({ workers: true })).toEqual({ input: true, done: "long", workers: true });
+    expect(parseAlerts({ workers: "yes" })).toEqual({ input: true, done: "long" });
   });
 });

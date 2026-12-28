@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildNeed, failureSite, partScripts, scriptOutcome, selectBrowserScripts, serialBrowserScripts, type FileImports } from "./ci-browser-parallel.ts";
 import { UI_CONTEXT_GROUPS } from "./ui-contexts-run.ts";
+import { evaluateValue } from "./workflow-expression.ts";
 
 const pages = readFileSync(new URL("../.github/workflows/pages.yml", import.meta.url), "utf8");
 const ci = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
@@ -212,6 +213,8 @@ describe("Pages deployment gate", () => {
 describe("Browser lane script lists", () => {
   const serial = serialBrowserScripts();
   const env = (job: string, name: string) => job.match(new RegExp(`^\\s+${name}: (.+)$`, "m"))?.[1];
+  /** What a setting is in a run that takes every script: any but a pull request's own (scripts/ci-browser-select.test.ts). */
+  const whole = (job: string, name: string) => evaluateValue(env(job, name), { needs: { changes: { outputs: {} } } });
 
   it("reads every script the serial lane runs, and only those", () => {
     const sh = readFileSync(new URL("./ci-browser.sh", import.meta.url), "utf8");
@@ -229,7 +232,7 @@ describe("Browser lane script lists", () => {
     const shards = ["browser-main", "browser-other"].map((name) => {
       const job = ciJob(name);
       expect(job).toContain("run: bun run check run -- bun scripts/ci-browser-parallel.ts");
-      return selectBrowserScripts(serial, env(job, "BROWSER_SCRIPTS"), env(job, "BROWSER_EXCLUDE"));
+      return selectBrowserScripts(serial, (whole(job, "BROWSER_SCRIPTS") as string | null) ?? "", env(job, "BROWSER_EXCLUDE"));
     });
     const all = shards.flat();
     expect(all.length).toBe(serial.length);
@@ -238,12 +241,12 @@ describe("Browser lane script lists", () => {
 
   it("runs each of browser-other's scripts in exactly one of its parts, and none of its parts is empty", () => {
     const job = ciJob("browser-other");
-    const selected = selectBrowserScripts(serial, env(job, "BROWSER_SCRIPTS"), env(job, "BROWSER_EXCLUDE"));
+    const selected = selectBrowserScripts(serial, (whole(job, "BROWSER_SCRIPTS") as string | null) ?? "", env(job, "BROWSER_EXCLUDE"));
     const timings = JSON.parse(readFileSync(new URL("./ci-browser-timings.json", import.meta.url), "utf8")) as Record<string, number>;
     const imports = new Map<string, FileImports>();
     const needs = new Map(selected.map((script) => [script, buildNeed(script, undefined, imports)]));
     const need = (script: string) => needs.get(script)!;
-    const list = JSON.parse(env(job, "shard")!) as number[];
+    const list = whole(job, "shard") as number[];
     expect(list).toEqual(list.map((_, index) => index + 1));
     const parts = list.map((part) => partScripts(selected, timings, `${part}/${list.length}`, need));
     const times = new Map<string, number>();

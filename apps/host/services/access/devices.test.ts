@@ -1270,7 +1270,6 @@ describe("paired device kind classification and storage", () => {
     expect(deviceKindFromUserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15", 0)).toBe("computer");
     expect(deviceKindFromUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0")).toBe("computer");
     expect(deviceKindFromUserAgent("Mozilla/5.0 (X11; Linux x86_64) Firefox/132.0")).toBe("computer");
-    expect(deviceKindFromUserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X) Electron/33.0")).toBe("computer");
     expect(deviceKindFromUserAgent("OvisMac/1.0")).toBe("computer");
     expect(deviceKindFromUserAgent("Bun/1.4.4")).toBeUndefined();
     expect(deviceKindFromUserAgent(null)).toBeUndefined();

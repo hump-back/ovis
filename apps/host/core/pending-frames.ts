@@ -6,9 +6,10 @@
 import { countRuntime } from "../runtime/quality.ts";
 import { agyBinding } from "../panes/agy-selection.ts";
 import { claudeNotReady, InputDraftError } from "./claude-live-box.ts";
+import { goesOnceStarted } from "./claude-start.ts";
 import { pendingFault, pendingText, submitFraming, WithheldEnterError, type WithheldAction } from "./composer.ts";
 import { type Client, type SocketLike, connectionOf, send } from "./connections.ts";
-import { hostConnection } from "./connection-kinds.ts";
+import { hostConnection, personConnection } from "./connection-kinds.ts";
 import { ATTACH_HELD_MESSAGE } from "./terminal-process.ts";
 import type { HerdrPane, PendingMessage, PendingRemoval } from "../../../packages/protocol/protocol.ts";
 import { withCheck } from "../herdr/channel.ts";
@@ -17,10 +18,12 @@ import { agentGet, HerdrError, type ProcessInfo } from "../herdr/client.ts";
 import { noteSubmitted, prepareCommandSend } from "../panes/command-sends.ts";
 import { shownInputBox } from "../agents/claude/claude-input.ts";
 import { capabilities } from "../runtime/capabilities.ts";
+import type { CodexChat } from "../dialogs/codex-side-chat.ts";
+import { codexChatOn } from "../panes/codex-chat-shown.ts";
 import type { PendingInputs, FirstMessageAsk, PendingIdentity } from "../panes/pending-input.ts";
 import { canQueueText, isQueueAgent } from "../../../packages/protocol/submit.ts";
 import { submitNotTyped } from "../../../packages/protocol/submit-outcome.ts";
-import { adoptHeldPiPin, piBinding, submittedPi } from "./pi-target.ts";
+import { adoptHeldPiPin, piBoundTo, submittedPi } from "./pi-target.ts";
 import type { PendingRequestBook } from "../panes/pending-requests.ts";
 import { codexConsumedReplay } from "../agents/codex/codex-consumed.ts";
 import { opencodeSessionOnScreen } from "../agents/opencode/opencode.ts";
@@ -58,7 +61,7 @@ export type PendingFramesContext = {
   elapsed: () => number;
   resumeKey: (client: Client, paneId: string, id?: string) => string | undefined;
   PI_RESUME_MS: number;
-  completed: { paneId: string; key: string; id: string; outcome: "sent" | "discarded" | "consumed" | "held" | "uncertain" | "sending"; at: number; hash?: string; gone?: true; agySelection?: string | undefined; pi?: PendingIdentity | undefined; }[];
+  completed: { paneId: string; key: string; id: string; outcome: "sent" | "discarded" | "consumed" | "held" | "uncertain" | "sending"; at: number; hash?: string; gone?: true; agySelection?: string | undefined; pi?: PendingIdentity | undefined; codexChat?: PendingIdentity["codexChat"]; }[];
   submitting: Set<string>;
   requestBook: (client: Client) => PendingRequestBook<SubmitReply>;
   requestFingerprint: (message: Frame<"submit">, agentOnly: boolean) => string;
@@ -109,7 +112,7 @@ export function createPendingFrames({ messageWriter, captureTarget, options, cli
   // command keys have (submit, below). Any other is answered that the PC does not know the send.
   const tasks = new TaskReceipts(clients, (client, paneId) => {
     try { authorizeSocket(client); } catch { return undefined; }
-    return client.data.deviceId || client.data.bridge || client.data.managedReceipts ? resumeKey(client, paneId, client.data.commandBrowser) : undefined;
+    return client.data.deviceId || client.data.managedReceipts ? resumeKey(client, paneId, client.data.commandBrowser) : undefined;
   }, elapsed, PI_RESUME_MS, PI_RESUME_LIMIT, (key) => {
     // a replay receipt counts from its send's last change: a retry after a turn longer than the window is not sent again
     const command = commands.get(key);
@@ -141,6 +144,7 @@ export function createPendingFrames({ messageWriter, captureTarget, options, cli
       const result = (ok: boolean, code?: string, text?: string, accepted?: PendingMessage, draft?: string | null, box?: string | null, typedNow = false, sendingAt?: string) => {
         countRuntime(ok ? "submit_accepted" : "submit_refused");
         if (!ok && code) logSubmitRefused(code, refusedCheck, message.queue_agent !== undefined && isQueueAgent(message.queue_agent) ? message.queue_agent : undefined, message.delivery === "queue" || message.delivery === "hold" ? message.delivery : "now");
+        if (ok && personConnection(client.data)) tasks.onPersonSent?.(message.pane_id);
         const fault = !ok && code && uncertain ? { code, message: text } : undefined;
         if ((ok || fault) && claim) {
           if (commands.size >= PI_RESUME_LIMIT) {
@@ -261,13 +265,17 @@ export function createPendingFrames({ messageWriter, captureTarget, options, cli
         const cold = !submittedClaude && !laneBusy(message.pane_id);
         const requireAgy = (identity: PendingIdentity, confirmedOtherForeground = false) =>
           verifyAgyArrival(arrival, identity, confirmedOtherForeground);
-        const requireCodex = (identity: PendingIdentity) => verifyCodexArrival(arrival, identity);
+        const requireCodex = (identity: PendingIdentity) => {
+          verifyCodexArrival(arrival, identity);
+          // Ovis's own server names the main conversation
+          if (!identity.codexSelection) identity.codexChat = codexChatOn(arrival.codexChat, identity.terminalId);
+        };
         /** Another agent than Agy is proven in front, or only the pane's shell while the runtime names none. */
         const agyGone = ({ agent }: PendingIdentity, recognized: boolean, shellAlone: boolean) =>
           agent !== "agy" && (recognized || (agent === null && shellAlone));
         // An authenticated machine bridge has already scoped the correlator to its
         // downstream principal (RelayReceiptIds); a bare unpaired socket has not.
-        const scopedCommand = message.command_key && (client.data.deviceId || client.data.bridge || client.data.managedReceipts);
+        const scopedCommand = message.command_key && (client.data.deviceId || client.data.managedReceipts);
         const scope = scopedCommand && resumeKey(client, message.pane_id, client.data.commandBrowser);
         if (scopedCommand && !scope && !client.data.attached.has(message.pane_id)) {
           throw new HerdrError("input_not_ready", "The pane is not attached yet; nothing was typed");
@@ -389,7 +397,8 @@ export function createPendingFrames({ messageWriter, captureTarget, options, cli
               if (initialHold === undefined && message.delivery !== "hold" && !pending.waiting(message.pane_id, queue) && !typedDuringStart()) {
                 const sendingAt = new Date().toISOString();
                 const typed = await dispatchPendingText(client, message.pane_id, text, lease!, context.identity, false, arrivedAt,
-                  (working) => pending.typedAtOnce(message.pane_id, working), false, message.id, agentOnly, queue, { uncertain: afterWriteFailure, started });
+                  (working) => pending.typedAtOnce(message.pane_id, working), false, message.id, agentOnly, queue, { uncertain: afterWriteFailure, started })
+                  .finally(() => { pending.sent(message.pane_id); });
                 if (typed.ok) return { ...typed, sending_at: sendingAt };
                 if (typed.code === "pending_wait") waited = true;
                 else if (!(native && (typed.code === "native_queue_unavailable" || (typed.code === "input_draft" && typed.refusal)))) return typed;
@@ -459,7 +468,7 @@ export function createPendingFrames({ messageWriter, captureTarget, options, cli
           if (!held || held.text !== message.text) throw new HerdrError("pending_target_changed", "No withheld paste of this message is known on this pane; nothing was pressed");
           return { action: message.withheld, identity: held.identity, pasted: held.pasted };
         };
-        const dispatch = async (heldAgy?: string, heldPi?: PendingIdentity) => {
+        const dispatch = async (heldAgy?: string, heldPi?: PendingIdentity, heldChat?: CodexChat) => {
           const originalPi = message.resend_id === undefined ? undefined : pending.resendPi(message.resend_id) ?? heldPi;
           // a held receipt alone (its sender's record gone) is known only here; this send arrived when its frame came
           submitted?.into(originalPi);
@@ -527,6 +536,7 @@ export function createPendingFrames({ messageWriter, captureTarget, options, cli
               throw targetChanged("queued-target-mismatch");
             }
             if (originalPi) adoptHeldPiPin(current.identity, originalPi);
+            current.identity.codexChat = pending.resendCodexChat(message.resend_id) ?? heldChat ?? current.identity.codexChat;
           }
           if (agentOnly && (current === null || !agentRuns(current.identity, current.recognized))) throw noAgent();
           // Immediate OmO sends enforce arrival continuity (also where another program replaced OmO) and the live-owner pin (#6646, #6647).
@@ -536,6 +546,8 @@ export function createPendingFrames({ messageWriter, captureTarget, options, cli
             if (omoFault) throw new HerdrError(omoFault.code, omoFault.message);
           }
           sendingAt = new Date().toISOString();
+          /** For a Codex on Ovis's own server that takes typed text as keys (keyed-paste.ts), and a send that no other path has to type. */
+          let typeKeys: (() => Promise<void>) | undefined;
           if (current) {
             const cold = await pinPiSession(submitted, current.identity, current.recognized, current.processes);
             if (waitsForOmp()) return queueForOmp();
@@ -550,9 +562,10 @@ export function createPendingFrames({ messageWriter, captureTarget, options, cli
             if (targetedAgy || current.identity.agent === "pi" || (current.identity.agent === "opencode" && message.resend_id !== undefined)) {
               current.identity.pendingTarget = message.expected_target ?? message.pending_target;
               // The Agy visit or Pi branch must match the selection. The writer checks again before paste and Enter.
-              const binding = targetedAgy ? agyBinding(current.pane, current.identity.agySelection, options.currentLifetime?.())
-                : piBinding(current.pane, current.identity.piSession, options.currentLifetime?.());
-              if ((message.expected_target !== undefined && binding !== message.expected_target)
+              const lifetime = options.currentLifetime?.();
+              const boundTo = (target: string) => targetedAgy ? agyBinding(current.pane, current.identity.agySelection, lifetime) === target
+                : piBoundTo(current.pane, current.identity.piSession, lifetime, target);
+              if ((message.expected_target !== undefined && !boundTo(message.expected_target))
                 || message.clear_draft !== undefined || message.send_anyway) {
                 throw targetChanged("expected-target-mismatch");
               }
@@ -567,6 +580,7 @@ export function createPendingFrames({ messageWriter, captureTarget, options, cli
               await typeGuarded();
               return;
             }
+            const asKeys = () => typeGuarded({ sender: client, current: undefined, receiptKey: undefined, cols: () => attachments.get(message.pane_id)?.cols, size: () => paneSize(attachments.get(message.pane_id)) });
             // A Codex that takes its text as keys (keyed-paste.ts); one on the server Ovis started for it takes the text there
             if (takesKeys(current.identity.agent, current.processes) && current.identity.codexSelection === undefined
               && (message.expected_target ?? message.pending_target ?? message.clear_draft) === undefined && !message.send_anyway) {
@@ -574,9 +588,12 @@ export function createPendingFrames({ messageWriter, captureTarget, options, cli
               // an older app's bare /resume, as submitText and the queue above answer it: nothing is typed
               const command = prepareCommandSend(current.pane, framed.text);
               if (command?.withheld) { noteSubmitted(message.pane_id, framed.text, command); return; }
-              await typeGuarded({ sender: client, current: undefined, receiptKey: undefined, cols: () => attachments.get(message.pane_id)?.cols, size: () => paneSize(attachments.get(message.pane_id)) });
+              await asKeys();
               return;
             }
+            // what that server does not take is typed as for any other (submitText answers `untyped`)
+            if (takesKeys(current.identity.agent, current.processes)
+              && (message.expected_target ?? message.pending_target ?? message.clear_draft) === undefined && !message.send_anyway) typeKeys = asKeys;
           }
           const authorize = () => {
             authorizeSocket(client);
@@ -595,8 +612,9 @@ export function createPendingFrames({ messageWriter, captureTarget, options, cli
               submittedAgyVisit: current?.identity.agent === "agy" ? arrival.agyVisit : undefined,
               standaloneCodexCommand,
             }), submittedClaude: claude,
-            agySelection: current?.identity.agySelection, agyBound: true, expectedTarget: message.expected_target ?? message.pending_target,
+            agySelection: current?.identity.agySelection, agyBound: true, expectedTarget: message.expected_target ?? message.pending_target, keyed: typeKeys !== undefined,
           });
+          if (turn === "untyped") return typeKeys?.();
           if (turn?.task) started(turn.task);
           if (turn) behindCodexTurn(message.pane_id, turn.over);
         };
@@ -639,7 +657,7 @@ export function createPendingFrames({ messageWriter, captureTarget, options, cli
             let sent: Awaited<ReturnType<typeof pending.resend>>;
             try {
               sent = await pending.resend(pane, id, hash, async () => {
-                try { await dispatch(held?.agySelection, held?.pi); typedNow = true; return { ok: true }; }
+                try { await dispatch(held?.agySelection, held?.pi, held?.codexChat); typedNow = true; return { ok: true }; }
                 catch (error) { return { ok: false, ...pendingFault(error, options.herdrFailure) }; }
               }, message.resend_generation);
             } catch (error) {
@@ -758,6 +776,8 @@ export function createPendingFrames({ messageWriter, captureTarget, options, cli
             : { ok: false, code: "pending_busy", message: "This message is already being sent" };
           if (item.identity.unverifiedLaunch) return { ok: false, ...item.identity.unverifiedLaunch };
           if (item.message.state === "uncertain") return { ok: false, code: "pending_uncertain", message: "Check the terminal before sending this message again" };
+          // a press while its Claude still starts leaves it as it is: refused, it would be held and wait for another
+          if (goesOnceStarted(item)) return { ok: true };
           let dispatched = false;
           const reply = await pending.resend(item.paneId, item.message.id,
             new Bun.CryptoHasher("sha256").update(item.message.text).digest("hex"), async (): Promise<SubmitReply> => {

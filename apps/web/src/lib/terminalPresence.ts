@@ -1,8 +1,8 @@
 import { pendingMessages } from "./pendingMessages.ts";
 import { paneStorageId } from "../../../../packages/protocol/machines.ts";
-import { terminalScreen } from "./terminalScreen.ts";
+import { terminalScreen } from "../../../../packages/terminal/terminalScreen.ts";
 import { RELEASE_AFTER_MS, IDLE_RELEASE_MS, afterSwitch, holdViews, inUse, takeKeptCoreGrid, setTerminalTimeout, dropViewChange } from "./paneTerminalShared.ts";
-import { TERMINAL_FAILED_EVENT, type TerminalFailure } from "./ghostty/terminal.ts";
+import { TERMINAL_FAILED_EVENT, type TerminalFailure } from "../../../../packages/terminal/ghostty/terminal.ts";
 import type { TerminalMount, Disposable } from "./terminalMountContext.ts";
 
 const USER_EVENTS = ["keydown", "beforeinput", "paste", "compositionstart", "compositionend", "pointerdown"] as const;

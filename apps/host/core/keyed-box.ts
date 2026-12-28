@@ -2,6 +2,8 @@ import { boxOnScreen } from "../dialogs/own-box.ts";
 import { paneRead } from "../herdr/client.ts";
 import { KEYED_POLL_MS } from "./keyed-paste.ts";
 import { boxShowsHint, queueBoxHolds } from "./native-queue.ts";
+import type { PendingIdentity } from "../panes/pending-input.ts";
+import { otherChatFault } from "./target-guard.ts";
 
 /** How long the box may take to come up empty: Codex draws it a moment after its start, and again as a turn ends. */
 const EMPTY_WAIT_MS = 1_000;
@@ -9,14 +11,16 @@ const EMPTY_WAIT_MS = 1_000;
 /**
  * The box of an agent that takes our text as keys (keyed-paste.ts), before the text: `empty` once it was seen with nothing
  * but the agent's hint, `text` with anything else in it (a shell command's `!` too, and `sent` from an earlier try),
- * `covered` with no box on the screen, or a Side Chat's in front of it.
+ * `covered` with no box on the screen, or a Side Chat's in front of it. Thrown for a message of Codex's other chat.
  * Behind a text there, ours could not be told from it any more, and would stay. Read from the live bottom rows, which a
  * view scrolled up does not move and which need no colours.
  */
-export async function keyedBox(paneId: string, agent: string | null, sent: string): Promise<"empty" | "text" | "covered"> {
-  const until = performance.now() + EMPTY_WAIT_MS;
+export async function keyedBox(paneId: string, identity: Pick<PendingIdentity, "agent" | "codexChat">, sent: string): Promise<"empty" | "text" | "covered"> {
+  const until = performance.now() + EMPTY_WAIT_MS, { agent } = identity;
   for (;;) {
     const live = (await paneRead({ paneId, source: "detection", format: "text" })).text;
+    const other = otherChatFault(identity, live);
+    if (other) throw other;
     const shown = boxOnScreen(agent)?.shown(live, () => queueBoxHolds(agent, live, sent)) === true;
     if (shown && boxShowsHint(agent, live)) return "empty";
     if (performance.now() >= until) return shown ? "text" : "covered";

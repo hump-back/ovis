@@ -178,7 +178,8 @@ it("types nothing without a read of what Claude runs before it, and waits out a 
 it("leaves the pick to Claude's terminal where Claude listed nothing, and lists without a model in force while its transcript is not read yet", async () => {
   expect(await recordedClaude({ offered: async () => null }).control.read()).toBeNull();
   const unread = await recordedClaude({ reported: async () => { throw new ConversationReadPending(); } }).control.read();
-  expect([unread?.models.length, unread?.efforts, unread?.current]).toEqual([4, [], { model: null, effort: null }]);
+  expect([unread?.models.length, unread?.efforts.map(({ id }) => id), unread?.current])
+    .toEqual([4, ["low", "medium", "high", "xhigh", "max"], { model: null, effort: null }]);
   // a change Claude confirmed stands in the read right after it, though the transcript is not read again then
   const reads: ({ model: string; effort: null } | null)[] = [{ model: "claude-haiku-5-5", effort: null }, { model: "claude-sonnet-5-5", effort: null }, null];
   const { control } = recordedClaude({ reported: async () => { const next = reads.shift(); if (!next) throw new ConversationReadPending(); return next; } });
@@ -209,6 +210,36 @@ it("asks Claude for its list once a while, and again sooner after it gave none",
   answer.now = null;
   expect(await claudeModelList(at, ask)).toBeNull();
   expect(asks).toBe(4);
+});
+
+it("offers only the levels every model takes while no model is known, and types such an effort pick", async () => {
+  const offered = async () => [
+    { value: "a", resolvedModel: "claude-a", displayName: "A", supportedEffortLevels: ["low", "medium", "high"] },
+    { value: "b", resolvedModel: "claude-b", displayName: "B", supportedEffortLevels: ["medium", "high", "max"] },
+  ];
+  const typed: string[] = [];
+  const control = claudeModelControl({
+    offered, confirmMs: 1_000,
+    reported: async () => ({ model: null, effort: typed.length === 0 ? null : "high" }),
+    type: async (text) => { typed.push(text); return null; },
+  });
+  expect((await control.read())?.efforts.map(({ id }) => id)).toEqual(["medium", "high"]);
+  await control.change({ effort: "high" });
+  expect(typed).toEqual(["/effort high"]);
+});
+
+it("takes a value only seen on the screen for no proof: not that a pick is in force already, nor that it was applied", async () => {
+  for (const change of [{ effort: "high" }, { model: "claude-opus-5-5" }]) {
+    const typed: string[] = [];
+    const control = claudeModelControl({
+      offered: async () => LISTED, confirmMs: 0,
+      reported: async () => ({ model: "claude-opus-5-5", effort: "high", seen: { model: true, effort: true } }),
+      type: async (text) => { typed.push(text); return null; },
+    });
+    expect((await control.read())?.current).toEqual({ model: "claude-opus-5-5", effort: "high" });
+    const failure = await control.change(change).catch((error: unknown) => error);
+    expect([typed.length, failure]).toEqual([1, new ModelChangeUnconfirmed("Claude Code did not confirm the change; check its terminal")]);
+  }
 });
 
 /** A home with the native install's file, on a PC taken for a Windows one, and a core whose `where` answers `found`. */

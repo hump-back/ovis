@@ -1,6 +1,7 @@
 import { type BigIntStats, closeSync, constants, fstatSync, lstatSync, openSync, readlinkSync, readSync, realpathSync } from "node:fs";
 import { lstat, readlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { PIECE } from "../../platform/pieces.ts";
 import type { DetailRefusal } from "../common/subagent-detail.ts";
 
 /**
@@ -13,19 +14,21 @@ import type { DetailRefusal } from "../common/subagent-detail.ts";
  */
 export const READ_BUDGET = 8 * 1024 * 1024;
 
-export function readLines(path: string, from: number, file: { size: number; exact: string }, limit: number, each: (line: string, end: number) => void, skipping: boolean): { offset: number; skipping: boolean; more: boolean; failed?: true } {
+/** `had`: what an earlier, shorter try read from the same place, which is not read again; this try leaves there what it read. */
+export function readLines(path: string, from: number, file: { size: number; exact: string }, limit: number, each: (line: string, end: number) => void, skipping: boolean, had?: { bytes?: Buffer }): { offset: number; skipping: boolean; more: boolean; failed?: true } {
   const size = file.size;
   const fd = openPlain(path, file.exact)?.fd;
   if (fd === undefined) return { offset: from, skipping, more: true, failed: true };
   try {
     const length = Math.min(size - from, limit);
     const buffer = Buffer.alloc(length);
-    let got = 0;
+    let got = had?.bytes?.copy(buffer, 0, 0, length) ?? 0;
     while (got < length) {
       const n = readSync(fd, buffer, got, length - got, from + got);
       if (n === 0) break;
       got += n;
     }
+    if (had) had.bytes = buffer.subarray(0, got);
     const more = from + got < size;
     let start = 0;
     if (skipping) {
@@ -45,6 +48,18 @@ export function readLines(path: string, from: number, file: { size: number; exac
     }
     return { offset: from + end, skipping: false, more };
   } catch { return { offset: from, skipping, more: true, failed: true }; } finally { closeSync(fd); }
+}
+
+/**
+ * The same for PIECE bytes of it, or where the line that begins there ends later for as many as that takes, up to `limit`: it finds
+ * what a read of `limit` finds, in more reads, each of which goes on behind the one before.
+ */
+export function readPiece(path: string, from: number, file: { size: number; exact: string }, limit: number, each: (line: string, end: number) => void, skipping: boolean): ReturnType<typeof readLines> {
+  const had: { bytes?: Buffer } = {};
+  for (let most = PIECE; ; most *= 2) {
+    const read = readLines(path, from, file, Math.min(limit, most), each, skipping, had);
+    if ((read.offset > from && !read.skipping) || !read.more || read.failed || most >= limit) return read;
+  }
 }
 
 export type PlainStat = { size: number; mtimeMs: number; id: string; exact: string };
@@ -133,6 +148,24 @@ export async function folderIdAsync(path: string): Promise<string | null> {
     const stat = await lstat(path, { bigint: true });
     return stat.isDirectory() && !stat.isSymbolicLink() ? identity(stat) : null;
   } catch { return null; }
+}
+
+/** What tells whether anything came to a folder or went. */
+export function folderVersion(dir: string): { sig: string; latestMs: number } {
+  try {
+    const stat = lstatSync(dir);
+    // a link leads to another session's folder, whose agents are none of this one's
+    if (!stat.isDirectory()) return { sig: "-", latestMs: 0 };
+    return { sig: `${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}`, latestMs: Math.max(stat.mtimeMs, stat.ctimeMs) };
+  } catch { return { sig: "-", latestMs: 0 }; }
+}
+
+export async function folderVersionAsync(dir: string): Promise<{ sig: string; latestMs: number }> {
+  try {
+    const stat = await lstat(dir);
+    if (!stat.isDirectory()) return { sig: "-", latestMs: 0 };
+    return { sig: `${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}`, latestMs: Math.max(stat.mtimeMs, stat.ctimeMs) };
+  } catch { return { sig: "-", latestMs: 0 }; }
 }
 
 /** Whether an error says only that nothing is there (a missing entry, or a missing folder on its way), not that it cannot be read. */

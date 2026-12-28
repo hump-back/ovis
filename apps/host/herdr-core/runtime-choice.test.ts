@@ -274,7 +274,7 @@ it("takes as the default the runtime OVIS_RUNTIME names, which that server never
     const detected = await choice.detected;
     return runtimeService({ stateDir: state, port: 7, serving: choice.runtime, source: choice.source, detected, env: start, core: () => ({ version: core.version, session: "test", running: false }), restart: () => {}, platform: "linux", managed: true, systemAppDirs: [] }).facts();
   };
-  // the desktop app's herdr-core on a PC where herdr's TUI left a trace
+  // herdr-core named on a PC where herdr's TUI left a trace
   touch(join(home, ".config", "herdr", "config.toml"));
   expect(await facts("herdr-core")).toMatchObject({ serving: "herdr-core", source: "env", default_runtime: "herdr-core" });
   // herdr named on a PC whose facts pick herdr-core
@@ -295,12 +295,6 @@ it("locks the switch when OVIS_RUNTIME decides, the server has no launcher, or h
   expect(runtimeLock({}, "freebsd", true)).toBe("platform");
   expect(runtimeLock({}, "darwin", true)).toBeNull();
   expect(runtimeLock({}, "win32", true)).toBeNull();
-});
-
-it("locks the switch in the desktop app, which always serves its own herdr-core, whatever OVIS_RUNTIME it was started with", () => {
-  for (const runtime of [undefined, "herdr", "herdr-core"]) {
-    expect(runtimeLock({ OVIS_DESKTOP_APP: "1", ...(runtime ? { OVIS_RUNTIME: runtime } : {}) }, "linux", true)).toBe("desktop");
-  }
 });
 
 it("switches only to a runtime the PC has, saves it with the one it replaces, and asks for one restart", () => {

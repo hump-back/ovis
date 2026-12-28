@@ -7,8 +7,8 @@ import { chatFontStack, clearSettledFonts, fontSettled, type FontWidths, HANGUL_
 // woff2's known table tags, by the index its table directory writes for them
 const WOFF2_TAGS = ["cmap", "head", "hhea", "hmtx", "maxp", "name", "OS/2", "post", "cvt ", "fpgm", "glyf", "loca", "prep", "CFF ", "VORG", "EBDT", "EBLC", "gasp", "hdmx", "kern", "LTSH", "PCLT", "VDMX", "vhea", "vmtx", "BASE", "GDEF", "GPOS", "GSUB"];
 
-/** The code points a woff2 file maps to a glyph (its format 4 cmaps), as inclusive ranges. */
-function cmapRanges(file: Buffer): [number, number][] {
+/** One table of a woff2 file. */
+function tableOf(file: Buffer, wanted: string): DataView {
   const view = new DataView(file.buffer, file.byteOffset, file.byteLength);
   expect(view.getUint32(0)).toBe(0x774f4632); // "wOF2"
   let at = 48;
@@ -32,10 +32,22 @@ function cmapRanges(file: Buffer): [number, number][] {
   const data = brotliDecompressSync(file.subarray(at, at + view.getUint32(20)));
   let offset = 0;
   for (const table of tables) {
-    if (table.tag === "cmap") break;
+    if (table.tag === wanted) break;
     offset += table.length;
   }
-  const cmap = new DataView(data.buffer, data.byteOffset + offset);
+  return new DataView(data.buffer, data.byteOffset + offset);
+}
+
+/** How far a line of the font goes up and down, in thousandths of its size. */
+function lineOf(file: Buffer): number[] {
+  const hhea = tableOf(file, "hhea");
+  const size = tableOf(file, "head").getUint16(18);
+  return [4, 6].map((at) => Math.round((1000 * hhea.getInt16(at)) / size));
+}
+
+/** The code points a woff2 file maps to a glyph (its format 4 cmaps), as inclusive ranges. */
+function cmapRanges(file: Buffer): [number, number][] {
+  const cmap = tableOf(file, "cmap");
   const points = new Set<number>();
   for (let index = 0; index < cmap.getUint16(2); index += 1) {
     const sub = cmap.getUint32(8 + index * 8);
@@ -120,7 +132,7 @@ describe("terminal font stack", () => {
   it("bundles the Hangul face from Pretendard's 86 Hangul chunks with strictly Hangul unicode-ranges and zero Latin or box-drawing leakage", () => {
     const fontsCss = readFileSync(new URL("../fonts/fonts.css", import.meta.url), "utf8");
     expect(fontsCss).toContain('@import "./pretendard/pretendard-hangul.css";');
-    const paneTerminalCss = readFileSync(new URL("../components/PaneTerminal.css", import.meta.url), "utf8");
+    const paneTerminalCss = readFileSync(new URL("../../../../packages/terminal/terminal.css", import.meta.url), "utf8");
     expect(paneTerminalCss).not.toContain(`"${HANGUL_FAMILY}"`);
 
     const css = readFileSync(new URL("../fonts/pretendard/pretendard-hangul.css", import.meta.url), "utf8");
@@ -153,18 +165,20 @@ describe("terminal font stack", () => {
     }
   });
 
-  it("bundles the Powerline subset with only the eight separator glyphs and excludes them from Symbols Nerd Font Mono", () => {
-    const css = readFileSync(new URL("../components/PaneTerminal.css", import.meta.url), "utf8");
+  it("bundles the Powerline subset with only the eight separator glyphs, in a line as high as the text's, and excludes them from Symbols Nerd Font Mono", () => {
+    const css = readFileSync(new URL("../../../../packages/terminal/terminal.css", import.meta.url), "utf8");
     const faces = [...css.matchAll(/@font-face\s*\{([^}]*)\}/g)].map((match) => match[1]!);
     const powerline = faces.find((face) => face.includes(POWERLINE_FONT));
     const symbols = faces.find((face) => face.includes(SYMBOLS_FONT));
     expect(powerline).toBeDefined();
     expect(symbols).toBeDefined();
     const file = /url\("([^"]+)"\)/.exec(powerline!)![1]!;
-    const fontBytes = readFileSync(new URL(file, new URL("../components/", import.meta.url)));
+    const fontBytes = readFileSync(new URL(file, new URL("../../../../packages/terminal/", import.meta.url)));
     expect(fontBytes.byteLength).toBeLessThan(2048);
     expect(/unicode-range:\s*([^;]+);/.exec(powerline!)![1]!.trim()).toBe("U+E0A0-E0A3, U+E0B0-E0B3");
     expect(cmapRanges(fontBytes)).toEqual([[0xe0a0, 0xe0a3], [0xe0b0, 0xe0b3]]);
+    // Safari 26 takes the height of a row from the first font of the list, whatever its range
+    expect(lineOf(fontBytes)).toEqual(lineOf(readFileSync(new URL("../fonts/JetBrainsMono-Regular.woff2", import.meta.url))));
     expect(/unicode-range:\s*([^;]+);/.exec(symbols!)![1]!.trim()).toBe("U+E000-E09F, U+E0A4-E0AF, U+E0B4-F8FF, U+F0000-FFFFD");
   });
 

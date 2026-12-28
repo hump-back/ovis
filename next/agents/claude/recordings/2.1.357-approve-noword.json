@@ -1,0 +1,33 @@
+{
+ "question": {
+  "text": "Do you want to proceed?",
+  "about": "Bash command\nRun shell command\n\nnpm test -- --reporter=dot --bail 1 --shard 1/4 && npm run lint && npm run typecheck && npm run build -- --mode production\n --out-dir dist/production --report",
+  "command": "npm test -- --reporter=dot --bail 1 --shard 1/4 && npm run lint && npm run typecheck && npm run build -- --mode production\n --out-dir dist/production --report",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Yes, and don't ask again for npm test * and npm run * commands in /home/user/projects/shop",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "Yes, and switch to auto mode · auto mode handles these prompts for you",
+    "detail": null
+   },
+   {
+    "id": "4",
+    "label": "No",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

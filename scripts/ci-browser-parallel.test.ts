@@ -3,10 +3,9 @@ import { withTempDir } from "../packages/protocol/fs-test-helpers.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { processStart } from "./check.ts";
-import { parseLaneLog } from "./ci-flakes.ts";
-import { givenDemoBuild, importClosure, needsDemoBuild, needsShellBuild, partScripts, prepareClient, buildShell, type BuildNeed, demoOnlyScripts, programName, processName, failureSite, longestFirst, quarantineNote, quarantineStatus, scriptTimeoutSeconds, serialBrowserScripts, shardScripts, stopReport, stopRun } from "./ci-browser-parallel.ts";
+import { importClosure, needsDemoBuild, needsShellBuild, partScripts, prepareClient, buildShell, type BuildNeed, demoOnlyScripts, programName, processName, failureSite, longestFirst, quarantineNote, quarantineStatus, scriptTimeoutSeconds, serialBrowserScripts, shardScripts, stopReport, stopRun } from "./ci-browser-parallel.ts";
 import { QUARANTINE, QUARANTINE_MAX_DAYS } from "./ci-browser-quarantine.ts";
 import type { StopIo } from "./ci-browser-parallel.ts";
 
@@ -69,6 +68,9 @@ function namedClient(dir: string): string {
   return join(dir, "client");
 }
 
+const STUB_SCRIPT = "scripts/chat-hold-visible-row-regression.ts";
+const STUB_NAME = "chat-hold-visible-row-regression";
+
 async function runStub(end: string, timeoutSeconds: string) {
   const dir = mkdtempSync(join(tmpdir(), "browser-parallel-test-"));
   const bin = join(dir, "bin");
@@ -77,19 +79,18 @@ async function runStub(end: string, timeoutSeconds: string) {
   const stubborn = join(dir, "stubborn.pid");
   mkdirSync(bin);
   writeFileSync(join(bin, "bash"), '#!/bin/sh\nprintf "/stub/chrome\\\\n"\n', { mode: 0o755 });
-  writeFileSync(join(bin, "bun"), `#!/bin/sh\nif [ "$1" = scripts/demo-build.ts ]; then exit 0; fi\n${STARTED}\n(exec ${STAND_IN.join(" ")}) &\necho "$! $(started $!)" > ${leftover}\n(trap '' TERM; exec ${STAND_IN.join(" ")}) >/dev/null 2>&1 &\necho "$! $(started $!)" > ${stubborn}\necho "PASS a step before the end"\necho "the last line it wrote"\n${end}\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "bun"), `#!/bin/sh\n${STARTED}\n(exec ${STAND_IN.join(" ")}) &\necho "$! $(started $!)" > ${leftover}\n(trap '' TERM; exec ${STAND_IN.join(" ")}) >/dev/null 2>&1 &\necho "$! $(started $!)" > ${stubborn}\necho "PASS a step before the end"\necho "the last line it wrote"\n${end}\n`, { mode: 0o755 });
   try {
     const child = Bun.spawn([process.execPath, "scripts/ci-browser-parallel.ts"], {
       cwd: join(import.meta.dir, ".."),
       env: {
         ...process.env,
         PATH: `${bin}:${process.env.PATH}`,
-        BROWSER_SCRIPTS: "scripts/ui-regression.ts",
+        BROWSER_SCRIPTS: STUB_SCRIPT,
         BROWSER_SCRIPT_TIMEOUT_SECONDS: timeoutSeconds,
         CHECK_DIR: dir,
-        OVIS_ASSETS: namedClient(dir),
       },
-      stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 15_000,
+      stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 30_000,
     });
     const [text, , code] = await Promise.all([
       new Response(child.stdout).text(),
@@ -98,7 +99,7 @@ async function runStub(end: string, timeoutSeconds: string) {
     ]);
     return {
       text, code, signal: child.signalCode,
-      retried: existsSync(join(logs, "ui-regression.attempt-1.log")),
+      retried: existsSync(join(logs, `${STUB_NAME}.attempt-1.log`)),
       summary: JSON.parse(readFileSync(join(logs, "summary.json"), "utf8")),
       leftAlive: [leftover, stubborn].map((file) => standIn(readFileSync(file, "utf8"))).filter((pid) => pid !== null),
     };
@@ -126,26 +127,26 @@ describe("parallel browser script deadline", () => {
     const run = await runStub("exec sleep 1000", "1");
     expect(run.signal).toBeNull();
     expect(run.code).toBe(1);
-    expect(run.text).toMatch(/\[worker-0\] TIMEOUT scripts\/ui-regression\.ts: Timed out after 1s; stopped \d+ processes\. Last/);
+    expect(run.text).toMatch(new RegExp(`\\[worker-0\\] TIMEOUT ${STUB_SCRIPT.replace(".", "\\.")}: Timed out after 1s; stopped \\d+ processes\\. Last`));
     expect(run.text).toMatch(/^\[[^\]]+\] the last line it wrote$/m);
-    expect(run.text.match(/START scripts\/ui-regression\.ts/g)).toHaveLength(1);
+    expect(run.text.match(new RegExp(`START ${STUB_SCRIPT.replace(".", "\\.")}`, "g"))).toHaveLength(1);
     expect(run.retried).toBe(false);
-    expect(run.summary.scripts).toEqual([expect.objectContaining({ script: "scripts/ui-regression.ts", code: 124, message: "Timed out after 1s" })]);
+    expect(run.summary.scripts).toEqual([expect.objectContaining({ script: STUB_SCRIPT, code: 124, message: "Timed out after 1s" })]);
     expect(run.leftAlive).toEqual([]);
-  }, 20_000);
+  }, 35_000);
 
   // A process whose parent has exited is found through /proc: Linux only, as CI's runners are.
   it.skipIf(process.platform !== "linux")("fails a script that exits but leaves a process holding its output, without waiting for the bound", async () => {
-    // the bound is past the stub run's own 15 s limit: only the exit can end this run in time
+    // the bound is past the stub run's own 30 s limit: only the exit can end this run in time
     const run = await runStub("exit 0", "60");
     expect(run.signal).toBeNull();
     expect(run.code).toBe(1);
-    expect(run.text).toMatch(/\[worker-0\] STOPPED scripts\/ui-regression\.ts: Exited 0, but a process it started still held its output; stopped \d+ processes\. Last/);
+    expect(run.text).toMatch(new RegExp(`\\[worker-0\\] STOPPED ${STUB_SCRIPT.replace(".", "\\.")}: Exited 0, but a process it started still held its output; stopped \\d+ processes\\. Last`));
     expect(run.text).toMatch(/^\[[^\]]+\] the last line it wrote$/m);
     expect(run.retried).toBe(false);
     expect(run.summary.scripts).toEqual([expect.objectContaining({ code: 1, message: "Exited 0, but a process it started still held its output" })]);
     expect(run.leftAlive).toEqual([]);
-  }, 20_000);
+  }, 35_000);
 
   it("names what SIGKILL did not end within the grace, and says it was NOT stopped", async () => {
     const alive = new Set([11, 12, 13]);
@@ -329,19 +330,6 @@ describe("parallel browser script deadline", () => {
     const stop = await stopRun(io, ran);
     expect(stop.survivors).toEqual(["71"]);
     expect(stopReport("Timed out after 5s", stop)).toContain("could NOT stop: 71;");
-  });
-
-  it("lets no command text reach the flake issue's parser, so a stopped row keeps its own failure", () => {
-    // hostile program names: the words the parser reads a timeout from, a FAILED header, a path in a stack frame
-    const hostile = ["Timed out after 600s", "(exit 124", "FAILED scripts/injected.ts (exit 1)", "x\nFAILED scripts/injected.ts (exit 124)", "/w/ovis/scripts/other.ts:9:1"];
-    for (const name of hostile) {
-      const detail = stopReport("Exited 1, but a process it started still held its output", { stopped: 1, survivors: [`9 (${programName(`/bin/${name}`)})`], unsure: false });
-      const rows = parseLaneLog(`FAILED scripts/c-regression.ts (exit 1), full log: /tmp/c.log; ${detail}
-TypeError: closed
-    at end (/w/ovis/scripts/c-regression.ts:9:1)
-`);
-      expect(rows).toEqual([{ script: "scripts/c-regression.ts", outcome: "failed", site: "scripts/c-regression.ts:9", message: "TypeError: closed" }]);
-    }
   });
 
   it("keeps naming a process that refused a signal after a later scan no longer finds it", async () => {
@@ -604,9 +592,11 @@ describe("browser flake quarantine", () => {
     expect(wrong).toEqual([]);
   });
 
-  /** The lane over one script that is not quarantined, whose stand-in fails its first run and passes after, or fails both. */
-  async function flakyLane(event: string, failsTwice = false, actions = false, soak = false, quarantined = false) {
-    const script = serialBrowserScripts().find((name) => quarantined === name in QUARANTINE)!;
+  /** A script whose quarantine holds today; none once all of them have run out. */
+  const held = serialBrowserScripts().find((name) => quarantineStatus(name, QUARANTINE, new Date().toISOString().slice(0, 10)).state === "quarantined");
+
+  /** The lane over one script, by default one that is not quarantined, whose stand-in fails its first run and passes after, or fails both. */
+  async function flakyLane(event: string, failsTwice = false, actions = false, script = serialBrowserScripts().find((name) => !(name in QUARANTINE))!) {
     const name = script.replace(/^scripts\//, "").replace(/\.ts$/, "");
     const dir = mkdtempSync(join(tmpdir(), "browser-parallel-test-"));
     const bin = join(dir, "bin");
@@ -616,69 +606,52 @@ describe("browser flake quarantine", () => {
     try {
       const child = Bun.spawn([process.execPath, "scripts/ci-browser-parallel.ts"], {
         cwd: join(import.meta.dir, ".."),
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, BROWSER_SCRIPTS: script, BROWSER_EXCLUDE: "", BROWSER_SHARD: "", BROWSER_RETRY: "", CHECK_DIR: dir, OVIS_ASSETS: namedClient(dir), GITHUB_ACTIONS: actions ? "true" : "", GITHUB_STEP_SUMMARY: "", GITHUB_EVENT_NAME: event, GITHUB_RUN_ID: "", GITHUB_RUN_ATTEMPT: "", GITHUB_SHA: "", RUNNER_NAME: "", GITHUB_JOB: "", OVIS_SOAK: soak ? "1" : "" },
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, BROWSER_SCRIPTS: script, BROWSER_EXCLUDE: "", BROWSER_SHARD: "", BROWSER_RETRY: "", CHECK_DIR: dir, OVIS_ASSETS: namedClient(dir), GITHUB_ACTIONS: actions ? "true" : "", GITHUB_STEP_SUMMARY: "", GITHUB_EVENT_NAME: event },
         stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 15_000,
       });
       const [text, , code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-      const record = join(dir, "queue-flakes", "browser.json");
       return {
         script, code, text,
         summary: JSON.parse(readFileSync(join(dir, "browser-logs", "summary.json"), "utf8")),
         retried: existsSync(join(dir, "browser-logs", `${name}.attempt-1.log`)),
-        records: existsSync(record) ? JSON.parse(readFileSync(record, "utf8")).records : null,
       };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   }
 
-  it("fails a pull request's lane when a script that is not quarantined passes only on its second run, and records it", async () => {
-    const { script, code, text, summary, retried, records } = await flakyLane("pull_request", false, true);
+  it("fails a pull request's lane when a script that is not quarantined passes only on its second run", async () => {
+    const { script, code, text, summary, retried } = await flakyLane("pull_request", false, true);
     expect(code).toBe(1);
     expect(text).toContain(`FLAKY ${script} (`);
     expect(text).toContain("It is not quarantined, so it fails the lane");
-    expect(parseLaneLog(text)).toEqual([{ script, outcome: "flaky", site: null, message: "AssertionError: a stub race" }]);
+    expect(text).toContain(`::error title=Flaky browser script::${script}: AssertionError: a stub race failed once and passed when run again.`);
     expect(summary.flaky).toEqual([script]);
     expect(summary.notQuarantined).toEqual([script]);
     expect(retried).toBe(true);
-    expect(records).toMatchObject([{ suite: "browser", file: script, retry: "passed", event: "pull_request" }]);
-    expect(text).toContain("the job still fails, as only a merge queue run lets a flake pass");
   });
 
-  it("passes a merge queue run's lane over such a script, and records it in a warning ahead of the lane's own", async () => {
-    const { script, code, text, summary, records } = await flakyLane("merge_group", false, true);
+  it.if(held !== undefined)("passes a pull request's lane over a script that is quarantined, and warns of it, but not where it fails twice", async () => {
+    const { script, code, text, summary } = await flakyLane("pull_request", false, true, held);
     expect(code).toBe(0);
-    // GitHub keeps a step's first 10 warnings: the record, which the tracking issue reads, comes first
-    expect(text.indexOf("::warning title=Flaky test recorded::")).toBeGreaterThan(-1);
-    expect(text.indexOf("::warning title=Flaky test recorded::")).toBeLessThan(text.indexOf("::warning title=Flaky browser script::"));
-    expect(text).toContain("In a merge queue run that does not fail the lane");
-    expect(parseLaneLog(text)).toEqual([{ script, outcome: "flaky", site: null, message: "AssertionError: a stub race" }]);
-    expect(summary.notQuarantined).toEqual([script]);
-    expect(records).toEqual([{
-      suite: "browser", file: script, tests: [], retry: "passed", run: null, attempt: null, event: "merge_group", sha: null, runner: null, job: null,
-      resources: expect.objectContaining({ seconds: expect.any(Number), infraSuspect: expect.any(Boolean) }),
-    }]);
+    expect(text).toContain(`::warning title=Flaky browser script::${script}: AssertionError: a stub race failed once and passed when run again.`);
+    expect(summary.flaky).toEqual([script]);
+    expect(summary.notQuarantined).toEqual([]);
+    expect((await flakyLane("pull_request", true, false, held)).code).toBe(1);
   });
 
-  // quarantine entries come and go: with none, there is nothing to excuse
-  it.skipIf(Object.keys(QUARANTINE).length === 0)("fails a soak run's lane over a quarantined script that passes only on its second run, and records it", async () => {
-    const { script, code, records, text } = await flakyLane("workflow_dispatch", false, true, true, true);
-    expect(script in QUARANTINE).toBe(true);
-    expect(code).toBe(1);
-    expect(text).toContain("A soak run of main excuses nothing");
-    expect(text).not.toContain("so it does not fail the lane");
-    expect(text).toContain("1 of them in a soak run, which excuses none (!), which fails the lane");
-    // its record is in the log as soon as the script settled, before the summary and the warnings at the end
-    expect(text.indexOf("ovis-flake: ")).toBeGreaterThan(-1);
-    expect(text.indexOf("ovis-flake: ")).toBeLessThan(text.indexOf("Browser script summary"));
-    expect(records).toMatchObject([{ suite: "browser", file: script, retry: "passed", event: "workflow_dispatch" }]);
+  it("passes a merge queue run's lane over a script that is not quarantined, and warns of it", async () => {
+    const { script, code, text, summary } = await flakyLane("merge_group", false, true);
+    expect(code).toBe(0);
+    expect(text).toContain("In a merge queue run that does not fail the lane");
+    expect(text).toContain(`::warning title=Flaky browser script::${script}: AssertionError: a stub race failed once and passed when run again.`);
+    expect(summary.notQuarantined).toEqual([script]);
   });
 
   it("fails a merge queue run's lane over a script that fails its second run too", async () => {
-    const { script, code, text, records } = await flakyLane("merge_group", true);
+    const { script, code, text } = await flakyLane("merge_group", true);
     expect(code).toBe(1);
     expect(text).toContain(`FAILED ${script} (exit 1, twice)`);
-    expect(records).toBeNull();
   });
 });
 
@@ -747,21 +720,14 @@ describe("the scripts a change to the server alone leaves out", () => {
     cwd: join(import.meta.dir, ".."),
     encoding: "utf8",
     timeout: 30_000,
-    env: { ...process.env, BROWSER_SCRIPTS: "scripts/sidebar-filter-part1-demo-regression.ts,scripts/sidebar-spacing-demo-regression.ts", BROWSER_SHARD: "2/2", BROWSER_LIVE_ONLY: "", ...env },
+    env: { ...process.env, BROWSER_SCRIPTS: "scripts/sidebar-filter-part1-demo-regression.ts,scripts/sidebar-spacing-demo-regression.ts", BROWSER_SHARD: "2/2", ...env },
   });
 
-  it("let a part they leave empty pass without starting a browser, and a part empty before them fail", () => {
-    const empty = lane({ BROWSER_LIVE_ONLY: "true", BROWSER_BUILD_SHELL: "1" });
-    expect(empty.status, empty.stderr).toBe(0);
-    expect(empty.stdout).toContain("no script left for this part (shard 2/2)");
-    expect(empty.stdout).not.toContain("Building hosted shell");
-    expect(empty.stdout).not.toContain("Building demo app");
-    const unexplained = lane({ BROWSER_SCRIPTS: "scripts/sidebar-filter-part1-demo-regression.ts" });
-    expect(unexplained.status).toBe(1);
-    expect(unexplained.stderr).toContain("No browser scripts selected for shard 2/2");
-    const emptyAnyway = lane({ BROWSER_LIVE_ONLY: "true", BROWSER_SHARD: "3/3", BROWSER_SCRIPTS: "scripts/sidebar-filter-part1-demo-regression.ts,scripts/ui-regression.ts" });
-    expect(emptyAnyway.status).toBe(1);
-    expect(emptyAnyway.stderr).toContain("No browser scripts selected for shard 3/3");
+  it("fail a part that no script fills, before any build", () => {
+    const empty = lane({ BROWSER_SCRIPTS: "scripts/sidebar-filter-part1-demo-regression.ts" });
+    expect(empty.status).toBe(1);
+    expect(empty.stderr).toContain("No browser scripts selected for shard 2/2");
+    expect(empty.stdout).not.toContain("Building");
   });
 
   it("runs the hosted shell build inside the lane and surfaces stdout and stderr when it fails", async () => {
@@ -786,20 +752,6 @@ describe("the scripts a change to the server alone leaves out", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-});
-
-describe("the demo build a run copies", () => {
-  it("is the one HERDR_DEMO_BUILD names when it holds the demo, none when unset, and an error when it holds no demo", () => withTempDir("given-demo-", (dir) => {
-    expect(givenDemoBuild({})).toBeNull();
-    expect(givenDemoBuild({ HERDR_DEMO_BUILD: "" })).toBeNull();
-    expect(() => givenDemoBuild({ HERDR_DEMO_BUILD: dir })).toThrow("holds no index.html");
-    writeFileSync(join(dir, "index.html"), "");
-    expect(() => givenDemoBuild({ HERDR_DEMO_BUILD: dir })).toThrow("holds no demo-transport.js");
-    writeFileSync(join(dir, "demo-transport.js"), "");
-    expect(givenDemoBuild({ HERDR_DEMO_BUILD: dir })).toBe(dir);
-    // a relative path is the one from where the run started, made absolute for the scripts, which start in the repository
-    expect(givenDemoBuild({ HERDR_DEMO_BUILD: relative(process.cwd(), dir) })).toBe(dir);
-  }));
 });
 
 describe("prepareClient", () => {

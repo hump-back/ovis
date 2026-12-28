@@ -1,9 +1,9 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { generateKeyPair, exportPublicKey, importPublicKey } from "../../../../../packages/mux/relay-e2ee.ts";
 import { deriveServerId } from "../../../../../packages/crypto/relay-server-proof.ts";
-import { nativeTransport, setTransport } from "../transport.ts";
+import { nativeTransport, setTransport } from "../../../../../next/bridge/lib/transport.ts";
 import { AddPcWaitOver, AddPcWaitToken } from "./addPcWait.ts";
-import { addInOnePress, ownWindowHere, keepAddPcWaiting, listOfferedPc, listThisPc, listedInAccount, onAddPcWaiting, pagePc, pcAnswers, takeOnePress } from "./addThisPc.ts";
+import { addInOnePress, ownWindowHere, ownWindowOfAccount, keepAddPcWaiting, listOfferedPc, listThisPc, listedInAccount, onAddPcWaiting, pagePc, pcAnswers, takeOnePress } from "./addThisPc.ts";
 import { FakeAccountService } from "../../../../../packages/mux/account-service-fake.ts";
 import * as seen from "./seenPcs.ts";
 import { memoryStorage, withGlobals } from "../test-helpers.ts";
@@ -341,8 +341,24 @@ test("the PC's own window, as the server judges it: its owner socket, or the acc
   expect(ownWindowHere({ via: "token" }, "localhost")).toBe(true);
   expect(ownWindowHere({ via: "token" }, "127.0.0.2")).toBe(true);
   expect(ownWindowHere({ via: "token" }, "192.168.1.10")).toBe(false);
-  for (const via of ["device", "relay", "open", "portal"]) expect(ownWindowHere({ via }, "127.0.0.1")).toBe(false);
+  for (const via of ["device", "relay", "open"]) expect(ownWindowHere({ via }, "127.0.0.1")).toBe(false);
   expect(ownWindowHere(null, "127.0.0.1")).toBe(false);
+});
+
+test("the PC's own window in its account is that window alone, signed in to the account the PC is in, with the account's rules on", () => {
+  const mine = { pcAddFromAccount: true as const, signedInAccount: "acct_a", pcAccount: "acct_a" };
+  expect(ownWindowOfAccount({ ...mine, auth: { via: "local" }, hostname: "127.0.0.1" })).toBe(true);
+  expect(ownWindowOfAccount({ ...mine, auth: { via: "token" }, hostname: "localhost" })).toBe(true);
+  // a device paired over the LAN, signed in to the same account: not this PC's own window
+  expect(ownWindowOfAccount({ ...mine, auth: { via: "token" }, hostname: "192.168.1.5" })).toBe(false);
+  expect(ownWindowOfAccount({ ...mine, auth: { via: "relay" }, hostname: "app.ovis.sh" })).toBe(false);
+  expect(ownWindowOfAccount({ ...mine, auth: { via: "tailscale" }, hostname: "desk.tail.ts.net" })).toBe(false);
+  expect(ownWindowOfAccount({ ...mine, auth: null, hostname: "127.0.0.1" })).toBe(false);
+  expect(ownWindowOfAccount({ ...mine, auth: { via: "local" }, hostname: "127.0.0.1", signedInAccount: "acct_b" })).toBe(false);
+  expect(ownWindowOfAccount({ ...mine, auth: { via: "local" }, hostname: "127.0.0.1", signedInAccount: null })).toBe(false);
+  expect(ownWindowOfAccount({ ...mine, auth: { via: "local" }, hostname: "127.0.0.1", pcAccount: null })).toBe(false);
+  expect(ownWindowOfAccount({ ...mine, auth: { via: "local" }, hostname: "127.0.0.1", pcAddFromAccount: "unavailable" })).toBe(false);
+  expect(ownWindowOfAccount({ ...mine, auth: { via: "local" }, hostname: "127.0.0.1", pcAddFromAccount: undefined })).toBe(false);
 });
 
 test("a PC that cannot be reached after the account service admitted it is no one press: the digit wait comes, nothing is thrown", async () => {

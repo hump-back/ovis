@@ -1,99 +1,35 @@
 /**
- * The page an agent's control drives (browser-control.ts): a tab of the agent's browser, a headless Chrome this server
- * runs on this PC (AgentBrowser). The server speaks the Chrome DevTools Protocol to it over the pipe Chrome opens on its
+ * The agent's browser: a headless Chrome this server runs on this PC (AgentBrowser), with the pages that the controls of agents
+ * drive (controlled-page.ts). The server speaks the Chrome DevTools Protocol to it over the pipe Chrome opens on its
  * file descriptors 3 and 4 (`--remote-debugging-pipe`), so no port is opened that another program on this PC could
- * reach. The page may be any web page, and goes wherever its links, redirects and windows take it.
+ * reach.
  *
  * The browser keeps one profile, the agent profile, in a folder of Ovis's state (AGENT_BROWSER_DIR), never the PC
- * user's own browser profile: what an agent signs in to there stays signed in for the next control. A control may ask
- * for a fresh profile instead: its page then opens in a browser context of its own (`Target.createBrowserContext`),
- * empty, kept in memory and gone with the control. The browser runs while a control has a page in it, and is asked to
- * close over that pipe (`Browser.close`, so it writes its profile out and takes its lock off it) once the last one
- * ends. The agent drives its one page; a window that page opens stays inside this browser, the page is brought back in
- * front of it, and it is closed with the page. An agent's own DevTools Protocol connection (agent-cdp.ts) gets sessions
- * of its own on its page (PageWire), beside the one the server draws the panel's frames on.
+ * user's own browser profile, and does not take over their account of this PC there: what an agent signs in to stays
+ * signed in for the next control. A control may ask for a fresh profile instead: its page then opens in a browser
+ * context of its own (`Target.createBrowserContext`), empty, kept in memory and gone with the control. The browser runs
+ * while a control has a page in it, and is asked to close over that pipe (`Browser.close`, so it writes its profile out
+ * and takes its lock off it) once the last one ends. The next one is given again what sites had given that one until it
+ * closes, as many do with a sign-in: Chrome forgets it then, and nobody but this server closed that browser. It is kept
+ * in this server's memory alone.
+ *
+ * Each page has a headless screen of its own in Chrome, with its windows, which is made as sharp as the one that a person sees it on.
  *
  * Chrome's sandbox stays on. Where it cannot start (a container, a distribution that restricts user namespaces), the
  * control is refused unless the person running Ovis set OVIS_BROWSER_NO_SANDBOX=1.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readlinkSync, rmdirSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
-import { CONTROL_VIEWPORT, type ControlFrame } from "../../../../packages/protocol/browser-control.ts";
-
-/** A message of the DevTools Protocol that answers nothing: an event of the browser, or with `sessionId` of a session. */
-export interface CdpEvent { readonly method: string; readonly params: Record<string, unknown>; readonly sessionId?: string }
-/** Chrome's answer to a call, as it gave it. */
-export type CdpReply = { readonly result: Record<string, unknown> } | { readonly error: { readonly code: number; readonly message: string; readonly data?: unknown } };
-
-/**
- * The page's DevTools Protocol for an agent's own connection to it (agent-cdp.ts, which decides what goes through):
- * sessions of the agent's own on the page, apart from the one this server draws the panel's frames on.
- */
-export interface PageWire {
-  readonly targetId: string;
-  /** a new flat session on the page; its events come with its ID */
-  attach(): Promise<string>;
-  detach(sessionId: string): void;
-  /**
-   * A call on a session; `answer` hears Chrome's reply in its place among the events, before the next one is heard. The
-   * function returned cancels it: no answer is heard for it after that.
-   */
-  forward(method: string, params: Record<string, unknown>, sessionId: string, answer: (reply: CdpReply) => void): () => void;
-  /** hears every event of the browser, those of this server's own session included: the listener keeps its own */
-  listen(listener: (event: CdpEvent) => void): () => void;
-  /** the browser's `Browser.getVersion` */
-  version(): Promise<Record<string, unknown>>;
-  /** the page's `Target.getTargetInfo` */
-  info(): Promise<Record<string, unknown>>;
-}
-
-export interface ControlledPage {
-  readonly targetId: string;
-  readonly wire: PageWire;
-  url(): string;
-  title(): string;
-  /** waits for the page's load, unless `signal` ends the wait first (the person took the page) */
-  navigate(url: string, signal?: AbortSignal): Promise<void>;
-  evaluate(script: string): Promise<unknown>;
-  /** `beforePress` runs between the move and the press, and stops the click by throwing: the press is never sent */
-  click(x: number, y: number, beforePress?: () => void): Promise<void>;
-  type(text: string): Promise<void>;
-  press(key: string): Promise<void>;
-  scroll(dx: number, dy: number): Promise<void>;
-  /** the viewport as a PNG, base64 */
-  screenshot(): Promise<string>;
-  close(): void;
-}
-
-export interface PageEvents {
-  /** each frame the browser draws of the page */
-  readonly onFrame: (frame: ControlFrame) => void;
-  /** the page or its browser ended without being closed */
-  readonly onExit: () => void;
-}
-
-export interface PageOptions {
-  /** an empty profile of the page's own, gone with it, instead of the agent profile */
-  readonly fresh?: boolean | undefined;
-}
-
-export type OpenPage = (events: PageEvents, options?: PageOptions) => Promise<ControlledPage>;
+import { CONTROL_VIEWPORT } from "../../../../packages/protocol/browser-control.ts";
+import { type Cdp, overPipe } from "./chrome-cdp.ts";
+import { type Browser, type Came, comes, type Made, type OpenPage, openTab, type Screen, type Tab } from "./controlled-page.ts";
+import { Downloads, downloadsFolder } from "./page-downloads.ts";
 
 /** The agent profile's folder, in Ovis's state folder. */
 export const AGENT_BROWSER_DIR = "agent-browser";
-const LOAD_WAIT_MS = 30_000;
-/**
- * The least time between two frames of the page. Chrome sends no frame before the last one is acknowledged, so a page
- * that scrolls or animates is shown at about 10 frames a second: at its own rate (up to 60) the frames' decoding, here
- * and in the window that shows them, took turns with the terminal and doubled its slowest key echoes.
- */
-const FRAME_GAP_MS = 100;
-const CALL_WAIT_MS = 30_000;
-/** How long an agent's own call waits (agent-cdp.ts): its tool sets its own waits, which may be longer than this server's. */
-const AGENT_CALL_WAIT_MS = 10 * 60_000;
 /** How long a browser asked to close has to write its profile out before it is killed. */
 const CLOSE_WAIT_MS = 5_000;
 /** How long the last words of a browser that ended as it started are waited for: they say why it did. */
@@ -126,149 +62,41 @@ export function findChrome(env: NodeJS.ProcessEnv = process.env): string | null 
   return places.find((place) => existsSync(place)) ?? null;
 }
 
-const KEYS: Record<string, { code: string; keyCode: number; text?: string }> = {
-  Enter: { code: "Enter", keyCode: 13, text: "\r" }, Tab: { code: "Tab", keyCode: 9 }, Space: { code: "Space", keyCode: 32, text: " " },
-  Backspace: { code: "Backspace", keyCode: 8 }, Delete: { code: "Delete", keyCode: 46 }, Escape: { code: "Escape", keyCode: 27 },
-  ArrowLeft: { code: "ArrowLeft", keyCode: 37 }, ArrowUp: { code: "ArrowUp", keyCode: 38 }, ArrowRight: { code: "ArrowRight", keyCode: 39 },
-  ArrowDown: { code: "ArrowDown", keyCode: 40 }, Home: { code: "Home", keyCode: 36 }, End: { code: "End", keyCode: 35 },
-  PageUp: { code: "PageUp", keyCode: 33 }, PageDown: { code: "PageDown", keyCode: 34 },
-};
+/**
+ * What is off in it, by the one switch for that: of several only the last one counts. Each page has a window (openTab), and nobody
+ * sees the buttons and the menu for which Chrome runs a page of its own in each. Edge takes over the account of the computer by
+ * itself: it signs a new profile in with that, has one without an account use it at the sites of Microsoft, and on Linux asks for it
+ * even then. No other browser knows those names.
+ */
+const OFF = ["WebUIReloadButton", "WebUIOmniboxPopup", "msImplicitSignin", "msAutoToggleAADPrtSSOForNonAADProfile", "msAutoToggleMSAPrtSSOForNonMSAProfile", "msEnableAADSignInOnLinux"];
 
-interface Message { id?: number; method?: string; params?: Record<string, unknown>; result?: Record<string, unknown>; error?: { code?: number; message: string; data?: unknown }; sessionId?: string }
-type Listener = (params: Record<string, unknown>) => void;
-
-/** The DevTools Protocol over Chrome's pipe: messages are JSON, each ended by a NUL byte; an event is heard by its session. */
-class Pipe {
-  private next = 0;
-  private buffer = "";
-  private readonly waiting = new Map<number, { answer(message: Message): void; timer: ReturnType<typeof setTimeout> }>();
-  private readonly listeners = new Map<string, Set<Listener>>();
-  /** what hears every event, whatever its session (PageWire.listen) */
-  private readonly taps = new Set<(event: CdpEvent) => void>();
-  private ended: Error | null = null;
-
-  constructor(private readonly output: Writable, input: Readable) {
-    // a write to a browser that is already gone fails. Its end, heard next, is what refuses the calls: the failed write
-    // is no error of the host's own
-    output.on("error", () => undefined);
-    input.setEncoding("utf8");
-    input.on("data", (chunk: string) => {
-      this.buffer += chunk;
-      for (let at = this.buffer.indexOf("\0"); at >= 0; at = this.buffer.indexOf("\0")) {
-        const text = this.buffer.slice(0, at);
-        this.buffer = this.buffer.slice(at + 1);
-        let message: Message;
-        // Chrome is trusted, but one bad message must not take the host down: it is left out
-        try { message = JSON.parse(text) as Message; } catch { continue; }
-        this.receive(message);
-      }
-    });
-  }
-
-  private receive(message: Message): void {
-    if (message.id !== undefined) {
-      const call = this.waiting.get(message.id);
-      if (call === undefined) return;
-      this.waiting.delete(message.id);
-      clearTimeout(call.timer);
-      call.answer(message);
-      return;
-    }
-    if (message.method === undefined) return;
-    const params = message.params ?? {};
-    if (this.taps.size > 0) {
-      const event: CdpEvent = message.sessionId === undefined ? { method: message.method, params } : { method: message.method, params, sessionId: message.sessionId };
-      for (const tap of [...this.taps]) tap(event);
-    }
-    for (const listener of [...this.listeners.get(`${message.sessionId ?? ""}\n${message.method}`) ?? []]) listener(params);
-  }
-
-  /** Sends a call; `answer` hears its answer, or the error that stands for one, as soon as it comes. Its number, or null. */
-  private send(method: string, params: Record<string, unknown>, sessionId: string | undefined, waitMs: number, answer: (message: Message) => void): number | null {
-    if (this.ended) {
-      answer({ error: { message: this.ended.message } });
-      return null;
-    }
-    const id = ++this.next;
-    const timer = setTimeout(() => {
-      this.waiting.delete(id);
-      answer({ error: { message: `${method} got no answer` } });
-    }, waitMs);
-    this.waiting.set(id, { answer, timer });
-    this.output.write(`${JSON.stringify({ id, method, params, ...(sessionId === undefined ? {} : { sessionId }) })}\0`);
-    return id;
-  }
-
-  /** A call to the browser, or with `sessionId` to that page. */
-  call(method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<Record<string, unknown>> {
-    return new Promise((resolve, reject) => this.send(method, params, sessionId, CALL_WAIT_MS, (message) => {
-      if (message.error) reject(new Error(message.error.message));
-      else resolve(message.result ?? {});
-    }));
-  }
-
-  /**
-   * An agent's own call (PageWire.forward): Chrome's answer as it gave it, heard before the events that follow it, as
-   * a client of Chrome's own would hear them. The function returned drops the call, its wait with it.
-   */
-  forward(method: string, params: Record<string, unknown>, sessionId: string, answer: (reply: CdpReply) => void): () => void {
-    const id = this.send(method, params, sessionId, AGENT_CALL_WAIT_MS, ({ error, result }) => answer(error
-      ? { error: { code: error.code ?? -32000, message: error.message, ...(error.data === undefined ? {} : { data: error.data }) } }
-      : { result: result ?? {} }));
-    return () => {
-      const call = id === null ? undefined : this.waiting.get(id);
-      if (id === null || call === undefined) return;
-      clearTimeout(call.timer);
-      this.waiting.delete(id);
-    };
-  }
-
-  /** Every event, whatever its session. */
-  tap(listener: (event: CdpEvent) => void): () => void {
-    this.taps.add(listener);
-    return () => this.taps.delete(listener);
-  }
-
-  /** The browser's events, or with `sessionId` that page's. */
-  on(method: string, listener: Listener, sessionId?: string): () => void {
-    const key = `${sessionId ?? ""}\n${method}`;
-    const set = this.listeners.get(key) ?? new Set();
-    set.add(listener);
-    this.listeners.set(key, set);
-    return () => set.delete(listener);
-  }
-
-  end(error: Error): void {
-    this.ended ??= error;
-    for (const [id, call] of this.waiting) {
-      clearTimeout(call.timer);
-      this.waiting.delete(id);
-      call.answer({ error: { message: error.message } });
-    }
-  }
+/**
+ * The folder of its profile: the one that all of them share, but for Edge, and for each of them where Edge has had that. It may stand
+ * signed in there with that account, from before this was off: so that one stays as it is, and nobody uses it any more. Whoever has
+ * begun one of its own stays there, also once the other is deleted.
+ */
+function folderOf(program: string, shared: string): string {
+  let file = program;
+  // the name of a link may say nothing of whom it leads to
+  try { file = realpathSync(program); } catch { /* as it is named */ }
+  const files = `${basename(program)} ${basename(file)}`.toLowerCase(), name = ["edge", "brave", "chromium"].find((one) => files.includes(one)) ?? "chrome", own = `${shared}-${name}`;
+  if (name === "edge" || existsSync(own)) return own;
+  // in what a browser keeps of itself there, Edge has a part of that name
+  try { if ("edge" in (JSON.parse(readFileSync(join(shared, "Local State"), "utf8")) as object)) return own; } catch { /* none has run there */ }
+  return shared;
 }
+/** In such a folder, that somebody has read that they have to sign in to sites once more. */
+const READ = "ovis-read";
 
-/** The page's own events for one load: resolves at its `load`, rejects when it did not load. */
-function loaded(pipe: Pipe, sessionId: string, signal?: AbortSignal): { promise: Promise<void>; stop(): void } {
-  const { promise, resolve, reject } = Promise.withResolvers<void>();
-  const timer = setTimeout(() => reject(new Error("the page did not finish loading")), LOAD_WAIT_MS);
-  const off = pipe.on("Page.loadEventFired", () => resolve(), sessionId);
-  const abort = (): void => reject(new Error("the wait for the page was stopped"));
-  signal?.addEventListener("abort", abort, { once: true });
-  if (signal?.aborted) abort();
-  const stop = (): void => { clearTimeout(timer); off(); signal?.removeEventListener("abort", abort); };
-  void promise.then(stop, stop);
-  return { promise, stop };
-}
-
-/** The agent's browser while it runs: its pipe, and the end of each page in it, heard when the browser ends on its own. */
-interface Running {
-  readonly pipe: Pipe;
+/** The agent's browser while it runs. */
+interface Running extends Browser {
   readonly gone: Promise<void>;
-  readonly exits: Set<() => void>;
+  /** the cookies that it forgets as it closes */
+  passing(): Promise<Cookie[]>;
   /** asks it to close, and kills it if it has not within CLOSE_WAIT_MS */
   close(): void;
 }
+interface Cookie { readonly session: boolean }
 
 /** Where a link in the profile points, or null where there is none by that name. */
 function linkIn(profile: string, name: string): string | null {
@@ -304,9 +132,37 @@ function clearLock(profile: string, pid: number): void {
   try { rmdirSync(folder); } catch { /* it stays */ }
 }
 
-async function startBrowser(profile: string): Promise<Running> {
-  const chrome = findChrome();
+/**
+ * What the browser is started with. Chrome on Linux takes files by the locale that it runs in: in one without UTF-8, as a service
+ * has that was told none, it leaves out each whose name is not all ASCII, and says nothing of it.
+ */
+function surroundings(): NodeJS.ProcessEnv {
+  const { LC_ALL, LC_CTYPE, LANG } = process.env;
+  return process.platform !== "linux" || /utf-?8/i.test(LC_ALL || LC_CTYPE || LANG || "") ? process.env : { ...process.env, LC_ALL: "", LC_CTYPE: "C.UTF-8" };
+}
+
+/** The headless screen of a page. It can be sharper than one dot to a pixel from Chrome 147 on. */
+class OwnScreen implements Screen {
+  ratio = 1;
+  sharp: boolean;
+
+  constructor(private readonly cdp: Cdp, private readonly id: string | undefined, private readonly mac: boolean) { this.sharp = id !== undefined; }
+
+  /**
+   * It is as sharp, or on a Mac, where that is a whole number, sharper, and the page shown smaller on it. Shown larger than it is,
+   * on a screen less sharp, it is as sharp too, but Chrome takes the mouse to be further down then while words are marked, and
+   * scrolls there by itself.
+   */
+  shows(sharpness: number, fails: () => void): void {
+    const before = this.ratio, ratio = this.ratio = this.mac ? Math.ceil(sharpness) : Math.max(1, sharpness);
+    if (ratio !== before) void this.cdp.call("Emulation.updateScreen", { screenId: this.id, width: Math.round(CONTROL_VIEWPORT.width * ratio), height: Math.round(CONTROL_VIEWPORT.height * ratio), devicePixelRatio: ratio }).catch(() => { this.ratio = 1; fails(); });
+  }
+}
+
+/** The browser `chrome` on its profile, in the folder `shared` or beside that, with those `cookies` in it. Its pages save into the folder `saves`, and `holds` keeps it for as long as one is under way there. */
+async function startBrowser(chrome: string | null, shared: string, mac: boolean, saves: string, holds: () => () => void, cookies: readonly Cookie[]): Promise<Running> {
   if (chrome === null) throw new Error("no Chrome, Chromium, Edge or Brave found (set OVIS_CHROME_PATH)");
+  const profile = folderOf(chrome, shared), read = join(profile, READ);
   // the profile holds the agent's sign-ins: this user's alone, a folder made by an earlier release or by hand included
   mkdirSync(profile, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") chmodSync(profile, 0o700);
@@ -315,6 +171,7 @@ async function startBrowser(profile: string): Promise<Running> {
     "--disable-extensions", "--disable-background-networking", "--disable-sync", "--disable-component-update", "--mute-audio",
     // every agent's page stays a page in front, whatever windows it opens: none of its input or drawing is held back
     "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "--disable-background-timer-throttling",
+    `--disable-features=${OFF.join(",")}`,
     `--window-size=${CONTROL_VIEWPORT.width},${CONTROL_VIEWPORT.height}`,
     // On Linux Chrome asks the desktop keyring for the key it locks cookies with, and starts no request until it has an
     // answer: a keyring that is locked, or that no one can unlock on a PC with no screen, held every page at about:blank
@@ -323,7 +180,7 @@ async function startBrowser(profile: string): Promise<Running> {
     ...(process.env["OVIS_BROWSER_NO_SANDBOX"] === "1" ? ["--no-sandbox"] : []),
     "about:blank",
   ];
-  const child: ChildProcess = spawn(chrome, args, { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] });
+  const child: ChildProcess = spawn(chrome, args, { env: surroundings(), stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] });
   // a process that could not be started reports `error` and may never report `exit`
   let failed: (Error & { code?: string }) | undefined;
   let code: number | null | undefined;
@@ -337,13 +194,30 @@ async function startBrowser(profile: string): Promise<Running> {
   child.stderr?.setEncoding("utf8");
   child.stderr?.on("data", (chunk: string) => { said = (said + chunk).slice(-4_000); });
   const saidAll = new Promise<void>((resolve) => { if (child.stderr) child.stderr.once("end", () => resolve()); else resolve(); });
-  const pipe = new Pipe(output as Writable, input as Readable);
+  const cdp = overPipe(output as Writable, input as Readable);
   const exits = new Set<() => void>();
+  /** the spots beside its own screen where a page's is, or null where it has none for them */
+  let spots: Set<number> | null = new Set();
+  const tabs = new Set<Tab>(), downloads = new Downloads(cdp, saves, holds);
+  /** the pages that came and nobody has yet, and those that are being made here: only the answer to that says which they are */
+  const came = new Map<string, Came>(), making = new Set<Promise<Came>>();
+  const make = (params: Record<string, unknown>): Promise<Came> => {
+    const made = cdp.call("Target.createTarget", params).then(({ targetId }) => {
+      const page = came.get(targetId as string);
+      if (!page) throw new Error("the browser gave no session on its page");
+      came.delete(page.targetId);
+      return page;
+    }).finally(() => { making.delete(made); });
+    making.add(made);
+    return made;
+  };
+  const opened = (page: Came): void => { if (came.delete(page.targetId)) comes({ cdp, tabs }, page); };
   let closing = false;
   let ended = false;
   void gone.then(() => {
     ended = true;
-    pipe.end(new Error("the browser ended"));
+    cdp.end(new Error("the browser ended"));
+    downloads.drops();
     if (child.pid !== undefined) clearLock(profile, child.pid);
     if (!closing) for (const exit of [...exits]) exit();
   });
@@ -353,14 +227,14 @@ async function startBrowser(profile: string): Promise<Running> {
     // Asked over its pipe, the browser closes as it does by hand: its profile is written out, and its lock and socket
     // go with it. A SIGTERM is a session's end to Chrome on Linux, which then leaves at once with both left behind,
     // and on Windows it ends the browser with nothing written.
-    void pipe.call("Browser.close").catch(() => undefined);
+    void cdp.call("Browser.close").catch(() => undefined);
     const killer = setTimeout(() => child.kill("SIGKILL"), CLOSE_WAIT_MS);
     killer.unref();
     void gone.then(() => clearTimeout(killer));
   };
   try {
     // its answer, or null from a browser that ended before it gave one: its end is what refuses the call
-    const started = await pipe.call("Target.getTargets").catch((error: unknown) => { if (ended) return null; throw error; });
+    const started = await cdp.call("Target.getTargets").catch((error: unknown) => { if (ended) return null; throw error; });
     if (started === null) {
       // what it said last may still be on its way when its end is heard
       await new Promise<void>((resolve) => {
@@ -374,156 +248,71 @@ async function startBrowser(profile: string): Promise<Running> {
       const theirs = code === PROFILE_IN_USE ? linkIn(profile, PROFILE_LOCK) : null;
       throw new Error(theirs === null ? "the browser ended as it started" : `another browser has the agent profile (its lock ${join(profile, PROFILE_LOCK)} reads ${theirs})`);
     }
-    await pipe.call("Target.setDiscoverTargets", { discover: true });
+    // each by itself: one that it does not take keeps out no other
+    await Promise.all(cookies.map((cookie) => cdp.call("Storage.setCookies", { cookies: [cookie] }).catch(() => undefined)));
+    await cdp.call("Target.setDiscoverTargets", { discover: true });
+    /** the pages that were there before */
+    const old: { targetId: string; url: string }[] = [];
+    // each page waits as it comes until it has a session here: one whose first script asks something (`alert`) would never answer to it
+    cdp.on("Target.attachedToTarget", ({ sessionId, targetInfo, waitingForDebugger }) => {
+      const { targetId, url, openerId, canAccessOpener } = targetInfo as { targetId: string; url: string; openerId?: string; canAccessOpener?: boolean }, page = { targetId, sessionId: sessionId as string, openerId, apart: !canAccessOpener };
+      if (waitingForDebugger !== true) return void old.push({ targetId, url });
+      came.set(targetId, page);
+      if (openerId !== undefined || making.size === 0) opened(page);
+      else void Promise.allSettled([...making]).then(() => opened(page));
+    });
+    await cdp.call("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: "page" }] });
+    // some browsers (Brave) bring back what was open in them last, more with each start, and nobody asked for that: one empty page stays
+    const [, ...back] = old.sort((a, b) => Number(b.url === "about:blank") - Number(a.url === "about:blank"));
+    for (const { targetId } of back) void cdp.call("Target.closeTarget", { targetId }).catch(() => undefined);
+    cdp.on("Browser.downloadWillBegin", (params) => downloads.begins(params, [...tabs].find(({ known }) => known.has(params["frameId"] as string))));
+    await downloads.takes().catch(() => undefined);
+    // a headless shell leaves an agent's picture of a page unanswered that is on another screen than its first
+    if (String((await cdp.call("Browser.getVersion"))["product"]).startsWith("Headless")) spots = null;
   } catch (error) {
     close();
     await gone;
     throw error;
   }
-  return { pipe, gone, exits, close };
-}
-
-/** A tab of the running browser for one control; `released` is told once it is closed. */
-async function openTab(running: Running, { onFrame, onExit }: PageEvents, fresh: boolean, released: () => void): Promise<ControlledPage> {
-  const { pipe } = running;
-  const offs: (() => void)[] = [];
-  /** the windows the page opened, and theirs: closed with it */
-  const opened = new Set<string>();
-  let context: string | undefined;
-  let targetId = "";
-  let sessionId = "";
-  let closed = false;
-  const exit = (): void => { if (!closed) onExit(); };
-  const teardown = (): void => {
-    if (closed) return;
-    closed = true;
-    running.exits.delete(exit);
-    for (const off of offs) off();
-    for (const id of [...opened, ...(targetId === "" ? [] : [targetId])]) void pipe.call("Target.closeTarget", { targetId: id }).catch(() => undefined);
-    if (context !== undefined) void pipe.call("Target.disposeBrowserContext", { browserContextId: context }).catch(() => undefined);
+  const passing = (): Promise<Cookie[]> => cdp.call("Storage.getCookies", {}, undefined, CLOSE_WAIT_MS).then(({ cookies: all }) => (all as Cookie[]).filter(({ session }) => session)).catch(() => []);
+  const makes = async (fresh: boolean): Promise<Made> => {
+    let context: string | undefined;
+    let screenId: string | undefined;
+    let spot = 1;
+    while (spots?.has(spot)) spot += 1;
+    spots?.add(spot);
+    const ends = (method: string, params: Record<string, unknown>) => cdp.call(method, params).catch(() => undefined);
+    const leaves = (windows: readonly Promise<unknown>[]): void => {
+      const all = context === undefined ? windows : [...windows, ends("Target.disposeBrowserContext", { browserContextId: context })];
+      void Promise.all(all).then(() => screenId === undefined ? undefined : ends("Emulation.removeScreen", { screenId })).then(() => spots?.delete(spot));
+    };
+    try {
+      if (fresh) {
+        context = (await cdp.call("Target.createBrowserContext"))["browserContextId"] as string;
+        await downloads.takes(context).catch(() => undefined);
+      }
+      // one without a screen of its own, as before Chrome 141, is a tab
+      const at = { left: spot * CONTROL_VIEWPORT.width, top: 0, ...CONTROL_VIEWPORT };
+      screenId = spots === null ? undefined : await cdp.call("Emulation.addScreen", at).then(({ screenInfo }) => (screenInfo as { id: string }).id, () => undefined);
+      const page = await make({ url: "about:blank", ...(screenId === undefined ? {} : { newWindow: true, ...at }), ...(context === undefined ? {} : { browserContextId: context }) });
+      return { page, screen: new OwnScreen(cdp, screenId, mac), context, leaves };
+    } catch (error) {
+      leaves([]);
+      throw error;
+    }
   };
-  try {
-    if (fresh) context = (await pipe.call("Target.createBrowserContext"))["browserContextId"] as string;
-    targetId = (await pipe.call("Target.createTarget", { url: "about:blank", ...(context === undefined ? {} : { browserContextId: context }) }))["targetId"] as string;
-    // a window the page opens comes in front of it; the agent's page is brought back, as the one it drives
-    offs.push(pipe.on("Target.targetCreated", (params) => {
-      const info = params["targetInfo"] as { targetId: string; type: string; openerId?: string };
-      if (info.type !== "page" || info.openerId === undefined || (info.openerId !== targetId && !opened.has(info.openerId))) return;
-      opened.add(info.targetId);
-      void pipe.call("Page.bringToFront", {}, sessionId).catch(() => undefined);
-    }));
-    // the page closed itself or crashed: there is no page left to drive
-    const ended = (params: Record<string, unknown>): void => {
-      opened.delete(params["targetId"] as string);
-      if (params["targetId"] === targetId) exit();
-    };
-    offs.push(pipe.on("Target.targetDestroyed", ended), pipe.on("Target.targetCrashed", ended));
-    sessionId = (await pipe.call("Target.attachToTarget", { targetId, flatten: true }))["sessionId"] as string;
-    const call = (method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> => pipe.call(method, params, sessionId);
-    await call("Page.enable");
-    await call("Emulation.setFocusEmulationEnabled", { enabled: true });
-    await call("Emulation.setDeviceMetricsOverride", { ...CONTROL_VIEWPORT, deviceScaleFactor: 1, mobile: false });
-    let url = "about:blank";
-    let title = "";
-    const look = async (): Promise<void> => {
-      const answer = await call("Runtime.evaluate", { expression: "[location.href, document.title]", returnByValue: true });
-      [url, title] = (answer["result"] as { value: [string, string] }).value;
-    };
-    // the browser tells of each change of the page's address and title (setDiscoverTargets), whoever made it: an agent's
-    // own DevTools Protocol connection, or the page itself
-    offs.push(pipe.on("Target.targetInfoChanged", (params) => {
-      const info = params["targetInfo"] as { targetId: string; url?: unknown; title?: unknown };
-      if (info.targetId !== targetId) return;
-      if (typeof info.url === "string") url = info.url;
-      if (typeof info.title === "string") title = info.title;
-    }));
-    offs.push(pipe.on("Page.screencastFrame", (params) => {
-      const metadata = params["metadata"] as { deviceWidth: number; deviceHeight: number };
-      onFrame({ data: `data:image/jpeg;base64,${params["data"] as string}`, width: metadata.deviceWidth, height: metadata.deviceHeight });
-      setTimeout(() => void call("Page.screencastFrameAck", { sessionId: params["sessionId"] }).catch(() => undefined), FRAME_GAP_MS);
-    }, sessionId));
-    await call("Page.startScreencast", { format: "jpeg", quality: 60, maxWidth: CONTROL_VIEWPORT.width, maxHeight: CONTROL_VIEWPORT.height });
-    running.exits.add(exit);
-    const mouse = (type: string, x: number, y: number, extra: Record<string, unknown> = {}) => call("Input.dispatchMouseEvent", { type, x, y, ...extra });
-    const key = async (pressed: string): Promise<void> => {
-      const named = KEYS[pressed];
-      const down = named === undefined
-        ? { key: pressed, text: pressed, unmodifiedText: pressed }
-        : { key: pressed === "Space" ? " " : pressed, code: named.code, windowsVirtualKeyCode: named.keyCode, ...(named.text === undefined ? {} : { text: named.text, unmodifiedText: named.text }) };
-      await call("Input.dispatchKeyEvent", { type: down.text === undefined ? "rawKeyDown" : "keyDown", ...down });
-      await call("Input.dispatchKeyEvent", { type: "keyUp", ...down, text: undefined, unmodifiedText: undefined });
-    };
-    const wire: PageWire = {
-      targetId,
-      attach: async () => (await pipe.call("Target.attachToTarget", { targetId, flatten: true }))["sessionId"] as string,
-      detach: (session) => void pipe.call("Target.detachFromTarget", { sessionId: session }).catch(() => undefined),
-      forward: (method, params, session, answer) => pipe.forward(method, params, session, answer),
-      listen: (listener) => pipe.tap(listener),
-      version: () => pipe.call("Browser.getVersion"),
-      info: async () => (await pipe.call("Target.getTargetInfo", { targetId }))["targetInfo"] as Record<string, unknown>,
-    };
-    return {
-      targetId,
-      wire,
-      url: () => url,
-      title: () => title,
-      async navigate(to, signal) {
-        const load = loaded(pipe, sessionId, signal);
-        // the person took the page: the load is stopped, and its answer (a slow server's headers) is not waited for
-        const stopped = new Promise<never>((_, reject) => {
-          const stop = (): void => { void call("Page.stopLoading").catch(() => undefined); reject(new Error("the wait for the page was stopped")); };
-          if (signal?.aborted) stop();
-          else signal?.addEventListener("abort", stop, { once: true });
-        });
-        stopped.catch(() => undefined);
-        const asked = call("Page.navigate", { url: to });
-        asked.catch(() => undefined);
-        const answer = await Promise.race([asked, stopped]).catch((error: unknown) => { load.stop(); throw error; });
-        if (typeof answer["errorText"] === "string" && answer["errorText"] !== "") {
-          load.stop();
-          await look().catch(() => undefined);
-          throw new Error(answer["errorText"]);
-        }
-        // a change of the address within the same document fires no load
-        if (answer["loaderId"] === undefined) load.stop();
-        else await load.promise;
-        await look();
-      },
-      async evaluate(script) {
-        const answer = await call("Runtime.evaluate", { expression: script, returnByValue: true, awaitPromise: true });
-        if (answer["exceptionDetails"] !== undefined) throw new Error("the page's script failed");
-        return (answer["result"] as { value?: unknown }).value;
-      },
-      async click(x, y, beforePress) {
-        await mouse("mouseMoved", x, y);
-        beforePress?.();
-        await mouse("mousePressed", x, y, { button: "left", clickCount: 1 });
-        await mouse("mouseReleased", x, y, { button: "left", clickCount: 1 });
-        await look().catch(() => undefined);
-      },
-      async type(text) {
-        await call("Input.insertText", { text });
-      },
-      async press(pressed) {
-        await key(pressed);
-        await look().catch(() => undefined);
-      },
-      async scroll(dx, dy) {
-        await mouse("mouseWheel", CONTROL_VIEWPORT.width / 2, CONTROL_VIEWPORT.height / 2, { deltaX: dx, deltaY: dy });
-      },
-      async screenshot() {
-        return (await call("Page.captureScreenshot", { format: "png" }))["data"] as string;
-      },
-      close() {
-        if (closed) return;
-        teardown();
-        released();
-      },
-    };
-  } catch (error) {
-    teardown();
-    throw error;
-  }
+  const running: Running = { cdp, mac, gone, exits, tabs, downloads, makes, passing, close };
+  // somebody may have signed in to sites in the one before
+  if (profile !== shared && existsSync(join(shared, "Local State")) && !existsSync(read)) running.news = {
+    // each thing that a page did has a number
+    note: { id: "anew", kind: "anew" },
+    read() {
+      running.news = undefined;
+      try { writeFileSync(read, ""); } catch { /* it is told once more */ }
+      for (const tab of tabs) tab.hears();
+    },
+  };
+  return running;
 }
 
 /**
@@ -536,13 +325,25 @@ export class AgentBrowser {
   private previous: Promise<void> = Promise.resolve();
   /** the pages open or being opened, in whichever browser */
   private pages = 0;
+  /** what the one before forgot as it closed, for the next one */
+  private forgotten: Cookie[] = [];
 
-  constructor(private readonly profile: string) {}
+  constructor(
+    private readonly profile: string,
+    /** whose Chrome has screens of a whole number of dots to a pixel alone */
+    private readonly mac = process.platform === "darwin",
+    /** the folder that its pages save into */
+    private readonly saves = downloadsFolder(),
+    /** where it is, asked for each start */
+    private readonly finds: () => string | null = findChrome,
+  ) {}
 
   private running(): Promise<Running> {
     if (this.current === null) {
-      const starting = this.previous.then(() => startBrowser(this.profile));
+      const starting = this.previous.then(() => startBrowser(this.finds(), this.profile, this.mac, this.saves, () => { this.pages += 1; return () => this.release(); }, this.forgotten));
       this.current = starting;
+      // from here on it knows better: a sign-in that ended there does not come back, though it crashes
+      void starting.then(() => { this.forgotten = []; }, () => undefined);
       // a browser that ended on its own, or never started, is not asked again
       void starting.then((running) => running.gone, () => undefined).then(() => { if (this.current === starting) this.current = null; });
     }
@@ -554,7 +355,11 @@ export class AgentBrowser {
     if (this.pages > 0 || this.current === null) return;
     const closing = this.current;
     this.current = null;
-    this.previous = closing.then((running) => { running.close(); return running.gone; }, () => undefined);
+    this.previous = closing.then(async (running) => {
+      this.forgotten = await running.passing();
+      running.close();
+      await running.gone;
+    }, () => undefined);
   }
 
   readonly openPage: OpenPage = async (events, options) => {

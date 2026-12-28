@@ -26,22 +26,17 @@ function showRuntime(version: string, given: HerdrRuntimeFacts, core: HerdrCoreF
   </SettingsProvider>);
 }
 
-for (const [flag, version, selector, message] of [
-  ["newer_waiting", "0.1.18", "[data-newer-hc]", "A newer terminal engine is installed; it will be used the next time the engine starts."],
-  ["login_env_missing", "0.1.23", "[data-login-env]", "Terminals pick up your login environment the next time the engine starts."],
-] as const) {
-  test(`${flag} shows the next-start notice without adding an action`, async () => {
-    const desktop = facts({ serving: "herdr-core", tui: { installed: false, running: false }, app_installed: true, switch_to: null, locked: "desktop" });
-    const core = { version: "0.1.23", session: "ovis", running: true };
-    const buttons = () => page.container.querySelectorAll("button").length;
-    await showRuntime(version, desktop, core);
-    expect(page.container.querySelector("[data-newer-hc], [data-login-env]")).toBeNull();
-    const before = buttons();
-    await showRuntime(version, desktop, { ...core, [flag]: true });
-    expect(page.one(selector).textContent).toBe(message);
-    expect(buttons()).toBe(before);
-  });
-}
+test("login_env_missing shows the next-start notice without adding an action", async () => {
+  const served = facts({ serving: "herdr-core", tui: { installed: false, running: false }, app_installed: true, switch_to: null });
+  const core = { version: "0.1.23", session: "ovis", running: true };
+  const buttons = () => page.container.querySelectorAll("button").length;
+  await showRuntime("0.1.23", served, core);
+  expect(page.container.querySelector("[data-login-env]")).toBeNull();
+  const before = buttons();
+  await showRuntime("0.1.23", served, { ...core, login_env_missing: true });
+  expect(page.one("[data-login-env]").textContent).toBe("Terminals pick up your login environment the next time the engine starts.");
+  expect(buttons()).toBe(before);
+});
 
 async function defaultsShown(given: HerdrRuntimeFacts): Promise<(string | null)[]> {
   await showRuntime("0.5.16", given, { version: "0.1.23", session: "test", running: false });

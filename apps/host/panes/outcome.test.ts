@@ -173,7 +173,7 @@ describe("evidence-only command outcomes", () => {
     expect(outcome(second, { transcript: local("/context", at + 110), now: at + 200 }).state).toBe("result-observed");
   });
   it("returns terminal-required immediately for runtime terminal-required sends", () => {
-    expect(outcome({ ...send("/status", "devin", [row("status")]), terminalRequired: true }).state).toBe("terminal-required");
+    expect(outcome({ ...send("/status", "opencode", [row("status")]), terminalRequired: true }).state).toBe("terminal-required");
     expect(outcome({ ...send("/btw hi", "claude", [row("btw")]), terminalRequired: true }, { transcript: local("/btw") }).state).toBe("terminal-required");
     expect(outcome(send("/btw hi", "omp", [row("btw")])).state).toBe("terminal-required");
   });
@@ -211,7 +211,7 @@ describe("evidence-only command outcomes", () => {
     expect(bare).toMatchObject({ withheld: true, terminalRequired: true });
     expect(bare.sessionChange).toBeUndefined();
     expect(commandSendFrom(pane, "codex", [resume], "/resume fixture-session")).not.toHaveProperty("withheld");
-    expect(commandSendFrom(pane, "copilot", [resume], "/resume")).not.toHaveProperty("withheld");
+    expect(commandSendFrom(pane, "cline", [resume], "/resume")).not.toHaveProperty("withheld");
     expect(commandSendFrom(pane, "codex", [{ ...resume, source: "skill" }], "/resume")).not.toHaveProperty("withheld");
   });
   it("requires a matching persisted state value after the send", () => {
@@ -255,7 +255,7 @@ describe("evidence-only command outcomes", () => {
   });
   it("accepts persisted effort and compaction only for the matching command", () => {
     const entry = (type: string) => JSON.stringify({ type, timestamp: new Date(at + 10).toISOString(), thinkingLevel: "high" });
-    for (const agent of ["pi", "omp", "gjc", "omo"]) {
+    for (const agent of ["pi", "omp", "omo"]) {
       expect(outcome(send("/thinking high", agent, [row("thinking")]), { transcript: entry("thinking_level_change") }).state).toBe("result-observed");
       expect(outcome(send("/compact", agent, [row("compact")]), { transcript: entry("compaction") }).state).toBe("accepted");
       expect(outcome(send("/myext", agent, []), { transcript: entry("compaction") }).state).toBe("accepted");
@@ -666,7 +666,7 @@ describe("session-scoped command outcomes", () => {
     }
   });
 
-  for (const [agent, text, reads] of [["codex", "$imagegen", 2], ["omp", "/context", 1], ["gjc", "/context", 1]] as const) {
+  for (const [agent, text, reads] of [["codex", "$imagegen", 2], ["omp", "/context", 1]] as const) {
     it(`reads a ${agent} pane's processes once per poll while a command's transcript is open`, async () => {
       const store = mkdtempSync(join(tmpdir(), `outcome-${agent}-store-`));
       const previous = process.env.CODEX_HOME;

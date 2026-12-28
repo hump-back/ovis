@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import type { BrowserContext, CDPSession, Locator, Page } from "playwright-core";
-import { KEY_BAR_FULL_ITEMS, KEY_BAR_LEAN_ITEMS, type KeyBarItem } from "../apps/web/src/lib/keyBar.ts";
+import { KEY_BAR_FULL_ITEMS, KEY_BAR_LEAN_ITEMS, type KeyBarItem } from "../packages/terminal/keyBar.ts";
 import panes from "../apps/web/site/demo/fixtures/panes.json";
 import terminalFixture from "../apps/web/site/demo/fixtures/terminal.json";
 import { withDemoBrowser } from "./demo-browser.ts";
 import { shownRows } from "./shown-rows.ts";
 
-// The phone key bar's pinned mic and keyboard control beside the row that scrolls, the History key and
+// The phone key bar's pinned keyboard control beside the row that scrolls, the History key and
 // a text key of the person's own, on the disposable demo (loopback only, no herdr, no real terminal).
 const evidence = process.env.UI_EVIDENCE_DIR || null;
 
@@ -99,7 +99,7 @@ await withDemoBrowser({ tempPrefix: "herdr-key-bar-pinned-history-", afterTransp
     await send.waitFor();
     assert.equal(await bar.locator('.key-bar-pinned-start .key[data-key="keyboard"]').count(), 1, "the keyboard control is pinned at the start");
     assert.equal(await bar.locator('.key-bar-pinned-end .key[data-key="send"]').count(), 1, "the Send key is pinned at the end");
-    assert.equal(await row.locator('[data-key="keyboard"], [data-key="send"], .key-bar-mic').count(), 0, "neither pinned control scrolls with the row");
+    assert.equal(await row.locator('[data-key="keyboard"], [data-key="send"]').count(), 0, "neither pinned control scrolls with the row");
     const toggle = row.getByRole("button", { name: "Input line", exact: true });
     const field = page.locator(".terminal-input-text");
     const beforeToggle = await framesOf(page);

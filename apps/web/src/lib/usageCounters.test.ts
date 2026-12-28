@@ -118,3 +118,14 @@ test("batches one count per PC open on the counted PC and none for a different P
     add: { open_by_account_key: 1, open_by_saved_pairing: 1, open_by_saved_fallback: 2, open_by_join: 1 },
   }]);
 });
+
+test("a page with no counted control drawn asks its server nothing when it is resized or shown again", () => {
+  let asked = 0;
+  const counters = createUsageCounters({
+    on: true, status: () => { asked += 1; return new Promise<TelemetryStatus | null>(() => {}); }, send: () => Promise.resolve(null), narrow: () => false, now: () => Date.parse(day), setTimer: () => () => {},
+  });
+  counters.reshow();
+  expect(asked).toBe(0);
+  counters.draw("composer");
+  expect(asked).toBe(1);
+});

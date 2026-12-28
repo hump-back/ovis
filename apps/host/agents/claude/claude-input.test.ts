@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { stripVTControlCharacters } from "node:util";
 import invisible from "../../fixtures/claude-invisible-rows.json";
 import recorded from "../../fixtures/claude-paste-rows.json";
-import { claudePasteEndMatches, claudePasteMatches, claudeReaderPasteMatches, claudeRestoredDraft, claudeSendAnywayMatches } from "./claude-input.ts";
+import { claudeInputDraft, claudePasteEndMatches, claudePasteMatches, claudeReaderPasteMatches, claudeRestoredDraft, claudeSendAnywayMatches, parseClaudeSuggestion } from "./claude-input.ts";
 
 // Claude Code 2.1.351 as herdr reads it: typed rows start `❯` and a no-break space, continuation rows two spaces, and
 // no row reaches past two columns inside the rule. herdr's text read drops the spaces that end a row.
@@ -378,5 +378,48 @@ describe("the pasted text read back from Claude's box", () => {
     }
     expect(claudeSendAnywayMatches(box(`! echo ${hangul}b`), `! echo ${hangul}`, "b")).toBe(true);
     expect(claudeSendAnywayMatches(box(`! echo ${"가".repeat(10)}`, "  b"), `! echo ${"가".repeat(10)}`, "b")).toBe(false);
+  });
+});
+
+// Claude Code 2.1.354 on Herdr 0.9.5, recorded 2026-12-23: a theme of the person's own with "inactive": "#2f6f4f". Claude
+// draws its words in the empty box in that color, and its footer too; typed text keeps the terminal's color.
+describe("Claude's own words in the colors of a theme (#7034)", () => {
+  const paint = (color: string, text: string) => `\u001b[0m\u001b[${color}m${text}\u001b[0m`;
+  const cursor = (cell: string) => `\u001b[0m\u001b[7m${cell}\u001b[0m`;
+  const OWN = "38;2;47;111;79";
+  const FOOTERS = [
+    [`  ${paint(OWN, "⏸ manual mode on · ? for shortcuts")}`],
+    [`  ${paint(OWN, "02:40:55")}`, `  ${paint(OWN, "⏸ manual mode on")}`],
+    [`  ${paint("38;2;135;0;255", "⏵⏵ accept edits on")}${paint(OWN, " (shift+tab to cycle)")}`],
+  ];
+  const screen = (footer: readonly string[], ...rows: string[]) => ["● done", "", RULE, `❯\u00a0${rows[0]}`, ...rows.slice(1), RULE, ...footer].join("\r\n");
+  const holds = (ansi: string) => claudeInputDraft(plain(ansi), ansi);
+
+  test("are no draft, over every footer, with its cursor on them or none in an unfocused terminal", () => {
+    for (const footer of FOOTERS) {
+      for (const color of [OWN, "35", "38;5;29"]) {
+        const drawn = footer.map((row) => row.replaceAll(OWN, color));
+        expect([color, footer.length, holds(screen(drawn, `${cursor("T")}${paint(color, 'ry "how does server.js work?"')}`))]).toEqual([color, footer.length, false]);
+        expect(holds(screen(drawn, paint(color, 'Try "how does server.js work?"')))).toBe(false);
+        expect(holds(screen(drawn, `${cursor("n")}${paint(color, "ow add a test for")}`, `  ${paint(color, "the empty case")}`))).toBe(false);
+      }
+      expect(parseClaudeSuggestion(screen(footer, `${cursor("r")}${paint(OWN, "un the tests")}`))).toBe("run the tests");
+      expect(parseClaudeSuggestion(screen(footer, `${cursor("T")}${paint(OWN, 'ry "refactor index.ts"')}`))).toBeNull();
+    }
+  });
+
+  // herdr-core leaves out the empty cell of a cursor behind the text: a command in the box then shows no cursor at all
+  test("are told from everything a person typed, also where the theme gives a typed command their color", () => {
+    for (const footer of FOOTERS) {
+      for (const command of [OWN, "38;2;76;76;238", "38;2;120;120;120"]) {
+        for (const row of [`hello world${cursor(" ")}`, `${cursor("h")}ello world`, "hello world", `${paint(command, "/compact")}${cursor(" ")}`,
+          paint(command, "/compact"), `${paint(command, "/compact")} now${cursor(" ")}`, `${cursor("/")}compact`, `@app.js${cursor(" ")}`, `${paint(command, "/comp")}${cursor("a")}${paint(command, "ct")}`]) {
+          expect([row, holds(screen(footer, row))]).toEqual([row, true]);
+          expect(parseClaudeSuggestion(screen(footer, row))).toBeNull();
+        }
+      }
+      // a color the footer does not show proves nothing
+      expect(holds(screen(footer, `${cursor("T")}${paint("38;2;200;30;30", 'ry "how does server.js work?"')}`))).toBe(true);
+    }
   });
 });

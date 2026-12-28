@@ -18,12 +18,12 @@ afterAll(() => cleanup());
 /**
  * What to do when the pin fails, whole: the one place the procedure is written, so it reaches whoever changed the code
  * at the moment it matters. The runs' times were measured on a loaded P620 since #4118; all the runs started at once were
- * killed at a 48 GB memory cap. turns-claude's states and memory were measured alone on a pen-cc VM (4 cores, 16 GB, #6185).
+ * killed at a 48 GB memory cap. The states and memory of turns-late-asks and turns-claude were read from such runs, four at a time, shortly before their end.
  */
 const PROCEDURE = [
   "The turn-gate code that .claude/skills/verify-turn-gate/pins.json pins changed, in the slices listed below: #TurnGate is the gate methods of PendingInputs, #SEND_NOW Codex's Send now, #readSnapshot CompletionTracker's reads, #serialize the pane's lane, #gate-calls the calls into the gate in that file. The check explores the real PendingInputs class, but its steps describe the callers.",
   "1. If your change moved, added or removed a step (a call on `pending`, an `await` between two such calls, a new source of `pending.status`), first change the steps of .claude/skills/verify-turn-gate/explore.ts that stand for that code: each step's comment names its code.",
-  "2. Run the check from the repository root, each run as its own process, side by side. A main run takes from ten minutes (gate-two-pages) to over half an hour (turns-claude, about 34 million states and 9.4 GB at its peak) and holds its states in memory: start four at a time, never all of them at once, which needs more than 48 GB; on a 16 GB machine run turns-claude alone. This starts them four at a time, one log a run, and prints each run's exit code as it ends:",
+  "2. Run the check from the repository root, each run as its own process, side by side. A main run takes from a few minutes (gate-two-pages) to about an hour (turns-late-asks, about 25 million states and more than 12 GB; turns-claude, about 19 million and more than 8 GB) and holds its states in memory: start four at a time, never all of them at once, which needs more than 48 GB; on a 16 GB machine run each of these two alone. This starts them four at a time, one log a run, and prints each run's exit code as it ends:",
   "     mkdir -p ~/.cache/ovis-tmp/turn-gate && bun .claude/skills/verify-turn-gate/check.ts --list | TMPDIR=$HOME/.cache/ovis-tmp/turn-gate xargs -P 4 -I{} sh -c 'bun .claude/skills/verify-turn-gate/check.ts {} > $HOME/.cache/ovis-tmp/turn-gate/{}.log 2>&1; echo \"{}: exit $?\"'",
   "   One run alone: bun .claude/skills/verify-turn-gate/check.ts <run>. With no run, check.ts does every run one after another in one process.",
   "3. It holds when every run exits 0 and no log has a WRONG line: a gate-* or turns-* run says \"every rule holds\", and a broken-*, finding-* or limit-* run says its rule \"breaks\" and shows the path. A WRONG run, or a broken-* run that says its text is not in apps/host/panes/pending-input.ts, is your change or a wrong check: .claude/skills/verify-turn-gate/README.md says how to tell them apart, what the check assumes and what it leaves out.",
@@ -53,6 +53,8 @@ describe("verify-turn-gate enforcement", () => {
     expect(extractPendingInputGateSlice(pendingInput.replace("if (isAgentAtRest(status) && gate.sawWorking) {", "if (isAgentAtRest(status)) {")))
       .not.toBe(pendingInputSlice);
     expect(extractPendingInputGateSlice(pendingInput.replace("PENDING_START_TIMEOUT_MS = 10_000", "PENDING_START_TIMEOUT_MS = 1_000")))
+      .not.toBe(pendingInputSlice);
+    expect(extractPendingInputGateSlice(pendingInput.replace("LOOK_TIMEOUT_MS = 1_000", "LOOK_TIMEOUT_MS = 10_000")))
       .not.toBe(pendingInputSlice);
     // the Enter's wait ending when the turn's end can no longer be told, with no status that showed it
     expect(extractPendingInputGateSlice(pendingInput.replace("else if (!turn.gate.sawWorking) turn.gate.deadline = this.now() + this.startTimeoutMs;", "else this.gates.delete(paneId);")))
@@ -146,6 +148,27 @@ describe("verify-turn-gate enforcement", () => {
     expect(lateBaseline).not.toBe(statusCode);
     expect(extractCallerGateSlice("apps/host/core/status.ts", lateBaseline)).not.toBe(statusSlice);
 
+    // the second look: asked before its wait is taken, told as evidence without one, or taking a mark that is not herdr's
+    for (const [file, before, after] of [
+      ["turn-looks", "const read = await agentGet(", "await Promise.resolve(); const read = await agentGet("],
+      // herdr's own time limit for it, and what an answer that did not come ends in
+      ["turn-looks", ", LOOK_TIMEOUT_MS);", ");"],
+      ["turn-looks", "if (reading === null) pending.unanswered(paneId, look); else ", "if (reading !== null) "],
+      ["turn-looks", "if (pane && pending.sending(paneId)) pane.reading = false;\n    else ", ""],
+      ["pending-frames", "\n                  .finally(() => { pending.sent(message.pane_id); })", ""],
+      ["turn-looks", "turnMark(read, ", "turnMark({ ...read, revision: 0 }, "],
+      ["status", "pending.heard(paneId, queued);", "pending.status(paneId, queued);"],
+      ["status", "      turnLooks.heard(paneId, { heard, status: queued, agent });\n", ""],
+      ["status", "queued: (paneId, agent, read) => queueStatus(paneId, resting(paneId, agent, read))", "queued: (_paneId, _agent, read) => read"],
+    ] as const) {
+      const path = `apps/host/core/${file}.ts`;
+      const source = read(path);
+      expect(source.split(before)).toHaveLength(2);
+      expect(extractCallerGateSlice(path, source.replace(before, after))).not.toBe(extractCallerGateSlice(path, source));
+    }
+    const MARK = "apps/host/panes/turn-mark.ts", markCode = read(MARK);
+    expect(extractCallerGateSlice(MARK, markCode.replace("agent.completion_seq ?? null", "agent.state_change_seq ?? null"))).not.toBe(extractCallerGateSlice(MARK, markCode));
+
     // the snapshot a send's gate reads, as SessionManager builds it and AgentController hands it to the delivery
     for (const [file, before, after] of [
       ["status-raw-snapshot", "hub.roster.withCurrentOccupants(snapshot, order)", "snapshot"],
@@ -170,7 +193,7 @@ describe("verify-turn-gate enforcement", () => {
     for (const name of Object.keys(VARIANTS)) {
       await expect(loadClass(name)).resolves.toBeDefined();
     }
-  }, 30_000);
+  }, 90_000);
 
   // Each exploration is its own test with its own limit: run back to back in one test they overran it on a loaded runner.
   const base: Config = {
@@ -183,6 +206,11 @@ describe("verify-turn-gate enforcement", () => {
     overtake: false,
     ownQueue: false,
     lateEvents: false,
+    pastTimeout: false,
+    looks: "none",
+    noAnswers: 0,
+    marks: "turn",
+    sendNow: true,
     steerPastEnd: true,
     sendNowDuringRestart: true,
     baseline: true,
@@ -211,12 +239,18 @@ describe("verify-turn-gate enforcement", () => {
         expect: "QueueWaitsForTurnEvidence",
       });
       expect(brokenResult.broken?.rule).toBe("QueueWaitsForTurnEvidence");
-    }, 30_000);
+    }, 90_000);
   }
 
   it("holds QueueWaitsForTurnEvidence in the live gate smoke over more than 100 states", async () => {
     const smoke = await explore(base);
     expect(smoke.broken).toBeNull();
     expect(smoke.states).toBeGreaterThan(100);
-  }, 30_000);
+  }, 90_000);
+
+  it("holds QueueWaitsForTurnEvidence where herdr answers the second look with anything at any time", async () => {
+    const smoke = await explore({ ...base, name: "gate-looks-smoke", agent: "claude", looks: "apart", gone: false, moves: false, holds: false });
+    expect(smoke.broken).toBeNull();
+    expect(smoke.states).toBeGreaterThan(100);
+  }, 90_000);
 });

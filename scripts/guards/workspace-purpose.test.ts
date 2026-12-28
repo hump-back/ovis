@@ -7,11 +7,17 @@ import { scanWorkspaceBatch } from "../workspace-imports.ts";
 /**
  * Each workspace says in one line why it is a package of its own (`purpose` in its package.json). A shared package
  * under packages/ earns that by being imported from at least two other workspaces (tests included): one with a single
- * importer belongs inside it.
+ * importer belongs inside it, unless ONE_IMPORTER names it.
  */
 const repo = join(import.meta.dir, "../..");
 type Manifest = { name: string; purpose?: unknown };
 const MIN_IMPORTERS = 2;
+/**
+ * packages with one importing workspace that stay apart from it: the terminal engine is a wasm build with a wrapper and
+ * tests of its own, and the browser terminal is what the new client (next/, no workspace) shares with today's
+ */
+const ONE_IMPORTER: ReadonlySet<string> = new Set(["packages/ghostty-wasm", "packages/terminal"]);
+const importersNeeded = (dir: string): number => ONE_IMPORTER.has(dir) ? 1 : MIN_IMPORTERS;
 const ONE_LINE = /^[^\r\n\u2028\u2029]+$/;
 
 function purposeProblems(workspaces: ReadonlyMap<string, Manifest>, importers: ReadonlyMap<string, ReadonlySet<string>>): string[] {
@@ -23,7 +29,7 @@ function purposeProblems(workspaces: ReadonlyMap<string, Manifest>, importers: R
     }
     if (!dir.startsWith("packages/")) continue;
     const users = [...(importers.get(dir) ?? [])].sort();
-    if (users.length < MIN_IMPORTERS) {
+    if (users.length < importersNeeded(dir)) {
       problems.push(`${dir} is a shared package that ${users.length ? `only ${users[0]}` : "no other workspace"} imports. Fix: move it into the workspace that uses it, or import it where a second one needs it`);
     }
   }
@@ -45,7 +51,7 @@ function workspaceImporters(dirs: readonly string[]): Map<string, Set<string>> {
       if (from === undefined || to === undefined || from === to) continue;
       const users = importers.get(to) ?? new Set<string>();
       importers.set(to, users.add(from));
-      if (users.size >= MIN_IMPORTERS) pending.delete(to);
+      if (users.size >= importersNeeded(to)) pending.delete(to);
     }
   };
   // Look first where a package is named directly. Only parsed imports count. Escaped names

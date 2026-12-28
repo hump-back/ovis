@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { act, createElement } from "react";
+import { translate } from "../lib/i18n.ts";
 import { openPage, type Page } from "../lib/page.fixture.ts";
 import { loadSettings, MOBILE_TERMINAL_QUERY, SettingsProvider, TERMINAL_LINE_HEIGHT_STORAGE_KEY } from "../lib/settings.ts";
 import { AppearancePage } from "./SettingsAppearancePage.tsx";
@@ -123,5 +124,27 @@ describe("SettingsAppearancePage terminal line height", () => {
     await page.type(sizeInput(), "14");
     await page.render(createElement("div"));
     expect(loadSettings().terminalFontSize).toBe(14);
+  });
+
+  it("offers the rows of the list only where these screens open, and leaves the choice as it is", async () => {
+    const offers = async (language: "en" | "ja" = "en"): Promise<boolean> => {
+      await page.render(createElement("div"));
+      await page.render(createElement(SettingsProvider, null, createElement(AppearancePage)));
+      // the rest of the group stays
+      page.one(`[role="group"][aria-label="${translate(language, "Agents order")}"]`);
+      return page.container.querySelector(`[role="group"][aria-label="${translate(language, "Sidebar rows")}"]`) !== null;
+    };
+    page.setGlobals({ localStorage: page.window.localStorage });
+    page.window.localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", sidebarRows: "two" }));
+    expect(await offers()).toBe(true);
+    page.window.document.head.insertAdjacentHTML("beforeend", '<meta name="ovis-new-first" content="1">');
+    expect(await offers()).toBe(false);
+    expect(loadSettings().sidebarRows).toBe("two");
+    // whoever had gone back to these on this device has the new ones too by now
+    page.window.localStorage.setItem("ovis:screens", "today");
+    expect(await offers()).toBe(false);
+    page.window.localStorage.removeItem("ovis:screens");
+    page.window.localStorage.setItem("ovis:settings", JSON.stringify({ language: "ja", sidebarRows: "two" }));
+    expect(await offers("ja")).toBe(false);
   });
 });

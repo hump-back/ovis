@@ -16,9 +16,9 @@ import { setAgentRowTokens } from "./agentRowTokens.ts";
 import { stateWatch } from "./agentStateWatch.ts";
 import { RosterLedger, type RosterAnswer } from "./rosterLedger.ts";
 import { ReorderCoordinator } from "./workspaceOrder.ts";
-import type { AppLink } from "./deepLink.ts";
+import type { AppLink } from "../../../../next/bridge/lib/deepLink.ts";
 import type { TerminalPeek } from "./terminalPeek.ts";
-import type { NotificationTarget } from "./notificationTarget.ts";
+import type { NotificationTarget } from "../../../../next/bridge/lib/notificationTarget.ts";
 import type { SelectionMark } from "./selectionMark.ts";
 import { otherTargets, type SplitState } from "./split.ts";
 import { deviceInUse, followsHerdrFocus, movingHerdrFocusOn } from "./followFocus.ts";
@@ -28,8 +28,9 @@ import { browserPanels } from "./browserPanels.ts";
 import { paneLifetimes } from "./paneLifetime.ts";
 import { displayPaneTitle } from "../components/SidebarParts.tsx";
 import { useHeaderConnection, type HeaderConnection } from "./headerConnection.ts";
-import { CarrierDownError, getTransport } from "./transport.ts";
+import { CarrierDownError, getTransport } from "../../../../next/bridge/lib/transport.ts";
 import { optimisticRoster } from "./optimisticRoster.ts";
+import { tally, usageCounters } from "./usageCounters.ts";
 import type { usePreferencesSync } from "./preferencesSync.ts";
 import type { useAlertSignals } from "./useAlertSignals.ts";
 
@@ -122,7 +123,9 @@ export function useMachinesRef({ machines, store }: { machines: Machine[]; store
   const listed = useRef(machines);
   listed.current = machines;
   const machinesRef = useMemo(() => ({ get current() { return optimisticRoster.applyToMachines(store.machines(listed.current)); } }), [store]);
-  return { machinesRef };
+  /** the same as the PCs told them: what their next events are read against */
+  const toldMachinesRef = useMemo(() => ({ get current() { return optimisticRoster.applyToMachines(store.toldMachines(listed.current)); } }), [store]);
+  return { machinesRef, toldMachinesRef };
 }
 
 export function useRosterError() {
@@ -284,32 +287,53 @@ export function useRosterLoader({ locked, healthFailing, rosterIn, setMachines, 
     };
   }, [load, loadHealth]);
 
-  const afterCreate = useRef(new Set<() => boolean>());
+  /** the tabs made whose rows did not come yet, each with the PC it was made on and when that PC is asked for it */
+  const afterCreate = useRef(new Map<() => boolean, { readonly machineId: string; readonly due: number }>());
   const refetchWanted = useRef({ full: false, plain: false });
-  const scheduleRefetch = useCallback((full = false, missing?: () => boolean) => {
-    if (missing) afterCreate.current.add(missing);
-    else refetchWanted.current[full ? "full" : "plain"] = true;
+  const armRefetch = useCallback((ms: number) => {
     if (refetchTimer.current !== null) return;
     refetchTimer.current = window.setTimeout(() => {
       refetchTimer.current = null;
       const wanted = refetchWanted.current;
       refetchWanted.current = { full: false, plain: false };
       const fullRead = wanted.full && recovery.current.size > 0;
-      const missingTab = [...afterCreate.current].some((missing) => missing());
-      afterCreate.current.clear();
-      if (lockedRef.current !== true && (fullRead || wanted.plain || missingTab)) void read(fullRead);
-    }, REFETCH_DEBOUNCE_MS);
+      const now = Date.now();
+      const missingOn = new Set<string>();
+      let next = Infinity;
+      for (const [missing, { machineId, due }] of afterCreate.current) {
+        // more than the whole wait: the clock was set back meanwhile
+        const left = due - now > REFETCH_DEBOUNCE_MS ? 0 : due - now;
+        if (left > 0) { next = Math.min(next, left); continue; }
+        afterCreate.current.delete(missing);
+        if (missing()) missingOn.add(otherPcServer(machineId) === null ? "local" : machineId);
+      }
+      if (next !== Infinity) armRefetch(next);
+      if (lockedRef.current === true) return;
+      const missingHere = missingOn.delete("local");
+      if (fullRead || wanted.plain || missingHere) void read(fullRead);
+      for (const machineId of missingOn) currentOtherPcs()?.readRoster(machineId);
+    }, ms);
   }, [read]);
+  const scheduleRefetch = useCallback((full = false) => {
+    refetchWanted.current[full ? "full" : "plain"] = true;
+    armRefetch(REFETCH_DEBOUNCE_MS);
+  }, [armRefetch]);
 
   useEffect(() => () => {
     if (refetchTimer.current !== null) window.clearTimeout(refetchTimer.current);
     carrierBack();
   }, [carrierBack]);
-  const afterTabCreate = useCallback((missing: () => boolean) => {
+  /** A tab was made on `machineId`: that PC is asked for its roster unless its own push brings the row in time. */
+  const afterTabCreate = useCallback((missing: () => boolean, machineId = "local") => {
     if (!missing()) return;
-    if (stream.current.open && !stream.current.polling) scheduleRefetch(false, missing);
-    else void load();
-  }, [load, scheduleRefetch]);
+    const other = otherPcServer(machineId) === null ? null : currentOtherPcs();
+    const pushed = other === null ? stream.current.open && !stream.current.polling : other.pushes(machineId);
+    if (pushed) {
+      afterCreate.current.set(missing, { machineId, due: Date.now() + REFETCH_DEBOUNCE_MS });
+      armRefetch(REFETCH_DEBOUNCE_MS);
+    } else if (other === null) void load();
+    else other.readRoster(machineId);
+  }, [load, armRefetch]);
   return { ledger, recovery, reorderCoordinator, load, afterTabCreate, scheduleRefetch, onRosterStream, rosterConnection };
 }
 
@@ -319,7 +343,7 @@ function shownAfter(previous: Machine[], answer: RosterAnswer): Machine[] {
   return sameData(previous, next) ? previous : next;
 }
 
-export function useRosterEvents({ onPaneMoved, onRosterOpened, machineSessions, locked, onRosterStream, receivePreferencesRef, ledger, recovery, onRoster, onPcRoster, reorderCoordinator, setMachines, rosterIn, setMachineRosterLoaded, machinesRef, onPaneStatus, onPaneExited, onTerminalsLost, followFocusRef, selectionRef, splitShownRef, splitRef, pendingLink, selectionHint, setSelectedPaneId, setNotificationViewTarget, setTerminalPeek, setAutoSelected, scheduleRefetch, preferencesResubscribedRef, preferencesDisconnectedRef, preferencesClosedRef, dropIn, chime, setPairedNotices, setRemovedNotices, getTakeNotificationTargetRef }: {
+export function useRosterEvents({ onPaneMoved, onRosterOpened, machineSessions, locked, onRosterStream, receivePreferencesRef, ledger, recovery, onRoster, onPcRoster, reorderCoordinator, setMachines, rosterIn, setMachineRosterLoaded, machinesRef, onPaneStatus, onPaneExited, onTerminalsLost, followFocusRef, selectionRef, splitShownRef, splitRef, pendingLink, selectionHint, onGo, setSelectedPaneId, setNotificationViewTarget, setTerminalPeek, setAutoSelected, scheduleRefetch, preferencesResubscribedRef, preferencesDisconnectedRef, preferencesClosedRef, dropIn, chime, setPairedNotices, setRemovedNotices, getTakeNotificationTargetRef }: {
   machineSessions: MachineSessionRegistry;
   locked: boolean | null;
   onRosterStream: (update: RosterStreamUpdate, pollingOnly?: boolean) => void;
@@ -346,6 +370,8 @@ export function useRosterEvents({ onPaneMoved, onRosterOpened, machineSessions, 
   splitRef: RefObject<SplitState | null>;
   pendingLink: RefObject<AppLink | null>;
   selectionHint: RefObject<{ machine: string; pane: string; workspace: string } | null>;
+  /** herdr's focus is followed to this pane, wherever it is drawn now */
+  onGo?: (machineId: string, paneId: string) => void;
   setSelectedPaneId: Dispatch<SetStateAction<string | null>>;
   setNotificationViewTarget: Dispatch<SetStateAction<NotificationTarget | null>>;
   setTerminalPeek: Dispatch<SetStateAction<TerminalPeek | null>>;
@@ -481,7 +507,9 @@ export function useRosterEvents({ onPaneMoved, onRosterOpened, machineSessions, 
         splitOthers: splitShownRef.current ? otherTargets(splitRef.current) : [], linkPending: pendingLink.current !== null,
         busy: deviceInUse(selectionRef.current), ownMove: movingHerdrFocusOn(machine.id),
       })) {
+        tally(() => usageCounters.paneUse("herdr_focus_followed", machine.id));
         selectionHint.current = null;
+        onGo?.(machine.id, message.pane_id);
         setSelectedPaneId(message.pane_id);
         setNotificationViewTarget(null); setTerminalPeek(null);
         setAutoSelected(true);

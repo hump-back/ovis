@@ -4,7 +4,7 @@ import { keepEventStream } from "./eventStream.ts";
 import { keepMachineEvents, ROSTER_POLL_MS, type MachineEventHandlers, type MachineEventSocket, type RosterReadHandlers } from "./machineEventStream.ts";
 
 export { ROSTER_POLL_MS };
-import type { Transport } from "./transport.ts";
+import type { Transport } from "../../../../next/bridge/lib/transport.ts";
 
 
 /** Where a roster's stream and its reads go: the page's own transport, or another PC's session. */
@@ -13,7 +13,7 @@ export type RosterSource = Pick<Transport, "fetch" | "openEventSource">;
 /** The roster read (compact): its rows, or undefined when it failed or was refused. */
 export async function readRoster(source: RosterSource): Promise<unknown> {
   try {
-    const response = await source.fetch(rosterPath({ compact: true, actions: true }));
+    const response = await source.fetch(rosterPath({ compact: true }));
     return response.ok ? ((await response.json()) as { machines?: unknown }).machines : undefined;
   } catch { return undefined; }
 }
@@ -89,7 +89,7 @@ export function keepStreamOrReads(source: RosterSource, handlers: RosterReadHand
     void poll();
     return () => { stopped = true; endPoll(); stopShown?.(); };
   }
-  const stopStream = keepEventStream(rosterPath({ compact: true, actions: true, browserPanels: true }, true), {
+  const stopStream = keepEventStream(rosterPath({ compact: true, browserPanels: true }, true), {
     ...handlers,
     opened: () => { endPoll(); handlers.opened(); },
     lost: () => { if (!read) handlers.lost(); },

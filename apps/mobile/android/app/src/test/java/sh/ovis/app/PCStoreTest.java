@@ -525,6 +525,27 @@ public class PCStoreTest {
     }
 
     @Test
+    public void opensATappedAlertByAPageThatLeadsToItsPc() throws Exception {
+        String id = "0123456789abcdef0123456789abcdef", other = "fedcba9876543210fedcba9876543210";
+        String scope = STORE + "/s/" + id + "/", otherScope = STORE + "/s/" + other + "/";
+        String tailnet = "https://desk.tail1e211e.ts.net", home = "http://desktop.lan:7317";
+        java.util.List<String> saved = java.util.Arrays.asList(otherScope, scope, tailnet, home);
+        org.json.JSONObject ids = new org.json.JSONObject().put(tailnet, id).put(home, other);
+        java.util.List<String> both = java.util.Arrays.asList(scope, tailnet);
+        // the last used, or the one the app shows now
+        assertEquals(scope, PCStore.alertTap(saved, null, null, both, ids, id, null, null, "w1:p1", STORE).pc);
+        assertNotNull(PCStore.alertTap(saved, tailnet, tailnet + "/", both, ids, id, null, null, "w1:p1", STORE).selection);
+        // a page the person removed is passed over
+        assertEquals(tailnet, PCStore.alertTap(java.util.Arrays.asList(otherScope, tailnet), null, null, both, ids, id, null, null, "w1:p1", STORE).pc);
+        // a page that said it is another PC never gets it, nor does another relay PC's scope
+        assertNull(PCStore.alertTap(saved, null, null, java.util.Collections.singletonList(home), ids, id, null, null, "w1:p1", STORE));
+        assertNull(PCStore.alertTap(saved, null, null, java.util.Collections.singletonList(otherScope), ids, id, null, null, "w1:p1", STORE));
+        // an address this phone no longer knows: the relay ID, as before
+        assertEquals(scope, PCStore.alertTap(saved, null, null, java.util.Collections.emptyList(), ids, id, null, null, "w1:p1", STORE).pc);
+        assertNull(PCStore.alertTap(saved, null, null, java.util.Collections.emptyList(), ids, null, null, null, "w1:p1", STORE));
+    }
+
+    @Test
     public void handsATappedAlertOnlyToAnAppPageAndOpensItsAddressOverAReaderOrAFile() {
         String scope = "https://app.ovis.sh/s/0123456789abcdef0123456789abcdef/";
         String id = "0123456789abcdef0123456789abcdef";

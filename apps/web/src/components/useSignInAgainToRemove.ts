@@ -3,14 +3,14 @@ import type { RegisteredDevice } from "../../../../packages/account/registeredDe
 import { blockAccountDevice } from "../lib/account/removeDevice.ts";
 import { indexedAccountService } from "../../../../packages/account/service.ts";
 import { AccountServiceError } from "../../../../packages/account/service-wire.ts";
-import { signInKey } from "../lib/account/signInKey.ts";
+import { signInKey } from "../../../../next/bridge/lib/account/signInKey.ts";
 import { indexedAccountStore, type AccountSession } from "../../../../packages/account/store.ts";
-import { thisDeviceLabel } from "../lib/phone.ts";
+import { thisDeviceLabel } from "../../../../next/bridge/lib/phone.ts";
 import { useSignInAgainHere } from "./useSignInAgainHere.ts";
 
 /**
  * A fresh sign-in of this device's own for removing a device registered before it, with this sign-in's key registered for
- * it. In place where the app signs in in place (the desktop app, the phone app, this PC's own window): the fresh sign-in,
+ * it. In place where the app signs in in place (the phone app, this PC's own window): the fresh sign-in,
  * or null when it did not finish, was called off (`signal`) or signed in to another account. Where the page signs in only
  * by leaving (the hosted app in a browser), it leaves: "left", and the removal is asked again after the return.
  */

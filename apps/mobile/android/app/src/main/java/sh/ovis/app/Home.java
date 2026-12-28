@@ -275,6 +275,18 @@ final class Home {
         return PCStore.sameOrigin(url, current) ? current : null;
     }
 
+    /**
+     * The saved PC whose page `url` is, as its alerts are kept for it (OvisPush): a relay PC by its scope at `appOrigin`,
+     * whichever way the app came there (also a page picked in the hosted app kept as the PC), any other by `current`, the PC
+     * the app shows. Null for a page that is no PC's: the hosted app's own, or one on another origin.
+     */
+    static String alertsPc(String url, String current, String appOrigin) {
+        String scope = relayScope(url, appOrigin);
+        if (scope != null) return scope;
+        if (url != null && current != null && PCStore.scoped(current) && PCStore.belongs(url, current)) return current;
+        return identifiedKey(url, current, appOrigin);
+    }
+
     /** A relay ID as a page says it, 32 lowercase hex digits, or null. */
     static String relayId(String said) {
         return said != null && RELAY_ID.matcher(said).matches() ? said : null;

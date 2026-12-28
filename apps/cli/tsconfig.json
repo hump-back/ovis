@@ -23,23 +23,19 @@
       "path": "../../tsconfig.server.json"
     },
     {
-      "path": "../tui/tsconfig.json"
-    },
-    {
       "path": "../../packages/account/tsconfig.web.json"
     },
     {
       "path": "../../packages/sdk/tsconfig.bun.json"
     }
   ],
+  "files": [
+    "../../scripts/libc.ts"
+  ],
   "include": [
     "**/*.ts"
   ],
   "exclude": [
-    "**/*.test.ts",
-    "plugin-port.ts",
-    "plugin-settings.ts",
-    "plugin-tui-waiter.ts",
-    "plugin-tui.ts"
+    "**/*.test.ts"
   ]
 }

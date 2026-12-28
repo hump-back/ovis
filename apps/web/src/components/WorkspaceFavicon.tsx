@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 
 import { useMachineApi, useMachineId } from "../lib/machineContext.tsx";
+import { useShownCount } from "../lib/usageCounters.ts";
 import { probeFavicon } from "../lib/projectFavicon.ts";
 import { useResourceUrl } from "../lib/useResourceUrl.ts";
 
@@ -18,6 +19,8 @@ export function WorkspaceFavicon({ root, fallback }: { root: string | null; fall
   }, [root, machineId]);
   const src = useResourceUrl(found === null ? null : fileUrl(found.path, null));
 
-  if (root === null || found === null || found.root !== root || broken === found.path) return <>{fallback}</>;
+  const drawn = root !== null && found?.root === root && broken !== found.path;
+  useShownCount("workspace_icon", drawn, machineId);
+  if (!drawn) return <>{fallback}</>;
   return <span className="sidebar-mark workspace-favicon" aria-hidden="true"><img src={src ?? undefined} alt="" width={16} height={16} onError={() => setBroken(found.path)} /></span>;
 }

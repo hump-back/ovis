@@ -1,0 +1,17 @@
+{
+  "target": "apps/host/panes/scan-turns.ts",
+  "mutants": [
+    {
+      "name": "no-one-waits",
+      "before": "      await before;\n      return end;",
+      "after": "      void before;\n      return end;",
+      "breaks": "oneWindowAtATime"
+    },
+    {
+      "name": "a-turn-is-never-ended",
+      "before": "end = resolve;",
+      "after": "end = () => { void resolve; };",
+      "breaks": "everyScanGetsItsTurn"
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+ "question": {
+  "text": "Which fruits do you sell?",
+  "about": null,
+  "many": true,
+  "write": true,
+  "prose": true,
+  "options": [
+   {
+    "id": "1",
+    "label": "Apples",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Pears",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "Plums",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

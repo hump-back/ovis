@@ -14,6 +14,7 @@ import { existsSync } from "node:fs";
 import type { RowOrigin } from "../../account/admission-order.ts";
 import type { AccountBinding, AccountClear, PcAccountState } from "../../account/pc-binding.ts";
 import { RevokeAllIntent } from "../../account/revoke-all-intent.ts";
+import { writeAbsentPrivateState } from "../../platform/private-state.ts";
 import type { AccessAnswer, AccountRowSource, ListCommit } from "../../account/account-devices.ts";
 import type { AddRecord, RemoveRecord } from "../../../../packages/crypto/account-records.ts";
 import type { ClearReason } from "../../platform/connection-diagnostics.ts";
@@ -24,10 +25,11 @@ import type { Access } from "./access.ts";
 import type { TailnetNodes } from "./tailnet-nodes.ts";
 import type { DeviceAccountAdds } from "./device-account-adds.ts";
 import { type DevicePairing, same } from "./device-pairing.ts";
-import { accountVouched, isRelayPublicKey, readDeviceRegistry, type StoredDevice } from "./device-registry.ts";
+import { type AccountTombstone, accountVouched, isRelayPublicKey, readDeviceRegistry, type StoredDevice } from "./device-registry.ts";
 import { describe } from "./device-removals.ts";
 import { DeviceStoreCore } from "./device-store-core.ts";
 import { type DeviceMatch, type DeviceStoreState, type KeptOut, type KeyRemovedCause, type LinkArrival, MONOTONIC, type PairingCode, type PairingFailurePath, readTombstones } from "./device-store-parts.ts";
+import { listIsLost } from "./kept-list.ts";
 
 export { markBeforeMove, OWED_STRIPS_FILE, owesStrip, readOwedStrips, withoutMembership, type OwedStrip } from "./device-account-rows.ts";
 export { TOMBSTONE_RECORDS_MAX } from "./device-removals.ts";
@@ -39,13 +41,11 @@ export { CODE_TTL_MS, DeviceGoneError, DeviceReadOnlyError, PAIRING_LINK_MS, PAI
 export class DeviceStore {
   private readonly state: DeviceStoreState = {
     devices: [], gateClosedAt: null, unconfirmedFirstPairs: [], revocations: new Map(), revokeAllListeners: new Set(),
-    failedDenies: new Set(), failedRows: new Set(), denyProblem: null, waitingForListedRestore: false, revokeAllIntent: null,
+    failedDenies: new Set(), failedRows: new Set(), unsavedRemovals: [], denyProblem: null, waitingForListedRestore: false, revokeAllIntent: null,
     pending: null, pairingEndedListeners: new Set(), endedAccountCodes: [], clock: MONOTONIC, codeIssues: [],
     relayFailures: { code: { at: [], blockedUntil: 0 }, lan: { at: [], blockedUntil: 0 } },
     codeStarts: new Set(),
   };
-  /** devices.json itself could not be read: `error` is also set when only the other state folder's could not be merged. */
-  private readonly unread: boolean;
   /** What the groups share, and the groups (device-store-core.ts); this class is what the rest of the server may ask. */
   private readonly core: DeviceStoreCore;
 
@@ -79,7 +79,9 @@ export class DeviceStore {
       core.tombstones = pending;
     } else core.tombstones = [...tombstones, ...pending.filter((t) => !tombstones.some((own) => own.key === t.key))];
     const read = readDeviceRegistry(core.registryPath, this.opensAll());
-    this.unread = read.kind === "bad";
+    core.unread = read.kind === "bad";
+    // no list on a PC that kept one is no first installation: the gate it had closed stays closed
+    const lost = blocked === null && listIsLost(read.kind, core.pc?.registryWritten === true);
     if (read.kind === "ok") {
       this.state.gateClosedAt = read.gateClosedAt;
       this.state.devices = read.devices;
@@ -87,6 +89,10 @@ export class DeviceStore {
       // A damaged registry is not a first installation. Keep it intact for recovery and
       // let the existing local/token/Tailscale routes provide access to the owner.
       core.error = `Cannot read ${core.registryPath}. Restore a valid devices.json or fix its permissions, then restart the server. External access without a token or trusted Tailscale login remains blocked.`;
+      console.error(core.error);
+    } else if (lost) {
+      this.state.gateClosedAt = new Date().toISOString();
+      core.loseList();
       console.error(core.error);
     }
     if (blocked !== null && core.error === null) {
@@ -97,6 +103,8 @@ export class DeviceStore {
     this.state.revokeAllIntent = core.pc && core.joinedRows ? new RevokeAllIntent(stateDir, core.revocations.revokeAllRows()) : null;
     // an account registry that will not read is not empty: every intent stays and nothing is written until it reads
     if (core.joinedRows?.blocked()) return;
+    // a Revoke all covers every row of a list lost under it, and writes an empty one as it is finished
+    if (lost && core.revokeAllPending()) core.foundList();
     if (core.error === null) {
       try {
         core.revocations.resumeRevokeAll();
@@ -105,10 +113,19 @@ export class DeviceStore {
         this.state.devices = [];
         this.state.gateClosedAt ??= new Date().toISOString();
       }
-    } else if (existsSync(core.revokeAllPath)) {
+    } else if (core.revokeAllPending()) {
       // no start can finish it before devices.json reads again: the account rows it covers stand on disk until then
       this.state.denyProblem = "Revoke all could not be finished while devices.json cannot be read: only this PC itself gets in until it is.";
     }
+    if (lost && core.error === null && !existsSync(core.registryPath)) core.loseList();
+    this.settle(pending);
+    // a list from before this was kept is noted at the first start that reads it
+    if (core.error === null && read.kind === "ok" && core.rawGated) core.noteRegistry();
+  }
+
+  /** What an earlier run left half written, and the one-time passes, over the rows the store holds as it opens. */
+  private settle(pending: readonly AccountTombstone[]): void {
+    const { core } = this;
     const now = Date.now();
     // A future legacy creation time cannot make an old credential an approver or put its Revoke ahead of another.
     // Mark that credential only: its local sign-in and unrelated snapshot admissions remain available.
@@ -122,6 +139,27 @@ export class DeviceStore {
     }
     // the one-time legacy pass asks only whether the registry could be read: nothing is admitted before it (T50)
     if (core.error === null) core.loading.migrate();
+  }
+
+  /**
+   * A person pairs a device at this PC, or adds it to their account, while its list is gone (DeviceStoreCore.lost): the PC
+   * keeps a new one from here, empty and behind the closed gate, and tells the devices of the old one that it does not
+   * know them. Nothing is written while a devices.json is there: one put back since is read at the next start. Does
+   * nothing in any other state. A machine (the machine profile) starts a new one by itself, as its server starts: nobody
+   * is there to pair at, and it lets no stranger in, list or not.
+   */
+  startOver(): void {
+    const { core } = this;
+    if (!core.lost) return;
+    try { core.save([], this.state.gateClosedAt, writeAbsentPrivateState); }
+    catch (error) {
+      if (!existsSync(core.registryPath)) throw error;
+      core.error = `${core.registryPath} is back. Restart the server to read it.`;
+      return;
+    }
+    core.foundList();
+    console.warn(`${core.registryPath} was gone: this PC started a new device list. Devices paired before must be paired again.`);
+    this.settle(core.readPendingTombstones() ?? []);
   }
 
   /** Why the registry could not be read or merged: nothing in it changes until a start reads it. */
@@ -151,7 +189,7 @@ export class DeviceStore {
   cannotTell(byAccountKey: boolean): boolean {
     // only the other state folder could not be merged: what may be missing is a pairing made there. An account key is
     // answered as ever, as its app then opens by the pairing saved beside it, which still gets in here
-    return this.failsClosed || (byAccountKey ? this.unread : this.error !== null);
+    return this.failsClosed || (byAccountKey ? this.core.unread : this.error !== null);
   }
 
   /** The admission group's members (device-admission.ts). */
@@ -483,6 +521,7 @@ export class DeviceStore {
   revokeAllForLogout(bindingId: string | null) { return this.core.revocations.revokeAll(bindingId ?? undefined); }
 
   has(id: string): boolean { return this.core.has(id); }
+  removalUnsaved(id: string): boolean { return this.core.revocations.removalUnsaved(id); }
 
   /** When the row `id` was added here (an account row: when it was confirmed), or undefined for none. */
   addedAt(id: string): string | undefined { return this.core.anyRow(id)?.created_at; }

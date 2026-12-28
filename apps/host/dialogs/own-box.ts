@@ -1,5 +1,5 @@
 import { codexBoxShown, CODEX_OWN_SCREEN_MESSAGE } from "./codex.ts";
-import { type BoxColumns, codexColumnsOf } from "./codex-side-chat.ts";
+import { type BoxColumns, type CodexChat, codexChatInFront, codexColumnsOf } from "./codex-side-chat.ts";
 
 interface OwnBox {
   /** the live screen by its columns, where the agent can draw a second one with a box of its own (Codex's Side Chat) */
@@ -11,9 +11,16 @@ interface OwnBox {
   readonly drawn: (column: string, holds?: () => boolean) => boolean;
   /** whether the live screen has the agent's main input box, and the keys go there */
   readonly shown: (screen: string, holds?: () => boolean) => boolean;
+  /** what a message written in the chat `chat` is told where the keys go to the other one; null where they do not, or nothing says */
+  readonly otherChat: (screen: string, chat: CodexChat | undefined) => string | null;
   /** what a send is told where it does not */
   readonly refusal: string;
 }
+
+const OTHER_CODEX_CHAT: Readonly<Record<CodexChat, string>> = {
+  main: "Codex's side chat is in front in the terminal. Switch to the main chat there (ctrl+/), then send.",
+  side: "Codex's side chat is not in front in the terminal anymore. Check the conversation, then send.",
+};
 
 /**
  * The agents whose own input box is looked for on the live screen before each write on Windows, which does not say what
@@ -27,6 +34,7 @@ const OWN_BOXES: Readonly<Record<string, OwnBox>> = {
       const { main, front } = codexColumnsOf(screen);
       return front === "main" && codexBoxShown(main, holds);
     },
+    otherChat: (screen, chat) => chat !== undefined && (codexChatInFront(screen) ?? chat) !== chat ? OTHER_CODEX_CHAT[chat] : null,
     refusal: CODEX_OWN_SCREEN_MESSAGE,
   },
 };

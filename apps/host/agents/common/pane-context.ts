@@ -3,7 +3,7 @@ import { labelledAgent } from "../../../../packages/protocol/supported-agents.ts
 import { storeAgentVersion, type VersionSource } from "./agent-version.ts";
 import { HerdrError, paneGet } from "../../herdr/client.ts";
 
-export type PaneRoots = { omo: unknown; foregroundAgent?: string } | null | undefined;
+export type PaneRoots = { omo: unknown } | null | undefined;
 
 /**
  * The label herdr gives a pane whose program reports its status over OSC 7501 without naming an app it knows
@@ -14,7 +14,7 @@ export const UNNAMED_AGENT = "agent";
 /**
  * herdr labels an omo pane `pi` while it waits and `claude` while its claude-sdk child runs, so a pane
  * whose `roots` find omo is omo whatever the label says. herdr's generic `agent` label names no agent: the
- * pane's foreground process or its reported session say which, and it stands only when nothing else does.
+ * pane's reported session says which, and it stands only when nothing else does.
  */
 export function resolveAgent(
   pane: Pick<HerdrPane, "agent" | "agent_session">,
@@ -22,7 +22,7 @@ export function resolveAgent(
   store: VersionSource | null = null,
 ): { agent: string | null; version: string | null } {
   const label = pane.agent === UNNAMED_AGENT ? null : pane.agent;
-  const agent = roots?.omo ? "omo" : labelledAgent(label ?? roots?.foregroundAgent ?? pane.agent_session?.agent ?? pane.agent ?? null);
+  const agent = roots?.omo ? "omo" : labelledAgent(label ?? pane.agent_session?.agent ?? pane.agent ?? null);
   return { agent, version: storeAgentVersion(agent, store) };
 }
 

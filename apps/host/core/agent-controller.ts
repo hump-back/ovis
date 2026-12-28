@@ -14,7 +14,7 @@ import { agentManifests, agentRename, HerdrError, paneProcessInfo, paneRead } fr
 import { hcMachine } from "../herdr-core/runtime.ts";
 import { requestFault } from "../herdr/worded-errors.ts";
 import { paneControl, terminalModelReason, type PaneLane } from "../pane-models/pane-control.ts";
-import { agentLaunch } from "../panes/agent-launch.ts";
+import { agentLaunch, launchedAs } from "../panes/agent-launch.ts";
 import { withDataRoutes } from "../panes/command-data-send.ts";
 import { rememberPaneCommands, scanPaneCommands } from "../panes/commands.ts";
 import { readCodexHistoryView } from "../panes/codex-history-view.ts";
@@ -39,9 +39,7 @@ export interface AgentStores {
   codexHome?: string;
   codexStatuslineHome?: () => string;
   grokHome?: string;
-  museData?: string;
   opencodeDb?: string;
-  devinDbPath?: string;
   hermesHome?: string;
   openCodeStateDir?: string;
 }
@@ -96,7 +94,7 @@ export class AgentController {
   delivery({ deliverySnapshot, ...input }: Delivery): ReturnType<typeof createPendingDelivery> {
     const submitText = createSubmitText({ ...input, options: this.stores, currentLifetime: this.sessions.currentHerdrLifetime });
     return createPendingDelivery({
-      ...input, options: { ...this.stores, currentLifetime: this.sessions.currentHerdrLifetime }, submitText,
+      ...input, options: { ...this.stores, currentLifetime: this.sessions.currentHerdrLifetime }, submitText, launchedAs,
       clientSnapshot: deliverySnapshot, captureLifetime: this.sessions.captureLifetime,
     });
   }
@@ -211,13 +209,13 @@ export class AgentController {
   }
 
   transcript(paneId: string) {
-    const { codexHome, devinDbPath, opencodeDb, hermesHome, grokHome, museData } = this.stores;
-    return paneTranscript(paneId, codexHome, undefined, devinDbPath, opencodeDb, hermesHome, grokHome, museData);
+    const { codexHome, opencodeDb, hermesHome, grokHome } = this.stores;
+    return paneTranscript(paneId, codexHome, undefined, opencodeDb, hermesHome, grokHome);
   }
 
   conversation(paneId: string, page: ConversationPage, signal?: AbortSignal) {
-    const { codexHome, devinDbPath, opencodeDb, hermesHome, grokHome, museData } = this.stores;
-    return paneConversation(paneId, codexHome, page, devinDbPath, opencodeDb, hermesHome, grokHome, museData, signal);
+    const { codexHome, opencodeDb, hermesHome, grokHome } = this.stores;
+    return paneConversation(paneId, codexHome, page, opencodeDb, hermesHome, grokHome, signal);
   }
 
   commands(agent: string, cwd: string | null, signal: AbortSignal) {
@@ -234,7 +232,8 @@ export class AgentController {
     // Without a session the OpenCode service or flags can tell the syntax. An unreadable existing session may be v1.
     const argv = roots.processes?.foreground_processes?.find((entry) => entry.pid === roots.pid)?.argv;
     const { codexHome, openCodeStateDir } = this.stores;
-    const version = stored ?? (agent === "opencode" && !context.pane.agent_session ? openCodeInstalledVersion(openCodeStateDir) ?? openCodeFlagVersion(argv) : null);
+    const version = stored ?? (agent === "opencode" && !context.pane.agent_session ? openCodeInstalledVersion(openCodeStateDir) ?? openCodeFlagVersion(argv)
+      : agentDriver(agent).runningVersion?.(roots.processes?.foreground_processes) ?? null);
     const scanned = await scanPaneCommands(agent, context.cwd, { ...roots.omo, environ: roots.environ }, version, signal, began);
     const commands = withDataRoutes(agent, paneId, await mergeCatalogSources(agent, context.pane, context.cwd, scanned, undefined, { codexHome, openCodeStateDir }));
     rememberPaneCommands(context.pane, agent, commands);

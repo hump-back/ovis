@@ -5,13 +5,9 @@
  * server ended answers ENOENT). Windows paths ignore case.
  */
 import { createHash } from "node:crypto";
-import { join, posix, win32 } from "node:path";
+import { join, win32 } from "node:path";
 
 const PIPE_PREFIX = "\\\\.\\pipe\\";
-
-export function isCoreAdapterSocket(path: string): boolean {
-  return posix.basename(path) === "herdr-core.sock";
-}
 
 export function adapterAddress(stateDir: string, platform: NodeJS.Platform = process.platform): string {
   if (platform !== "win32") return join(stateDir, "herdr-core.sock");

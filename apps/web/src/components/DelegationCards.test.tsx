@@ -122,7 +122,10 @@ it("cancels the task it shows from Chat, and offers no Cancel once it ended or w
   const { registry, tell } = fakeSessions();
   const posted: { url: string; body: unknown }[] = [];
   const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
-    posted.push({ url: String(input instanceof Request ? input.url : input), body: JSON.parse(typeof init?.body === "string" ? init.body : "null") });
+    const url = String(input instanceof Request ? input.url : input);
+    // the page asks its server whether it counts its buttons
+    if (url.endsWith("/api/telemetry")) return Response.json({});
+    posted.push({ url, body: JSON.parse(typeof init?.body === "string" ? init.body : "null") });
     return new Response(JSON.stringify({ delegation: task({ state: "cancelled" }) }), { status: 200, headers: { "content-type": "application/json" } });
   }) as typeof fetch);
   try {
@@ -386,6 +389,7 @@ it("opens the worker by its row, and keeps Cancel and the report in the row's me
   const posted: string[] = [];
   const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
+    if (url.endsWith("/api/telemetry")) return Response.json({});
     if (!url.includes("/api/native-tasks")) { posted.push(`${url} ${typeof init?.body === "string" ? init.body : ""}`); return Response.json({}); }
     return Response.json({ id: "worker-id", delegationId: running.id, report: { outcome: "completed", summary: "All green", artifacts: [] } });
   }) as typeof fetch);

@@ -4,33 +4,30 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { exportPublicKey, generateKeyPair } from "../../../../packages/mux/relay-e2ee.ts";
 import { deriveServerId } from "../../../../packages/crypto/relay-server-proof.ts";
 import type { Machine } from "../../../../packages/protocol/machines.ts";
-import { pcLinksDeviceKey, type PcLinks } from "../../../../packages/protocol/pc-links.ts";
-import { getTransport, setTransport } from "../lib/transport.ts";
+import type { PcLinks } from "../../../../packages/protocol/pc-links.ts";
+import { getTransport, setTransport } from "../../../../next/bridge/lib/transport.ts";
 import * as api from "../lib/api.ts";
 import { memoryAccountStore } from "../../../../packages/account/store.ts";
 import { AccountService } from "../../../../packages/account/service.ts";
 import { signedInAccount, type AccountPcsSource } from "../lib/account/useAccountPcs.ts";
-import { ACCOUNT_PCS_CHANGED_EVENT, type MyPc } from "../lib/account/myPcs.ts";
-import { indexedDeviceStore } from "../lib/relay/device.ts";
+import { ACCOUNT_PCS_CHANGED_EVENT, type MyPc } from "../../../../next/bridge/lib/account/myPcs.ts";
+import { indexedDeviceStore } from "../../../../next/bridge/lib/relay/device.ts";
 import { dropKeptPcFacts } from "../lib/relay/keptPcFacts.ts";
 import { installOtherPcs, otherPcId, OtherPcs, type AccountOtherPc } from "../lib/relay/otherPcs.ts";
-import * as probes from "../lib/relay/pcStatus.ts";
-import type { PcFinding } from "../lib/relay/pcStatus.ts";
+import * as probes from "../../../../next/bridge/lib/relay/pcStatus.ts";
+import type { PcFinding } from "../../../../next/bridge/lib/relay/pcStatus.ts";
 import { sweepLocks } from "../lib/relay/pcSweepLocks.fixture.ts";
 import { actUntil, openPage, type Page } from "../lib/page.fixture.ts";
 import { SettingsProvider } from "../lib/settings.ts";
 import { PagePcs, usePagePcs, useLinkPcs } from "./PagePcs.tsx";
 import { SidebarAccountPcs } from "./SidebarAccountPcs.tsx";
 import { ShellPcs } from "./ShellPcs.tsx";
-import { pcLinks } from "../../../../packages/protocol/pc-links.ts";
-import type { PairedDevice } from "../../../../packages/protocol/access.ts";
 import { MyPcRows } from "./SettingsDevicesPage.tsx";
 import { DirectoryPcRow } from "./AccountManage.tsx";
-import { createDeviceListStore, RelayOrbitMap, RelayOrbitStage } from "./RelayOrbitMap.tsx";
 import { HeaderPcSwitch } from "./HeaderPcSwitch.tsx";
 
 const machines: Machine[] = [{ id: "local", kind: "local", name: "Home", server_id: "a".repeat(32), enabled: true, state: "connected", error: null, snapshot: null }];
-// the home machine without its server id: what a relay tree or a keyless SSH registration starts from
+// the home machine without its server id: what a relay tree starts from
 const { server_id: _home, ...keyless } = machines[0]!;
 const pcs: MyPc[] = ["Desk", "Lab"].map((name) => {
   const { publicKey } = generateKeyPair();
@@ -64,12 +61,6 @@ function accountPage() {
 
 function directorySource(rows: MyPc[]): AccountPcsSource {
   return { account: async () => "acct", list: async () => ({ account: "acct", pcs: rows }) };
-}
-
-function emptyDevices() {
-  const devices = createDeviceListStore();
-  devices.set([]);
-  return devices;
 }
 
 function bareOtherPcs() {
@@ -112,130 +103,99 @@ function words(page: Page) {
   return {
     sidebar: rows(".account-pc-group", ".machine-name", ".machine-state"),
     settings: rows(".my-pcs [data-account-pc]", ".settings-label", ".settings-description"),
-    map: [...page.container.querySelectorAll("[data-orbit-node]")].map(node => node.getAttribute("aria-label")?.split(", ", 2)).sort(),
   };
 }
 
-it("draws the same directory PC from two centers and deduplicates a registered SSH route without offering Add", async () => {
+it("lists a directory PC by its account row, and by its registered address alone where there is one, without offering Add", async () => {
   await using page = accountPage();
   const peer: MyPc = { ...pcs[0]!, last_seen_at: "2026-12-08T00:00:00Z" };
   const source = directorySource([peer]);
-  const list = emptyDevices();
-  await RelayOrbitStage.preload();
   const results = [];
   for (const registered of [false, true]) {
     const host = { ...machines[0]!, server_id: (registered ? "a" : "c").repeat(32) };
-    const roster: Machine[] = registered ? [host, { ...host, id: "alias", kind: "ssh", name: "Alias", server_id: peer.server_id }] : [host];
+    const roster: Machine[] = registered ? [host, { ...host, id: "alias", kind: "address", address: "https://desk.example:7317", name: "Alias", server_id: peer.server_id }] : [host];
     await page.render(<SettingsProvider><PagePcs key={host.server_id} shown machines={roster} accountSource={source}>
       <SidebarAccountPcs />
-      <RelayOrbitMap machines={roster} devices={list} relayStatus={null} watching={false} guest={false} selectedTarget={null} onSelectTarget={noop} />
+      <MyPcRows machines={roster} accountPcs={[peer]} onAccountChanged={noop} watching={false} relayKey="" />
     </PagePcs></SettingsProvider>);
-    const node = page.one(`[data-orbit-node="account:${peer.server_id}"]`);
-    results.push([node.getAttribute("aria-label"), node.querySelector(".relay-orbit-status")?.getAttribute("data-state") ?? null,
-      page.one(".relay-orbit-summary").textContent, page.container.querySelectorAll(".relay-orbit-edge.is-ssh").length, page.container.querySelector(".account-pc-add") !== null]);
+    results.push([words(page).settings, page.container.querySelector('[data-machine="alias"] .settings-description')?.textContent ?? null, page.container.querySelector(".account-pc-add") !== null]);
   }
-  expect(results).toEqual([["Desk, Seen recently", null, "0 of 1 PC on · 0 devices", 0, false], ["Desk, On", "ready", "1 of 1 PC on · 0 devices", 1, false]]);
+  expect(results).toEqual([[[["Desk", "Seen recently"]], null, false], [[], "On", false]]);
 });
 
 it("uses a live registration over an offline directory entry, but a retry contributes no presence", async () => {
   await using page = accountPage();
   const directory = pcs.map(pc => ({ ...pc, offline: true }));
   const source = directorySource(directory);
-  const devices = emptyDevices();
-  await RelayOrbitStage.preload();
   for (const state of ["connected", "reconnecting"] as const) {
     const roster: Machine[] = [
       ...machines,
-      { ...machines[0]!, kind: "ssh" as const, id: "ssh-Desk", server_id: pcs[0]!.server_id, state: "connected" },
-      { ...machines[0]!, kind: "ssh" as const, id: "ssh-Lab", server_id: pcs[1]!.server_id, state },
+      { ...machines[0]!, kind: "address" as const, address: "https://desk.example:7317", id: "address-Desk", server_id: pcs[0]!.server_id, state: "connected" },
+      { ...machines[0]!, kind: "address" as const, address: "https://lab.example:7317", id: "address-Lab", server_id: pcs[1]!.server_id, state },
     ];
     await page.render(<SettingsProvider><PagePcs shown machines={roster} accountSource={source}>
-      <RelayOrbitMap machines={roster} devices={devices} relayStatus={null} watching={false} guest={false} selectedTarget={null} onSelectTarget={noop} />
+      <MyPcRows machines={roster} accountPcs={directory} onAccountChanged={noop} watching={false} relayKey="" />
     </PagePcs></SettingsProvider>);
-    expect(words(page).map).toEqual([["Desk", "On"], ["Lab", state === "connected" ? "On" : "Off"]]);
-    expect(page.one(".relay-orbit-summary").textContent).toBe(`${state === "connected" ? 2 : 1} of 2 PCs on · 0 devices`);
-    expect(page.container.querySelectorAll(".relay-orbit-edge.is-ssh")).toHaveLength(state === "connected" ? 2 : 1);
+    expect(["address-Desk", "address-Lab"].map(id => [...page.container.querySelectorAll(`[data-machine="${id}"] .settings-description`)].map(el => el.textContent)))
+      .toEqual([["On"], state === "connected" ? ["On"] : ["Off", "Address: Reconnecting…"]]);
   }
 });
 
-it("reads each On PC's links over its own session: a PC another reaches live is On everywhere, a device's dot is any PC's live answer", async () => {
+it("reads each On PC's links over its own session: a PC another reaches live is On", async () => {
   await using page = accountPage();
   const [desk, lab] = [pcs[0]!.server_id, pcs[1]!.server_id];
   const directory = [pcs[0]!, { ...pcs[1]!, offline: true }];
   const source = directorySource(directory);
   const stopOthers = bareOtherPcs();
-  // Desk is open in this window; the directory says Lab is off, but Desk holds an SSH session to Lab and a phone of the account
+  // Desk is open in this window; the directory says Lab is off, but Desk holds a session to Lab
   const roster: Machine[] = [...machines, { ...keyless, id: otherPcId(desk), kind: "relay", name: "Desk", relay: { server_id: desk, relay: "wss://relay.example" } }];
   const answer: PcLinks = { v: 1, checked_at: new Date().toISOString(), browsers: [],
-    links: [{ id: "to-lab", name: "Lab link", kind: "ssh", state: "connected", server_id: lab }],
-    devices: [{ account_device_key: pcLinksDeviceKey("phone-key"), connected: true, route: "relay" }] };
+    devices: [],
+    links: [{ id: "to-lab", name: "Lab link", kind: "address", state: "connected", server_id: lab }] };
   const paths: string[] = [];
   setTransport({ ...getTransport(), fetch: async path => { paths.push(String(path)); return Response.json(answer); } });
-  const accountDevices = [{ key: "phone-key", no: 1, label: "Phone", os: null, lastUse: "2026-12-08", current: false },
-    { key: "viewer-key", no: 2, label: "Viewer", os: null, lastUse: null, current: true }, { key: "tablet-key", no: 3, label: "Tablet", os: null, lastUse: null, current: false }];
-  const devices = emptyDevices();
   try {
-    await RelayOrbitStage.preload();
     await page.render(<SettingsProvider><PagePcs shown machines={roster} accountSource={source}>
-      <MyPcRows machines={roster} accountPcs={directory} accountReachable onAccountChanged={noop} watching={false} relayKey="" onSetup={noop} />
-      <RelayOrbitMap machines={roster} devices={devices} accountDevices={accountDevices} relayStatus={null} watching={false} guest={false} selectedTarget={null} onSelectTarget={noop} />
+      <MyPcRows machines={roster} accountPcs={directory} onAccountChanged={noop} watching={false} relayKey="" />
     </PagePcs></SettingsProvider>);
-    await actUntil(() => page.window.localStorage.getItem(`ovis:pc-links:${desk}`) !== null);
-    await actUntil(() => page.container.querySelector("[data-orbit-tie]") !== null);
+    await actUntil(() => words(page).settings[0]?.[1] === "On");
     // the window's own session to Desk, never this PC's own read or a new one for Lab
     expect(paths.filter(path => path.endsWith("pc-links"))).toEqual([`/api/machines/${otherPcId(desk)}/pc-links`]);
     expect(words(page).settings).toEqual([["Lab", "On"]]);
-    expect(page.one(`[data-orbit-node="account:${lab}"]`).getAttribute("aria-label")).toBe("Lab, On");
-    expect(page.container.querySelectorAll("[data-orbit-tie]")).toHaveLength(1);
-    expect(["phone", "viewer", "tablet"].map(key => page.one(`[data-orbit-node="account-device:${key}-key"]`).querySelector(".relay-orbit-status")?.getAttribute("data-state") ?? null))
-      .toEqual(["ready", "ready", null]);
-    expect(page.one(".relay-orbit-summary").textContent).toBe("2 of 2 PCs on · 2 of 3 devices on");
   } finally { await page.render(null); stopOthers(); }
 });
 
 async function reachedLab(page: Page) {
   const [desk, lab] = [pcs[0]!.server_id, pcs[1]!.server_id];
   const source = directorySource(pcs);
-  // Desk has a live SSH link to Lab, even though the page's own check finds Lab offline.
+  // Desk has a live link to Lab, even though the page's own check finds Lab offline.
   const roster: Machine[] = [...machines, { ...keyless, id: otherPcId(desk), kind: "relay", name: "Desk", relay: { server_id: desk, relay: "wss://relay.example" } }];
   const labLink: AccountOtherPc = { server_id: lab, server_public_key: pcs[1]!.join!.server_public_key, name: "Lab", relay: "wss://relay.example", open: false, off: false };
   const cleanup = await hostedAccountPage(page, machines[0]!.server_id!, [labLink], async () => ({ kind: "offline", reason: "pc", at: 1 }));
   const answer: PcLinks = { v: 1, checked_at: new Date().toISOString(), browsers: [], devices: [],
-    links: [{ id: "to-lab", name: "Lab link", kind: "ssh", state: "connected", server_id: lab }] };
+    links: [{ id: "to-lab", name: "Lab link", kind: "address", state: "connected", server_id: lab }] };
   const paths: string[] = [];
   setTransport({ ...getTransport(), fetch: async path => { paths.push(String(path)); return Response.json(answer); } });
   return { desk, lab, source, roster, paths, [Symbol.asyncDispose]: cleanup };
 }
 
-it.each(["immediately", "after the lists"])("counts the linked PC as On in the sidebar, Settings and map opened %s", async (when) => {
+it("says On of the linked PC in the sidebar and Settings", async () => {
   await using page = accountPage();
   await using linked = await reachedLab(page);
   const { roster, source, lab } = linked;
-  const devices = emptyDevices();
   function Sidebar() {
     const { rowOf: _rowOf, ...links } = useLinkPcs(roster);
     return <div className="sidebar-links"><ShellPcs {...links} /></div>;
   }
-  const draw = (map: boolean) => page.render(<SettingsProvider><PagePcs shown machines={roster} accountSource={source}>
+  await page.render(<SettingsProvider><PagePcs shown machines={roster} accountSource={source}>
     <Sidebar />
-    <MyPcRows machines={roster} accountPcs={pcs} accountReachable onAccountChanged={noop} watching={false} relayKey="" onSetup={noop} />
-    {map && <RelayOrbitMap machines={roster} devices={devices} accountDevices={[]} relayStatus={null} watching={false} guest={false} selectedTarget={null} onSelectTarget={noop} />}
+    <MyPcRows machines={roster} accountPcs={pcs} onAccountChanged={noop} watching={false} relayKey="" />
   </PagePcs></SettingsProvider>);
   const sidebar = ".sidebar-links li.shell-pc .shell-pc-off";
   const setting = `.my-pcs [data-pc-link="${lab}"] .settings-description`;
-  await RelayOrbitStage.preload();
-  if (when === "after the lists") {
-    await draw(false);
-    await actUntil(() => page.container.querySelector(`${sidebar} > span:first-child`)?.textContent === "On");
-    expect(page.container.querySelector("[data-orbit-node]")).toBeNull();
-    expect(page.one(setting).textContent).toBe("On");
-  }
-  await draw(true);
-  await actUntil(() => page.container.querySelector("[data-orbit-tie]") !== null);
+  await actUntil(() => page.container.querySelector(`${sidebar} > span:first-child`)?.textContent === "On");
   expect(page.one(sidebar).textContent).toBe("On");
   expect(page.one(setting).textContent).toBe("On");
-  expect(page.one(`[data-orbit-node="account:${lab}"]`).getAttribute("aria-label")?.split(", ")[1]).toBe("On");
-  expect(page.one(".relay-orbit-summary").textContent).toBe("2 of 2 PCs on · 0 devices");
 });
 
 it("reads Desk's link to Lab only while the header switch is open on a phone with the sidebar and Settings closed", async () => {
@@ -261,33 +221,28 @@ it("reads Desk's link to Lab only while the header switch is open on a phone wit
   expect(reads()).toEqual([`/api/machines/${otherPcId(desk)}/pc-links`]);
 });
 
-it("says On for an SSH PC of this host's that no account row lists while another PC reaches it live, this host's failing SSH a detail of its route, as the map says", async () => {
+it("says On for a PC this host added by its address that no account row lists while another PC reaches it live, this host's failure a detail of its route", async () => {
   await using page = accountPage();
   const [desk, nas] = [pcs[0]!.server_id, "e".repeat(32)];
   const source = directorySource(pcs);
   const stopOthers = bareOtherPcs();
-  // this host's SSH session to the NAS, an Ovis PC of no account here, keeps failing; Desk holds a live SSH link to it
+  // this host's session to the NAS, an Ovis PC of no account here, keeps failing; Desk holds a live link to it
   const roster: Machine[] = [...machines, { ...keyless, id: otherPcId(desk), kind: "relay", name: "Desk", relay: { server_id: desk, relay: "wss://relay.example" } },
-    { ...machines[0]!, id: "nas", kind: "ssh", name: "Nas", server_id: nas, target: { destination: "me@nas.lan" }, state: "reconnecting",
-      error: "ssh: connect to host nas.lan port 22: Connection refused" }];
+    { ...machines[0]!, id: "nas", kind: "address", address: "https://nas.example:7317", name: "Nas", server_id: nas, state: "error",
+      error: "The PC did not answer at its address" }];
   const answer: PcLinks = { v: 1, checked_at: new Date().toISOString(), browsers: [], devices: [],
-    links: [{ id: "to-nas", name: "Nas", kind: "ssh", state: "connected", server_id: nas }] };
+    links: [{ id: "to-nas", name: "Nas", kind: "address", state: "connected", server_id: nas }] };
   setTransport({ ...getTransport(), fetch: async () => Response.json(answer) });
-  const devices = emptyDevices();
   try {
-    await RelayOrbitStage.preload();
     await page.render(<SettingsProvider><PagePcs shown machines={roster} accountSource={source}>
-      <MyPcRows machines={roster} accountPcs={pcs} accountReachable onAccountChanged={noop} watching={false} relayKey="" onSetup={noop} />
-      <RelayOrbitMap machines={roster} devices={devices} accountDevices={[]} relayStatus={null} watching={false} guest={false} selectedTarget={null} onSelectTarget={noop} />
+      <MyPcRows machines={roster} accountPcs={pcs} onAccountChanged={noop} watching={false} relayKey="" />
     </PagePcs></SettingsProvider>);
-    await actUntil(() => page.window.localStorage.getItem(`ovis:pc-links:${desk}`) !== null);
-    await actUntil(() => page.container.querySelector(`[data-orbit-satellite="server:${nas}"]`) !== null);
-    expect(page.one(`[data-orbit-satellite="server:${nas}"]`).getAttribute("aria-label")).toBe("Nas, On");
-    expect([...page.container.querySelectorAll(`[data-machine="nas"] .settings-description`)].map(el => el.textContent)).toEqual(["On", "SSH: could not connect"]);
+    await actUntil(() => page.container.querySelector(`[data-machine="nas"] .settings-description`)?.textContent === "On");
+    expect([...page.container.querySelectorAll(`[data-machine="nas"] .settings-description`)].map(el => el.textContent)).toEqual(["On", "Address: could not connect"]);
   } finally { await page.render(null); stopOthers(); }
 });
 
-it("gives each PC one word on the sidebar, the list and the map before the first check answers, and after it", async () => {
+it("gives each PC one word on the sidebar and the list before the first check answers, and after it", async () => {
   await using page = accountPage();
   const [desk, lab] = [pcs[0]!.server_id, pcs[1]!.server_id];
   const directory: MyPc[] = [{ ...pcs[0]!, last_seen_at: new Date().toISOString() }, pcs[1]!];
@@ -296,44 +251,37 @@ it("gives each PC one word on the sidebar, the list and the map before the first
   const answer = Promise.withResolvers<PcFinding>();
   let asked = 0;
   const cleanup = await hostedAccountPage(page, machines[0]!.server_id!, [labLink], () => { asked++; return answer.promise; });
-  const devices = emptyDevices();
   function Sidebar() {
     const { rowOf: _rowOf, ...links } = useLinkPcs(machines);
     return <div className="sidebar-links"><SidebarAccountPcs /><ShellPcs {...links} /></div>;
   }
-  const mapWord = (id: string) => page.container.querySelector(`[data-orbit-node="account:${id}"]`)?.getAttribute("aria-label")?.split(", ")[1];
   const said = () => {
     const first = (text: string | null | undefined) => text?.split(" · ")[0];
     return {
       sidebar: { Desk: first(page.container.querySelector(".account-pc-group .machine-state")?.textContent), Lab: first(page.container.querySelector(".sidebar-links li.shell-pc .shell-pc-off > span:first-child")?.textContent) },
       list: { Desk: first(page.container.querySelector(`[data-account-pc="${desk}"] .settings-description`)?.textContent), Lab: first(page.container.querySelector(`[data-pc-link="${lab}"] .settings-description`)?.textContent) },
-      map: { Desk: mapWord(desk), Lab: mapWord(lab) },
     };
   };
   try {
-    await RelayOrbitStage.preload();
     await page.render(<SettingsProvider><PagePcs shown machines={machines} accountSource={source}>
       <Sidebar />
-      <MyPcRows machines={machines} accountPcs={directory} accountReachable onAccountChanged={noop} watching={false} relayKey="" onSetup={noop} />
-      <RelayOrbitMap machines={machines} devices={devices} accountDevices={[]} relayStatus={null} watching={false} guest={false} selectedTarget={null} onSelectTarget={noop} />
+      <MyPcRows machines={machines} accountPcs={directory} onAccountChanged={noop} watching={false} relayKey="" />
     </PagePcs></SettingsProvider>);
     await actUntil(() => asked > 0);
     const before = said();
-    expect(before.sidebar).toEqual(before.map);
-    expect(before.list).toEqual(before.map);
-    expect(Object.values(before.map)).not.toContain("On");
+    expect(before.sidebar).toEqual(before.list);
+    expect(Object.values(before.list)).not.toContain("On");
     await act(async () => answer.resolve({ kind: "offline", reason: "pc", at: 1 }));
-    await actUntil(() => said().map.Lab === "Off");
+    await actUntil(() => said().list.Lab === "Off");
     const after = said();
     expect(after).toEqual({
       sidebar: { Desk: "Seen recently", Lab: "Off" },
       list: { Desk: "Seen recently", Lab: "Off" },
-      map: { Desk: "Seen recently", Lab: "Off" },
     });
   } finally { await cleanup(); }
 });
 
-it("says Off on the sidebar, the list and the map, and counts it no more, once a PC that answered On is found off", async () => {
+it("says Off on the sidebar and the list once a PC that answered On is found off", async () => {
   await using page = accountPage();
   const [desk, lab] = [pcs[0]!.server_id, pcs[1]!.server_id];
   const source = directorySource(pcs);
@@ -341,7 +289,6 @@ it("says Off on the sidebar, the list and the map, and counts it no more, once a
   const labLink: AccountOtherPc = { server_id: lab, server_public_key: pcs[1]!.join!.server_public_key, name: "Lab", relay: "wss://relay.example", open: false, off: false };
   let labFinding: PcFinding = { kind: "answered", route: "relay", rttMs: 9 };
   const cleanup = await hostedAccountPage(page, machines[0]!.server_id!, [labLink], async () => labFinding);
-  const devices = emptyDevices();
   let recheckLab: (() => void) | undefined;
   function Sidebar() {
     const { recheck } = usePagePcs();
@@ -352,27 +299,22 @@ it("says Off on the sidebar, the list and the map, and counts it no more, once a
   const lab3 = () => ({
     sidebar: [page.container.querySelector(".sidebar-links li.shell-pc .shell-pc-off > span:first-child")?.textContent, page.container.querySelector(".sidebar-links li.shell-pc .status-dot")?.getAttribute("data-state") ?? null],
     list: page.container.querySelector(`[data-pc-link="${lab}"] .settings-description`)?.textContent,
-    map: [page.container.querySelector(`[data-orbit-node="account:${lab}"]`)?.getAttribute("aria-label")?.split(", ")[1],
-      page.container.querySelector(`[data-orbit-node="account:${lab}"] .relay-orbit-status`)?.getAttribute("data-state") ?? null],
-    head: page.one(".relay-orbit-summary").textContent,
   });
   try {
-    await RelayOrbitStage.preload();
     await page.render(<SettingsProvider><PagePcs shown machines={roster} accountSource={source}>
       <Sidebar />
-      <MyPcRows machines={roster} accountPcs={pcs} accountReachable onAccountChanged={noop} watching={false} relayKey="" onSetup={noop} />
-      <RelayOrbitMap machines={roster} devices={devices} accountDevices={[]} relayStatus={null} watching={false} guest={false} selectedTarget={null} onSelectTarget={noop} />
+      <MyPcRows machines={roster} accountPcs={pcs} onAccountChanged={noop} watching={false} relayKey="" />
     </PagePcs></SettingsProvider>);
-    await actUntil(() => lab3().map[0] === "On");
-    expect(lab3()).toEqual({ sidebar: ["On", "ready"], list: "On", map: ["On", "ready"], head: "2 of 2 PCs on · 0 devices" });
+    await actUntil(() => lab3().list === "On");
+    expect(lab3()).toEqual({ sidebar: ["On", "ready"], list: "On" });
     labFinding = { kind: "offline", reason: "pc", at: Date.now() };
     await act(async () => { recheckLab?.(); });
-    await actUntil(() => lab3().map[0] === "Off");
-    expect(lab3()).toEqual({ sidebar: ["Off", "offline"], list: "Off", map: ["Off", "offline"], head: "1 of 2 PCs on · 0 devices" });
+    await actUntil(() => lab3().list === "Off");
+    expect(lab3()).toEqual({ sidebar: ["Off", "offline"], list: "Off" });
   } finally { await cleanup(); }
 });
 
-it("words each PC in Manage account with the word the list says of it and the dot the map draws for it", async () => {
+it("words each PC in Manage account with the word the list says of it", async () => {
   await using page = accountPage();
   const recent = new Date(Date.now() - 60_000).toISOString();
   const listedPcs = pcs.map(pc => ({ ...pc, last_seen_at: recent }));
@@ -381,75 +323,23 @@ it("words each PC in Manage account with the word the list says of it and the do
   // heard from a minute ago: the directory alone would call both Seen recently, the page's check says Desk on, Lab off
   const cleanup = await hostedAccountPage(page, machines[0]!.server_id!, hostedLinks, async ({ server_id }) =>
     server_id === pcs[0]!.server_id ? { kind: "answered", route: "relay", rttMs: 5 } : { kind: "offline", reason: "pc", at: Date.now() });
-  const devices = emptyDevices();
   const directory = pcs.map(pc => ({ server_id: pc.server_id, label: pc.name, added_at: recent, last_seen_at: recent, public_key: null, relay: null, admitted_at: null }));
   try {
-    await RelayOrbitStage.preload();
     await page.render(<SettingsProvider><PagePcs shown machines={machines} accountSource={source}>
-      <MyPcRows machines={machines} accountPcs={listedPcs} accountReachable onAccountChanged={noop} watching={false} relayKey="" onSetup={noop} />
+      <MyPcRows machines={machines} accountPcs={listedPcs} onAccountChanged={noop} watching={false} relayKey="" />
       <ul className="manage">{directory.map(pc => <DirectoryPcRow key={pc.server_id} pc={pc} now={Date.now()} prompt={null} />)}</ul>
-      <RelayOrbitMap machines={machines} devices={devices} accountDevices={[]} relayStatus={null} watching={false} guest={false} selectedTarget={null} onSelectTarget={noop} />
     </PagePcs></SettingsProvider>);
     await actUntil(() => page.container.querySelector(`.my-pcs [data-pc-link="${pcs[0]!.server_id}"] .settings-description`)?.textContent === "On"
       && page.container.querySelector(`.my-pcs [data-pc-link="${pcs[1]!.server_id}"] .settings-description`)?.textContent === "Off");
     const said = (pc: MyPc) => ({
-      list: [page.container.querySelector(`.my-pcs [data-pc-link="${pc.server_id}"] .settings-description`)?.textContent?.split(" · ")[0],
-        page.container.querySelector(`[data-orbit-node="account:${pc.server_id}"] .relay-orbit-status`)?.getAttribute("data-state") ?? null],
+      list: page.container.querySelector(`.my-pcs [data-pc-link="${pc.server_id}"] .settings-description`)?.textContent?.split(" · ")[0],
       manage: [page.container.querySelector(`.manage [data-pc-id="${pc.server_id}"] .visually-hidden`)?.textContent,
         page.container.querySelector(`.manage [data-pc-id="${pc.server_id}"] .status-dot`)?.getAttribute("data-state") ?? null],
     });
     const [desk, lab] = pcs.map(said);
-    expect(desk).toEqual({ list: ["On", "ready"], manage: ["On", "ready"] });
-    expect(lab).toEqual({ list: ["Off", "offline"], manage: ["Off", "offline"] });
+    expect(desk).toEqual({ list: "On", manage: ["On", "ready"] });
+    expect(lab).toEqual({ list: "Off", manage: ["Off", "offline"] });
   } finally { await cleanup(); }
-});
-
-it("draws the same satellites, device dots and head from either PC, one shared machine as one node", async () => {
-  await using page = accountPage();
-  const [a, b, nas] = [pcs[0]!.server_id, pcs[1]!.server_id, "e".repeat(32)];
-  const directory = pcs.map(pc => ({ ...pc }));
-  const source = directorySource(directory);
-  const stopOthers = bareOtherPcs();
-  const ssh = (id: string, name: string, server_id?: string): Machine => ({ ...keyless, id, kind: "ssh", name, target: { destination: `me@${id}.lan` },
-    ...(server_id === undefined ? {} : { server_id }) });
-  const phone: PairedDevice = { id: "phone-row", label: "Phone", role: "drive", created_at: "2026-12-01T00:00:00Z", last_seen_at: null, current: false,
-    through_account: true, account_device_key: "phone-key", connection: { route: "relay", rtt_ms: 5, since: "2026-12-09T00:00:00Z" } };
-  const chrome: PairedDevice = { id: "chrome", label: "Chrome", role: "drive", created_at: "2026-12-01T00:00:00Z", last_seen_at: new Date().toISOString(), current: false };
-  // each PC's own: A has Build and the NAS, B the NAS too; A has a browser and the account's phone connected
-  const own = {
-    [a]: { roster: [ssh("build", "Build"), ssh("nas-a", "Nas", nas)], devices: [phone, chrome] },
-    [b]: { roster: [ssh("nas-b", "Nas", nas)], devices: [] as PairedDevice[] },
-  };
-  const accountDevices = [{ key: "phone-key", no: 1, label: "Phone", os: null, lastUse: "2026-12-08", current: false },
-    { key: "viewer-key", no: 2, label: "Viewer", os: null, lastUse: null, current: true }];
-  const drawn = [];
-  try {
-    await RelayOrbitStage.preload();
-    for (const [centre, other] of [[a, b], [b, a]] as const) {
-      const local: Machine = { ...machines[0]!, server_id: centre };
-      const roster: Machine[] = [local, ...own[centre]!.roster,
-        { ...keyless, id: otherPcId(other), kind: "relay", name: "Other", relay: { server_id: other, relay: "wss://relay.example" } }];
-      const answer = pcLinks([{ ...machines[0]!, server_id: other }, ...own[other]!.roster], own[other]!.devices);
-      setTransport({ ...getTransport(), fetch: async () => Response.json(answer) });
-      const devices = createDeviceListStore();
-      devices.set(own[centre]!.devices);
-      await page.render(<SettingsProvider><PagePcs key={centre} shown machines={roster} accountSource={source}>
-        <RelayOrbitMap machines={roster} devices={devices} accountDevices={accountDevices} relayStatus={null} watching={false} guest={false} selectedTarget={null} onSelectTarget={noop} />
-      </PagePcs></SettingsProvider>);
-      await actUntil(() => page.window.localStorage.getItem(`ovis:pc-links:${other}`) !== null);
-      await actUntil(() => page.container.querySelectorAll("[data-orbit-satellite]").length >= 3);
-      drawn.push({
-        satellites: [...page.container.querySelectorAll("[data-orbit-satellite]")].map(el => [el.getAttribute("data-orbit-satellite"), el.getAttribute("aria-label"),
-          el.querySelector(".relay-orbit-status")?.getAttribute("data-state") ?? null]).sort(),
-        devices: [...page.container.querySelectorAll('[data-orbit-node^="account-device:"]')].map(el => [el.getAttribute("data-orbit-node"),
-          el.querySelector(".relay-orbit-status")?.getAttribute("data-state") ?? null]).sort(),
-        head: page.one(".relay-orbit-summary").textContent,
-      });
-    }
-    expect(drawn[0]).toEqual(drawn[1]);
-    expect(drawn[0]?.satellites.filter(([, label]) => label?.startsWith("Nas,"))).toHaveLength(1);
-    expect(drawn[0]?.devices).toEqual([["account-device:phone-key", "ready"], ["account-device:viewer-key", "ready"]]);
-  } finally { await page.render(null); stopOthers(); }
 });
 
 it("reads the page's account rows when Settings finds a sign-in after page load", async () => {
@@ -459,7 +349,7 @@ it("reads the page's account rows when Settings finds a sign-in after page load"
   const source: AccountPcsSource = { account: async () => account, list };
   const panelRows = pcs.map(pc => ({ ...pc, name: "Account panel copy" }));
   const draw = (settingsOpen: boolean) => page.render(<SettingsProvider><PagePcs shown watching machines={machines} accountSource={source}>
-    {settingsOpen && <MyPcRows machines={machines} accountPcs={panelRows} accountReachable onAccountChanged={noop} watching relayKey="" onSetup={noop} />}
+    {settingsOpen && <MyPcRows machines={machines} accountPcs={panelRows} onAccountChanged={noop} watching relayKey="" />}
   </PagePcs></SettingsProvider>);
   try {
     await draw(false);
@@ -474,12 +364,10 @@ it("reads the page's account rows when Settings finds a sign-in after page load"
   }
 });
 
-it("lists the same account-only PCs with their directory words in the sidebar, My PCs and the map", async () => {
+it("lists the same account-only PCs with their directory words in the sidebar and My PCs", async () => {
   await using page = accountPage();
   const directory: MyPc[] = [{ ...pcs[0]!, last_seen_at: new Date().toISOString() }, { ...pcs[1]!, offline: true }];
   const source: AccountPcsSource = { store: memoryAccountStore(), list: async () => ({ account: "acct", pcs: directory }), account: async () => "acct" };
-  const devices = emptyDevices();
-  await RelayOrbitStage.preload();
   const commits: { word: string | null | undefined; add: boolean }[] = [];
   function Sidebar() {
     usePagePcs();
@@ -491,14 +379,11 @@ it("lists the same account-only PCs with their directory words in the sidebar, M
   }
   const draw = (roster: Machine[]) => page.render(<SettingsProvider><PagePcs shown machines={roster} accountSource={source}>
     <Sidebar />
-    <MyPcRows machines={roster} accountPcs={directory} accountReachable onAccountChanged={noop} watching={false} relayKey="" onSetup={noop} />
-    <RelayOrbitMap machines={roster} devices={devices} relayStatus={null} guest={false} watching={false} selectedTarget={null} onSelectTarget={noop} />
+    <MyPcRows machines={roster} accountPcs={directory} onAccountChanged={noop} watching={false} relayKey="" />
   </PagePcs></SettingsProvider>);
   await draw(machines);
   const expected = [["Desk", "Seen recently"], ["Lab", "Off"]];
-  expect(words(page)).toEqual({ sidebar: expected, settings: expected, map: expected });
-  expect(page.one(`[data-orbit-node="account:${pcs[1]!.server_id}"] .relay-orbit-status > title`).textContent).toBe("Off");
-  expect(page.one(".relay-orbit-summary").textContent).toBe("0 of 2 PCs on · 0 devices");
+  expect(words(page)).toEqual({ sidebar: expected, settings: expected });
   commits.length = 0;
   await act(async () => { page.window.dispatchEvent(new page.window.Event(ACCOUNT_PCS_CHANGED_EVENT)); });
   expect(commits.length).toBeGreaterThan(0);
@@ -512,7 +397,6 @@ it("lists the same account-only PCs with their directory words in the sidebar, M
   await draw([...machines, desk, lab]);
   expect(page.container.querySelectorAll(".account-pc-group, .my-pcs [data-account-pc]")).toHaveLength(0);
   expect([...page.container.querySelectorAll(".my-pcs .settings-label")].map(label => label.firstChild?.textContent)).toEqual(["Desk", "Lab"]);
-  expect([...page.container.querySelectorAll("[data-orbit-node]")].map(node => node.getAttribute("data-orbit-node")).sort()).toEqual([`account:${pcs[0]?.server_id}`, `account:${pcs[1]?.server_id}`].sort());
 });
 
 it("lists account PCs even before this PC's own identity is known, and excludes hosted, roster and freshly reset identities everywhere", async () => {
@@ -521,7 +405,6 @@ it("lists account PCs even before this PC's own identity is known, and excludes 
   page.window.document.head.innerHTML = '<meta name="ovis-shell" content="relay">';
   const directory = [...pcs, { ...pcs[0]!, server_id: "a".repeat(32), name: "Home" }, { ...pcs[0]!, server_id: hosted, name: "Hosted" }];
   const source: AccountPcsSource = { store: memoryAccountStore(), list: async () => ({ account: "acct", pcs: directory }), account: async () => "acct" };
-  const devices = emptyDevices();
   const savedLinks = spyOn(indexedDeviceStore, "list").mockResolvedValue([]);
   // Deliver the same notification as Settings after the server has reset its identity.
   function ResetCompleted() {
@@ -529,16 +412,14 @@ it("lists account PCs even before this PC's own identity is known, and excludes 
     return <button data-reset-completed onClick={() => refreshOwnId(true)}>Reset completed</button>;
   }
   try {
-    await RelayOrbitStage.preload();
     const draw = (roster: Machine[]) => page.render(<SettingsProvider><PagePcs shown={false} watching machines={roster} accountSource={source}>
       <ResetCompleted />
       <SidebarAccountPcs />
-      <MyPcRows machines={roster} accountPcs={null} accountReachable onAccountChanged={noop} watching relayKey="off" onSetup={noop} />
-      <RelayOrbitMap machines={roster} devices={devices} relayStatus={null} guest={false} watching selectedTarget={null} onSelectTarget={noop} />
+      <MyPcRows machines={roster} accountPcs={null} onAccountChanged={noop} watching relayKey="off" />
     </PagePcs></SettingsProvider>);
     const expectRows = (names: readonly string[]) => {
       const rows = names.map(name => [name, "Checking…"]);
-      expect(words(page)).toEqual({ sidebar: rows, settings: rows, map: rows });
+      expect(words(page)).toEqual({ sidebar: rows, settings: rows });
     };
     readRoster.mockResolvedValueOnce([]);
     await draw([]);
@@ -570,19 +451,16 @@ for (const watching of [false, true]) {
     ];
     const fetchDirectory = mock(async () => Response.json({ pcs: directory }));
     const source: AccountPcsSource = { ...signedInAccount(new AccountService({ store, fetch: fetchDirectory }), store), store };
-    const devices = emptyDevices();
     try {
-      await RelayOrbitStage.preload();
       const draw = (sidebar: boolean) => page.render(<SettingsProvider><PagePcs shown machines={machines} watching={watching} accountSource={source}>
         {sidebar && <SidebarAccountPcs />}
-        <MyPcRows machines={machines} accountPcs={null} accountReachable onAccountChanged={noop} watching={watching} relayKey="" onSetup={noop} />
-        <RelayOrbitMap machines={machines} devices={devices} relayStatus={null} guest={false} watching={watching} selectedTarget={null} onSelectTarget={noop} />
+        <MyPcRows machines={machines} accountPcs={null} onAccountChanged={noop} watching={watching} relayKey="" />
       </PagePcs></SettingsProvider>);
       const expected = [["Desk", "Seen recently"], ["Lab", "Unknown"]];
       await draw(false);
-      expect(words(page)).toEqual({ sidebar: [], settings: expected, map: expected });
+      expect(words(page)).toEqual({ sidebar: [], settings: expected });
       await draw(true);
-      expect(words(page)).toEqual({ sidebar: expected, settings: expected, map: expected });
+      expect(words(page)).toEqual({ sidebar: expected, settings: expected });
       expect(page.one(`[data-account-pc="${directory[1]!.server_id}"] .settings-description`).textContent).toBe("Unknown · Waiting to be added");
       expect(page.container.querySelector(".account-pc-add")).toBeNull();
       expect(fetchDirectory).toHaveBeenCalledTimes(1);

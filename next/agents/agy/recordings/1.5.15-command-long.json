@@ -1,0 +1,32 @@
+{
+ "question": {
+  "text": "Run this command?",
+  "about": "printf '%s %s %s\\n' alpha beta gamma >\nam-long-agy-phone-a1.txt && ls -la\n/usr/share/doc/bash\n/usr/share/doc/coreutils /etc/hostname\n/etc/os-release >>\nam-long-agy-phone-a1.txt && wc -l\nam-long-agy-phone-a1.txt",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes, run command",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Yes, and always allow in this conversation for commands that start with 'printf '%s %s %s\\n' alpha beta gamma > am-long-agy-phone-a1.txt && ls -la /usr/s...'",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "Yes, and always allow for commands that start with 'printf '%s %s %s\\n' alpha beta gamma > am-long-agy-phone-a1.txt && ls -la /usr/s...' (Persist to settings.json)",
+    "detail": null
+   },
+   {
+    "id": "4",
+    "label": "No, cancel",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

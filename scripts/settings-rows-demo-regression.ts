@@ -20,79 +20,79 @@ import { checkChromeTmpdir } from "./chrome-path.ts";
 const app = mkdtempSync(join(tmpdir(), "herdr-settings-demo-"));
 const devApp = mkdtempSync(join(tmpdir(), "herdr-settings-dev-"));
 
-const HOLD_VOICE = `(() => {
+const HOLD_USAGE = `(() => {
   const fetch = window.fetch, held = [];
   let holding = true, asked = 0, made = 0;
-  window.voiceAsked = () => asked;
-  window.releaseVoice = () => { holding = false; for (const go of held.splice(0)) go(); };
+  window.usageAsked = () => asked;
+  window.releaseUsage = () => { holding = false; for (const go of held.splice(0)) go(); };
   window.fetch = (input, init) => {
     const path = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, location.href).pathname;
-    if (!holding || path !== "/api/voice") return fetch(input, init);
+    if (!holding || path !== "/api/usage") return fetch(input, init);
     asked += 1;
     return new Promise((resolve) => held.push(() => resolve(fetch(input, init))));
   };
   const Native = window.ResizeObserver, live = new Set();
   window.groupObservers = () => ({ made, live: live.size });
   window.ResizeObserver = class extends Native {
-    observe(node, options) { if (node.dataset && node.dataset.section === "openai-key") { made += 1; live.add(this); } return super.observe(node, options); }
+    observe(node, options) { if (node.dataset && node.dataset.section === "other-accounts") { made += 1; live.add(this); } return super.observe(node, options); }
     disconnect() { live.delete(this); return super.disconnect(); }
   };
 })();
 `;
-interface HeldVoice { voiceAsked: () => number; releaseVoice: () => void; groupObservers: () => { made: number; live: number } }
+interface HeldUsage { usageAsked: () => number; releaseUsage: () => void; groupObservers: () => { made: number; live: number } }
 
 /**
- * The OpenAI key's group, whose form waits for the server's answer, on React's development build:
+ * The Other accounts group, whose accounts wait for the server's answer, on React's development build:
  * StrictMode runs the landing's effect, its cleanup and the effect again, and the group is still
  * followed into view when the held answer comes.
  */
 async function heldGroupLanding(browser: import("playwright-core").Browser, url: string): Promise<void> {
-  const context = await appContext(browser, { viewport: { width: 390, height: 480 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, locale: "en" });
+  const context = await appContext(browser, { viewport: { width: 390, height: 360 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, locale: "en" });
   try {
     await context.addInitScript((settings) => localStorage.setItem("ovis:settings", settings), JSON.stringify(SETTINGS));
     const page = await context.newPage();
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     const body = page.locator(".settings-body:not([hidden])");
-    const observers = () => page.evaluate(() => (window as unknown as HeldVoice).groupObservers());
+    const accounts = body.locator("[data-section='other-accounts'] .usage-accounts");
+    const observers = () => page.evaluate(() => (window as unknown as HeldUsage).groupObservers());
     const land = async (): Promise<void> => {
       await page.goto(url);
       await page.locator(".conn-live").waitFor({ state: "attached" });
-      const asked = await page.evaluate(() => (window as unknown as HeldVoice).voiceAsked());
-      await openPalette(page, "OpenAI API key");
+      await openPalette(page, "Other accounts");
       await page.locator(".palette-section[data-section='settings-pages'] [role='option']").first().click();
-      await page.waitForFunction((asked) => (document.activeElement as HTMLElement | null)?.dataset.section === "openai-key" && (window as unknown as HeldVoice).voiceAsked() > asked, asked);
-      assert.equal(await page.locator(".voice-key").count(), 0, "the key's form waits for the held answer");
+      await page.waitForFunction(() => (document.activeElement as HTMLElement | null)?.dataset.section === "other-accounts" && (window as unknown as HeldUsage).usageAsked() > 0);
+      assert.equal(await accounts.count(), 0, "the accounts wait for the held answer");
     };
     await land();
     const replayed = await observers();
     assert.equal(replayed.live, 1, `one observer still follows the group after StrictMode's cleanup of the landing (${JSON.stringify(replayed)})`);
     assert.ok(replayed.made >= 2, `the follow was set up again after the replay's cleanup (${replayed.made} observers made)`);
-    await page.evaluate(() => (window as unknown as HeldVoice).releaseVoice());
-    await page.locator(".voice-key input").waitFor();
+    await page.evaluate(() => (window as unknown as HeldUsage).releaseUsage());
+    await accounts.first().waitFor();
     await page.waitForFunction(() => {
       const body = document.querySelector(".settings-body:not([hidden])")?.getBoundingClientRect();
-      const control = document.querySelector("[data-section='openai-key'] input")?.getBoundingClientRect();
-      return body !== undefined && control !== undefined && control.top >= body.top - 1 && control.bottom <= body.bottom + 1;
+      const first = document.querySelector("[data-section='other-accounts'] .usage-accounts")?.getBoundingClientRect();
+      return body !== undefined && first !== undefined && first.top >= body.top - 1 && first.top < body.bottom;
     });
 
     await land();
     assert.ok(await body.evaluate((node) => node.scrollTop) > 0, "the landing scrolled to the group");
     await page.keyboard.press("Home");
     await page.waitForFunction(() => document.querySelector(".settings-body:not([hidden])")?.scrollTop === 0);
-    await page.evaluate(() => (window as unknown as HeldVoice).releaseVoice());
-    await page.locator(".voice-key input").waitFor();
+    await page.evaluate(() => (window as unknown as HeldUsage).releaseUsage());
+    await accounts.first().waitFor();
     await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
     assert.equal(await body.evaluate((node) => node.scrollTop), 0, "a reader who scrolled away is not pulled back");
     assert.equal((await observers()).live, 0, "the reader's scroll ended the follow");
     assert.deepEqual(errors, []);
-    console.log("PASS under development StrictMode the OpenAI key's group is followed into view when its held form arrives, and a reader's scroll ends it");
+    console.log("PASS under development StrictMode the Other accounts group is followed into view when its held accounts arrive, and a reader's scroll ends it");
   } finally {
     await context.close();
   }
 }
 
-async function focusAndLandings(browser: import("playwright-core").Browser, url: string): Promise<void> {
+async function focusKept(browser: import("playwright-core").Browser, url: string): Promise<void> {
   const context = await appContext(browser, { viewport: { width: 1440, height: 900 }, locale: "en" });
   try {
     await context.addInitScript((settings) => localStorage.setItem("ovis:settings", settings), JSON.stringify(SETTINGS));
@@ -113,27 +113,6 @@ async function focusAndLandings(browser: import("playwright-core").Browser, url:
     await dialog.getByRole("tabpanel", { name: "Terminal", exact: true }).waitFor();
     assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Edit key bar", "after a press on the open page's tab, Back from the key bar editor returns to Edit key bar");
 
-    const search = dialog.getByRole("searchbox", { name: "Search settings", exact: true });
-    const results = dialog.getByRole("region", { name: "Search results", exact: true });
-    await search.fill("webhook");
-    await results.locator("[data-section='alert-webhook']").waitFor();
-    await results.getByRole("button", { name: "Open Alerts", exact: true }).click();
-    await dialog.getByRole("tabpanel", { name: "Alerts", exact: true }).waitFor();
-    await page.waitForFunction(() => (document.activeElement as HTMLElement | null)?.dataset.section === "alert-webhook", undefined, { timeout: 10_000 });
-
-    await search.fill("openai api key");
-    const key = results.locator('input[aria-label="OpenAI API key"]');
-    const save = results.getByRole("button", { name: "Save key", exact: true });
-    await key.fill("sk-fixture");
-    assert.equal(await save.isEnabled(), true, "a typed key can be saved");
-    await search.fill("zzqxv nothing");
-    await dialog.getByRole("status").filter({ hasText: "No settings match." }).waitFor();
-    await search.fill("openai api key");
-    await key.waitFor();
-    assert.equal(await key.inputValue(), "", "the key's field comes back empty");
-    assert.equal(await save.isDisabled(), true, "Save waits for a key typed again");
-
-    await search.fill("");
     await openSettingsPage(page, "Agents");
     await page.evaluate(() => {
       const passing = window.fetch, held: (() => void)[] = [];
@@ -150,7 +129,7 @@ async function focusAndLandings(browser: import("playwright-core").Browser, url:
     await dialog.getByRole("button", { name: "Check again", exact: true }).waitFor();
     assert.equal(await focusedOn(".agents-check-again"), true, "and once the read lands");
     assert.deepEqual(errors, []);
-    console.log("PASS at 1440 a no-op tab press, a group the server fills in, a key field drawn again and Check again keep the focus and Save where they belong");
+    console.log("PASS at 1440 a no-op tab press and Check again keep the focus where it belongs");
   } finally {
     await context.close();
   }
@@ -243,8 +222,6 @@ async function dialogSearch(browser: import("playwright-core").Browser, url: str
       await search.fill("quick replies");
       // the Lean key bar carries a Quick replies key, so its layout row is found too
       assert.deepEqual(await shown(), [["Chat", ["Show above the message box"]], ["Terminal", ["Key bar layout"]]], `${width}px: the Quick replies group's setting is found by the group's name`);
-      await search.fill("openai api key");
-      await results.locator('input[aria-label="OpenAI API key"]').waitFor();
 
       await search.click();
       await search.fill("sound");
@@ -350,7 +327,7 @@ async function foldedGroups(browser: import("playwright-core").Browser, url: str
       // Models lists, after Claude Code and Codex, every catalog agent whose launch takes a model; "effort" finds those
       // with an effort select (agentLaunchMode.ts CAPABILITIES), in the catalog's order
       assert.deepEqual(await found.locator("[data-section='agent-models'] .settings-row .settings-label").allTextContents(),
-        ["Claude Code", "Codex", "GitHub Copilot", "Antigravity", "Command Code", "Hermes"], `${width}px: a found agent's model and effort sit on its own row, under its name`);
+        ["Claude Code", "Codex", "Antigravity", "Hermes"], `${width}px: a found agent's model and effort sit on its own row, under its name`);
       await closeSettings(page);
 
       const chatSettings = `${url}?settings=chat&section=chat-more`;
@@ -454,25 +431,25 @@ async function alertChipsReset(browser: import("playwright-core").Browser, url: 
   try {
     await context.addInitScript((settings) => {
       localStorage.setItem("ovis:settings", settings);
-      localStorage.setItem("ovis:alert-filters", JSON.stringify({ permission: false, error: true, pcsOff: [] }));
+      localStorage.setItem("ovis:alert-filters", JSON.stringify({ permission: false, error: false, workers: true, pcsOff: [] }));
     }, JSON.stringify({ ...SETTINGS, alertDone: "always" }));
     const page = await context.newPage();
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(`${url}?settings=alerts`);
     const chips = dialogOf(page).getByRole("group", { name: "Alert me when", exact: true });
-    const pressed = async () => Object.fromEntries(await Promise.all(["Needs input", "Needs permission", "Long turn finished", "Any turn finished", "Stopped on an error"]
+    const pressed = async () => Object.fromEntries(await Promise.all(["Needs input", "Needs permission", "Long turn finished", "Any turn finished", "Task for another agent finished", "Stopped on an error"]
       .map(async (name) => [name, await chips.getByRole("button", { name, exact: true }).getAttribute("aria-pressed")])));
     await chips.waitFor();
-    assert.deepEqual(await pressed(), { "Needs input": "true", "Needs permission": "false", "Long turn finished": "true", "Any turn finished": "true", "Stopped on an error": "true" }, "every turn lights the long turns too");
+    assert.deepEqual(await pressed(), { "Needs input": "true", "Needs permission": "false", "Long turn finished": "true", "Any turn finished": "true", "Task for another agent finished": "true", "Stopped on an error": "false" }, "every turn lights the long turns too");
     await dialogOf(page).getByRole("button", { name: "Restore defaults: Alert me when", exact: true }).click();
     await dialogOf(page).getByRole("button", { name: "Restore defaults: Alert me when", exact: true }).waitFor({ state: "detached" });
-    assert.deepEqual(await pressed(), { "Needs input": "true", "Needs permission": "true", "Long turn finished": "true", "Any turn finished": "false", "Stopped on an error": "false" }, "↺ puts back all five");
+    assert.deepEqual(await pressed(), { "Needs input": "true", "Needs permission": "true", "Long turn finished": "true", "Any turn finished": "false", "Task for another agent finished": "false", "Stopped on an error": "true" }, "↺ puts back all six");
     assert.deepEqual(errors, []);
   } finally {
     await context.close();
   }
-  console.log("PASS Alerts' chips: every turn lights the long turns, and ↺ restores all five");
+  console.log("PASS Alerts' chips: every turn lights the long turns, and ↺ restores all six");
 }
 
 /**
@@ -1117,7 +1094,7 @@ async function rowSentences(browser: import("playwright-core").Browser, url: str
 async function mergedRows(browser: import("playwright-core").Browser, url: string): Promise<void> {
   const context = await appContext(browser, { viewport: { width: 1440, height: 900 }, locale: "en" });
   try {
-    await context.addInitScript((settings) => { if (localStorage.getItem("ovis:settings") === null) localStorage.setItem("ovis:settings", settings); }, JSON.stringify({ ...SETTINGS, voiceInput: "on", voiceEngine: "auto" }));
+    await context.addInitScript((settings) => { if (localStorage.getItem("ovis:settings") === null) localStorage.setItem("ovis:settings", settings); }, JSON.stringify(SETTINGS));
     const page = await context.newPage();
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
@@ -1143,14 +1120,11 @@ async function mergedRows(browser: import("playwright-core").Browser, url: strin
     assert.equal(await pressed("chat", "Show thinking"), "Expanded");
     await pick("chat", "Show thinking", "Hidden");
     assert.equal(await pressed("chat", "Show thinking"), "Hidden");
-    await pick("chat", "Tidy dictated text", "Terminal");
-    assert.equal(await pressed("chat", "Tidy dictated text"), "Terminal");
-    assert.deepEqual(await page.evaluate(() => { const saved = JSON.parse(localStorage.getItem("ovis:settings")!); return [saved.voicePolishChat, saved.voicePolishTerminal]; }), [false, true]);
     assert.deepEqual(errors, []);
   } finally {
     await context.close();
   }
-  console.log("PASS the merged rows (Agents order, Show thinking, Tidy dictated text) keep both settings each stands for, through a reload");
+  console.log("PASS the merged rows (Agents order, Show thinking) keep both settings each stands for, through a reload");
 }
 
 try {
@@ -1163,8 +1137,8 @@ try {
   // built by the one check that loads it, so a part of the script without that check builds no second client
   const developmentBuild = async (): Promise<void> => {
     await buildDevelopmentDemoApp(devApp);
-    writeFileSync(join(devApp, "hold-voice.js"), HOLD_VOICE);
-    withTransport(devApp, `<script src="./hold-voice.js"></script>`);
+    writeFileSync(join(devApp, "hold-usage.js"), HOLD_USAGE);
+    withTransport(devApp, `<script src="./hold-usage.js"></script>`);
   };
   const roots = { "/herdr-web-ui/demo/app/": app, "/herdr-web-ui/demo/dev/": devApp };
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
@@ -1196,7 +1170,7 @@ try {
       if (part.next()) await runtimeInUse(browser, url);
       if (part.next()) await alertChipsReset(browser, url);
       if (part.next()) await installedNotes(browser, url);
-      if (part.next()) await focusAndLandings(browser, url);
+      if (part.next()) await focusKept(browser, url);
       if (part.next()) {
         await developmentBuild();
         await heldGroupLanding(browser, devUrl);

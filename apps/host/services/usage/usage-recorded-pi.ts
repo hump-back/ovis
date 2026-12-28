@@ -14,7 +14,7 @@ export const AHEAD_MS = 60_000;
 /** A store in use is read through its write-ahead log without waiting; should it still be busy, this long and no longer. */
 const BUSY_TIMEOUT_MS = 250;
 /** Epoch milliseconds are past this since 2001; epoch seconds stay below it for millennia. */
-export const EPOCH_MS_FROM = 1e12;
+const EPOCH_MS_FROM = 1e12;
 
 /**
  * Opens a tool's store for reading. While the tool has it open its write-ahead log lies beside it (`-wal`, `-shm`),

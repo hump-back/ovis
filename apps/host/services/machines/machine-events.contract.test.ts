@@ -202,20 +202,6 @@ it("keeps watch-device authority and closes its machine document when the device
   } finally { client.socket.close(); await server.stop(); rmSync(stateDir, { recursive: true, force: true }); }
 });
 
-it("gives another server's bridge no machine document, even when it asks for one", async () => {
-  const stateDir = mkdtempSync(join(tmpdir(), "ovis-machine-events-bridge-"));
-  const server = createServer({ port: 0, hostname: "127.0.0.1", stateDir, token: "test-token", bridgeToken: "test-bridge", tailscaleOwner: null });
-  const base = `http://127.0.0.1:${server.port}`;
-  let client: Awaited<ReturnType<typeof connection>> | undefined;
-  try {
-    client = await connection(base, (url) => authenticatedWebSocket(url, "test-bridge"));
-    expect(client.features.type === "features" && client.features.features).not.toContain("machine-events");
-    client.socket.send(JSON.stringify({ type: "machine-events", enabled: true }));
-    await client.fence();
-    expect(client.frames.filter((frame) => frame.type === "machine-event")).toEqual([]);
-  } finally { client?.socket.close(); await server.stop(); rmSync(stateDir, { recursive: true, force: true }); }
-});
-
 it("tells a pairing to every machine-event socket but the asking browser's and one that came in through the open LAN, as SSE does", async () => {
   const stateDir = mkdtempSync(join(tmpdir(), "ovis-machine-events-pairing-"));
   const server = createServer({ port: 0, hostname: "127.0.0.1", stateDir, token: "", tailscaleOwner: null });

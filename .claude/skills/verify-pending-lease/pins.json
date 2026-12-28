@@ -1,7 +1,7 @@
 {
   "apps/host/terminal/input-guard.ts#pendingLease": "0d263d40b65424f35c290e11f2bd210112e0ed2b7ee7540c9ee4322576c605e3",
-  "apps/host/panes/pending-input.ts#lease": "b3ec914fc31030b22e0654b1fbf6e84a9c4d875c48816a276d4024769d5e984f",
-  "apps/host/core/connections.ts#lease": "c39ec1a998c4495442c0aa16636ab29d3c0900fb874547afbf70082b2d318397",
+  "apps/host/panes/pending-input.ts#lease": "c72c8aecf04a55b51c008f2bc2f4c4b68b771a493c09099f578fd673672abcaa",
+  "apps/host/core/connections.ts#lease": "2306260fd9821f8cb2cf23ee0f897452f3009428ba0b37907a351c79eff669e9",
   "apps/host/approvals/codex.ts#write": "159c448d829a6e413b26499a63e015354a37f0b080011f5a2652e3ebb14e22fa",
   "apps/host/core/composer.ts#lease": "69b3de013e5b6b813a76a68234e00f284617eba34aed8cbed103e2081d21869d",
   "apps/host/core/claude-live-box.ts#lease": "f9d4653a635e130d8b17baa1bef43b27b25518681da7f9953abfd57c024f75ac",
@@ -13,13 +13,13 @@
   "apps/host/herdr/legacy/socket.ts#write": "9d9b90c47741607ceea1645437c7ab1cd3e91600403242651dab815fc721465d",
   "apps/host/terminal/input-ledger.ts#write": "7b08b1d7ebaaaf3b3e9b1c4915fbe9a0d57a3f27e6f3df89a89e1804aaa3fc26",
   "apps/host/terminal/input-controller.ts#write": "3f8f9e6fed3a78cd621b773827d99db5265e73759e2c99590fdb09d57ad728a3",
-  "apps/host/core/pending.ts#lease-calls": "be1ff0323fe8d1bc6e3de08babda91be15a79a62fff83fa0c0d3f8b244998ebd",
+  "apps/host/core/pending.ts#lease-calls": "33e2ad084cd087f09435758479a8ddec217792180f288062934e264b162f6a2c",
   "apps/host/core/pending-dispatch.ts#lease-calls": "9eceb75b9e8ed9e6d1e2159924c27410935ea6b7d5b30fc39785189b6fde8a1f",
   "apps/host/core/pending-frames.ts#lease-calls": "98223053af575ec6ee7fc3e4cd48fab8fbfda8d59697519bb1669a630ee84509",
   "apps/host/core/terminals.ts#lease-calls": "b573f8af3f69a971c0252e445f0d041ad9ba3da4ccb67cc00dac7191d6f0998e",
-  "apps/host/core/terminal-process.ts#lease-calls": "90855c9fa218c73e584280af88f3fb8bcbbe73b427d90cfccd9108bae96743a2",
-  "apps/host/core/socket.ts#lease-calls": "ee99f5da4d0ea99d4a4cf73e3a7128f75837b740da5d902fb4c41500a29a904c",
+  "apps/host/core/terminal-process.ts#lease-calls": "984de52d21ca91451fa5795f0d12f3f4ade4c8fc40d13185c607ce0c4a5fd5e9",
+  "apps/host/core/socket.ts#lease-calls": "9eebfc9d7a563dcb06c7bd51f71911ad1d75cf2d823869d70682b885fef7348d",
   "apps/host/core/server-core.ts#lease-calls": "e4ef0b9132e1c530c2453f5a5fa9c2c4d81eaeca1b22135849467905aefeb433",
-  "apps/host/core/agent-controller.ts#lease-calls": "8b835402153246ca6c412ecba31308461fc942e60705a6f40e19a1801c50483a",
+  "apps/host/core/agent-controller.ts#lease-calls": "2b039b00b2667741ffee7710404f11c0205f3b847aad2172a8958f3703b84c84",
   "apps/host/routes/workspace-routes.ts#lease-calls": "6a26f5c2995badeca6edcfc7fb41e5dd0a964f0cecf6b41519a629122ea5fcfc"
 }

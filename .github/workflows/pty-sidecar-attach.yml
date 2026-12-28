@@ -193,11 +193,19 @@ jobs:
             now=$(release_files "$tag") || { echo "::error::could not read $tag's files, so nothing was uploaded; run this again." >&2; exit 1; }
             for file in "$@"; do
               if [ "$file" = -- ]; then todo+=("" --); continue; fi
-              [ -f "$file" ] || { echo "::error::there is no $file to upload, so nothing was uploaded." >&2; exit 1; }
-              name=${file##*/}
+              name=${file##*/} name=${name%%=*}
               was=$(awk -v name="$name" '$1 == name' <<<"$seen")
               is=$(awk -v name="$name" '$1 == name' <<<"$now")
               read -r _ id _ digest <<<"$is"
+              # GitHub names no digest for it: its bytes are read. Not every step that holds this sets pipefail
+              if [ "$digest" = no-digest ]; then
+                digest=sha256:$(set -o pipefail; gh api -H "Accept: application/octet-stream" "repos/$GH_REPO/releases/assets/$id" | sha256sum | cut -d ' ' -f 1) || { echo "::error::could not read $tag's $name, so nothing was uploaded; run this again." >&2; exit 1; }
+              fi
+              if [[ "$file" == *=* ]]; then
+                [ "$digest" = "${file#*=}" ] || changed+=" [was: ${file/%=/=none}; is: ${is:-no $name}]"
+                continue
+              fi
+              [ -f "$file" ] || { echo "::error::there is no $file to upload, so nothing was uploaded." >&2; exit 1; }
               own=sha256:$(sha256sum <"$file" | cut -d ' ' -f 1)
               if [ "$digest" = "$own" ]; then
                 echo "$name is on $tag already."
@@ -211,7 +219,8 @@ jobs:
               echo "::error::$tag changed after this run checked it, so nothing was uploaded:$changed. Find out what changed it before anything is uploaded again." >&2
               exit 1
             fi
-            # never --clobber: gh would delete whatever has the name by then. The id is the file checked above, and GitHub refuses a taken name
+            # never --clobber: gh would delete whatever has the name by then. The id is the file checked above, and GitHub refuses a taken name.
+            # A file renamed since keeps its id and still goes: the bytes are those checked, and GitHub has no delete with a condition
             set -- "${todo[@]}" "" --
             while [ $# -gt 0 ]; do
               if [ -n "$1" ]; then
@@ -257,25 +266,18 @@ jobs:
             echo "::error::$RELEASE_TAG already has the Rust PTY host." >&2
             exit 1
           fi
-          # each signing document prepare's decision rests on is still there with the same bytes, and none it found
-          # absent has appeared: else what was staged was checked against another release than this one
-          seen=$(mktemp -d)
-          documents=0
+          # each signing document prepare's decision rests on must still be there with the same bytes, and none it found absent
+          # may have appeared: else what was staged was checked against another release than this one. release_upload judges
+          # them by the same reading of the release as the files it replaces
+          documents=()
           while read -r digest file; do
             case "$file" in ovis-server.json | ovis-server.json.sig | ovis-launcher-server.json | ovis-launcher-server.json.sig) ;; *)
               echo "::error::prepare named $file as a signing document, so nothing was uploaded." >&2; exit 1 ;;
             esac
-            documents=$((documents + 1))
-            if [ "$digest" = absent ]; then
-              if grep -qxF -- "$file" <<<"$assets"; then echo "::error::$file appeared on $RELEASE_TAG after prepare read it, so nothing was uploaded." >&2; exit 1; fi
-            else
-              if ! grep -qxF -- "$file" <<<"$assets"; then echo "::error::$file left $RELEASE_TAG after prepare read it, so nothing was uploaded." >&2; exit 1; fi
-              gh release download "$RELEASE_TAG" --pattern "$file" --output "$seen/$file"
-              if [ "$(sha256sum <"$seen/$file" | cut -d ' ' -f 1)" != "$digest" ]; then echo "::error::$file changed on $RELEASE_TAG after prepare read it, so nothing was uploaded." >&2; exit 1; fi
-            fi
+            if [ "$digest" = absent ]; then documents+=("$file="); else documents+=("$file=sha256:$digest"); fi
           done <<<"$RELEASE_DOCS"
-          if [ "$documents" -ne 4 ]; then echo "::error::prepare did not name the release's four signing documents, so nothing was uploaded." >&2; exit 1; fi
+          if [ "${#documents[@]}" -ne 4 ]; then echo "::error::prepare did not name the release's four signing documents, so nothing was uploaded." >&2; exit 1; fi
           upload=()
           for file in "${batch[@]}"; do [ ! -f "$file" ] || upload+=("$file"); done
           [ ! -f ovis-launcher.json ] || upload+=(-- ovis-launcher.json)
-          release_upload "$RELEASE_TAG" "$RELEASE_FILES" "${upload[@]}" -- ovis-pty-sidecar.json
+          release_upload "$RELEASE_TAG" "$RELEASE_FILES" "${upload[@]}" -- ovis-pty-sidecar.json "${documents[@]}"

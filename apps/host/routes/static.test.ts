@@ -4,8 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { accountServiceUrl } from "../account/mailbox.ts";
-import { pagePolicy } from "../../../packages/protocol/web-policy.ts";
-import { accountServiceOrigin, accountShell, appName, CONTENT_SECURITY_POLICY, contentSecurityPolicy, manifestBody, parseFrameAncestors, renameManifest, renameShell, requestOrigin, serveStatic, shellContentSecurityPolicy, staticSite } from "./static.ts";
+import { accountServiceOrigin, accountShell, appName, CONTENT_SECURITY_POLICY, contentSecurityPolicy, manifestBody, parseFrameAncestors, renameManifest, renameShell, requestOrigin, shellContentSecurityPolicy, staticSite } from "./static.ts";
 
 // The sources Vite builds from: apps/web/public/ is copied into dist/ as it is, and the meta survives the build.
 const root = join(import.meta.dir, "../../..");
@@ -174,18 +173,6 @@ describe("the PC's own pages and the account service", () => {
   });
 });
 
-describe("a PC's render host for the desktop app's window", () => {
-  const id = "0123456789abcdef0123456789abcdef";
-  it("answers /s/<id>/~render with the render host under the page's own sandboxed policy, and nothing else", async () => {
-    const host = await serveStatic(`/s/${id}/~render`);
-    expect(host.headers.get("content-security-policy")).toBe(pagePolicy(null));
-    expect(await host.text()).toContain("ovis-render");
-    for (const path of [`/s/${id}/`, `/s/${id}/~render/x`, "/s/not-a-pc/~render", "/~render"]) {
-      expect((await serveStatic(path)).headers.get("content-security-policy")).not.toBe(pagePolicy(null));
-    }
-  });
-});
-
 describe("OVIS_FRAME_ANCESTORS", () => {
   const frameAncestors = (origin?: string, options?: { allowFrameAncestors?: boolean }) =>
     contentSecurityPolicy(origin, options).split("; ").find((directive) => directive.startsWith("frame-ancestors "));
@@ -245,11 +232,8 @@ describe("OVIS_FRAME_ANCESTORS", () => {
     } finally { warn.mockRestore(); }
   });
 
-  it("keeps /callback and the render host out of OVIS_FRAME_ANCESTORS", async () => {
+  it("keeps /callback out of OVIS_FRAME_ANCESTORS", () => {
     process.env["OVIS_FRAME_ANCESTORS"] = "https://dashboard.example.ts.net";
-    const id = "0123456789abcdef0123456789abcdef";
-    const render = await serveStatic(`/s/${id}/~render`);
-    expect(render.headers.get("content-security-policy")).toBe(pagePolicy(null));
     expect(frameAncestors(undefined, { allowFrameAncestors: false })).toBe("frame-ancestors 'none'");
   });
 });
@@ -285,4 +269,61 @@ it("serves static assets with expected Content-Type headers", () => withTempDir(
   expect((await site("/icon.svg")).headers.get("content-type")).toBe("image/svg+xml");
   expect((await site("/assets/mod.wasm")).headers.get("content-type")).toBe("application/wasm");
   expect((await site("/raw")).headers.get("content-type")).toBe("application/octet-stream");
+}));
+
+it("serves the new client's page for every path under /next, and no page for a file that is gone", () => withTempDir("next-client-", async (dir) => {
+  mkdirSync(join(dir, "next", "assets"), { recursive: true });
+  writeFileSync(join(dir, "index.html"), "old");
+  const site = staticSite(dir);
+  const text = async (path: string) => (await site(path)).text();
+  // a build of the old client alone
+  expect(await text("/next/")).toBe("old");
+  writeFileSync(join(dir, "next", "index.html"), "new");
+  writeFileSync(join(dir, "next", "assets", "a.js"), "code");
+  expect(await Promise.all(["/next", "/next/", "/next/pane/p", "/next/assets/a.js", "/nextcloud", "/"].map(text))).toEqual(["new", "new", "new", "code", "new", "new"]);
+  expect([(await site("/next/pane/p")).headers.get("cache-control"), (await site("/next/assets/b.js")).status]).toEqual(["no-cache", 404]);
+  const before = process.env["OVIS_APP_NAME"];
+  try {
+    process.env["OVIS_APP_NAME"] = "laptop";
+    writeFileSync(join(dir, "next", "index.html"), '<meta name="apple-mobile-web-app-title" content="Ovis" />');
+    expect(await text("/next/")).toBe('<meta name="apple-mobile-web-app-title" content="laptop" />');
+  } finally { if (before === undefined) delete process.env["OVIS_APP_NAME"]; else process.env["OVIS_APP_NAME"] = before; }
+}));
+
+it("tells the new screens where the account service is, as the earlier page", () => withTempDir("new-account-", async (dir) => {
+  const site = staticSite(dir), page = "<head><title>Ovis</title></head>";
+  mkdirSync(join(dir, "next"));
+  for (const file of ["index.html", "next/index.html"]) writeFileSync(join(dir, file), page);
+  for (const path of ["/", "/settings/devices", "/callback"]) expect(await (await site(path)).text()).toContain('<meta name="ovis-pc-account-service"');
+}));
+
+it("gives a worker of 0.5.19 a page it does not keep in the place of its own", () => withTempDir("not-kept-", async (dir) => {
+  const site = staticSite(dir);
+  mkdirSync(join(dir, "next"));
+  for (const [file, name] of [["index.html", "earlier"], ["next/index.html", "new"]] as const) writeFileSync(join(dir, file), `<head></head><body>${name}</body>`);
+  // it looks for the files of a page this way, and keeps none of which one is not to be had (v0.5.19:apps/web/public/sw.js shellFiles, keepShell)
+  const files = async (path: string, search = ""): Promise<string[]> => [...(await (await site(path, null, undefined, search)).text()).matchAll(/<(?:script|link)\b[^>]*?\s(?:src|href)="(\/assets\/[^"?#]+\.(?:js|css))"/g)].map(([, file]) => file!);
+  const [named] = await files("/pane/p");
+  expect((await site(named!)).status).toBe(404);
+  expect(await files("/", "?today=1")).toEqual([]);
+}));
+
+it("opens the new screens at the root and wherever they stand, and the earlier page for what only that has", () => withTempDir("new-first-", async (dir) => {
+  const page = (name: string): string => `<head><title>${name}</title><script src=first.js></script></head>`, site = staticSite(dir), before = process.env["OVIS_NEW_FIRST"];
+  const shown = async (...addresses: string[]): Promise<string[]> => Promise.all(addresses.map(async (address) => {
+    const { pathname, search } = new URL(address, "http://pc"), html = await (await site(pathname, null, undefined, search)).text();
+    return `${/<title>(\w+)/.exec(html)![1]}${/<\/title>\s*<meta name="ovis-new-first"[^>]*><script/.test(html) ? " first" : ""}`;
+  }));
+  const screens = ["/", "/index.html", "/pane/p", "/pc/b/pane/p", "/settings/devices", "/next/pane/p", "/next/index.html", "/?pane=p"], kept = ["/?settings=agents&today=1", "/callback?code=1"];
+  writeFileSync(join(dir, "index.html"), page("earlier"));
+  try {
+    delete process.env["OVIS_NEW_FIRST"];
+    expect(await shown("/", "/pane/p")).toEqual(["earlier", "earlier"]);
+    mkdirSync(join(dir, "next"));
+    writeFileSync(join(dir, "next", "index.html"), page("new"));
+    expect(await shown(...screens)).toEqual(screens.map(() => "new first"));
+    expect(await shown(...kept)).toEqual(["earlier first", "earlier first"]);
+    process.env["OVIS_NEW_FIRST"] = "0";
+    expect(await shown("/", "/?pane=p", "/next/", "/pane/p")).toEqual(["earlier", "earlier", "new", "new"]);
+  } finally { if (before === undefined) delete process.env["OVIS_NEW_FIRST"]; else process.env["OVIS_NEW_FIRST"] = before; }
 }));

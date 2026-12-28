@@ -358,7 +358,7 @@ await withDemoBrowser({ tempPrefix: "herdr-working-line-demo-", afterTransport: 
 
   // Settings → Appearance → Working indicator, each choice on a turn at work: the head keeps its counts, its
   // words hold still, the mark beside them moves, and with a moving mark a band of light slides over the words by its
-  // transform alone (DESIGN.md, Motion & Interaction)
+  // transform alone
   for (const style of WORKING_STYLES) {
     const device = await newContext({ viewport: { width: 1280, height: 800 } });
     try {

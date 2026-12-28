@@ -52,7 +52,7 @@ export const OUTCOME_PREVIEW_MS = 600;
 export const MAX_FRAME_GAP_MS = 500;
 export const integrationsFixture: AgentIntegration[] = [
   ["pi", "pi", true, "not_installed"], ["omp", "omp", false, "not_installed"], ["claude", "claude", true, "current"],
-  ["codex", "codex", true, "outdated"], ["copilot", "copilot", false, "not_installed"], ["opencode", "opencode", true, "not_installed"],
+  ["codex", "codex", true, "outdated"], ["opencode", "opencode", true, "not_installed"],
   ["cursor", "cursor-agent", false, "not_installed"], ["antigravity_cli", "agy", false, "not_installed"],
 ].map(([target, command, available, state]) => ({ target: target as string, label: (target as string).replace("_", "-"), command: command as string, available: available as boolean, state: state as string }));
 
@@ -67,8 +67,8 @@ export const machines: Machine[] = structuredClone(machinesFixture.machines as M
 if (DEMO_USAGE_MODE === "multi-pc") {
   machines[0]!.name = "macbook-pro";
   machines.push(
-    { id: "home-server", name: "home-server", kind: "ssh", server_id: "11111111111111111111111111111111", enabled: true, state: "connected", error: null, snapshot: null },
-    { id: "winvm", name: "winvm", kind: "ssh", server_id: "22222222222222222222222222222222", enabled: true, state: "disconnected", error: null, snapshot: null },
+    { id: "home-server", name: "home-server", kind: "address", server_id: "11111111111111111111111111111111", enabled: true, state: "connected", error: null, snapshot: null },
+    { id: "winvm", name: "winvm", kind: "address", server_id: "22222222222222222222222222222222", enabled: true, state: "disconnected", error: null, snapshot: null },
   );
 }
 export const local = machines[0]!;
@@ -363,7 +363,7 @@ export function conversationDelta(paneId: string, frame: Omit<Extract<ServerMess
   for (const socket of sockets) socket.push({ type: "conversation-delta", pane_id: paneId, ...frame });
 }
 
-export const DELTA_STREAM_AGENTS = new Set(["codex", "gemini", "opencode", "gjc", "copilot", "agy", "kimi", "kiro", "qwen"]);
+export const DELTA_STREAM_AGENTS = new Set(["codex", "opencode", "agy", "qwen"]);
 
 export function demoAnswerText(agent: string, userText: string): string {
   const base = `This is the demo, so nothing ran. In the real app that message went to ${agent} in this pane, and its answer would be written here as it arrives, with its commands and edits folded above it.`;
@@ -526,7 +526,7 @@ export async function verifySourceBoot(machineId: string): Promise<Response> {
   },
   addPc: () => {
     if (machines.some((machine) => machine.id === "laptop")) return "laptop";
-    machines.push({ ...structuredClone(local), id: "laptop", name: "laptop", kind: "ssh" } as Machine);
+    machines.push({ ...structuredClone(local), id: "laptop", name: "laptop", kind: "address" } as Machine);
     publishRoster();
     return "laptop";
   },

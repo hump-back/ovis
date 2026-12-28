@@ -1,4 +1,4 @@
-/** The existing owner-only local socket carries ovis logout and SSH account-add. No recovery action can grant a device. */
+/** The existing owner-only local socket carries ovis logout. No recovery action can grant a device. */
 import { chmodSync, lstatSync, mkdirSync, rmSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import type { Socket } from "bun";
@@ -114,11 +114,6 @@ export function openRecoverySocket(options: {
 
 /** One request to the recovery socket of `stateDir`, as `ovis recover` sends it. */
 export function askRecovery(stateDir: string, request: unknown, timeoutSeconds?: number): Promise<unknown> {
-  return askRecoverySocket(join(stateDir, RECOVER_DIR, RECOVER_SOCKET), request, timeoutSeconds);
-}
-
-/** One request to a recovery socket at `path`: this PC's own, or another PC's forwarded over SSH (server/machines.ts). */
-export function askRecoverySocket(path: string, request: unknown, timeoutSeconds?: number): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
     let buffered = "";
@@ -129,7 +124,7 @@ export function askRecoverySocket(path: string, request: unknown, timeoutSeconds
       if (error) reject(error);
       else resolve(value);
     };
-    Bun.connect({ unix: path, socket: {
+    Bun.connect({ unix: join(stateDir, RECOVER_DIR, RECOVER_SOCKET), socket: {
       open(socket) {
         if (timeoutSeconds !== undefined) socket.timeout(timeoutSeconds);
         socket.write(`${JSON.stringify(request)}\n`);

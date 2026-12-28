@@ -4,8 +4,6 @@ import { Box, Code, Globe, History, MessagesSquare, Puzzle, SquareTerminal } fro
 import { useT } from "../lib/i18n.ts";
 import { awaitRestart, restartState, subscribeRestart } from "../lib/runtimeSwitch.ts";
 import { paneLifetimes } from "../lib/paneLifetime.ts";
-import { TerminalCommandRow } from "./TerminalCommandRow.tsx";
-import { SharedSessionRow } from "./SharedSessionRow.tsx";
 import { SettingsBare, SettingsGroup, SettingsQuery, SettingsRow, Toggle } from "./SettingsControls.tsx";
 import { useSettings } from "../lib/settings.ts";
 import { useIntervalRead } from "../lib/useIntervalRead.ts";
@@ -20,7 +18,7 @@ import { useRuntimeMove } from "./RuntimeMove.tsx";
 import { HerdrUpdateControls, PreviewAppUpdate, UpdateControls } from "./UpdateControls.tsx";
 import { TelemetryControls } from "./TelemetryControls.tsx";
 import { DeviceTimingRow } from "./DeviceTimingRow.tsx";
-import { ExternalLink } from "../lib/externalLink.ts";
+import { ExternalLink } from "../../../../next/bridge/lib/externalLink.ts";
 
 const RUNTIME_HELP = "https://github.com/ovis-sh/ovis/blob/main/docs/guide.md#herdr-app-terminals";
 
@@ -90,9 +88,6 @@ export function RuntimeFacts({ title, version, runtime, core, facts: healthFacts
   const hint = outdated && !offered ? t("Update herdr-core to {version} or newer before switching.", { version: MIN_HC_VERSION })
     : facts?.fallback === "no_herdr_core" ? t("The Herdr app was chosen here, but no herdr-core answered, so herdr TUI is shown.")
     : facts?.fallback === "herdr_core_failed" ? t("Ovis could not start herdr-core, so herdr TUI is shown for this run. Ovis's log says why.")
-    : facts?.locked === "desktop" ? (facts.tui.running ? t("herdr TUI's terminals keep running on this PC. To see them, open Ovis in your browser (the herdr plugin).")
-      : facts.tui.installed ? t("herdr TUI is installed on this PC but not running. To see its terminals, start herdr and run Ovis as a herdr plugin.")
-      : t("The Ovis desktop app always shows its own Herdr app's terminals. To show herdr TUI's terminals, run Ovis as a herdr plugin instead."))
     : facts?.locked === "env" ? t("OVIS_RUNTIME in Ovis's environment decides which terminals this PC shows; change it there to switch.")
     // where the OS does not serve herdr-core, setting OVIS_RUNTIME=herdr-core would stop Ovis: no how-to
     : target !== null || onCore || !coreVersion || facts?.locked === "platform" || move.offered ? null
@@ -111,8 +106,6 @@ export function RuntimeFacts({ title, version, runtime, core, facts: healthFacts
   // whose plan still offers the plain switch
   // until the move's answer comes, a forward step to herdr-core waits on it: it may be the move, never the plain switch
   const moves = !onCore && move.action !== null && (!move.pending || target === "herdr-core");
-  // the desktop app on herdr-core: herdr TUI's row brings its work in, once the server says it is an import
-  const imports = onCore && move.importing && move.action !== null;
   return (
     <SettingsGroup title={title ?? t("Terminal runtime")} section="runtime">
       {(["herdr-core", "herdr"] as const).map((runtime) => {
@@ -124,9 +117,8 @@ export function RuntimeFacts({ title, version, runtime, core, facts: healthFacts
           <SettingsRow key={runtime} label={name(runtime)} icon={runtime === "herdr-core" ? Box : SquareTerminal}
             description={runtime === "herdr-core" ? t("The Herdr app's core: terminals run with no herdr window open.") : t("herdr's own terminal app: Ovis shows the terminals it runs.")}
             condition={runtime === "herdr-core" && moves ? move.condition
-              : runtime === "herdr" && imports ? move.condition
               : runtime === "herdr" && !onCore && facts?.tui.running === false ? <span className="settings-hint">{t("herdr's TUI server is not running.")}</span> : undefined}>
-            {(runtime === "herdr-core" && moves) || (runtime === "herdr" && imports)
+            {runtime === "herdr-core" && moves
               ? <>{said && fact}{move.action}</>
               : runtime === target
               ? <>{said && fact}<button type="button" className="btn" onClick={() => setConfirming(target)}>{t("Use this")}</button></>
@@ -137,8 +129,6 @@ export function RuntimeFacts({ title, version, runtime, core, facts: healthFacts
       {onCore && restoreScreen && <SettingsRow label={t("Keep the last screen")} icon={History} description={t("When a crash stops the terminals, each comes back as a shell under what it showed. The Herdr app's setting too.")} reset={["restoreLostScreen"]}>
         <Toggle label={t("Keep the last screen")} checked={settings.restoreLostScreen} onChange={(restoreLostScreen) => update({ restoreLostScreen })} />
       </SettingsRow>}
-      {onCore && facts?.locked === "desktop" && <SharedSessionRow />}
-      {onCore && core?.newer_waiting === true && <p className="settings-item settings-hint" data-newer-hc>{t("A newer terminal engine is installed; it will be used the next time the engine starts.")}</p>}
       {onCore && core?.login_env_missing === true && <p className="settings-item settings-hint" data-login-env>{t("Terminals pick up your login environment the next time the engine starts.")}</p>}
       {hint && <p className="settings-item settings-hint">{hint}</p>}
       {move.dialog}
@@ -167,16 +157,15 @@ export function RuntimeFacts({ title, version, runtime, core, facts: healthFacts
   );
 }
 
-export function AboutPage({ updates, herdrVersion, herdrRuntime, herdrRuntimeFacts, bridgesFollow }: { updates: UpdatesModel; herdrVersion: string | null; herdrRuntime: "herdr" | "herdr-core" | null; herdrRuntimeFacts: HerdrRuntimeFacts | null; bridgesFollow: boolean }) {
+export function AboutPage({ updates, herdrVersion, herdrRuntime, herdrRuntimeFacts }: { updates: UpdatesModel; herdrVersion: string | null; herdrRuntime: "herdr" | "herdr-core" | null; herdrRuntimeFacts: HerdrRuntimeFacts | null }) {
   const t = useT();
   const searching = useContext(SettingsQuery).length > 0;
   const joined = <>
     <PreviewAppUpdate />
-    <UpdateControls updates={updates} bridgesFollow={bridgesFollow} />
+    <UpdateControls updates={updates} />
     {/* herdr's own version and update: on herdr-core there is no herdr TUI here, and Terminals names the core */}
     {herdrRuntime !== "herdr-core" && <HerdrUpdateControls enabled herdrVersion={herdrVersion} showVersion={(herdrRuntimeFacts?.serving ?? herdrRuntime) === null} />}
     <PluginsGroup />
-    <TerminalCommandRow />
     <TelemetryControls />
   </>;
   return (

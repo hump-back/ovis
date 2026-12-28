@@ -115,7 +115,7 @@ async function settle(page: Page): Promise<void> {
   }));
 }
 
-const STILL = ".voice-bars, .voice-meter, .voice-timer, .chat-time { visibility: hidden !important; }";
+const STILL = ".chat-time { visibility: hidden !important; }";
 async function capture(page: Page, width: string, state: string): Promise<void> {
   if (evidence) await page.screenshot({ path: join(evidence, `tap-targets-${width.replace(" ", "-")}-${state}.png`), animations: "disabled", style: STILL });
 }
@@ -127,21 +127,14 @@ const view = (phone: boolean): Target[] => phone ? [{ name: "the lens button", s
 const chatTargets = (phone: boolean): Target[] => [
   ...view(phone),
   { name: "Attach", selector: ".composer-controls-left .composer-attach", neighbour: true },
-  { name: "the mic", selector: ".composer-controls-left .voice-mic" },
   { name: "the plan chip", selector: ".composer-controls-left .bg-tasks-toggle" },
-];
-const DICTATION: Target[] = [
-  { name: "the mic, recording", selector: '.composer-controls-left .voice-mic[aria-pressed="true"]' },
-  { name: "Cancel dictation", selector: ".composer .voice-pill.is-open .voice-cancel" },
-  { name: "Insert dictation", selector: ".composer .voice-pill.is-open .voice-done" },
 ];
 const DRAWER: Target[] = [
   { name: "the drawer's Settings gear", selector: ".sidebar.is-open .sidebar-footer-settings" },
   { name: "the plan meters beside it", selector: ".sidebar.is-open .sidebar-footer-row .usage-strip", neighbour: true },
 ];
-/** the terminal's input line (Settings > Terminal > input line): its mic is a --touch-target circle already, and grows no further onto Insert */
+/** the terminal's input line (Settings > Terminal > input line) */
 const LINE: Target[] = [
-  { name: "the input line's mic", selector: ".terminal-input .terminal-input-mic .voice-mic" },
   { name: "Insert text", selector: ".terminal-input .terminal-input-insert", neighbour: true },
   { name: "Enter", selector: ".terminal-input .terminal-input-send", neighbour: true },
 ];
@@ -267,10 +260,7 @@ async function scenario(browser: Browser, server: { port: number }, width: numbe
   const failures: string[] = [];
   try {
     await context.addInitScript((density) => {
-      if (localStorage.getItem("ovis:settings") === null) localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", theme: "dark", darkTheme: "codex", defaultView: "chat", alertsOn: false, voiceInput: "on", showUsage: true, density }));
-      class Recognition { onaudiostart: (() => void) | null = null; onend: (() => void) | null = null; start() { queueMicrotask(() => this.onaudiostart?.()); } stop() { this.onend?.(); } abort() { this.onend?.(); } }
-      Object.defineProperty(window, "webkitSpeechRecognition", { value: Recognition, configurable: true });
-      Object.defineProperty(window, "SpeechRecognition", { value: Recognition, configurable: true });
+      if (localStorage.getItem("ovis:settings") === null) localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", theme: "dark", darkTheme: "codex", defaultView: "chat", alertsOn: false, showUsage: true, density }));
       const later = window.setTimeout.bind(window);
       const held: number[] = [];
       Object.defineProperty(window, "tapTargetsHeld", { value: held });
@@ -287,21 +277,13 @@ async function scenario(browser: Browser, server: { port: number }, width: numbe
     const check = phone ? assertFinger : assertMouse;
     const tap = (selector: string) => phone ? page.locator(selector).tap() : page.locator(selector).click();
 
-    await gotoFirstLoad(page, `${base}?pane=${encodeURIComponent(panes.api)}&view=chat`, { waitFor: ".composer-controls-left .voice-mic" });
+    await gotoFirstLoad(page, `${base}?pane=${encodeURIComponent(panes.api)}&view=chat`, { waitFor: ".composer-controls-left .composer-attach" });
     await page.locator(".composer-controls-left .bg-tasks-toggle").waitFor();
     await appFaces(page);
     assert.ok((await page.evaluate(() => (window as unknown as { tapTargetsHeld: number[] }).tapTargetsHeld)).includes(4500), `${label}: the demo's turn completion was held, so the plan chip stays at work`);
     await settle(page);
     await capture(page, label, "chat");
     failures.push(...check(await measure(page, chatTargets(phone), phone), `${label} chat`));
-
-    await tap(".composer-controls-left .voice-mic");
-    await page.locator('.composer .voice-pill.is-open[data-state="recording"]').waitFor();
-    await settle(page);
-    await capture(page, label, "dictation");
-    failures.push(...check(await measure(page, DICTATION, phone), `${label} dictation`));
-    await tap(".composer .voice-pill.is-open .voice-cancel");
-    await page.locator(".composer .voice-pill.is-open").waitFor({ state: "detached" });
 
     if (phone) {
       await tap(".app-header .drawer-toggle");
@@ -315,7 +297,7 @@ async function scenario(browser: Browser, server: { port: number }, width: numbe
     if (phone) {
       await page.evaluate(() => localStorage.setItem("ovis:settings", JSON.stringify({ ...JSON.parse(localStorage.getItem("ovis:settings") ?? "{}"), terminalInputMode: "line" })));
       await page.goto(`${base}?pane=${encodeURIComponent(panes.shell)}&view=terminal`);
-      await page.locator(".terminal-input .terminal-input-mic .voice-mic").waitFor();
+      await page.locator(".terminal-input .terminal-input-insert").waitFor();
       await settle(page);
       await capture(page, label, "terminal-line");
       failures.push(...check(await measure(page, [...view(phone), ...LINE], phone), `${label} terminal line`));

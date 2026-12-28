@@ -44,7 +44,7 @@ it("leaves its frame, its name, Close and Reload to the panel whose tab it is, a
   expect(frame().getAttribute("src")).toBe(PAGE);
 });
 
-it("loads the page again, and asks again where it is framed, each time the panel's Reload was pressed", async () => {
+it("loads the page again, and asks the server again, each time the panel's Reload was pressed", async () => {
   await asTab(0);
   const first = frame();
   await asTab(0);

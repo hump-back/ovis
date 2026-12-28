@@ -15,7 +15,7 @@ import { t } from "./i18n.ts";
 import { chatReadDeadlineMs, withChatReadDeadline } from "./chatReadDeadline.ts";
 import { movingHerdrFocus } from "./followFocus.ts";
 import { observeWaitingClock, waitingKey } from "./sentWaiting.ts";
-import { host } from "./host.ts";
+import { host } from "../../../../next/bridge/lib/host.ts";
 import { ApiError, conversationUrl, type ConversationPage } from "@ovis/sdk/host";
 
 export const { getJson, postJson, sendJson, errorFrom } = host.http;
@@ -26,22 +26,19 @@ export const {
   setStatusline, cliProxyRequest, fetchUpdateStatus, fetchUpdateNotes, fetchInstalledNotes, requestUpdate,
   fetchHerdrUpdate, switchRuntime, fetchMoveSuggestion, answerMoveSuggestion, startMove, stopMovePane,
   prepareStopAll, confirmStopAll, prepareEndPrevious, confirmEndPrevious, reopenMoveAgents, installHerdrCore,
-  cancelMove, requestHerdrUpdate, fetchPreferences, savePreferences, fetchVoiceStatus, fetchAlertWebhook,
-  saveAlertWebhook, removeAlertWebhook, testAlertWebhook, saveVoiceConfig,
+  cancelMove, requestHerdrUpdate, fetchPreferences, savePreferences,
 } = host.settings;
 
 export const {
-  fetchRemoteAccess, serveOnTailscale, openTailscaleApp, fetchPortal, requestPortal, issuePortalInvite,
+  fetchRemoteAccess, serveOnTailscale, openTailscaleApp,
   fetchRelay, requestRelayDirect, requestRelayOffer, fetchListReason, fetchHealth, fetchDevices,
   startPairing, endPairing, renameDevice, markJoinSeen, fetchTailnetNodes, blockTailnetNodes,
-  answerTailnetNode, revokeDevice, revokeAllDevices, signOut, signOutOfPortal, fetchPushKey,
+  answerTailnetNode, revokeDevice, revokeAllDevices, signOut, fetchPushKey,
   registerPushSubscription, unregisterPushSubscription, sendTestPush, fetchPushSubscriptionStatus,
 } = host.access;
 
 export const {
-  fetchBridgeHealth, fetchMachines, verifySourceBoot, machineRequest, askMachineRetry,
-  findSshCandidates, addAddressPc, startMachineSetup, fetchMachineSetup,
-  answerMachineSetup, startPcInstall, fetchPcInstall,
+  fetchBridgeHealth, fetchMachines, verifySourceBoot, machineRequest, addAddressPc,
 } = host.machines;
 
 export const {
@@ -309,7 +306,7 @@ async function readPaneConversation(paneId: string, machineId: string, page: Con
     return page.fresh ? { ...known.body } : body;
   }
   const etag = response.headers.get("etag");
-  if (!polled || body.recovery === "waiting") return body;
+  if (!polled) return body;
   conversationAnswers.delete(url);
   if (etag !== null) {
     const bytes = conversationAnswerBytes(body, response.headers.get("content-length"), response.headers.get("content-encoding"));

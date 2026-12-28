@@ -30,7 +30,6 @@ function server() {
       return asked.promise as Promise<BrowserPanel[]>;
     },
     open: (request: OpenBrowserPanelRequest) => { calls.push(`open ${request.machine_id} ${request.pane_id} ${request.url}`); const asked = Promise.withResolvers<BrowserPanel>(); opens.push(asked); return asked.promise; },
-    display: async (id: string) => { calls.push(`display ${id}`); return { url: "http://127.0.0.1:40001/" }; },
     close: (id: string, tabId?: string) => { calls.push(`close ${id} ${tabId}`); const asked = Promise.withResolvers<BrowserPanel | null>(); closes.push(asked); return asked.promise; },
   });
   let changes = 0;
@@ -438,7 +437,6 @@ function withPcs(own: BrowserPanel[], pcs: Record<string, BrowserPanel[]>) {
   const store = new BrowserPanelStore({
     list: async () => { calls.push("server list"); return structuredClone(own); },
     open: async () => { throw new Error("not asked"); },
-    display: async () => { throw new Error("not asked"); },
     close: close(own, "server"),
   }, (machineId) => ({
     list: async () => {
@@ -461,7 +459,7 @@ function withPcs(own: BrowserPanel[], pcs: Record<string, BrowserPanel[]>) {
 describe("a paired PC's own panels", () => {
   it("are read from that PC's own Ovis, under its machine ID, apart from the server's: its own pages alone, the same ID or not", async () => {
     const own = [panel("p1", ["t1"], { machine_id: "box" })];
-    const { store, calls } = withPcs(own, { desk: [panel("p1", ["t1"]), panel("p2", ["t2"], { machine_id: "its-ssh-pc" })] });
+    const { store, calls } = withPcs(own, { desk: [panel("p1", ["t1"]), panel("p2", ["t2"], { machine_id: "its-other-pc" })] });
     store.trackPcs(["desk"]);
     expect(store.keptByPc("desk")).toBe(true);
     expect(store.keptByPc("box")).toBe(false);
@@ -573,8 +571,8 @@ describe("a paired PC's own panels, when a read goes unanswered or the PC goes",
 
 describe("panelFailure", () => {
   it("is the server's code where the panel has words for it, and says which request went unanswered or unoffered", () => {
-    for (const code of ["browser_wrong_pc", "browser_panel_closed", "browser_pc_unsupported", "browser_relay_unsupported", "browser_viewer_elsewhere", "browser_forward_failed",
-      "browser_panels_full", "browser_profile_not_shared", "pane_not_found", "machine_not_found", "machine_offline", "owner_only", "read_only"]) {
+    for (const code of ["browser_panel_closed", "browser_pc_unsupported", "browser_relay_unsupported",
+      "browser_panels_full", "browser_profile_not_shared", "pane_not_found", "machine_not_found", "read_only"]) {
       expect(panelFailure(refusal(code))).toBe(code as ReturnType<typeof panelFailure>);
     }
     expect(panelFailure(noRoute())).toBe("unoffered");

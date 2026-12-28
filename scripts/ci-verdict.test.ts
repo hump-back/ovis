@@ -4,17 +4,18 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { evaluateValue, type Value } from "./workflow-expression.ts";
 
 // ci.yml's CI verdict: the one required check. Its decision step runs here with each needed job's result planted.
 type Step = { id?: string; name?: string; if?: string; uses?: string; run?: string; env?: Record<string, string>; with?: Record<string, string>; "continue-on-error"?: boolean; "timeout-minutes"?: number };
-type Job = { name?: string; needs?: string[]; if?: string; uses?: string; permissions?: Record<string, string>; outputs?: Record<string, string>; strategy?: { matrix?: { shard?: string[] } }; steps?: Step[] };
+type Job = { name?: string; needs?: string[]; if?: string; uses?: string; permissions?: Record<string, string>; outputs?: Record<string, string>; strategy?: { matrix?: { shard?: string } }; steps?: Step[] };
 const root = fileURLToPath(new URL("../", import.meta.url));
 const ci = Bun.YAML.parse(readFileSync(`${root}.github/workflows/ci.yml`, "utf8")) as { jobs: Record<string, Job> };
 const verdict = ci.jobs["verdict"]!;
 const decide = verdict.steps!.find((step) => step.name === "Check the needed jobs")!;
 const titleStep = verdict.steps!.find((step) => step.name === "Check the pull request's current title and description")!;
 
-const PASSED = { CHANGES_RESULT: "success", CODE: "true", FAST_RESULT: "success", FAST_PARTS: "true", INTEGRATION_BROWSER_RESULT: "success", WINDOWS_RESULT: "success", HOOK_RESULT: "success", COVERED: "" };
+const PASSED = { CHANGES_RESULT: "success", CODE: "true", FAST_RESULT: "success", FAST_PARTS: "true", INTEGRATION_BROWSER_RESULT: "success", WINDOWS_RESULT: "success", HOOK_RESULT: "success", NEXT_ONLY: "", COVERED: "" };
 // the run as the runner names it: a push to main unless a case says otherwise
 const PUSH = { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main", GITHUB_SHA: "a".repeat(40), GITHUB_SERVER_URL: "https://github.com", GITHUB_REPOSITORY: "o/r" };
 function decided(results: Partial<typeof PASSED> & Partial<typeof PUSH>): { status: number | null; output: string } {
@@ -32,7 +33,8 @@ describe.skipIf(process.platform === "win32")("CI verdict", () => {
       CHANGES_RESULT: "${{ needs.changes.result }}",
       CODE: "${{ needs.changes.outputs.code }}",
       FAST_RESULT: "${{ needs.fast.result }}",
-      FAST_PARTS: "${{ needs.fast.outputs.passed_1 == 'true' && needs.fast.outputs.passed_2 == 'true' && needs.fast.outputs.passed_3 == 'true' }}",
+      NEXT_ONLY: "${{ needs.changes.outputs.next_only }}",
+      FAST_PARTS: "${{ needs.changes.outputs.next_only == 'true' && needs.fast.outputs.passed_next == 'true' || needs.fast.outputs.passed_1 == 'true' && needs.fast.outputs.passed_2 == 'true' && needs.fast.outputs.passed_3 == 'true' }}",
       INTEGRATION_BROWSER_RESULT: "${{ needs.integration-browser.result }}",
       WINDOWS_RESULT: "${{ needs.windows-install.result }}",
       HOOK_RESULT: "${{ needs.hook-kill-tests.result }}",
@@ -45,8 +47,10 @@ describe.skipIf(process.platform === "win32")("CI verdict", () => {
 
   it("needs every Fast checks part to say it passed, so a part dropped from the matrix or never run is a no", () => {
     const fast = ci.jobs["fast"]!;
-    const shards = fast.strategy!.matrix!.shard!;
-    expect(shards).toEqual(["1/3", "2/3", "3/3"]);
+    const parts = (next_only: string | null) => evaluateValue(fast.strategy!.matrix!.shard!, { needs: { changes: { outputs: { next_only } } } }) as string[];
+    // a change to next/ alone takes one part, and every other the three
+    expect(["true", "false", "", null].map(parts)).toEqual([["next"], ["1/3", "2/3", "3/3"], ["1/3", "2/3", "3/3"], ["1/3", "2/3", "3/3"]]);
+    const shards = [...parts(null), ...parts("true")];
     const keys = shards.map((shard) => `passed_${shard.split("/")[0]}`);
     // each part writes its own shard's output, and the job hands every one of them on
     expect(fast.outputs).toEqual(Object.fromEntries(keys.map((key) => [key, `\${{ steps.passed.outputs.${key} }}`])));
@@ -61,8 +65,15 @@ describe.skipIf(process.platform === "win32")("CI verdict", () => {
       expect(readFileSync(output, "utf8")).toBe(`passed_${shard.split("/")[0]}=true\n`);
       rmSync(join(output, ".."), { recursive: true, force: true });
     }
-    // every key required, none left out
-    expect(decide.env!["FAST_PARTS"]).toBe(`\${{ ${keys.map((key) => `needs.fast.outputs.${key} == 'true'`).join(" && ")} }}`);
+    // every key required, none left out; the one part of a change to next/ alone counts for such a change only
+    const passed = (next_only: string, ...said: string[]): Value =>
+      evaluateValue(decide.env!["FAST_PARTS"], { needs: { changes: { outputs: { next_only } }, fast: { outputs: Object.fromEntries(said.map((key) => [key, "true"])) } } });
+    const three = keys.slice(0, 3);
+    for (const only of ["true", ""]) {
+      expect(passed(only, ...three)).toBe(true);
+      for (const lost of three) expect(passed(only, ...three.filter((key) => key !== lost))).toBe(false);
+    }
+    expect([passed("true", "passed_next"), passed("", "passed_next"), passed("", "passed_next", "passed_1", "passed_2")]).toEqual([true, false, false]);
     // a green aggregate with a part's output missing or false still fails
     for (const parts of ["false", ""]) {
       const { status, output } = decided({ FAST_PARTS: parts });
@@ -74,6 +85,12 @@ describe.skipIf(process.platform === "win32")("CI verdict", () => {
   it("passes when every needed job passed, and when Native Windows install was skipped because no code changed", () => {
     expect(decided({}).status).toBe(0);
     expect(decided({ CODE: "false", WINDOWS_RESULT: "skipped" }).status).toBe(0);
+  });
+
+  it("takes skipped hook kill tests for a change to next/ alone, never ones that failed or were cancelled", () => {
+    expect(decided({ NEXT_ONLY: "true", HOOK_RESULT: "skipped" }).status).toBe(0);
+    for (const HOOK_RESULT of ["failure", "cancelled", "success"]) expect(decided({ NEXT_ONLY: "true", HOOK_RESULT }).status).toBe(1);
+    for (const [name, value] of [["FAST_RESULT", "failure"], ["FAST_PARTS", "false"], ["WINDOWS_RESULT", "skipped"]] as const) expect(decided({ NEXT_ONLY: "true", HOOK_RESULT: "skipped", [name]: value }).status).toBe(1);
   });
 
   it("fails on any needed job that failed or was cancelled, and on a skip Detect changes did not make", () => {
@@ -225,7 +242,8 @@ describe.skipIf(process.platform === "win32")("CI verdict", () => {
     try { expect(await other.run().exited).toBe(1); } finally { await other.server.stop(true); }
   });
 
-  it("asks again after a rate limit, a server error or a GraphQL rate limit, logs the limit, and fails closed when it never clears", async () => {
+  // a test for each case, with a node of its own: the four in one test took a busy machine longer than a test's 5 s
+  it("asks again after a rate limit, a server error or a GraphQL rate limit, and logs the limit", async () => {
     const good = pull("fix(chat): keep the finished turn finished after Send");
     const recovers = graphql([limited, () => new Response("busy", { status: 502 }), () => Response.json({ errors: [{ type: "RATE_LIMITED", message: "slow down" }] }), good]);
     try {
@@ -238,7 +256,9 @@ describe.skipIf(process.platform === "win32")("CI verdict", () => {
     } finally {
       await recovers.server.stop(true);
     }
-    // four tries, then the check fails rather than passing unchecked
+  });
+
+  it("fails closed after four tries when the rate limit never clears", async () => {
     const never = graphql([limited]);
     try {
       const child = never.run();
@@ -248,6 +268,9 @@ describe.skipIf(process.platform === "win32")("CI verdict", () => {
     } finally {
       await never.server.stop(true);
     }
+  });
+
+  it("ends a try whose answer stops halfway at its bound, asks again, and fails closed", async () => {
     // a server that sends its headers and part of a body, then nothing: each try ends at its bound and is asked again, then the check fails
     // The test ends each bound itself, once that try has its headers. The clock's 200 ms also ran while node started and
     // this process was busy, and could end a try before the server saw it
@@ -272,7 +295,9 @@ describe.skipIf(process.platform === "win32")("CI verdict", () => {
     } finally {
       await silent.stop(true);
     }
-    // a refusal that is no rate limit is not asked again
+  });
+
+  it("does not ask again after a refusal that is no rate limit", async () => {
     const refused = graphql([() => new Response("bad credentials", { status: 401 })]);
     try {
       expect(await refused.run().exited).toBe(1);

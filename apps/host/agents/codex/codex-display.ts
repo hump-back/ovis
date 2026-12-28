@@ -16,11 +16,15 @@ import { activeExchange, codexColumns, completedExchange, runningQuestion } from
 import { sharedDisplayWriters, type SharedDisplayWriters } from "./codex-display-locks.ts";
 import { codexDisplayStatus, statusConfigured } from "./codex-display-status.ts";
 import { loadedCodexView, type LoadedView } from "./codex-display-store.ts";
-import { record } from "./codex-transcript-parser.ts";
+import { record, string } from "./codex-transcript-parser.ts";
 import { tipStripped } from "./tip/codex-tip.ts";
 
 /** Windows tells a process's start through its own handle (process-start.ts answers null there). */
 const processStartIdentity = (pid: number) => process.platform === "win32" ? windowsProcessStarted(pid) ?? null : unixProcessStartIdentity(pid);
+
+const INPUT_BOX = /(?:^|│ *)[›»]/m;
+const REDRAW_MS = 30;
+const LOCK_GAP_MS = 30;
 
 type CodexDisplayProcess = { home: string; birth: number; pid: number };
 type DisplayLaunch = { owner: CodexDisplayProcess; args: string[]; writers: SharedDisplayWriters | null };
@@ -51,17 +55,21 @@ async function displayLaunch(pane: HerdrPane, configuredHome?: string): Promise<
     if (birth === null) return null;
     let writers: DisplayLaunch["writers"] = null;
     let home = await certainProcessCodexHome(pid, front.argv);
-    if (process.platform === "win32") home = windowsCodexHome(pid, birth, configuredHome ?? defaultCodexHome());
+    if (process.platform === "win32") home = await windowsCodexHome(pid, birth, configuredHome ?? defaultCodexHome());
     if (home === null) {
       const fallback = configuredHome ?? defaultCodexHome();
-      const store = await paneProcessStore(front, fallback);
-      if (store) {
-        if (store.lockHolderBirth !== birth) return null;
-        home = store.home;
-      } else {
-        writers = sharedDisplayWriters(fallback, pid);
-        if (!writers) return null;
-        home = fallback;
+      // Codex lets go of each of its database locks now and then, for a few milliseconds: a look between proves nothing
+      // (#6973). The time counts from the end of the first look, so a slow PC looks again too
+      for (let regained = Infinity; home === null;) {
+        const store = await paneProcessStore(front, fallback);
+        if (store && store.lockHolderBirth !== birth) return null;
+        writers = store ? null : sharedDisplayWriters(fallback, pid);
+        if (store || writers) home = store?.home ?? fallback;
+        else if (process.platform !== "linux" || Date.now() >= regained) return null;
+        else {
+          regained = Math.min(regained, Date.now() + LOCK_GAP_MS);
+          await Bun.sleep(10);
+        }
       }
     }
     if (configuredHome && home !== configuredHome) return null;
@@ -92,10 +100,20 @@ async function displayRollout(pane: HerdrPane, hint: CodexResumeHint | null, lau
       const started = processStartedAt(pid);
       if (pid !== hint.pid || started === null || hint.time < Math.floor(started / 1000) || hint.time > Math.floor(Date.now() / 1000)) return null;
     }
-    const screen = await paneRead({ paneId: pane.pane_id, source: "detection", timeoutMs: 2000 });
-    if (screen.truncated) return null;
     const rows = pane.scroll?.viewport_rows ?? pane.grid?.rows;
-    const live = rows ? screen.text.replace(/\r?\n$/, "").split("\n").slice(-rows).join("\n") : screen.text;
+    const look = async () => {
+      const { text, truncated } = await paneRead({ paneId: pane.pane_id, source: "detection", timeoutMs: 2000 });
+      return truncated ? null : rows ? text.replace(/\r?\n$/, "").split("\n").slice(-rows).join("\n") : text;
+    };
+    const boxless = (screen: string) => !INPUT_BOX.test(screen.trimEnd().split("\n").slice(-8).join("\n"));
+    let live = await look();
+    // Without its alternate screen, Codex at work clears its input box and draws it again below the lines it adds. A
+    // look between the two shows no conversation at all, for a few milliseconds (#6973)
+    for (const drawn = Date.now() + REDRAW_MS; live !== null && pane.agent_status === "working" && boxless(live) && Date.now() < drawn;) {
+      await Bun.sleep(10);
+      live = await look();
+    }
+    if (live === null) return null;
     const columns = codexColumns(live);
     const status = codexDisplayStatus(live, columns, pane.grid?.cols);
     if (status !== undefined) {
@@ -107,7 +125,7 @@ async function displayRollout(pane: HerdrPane, hint: CodexResumeHint | null, lau
         if (!current || current.requireName && !writers.requireName) return null;
         if (current.births.get(view.writer) !== writers.births.get(view.writer)) return null;
       }
-      return { ...owner, path: view.path, view, editor: columns ? columns[columns.focus] : live };
+      return { ...owner, path: view.path, view, editor: columns ? columns.focus === "side" ? columns.side : columns.main : live };
     }
     if (writers) return null;
     if (!columns && /│|Side from main thread|Ask a follow-up question/.test(live)) return null;
@@ -115,8 +133,23 @@ async function displayRollout(pane: HerdrPane, hint: CodexResumeHint | null, lau
     if (!loaded?.size) return null;
     const candidates = [...loaded.keys()].map(path => ({ path, text: codexHistoryTail(path, 1024 * 1024, home) }));
     if (!candidates.every(hasKnownTurn)) return null;
-    const main = columns?.main ?? live;
     const working = pane.agent_status === "working";
+    /** The side chat the side's own rows show, opened from the thread `from`, where the screen shows that one too. */
+    const sideShown = (screen: string, from?: string) => {
+      const child = working ? activeExchange(screen, candidates) : completedExchange(screen, candidates);
+      const side = child && rolloutThread(child.path), header = child && rolloutHeader(child.path);
+      const parent = string(header?.forked_from_id), path = child && loaded.get(child.path)?.segments.at(-2)?.path;
+      if (!child || !path || child.path === path || loaded.get(child.path)?.child || !side || header?.id !== side
+        || header.thread_source !== "tui_side_chat" || record(header.history_base).thread_id !== parent || from !== undefined && from !== path) return null;
+      const thread = loaded.get(path);
+      return thread?.offered && !thread.child && rolloutThread(path) === parent && rolloutHeader(path)?.id === parent
+        && (!hint || hint.threadId === parent) ? { path: child.path, side } : null;
+    };
+    if (columns?.main === null) {
+      const shown = sideShown(columns.side);
+      return shown && processStartIdentity(pid) === birth ? { ...owner, ...shown } : null;
+    }
+    const main = columns?.main ?? live;
     const candidate = working && columns?.focus !== "side" ? activeExchange(main, candidates) : completedExchange(main, candidates);
     if (!candidate) return null;
     const { path } = candidate;
@@ -129,14 +162,8 @@ async function displayRollout(pane: HerdrPane, hint: CodexResumeHint | null, lau
     const id = rolloutThread(path);
     if (!thread.offered || thread.child || !id || hint && hint.threadId !== id || rolloutHeader(path)?.id !== id) return null;
     if (columns?.focus === "side") {
-      const child = working ? activeExchange(columns.side, candidates) : completedExchange(columns.side, candidates);
-      if (!child || child.path === path || loaded.get(child.path)?.child) return null;
-      const side = rolloutThread(child.path);
-      const header = rolloutHeader(child.path);
-      if (!side || header?.id !== side || header.thread_source !== "tui_side_chat"
-        || header.forked_from_id !== id || record(header.history_base).thread_id !== id
-        || loaded.get(child.path)?.segments.at(-2)?.path !== path) return null;
-      return processStartIdentity(pid) === birth ? { ...owner, path: child.path, side } : null;
+      const shown = sideShown(columns.side, path);
+      return shown && processStartIdentity(pid) === birth ? { ...owner, ...shown } : null;
     }
     return processStartIdentity(pid) === birth ? { path, ...owner } : null;
   } catch { return null; }

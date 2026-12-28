@@ -354,7 +354,7 @@ EOF
 # herdr's checkout stays at the version first installed while Settings → Updates runs newer releases, so
 # the launcher finds the release that runs, as running_code does below (release_js, which the launcher
 # carries), and runs every command but start and stop there: status and the usage then name that
-# release, and a checkout from before `link`, `tui` or `join` still has them. start and stop stay with
+# release, and a checkout from before `link` or `join` still has them. start and stop stay with
 # the checkout, which starts that release's server and finds it by its own path. Where the release that
 # runs lacks a command too, the launcher says to update.
 # The launcher's own function stays indented: a closing brace in column 0 would end launcher_text for the tests
@@ -434,12 +434,6 @@ case "${1:-}" in
       set -- link "$@"
     else
       echo "ovis: this Ovis is from before it could add a PC to an account. Update it in Settings → Updates, then run this again" >&2
-      exit 1
-    fi
-    ;;
-  tui)
-    if ! grep -qs '"tui"' "$code/scripts/plugin.ts"; then
-      echo "ovis: this Ovis is from before ovis tui. Update it in Settings → Updates, then run this again" >&2
       exit 1
     fi
     ;;

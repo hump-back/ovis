@@ -174,7 +174,7 @@ describe("agentStepOrder", () => {
     { pane_id: "p2", workspace_id: "w1" },
     { pane_id: "p3", workspace_id: "w2", agent: "codex" },
   ]);
-  const remote = machine("remote", "connected", [{ pane_id: "p1", workspace_id: "w9", agent: "gjc" }]);
+  const remote = machine("remote", "connected", [{ pane_id: "p1", workspace_id: "w9", agent: "omp" }]);
   const away = machine("away", "error", [{ pane_id: "p1", workspace_id: "w1", agent: "claude" }]);
 
   it("lists agents alone, in herdr's order across the PCs that answer", () => {
@@ -230,7 +230,7 @@ describe("zoomedAway", () => {
     const roster = machine("local", "connected", [
       { pane_id: "a", workspace_id: "w1", agent: "claude" },
       { pane_id: "b", workspace_id: "w1", agent: "codex" },
-      { pane_id: "c", workspace_id: "w2", agent: "gjc" },
+      { pane_id: "c", workspace_id: "w2", agent: "omp" },
     ]);
     const layouts = on === null ? [] : [{ tab_id: "w1:t", workspace_id: "w1", zoomed: zoom, focused_pane_id: on, panes: [], splits: [] }];
     return { ...roster, snapshot: { ...roster.snapshot, layouts } } as unknown as Machine;

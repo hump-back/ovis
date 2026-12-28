@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { compareReleaseTriples, compareStrictSemver, isReleaseTriple, laterOvisVersion, semverAtLeast, tripleAtLeast } from "./semver.ts";
+import { compareReleaseTriples, isReleaseTriple, laterOvisVersion, tripleAtLeast } from "./semver.ts";
 
 describe("platform semver helpers", () => {
   it("validates and orders strict release triples", () => {
@@ -15,21 +15,6 @@ describe("platform semver helpers", () => {
     expect(tripleAtLeast("0.157.0", "0.157.0")).toBe(true);
     expect(tripleAtLeast("0.156.9", "0.157.0")).toBe(false);
     expect(tripleAtLeast("devel", "0.157.0")).toBe(false);
-  });
-
-  it("enforces strict semver and prerelease ordering", () => {
-    expect(compareStrictSemver("v2.7.3", "v2.7.3")).toBe(0);
-    expect(compareStrictSemver("v2.7.3+build.5", "v2.7.3")).toBe(0);
-    expect(compareStrictSemver("v2.7.3-rc.1", "v2.7.3")).toBe(-1);
-    expect(compareStrictSemver("v2.7.4-rc.1", "v2.7.3")).toBe(1);
-    for (const [version, expected] of [
-      ["v2.7.2", false], ["v2.7.3-rc.1", false], ["v2.7.3junk", false],
-      ["v02.7.3", false], ["v2.07.3", false], ["v2.7.3x", false], ["v2.7.3.4", false], ["v2.7.3+foo..bar", false],
-      ["v2.7.1234567890", false], ["v2.7.4-", false], ["v2.7.4-rc.01", false],
-      ["v2.7.3", true], ["v2.7.4-rc.1", true], ["v2.7.3+build.5", true], ["2.8.0", true],
-    ] as const) {
-      expect(semverAtLeast(version, "v2.7.3")).toBe(expected);
-    }
   });
 
   it("compares Ovis releases and betas strictly", () => {

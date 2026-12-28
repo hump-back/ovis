@@ -76,7 +76,6 @@ const ports: SocketPorts = {
     return false;
   },
   emit: () => {},
-  changeLease: () => { leaseVersion += 1; },
   inputLease: () => `lease-${String(leaseVersion)}`,
   accountOpensAll: () => false,
   endProbe: () => {},

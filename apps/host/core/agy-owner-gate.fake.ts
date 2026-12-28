@@ -147,7 +147,7 @@ function fixture(dir: string) {
   };
   const writes: string[] = [];
   const record: RecordInput = (method, text) => { writes.push(`${owner}:${method}:${text}`); };
-  const hooks: { read?: () => void; screen?: string; idleScreen?: () => string; closing?: () => void } = {};
+  const hooks: { pid?: () => number; stalls?: (method: string) => boolean; read?: () => void; screen?: string; idleScreen?: () => string; closing?: () => void } = {};
   const unwritten = (screen: () => string) => {
     release?.();
     release = undefined;
@@ -159,7 +159,7 @@ function fixture(dir: string) {
       case "pane.get": return { pane };
       case "agent.get": return { agent: pane };
       case "pane.process_info": return { process_info: { pane_id: id, shell_pid: process.ppid,
-        foreground_processes: [{ pid: process.pid, name: "agy", argv: ["agy"] }] } };
+        foreground_processes: [{ pid: hooks.pid?.() ?? process.pid, name: "agy", argv: ["agy"] }] } };
       case "pane.read": {
         const text = pane.agent_status === "blocked" ? hooks.screen ?? question : hooks.idleScreen?.() ?? "";
         hooks.read?.();
@@ -174,6 +174,7 @@ function fixture(dir: string) {
       client.data += chunk.toString();
       if (!client.data.includes("\n")) return;
       const { id, method, params } = request(client.data);
+      if (hooks.stalls?.(method)) return;
       const result = lookup(method);
       if (!result) {
         if (!isRecord(params)) throw new TypeError("Missing RPC params");

@@ -46,9 +46,9 @@ export function createTasksApi(transport: OvisTransport, machineId: string): Tas
     local();
     return requestJson<T>(transport, TASK_PATH + suffix, { method: "GET", ...(signal && { signal }) });
   };
-  const post = async (action: string, data: unknown, signal?: AbortSignal) => {
+  const post = async (action: "start" | "assign" | "cancel" | "report", data: unknown, signal?: AbortSignal) => {
     local();
-    return sendSessionChange<NativeTask>(transport, TASK_PATH + "/" + action, data, signal);
+    return sendSessionChange<NativeTask>(transport, `tasks.${action}`, TASK_PATH + "/" + action, data, signal);
   };
   const query = (id: string) => "?id=" + encodeURIComponent(required(id, "task id"));
   return {
@@ -96,7 +96,7 @@ export function createTasksApi(transport: OvisTransport, machineId: string): Tas
     },
     async artifact(id, path, options = {}) {
       assertKnownKeys({ ...options }, ["signal"], "tasks.artifact");
-      const result = await sendSessionChange<WorkerArtifact>(transport, machinePath(machineId, ARTIFACT_PATH),
+      const result = await sendSessionChange<WorkerArtifact>(transport, "tasks.artifact", machinePath(machineId, ARTIFACT_PATH),
         { id: required(id, "task id"), path: required(path, "artifact path") }, options.signal);
       if (result?.path !== path || typeof result.base64 !== "string") {
         throw new OvisError({ kind: "protocol", code: "invalid_artifact", message: "The worker artifact was not confirmed." });

@@ -50,6 +50,10 @@ export class NativeTasks {
   private readonly holding = new WeakSet<RecordEntry>();
   private stopped = false;
   private pending = false;
+  /** a task got its report */
+  onReport: ((task: NativeTask) => void) | undefined;
+  /** a tab was opened for a task of the agent in the pane `from` */
+  onOpened: ((paneId: string, from: string) => void) | undefined;
   constructor(stateDir?: string, private readonly now = Date.now) {
     if (stateDir) this.file = join(stateDir, "native-tasks-v1.json");
   }
@@ -178,12 +182,14 @@ export class NativeTasks {
     const time = this.now();
     const task: NativeTask = { id: crypto.randomUUID(), agent: input.agent, from: input.from, ...("to" in input && { to: input.to }),
       state: "opening", createdAt: time, updatedAt: time };
-    rows.push({ task, key, request });
+    const row: RecordEntry = { task, key, request };
+    rows.push(row);
     try { this.save(); } catch (error) { rows.pop(); throw error; }
     void run(task.id).catch(error => {
       this.opening(task.id, { state: "unknown", reason: error instanceof NativeTaskError ? error.code : "launch_unconfirmed" });
     });
-    return task;
+    // `run` can refuse before its first wait: the caller hears that at once
+    return row.task;
   }
 
   /** A reason belongs to the state it came with: each change names its own, or has none. */
@@ -219,7 +225,10 @@ export class NativeTasks {
   opening(id: string, patch: Partial<Pick<NativeTask, "state" | "to" | "waiting" | "reason">>): boolean {
     const row = this.row(id);
     if (this.stopped || row.task.state !== "opening") return false;
-    if (patch.to) this.holding.add(row);
+    if (patch.to) {
+      this.holding.add(row);
+      this.onOpened?.(patch.to, row.task.from);
+    }
     this.update(row, { waiting: false, ...patch }, patch.reason);
     return true;
   }
@@ -314,6 +323,7 @@ export class NativeTasks {
       if (uploads.length) this.discardArtifacts(id);
       throw error;
     }
+    this.onReport?.(updated);
     return updated;
   }
 }

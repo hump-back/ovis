@@ -1,0 +1,40 @@
+[0m[1m[38;2;25;103;210mCommand[0m
+[0m[1m[38;2;25;103;210m  ⎿  [0m[38;2;60;64;67mUser declined the tool call[0m
+
+[0m[38;2;218;220;224m────────────────────────────────────────────────────────────[0m
+[0m[1m[38;2;25;103;210m> Use your ask_question tool to ask me one question where several answers may be chosen: "Which days are you open?"[0m
+[0m[1m[38;2;25;103;210m  with the options Monday, Tuesday, Wednesday and Thursday. Then reply with just my answers.[0m
+
+[0m[1m[38;2;227;116;0m?[0m Which days are you open?
+[0m[1m[38;2;25;103;210m> Tuesday, Thursday[0m
+
+  [0m[38;2;32;33;36mTuesday, Thursday[0m
+
+[0m[38;2;218;220;224m────────────────────────────────────────────────────────────[0m
+[0m[1m[38;2;25;103;210m> Use your ask_question tool to ask me one question where several answers may be chosen: "Which fruits do you sell?"[0m
+[0m[1m[38;2;25;103;210m  with the options Apples, Pears and Plums. Then reply with just my answers.[0m
+
+[0m[1m[38;2;227;116;0m?[0m Which fruits do you sell?
+[0m[1m[38;2;25;103;210m> Apples, cherries from the garden behind the house, but only in June and only on Saturdays[0m
+
+  [0m[38;2;32;33;36mApples, cherries from the garden behind the house, but only in June and only on Saturdays[0m
+
+[0m[38;2;218;220;224m────────────────────────────────────────────────────────────[0m
+[0m[1m[38;2;25;103;210m> Use your ask_question tool to ask me one question with one answer: "Which bread?" with the options Rye and Wheat.[0m
+[0m[1m[38;2;25;103;210m  Then reply with just my answer.[0m
+
+[0m[1m[38;2;227;116;0m?[0m Which bread?
+[0m[1m[38;2;25;103;210m> sourdough[0m
+
+  [0m[38;2;32;33;36msourdough[0m
+
+[0m[38;2;218;220;224m────────────────────────────────────────────────────────────[0m
+[0m[1m[38;2;25;103;210m> Run exactly this one shell command and nothing else, in the foreground, then say done: sleep 12[0m
+
+[0m[38;2;227;116;0m○[0m [0m[1m[38;2;227;116;0mRunning[0m [0m[38;2;60;64;67m(sleep 12)[0m [0m[38;2;60;64;67m(ctrl+o to expand)[0m
+⣯ [0m[38;2;95;99;104mRunning command... [0m[38;2;66;133;244m1s[0m
+[0m[38;2;95;99;104m▸ After that, reply with just the word pear. (alt+m to send immediately)[0m
+[0m[38;2;218;220;224m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+[0m[38;2;66;133;244m>[0m
+[0m[38;2;218;220;224m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+[0m[38;2;95;99;104m  Press up to edit queued messages                                                               Claude Sonnet 5.5 · low[0m

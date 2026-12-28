@@ -7,6 +7,7 @@ import { appContext } from "./app-context.ts";
 import { withDemoBrowser } from "./demo-browser.ts";
 import { drawsNoDroplet } from "./draws-no-droplet.ts";
 import { openSettingsPage } from "./settings-page.ts";
+import { sheetsSettled } from "./sheets-settled.ts";
 
 const evidence = process.env.UI_EVIDENCE_DIR;
 const patch = `(() => {
@@ -18,7 +19,7 @@ const patch = `(() => {
   const names = { local: "Laptop", work: "Work PC", lab: "Lab PC" };
   const roster = (original) => ids.map((id) => {
     const machine = structuredClone(original.find((item) => item.id === "local"));
-    machine.id = id; machine.kind = id === "local" ? "local" : "ssh";
+    machine.id = id; machine.kind = id === "local" ? "local" : "address";
     machine.name = names[id];
     machine.state = "connected";
     return machine;
@@ -182,6 +183,9 @@ await withDemoBrowser({ tempPrefix: "herdr-hide-pc-demo-", prefix: "/", afterTra
         await palette.getByRole("searchbox", { name: "Search panes and actions", exact: true }).fill("Show in sidebar");
         await palette.getByRole("option").filter({ hasText: "Show in sidebar" }).first().click();
         const fromPalette = page.locator(".settings-dialog").getByRole("switch", { name: "Show Work PC in sidebar", exact: true });
+        await fromPalette.waitFor();
+        // Settings rises from the bottom edge: a press on the switch meanwhile can come up beside it and switch nothing
+        await sheetsSettled(page);
         await fromPalette.click();
         await page.waitForFunction(() => JSON.parse(localStorage.getItem("ovis:selection") ?? "null")?.machine_id === "local");
         await page.keyboard.press("Escape");

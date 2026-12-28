@@ -6,8 +6,8 @@ import type { Machine, MachineEvent } from "../../../../packages/protocol/machin
 import type { AgentRowTokens } from "../../../../packages/protocol/pane-tokens.ts";
 import type { CompletionTracker } from "../../panes/completion.ts";
 import { subscribeMachineEvents } from "./machine-events.ts";
+import { QUICK_TRIES } from "./machines-parts.ts";
 import { MachineManager } from "./machines.ts";
-import { MachineActionRequired } from "./machine-setup.ts";
 import type { PushService } from "../notify/push-payload.ts";
 
 type Runtime = { machine: Machine; attempts: number; retry?: ReturnType<typeof setTimeout> };
@@ -22,7 +22,7 @@ it("tells how long until it tries a PC again on its own only while that try wait
   const internals = manager as unknown as Internals;
   const reconnect = spyOn(internals, "reconnect").mockImplementation(async () => {});
   cleanups.push(async () => { reconnect.mockRestore(); await manager.stop(); rmSync(dir, { recursive: true, force: true }); });
-  const runtime = internals.runtime({ id: "pc", kind: "ssh", name: "PC", target: { destination: "pc" }, enabled: true, state: "reconnecting", snapshot: null, error: "ssh: connect to host pc port 22: Connection refused" });
+  const runtime = internals.runtime({ id: "pc", kind: "address", name: "PC", address: "https://pc.example", enabled: true, state: "reconnecting", snapshot: null, error: "Remote herdr unavailable (502)" });
   internals.machines.set("pc", runtime);
   const listed = () => manager.list().find((machine) => machine.id === "pc")!;
   expect(listed().retry_in_ms).toBeUndefined();
@@ -30,9 +30,9 @@ it("tells how long until it tries a PC again on its own only while that try wait
   let clock = 1_000;
   const now = spyOn(performance, "now").mockImplementation(() => clock);
   cleanups.push(() => now.mockRestore());
-  runtime.attempts = 3;
+  runtime.attempts = QUICK_TRIES + 2;
   internals.retryLater(runtime);
-  // the fourth try waits 8 s
+  // the third try after the quick ones waits 8 s
   expect(listed().retry_in_ms).toBe(8_000);
   clock += 3_000;
   expect(listed().retry_in_ms).toBe(5_000);
@@ -42,22 +42,37 @@ it("tells how long until it tries a PC again on its own only while that try wait
   expect(listed().retry_in_ms).toBeUndefined();
 });
 
-it("tells how long tries have failed in a row since the PC was last up, never counting a session lost, a sign-in wait or a run a person ended", () => {
+it("tries a PC that was lost once a second for as long as an update of its Ovis takes, and then ever less often", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ovis-retry-waits-"));
+  const manager = new MachineManager(dir, {} as PushService, {} as CompletionTracker, async () => { throw new Error("fixture local offline"); }, { now: () => 0 });
+  cleanups.push(async () => { await manager.stop(); rmSync(dir, { recursive: true, force: true }); });
+  const internals = manager as unknown as Internals;
+  const runtime = internals.runtime({ id: "pc", kind: "address", name: "PC", address: "https://pc.example", enabled: true, state: "reconnecting", snapshot: null, error: null });
+  internals.machines.set("pc", runtime);
+  const waits = Array.from({ length: 15 }, () => {
+    internals.retryLater(runtime);
+    clearTimeout(runtime.retry);
+    return manager.list().find((machine) => machine.id === "pc")!.retry_in_ms! / 1_000;
+  });
+  expect(waits).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 2, 4, 8, 16, 32, 60, 60]);
+});
+
+it("tells how long tries have failed in a row since the PC was last up, never counting a session lost or a run a person ended", () => {
   const dir = mkdtempSync(join(tmpdir(), "ovis-failing-ms-"));
   const manager = new MachineManager(dir, {} as PushService, {} as CompletionTracker, async () => { throw new Error("fixture local offline"); });
   const internals = manager as unknown as Internals;
   const reconnect = spyOn(internals, "reconnect").mockImplementation(async () => {});
   cleanups.push(async () => { reconnect.mockRestore(); await manager.stop(); rmSync(dir, { recursive: true, force: true }); });
-  const runtime = internals.runtime({ id: "pc", kind: "ssh", name: "PC", target: { destination: "pc" }, enabled: true, state: "connected", snapshot: null, error: null }) as Runtime & { generation: number };
+  const runtime = internals.runtime({ id: "pc", kind: "address", name: "PC", address: "https://pc.example", enabled: true, state: "connected", snapshot: null, error: null }) as Runtime & { generation: number };
   internals.machines.set("pc", runtime);
   const listed = () => manager.list().find((machine) => machine.id === "pc")!;
-  const fail = (error: string | Error) => internals.lost(runtime, runtime.generation, typeof error === "string" ? new Error(error) : error);
+  const fail = (error: string) => internals.lost(runtime, runtime.generation, new Error(error));
   let clock = 1_000;
   const now = spyOn(performance, "now").mockImplementation(() => clock);
   cleanups.push(() => now.mockRestore());
 
   // a session that was up and is lost: nothing has failed yet, its first try again is waited for
-  fail("SSH bridge connection interrupted");
+  fail("Connection to this PC was lost");
   expect([listed().state, listed().failing_ms]).toEqual(["reconnecting", undefined]);
   clock += 1_000;
   fail("Remote herdr unavailable (503)");
@@ -65,14 +80,6 @@ it("tells how long tries have failed in a row since the PC was last up, never co
   clock += 4_000;
   fail("Remote herdr unavailable (503)");
   expect(listed().failing_ms).toBe(4_000);
-
-  // a try that waits on a Windows sign-in ends the run: the failure after the sign-in starts a new one
-  fail(new MachineActionRequired("Sign in to Windows on PC", "windows_login"));
-  expect(listed().failing_ms).toBeUndefined();
-  clock += 60_000;
-  runtime.machine.action_required = null;
-  fail("Remote herdr unavailable (503)");
-  expect(listed().failing_ms).toBe(0);
 
   // turned off and on again by a person: a new run too
   clock += 30_000;
@@ -93,9 +100,9 @@ it("tells the time left in the machine events SSE and the socket send, read agai
   let clock = 1_000;
   const now = spyOn(performance, "now").mockImplementation(() => clock);
   cleanups.push(async () => { now.mockRestore(); reconnect.mockRestore(); await manager.stop(); rmSync(dir, { recursive: true, force: true }); });
-  const runtime = internals.runtime({ id: "pc", kind: "ssh", name: "PC", target: { destination: "pc" }, enabled: true, state: "reconnecting", snapshot: null, error: "ssh: connect to host pc port 22: Connection refused" });
+  const runtime = internals.runtime({ id: "pc", kind: "address", name: "PC", address: "https://pc.example", enabled: true, state: "reconnecting", snapshot: null, error: "Remote herdr unavailable (502)" });
   internals.machines.set("pc", runtime);
-  runtime.attempts = 3;
+  runtime.attempts = QUICK_TRIES + 2;
   internals.retryLater(runtime);
   let changeTokens: (rows: AgentRowTokens | null) => void = () => {};
   const herdrSidebar = { get: () => null, subscribe(listener: (rows: AgentRowTokens | null) => void) { changeTokens = listener; return () => {}; } };

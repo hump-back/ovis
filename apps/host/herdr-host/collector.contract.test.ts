@@ -205,7 +205,8 @@ describe("a pane moved to another workspace outside this server (#1503)", () => 
       target = await workspaceCreate({ cwd: stateDir, label: "ovis-test-moved-ids-target" });
       app = createServer({ port: 0, stateDir });
       await app.statusReady;
-      const from = source.root_pane.pane_id;
+      const from = source.root_pane.pane_id, { preferences } = app.context.services;
+      preferences.set({ settings: {}, pins: [`local:${from}`] });
       const mover: ServerMessage[] = [], stayer: ServerMessage[] = [];
       const moverWs = await open(mover), stayerWs = await open(stayer);
       for (const ws of [moverWs, stayerWs]) ws.send(JSON.stringify({ type: "attach", pane_id: from, cols: 80, rows: 24 }));
@@ -221,6 +222,8 @@ describe("a pane moved to another workspace outside this server (#1503)", () => 
       const moved = mover.findIndex((frame) => frame.type === "pane-moved");
       expect(mover[moved]).toEqual({ type: "pane-moved", from, to });
       expect(moved).toBeLessThan(mover.findIndex((frame) => frame.type === "session-changed"));
+      // whoever pinned it still finds it first
+      expect(preferences.get().pins).toEqual([`local:${to}`]);
       moverWs.send(JSON.stringify({ type: "detach", pane_id: from }));
       moverWs.send(JSON.stringify({ type: "attach", pane_id: to, cols: 80, rows: 24 }));
       await until(mover, (frame) => frame.type === "input-ready" && frame.pane_id === to, moverWs, "new-ID input-ready");

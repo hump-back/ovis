@@ -101,7 +101,7 @@ it("serves chat history and commands and returns bounded worktree errors beyond 
     await new Promise<void>((resolve, reject) => { daemon.once("error", reject); daemon.listen(socketAddress(socketPath), resolve); });
     process.env.HERDR_SOCKET = socketPath;
     forgetTranscriptState();
-    app = createServer({ port: 0, hostname: "127.0.0.1", token: "", stateDir: join(root, "state"), codexHome, herdrProfiles: async () => [], registerBridge: false, tailscaleOwner: null });
+    app = createServer({ port: 0, hostname: "127.0.0.1", token: "", stateDir: join(root, "state"), codexHome, registerBridge: false, tailscaleOwner: null });
     const base = `http://127.0.0.1:${app.port}`;
     const read = async (path: string) => {
       const start = performance.now();

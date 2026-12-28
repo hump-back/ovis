@@ -77,56 +77,13 @@ bounded private storage and absent-only response defaults.
 ## Agent of Empires IME rewrite sequences
 
 The dictation hypotheses and SwiftKey word-commit sequences in
-`scripts/terminal-safari-ime-regression.ts` and `scripts/terminal-ipad-ime-regression.ts` adapt
+`scripts/terminal-safari-ime-regression.ts`, `scripts/terminal-ipad-ime-regression.ts` and `next/ways/ways.typing.ts` adapt
 the test sequences of
 [`agent-of-empires/agent-of-empires`](https://github.com/agent-of-empires/agent-of-empires),
 `web/tests/live-terminal-ime-rewrite.spec.ts` and
 `web/src/components/__tests__/MobileLiveTerminal.composition.test.tsx`, under MIT, Copyright (c)
 2026 Nathan Brake. The MIT license text below applies. Ovis asserts them against its own xterm
 preedit and commit handling, not that project's hidden-input model.
-
-## Collie Muse record mapping
-
-`apps/host/agents/muse/muse.ts` adapts the choice of Muse Code session records that carry a conversation, and
-the reading of a tool result's JSON envelope and `tool denied:` / `tool failed:` verdicts, from
-[`AltanS/collie`](https://github.com/AltanS/collie), `bridge/journal/muse.ts`, under MIT,
-Copyright (c) 2026 Altan Sarisin. The MIT license text below applies. The session binding in
-`apps/host/agents/muse/muse-store.ts` is Ovis's own.
-
-## GOAT FleetGraph orbit layout and spring drag
-
-`src/lib/relayOrbitLayout.ts` and `src/components/RelayOrbitDialog.tsx` adapt the radial orbit
-geometry, compact overflow folding, and rubber-band / damped-spring drag motion from
-[`goat-si/goat`](https://github.com/goat-si/goat):
-`packages/v1/client-runtime/src/state/fleetLayout.ts`, and `fleetDrag.ts` and `FleetGraph.tsx` in
-`apps/web/src/v1/components/fleet/`, at revision `26e4d7a807fbd7121b3104fcfeda25277dd809aa`, under
-MIT, Copyright (c) 2026 goat-si contributors. The MIT license text below applies. Ovis's
-hub-and-spoke connection model, presence/route mapping, accessibility controls, and theme styling
-are Ovis's own.
-
-## Ovis for the desktop
-
-The desktop app (`apps/desktop`) ships these programs unmodified, downloaded at build time from
-their official releases and checked against the SHA-256 pinned in `apps/desktop/scripts/runtimes.ts`.
-None of them is in this repository.
-
-- [herdr-core](https://github.com/herdrdev/herdr-core) 0.1.23 (`hc`), under Apache-2.0, from
-  `releases.herdr.dev`. Its `LICENSE` and `THIRD-PARTY-NOTICES` ship beside it, in the app's
-  `resources/ovis/licenses/herdr-core/`.
-- [Bun](https://github.com/oven-sh/bun) 1.5.0, under MIT. Its `LICENSE.md` ships beside it, in
-  `resources/ovis/licenses/bun/`. Bun statically links JavaScriptCore and WebKit (LGPL-2) and the
-  other libraries that file lists; the sources of the WebKit it links are at
-  [oven-sh/WebKit](https://github.com/oven-sh/WebKit).
-- [Electron](https://github.com/electron/electron) 45, under MIT, Copyright (c) Electron
-  contributors and GitHub Inc. Its `LICENSE` and Chromium's `LICENSES.chromium.html` ship in the
-  app as electron-builder puts them there.
-
-The app's main process bundles [electron-updater](https://github.com/electron-userland/electron-builder)
-6.8.11 (MIT) and the packages it uses: builder-util-runtime, debug, fs-extra, has-flag, js-yaml,
-jsonfile, lazy-val, lodash.escaperegexp, lodash.isequal, ms, supports-color and universalify (MIT),
-semver (ISC), and graceful-fs and sax (Blue Oak Model License 1.0.0). Their license texts, with
-their copyright notices, ship in the app as `out/THIRD_PARTY_LICENSES.txt`, which
-`apps/desktop/scripts/build.ts` writes from the packages the bundle took in.
 
 ## oh-my-pi figure tokens
 
@@ -227,7 +184,7 @@ The sidebar's label filter (`src/lib/sidebarFilter.ts`) adapts the idea of
 `web/src/components/sidebar/filterGroups.ts` at revision
 `b3141c8a310338dedf87ebbd13a0d67ecd69030d`, that a sidebar row survives a typed filter when it, a
 header over it or a row under it matches; its substring matcher, facets and sunk/trash semantics are
-not taken over. `src/lib/pushHealth.ts` adapts its push health classifier (`web/src/lib/pushHealth.ts`)
+not taken over. `next/bridge/lib/pushHealth.ts` adapts its push health classifier (`web/src/lib/pushHealth.ts`)
 at the same revision. Under the MIT License printed above, with this copyright notice:
 
 ```
@@ -273,7 +230,7 @@ Copyright (c) 2026 T3 Tools Inc.
 - `src/lib/paletteFolders.ts`, `src/components/CommandPalette.tsx` <-
   `apps/web/src/components/CommandPalette.logic.ts`,
   `packages/client-runtime/src/state/filesystem.ts`
-- `src/components/ImageLightbox.tsx`, `src/lib/imageViewer.ts`, `src/lib/clipboard.ts` <-
+- `src/components/ImageLightbox.tsx`, `src/lib/imageViewer.ts`, `next/bridge/lib/clipboard.ts` <-
   `apps/web/src/components/chat/ZoomableImage.tsx`,
   `apps/web/src/components/chat/ExpandedImageDialog.tsx`,
   `apps/web/src/components/chat/ExpandedImagePreview.ts`,
@@ -307,7 +264,7 @@ Copyright (c) 2026 T3 Tools Inc.
   `apps/web/src/components/chat/MessagesTimeline.logic.ts`,
   `apps/web/src/components/chat/MessagesTimeline.tsx`
 - `src/components/ComposerModel.tsx`, `src/components/ComposerModel.css`,
-  `src/components/ModelPicker.tsx`, `src/components/ModelPickerChoices.tsx`,
+  `next/client/picker.tsx`, `src/components/ModelPicker.tsx`, `src/components/ModelPickerChoices.tsx`,
   `src/lib/modelPicker.ts` <-
   `apps/web/src/components/chat/ModelPickerContent.tsx`,
   `apps/web/src/components/chat/ModelPickerSidebar.tsx`,
@@ -1155,7 +1112,7 @@ SOFTWARE.
 
 ## Nerd Fonts Symbols Only
 
-`src/fonts/SymbolsNerdFontMono-Regular.woff2` is Symbols Nerd Font Mono from the
+`packages/terminal/fonts/SymbolsNerdFontMono-Regular.woff2` is Symbols Nerd Font Mono from the
 [Nerd Fonts](https://github.com/ryanoasis/nerd-fonts) v3.5.1 release (`NerdFontsSymbolsOnly.zip`),
 converted from TrueType to WOFF2 and otherwise unchanged. Nerd Fonts is under the MIT license
 below. The icon sets it gathers keep their own licenses, as Nerd Fonts lists them in
@@ -1767,6 +1724,10 @@ unchanged, plus `pretendard-hangul.css` which aliases the 86 Hangul-bearing chun
 blocks. It is the app's interface, chat and terminal Hangul typeface, under the SIL Open Font
 License 1.1 below (the package's `dist/LICENSE.txt`).
 
+`next/client/fonts/sans/` is a modified version, under the same license and, as that asks, under
+another name: "Ovis Sans". `next/client/fonts/cut.py` cuts it out of `public/variable/PretendardVariable.ttf`
+of the 1.3.9 release: the weights from 400 up and the 12,029 letters that the web font has, in 33 files.
+
 ```
 Copyright (c) 2021, Kil Hyung-jin (https://github.com/orioncactus/pretendard),
 with Reserved Font Name Pretendard.
@@ -1972,6 +1933,7 @@ See [./licenses](./licenses) for licenses of code being used in the repo:
 [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) v2.304 release, unchanged. They draw the
 terminal's Latin and the code in the chat and the interface (the stylesheet loads them under the family
 name "JetBrains Mono Web"), under the SIL Open Font License 1.1 below (the release's `OFL.txt`).
+`next/client/fonts/JetBrainsMono-Regular.woff2` is the same file; it draws the boxes and lines agents write in the new client.
 
 ```
 Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
@@ -2073,18 +2035,18 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 The browser terminal uses libghostty and includes code adapted from xterm.js, not the xterm.js package.
 
-`src/lib/terminalInput` adapts the browser input code from xterm.js 6.0.0, including Ovis's
+`packages/terminal/terminalInput` adapts the browser input code from xterm.js 6.0.0, including Ovis's
 local keyboard, mouse, and composition patches. The MIT license below applies to that port.
 xterm.js 6 includes parts of Visual Studio Code's base library (`src/vs/base`), under the same
 MIT license.
 The queue/watermark approach follows joonhoekim's MIT-licensed proposal in
 https://github.com/xtermjs/xterm.js/pull/6090.
-`src/lib/ghostty/selection.ts` adapts xterm.js 6's selection rules (selected text, word and line
+`packages/terminal/ghostty/selection.ts` adapts xterm.js 6's selection rules (selected text, word and line
 selection, from `SelectionService` and `Buffer`) to read libghostty's rows.
-`src/lib/terminalSelection/` adapts xterm.js 6.0.0's `SelectionService`, `SelectionModel`,
+`packages/terminal/terminalSelection/` adapts xterm.js 6.0.0's `SelectionService`, `SelectionModel`,
 mouse coordinates, `Linkifier` and `LinkProviderService` for Ovis under the same MIT license.
-`src/lib/terminalSelection/webLinks.ts` adapts the Web Links addon 0.12.0.
-`src/components/PaneTerminal.css` adapts the input helper, composition and cursor styles from xterm.js.
+`packages/terminal/terminalSelection/webLinks.ts` adapts the Web Links addon 0.12.0.
+`packages/terminal/terminal.css` adapts the input helper, composition and cursor styles from xterm.js.
 
 Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
 Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com)
@@ -2160,6 +2122,14 @@ THIS IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRE
 EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
+## The new client's Markdown and code
+
+The new client (`next/client`) reads an agent's Markdown with [marked](https://github.com/markedjs/marked) 18.4.4, under
+the license printed in full under "marked" below, and
+[marked-cjk-friendly](https://github.com/tats-u/markdown-cjk-friendly) 0.1.4, under the MIT license printed above, with this
+copyright notice: `Copyright (c) 2024 Tatsunori Uchino, and authors and contributors of original packages`. It colours code
+with [@speed-highlight/core](https://github.com/speed-highlight/core) 2.2.3, which is in the public domain (CC0 1.0).
+
 ## PDF.js
 
 The file viewer draws PDFs with [PDF.js](https://github.com/mozilla/pdf.js) (`pdfjs-dist`),
@@ -2168,7 +2138,46 @@ Copyright 2024 Mozilla Foundation, under the Apache License 2.0, whose full text
 (MIT). The image decoders the build copies to `assets/pdfjs-wasm/` keep their own licenses, in
 `node_modules/pdfjs-dist/wasm/`: the JBIG2 decoder from PDFium (BSD-3-Clause) and OpenJPEG
 (BSD-2-Clause), as compiled by pdf.js (Apache-2.0). The text layer's rules in
-`src/components/FileViewer.css` are adapted from pdf.js's `web/pdf_viewer.css` (Apache-2.0).
+`src/components/FileViewer.css` and `next/client/box/pdf.css` are adapted from pdf.js's `web/pdf_viewer.css`
+(Apache-2.0). The new client's build also copies the decoders and pdf.js's character maps (`node_modules/pdfjs-dist/cmaps/`,
+a packed form of Adobe's) to `next/assets/pdfjs-<version>/`. The character maps carry this notice:
+
+```
+Copyright 1990-2009 Adobe Systems Incorporated.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or
+without modification, are permitted provided that the
+following conditions are met:
+
+Redistributions of source code must retain the above
+copyright notice, this list of conditions and the following
+disclaimer.
+
+Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following
+disclaimer in the documentation and/or other materials
+provided with the distribution.
+
+Neither the name of Adobe Systems Incorporated nor the names
+of its contributors may be used to endorse or promote
+products derived from this software without specific prior
+written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND
+CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
+INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
 
 ## Mermaid
 
@@ -2922,6 +2931,50 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Pierre's file icons
+
+The new client's signs for kinds of files (`next/client/kinds/`) are the VS Code Icons that
+[`@pierre/trees`](https://github.com/pierrecomputer/pierre) 1.5.0 carries, under the MIT license printed above, with this
+copyright notice: `Copyright (c) 2026 The Pierre Computer Company`. `diff.svg`, `pdf.svg` and `video.svg` are
+[Lucide](#lucide)'s.
+
+## Signs of sites
+
+The signs before links in the new client (`next/client/sites/`) are 22 drawings of [Simple Icons](https://github.com/simple-icons/simple-icons)
+16.42.0, which gives its files to the public domain under CC0 1.0. Each is set in one colour. The signs are trademarks of their
+owners, who neither make nor endorse Ovis; each stands only before a link to its owner's own site. Where a drawing has terms
+of its own, or its owner says how others may use it:
+
+| Sign | Terms |
+| --- | --- |
+| GitHub | [May link to GitHub](https://github.com/logos), in black or white |
+| Wikipedia | [May link to Wikimedia sites](https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_Trademark_Policy) |
+| YouTube | [Must lead to YouTube where an app shows it](https://developers.google.com/youtube/terms/branding-guidelines) |
+| Figma | [May link to Figma pages](https://www.figma.com/using-the-figma-brand/) |
+| Medium | [May stand among linked icons](https://medium.design/logos-and-brand-guidelines-f1a01a733592) |
+| Qiita | [May link to Qiita](https://help.qiita.com/ja/articles/others-brand-guideline), in its green or white |
+| Zenn | [Free for who presents Zenn](https://zenn.dev/mediakit) |
+| Hugging Face | [For use in projects](https://huggingface.co/brand) |
+| TypeScript | [Guidelines](https://www.typescriptlang.org/branding) |
+| Tailwind CSS | [Not so that it implies a connection](https://tailwindcss.com/brand) |
+| Svelte | [Not so that it implies an endorsement](https://github.com/sveltejs/branding) |
+| JetBrains, Kotlin | [May refer to them](https://www.jetbrains.com/company/brand/). Copyright © 2026 JetBrains s.r.o. JetBrains and the JetBrains logo, Kotlin and the Kotlin logo are trademarks of JetBrains s.r.o. |
+| Android | CC BY 3.0. The Android robot is reproduced or modified from work created and shared by Google and used according to terms described in the [Creative Commons 3.0 Attribution License](https://creativecommons.org/licenses/by/3.0/) |
+| Angular | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), from the [press kit](https://angular.dev/press-kit) of the Angular team at Google; set in one colour |
+| Kubernetes | Apache-2.0 (or CC BY 4.0), the Kubernetes authors; the Apache-2.0 text below applies |
+| SQLite | From the public domain sources of SQLite |
+| React | MIT, `Copyright (c) 2013-present, Facebook, Inc.` |
+| Deno | MIT, `Copyright (c) 2018-2024 the Deno authors` |
+| Storybook | MIT, `Copyright (c) 2017 Storybooks` |
+| Prettier | MIT, `Copyright 2017 James Long` |
+| FastAPI | MIT, `Copyright (c) 2018 Sebastián Ramírez` |
+
+The MIT license printed above applies to the last five. Left out, because their owners ask for permission first, allow no other
+colour or no passing on, or because no terms were found: Naver, Kakao, Tistory, Velog, LINE, Google, Apple, Microsoft, GitLab,
+Bitbucket, npm, Bun, Vite, Vitest, Vue, Node.js, Next.js, Vercel, Cloudflare, Docker, Go, Python, Rust, MDN, Stack Overflow, Reddit,
+X, Facebook, Instagram, Discord, Claude, OpenAI, Notion, Linear, arXiv, DEV, note, Hatena, pixiv, Bilibili, Zhihu, Juejin, CSDN,
+Gitee, WeChat and Weibo.
+
 ## web-push
 
 The server sends Web Push notifications with [web-push](https://github.com/web-push-libs/web-push)
@@ -2967,6 +3020,34 @@ SDK surface schema definition and validation uses [`zod`](https://github.com/col
 MIT License
 
 Copyright (c) 2025 Colin McDonnell
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Orca
+
+Agent CLI update release feeds, installation-method detection, and updater safeguards in `next/server/updates.ts` are adapted from [Orca](https://github.com/stablyai/orca):
+
+```
+MIT License
+
+Copyright (c) 2026 Lovecast Inc.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

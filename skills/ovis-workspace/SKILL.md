@@ -44,11 +44,12 @@ the tab, what it asks and what you recommend.
 
 ## Native tasks
 
-Find your own pane first (steps 1 and 2). A worker is `codex`, `claude`, `agy` or `pi`. Use a new UUID as the key of each
-task. After a lost answer send the identical request with the same key: it never starts a second worker.
+Find your own pane first (steps 1 and 2). A worker is `claude`, `agy` or `pi`. A `codex` can hand out work, but takes a task
+only where the person set Ovis up for it (the `codex_` row below). Use a new UUID as the key of each task. After a lost answer
+send the identical request with the same key: it never starts a second worker.
 
 ```sh
-ovis sdk call tasks.start --input '{"from":"YOUR_PANE","agent":"codex","key":"UUID","prompt":"Review the diff. Do not edit.","label":"Review"}'
+ovis sdk call tasks.start --input '{"from":"YOUR_PANE","agent":"claude","key":"UUID","prompt":"Review the diff. Do not edit.","label":"Review"}'
 ovis sdk follow TASK_ID ANOTHER_TASK_ID
 ovis sdk call tasks.read --input '{"id":"TASK_ID"}'
 ovis sdk call tasks.list
@@ -68,10 +69,11 @@ on each ID instead, again after each minute.
 | The task reads | What to do |
 | --- | --- |
 | Still `accepted` or `working` | It runs. Go on waiting with `ovis sdk follow`. |
-| A `reason` that starts with `codex_` | Ovis cannot confirm that Codex, and nothing was sent. `codex_target_off`: the Ovis host needs `OVIS_CODEX_SHELL=1`. `codex_version_unsupported`: another Codex version is needed. `codex_first_prompt`: the person sends Codex a first message in that tab, with Herdr's Codex integration installed (`herdr integration install codex`). Tell them which, and offer another agent. |
+| A `reason` that starts with `codex_`, or `platform_unsupported` | This Ovis hands no task to Codex, and nothing was sent. A second try ends the same way: give the work to another agent under a new key, and tell the person why. `codex_herdr_unsupported`: Ovis runs on Herdr, where no Codex can take one. `codex_target_off`: Ovis runs on herdr-core without `OVIS_CODEX_SHELL=1`, which is theirs to set. `codex_version_unsupported`: another Codex version is needed. `platform_unsupported`: Ovis runs on Windows. |
 | `waiting: true` | The worker shows a prompt: `ovis sdk guide orchestration`. A new worker (`opening`) gets its task by itself once that is answered: do not start or assign it again. The command `ovis sdk follow` printed waits past the prompt it named. |
 | `needs_terminal` | Nothing was sent. For your own worker, read `sessions.prompt`: a prompt goes by the same guide. Without one, wait until `sessions.list` shows it idle with a `target`, then use `tasks.assign` with a new key. |
-| `failed` before it started (`agent_start_failed`) | Close that tab and start once more with a new key. After a second failure, leave it for the person. |
+| `failed` without a `delegationId`, as `agent_start_failed` or `agent_pane_busy` | No agent started in the new tab. Close that tab and start once more with a new key. After a second failure, leave it for the person. |
+| `failed` with a `delegationId`, as `agent_blocked` or `pending_target_changed` | Nothing was typed, and that tab is still there: open no second one. `agent_blocked` is a question in that tab, which goes by the same guide. Once `sessions.list` shows it idle with a `target`, use `tasks.assign` to that tab with a new key. When that is refused too, name the tab to the person. |
 | `task_report_missing` | The turn ended without a report, which is no result. Read the worker's conversation. |
 | `task_worker_gone` | The worker's process ended in its open tab, and nobody started it again. Read what it left: `ovis sdk guide recovery`. |
 | `host_restarted` | Ovis restarted, and the worker may run on. `ovis sdk follow` follows it by its pane. Do not send it again. |
@@ -109,6 +111,8 @@ ovis sdk call tasks.report --input '{"id":"TASK_ID","by":"YOUR_PANE","outcome":"
      sign-in your environment holds.
    - `running <address>` with another port than `OVIS_URL`: the person set another address than this terminal's Ovis. They say
      which one they mean.
+   - `unknown <address>`, or a call that fails with `network_forbidden`: your sandbox opens no network connection, and nothing
+     was sent. Run that one command again with approval, outside the sandbox.
    - `down <address>`, or anything else: no Ovis answers here. Tell the person what it printed. Starting it is theirs.
 2. **Find your own pane**, from the folder you were started in:
 
@@ -127,15 +131,16 @@ ovis sdk call tasks.report --input '{"id":"TASK_ID","by":"YOUR_PANE","outcome":"
    neither value is set, you are not in a terminal this Ovis shows: say so and change nothing. Before you change the
    layout, keep the answer of `ovis sdk call terminals.list` for step 6.
 3. **List**, when asked what is open. `workspaces.list` gives each workspace's `workspace_id`, `label`, `tab_count` and
-   `pane_count`. `terminals.list` gives one row for each pane: rows with one `tab_id` are that tab and its splits. No call
-   names a tab: tell tabs apart by their panes' `label`, `agent` and `cwd`. Report names and IDs, not the raw JSON.
+   `pane_count`. `terminals.list` gives one row for each pane: rows with one `tab_id` are that tab and its splits. Its
+   `label` is the pane's own name, mostly none. The tab's name is in `machines.list`: in the entry with the `id` `local`,
+   `snapshot.tabs` has the `label` of each `tab_id`. Report names and IDs, not the raw JSON.
 4. **Open a tab**, in your own workspace unless the person named another one on this PC.
 
    ```sh
    ovis sdk call workspaces.create_tab --input '{"workspaceId":"WORKSPACE_ID","label":"Review"}'
    ```
 
-   `"cwd"` sets its folder, and the answer's `pane_id` is yours. To start an agent there, add `"agent":{"kind":"codex"}`,
+   `"cwd"` sets its folder, and the answer's `pane_id` is yours. To start an agent there, add `"agent":{"kind":"claude"}`,
    then read `agent_started` and `error`: a tab whose agent did not start is still there.
 5. **Split** a pane you opened, or your own pane when the person asked to split it.
 
@@ -166,7 +171,7 @@ ovis sdk call tasks.report --input '{"id":"TASK_ID","by":"YOUR_PANE","outcome":"
 
 | The work | Read first |
 | --- | --- |
-| A web page: open, use or test it | `ovis sdk guide browser`. Pause as soon as the person takes the page. |
+| A web page: open, use or test it | `ovis sdk guide browser`. Pause as soon as the person takes the page, and hand it to them for a sign-in and for the last press that pays, sends, posts or deletes. |
 | Several workers | `ovis sdk guide orchestration`. Checking and merging their work stays with you. |
 | Code tasks for workers | `ovis sdk guide worktrees`: a worktree and a brief each |
 | Another PC the person named | `ovis sdk guide machines`. A build or server that outlives your command is a `jobs.start`. |

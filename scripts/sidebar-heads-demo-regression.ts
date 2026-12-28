@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import { appContext } from "./app-context.ts";
+import { gotoFirstLoad } from "./browser-page.ts";
 import { withDemoBrowser } from "./demo-browser.ts";
 import { drawsNoDroplet } from "./draws-no-droplet.ts";
 import { chromePath } from "./chrome-path.ts";
@@ -19,7 +20,7 @@ const TWO_PCS = String.raw`(() => {
   let last = null;
   const roster = (original) => ["local", "work"].map((id) => {
     const machine = structuredClone(original.find((item) => item.id === "local"));
-    machine.id = id; machine.kind = id === "local" ? "local" : "ssh";
+    machine.id = id; machine.kind = id === "local" ? "local" : "address";
     machine.name = id === "local" ? "Laptop" : "Work PC";
     machine.runtime = id === "local" ? "herdr" : "herdr-core";
     machine.state = id === "work" && localStorage.getItem("heads-fixture:work-offline") === "1" ? "disconnected" : "connected";
@@ -176,8 +177,10 @@ await withDemoBrowser({ tempPrefix: "ovis-sidebar-heads-", prefix: "/", afterTra
         page.setDefaultTimeout(10_000);
         const errors: string[] = [];
         page.on("pageerror", (error) => errors.push(error.message));
-        await page.goto(`${baseUrl}`);
-        await page.locator(".agents-sidebar .agent-item").first().waitFor({ state: "attached" });
+        await gotoFirstLoad(page, `${baseUrl}`, {
+          waitFor: page.locator(".agents-sidebar .agent-item").first(),
+          state: "attached",
+        });
         if (phone) {
           await page.getByRole("button", { name: "Open workspace list", exact: true }).click();
           // CDP touch dispatch has no actionability wait: wait for the drawer's slide to reach the screen
@@ -229,7 +232,7 @@ await withDemoBrowser({ tempPrefix: "ovis-sidebar-heads-", prefix: "/", afterTra
         const rowEnd = phone ? rest.plusBox! : rest.title;
         assert.ok(Math.abs(rowEnd.right - rest.contentRight) <= 1, `${label}: ${phone ? "the +" : "the title"} ends the row (${rowEnd.right} vs ${rest.contentRight})`);
         if (phone) assert.ok(rest.title.right <= rest.plusBox!.left + 0.5, `${label}: the title stops where the + starts (${rest.title.right} vs ${rest.plusBox!.left})`);
-        assert.deepEqual([rest.way, rest.wayWord], ["ssh", "SSH"], `${label}: the SSH PC says beside its name how it is reached`);
+        assert.deepEqual([rest.way, rest.wayWord], ["address", "Address"], `${label}: a PC added by address says beside its name how it is reached`);
         assert.equal((await pcHeader(page, "Laptop")).way, null, `${label}: this PC names no way`);
         if (phone) {
           assert.equal(await page.locator(".app-header .new-workspace-button").count(), 0, `${label}: the top row over the drawer draws no +`);

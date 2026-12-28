@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, jest, mock } from "bun:test";
 import { act } from "react";
 
-import { KEY_BAR_LEAN_ITEMS, type KeyBarItem } from "../lib/keyBar.ts";
-import { NO_STICKY_MODIFIERS } from "../lib/keys.ts";
+import { KEY_BAR_LEAN_ITEMS, type KeyBarItem } from "../../../../packages/terminal/keyBar.ts";
+import { KEY_REPEAT_DELAY_MS, KEY_REPEAT_INTERVAL_MS } from "../../../../packages/terminal/keyRepeat.ts";
+import { NO_STICKY_MODIFIERS } from "../../../../packages/terminal/keys.ts";
 import { openPage, type Page } from "../lib/page.fixture.ts";
 import { SettingsProvider } from "../lib/settings.ts";
 import { KeyBar, type KeyBarProps } from "./KeyBar.tsx";
@@ -84,6 +85,34 @@ describe("KeyBar pinned slots and customizable Send", () => {
     expect(send.disabled).toBe(true);
     await act(async () => send.click());
     expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("says once that a key was used, tapped or held, and whether the person made it", async () => {
+    const onKey = mock(() => {});
+    const onUse = mock((_own: boolean) => {});
+    const own: KeyBarItem = { type: "key", key: "ArrowUp", modifiers: { ctrl: true, alt: false, shift: false } };
+    await renderBar({ items: [{ type: "key", key: "ArrowUp" }, own], onKey, onUse });
+    const [plain, made] = [...page.container.querySelectorAll<HTMLButtonElement>(".key-bar-row > .key")];
+    const pointer = (type: string) => new page.window.PointerEvent(type, { bubbles: true, pointerId: 1, isPrimary: true, button: 0, pointerType: "touch" }) as unknown as Event;
+    jest.useFakeTimers();
+    try {
+      await act(async () => {
+        plain!.dispatchEvent(pointer("pointerdown"));
+        jest.advanceTimersByTime(KEY_REPEAT_DELAY_MS + 3 * KEY_REPEAT_INTERVAL_MS);
+        plain!.dispatchEvent(pointer("pointerup"));
+        plain!.click();
+      });
+      expect(onKey.mock.calls.length).toBeGreaterThan(2);
+      expect(onUse.mock.calls).toEqual([[false]]);
+      await act(async () => {
+        made!.dispatchEvent(pointer("pointerdown"));
+        made!.dispatchEvent(pointer("pointerup"));
+        made!.click();
+      });
+      expect(onUse.mock.calls).toEqual([[false], [true]]);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("keeps the key bar stacked above the terminal and gives the floating pill top clearance", async () => {

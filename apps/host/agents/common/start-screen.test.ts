@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { agyInterruptedAtRest, agyStatusRowAtRest, agyStartScreenUnused, codexStartScreenUnused, codexUsageNotice, opencodeStartScreenUnused, promptBoxEmpty, promptBoxHintOnly, readsStartScreen, startScreenMetadata } from "./start-screen.ts";
+import { agyInterruptedAtRest, agyStatusRowAtRest, agyStartScreenCleared, agyStartScreenUnused, codexStartScreenUnused, codexUsageNotice, opencodeStartScreenUnused, promptBoxEmpty, promptBoxHintOnly, readsStartScreen, startScreenMetadata } from "./start-screen.ts";
 import { isCustomAgyStatusRow } from "../../dialogs/agy.ts";
 
 const AGY = [
@@ -43,13 +43,6 @@ const CODEX = [
   "  ← for agents · ? for shortcuts",
 ].join("\n");
 
-const GJC = [
-  "│                 [ ⬢ Anthropic Opus 5.5 ]                 │ ─────────────── │",
-  "╰──────────────────────────────────────────────────────────┴─────────────────╯",
-  " ⬢ opus-5.5 · ◉ xhigh · 1.5% / ⑂ main / 📁 …/test-project ───── (sub) / v0.17.7",
-  "│ > Type your message... ⌥Q: Queue (busy) · ⇧⇥: Thinking │",
-].join("\n");
-
 const PI = [
   "\u2500".repeat(80),
   "",
@@ -62,6 +55,10 @@ describe("startScreenMetadata", () => {
   it("reads Claude Code's model under its title, as the id its transcript records", () => {
     expect(startScreenMetadata("claude-transcript", CLAUDE)).toEqual({ model: "claude-haiku-5-5", reasoning_effort: null });
     expect(startScreenMetadata("claude-transcript", CLAUDE.replace("Haiku 5.5", "Sonnet 5"))).toEqual({ model: "claude-sonnet-5", reasoning_effort: null });
+    // 2.1.354 once an effort was picked, by /effort or --effort
+    expect(startScreenMetadata("claude-transcript", CLAUDE.replace("Haiku 5.5", "Opus 5.6 with xhigh effort"))).toEqual({ model: "claude-opus-5-6", reasoning_effort: "xhigh" });
+    // the last Claude started in the terminal is the one that runs
+    expect(startScreenMetadata("claude-transcript", `${CLAUDE.replace("Haiku 5.5", "Opus 5.6 with xhigh effort")}\n$ claude\n${CLAUDE}`)).toEqual({ model: "claude-haiku-5-5", reasoning_effort: null });
   });
 
   it("names no Claude model it cannot give an id for certain", () => {
@@ -294,11 +291,6 @@ describe("startScreenMetadata", () => {
     // the banner and a quoted picker are not the row; a missing row names none
     expect(startScreenMetadata("agy-transcript", AGY.replace("? for shortcuts   Gemini 3.8 Flash · high", "? for shortcuts"))).toEqual({ model: null, reasoning_effort: null });
     expect(startScreenMetadata("agy-transcript", AGY.replace("? for shortcuts   Gemini 3.8 Flash · high", "Switch Model\n> Gemini 3.1 Pro (Low)"))).toEqual({ model: null, reasoning_effort: null });
-  });
-
-  it("reads gjc's status line, keeping a model it has no id for as gjc wrote it", () => {
-    expect(startScreenMetadata("gjc-transcript", GJC)).toEqual({ model: "claude-opus-5-5", reasoning_effort: "xhigh" });
-    expect(startScreenMetadata("gjc-transcript", GJC.replace("opus-5.5", "kimi-k3"))).toEqual({ model: "kimi-k3", reasoning_effort: "xhigh" });
   });
 
   it("reads Pi's model id and thinking level from its footer's stats row", () => {
@@ -563,5 +555,22 @@ describe("Codex's start screen under its usage notices", () => {
     expect(codexUsageNotice(["⚠ weekly limit: 14% left · resets soon · /status"])).toBeNull();
     expect(codexUsageNotice(["⚠ weekly limit: 14% left · /status · /status"])).toBeNull();
     expect(codexUsageNotice(["• weekly limit: 14% left · /status"])).toBeNull();
+  });
+});
+
+describe("agyStartScreenCleared", () => {
+  const footer = "? for shortcuts          Gemini Neon · high", rule = "─".repeat(44);
+  it.each(["", "\n \n", footer, `$ agy\n\n${footer}\n`, `> agy\n${footer}`])("is a start screen not drawn again yet (%#)", (screen) => {
+    expect(agyStartScreenCleared(screen)).toBeTrue();
+  });
+  it.each([`Antigravity CLI 1.6.2\n${rule}\n>\n${rule}\n${footer}`, "$ agy", "esc to cancel", `${footer}\nSwitch Model`,
+    "Keyboard: ↑/↓ Navigate  esc Close\n          Gemini Neon · high"])("is no other screen (%#)", (screen) => {
+    expect(agyStartScreenCleared(screen)).toBeFalse();
+  });
+  it("is none of Agy's recorded questions", () => {
+    const folder = join(import.meta.dir, "../../fixtures");
+    const names = readdirSync(folder).filter((name) => /^agy-1\..*\.txt$/u.test(name));
+    expect(names.length).toBeGreaterThan(10);
+    expect(names.filter((name) => agyStartScreenCleared(readFileSync(join(folder, name), "utf8")))).toEqual([]);
   });
 });

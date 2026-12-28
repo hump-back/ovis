@@ -47,6 +47,8 @@ import { optimisticRoster, useOptimisticSnapshot } from "../lib/optimisticRoster
 import { prefetchAgentKinds } from "../lib/dialogCache.ts";
 import { cancelHoverPrefetch, immediatePanePrefetch, scheduleHoverPrefetch, warmPaneSwitch } from "../lib/hoverPrefetch.ts";
 import { wheelSideways } from "../lib/wheelSideways.ts";
+import { tally, usageCounters } from "../lib/usageCounters.ts";
+import { saidReason } from "../lib/userError.ts";
 import { cn } from "./ui/cn.ts";
 
 const DOT_STATUS_COLOR: Partial<Record<KnownStatus, string>> = {
@@ -555,7 +557,7 @@ export function TabStrip({ snapshot, workspace, selectedPane, onSelectPane, pick
   };
   const newTerminal = (): void => {
     setError(null);
-    void onNewTerminal().catch((reason: unknown) => setError(t("New terminal failed: {reason}", { reason: said(reason) })));
+    void onNewTerminal().catch((reason: unknown) => setError(t("New terminal failed: {reason}", { reason: saidReason(reason, t) })));
   };
 
   const focusTab = (tabId: string): void => {
@@ -709,6 +711,7 @@ export function TabStrip({ snapshot, workspace, selectedPane, onSelectPane, pick
   };
   const togglePin = (tab: HerdrTab): void => {
     setError(null);
+    tally(() => usageCounters.paneUse("tab_pin", machineId));
     updateSettings(({ pinnedTabs }) => ({ pinnedTabs: toggleTabPin(pinnedTabs, machineId, tab.tab_id, snapshot.panes, seenPanes.current) }));
   };
 

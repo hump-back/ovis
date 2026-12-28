@@ -1,15 +1,10 @@
-import { afterEach, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { expect, test } from "bun:test";
 import { parseClaudeTranscript } from "../../panes/conversation.ts";
 import { parseOmpTranscript } from "./transcript-records.ts";
 import { codexReadCall, codexReadSkills, hermesSkillPrompt, selectedSkill, skillInvocationPrompt, skillPromptMessage } from "./skill-activity.ts";
 import { parseHermesRows } from "../hermes/hermes.ts";
 import { parseGrokTranscript } from "../grok/grok.ts";
 import { parseAgyTranscript } from "../agy/agy.ts";
-import { devinConversation, forgetDevinState } from "../devin/devin.ts";
 import { turnSkills } from "../../../web/src/lib/skillActivity.ts";
 import type { ConversationTurn, SkillActivity } from "../../../../packages/protocol/protocol.ts";
 import { splitTurn, workFailed, workSummary } from "../../../web/src/lib/workBlocks.ts";
@@ -159,19 +154,17 @@ test("a standalone .md skill (pi --skill review.md) is a skill too", () => {
   expect(skillInvocationPrompt(text)).toEqual({ skills: [{ name: "review", path: "/home/u/skills/review.md", evidence: "instructions", status: "loaded" }], request: "" });
 });
 
-for (const agent of ["omp", "gjc"]) {
-  test(`${agent}'s recorded skill-prompt becomes one user invocation without a notice`, async () => {
-    const fixture = await Bun.file(new URL(`../../fixtures/skill-invocations/${agent}.jsonl`, import.meta.url)).text();
-    const turns = parseOmpTranscript(fixture);
-    const users = turns.filter((turn) => turn.role === "user");
-    expect(users).toHaveLength(1);
-    expect(users[0]?.parts).toEqual([
-      { kind: "text", text: "/skill:probe-skill hello" },
-      { kind: "skill", skill: { name: "probe-skill", path: expect.stringMatching(/\/probe-skill\/SKILL\.md$/), evidence: "instructions", status: "loaded" } },
-    ]);
-    expect(turns.flatMap((turn) => turn.parts).filter((part) => part.kind === "notice")).toEqual([]);
-  });
-}
+test("omp's recorded skill-prompt becomes one user invocation without a notice", async () => {
+  const fixture = await Bun.file(new URL("../../fixtures/skill-invocations/omp.jsonl", import.meta.url)).text();
+  const turns = parseOmpTranscript(fixture);
+  const users = turns.filter((turn) => turn.role === "user");
+  expect(users).toHaveLength(1);
+  expect(users[0]?.parts).toEqual([
+    { kind: "text", text: "/skill:probe-skill hello" },
+    { kind: "skill", skill: { name: "probe-skill", path: expect.stringMatching(/\/probe-skill\/SKILL\.md$/), evidence: "instructions", status: "loaded" } },
+  ]);
+  expect(turns.flatMap((turn) => turn.parts).filter((part) => part.kind === "notice")).toEqual([]);
+});
 
 test("a skill-prompt without args still records its invocation", () => {
   expect(skillPromptMessage({ type: "custom_message", customType: "skill-prompt", details: { name: "probe-skill" } })).toEqual({
@@ -284,49 +277,4 @@ test("Antigravity's invoked skill comes from its metadata block, never from the 
 test("Antigravity's read_file of a SKILL.md is a requested read: its ledger links no outcome to the call", async () => {
   const turns = parseAgyTranscript(await fixtureText("agy-read.jsonl"));
   expect(skillOf(turns)).toEqual([probe("requested", "instructions", "/tmp/probe-1484.onNL/probe-agy/.agents/skills/probe-skill/SKILL.md")]);
-});
-
-async function devinDb(name: string, drop: string[] = []): Promise<{ path: string; id: string; cwd: string }> {
-  const directory = mkdtempSync(join(tmpdir(), "devin-skill-"));
-  directories.push(directory);
-  const path = join(directory, "sessions.db");
-  const db = new Database(path);
-  const rows = (await fixtureText(name)).trim().split("\n").map((line) => JSON.parse(line) as { table: string; row: Record<string, string | number | null> });
-  for (const table of new Set(rows.map((entry) => entry.table))) {
-    const columns = [...new Set(rows.filter((entry) => entry.table === table).flatMap((entry) => Object.keys(entry.row)))].filter((column) => !drop.includes(column));
-    db.exec(`CREATE TABLE ${table}(${columns.join(", ")})`);
-    for (const { row } of rows.filter((entry) => entry.table === table)) db.query(`INSERT INTO ${table} VALUES (${columns.map(() => "?").join(", ")})`).run(...columns.map((column) => row[column] ?? null));
-  }
-  db.close();
-  const session = rows.find((entry) => entry.table === "sessions")!.row;
-  return { path, id: String(session.id), cwd: String(session.working_directory) };
-}
-const directories: string[] = [];
-afterEach(() => {
-  forgetDevinState();
-  for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
-});
-
-test("Devin's expanded slash prompt is a loaded skill only when the session records that skill", async () => {
-  const recorded = await devinDb("devin.jsonl");
-  const users = devinConversation(recorded.id, recorded.cwd, {}, recorded.path).turns.filter((turn) => turn.role === "user");
-  expect(users.map((turn) => turn.parts)).toEqual([[{ kind: "text", text: "/probe-skill hello" }, { kind: "skill", skill: probe("loaded") }]]);
-  const older = await devinDb("devin.jsonl", ["cogs_json"]);
-  expect(skillOf(devinConversation(older.id, older.cwd, {}, older.path).turns)).toEqual([]);
-});
-
-test("Devin's skill tool call follows its recorded state", async () => {
-  const recorded = await devinDb("devin-tool.jsonl");
-  expect(skillOf(devinConversation(recorded.id, recorded.cwd, {}, recorded.path).turns)).toEqual([probe("loaded", "invocation")]);
-  const db = new Database(recorded.path);
-  db.exec("UPDATE tool_call_state SET tool_call_update_json = NULL");
-  forgetDevinState();
-  expect(skillOf(devinConversation(recorded.id, recorded.cwd, {}, recorded.path).turns)).toEqual([probe("loaded", "invocation")]);
-  db.exec("UPDATE message_nodes SET chat_message = replace(chat_message, '\"success\":true', '\"success\":false') WHERE chat_message LIKE '%chisel/tool_result_meta%'");
-  forgetDevinState();
-  expect(skillOf(devinConversation(recorded.id, recorded.cwd, {}, recorded.path).turns)).toEqual([probe("failed", "invocation")]);
-  db.exec("UPDATE sessions SET main_chain_id = (SELECT parent_node_id FROM message_nodes WHERE chat_message LIKE '%\"role\":\"tool\"%')");
-  db.close();
-  forgetDevinState();
-  expect(skillOf(devinConversation(recorded.id, recorded.cwd, {}, recorded.path).turns)).toEqual([probe("requested", "invocation")]);
 });

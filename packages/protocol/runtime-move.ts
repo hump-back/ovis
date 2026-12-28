@@ -82,10 +82,8 @@ export interface MovePlan {
 /**
  * Why no move is offered: the server does not serve herdr, the PC has no herdr-core or the runtime
  * cannot be switched from here, or the Herdr app is installed and may arrange the core itself.
- * `no_herdr_tui`: the desktop app's import finds no herdr on this PC, or none answering on the socket it found.
- * `herdr_socket_link`: herdr's socket file is itself a link, so the import could not share its lock with an Ovis serving that herdr.
  */
-export type MoveUnavailable = "not_herdr" | "no_herdr_core" | "runtime_locked" | "herdr_app" | "no_herdr_tui" | "herdr_socket_link";
+export type MoveUnavailable = "not_herdr" | "no_herdr_core" | "runtime_locked" | "herdr_app";
 
 /**
  * Where the move is: `idle` (none asked for), `waiting` (asked for; it goes by itself once no pane is
@@ -158,12 +156,8 @@ export type MovePrevious = { checked: false } | MoveLeftOnCore;
  * `install`: no herdr-core is on this PC, and Ovis can install that version itself
  * (POST /api/runtime/move/install); once it is in, the move is offered. `previous`: what earlier
  * moves left running on herdr-core, absent when herdr-core said nothing is.
- * `mode: "import"`: the desktop app's server, which serves its own herdr-core: the same plan, wait and rollback bring
- * herdr's session into that core, with no runtime switch at the end. Its earlier imports' terminals are the person's
- * work in the app, so it never names them as `previous` and refuses a second copy beside them. Absent: the move.
- * A finished import offers another plan only when the held core has no earlier imported terminals.
  */
-export type MovePlanResponse = ({ available: true; plan: MovePlan; previous?: MovePrevious; can_import_again?: true } | { available: false; reason: MoveUnavailable; install?: { version: string } }) & { status: MoveStatus; mode?: "import" };
+export type MovePlanResponse = ({ available: true; plan: MovePlan; previous?: MovePrevious } | { available: false; reason: MoveUnavailable; install?: { version: string } }) & { status: MoveStatus };
 
 /**
  * POST /api/runtime/move/end-previous with no token: the shells it would end (this server's own moves',

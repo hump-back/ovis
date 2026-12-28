@@ -1,12 +1,7 @@
 {
   "target": "apps/host/core/claude-redraw.ts",
+  "slow": true,
   "mutants": [
-    {
-      "name": "each-check-waits-its-own-second",
-      "before": "    this.left = Math.max(0, until - this.now());\n",
-      "after": "",
-      "breaks": "oneSecondInAll"
-    },
     {
       "name": "forgets-the-words-another-paste-replaced",
       "before": "this.words = this.words === null || this.words === words ? words : false;",
@@ -65,12 +60,6 @@
       "name": "takes-a-record-written-again-for-the-same",
       "before": "  if (passed) return \"ready\";",
       "after": "  if (passed || rewritten) return \"ready\";",
-      "breaks": "noForbiddenWrite"
-    },
-    {
-      "name": "gives-up-on-a-record-written-again",
-      "before": "look === \"redrawing\" || rewritten ?",
-      "after": "look === \"redrawing\" ?",
       "breaks": "noForbiddenWrite"
     }
   ]

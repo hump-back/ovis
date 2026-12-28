@@ -20,8 +20,7 @@ const pcs = (local: string[], desk: string[] = ["t1:p1"]): BrowserPanelOptions["
 function server(kept: BrowserPanel[] = [], pcs: Record<string, BrowserPanel[]> = {}) {
   const calls: string[] = [];
   const pending = new Set<Promise<unknown>>();
-  const refuses: { list?: unknown; open?: unknown; display?: unknown } = {};
-  let forwards = 40_000;
+  const refuses: { list?: unknown; open?: unknown } = {};
   const asked = <T,>(call: string, answer: () => T): Promise<T> => {
     calls.push(call);
     const request = Promise.resolve().then(answer);
@@ -38,7 +37,6 @@ function server(kept: BrowserPanel[] = [], pcs: Record<string, BrowserPanel[]> =
       panel.owners = [...panel.owners.filter((owner) => owner.tab_id !== tabOf(pane_id)), { tab_id: tabOf(pane_id), pane_id }];
       return structuredClone(panel);
     }),
-    display: (id: string) => asked(`display ${id}`, () => { if (refuses.display) throw refuses.display; return { url: `http://127.0.0.1:${++forwards}/` }; }),
     close: (id: string, tabId?: string) => asked(`close ${id} ${tabId}`, () => {
       const panel = kept.find((candidate) => candidate.id === id);
       if (panel === undefined) throw refusal("browser_panel_closed", 404);
@@ -224,10 +222,10 @@ it("asks the server nothing of a placed page of a paired PC before this window h
   expect(backend.calls.filter((call) => !call.startsWith("desk "))).toEqual([]);
 });
 
-it("takes a page of a removed SSH PC out of the layout once the server's list shows its panel gone", async () => {
+it("takes a page of a removed PC out of the layout once the server's list shows its panel gone", async () => {
   const layout = layoutInMemory();
-  const backend = server([{ ...own("bp_ssh", "t1"), machine_id: "desk" }]);
-  layout.add("desk", beside("t1:p1"), { kind: "web", url: "http://localhost:5173/", panelId: "bp_ssh" });
+  const backend = server([{ ...own("bp_removed", "t1"), machine_id: "desk" }]);
+  layout.add("desk", beside("t1:p1"), { kind: "web", url: "http://localhost:5173/", panelId: "bp_removed" });
   const mounted = await mount(backend, { layout });
   expect(pages(layout, "t1:p1", "desk")).toHaveLength(1);
   backend.kept.splice(0);
@@ -251,7 +249,7 @@ it("draws a page of this PC first and tells the server once it has loaded; anoth
 
   const other = server();
   await mount(other, { page: pcPage("desk", "http://localhost:5173/"), machineId: "desk", drawn: false });
-  expect(other.calls).toEqual(["list", "open desk t1:p1 http://localhost:5173/", "display panel-1"]);
+  expect(other.calls).toEqual(["list", "open desk t1:p1 http://localhost:5173/"]);
 });
 
 it("keeps a page for the tab it was opened from, though another tab is in front by the time it has loaded", async () => {
@@ -325,82 +323,32 @@ it("has the server keep nothing for a device that only watches", async () => {
   await page!.close();
 
   const remote = await mount(server(), { page: pcPage("desk", "http://localhost:5173/"), watching: true, machineId: "desk" });
-  expect(remote.panel?.remote).toEqual({ frame: null, failure: "read_only" });
-});
-
-it("frames another PC's page where the server forwards it, once the server keeps it and says where", async () => {
-  const backend = server();
-  const mounted = await mount(backend, { page: pcPage("desk", "http://localhost:5173/app"), machineId: "desk" });
-  expect(backend.calls).toEqual(["list", "open desk t1:p1 http://localhost:5173/app", "display panel-1"]);
-  expect(mounted.panel).toMatchObject({ servedBy: "desk", address: "http://localhost:5173/app", held: { panelId: "panel-1", tabId: "t1" }, remote: { frame: "http://127.0.0.1:40001/", failure: null } });
-
-  await act(async () => { mounted.panel!.reload(); });
-  await mounted.settle();
-  expect(backend.calls.at(-1)).toBe("display panel-1");
-  expect(mounted.panel?.remote).toEqual({ frame: "http://127.0.0.1:40002/", failure: null });
+  expect(remote.panel?.remote).toEqual({ failure: "read_only" });
 });
 
 it("says why another PC's page is not shown, and asks again on a new try", async () => {
   const backend = server();
   backend.refuses.open = refusal("browser_pc_unsupported", 501);
   const mounted = await mount(backend, { page: pcPage("desk", "http://localhost:5173/"), machineId: "desk" });
-  expect(mounted.panel?.remote).toEqual({ frame: null, failure: "browser_pc_unsupported" });
+  expect(mounted.panel?.remote).toEqual({ failure: "browser_pc_unsupported" });
   expect(mounted.panel?.held).toBeNull();
 
-  backend.refuses.open = undefined;
-  backend.refuses.display = refusal("browser_forward_failed", 502);
+  backend.refuses.open = refusal("machine_not_found", 404);
   await act(async () => { mounted.panel!.reload(); });
   await mounted.settle();
-  expect(mounted.panel?.remote).toEqual({ frame: null, failure: "browser_forward_failed" });
-
-  backend.refuses.display = undefined;
-  await act(async () => { mounted.panel!.reload(); });
-  await mounted.settle();
-  expect(mounted.panel?.remote).toEqual({ frame: "http://127.0.0.1:40001/", failure: null });
-});
-
-it("asks where a page is framed again when its PC comes back", async () => {
-  const backend = server();
-  const mounted = await mount(backend, { page: pcPage("desk", "http://localhost:5173/"), machineId: "desk" });
-  const offline: BrowserPanelOptions["machines"] = [{ id: "local", state: "connected", snapshot: null }, { id: "desk", state: "reconnecting", snapshot: null }];
-  backend.refuses.display = refusal("machine_offline", 503);
-  await mounted.set({ machines: offline });
-  expect(mounted.panel?.remote).toEqual({ frame: null, failure: "machine_offline" });
-  backend.refuses.display = undefined;
-  await mounted.set({ machines: pcs(["t1:p1"]) });
-  expect(mounted.panel?.remote?.failure).toBeNull();
-  expect(mounted.panel?.remote?.frame).toBe("http://127.0.0.1:40002/");
-});
-
-it("asks where a page is framed again when this window's own connection comes back", async () => {
-  const backend = server();
-  const mounted = await mount(backend, { page: pcPage("desk", "http://localhost:5173/"), machineId: "desk" });
-  backend.refuses.display = new TypeError("Failed to fetch");
-  await act(async () => { mounted.panel!.reload(); });
-  await mounted.settle();
-  expect(mounted.panel?.remote).toEqual({ frame: null, failure: "unanswered" });
-  await mounted.set({ live: false });
-  const asked = backend.calls.length;
-  backend.refuses.display = undefined;
-  await mounted.set({ live: true });
-  expect(backend.calls.slice(asked)).toEqual(["list", "display panel-1"]);
-  expect(mounted.panel?.remote).toEqual({ frame: "http://127.0.0.1:40002/", failure: null });
-});
-
-it("never frames a forwarded port from a window that is not on the server's own PC, whatever was answered", async () => {
-  const mounted = await mount(server(), { page: pcPage("desk", "http://localhost:5173/"), machineId: "desk" }, "http://home.lan:7317/");
-  expect(mounted.panel?.remote).toEqual({ frame: null, failure: "browser_viewer_elsewhere" });
+  expect(backend.calls).toEqual(["list", "open desk t1:p1 http://localhost:5173/", "open desk t1:p1 http://localhost:5173/"]);
+  expect(mounted.panel?.remote).toEqual({ failure: "machine_not_found" });
 });
 
 it("says so when no pane of the page's PC is in front, or the server keeps no panels", async () => {
   const elsewhere = await mount(server(), { page: pcPage("desk", "http://localhost:5173/") });
-  expect(elsewhere.panel?.remote).toEqual({ frame: null, failure: "pane_not_found" });
+  expect(elsewhere.panel?.remote).toEqual({ failure: "pane_not_found" });
   await page!.close();
 
   const old = server();
   old.refuses.list = old.refuses.open = refusal("not_found", 404);
   const mounted = await mount(old, { page: pcPage("desk", "http://localhost:5173/"), machineId: "desk" });
-  expect(mounted.panel?.remote).toEqual({ frame: null, failure: "unoffered" });
+  expect(mounted.panel?.remote).toEqual({ failure: "unoffered" });
   await page!.close();
 
   // once it is known to keep none, a page of this PC is shown as before and nothing more is asked
@@ -461,13 +409,14 @@ it("asks the server for nothing of a page the layout brought, from this browser'
   expect(backend.calls).toEqual([]);
 });
 
-it("frames a placed page of another PC where the server forwards it, once it was asked for and the server keeps it", async () => {
+it("says why a placed page of another PC is not shown, once it was asked for", async () => {
   const layout = layoutInMemory();
   const backend = server();
+  backend.refuses.open = refusal("browser_pc_unsupported", 501);
   layout.open("desk", beside("t1:p1"), { kind: "web", url: "http://localhost:5173/" });
   const mounted = await mount(backend, { layout, placed: true, page: pcPage("desk", "http://localhost:5173/"), machineId: "desk" });
-  expect(backend.calls).toEqual(["open desk t1:p1 http://localhost:5173/", "display panel-1"]);
-  expect(mounted.panel).toMatchObject({ servedBy: "desk", held: { panelId: "panel-1", tabId: "t1" }, remote: { frame: "http://127.0.0.1:40001/", failure: null } });
+  expect(backend.calls).toEqual(["open desk t1:p1 http://localhost:5173/"]);
+  expect(mounted.panel).toMatchObject({ servedBy: "desk", held: null, remote: { failure: "browser_pc_unsupported" } });
 });
 
 it("says a placed page of another PC that no panel is known of, and that nobody here asked for, was closed", async () => {
@@ -475,7 +424,7 @@ it("says a placed page of another PC that no panel is known of, and that nobody 
   const backend = server();
   layout.add("desk", beside("t1:p1"), { kind: "web", url: "http://localhost:5173/" });
   const mounted = await mount(backend, { layout, placed: true, page: pcPage("desk", "http://localhost:5173/"), machineId: "desk" });
-  expect(mounted.panel?.remote).toEqual({ frame: null, failure: "browser_panel_closed" });
+  expect(mounted.panel?.remote).toEqual({ failure: "browser_panel_closed" });
   expect(backend.calls).toEqual([]);
 });
 
@@ -618,7 +567,6 @@ it("lets go of a page closed in every panel of its tab while the server was stil
   const store = new BrowserPanelStore({
     list: async () => [],
     open: ({ pane_id }: OpenBrowserPanelRequest) => { calls.push(`open ${pane_id}`); return opened.promise; },
-    display: async () => ({ url: "http://127.0.0.1:40001/" }),
     close: async (id: string, tabId?: string) => { calls.push(`close ${id} ${tabId}`); return null; },
   });
   layout.open("local", beside("t1:p1"), { kind: "web", url: ADDRESS });

@@ -17,6 +17,9 @@ import { AppLayoutContext, MachineContext, appLayoutOf } from "./lib/machineCont
 import { showsChat } from "./lib/headerCrumb.ts";
 import { paneContextPress } from "./lib/paneCanvas.ts";
 import { PaneOpenFile } from "./components/PaneOpenFile.tsx";
+import { CollieNaming } from "./components/CollieNaming.tsx";
+import type { useCollieBeside } from "./lib/useCollieBeside.ts";
+import { useCollieLooks } from "./lib/useCollieLooks.ts";
 import { DocPanel } from "./components/DocPanel.tsx";
 import { BrowserPanelSlot } from "./components/BrowserPanelSlot.tsx";
 import { keptPage, webPage as pageFor } from "./lib/webPanel.ts";
@@ -30,6 +33,7 @@ import { storedView, type usePaneLens, type usePaneLensState, type usePaneViewPi
 import { tally, usageCounters } from "./lib/usageCounters.ts";
 import { useT } from "./lib/i18n.ts";
 import { optimisticRoster } from "./lib/optimisticRoster.ts";
+import { RosterPane, toldStatus } from "./lib/rosterStore.ts";
 import type { useSettings } from "./lib/settings.ts";
 import type { useAccessState } from "./lib/useAccess.ts";
 import type { useRosterState } from "./lib/useMachineRoster.ts";
@@ -114,6 +118,11 @@ export interface AppPaneSlotsProps {
   terminalAttach: boolean;
   lenses: ReturnType<typeof usePaneLens>["lenses"];
   collieAt: (machineId: string, paneId: string) => boolean;
+  /** the worktree beside a Collie, while that is what the slots show, and its slot */
+  beside: ReturnType<typeof useCollieBeside>["beside"];
+  besideAt: ReturnType<typeof useCollieBeside>["besideAt"];
+  namedChat: (machineId: string, paneId: string | null) => boolean;
+  openWorktree: (machineId: string, colliePane: string, workspaceId: string) => boolean;
   view: ReturnType<typeof usePaneLens>["view"];
   pickView: ReturnType<typeof usePaneViewPicks>["pickView"];
   setView: ReturnType<typeof usePaneViewPicks>["setView"];
@@ -148,12 +157,14 @@ export const AppPaneSlots = memo(function AppPaneSlots({
   apple, terminalFontSize, terminalLineHeight, terminalWheelSpeed, terminalFontFamily, terminalColors, auth, machines, selectedMachineId, selectedMachine, snapshot, viewOnly, selectedPaneId, terminalPeek, setTerminalPeek, endPeek,
   autoSelected, takesKeyboard, noPane, wideScreen, viewPicks, split, lastKeyAtRef, paneDragging, paneAreaRef, tabDrag, paneControls, findRequest, searchRequest, requestSearch, searchable,
   renameRequest, clearRenameRequest, closeTabRequest, clearCloseTabRequest, paneActionsRef, openFile, openDiff, showPullRequests, docPanels, docLists, fileEditable, setConnected, setConnectedBefore, paneLost, setOutputStopped,
-  setReportedBy, handleServerMessage, picks, selectPane, selectedPane, selectedWorkspace, targetHerdr, selectedTitle, tabPanelLabel, terminalAttach, lenses, collieAt, view,
+  setReportedBy, handleServerMessage, picks, selectPane, selectedPane, selectedWorkspace, targetHerdr, selectedTitle, tabPanelLabel, terminalAttach, lenses, collieAt, beside, besideAt, namedChat, openWorktree, view,
   pickView, setView, openUnsent, splitOn, others, shownSlots, rects, follows, activateSlot, closeSlot, selectInSlot, dockSide, splitDragOn, paneDragOver, paneDragLeave,
   paneDrop, dividers, resizeDivider, gridPreview, actions, tabsInHeader, tabSheet, closeTabSheet, classicStripInHeader, paneHeadInMore, paneSplit
 }: AppPaneSlotsProps) {
   const t = useT();
   const machineIds = useMemo(() => machines.map((item) => item.id), [machines]);
+  const looks = useCollieLooks({ machineId: selectedMachineId, snapshot, paneId: selectedPaneId },
+    splitOn ? [...others.values()].map(({ target, machine }) => ({ machineId: target.machineId, snapshot: machine?.snapshot, paneId: target.paneId })) : []);
   return (
     <div ref={paneAreaRef} className={cn("pane-split relative flex flex-auto min-w-0 min-h-0 bg-surface-canvas", paneSplit && "is-split")} onDragEnterCapture={paneDragOver} onDragOverCapture={paneDragOver} onDragLeave={paneDragLeave} onDropCapture={paneDrop}>
       {shownSlots.map((slot) => {
@@ -171,6 +182,7 @@ export const AppPaneSlots = memo(function AppPaneSlots({
         const rect = rects?.get(slot);
         const side = paneSplit ? slotSide(split!, slot) : null;
         const lensOf = (item: HerdrPane): PaneView => active && item.pane_id === selectedPaneId ? view
+          : namedChat(machineId, item.pane_id) ? "chat"
           : storedView(lenses, viewPicks, item.pane_id, machineId, item.agent != null, attach, collieAt(machineId, item.pane_id));
         const slotView = active ? view : pane ? lensOf(pane) : "terminal";
         const onSelect = active ? selectPane : (id: string, focusInput = true) => selectInSlot(slot, machineId, id, focusInput);
@@ -190,14 +202,16 @@ export const AppPaneSlots = memo(function AppPaneSlots({
             event.dataTransfer.setData(PANE_DRAG_TYPE, paneDragData({ machineId, paneId }));
           }}>
           {machines.length > 1 && <span className="pane-slot-machine flex-none text-text-dim">{machine?.name ?? machineId}</span>}
+          {besideAt === slot && workspace && <span className="pane-slot-worktree flex-[0_1_auto] min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-text-dim">{workspace.label}</span>}
           {pane && <button type="button" className="icon-button pane-slot-action w-[var(--pointer-target)] h-[var(--pointer-target)] [@media(pointer:coarse)]:w-[var(--touch-target)] [@media(pointer:coarse)]:h-[var(--touch-target)] [&_svg]:w-[var(--icon-size-sm)] [&_svg]:h-[var(--icon-size-sm)]" aria-label={t(shownView === "chat" ? "Show the terminal" : "Show the chat")} title={t(shownView === "chat" ? "Show the terminal" : "Show the chat")} onClick={toggleSlotView}>
             {shownView === "chat" ? <SquareTerminal /> : <MessageSquare />}
           </button>}
-          <button type="button" className="icon-button pane-slot-action w-[var(--pointer-target)] h-[var(--pointer-target)] [@media(pointer:coarse)]:w-[var(--touch-target)] [@media(pointer:coarse)]:h-[var(--touch-target)] [&_svg]:w-[var(--icon-size-sm)] [&_svg]:h-[var(--icon-size-sm)]" aria-label={t(shownSlots.length > 2 ? "Remove from the split" : "Close this half")} title={t(shownSlots.length > 2 ? "Remove from the split" : "Close this half")} onClick={() => closeSlot(slot)}>
+          {/* a Collie's own half does not close: the pane beside it does */}
+          {(besideAt === null || besideAt === slot) && <button type="button" className="icon-button pane-slot-action w-[var(--pointer-target)] h-[var(--pointer-target)] [@media(pointer:coarse)]:w-[var(--touch-target)] [@media(pointer:coarse)]:h-[var(--touch-target)] [&_svg]:w-[var(--icon-size-sm)] [&_svg]:h-[var(--icon-size-sm)]" aria-label={t(shownSlots.length > 2 ? "Remove from the split" : "Close this half")} title={t(shownSlots.length > 2 ? "Remove from the split" : "Close this half")} onClick={() => closeSlot(slot)}>
             <X />
-          </button>
+          </button>}
         </div> : undefined;
-        const slotBar = paneSplit ? <div className={`pane-slot-bar flex flex-none items-center gap-[var(--space-2)] h-[var(--pane-bar-h)] pr-[var(--space-1)] pl-[var(--space-3)] border-b [border-bottom-width:var(--hairline)] bg-panel text-xs ${active ? "text-text-strong border-b-border-strong" : "text-text-dim border-b-border"}`}><span className={cn("pane-slot-title flex-auto min-w-0 overflow-hidden text-ellipsis whitespace-nowrap", active && "font-[var(--fw-selected)]")}>{pane ? displayPaneTitle(pane) : t("Pane closed")}</span>{slotEnd}</div> : null;
+        const slotBar = paneSplit ? <div className={`pane-slot-bar flex flex-none items-center gap-[var(--space-2)] h-[var(--pane-bar-h)] pr-[var(--space-1)] pl-[var(--space-3)] border-b [border-bottom-width:var(--hairline)] bg-panel text-xs ${active ? "text-text-strong border-b-border-strong" : "text-text-dim border-b-border"}`}><span className={cn("pane-slot-title flex-auto min-w-0 overflow-hidden text-ellipsis whitespace-nowrap", active && "font-[var(--fw-selected)]")}>{pane ? <RosterPane machineId={machineId} pane={pane}>{displayPaneTitle}</RosterPane> : t("Pane closed")}</span>{slotEnd}</div> : null;
         return (
           <MachineContext.Provider key={slot} value={machineId}><AppLayoutContext.Provider value={appLayoutOf(herdr)}><SlotSessions slot={slot} machineIds={machineIds}><PaneFollowContext.Provider value={follows(slot)}>
           <div
@@ -257,7 +271,9 @@ export const AppPaneSlots = memo(function AppPaneSlots({
                     return page === null ? null : <BrowserPanelSlot placed panelId={doc.panelId} page={page} watching={auth?.role === "watch"} live={machine?.state === "connected"}
                       machines={machines} machineId={machineId} pane={owner} close={close} inView={inView} />;
                   }} /> : undefined}
-                renderPane={(item, itemActive, herdrSplit) => <PaneOpenFile paneId={item?.pane_id ?? null} machineId={machineId} open={openFile}>
+                renderPane={(item, itemActive, herdrSplit) => <CollieNaming machineId={machineId} snapshot={slotSnapshot} paneId={item && collieAt(machineId, item.pane_id) ? item.pane_id : null} beside={wideScreen}
+                  shown={beside && beside.machineId === machineId && beside.collie === item?.pane_id ? beside.workspace : null} open={(...name) => { if (!active) activateSlot(slot, true); if (openWorktree(...name)) looks.lookAgain(...name); }}
+                  look={item ? looks.namedBy(machineId, item.pane_id, slotSnapshot) : null} onMark={looks.mark}><PaneOpenFile paneId={item?.pane_id ?? null} machineId={machineId} open={openFile}>
                   <PaneTerminal
                     presentationKey={paneContentKey(machine, item, item ? lensOf(item) : slotView)}
                     deviceWatching={viewOnly(machineId)}
@@ -271,7 +287,7 @@ export const AppPaneSlots = memo(function AppPaneSlots({
                     mirrored={herdr ? herdr.terminal_attach === false || herdr.terminal_mirror === true : null}
                     restoreError={item?.restore_error ?? null}
                     agent={item?.agent ?? null}
-                    agentStatus={item?.agent_status}
+                    agentStatus={item ? toldStatus(item).agent_status : undefined}
                     agentSession={item ? paneSessionKey(item) : null}
                     claudeTarget={item ? claudeTarget(item, slotSnapshot?.herdr_lifetime) : null}
                     codexTarget={item ? codexTarget(item, slotSnapshot?.herdr_lifetime) : null}
@@ -280,7 +296,7 @@ export const AppPaneSlots = memo(function AppPaneSlots({
                     backgroundTasks={item?.background_tasks ?? 0}
                     plan={machine?.state === "connected" ? (item as HerdrPane | undefined)?.plan ?? null : null}
                     backgroundWait={item?.background_wait === true}
-                    turnFailed={item?.turn_failed === true}
+                    turnFailed={item ? toldStatus(item).turn_failed === true : false}
                     cwd={item?.cwd ?? null}
                     workspaceLabel={slotSnapshot?.workspaces.find((workspace) => workspace.workspace_id === item?.workspace_id)?.label ?? null}
                     machineName={machine?.name ?? machineId}
@@ -304,7 +320,7 @@ export const AppPaneSlots = memo(function AppPaneSlots({
                     onConnectionChange={active && itemActive ? (next, before) => { setConnected(next); setConnectedBefore(before); setReportedBy(`${slot}:${machineId}`); if (next) setOutputStopped(false); } : undefined}
                     onServerMessage={active && itemActive ? handleServerMessage : undefined}
                   />
-                </PaneOpenFile>} />
+                </PaneOpenFile></CollieNaming>} />
               </div>
             </main>
             </RenderBoundary>

@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { HC_RELEASE } from "../apps/host/herdr-core/install.ts";
 import { TEST_HC_VERSION } from "../packages/hc/core.fake.ts";
+import { suiteTestFiles, testFiles } from "./ci-test-timings.ts";
 import { root } from "./shell-workflow-rules.ts";
 
 /**
@@ -54,6 +55,12 @@ describe("the tests that need a real hc", () => {
     // this file names the variable too, and is no hc test: the rest are
     expect(readers.length).toBeGreaterThan(1);
     expect(unnamedHcTests(new Map(readers.filter(([path]) => path !== "scripts/hc-live-files.test.ts")), ciWorkflow)).toEqual([]);
+  });
+
+  it("have the new Ovis's integration tests beside them: the merge queue runs no Integration tests for a change to next/ alone", () => {
+    const own = suiteTestFiles(testFiles(root), "integration", { timings: {} }).filter((path) => /^(next|scripts\/compare)\//.test(path));
+    expect(own).toContain("scripts/compare/compare.contract.test.ts");
+    expect(own.filter((path) => !liveJob(ciWorkflow).includes(`./${path}`)), "Name these in ci.yml's herdr-core live contract job").toEqual([]);
   });
 
   it("names a file that reads the hc and is not in the live job, counting neither another job nor a comment", () => {

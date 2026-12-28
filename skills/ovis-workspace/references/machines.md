@@ -25,7 +25,7 @@ Use `workspaces.list` with the machine ID to select a workspace on that PC. Keep
 with its machine ID. The agent starts in the mode saved for it in that PC's own Ovis.
 
 ```sh
-ovis sdk call sessions.spawn --input '{"machineId":"PC_ID","workspaceId":"WORKSPACE_ID","agent":"codex","label":"Review","prompt":"Review the current diff without editing. Report the checks you ran."}'
+ovis sdk call sessions.spawn --input '{"machineId":"PC_ID","workspaceId":"WORKSPACE_ID","agent":"claude","label":"Review","prompt":"Review the current diff without editing. Report the checks you ran."}'
 ```
 
 The destination opens a tab and returns its verified selection. The SDK sends your prompt over

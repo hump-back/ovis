@@ -10,6 +10,9 @@ import { useT, type Translate } from "../lib/i18n.ts";
 import { contextLeftPercent, formatTokens } from "../lib/compose.ts";
 import { useSettingsSelector } from "../lib/settingsSelectors.ts";
 import { cn } from "./ui/cn.ts";
+import { compactBranch, compactWorktreeName } from "../lib/worktreeName.ts";
+
+export { compactBranch, compactWorktreeName };
 
 const ROW_BADGE_CLASS = "inline-flex items-center flex-none gap-[var(--space-1)] ml-[var(--space-2)] font-mono text-meta tabular-nums [&_svg]:w-[var(--space-3)] [&_svg]:h-[var(--space-3)]";
 
@@ -152,15 +155,6 @@ export function ContextBadge({ context }: { context?: PaneContext | undefined })
 }
 
 /**
- * A worktree workspace's name without what herdr adds to it: the `worktree-` prefix and the four-digit hash after
- * it, only when both are there (`worktree-brave-valley-7fc6`); any other name is kept whole.
- */
-export function compactWorktreeName(label: string): string {
-  const generated = /^worktree-(.+)-[0-9a-f]{4}$/.exec(label);
-  return generated ? generated[1]! : label;
-}
-
-/**
  * Whether a branch only repeats a workspace's name: the same text, or for a worktree herdr named
  * (`worktree-brave-valley-7fc6`) its branch `worktree/brave-valley-7fc6` or `brave-valley`, herdr's prefix and hash aside.
  */
@@ -168,13 +162,6 @@ export function sameName(branch: string, name: string): boolean {
   if (branch === name) return true;
   const short = compactWorktreeName(name);
   return short !== name && branch.replace(/^worktree[-/]/, "").replace(/-[0-9a-f]{4}$/, "") === short;
-}
-
-const BRANCH_KIND = /^(?:feat|feature|fix|bugfix|hotfix|chore|docs|refactor|perf|test|tests|ci|build|style|release)\//;
-
-export function compactBranch(branch: string | null): string | null {
-  if (branch === null || branch === "main" || branch === "master") return null;
-  return branch.replace(BRANCH_KIND, "") || branch;
 }
 
 export function onRowContextMenu(event: MouseEvent<HTMLElement>, toggle: (anchor: HTMLElement, point?: { x: number; y: number }, previousFocus?: HTMLElement | null) => void): void {

@@ -14,11 +14,11 @@ export const PAINTS = {
  * The pane `p` on a stand-in for hc 0.1.23: the adapter, the wire and the client are real. hc holds a key sent by name
  * until nobody has typed for 3 s, our paste included, and presses it on whatever the box holds by then: here another
  * client has added a letter meanwhile. `input`: what reached the program, and on which box. `painted`: hc has painted the
- * attach a key goes on, and the key has not gone yet. `held`: hc holds a key sent by name. `reached`: the program got a
+ * attach a key goes on, and the key has not gone yet: a promise it gives holds that paint back. `held`: hc holds a key sent by name. `reached`: the program got a
  * key, `typed`: as input hc counts as the person's typing. `herdr`: the socket of a stand-in for Herdr that answers every other call, for a pane without our paste.
  */
 export function holdingCore(path: string, { paint = PAINTS.kitty, pasted, painted, held, reached, typed, cutsLine, herdr }: {
-  paint?: string; pasted?: () => void; painted?: () => void; held?: () => void; reached?: (input: string) => void; typed?: () => void; cutsLine?: (input: string) => boolean; herdr?: string;
+  paint?: string; pasted?: () => void; painted?: () => void | Promise<void>; held?: () => void; reached?: (input: string) => void; typed?: () => void; cutsLine?: (input: string) => boolean; herdr?: string;
 } = {}) {
   // a harness replaces the client's two writes with a list of its own: here they go to the pane
   for (const write of [paneSendText, paneSendKeys]) (write as { mockRestore?: () => void }).mockRestore?.();
@@ -41,8 +41,9 @@ export function holdingCore(path: string, { paint = PAINTS.kitty, pasted, painte
       if (method !== "terminal.attach") throw new Error(method);
       beforeWrite?.();
       queueMicrotask(() => {
-        if (box === "the paste" || herdr !== undefined) painted?.();
-        handlers.onData(new TextEncoder().encode(paint));
+        const wait = box === "the paste" || herdr !== undefined ? painted?.() : undefined;
+        const paints = (): void => { handlers.onData(new TextEncoder().encode(paint)); };
+        if (wait) void wait.then(paints); else paints();
       });
       return { result: { terminal }, channel: {
         close: async () => {},

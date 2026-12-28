@@ -21,9 +21,9 @@ import { getTsApi, parseSourceFile } from "./ts-api.ts";
 // home first). Every path in this file is written from them (the last describe holds it to that), so a move of a
 // folder changes its value in ratchets/roots.json and nothing here. A file is named in its role's home; a check reads
 // every folder of a role through under(), folders() and roleOf(). shared's folders after its home are the packages it
-// splits into, which stay on its side; hc leaves the server for the terminal screen too, so it is a role of its own,
-// read beside host by every check but the server's layers and typecheck. A folder not there yet is passed over.
-const { web, host, shared, site, tui, native, scripts, integrations, telemetry, relay, crates, docs, changelog, hc } = HOME;
+// splits into, which stay on its side; hc is a role of its own, read beside host by every check but the server's
+// layers and typecheck. A folder not there yet is passed over.
+const { web, host, shared, site, native, scripts, integrations, telemetry, relay, crates, docs, changelog, hc } = HOME;
 
 // A scan of every source file takes up to 3.5 s on an idle machine, and Bun's own 5 s ran out on a busy one.
 setDefaultTimeout(30_000);
@@ -31,7 +31,7 @@ setDefaultTimeout(30_000);
 /** A list's entries in order, so that two lists compare whatever order each is written in. */
 const sorted = (list: unknown): unknown => Array.isArray(list) ? [...list as unknown[]].sort() : list;
 
-const SOURCES = [...under([web, host, shared, scripts, site, telemetry, integrations, tui, hc], "**/*.{ts,tsx,mjs,js}"), `${posix.dirname(web)}/vite.config.ts`];
+const SOURCES = [...under([web, host, shared, scripts, site, telemetry, integrations, hc], "**/*.{ts,tsx,mjs,js}"), `${posix.dirname(web)}/vite.config.ts`];
 
 const specifiers = (file: string): { specifier: string; at: string }[] =>
   specifiersIn(stripComments(read(file))).map(({ specifier, line }) => ({ specifier, at: `${file}:${line}: ${specifier}` }));
@@ -47,8 +47,8 @@ it("reports direct and computed MyPc.accountOpen reads but not a chosen Attempt 
   const imported = (path: string): string => JSON.stringify(join(repo, path).replaceAll("\\", "/"));
   try {
     writeFileSync(file, [
-      `import type { MyPc } from ${imported(`${web}/lib/account/myPcs.ts`)};`,
-      `import type { Attempt } from ${imported(`${web}/lib/relay/shellState.ts`)};`,
+      `import type { MyPc } from ${imported(within(web, "lib/account/myPcs.ts"))};`,
+      `import type { Attempt } from ${imported(within(web, "lib/relay/shellState.ts"))};`,
       "export const bypass = (pc: MyPc) => pc.accountOpen === true;",
       "export const chosenKey = (attempt: Attempt) => attempt.accountOpen;",
       'const key: "accountOpen" = "accountOpen";',
@@ -159,10 +159,12 @@ describe("what the browser loads", () => {
     const path = posix.normalize(posix.join(posix.dirname(file), specifier));
     return roleOf(path) ?? path;
   };
+  /** The one folder of the browser's that hands itself to the new client (next/client/way.ts); scripts/next-boundary.test.ts holds the rest of what it imports. */
+  const HANDS_IN = `${posix.dirname(within(web, "tsconfig.json"))}/`, isNew = (to: string): boolean => /^next\/(?:client|protocol)\//.test(to);
   const crossings = [...MAY_IMPORT.keys()].flatMap((own) =>
     under([own], "**/*.{ts,tsx,mjs,js}").filter((file) => !/\.test\./.test(file)).flatMap((file) =>
       specifiers(file).filter(({ specifier }) => specifier.startsWith(".")).map(({ specifier, at }) => ({ own, to: leadsTo(file, specifier), at })))
-      .filter(({ to }) => to !== own));
+      .filter(({ to, at }) => to !== own && !(at.startsWith(HANDS_IN) && isNew(to))));
   const refused = (own: string, to: string): boolean => !MAY_IMPORT.get(own)?.includes(to);
   /** The imports MAY_IMPORT allows that none of `made` makes. */
   const unmade = (made: readonly { own: string; to: string }[]): string[] => {
@@ -428,7 +430,7 @@ function killsByName(file: string, text: string): string[] {
 }
 
 describe("killing by name", () => {
-  const KILL_FILES = under([host, web, shared, scripts, site, telemetry, integrations, tui, native, hc], "**/*.{ts,tsx,mjs,js,sh}")
+  const KILL_FILES = under([host, web, shared, scripts, site, telemetry, integrations, native, hc], "**/*.{ts,tsx,mjs,js,sh}")
     .filter((file) => file !== `${scripts}/conventions.test.ts`);
 
   it("names only what the run made", () => {
@@ -702,11 +704,12 @@ describe("long files", () => {
     expect(raised({ limit: 1500, roles: ["host"], files: { [`${host}/kept.ts`]: 1200 } }, base, new Map([[`${host}/kept.ts`, `${host}/strict.ts`]]))).toEqual([]);
   });
 
-  it("lets a role the base did not read list its files at their sizes, and no role the base reads go", () => {
+  it("lets a role the base did not read list its files at their sizes, and no role the base reads go while roots.json names it", () => {
     const base: LongFiles = { limit: 1500, roles: ["host"], files: {} };
     expect(raised({ limit: 1500, roles: ["host", "site"], files: { [`${site}/big.ts`]: 2983, [`${host}/new.ts`]: 1600 } }, base, new Map()))
       .toEqual([`${host}/new.ts: 1600, the base allows 1500`]);
     expect(raised({ limit: 1500, roles: ["site"], files: {} }, base, new Map())).toEqual(["roles: host is no longer read, the base reads it"]);
+    expect(raised({ limit: 1500, roles: ["host"], files: {} }, { ...base, roles: ["host", "nowhere"] }, new Map())).toEqual([]);
     expect(raised({ limit: 1500, roles: ["host"], files: { [`${integrations}/big.ts`]: 1600 } }, base, new Map())).toEqual([`${integrations}/big.ts: 1600, the base allows 1500`]);
   });
 
@@ -769,8 +772,8 @@ describe("server layers", () => {
     const table = (...rows: string[]): string => `export const PENDING: Record<string, string> = {\n${rows.map((row) => `  ${row},\n`).join("")}};\n`;
     const base = table('"claude-store.ts": "agents/claude"', '"gone.ts": "platform"');
     expect(pendingGrowth(base, table('"claude-store.ts": "agents/claude"'))).toEqual([]);
-    expect(pendingGrowth(base, table('"claude-store.ts": "agents/copilot"', '"new.ts": "panes"'))).toEqual([
-      'claude-store.ts: its row sent it to "agents/claude", and now to "agents/copilot"',
+    expect(pendingGrowth(base, table('"claude-store.ts": "agents/grok"', '"new.ts": "panes"'))).toEqual([
+      'claude-store.ts: its row sent it to "agents/claude", and now to "agents/grok"',
       'new.ts: a new row, to "panes"',
     ]);
   });
@@ -1432,6 +1435,8 @@ describe("the tools typecheck", () => {
 const packages = posix.dirname(HOME.shared);
 type Environment = "web" | "bun";
 const VENDOR = within(shared, "vendor/paseo-e2ee");
+/** The new Ovis: a folder of its own, built like a package (scripts/next-boundary.test.ts holds what it may import). */
+const NEXT = "next/tsconfig.bun.json";
 const build = JSON.parse(read("tsconfig.build.json")) as { files?: unknown; references?: { path: string }[] };
 /** The references of the project at `project`, as repository paths. */
 const referencesOf = (project: string, config: { references?: unknown }): string[] =>
@@ -1517,7 +1522,7 @@ describe("the packages' projects", () => {
     }
     for (const project of PACKAGE_PROJECTS.bun) {
       const { compilerOptions } = flavor(project);
-      expect([compilerOptions?.lib, compilerOptions?.types], `${project} has ES2022 and Bun's types alone: a package file the server or the terminal screen imports must not use document or window.`).toEqual([["ES2022"], ["bun"]]);
+      expect([compilerOptions?.lib, compilerOptions?.types], `${project} has ES2022 and Bun's types alone: a package file the server imports must not use document or window.`).toEqual([["ES2022"], ["bun"]]);
     }
   });
 
@@ -1530,8 +1535,8 @@ describe("the packages' projects", () => {
 
   it("finds a package project named for neither environment, however deep in the references", () => {
     const configs: Record<string, { references?: { path: string }[] }> = {
-      "tsconfig.build.json": { references: [{ path: `./${tui}/tsconfig.json` }, { path: `./${packages}/account/tsconfig.web.json` }, { path: `./${VENDOR}` }] },
-      [`${tui}/tsconfig.json`]: { references: [{ path: posix.relative(tui, `${packages}/ghostty-wasm/tsconfig.node.json`) }, { path: posix.relative(tui, `${packages}/ghostty-wasm/tsconfig.bun.json`) }] },
+      "tsconfig.build.json": { references: [{ path: `./${host}/tsconfig.json` }, { path: `./${packages}/account/tsconfig.web.json` }, { path: `./${VENDOR}` }] },
+      [`${host}/tsconfig.json`]: { references: [{ path: posix.relative(host, `${packages}/ghostty-wasm/tsconfig.node.json`) }, { path: posix.relative(host, `${packages}/ghostty-wasm/tsconfig.bun.json`) }] },
     };
     const reached = reachedProjects("tsconfig.build.json", (project) => configs[project] ?? {});
     expect(reached).toContain(`${packages}/ghostty-wasm/tsconfig.node.json`);
@@ -1571,23 +1576,40 @@ describe("the packages' projects", () => {
 
 describe("the browser typecheck", () => {
   const project = `${posix.dirname(web)}/tsconfig.web.json`;
-  const sources = folders(web).map(folder => posix.relative(posix.dirname(project), folder));
+  // the bridge, which gives the new client its PCs out of that code, knows both, so a project of its own checks it
+  const own = within(web, "tsconfig.json"), apart = posix.dirname(own);
+  // and a third what both of them load: it knows neither
+  const both = within(web, "lib/tsconfig.json");
+  const sources = folders(web).filter((folder) => folder !== apart).map(folder => posix.relative(posix.dirname(project), folder));
   const config = JSON.parse(read(project)) as { include?: unknown; exclude?: unknown; files?: unknown; references?: unknown; compilerOptions?: { types?: string[] } & Record<string, unknown> };
 
-  it(`checks all of ${named(web)} without Bun's or Node's types, leaving out only test code`, () => {
-    expect([sorted(config.include), config.files], `tsconfig.web.json checks ${named(web)} whole and names no files.`).toEqual([sorted(sources), undefined]);
-    expect(sorted(config.exclude), "tsconfig.web.json leaves out only test code (tests, fixtures, fakes, test helpers): fix a browser file's type errors instead of excluding it.")
-      .toEqual(sorted(sources.flatMap((folder) => [`${folder}/**/*.test.ts`, `${folder}/**/*.test.tsx`, `${folder}/**/*.fixture.ts`, `${folder}/**/*.fake.ts`, `${folder}/**/*test-helpers.ts`])));
+  it(`checks all of ${named(web)} but ${apart}/ without Bun's or Node's types, leaving out only test code`, () => {
+    expect([sorted(config.include), config.files], `tsconfig.web.json checks ${sources.join(", ")} whole and names no files.`).toEqual([sorted(sources), undefined]);
+    const tests = (folders: readonly string[]): string[] => folders.flatMap((folder) => [`${folder}/**/*.test.ts`, `${folder}/**/*.test.tsx`, `${folder}/**/*.fixture.ts`, `${folder}/**/*.fake.ts`, `${folder}/**/*test-helpers.ts`]);
+    expect(sorted(config.exclude), "tsconfig.web.json leaves out only test code (tests, fixtures, fakes, test helpers): fix a browser file's type errors instead of excluding it.").toEqual(sorted(tests(sources)));
     expect(config.compilerOptions?.types?.filter((name) => /^(?:bun|bun-types|node)$/.test(name)), "Browser code runs without Bun and Node: keep their types out of tsconfig.web.json.").toEqual([]);
     builds(project, config.compilerOptions);
     expect(sorted(referencesOf(project, config)), `${project} reaches the packages only through their browser projects (each package's own tsconfig.web.json), built without Bun and Node: a browser import of a package file that needs them is refused (TS6307).`)
-      .toEqual(sorted([VENDOR, ...PACKAGE_PROJECTS.web]));
+      .toEqual(sorted([VENDOR, both, ...PACKAGE_PROJECTS.web]));
+  });
+
+  it(`checks ${apart}/ as strictly`, () => {
+    const bridge = JSON.parse(read(own)) as { include?: unknown; exclude?: unknown; compilerOptions?: Record<string, unknown> };
+    expect([bridge.include, bridge.exclude, bridge.compilerOptions?.["types"]]).toEqual([["."], ["**/*.test.ts", "vite.config.ts", "lib"], config.compilerOptions?.types]);
+    builds(own, bridge.compilerOptions);
+  });
+
+  it(`checks ${posix.dirname(both)}/, which both clients load, as strictly, and by itself`, () => {
+    const lib = JSON.parse(read(both)) as typeof config;
+    expect([lib.include, lib.exclude, lib.compilerOptions?.types, lib.compilerOptions?.["lib"]]).toEqual([["."], ["**/*.test.ts", "**/*.fixture.ts"], config.compilerOptions?.types, config.compilerOptions?.["lib"]]);
+    builds(both, lib.compilerOptions);
+    expect(referencesOf(both, lib).filter((reference) => reference !== VENDOR && !PACKAGE_PROJECTS.web.includes(reference)), `${both} reaches the packages alone: a file of either client that one here imports is refused (TS6307).`).toEqual([]);
   });
 });
 
 describe("the server typecheck", () => {
   const config = JSON.parse(read("tsconfig.server.json")) as { include?: unknown; exclude?: unknown; files?: string[]; references?: unknown; compilerOptions?: Record<string, unknown> };
-  // main.ts, whose plugin and TUI entries reach browser code, is left out where it sits in the server's folders; a move may take it elsewhere
+  // main.ts, whose plugin entry reaches browser code, is left out where it sits in the server's folders; a move may take it elsewhere
   const LEFT_OUT = [...folders(host).flatMap((folder) => [`${folder}/**/*.test.ts`, `${folder}/**/*.fixture.ts`, `${folder}/**/*.fake.ts`, `${folder}/**/*test-helpers.ts`]),
     ...folders(host).map((folder) => `${folder}/main.ts`).filter((file) => existsSync(join(repo, file)))];
   /** The entries of a "files" list that are the server's own (its include checks them) or name no file `exists` finds. */
@@ -1598,14 +1620,14 @@ describe("the server typecheck", () => {
     expect(sorted(config.include), `tsconfig.server.json checks ${named(host)} whole.`).toEqual(sorted(folders(host)));
     fail(strayFiles(config.files ?? [], (file) => existsSync(join(repo, file))),
       `tsconfig.server.json's "files" names only files outside ${named(host)} that server code imports (a composite project lists every file it checks): take these out.`);
-    expect(sorted(config.exclude), `tsconfig.server.json leaves out only test code (tests, fixtures, fakes, test helpers) and ${host}/main.ts, whose plugin and TUI entries reach browser code (${scripts}/plugin-link.ts imports packages/account, which is browser code): fix a server file's type errors instead of excluding it.`)
+    expect(sorted(config.exclude), `tsconfig.server.json leaves out only test code (tests, fixtures, fakes, test helpers) and ${host}/main.ts, whose plugin entry reaches browser code (${scripts}/plugin-link.ts imports packages/account, which is browser code): fix a server file's type errors instead of excluding it.`)
       .toEqual(sorted(LEFT_OUT));
     const options = config.compilerOptions ?? {};
     expect([options["lib"], options["types"], Object.keys(options).filter((name) => !["lib", "types", ...BUILD_OPTIONS, ...CHECK_FLAGS].includes(name))], "Server code runs on Bun: tsconfig.server.json names ES2022 and Bun's types alone, so a server file that uses document or window fails. Without a lib of its own it takes tsconfig.json's DOM.")
       .toEqual([["ES2022"], ["bun"], []]);
     builds("tsconfig.server.json", options);
     const references = referencesOf("tsconfig.server.json", config);
-    expect([references.includes(VENDOR), references.filter((reference) => reference !== VENDOR && !PACKAGE_PROJECTS.bun.includes(reference))], `The vendor sources load the DOM library themselves: tsconfig.server.json reads their built declarations through the project reference, never the sources, and reaches the packages only through their Bun projects (each package's own tsconfig.bun.json), built without the DOM.`)
+    expect([references.includes(VENDOR), references.filter((reference) => reference !== VENDOR && reference !== NEXT && !PACKAGE_PROJECTS.bun.includes(reference))], `The vendor sources load the DOM library themselves: tsconfig.server.json reads their built declarations through the project reference, never the sources, and reaches the packages and the new Ovis (next/) only through their Bun projects (each one's own tsconfig.bun.json), built without the DOM.`)
       .toEqual([true, []]);
   });
 
@@ -1710,8 +1732,6 @@ describe("demo transport", () => {
   });
 
   const DEMO_404: Record<string, string> = {
-    "/api/worktree/create-checked": "Only the terminal screen sends checkout mutations bound to a herdr-core identity.",
-    "/api/worktree/remove-checked": "Only the terminal screen sends checkout mutations bound to a herdr-core identity.",
     "/api/session/passive": "another Ovis server's roster read for a device that only watches (machine-api.ts); a browser never asks it",
     "/api/account/pc-proof": "this PC's own proof for its listing: asked only by a signed-in window on this PC itself, which the demo never is",
     "/api/account/enroll": "account linking: no screen of the app asks for it yet (the account screens come with their own demo answers)",
@@ -1721,13 +1741,11 @@ describe("demo transport", () => {
     "/api/account/lock": "strict mode: only with the release flag on, which the demo never is",
     "/api/account/unlock": "strict mode: only with the release flag on, which the demo never is",
     "/api/account/relay-account": "relay pass: named by a signed-in owner's account screen, which the demo never reaches (no sign-in there)",
-    "/api/account/ssh-add": "adding another PC to the account over SSH: this PC's own window, signed in, after a setup job reached that PC's own Ovis; the demo has no sign-in and no SSH",
     "/api/account/one-press": "one-press PC add: only with the release flag on and after the account service admitted the PC, which the demo never reaches (no sign-in there)",
     "/api/account/move": "moving a PC requires its own window and an account sign-in, neither of which the demo offers",
     "/api/devices/pair/cancel": `called by the plugin's terminal \`link --code\` only (${scripts}/plugin-link.ts); no screen of the app asks for it`,
     "/api/auth": "the demo is never locked (/api/health says authenticated), so neither the token form nor sign-out runs",
-    "/api/bridge": "a remote PC's bridge endpoint, asked by another server, never by the browser",
-    "/api/usage/peer": `a server-to-server route connected PCs use to share newer usage snapshots (${host}/usage-peer.ts), never asked by the browser`,
+    "/api/usage/peer": "asked by a connected PC on an older Ovis, never by the browser",
     "/api/runtime": "switching the runtime: only demo_runtime=both offers a Switch, and its check cancels the confirmation, so the route is never asked",
     "/api/event": "OpenCode v2's own service's event stream, read by this server (opencode-service.ts), never by the browser",
     "/api/info": "OpenCode v2's own service's identity, checked by this server (opencode-service.ts), never by the browser",
@@ -1903,7 +1921,7 @@ describe("the top-level folders", () => {
   });
 
   it("reads every conventions test and the scripts they import, and finds a literal planted in each", () => {
-    expect(SCANNED).toEqual(expect.arrayContaining([SELF, `${host}/conventions.test.ts`, `${host}/catalog.conventions.test.ts`, `${web}/conventions.test.ts`, `${tui}/conventions.test.ts`,
+    expect(SCANNED).toEqual(expect.arrayContaining([SELF, `${host}/conventions.test.ts`, `${host}/catalog.conventions.test.ts`, `${web}/conventions.test.ts`,
       ...["source-scan.ts", "layer-scan.ts", "pc-row-convention.ts", "direct-contexts.ts", "fixed-sleeps.ts"].map((name) => `${scripts}/${name}`)]));
     const missed = SCANNED.filter((file) => {
       const code = read(file);
@@ -1921,7 +1939,7 @@ describe("the top-level folders", () => {
       `const c = "../../${shared}/protocol.ts";`,
       `const d = "{${web},${site}}/**";`,
       `const e = /^(?:${slashed(web)}|${slashed(site)})\\//;`,
-      `const f = \`\${repo}/${tui}/x.ts\`;`,
+      `const f = \`\${repo}/${crates}/x.ts\`;`,
       `const g = [":!${telemetry}"];`,
       `const h = "the server's code, /app/ and @shared/x";`,
       `const i = \`\${dir}/${scripts}\`;`,

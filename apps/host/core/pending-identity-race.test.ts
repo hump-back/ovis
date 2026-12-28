@@ -49,7 +49,7 @@ it.each([
   let draining = false;
   // An unresolved Pi lookup adds foreground reads. Stop at the actual drain or paste boundary.
   const pause = async () => { draining = false; reached.resolve(); await release.promise; };
-  let foreground = [{ pid: 41001, name: "gjc", argv: ["gjc"] }];
+  let foreground = [{ pid: 41001, name: "cline", argv: ["cline"] }];
   spyOn(processStart, "processStartedAtAsync").mockImplementation(async (pid: number) => {
     if (draining && hold === (writes.length ? "birth after paste" : "birth")) await pause();
     return pid === 41001 ? 1_000 : 2_000;
@@ -73,7 +73,7 @@ it.each([
     writes.push(`${keys.join("+")} ${foreground[0]!.pid}`);
   });
 
-  const pane = { pane_id: "p", terminal_id: "p", workspace_id: "w", tab_id: "t", agent: "gjc", agent_status: "working", cwd: "/tmp", focused: false, revision: 0 } as HerdrPane;
+  const pane = { pane_id: "p", terminal_id: "p", workspace_id: "w", tab_id: "t", agent: "cline", agent_status: "working", cwd: "/tmp", focused: false, revision: 0 } as HerdrPane;
   const lookup = Promise.withResolvers<typeof pane>();
   spyOn(client, "agentGet").mockReturnValue(lookup.promise);
   const { delivery, submit, settled } = watchQueue(() => ({ ...pane }));
@@ -84,7 +84,7 @@ it.each([
   delivery.pending.status("p", "idle");
   delivery.drainPending("p");
   await reached.promise;
-  foreground = [{ pid: 41002, name: "gjc", argv: ["gjc"] }];
+  foreground = [{ pid: 41002, name: "cline", argv: ["cline"] }];
   release.resolve();
   const frame = await settled;
 

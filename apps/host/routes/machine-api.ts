@@ -4,11 +4,9 @@ import { pcPanelRefusal, pcPanelRequest } from "../services/machines/pc-browser-
 import { DELEGATION_REFUSALS } from "../../../packages/protocol/delegation.ts";
 import { ACCOUNT_OWNER_ONLY, mutatingMethod, proxyReadNeedsDrive } from "../services/access/permission-manager.ts";
 import { subscribeMachineEvents, type MachineEventDocument } from "../services/machines/machine-events.ts";
-import { postedWire, rosterWire, wireMachine, wireMachineEvent, type WireMachine } from "../../../packages/protocol/compact-agents.ts";
-import { isForwardBind, type MachineForwardRequest, type MachineForwardResponse, type MachineRoster, type PcInstallJob, type PcInstallRequest, type PcUpdateAll, type PcUpdateStarted, type SetupAction, type SetupRequest } from "../../../packages/protocol/machines.ts";
+import { rosterWire, UNASKED_ROSTER_WIRE, wireMachine, wireMachineEvent, type WireMachine } from "../../../packages/protocol/compact-agents.ts";
+import type { MachineRoster, PcUpdateStarted } from "../../../packages/protocol/machines.ts";
 import { MachineManager, PcUpdateRefused } from "../services/machines/machines.ts";
-import { MachineActionRequired } from "../services/machines/machine-setup.ts";
-import { MachineForwardError } from "../services/machines/port-forward.ts";
 import { canSendSecret, sameOrigin } from "../services/access/machine-security.ts";
 import { isJsonObject, jsonResponse, setRequestRoute } from "../platform/http.ts";
 import { updateRequestAllowed } from "../services/updates/update-api.ts";
@@ -73,7 +71,6 @@ interface MachineRequestOptions extends Pick<MachineEventDocument, "preferences"
   readonly owner?: boolean;
   readonly ownWindow?: boolean;
   readonly accountOpensAll?: boolean;
-  readonly ovisPort?: number | undefined;
   readonly target?: MachineRoute;
   /** the caller may be the person's side of a browser panel's control (browser-routes.ts personCaller) */
   readonly person?: boolean;
@@ -81,7 +78,7 @@ interface MachineRequestOptions extends Pick<MachineEventDocument, "preferences"
 
 export async function handleMachineRequest(request: Request, manager: MachineManager, options: MachineRequestOptions = {}): Promise<Response> {
   const { onRevoke, preferences, herdrSidebar, seen, browserPanels, pairings, relayBudget, readOnly = false, owner = false, ownWindow = false,
-    accountOpensAll = false, ovisPort } = options;
+    accountOpensAll = false } = options;
   const url = new URL(request.url);
   const route = options.target?.pathname === url.pathname ? options.target : machineRoute(url.pathname);
   const { parts, path } = route;
@@ -95,8 +92,7 @@ export async function handleMachineRequest(request: Request, manager: MachineMan
   if (!["GET", "HEAD"].includes(request.method) && request.headers.get("x-herdr-machine") !== "1") return fail("invalid_machine_request", "Use PC controls from this app", 403);
   // A standalone machine request observes the same canonical path rule as the host.
   if (nonCanonicalPath(url.pathname)) return fail("not_found", "not found", 404);
-  // one rule for every change to this PC's PCs (adding, setting up, approving, updating, turning on or off, removing,
-  // its settings): the owner from any device he signed in or paired himself, from this app's own page. A PC's own
+  // one rule for every change to this PC's PCs (adding, updating, turning on or off, removing): the owner from any device he signed in or paired himself, from this app's own page. A PC's own
   // routes (its panes, workspaces and files, MACHINE_PROXY_PATH) are driven as this PC's are, and keep their rules
   const forwarding = forwardKind(route, request.method, accountOpensAll);
   // a task is made and cancelled on the PC both panes run on: through this one, the asker's device would not go along
@@ -124,8 +120,6 @@ export async function handleMachineRequest(request: Request, manager: MachineMan
       const wire = rosterWire(url.searchParams);
       const shown = () => withoutHiddenTokens(herdrSidebar?.get() ?? null, manager.list()).map((machine) => wireMachine(machine, { ...wire, compact: false }));
       if (asked.length === 0) {
-        // it can have a PC asked over SSH, which neither a watcher nor a guest causes
-        if (owner && !readOnly) manager.rosterShown();
         if (!wire.compact) return jsonResponse({ machines: shown() } satisfies MachineRoster);
         return jsonResponse({ machines: shown().map((machine) => wireMachine(machine, wire)) } satisfies { machines: WireMachine[] });
       }
@@ -225,7 +219,7 @@ export async function handleMachineRequest(request: Request, manager: MachineMan
           };
           const wire = rosterWire(url.searchParams);
           // `browser-panels` only to a stream that asked for it (browser_panels=1): an older client would not know it
-          stop = subscribeMachineEvents({ manager, viewer: { owner, readOnly }, preferences, herdrSidebar, seen, browserPanels: wire.browserPanels ? browserPanels : undefined, pairings },
+          stop = subscribeMachineEvents({ manager, preferences, herdrSidebar, seen, browserPanels: wire.browserPanels ? browserPanels : undefined, pairings },
             (event) => send(`data: ${JSON.stringify(wireMachineEvent(event, wire))}\n\n`));
           if (closed) { stop(); return; }
           // Named SSE event so EventSource clients can observe liveness via addEventListener("heartbeat")
@@ -253,14 +247,14 @@ export async function handleMachineRequest(request: Request, manager: MachineMan
       }
       return fail("method_not_allowed", "Use GET or DELETE", 405);
     }
-    // Add a connection → Direct, an https address: only a window direct to this PC that drives it gets here (dispatch.ts)
+    // Add a connection → Address, an https address: only a window direct to this PC that drives it gets here (dispatch.ts)
     if (parts[0] === "address" && parts.length === 1 && request.method === "POST") {
       setRequestRoute("/api/machines/address");
-      // the code that PC shows is a secret, like an SSH password
+      // the code that PC shows is a secret
       if (!canSendSecret(request)) return fail("https_required", "A pairing code requires HTTPS or localhost", 403);
       const body: unknown = await request.json().catch(() => null);
       if (!isJsonObject(body)) return fail("invalid_body", "Expected an address and a code", 400);
-      try { return jsonResponse({ machine: wireMachine(await manager.addAddress(body.address, body.code, body.name), postedWire(body)) }, 201); }
+      try { return jsonResponse({ machine: wireMachine(await manager.addAddress(body.address, body.code, body.name), UNASKED_ROSTER_WIRE) }, 201); }
       catch (error) {
         if (!(error instanceof AddressPcError)) throw error;
         const [message, status] = ADDRESS_PC_WORDS[error.failure];
@@ -274,62 +268,10 @@ export async function handleMachineRequest(request: Request, manager: MachineMan
       if (request.method !== "GET") return fail("method_not_allowed", "Use GET", 405);
       return jsonResponse({ pcs: await manager.listSshCandidates() }, 200, { "cache-control": "no-store" });
     }
-    if (parts[0] === "setup") {
-      if (parts.length === 1 && request.method === "POST") {
-        setRequestRoute("/api/machines/setup");
-        const body = await request.json() as SetupRequest;
-        // a setup that updates what runs there is an update of that PC: the owner's only, as above
-        // the addresses its one-job-per-PC check compares, resolved first (ssh -G, off the event loop, 3 s at most)
-        await manager.resolveFor(body);
-        return jsonResponse(manager.setup(body), 202);
-      }
-      if (parts.length === 2) {
-        setRequestRoute("/api/machines/setup/:job_id");
-        const action = request.method === "POST" ? await request.json().catch(() => null) as SetupAction | null : null;
-        const job = manager.job(parts[1]!);
-        if (!job) return fail("job_not_found", "Setup job not found", 404);
-        if (request.method === "POST") {
-          if (!isJsonObject(action)) return fail("invalid_body", "Expected a setup action", 400);
-          if (action.action === "answer" && job.challenge?.kind === "secret" && !canSendSecret(request)) return fail("https_required", "Passwords and key passphrases require HTTPS or localhost", 403);
-          manager.action(parts[1]!, action);
-        } else if (request.method === "DELETE") manager.action(parts[1]!, { action: "cancel" });
-        else if (request.method !== "GET") return fail("method_not_allowed", "Use GET, POST or DELETE", 405);
-        return jsonResponse(manager.job(parts[1]!));
-      }
-    }
     if (parts[0] === "settings" && parts.length === 1) {
       setRequestRoute("/api/machines/settings");
-      if (request.method === "GET") return jsonResponse(manager.settings());
-      if (request.method !== "PATCH") return fail("method_not_allowed", "Use GET or PATCH", 405);
-      const patch = await request.json();
-      if (!isJsonObject(patch)) return fail("invalid_body", "Expected PC settings", 400);
-      return jsonResponse(manager.updateSettings(patch));
-    }
-    if (parts[0] === "install" && parts.length <= 2) {
-      // its jobs name SSH addresses and PCs: read by the owner only (the change itself takes the guard above)
-      if (!owner) return fail("forbidden", OWNER_ONLY, 403);
-      if (parts.length === 1) {
-        setRequestRoute("/api/machines/install");
-        if (request.method !== "POST") return fail("method_not_allowed", "Use POST", 405);
-        const body: unknown = await request.json().catch(() => null);
-        if (!isJsonObject(body)) return fail("invalid_body", "Expected an SSH address, or the machine_id of a PC added here", 400);
-        await manager.resolveFor(body);
-        try { return jsonResponse(manager.install(body as unknown as PcInstallRequest) satisfies PcInstallJob, 202); }
-        catch (error) {
-          if (error instanceof PcUpdateRefused) return fail("install_unavailable", error.message, 409);
-          throw error;
-        }
-      }
-      setRequestRoute("/api/machines/install/:job_id");
-      if (request.method === "DELETE") manager.cancelInstall(parts[1]!);
-      else if (request.method !== "GET") return fail("method_not_allowed", "Use GET or DELETE", 405);
-      const job = manager.installJob(parts[1]!);
-      return job ? jsonResponse(job) : fail("job_not_found", "Install job not found", 404);
-    }
-    if (parts[0] === "update-all" && parts.length === 1) {
-      setRequestRoute("/api/machines/update-all");
-      if (request.method !== "POST") return fail("method_not_allowed", "Use POST", 405);
-      return jsonResponse(manager.updateAll() satisfies PcUpdateAll, 202);
+      if (request.method !== "GET") return fail("method_not_allowed", "Use GET", 405);
+      return jsonResponse(manager.settings());
     }
     if (parts[0] === "runtime" && parts[1] === "move-all" && parts.length === 2) {
       setRequestRoute("/api/machines/runtime/move-all");
@@ -342,32 +284,6 @@ export async function handleMachineRequest(request: Request, manager: MachineMan
       return jsonResponse(await moveAll(manager, plans), 202);
     }
     const id = parts[0]!;
-    if (parts.length === 2 && path === "forward") {
-      setRequestRoute("/api/machines/:machine_id/forward");
-      if (request.method !== "POST") return fail("method_not_allowed", "Use POST", 405);
-      if (readOnly) return fail("read_only", "this device can only watch", 403);
-      const revoke = new AbortController();
-      const unwatch = onRevoke?.(() => revoke.abort());
-      const signal = AbortSignal.any([request.signal, revoke.signal]);
-      try {
-        const body: unknown = await request.json().catch(() => null);
-        if (signal.aborted) return fail("forward_cancelled", "Opening this SSH port forward was cancelled", 499);
-        if (!isJsonObject(body) || Object.keys(body).some((key) => key !== "port" && key !== "bind")
-          || typeof body.port !== "number" || !Number.isInteger(body.port) || body.port < 1 || body.port > 65535
-          || (body.bind !== undefined && (typeof body.bind !== "string" || !isForwardBind(body.bind)))) {
-          return fail("invalid_body", "Expected an integer port from 1 to 65535 and, optionally, a loopback address", 400);
-        }
-        const input: MachineForwardRequest = { port: body.port, bind: body.bind };
-        const bind = input.bind ?? "127.0.0.1";
-        const port = await manager.forwardWebPort(id, input.port, bind, ovisPort ?? Number(url.port || (url.protocol === "https:" ? 443 : 80)), signal);
-        if (signal.aborted) return fail("forward_cancelled", "Opening this SSH port forward was cancelled", 499);
-        return jsonResponse({ url: `http://${bind}:${port}` } satisfies MachineForwardResponse);
-      } catch (error) {
-        if (!(error instanceof MachineForwardError)) throw error;
-        const status = { machine_not_found: 404, forward_failed: 502, machine_offline: 503, forward_not_ssh: 409, forward_busy: 409, forward_full: 409, forward_cancelled: 499 }[error.code];
-        return fail(error.code, error.message, status);
-      } finally { unwatch?.(); }
-    }
     if (parts.length === 2 && parts[1] === "update") {
       setRequestRoute("/api/machines/:machine_id/update");
       if (request.method === "DELETE") return jsonResponse({ cancelled: manager.cancelUpdate(id) });
@@ -379,18 +295,9 @@ export async function handleMachineRequest(request: Request, manager: MachineMan
       if (!isJsonObject(body) || shown !== undefined && typeof shown !== "string") return fail("invalid_body", "Expected nothing, or { revision } of the offer shown", 400);
       try { return jsonResponse(manager.update(id, shown as string | undefined) satisfies PcUpdateStarted, 202); }
       catch (error) {
-        if (error instanceof PcUpdateRefused || error instanceof MachineActionRequired) return fail("update_unavailable", error.message, 409);
+        if (error instanceof PcUpdateRefused) return fail("update_unavailable", error.message, 409);
         throw error;
       }
-    }
-    if (parts.length === 2 && parts[1] === "update-bridge" && request.method === "POST") {
-      setRequestRoute("/api/machines/:machine_id/update-bridge");
-      const text = await request.text();
-      const body: unknown = text.trim() === "" ? {} : (() => { try { return JSON.parse(text); } catch { return null; } })();
-      const shown = isJsonObject(body) ? body.revision : undefined;
-      if (!isJsonObject(body) || shown !== undefined && typeof shown !== "string") return fail("invalid_body", "Expected nothing, or { revision } of the offer shown", 400);
-      await manager.resolveFor({ machine_id: id });
-      return jsonResponse(manager.updateBridge(id, false, shown as string | undefined), 202);
     }
     if (parts.length === 1 && request.method === "PATCH") {
       setRequestRoute("/api/machines/:machine_id");

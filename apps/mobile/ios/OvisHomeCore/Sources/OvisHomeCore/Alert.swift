@@ -13,17 +13,20 @@ public enum Alert {
         public let workspace: String?
         public let endpoint: String?
         public let serverId: String?
+        /// What it is about (packages/protocol/notify-policy.ts AlertKind), for the page that closes it once that is over.
+        public let kind: String?
 
-        public init(pane: String?, machine: String? = nil, workspace: String? = nil, endpoint: String? = nil, serverId: String? = nil) {
+        public init(pane: String?, machine: String? = nil, workspace: String? = nil, endpoint: String? = nil, serverId: String? = nil, kind: String? = nil) {
             self.pane = pane
             self.machine = machine
             self.workspace = workspace
             self.endpoint = endpoint
             self.serverId = serverId
+            self.kind = kind
         }
 
         enum CodingKeys: String, CodingKey {
-            case pane = "pane_id", machine = "machine_id", workspace = "workspace_id", endpoint, serverId = "server_id"
+            case pane = "pane_id", machine = "machine_id", workspace = "workspace_id", endpoint, serverId = "server_id", kind
         }
     }
 
@@ -34,7 +37,7 @@ public enum Alert {
 
     /// Whether `plain` is the ring of the account's doorbell (docs/account.md, "Push (the doorbell)"): the account
     /// service's one generic line, tagged `ovis-account`, naming no pane. Its tap is the shell's to answer
-    /// (apps/web/src/lib/account/doorbell.ts), which opens the PC where a join waits.
+    /// (next/bridge/lib/account/doorbell.ts), which opens the PC where a join waits.
     public static func accountRing(_ plain: Data) -> Bool {
         struct Ring: Decodable {
             let tag: String?
@@ -79,6 +82,13 @@ public enum Alert {
         return Link(pc: scope, address: scope + "#" + query, selection: selection)
     }
 
+    /// `link` for an alert whose PC several pages lead to (`pages`, OvisPushCore's PcSlots, the last used first): the
+    /// current PC where it is among them, else the first that is still saved. `ids`: the relay ID each page's PC said it has.
+    public static func link(saved: [String], pages: [String], alert: Payload, shell: URL?, ids: [String: String], current: String?) -> Link? {
+        let links = pages.compactMap { link(saved: saved, stored: $0, alert: alert, shell: shell, knownServerId: ids[$0]) }
+        return links.first { $0.pc == current } ?? links.first
+    }
+
     /// Whether the page on screen is handed the alert's pane, nothing loaded: `shown`, the address of the page that is
     /// up (nil while a cover is over it, or for the error page or another screen), is a page of the alert's PC
     /// (`belongs`, PCStore.belongs) that runs the app itself (`appPage`). Its PC need not be the current one: a relay
@@ -105,7 +115,7 @@ public enum Alert {
     }
 
     /// The script that hands the page on screen a Link's `selection`, which goes in as a JSON value, never as code: it
-    /// is dispatched on the page's window as "ovis-select-pane" (SELECT_PANE_EVENT in apps/web/src/lib/notificationTarget.ts),
+    /// is dispatched on the page's window as "ovis-select-pane" (SELECT_PANE_EVENT in next/bridge/lib/notificationTarget.ts),
     /// which a page on plain http, with no navigator.serviceWorker, hears too, and which that page cancels; a page from
     /// an older Ovis gets it as its worker's message. It answers true once it ran: a page that could not run it (its
     /// web content process gone) gets the alert's address instead.

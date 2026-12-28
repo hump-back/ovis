@@ -1,0 +1,70 @@
+name: Daily full CI
+# All of ci.yml on main, once a day if main has moved since it last passed here, and from Actions whenever you like. The
+# merge queue leaves the old Ovis's own tests out for a change to next/ alone (ci.yml's Detect changes), so what such a
+# change broke in them shows here. On GitHub's machines only. A failure opens an issue and
+# assigns it: GitHub tells of a failed scheduled run whoever its schedule came to main by, here the merge queue's bot.
+# GitHub starts scheduled runs hours late: beta.yml's, set for 19:23 UTC, begin around 22:20 to 01:40, the Korean morning.
+on:
+  schedule:
+    - cron: '53 19 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: full-ci-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  moved:
+    name: See whether main has moved
+    # this repository's id, which a rename or a transfer keeps and a fork does not have
+    if: github.repository_id == '1374928133'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      moved: ${{ steps.moved.outputs.moved }}
+    steps:
+      - id: moved
+        name: Compare main with the commit that last passed here
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          passed=
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            passed=$(gh run list --repo "$REPO" --workflow full-ci.yml --branch main --status success --limit 1 --json headSha --jq '.[].headSha') || passed=
+          fi
+          if [ "$passed" = "$GITHUB_SHA" ]; then echo "$GITHUB_SHA passed here already"; else echo "moved=true" >> "$GITHUB_OUTPUT"; fi
+  ci:
+    name: CI
+    needs: moved
+    if: needs.moved.outputs.moved == 'true'
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+      actions: read
+      # CI verdict reads the pull request's current title (none in this run, but the called job asks for it)
+      pull-requests: read
+    with:
+      hosted_only: true
+  report:
+    name: Tell the maintainer
+    needs: [moved, ci]
+    if: ${{ !cancelled() && (needs.moved.result == 'failure' || needs.ci.result == 'failure' || needs.ci.result == 'cancelled') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      # one issue while it is open, a comment in it for each further day
+      - name: Open an issue, or add to the open one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TITLE: Daily full CI failed
+        run: |
+          said="[This run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) of all of CI failed on $GITHUB_REF_NAME at $GITHUB_SHA. The merge queue leaves the old Ovis's own tests out for a change to \`next/\` alone, so such a change may be the cause. Close this once a run passes."
+          open=$(gh api "repos/$REPO/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" --jq '[.[] | select(.title == env.TITLE) | .number][0] // empty')
+          if [ -n "$open" ]; then gh issue comment "$open" --repo "$REPO" --body "$said"
+          else gh issue create --repo "$REPO" --title "$TITLE" --assignee devswha --body "$said"; fi

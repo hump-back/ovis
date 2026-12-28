@@ -1,4 +1,5 @@
-import { expect, it } from "bun:test";
+import { expect, it, spyOn } from "bun:test";
+import * as fs from "node:fs";
 import { withTempDir } from "../../../../packages/protocol/fs-test-helpers.ts";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -123,6 +124,15 @@ function lineReader(stdout: ReadableStream<Uint8Array>): () => Promise<string> {
   };
 }
 
+/** Until disposed, the kernel's lock table reads as `torn` this many times, then as `whole`. */
+function tornLocks(whole: string, torn: string, times: number): { reads: number } & Disposable {
+  const { readFileSync } = fs;
+  const table = { reads: 0, [Symbol.dispose]: () => spy.mockRestore() };
+  const spy = spyOn(fs, "readFileSync").mockImplementation(((path: string, ...rest: []) => path !== "/proc/locks" ? readFileSync(path, ...rest)
+    : ++table.reads > times ? whole : torn) as never);
+  return table;
+}
+
 it.skipIf(process.platform !== "linux" || process.getuid?.() === 0)("places a hidden Codex only while it holds its app server's database lock", () => withTempDir("ovis-hidden-codex-", async (home) => {
   const check = async (launch: string) => {
     const child = Bun.spawn(["python3", "-u", "-c", [
@@ -154,6 +164,13 @@ it.skipIf(process.platform !== "linux" || process.getuid?.() === 0)("places a hi
         expect(await store(tmpdir())).toBe(home);
       }
       expect(await paneCodexHomePlaced(pane, undefined, info)).toEqual({ home, placed: true });
+      // a read of the kernel's lock table may leave out a lock that is held (#5524)
+      const whole = fs.readFileSync("/proc/locks", "utf8");
+      const torn = whole.split("\n").filter((line) => !line.includes(` ${child.pid} `)).join("\n");
+      for (const [left, reads, placed] of [[0, 1, true], [2, 3, true], [Infinity, 3, false]] as const) {
+        using table = tornLocks(whole, torn, left);
+        expect([(await paneCodexHomePlaced(pane, undefined, info)).placed, table.reads]).toEqual([placed, reads]);
+      }
       await child.stdin.write("unlock\n");
       await child.stdin.flush();
       expect(await reply()).toBe("unlocked");

@@ -167,6 +167,26 @@ describe("the sample briefs of the workspace skill", () => {
   });
 });
 
+test("the workspace skill sends every task Codex can never take to another agent, never back to a tab", () => {
+  const rows = readFileSync(join(import.meta.dir, "../skills/ovis-workspace/SKILL.md"), "utf8").split("\n");
+  const [when, then] = rows.find((line) => line.startsWith("| A `reason` that starts with `codex_`"))!.slice(2).split(" | ");
+  expect(then).toContain("give the work to another agent");
+  for (const code of ["codex_herdr_unsupported", "codex_target_off", "codex_version_unsupported", "platform_unsupported"]) {
+    expect(then).toContain(`\`${code}\`:`);
+    expect(code.startsWith("codex_") || when!.includes(`\`${code}\``)).toBe(true);
+  }
+});
+
+test("the workspace skill waits for a target only in a tab whose agent started", () => {
+  const rows = readFileSync(join(import.meta.dir, "../skills/ovis-workspace/SKILL.md"), "utf8").split("\n").filter((line) => line.startsWith("| `failed`"));
+  // a task gets its delegationId when it is handed to its worker, so a failed launch has none (native-task-routes.ts)
+  const [launch, send, ...others] = rows;
+  expect(others).toEqual([]);
+  for (const words of ["without a `delegationId`", "`agent_start_failed`", "`agent_pane_busy`", "Close that tab"]) expect(launch).toContain(words);
+  expect(launch).not.toContain("`target`");
+  expect(send).toContain("with a `delegationId`");
+});
+
 describe("coordinated runs by the workspace skill's guide", () => {
   const root = join(import.meta.dir, "..");
   const { guide: path, scenarios } = (JSON.parse(readFileSync(join(root, "skills/ovis-workspace/evals/evals.json"), "utf8")) as Evals).runs!;

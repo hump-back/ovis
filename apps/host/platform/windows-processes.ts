@@ -4,8 +4,8 @@ import { join } from "node:path";
 
 /**
  * What runs under a pane's shell on Windows. herdr's pane.process_info names only the shell
- * there, even while a program runs in it (live-verified, herdr 0.9.3: gjc.exe was a child of
- * the pane's powershell.exe and not in foreground_processes), because Windows has no
+ * there, even while a program runs in it (live-verified, herdr 0.9.3: an agent's program was a
+ * child of the pane's powershell.exe and not in foreground_processes), because Windows has no
  * foreground process group to ask. It does give `shell_pid`, and the bridge runs on that
  * PC, so the process table answers instead.
  */

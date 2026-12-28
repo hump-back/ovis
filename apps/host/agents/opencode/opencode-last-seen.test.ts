@@ -47,7 +47,7 @@ afterAll(async () => {
 });
 
 const bound = (source: string): HerdrPane => ({ pane_id: "p_1", agent: "opencode", agent_status: "idle", cwd: "/home/user/project", agent_session: { agent: "opencode", source, kind: "id", value: session } }) as unknown as HerdrPane;
-const transcript = () => paneTranscript("p_1", undefined, { panes: [live] } as unknown as SessionSnapshot, undefined, join(dir, "opencode.db"));
+const transcript = () => paneTranscript("p_1", undefined, { panes: [live] } as unknown as SessionSnapshot, join(dir, "opencode.db"));
 
 it("reads the session last seen in an OpenCode pane, but not while the pane shows OpenCode's home screen", async () => {
   live = bound(OPENCODE_LAST_SEEN_SOURCE);

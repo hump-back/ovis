@@ -298,7 +298,7 @@ export class AddPcWait {
         const signedIn = takeFresh();
         const stored = host.kept();
         if (stored === null) {
-          // the PC refused this browser its account (403: one in only through an open device gate, or a Portal visitor):
+          // the PC refused this browser its account (403: one in only through an open device gate):
           // asking again gets the same answer, so it is not asked again
           if (host.refused(error)) return;
           // a sign-in that just finished here is asked about too: closely for a minute, after which the PC is no longer

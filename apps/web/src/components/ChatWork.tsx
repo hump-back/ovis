@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { Brain, Check, ChevronDown, ChevronRight, Circle, CircleAlert, CircleCheck, CircleDot, CircleSlash, Copy, FilePenLine, FilePlus2, FileText, GitBranch, Globe, ListChecks, LoaderCircle, Search, SquareTerminal, Wrench, type LucideProps } from "lucide-react";
 
 import { legacyEditText } from "../../../../packages/protocol/edit-output.ts";
-import { copyText } from "../lib/clipboard.ts";
+import { copyText } from "../../../../next/bridge/lib/clipboard.ts";
 import { activeWorkStep, formatCompactCount, splitDisplayPath, toolDiffStats, toolIconKind, type DiffStats, type ToolIconKind } from "../lib/toolMeta.ts";
 import { AnimatedHeight } from "./AnimatedHeight.tsx";
 import { Markdown, ReservedImage, type InlineImages } from "./Markdown.tsx";
@@ -804,7 +804,7 @@ export function WorkBlockView({ paneId, parts, work, memoryKey, duration, starte
     <AnimatedHeight open={open} animateContent={false}>
       <div className="work-block-rows relative flex flex-col gap-[1px] mt-[var(--space-1)] ml-[10px] py-[2px] pl-[var(--space-3)] border-l-[length:var(--hairline)] border-l-border-hairline-active" onFocus={keepOpen} onPointerDown={keepOpen}>{visible.map((part) =>
         part.kind === "thinking" ? <ThinkingRow key={`thinking:${at.get(part)}`} stateKey={`thinking:${at.get(part)}`} text={part.text} defaultOpen={expandThinking} />
-          : part.kind === "text" ? <div key={`text:${at.get(part)}`} className={`work-narration pt-[var(--space-1)] pb-[var(--space-2)] ${live ? "text-text" : "text-text-dim"}`}><Markdown>{part.text}</Markdown></div>
+          : part.kind === "text" ? <div key={`text:${at.get(part)}`} className={`work-narration pt-[var(--space-1)] pb-[var(--space-2)] ${live ? "text-text" : "text-text-dim"}`}><Markdown own>{part.text}</Markdown></div>
             : part.kind === "tool" ? groups.has(part) ? <TodoGroupRow key={groups.get(part)!.id} paneId={paneId} group={groups.get(part)!} stateKeyOf={toolKey} />
               : grouped.has(part) ? null : <WorkRow key={toolKey(part)} stateKey={toolKey(part)} paneId={paneId} part={part} /> : null)}
       </div>

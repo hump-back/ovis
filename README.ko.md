@@ -37,8 +37,6 @@ Ovis는 에이전트가 돌아가는 바로 그 컴퓨터에서 실행되고, �
 
 ## 설치
 
-**데스크톱 앱:** [Mac](https://ovis.sh/Ovis-mac-arm64.dmg) ([Intel](https://ovis.sh/Ovis-mac-x64.dmg)) · [Windows](https://ovis.sh/Ovis-win-x64.exe) · [Linux](https://ovis.sh/Ovis-linux-x64.deb) ([모든 빌드](docs/guide.md#the-desktop-app)). 따로 설치할 것이 없습니다. 터미널은 이 앱이 직접 띄운 것만 보입니다. herdr나 Herdr 앱에서 쓰던 터미널을 보려면 데스크톱 앱 대신 아래 명령으로 설치하세요.
-
 **터미널에서,** 세 단계로:
 
 1. **설치:** Linux나 macOS에서는 `curl -fsSL https://ovis.sh/install.sh | sh`, Windows에서는 PowerShell에서 `irm https://ovis.sh/install.ps1 | iex`.
@@ -51,11 +49,11 @@ Ovis는 에이전트가 돌아가는 바로 그 컴퓨터에서 실행되고, �
 
 ## 어디서든 내 PC로
 
-GitHub, Google, Apple 중 하나로 Ovis 계정에 로그인하세요(처음 로그인하면 계정이 만들어집니다). 그러면 계정에 든 컴퓨터가 내 다른 기기에 나타납니다. Mac, Windows, Linux의 데스크톱 앱, iPhone과 Android 앱, 그리고 [app.ovis.sh](https://app.ovis.sh)를 연 아무 브라우저에요. 앱은 컴퓨터와 같은 Wi-Fi나 Tailscale에 있으면 바로 연결되고, 그렇지 않을 때와 브라우저에서는 종단 간 암호화된 Ovis 릴레이를 거칩니다. 네트워크에는 따로 설정할 것이 없습니다. [계정이 하는 일 →](docs/guide.md#through-an-account)
+GitHub, Google, Apple 중 하나로 Ovis 계정에 로그인하세요(처음 로그인하면 계정이 만들어집니다). 그러면 계정에 든 컴퓨터가 내 다른 기기에 나타납니다. iPhone과 Android 앱, 그리고 [app.ovis.sh](https://app.ovis.sh)를 연 아무 브라우저에요. 앱은 컴퓨터와 같은 Wi-Fi나 Tailscale에 있으면 바로 연결되고, 그렇지 않을 때와 브라우저에서는 종단 간 암호화된 Ovis 릴레이를 거칩니다. 네트워크에는 따로 설정할 것이 없습니다. [계정이 하는 일 →](docs/guide.md#through-an-account)
 
 - **컴퓨터 추가.** 그 컴퓨터에서 **설정 → PC와 기기 → 연결 추가 → Ovis 릴레이**를 열어 로그인하고 **이 PC를 내 계정에 추가**를 고르세요(릴레이도 함께 켜집니다).
 - **휴대폰이나 다른 기기 추가.** 그 기기에서 같은 계정으로 로그인하고 컴퓨터를 여세요. 승인할 것은 없습니다. 로그인이 곧 열쇠입니다. 잃어버린 기기는 **설정 → PC와 기기 → 계정 관리 → 기기 → 연결 끊기**로 모든 컴퓨터에서 빼냅니다.
-- **계정 없이.** Tailscale, 같은 Wi-Fi, SSH로도 됩니다. 휴대폰에서는 **PC 연결**의 **Tailscale** 또는 **SSH** 탭, 데스크톱에서는 **연결 추가 → Tailscale** 또는 **SSH**를 고르세요. Android 앱은 SSH로 컴퓨터에 직접 접속하고, 그 컴퓨터에 Ovis를 설치할 수도 있습니다. [원격 PC →](docs/remote-pcs.md)
+- **계정 없이.** Tailscale, 같은 Wi-Fi, SSH로도 됩니다. 휴대폰에서는 **PC 연결**의 **Tailscale** 또는 **SSH** 탭, 데스크톱에서는 **연결 추가 → 주소**를 고르세요. Android 앱은 SSH로 컴퓨터에 직접 접속하고, 그 컴퓨터에 Ovis를 설치할 수도 있습니다. [원격 PC →](docs/guide.md#remote-pcs)
 
 ## 기능
 
@@ -64,8 +62,7 @@ GitHub, Google, Apple 중 하나로 Ovis 계정에 로그인하세요(처음 로
 - **푸시 알림.** 앱이 닫혀 있어도 옵니다.
 - **클릭 한 번이면 실제 터미널.** 휴대폰에는 키 바가 붙습니다.
 - **어디서든 새 에이전트 시작.** 데스크톱에서든 휴대폰에서든 폴더만 고르면 됩니다.
-- **모든 워크스페이스를 한 목록에.** 릴레이나 SSH로 연결한 내 다른 PC까지.
-- **원하는 브라우저로 링크 열기.** 데스크톱 앱에서 웹 링크를 내가 고른 브라우저로 열 수 있습니다(**설정 → 채팅 → 파일**).
+- **모든 워크스페이스를 한 목록에.** 릴레이나 주소로 연결한 내 다른 PC까지.
 
 [전체 기능 →](docs/guide.md#features)
 
@@ -84,7 +81,7 @@ GitHub, Google, Apple 중 하나로 Ovis 계정에 로그인하세요(처음 로
 
 ## 문서
 
-- **[사용자 가이드](docs/guide.md):** [빠른 시작](docs/guide.md#quick-start) · [지원 에이전트](docs/guide.md#supported-agents) · [휴대폰](docs/guide.md#on-your-phone) · [원격 PC](docs/remote-pcs.md) · [터미널 화면(`ovis tui`)](docs/tui.md) · [설정](docs/guide.md#configuration) · [자주 묻는 질문](docs/guide.md#faq)
+- **[사용자 가이드](docs/guide.md):** [빠른 시작](docs/guide.md#quick-start) · [지원 에이전트](docs/guide.md#supported-agents) · [휴대폰](docs/guide.md#on-your-phone) · [원격 PC](docs/guide.md#remote-pcs) · [설정](docs/guide.md#configuration) · [자주 묻는 질문](docs/guide.md#faq)
 - **[INSTALL.md](INSTALL.md):** 한 줄 설치를 단계별로.
 - **[코딩 에이전트로 PC 설정하기](docs/agent-setup.md):** 붙여 넣을 문장 하나와, 에이전트가 Ovis를 설치하고 PC를 내 계정에 추가할 때 따르는 [스킬](skills/ovis-setup/SKILL.md).
 - **[Ovis 워크스페이스 스킬](skills/ovis-workspace/SKILL.md):** Ovis 터미널 안의 에이전트가 `ovis sdk call`로 자기 패널을 찾고, 열려 있는 것을 나열하고, 탭을 열고 패널을 분할합니다. 내가 연 탭은 건드리지 않습니다.
@@ -94,7 +91,7 @@ GitHub, Google, Apple 중 하나로 Ovis 계정에 로그인하세요(처음 로
 
 ## 기여
 
-준비 과정과 검사는 [CONTRIBUTING.md](CONTRIBUTING.md)에 있고, [개발 문서](docs/development.md), [DESIGN.md](DESIGN.md), [SECURITY.md](SECURITY.md)도 참고하세요. 코딩 에이전트는 누군가의 설치를 도울 때 [INSTALL.md](INSTALL.md)를, PC를 설정해 계정에 추가할 때 [ovis-setup 스킬](skills/ovis-setup/SKILL.md)을 따릅니다.
+준비 과정과 검사는 [CONTRIBUTING.md](CONTRIBUTING.md)에 있고, [개발 문서](docs/development.md)와 [SECURITY.md](SECURITY.md)도 참고하세요. 코딩 에이전트는 누군가의 설치를 도울 때 [INSTALL.md](INSTALL.md)를, PC를 설정해 계정에 추가할 때 [ovis-setup 스킬](skills/ovis-setup/SKILL.md)을 따릅니다.
 
 ## 감사
 

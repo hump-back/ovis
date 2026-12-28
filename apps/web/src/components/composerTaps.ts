@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type Dispatch, type RefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type Dispatch, type RefObject, type SetStateAction } from "react";
 
 import { fieldText, MAX_COMPOSER_CHARS, removeMention, type PlacedMention } from "../lib/compose.ts";
 import { composerDrafts } from "../lib/composerDraft.ts";
@@ -6,9 +6,13 @@ import { formatChars, pasteOverflow } from "../lib/composerLength.ts";
 import { countPasteLines, createPastedTextFile, keptOfInsertion, shouldAttachLongPaste } from "../lib/composerLongPaste.ts";
 import { useT } from "../lib/i18n.ts";
 import { trackAcceptSwipe, type SwipeMove, type SwipeVerdict } from "../lib/swipeAccept.ts";
+import { tally, usageCounters } from "../lib/usageCounters.ts";
+import { takeLeft, type UploadWait, type UploadWaitView } from "../lib/uploadWait.ts";
 import type { Attachment, ComposerNote, PastedAttachmentNote } from "./ComposerAttachments.tsx";
 
 const COMMIT_WAIT_MS = 300;
+/** Two looks at the PC (useMachineRoster's 5 s): a conversation it names no more by then is not only being looked for. */
+const NAME_WAIT_MS = 10_000;
 
 /** The empty box's touch handlers: a forward swipe across it calls `accept`, as Tab takes the suggestion. */
 export function useAcceptSwipe(swipeable: boolean, accept: RefObject<() => void>) {
@@ -126,6 +130,51 @@ export function useCommitWait({ connected, drops, send, sendRef, connectedRef, t
   return { commitWait, sendTapped, sendCommitted };
 }
 
+export interface UploadWaitInput {
+  wait: UploadWait;
+  view: UploadWaitView;
+  connected: boolean;
+  attachments: readonly Attachment[];
+  note: ComposerNote | null;
+  sendRef: RefObject<(clearDraft?: string, sendAnyway?: boolean, now?: boolean, hold?: boolean, turnedAway?: () => void) => boolean>;
+  setNote: Dispatch<SetStateAction<ComposerNote | null>>;
+}
+
+/** Send pressed while files upload (lib/uploadWait.ts): sends the message once they are in, or says that it did not go. Answers whether one waits. */
+export function useUploadWait({ wait, view, connected, attachments, note, sendRef, setNote }: UploadWaitInput): boolean {
+  const t = useT();
+  const { draftKey, conversation } = view;
+  // every render: anything the press goes by can end the wait
+  useEffect(() => {
+    const step = wait.next(view, connected, attachments);
+    if (step.is === "disconnected") setNote(t("Not sent: the terminal is disconnected."));
+    else if (step.is === "changed") setNote(t("Not sent. Send it again."));
+    else if (step.is === "send") {
+      // a note from before this send says nothing of it; one the send itself set does
+      const turnedAway = (): void => setNote((current) => current === null || current === note ? t("Not sent. Send it again.") : current);
+      if (!sendRef.current(undefined, false, step.now, step.hold, turnedAway)) turnedAway();
+    }
+  });
+  // as the box comes and goes, whatever changes in between
+  useEffect(() => {
+    if (takeLeft(draftKey, conversation)) setNote(t("Not sent: the upload did not finish. Attach the file again."));
+    return () => wait.leave();
+  }, [draftKey, wait]);
+  const waiting = useSyncExternalStore(wait.subscribe, wait.waiting);
+  const unnamed = waiting && !attachments.some(({ state }) => state === "uploading");
+  useEffect(() => {
+    if (!unnamed) return;
+    const timer = setTimeout(() => { if (wait.end()) setNote(t("Not sent. Send it again.")); }, NAME_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [setNote, t, unnamed, wait]);
+  useEffect(() => {
+    if (conversation !== null) return;
+    const timer = setTimeout(() => wait.forget(), NAME_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [conversation, draftKey, wait]);
+  return waiting;
+}
+
 export interface PasteAndSendInput {
   connected: boolean;
   sending: boolean;
@@ -226,6 +275,7 @@ export interface ComposerPasteInput {
   setTextAndCaret: (text: string, caret: number) => void;
   setNote: Dispatch<SetStateAction<ComposerNote | null>>;
   attachLongPaste: boolean;
+  machineId: string;
   viewOnly: boolean;
   secretUp: (() => boolean) | undefined;
 }
@@ -240,7 +290,7 @@ interface KeyboardInsert { data: string; start: number; end: number; before: str
 /** A paste into the box: files are attached, a long text as a file when Settings asks, and what the box cuts is said. */
 export function useComposerPaste({
   textRef, textareaRef, composingRef, composingPrefix, compositionStart, places, placed, pastedTexts, pasteCutNote, syncPlaces, removeAttachment,
-  uploadImages, placeHere, readSelection, drafted, setTextAndCaret, setNote, attachLongPaste, viewOnly, secretUp,
+  uploadImages, placeHere, readSelection, drafted, setTextAndCaret, setNote, attachLongPaste, machineId, viewOnly, secretUp,
 }: ComposerPasteInput) {
   const t = useT();
 
@@ -281,15 +331,16 @@ export function useComposerPaste({
     const file = createPastedTextFile(text, ++pastedTextCount.current);
     const [attached] = uploadImages([file], start);
     if (!attached) return;
+    tally(() => usageCounters.paneUse("composer_long_paste", machineId));
     const entry: PastedAttachmentNote = { pastedAttachment: attached, text, place: start, lines: countPasteLines(text), chars: text.length };
     pastedTexts.current.set(attached.id, entry);
     setNote(entry);
-  }, [setNote, setTextAndCaret, uploadImages]);
+  }, [machineId, setNote, setTextAndCaret, uploadImages]);
 
   /**
    * The box's native beforeinput. Only an insertText outside a composition counts: a paste, a drop, autocorrect,
    * undo and redo come with their own inputType, Korean and dictation compose, and the composer's own fills (a restored
-   * draft, a dictation it writes, Paste as text) send no input event at all.
+   * draft, Paste as text) send no input event at all.
    */
   const onBeforeInput = useCallback((event: InputEvent) => {
     keyboardInsert.current = null;

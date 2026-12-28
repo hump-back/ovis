@@ -31,7 +31,7 @@ export function frameClasses(extra?: string, { radius = "lg" }: FrameClassOption
   );
 }
 
-/** Elevated inner panel inside a Frame well: hairline edge + top specular highlight, no resting drop shadow (DESIGN.md §7). */
+/** Elevated inner panel inside a Frame well: hairline edge + top specular highlight, no resting drop shadow. */
 export function framePanelClasses(
   extra?: string,
   { radius, padded = false }: FramePanelClassOptions = {},

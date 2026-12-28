@@ -95,7 +95,7 @@ try {
 
     await withBrowserPage(browser, {
       url: appUrl, width: 393, height: 852, phone: true, language: "en", settings: { webLinks: "panel" },
-      timeoutMs: 10_000, checkErrors: "mobile fixture has no page errors",
+      timeoutMs: 10_000, waitForLive: "#conversation-state", checkErrors: "mobile fixture has no page errors",
       beforeGoto: async (_page, context) => {
         await context.route("https://external.example/**", (route) => route.fulfill({ body: "<p>External page</p>", contentType: "text/html" }));
       },
@@ -162,7 +162,7 @@ try {
 
     await withBrowserPage(browser, {
       url: appUrl, width: 1280, height: 800, language: "en", settings: { webLinks: "panel" },
-      timeoutMs: 10_000, checkErrors: "desktop fixture has no page errors",
+      timeoutMs: 10_000, waitForLive: "#conversation-state", checkErrors: "desktop fixture has no page errors",
     }, async ({ context: desktop, page }) => {
       // where no pane is in front (scripts/web-panel-split-regression.ts has the page beside one) a wide window shows the popup too
       await page.evaluate(() => history.pushState({ conversation: "kept" }, "", "#conversation"));

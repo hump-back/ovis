@@ -1,14 +1,14 @@
 import { useLayoutEffect, useRef, type RefObject } from "react";
 import { ClipboardCheck, ClipboardPaste, Quote, TextSelect } from "lucide-react";
-import type { GhosttyTerminal } from "../lib/ghostty/terminal.ts";
+import type { GhosttyTerminal } from "../../../../packages/terminal/ghostty/terminal.ts";
 import { MAX_COMPOSER_CHARS } from "../lib/compose.ts";
 import { composerDrafts } from "../lib/composerDraft.ts";
 import { appendQuote, formatTerminalQuote } from "../lib/terminalQuote.ts";
-import { copyText } from "../lib/clipboard.ts";
+import { copyText } from "../../../../next/bridge/lib/clipboard.ts";
 import { pulseSelection } from "../lib/copyPulse.ts";
 import { paneStorageId } from "../../../../packages/protocol/machines.ts";
 import type { TerminalSelectionOffer } from "../lib/useTerminalMount.ts";
-import type { TouchSelectionHandles } from "../lib/touchSelection.ts";
+import type { TouchSelectionHandles } from "../../../../packages/terminal/touchSelection.ts";
 import { useT } from "../lib/i18n.ts";
 
 export interface TerminalSelectionRowProps {

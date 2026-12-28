@@ -6,7 +6,6 @@ import { Composer, type ComposerProps } from "./Composer.tsx";
 import * as settingsModule from "../lib/settings.ts";
 import { DEFAULT_SETTINGS } from "../lib/settings-model.ts";
 import * as usageModule from "../lib/usage.ts";
-import * as voiceModule from "./VoiceInput.tsx";
 import { composerDrafts } from "../lib/composerDraft.ts";
 
 const pane = "cross-tab-pane", draftKey = `ovis:composer-draft:${pane}`, lockName = `ovis-send:${draftKey}`;
@@ -183,16 +182,6 @@ it("sends a draft no other tab sent, once (control)", async () => {
   await tab.press();
   await tab.press();
   expect(tab.sent).toEqual(["deploy"]);
-});
-
-it("lets no dictation write into a watch-only composer", async () => {
-  const props: ComposerProps = { paneId: pane, agent: "claude", agentStatus: "idle", connected: true, autoFocus: false, active: true, role: "observe", onSend: () => true, onAbort() {}, onUploadImage: async () => "" };
-  const dictation = voiceModule.useDictation as unknown as { mock: { calls: [{ active?: boolean }][] } };
-  await page.render(<Composer {...props} />);
-  expect(dictation.mock.calls.at(-1)![0].active).toBe(false);
-  const { role: _observe, ...input } = props;
-  await page.render(<Composer {...input} />);
-  expect(dictation.mock.calls.at(-1)![0].active).toBe(true);
 });
 
 it("disables the quick replies in a watch-only view", async () => {

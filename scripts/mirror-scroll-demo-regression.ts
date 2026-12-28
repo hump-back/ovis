@@ -6,7 +6,7 @@ import { withDemoBrowser } from "./demo-browser.ts";
 import { appFaces } from "./app-faces.ts";
 import { installClock } from "./app-context.ts";
 import { shownRows } from "./shown-rows.ts";
-import { FLING_STOPPED_MS } from "../apps/web/src/lib/touchFling.ts";
+import { FLING_STOPPED_MS } from "../packages/terminal/touchFling.ts";
 
 interface Frame { type: string; pane_id?: string; text?: string; mode?: string }
 interface MirrorFixture {

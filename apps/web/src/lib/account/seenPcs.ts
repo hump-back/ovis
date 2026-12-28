@@ -13,15 +13,15 @@ import { deriveServerId } from "../../../../../packages/crypto/relay-server-proo
 
 /**
  * What this device did itself for a PC: paired with it at the PC (`paired`: a QR, a code, the digits), added it to the
- * account on this device (`added`), added it over SSH (`ssh`), or is that PC's own window (`window`); `invited`: the
+ * account on this device (`added`), or is that PC's own window (`window`); `invited`: the
  * PC joined with an invite of the account, which the line's own key proved for that PC, and the person pressed Add;
  * `none` where it only opened a PC it was shown. It moves from `none` to one of the others, never back and never
  * between them.
  */
-export type SeenHow = "paired" | "added" | "ssh" | "window" | "invited" | "none";
+export type SeenHow = "paired" | "added" | "window" | "invited" | "none";
 
 /**
- * A value of `how` this build does not know: a later build wrote it. The row is kept as it is, through every write,
+ * A value of `how` this build does not know: another build wrote it. The row is kept as it is, through every write,
  * and the value is never replaced.
  */
 export type OtherHow = string & { readonly other?: never };
@@ -43,7 +43,7 @@ const isSeconds = (value: unknown): value is number => typeof value === "number"
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 function readRow(value: unknown): SeenPc | null {
-  // a value a later build wrote is kept as it is: no reader drops a row for its `how`
+  // a value another build wrote is kept as it is: no reader drops a row for its `how`
   if (!isRecord(value) || typeof value.how !== "string" || !HOW.test(value.how)) return null;
   const how = value.how as SeenHow | OtherHow;
   const { since, last } = value;

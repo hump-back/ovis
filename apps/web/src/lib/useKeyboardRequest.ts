@@ -1,7 +1,7 @@
 import { useCallback, useEffect, type RefObject } from "react";
-import type { GhosttyTerminal } from "./ghostty/terminal.ts";
-import { keyboardTypingField, keyboardUp } from "./keyboard.ts";
-import { keyboardControl } from "./keyboardControl.ts";
+import type { GhosttyTerminal } from "../../../../packages/terminal/ghostty/terminal.ts";
+import { keyboardTypingField, keyboardUp } from "../../../../packages/terminal/keyboard.ts";
+import { keyboardControl } from "../../../../packages/terminal/keyboardControl.ts";
 import { modalOpen } from "./focus.ts";
 
 export interface KeyboardRequestInputs {

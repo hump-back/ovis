@@ -8,7 +8,8 @@ import { withDemoBrowser } from "./demo-browser.ts";
 const evidence = process.env["UI_EVIDENCE_DIR"] ? join(process.env["UI_EVIDENCE_DIR"], "setup-row") : null;
 if (evidence) mkdirSync(evidence, { recursive: true });
 const DIALOG = "Set up Ovis";
-const settled = (page: Page) => page.evaluate(() => Promise.all(document.getAnimations().filter((animation) => Number.isFinite(animation.effect?.getComputedTiming().endTime ?? Infinity)).map((animation) => animation.finished.catch(() => undefined))).then(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())))));
+/** The animations drawn have ended. One in a pane that is not drawn (its terminal under Chat) gets no frame to end in. */
+const settled = (page: Page) => page.evaluate(() => Promise.all(document.getAnimations().filter((animation) => (animation.effect as KeyframeEffect | null)?.target?.checkVisibility() !== false && Number.isFinite(animation.effect?.getComputedTiming().endTime ?? Infinity)).map((animation) => animation.finished.catch(() => undefined))).then(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())))));
 
 const serve = (app: string) => Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const path = new URL(request.url).pathname;
@@ -60,7 +61,21 @@ await withDemoBrowser({ tempPrefix: "ovis-setup-row-", serve }, async ({ newCont
           await settled(page);
           await settled(page);
           assert.equal(await page.locator(".first-hint").count(), 0, `no hint where the sidebar is a drawer ${at}`);
-          console.log(`PASS no first-start hint where the sidebar is a drawer (${at})`);
+          const menu = page.locator("#drawer-toggle");
+          const dot = menu.locator(".header-more-dot");
+          await dot.waitFor();
+          assert.equal(await menu.getAttribute("aria-label"), "Open workspace list · Setup: 2 left", `the menu button says what its dot means ${at}`);
+          await shot("6-menu-dot");
+          await menu.click();
+          await page.locator(".sidebar-footer .setup-row-open").waitFor();
+          assert.equal(await dot.count(), 0, `no dot while the open list shows the row ${at}`);
+          await page.getByRole("button", { name: "Hide setup reminder", exact: true }).click();
+          await page.keyboard.press("Escape");
+          await page.locator('#drawer-toggle[aria-expanded="false"]').waitFor();
+          await settled(page);
+          assert.equal(await dot.count(), 0, `no dot once the reminder is hidden ${at}`);
+          assert.equal(await menu.getAttribute("aria-label"), "Open workspace list", `the menu button is plain again ${at}`);
+          console.log(`PASS no first-start hint where the sidebar is a drawer, whose button has a dot while setup has parts left (${at})`);
           continue;
         }
 

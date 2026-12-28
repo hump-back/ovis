@@ -338,7 +338,7 @@ export async function machineReadError(error: unknown, engine: string, refusal: 
  */
 export function machineRouteRestricted(path: string, method: string): boolean {
   if (machineRosterPath(path)) return method !== "GET";
-  return /^\/api\/(?:herdr\/update$|runtime(?:\/|$)|portal(?:\/|$)|access\/tailscale\/|fleet(?:\/|$)|machines(?:\/|$)|bridge$|devices\/pair(?:\/start)?$|agent-skills$|audit$)/.test(path)
+  return /^\/api\/(?:herdr\/update$|runtime(?:\/|$)|access\/tailscale\/|fleet(?:\/|$)|machines(?:\/|$)|devices\/pair(?:\/start)?$|agent-skills$|audit$)/.test(path)
     || path === "/api/relay/direct" && !MACHINE_DIRECT_CARRIER_ENABLED;
 }
 

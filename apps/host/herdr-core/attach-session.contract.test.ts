@@ -73,8 +73,8 @@ describe.skipIf(!bin || process.platform === "win32")("a herdr-core attach where
   });
 
   it("executes an argv on the same isolated core the SDK sees, without sending it to any terminal", async () => {
-    const token = crypto.randomUUID(), bridgeToken = crypto.randomUUID();
-    await withTestServer({ token, bridgeToken, registerBridge: false, sidecar: false, machines: true, tailscaleOwner: null }, async server => {
+    const token = crypto.randomUUID();
+    await withTestServer({ token, registerBridge: false, sidecar: false, machines: true, tailscaleOwner: null }, async server => {
       const client = createNativeClient({ url: `http://127.0.0.1:${server.port}`, token });
       const cwd = join(root, "home");
       const workspace = await client.workspaces.create({ cwd });
@@ -82,9 +82,9 @@ describe.skipIf(!bin || process.platform === "win32")("a herdr-core attach where
       expect(own.workspaceId).toBe(workspace.workspace_id);
       const result = await client.exec({ argv: ["/usr/bin/printf", "%s", "test; no shell"], cwd, timeoutSeconds: 5 });
       expect(result).toMatchObject({ code: 0, stdout: "test; no shell", stderr: "", timedOut: false, truncated: false });
-      // Loop the PC proxy back to this isolated host using only its bridge credential.
+      // Loop the PC proxy back to this isolated host.
       const url = `http://127.0.0.1:${server.port}`;
-      const endpoint = spyOn(server.context.services.core.machines!, "endpoint").mockReturnValue({ url, token: bridgeToken });
+      const endpoint = spyOn(server.context.services.core.machines!, "endpoint").mockReturnValue({ url, token });
       try {
         const remote = createNativeClient({ url, token }, "builder");
         const other = await remote.exec({ argv: ["/usr/bin/printf", "%s", "on builder"], cwd });
@@ -96,8 +96,8 @@ describe.skipIf(!bin || process.platform === "win32")("a herdr-core attach where
   }, TEST_MS);
 
   it("recovers a job on the same core after the client closes, including its exit code and terminal output", async () => {
-    const token = crypto.randomUUID(), bridgeToken = crypto.randomUUID();
-    await withTestServer({ token, bridgeToken, registerBridge: false, sidecar: false, machines: true, tailscaleOwner: null }, async server => {
+    const token = crypto.randomUUID();
+    await withTestServer({ token, registerBridge: false, sidecar: false, machines: true, tailscaleOwner: null }, async server => {
       const connection = { url: `http://127.0.0.1:${server.port}`, token };
       const cwd = join(root, "home");
       const input = { key: crypto.randomUUID(), argv: ["/bin/sh", "-c", "echo OVIS-JOB-RESULT; exit 7"], cwd };
@@ -116,7 +116,7 @@ describe.skipIf(!bin || process.platform === "win32")("a herdr-core attach where
       await active.cancel();
       expect(await active.wait({ waitMs: 5000 })).toMatchObject({ state: "finished" });
       expect((await job.result()).code).toBe(7);
-      const endpoint = spyOn(server.context.services.core.machines!, "endpoint").mockReturnValue({ url: connection.url, token: bridgeToken });
+      const endpoint = spyOn(server.context.services.core.machines!, "endpoint").mockReturnValue(connection);
       try {
         const pc = createNativeClient(connection, "build");
         const remote = await pc.spawn({ key: crypto.randomUUID(), argv: ["/usr/bin/printf", "REMOTE-JOB"], cwd });

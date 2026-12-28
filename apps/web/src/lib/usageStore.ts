@@ -18,10 +18,9 @@ export interface UsageMachine {
   readonly id: string;
   readonly name: string;
   readonly state: string;
-  readonly kind?: "local" | "ssh" | "relay" | "hc" | "address" | undefined;
+  readonly kind?: "local" | "relay" | "hc" | "address" | undefined;
   readonly server_id?: string | undefined;
   readonly relay?: { readonly server_id: string } | undefined;
-  readonly bridge_fallback?: true | undefined;
 }
 
 export type UsageFallbackReason = "offline" | "disabled" | "unsupported" | "unreachable";
@@ -88,11 +87,10 @@ export function normalizeUsageSourceId(source: string): string {
   return scoped ? scoped[1]! : source;
 }
 
-/** Whether a roster machine can answer `GET /api/machines/:id/usage/shared`. Excludes local, `hc` bridges, and fallback bridges. */
+/** Whether a roster machine can answer `GET /api/machines/:id/usage/shared`. Excludes local and `hc` bridges. */
 export function canReadUsageFromMachine(machine: UsageMachine): boolean {
   if (machine.id === LOCAL_MACHINE) return false;
   if (machine.kind === "hc") return false;
-  if (machine.bridge_fallback === true) return false;
   return true;
 }
 
@@ -282,17 +280,15 @@ export function setUsageMachines(machines: readonly UsageMachine[]): void {
       && machine.state === next.state
       && machine.kind === next.kind
       && machine.server_id === next.server_id
-      && machine.relay?.server_id === next.relay?.server_id
-      && machine.bridge_fallback === next.bridge_fallback;
+      && machine.relay?.server_id === next.relay?.server_id;
   })) return;
-  usageMachines = machines.map(({ id, name, state, kind, server_id, relay, bridge_fallback }) => ({
+  usageMachines = machines.map(({ id, name, state, kind, server_id, relay }) => ({
     id,
     name,
     state,
     ...(kind !== undefined ? { kind } : {}),
     ...(server_id !== undefined ? { server_id } : {}),
     ...(relay !== undefined ? { relay: { server_id: relay.server_id } } : {}),
-    ...(bridge_fallback !== undefined ? { bridge_fallback } : {}),
   }));
   for (const listener of machinesListeners) listener();
   onTopologyChanged();

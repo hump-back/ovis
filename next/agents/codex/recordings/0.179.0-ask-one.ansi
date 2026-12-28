@@ -1,0 +1,40 @@
+ 
+  [0m[38;2;99;168;248m>_ [0m[1mOpenAI Codex[0m[2m (v0.179.0)[0m
+     [0m[2m~/c-one-1798042900790[0m
+ 
+[0m[38;2;238;238;238m[48;2;68;68;68m                                                                                                                       [0m
+[0m[1m[2m[38;2;238;238;238m[48;2;68;68;68m› [0m[38;2;238;238;238m[48;2;68;68;68mone 1                                                                                                                [0m
+[0m[38;2;238;238;238m[48;2;68;68;68m                                                                                                                       [0m
+ 
+[0m[2m• [0mHere it comes.
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+  [0m[2mQuestion 1/1 (1 unanswered)[0m
+  [0m[38;2;99;168;248mWhich database should the cart use?[0m
+ 
+  [0m[1m[7m› 1. SQLite (Recommended)  [0m[7mOne file[0m[1m[7m                                                                                [0m
+    2. Postgres              [0m[2mNeeds a server[0m
+    3. Redis                 [0m[2mIn memory[0m
+    4. None of the above     [0m[2mOptionally, add details in notes (tab)[0m
+ 
+  [0m[1mtab[0m to add notes[0m[2m | [0m[1menter[0m to submit answer[0m[2m | [0m[1mesc [0mto interrupt
+ 

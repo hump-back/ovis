@@ -9,7 +9,7 @@ export interface ButtonProps extends ComponentPropsWithRef<"button"> {
   size?: ButtonSize | undefined;
   /** Draws a subtle border on `variant="icon"` buttons (`.icon-button.is-outlined`). */
   outlined?: boolean | undefined;
-  /** Disables interaction, preserves button width, and shows a centered stepped HTML spinner (DESIGN.md §6). */
+  /** Disables interaction, preserves button width, and shows a centered stepped HTML spinner. */
   loading?: boolean | undefined;
 }
 

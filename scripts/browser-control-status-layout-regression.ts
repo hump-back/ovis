@@ -17,7 +17,7 @@
  */
 import assert from "node:assert/strict";
 import type { Page } from "playwright-core";
-import { waitForAnimations } from "./browser-page.ts";
+import { waitForAnimations, waitForFirstLoad } from "./browser-page.ts";
 import { withViteFixtureBrowser } from "./fixture-browser-harness.ts";
 
 interface Box { readonly left: number; readonly right: number; readonly top: number; readonly bottom: number }
@@ -130,6 +130,7 @@ await withViteFixtureBrowser({ tempPrefix: "ovis-browser-control-status-", fixtu
     for (const language of languages) {
       const where = `${language}, ${theme}`;
       await fixture.openPage({ width: 1440, height: 900, language, theme, timeoutMs: 15_000, checkErrors: where }, async ({ page }) => {
+        await waitForFirstLoad(page.locator(".browser-control-status").first());
         await settled(page);
         await fixture.shot(page, `browser-control-status-panels-${language}-${theme}.png`, { animations: "disabled", fullPage: true });
         const shown = await read(page);
@@ -137,7 +138,7 @@ await withViteFixtureBrowser({ tempPrefix: "ovis-browser-control-status-", fixtu
         for (const one of shown) check(where, one);
       });
       // one phone's popup, shown at each width and in each state in turn: the state is the address's, after `#`
-      await fixture.openPage({ width: 320, height: 844, phone: true, language, theme, url: `${fixture.origin}/?popup#agent`, timeoutMs: 15_000, checkErrors: `${where}, a phone` }, async ({ page }) => {
+      await fixture.openPage({ width: 320, height: 844, phone: true, language, theme, url: `${fixture.origin}/?popup#agent`, timeoutMs: 15_000, waitForLive: '[data-case="popup-agent"]', waitForLiveState: "attached", checkErrors: `${where}, a phone` }, async ({ page }) => {
         for (const phone of [320, 360, 390] as const) {
           await page.setViewportSize({ width: phone, height: 844 });
           for (const held of ["agent", "person"] as const) {

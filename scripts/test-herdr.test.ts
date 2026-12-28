@@ -49,9 +49,9 @@ describe("privateTestHerdr", () => {
 describe("agentStandIns", () => {
   it.skipIf(process.platform === "win32")("answers for a stand-in agent kind on PATH as a missing command does", () => withTempDir("agent-stand-ins-", (root) => {
     const dir = agentStandIns(join(root, "bin"));
-    const muse = Bun.which("muse", { PATH: dir });
-    expect(muse).toBe(join(dir, "muse"));
-    expect(Bun.spawnSync([muse!, "--version"]).exitCode).toBe(127);
+    const cline = Bun.which("cline", { PATH: dir });
+    expect(cline).toBe(join(dir, "cline"));
+    expect(Bun.spawnSync([cline!, "--version"]).exitCode).toBe(127);
   }));
 });
 

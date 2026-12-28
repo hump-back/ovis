@@ -5,9 +5,9 @@ import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import * as client from "../herdr/client.ts";
-import { isGjcProcess } from "./gjc/gjc-runtime.ts";
 import { AgentDetector, catalogLocator } from "../panes/agent-catalog-detect.ts";
 import { agentPathProbe, paneShell } from "./common/shell-agent.ts";
+import { isOmoProcess } from "./omo/omo.ts";
 import { shellAgentExecutable, ShellAgentLocator, startShellAgent } from "./shell-agents.ts";
 import { loginPathProbe, parseLoginAliases, parseLoginPath, type LoginPathProbe, type LoginPathResult } from "../platform/login-shell.ts";
 import { powershellNativeArgs, shellCommandLine } from "../platform/shell-quote.ts";
@@ -21,15 +21,15 @@ it("tells a pane's shell from the program herdr reports in front", () => {
 });
 
 it("writes the line each shell runs as a command, not as a string", () => {
-  const exe = "C:\\Users\\o'brien\\AppData\\Local\\gjc\\gjc.exe";
-  expect(shellCommandLine("powershell", exe, ["--resume", "a b"])).toBe("& 'C:\\Users\\o''brien\\AppData\\Local\\gjc\\gjc.exe' '--resume' 'a b'");
-  expect(shellCommandLine("cmd", "C:\\gjc\\gjc.exe", ["a b"])).toBe('"C:\\gjc\\gjc.exe" "a b"');
-  expect(shellCommandLine("posix", "/usr/local/bin/gjc", ["it's"])).toBe("'/usr/local/bin/gjc' 'it'\\''s'");
+  const exe = "C:\\Users\\o'brien\\AppData\\Local\\omo\\omo.exe";
+  expect(shellCommandLine("powershell", exe, ["--resume", "a b"])).toBe("& 'C:\\Users\\o''brien\\AppData\\Local\\omo\\omo.exe' '--resume' 'a b'");
+  expect(shellCommandLine("cmd", "C:\\omo\\omo.exe", ["a b"])).toBe('"C:\\omo\\omo.exe" "a b"');
+  expect(shellCommandLine("posix", "/usr/local/bin/omo", ["it's"])).toBe("'/usr/local/bin/omo' 'it'\\''s'");
   // a trailing backslash must not escape the closing quote for the program that parses it
-  expect(shellCommandLine("cmd", "C:\\gjc\\gjc.exe", ["C:\\work\\", "--resume"])).toBe('"C:\\gjc\\gjc.exe" "C:\\work\\\\" "--resume"');
+  expect(shellCommandLine("cmd", "C:\\omo\\omo.exe", ["C:\\work\\", "--resume"])).toBe('"C:\\omo\\omo.exe" "C:\\work\\\\" "--resume"');
   // cmd cannot carry these inside quotes
-  expect(() => shellCommandLine("cmd", "C:\\gjc\\gjc.exe", ["%PATH%"])).toThrow();
-  expect(() => shellCommandLine("cmd", "C:\\gjc\\gjc.exe", ['say "hi"'])).toThrow();
+  expect(() => shellCommandLine("cmd", "C:\\omo\\omo.exe", ["%PATH%"])).toThrow();
+  expect(() => shellCommandLine("cmd", "C:\\omo\\omo.exe", ['say "hi"'])).toThrow();
 });
 
 it("gives a native program its arguments through Windows PowerShell 5.1 as they were, and none 5.1 would split or PowerShell 7 might change", () => {
@@ -74,28 +74,21 @@ it("gives a native program its arguments through Windows PowerShell 5.1 as they 
   }
 });
 
-it("recognizes gjc as Windows reports it", () => {
-  expect(isGjcProcess(["C:\\Users\\devsw\\AppData\\Local\\gjc\\gjc.exe"])).toBe(true);
-  expect(isGjcProcess(["C:\\Program Files\\nodejs\\node.exe", "C:\\tools\\gjc\\dist\\gjc.mjs"])).toBe(true);
-  expect(isGjcProcess(["C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "-NoExit"])).toBe(false);
-  expect(isGjcProcess(["C:\\tools\\gjc-helper.exe"])).toBe(false);
-});
-
 it("finds what runs under a pane's shell in the process table", () => {
-  // the table as PowerShell prints it; rows from a Windows PC with gjc running in a pane
+  // the table as PowerShell prints it; rows as on a Windows PC with omo running in a pane
   const table = parseProcessTable(JSON.stringify([
     { ProcessId: 41948, ParentProcessId: 26540, ExecutablePath: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", CommandLine: "powershell.exe -NoExit" },
-    { ProcessId: 12156, ParentProcessId: 41948, ExecutablePath: "C:\\Users\\devsw\\AppData\\Local\\gjc\\gjc.exe", CommandLine: '"C:\\Users\\devsw\\AppData\\Local\\gjc\\gjc.exe"' },
+    { ProcessId: 12156, ParentProcessId: 41948, ExecutablePath: "C:\\Users\\devsw\\AppData\\Local\\omo\\omo.exe", CommandLine: '"C:\\Users\\devsw\\AppData\\Local\\omo\\omo.exe"' },
     { ProcessId: 700, ParentProcessId: 12156, ExecutablePath: null, CommandLine: '"C:\\Program Files\\nodejs\\node.exe" "C:\\x y\\tool.js" --flag' },
-    { ProcessId: 9, ParentProcessId: 4, ExecutablePath: "C:\\other\\gjc.exe", CommandLine: "gjc.exe" },
+    { ProcessId: 9, ParentProcessId: 4, ExecutablePath: "C:\\other\\omo.exe", CommandLine: "omo.exe" },
     { ProcessId: "bad" },
   ]));
   const under = descendantArgv(table, 41948);
   expect(under).toEqual([
-    ["C:\\Users\\devsw\\AppData\\Local\\gjc\\gjc.exe"],
+    ["C:\\Users\\devsw\\AppData\\Local\\omo\\omo.exe"],
     ["C:\\Program Files\\nodejs\\node.exe", "C:\\x y\\tool.js", "--flag"],
   ]);
-  expect(under.some(isGjcProcess)).toBe(true);
+  expect(under.some(isOmoProcess)).toBe(true);
   expect(descendantProcesses(table, 41948).map((entry) => entry.pid)).toEqual([12156, 700]);
   // Windows keeps a dead parent's number on its children: one that started before the process now
   // holding that number is not its child, and nor is anything below it
@@ -139,8 +132,8 @@ function fixture(profile = "echo 'Welcome to the fixture shell'") {
   roots.push(root);
   const home = join(root, "home"), serviceBin = join(root, "service bin"), loginBin = join(root, "login bin");
   for (const dir of [home, serviceBin, loginBin]) mkdirSync(dir);
-  const gjc = join(loginBin, "gjc");
-  writeFileSync(gjc, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const omo = join(loginBin, "omo");
+  writeFileSync(omo, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   const shell = join(root, "login-shell");
   writeFileSync(shell, [
     "#!/bin/sh",
@@ -151,7 +144,7 @@ function fixture(profile = "echo 'Welcome to the fixture shell'") {
   ].join("\n"), { mode: 0o755 });
   const env = { HOME: home, PATH: serviceBin };
   const servicePath = () => `${serviceBin}:/nonexistent`;
-  return { root, home, serviceBin, loginBin, gjc, shell, env, servicePath };
+  return { root, home, serviceBin, loginBin, omo, shell, env, servicePath };
 }
 
 function counted(probe: LoginPathProbe): { probe: LoginPathProbe; runs: () => number } {
@@ -237,15 +230,15 @@ it("reads the login PATH between its markers, whatever the profile prints around
 
 /**
  * A login shell that also takes `-i`, as zsh does: `-l` sets the login PATH, `-i` runs `rc` (a
- * .zshrc) and puts gjc's folder in front of it.
+ * .zshrc) and puts omo's folder in front of it.
  */
 function rcFixture(rc = ":", shellName = "zsh") {
   const f = fixture();
   const rcBin = join(f.root, "rc bin");
   mkdirSync(rcBin);
-  const gjc = join(rcBin, "gjc");
-  writeFileSync(gjc, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  unlinkSync(f.gjc);
+  const omo = join(rcBin, "omo");
+  writeFileSync(omo, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  unlinkSync(f.omo);
   const shell = join(f.root, shellName);
   writeFileSync(shell, [
     "#!/bin/sh",
@@ -256,15 +249,15 @@ function rcFixture(rc = ":", shellName = "zsh") {
     "exit 64",
     "",
   ].join("\n"), { mode: 0o755 });
-  return { ...f, rcBin, gjc, shell };
+  return { ...f, rcBin, omo, shell };
 }
 
 it("finds an agent a pane's interactive shell puts on PATH (zsh's .zshrc), and keeps the login PATH where that shell gives none", async () => {
   const f = rcFixture();
-  // the login shell alone misses it: what hid Claude Code from the desktop app's agent list on a Mac
-  expect(await new ShellAgentLocator({ platform: "linux", servicePath: f.servicePath, probe: loginPathProbe({ shell: f.shell, env: f.env }) }).executable("gjc")).toBeNull();
+  // the login shell alone misses it: what hid Claude Code from an app's agent list on a Mac
+  expect(await new ShellAgentLocator({ platform: "linux", servicePath: f.servicePath, probe: loginPathProbe({ shell: f.shell, env: f.env }) }).executable("omo")).toBeNull();
   expect(await once(agentPathProbe({ shell: f.shell, env: f.env }))).toEqual({ path: `${f.rcBin}:${f.loginBin}:/usr/bin:/bin` });
-  expect(await new ShellAgentLocator({ platform: "linux", servicePath: f.servicePath, probe: agentPathProbe({ shell: f.shell, env: f.env }) }).executable("gjc")).toBe(f.gjc);
+  expect(await new ShellAgentLocator({ platform: "linux", servicePath: f.servicePath, probe: agentPathProbe({ shell: f.shell, env: f.env }) }).executable("omo")).toBe(f.omo);
   const plain = fixture();
   expect(await once(agentPathProbe({ shell: plain.shell, env: plain.env }))).toEqual({ path: `${plain.loginBin}:/usr/bin:/bin` });
   const failing = fixture("exit 3");
@@ -285,16 +278,16 @@ it("runs the interactive shell once until asked to read it again, with the marke
   expect(runs()).toEqual(["x1", "x1"]);
   let clock = 0;
   const locator = new ShellAgentLocator({ platform: "linux", servicePath: f.servicePath, probe, now: () => clock });
-  await locator.executable("gjc");
-  clock += 120_000;
   await locator.executable("omo");
+  clock += 120_000;
+  await locator.executable("dsh-tui");
   expect(runs()).toHaveLength(2);
   await locator.refresh(false);
   expect(runs()).toHaveLength(2);
   await locator.refresh();
   expect(runs()).toHaveLength(3);
   const locate = catalogLocator({ probe, servicePath: () => "/nonexistent" });
-  expect(await locate("gjc")).toBe(f.gjc);
+  expect(await locate("omo")).toBe(f.omo);
   expect(runs()).toHaveLength(3);
   await locate.refresh?.();
   expect(runs()).toHaveLength(4);
@@ -306,8 +299,8 @@ it("finds agents after a shell profile edit without rerunning an unchanged profi
   const bin = join(f.root, "new-agent-bin");
   mkdirSync(bin);
   const claude = join(bin, "claude");
-  const omo = join(bin, "omo");
-  for (const agent of [claude, omo]) writeFileSync(agent, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const dsh = join(bin, "dsh-tui");
+  for (const agent of [claude, dsh]) writeFileSync(agent, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(rc, "");
   utimesSync(rc, 1, 1);
   const runs = () => readFileSync(join(f.home, "rc-runs"), "utf8").trim().split("\n").length;
@@ -316,24 +309,24 @@ it("finds agents after a shell profile edit without rerunning an unchanged profi
   const options = { probe, servicePath: f.servicePath, now: () => clock };
   const locate = catalogLocator(options);
   const locator = new ShellAgentLocator({ ...options, platform: "linux" });
-  const agents = (checkProfile = true) => Promise.all([locate("claude", checkProfile), locator.executable("omo", checkProfile)]);
+  const agents = (checkProfile = true) => Promise.all([locate("claude", checkProfile), locator.executable("dsh-tui", checkProfile)]);
   expect(await agents()).toEqual([null, null]);
 
   writeFileSync(rc, `export PATH="${bin}:$PATH"\n`);
   utimesSync(rc, 2, 2);
   clock += 6_000;
-  expect(await agents()).toEqual([claude, omo]);
+  expect(await agents()).toEqual([claude, dsh]);
   expect(runs()).toBe(2);
 
   clock += 61_000;
   writeFileSync(join(f.home, ".bashrc"), "echo unrelated\n");
-  expect(await agents()).toEqual([claude, omo]);
+  expect(await agents()).toEqual([claude, dsh]);
   expect(runs()).toBe(2);
 
   writeFileSync(rc, "");
   utimesSync(rc, 3, 3);
   clock += 61_000;
-  expect(await agents(false)).toEqual([claude, omo]);
+  expect(await agents(false)).toEqual([claude, dsh]);
   expect(runs()).toBe(2);
   expect(await agents()).toEqual([null, null]);
   expect(runs()).toBe(3);
@@ -378,15 +371,15 @@ it("does not return an obsolete cache when a profile edit supersedes a locator r
     return second.promise;
   }, { profileRevision: async () => revision });
   const locator = new ShellAgentLocator({ platform: "linux", servicePath: f.servicePath, probe });
-  const prior = locator.executable("gjc");
+  const prior = locator.executable("omo");
   await firstStarted.promise;
   revision++;
-  const latest = locator.executable("gjc");
+  const latest = locator.executable("omo");
   await secondStarted.promise;
   // The older read answers first; it was superseded when the newer one started, whatever the order they finish in.
   first.resolve({ path: null, reason: "obsolete PATH" });
   second.resolve({ path: f.loginBin });
-  expect(await Promise.all([prior, latest])).toEqual([f.gjc, f.gjc]);
+  expect(await Promise.all([prior, latest])).toEqual([f.omo, f.omo]);
 });
 
 it("finishes a lookup superseded by a refresh queued during profile revision", async () => {
@@ -410,7 +403,7 @@ it("finishes a lookup superseded by a refresh queued during profile revision", a
     },
   });
   const locator = new ShellAgentLocator({ platform: "linux", servicePath: f.servicePath, probe });
-  const lookup = locator.executable("gjc");
+  const lookup = locator.executable("omo");
   const refresh = locator.refresh();
   await refreshChecking.promise;
   revision.resolve(0);
@@ -418,10 +411,10 @@ it("finishes a lookup superseded by a refresh queued during profile revision", a
   first.resolve({ path: null, reason: "obsolete PATH" });
   second.resolve({ path: f.loginBin });
   await refresh;
-  const next = locator.executable("gjc");
+  const next = locator.executable("omo");
   // Both probes have answered. A caller still pending at the next event-loop turn is stuck.
   const pending = new Promise<string>((resolve) => setImmediate(() => resolve("lookup did not settle")));
-  expect(await Promise.race([Promise.all([lookup, next]), pending])).toEqual([f.gjc, f.gjc]);
+  expect(await Promise.race([Promise.all([lookup, next]), pending])).toEqual([f.omo, f.omo]);
 });
 
 it("reads an edit that arrives while the interactive shell is still running (#3731)", async () => {
@@ -522,8 +515,8 @@ it("never takes a relative PATH entry a .zshrc adds, which would make the server
   const shell = join(f.root, "relative-shell");
   writeFileSync(shell, `#!/bin/sh\nPATH='${relativeBin}:${f.loginBin}:/usr/bin:/bin'; export PATH\n[ "$1" = "-l" ] && shift\n[ "$1" = "-c" ] && exec /bin/sh -c "$2"\nexit 64\n`, { mode: 0o755 });
   const locator = new ShellAgentLocator({ platform: "linux", servicePath: f.servicePath, probe: loginPathProbe({ shell, env: f.env }) });
-  expect(await locator.executable("gjc")).toBeNull();
-  expect(await catalogLocator({ probe: loginPathProbe({ shell, env: f.env }), servicePath: () => "/nonexistent" })("gjc")).toBeNull();
+  expect(await locator.executable("omo")).toBeNull();
+  expect(await catalogLocator({ probe: loginPathProbe({ shell, env: f.env }), servicePath: () => "/nonexistent" })("omo")).toBeNull();
 });
 
 it("reads an alias zsh or bash printed as its path, and none that is more than one plain path", () => {
@@ -531,9 +524,9 @@ it("reads an alias zsh or bash printed as its path, and none that is more than o
   expect(parseLoginAliases(printed([
     "__OVIS_ALIAS__ claude", "claude=/Users/me/.claude/local/claude",
     "__OVIS_ALIAS__ codex", "alias codex='~/bin/codex'",
-    "__OVIS_ALIAS__ gemini", "gemini='gemini --yolo'",
+    "__OVIS_ALIAS__ droid", "droid='droid --yolo'",
     "__OVIS_ALIAS__ amp", "alias amp='$HOME/bin/amp'",
-    "__OVIS_ALIAS__ kimi", "bash: alias: kimi: not found",
+    "__OVIS_ALIAS__ kilo", "bash: alias: kilo: not found",
     "__OVIS_ALIAS__ qwen", "other=/bin/qwen",
     "__OVIS_ALIAS__ pi", "pi=relative/pi",
   ]), "/Users/me")).toEqual({ claude: "/Users/me/.claude/local/claude", codex: "/Users/me/bin/codex" });
@@ -545,18 +538,18 @@ for (const name of ["bash", "zsh"]) {
   const shell = Bun.which(name) ?? "";
   it.skipIf(shell === "" || process.platform === "win32")(`finds an agent ${name} reaches only through an alias as the file it names, never running it (#3727)`, () => withTempDir("ovis-alias-", async (home) => {
     const ran = join(home, "ran");
-    for (const file of [".claude/local/claude", "bin/codex", "bin/gemini", "bin/amp"]) {
+    for (const file of [".claude/local/claude", "bin/codex", "bin/droid", "bin/amp"]) {
       mkdirSync(join(home, file, ".."), { recursive: true });
       writeFileSync(join(home, file), `#!/bin/sh\necho "$0" >> '${ran}'\n`, { mode: 0o755 });
     }
-    const rc = "alias claude=~/.claude/local/claude\nalias codex='~/bin/codex'\nalias gemini='~/bin/gemini --yolo'\nalias amp='$HOME/bin/amp'\n";
+    const rc = "alias claude=~/.claude/local/claude\nalias codex='~/bin/codex'\nalias droid='~/bin/droid --yolo'\nalias amp='$HOME/bin/amp'\n";
     // what a pane's shell reads: zsh's .zshrc, and for bash's login shell .bash_profile
     writeFileSync(join(home, name === "zsh" ? ".zshrc" : ".bash_profile"), rc);
-    const probe = agentPathProbe({ shell, env: { HOME: home, ZDOTDIR: home, PATH: "/usr/bin:/bin" }, aliases: ["claude", "codex", "gemini", "amp", "kimi"] });
+    const probe = agentPathProbe({ shell, env: { HOME: home, ZDOTDIR: home, PATH: "/usr/bin:/bin" }, aliases: ["claude", "codex", "droid", "amp", "kilo"] });
     const locate = catalogLocator({ probe, servicePath: () => "/nonexistent" });
     expect(await locate("claude")).toBe(join(home, ".claude/local/claude"));
     expect(await locate("codex")).toBe(join(home, "bin/codex"));
-    for (const other of ["gemini", "amp", "kimi"]) expect(await locate(other)).toBeNull();
+    for (const other of ["droid", "amp", "kilo"]) expect(await locate(other)).toBeNull();
     expect(locate.alias?.("claude")).toBe(join(home, ".claude/local/claude"));
     const detector = new AgentDetector({ home, locate });
     expect(await detector.aliasTarget("claude")).toBe(join(home, ".claude/local/claude"));
@@ -577,32 +570,32 @@ for (const name of ["bash", "zsh"]) {
 
 it("service miss resolves the same executable for offer and start", async () => {
   const f = fixture();
-  expect(shellAgentExecutable("gjc", "linux", f.servicePath())).toBeNull();
+  expect(shellAgentExecutable("omo", "linux", f.servicePath())).toBeNull();
   const { probe, runs } = counted(loginPathProbe({ shell: f.shell, env: f.env }));
   const locator = new ShellAgentLocator({ platform: "linux", servicePath: f.servicePath, probe });
   const serviceOnly = new ShellAgentLocator({ platform: "linux", servicePath: f.servicePath, probe: null });
-  await expect(startShellAgent("gjc", "w1-1", [], { locator: serviceOnly })).rejects.toThrow("not on this server's PATH");
-  expect(await locator.executable("gjc")).toBe(f.gjc);
-  expect(await locator.executable("omo")).toBeNull();
+  await expect(startShellAgent("omo", "w1-1", [], { locator: serviceOnly })).rejects.toThrow("not on this server's PATH");
+  expect(await locator.executable("omo")).toBe(f.omo);
+  expect(await locator.executable("dsh-tui")).toBeNull();
   expect(await locator.executable("claude")).toBeNull();
   const sent: string[] = [];
   const rpc = spyOn(client, "herdrRpc").mockImplementation((async (method: string, params: { text?: string }) => {
     if (method === "pane.send_text") { sent.push(params.text ?? ""); return {}; }
-    if (method === "pane.process_info") return { process_info: { shell_pid: 7, foreground_processes: sent.length === 0 ? [] : [{ pid: 4242, argv: [f.gjc, "it's"] }] } };
+    if (method === "pane.process_info") return { process_info: { shell_pid: 7, foreground_processes: sent.length === 0 ? [] : [{ pid: 4242, argv: [f.omo, "it's"] }] } };
     throw new Error(`unexpected ${method}`);
   }) as typeof client.herdrRpc);
   try {
-    expect(await startShellAgent("gjc", "w1-1", ["it's"], { locator, timeoutMs: 5000 })).toBe(4242);
+    expect(await startShellAgent("omo", "w1-1", ["it's"], { locator, timeoutMs: 5000 })).toBe(4242);
   } finally {
     rpc.mockRestore();
   }
-  expect(sent).toEqual([`${shellCommandLine("posix", f.gjc, ["it's"])}\r`]);
+  expect(sent).toEqual([`${shellCommandLine("posix", f.omo, ["it's"])}\r`]);
   expect(runs()).toBe(1);
 });
 
-it("recognizes Gemini CLI launched as a Node process before herdr labels the pane", async () => {
+it("recognizes OmO launched as a Node process before herdr labels the pane", async () => {
   const { serviceBin, servicePath } = fixture();
-  const executable = join(serviceBin, "gemini");
+  const executable = join(serviceBin, "omo");
   writeFileSync(executable, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   const locator = new ShellAgentLocator({ platform: "linux", servicePath, probe: null });
   const sent: string[] = [];
@@ -612,41 +605,8 @@ it("recognizes Gemini CLI launched as a Node process before herdr labels the pan
     throw new Error(`unexpected ${method}`);
   }) as typeof client.herdrRpc);
   try {
-    expect(await startShellAgent("gemini", "w1-1", [], { locator, timeoutMs: 1000 })).toBe(4242);
+    expect(await startShellAgent("omo", "w1-1", [], { locator, timeoutMs: 1000 })).toBe(4242);
     expect(sent).toEqual([`${shellCommandLine("posix", executable, [])}\r`]);
-  } finally {
-    rpc.mockRestore();
-    await locator.stop();
-  }
-});
-
-it("types Command Code only if herdr's own idle shell is still in front after executable lookup", async () => {
-  const f = fixture();
-  const executable = join(f.loginBin, "cmd");
-  writeFileSync(executable, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  const { probe, found } = manual();
-  const locator = new ShellAgentLocator({ platform: "linux", servicePath: f.servicePath, probe });
-  const typed: string[] = [];
-  let front = { pid: 7, argv: ["/bin/bash", "--noprofile", "--norc"] };
-  const rpc = spyOn(client, "herdrRpc").mockImplementation((async (method: string, params: { text?: string }) => {
-    if (method === "pane.send_text") {
-      typed.push(params.text ?? "");
-      front = { pid: 4242, argv: ["command-code"] };
-      return {};
-    }
-    if (method === "pane.process_info") return { process_info: { shell_pid: 7, foreground_process_group_id: front.pid, foreground_processes: [front] } };
-    throw new Error(`unexpected ${method}`);
-  }) as typeof client.herdrRpc);
-  try {
-    const started = startShellAgent("cmd", "w1-1", ["a b"], { locator });
-    front = { pid: 8, argv: ["vim"] };
-    found(f.loginBin);
-    await expect(started).rejects.toMatchObject({ code: "agent_pane_busy" });
-    expect(typed).toEqual([]);
-
-    front = { pid: 7, argv: ["/bin/bash", "--noprofile", "--norc"] };
-    expect(await startShellAgent("cmd", "w1-1", ["a b"], { locator })).toBe(4242);
-    expect(typed).toEqual([`${shellCommandLine("posix", executable, ["a b"])}\r`]);
   } finally {
     rpc.mockRestore();
     await locator.stop();
@@ -657,10 +617,10 @@ it("finds a kind installed on the kept login PATH after a miss, with no new logi
   const f = fixture();
   const { probe, runs } = counted(async () => ({ path: `${f.loginBin}:/usr/bin` }));
   const locator = new ShellAgentLocator({ platform: "linux", servicePath: f.servicePath, probe });
-  expect(await locator.executable("omo")).toBeNull();
+  expect(await locator.executable("dsh-tui")).toBeNull();
   // its installer puts it on the login PATH (~/.local/bin and the like) a moment later
-  writeFileSync(join(f.loginBin, "omo"), "#!/bin/sh\n", { mode: 0o755 });
-  expect(await locator.executable("omo")).toBe(join(f.loginBin, "omo"));
+  writeFileSync(join(f.loginBin, "dsh-tui"), "#!/bin/sh\n", { mode: 0o755 });
+  expect(await locator.executable("dsh-tui")).toBe(join(f.loginBin, "dsh-tui"));
   expect(runs()).toBe(1);
 });
 
@@ -669,15 +629,15 @@ it("a refresh asked for while a run is out runs a new one after it, which every 
   const { probe, runs, found } = manual();
   let clock = 0;
   const locator = new ShellAgentLocator({ platform: "linux", servicePath: f.servicePath, probe, now: () => clock });
-  const first = locator.executable("omo");
+  const first = locator.executable("dsh-tui");
   const refreshed = locator.refresh();
   found(`${f.root}:/usr/bin`);
   expect(await first).toBeNull();
-  writeFileSync(join(f.loginBin, "omo"), "#!/bin/sh\n", { mode: 0o755 });
+  writeFileSync(join(f.loginBin, "dsh-tui"), "#!/bin/sh\n", { mode: 0o755 });
   expect(runs()).toBe(2);
   found(`${f.loginBin}:/usr/bin`);
   await refreshed;
-  expect(await locator.executable("omo")).toBe(join(f.loginBin, "omo"));
+  expect(await locator.executable("dsh-tui")).toBe(join(f.loginBin, "dsh-tui"));
   expect(runs()).toBe(2);
 });
 
@@ -689,18 +649,18 @@ it("runs no login shell until asked, and again only once its answer is older tha
     const locator = new ShellAgentLocator({ platform: "linux", servicePath: f.servicePath, probe });
     jest.advanceTimersByTime(24 * 60 * 60_000);
     expect(runs()).toBe(0);
-    writeFileSync(join(f.serviceBin, "omo"), "#!/bin/sh\n", { mode: 0o755 });
-    expect(await locator.executable("omo")).toBe(join(f.serviceBin, "omo"));
+    writeFileSync(join(f.serviceBin, "dsh-tui"), "#!/bin/sh\n", { mode: 0o755 });
+    expect(await locator.executable("dsh-tui")).toBe(join(f.serviceBin, "dsh-tui"));
     expect(await locator.executable("claude")).toBeNull();
     expect(runs()).toBe(0);
-    expect(await locator.executable("gjc")).toBe(f.gjc);
+    expect(await locator.executable("omo")).toBe(f.omo);
     expect(runs()).toBe(1);
     jest.advanceTimersByTime(59_999);
-    expect(await locator.executable("gjc")).toBe(f.gjc);
+    expect(await locator.executable("omo")).toBe(f.omo);
     expect(runs()).toBe(1);
     jest.advanceTimersByTime(10 * 60_000);
     expect(runs()).toBe(1);
-    expect(await locator.executable("gjc")).toBe(f.gjc);
+    expect(await locator.executable("omo")).toBe(f.omo);
     expect(runs()).toBe(2);
   } finally {
     jest.useRealTimers();
@@ -712,42 +672,42 @@ it("concurrent callers share one probe", async () => {
   const { probe, runs, found, missed } = manual();
   let clock = 0;
   const locator = new ShellAgentLocator({ platform: "linux", servicePath: f.servicePath, probe, now: () => clock });
-  const reads = Promise.all([...Array.from({ length: 8 }, () => locator.executable("gjc")), locator.executable("omo")]);
+  const reads = Promise.all([...Array.from({ length: 8 }, () => locator.executable("omo")), locator.executable("dsh-tui")]);
   expect(runs()).toBe(1);
   found(`${f.loginBin}:/usr/bin`);
-  expect(await reads).toEqual([...Array.from({ length: 8 }, () => f.gjc), null]);
-  expect(await locator.executable("gjc")).toBe(f.gjc);
-  expect(await locator.executable("omo")).toBeNull();
+  expect(await reads).toEqual([...Array.from({ length: 8 }, () => f.omo), null]);
+  expect(await locator.executable("omo")).toBe(f.omo);
+  expect(await locator.executable("dsh-tui")).toBeNull();
   expect(runs()).toBe(1);
   clock += 60_000;
-  const stale = Promise.all(Array.from({ length: 5 }, () => locator.executable("gjc")));
+  const stale = Promise.all(Array.from({ length: 5 }, () => locator.executable("omo")));
   expect(runs()).toBe(2);
   found(`${f.loginBin}:/usr/bin`);
-  expect(await stale).toEqual(Array.from({ length: 5 }, () => f.gjc));
+  expect(await stale).toEqual(Array.from({ length: 5 }, () => f.omo));
 
-  unlinkSync(f.gjc);
-  writeFileSync(join(f.root, "gjc"), "#!/bin/sh\n", { mode: 0o755 });
-  expect(await locator.executable("gjc")).toBeNull();
+  unlinkSync(f.omo);
+  writeFileSync(join(f.root, "omo"), "#!/bin/sh\n", { mode: 0o755 });
+  expect(await locator.executable("omo")).toBeNull();
   expect(runs()).toBe(2);
   clock += 60_000;
-  let read = locator.executable("gjc");
+  let read = locator.executable("omo");
   found(`${f.loginBin}:/usr/bin`);
   expect(await read).toBeNull();
-  writeFileSync(f.gjc, "#!/bin/sh\n", { mode: 0o755 });
-  expect(await locator.executable("gjc")).toBe(f.gjc);
+  writeFileSync(f.omo, "#!/bin/sh\n", { mode: 0o755 });
+  expect(await locator.executable("omo")).toBe(f.omo);
   expect(runs()).toBe(3);
   clock += 60_000;
-  read = locator.executable("gjc");
+  read = locator.executable("omo");
   found(`${f.loginBin}:/usr/bin`);
-  expect(await read).toBe(f.gjc);
-  chmodSync(f.gjc, 0o644);
+  expect(await read).toBe(f.omo);
+  chmodSync(f.omo, 0o644);
   clock += 60_000;
-  read = locator.executable("gjc");
+  read = locator.executable("omo");
   found(`${f.loginBin}:relative`);
   expect(await read).toBeNull();
-  chmodSync(f.gjc, 0o755);
+  chmodSync(f.omo, 0o755);
   clock += 60_000;
-  read = locator.executable("gjc");
+  read = locator.executable("omo");
   const warn = spyOn(console, "warn").mockImplementation(() => undefined);
   try {
     missed("fixture miss");
@@ -756,10 +716,10 @@ it("concurrent callers share one probe", async () => {
     warn.mockRestore();
   }
   expect(runs()).toBe(6);
-  writeFileSync(join(f.serviceBin, "gjc"), "#!/bin/sh\n", { mode: 0o755 });
   writeFileSync(join(f.serviceBin, "omo"), "#!/bin/sh\n", { mode: 0o755 });
+  writeFileSync(join(f.serviceBin, "dsh-tui"), "#!/bin/sh\n", { mode: 0o755 });
   clock += 60_000;
-  expect(await locator.executable("gjc")).toBe(join(f.serviceBin, "gjc"));
+  expect(await locator.executable("omo")).toBe(join(f.serviceBin, "omo"));
   expect(runs()).toBe(6);
 });
 
@@ -782,11 +742,11 @@ it("says why the login shell gave no PATH once each time the reason changes", as
   using warn = spyOn(console, "warn").mockImplementation(() => undefined);
   const results: (string | null)[] = [];
   for (let round = 0; round < 10; round += 1) {
-    results.push(await locator.executable("gjc"));
+    results.push(await locator.executable("omo"));
     clock += 60_000;
   }
   expect(answers).toHaveLength(0);
-  expect(results).toEqual([null, null, null, null, f.gjc, f.gjc, null, null, null, null]);
+  expect(results).toEqual([null, null, null, null, f.omo, f.omo, null, null, null, null]);
   const said = warn.mock.calls.map(([line]) => ["reason-a", "reason-b", "reason-c"].filter((reason) => String(line).includes(reason)));
   expect(said).toEqual([["reason-a"], ["reason-b"], ["reason-b"], ["reason-c"]]);
   // the PATH itself is never logged
@@ -842,7 +802,7 @@ it("hung or oversized login probe is killed and reaped, and each miss says why",
   const locator = new ShellAgentLocator({ platform: "linux", servicePath: hung.servicePath, probe: loginPathProbe({ shell: hung.shell, env: hung.env, timeoutMs: 300 }) });
   const warn = spyOn(console, "warn").mockImplementation(() => undefined);
   try {
-    expect(await locator.executable("gjc")).toBeNull();
+    expect(await locator.executable("omo")).toBeNull();
     expect(warn).toHaveBeenCalledTimes(1);
   } finally {
     warn.mockRestore();
@@ -925,11 +885,11 @@ it("Windows does not invoke a Unix login shell", async () => {
   const f = fixture();
   const probe = mock<LoginPathProbe>(async () => ({ path: f.loginBin }));
   const locator = new ShellAgentLocator({ platform: "win32", servicePath: f.servicePath, probe });
-  expect(await locator.executable("gjc")).toBeNull();
-  writeFileSync(join(f.serviceBin, "gjc"), "#!/bin/sh\n", { mode: 0o755 });
-  expect(await locator.executable("gjc")).toBe(join(f.serviceBin, "gjc"));
+  expect(await locator.executable("omo")).toBeNull();
+  writeFileSync(join(f.serviceBin, "omo"), "#!/bin/sh\n", { mode: 0o755 });
+  expect(await locator.executable("omo")).toBe(join(f.serviceBin, "omo"));
   expect(probe).not.toHaveBeenCalled();
-  const plain = new ShellAgentLocator({ platform: "win32", servicePath: f.servicePath });
+  const plain = new ShellAgentLocator({ platform: "win32", servicePath: () => f.root });
   expect(await plain.executable("omo")).toBeNull();
 });
 
@@ -940,7 +900,7 @@ it("stop cancels refresh without leaking a child", async () => {
   let clock = 0;
   const locator = new ShellAgentLocator({ platform: "linux", servicePath: f.servicePath, probe, now: () => clock });
   using warn = spyOn(console, "warn").mockImplementation(() => undefined);
-  const read = locator.executable("gjc");
+  const read = locator.executable("omo");
   const pid = Number(await shellPid);
   expect(await running(pid)).toBe(true);
   const started = Date.now();
@@ -949,7 +909,7 @@ it("stop cancels refresh without leaking a child", async () => {
   expect(await ends(pid)).toBe(true);
   expect(await read).toBeNull();
   clock += 60 * 60_000;
-  expect(await locator.executable("gjc")).toBeNull();
+  expect(await locator.executable("omo")).toBeNull();
   expect(runs()).toBe(1);
   expect(warn).not.toHaveBeenCalled();
 });

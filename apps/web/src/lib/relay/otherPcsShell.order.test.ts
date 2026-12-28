@@ -2,16 +2,15 @@ import { expect, it } from "bun:test";
 import { act } from "react";
 import { fakeIndexedDB } from "../indexedDB.fake.ts";
 import { openPage } from "../page.fixture.ts";
-import { getTransport, setTransport, type WebSocketLike } from "../transport.ts";
-import { indexedDeviceStore } from "./device.ts";
+import { getTransport, setTransport, type WebSocketLike } from "../../../../../next/bridge/lib/transport.ts";
+import { indexedDeviceStore } from "../../../../../next/bridge/lib/relay/device.ts";
 import { otherPcId } from "./otherPcs.ts";
 import { shellOtherPcs } from "./otherPcsShell.ts";
-import { RelayTransport } from "./transport.ts";
+import { RelayTransport } from "../../../../../next/bridge/lib/relay/transport.ts";
 import { displayFinding, keepFinding } from "./keptPcFacts.ts";
 import { pcRow } from "./pcRow.ts";
 import { pcSession } from "./pcSession.ts";
 import { within } from "../../../../../packages/mux/relay-carrier.test-helpers.ts";
-import { MACHINE_ACTIONS_QUERY } from "../../../../../packages/protocol/machines.ts";
 
 class FakeSocket extends EventTarget implements WebSocketLike {
   readonly CONNECTING = 0;
@@ -53,7 +52,7 @@ async function withTree(run: (tree: { socket: FakeSocket; pcs: ReturnType<typeof
   class Transport extends RelayTransport {
     override get route() { return route; }
     override fetch(input: RequestInfo | URL) {
-      if (String(input) === `/api/machines?${MACHINE_ACTIONS_QUERY}`) { requested.resolve(); return full.promise; }
+      if (String(input) === "/api/machines") { requested.resolve(); return full.promise; }
       return Promise.resolve(Response.json({}));
     }
   }

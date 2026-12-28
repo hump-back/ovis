@@ -7,7 +7,6 @@ import * as agy from "./agy-selection.ts";
 import { type CardMove, MOVES, plays } from "./card-moves.fixture.ts";
 import { answer, card, heldScreen, omoCall, omoFormScreen, omoTypingScreen, omoWidget, withOmo, withPane, type Pane } from "./prompt.answers.fixture.ts";
 import { trustsAnswered } from "./prompt-askings.ts";
-import * as recordCards from "./record-cards.ts";
 
 // A question's or menu's key on herdr-core: hc holds one sent by name until nobody has typed for 3 s and presses it on
 // what is there by then, and the attach that a key goes on at once takes time as well. The agent can show its next card,
@@ -62,23 +61,17 @@ async function play(move: CardMove, paint: string, changesAt?: number) {
 /** Cards answered with a key of their own instead of a row. */
 const KEYS: CardMove[] = [
   { name: "a message Claude holds: Discard", agent: "claude", status: "idle", rows: 1, draw: () => heldScreen("❯ helloworld test"), choice: { option_index: 1 }, sent: ["ctrl+c"] },
-  { name: "Copilot's question: Decline", agent: "copilot", rows: 1, draw: () => recorded("copilot-1.0.121-ask"), choice: { option_index: 2 }, sent: ["ctrl+d"] },
-  { name: "Copilot's question: Cancel", agent: "copilot", rows: 1, draw: () => recorded("copilot-1.0.121-ask"), choice: { option_index: 3 }, sent: ["esc"] },
   { name: "an answer typed into OmO's form: Discard it", agent: "omo", rows: 1, draw: () => omoTypingScreen(omoFormScreen(2), "x"), choice: { option_index: 1 }, sent: ["esc"] },
 ];
-const copilotAsks = () => spyOn(recordCards, "recordRequest").mockImplementation(async (_pane, source) =>
-  source === "copilot-question" ? { id: "session\0ask", command: JSON.stringify(["Pick a color", ["Red", "Blue"]]), unchanged: () => true, stillForeground: async () => true, foregroundUnchanged: () => true } : null);
 /** what the program of `move` asks of the keys it reads: Codex asks for event types too */
 const paintOf = ({ agent }: CardMove): string => agent === "codex" ? PAINTS.kittyEvents : PAINTS.kitty;
 
 test.each([...MOVES, ...KEYS].flatMap((move) => [[move.name, "its keyboard mode", move] as const, [move.name, "no keyboard mode", move] as const]))(
   "presses a card's keys at once on herdr-core, never on the card that comes up later: %s (%s)", async (_, mode, move) => {
-    using _calls = copilotAsks();
     expect(await play(move, mode === "no keyboard mode" ? PAINTS.legacy : paintOf(move))).toEqual({ result: { status: 200, code: undefined }, pressed: move.sent });
   });
 
 test.each([...MOVES, ...KEYS].map((move) => [move.name, move] as const))("presses no key of a card once another comes up while the key's attach opens on herdr-core: %s", async (_, move) => {
-  using _calls = copilotAsks();
   // omp's older multiple choice is looked at before its first key alone, on either runtime
   for (const at of move.name === "omp's multiple choice" ? [0] : move.sent.keys()) {
     expect({ at, ...await play(move, paintOf(move), at) }).toEqual({ at, result: { status: 409, code: "prompt_changed" }, pressed: move.sent.slice(0, at) });
@@ -223,6 +216,48 @@ test.each([
     using sending = spyOn(client, "paneSendKeys");
     expect((await answer((await card(codexHome))!.id, { option_index: 1 }, { codexHome })).status).toBe(status);
     expect(asksOf(sending)).toEqual(keys.map((key) => [key, key.startsWith("alt") ? {} : { automatic: true }]));
+  });
+});
+
+test.each([
+  ["shift+→ main prompt", "shift+right"],
+  ["⇧→ main prompt", "shift+right"],
+  ["option 1/3\n  alt+x main prompt\n  shift+← next question", "alt+x"],
+  ["^x ↓ main prompt", null],
+  ["ctrl+c main prompt", null],
+  ["enter alt+q main prompt", null],
+  ["alt+q main prompt   alt+x main prompt", null],
+  ["alt+↓ prev question", null],
+  ["", null],
+] as const)("closes Codex's queue only with the displayed main prompt shortcut (%s)", async (hint, closeKey) => {
+  for (const mismatch of [false, true]) {
+    const questions = ["Which split?", "Which seed?"];
+    await withCodexQueue(questions, questions[mismatch ? 1 : 0]!, async (pane, codexHome, takes) => {
+      pane.onSent = key => {
+        takes(key);
+        pane.screen = pane.screen.replace("alt+↓ main prompt", hint);
+      };
+      const response = await answer((await card(codexHome))!.id, { option_index: 1 }, { codexHome });
+      expect(response.status).toBe(mismatch ? 409 : 200);
+      const sent = mismatch ? ["alt+up"] : ["alt+up", "down", "enter"];
+      expect(pane.sent).toEqual(closeKey ? [...sent, closeKey] : sent);
+    });
+  }
+});
+
+test.each([true, false])("withholds a changed close shortcut (initially collapsed: %s)", async collapsed => {
+  await withCodexQueue(["Which split?", "Which seed?"], "Which split?", async (pane, codexHome, takes) => {
+    if (!collapsed) takes("alt+up");
+    pane.onSent = key => {
+      takes(key);
+      if (key !== "enter") return;
+      let reads = 0;
+      pane.onRead = () => {
+        if (++reads === 2) pane.screen = pane.screen.replace("alt+↓ main prompt", "alt+x main prompt");
+      };
+    };
+    expect((await answer((await card(codexHome))!.id, { option_index: 1 }, { codexHome })).status).toBe(200);
+    expect(pane.sent).toEqual(collapsed ? ["alt+up", "down", "enter"] : ["down", "enter"]);
   });
 });
 

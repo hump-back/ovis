@@ -30,8 +30,9 @@ token: the token itself never leaves the relay.
 - The endpoint is pinned to `vapid_key` from the start, as a browser's subscription is bound to
   its `applicationServerKey`: a push signed by any other key is refused, the first one included,
   so whoever learns an endpoint before the PC pushes to it cannot claim it.
-- Every registration makes a new endpoint, one per PC. The app registers once per PC and keeps
-  that endpoint (with the keys it made for it), rather than registering at every launch: a token
+- Every registration makes a new endpoint for one PC's key. The app keeps one endpoint for each PC, by
+  the PC's key, whichever of its addresses is open, and uses it for 30 days rather than registering at
+  every launch; after that it registers again while the PC's page is used. A token
   keeps the 32 endpoints registered last, and registering a 33rd drops the oldest. An endpoint
   neither registered nor pushed to for 60 days is deleted by a daily cron; the PC's next push
   then gets `404` and drops the subscription, and the app registers again.
@@ -42,7 +43,7 @@ token: the token itself never leaves the relay.
 
 What registration does not do: it does not prove that the caller holds the token. Anyone who
 knows a phone's device token can register endpoints for it with a key of their own, push to it
-(the phone then shows "herdr needs you", which it cannot decrypt, within the rate limits), and
+(the phone then shows "Ovis needs you", which it cannot decrypt, within the rate limits), and
 by registering 32 of them drop the phone's real endpoints (each PC then gets `404` and the app
 has to register again). A device token is known only to the phone, APNs and whoever the app gave
 it to (this relay), so this needs a leaked token. The relay does not check that the app is genuine
@@ -58,7 +59,7 @@ t=..., k=...` header (RFC 8292) whose token names this relay's origin as its aud
 - Pushes are rate limited per endpoint and per phone across all its endpoints
   (`apps/push-relay/worker.ts`), so registering more endpoints buys no more pushes.
 - The ciphertext goes to APNs as a `mutable-content` alert, or to FCM as a data message with no
-  notification part; the phone decrypts it and shows the PC's title and body ("herdr needs you"
+  notification part; the phone decrypts it and shows the PC's title and body ("Ovis needs you"
   when it cannot).
 - APNs or FCM saying a token is gone deletes that token's endpoints for the same service (for APNs,
   the same environment), and the PC takes the `410` as an unsubscribe. Endpoints of the token in
@@ -121,7 +122,7 @@ bun apps/push-relay/test-push.ts <device token> sandbox
 ```
 
 It registers the token with a throwaway VAPID key and sends one push as `apps/host/services/notify/push.ts` would.
-`push: 201` means APNs took it, and the phone shows "herdr needs you" (it cannot decrypt a push
+`push: 201` means APNs took it, and the phone shows "Ovis needs you" (it cannot decrypt a push
 made with throwaway keys). Anything else is APNs' or the relay's answer to look into.
 
 For Android, the same through FCM, with the FCM registration token of a phone that has the app:

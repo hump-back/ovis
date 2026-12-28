@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { HistoryChanged } from "../common/conversation-shared.ts";
 import { qwenForeground } from "../../panes/transcript-paths.ts";
 import { transcriptPage } from "../../panes/transcript-pages.ts";
+import { scanWindowForTests } from "../../panes/transcript-stream.ts";
 import { parseQwenTranscript, qwenTranscript, type QwenProcess } from "./qwen.ts";
 
 const roots: string[] = [];
@@ -52,6 +53,16 @@ test("does not read a transcript linked outside the session folder", () => {
   expect(qwenTranscript(process)).toBeNull();
 });
 
+test("recognizes a live Qwen session before its first prompt and then binds the written transcript", () => {
+  const { chats, process, writeSidecar } = fixture();
+  const path = join(chats, "fresh.jsonl");
+  writeSidecar("fresh");
+  expect(qwenTranscript(process)).toMatchObject({ path, file: null });
+  writeFileSync(path, jsonl(user("u1", "First message")));
+  expect(qwenTranscript(process)).toMatchObject({ path, file: { ino: expect.any(BigInt) } });
+  expect(transcriptPage("qwen-transcript", path).turns[0]?.parts).toEqual([{ kind: "text", text: "First message" }]);
+});
+
 test("reads user and model text while ignoring tool responses, private thoughts and system records", () => {
   const turns = parseQwenTranscript(jsonl(
     user("u", "Question"),
@@ -75,6 +86,32 @@ test("pages older Qwen turns and invalidates the cursor after a rewind", () => {
   expect(() => transcriptPage("qwen-transcript", path, { before: newest.cursor! })).toThrow(HistoryChanged);
   const turns = transcriptPage("qwen-transcript", path).turns;
   expect(turns.flatMap(t => t.parts)).toEqual(["First", "First reply", "Replacement", "New reply"].map(text => ({ kind: "text", text })));
+});
+
+test("keeps a Qwen rewind parent whose record crosses a scan window", () => {
+  const restore = scanWindowForTests(128 * 1024);
+  try {
+    const { chats } = fixture();
+    const path = join(chats, "large-rewind.jsonl");
+    writeFileSync(path, jsonl(user("u1", "Retained"), { type: "system", notes: "x".repeat(32 * 1024) },
+      reply("a1", "x".repeat(110 * 1024)), user("u2", "Discarded"), reply("a2", "Discarded reply")));
+    const newest = transcriptPage("qwen-transcript", path, { prompts: 1 });
+    expect(newest.cursor).toBeTruthy();
+    appendFileSync(path, jsonl({ uuid: "r", type: "system", subtype: "rewind", parentUuid: "a1" }, user("u3", "Replacement")));
+    expect(() => transcriptPage("qwen-transcript", path, { before: newest.cursor! })).toThrow(HistoryChanged);
+    const visible = transcriptPage("qwen-transcript", path).turns;
+    expect(visible.filter(turn => turn.role === "user").map(turn => turn.parts[0])).toEqual(
+      ["Retained", "Replacement"].map(text => ({ kind: "text", text })),
+    );
+  } finally { restore(); }
+});
+
+test("does not display discarded Qwen turns when a rewind parent cannot be verified", () => {
+  const { chats } = fixture();
+  const path = join(chats, "unknown-rewind.jsonl");
+  writeFileSync(path, jsonl(user("u1", "Old question"), reply("a1", "Old answer"),
+    { uuid: "r", type: "system", subtype: "rewind", parentUuid: "missing" }, user("u2", "New question")));
+  expect(() => transcriptPage("qwen-transcript", path)).toThrow("branch_unreadable");
 });
 
 test("reports the latest recorded Qwen model, including from earlier turns and after a rewind", () => {
@@ -108,6 +145,20 @@ test("joins parallel results by ID and keeps commentary, edits, errors and follo
   expect(turns[1]!.parts[0]).toMatchObject({ phase: "commentary" });
   expect(turns[1]!.parts[1]).toMatchObject({ state: "ok", output: "updated", input: JSON.stringify(edit) });
   expect(turns[1]!.parts[2]).toMatchObject({ state: "error", error: true, name: "shell", output: "failed" });
+});
+
+test("attributes a late Qwen tool result to its own turn across a mid-turn user message", () => {
+  const turns = parseQwenTranscript(jsonl(
+    user("u1", "Read the file"),
+    { type: "assistant", uuid: "a1", timestamp: "2026-01-01T12:00:00Z", message: {
+      role: "model", parts: [call("read", "read_file", { file_path: "first.txt" })],
+    } },
+    { ...user("u2", "Then summarize"), subtype: "mid_turn_user_message" },
+    { ...reply("a2", "Summary"), timestamp: "2026-01-01T12:00:01Z" },
+    { ...result("read", { output: "File contents" }), timestamp: "2026-01-01T12:00:02Z" },
+  ));
+  expect(turns[1]).toMatchObject({ end_ts: "2026-01-01T12:00:02Z", parts: [{ state: "ok", output: "File contents" }] });
+  expect(turns[3]).toMatchObject({ end_ts: "2026-01-01T12:00:01Z", parts: [{ text: "Summary" }] });
 });
 
 test("keeps Qwen progress before each file read during work and after the final answer", () => {
@@ -153,9 +204,11 @@ test("pending calls update on append and expanded output follows the visible bra
 test("selects Qwen's CLI child before checking its launcher and runtime sidecar", () => {
   const launcher = { pid: 41, name: "node", argv: ["node", "/bin/qwen", "--yolo"], cwd: "/repo" };
   const cli = "/lib/node_modules/@qwen-code/qwen-code/cli.js";
+  const standalone = "/lib/node_modules/@qwen-code/qwen-code/cli-entry.js";
   const child = { ...launcher, pid: 42, argv: ["/bin/node", "--expose-gc", cli, "--yolo"] };
   expect(qwenForeground([launcher])?.pid).toBe(41);
   expect(qwenForeground([{ ...child, argv: ["node", cli] }])?.pid).toBe(42);
+  expect(qwenForeground([{ ...child, argv: ["node", standalone] }])?.pid).toBe(42);
   for (const pair of [[launcher, child], [child, launcher]]) {
     expect(qwenForeground(pair)).toEqual({ pid: 42, cwd: "/repo", parentPid: 41 });
   }

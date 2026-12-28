@@ -95,22 +95,12 @@ test("R3: a signed-in account row renames devices on this PC as a paired device 
 });
 
 test("R5, R6, R8: registered relay controls and the Tailscale controls refuse relayed callers at their handler guards", async () => {
-  const { rows, device, request, ctx } = await listedDispatcher();
+  const { rows, device, request } = await listedDispatcher();
   expect(rows.access(device.id)).toEqual({ ok: true });
   for (const path of [...Object.values(RELAY_CONTROLS), ...Object.values(TAILSCALE_CONTROLS)]) {
     const response = await request("POST", path);
     expect(response?.status, path).toBe(403);
     expect(await response?.json(), path).toMatchObject({ error: { code: "local_required" } });
   }
-  const peerPush = await handleRequest(new Request("https://relay.ovis.invalid/api/usage/peer", {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-herdr-machine": "1" },
-    body: JSON.stringify({
-      pc: "Phone",
-      accounts: [{ id: "claude", key_hash: "a".repeat(64), reading: { obs_id: "obs-phone-push", origin_pc: "Phone", age_ms: 1000, plan: null, windows: [{ kind: "session", scope: null, used_percent: 99, resets_at: null, starts_at: null }] } }],
-    }),
-  }), ctx);
-  expect(peerPush?.status).toBe(403);
-  expect(await peerPush?.json()).toMatchObject({ error: { code: "forbidden" } });
 });
 

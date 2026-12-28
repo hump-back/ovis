@@ -7,12 +7,11 @@ import { badRequest, conflictResponse, isCount, isJsonObject, jsonResponse, read
 import { errorResponse, layoutResponse, requestFault, wordedHeaders } from "../herdr/worded-errors.ts";
 import { ConversationReadPending, ConversationUnavailable, HistoryChanged, toolOutput, type ConversationPage } from "../panes/conversation.ts";
 import { conversationImage } from "../panes/transcript-images.ts";
-import { copilotRecoverable, unavailableReason } from "../agents/common/conversation-shared.ts";
+import { unavailableReason } from "../agents/common/conversation-shared.ts";
 import { MAX_SEARCH_QUERY, searchPattern, type ConversationSearchResponse } from "../../../packages/protocol/conversation-search.ts";
 import { PANE_SUMMARY_DEADLINE_MS, PANE_SUMMARY_KEEP_MS, PANE_SUMMARY_MAX_IDS, PANE_SUMMARY_PANE_MS, summaryOf, type PaneSummaries, type PaneSummary } from "../../../packages/protocol/pane-summary.ts";
 import { searchConversationPages } from "../panes/conversation-search.ts";
 import { OPENCODE_TOOL_REF } from "../agents/opencode/opencode.ts";
-import { DevinHistoryChanged } from "../agents/devin/devin.ts";
 import { HerdrError, integrationList, layoutSetSplitRatio, paneClear, paneFind, paneFocus, paneGet, paneMoveBeside, paneRead, paneRename, paneResize, paneScroll, paneScrollInfo, paneSelectionRead, paneSplit, paneSwap, paneSwapWith, paneZoom } from "../herdr/client.ts";
 import { paneContext } from "../agents/common/pane-context.ts";
 import { capabilities } from "../runtime/capabilities.ts";
@@ -64,7 +63,7 @@ function cachePaneSummary(store: SummaryStore, paneId: string, value: PaneSummar
 }
 
 const INTEGRATION_BOUND = new Set(["opencode", "grok"]);
-const READ_AGENTS = new Set(["claude", "codex", "pi", "omp", "omo", "gjc", "dsh", "dsh-tui", "kiro", "copilot", "grok", "agy", "gemini", "muse", "kimi", "kimi-code", "devin", "opencode", "hermes", "cmd"]);
+const READ_AGENTS = new Set(["claude", "codex", "pi", "omp", "omo", "dsh", "dsh-tui", "grok", "agy", "opencode", "hermes"]);
 const LOOK_MS = 2000;
 const INTEGRATION_LIST_TTL_MS = 30_000;
 let integrations: { at: number; list: Promise<Awaited<ReturnType<typeof integrationList>>> } | null = null;
@@ -74,7 +73,6 @@ async function paneReason(paneId: string, reason: ReturnType<typeof unavailableR
   try {
     const pane = await paneGet(paneId, undefined, LOOK_MS);
     const agent = typeof pane.agent === "string" ? pane.agent : null;
-    if (agent === "copilot") return undefined;
     if (reason === "unreadable") return reason;
     if (reason === "no_reader") return agent === null || READ_AGENTS.has(agent) ? undefined : reason;
     if (agent === null || !INTEGRATION_BOUND.has(agent) || pane.agent_session) return reason;
@@ -299,7 +297,7 @@ export async function handlePaneRequest(request: Request, url: URL, pathname: st
       const read = (page: ConversationPage) => agents.conversation(paneId, page);
       return jsonResponse(await searchConversationPages(read, pattern, { before, historyId, signal: request.signal }), 200, { "cache-control": "no-store" });
     } catch (error) {
-      if (error instanceof HistoryChanged || error instanceof DevinHistoryChanged) return jsonResponse({ error: { code: "history_changed", message: error.message } }, 409);
+      if (error instanceof HistoryChanged) return jsonResponse({ error: { code: "history_changed", message: error.message } }, 409);
       if (error instanceof ConversationReadPending) return jsonResponse({ error: { code: "conversation_read_pending", message: error.message } }, 503, { "cache-control": "no-store" });
       if (error instanceof ConversationUnavailable) return jsonResponse({ matches: [], cursor: null } satisfies ConversationSearchResponse, 200, { "cache-control": "no-store" });
       return errorResponse(error);
@@ -312,7 +310,7 @@ export async function handlePaneRequest(request: Request, url: URL, pathname: st
     const ref = url.searchParams.get("ref");
     if (!paneId || !ref) return badRequest("missing_parameter", "pane_id and ref query parameters are required");
     try {
-      const output = await toolOutput(paneId, ref, options.codexHome, options.opencodeDb, options.hermesHome, options.grokHome, options.museData);
+      const output = await toolOutput(paneId, ref, options.codexHome, options.opencodeDb, options.hermesHome, options.grokHome);
       if (output === null) return jsonResponse({ error: { code: "output_not_found", message: "no such tool call in this pane's conversation" } }, 404);
       // a tool call's id names its output for good; OpenCode's ref names a place in a row it rewrites in place
       const cacheControl = (OPENCODE_TOOL_REF.test(ref) || /^grok:/.test(ref)) ? "private, no-store" : "private, max-age=86400, immutable";
@@ -330,7 +328,7 @@ export async function handlePaneRequest(request: Request, url: URL, pathname: st
     try {
       const image = await conversationImage(paneId, ref, options.codexHome, options.opencodeDb, options.grokHome);
       if (image === null) return jsonResponse({ error: { code: "image_not_found", message: "no such image in this pane's conversation" } }, 404);
-      // Claude and pi embed immutable bytes, omp, Grok and Copilot name a picture by its digest, and Agy by its step's
+      // Claude and pi embed immutable bytes, omp and Grok name a picture by its digest, and Agy by its step's
       // line digest (`agy-media:`, a file Agy writes once into the session's media/); Codex files and
       // OpenCode tool-image ordinals can change, and a Codex tool's picture (`codex-tool:`) loads with its row.
       const cacheControl = ref.startsWith("codex-") || ref.startsWith("opencode:") ? "private, no-store" : "private, max-age=86400, immutable";
@@ -455,16 +453,15 @@ export async function handlePaneRequest(request: Request, url: URL, pathname: st
       if (request.headers.get("if-none-match")?.replace(/^W\//, "") === etag.slice(2)) return new Response(null, { status: 304, headers });
       return jsonResponse({ ...answer, server_time: serverTime }, 200, headers);
     } catch (error) {
-      if (error instanceof HistoryChanged || error instanceof DevinHistoryChanged) return jsonResponse({ error: { code: "history_changed", message: error.message } }, 409);
+      if (error instanceof HistoryChanged) return jsonResponse({ error: { code: "history_changed", message: error.message } }, 409);
       if (error instanceof ConversationReadPending) {
         conversationDiagnostics.unavailable(paneId, error, requestIdContext.getStore()?.id);
         return jsonResponse({ error: { code: "conversation_read_pending", message: error.message } }, 503, { "cache-control": "no-store" });
       }
       if (error instanceof ConversationUnavailable) {
         conversationDiagnostics.unavailable(paneId, error, requestIdContext.getStore()?.id);
-        const recovery = page.history_id !== undefined && copilotRecoverable(error.diagnostic) ? { recovery: "waiting" } : {};
         const unavailable = await paneReason(paneId, unavailableReason(error));
-        return jsonResponse({ source: "scrollback", turns: [], ...recovery, ...(error.hint ? { hint: error.hint } : {}), ...(unavailable ? { unavailable } : {}), ...(error.screen ? { metadata: error.screen, screen: true } : {}) });
+        return jsonResponse({ source: "scrollback", turns: [], ...(unavailable ? { unavailable } : {}), ...(error.screen ? { metadata: error.screen, screen: true } : {}) });
       }
       return errorResponse(error);
     }

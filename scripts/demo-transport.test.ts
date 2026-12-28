@@ -180,21 +180,13 @@ describe("the demo's PC routes", () => {
     assert.equal((await send("/api/usage/statusline", { enabled: false })).body.installed, false);
   });
 
-  it("keeps a push subscription, and an alert webhook until it is removed", async () => {
+  it("keeps a push subscription", async () => {
     assert.equal(typeof (await call("/api/push")).body.public_key, "string");
     const subscription = { endpoint: "https://push.example/pin", keys: { p256dh: "pin-key", auth: "pin-auth" } };
     assert.equal((await send("/api/push/subscribe", { subscription })).status, 204);
     assert.equal((await send("/api/push/status", { subscription })).body.last_success_at, null);
     assert.equal((await send("/api/push/test", { endpoint: subscription.endpoint })).status, 204);
     assert.equal(typeof (await send("/api/push/status", { subscription })).body.last_success_at, "string");
-
-    assert.equal((await call("/api/alerts/webhook")).body.configured, false);
-    const saved = (await send("/api/alerts/webhook", { preset: "ntfy", url: "https://hooks.example.com/pin" }, "PUT")).body;
-    assert.deepEqual([saved.configured, saved.target], [true, "hooks.example.com/…"]);
-    assert.equal((await send("/api/alerts/webhook/test", {})).status, 204);
-    assert.equal(typeof (await call("/api/alerts/webhook")).body.last_success_at, "string");
-    assert.equal((await call("/api/alerts/webhook", { method: "DELETE" })).status, 204);
-    assert.equal((await call("/api/alerts/webhook")).body.configured, false);
   });
 });
 

@@ -83,7 +83,7 @@ describe("tab names", () => {
     });
 
     it("never takes the terminal title of an agent that says its state there, not the conversation", () => {
-      for (const [agent, title] of [["gemini", "\u25c7  Ready (app)"], ["gemini", "\u2726  Working\u2026 (app)"], ["droid", "Factory Droid"], ["cursor", "Cursor Agent"], ["omp", "\u03c0 \u280b Review parser"]] as const) {
+      for (const [agent, title] of [["droid", "Factory Droid"], ["cursor", "Cursor Agent"], ["omp", "\u03c0 \u280b Review parser"]] as const) {
         expect(autoTabLabel(tab, [pane({ agent, terminal_title_stripped: title })], "local", labels)).toBe("Fix the login redirect\u2026");
         // herdr-core reports the terminal title as the pane's title too
         expect(autoTabLabel(tab, [pane({ agent, title, terminal_title: title })], "local", labels)).toBe("Fix the login redirect\u2026");
@@ -127,8 +127,6 @@ describe("tab names", () => {
       }
       // Status-only and branding terminal titles match TabStrip's autoTabLabel fallback too.
       for (const [agent, title] of [
-        ["gemini", "\u25c7  Ready (app)"],
-        ["gemini", "\u2726  Working\u2026 (app)"],
         ["droid", "Factory Droid"],
         ["cursor", "Cursor Agent"],
         ["omp", "\u03c0 \u280b Review parser"],

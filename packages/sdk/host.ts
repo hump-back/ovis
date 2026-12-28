@@ -14,7 +14,6 @@ export { rosterPath } from "./roster.ts";
 export { PreferencesConflictError } from "./host-settings.ts";
 export { conversationUrl, type ConversationPage } from "./session-requests.ts";
 export type { PushRegistration, TailscaleServed, RelayOffer, HealthInfo } from "./host-access.ts";
-export type { SshCandidate } from "./host-machines.ts";
 export type { PaneTextPoint } from "./host-panes.ts";
 export type { RepoDiffQuery, PullRequestTarget } from "./host-files.ts";
 

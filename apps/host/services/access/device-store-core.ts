@@ -4,7 +4,7 @@
  * a row that more than one group makes, and every write of devices.json and the tombstone files. The groups reach each
  * other through it.
  */
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { saveLocalRevokes } from "../../account/legacy-state.ts";
 import type { AccountRow, AccountRowSource } from "../../account/account-devices.ts";
@@ -26,6 +26,7 @@ import { describe, DeviceRemovals } from "./device-removals.ts";
 import { DeviceRevocations } from "./device-revocations.ts";
 import { type DeviceStoreState, readTombstones, tailnetNodesOf, tombstoneApplies } from "./device-store-parts.ts";
 import type { DeviceStore } from "./devices.ts";
+import { writeKeptList } from "./kept-list.ts";
 
 /** The public members of a DeviceStore that tests replace on it, by a spy or a getter of their own. */
 type ReplaceableMembers = Pick<DeviceStore, "account" | "accountPolicyActive" | "failsClosed" | "opensAll" | "sessionRow" | "settleMovedRows">;
@@ -59,6 +60,10 @@ export class DeviceStoreCore {
   tailnet: TailnetNodes | null = null;
   /** Why the registry could not be read or merged: the store then changes nothing (assertWritable). */
   error: string | null = null;
+  /** devices.json itself could not be read, or is gone: `error` is also set when only the other state folder's could not be merged. */
+  unread = false;
+  /** devices.json is gone from a PC that kept one: nothing is there to keep intact, so a pairing at this PC may start a new list (startOver). */
+  lost = false;
   /** Why account records cannot be applied: a tombstone file that will not parse is not an empty one. */
   accountProblem: string | null = null;
   /** Keys removed through the account (docs/account.md, rule 5); only a pairing on this PC clears one. */
@@ -119,6 +124,24 @@ export class DeviceStoreCore {
     return this.error !== null || this.state.gateClosedAt !== null || this.state.devices.length > 0;
   }
 
+  /**
+   * This PC kept a list and has none now: closed as for a list that cannot be read, until it is back or a person starts a
+   * new one. It names the ways that work at this PC: one in an account is offered no add to it there.
+   */
+  loseList(): void {
+    this.lost = this.unread = true;
+    this.error = `${this.registryPath} is gone, though this PC kept a device list. No device paired before can connect until it is back. Restore devices.json from a backup, then restart the server; or, to start a new list, pair a device again at this PC${this.account() === null ? " or add this PC to your account" : ""}. External access without a token or trusted Tailscale login remains blocked.`;
+  }
+
+  /** The list is there again, written by this store. */
+  foundList(): void {
+    this.lost = this.unread = false;
+    this.error = null;
+  }
+
+  /** A Revoke all is unfinished on disk. */
+  revokeAllPending(): boolean { return existsSync(this.revokeAllPath); }
+
   assertWritable(): void {
     if (this.error !== null) throw new Error(this.error);
   }
@@ -152,7 +175,8 @@ export class DeviceStoreCore {
 
   /** `withAccounts`: add the account fields of member rows, for a caller that may drive (GET /api/devices). */
   list(currentId: string | null, withAccounts = false): PairedDevice[] {
-    return this.state.devices.map((d) => ({
+    // a device whose removal the disk did not take is out, and stays in the list so that its removal can be tried again
+    return [...this.state.devices, ...this.state.unsavedRemovals.flatMap(({ gone }) => gone)].map((d) => ({
       id: d.id, label: d.label, role: d.role, ...(d.kind === undefined ? {} : { kind: d.kind }), created_at: d.created_at, last_seen_at: d.last_seen_at, current: d.id === currentId,
       ...(d.relay_public_key === undefined ? {} : { via_relay: true as const }),
       ...(withAccounts && d.account !== undefined && d.relay_public_key !== undefined
@@ -204,15 +228,24 @@ export class DeviceStoreCore {
     this.keepOutTailnetNodes(tailnetNodesOf(rows).map((id) => ({ id })));
   }
 
-  save(devices = this.state.devices, gateClosedAt = this.state.gateClosedAt): void {
+  save(devices = this.state.devices, gateClosedAt = this.state.gateClosedAt, write: (path: string, value: unknown) => unknown = writePrivateState): void {
     const closes = !this.rawGated && (gateClosedAt !== null || devices.length > 0);
-    writePrivateState(this.registryPath, { gate_closed_at: gateClosedAt, devices: devices.map(storedDevice) });
+    writeKeptList(gateClosedAt !== null || devices.length > 0, {
+      writeList: () => write(this.registryPath, { gate_closed_at: gateClosedAt, devices: devices.map(storedDevice) }),
+      note: () => this.noteRegistry(),
+    });
     // while the account rows are on disk, every write may change who is listed: its listeners hear it (onListedChange)
     if (this.joinedRows && !this.joinedRows.blocked() && !this.joinedRows.missing()) this.listeners.listedChanged();
     // The write that closes the gate: onGateClosed. Told once the caller has set the store's own fields, which each
     // does right after this returns, and before anything else of this process runs (no frame of a connection is
     // read in between). Each on its own: one that throws ends neither the others nor the pairing that closed the gate.
     if (closes) this.listeners.tellGateClosed();
+  }
+
+  /** After the list, never before it (kept-list.ts). One that does not land is written with the next save or start. */
+  noteRegistry(): void {
+    try { this.pc?.noteRegistry(); }
+    catch (error) { console.error(`[devices] ${this.stateDir} could not note that this PC keeps a device list: ${describe(error)}`); }
   }
 
   isTombstoned(key: string): boolean { return this.tombstones.some((t) => t.key === key); }

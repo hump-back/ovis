@@ -1,7 +1,7 @@
 import { OVIS_CLAUDE_SOURCE } from "../../../../packages/protocol/live-session.ts";
 import type { AgentSessionInfo, PaneInfo } from "../../../../packages/protocol/runtime-api.ts";
 import { paneGet, paneProcessInfo, snapshotProcessInfo, type ProcessInfo } from "../../herdr/client.ts";
-import { claudeGeneration, observeClaude, unlessOvertaken } from "./claude-generation.ts";
+import { claudeGeneration, claudeSeen, observeClaude, unlessOvertaken, type ClaudeChoice } from "./claude-generation.ts";
 import { claudeForegroundSession, type RecordGuard } from "./claude-sessions.ts";
 import { claudeProcesses } from "./transcript-claude.ts";
 import { foregroundStamp, processAlive, processStartIdentity } from "../../platform/process-start.ts";
@@ -58,10 +58,21 @@ export function localClaude(agent: string | null | undefined): boolean {
 
 export async function selectedClaudePane(pane: PaneInfo, known?: ProcessInfo | null): Promise<PaneInfo> {
   if (!localClaude(pane.agent)) return pane;
-  const current = await foregroundChoice(pane.pane_id, known === undefined ? snapshotProcessInfo(pane) : known);
-  if (!current) return pane;
-  const { value, selection } = current;
-  const session: AgentSessionInfo = { agent: "claude", kind: "id", source: OVIS_CLAUDE_SOURCE, value, selection };
+  return withChoice(pane, await foregroundChoice(pane.pane_id, known === undefined ? snapshotProcessInfo(pane) : known));
+}
+
+/**
+ * The pane of a snapshot that a newer one overtook, with the session the newest read saw. It asks nothing, as its own older
+ * look would be taken for the newest. Herdr's own name for the session is another key, so a send that saw one name and then
+ * the other was refused as a changed session.
+ */
+export function seenClaudePane(pane: PaneInfo): PaneInfo {
+  return localClaude(pane.agent) ? withChoice(pane, claudeSeen(pane.pane_id)) : pane;
+}
+
+function withChoice(pane: PaneInfo, choice: ClaudeChoice | null): PaneInfo {
+  if (!choice) return pane;
+  const session: AgentSessionInfo = { agent: "claude", kind: "id", source: OVIS_CLAUDE_SOURCE, value: choice.value, selection: choice.selection };
   return { ...pane, agent_session: session };
 }
 

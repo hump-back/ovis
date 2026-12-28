@@ -5,10 +5,10 @@ import { stripVTControlCharacters } from "node:util";
 
 import { codexBoxShown, codexOwnScreenOpen } from "./codex.ts";
 
-// Screens recorded from a real Codex in an isolated herdr session (apps/web/src/lib/fixtures-input-rows/README.md): 0.163.0 as
+// Screens recorded from a real Codex in an isolated herdr session (apps/host/fixtures/input-rows/README.md): 0.163.0 as
 // `herdr pane read --format ansi` gave them, and 0.167.0 as the text the bridge reads before a send.
-const RECORDED = join(import.meta.dir, "../../web/src/lib/fixtures-input-rows/codex");
-const RECORDED_167 = join(import.meta.dir, "../../web/src/lib/fixtures-input-rows/codex-0.167.0");
+const RECORDED = join(import.meta.dir, "../fixtures/input-rows/codex");
+const RECORDED_167 = join(import.meta.dir, "../fixtures/input-rows/codex-0.167.0");
 const HOST_FIXTURES = join(import.meta.dir, "../fixtures");
 const COMPOSER = "› Ask Codex to do anything\n  GPT-6-Astra default fast · main · Context 100% left · 0 in · 0 out\n  ← for agents · ? for shortcuts";
 const under = (...rows: string[]): string => ["  >_ OpenAI Codex (v0.167.0)", "     /tmp/proj", "", ...rows].join("\n");
@@ -175,7 +175,8 @@ describe("codexBoxShown", () => {
 
   it("takes no recorded list or question for the box, even with our text in it and other words under it", () => {
     const lists = [...readdirSync(RECORDED).map((file) => join(RECORDED, file)), ...readdirSync(RECORDED_167).map((file) => join(RECORDED_167, file)),
-      ...readdirSync(HOST_FIXTURES).filter((file) => file.includes("codex") && !file.includes("windows")).map((file) => join(HOST_FIXTURES, file))]
+      // those with "windows" or "layouts" in their name hold several screens each and have tests of their own
+      ...readdirSync(HOST_FIXTURES).filter((file) => file.includes("codex") && !file.includes("windows") && !file.includes("layouts")).map((file) => join(HOST_FIXTURES, file))]
       .filter((file) => /\.(?:txt|ansi)$/.test(file)).map((file) => ({ file, rows: stripVTControlCharacters(readFileSync(file, "utf8")).trimEnd().split("\n") }))
       .filter(({ rows }) => rows.some((row) => /^\s*[›»]\s+\d+\./.test(row)));
     expect(lists.length).toBe(28);

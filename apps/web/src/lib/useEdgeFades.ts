@@ -1,6 +1,6 @@
 import { useLayoutEffect, type RefObject } from "react";
 
-import { requestShownFrame } from "./shownFrame.ts";
+import { requestShownFrame } from "../../../../packages/terminal/shownFrame.ts";
 
 function makeSentinel(doc: Document, edge: "start" | "end", axis: "block" | "inline", inlineGap: number): HTMLSpanElement {
   const el = doc.createElement("span");

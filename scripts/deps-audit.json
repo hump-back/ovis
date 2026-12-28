@@ -1,13 +1,4 @@
 {
   "about": "Advisories bun audit reports that are accepted for now, each with why. The list only shrinks: a new advisory is fixed (bun update, or an override in package.json), not added here; an entry bun audit no longer reports is removed.",
-  "accepted": {
-    "GHSA-g3hv-75wg-m249": {
-      "package": "minimatch",
-      "reason": "only minimatch 10.2.6 and 9.0.9, under the desktop app's packaging tool (electron-builder > app-builder-lib, and @electron/universal); it is not bundled into the app"
-    },
-    "GHSA-c859-jr93-m5j4": {
-      "package": "minimatch",
-      "reason": "the same two minimatch copies under electron-builder; Ovis calls no minimatch.escape"
-    }
-  }
+  "accepted": {}
 }

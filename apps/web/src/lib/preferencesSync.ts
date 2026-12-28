@@ -48,7 +48,7 @@ function carry(carried: Carried): void {
 const pausedWait = (failures: number): number => Math.min(PAUSED_RETRY_MS * 2 ** Math.max(0, failures - PAUSE_AFTER), PAUSED_RETRY_MAX_MS);
 
 function withExpectedRevision(change: PreferencesChange, revision: number): PreferencesPut {
-  return change.pins !== undefined || change.muted_panes !== undefined || Object.values(change.settings).some(Array.isArray)
+  return change.pins !== undefined || change.muted_panes !== undefined || "agentGroupOf" in change.settings || Object.values(change.settings).some(Array.isArray)
     ? { ...change, expected_revision: revision }
     : change;
 }
@@ -97,8 +97,8 @@ export interface Taken {
   tabLabels: Record<string, string> | null;
 }
 
-/** settings kept per agent: two devices changing two agents keep both, and a reset on one is not undone by the other */
-const PER_AGENT_KEYS: ReadonlySet<string> = new Set(["agentPermissions", "agentModels"]);
+/** settings kept per agent, or per pane: two devices changing two of them keep both, and a reset on one is not undone by the other */
+const PER_AGENT_KEYS: ReadonlySet<string> = new Set(["agentPermissions", "agentModels", "agentGroupOf"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -221,6 +221,11 @@ export interface PreferencesSync {
   closed(): void;
   /** the server's shared settings were read once, or the server has none: until then a shared setting here may be stale */
   known: boolean;
+  /**
+   * what others change does not arrive: from the event stream's loss or close until a new one brought its opening
+   * document. The roster's reads in the stream's place count as open (`resubscribed`) and bring none
+   */
+  cut: boolean;
 }
 
 export function usePreferencesSync(enabled: boolean): PreferencesSync {
@@ -267,6 +272,7 @@ export function usePreferencesSync(enabled: boolean): PreferencesSync {
   const live = useRef(false);
   const [streamLost, setStreamLost] = useState(false);
   const streamLostRef = useRef(false);
+  const [cut, setCut] = useState(false);
   const streamClosed = useRef(false);
   const [awaitingDocument, setAwaitingDocument] = useState(false);
   const awaitingDocumentRef = useRef(false);
@@ -371,6 +377,9 @@ export function usePreferencesSync(enabled: boolean): PreferencesSync {
     }
   }, [absorb, resume]);
 
+  /** a document of the event stream's, which brings the next ones too */
+  const fromStream = useCallback((remote: SharedPreferences) => { setCut(false); receive(remote); }, [receive]);
+
   const settled = useCallback(() => {
     inFlight.current = null;
     const arrived = held.current;
@@ -402,6 +411,7 @@ export function usePreferencesSync(enabled: boolean): PreferencesSync {
     streamLostRef.current = false;
     streamClosed.current = false;
     setStreamLost(false);
+    setCut(true);
     // only a refused change waits for the opening document (a newer save made elsewhere wins over it): an
     // account-joined device's stream on a PC from before such devices had a paired device's rights carries none, so the rest goes now
     awaitingDocumentRef.current = refused.current !== null;
@@ -415,6 +425,7 @@ export function usePreferencesSync(enabled: boolean): PreferencesSync {
     streamClosed.current = false;
     awaitingDocumentRef.current = false;
     setStreamLost(true);
+    setCut(true);
     setAwaitingDocument(false);
     window.clearTimeout(retryTimer.current);
     if (!userRetry.current) window.clearTimeout(sendTimer.current);
@@ -424,6 +435,7 @@ export function usePreferencesSync(enabled: boolean): PreferencesSync {
     streamClosed.current = true;
     awaitingDocumentRef.current = false;
     setStreamLost(false);
+    setCut(true);
     setAwaitingDocument(false);
     window.clearTimeout(retryTimer.current);
     if (refused.current !== null && !userRetry.current) window.clearTimeout(sendTimer.current);
@@ -573,5 +585,5 @@ export function usePreferencesSync(enabled: boolean): PreferencesSync {
     };
   }, [enabled, loaded, paused, streamLost, awaitingDocument, pending, attempt, sendNow]);
 
-  return { receive, saveError, paused, retrying, retry, resubscribed, disconnected, closed, known: loaded || none };
+  return { receive: fromStream, saveError, paused, retrying, retry, resubscribed, disconnected, closed, known: loaded || none, cut };
 }

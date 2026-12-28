@@ -3,7 +3,7 @@
 Thanks for helping. Questions and chat go to the [Ovis Discord](https://ovis.sh/discord). Bugs and
 ideas go in an [issue](https://github.com/ovis-sh/ovis/issues); security problems never do: see
 [SECURITY.md](SECURITY.md). Releases and the settings made once outside the repository are in the
-[development guide](docs/development.md), and the UI's design rules in [DESIGN.md](DESIGN.md).
+[development guide](docs/development.md).
 
 Contributions are under the repository's [MIT license](LICENSE): opening a PR licenses your changes
 under it, and there is nothing else to sign. Say in the PR when code is adapted from another
@@ -78,6 +78,17 @@ bun scripts/browser-checks.ts
 bun scripts/verify-ui.ts
 ```
 
+The browser lanes and `test:ui` run the earlier UI with `OVIS_NEW_FIRST=0`. Set it also when running
+one of those scripts directly against a full build. `scripts/new-screens-regression.ts` checks both
+that override and the installation default.
+
+In CI, a PR's own run leaves out the integration tests, and takes the UI suites and the browser scripts that
+relate to its change ([scripts/ci-browser-select.ts](scripts/ci-browser-select.ts)). The merge queue runs the
+integration tests and every script before it merges. A change to `next/` alone leaves both to the
+[daily run](.github/workflows/full-ci.yml) on `main`, and there and on its PR also the unit tests that read
+nothing of `next/` ([scripts/ci-next-tests.ts](scripts/ci-next-tests.ts)) and the jobs and models that cannot.
+To run them all on a branch first: `gh workflow run ci.yml --ref <branch>`.
+
 The **herdr-core live contract** job runs once against the hc Ovis ships. To run a live test
 locally, set `OVIS_TEST_HC_BIN` to that release's `herdr-core` executable. On a version bump,
 replace the version and Linux checksum in [CI](.github/workflows/ci.yml) and the
@@ -90,10 +101,9 @@ when dropping support for an older core.
 Blocks tagged `from-zero` run in order, as written, on a fresh runner every night
 ([.github/workflows/from-zero.yml](.github/workflows/from-zero.yml)): keep them working from a clean clone.
 
-`bun test` runs the unit and integration suites together. Remote-PC changes also have
-`bun run test:ssh`. Changes to how Chat sends to a terminal agent also have `bun run test:send`: it sends
-generated messages through Chat to the real Claude Code, Codex, Pi and OpenCode CLIs in the `ovis-test`
-session, against a local model stub, so it needs those four CLIs installed but no login. Its options are at
+`bun test` runs the unit and integration suites together. Changes to how Chat sends to a terminal agent
+also have `bun run test:send`: it sends generated messages through Chat to the real Claude Code, Codex,
+Pi and OpenCode CLIs in the `ovis-test` session, against a local model stub, so it needs those four CLIs installed but no login. Its options are at
 the top of [scripts/send-conformance.ts](scripts/send-conformance.ts). Native Windows pane-fit QA has its steps at the top of
 [scripts/windows-pane-fit-qa.ts](scripts/windows-pane-fit-qa.ts).
 
@@ -107,7 +117,7 @@ for Ovis's code, with a link to the place that defines each one.
 | **Pane** | A herdr terminal and the process in it. herdr owns its pty, scrollback and agent state; Ovis attaches to it, or mirrors it where there is no attach. | [How it works](docs/guide.md#how-it-works) |
 | **Tab** | A herdr tab: one or more panes split inside one workspace, as herdr's prefix+c makes. Not a browser tab. | [Quick start](docs/guide.md#quick-start), [Features](docs/guide.md#features) |
 | **Workspace** | A herdr workspace: a project's group of tabs and their panes, one sidebar row each. | [Quick start](docs/guide.md#quick-start) |
-| **PC** | This computer or a remote one reached over SSH, each through its own herdr socket. The sidebar groups PC → workspace → pane, and drafts, held messages, recent panes and notifications name the PC together with the pane. | [Remote PCs](docs/remote-pcs.md), [Disconnects and updates](docs/remote-pcs.md#disconnects-and-updates) |
+| **PC** | This computer or another one, reached through the relay, at its address or through herdr-core. The sidebar groups PC → workspace → pane, and drafts, held messages, recent panes and notifications name the PC together with the pane. | [Remote PCs](docs/guide.md#remote-pcs) |
 | **Agent session** | An agent's own conversation: its ID and history in that agent's store. A resumable session-history row can reopen it; not every row carries resume data. Not a pane, a workspace or a herdr session. | `SessionHistoryRow` in [packages/protocol/session-history.ts](packages/protocol/session-history.ts), [How it works](docs/guide.md#how-it-works) |
 
 A **browser tab** is the browser tab showing Ovis; it shows herdr tabs but is not one. A

@@ -1,6 +1,5 @@
 import { useEffect } from "react";
 import { loadChatTimeline, loadedChatTimeline } from "./chatTimelineLoader.ts";
-import { continuesHistory } from "../lib/chatRows.ts";
 import { applyConversationDelta, needsLiveStreamSync, reconcileLiveStreamOverlay } from "../lib/conversationStream.ts";
 import { conversationFinishEvidence } from "../lib/panePresentation.ts";
 import { seenKey } from "../lib/seenFinishes.ts";
@@ -9,9 +8,7 @@ import { toTranscriptMessages } from "../lib/transcript.ts";
 import { learnFromConversation } from "../lib/tabLabels.ts";
 import { statusEdgeRead } from "../lib/status.ts";
 import { forgetWaitingBaseline, waitingKey } from "../lib/sentWaiting.ts";
-import { paneStorageId } from "../../../../packages/protocol/machines.ts";
 import { PREVIEW_REPLAY_MS } from "../../../../packages/protocol/conversation.ts";
-import { readChatPosition, rememberChatPosition } from "../lib/chatScrollMemory.ts";
 import type { ConversationTurn } from "../../../../packages/protocol/protocol.ts";
 import { userFailure } from "../lib/userError.ts";
 import { readPendingAnswer } from "../lib/readPending.ts";
@@ -29,9 +26,9 @@ export function useConversationReads({
   presentationRef, readPending, refreshKey, renderedState, restoring, screenRead, seenConnected, seenInvalidation, seenSession,
   seenStatus, setAway, setError, setErrorStatus, setFailures, setHistoryId, setHistoryMove, setLiveStream, setLoaded,
   setNewMessages, setOlder, setOlderState, setPollKey, setPrompt, setPromptPollKey, setReadPendingWaits, setReadPresentation, setReplyRead,
-  setStale, setState, showAnswer, showAnswerDetails, slotsHistory, stale, state, stickToBottom, validatedPresentation,
+  setState, showAnswer, showAnswerDetails, slotsHistory, state, stickToBottom, validatedPresentation,
   visible, wasConnected, workStatus, workStatusRef
-}: Pick<ChatViewScope, "activity" | "agent" | "agentSession" | "agentStatus" | "autoTabNames" | "burnUnclaimedSyntheticSlot" | "canAnnounce" | "canAnnounceRef" | "connected" | "conversationPushes" | "conversationRefresh" | "covered" | "dropOlder" | "ended" | "enteredMoves" | "fetchPaneConversation" | "fetchPaneTranscript" | "finishRef" | "firstReplyKey" | "heldFrom" | "history" | "invalidationKey" | "lastAnswer" | "liveStreamRef" | "loadingOlder" | "machineId" | "moveMade" | "navigated" | "newestFailed" | "olderCount" | "olderGeneration" | "onConversationDelta" | "onConversationWatch" | "onTerminalOutput" | "outcomesNow" | "pagePrompts" | "pagingAway" | "paneId" | "pollKey" | "presentationKey" | "presentationRef" | "refreshKey" | "renderedState" | "restoring" | "screenRead" | "seenConnected" | "seenInvalidation" | "seenSession" | "seenStatus" | "setAway" | "setError" | "setErrorStatus" | "setFailures" | "setReadPendingWaits" | "readPending" | "setHistoryId" | "setHistoryMove" | "setLiveStream" | "setLoaded" | "setNewMessages" | "setOlder" | "setOlderState" | "setPollKey" | "setPrompt" | "setPromptPollKey" | "setReadPresentation" | "setReplyRead" | "setStale" | "setState" | "showAnswer" | "showAnswerDetails" | "slotsHistory" | "stale" | "state" | "stickToBottom" | "validatedPresentation" | "visible" | "wasConnected" | "workStatus" | "workStatusRef">): void {
+}: Pick<ChatViewScope, "activity" | "agent" | "agentSession" | "agentStatus" | "autoTabNames" | "burnUnclaimedSyntheticSlot" | "canAnnounce" | "canAnnounceRef" | "connected" | "conversationPushes" | "conversationRefresh" | "covered" | "dropOlder" | "ended" | "enteredMoves" | "fetchPaneConversation" | "fetchPaneTranscript" | "finishRef" | "firstReplyKey" | "heldFrom" | "history" | "invalidationKey" | "lastAnswer" | "liveStreamRef" | "loadingOlder" | "machineId" | "moveMade" | "navigated" | "newestFailed" | "olderCount" | "olderGeneration" | "onConversationDelta" | "onConversationWatch" | "onTerminalOutput" | "outcomesNow" | "pagePrompts" | "pagingAway" | "paneId" | "pollKey" | "presentationKey" | "presentationRef" | "refreshKey" | "renderedState" | "restoring" | "screenRead" | "seenConnected" | "seenInvalidation" | "seenSession" | "seenStatus" | "setAway" | "setError" | "setErrorStatus" | "setFailures" | "setReadPendingWaits" | "readPending" | "setHistoryId" | "setHistoryMove" | "setLiveStream" | "setLoaded" | "setNewMessages" | "setOlder" | "setOlderState" | "setPollKey" | "setPrompt" | "setPromptPollKey" | "setReadPresentation" | "setReplyRead" | "setState" | "showAnswer" | "showAnswerDetails" | "slotsHistory" | "state" | "stickToBottom" | "validatedPresentation" | "visible" | "wasConnected" | "workStatus" | "workStatusRef">): void {
   useEffect(() => {
     const seen = seenStatus.current;
     seenStatus.current = { pane: paneId, status: agentStatus };
@@ -110,12 +107,6 @@ export function useConversationReads({
           }
         }
         if (cancelled || generation !== olderGeneration.current) return;
-        // a pending run ends only with a read that is whole: a newest page whose gap read is pending is still pending
-        if (conversation.recovery === "waiting" && lastAnswer.current?.source === "copilot-transcript") {
-          readPending.end();
-          setStale(true); setLoaded(true); setError(null); setErrorStatus(null); setFailures(0); setReadPresentation(undefined);
-          return;
-        }
         if (conversation !== previousAnswer) validatedPresentation.current = readKey;
         // a tab herdr still names by its number takes its label from the first message (#2019)
         if (autoTabNames.current) learnFromConversation(machineId, paneId, conversation);
@@ -127,10 +118,6 @@ export function useConversationReads({
           if (cancelled || generation !== olderGeneration.current) return;
         }
         if (history.current !== conversation.history_id) {
-          // the same turns under a new ID (gjc rewrote its file): the rows, what the reader opened and
-          // where they read stay, so it is no navigation.
-          const continued = olderCount.current === 0 && history.current !== undefined && conversation.history_id !== undefined
-            && continuesHistory(lastAnswer.current, conversation);
           if (history.current === undefined && firstReplyKey.current !== null && liveStreamRef.current !== null
             && conversation.source !== "scrollback" && conversation.turns.length <= 2
             && !conversation.cursor && (conversation.turns.length < 2 || conversation.turns[0]?.role === "user")) {
@@ -138,13 +125,6 @@ export function useConversationReads({
             slotsHistory.current = conversation.history_id ?? null;
             liveStreamRef.current = { ...liveStreamRef.current, historyId: conversation.history_id };
             setLiveStream(liveStreamRef.current);
-          } else if (continued) {
-            slotsHistory.current = conversation.history_id ?? null;
-            olderGeneration.current += 1; loadingOlder.current = false; setOlderState("idle");
-            const storageId = paneStorageId(machineId, paneId);
-            const kept = readChatPosition(storageId);
-            if (kept !== undefined && kept.historyId === (history.current ?? null)) rememberChatPosition(storageId, { ...kept, historyId: conversation.history_id ?? null });
-            if (restoring.current !== null && restoring.current.historyId === history.current) restoring.current = { ...restoring.current, historyId: conversation.history_id ?? null };
           }
           else {
             if (history.current !== undefined) {
@@ -158,11 +138,9 @@ export function useConversationReads({
           }
           generation = olderGeneration.current;
           history.current = conversation.history_id; setHistoryId(conversation.history_id);
-          if (!continued) {
-            pagingAway.current = conversation.source !== "scrollback" && restoring.current?.historyId === (conversation.history_id ?? null);
-            stickToBottom.current = !pagingAway.current;
-            setNewMessages(false); setAway(pagingAway.current);
-          }
+          pagingAway.current = conversation.source !== "scrollback" && restoring.current?.historyId === (conversation.history_id ?? null);
+          stickToBottom.current = !pagingAway.current;
+          setNewMessages(false); setAway(pagingAway.current);
         }
         if (conversation.source === "scrollback" && restoring.current !== null) {
           // a pane that shows no transcript now has no row to come back to: it follows its end
@@ -186,12 +164,13 @@ export function useConversationReads({
           }
           if (canAnnounceRef.current && conversation.source !== "scrollback") setReplyRead(true);
           readPending.end();
-          setStale(false); setError(null); setErrorStatus(null); setFailures(0); setReadPresentation(proved ? readKey : undefined);
+          setError(null); setErrorStatus(null); setFailures(0); setReadPresentation(proved ? readKey : undefined);
           return;
         }
         const previous = lastAnswer.current;
         const held = heldFrom.current ?? (previous?.source !== "scrollback" && previous?.history_id === conversation.history_id ? previous?.cursor : undefined);
         let moved: ConversationTurn[] = [];
+        // a pending run ends only with a read that is whole: a newest page whose gap read is pending is still pending
         if (held !== undefined && conversation.source !== "scrollback" && typeof conversation.cursor === "string" && conversation.cursor !== held) {
           const between = await turnsBetween(held, conversation.cursor, signal);
           if (cancelled || generation !== olderGeneration.current) return;
@@ -209,7 +188,7 @@ export function useConversationReads({
         showAnswerDetails(conversation);
         let next: ChatState;
         if (conversation.source !== "scrollback") next = conversationState(conversation, agentSession);
-        else if (agent !== null) next = { source: "scrollback", turns: [], messages: [], truncated: false, hint: conversation.hint, unavailable: conversation.unavailable };
+        else if (agent !== null) next = { source: "scrollback", turns: [], messages: [], truncated: false, unavailable: conversation.unavailable };
         else {
           // The reader has rejected this history. Hide it before the separate terminal
           // request, which may wait or fail; a transport error must not revive those turns.
@@ -220,7 +199,7 @@ export function useConversationReads({
           }
           const result = await fetchPaneTranscript(paneId, TRANSCRIPT_LINES, signal);
           if (cancelled || generation !== olderGeneration.current) return;
-          next = { source: "scrollback", turns: [], messages: toTranscriptMessages(result.text).filter((message) => message.role !== "status"), scrollback: result.text, truncated: result.truncated === true, hint: conversation.hint, unavailable: conversation.unavailable };
+          next = { source: "scrollback", turns: [], messages: toTranscriptMessages(result.text).filter((message) => message.role !== "status"), scrollback: result.text, truncated: result.truncated === true, unavailable: conversation.unavailable };
         }
         showAnswer(conversation, next, moved);
         if (canAnnounceRef.current && conversation.source !== "scrollback") setReplyRead(true);
@@ -232,7 +211,6 @@ export function useConversationReads({
         const pending = readPendingAnswer(cause) ? readPending.failed(performance.now(), pendingEpoch) : undefined;
         if (pending === null) return;
         newestFailed.current = true;
-        setStale(false);
         setLoaded(true);
         setError(userFailure(cause));
         setErrorStatus(cause instanceof ApiError ? cause.status : null);
@@ -251,7 +229,6 @@ export function useConversationReads({
       // Older pages queued behind this reader must not start for a hidden/replaced screen.
       olderGeneration.current += 1;
       loadingOlder.current = false; setOlderState("idle");
-      setStale(false);
       conversationRefresh.stop();
     };
   }, [paneId, pagePrompts, fetchPaneConversation, fetchPaneTranscript, conversationRefresh, readPending, visible, agent, agent === "opencode" ? agentSession : null]);
@@ -274,12 +251,8 @@ export function useConversationReads({
   }, [paneId, invalidationKey, visible, conversationRefresh]);
 
   useEffect(() => {
-    conversationRefresh.setWaiting(stale);
-  }, [stale, conversationRefresh]);
-
-  useEffect(() => {
-    conversationRefresh.setPushes(conversationPushes && (agent !== "copilot" || state.source !== "scrollback"));
-  }, [conversationPushes, state.source, conversationRefresh, agent]);
+    conversationRefresh.setPushes(conversationPushes);
+  }, [conversationPushes, conversationRefresh]);
 
   useEffect(() => {
     conversationRefresh.setLive(visible && !covered && !ended && connected && (workStatus === "working" || activity !== "idle"));
@@ -356,12 +329,12 @@ export function useConversationReads({
   }, [connected, ended, agent, paneId]);
 
   useEffect(() => {
-    if ((state.source !== "scrollback" && !screenRead && !stale) || !visible || onTerminalOutput === undefined) return;
+    if ((state.source !== "scrollback" && !screenRead) || !visible || onTerminalOutput === undefined) return;
     onTerminalOutput(() => {
       if (liveStreamRef.current?.preview?.field !== "codex_preview") conversationRefresh.invalidate();
     });
     return () => onTerminalOutput(null);
-  }, [state.source, screenRead, stale, visible, onTerminalOutput, conversationRefresh]);
+  }, [state.source, screenRead, visible, onTerminalOutput, conversationRefresh]);
 
   useEffect(() => {
     const before = seenConnected.current;

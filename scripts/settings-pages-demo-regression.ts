@@ -8,12 +8,12 @@ import { appContext } from "./app-context.ts";
 import { buildDemoApp } from "./demo-build.ts";
 import { DEMO_FILE_PREVIEW_SCRIPT } from "./demo-file-preview.ts";
 import { partUnits } from "./script-parts.ts";
-import { openSettingsFolds, openSettingsPage, pressInSettings, sheetRisen, themeSide } from "./settings-page.ts";
+import { openSettingsPage, pressInSettings, sheetRisen, themeSide } from "./settings-page.ts";
 import { PAGES, SETTINGS, closeSettings, dialogOf, historyHolds, openSettings } from "./settings-pages-harness.ts";
 import { KO } from "../apps/web/src/lib/i18n.ko.ts";
 import { JA } from "../apps/web/src/lib/i18n.ja.ts";
 import { ZH } from "../apps/web/src/lib/i18n.zh.ts";
-import { terminalTheme, VOICE_LANGUAGE_STORAGE_KEY } from "../apps/web/src/lib/settings.ts";
+import { terminalTheme } from "../apps/web/src/lib/settings.ts";
 import { rowFor, THEME_IDS, type ThemeId } from "../apps/web/src/lib/themes.ts";
 import baseline from "../apps/web/src/lib/themes.legacy-baseline.json";
 import { openLens } from "./header-lens.ts";
@@ -255,17 +255,6 @@ try {
             await checkSelectArrows(page);
             // the accounts no agent signs in to are Usage's (Other accounts); an agent's own are in its row on Agents
             if (name === "Usage") await page.locator(".usage-accounts-row").first().waitFor();
-            if (name === "Chat") {
-              await openSettingsFolds(page);
-              await page.locator(".voice-key").waitFor();
-              const dictation = page.getByLabel(label("Dictation language"), { exact: true });
-              await dictation.selectOption("es-419");
-              await page.waitForFunction((key) => JSON.parse(localStorage.getItem(key) ?? "null") === "es-419", VOICE_LANGUAGE_STORAGE_KEY);
-              assert.equal(await dictation.inputValue(), "es-419");
-              assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("ovis:settings")!).language), language,
-                "dictation selection does not change the display language");
-              await dictation.selectOption("auto");
-            }
             if (name === "Usage") assert.deepEqual(await page.locator(".settings-body:not([hidden]) [data-section='other-accounts'] .usage-provider-heading > span:not(.usage-account-count):not(.agent-mark)").allTextContents(), ["Cursor", "OpenCode"]);
             if (name === "Agents") {
               const body = page.locator(".settings-body:not([hidden])");

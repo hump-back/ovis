@@ -244,7 +244,7 @@ const nameKey = (name: string): string => name.toLowerCase().replace(/[^\p{L}\p{
 /**
  * The Herdr app names a tab after its program until someone names it, and such a tab shows its agent's
  * session title (herdr-app defaults/mods/tabs/main.js): no name of its own here either. The app's program
- * names are its own ("Copilot", "oh-my-pi"), so the agent's id and catalog name are read without case
+ * names are its own ("Droid", "oh-my-pi"), so the agent's id and catalog name are read without case
  * or punctuation. Only the app's names: one given through Ovis (`ovis.tab`) is a name someone gave, an
  * agent's name typed as one included. As in the app, only the tab's first agent counts, known as a pane's is.
  */

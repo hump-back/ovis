@@ -2,21 +2,9 @@ import { constants, closeSync, fstatSync, lstatSync, openSync, realpathSync, sta
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 
 /** Whether `path` lies strictly inside `root` (or equals `root` when `allowEqual` is true). */
-export function isPathInside(root: string, path: string, allowEqual = false): boolean {
+function isPathInside(root: string, path: string, allowEqual = false): boolean {
   const child = relative(root, path);
   return (allowEqual ? true : child !== "") && child !== ".." && !child.startsWith(`..${sep}`) && !isAbsolute(child);
-}
-
-/** All values passed to `--name value` or `--name=value` in `argv` before `--`. */
-export function flagValues(argv: readonly string[], name: string): string[] {
-  const values: string[] = [];
-  for (let i = 1; i < argv.length; i++) {
-    const word = argv[i]!;
-    if (word === "--") break;
-    if (word === name) values.push(argv[++i] ?? "");
-    else if (word.startsWith(`${name}=`)) values.push(word.slice(name.length + 1));
-  }
-  return values;
 }
 
 /** A canonical regular JSONL file inside the canonical session store, never a link out or FIFO. */

@@ -3,7 +3,6 @@ import { alignStatusRows, type PaneStatusMessage } from "../../../packages/proto
 import type { AgentStatus, HerdrPane, PaneContext, SessionSnapshot } from "../../../packages/protocol/protocol.ts";
 import type { CardWaits } from "../panes/card-waits.ts";
 import type { CompletionTracker } from "../panes/completion.ts";
-import type { CopilotActivity } from "../panes/copilot-activity.ts";
 import type { Finishes } from "../panes/finishes.ts";
 import type { SessionPlans } from "../panes/session-plan.ts";
 import type { StatusFailures } from "./status-failures.ts";
@@ -15,25 +14,27 @@ export type StatusDetails = Pick<PaneStatusMessage, "background_tasks" | "plan" 
 interface ViewSources {
   readonly roster: Pick<StatusRoster, "change">;
   readonly completions: Pick<CompletionTracker, "current">;
-  readonly finishes: Pick<Finishes, "current" | "epoch">;
+  readonly finishes: Pick<Finishes, "current" | "epoch" | "owners">;
   readonly failures: Pick<StatusFailures, "told" | "tracked" | "display">;
   readonly plans: Pick<SessionPlans, "known" | "summaryOf" | "contextOf">;
   readonly cards: Pick<CardWaits, "apply" | "status">;
-  readonly copilot: Pick<CopilotActivity, "apply">;
   named(raw: SessionSnapshot): SessionSnapshot;
   reportedOnly(): boolean;
   resting(id: string, agent: string | null | undefined, status: AgentStatus): AgentStatus;
   transcriptFailed(pane: PaneReport): boolean;
   backgroundOf(id: string): number;
   waitingOn(id: string): boolean;
+  /** what its agent asks its person to do in a web page that it handed over, for as long as it waits for that */
+  handedOver(id: string): string | undefined;
   hookContext(id: string, agent: string | null | undefined): PaneContext | null | undefined;
 }
 
 /**
  * Keep the different consumers of a roster explicit. The active reader settles
  * a turn before adding details. A passive reader may consult the last result
- * but never settles it. Only display reads and frames include screen cards
- * and hook failures. There is no queue or terminal I/O in this module.
+ * but never settles it. Only display reads and frames include screen cards,
+ * hook failures and pages that wait for their person. There is no queue or
+ * terminal I/O in this module.
  */
 export function statusViews(source: ViewSources) {
   const { roster, completions, finishes, failures } = source;
@@ -47,18 +48,24 @@ export function statusViews(source: ViewSources) {
     return { ...snapshot, panes: snapshot.panes.map(rest), agents: snapshot.agents.map(rest) };
   }
 
+  /** How full its conversation is, as its agent's own hook said last, or its record. */
+  const contextOf = (pane: HerdrPane): PaneContext | null =>
+    source.hookContext(pane.pane_id, pane.agent) ?? (source.plans.known(pane) ? source.plans.contextOf(pane.pane_id) : null);
+
   function withDetails(pane: HerdrPane): HerdrPane {
     const id = pane.pane_id;
     const background = source.backgroundOf(id);
     const waiting = source.waitingOn(id);
     const bound = source.plans.known(pane);
     const plan = bound ? source.plans.summaryOf(id) : null;
-    const context = source.hookContext(id, pane.agent) ?? (bound ? source.plans.contextOf(id) : null);
-    if (!background && !waiting && !plan && !context) return pane;
+    const context = contextOf(pane);
+    const finish = source.finishes.owners?.alertOf(id);
+    if (!background && !waiting && !plan && !context && !finish) return pane;
     return {
       ...pane,
       ...(background > 0 ? { background_tasks: background } : {}),
       ...(waiting ? { background_wait: true } : {}),
+      ...(finish ? { finish_alert: finish } : {}),
       ...(plan ? { plan } : {}),
       ...(context ? { context } : {}),
     };
@@ -99,27 +106,41 @@ export function statusViews(source: ViewSources) {
     return alignStatusRows({ ...named, finish_epoch: finishes.epoch, panes });
   }
 
-  function display(raw: SessionSnapshot): SessionSnapshot {
-    const snapshot = source.copilot.apply(raw, applies);
+  function display(snapshot: SessionSnapshot): SessionSnapshot {
     const failed = (pane: HerdrPane) => pane.agent_status !== "blocked" && pane.agent != null
       && failures.told(pane.pane_id)?.agent === pane.agent && applies(pane);
     const visible = snapshot.panes.some(failed) ? {
       ...snapshot,
       panes: snapshot.panes.map(pane => failed(pane) ? { ...pane, agent_status: "idle", turn_failed: true as const } : pane),
     } : snapshot;
-    const shown = source.cards.apply(visible, applies);
+    const shown = withPages(source.cards.apply(visible, applies));
     return shown === snapshot ? shown : alignStatusRows(shown);
   }
 
+  /** One that handed a page over waits for its person, whatever its turn does; what it asks on its screen comes first. */
+  function withPages(snapshot: SessionSnapshot): SessionSnapshot {
+    const asked = new Map(snapshot.panes.flatMap(({ pane_id: id, agent_status: status }) => { const reason = status === "blocked" ? undefined : source.handedOver(id); return reason === undefined ? [] : [[id, reason] as const]; }));
+    if (asked.size === 0) return snapshot;
+    return { ...snapshot, panes: snapshot.panes.map((pane) => {
+      const reason = asked.get(pane.pane_id);
+      if (reason === undefined) return pane;
+      const { turn_failed: _failure, ...rest } = pane;
+      // in quotes, as an older client shows it as it is: these are its agent's words, not those of Ovis
+      return { ...rest, agent_status: "blocked", agent_message: `“${reason}”` };
+    }) };
+  }
+
   function frame(id: string, status: AgentStatus, finish: ReturnType<Finishes["status"]>, about?: StatusDetails): PaneStatusMessage {
-    const shown = source.cards.status(id, failures.display(id, status));
+    const shown = source.handedOver(id) === undefined ? source.cards.status(id, failures.display(id, status)) : "blocked";
     const failed = shown === "idle" && (failures.tracked(id, "frame") || failures.told(id));
+    const finishAlert = source.finishes.owners?.alertOf(id);
     return {
       type: "pane-status", pane_id: id, agent_status: shown, ...finish, ...about,
       ...(failed ? { turn_failed: true } : {}),
       ...(source.waitingOn(id) ? { background_wait: true } : {}),
+      ...(finishAlert ? { finish_alert: finishAlert } : {}),
     };
   }
 
-  return { failedRests, withDetails, passive, display, frame };
+  return { failedRests, withDetails, contextOf, passive, display, frame };
 }

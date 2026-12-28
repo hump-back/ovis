@@ -22,6 +22,7 @@ export const WORKSPACE_KO: Record<string, string> = {
   "Creating the checkout…": "체크아웃 만드는 중…",
   "Create worktree": "워크트리 만들기",
   "This repository has no commits yet. Make its first commit, then a worktree.": "이 저장소에는 아직 커밋이 없습니다. 첫 커밋을 만든 뒤 워크트리를 만드세요.",
+  "Git can't use this branch name. Use letters, numbers, - and /, with no spaces.": "Git에서 쓸 수 없는 브랜치 이름입니다. 공백 없이 문자, 숫자, -, /로 지으세요.",
   "Reading worktrees…": "워크트리 읽는 중…",
   "No other worktrees of this repository.": "이 저장소에 다른 워크트리가 없습니다.",
   "Already open": "이미 열림",

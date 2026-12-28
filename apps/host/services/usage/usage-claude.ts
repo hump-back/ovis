@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { readStatusline, type StatuslinePayload } from "../../agents/claude/statusline.ts";
 import type { UsageCredits, UsageWindow } from "../../../../packages/protocol/protocol.ts";
-import { gjcRecorded } from "./usage-recorded-gjc.ts";
 import { ompRecorded } from "./usage-recorded-omp.ts";
 import { FRESH_MS, USER_AGENT, type UsageContext, type Account, type SignIn, type Found, type CredentialHome, type UsageProvider, record, text, number, percent, parseJson, readText, isoTime, requestJson, siblingDirs, keychainOrFile, startOf, fromKeychain } from "./usage-read.ts";
 
@@ -110,7 +109,7 @@ function claudeLimitKind(kind: string | null, group: string | null): UsageWindow
 
 export const claude: UsageProvider = {
   id: "claude",
-  recorded: [ompRecorded, gjcRecorded],
+  recorded: [ompRecorded],
   async signIns(ctx) {
     return (await Promise.all(claudeHomes(ctx).map((home) => claudeFound(ctx, home)))).flat();
   },

@@ -120,14 +120,33 @@ export async function piTarget(paneId: string, pinned?: PendingIdentity): Promis
 }
 
 /**
- * The send target of the branch a running Pi's own extension confirmed in its session file, or null: a file not
- * written yet, or one whose branch the extension did not name, is no target. The file goes in as a hash, so its
- * private path stays off the wire, and the branch beside it, as one file holds every branch.
+ * The send target of the branch a running Pi's own extension confirmed in its session file, or null: a branch the
+ * extension did not name is no target. The file goes in as a hash, so its private path stays off the wire, and the branch
+ * beside it, as one file holds every branch.
  */
 export function piBinding(pane: HerdrPane, target: Pin | undefined, lifetime: string | undefined): string | null {
-  if (!target?.selection || !target.fileIdentity || pane.agent !== "pi") return null;
-  const value = new Bun.CryptoHasher("sha256").update(JSON.stringify([target.path, target.fileIdentity])).digest("hex");
-  return sessionBinding({ ...pane, agent_session: { agent: "pi", source: "ovis:pi", kind: "id", value, selection: target.selection } }, lifetime);
+  if (target?.unwritten) return piFirstBinding(pane, target, lifetime);
+  return target?.selection && target.fileIdentity ? bound(pane, [target.path, target.fileIdentity], target.selection, lifetime) : null;
+}
+
+/**
+ * The target that branch had before its first message was written: the one file Pi was about to write, and the generation
+ * its extension keeps from then through that message (PiAskBridgeState.freshGeneration). An extension that names no
+ * generation gives an unused Pi no target.
+ */
+export function piFirstBinding(pane: HerdrPane, target: Pin | undefined, lifetime: string | undefined): string | null {
+  const generation = target?.unwritten ? target.unwritten.generation : target?.selection;
+  return target && generation ? bound(pane, ["unwritten", target.path], generation, lifetime) : null;
+}
+
+/** Whether `binding` names the branch `target` pins, as it is now or as it was before its first message was written. */
+export const piBoundTo = (pane: HerdrPane, target: Pin | undefined, lifetime: string | undefined, binding: string): boolean =>
+  binding === piBinding(pane, target, lifetime) || binding === piFirstBinding(pane, target, lifetime);
+
+function bound(pane: HerdrPane, session: readonly string[], selection: string, lifetime: string | undefined): string | null {
+  if (pane.agent !== "pi") return null;
+  const value = new Bun.CryptoHasher("sha256").update(JSON.stringify(session)).digest("hex");
+  return sessionBinding({ ...pane, agent_session: { agent: "pi", source: "ovis:pi", kind: "id", value, selection } }, lifetime);
 }
 
 /**

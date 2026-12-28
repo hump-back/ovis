@@ -26,7 +26,6 @@ const BY_WORD: Readonly<Record<string, { under: string; subject: RegExp }>> = {
   [`${host}/routes/ask-routes.ts`]: { under: "asks", subject: /^action$/ },
   [`${host}/routes/native-task-routes.ts`]: { under: "native-tasks", subject: /^action$/ },
   [`${host}/routes/browser-routes.ts`]: { under: "browser-panels", subject: /^rest\[\d\]!?$/ },
-  [`${host}/services/access/portal.ts`]: { under: "portal", subject: /^action$/ },
 };
 
 /** How many regular expressions over /api/ paths each file has. */
@@ -35,7 +34,6 @@ const PATTERNS: Readonly<Record<string, number>> = {
   [`${host}/services/access/audit-log.ts`]: 1,
   [`${host}/services/files/file-view.ts`]: 1,
   [`${host}/services/machines/machine-profile.ts`]: 1,
-  [`${host}/services/machines/runtime-move.ts`]: 1,
   [`${shared}/machines.ts`]: 1,
 };
 
@@ -173,7 +171,7 @@ describe("the table of host routes", () => {
   }, 30_000);
 
   it("finds a path in each form it is written, and none in a sentence or another file's address", () => {
-    const made = (code: string, file = "a.ts"): string[] => unknown(scan(new Map([[file, code], ["b.ts", `export const PANE_PATH = "/api/pane";`]])), ["pane", "pane/read", "machines/setup"]).map((line) => line.replace(/^\S+: /, ""));
+    const made = (code: string, file = "a.ts"): string[] => unknown(scan(new Map([[file, code], ["b.ts", `export const PANE_PATH = "/api/pane";`]])), ["pane", "pane/read", "machines/settings"]).map((line) => line.replace(/^\S+: /, ""));
     expect(made(`if (pathname === "/api/pane/new") go();`)).toEqual(["/api/pane/new"]);
     expect(made("if (pathname === `/api/pane/new`) go();")).toEqual(["/api/pane/new"]);
     expect(made("if (pathname === `${PANE_PATH}/new`) go();")).toEqual(["/api/pane/new"]);
@@ -181,10 +179,10 @@ describe("the table of host routes", () => {
     expect(made(`if (pathname.startsWith("/api/new/")) go();`)).toEqual(["/api/new/…"]);
     expect(made("get(`/api/new/${id}`);")).toEqual(["/api/new/…"]);
     expect(made(`const NEW = /^\\/api\\/new$/;`)).toEqual(["1 regular expressions over /api/ paths"]);
-    expect(made(`if (parts[0] === "new" && parts.length === 1) go();\nif (parts[0] === "setup") go();`, `${host}/routes/machine-api.ts`)).toEqual(["new"]);
+    expect(made(`if (parts[0] === "new" && parts.length === 1) go();\nif (parts[0] === "settings") go();`, `${host}/routes/machine-api.ts`)).toEqual(["new"]);
     expect(made(`if (["", "/start"].includes(action)) go();`, `${host}/routes/native-task-routes.ts`)).toEqual(["start"]);
     // a word of one handler is not known by another's route
-    expect(made(`if (action === "setup") go();`, `${host}/routes/native-task-routes.ts`)).toEqual(["setup"]);
+    expect(made(`if (action === "settings") go();`, `${host}/routes/native-task-routes.ts`)).toEqual(["settings"]);
     expect(made(`fail("Use GET /api/new"); say("/api/new is gone"); get(\`\${url}/api/new\`); get("/api/pane/read?x=1"); // "/api/new"`)).toEqual([]);
   }, 30_000);
 });

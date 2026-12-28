@@ -1,14 +1,15 @@
-import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from "react";
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from "react";
 import { MessageSquarePlus, MessageSquareQuote, Quote, X } from "lucide-react";
 import { useT } from "../lib/i18n.ts";
 import { quoteFits, quoteIntoComposer } from "../lib/chatQuote.ts";
 import { composerDraftKey, composerDrafts } from "../lib/composerDraft.ts";
 import { chatMathRangeText, chatSelectionClipboardPayload } from "../lib/markdownClipboard.ts";
 import { PaneShownContext } from "../lib/paneSubmitContext.ts";
-import { addedReplyComments, replyComments, type ReplyComment } from "../lib/replyComments.ts";
+import { addedReplyComments, commentsWait, replyComments, type ReplyComment } from "../lib/replyComments.ts";
 import { usePhoneSheetBack } from "../lib/sheetHistory.ts";
 import { useSettingsSelector } from "../lib/settingsSelectors.ts";
 import { formatKeys, isMacPlatform, isRecordingShortcut, matchShortcut, modalOpenBesides, shortcutDisplayKeys } from "../lib/shortcuts.ts";
+import { tally, usageCounters } from "../lib/usageCounters.ts";
 import { badgeClasses } from "./ui/Badge.tsx";
 import { cn } from "./ui/cn.ts";
 import { UiPopover, UiPopoverContent, UiPopoverTrigger } from "./ui/Popover.tsx";
@@ -314,6 +315,7 @@ export function ReplyCommentAction({ scroller, storageKey, paneKey }: { scroller
       if (!fits || offer === null || formOpen.current || dragging.current || root === null || root.getClientRects().length === 0
         || replySelectionText(getSelection(), root) !== offer.quote) return;
       event.preventDefault();
+      if (Object.hasOwn(shortcutOverrides, "quote-chat")) tally(() => usageCounters.count("own_shortcut"));
       quote(offer);
     };
     window.addEventListener("keydown", onKeyDown);
@@ -527,4 +529,15 @@ export function ReplyCommentsChip({ comments, storageKey, waiting }: { comments:
 
 export function useReplyComments(storageKey: string): readonly ReplyComment[] {
   return useSyncExternalStore(replyComments.subscribe, () => replyComments.read(storageKey));
+}
+
+/** A box's comments, and those of them its message takes along: none while they wait for a later one (commentsWait). */
+export function useCarriedComments(storageKey: string, thread: string | null | undefined, text: string, answering: boolean) {
+  const stored = useReplyComments(storageKey);
+  const comments = useMemo(() => stored.filter(item => item.codexThread === undefined || item.codexThread === thread), [stored, thread]);
+  const commentsHeld = comments.length > 0 && commentsWait(text, answering);
+  const reservation = useSyncExternalStore(replyComments.subscribe, replyComments.reservation);
+  const free = useMemo(() => replyComments.unreserved(comments), [comments, reservation]);
+  const carried: readonly ReplyComment[] = commentsHeld ? [] : free;
+  return { comments, commentsHeld, carried };
 }

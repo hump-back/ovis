@@ -10,6 +10,8 @@ import { bridgeAgentNews, MachineManager, SOURCE_CHECK_INTERVAL_MS } from "./mac
 import { RemoteFailures } from "./remote-failures.ts";
 import { privateStateFs } from "../../platform/private-state.ts";
 import type { PushService } from "../notify/push-payload.ts";
+import { startFakePushService } from "../notify/push.fake.ts";
+import { createPushService } from "../notify/push.ts";
 import { REMOTE_LIMITS, RemoteResponseTooLarge } from "../../platform/remote-json.ts";
 
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -76,13 +78,13 @@ function responses() {
   };
 }
 
-async function fixture(options: { bootId?: string; now?: () => number; serverId?: () => string | undefined; moveOfferMs?: { idle: number; active: number } } = {}) {
+async function fixture({ pushService, ...options }: { pushService?: PushService; bootId?: string; now?: () => number; serverId?: () => string | undefined; moveOfferMs?: { idle: number; active: number } } = {}) {
   const root = mkdtempSync(join(tmpdir(), "herdr-machine-refresh-"));
   const local = responses();
   const terminalsLost: string[] = [];
   const failures: string[][] = [];
-  const push = {
-    seed() {}, async onStatus() {}, async onEnded() {},
+  const push = pushService ?? {
+    seed() {}, moved() {}, async onStatus() {}, async onEnded() {},
     async onTerminalsLost(machineId: string) { terminalsLost.push(machineId); },
     async onFailed(paneId: string, machineId: string) { failures.push([machineId, paneId]); },
   } as unknown as PushService;
@@ -186,14 +188,16 @@ it("computes list() once per emit across multiple listeners", async () => {
 type TestRuntime = {
   machine: Machine;
   endpoint?: { url: string; token: string };
-  ssh?: { close(): void; onExit?: () => void };
+  forward?: { close(): void };
   generation: number;
   refreshing: boolean;
   refreshQueued: boolean;
   retry?: ReturnType<typeof setTimeout>;
 };
 
-async function remoteFixture(options: { bootId?: string; now?: () => number; serverId?: () => string | undefined; moveOfferMs?: { idle: number; active: number } } = {}) {
+const addressPc = { kind: "address", address: "http://127.0.0.1:1", herdr: { version: "0.7.3", protocol: 22 } } as const;
+
+async function remoteFixture(options: { pushService?: PushService; bootId?: string; now?: () => number; serverId?: () => string | undefined; moveOfferMs?: { idle: number; active: number } } = {}) {
   const local = await fixture(options);
   let health: ((request: Request) => Response | Promise<Response>) | null = null;
   let move: (() => Response | Promise<Response>) | null = null;
@@ -201,7 +205,7 @@ async function remoteFixture(options: { bootId?: string; now?: () => number; ser
   let observer: { send(data: string): unknown } | undefined;
   let observing = false;
   let httpStatus = 200;
-  let sshCloses = 0;
+  let forwardCloses = 0;
   let terminalCloses = 0;
   let answerNext: ((captured: SessionSnapshot) => Promise<Response>) | null = null;
   let observedNext: (() => void) | undefined;
@@ -214,6 +218,7 @@ async function remoteFixture(options: { bootId?: string; now?: () => number; ser
         return new Response(null, { status: 400 });
       }
       if (health && new URL(request.url).pathname === "/api/health") return health(request);
+      if (new URL(request.url).pathname === "/api/updates") return Response.json({ error: { code: "not_found", message: "unknown endpoint /api/updates" } }, { status: 404 });
       if (new URL(request.url).pathname === "/api/runtime/move") return move ? move() : Response.json({ error: { code: "not_found", message: "unknown endpoint /api/runtime/move" } }, { status: 404 });
       const status = httpStatus;
       const captured = await remote.read();
@@ -224,9 +229,9 @@ async function remoteFixture(options: { bootId?: string; now?: () => number; ser
     websocket: { open(ws) { observer = ws; }, message(_ws, data) { observing = JSON.parse(String(data)).mode === "observe"; if (observing) observedNext?.(); } },
   });
   cleanups.push(async () => { remote.finish(); await bridge.stop(true); });
-  const runtime = local.drive.runtime({ id: "remote", name: "Fixture PC", kind: "ssh", enabled: true, state: "connecting", error: null, snapshot: null });
+  const runtime = local.drive.runtime({ id: "remote", name: "Fixture PC", ...addressPc, enabled: true, state: "connecting", error: null, snapshot: null });
   runtime.endpoint = { url: `http://127.0.0.1:${bridge.port}`, token: "fixture-token" };
-  runtime.ssh = { close() { sshCloses++; } };
+  runtime.forward = { close() { forwardCloses++; } };
   local.drive.machines.set(runtime.machine.id, runtime);
   await local.drive.observe(runtime);
   await until(() => observing);
@@ -239,7 +244,7 @@ async function remoteFixture(options: { bootId?: string; now?: () => number; ser
     setMove: (answer: typeof move) => { move = answer; },
     answerNext: (answer: (captured: SessionSnapshot) => Promise<Response>) => { answerNext = answer; },
     observed: (): Promise<void> => new Promise((resolve) => { observedNext = resolve; }),
-    sshCloses: () => sshCloses,
+    forwardCloses: () => forwardCloses,
     terminalCloses: () => terminalCloses,
   };
 }
@@ -352,7 +357,7 @@ it("records a remote bridge failure and a later recovery without its address or 
   clearTimeout(f.runtime.retry);
   f.setHttpStatus(200);
   f.runtime.endpoint = f.endpoint;
-  f.runtime.ssh = { close() {} };
+  f.runtime.forward = { close() {} };
   await f.drive.observe(f.runtime);
   await until(() => records().length === 2);
   expect(records()[1]).toMatchObject({ event: "machine.remote.recovered", episode_id: records()[0].episode_id });
@@ -385,7 +390,7 @@ describe("machine snapshot refresh races", () => {
       remote.finish();
       await until(() => !runtime.refreshing && Date.now() > (before ?? Infinity));
       runtime.endpoint = endpoint;
-      runtime.ssh = { close() {} };
+      runtime.forward = { close() {} };
       await drive.observe(runtime);
       expect(runtime.machine.snapshot?.agents[0]?.state_change_seq).toBe(15);
       expect(manager.list().find((pc) => pc.id === "remote")?.snapshot?.panes[0]?.changed_at).toBeGreaterThan(before ?? Infinity);
@@ -529,7 +534,7 @@ describe("machine snapshot refresh races", () => {
   it("ends a remote PC's herdr run for read finishes only once a read of the PC names another, never from a saved snapshot", async () => {
     const { manager, drive } = await fixture();
     const saved = { ...snapshot("done"), finish_epoch: "saved-run" };
-    drive.machines.set("saved", drive.runtime({ id: "saved", name: "Saved PC", kind: "ssh", enabled: true, state: "disconnected", error: null, snapshot: saved }));
+    drive.machines.set("saved", drive.runtime({ id: "saved", name: "Saved PC", ...addressPc, enabled: true, state: "disconnected", error: null, snapshot: saved }));
     expect(manager.list().find((machine) => machine.id === "saved")?.snapshot?.finish_epoch).toBe("saved-run");
     expect(manager.finishEnded("saved", "saved-run")).toBe(false);
 
@@ -651,7 +656,7 @@ describe("machine snapshot refresh races", () => {
 
   for (const event of ["pane-status", "snapshot"] as const) {
     it(`retries an obsolete remote error after a newer ${event} without disconnecting`, async () => {
-      const { rosters, remote, runtime, endpoint, send, setHttpStatus, sshCloses, terminalCloses } = await remoteFixture();
+      const { rosters, remote, runtime, endpoint, send, setHttpStatus, forwardCloses, terminalCloses } = await remoteFixture();
       const generation = runtime.generation;
       remote.hold();
       setHttpStatus(503);
@@ -672,7 +677,7 @@ describe("machine snapshot refresh races", () => {
       expect(runtime.endpoint).toBe(endpoint);
       expect(runtime.generation).toBe(generation);
       expect(runtime.retry).toBeUndefined();
-      expect(sshCloses()).toBe(0);
+      expect(forwardCloses()).toBe(0);
       expect(terminalCloses()).toBe(0);
       remote.answer();
       await until(() => !runtime.refreshing);
@@ -681,14 +686,14 @@ describe("machine snapshot refresh races", () => {
       expect(runtime.machine.error).toBeNull();
       expect(runtime.machine.snapshot?.panes[0]?.agent_status).toBe("blocked");
       expect(runtime.retry).toBeUndefined();
-      expect(sshCloses()).toBe(0);
+      expect(forwardCloses()).toBe(0);
       expect(terminalCloses()).toBe(0);
       expect(rosters).not.toContain("remote:working");
     });
   }
 
   it("reconnects after a current remote error from the observer", async () => {
-    const { remote, runtime, send, setHttpStatus, sshCloses, terminalCloses } = await remoteFixture();
+    const { remote, runtime, send, setHttpStatus, forwardCloses, terminalCloses } = await remoteFixture();
     remote.hold();
     setHttpStatus(503);
     send({ type: "session-changed" });
@@ -699,12 +704,12 @@ describe("machine snapshot refresh races", () => {
     expect(runtime.machine.error).toBe("Remote herdr unavailable (503)");
     expect(runtime.endpoint).toBeUndefined();
     expect(runtime.retry).toBeDefined();
-    expect(sshCloses()).toBe(1);
+    expect(forwardCloses()).toBe(1);
     expect(terminalCloses()).toBe(1);
   });
 
   it("does not swallow a current error after retrying an invalidated remote error", async () => {
-    const { remote, runtime, send, setHttpStatus, sshCloses, terminalCloses } = await remoteFixture();
+    const { remote, runtime, send, setHttpStatus, forwardCloses, terminalCloses } = await remoteFixture();
     remote.hold();
     setHttpStatus(503);
     send({ type: "session-changed" });
@@ -716,19 +721,19 @@ describe("machine snapshot refresh races", () => {
     expect(remote.calls()).toBe(3);
     expect(runtime.machine.state).toBe("connected");
     expect(runtime.retry).toBeUndefined();
-    expect(sshCloses()).toBe(0);
+    expect(forwardCloses()).toBe(0);
     expect(terminalCloses()).toBe(0);
     remote.answer();
     await until(() => runtime.machine.state === "reconnecting");
     expect(remote.calls()).toBe(3);
     expect(runtime.machine.error).toBe("Remote herdr unavailable (503)");
     expect(runtime.retry).toBeDefined();
-    expect(sshCloses()).toBe(1);
+    expect(forwardCloses()).toBe(1);
     expect(terminalCloses()).toBe(1);
   });
 
   it("ignores an obsolete observer error after stop without retrying", async () => {
-    const { manager, remote, runtime, send, setHttpStatus, sshCloses, terminalCloses } = await remoteFixture();
+    const { manager, remote, runtime, send, setHttpStatus, forwardCloses, terminalCloses } = await remoteFixture();
     remote.hold();
     setHttpStatus(503);
     send({ type: "session-changed" });
@@ -745,12 +750,12 @@ describe("machine snapshot refresh races", () => {
     expect(runtime.machine.snapshot?.panes[0]?.agent_status).toBe("blocked");
     expect(runtime.refreshQueued).toBe(false);
     expect(runtime.retry).toBeUndefined();
-    expect(sshCloses()).toBe(1);
+    expect(forwardCloses()).toBe(1);
     expect(terminalCloses()).toBe(1);
   });
 
   it("ignores an old observer error while loading a replacement bridge", async () => {
-    const { manager, drive, remote, runtime, endpoint, send, setHttpStatus, sshCloses, terminalCloses } = await remoteFixture();
+    const { manager, drive, remote, runtime, endpoint, send, setHttpStatus, forwardCloses, terminalCloses } = await remoteFixture();
     remote.hold();
     setHttpStatus(503);
     send({ type: "session-changed" });
@@ -759,10 +764,10 @@ describe("machine snapshot refresh races", () => {
     await until(() => runtime.machine.snapshot?.panes[0]?.agent_status === "blocked");
     drive.disconnect(runtime);
     const generation = runtime.generation;
-    let replacementSshCloses = 0;
+    let replacementForwardCloses = 0;
     let replacementTerminalCloses = 0;
     runtime.endpoint = endpoint;
-    runtime.ssh = { close() { replacementSshCloses++; } };
+    runtime.forward = { close() { replacementForwardCloses++; } };
     manager.trackTerminal(runtime.machine.id, () => { replacementTerminalCloses++; });
     setHttpStatus(200);
     remote.set(snapshot("blocked"));
@@ -780,9 +785,9 @@ describe("machine snapshot refresh races", () => {
     expect(runtime.generation).toBe(generation);
     expect(runtime.endpoint).toBe(endpoint);
     expect(runtime.retry).toBeUndefined();
-    expect(sshCloses()).toBe(1);
+    expect(forwardCloses()).toBe(1);
     expect(terminalCloses()).toBe(1);
-    expect(replacementSshCloses).toBe(0);
+    expect(replacementForwardCloses).toBe(0);
     expect(replacementTerminalCloses).toBe(0);
   });
 
@@ -810,7 +815,7 @@ describe("machine snapshot refresh races", () => {
     await until(() => remote.waiting() === 1);
     drive.disconnect(runtime);
     runtime.endpoint = endpoint;
-    runtime.ssh = { close() {} };
+    runtime.forward = { close() {} };
     setHttpStatus(503);
     await drive.observe(runtime);
     remote.answer();
@@ -932,6 +937,26 @@ it("alerts once for another PC whose terminals all stopped, and passes the notic
   expect(terminalsLost).toEqual(["remote"]);
 });
 
+it("tells that another PC's terminal ended whose agent quit before it moved", async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), "herdr-machine-moved-"));
+  cleanups.push(() => rmSync(stateDir, { recursive: true, force: true }));
+  const phone = await startFakePushService();
+  cleanups.push(() => phone.stop());
+  const pushService = createPushService({ stateDir, loopbackHttp: true });
+  pushService.subscribe(phone.subscription);
+  const { manager, drive, remote, runtime, send } = await remoteFixture({ pushService });
+  const at = (pane_id: string, agent: string | null) => { const next = snapshot(agent === null ? "unknown" : "idle"); Object.assign(next.panes[0]!, { pane_id, agent }); return next; };
+  for (const agent of ["codex", null]) { remote.set(at("w1:p1", agent)); await drive.refresh(runtime); }
+  send({ type: "pane-moved", from: "w1:p1", to: "w2:p1" });
+  await heard(manager, send);
+  remote.set(at("w2:p1", null));
+  await drive.refresh(runtime);
+  send({ type: "pane-exited", pane_id: "w2:p1" });
+  await heard(manager, send);
+  await phone.waitFor(() => true, "the terminal's end", 5_000);
+  expect(phone.received.map(({ payload }) => `${payload.kind} ${payload.pane_id}`)).toEqual(["ended w2:p1"]);
+});
+
 describe("workspace order evidence through the manager", () => {
   it("a remote opening snapshot cannot acquire freshness on arrival", async () => {
     const { manager, drive, remote, runtime, send, setHealth } = await remoteFixture();
@@ -1041,7 +1066,7 @@ describe("workspace order evidence through the manager", () => {
     const reconnect = async () => {
       const open = observed();
       drive.disconnect(runtime);
-      runtime.endpoint = endpoint; runtime.ssh = { close() {} };
+      runtime.endpoint = endpoint; runtime.forward = { close() {} };
       clock += SOURCE_CHECK_INTERVAL_MS;
       await drive.observe(runtime);
       await open;
@@ -1103,17 +1128,6 @@ describe("workspace order evidence through the manager", () => {
     expect(remoteOf(manager)?.server_id).toBe(theirs);
   });
 
-  it("keeps an SSH PC's relay ID across a restart, so its alerts are known by it before it answers (#2876)", () => {
-    const dir = mkdtempSync(join(tmpdir(), "herdr-machine-id-"));
-    const id = "0f0f0f0f-0000-4000-8000-000000000001", theirs = "cd".repeat(16);
-    writeFileSync(join(dir, "machines.json"), JSON.stringify([{ id, name: "Office", enabled: false, target: { destination: "office" }, server_id: theirs, snapshot: null }]));
-    const manager = new MachineManager(dir, { seed() {} } as unknown as PushService, new CompletionTracker(null));
-    cleanups.push(async () => { await manager.stop(); rmSync(dir, { recursive: true, force: true }); });
-    expect(manager.list().find((machine) => machine.id === id)?.server_id).toBe(theirs);
-    manager.patch(id, { name: "Office 2" });
-    expect(JSON.parse(readFileSync(join(dir, "machines.json"), "utf8"))[0].server_id).toBe(theirs);
-  });
-
   it("a connection's first epoch is published only once its health proves it", async () => {
     const { manager, send, setHealth } = await remoteFixture();
     const health = gatedHealth();
@@ -1160,7 +1174,7 @@ describe("workspace order evidence through the manager", () => {
     cleanups.push(() => rmSync(root, { recursive: true, force: true }));
     const id = "0f2b2a4c-1111-4222-8333-944455556666";
     mkdirSync(join(root, "state"), { recursive: true });
-    writeFileSync(join(root, "state", "machines.json"), JSON.stringify([{ id, name: "saved", enabled: false, target: { destination: "saved" }, source_boot_id: "R", snapshot: paired("R", 4) }]));
+    writeFileSync(join(root, "state", "address-pcs.json"), JSON.stringify([{ id, name: "saved", enabled: false, kind: "address", address: "https://saved.example.ts.net", source_boot_id: "R", snapshot: paired("R", 4) }]));
     const push = { seed() {}, async onStatus() {}, async onEnded() {} } as unknown as PushService;
     const manager = new MachineManager(join(root, "state"), push, new CompletionTracker(null), async () => snapshot());
     cleanups.push(() => manager.stop());
@@ -1299,7 +1313,7 @@ describe("workspace order evidence through the manager", () => {
     let clock = 0;
     const { manager, drive, endpoint, setHealth } = await remoteFixture({ now: () => clock });
     setHealth(() => Response.json({ ok: true, web_ui: { boot_id: "R", revision: null } }));
-    const second = drive.runtime({ id: "remote-2", name: "Second fixture", kind: "ssh", enabled: true, state: "connected", error: null, snapshot: null });
+    const second = drive.runtime({ id: "remote-2", name: "Second fixture", ...addressPc, enabled: true, state: "connected", error: null, snapshot: null });
     second.endpoint = endpoint;
     drive.machines.set("remote-2", second);
     expect(await manager.verifySourceBoot("remote")).toEqual({ boot_id: "R" });
@@ -1385,7 +1399,7 @@ describe("workspace order evidence through the manager", () => {
 });
 
 describe("saving a remote PC's snapshot", () => {
-  it("rewrites machines.json durably, and only when a refresh changed what it holds", async () => {
+  it("rewrites address-pcs.json durably, and only when a refresh changed what it holds", async () => {
     const callbacks = new Map<unknown, () => void>();
     const realSetTimeout = globalThis.setTimeout;
     const timers = spyOn(globalThis, "setTimeout");
@@ -1403,7 +1417,7 @@ describe("saving a remote PC's snapshot", () => {
     const fsync = spyOn(privateStateFs, "fsyncSync");
     cleanups.push(() => { open.mockRestore(); fsync.mockRestore(); });
     open.mockImplementation(((path: string, flags: string, mode?: number) => {
-      if (flags === "wx" && path.includes("machines.json")) temporaries.push(path);
+      if (flags === "wx" && path.includes("address-pcs.json")) temporaries.push(path);
       return openSync(path, flags, mode);
     }) as typeof openSync);
     const refreshed = async () => {
@@ -1415,7 +1429,7 @@ describe("saving a remote PC's snapshot", () => {
       save!();
       expect(internals.saveTimer).toBeUndefined();
     };
-    const saved = () => JSON.parse(readFileSync(join(internals.stateDir, "machines.json"), "utf8")) as { snapshot: SessionSnapshot | null }[];
+    const saved = () => JSON.parse(readFileSync(join(internals.stateDir, "address-pcs.json"), "utf8")) as { snapshot: SessionSnapshot | null }[];
 
     await refreshed();
     expect(temporaries).toHaveLength(1);

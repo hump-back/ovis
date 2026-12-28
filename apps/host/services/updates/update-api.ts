@@ -31,7 +31,7 @@ export interface SupervisorChannel {
 }
 
 export function connectUpdater(channel?: SupervisorChannel): UpdateService {
-  let status = unmanagedUpdateStatus(process.env["OVIS_DESKTOP_APP"] === "1");
+  let status = unmanagedUpdateStatus();
   let notes = noUpdateNotes();
   let installed = noInstalledNotes();
   const managed = Boolean(process.send) && process.env["OVIS_MANAGED"] === "1";
@@ -109,12 +109,7 @@ const issued = new WeakMap<UpdateService, string>();
 
 const running = (status: UpdateStatus) => ["checking", "building", "restarting"].includes(status.phase);
 
-/**
- * `where` adds where this server answers to GET /api/updates (UpdateStatus.port, serving_url): passed
- * only for the connection server's bridge token, which cannot read GET /api/access (#2191).
- */
-export function handleUpdateRequest(request: Request, pathname: string, service?: UpdateService,
-  where?: () => Promise<Pick<UpdateStatus, "port" | "serving_url">>): Response | Promise<Response> {
+export function handleUpdateRequest(request: Request, pathname: string, service?: UpdateService): Response | Promise<Response> {
   const status = service?.status() ?? unmanagedUpdateStatus();
   const reply = (body: unknown, code = 200) => {
     const response = jsonResponse(body, code);
@@ -124,7 +119,7 @@ export function handleUpdateRequest(request: Request, pathname: string, service?
   const fail = (code: string, message: string, http: number) => reply({ error: { code, message } }, http);
   if (pathname === "/api/updates" && request.method === "GET") {
     setRequestRoute(pathname);
-    return Promise.all([withServed(status, service), where?.().catch(() => undefined)]).then(([value, at]) => reply(at ? { ...value, ...at } : value));
+    return withServed(status, service).then((value) => reply(value));
   }
   if (pathname === "/api/updates/notes" && request.method === "GET") { setRequestRoute(pathname); return reply(service?.notes() ?? noUpdateNotes()); }
   if (pathname === "/api/updates/installed" && request.method === "GET") { setRequestRoute(pathname); return reply(service?.installed() ?? noInstalledNotes()); }

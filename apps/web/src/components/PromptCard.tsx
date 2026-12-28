@@ -8,7 +8,7 @@ import { useMachineApi } from "../lib/machineContext.tsx";
 import type { InteractivePrompt, PromptAnswer } from "../../../../packages/protocol/protocol.ts";
 import { blocksStepNavigation, focusFollowsAnswer, pressOrigin, sendsChecksWithText, type TypedAnswer } from "../lib/promptAnswer.ts";
 import { approvalScope, optionName, promptWords, type ApprovalScope } from "../lib/promptText.ts";
-import { dismissKeyboardOn } from "../lib/keyboard.ts";
+import { dismissKeyboardOn } from "../../../../packages/terminal/keyboard.ts";
 import { useT, type Translate } from "../lib/i18n.ts";
 import { userErrorMessage, type UserError } from "../lib/userError.ts";
 import { OpenFileContext } from "../lib/filePaths.ts";
@@ -283,7 +283,7 @@ export function PromptCard({ paneId, prompt, onPromptChanged, onTextChange, init
         </button>
       </header>
       {prompt.steps && (
-        <ol className="prompt-card-steps flex-none flex flex-wrap gap-x-[var(--space-2)] gap-y-[var(--space-1)] m-0 px-[var(--space-2)] list-none" aria-label={t("Questions")}>
+        <ol className="prompt-card-steps flex-none flex flex-wrap items-center gap-x-[var(--space-2)] gap-y-[var(--space-1)] m-0 px-[var(--space-2)] list-none" aria-label={t("Questions")}>
           {prompt.steps.map((step, index) => {
             const isClickable = !step.current && (step.can_navigate || step.answered && prompt.can_step_back && !prompt.steps!.some((other) => other.can_navigate));
             const markClass = cn(
@@ -305,7 +305,7 @@ export function PromptCard({ paneId, prompt, onPromptChanged, onTextChange, init
                 {isClickable ? (
                   <button
                     type="button"
-                    className="prompt-card-step-button inline-flex items-center gap-[var(--space-1)] py-[var(--space-half)] pr-[var(--space-2)] pl-[var(--space-half)] border-0 bg-transparent text-inherit text-[length:inherit] leading-[inherit] cursor-pointer rounded-pill focus-visible:[outline:var(--ring)] focus-visible:outline-offset-[var(--ring-offset)]"
+                    className="prompt-card-step-button inline-flex items-center [@media(pointer:coarse)]:min-w-[var(--touch-target)] [@media(pointer:coarse)]:min-h-[var(--touch-target)] gap-[var(--space-1)] py-[var(--space-half)] pr-[var(--space-2)] pl-[var(--space-half)] border-0 bg-transparent text-inherit text-[length:inherit] leading-[inherit] cursor-pointer rounded-pill focus-visible:[outline:var(--ring)] focus-visible:outline-offset-[var(--ring-offset)]"
                     disabled={held || stepsHeld}
                     aria-label={words.step(index)}
                     aria-describedby={watchDescribed}

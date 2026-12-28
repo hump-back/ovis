@@ -65,7 +65,7 @@ export class DeviceAccountRows {
   private movingInto: string | null = null;
   private unbindingSessions: number | null = null;
 
-  constructor(private readonly state: Pick<DeviceStoreState, "devices" | "failedDenies" | "failedRows" | "revocations">, private readonly core: DeviceStoreCore) {}
+  constructor(private readonly state: Pick<DeviceStoreState, "devices" | "failedDenies" | "failedRows" | "revocations" | "unsavedRemovals">, private readonly core: DeviceStoreCore) {}
 
   /** Unbound PCs pair as in Step 1. Unreadable account state is never proof of being unbound. */
   accountPolicyActive(): boolean { return this.core.opensAll() && (this.core.account() !== null || this.core.accountError !== null); }
@@ -146,7 +146,8 @@ export class DeviceAccountRows {
     if (expectedBinding !== undefined && binding.bind_id !== expectedBinding) return false;
     try {
       // The binding clear is the commit point: after it reaches disk no row can still name the old account.
-      this.core.assertWritable();
+      // A list that is gone holds no row to settle and is not written here, so it keeps no PC in an account it left.
+      if (!this.core.lost) this.core.assertWritable();
       this.unbindingSessions = 0;
       const former = reason === "unlisted" ? [
         ...(this.core.joinedRows?.rows() ?? []).map(({ id, key }) => ({ id, key })),
@@ -231,8 +232,14 @@ export class DeviceAccountRows {
    * `withKeys`: add each row's account device key, for a caller that may drive (GET /api/devices).
    */
   listAccountJoined(currentId: string | null, withKeys = false): PairedDevice[] {
-    return (this.core.joinedRows?.rows() ?? []).filter((row) => this.listsJoined(row))
+    // one whose removal the disk did not take stays in the list, as in DeviceStoreCore.list
+    return [...(this.core.joinedRows?.rows() ?? []).filter((row) => this.listsJoined(row)), ...this.state.unsavedRemovals.flatMap(({ joined }) => joined)]
       .map((row) => withKeys ? { ...this.joinedAsPaired(row, currentId), account_device_key: row.key } : this.joinedAsPaired(row, currentId));
+  }
+
+  /** The account rows of `ids` that the list shows as rows of their own, asked when their keys may be denied already. */
+  shownJoined(ids: readonly string[]): AccountRow[] {
+    return (this.core.joinedRows?.rows() ?? []).filter((row) => ids.includes(row.id) && this.joinedApart(row));
   }
 
   /** Whether GET /api/devices lists the account row `id` (listAccountJoined). */
@@ -242,7 +249,12 @@ export class DeviceAccountRows {
   }
 
   private listsJoined(row: AccountRow): boolean {
-    return this.core.joinedRows?.standing(row.id) === true && !this.accountRowStale(row)
+    return !this.accountRowStale(row) && this.joinedApart(row);
+  }
+
+  /** It stands as admitted here, and devices.json holds no row of its key. */
+  private joinedApart(row: AccountRow): boolean {
+    return this.core.joinedRows?.standing(row.id) === true
       && !this.state.devices.some((d) => d.id === row.id || d.relay_public_key === row.key);
   }
 

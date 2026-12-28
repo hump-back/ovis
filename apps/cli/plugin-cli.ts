@@ -8,7 +8,7 @@
 
 import { mcpHelp, sdkHelp } from "./sdk-help.ts";
 
-export type Command = "start" | "stop" | "status" | "audit" | "pair" | "link" | "logout" | "phone" | "phone-setup" | "tui" | "sdk" | "mcp" | "skill";
+export type Command = "start" | "stop" | "status" | "audit" | "pair" | "link" | "logout" | "phone" | "phone-setup" | "sdk" | "mcp" | "skill";
 
 export type Parsed =
   | { readonly kind: "help"; readonly text: string }
@@ -18,11 +18,6 @@ export type Parsed =
   | { readonly kind: "unknown"; readonly word: string }
   | { readonly kind: "bad"; readonly text: string };
 
-export interface CliContext {
-  /** the terminal screen runs here (Linux and macOS): tui is shown in the help */
-  readonly tui: boolean;
-}
-
 interface Spec {
   readonly command: Command;
   readonly prefix?: readonly string[];
@@ -30,7 +25,7 @@ interface Spec {
   readonly usage: string;
   readonly flags?: readonly (readonly [string, string])[];
   readonly hidden?: readonly string[];
-  /** its arguments go on as they are, to a parser of its own or to the program it runs (tui) */
+  /** its arguments go on as they are, to a parser of its own */
   readonly passThrough?: true;
   readonly more?: string;
 }
@@ -89,13 +84,6 @@ const SPECS: Readonly<Record<string, Spec>> = {
   start: { command: "start", summary: "Start Ovis on this PC", usage: "ovis start" },
   // --if-down: Ovis for Windows' Start, which leaves alone a server that answers once the stop has its turn
   stop: { command: "stop", summary: "Stop Ovis on this PC", usage: "ovis stop", hidden: ["--if-down"] },
-  tui: {
-    command: "tui", passThrough: true,
-    summary: "Show herdr-core's terminals in this terminal",
-    usage: "ovis tui [--session <name>]",
-    flags: [["--session <name>", "Another herdr-core session"]],
-    more: "Ovis's own screen, with herdr's keys from your herdr config. With no herdr-core running it asks before it\nstarts one.",
-  },
   sdk: {
     command: "sdk", passThrough: true,
     summary: "List, describe, and call Ovis SDK surface tools",
@@ -119,7 +107,7 @@ const SPECS: Readonly<Record<string, Spec>> = {
 
 const GROUPS: readonly (readonly [string, readonly string[]])[] = [
   ["Connect", ["login", "logout", "pair", "phone"]],
-  ["Run", ["status", "start", "stop", "audit", "tui"]],
+  ["Run", ["status", "start", "stop", "audit"]],
   ["Tools", ["sdk", "mcp", "skill"]],
 ];
 
@@ -128,16 +116,15 @@ export const GUIDE = "https://github.com/ovis-sh/ovis/blob/main/docs/guide.md";
 /** An Ovis account as every command names it (login, logout, status): its first characters, never the whole id. */
 export const shortAccount = (account: string): string => account.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").slice(0, 12);
 
-export function mainHelp(context: CliContext): string {
+export function mainHelp(): string {
   const lines = [
     "Ovis - herdr in your browser and on your phone",
     "",
     "Usage: ovis <command> [flags]",
-    context.tui ? "       ovis              Open the terminal screen when a core is running; otherwise show status" : "       ovis              Show status",
+    "       ovis              Show status",
   ];
   for (const [title, names] of GROUPS) {
-    const shown = names.filter((name) => name !== "tui" || context.tui);
-    lines.push("", title, ...shown.map((name) => `  ${name.padEnd(9)}  ${SPECS[name]!.summary}`));
+    lines.push("", title, ...names.map((name) => `  ${name.padEnd(9)}  ${SPECS[name]!.summary}`));
   }
   lines.push(
     "",
@@ -166,12 +153,12 @@ function commandHelp(name: string, spec: Spec): string {
 
 const HELP = new Set(["-h", "--help"]);
 
-export function parseCommand(words: readonly string[], context: CliContext): Parsed {
+export function parseCommand(words: readonly string[]): Parsed {
   const [word = "", ...rest] = words;
   if (word === "-V" || word === "--version" || word === "version") return { kind: "version" };
   if (HELP.has(word) || word === "help") {
     const about = rest[0];
-    return { kind: "help", text: about !== undefined && Object.hasOwn(SPECS, about) ? commandHelp(about, SPECS[about]!) : mainHelp(context) };
+    return { kind: "help", text: about !== undefined && Object.hasOwn(SPECS, about) ? commandHelp(about, SPECS[about]!) : mainHelp() };
   }
   if (!Object.hasOwn(SPECS, word)) return { kind: "unknown", word };
   const spec = SPECS[word]!;

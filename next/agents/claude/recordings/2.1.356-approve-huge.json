@@ -1,0 +1,33 @@
+{
+ "question": {
+  "text": "Do you want to proceed?",
+  "about": "touch part-40 && \\\ntouch part-41 && \\\ntouch part-42 && \\\ntouch part-43 && \\\ntouch part-44 && \\\ntouch part-45 && \\\ntouch part-46 && \\\ntouch part-47 && \\\ntouch part-48 && \\\ntouch part-49 && \\\ntouch part-50 && \\\ntouch part-51 && \\\ntouch part-52 && \\\ntouch part-53 && \\\ntouch part-54 && \\\ntouch part-55 && \\\ntouch part-56 && \\\ntouch part-57 && \\\ntouch part-58 && \\\ntouch part-59 && \\\ntouch part-60 && \\\ntouch part-61 && \\\ntouch part-62 && \\\ntouch part-63 && \\\ntouch part-64 && \\\ntouch part-65 && \\\ntouch part-66 && \\\ntouch part-67 && \\\ntouch part-68 && \\\ntouch part-69",
+  "cut": true,
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Yes, and don't ask again for touch part-0 *, touch part-1 *, touch part-2 *, touch part-3 *, and touch part-4 * commands in /home/user/work/storefront",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "Yes, and switch to auto mode · auto mode handles these prompts for you",
+    "detail": null
+   },
+   {
+    "id": "4",
+    "label": "No",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

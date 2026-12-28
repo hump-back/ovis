@@ -150,6 +150,16 @@ describe("a phone's sheet in the history", () => {
     expect(fake.at()).toBe(start);
   });
 
+  it("replaces the page beneath the drawer only after its entry has gone", async () => {
+    const start = fake.at();
+    const leave = hooks.enter(() => {});
+    sheetHistory.leavePageFromSheet("/next/", true);
+    leave();
+    expect(fake.loads).toEqual([]);
+    await settled();
+    expect(fake.loads.splice(0)).toEqual([{ url: "/next/", how: "replace", at: start, pending: false }]);
+  });
+
   it("sends it in place of the entry of a sheet that stays up under the closing one (a terminal peek), so no entry of that sheet is left under the new page", async () => {
     const start = fake.at();
     const leavePeek = hooks.enter(() => {}, true);
@@ -451,7 +461,7 @@ describe("a phone's sheet in the history", () => {
     const leaveConnect = hooks.enter(() => {});
     const reopened: boolean[] = [];
     const stopListening = settings.onSettingsHistory((entry, own) => { if (entry !== null && !own) reopened.push(true); });
-    // Add in Add a connection's SSH tab: the sheet closes, Add PC opens (a child's effect runs before
+    // a press in Add a connection: the sheet closes, another opens (a child's effect runs before
     // the app's, so it takes the closed sheet's entry first), and Settings closes by itself
     let closed = 0;
     leaveConnect();

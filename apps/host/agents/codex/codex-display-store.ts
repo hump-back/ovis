@@ -49,7 +49,7 @@ function labelsMatch(db: ReturnType<typeof openCodexStore>["db"], columns: Set<s
   const conflicts = (value: unknown) => typeof value === "string"
     && (inTitle(value) || inTitle(asCodexTitle(value)) || inTitle(asCodexTitle(value, true)));
   let matched = false;
-  const items = (status.focus === "single" ? [status.main] : [status.main, status.side]).map(item => cutThreadId(item) ?? item);
+  const items = (status.focus === "single" ? [status.main] : status.main === null ? [main, status.side] : [status.main, status.side]).map(item => cutThreadId(item) ?? item);
   const mentions = (value: unknown) => typeof value === "string" && items.some(item => value.toLowerCase().includes(item));
   if (mentions(pane.cwd) || mentions(pane.foreground_cwd)) return false;
   const labels = ["cwd", "name", "title"].filter(column => columns.has(column));
@@ -86,16 +86,29 @@ interface Holding extends Look {
   requireName: boolean;
 }
 
+/** The thread a side chat was opened from, by the header of its own rollout; null for every other thread. */
+function sideParent(home: string, side: string): string | null {
+  const { db } = openCodexStore(home);
+  try {
+    const row = db.query<{ rollout_path: string }, [string]>("SELECT rollout_path FROM threads WHERE id = ?").get(side);
+    const path = row && storeRolloutPath(row.rollout_path, home);
+    const meta = path && rolloutThread(path) === side ? rolloutHeader(path) : null;
+    return meta?.id === side && meta.thread_source === "tui_side_chat" ? string(meta.forked_from_id) : null;
+  } finally { db.close(); }
+}
+
 /** Who holds the threads the screen names right now, or null when one of them is held by nobody, by two, or by a process that proves nothing. */
 async function holding(home: string, request: string | StatusRead, now: number, displayPid: number | undefined, first?: Holding): Promise<Holding | null> {
   const held = await heldThreadIds(home, displayPid, first?.pids);
   if (!held?.size) return null;
   const ids = [...held.keys()];
   const status = typeof request === "string" ? null : request.status;
-  const main = typeof request === "string" ? request : statusId(request.status.main, ids, now);
-  if (!main || !UUID.test(main)) return null;
   const split = status && status.focus !== "single";
   const side = split ? statusId(status.side, ids, now) : null;
+  // with the side chat alone on the screen its own rollout names the main one, which the checks below then ask as much of
+  const main = typeof request === "string" ? request
+    : request.status.main !== null ? statusId(request.status.main, ids, now) : side && held.has(side) ? sideParent(home, side) : null;
+  if (!main || !UUID.test(main)) return null;
   if (process.platform === "win32") {
     for (const id of side ? [main, side] : [main]) {
       const holder = held.has(id) ? await windowsThreadHolder(home, id) : null;
@@ -112,7 +125,7 @@ async function holding(home: string, request: string | StatusRead, now: number, 
   const writer = status?.focus === "side" ? lock : root;
   if (writers && writer.pid === displayPid) return null;
   const starts = new Map<string, string>();
-  for (const [id, item] of status ? [[main, status.main], [side, split ? status.side : ""]] as const : []) {
+  for (const [id, item] of status ? [[main, status.main ?? ""], [side, split ? status.side : ""]] as const : []) {
     const start = cutThreadId(item);
     if (id && start) starts.set(id, start);
   }

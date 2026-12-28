@@ -49,6 +49,12 @@
       "before": "if (changed) this.record();",
       "after": "if (changed) this.save();",
       "breaks": "thePageIsTold"
+    },
+    {
+      "name": "a-restart-asks-again",
+      "before": "      for (const { ask } of this.rows) if (askWaits(ask)) this.waiting.add(ask.id);\n",
+      "after": "",
+      "breaks": "theAlertsFollowTheCards"
     }
   ]
 }

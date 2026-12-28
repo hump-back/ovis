@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Command } from "lucide-react";
 
-import { SHORTCUTS, bindingDisplayKeys, fixedShortcut, formatKeys, isMacPlatform, setShortcutRecording, shortcutDisplayKeys, shortcutKeys, shortcutConflict, type ShortcutId } from "../lib/shortcuts.ts";
+import { SHORTCUTS, bindingDisplayKeys, defaultShortcutTaken, fixedShortcut, formatKeys, isMacPlatform, setShortcutRecording, shortcutDisplayKeys, shortcutConflict, type ShortcutId } from "../lib/shortcuts.ts";
 import { MENU_SHORTCUT_KEYS, recordShortcut } from "../lib/shortcutRecorder.ts";
 import { exactChordRisk, isReservedShortcutKey, parseExactChord } from "../lib/shortcutBindings.ts";
 import { compileHerdrKeys } from "../lib/herdrKeys.ts";
@@ -81,7 +81,7 @@ export function ShortcutsPage() {
             update({ shortcutOverrides: next });
           };
           return (
-            <SettingsRow key={shortcut.id} label={t(shortcut.label)} onReset={Object.hasOwn(settings.shortcutOverrides, shortcut.id) && !shortcutConflict(shortcut.id, shortcutKeys(shortcut.id, {}), settings.shortcutOverrides) ? resetShortcut : undefined} held={recording?.id === shortcut.id || confirming !== null} wide description={rowText === undefined ? undefined : <span role="status">{rowText}</span>}>
+            <SettingsRow key={shortcut.id} label={t(shortcut.label)} onReset={Object.hasOwn(settings.shortcutOverrides, shortcut.id) && !defaultShortcutTaken(shortcut.id, settings.shortcutOverrides) ? resetShortcut : undefined} held={recording?.id === shortcut.id || confirming !== null} wide description={rowText === undefined ? undefined : <span role="status">{rowText}</span>}>
                 <span className="settings-shortcut-control inline-flex flex-wrap items-center justify-end gap-2 [@media(max-width:640px)]:w-full">
                 {displayedKeys.length > 0 && !confirming && (
                   <span className="settings-keys inline-flex items-center gap-1" aria-hidden="true">
@@ -101,7 +101,7 @@ export function ShortcutsPage() {
                   else next[shortcut.id] = event.target.value === "off" ? null : event.target.value;
                   update({ shortcutOverrides: next });
                 }}>
-                  <option value="default" title={t("Default")} disabled={shortcutConflict(shortcut.id, shortcutKeys(shortcut.id, {}), settings.shortcutOverrides)}>{unbound ? t("Off") : compactKeys(defaultKeys)}</option>
+                  <option value="default" title={t("Default")} disabled={defaultShortcutTaken(shortcut.id, settings.shortcutOverrides)}>{unbound ? t("Off") : compactKeys(defaultKeys)}</option>
                   {!unbound && <option value="off" title={fixed ? undefined : t("Send keys to terminal")}>{t("Off")}</option>}
                   {/* a recorded chord the list below does not offer (exact modifiers, Home, End, punctuation) is listed as itself */}
                   {override && (exact || !MENU_SHORTCUT_KEYS.includes(override)) && <option value={override}>{compactKeys(displayedKeys)}</option>}

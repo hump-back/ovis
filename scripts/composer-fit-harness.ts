@@ -19,7 +19,7 @@ const LONG_MODEL = "gpt-5.6-sol-codex-preview-2026-10";
  * that opens the picker; without it the demo's own answer stands (404: the pill is words alone). `height`: the
  * viewport's, where a case needs another than 844. `launchModels` is the separate Codex list in a new workspace.
  */
-interface Case { model: string | null; models?: readonly PaneModelChoice[]; launchModels?: readonly PaneModelChoice[]; height?: number; agent?: "claude" | "codex" | "pi" | "omo"; provider?: string; pending?: boolean; effort?: string | null; status?: "working" | "idle"; mic?: boolean; ring?: boolean; chatFontSize?: number | null; showUsage?: boolean; weeklyOnly?: boolean; suggestion?: string | null; suggestionChip?: boolean; contextUsed?: number; stream?: number; freezeConversation?: boolean; language?: "en" | "ko" | "ja" | "zh"; theme?: "light" | "dark"; scale?: number; autoSend?: boolean; uiFontSize?: number; mode?: string; noChip?: boolean; step?: boolean }
+interface Case { model: string | null; models?: readonly PaneModelChoice[]; launchModels?: readonly PaneModelChoice[]; height?: number; agent?: "claude" | "codex" | "pi" | "omo"; provider?: string; pending?: boolean; effort?: string | null; status?: "working" | "idle"; ring?: boolean; chatFontSize?: number | null; showUsage?: boolean; weeklyOnly?: boolean; suggestion?: string | null; suggestionChip?: boolean; contextUsed?: number; stream?: number; freezeConversation?: boolean; language?: "en" | "ko" | "ja" | "zh"; theme?: "light" | "dark"; scale?: number; autoSend?: boolean; uiFontSize?: number; mode?: string; noChip?: boolean; step?: boolean }
 type Draw = "full" | "no-effort" | "tight" | "wrap";
 interface ComposerScrollGeometry {
   height: number;
@@ -84,7 +84,7 @@ const measure = (page: Page) => page.evaluate(() => {
     send: document.querySelector(".composer-controls-right .composer-send") !== null,
     sendOptions: document.querySelector(".composer-send-options") !== null,
     stop: document.querySelector(".composer-controls-right .composer-stop") !== null,
-    chip: document.querySelector(".bg-tasks-toggle") !== null, mic: document.querySelector(".composer-controls-left .voice-mic") !== null,
+    chip: document.querySelector(".bg-tasks-toggle") !== null,
     overlaps, overflowing: document.documentElement.scrollWidth > window.innerWidth,
   };
 });
@@ -189,9 +189,9 @@ const cardOpener = (url: string): WithCard => async (browser, width, state, run)
   const context = await browser.newContext({ viewport: { width, height: state.height ?? 844 }, hasTouch: touch, isMobile: touch, locale: state.language ?? "en-US", ...(state.scale ? { deviceScaleFactor: state.scale } : {}) });
   try {
     await context.addInitScript((fitCase) => {
-      if (localStorage.getItem("ovis:settings") === null) localStorage.setItem("ovis:settings", JSON.stringify({ language: fitCase.language ?? "en", voiceInput: fitCase.mic ? "on" : "off", suggestionChip: fitCase.suggestionChip ?? false, chatFontSize: fitCase.chatFontSize ?? null, showUsage: fitCase.showUsage ?? false, usageCount: "used", ...(fitCase.theme ? { theme: fitCase.theme } : {}), ...(fitCase.uiFontSize ? { uiFontSize: fitCase.uiFontSize } : {}), ...(fitCase.autoSend === undefined ? {} : { autoSendQueued: fitCase.autoSend }) }));
+      if (localStorage.getItem("ovis:settings") === null) localStorage.setItem("ovis:settings", JSON.stringify({ language: fitCase.language ?? "en", suggestionChip: fitCase.suggestionChip ?? false, chatFontSize: fitCase.chatFontSize ?? null, showUsage: fitCase.showUsage ?? false, usageCount: "used", ...(fitCase.theme ? { theme: fitCase.theme } : {}), ...(fitCase.uiFontSize ? { uiFontSize: fitCase.uiFontSize } : {}), ...(fitCase.autoSend === undefined ? {} : { autoSendQueued: fitCase.autoSend }) }));
       Object.assign(window, { fitCase });
-    }, { agent: "claude", pending: true, status: "working", effort: "xhigh", mic: false, ring: true, ...state });
+    }, { agent: "claude", pending: true, status: "working", effort: "xhigh", ring: true, ...state });
     const page = await context.newPage();
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));

@@ -11,8 +11,8 @@ build, the listing, the privacy and age answers, and the review notes. Screensho
 (`MARKETING_VERSION`) and build (`CURRENT_PROJECT_VERSION`) in the project's build settings, which
 the app and its extension share (not a target's General tab). Signing is automatic with no team
 set: the owner picks the team in Xcode (section 3). GitHub Actions signs by hand instead, changing
-only its own checkout (section 3). `Info.plist` holds the camera, microphone and
-speech recognition texts and `ITSAppUsesNonExemptEncryption = false`, so uploads skip the export
+only its own checkout (section 3). `Info.plist` holds the camera
+text and `ITSAppUsesNonExemptEncryption = false`, so uploads skip the export
 compliance question. The privacy manifest is `apps/mobile/ios/App/App/PrivacyInfo.xcprivacy` (section 5).
 
 ## 2. Apple's sites (the owner)
@@ -207,9 +207,10 @@ the settings of the last browser or phone that opened it into its anonymous usag
 sends to the developer's telemetry Worker (`apps/host/services/telemetry.ts`, stored by `apps/telemetry/worker.ts`).
 They are on by default (opt-out), start only after the client has shown its notice, and stop when
 turned off under Settings > About > Anonymous usage counts (in the app or on the PC), or with
-`OVIS_TELEMETRY=0` on the PC. They hold a random ID made on the PC, the settings snapshot and how
-often the app's buttons were used (never what was typed or which pane), and the country the
-receiver reads from the PC's address (the address is not stored); the full list is in
+`OVIS_TELEMETRY=0` on the PC. They hold a random ID made on the PC, the settings snapshot, which settings were changed and
+whether they were kept, how often the app's buttons and features were used (never what was typed or which pane), separately for
+the new Ovis screens and the old ones, how often the user switched between the two,
+and the country the receiver reads from the PC's address (the address is not stored); the full list is in
 [the guide](../../../docs/guide.md#anonymous-usage-counts).
 A second route reaches the developer only once the user signs in (signing in is optional): the
 app signs in with the developer's account service, `account.ovis.sh` (`docs/account.md`), which
@@ -229,7 +230,7 @@ data from this app.** Then declare:
 
 | Data type | Use | Linked to the user | Tracking |
 |---|---|---|---|
-| Usage Data > Product Interaction (the settings chosen in the app, daily use, how often its buttons are used, whether by button, menu, shortcut or palette, and which of them were shown) | Analytics | Yes | No |
+| Usage Data > Product Interaction (the settings chosen in the app, which of them were changed and kept, daily use, how often its buttons are used, whether by button, menu, shortcut or palette, and which of them were shown, separately for the new Ovis screens and the old ones, and how often the user switched between the two) | Analytics | Yes | No |
 | Identifiers > Device ID (the random install ID the PC makes; once signed in, the account service's device push subscriptions and PC relay IDs and keys) | Analytics, App Functionality | Yes | No |
 | Location > Coarse Location (the country, two letters, of the usage counts; once signed in, the country and city of a join or link-page request) | Analytics, App Functionality | Yes | No |
 | Identifiers > User ID (the random account ID, only when signed in) | App Functionality | Yes | No |
@@ -271,9 +272,7 @@ refuse addresses that are not an Ovis server, which is an app change, not a form
 > no internet the app shows its own screen instead ("Can't connect to the internet"): type demo in
 > its address field and tap Connect. Either way it runs the full
 > interface with made-up agents and terminals, entirely on the phone. "Scan QR code" uses the camera only to read the
-> pairing code a computer shows. The app uses the microphone for voice input the user chooses:
-> turning Voice input on in Settings briefly opens it to ask for access; the mic button or the
-> keyboard shortcut starts dictation.
+> pairing code a computer shows.
 
 ## 8. Guideline 4.2
 

@@ -1,13 +1,14 @@
+import { PIECE, piece } from "../../platform/pieces.ts";
 import { remember } from "../../platform/remember.ts";
-import { closeSync, type Dir, lstatSync, opendirSync } from "node:fs";
-import { lstat, opendir } from "node:fs/promises";
+import { closeSync, type Dir, opendirSync } from "node:fs";
+import { opendir } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { AGENT_ID, blocksIn, commandEnds, row, stamp, taskNotification, type Row } from "./claude-command-ends.ts";
 import { commandHistory, resetCommandHistory, sameHistory, vouchedEnds, type HistoryEvidence, type HistoryVersion } from "./claude-command-history.ts";
 import type { OmoTask } from "../../../../packages/protocol/protocol.ts";
 import type { SubagentDetail, TaskNotification } from "../common/subagent-detail.ts";
 import { hcNotes } from "../common/transcript-records.ts";
-import { FD_DIR, folderId, folderIdAsync, heldFolder, intact, intactAsync, openIn, openPlain, plain, plainAsync, type PlainStat, READ_BUDGET, readAt, readBytes, readLines, sessionFolder, stillThere, type Folder } from "./claude-subagent-files.ts";
+import { FD_DIR, type Folder, folderId, folderIdAsync, folderVersion, folderVersionAsync, heldFolder, intact, intactAsync, openIn, openPlain, plain, plainAsync, type PlainStat, READ_BUDGET, readAt, readBytes, readLines, readPiece, sessionFolder, stillThere } from "./claude-subagent-files.ts";
 
 /**
  * Claude keeps, beside the session's
@@ -28,7 +29,8 @@ import { FD_DIR, folderId, folderIdAsync, heldFolder, intact, intactAsync, openI
  *
  * Reading is cheap enough to run every few seconds per Claude pane: the parent transcript and
  * each subagent file are read only from where the last read stopped, at most READ_BUDGET bytes
- * per file per call (the first read of a parent covers its last PARENT_WINDOW bytes); a file whose
+ * per file per call (the first read of a parent covers its last PARENT_WINDOW bytes), by a poll in pieces
+ * between which all else has its turn, before the state is made of all of it at once (readParent, readWorks); a file whose
  * size did not change is not opened; the folder listing is kept until the folder changes; only
  * files touched in the last day are looked at, at most MAX_AGENTS of them, and one found older is
  * checked again only every STALE_RECHECK_MS (a long-lived session keeps thousands, #2510); only
@@ -200,7 +202,8 @@ export function lastStart(starts: readonly Start[], test: (start: Start) => bool
 }
 export const parents = new Map<string, Parent>();
 
-export function scanParent(path: string): Parent | null {
+/** `once`: only a piece of what is new. */
+export function scanParent(path: string, once = false): Parent | null {
   const stat = plain(path);
   if (stat === null) return null;
   let parent = parents.get(path);
@@ -214,7 +217,7 @@ export function scanParent(path: string): Parent | null {
   if (state.offset >= stat.size) state.behind = false;
   for (let left = PARENT_WINDOW; state.offset < stat.size && left > 0;) {
     if (state.skipping) state.restAt = null;
-    const read = readLines(path, state.offset, stat, READ_BUDGET, (line, end) => {
+    const read = (once ? readPiece : readLines)(path, state.offset, stat, READ_BUDGET, (line, end) => {
       if (state.firstAt === null) state.firstAt = stamp(line.match(/"timestamp":"([^"]+)"/)?.[1]);
       scanParentLine(state, line, end);
     }, state.skipping);
@@ -225,7 +228,7 @@ export function scanParent(path: string): Parent | null {
     state.whole = read.offset >= stat.size && !read.skipping;
     if (read.skipping) { state.restAt = null; state.echo = null; state.answered = false; state.stopping = false; openTurn(state, read.offset, null); }
     left -= consumed;
-    if (consumed === 0) break;
+    if (consumed === 0 || once) break;
   }
   return state;
 }
@@ -536,20 +539,25 @@ interface Work {
 }
 const works = new Map<string, Work>();
 
-function scanWork(path: string, where: string, budget: { left: number }, prefetched?: PlainStat | null): Work | null {
-  const stat = prefetched !== undefined ? prefetched : plain(where);
+/** So many bytes of the subagents' files a poll reads. `over`: up to which size a file is not tried again in it, as nothing of it could be taken. */
+interface Budget { left: number; over?: Map<Work, number> }
+
+function scanWork(path: string, where: string, budget: Budget, prefetched?: PlainStat | null, readPart = readLines): Work | null {
+  let stat = prefetched !== undefined ? prefetched : plain(where), work = works.get(path);
+  // another poll looked later and read on: that is no new file
+  if (stat && work && !sameHistory(work.version, stat) && sameHistory(stat, work.version)) stat = plain(where);
   if (stat === null) return null;
-  let work = works.get(path);
   if (!work || work.id !== stat.id || work.offset > stat.size || !sameHistory(work.version, stat)) {
     work = { version: stat, id: stat.id, offset: 0, skipping: false, behind: false, hungry: false, firstAt: null, lastAt: null, dispatchAt: null, model: null, turns: 0, toolCalls: 0, tokens: null, lastMessage: null, turnEndedAt: null, commands: noCommands() };
   }
   work.version = stat;
   remember(works, path, work, 4096);
   if (work.offset >= stat.size) { work.behind = false; work.hungry = false; return work; }
+  if (stat.size <= (budget.over?.get(work) ?? -1)) return work;
   if (budget.left <= 0) { work.behind = true; work.hungry = true; return work; }
   const state = work;
   const limit = Math.min(budget.left, READ_BUDGET);
-  const read = readLines(where, state.offset, stat, limit, (line) => {
+  const read = readPart(where, state.offset, stat, limit, (line) => {
     let entry: Row | null;
     try { entry = row(JSON.parse(line)); } catch { return; }
     if (entry === null) return;
@@ -576,6 +584,7 @@ function scanWork(path: string, where: string, budget: { left: number }, prefetc
   }, state.skipping);
   budget.left -= read.offset - state.offset;
   state.hungry = read.offset === state.offset && read.more && limit < READ_BUDGET;
+  if (read.offset === state.offset) budget.over?.set(state, state.hungry ? Infinity : stat.size);
   state.offset = read.offset;
   state.skipping = read.skipping;
   state.behind = read.more;
@@ -609,10 +618,15 @@ function turnAfter(entry: Row, at: number | null, turnEndedAt: number | null): n
 interface Tail { known: boolean; firstAt: number | null; lastAt: number | null; dispatchAt: number | null; turnEndedAt: number | null }
 const tails = new Map<string, { id: string; key: string; tail: Tail }>();
 
+function keptTail(path: string, stat: { size: number; mtimeMs: number; id: string }): boolean {
+  const kept = tails.get(path);
+  return kept?.id === stat.id && kept.key === `${stat.size}:${stat.mtimeMs}`;
+}
+
 function readTail(path: string, where: string, stat: { size: number; mtimeMs: number; id: string; exact: string }): Tail {
   const key = `${stat.size}:${stat.mtimeMs}`;
   const kept = tails.get(path);
-  if (kept?.id === stat.id && kept.key === key) return kept.tail;
+  if (keptTail(path, stat)) return kept!.tail;
   const tail: Tail = { known: false, firstAt: kept?.id === stat.id ? kept.tail.firstAt : null, lastAt: null, dispatchAt: null, turnEndedAt: null };
   if (stat.size === 0) { tail.known = true; return tail; }
   const from = Math.max(0, stat.size - TAIL_BYTES);
@@ -644,23 +658,6 @@ function readTail(path: string, where: string, stat: { size: number; mtimeMs: nu
 }
 
 const subagentsDir = (parentPath: string): string => join(parentPath.replace(/\.jsonl$/, ""), "subagents");
-
-function folderVersion(dir: string): { sig: string; latestMs: number } {
-  try {
-    const stat = lstatSync(dir);
-    // a link leads to another session's folder, whose agents are none of this one's
-    if (!stat.isDirectory()) return { sig: "-", latestMs: 0 };
-    return { sig: `${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}`, latestMs: Math.max(stat.mtimeMs, stat.ctimeMs) };
-  } catch { return { sig: "-", latestMs: 0 }; }
-}
-
-async function folderVersionAsync(dir: string): Promise<{ sig: string; latestMs: number }> {
-  try {
-    const stat = await lstat(dir);
-    if (!stat.isDirectory()) return { sig: "-", latestMs: 0 };
-    return { sig: `${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}`, latestMs: Math.max(stat.mtimeMs, stat.ctimeMs) };
-  } catch { return { sig: "-", latestMs: 0 }; }
-}
 
 async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   if (items.length === 0) return [];
@@ -818,53 +815,120 @@ export type ClaudeSubagentStateResult = {
   resting: boolean;
 };
 
+interface Looked { id: string; mtimeMs: number; stat: PlainStat; path: string; where: string }
 interface PrefetchedFiles {
   folder: Folder | null;
-  files: Array<{ id: string; mtimeMs: number; stat: PlainStat }>;
+  files: Looked[];
   metaStats: Map<string, PlainStat | null>;
 }
 
 export function claudeSubagentState(parentPath: string, live: boolean, now = Date.now(), since: number | null = null, history?: HistoryEvidence | null): ClaudeSubagentStateResult {
   using held = heldFolder(parentPath);
-  return claudeSubagentStateCore(parentPath, live, now, since, history, held.folder);
+  return claudeSubagentStateCore(parentPath, live, now, since, history, held.folder, { left: READ_BUDGET });
 }
 
-/** Off-event-loop directory discovery and stat prefetch followed by the exact same state machine as `claudeSubagentState` (#5891). */
-export async function claudeSubagentStateAsync(parentPath: string, live: boolean, now = Date.now(), since: number | null = null, history?: HistoryEvidence | null): Promise<ClaudeSubagentStateResult> {
+/** What a poll that nobody waits for any more finds. */
+const GIVEN_UP: ClaudeSubagentStateResult = { tasks: [], historyNeeded: false, historyPending: false, settled: false, behind: false, watch: [], running: 0, turnRunning: 0, promptAt: null, resting: false };
+
+/** Reads the end of the session's transcript in pieces, all but the last one. */
+async function readParent(path: string, wanted: () => boolean): Promise<void> {
+  // one written anew all the time has an end too
+  for (let from = -1, pieces = 4 * PARENT_WINDOW / PIECE; pieces > 0 && wanted(); pieces--) {
+    const stat = plain(path), parent = parents.get(path);
+    if (stat === null) return;
+    // of one that was written anew all is new
+    const offset = parent?.id === stat.id && sameHistory(parent.version, stat) ? parent.offset : null;
+    if (stat.size - (offset ?? 0) <= PIECE || offset === from) return;
+    from = offset ?? -1;
+    await piece(() => wanted() && scanParent(path, true));
+  }
+}
+
+/** The same of the subagents' files, in the order and as far as the state would read them at once. Says whether it read any. */
+async function readWorks(files: readonly Looked[], budget: Required<Budget>, wanted: () => boolean): Promise<boolean> {
+  const unread = ({ path, stat }: Looked): number => {
+    const work = works.get(path);
+    // longer by now than this look saw: read on by another poll
+    const later = work !== undefined && work.version.size > stat.size && work.version.mtimeMs >= stat.mtimeMs;
+    if (work?.id !== stat.id || !(later || sameHistory(work.version, stat))) return stat.size;
+    return stat.size <= (budget.over.get(work) ?? -1) ? 0 : Math.max(0, stat.size - work.offset);
+  };
+  const had = budget.left, passed = new Set<Looked>();
+  while (wanted() && budget.left > 0) {
+    const left = files.filter((file) => !passed.has(file) && unread(file) > 0), [next] = left;
+    if (!next || left.reduce((sum, file) => sum + unread(file), 0) <= PIECE) break;
+    await piece(() => {
+      const from = budget.left;
+      if (wanted()) scanWork(next.path, next.where, budget, next.stat, readPiece);
+      if (budget.left === from) passed.add(next);
+    });
+  }
+  return budget.left < had;
+}
+
+/** The same of the ends of those files, two at a time, each once. */
+async function readTails(files: readonly Looked[], had: Set<string>, wanted: () => boolean): Promise<boolean> {
+  const left = files.filter(({ path, stat }) => stat.size > 0 && !had.has(path) && !keptTail(path, stat));
+  let read = false;
+  // the beginning is read too, until it is known
+  const most = ({ path, stat }: Looked): number => { const kept = tails.get(path); return Math.min(stat.size, (kept?.id === stat.id && kept.tail.firstAt !== null ? 1 : 2) * TAIL_BYTES); };
+  if (left.reduce((sum, file) => sum + most(file), 0) <= PIECE) return read;
+  for (let at = 0; at < left.length && wanted(); at += 2) {
+    await piece(() => { for (const { path, where, stat } of left.slice(at, at + 2)) { had.add(path); readTail(path, where, stat); } });
+    read = true;
+  }
+  return read;
+}
+
+/**
+ * Off-event-loop directory discovery and stat prefetch followed by the exact same state machine as `claudeSubagentState` (#5891).
+ * What that reads is read before it, in pieces, as long as the state is `wanted`.
+ */
+export async function claudeSubagentStateAsync(parentPath: string, live: boolean, now = Date.now(), since: number | null = null, history?: HistoryEvidence | null, wanted: () => boolean = () => true): Promise<ClaudeSubagentStateResult> {
   const dir = subagentsDir(parentPath);
   const scanGen = ++staleScanSeq;
   const epoch = staleEpoch;
+  await readParent(parentPath, wanted);
+  // after that, which takes its time: the first agent may only have begun meanwhile
   using held = heldFolder(parentPath);
   const folder = held.folder;
   const inFolder = (name: string): string => folder === null ? join(dir, name) : folder.fd === null ? join(folder.path, name) : `${FD_DIR}/${folder.fd}/${name}`;
-  const listed = await agentIdsAsync(parentPath, folder);
-  const known = staleAgents.get(dir);
-  const skip = staleFresh(known, now) ? known!.ids : null;
-  const stale = new Set<string>();
-  const candidates: string[] = [];
-  for (const id of listed) {
-    if (skip?.has(id)) stale.add(id);
-    else candidates.push(id);
-  }
-  const looked = await mapLimit(candidates, STAT_CONCURRENCY, async (id) => ({ id, stat: await plainAsync(inFolder(`agent-${id}.jsonl`)) }));
-  const recent: Array<{ id: string; mtimeMs: number; stat: PlainStat }> = [];
-  for (const { id, stat } of looked) {
-    if (stat !== null && now - stat.mtimeMs > RECENT_MS) stale.add(id);
-    else if (stat !== null) recent.push({ id, mtimeMs: stat.mtimeMs, stat });
-  }
-  const files = recent
-    .sort((a, b) => Number(works.get(join(dir, `agent-${b.id}.jsonl`))?.hungry ?? false) - Number(works.get(join(dir, `agent-${a.id}.jsonl`))?.hungry ?? false) || b.mtimeMs - a.mtimeMs)
-    .slice(0, MAX_AGENTS);
-  const latestStale = staleAgents.get(dir);
-  if (epoch === staleEpoch && (latestStale === undefined || scanGen >= latestStale.gen)) {
-    remember(staleAgents, dir, { at: skip !== null ? known!.at : now, ids: stale, gen: scanGen }, 256);
-  }
+  let hungry: Set<string> | undefined;
+  const look = async (): Promise<Looked[]> => {
+    const listed = await agentIdsAsync(parentPath, folder);
+    const known = staleAgents.get(dir);
+    const skip = staleFresh(known, now) ? known!.ids : null;
+    const stale = new Set<string>();
+    const candidates: string[] = [];
+    for (const id of listed) {
+      if (skip?.has(id)) stale.add(id);
+      else candidates.push(id);
+    }
+    const looked = await mapLimit(candidates, STAT_CONCURRENCY, async (id) => ({ id, stat: await plainAsync(inFolder(`agent-${id}.jsonl`)) }));
+    const recent: Looked[] = [];
+    for (const { id, stat } of looked) {
+      if (stat !== null && now - stat.mtimeMs > RECENT_MS) stale.add(id);
+      else if (stat !== null) recent.push({ id, mtimeMs: stat.mtimeMs, stat, path: join(dir, `agent-${id}.jsonl`), where: inFolder(`agent-${id}.jsonl`) });
+    }
+    const latestStale = staleAgents.get(dir);
+    if (epoch === staleEpoch && (latestStale === undefined || scanGen >= latestStale.gen)) {
+      remember(staleAgents, dir, { at: skip !== null ? known!.at : now, ids: stale, gen: scanGen }, 256);
+    }
+    // as they were before this poll read any
+    const first = hungry ??= new Set(recent.filter(({ path }) => works.get(path)?.hungry).map(({ id }) => id));
+    return recent.sort((a, b) => Number(first.has(b.id)) - Number(first.has(a.id)) || b.mtimeMs - a.mtimeMs).slice(0, MAX_AGENTS);
+  };
+  const budget = { left: READ_BUDGET, over: new Map<Work, number>() }, ends = new Set<string>();
+  let files = await look();
+  // the state is to be of now, and not of when the reading began
+  while (await readWorks(files, budget, wanted) || await readTails(files, ends, wanted)) files = await look();
+  if (!wanted()) return GIVEN_UP;
   const metaLooked = await mapLimit(files, STAT_CONCURRENCY, async ({ id }) => [id, await plainAsync(inFolder(`agent-${id}.meta.json`), MAX_META_BYTES)] as const);
   const metaStats = new Map<string, PlainStat | null>(metaLooked);
-  return claudeSubagentStateCore(parentPath, live, now, since, history, folder, { folder, files, metaStats });
+  return claudeSubagentStateCore(parentPath, live, now, since, history, folder, budget, { folder, files, metaStats });
 }
 
-function claudeSubagentStateCore(parentPath: string, live: boolean, now: number, since: number | null, history: HistoryEvidence | null | undefined, folder: Folder | null, prefetched?: PrefetchedFiles): ClaudeSubagentStateResult {
+function claudeSubagentStateCore(parentPath: string, live: boolean, now: number, since: number | null, history: HistoryEvidence | null | undefined, folder: Folder | null, budget: Budget, prefetched?: PrefetchedFiles): ClaudeSubagentStateResult {
   const dir = subagentsDir(parentPath);
   const inFolder = (name: string): string => folder === null ? join(dir, name) : folder.fd === null ? join(folder.path, name) : `${FD_DIR}/${folder.fd}/${name}`;
   let files: Array<{ id: string; mtimeMs: number; stat: PlainStat }>;
@@ -884,7 +948,6 @@ function claudeSubagentStateCore(parentPath: string, live: boolean, now: number,
   }
   const parent = scanParent(parentPath);
   if (parent === null && files.length === 0) return { tasks: [], historyNeeded: false, historyPending: false, settled: true, behind: false, watch: [], running: 0, turnRunning: 0, promptAt: null, resting: false };
-  const budget = { left: READ_BUDGET };
   let behind = false;
   const running: OmoTask[] = [];
   const ended: OmoTask[] = [];

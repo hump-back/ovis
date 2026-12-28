@@ -215,7 +215,8 @@ describe("pair: a cookie by a code", () => {
     const relay = store.pairRelay(store.startPairing(T).code, "R", k.spki, T)!.device;
     const cookie = store.pair(store.startPairing(T + 1).code, "C", "drive", T + 1)!;
     expect(log).toEqual([
-      "write account-pc.json", "write devices.json", "code ended", `paired R id ok by - at ${iso(T)} origin - disk R`,
+      // the first list of this PC is noted once, after it is on disk
+      "write account-pc.json", "write devices.json", "write account-pc.json", "code ended", `paired R id ok by - at ${iso(T)} origin - disk R`,
       "write account-pc.json", "write devices.json", "code ended", `paired C id ok by - at ${iso(T + 1)} origin - disk R,C`,
     ]);
     expect(store.originOf(relay.id)).toEqual({ from: "remote", how: "code", by: null, admit_no: first, at: iso(T) });

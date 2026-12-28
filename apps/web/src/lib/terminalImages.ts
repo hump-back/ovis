@@ -1,6 +1,6 @@
 import { useEffect } from "react";
-import type { GhosttyTerminal } from "./ghostty/terminal.ts";
-import type { PictureLimits } from "./itermPictures.ts";
+import type { GhosttyTerminal } from "../../../../packages/terminal/ghostty/terminal.ts";
+import type { PictureLimits } from "../../../../packages/terminal/itermPictures.ts";
 
 /** Caps on inline picture payloads and decoded pixels; a phone WebView gets a smaller budget. */
 export function terminalImageOptions(coarse: boolean): PictureLimits {

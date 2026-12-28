@@ -27,7 +27,7 @@ export async function askRoutes(route: RouteRequest): Promise<RouteAnswer> {
   const fields = action === null ? [] : fieldsOf(action);
   if (!fields) return NO_ROUTE;
   setRequestRoute(pathname);
-  if (route.readOnly || route.bridgeAuthorized || ctx.peer.kind === "channel" || !stillDrives(route)) return denied();
+  if (route.readOnly || !stillDrives(route)) return denied();
   try {
     if (action === null) {
       if (request.method !== "GET") return badRequest("method_not_allowed", "use GET");
@@ -81,7 +81,7 @@ async function change(route: RouteRequest, asks: Asks, action: string, body: Rec
   const target = await conversationNow(route, asks, id);
   allowed();
   const device = route.pairedDevice ?? route.relayPeer;
-  const person = { device: device?.id ?? null, label: device?.label, grant: route.permissions.terminalGrant(false) };
+  const person = { device: device?.id ?? null, label: device?.label, grant: route.permissions.terminalGrant() };
   return action === "answer" ? asks.answer({ id, rev: rev as number, choice: choice as number }, target, person) : asks.resend(id, rev as number, target, person, page);
 }
 

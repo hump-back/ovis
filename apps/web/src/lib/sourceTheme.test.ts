@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { resolveTheme } from "@pierre/diffs";
-import { HIGHLIGHTER_OPTIONS, SOURCE_THEME } from "./sourceTheme.ts";
+import { HIGHLIGHTER_OPTIONS, POOL_OPTIONS, SOURCE_THEME } from "./sourceTheme.ts";
 
 test("the source theme resolves to the app's colour variables and its heading rule", async () => {
   const theme = await resolveTheme(SOURCE_THEME, HIGHLIGHTER_OPTIONS.preferredHighlighter);
@@ -16,4 +16,5 @@ test("the source theme resolves to the app's colour variables and its heading ru
     heading: "var(--herdr-code-token-link)",
     list: "var(--herdr-code-token-link)",
   });
+  expect(POOL_OPTIONS.workerInitializationTimeout).toBe(15_000);
 });

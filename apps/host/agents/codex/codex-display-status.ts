@@ -2,14 +2,15 @@ import { closeSync, fstatSync, readSync } from "node:fs";
 import { join } from "node:path";
 import type { ConversationTurn } from "../../../../packages/protocol/protocol.ts";
 import { openBound } from "../common/conversation-shared.ts";
-import type { codexColumns } from "./codex-display-screen.ts";
+import type { Columns } from "./codex-display-screen.ts";
 import { CODEX_TURN_FOOTER, completedRowsMatch } from "./codex-screen-match.ts";
 import { lastLine, MODEL_ROW } from "./codex-steering.ts";
 import { record, UUID } from "./codex-transcript-parser.ts";
 import { codexOwnScreenOpen } from "../../dialogs/codex.ts";
 import { SOLID_RULE_RE } from "../../dialogs/shared.ts";
 
-export type CodexStatus = { focus: "single"; main: string } | { focus: "main" | "side"; main: string; side: string };
+/** `main` is null for a side chat that has the whole screen: the thread it was opened from is its rollout's to say. */
+export type CodexStatus = { focus: "single"; main: string } | { focus: "main" | "side"; main: string; side: string } | { focus: "side"; main: null; side: string };
 
 /** Codex right-aligns the /goal state and any warnings beside the shortcuts. */
 const GOAL_TIME = /(?:\d+[sm]|\d+h(?: \d+m)?|\d+d \d+h \d+m)/.source;
@@ -24,7 +25,7 @@ const GOAL_STATE = [
 ].join("|");
 const GOAL_WARNING = /⚠ (?:1 warning|(?:[2-9]|[1-9]\d+) warnings) · f2 to view/.source;
 export const SHORTCUTS = new RegExp(
-  /^← for agents(?: · (?:\? for shortcuts|esc to interrupt))?(?: · \^\/ for side)?/.source +
+  /^← for agents(?: · (?:\? for shortcuts|esc to interrupt))?(?: · (?:\^|ctrl\+)\/ for side)?/.source +
   `(?:\\s+⚠ .*|\\s{2,}(?:${GOAL_STATE})(?: · ${GOAL_WARNING})?)?$`,
 );
 const TOKEN = /^ov#[0-9a-f]{20}$/;
@@ -66,7 +67,9 @@ function statusItem(screen: string, shortcuts: boolean, split: boolean, cols?: n
   if (!POSSIBLE.test(tail.join("").replaceAll(" ", ""))) return undefined;
   const editor = rows[composer]!;
   const draft = !/^[›»] Ask Codex to do anything$/.test(editor) && !(split && /^[›»]$/.test(editor));
-  if (!split && rows.slice(composer).some(row => /│|Side from main thread|Ask a follow-up question|\^\/ for side/.test(row))) return null;
+  // a side chat open behind the main one is named by the hints alone (`^/ for side`), which are read below
+  if (!split && rows.slice(composer).some((row, at, under) => /│|Side from main thread|Ask a follow-up question/.test(row)
+    || at < under.length - 1 && /\/ for side/.test(row))) return null;
   const separator = tail.shift();
   if (separator !== "" && (!separator || !SOLID_RULE_RE.test(separator) || rows[composer - 1] !== separator)) return null;
   if (draft) {
@@ -87,7 +90,11 @@ function statusItem(screen: string, shortcuts: boolean, split: boolean, cols?: n
 }
 
 /** Undefined leaves ordinary screen matching available. A contradictory status must veto it. */
-export function codexDisplayStatus(screen: string, columns: ReturnType<typeof codexColumns>, cols?: number): CodexStatus | null | undefined {
+export function codexDisplayStatus(screen: string, columns: Columns | null, cols?: number): CodexStatus | null | undefined {
+  if (columns?.main === null) {
+    const side = statusItem(columns.side, false, true);
+    return side == null ? side : { focus: "side", main: null, side };
+  }
   const main = statusItem(columns?.main ?? screen, columns?.focus !== "side", !!columns, cols);
   if (!columns) return main == null ? main : { focus: "single", main };
   const side = statusItem(columns.side, false, true);
@@ -129,7 +136,7 @@ export function statusConfigured(home: string, args: readonly string[], status: 
   if (!file) return false;
   // Codex merges its overrides key by key: the file's provider still writes the line
   const tui = override === undefined ? file : { ...file, status_line: override };
-  if (TOKEN.test(status.main)) return record(tui.status_line_provider).tool === "ovis_statusline";
+  if (TOKEN.test(status.main === null ? status.side : status.main)) return record(tui.status_line_provider).tool === "ovis_statusline";
   // Codex 0.171 added the setting; /statusline saves its own line as "default" and an MCP server's as a table.
   const builtin = tui.status_line_provider === undefined || tui.status_line_provider === "default";
   return builtin && Array.isArray(tui.status_line) && tui.status_line.includes("thread-id");

@@ -13,21 +13,23 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 
 import type { HerdrIdentity, Machine, MachineEvent } from "../../../../../packages/protocol/machines.ts";
 import { predatesFinish } from "../../../../../packages/protocol/pane-status.ts";
-import { ACCOUNT_PCS_CHANGED_EVENT } from "../account/myPcs.ts";
+import { ACCOUNT_PCS_CHANGED_EVENT } from "../../../../../next/bridge/lib/account/myPcs.ts";
 import type { PcOpenReason } from "./pcPick.ts";
 import { ACCOUNT_SESSION_EVENT } from "../../../../../packages/account/store.ts";
-import { pcName, type PcNameSources } from "../pcNames.ts";
+import { pcName, type PcNameSources } from "../../../../../next/bridge/lib/pcNames.ts";
 import type { RosterStore } from "../rosterStore.ts";
 import { machineWithPaneStatus } from "../snapshot.ts";
-import { CarrierDownError, type EventSourceLike, type Transport, type WebSocketLike } from "../transport.ts";
-import { failureOf, type RelayFailure } from "./shellState.ts";
+import { CarrierDownError, type EventSourceLike, type Transport, type WebSocketLike } from "../../../../../next/bridge/lib/transport.ts";
+import { failureOf, type RelayFailure } from "../../../../../next/bridge/lib/relay/shellState.ts";
 import { forgetOfflineFinding, forgetOpenFailure, keepFinding, keepOpenFailure, keptOpenFailure } from "./keptPcFacts.ts";
-import { clearPcRemoved, pcRemoval, readRemovals } from "./removedPcs.ts";
-import { clearPcRefusal, onPcRefusals, pcRefusal, pcRefusals, refusePc } from "./pcRefusals.ts";
-import { SecurityOfferChangedError } from "./channel.ts";
+import { clearPcRemoved, pcRemoval, readRemovals } from "../../../../../next/bridge/lib/relay/removedPcs.ts";
+import { clearPcRefusal, onPcRefusals, pcRefusal, pcRefusals, refusePc } from "../../../../../next/bridge/lib/relay/pcRefusals.ts";
+import { SecurityOfferChangedError } from "../../../../../next/bridge/lib/relay/channel.ts";
 import { AccountOpenUnsupportedError } from "../../../../../packages/mux/relay-channel.ts";
-import { PAGE_SLOTS as MAX_OPEN, PC_RECHECK_MS as ACCOUNT_REREAD_MS, NO_ROSTER_MS, pcOpenSlots, pcRetryDelay, reofferOnEvidence, rosterUsable } from "./pcHub.ts";
-export { PAGE_SLOTS as MAX_OPEN, PC_RECHECK_MS as ACCOUNT_REREAD_MS, PAGE_RETRIES as RETRY_MS, NO_ROSTER_MS } from "./pcHub.ts";
+import { type OpenOtherPc, type OtherPcCandidate, otherPcId, otherPcServer, type OtherPcTransport } from "../../../../../next/bridge/lib/relay/otherPc.ts";
+export { type OtherPcCandidate, otherPcId, otherPcServer, type OtherPcTransport } from "../../../../../next/bridge/lib/relay/otherPc.ts";
+import { PAGE_SLOTS as MAX_OPEN, PC_RECHECK_MS as ACCOUNT_REREAD_MS, NO_ROSTER_MS, pcOpenSlots, pcRetryDelay, reofferOnEvidence, rosterUsable } from "../../../../../next/bridge/lib/relay/pcHub.ts";
+export { PAGE_SLOTS as MAX_OPEN, PC_RECHECK_MS as ACCOUNT_REREAD_MS, PAGE_RETRIES as RETRY_MS, NO_ROSTER_MS } from "../../../../../next/bridge/lib/relay/pcHub.ts";
 
 /** A folded PC's session ends this long after it was folded: unfolding it again meanwhile opens nothing. */
 export const FOLD_CLOSE_MS = 120_000;
@@ -52,40 +54,9 @@ class TooManyWindowsError extends Error {
   constructor() { super("other windows took this one's place at the PC"); this.name = "TooManyWindowsError"; }
 }
 
-const ID_PREFIX = "shell-pc-";
-
-/** The sidebar row of the paired PC `serverId`: an id no PC's own server gives a machine (theirs are its own words). */
-export function otherPcId(serverId: string): string {
-  return `${ID_PREFIX}${serverId}`;
-}
-
-/** The relay ID of the PC a row of this list stands for, or null for any other machine. */
-export function otherPcServer(machineId: string): string | null {
-  return machineId.startsWith(ID_PREFIX) && machineId.length > ID_PREFIX.length ? machineId.slice(ID_PREFIX.length) : null;
-}
-
 /** The name a header gives the PC `machineId`: its own, or none for a row of this list not drawn yet (its id is no name). */
 export function machineTitle(machine: { readonly name: string } | undefined, machineId: string): string {
   return machine?.name ?? (otherPcServer(machineId) === null ? machineId : "");
-}
-
-/** A PC this list may show: one of this device's pairings, with what the front page's check last found of it. */
-export interface OtherPcCandidate {
-  readonly server_id: string;
-  readonly name: string | null;
-  readonly relay: string;
-  /** the last finished check's finding object: a failed open is tried again only after a newer one that answered */
-  readonly check?: { readonly kind: string } | undefined;
-  /** On a PC-served page only this browser sign-in and this verified directory route can open the row. */
-  readonly browser?: { readonly account: string; readonly signInId: string; readonly serverPublicKey: string };
-  /** A browser-saved pairing in IndexedDB (migrated from legacy host relay-pcs or paired directly), opened without an account. */
-  readonly saved?: {
-    readonly deviceId?: string;
-    readonly publicSpki?: string;
-    readonly relay?: string;
-    readonly serverPublicKey: string;
-    readonly direct?: readonly string[] | undefined;
-  };
 }
 
 /**
@@ -107,16 +78,6 @@ export interface AccountOtherPc {
   readonly reason?: PcOpenReason;
 }
 
-/** A session to one PC: what routedTransport sends that PC's requests through. */
-export type OtherPcTransport = Transport & {
-  close(): void;
-  readonly role?: "watch" | "drive" | undefined;
-  readonly answeredRoute?: "relay" | "lan" | "tailscale" | undefined;
-  readonly activeRelay?: string | undefined;
-  readonly rttMs?: number | undefined;
-  onLatencyChange?(listener: () => void): () => void;
-};
-
 export interface OtherPcEvents {
   /** the PC's roster pushed, or read again (its own entry is this row's) */
   machines(machines: readonly Machine[]): void;
@@ -129,13 +90,9 @@ export interface OtherPcEvents {
 }
 
 export interface OtherPcsDeps {
-  /**
-   * Opens a session with this device's saved key for the PC; rejects when it cannot (off, revoked, gone). `fatal`: the
-   * PC turned this device away after it was in, so no later attempt can do better.
-   */
-  open(serverId: string, signal: AbortSignal, fatal: (error: Error) => void, candidate: OtherPcCandidate): Promise<OtherPcTransport>;
-  /** subscribes to the PC's machine events over its session, for the row `machineId` */
-  events(machineId: string, transport: OtherPcTransport, events: OtherPcEvents): () => void;
+  open: OpenOtherPc;
+  /** subscribes to the PC's machine events over its session, for the row `machineId`; `read` asks that PC for its roster now */
+  events(machineId: string, transport: OtherPcTransport, events: OtherPcEvents): (() => void) & { readonly read?: () => void };
   readonly hidden: () => boolean;
   readonly now?: () => number;
   onVisibility(listener: () => void): () => void;
@@ -154,7 +111,7 @@ interface Connection {
   readonly abort: AbortController;
   opening?: Promise<OtherPcTransport>;
   transport: OtherPcTransport | null;
-  stopEvents: (() => void) | null;
+  stopEvents: ReturnType<OtherPcsDeps["events"]> | null;
   stopRoute?: () => void;
   /** the PC's own entry of its roster, once its event stream sent one */
   self: Machine | null;
@@ -242,6 +199,17 @@ export class OtherPcs {
   onPush(listener: (row: Machine) => void): () => void {
     this.pushListeners.add(listener);
     return () => { this.pushListeners.delete(listener); };
+  }
+
+  /** Whether the PC pushes its roster now: its stream is up, and no reads stand in for it. */
+  pushes(machineId: string): boolean {
+    const connection = this.connections.get(machineId);
+    return connection?.live === true && !connection.polling;
+  }
+
+  /** Reads the PC's roster once, now, over the session this page has with it; one with no session sends it as it opens. */
+  readRoster(machineId: string): void {
+    this.connections.get(machineId)?.stopEvents?.read?.();
   }
 
   onMachineMessage(listener: MachineMessageListener): () => void {
@@ -768,7 +736,7 @@ export function currentOtherPcs(): OtherPcs | null {
   return installed;
 }
 
-/** Other PCs opened by this browser, desktop window or phone. */
+/** Other PCs opened by this browser or phone. */
 export function useOtherPcRows(store: RosterStore) {
   const [pcs] = useState(currentOtherPcs);
   useEffect(() => {

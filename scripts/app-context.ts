@@ -47,6 +47,7 @@ export async function appContext(browser: Browser, overrides: BrowserContextOpti
   context.close = (options) => closeSaid(context, () => close(options));
   if (testRenderer && (TEST_RENDERER === "webgl2" || TEST_RENDERER === "dom")) {
     await context.addInitScript((choice) => {
+      if (window.top !== window) return;
       localStorage.setItem("ovis:renderer", JSON.stringify(choice));
       if (choice !== "webgl2") return;
       // the choice is a request: a pane that draws with DOM without naming why (data-renderer-fallback, set with the kind)

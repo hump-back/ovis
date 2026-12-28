@@ -1,0 +1,27 @@
+{
+ "question": {
+  "text": "Update available · 0.179.0 → 0.999.0",
+  "about": "Release notes: https://github.com/openai/codex/releases/latest",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "detail": null,
+    "label": "Update now (runs `npm install -g @openai/codex`)"
+   },
+   {
+    "id": "2",
+    "detail": null,
+    "label": "Skip"
+   },
+   {
+    "id": "3",
+    "detail": null,
+    "label": "Skip until next version"
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

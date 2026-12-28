@@ -215,6 +215,46 @@ describe("a terminal another web bridge holds", () => {
   }, 30_000);
 });
 
+describe("a terminal the new screens of the same Ovis have open", () => {
+  it("is open on both, whichever came first", async () => {
+    const paneId = await pane();
+    const opensNew = () => {
+      const ws = new WebSocket(`ws://127.0.0.1:${first.port}/v1/panes/${encodeURIComponent(paneId)}/terminal?viewer=${crypto.randomUUID()}&columns=50&rows=20&fit=always`);
+      sockets.push(ws);
+      ws.binaryType = "arraybuffer";
+      const seen = { size: "", text: "", ends: 0 };
+      ws.addEventListener("message", ({ data }) => {
+        if (typeof data !== "string") { seen.text += new TextDecoder().decode(data as ArrayBuffer); return; }
+        const word = JSON.parse(data) as { type: string; columns: number; rows: number };
+        if (word.type === "screen") Object.assign(seen, { size: `${word.columns}x${word.rows}`, text: "" });
+        if (word.type === "end") seen.ends++;
+      });
+      return { ws, seen, type: (text: string) => ws.send(new TextEncoder().encode(text)) };
+    };
+    const today = connect(first.port, paneId);
+    await today.open;
+    const attach = () => today.send({ type: "attach", pane_id: paneId, cols: 100, rows: 30 });
+    attach();
+    await until(() => today.state.ready === 1, "today's page has it");
+    const phone = opensNew();
+    await until(() => phone.seen.size === "100x30" && phone.seen.text.length > 0, "the phone looks on");
+    phone.type("echo fr''om-phone\r");
+    await until(() => [today.state.tail, phone.seen.text].every((text) => text.includes("from-phone")), "both show what the phone typed");
+    today.send({ type: "input", pane_id: paneId, text: "echo fr''om-today\r" });
+    await until(() => [today.state.tail, phone.seen.text].every((text) => text.includes("from-today")), "both show what was typed in today's page");
+
+    today.send({ type: "detach", pane_id: paneId });
+    await until(() => phone.seen.size === "50x20", "the phone has it alone, at its own size");
+    attach();
+    await until(() => today.state.ready === 2, "today's page has it again");
+    await until(() => phone.seen.size === "100x30", "and the phone looks on again");
+    phone.type("echo st''ill\r");
+    await until(() => [today.state.tail, phone.seen.text].every((text) => text.includes("still")), "both show what the phone typed");
+    expect(today.state.errors).toEqual([]);
+    expect([today.state.exits, phone.seen.ends]).toEqual([0, 0]);
+  }, 30_000);
+});
+
 describe("an attach classified as held", () => {
   it("is only herdr's own refusal: other output gets bounded live-terminal recovery", async () => {
     const paneId = await pane();

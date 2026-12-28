@@ -2,12 +2,12 @@ import type { Root } from "react-dom/client";
 import type { RelayOffer } from "../../../../../packages/mux/relay-offer.ts";
 import type { TelemetryOpenWay } from "../../../../../packages/protocol/telemetry.ts";
 import type { createAccountController, PairingConsent } from "./accountController.ts";
-import type { nativeDirectSocket, nativeDirectTailnet } from "./directSocket.ts";
-import type { RelayDevice, SavedDevice, ShellDeviceStore } from "./device.ts";
+import type { nativeDirectSocket, nativeDirectTailnet } from "../../../../../next/bridge/lib/relay/directSocket.ts";
+import type { RelayDevice, SavedDevice, ShellDeviceStore } from "../../../../../next/bridge/lib/relay/device.ts";
 import type { createPcSweep } from "./pcSweepOpen.ts";
-import type { PcFinding, ProbeTarget } from "./pcStatus.ts";
-import type { AccountView, Attempt, RelayShellMount, RelayShellState, ShellEntry } from "./shellState.ts";
-import type { openRelayTransport, RelayTransport } from "./transport.ts";
+import type { PcFinding, ProbeTarget } from "../../../../../next/bridge/lib/relay/pcStatus.ts";
+import type { AccountView, Attempt, RelayShellMount, RelayShellState, ShellEntry } from "../../../../../next/bridge/lib/relay/shellState.ts";
+import type { openRelayTransport, RelayTransport } from "../../../../../next/bridge/lib/relay/transport.ts";
 import type { createUpdateFlow } from "./updateFlow.ts";
 
 export type LaunchTarget =
@@ -75,6 +75,8 @@ export interface ShellPorts {
   readonly launching: boolean;
   readonly signedInNow: boolean;
   readonly entries: number;
+  /** whether the person went on (Cancel, a link) since the front page came up: it opens no PC by itself then */
+  readonly frontMoved: boolean;
   readonly shown: RelayShellState | null;
   // the shell's variables a part writes
   /** the account did not answer the last wait for it: pages go on with what they have until a read lands */

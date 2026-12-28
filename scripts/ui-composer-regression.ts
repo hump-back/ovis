@@ -56,19 +56,18 @@ export async function uiComposerStart(m: UiShared, s: UiSetup, a: UiDesktopPage)
     await openSettingsPage(page, "PCs & devices");
     await page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Add a connection", exact: true }).click();
     const connectSheet = page.getByRole("dialog", { name: "Add a connection", exact: true });
-    await connectSheet.locator('.connect-tabs [data-tab="ssh"]').click();
-    const sshAdd = connectSheet.locator(".connect-ssh-form").getByRole("button", { name: "Connect", exact: true });
-    assert.equal(await sshAdd.isDisabled(), true, "Connect waits for an address");
-    await connectSheet.getByLabel("Add another PC from this one", { exact: true }).fill("qa@pc.invalid");
-    await sshAdd.click();
-    await page.getByRole("dialog", { name: "Add PC", exact: true }).waitFor();
-    assert.equal(await page.getByRole("dialog", { name: "Add PC", exact: true }).getByLabel("SSH alias or user@address", { exact: true }).inputValue(), "qa@pc.invalid", "Add PC opens with the typed address");
-    assert.equal(await connectSheet.count(), 0, "Add PC closes the Add a connection sheet");
-    assert.equal(await page.getByRole("dialog", { name: "Settings" }).count(), 0, "Add PC closes Settings");
-    await page.getByRole("button", { name: "Close PC setup", exact: true }).click();
-    await page.getByRole("dialog", { name: "Add PC", exact: true }).waitFor({ state: "hidden" });
-    await until(async () => await page.evaluate(() => document.activeElement?.matches(".sidebar-toggle, .drawer-toggle") ?? false), "focus returns to the workspace-list toggle after Add PC closes");
-    console.log("PASS Add PC opens from Settings, and the sidebar has no top bar");
+    await connectSheet.locator('.connect-tabs [data-tab="address"]').click();
+    const addressForm = connectSheet.locator(".connect-address-form");
+    const connectByAddress = addressForm.getByRole("button", { name: "Connect", exact: true });
+    assert.equal(await connectByAddress.isDisabled(), true, "Connect waits for an address");
+    await addressForm.getByLabel("PC address", { exact: true }).fill("https://pc.invalid");
+    assert.equal(await connectByAddress.isDisabled(), false, "a typed address lets Connect be pressed");
+    await connectSheet.getByRole("button", { name: "Close", exact: true }).click();
+    await connectSheet.waitFor({ state: "detached" });
+    assert.equal(await page.getByRole("dialog", { name: "Settings" }).count(), 1, "closing Add a connection leaves Settings open");
+    await page.getByRole("button", { name: "Close settings", exact: true }).click();
+    await page.getByRole("dialog", { name: "Settings" }).waitFor({ state: "hidden" });
+    console.log("PASS Add a connection takes another PC's address in Settings, and the sidebar has no Add PC button");
 
     const sidebarWidths = () => page.evaluate(() => ({
       sidebar: Math.round(document.querySelector(".sidebar")!.getBoundingClientRect().width),
@@ -641,43 +640,6 @@ export async function uiComposerFiles(m: UiShared, s: UiSetup, a: UiDesktopPage)
     await until(async () => /^@\S*twelfth-\S* 한$/.test(await composer.inputValue()), "the path joins the committed candidate");
     held.clear();
     await composer.fill("");
-    await page.evaluate(() => {
-      class FakeSpeech {
-        lang = ""; continuous = false; interimResults = false;
-        onaudiostart: (() => void) | null = null; onresult: ((event: unknown) => void) | null = null;
-        onerror: ((event: unknown) => void) | null = null; onend: (() => void) | null = null;
-        start() { (window as unknown as { fakeSpeech: FakeSpeech }).fakeSpeech = this; setTimeout(() => this.onaudiostart?.(), 0); }
-        stop() { setTimeout(() => this.onend?.(), 0); }
-        abort() { this.onend?.(); }
-      }
-      const speech = window as unknown as Record<string, unknown>;
-      speech.realSpeech = { SpeechRecognition: speech.SpeechRecognition, webkitSpeechRecognition: speech.webkitSpeechRecognition };
-      Object.assign(window, { SpeechRecognition: FakeSpeech, webkitSpeechRecognition: FakeSpeech });
-    });
-    await selectPane(paneA);
-    await selectPane(paneB);
-    await composer.pressSequentially("/");
-    await pickFiles("thirteenth.txt");
-    await until(() => held.has("thirteenth.txt"), "thirteenth upload in flight");
-    await finish("thirteenth.txt");
-    await Bun.sleep(300);
-    assert.equal(await composer.inputValue(), "/", "the path waits on the lone slash");
-    const mic = page.locator(".composer .voice-mic");
-    await mic.focus();
-    await page.keyboard.press("Enter");
-    await until(() => page.evaluate(() => "fakeSpeech" in window), "dictation listening");
-    await Bun.sleep(1200);
-    await page.evaluate(() => (window as unknown as { fakeSpeech: { onresult: (event: unknown) => void } }).fakeSpeech.onresult({ results: { length: 1, 0: { isFinal: true, 0: { transcript: "review this" } } } }));
-    await page.keyboard.press("Enter");
-    await until(async () => /@\S*thirteenth-\S* /.test(await composer.inputValue()), "the path goes in once dictation ends the command");
-    assert.match(await composer.inputValue(), /review this/);
-    await page.evaluate(() => {
-      const speech = window as unknown as Record<string, unknown>;
-      Object.assign(window, speech.realSpeech as object);
-      delete speech.realSpeech;
-      delete speech.fakeSpeech;
-    });
-    await composer.fill("");
     await selectPane(paneA);
     await selectPane(paneB);
     held.clear();
@@ -694,7 +656,7 @@ export async function uiComposerFiles(m: UiShared, s: UiSetup, a: UiDesktopPage)
     const tileRemove = page.locator(".composer-attachment button");
     while (await tileRemove.count() > 0) await tileRemove.first().click();
     await composer.fill("");
-    console.log("PASS paths wait for a /command, typed or dictated, or an IME composition to finish, and selections keep their direction");
+    console.log("PASS paths wait for a typed /command or an IME composition to finish, and selections keep their direction");
 
     const MAX_COMPOSER_CHARS = 20_000; // apps/web/src/lib/compose.ts; importing it would load the app's modules here
     const statusHint = page.locator(".composer-status-hint");

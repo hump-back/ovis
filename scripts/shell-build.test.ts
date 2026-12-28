@@ -1,11 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { pagePolicy } from "../apps/host/services/files/file-view.ts";
 import { CONTENT_SECURITY_POLICY, IMMUTABLE_CACHE, REVALIDATE, shellContentSecurityPolicy } from "../apps/host/routes/static.ts";
 import { RENDER_PATH } from "../packages/protocol/render-host.ts";
 import { injectBootstrap } from "./theme-bootstrap-build.ts";
-import { ANDROID_APP_FINGERPRINTS, APP_ID, IOS_APP_ID, MISSING_ASSET_PAGE, RENDER_DOCUMENT, SHELL_FILE_NAMES, SHELL_META, shellBuild, shellFiles, shellHeaders, shellIndexHtml, shellManifest, shellRedirects } from "./shell-build.ts";
+import { ANDROID_APP_FINGERPRINTS, APP_ID, IOS_APP_ID, MISSING_ASSET_PAGE, RENDER_DOCUMENT, SHELL_FILE_NAMES, SHELL_META, shellBuild, shellFiles, shellHeaders, shellIndexHtml, shellManifest, shellPolicies, shellRedirects } from "./shell-build.ts";
 
 const root = join(import.meta.dir, "..");
 const indexHtml = readFileSync(join(root, "apps", "web", "index.html"), "utf8");
@@ -24,22 +23,24 @@ function headerBlocks(text: string): Map<string, string[]> {
 }
 
 describe("the shell's page", () => {
-  const renderHost = () => {
+  /** `at`: today's screens have the first in that document, the new ones the second. */
+  const renderHost = (at = 0) => {
     const html = shellFiles(manifest)["render.html"] ?? "";
-    const script = /<script>([\s\S]*)<\/script>/.exec(html)?.[1];
+    const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)][at]?.[1];
     expect(script).toBeDefined();
     const listeners = new Set<(event: unknown) => void>();
     const parent = { postMessage() {} };
     const calls: string[] = [], frames: Array<{ sandbox: string | null; srcdoc: string }> = [];
     const document = {
       open: () => calls.push("open"), write: (html: string) => calls.push(html), close: () => calls.push("close"),
+      head: { append: (meta: { httpEquiv: string; content: string }) => calls.push(`${meta.httpEquiv}: ${meta.content}`) },
       createElement: (tag: string) => { const attrs = new Map<string, string>(); return { tag, srcdoc: "", style: { cssText: "" }, setAttribute: (name: string, value: string) => { attrs.set(name, value); }, attrs }; },
       body: { replaceChildren: (node: { tag: string; srcdoc: string; attrs: Map<string, string> }) => { calls.push(`frame:${node.tag}`); frames.push({ sandbox: node.attrs.get("sandbox") ?? null, srcdoc: node.srcdoc }); } },
     };
     new Function("parent", "document", "addEventListener", "removeEventListener", script ?? "")(parent, document,
       (_type: string, listener: (event: unknown) => void) => listeners.add(listener),
       (_type: string, listener: (event: unknown) => void) => listeners.delete(listener));
-    const fire = (source: unknown, data: unknown) => { for (const listener of listeners) listener({ source, data }); };
+    const fire = (source: unknown, data: unknown) => { for (const listener of listeners) listener({ source, data, ports: [] }); };
     return { parent, calls, frames, listeners, fire };
   };
 
@@ -67,6 +68,27 @@ describe("the shell's page", () => {
       expect(frames).toEqual([{ sandbox: "", srcdoc: "<body><script>run()</script>owned</body>" }]);
       expect(listeners.size).toBe(0);
     }
+  });
+
+  it("draws a page of the new screens in a frame of its own under a policy said there too, with a guard before the scripts the person asked for", () => {
+    const draw = (scripts?: boolean) => {
+      const { parent, calls, frames, fire } = renderHost(1);
+      fire({}, { type: "ovis-page", html: "foreign", scripts: true });
+      fire(parent, { type: "ovis-render", html: "of today's screens", scripts: true });
+      expect(calls).toEqual([]);
+      fire(parent, { type: "ovis-page", html: "<body>owned</body>", scripts });
+      fire(parent, { type: "ovis-page", html: "second", scripts: true });
+      expect(calls).toEqual([expect.stringMatching(/^Content-Security-Policy: default-src 'none'; /), "frame:iframe"]);
+      return frames[0]!;
+    };
+    expect([draw(), draw(false)]).toEqual(Array(2).fill({ sandbox: "", srcdoc: '<!doctype html><base href="about:srcdoc"><body>owned</body>' }));
+    const words = [draw(true), draw(true)].map(({ sandbox, srcdoc }) => {
+      expect(sandbox).toBe("allow-scripts");
+      return /^<!doctype html><base [^>]*><meta http-equiv="Content-Security-Policy" content="script-src 'nonce-(\d{20,})' 'unsafe-eval'"><script nonce="(\d+)">[^]*?<\/script><body>owned<\/body>$/.exec(srcdoc)!.slice(1);
+    });
+    // a word for this one page, by which nothing else begins
+    expect(words.map(([named, given]) => named === given)).toEqual([true, true]);
+    expect(words[0]![0]).not.toBe(words[1]![0]);
   });
 
   it("carries the shell meta, which the app's page does not", () => {
@@ -156,6 +178,14 @@ describe("the shell's redirects", () => {
       ["/s/*", "/index.html", "200"],
     ]);
   });
+
+  it("give the new screens their page only in a build that has it", () => {
+    expect(shellRedirects() + shellHeaders()).not.toContain("next");
+    const rules = shellRedirects(true).split("\n");
+    expect(rules.indexOf("/s/:id/next/ /next 200")).toBeGreaterThan(-1);
+    expect(rules.indexOf("/s/:id/next/ /next 200")).toBeLessThan(rules.indexOf("/s/* /index.html 200"));
+    expect(headerBlocks(shellHeaders(true)).get("/next")).toEqual([`Cache-Control: ${REVALIDATE}`]);
+  });
 });
 
 describe("the shell's headers", () => {
@@ -167,10 +197,13 @@ describe("the shell's headers", () => {
   });
 
   it("give the render host the page policy alone, detaching the shell's first, and render.html at its own address too", () => {
-    expect(blocks.get(RENDER_PATH)).toEqual(["! Content-Security-Policy", `Content-Security-Policy: ${pagePolicy(null)}`]);
-    expect(blocks.get(RENDER_DOCUMENT)).toEqual(["! Content-Security-Policy", `Content-Security-Policy: ${pagePolicy(null)}`]);
-    expect(pagePolicy(null)).not.toMatch(/'nonce-|'sha(?:256|384|512)-/);
-    expect(pagePolicy(null)).toContain("sandbox allow-scripts");
+    const { render } = shellPolicies(), sent = ["! Content-Security-Policy", `Content-Security-Policy: ${render}`, "Connection-Allowlist: (response-origin)"];
+    expect(blocks.get(RENDER_PATH)).toEqual(sent);
+    expect(blocks.get(RENDER_DOCUMENT)).toEqual(sent);
+    expect(render).not.toMatch(/'nonce-|'sha(?:256|384|512)-|https?:/);
+    expect(render).toStartWith("sandbox allow-scripts; default-src 'none'; ");
+    // the new screens' page has this address, and a link to a heading leads into it by that
+    expect(render).toContain("; base-uri about:; ");
   });
 
   it("cache hashed assets for good and revalidate the shell, the worker and the manifest, under a scope too", () => {

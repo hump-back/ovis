@@ -1,0 +1,54 @@
+{
+ "entries": [
+  {
+   "id": "736.0",
+   "type": "user",
+   "at": 1792489890206,
+   "text": "FIXTURE-TURN say hello",
+   "files": []
+  },
+  {
+   "id": "1121.0",
+   "type": "text",
+   "at": 1792489890210,
+   "text": "Fixture answer for the handoff recording.",
+   "ends": true
+  },
+  {
+   "id": "1705.0",
+   "type": "user",
+   "at": 1792489890359,
+   "text": "FIXTURE-TURN say goodbye",
+   "files": []
+  },
+  {
+   "id": "1936.0",
+   "type": "text",
+   "at": 1792489890361,
+   "text": "Fixture answer for the handoff recording.",
+   "ends": true
+  },
+  {
+   "id": "2520.0",
+   "type": "note",
+   "at": 1792489891775,
+   "text": "# Handoff\n\nFixture handoff document: the user asked for a greeting and got one.",
+   "of": "summary"
+  }
+ ],
+ "shown": [
+  "FIXTURE-TURN say hello",
+  "Fixture answer for the handoff recording.",
+  "FIXTURE-TURN say goodbye",
+  "Fixture answer for the handoff recording."
+ ],
+ "before": null,
+ "after": "2866",
+ "runs": {
+  "model": {
+   "id": "handoff-fixture/handoff",
+   "name": "handoff"
+  }
+ },
+ "over": true
+}

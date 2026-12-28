@@ -5,14 +5,14 @@ import { openPage, type Page } from "./page.fixture.ts";
 import { DEFAULT_ALERTS } from "../../../../packages/protocol/notify-policy.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ensurePushSubscription, pushStillStands, pushSupported, registerPendingPush, removePushSubscription, testDevicePush } from "./push.ts";
+import { ensurePushSubscription, pushStillStands, pushSupported, registerPendingPush, removePushSubscription, testDevicePush } from "../../../../next/bridge/lib/push.ts";
 import { ApiError } from "@ovis/sdk/host";
-import { confirmation } from "./pushConfirm.ts";
-import { notificationState, refreshNotificationState, requestNotificationPermission } from "./notifications.ts";
+import { confirmation } from "../../../../next/bridge/lib/pushConfirm.ts";
+import { notificationState, refreshNotificationState, requestNotificationPermission } from "../../../../next/bridge/lib/notifications.ts";
 import { useNotificationSwitch } from "./useNotifications.ts";
 import { fakeIndexedDB } from "./indexedDB.fake.ts";
 import type { FakeIndexedDB } from "./indexedDB.fake.ts";
-import { indexedDeviceStore, indexedPendingPush } from "./relay/device.ts";
+import { indexedDeviceStore, indexedPendingPush } from "../../../../next/bridge/lib/relay/device.ts";
 
 /**
  * The device-side subscription flow against a stand-in browser whose PushManager, like
@@ -265,7 +265,7 @@ it("still cleans up the browser subscription when registration fails", async () 
 describe("in the phone app", () => {
   /** The page has no service worker and no Notification. */
   const KEYS = { p256dh: Buffer.from(new Uint8Array(65).fill(9)).toString("base64url"), auth: Buffer.from(new Uint8Array(16).fill(3)).toString("base64url") };
-  let app: { permission: string; answer: string; saved: string | null; made: number; calls: string[]; checkGate: Promise<void> | null };
+  let app: { permission: string; answer: string; saved: string | null; earlier?: string[]; made: number; calls: string[]; checkGate: Promise<void> | null };
   let sent: Array<{ url: string; method: string | undefined; body: unknown }>;
   const subscription = (endpoint: string) => ({ endpoint, expirationTime: null, keys: KEYS });
 
@@ -285,11 +285,11 @@ describe("in the phone app", () => {
           return { notifications: app.permission };
         }
         if (method === "subscribe") {
-          expect(options).toEqual({ applicationServerKey: SERVER_KEY });
+          expect(options).toEqual({ applicationServerKey: SERVER_KEY, renew: true });
           app.saved ??= `https://push.ovis.sh/v1/push/${++app.made}`;
-          return { subscription: subscription(app.saved) };
+          return { subscription: subscription(app.saved), ...(app.earlier && { earlier: app.earlier }) };
         }
-        if (method === "getSubscription") return { subscription: app.saved === null ? null : subscription(app.saved) };
+        if (method === "getSubscription") return { subscription: app.saved === null ? null : subscription(app.saved), ...(app.saved !== null && app.earlier && { earlier: app.earlier }) };
         if (method === "unsubscribe") app.saved = null;
         return undefined;
       },
@@ -370,6 +370,113 @@ describe("in the phone app", () => {
     expect(app.calls).toEqual(["OvisPush.subscribe", "OvisPush.unsubscribe", "OvisPush.subscribe"]);
     expect(registered).toEqual([first!, repaired!]);
   });
+
+  /** What a PC does with this phone's endpoints: an older one rings each it holds, a newer one the last registered. */
+  function pcOf(kind: "older" | "newer") {
+    const held = new Set<string>();
+    let fails: ((method: string) => boolean) | null = null;
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      if (url === "/api/push") return Response.json({ public_key: SERVER_KEY });
+      if (url !== "/api/push/subscribe") return new Response(null, { status: 404 });
+      if (fails?.(init?.method ?? "")) return new Response(null, { status: 503 });
+      const body = JSON.parse(init?.body as string) as { endpoint?: string; subscription?: { endpoint: string } };
+      if (init?.method === "POST") { held.delete(body.subscription!.endpoint); held.add(body.subscription!.endpoint); }
+      else if (kind === "newer" && held.has(body.endpoint!)) held.clear();
+      else held.delete(body.endpoint!);
+      return new Response(null, { status: 204 });
+    }) as typeof fetch;
+    return {
+      rings: () => kind === "older" ? [...held] : [...held].slice(-1),
+      held: () => [...held],
+      failOnce: (method: string) => { fails = (asked) => { if (asked !== method) return false; fails = null; return true; }; },
+    };
+  }
+
+  for (const kind of ["older", "newer"] as const) {
+    describe(`with a PC of ${kind === "older" ? "an older" : "this"} version`, () => {
+      it("has the PC ring only the endpoint the app renewed", async () => {
+        const pc = pcOf(kind);
+        await ensurePushSubscription();
+        app.saved = null; // the app's own renewal: the next subscribe gives another
+        const renewed = await ensurePushSubscription();
+        expect(renewed).toBe("https://push.ovis.sh/v1/push/2");
+        expect(pc.held()).toEqual([renewed!]);
+      });
+
+      for (const method of ["DELETE", "POST"]) {
+        it(`ends with that one alone after the PC did not take the ${method} of a renewal`, async () => {
+          const pc = pcOf(kind);
+          await ensurePushSubscription();
+          app.saved = null;
+          pc.failOnce(method);
+          await expect(ensurePushSubscription()).rejects.toBeInstanceOf(ApiError);
+          expect(pc.rings().length).toBeLessThanOrEqual(1);
+          const endpoint = await ensurePushSubscription();
+          expect(app.made).toBe(2);
+          expect(pc.held()).toEqual([endpoint!]);
+        });
+      }
+
+      it("has the PC drop what the app knows it had, where this page does not know it", async () => {
+        const pc = pcOf(kind);
+        const relay = await ensurePushSubscription();
+        window.localStorage.clear(); // another address of the PC, or the site's storage was cleared
+        app.saved = null;
+        const tailnet = await ensurePushSubscription();
+        window.localStorage.clear();
+        app.saved = null;
+        app.earlier = [tailnet!, relay!];
+        const renewed = await ensurePushSubscription();
+        expect(pc.held()).toEqual([renewed!]);
+      });
+
+      it("has the PC drop what another address of it renewed since", async () => {
+        const pc = pcOf(kind);
+        const first = await ensurePushSubscription();
+        app.saved = null; // the other address renews, and drops the first
+        app.earlier = [first!];
+        const second = await ensurePushSubscription();
+        window.localStorage.setItem("ovis:push-taken:", first!); // back here, where the first is still the one known
+        app.saved = null;
+        app.earlier = [second!, first!];
+        const third = await ensurePushSubscription();
+        expect(pc.held()).toEqual([third!]);
+        await removePushSubscription();
+        expect(pc.held()).toEqual([]);
+      });
+
+      it("ends all the app knows the PC had when alerts go off", async () => {
+        const pc = pcOf(kind);
+        const relay = await ensurePushSubscription();
+        window.localStorage.clear();
+        app.saved = null;
+        await ensurePushSubscription();
+        app.earlier = [relay!];
+        await removePushSubscription();
+        expect(pc.held()).toEqual([]);
+      });
+
+      it("ends the endpoint the PC took when alerts go off before it heard of the renewed one", async () => {
+        const pc = pcOf(kind);
+        await ensurePushSubscription();
+        app.saved = null;
+        pc.failOnce("DELETE");
+        await expect(ensurePushSubscription()).rejects.toBeInstanceOf(ApiError);
+        await removePushSubscription();
+        expect(pc.held()).toEqual([]);
+        expect(app.saved).toBeNull();
+      });
+
+      it("ends the endpoint the PC took where the app has none for it any more", async () => {
+        const pc = pcOf(kind);
+        await ensurePushSubscription();
+        app.saved = null;
+        await removePushSubscription();
+        expect(pc.held()).toEqual([]);
+        expect(app.calls).not.toContain("OvisPush.unsubscribe");
+      });
+    });
+  }
 
   it("has the PC forget the subscription first, then the app, when alerts are turned off", async () => {
     const endpoint = await ensurePushSubscription();

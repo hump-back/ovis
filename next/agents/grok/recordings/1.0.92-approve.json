@@ -1,0 +1,32 @@
+{
+ "question": {
+  "text": "Clean up",
+  "about": "rm -rf ./scratch && echo done > flag.txt",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes, proceed",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "No, reject (type to add feedback)",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "Never allow: rm -rf",
+    "detail": null
+   },
+   {
+    "id": "4",
+    "label": "Yes, and don't ask again for anything (always-approve mode)",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

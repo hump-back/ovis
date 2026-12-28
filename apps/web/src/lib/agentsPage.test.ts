@@ -13,7 +13,7 @@ const integration = (target: string, command: string, state: AgentIntegration["s
   ({ target, label: target, command, available, state });
 
 describe("agentsPage", () => {
-  const agents = [row("claude", found("2.1.311")), row("codex", found("0.163.0")), row("copilot"), row("omo", found("3.4.0")), row("agy", found("1.4.4"))];
+  const agents = [row("claude", found("2.1.311")), row("codex", found("0.163.0")), row("opencode"), row("omo", found("3.4.0")), row("agy", found("1.4.4"))];
   const providers = [account("claude", "claude:a"), account("cursor", "cursor:me"), account("claude", "claude:cliproxy:team"), account("copilot", "copilot:me"), account("codex", "codex:b", "expired")];
 
   it("puts each account under the installed agent that signs in to its provider, hub accounts included", () => {
@@ -39,8 +39,8 @@ describe("agentsPage", () => {
   });
 
   it("offers to install only what the PC surely lacks and has a command for", () => {
-    const page = agentsPage({ agents: [...agents, row("muse")], providers: [], integrations: [], accountsHere: true });
-    expect(page.installable.map((agent) => agent.id)).toEqual(["copilot"]);
+    const page = agentsPage({ agents: [...agents, catalogRow(AGENT_CATALOG.find((entry) => entry.id === "dsh-tui")!, "windows", missing)], providers: [], integrations: [], accountsHere: true });
+    expect(page.installable.map((agent) => agent.id)).toEqual(["opencode"]);
   });
 
   it("says the PC cannot tell what it has when no agent's install state is known, and offers no Install", () => {
@@ -51,7 +51,7 @@ describe("agentsPage", () => {
   });
 
   it("matches herdr's integration to the agent by its target or its executable, and keeps every other one the PC has a trace of, found ones first", () => {
-    const integrations = [integration("claude", "claude"), integration("antigravity_cli", "agy", "outdated"), integration("droid", "droid", "not_installed"), integration("kimi", "kimi", "not_installed", false), integration("codex", "codex", "not_installed"), integration("copilot", "copilot", "not_installed", false), integration("pi", "pi", "current", false)];
+    const integrations = [integration("claude", "claude"), integration("antigravity_cli", "agy", "outdated"), integration("droid", "droid", "not_installed"), integration("omp", "omp", "not_installed", false), integration("codex", "codex", "not_installed"), integration("opencode", "opencode", "not_installed", false), integration("pi", "pi", "current", false)];
     const page = agentsPage({ agents, providers: [], integrations, accountsHere: true });
     expect(page.rows.map((entry) => entry.integration?.target ?? null)).toEqual(["claude", "codex", null, "antigravity_cli"]);
     expect(page.otherIntegrations.map((entry) => entry.target)).toEqual(["droid", "pi"]);

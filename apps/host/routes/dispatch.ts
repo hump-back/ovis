@@ -11,7 +11,7 @@ import type { ClientConnectionLog } from "./client-connection-log.ts";
 import type { RequestLog } from "./request-log.ts";
 import type { AuditLog } from "../services/access/audit-log.ts";
 import type { OrderSequence } from "../platform/order-sequence.ts";
-import { DEFAULT_PORT, type SessionSnapshot } from "../../../packages/protocol/protocol.ts";
+import type { SessionSnapshot } from "../../../packages/protocol/protocol.ts";
 import { type DeviceMatch, type DeviceStore, newStreamKey, streamCookie, streamKeys } from "../services/access/devices.ts";
 import type { PreferenceStore } from "../services/preferences.ts";
 import type { SeenStore } from "../services/notify/seen.ts";
@@ -22,6 +22,7 @@ import { requestOrigin, serveStatic, staticSite } from "./static.ts";
 import { compressResponse } from "./compress.ts";
 import type { ShellAgentLocator } from "../agents/shell-agents.ts";
 import type { AgentDetector } from "../panes/agent-catalog-detect.ts";
+import type { Next } from "../../../next/server/index.ts";
 import type { MoveService } from "../services/machines/runtime-move-service.ts";
 import type { BrowserControls } from "../services/browser/browser-control.ts";
 import type { BrowserPanels } from "../services/browser/browser-panels.ts";
@@ -33,7 +34,6 @@ import type { accountRowsFor } from "../account/account-row-source.ts";
 import type { RelayService } from "../relay/service.ts";
 import type { SystemSampler } from "../services/system-stats.ts";
 import type { UsageAccountList } from "../services/usage/usage-account-list.ts";
-import type { PeerUsageSync } from "../services/usage/usage-peer.ts";
 import type { JoinNotices } from "../services/access/join-notices.ts";
 import type { PiSessionReader } from "../agents/pi/pi-session-metadata.ts";
 import type { HerdrSidebarConfig } from "../herdr-host/herdr-sidebar.ts";
@@ -41,7 +41,6 @@ import type { ServerOptions } from "./server-options.ts";
 import type { CLIProxyRoutes } from "./cliproxy-routes.ts";
 import type { UsageLoginService } from "../services/usage/usage-login.ts";
 import type { UsageService } from "../services/usage/usage.ts";
-import { handleVoiceRequest, type VoiceService } from "../services/voice.ts";
 import { NO_ROUTE, type RouteAnswer, type RouteRequest } from "./route-request.ts";
 import { deviceRoutes } from "./device-routes.ts";
 import { runtimeRoutes, updateRoutes } from "./runtime-routes.ts";
@@ -50,20 +49,19 @@ import { serviceRoutes, usageRoutes } from "./service-routes.ts";
 import { healthRoutes } from "./health-routes.ts";
 import { localRoutes } from "./local-routes.ts";
 import { askedRoutes } from "./asked-routes.ts";
+import { nextRoutes } from "./next-routes.ts";
 import { browserRoutes } from "./browser-routes.ts";
 import { askRoutes } from "./ask-routes.ts";
 import { delegationRoutes } from "./delegation-routes.ts";
 import { machineExecRoute } from "./machine-exec.ts";
 import { nativeTaskRoutes } from "./native-task-routes.ts";
-import { handlePortalRequest } from "../services/access/portal.ts";
 import { handleAccountRequest } from "../account/routes.ts";
 import { handleRelayRequest } from "../relay/routes.ts";
-import { handleAlertWebhookRequest } from "../services/notify/alert-webhook.ts";
 import { handlePushRequest } from "../services/notify/push-requests.ts";
 
-type PortalStartup = { ok: true } | { ok: false; error: unknown };
-
 export interface RequestServices {
+  /** the new Ovis (next/), served beside this one */
+  readonly next: Next;
   readonly runtimeMove: MoveService | null;
   /** the agents a restart of this PC's runtime stopped; null where the server keeps no record of them */
   readonly stoppedSessions: StoppedSessions | null;
@@ -72,14 +70,10 @@ export interface RequestServices {
   /** this server's route table (handleRequest), which a relay session hands each request it does not refuse itself */
   readonly dispatch: typeof handleRequest;
   readonly options: ServerOptions;
+  /** this server's state folder, taken once as it started: `options.stateDir` where given, else the default of that moment */
+  readonly stateDir: string;
   readonly hostname: string;
   readonly token: string;
-  readonly bridgeToken: string;
-  /**
-   * This server answers its connection server through a protected channel (bridge-channel.ts): the token its registration
-   * names then opens nothing on any other listener, only through that channel's `channel` peer.
-   */
-  readonly bridgeChannel: boolean;
   readonly bootId: string;
   readonly devices: DeviceStore;
   /** the joins no window of this PC has seen yet (apps/host/services/access/join-notices.ts) */
@@ -99,7 +93,6 @@ export interface RequestServices {
   /** the tailnet nodes this PC keeps out (apps/host/services/access/tailnet-nodes.ts), and the WhoIs read that names a request's node */
   readonly tailnetNodes: TailnetNodes;
   readonly whoisNode: (address: string) => Promise<TailnetNode | null>;
-  readonly portalGuards: () => { tokenSet: boolean; serveOnly: boolean };
   readonly shellAgents: ShellAgentLocator;
   readonly agentDetector: AgentDetector;
   readonly agentOffered: (kind: string, checkProfile?: boolean) => Promise<boolean>;
@@ -110,11 +103,9 @@ export interface RequestServices {
   readonly usageLogin: UsageLoginService;
   readonly usage: UsageService;
   readonly usageAccounts: UsageAccountList;
-  readonly peerUsageSync?: PeerUsageSync;
   readonly systemSampler: SystemSampler | null;
   /** the state folder's fonts/, served to every device that may read this PC (apps/host/services/user-fonts.ts) */
   readonly fontsDir: string;
-  readonly voice: VoiceService;
   readonly browserSnapshot: <S extends SessionSnapshot>(snapshot: S) => S;
   readonly core: ReturnType<typeof createCore>;
   readonly seen: SeenStore;
@@ -130,8 +121,6 @@ export interface RequestServices {
   readonly auditLog: AuditLog;
   /** the tailscale CLI /api/access reads and POST /api/access/tailscale/serve runs; unset, the one this PC has */
   readonly tailscaleBinary?: string | null | undefined;
-  readonly portalStartupResult: PortalStartup | undefined;
-  readonly portalStartup: Promise<PortalStartup>;
 }
 
 export interface ServerContext {
@@ -140,11 +129,7 @@ export interface ServerContext {
   upgrade(request: Request, options: { headers?: Bun.HeadersInit; data: SocketData }): boolean;
   readonly port: number | undefined;
   /** `serverId`: the relay identity the device signed in to, which a `link` must name (docs/account.md). */
-  /**
-   * `channel`: the request came through this server's protected channel (bridge-channel.ts), to the listener it binds for
-   * that alone. It is never a local connection, whatever address it comes from, and only a bearer token admits it.
-   */
-  readonly peer: { kind: "socket" } | { kind: "channel" } | { kind: "relay"; device: DeviceMatch; sessionId: string; serverId: string; key: string };
+  readonly peer: { kind: "socket" } | { kind: "relay"; device: DeviceMatch; sessionId: string; serverId: string; key: string };
   readonly services: RequestServices;
   readonly relayBodyBudget?: EventStreamBudget | undefined;
   /**
@@ -154,7 +139,7 @@ export interface ServerContext {
   readonly ownerSocket?: boolean;
   /**
    * The request came to the opt-in LAN HTTPS listener (apps/host/services/access/lan-https.ts), from a private IPv4 peer:
-   * it gets in only with the token or a paired device, never as an open install, by the bridge token,
+   * it gets in only with the token or a paired device, never as an open install,
    * and its wrong tokens share one budget with every other peer there.
    */
   readonly lanHttps?: boolean;
@@ -163,18 +148,13 @@ export interface ServerContext {
 /** the route groups in the order handleRequest asks them */
 const ROUTE_GROUPS: readonly ((route: RouteRequest) => RouteAnswer | Promise<RouteAnswer>)[] = [
   pcRoutes, deviceRoutes, updateRoutes, accountRoutes, serviceRoutes, usageRoutes, notifyRoutes, healthRoutes, runtimeRoutes, moveSuggestionRoutes,
-  browserRoutes, auditRoutes, delegationRoutes, askRoutes, nativeTaskRoutes, machineExecRoute, localRoutes, askedRoutes,
+  browserRoutes, auditRoutes, delegationRoutes, askRoutes, nativeTaskRoutes, machineExecRoute, localRoutes, askedRoutes, nextRoutes,
 ];
 
 export async function handleRequest(request: Request, ctx: ServerContext): Promise<Response | undefined> {
-  const { options, requestLog, portalStartupResult, portalStartup } = ctx.services;
+  const { options, requestLog } = ctx.services;
   return requestLog.handle(request, async (headers) => {
     if (options.profile === "machine") wordHerdrFailures(machineFailure, machineLayoutReason);
-    const startup = portalStartupResult ?? await portalStartup;
-    if (!startup.ok) {
-      setRequestRoute("startup");
-      return compressResponse(request, errorResponse(startup.error));
-    }
     const admitted = await admitRequest(request, headers, ctx);
     if (admitted instanceof Response) return compressResponse(request, admitted);
     // every admitted request another party makes passes here once: the remote action log's one HTTP hook, which writes
@@ -186,7 +166,9 @@ export async function handleRequest(request: Request, ctx: ServerContext): Promi
     } catch (error) {
       response = errorResponse(error);
     }
-    void audited?.end(requestIdContext.getStore()?.route ?? "unmatched", response?.status ?? 101);
+    const routed = requestIdContext.getStore()?.route;
+    void audited?.end(routed ?? "unmatched", response?.status ?? 101);
+    options.telemetry?.host.request(request, routed, response?.status ?? 101, ctx.lanHttps === true, admitted.permissions.readOnly);
     return compressResponse(request, response);
   });
 }
@@ -226,16 +208,12 @@ async function dispatch(route: RouteRequest): Promise<Response | undefined> {
 
   // static client - public even when the API is gated, so the login UI can load
   setRequestRoute("static");
-  return (options.distDir === undefined ? serveStatic : staticSite(options.distDir))(route.pathname, request.headers.get("accept-encoding"), requestOrigin(request));
+  return (options.distDir === undefined ? serveStatic : staticSite(options.distDir))(route.pathname, request.headers.get("accept-encoding"), requestOrigin(request), new URL(request.url).search);
 }
 
-/** Portal, the account and the relay. */
+/** The account and the relay. */
 function accountRoutes(route: RouteRequest): RouteAnswer | Promise<RouteAnswer> {
   const { request, pathname, ctx, access, ownWindow } = route;
-  const { options, portalGuards } = ctx.services;
-  if (pathname === "/api/portal" || pathname.startsWith("/api/portal/")) {
-    return handlePortalRequest(request, pathname, options.portal, { port: ctx.port ?? DEFAULT_PORT, ...portalGuards() });
-  }
   if (pathname.startsWith("/api/account/")) return handleAccountRequest(request, pathname, ctx, access);
   if (pathname === "/api/relay" || pathname.startsWith("/api/relay/")) {
     // the paired device that asks, when one does: a pairing code it starts or is handed goes with it (DeviceStore.revoke)
@@ -244,19 +222,13 @@ function accountRoutes(route: RouteRequest): RouteAnswer | Promise<RouteAnswer> 
   return NO_ROUTE;
 }
 
-/** CLIProxy, voice, and where alerts go: a webhook and push. */
+/** CLIProxy and push. */
 function notifyRoutes(route: RouteRequest): RouteAnswer | Promise<RouteAnswer> {
   const { request, pathname, ctx, permissions } = route;
-  const { cliProxyRoutes, voice } = ctx.services;
-  const { push, alertWebhook } = ctx.services.core;
+  const { cliProxyRoutes } = ctx.services;
+  const { push } = ctx.services.core;
   if (pathname === "/api/cliproxy" || pathname.startsWith("/api/cliproxy/")) { ctx.timeout(request, 60); return cliProxyRoutes.handle(request); }
-  // a long clip can keep a non-streaming provider silent past Bun's 10 s idle limit before the first line
-  if (pathname === "/api/voice" || pathname.startsWith("/api/voice/")) { ctx.timeout(request, 180); return handleVoiceRequest(request, pathname, voice); }
 
-  // Settings → Alerts → Also send to: one destination this PC also posts its alerts to (a watching device: none, above)
-  if (pathname === "/api/alerts/webhook" || pathname === "/api/alerts/webhook/test") return (async () => {
-    try { return (await handleAlertWebhookRequest(request, pathname, alertWebhook, permissions.alertOwner))!; } catch (error) { return errorResponse(error); }
-  })();
   if (pathname === "/api/push" || pathname.startsWith("/api/push/")) return (async () => {
     try {
       // the subscription remembers its browser's stream keys, so that browser's own pairing is not

@@ -9,6 +9,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator } from "playwright-core";
 import panes from "../apps/web/site/demo/fixtures/panes.json";
+import { gotoFirstLoad } from "./browser-page.ts";
 import { withDemoBrowser } from "./demo-browser.ts";
 import { DEMO_PREFIX, serveDemo } from "./demo-server.ts";
 import { closeDocuments } from "./doc-panel.ts";
@@ -59,9 +60,10 @@ await withDemoBrowser({ tempPrefix: "ovis-file-link-other-pane-demo-", afterTran
       const page = await context.newPage();
       page.setDefaultTimeout(10_000);
       page.on("pageerror", (error) => errors.push(error.message));
-      await page.goto(`${baseUrl}?pane=${encodeURIComponent(chatPane)}&view=chat`);
       const chatFrame = page.locator(`section.pane-frame[data-layout-pane=${JSON.stringify(chatPane)}]`);
-      await chatFrame.locator("button.markdown-file", { hasText: "src/lib/idempotency.ts" }).waitFor();
+      await gotoFirstLoad(page, `${baseUrl}?pane=${encodeURIComponent(chatPane)}&view=chat`, {
+        waitFor: chatFrame.locator("button.markdown-file", { hasText: "src/lib/idempotency.ts" }),
+      });
       const shellPane = await page.evaluate(async (pane_id) => {
         const response = await window.fetch("/api/pane/split", { method: "POST", body: JSON.stringify({ pane_id, direction: "right" }) });
         return ((await response.json()) as { pane: { pane_id: string } }).pane.pane_id;

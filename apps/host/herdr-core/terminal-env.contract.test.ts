@@ -7,7 +7,7 @@ import { workspaceCreate } from "../herdr/client.ts";
 import { resetPtyHostForTests, rustSidecar } from "../pty/host.ts";
 import { coreDestination } from "../services/machines/runtime-move-service.ts";
 import { hcVersion } from "./discovery.ts";
-import { hcEnv, type RuntimeAgents, startRuntime } from "./runtime.ts";
+import { hcEnv, type RuntimeAgents, openingEnv, startRuntime } from "./runtime.ts";
 import { coreEndpoint } from "./core-lock.ts";
 import { coreSocket } from "../../../packages/hc/core-socket.ts";
 
@@ -37,7 +37,7 @@ describe.skipIf(!bin || process.platform === "win32")("terminals Ovis starts on 
     version = read;
     for (const sub of ["state", "config", "run", "home", "ovis-state"]) mkdirSync(join(root, sub), { mode: 0o700 });
     writeFileSync(join(root, "home", ".profile"), "export GH_TOKEN=from-profile\n");
-    env = isolatedHcEnv(root, { PATH: "/usr/bin:/bin", SHELL: "/bin/sh" });
+    env = isolatedHcEnv(root, { PATH: "/usr/bin:/bin", SHELL: "/bin/sh", OVIS_TERMINAL_COMMAND_DIR: join(root, "cli") });
     const agent = { ...env, TERM: "dumb", COLORTERM: "", NO_COLOR: "1" };
     // as an agent starts it: `hc run` in its shell, which starts the core and a terminal (and so its holder)
     const started = Bun.spawn([bin!, "run", "--bg", "--json"], { env: agent, stdout: "ignore", stderr: "pipe" });
@@ -97,7 +97,11 @@ describe.skipIf(!bin || process.platform === "win32")("terminals Ovis starts on 
     if (!adapter) throw new Error("runtime did not start");
     try {
       const made = await workspaceCreate({ cwd: join(root, "home"), label: "served" }, adapter.socketPath);
-      colour(await paneEnv(made.root_pane.pane_id));
+      const given = await paneEnv(made.root_pane.pane_id);
+      colour(given);
+      expect(given["OVIS_CLI"]).toBe(join(root, "cli", "ovis"));
+      // what the new screens open is given the same (next.ts)
+      expect(given).toMatchObject(await openingEnv());
     } finally { await adapter.stop(); }
   }, TEST_MS);
 });

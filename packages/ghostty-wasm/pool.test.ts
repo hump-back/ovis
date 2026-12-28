@@ -257,7 +257,7 @@ test("an owner whose trap listener throws changes nothing about the trap: it is 
   }
 });
 
-test("a capacity of one is the tui's rule: every terminal on its own instance", async () => {
+test("a capacity of one puts every terminal on its own instance", async () => {
   const { pool, loaded } = counted(1);
   const leases = await many(pool, 3);
   expect(ids(leases)).toEqual([1, 2, 3]);

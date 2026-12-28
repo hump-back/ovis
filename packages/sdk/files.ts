@@ -9,7 +9,7 @@ import type {
   RepoDiffScope,
 } from "../protocol/repo-diff.ts";
 import { OvisError, assertKnownKeys } from "./errors.ts";
-import { type OvisTransport, assertValidMachineId, requestJson, sendJson, transportFetch } from "./transport.ts";
+import { type OvisTransport, assertValidMachineId, requestJson, sendJson, transportRead } from "./transport.ts";
 
 export type { EditableText };
 
@@ -293,9 +293,11 @@ export function createFilesApi(transport: OvisTransport, machineId = "local"): F
         });
       }
       const init: RequestInit = { method: "GET", ...(options.signal !== undefined ? { signal: options.signal } : {}) };
-      const response = await transportFetch(transport, filePath(pc, "file", options.path, options.paneId, options.download, options.render), init);
-      const bytes = await readResponseBytesBounded(response, maxBytes, options.signal);
-      const contentType = response.headers.get("content-type") ?? "application/octet-stream";
+      const { bytes, contentType } = await transportRead(transport, filePath(pc, "file", options.path, options.paneId, options.download, options.render), init,
+        async (response) => ({
+          bytes: await readResponseBytesBounded(response, maxBytes, options.signal),
+          contentType: response.headers.get("content-type") ?? "application/octet-stream",
+        }));
       let cachedText: string | undefined;
       return {
         path: options.path,
@@ -358,6 +360,7 @@ export function createFilesApi(transport: OvisTransport, machineId = "local"): F
         pathOf("pane/image"),
         attachment(options.paneId, dataBase64, options.contentType, options.name),
         options.signal,
+        "files.upload_image",
       );
     },
   };

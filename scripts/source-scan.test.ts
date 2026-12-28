@@ -30,7 +30,7 @@ describe("stripComments", () => {
 
 describe("isTestCode", () => {
   it("tells tests, fakes, fixtures and test helpers from the code they test", () => {
-    const test = ["apps/host/a.test.ts", "apps/web/src/b.live.test.tsx", "apps/host/core/status.fake.ts", "packages/mux/account-service-fake.ts", "apps/web/src/lib/settings.legacy-fixture.ts", "apps/host/relay/test-helpers.ts", "apps/web/src/lib/x/fixture.test-support.ts", "apps/host/fixtures/launcher.ts", "apps/tui/testing/pty.ts"];
+    const test = ["apps/host/a.test.ts", "apps/web/src/b.live.test.tsx", "apps/host/core/status.fake.ts", "packages/mux/account-service-fake.ts", "apps/web/src/lib/settings.legacy-fixture.ts", "apps/host/relay/test-helpers.ts", "apps/web/src/lib/x/fixture.test-support.ts", "apps/host/fixtures/launcher.ts", "apps/web/testing/page.ts"];
     expect(test.filter((file) => !isTestCode(file))).toEqual([]);
     expect(["apps/host/a.ts", "apps/web/src/testing.tsx", "apps/host/test-session.ts", "apps/web/src/lib/fixtureRows.ts"].filter(isTestCode)).toEqual([]);
   });

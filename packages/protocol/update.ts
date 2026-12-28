@@ -44,14 +44,6 @@ export interface UpdateStatus {
    */
   install_cancellable?: boolean;
   /**
-   * Where this server answers, told only to the connection server that reaches it as its PC (its
-   * bridge token), which cannot read GET /api/access (#2191): the port it listens on, and the HTTPS
-   * address Tailscale already serves it at (RemoteAccess.port, TailscaleAccess.serving_url). Absent
-   * from any other caller's answer and from an older server.
-   */
-  port?: number;
-  serving_url?: string | null;
-  /**
    * Which builds this PC updates to: `stable` releases only, or also the `beta` builds CI publishes
    * from green main. Absent from a supervisor older than the field, which offers releases only.
    */
@@ -269,13 +261,11 @@ export function readInstalledNotes(value: unknown): InstalledNotes {
   };
 }
 
-export const DESKTOP_APP_UPDATES = "This server is part of the Ovis app, which updates them together: updates come with the app, not from here.";
-
-export function unmanagedUpdateStatus(desktopApp = false): UpdateStatus {
+export function unmanagedUpdateStatus(): UpdateStatus {
   return {
     managed: false, auto_update: false, phase: "idle", current_revision: null,
     latest_revision: null, current_version: null, latest_version: null, available: false, checked_at: null, error: null,
-    blocked_reason: desktopApp ? DESKTOP_APP_UPDATES : "Start with bun run start or the herdr plugin to enable updates.",
+    blocked_reason: "Start with bun run start or the herdr plugin to enable updates.",
   };
 }
 

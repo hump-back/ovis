@@ -1,0 +1,23 @@
+{
+ "question": {
+  "text": "어느 쪽을 남길까요?",
+  "about": null,
+  "many": false,
+  "write": true,
+  "prose": true,
+  "options": [
+   {
+    "id": "1",
+    "label": "사진 폴더를그대로 보관 하기 (Recommended)",
+    "detail": "Keep all files of the shop"
+   },
+   {
+    "id": "2",
+    "label": "Option A: 보관",
+    "detail": "지운 파 일은 되 돌릴 수 없습니다"
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

@@ -12,6 +12,7 @@
     "@ovis/mux": "workspace:*",
     "@ovis/ghostty-wasm": "workspace:*",
     "@ovis/sdk": "workspace:*",
-    "@ovis/account": "workspace:*"
+    "@ovis/account": "workspace:*",
+    "@ovis/terminal": "workspace:*"
   }
 }

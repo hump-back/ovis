@@ -281,6 +281,28 @@ describe("MachineRelay snapshot frames", () => {
       await upstream.stop(true);
     }
   });
+  test("tells the browser a snapshot without the plan it cannot read, and a tab without a label as unnamed (#6413)", async () => {
+    const pane = { pane_id: "w1:p1", tokens: { eta: "soon" } };
+    const snapshot = { panes: [{ ...pane, plan: { done: {}, total: 2, current: null } }], agents: [], workspaces: [], tabs: [{ tab_id: "t1", number: 1 }] };
+    const upstream = Bun.serve({
+      port: 0, hostname: "127.0.0.1",
+      fetch(request, server) { return server.upgrade(request) ? undefined : new Response("no", { status: 400 }); },
+      websocket: { open(socket) { socket.send(JSON.stringify({ type: "snapshot", snapshot })); }, message() {} },
+    });
+    const manager = { endpoint: () => ({ url: `http://127.0.0.1:${upstream.port}`, token: "test" }), trackTerminal: () => () => {} } as unknown as MachineManager;
+    const relay = new MachineRelay(manager, "pc", true, (read: SessionSnapshot) => read);
+    const told = Promise.withResolvers<string>();
+    const deadline = setTimeout(() => told.reject(new Error("timed out waiting for the relayed snapshot")), 5_000);
+    try {
+      await relay.ready;
+      relay.bind({ getBufferedAmount: () => 0, send: (raw: string) => { told.resolve(raw); return raw.length; }, close: () => {} } as unknown as ServerWebSocket<unknown>);
+      expect(JSON.parse(await told.promise)).toEqual({ type: "snapshot", snapshot: { ...snapshot, panes: [pane], tabs: [{ tab_id: "t1", number: 1, label: "" }] } });
+    } finally {
+      clearTimeout(deadline);
+      relay.close();
+      await upstream.stop(true);
+    }
+  });
   test("keeps every connection from a PC's agent tabs from before the browser's removal: not told of them, nor let take one", async () => {
     const features = JSON.stringify({ type: "features", features: ["submit", "server-browser", "browser-control"], connection: "c1" });
     const held = JSON.stringify({ type: "browser-control", tab: "T1", holder: "other" });

@@ -1,5 +1,5 @@
 /**
- * What a GhosttyEngine hands over and takes: runs and cells of a frame, the cursor, modes, keys, mouse events,
+ * What a GhosttyEngine hands over and takes: runs and cells of a frame, the cursor, modes,
  * screen points and the options an engine is made with.
  */
 
@@ -66,16 +66,6 @@ export interface GhosttyImage {
 /** A stored Kitty image's pixels as RGBA, copied out of the module. */
 export interface GhosttyPixels { width: number; height: number; rgba: Uint8ClampedArray<ArrayBuffer> }
 
-/** The cursor as a screen draws it: the shape the program chose, whether it blinks, and whether it sits on a wide character's second column. */
-export interface EngineCursor {
-  visible: boolean;
-  x: number;
-  y: number;
-  style: "bar" | "block" | "underline" | "hollow";
-  blinking: boolean;
-  wideTail: boolean;
-}
-
 /** The modes the program set that change what its input must look like or how it is drawn. */
 export interface EngineModes {
   altScreen: boolean;
@@ -98,41 +88,11 @@ export interface EngineModes {
   screens: number;
 }
 
-export interface EngineMods { shift?: boolean; ctrl?: boolean; alt?: boolean; super?: boolean }
-
-/** A key as the host reported it. */
-export interface EngineKey {
-  /** the physical key by its GhosttyKey name in ghostty_type_json(): "A", "DIGIT_1", "ENTER", "ARROW_UP", "F1" */
-  key: string;
-  mods?: EngineMods;
-  /** the text the key wrote, shift applied ("A" for shift+a); absent for a key that writes none */
-  text?: string;
-  /** the key's character without shift ("a" for shift+a) */
-  unshifted?: string;
-  action?: "press" | "repeat" | "release";
-}
-
-/** A mouse event in the pane's own cells (0-based). */
-export interface EngineMouse {
-  action: "press" | "release" | "motion";
-  /** the button pressed or released, or held during a motion; the wheel is buttons 4 to 7 */
-  button?: "left" | "middle" | "right" | "wheelUp" | "wheelDown" | "wheelLeft" | "wheelRight";
-  mods?: EngineMods;
-  col: number;
-  row: number;
-}
-
-/** What the program asked of its host besides replies: a bell, or a clipboard write (OSC 52 and its kin). */
-export type EngineEffect =
-  | { type: "bell" }
-  | { type: "clipboardWrite"; location: "standard" | "selection" | "primary"; contents: { mime: string; data: Uint8Array }[] };
-
 export interface EngineEvents {
   /** bytes the emulator itself answers the program with (a cursor or size report, a mode report): never input */
   onReply?(bytes: Uint8Array): void;
   /** a synchronized-output hold began (true) or ended (false); frame() shows the frame it began with meanwhile */
   onHold?(held: boolean): void;
-  onEffect?(effect: EngineEffect): void;
 }
 
 /** A cell in the whole kept screen: y 0 is the oldest row history still holds. Pruning moves it, so read again after a write. */
@@ -147,15 +107,6 @@ export interface EngineHistory {
   total: number;
   /** the screen row of the viewport's first row; scrollback when it shows the newest rows */
   viewportTop: number;
-}
-
-/** The identity and viewport captured with a render state, including a synchronized-output snapshot. */
-export interface EngineScreen {
-  readonly altScreen: boolean;
-  readonly screens: number;
-  readonly history: EngineHistory;
-  /** A text read is safe only while no content-changing call has intervened since this capture. */
-  readonly contentVersion: number;
 }
 
 export type Rgb = readonly [number, number, number];
@@ -177,7 +128,7 @@ export interface EngineOptions {
    */
   scrollbackBytes?: number;
   /**
-   * a terminal screen's: the module calls back with replies, holds and effects, and the engine follows 9001
+   * a terminal screen's: the module calls back with replies and holds, and the engine follows 9001
    * and records traps; without it none of that happens
    */
   events?: EngineEvents | undefined;

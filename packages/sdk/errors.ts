@@ -27,6 +27,8 @@ export interface OvisErrorOptions {
   readonly retryable?: boolean | undefined;
   readonly details?: Readonly<Record<string, unknown>> | undefined;
   readonly upstream?: boolean | undefined;
+  /** The SDK wrote `message` and `hint` itself, so an `upstream` failure may show them. */
+  readonly ownWords?: boolean | undefined;
   readonly cause?: unknown;
 }
 
@@ -164,6 +166,7 @@ export class OvisError extends Error {
   readonly retryable: boolean;
   readonly details: Readonly<Record<string, unknown>> | undefined;
   readonly upstream: boolean;
+  readonly ownWords: boolean;
 
   constructor(options: OvisErrorOptions) {
     super(options.message, options.cause !== undefined ? { cause: options.cause } : undefined);
@@ -174,6 +177,7 @@ export class OvisError extends Error {
     this.retryable = options.retryable ?? defaultRetryable(options.kind);
     this.details = options.details;
     this.upstream = options.upstream === true;
+    this.ownWords = options.ownWords ?? !this.upstream;
   }
 
   toJSON(): SerializedOvisError {
@@ -201,10 +205,10 @@ export function toSafeErrorPayload(error: OvisError): SafeSerializedOvisError {
   const status = typeof rawStatus === "number" && Number.isInteger(rawStatus) && rawStatus >= 100 && rawStatus <= 599
     ? rawStatus
     : undefined;
-  const message = error.upstream
+  const message = !error.ownWords
     ? (status !== undefined ? safeHttpErrorMessage(status, error.kind, error.message) : safeKindMessage(error.kind, code, error.message))
     : error.message;
-  const hint = !error.upstream && error.hint !== undefined ? error.hint : undefined;
+  const hint = error.ownWords && error.hint !== undefined ? error.hint : undefined;
   return {
     kind: error.kind,
     code,

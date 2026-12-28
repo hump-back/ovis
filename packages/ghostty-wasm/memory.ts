@@ -1,7 +1,7 @@
 /**
  * One engine's way into its module's memory: the scratch block it keeps its small structs in, views over the
  * module's buffer (made again whenever the memory grows), and the buffers and handles it takes. The engine and the
- * parts that read rows, search and encode input for it (rows.ts, search.ts, input.ts) share the engine's one.
+ * parts that read rows and search for it (rows.ts, search.ts) share the engine's one.
  */
 import type { GhosttyExports, GhosttyModule } from "./module.ts";
 
@@ -11,9 +11,9 @@ import type { GhosttyExports, GhosttyModule } from "./module.ts";
  */
 export const AT = {
   frameIterator: 16, frameCells: 24, frameY: 32, frameView: 40, frameColor: 64, frameStyle: 96, palette: 128, graphemeOut: 240,
-  grapheme: 256, scroll: 512, mode: 1000, cursor: 1024, mouseSize: 1056, mousePosition: 1096, outLen: 1104, outPtr: 1108,
+  grapheme: 256, scroll: 512, mode: 1000, cursor: 1024, outLen: 1104, outPtr: 1108,
   string: 1112, selectionBuffer: 1120, point: 1136, refStart: 1160, refEnd: 1168, coordinate: 1176, selection: 1184,
-  selectOptions: 1208, formatOptions: 1232, scrollbar: 1256, handle: 1280, encoded: 1296, keyText: 1424,
+  formatOptions: 1232, scrollbar: 1256, handle: 1280,
 } as const;
 export const SCRATCH_BYTES = 1536;
 

@@ -112,10 +112,8 @@ describe("remote Revokes reach account rows regardless of age", () => {
     const credentials: Record<string, string> = token === "" ? tailscale : { authorization: `Bearer ${token}` };
     const ask = () => handleRequest(request(credentials), context);
 
-    for (const via of ["open", "portal"] as const) {
-      const refused = await handleDeviceRequest(request(), path, devices, { level: "full", via, role: "drive" }, null);
-      expect(refused.status).toBe(403);
-    }
+    const refused = await handleDeviceRequest(request(), path, devices, { level: "full", via: "open", role: "drive" }, null);
+    expect(refused.status).toBe(403);
     if (token === "") {
       const otherUser = await handleRequest(request({ ...tailscale, "tailscale-user-login": "visitor@example.com" }), context);
       expect(otherUser?.status).toBe(403);

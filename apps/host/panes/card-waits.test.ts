@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { CardWaits, type CardRead, type Roster } from "./card-waits.ts";
+import { CardWaits, RESUME_MS, type CardRead, type Roster } from "./card-waits.ts";
 import { codexQueuedPrompt } from "../agents/codex/codex-queue.ts";
 import { finishPrompt, publicPrompt } from "../dialogs/shared.ts";
 import * as service from "../agents/opencode/opencode-service.ts";
 import { OpenCodePromptState } from "../agents/opencode/opencode-prompt.ts";
+import * as herdr from "../herdr/client.ts";
+import { HERDR, HERDR_CORE, serveRuntime } from "../runtime/capabilities.ts";
 import { parseInteractivePrompt, waitingCard, waitingKindOf } from "./prompt-read.ts";
 import type { HerdrPane, SessionSnapshot } from "../../../packages/protocol/protocol.ts";
 
@@ -454,5 +456,161 @@ describe("a wait on a card", () => {
     await cards.tick(listed(() => [pane("codex")]), all);
     expect(cards.waiting("t1")).toBe(false);
     expect(told).toEqual([["t1", true], ["t1", false]]);
+  });
+});
+
+describe("a wait of an agent called at rest while it asks (Pi on herdr)", () => {
+  const asks = (id: string): CardRead => ({ kind: "permission", id, asking: `asking:${id}`, rests: true });
+  /** A Pi that waits on `c1`, called done over it, and what was told since. */
+  async function asking(...reads: CardRead[]) {
+    const told: [boolean, true | undefined][] = [];
+    const env = { now: 1_000, readTakes: 0 };
+    const cards = new CardWaits(async () => { env.now += env.readTakes; return reads.shift(); }, (_pane, waiting, next) => { told.push([waiting, next]); }, undefined, () => env.now);
+    const tick = () => cards.tick(listed(() => [pane("pi", "done")]), () => true);
+    reads.unshift(asks("c1"));
+    await tick();
+    cards.reported("t1", "done");
+    expect(told.splice(0)).toEqual([[true, undefined]]);
+    return { cards, told, tick, env, answer: () => { cards.answer("t1", cards.generation("t1"), "asking:c1", 0, "asking:c1"); } };
+  }
+
+  it("goes on past its answered card until the agent is told at work, as the rest told over the card still stands", async () => {
+    const { cards, told, tick, answer } = await asking(null, null);
+    answer();
+    await tick();
+    await tick();
+    expect(told).toEqual([]);
+    cards.reported("t1", "working");
+    expect(told).toEqual([]);
+    cards.resumed("t1");
+    expect(told).toEqual([[false, undefined]]);
+  });
+
+  it("ends where the agent is still at rest RESUME_MS after its card went", async () => {
+    const { told, tick, env, answer } = await asking(null, null, null);
+    answer();
+    await tick();
+    env.now += RESUME_MS - 1;
+    await tick();
+    expect(told).toEqual([]);
+    env.now += 1;
+    await tick();
+    expect(told).toEqual([[false, undefined]]);
+  });
+
+  it("does not end by a read that says nothing, as the next card may be there", async () => {
+    const { told, tick, env, answer } = await asking(null, undefined, asks("c2"));
+    answer();
+    await tick();
+    env.now += RESUME_MS;
+    await tick();
+    expect(told).toEqual([]);
+    await tick();
+    expect(told).toEqual([[false, true], [true, undefined]]);
+  });
+
+  it("does not end by a read begun before that time was over, as the next card may have opened since", async () => {
+    const { told, tick, env, answer } = await asking(null, null, asks("c2"));
+    answer();
+    await tick();
+    env.readTakes = RESUME_MS;
+    await tick();
+    expect(told).toEqual([]);
+    await tick();
+    expect(told).toEqual([[false, true], [true, undefined]]);
+  });
+
+  it("counts that time anew from an answer to the next card, which no read saw", async () => {
+    const { cards, told, tick, env, answer } = await asking(null, null, null);
+    answer();
+    await tick();
+    env.now += RESUME_MS;
+    cards.answer("t1", cards.generation("t1"), "asking:c2", 0, "asking:c1");
+    await tick();
+    expect(told).toEqual([]);
+    env.now += RESUME_MS;
+    await tick();
+    expect(told).toEqual([[false, undefined]]);
+  });
+
+  it("counts that time from the first read without the card, for one answered in its terminal", async () => {
+    const { told, tick, env } = await asking(null, null);
+    await tick();
+    env.now += RESUME_MS;
+    await tick();
+    expect(told).toEqual([[false, undefined]]);
+  });
+
+  it("does not end at work told after a single read without its card, which may have caught a repaint", async () => {
+    const { cards, told, tick } = await asking(null, asks("c1"));
+    await tick();
+    cards.reported("t1", "working");
+    cards.resumed("t1");
+    await tick();
+    expect(told).toEqual([]);
+  });
+
+  it("ends at once at a rest told after work: that one is the turn's own", async () => {
+    const { cards, told, tick, answer } = await asking(null);
+    answer();
+    cards.reported("t1", "working");
+    cards.reported("t1", "done");
+    await tick();
+    expect(told).toEqual([[false, undefined]]);
+  });
+
+  it("takes work told before its card was read again for no resumption", async () => {
+    const { cards, told, tick, answer } = await asking(asks("c1"), null);
+    cards.reported("t1", "working");
+    cards.reported("t1", "done");
+    await tick();
+    answer();
+    await tick();
+    expect(told).toEqual([]);
+  });
+
+  it("tells the next card as next, so nobody takes the rest between the two for the turn's end", async () => {
+    const { told, tick, answer } = await asking(asks("c2"));
+    answer();
+    await tick();
+    expect(told).toEqual([[false, true], [true, undefined]]);
+  });
+
+  it("is of no other agent: Codex's wait, called done over its card, ends at the first read without it", async () => {
+    const { cards, told } = waits([card("question"), null]);
+    await cards.tick(listed(() => [pane("codex")]), all);
+    cards.reported("t1", "done");
+    cards.answer("t1", cards.generation("t1"));
+    await cards.tick(listed(() => [pane("codex", "done")]), all);
+    expect(told).toEqual([["t1", true], ["t1", false]]);
+  });
+});
+
+describe("what a read of Pi's screen finds", () => {
+  const permission = readFileSync(join(import.meta.dir, "../fixtures/pi-permission-1.4.0.txt"), "utf8");
+  const options = () => ({ openCodeState: new OpenCodePromptState(), ompLookups: new Map() });
+  const found = async (screen: string, runtime = HERDR) => {
+    const read = spyOn(herdr, "paneRead").mockResolvedValue({ text: screen } as Awaited<ReturnType<typeof herdr.paneRead>>);
+    serveRuntime(runtime);
+    try { return { card: await waitingCard(pane("pi", "done"), [], options()), reads: read.mock.calls.length }; } finally { serveRuntime(null); }
+  };
+
+  it("is the permission dialog of a shell command on herdr, at one read of the pane", async () => {
+    expect(await found(permission)).toEqual({ card: { kind: "permission", id: expect.any(String), asking: expect.any(String), rests: true }, reads: 1 });
+  });
+
+  it("is the same card wherever its user moved the cursor", async () => {
+    const moved = permission.replace("\u2192 Allow once", "  Allow once").replace("  Deny", "\u2192 Deny");
+    expect(moved).not.toBe(permission);
+    expect((await found(moved)).card?.id).toBe((await found(permission)).card!.id);
+  });
+
+  it("is nothing on herdr-core, where Pi says itself that it asks", async () => {
+    expect(await found(permission, HERDR_CORE)).toEqual({ card: undefined, reads: 0 });
+  });
+
+  it("is no card for a menu the user may have opened, nor for the dialog quoted above Pi's input box", async () => {
+    expect((await found(permission.replace("Permission required: bash", "Pick a provider").replace("Command: $ ", "").replace("Allow once", "One").replace("Deny", "Two"))).card).toBeNull();
+    expect((await found(`${permission}\n\n the dialog above is only quoted\n\n${"\u2500".repeat(40)}\n>\n${"\u2500".repeat(40)}\n~/app (main)\n\u219152 \u21935.3k 1.0%/200k (auto)`)).card).toBeNull();
   });
 });

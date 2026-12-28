@@ -3,7 +3,7 @@
  * coding agents read a person's skills. POST /api/agent-skills with an AgentSkillsChange installs or removes them.
  */
 
-/** `agents`: ~/.agents/skills (Codex, OpenCode, pi, Gemini CLI and others), plus Claude Code's and Antigravity's own skills folders. */
+/** `agents`: ~/.agents/skills (Codex, OpenCode, pi and others), plus Claude Code's and Antigravity's own skills folders. */
 export type AgentSkillPlace = "agents" | "claude" | "agy";
 
 export type AgentSkillCopy =

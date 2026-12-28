@@ -1,7 +1,7 @@
 import type { RepoBranchComparison, RepoDiffFilePatch, RepoDiffScope, RepoDiffStatus } from "../../../../packages/protocol/protocol.ts";
 import { ApiError, routeMissing } from "@ovis/sdk/host";
 import { REPO_DIFF_KEY } from "./historyKeys.ts";
-import { formatBytes } from "./bridgeProgress.ts";
+import { formatBytes } from "./formatBytes.ts";
 import { canHighlight, countLines, languageForPath } from "./highlight.ts";
 import type { Translate } from "./i18n.ts";
 import type { DiffStyle } from "./settings-model.ts";
@@ -73,11 +73,15 @@ export function nothingChangedWord(t: Translate, scope: RepoDiffScope): string {
   }
 }
 
+/** git's `safe.directory` refusal, which the diff, history and pull request routes share. */
+export const notTrustedWord = (t: Translate): string => t("git does not trust this repository: its folder belongs to another account. To trust it, run git config --global --add safe.directory with its path on that PC.");
+
 /** A refusal of the diff routes, in the user's words: never git's stderr, which the server keeps. */
 export function diffErrorMessage(t: Translate, error: unknown): string {
   if (!(error instanceof ApiError)) return t("Changes could not be loaded.");
   if (routeMissing(error)) return t("This PC's bridge cannot show changes yet.");
   switch (error.code) {
+    case "repository_not_trusted": return notTrustedWord(t);
     case "not_a_repository": return t("This folder is not in a git repository.");
     case "revision_not_found": return t("No commit by that name.");
     case "invalid_revision": return t("Name a commit, branch or tag.");

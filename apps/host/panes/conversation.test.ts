@@ -8,14 +8,13 @@ import { execFileSync } from "node:child_process";
 import { basename, join, win32 } from "node:path";
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
-import * as cmd from "../agents/cmd/cmd.ts";
+import * as pi from "../agents/pi/pi.ts";
 import * as piTree from "../agents/pi/pi-tree.ts";
 import type { HerdrPane, SessionSnapshot } from "../../../packages/protocol/protocol.ts";
 import { MAX_TURNS, parseOmpTranscript, withHcNotes } from "../agents/common/transcript-records.ts";
 import { turnStarts } from "./transcript-turns.ts";
 import { claudeImageType } from "../agents/claude/claude-transcript.ts";
 import { toolVerb } from "../../web/src/lib/toolVerbs.ts";
-import { continuesHistory } from "../../web/src/lib/chatRows.ts";
 import type { ConversationTurn } from "../../../packages/protocol/protocol.ts";
 import { agyCatalogRows, agyToolOutput, parseAgyTranscript } from "../agents/agy/agy.ts";
 import * as filePool from "../platform/file-pool.ts";
@@ -23,11 +22,8 @@ import { agyStoreFromLocks } from "../agents/agy/agy-store.ts";
 import * as agyStore from "../agents/agy/agy-store.ts";
 import * as herdr from "../herdr/client.ts";
 import * as codexHistory from "../agents/codex/codex.ts";
-import { DevinHistoryChanged } from "../agents/devin/devin.ts";
-import * as devinSession from "../agents/devin/devin-session.ts";
 import * as omo from "../agents/omo/omo.ts";
 import * as processEnv from "../platform/process-env.ts";
-import * as gjcRuntime from "../agents/gjc/gjc-runtime.ts";
 import * as agentProcesses from "../agents/common/agent-processes.ts";
 import * as processStart from "../platform/process-start.ts";
 import * as runtime from "../herdr-core/runtime.ts";
@@ -35,7 +31,7 @@ import * as served from "../runtime/capabilities.ts";
 import { HERDR, HERDR_CORE } from "../runtime/capabilities.ts";
 import { claudeProjectDir } from "../agents/claude/claude-store.ts";
 import { launchedAgents } from "./launched-agents.ts";
-import { agyStopScreen, ConversationReadPending, ConversationUnavailable, devinSessionForPane, HistoryChanged, isDevinProcess, paneConversation, parseClaudeTranscript, unwrapPastes, toolOutput, transcriptToolOutput, TRANSCRIPT_WINDOW_BYTES } from "./conversation.ts";
+import { agyStopScreen, ConversationReadPending, ConversationUnavailable, HistoryChanged, paneConversation, parseClaudeTranscript, unwrapPastes, toolOutput, transcriptToolOutput, TRANSCRIPT_WINDOW_BYTES } from "./conversation.ts";
 import { forgetPaneTranscriptState, forgetTranscriptState } from "./transcript-state.ts";
 import { claudePanePid, claudePaneSession } from "../agents/claude/transcript-claude.ts";
 import { ompSessionStore, paneProcessRoots, paneRunsOmo, paneTranscript, stoppedAgentJob } from "./transcript-paths.ts";
@@ -250,7 +246,7 @@ describe("pane process roots", () => {
     expect(await paneProcessRoots("omo-held-fixture", "claude")).toMatchObject({ pid: 301, omo: { held: false } });
   });
 
-  for (const agent of ["claude", "codex", "omp", "gjc", "pi", "opencode", "devin", "grok", "hermes", "agy"]) {
+  for (const agent of ["claude", "codex", "omp", "pi", "opencode", "grok", "hermes", "agy"]) {
     it(`reads ${agent}'s environment from its foreground executable`, async () => {
       using rpc = spyOn(herdr, "paneProcessInfo").mockResolvedValue({
         pane_id: "process-fixture",
@@ -313,299 +309,19 @@ describe("pane process roots", () => {
   });
 });
 
-let mockedPanes: HerdrPane[] = [];
-let mockedProcesses: { argv?: unknown }[] = [];
-
-describe("Devin pane identity", () => {
-  const restores: Array<() => void> = [];
-  beforeEach(() => {
-    const rpc = spyOn(herdr, "herdrRpc").mockImplementation(async (method: string) => {
-      if (method !== "pane.process_info") throw new Error(`unexpected conversation fixture RPC: ${method}`);
-      return { process_info: { foreground_processes: mockedProcesses.map((process) => ({ ...process, pid: 2147483647 })) } } as never;
-    });
-    restores.push(() => rpc.mockRestore());
-    const proof = spyOn(devinSession, "devinLockProof").mockImplementation(() => {
-      const report = mockedPanes[0]?.agent_session;
-      const args = mockedProcesses[0]?.argv;
-      const resumed = Array.isArray(args) && typeof args[1] === "string" && args[1].startsWith("--resume=") ? args[1].slice(9) : undefined;
-      const id = report?.agent === "devin" && report.kind === "id" && typeof report.value === "string" ? report.value : resumed;
-      if (!id) throw new ConversationUnavailable("no_session_id");
-      return { session: id, binding: id };
-    });
-    restores.push(() => proof.mockRestore());
-    const snapshot = spyOn(herdr, "sessionSnapshot").mockImplementation(async () => ({ panes: mockedPanes } as SessionSnapshot));
-    restores.push(() => snapshot.mockRestore());
+it("reads an omo that runs in a pane herdr still labels claude", async () => {
+  const pane = { pane_id: "pane-a", cwd: "/synthetic/work", agent: "claude" } as HerdrPane;
+  using _rpc = spyOn(herdr, "herdrRpc").mockImplementation(async (method: string) => {
+    if (method !== "pane.process_info") throw new Error(`unexpected conversation fixture RPC: ${method}`);
+    return { process_info: { foreground_processes: [{ argv: ["node", "/home/u/.nvm/versions/node/v24.18.0/bin/omo"], pid: 2147483647 }] } } as never;
   });
-  afterEach(() => {
-    for (const restore of restores.splice(0)) restore();
-    mockedPanes = [];
-    mockedProcesses = [];
+  using _snapshot = spyOn(herdr, "sessionSnapshot").mockResolvedValue({ panes: [pane] } as SessionSnapshot);
+  using _session = spyOn(omo, "omoSessionForPane").mockImplementation(async () => ({ path: null, pending: "synthetic-id" }));
+  try {
+    expect(await paneConversation(pane.pane_id)).toMatchObject({ source: "omo-transcript", turns: [], history_id: "unwritten:synthetic-id" });
+  } finally {
     forgetTranscriptState();
-  });
-  const pane = { pane_id: "pane-a", cwd: "/synthetic/work", agent: "devin" } as HerdrPane;
-  const shell = { pane_id: "pane-b", cwd: pane.cwd, agent_session: { agent: "devin", kind: "id", value: "stale" } } as HerdrPane;
-  const peer = { pane_id: "pane-b", cwd: pane.cwd, agent: "devin" } as HerdrPane;
-  const reported = { ...pane, agent_session: { agent: "devin", kind: "id", value: "one" } } as HerdrPane;
-  it("never guesses a session from its directory or a stale shell agent_session", () => {
-    expect(() => devinSessionForPane(pane, [pane], ["/bin/devin"])).toThrow(ConversationUnavailable);
-    expect(() => devinSessionForPane(shell, [shell], ["/bin/devin", "--resume", "stale"])).toThrow(ConversationUnavailable);
-  });
-  it("names a fresh or continued session with no lock and no reported id as unverified, not a missing id", () => {
-    for (const argv of [["/bin/devin"], ["/bin/devin", "--continue"]]) {
-      expect(() => devinSessionForPane(pane, [pane, peer], argv)).toThrow(expect.objectContaining({
-        message: "no_session_id", diagnostic: "devin_current_session_unverified",
-      }));
-    }
-    expect(() => devinSessionForPane(pane, [pane], ["/bin/devin", "--resume"])).toThrow(expect.objectContaining({ diagnostic: undefined }));
-  });
-  it("accepts only an exact reported or resumed identity and does not consider shell peers", () => {
-    expect(devinSessionForPane(reported, [reported, shell], ["/bin/devin"])).toBe("one");
-    expect(devinSessionForPane(pane, [pane, shell], ["/bin/devin", "--resume=two"])).toBe("two");
-    expect(() => devinSessionForPane(reported, [reported], ["/bin/devin", "--resume", "two"])).toThrow(ConversationUnavailable);
-    expect(() => devinSessionForPane(reported, [reported], ["/bin/devin", "--resume=one", "-r", "two"])).toThrow(ConversationUnavailable);
-    expect(() => devinSessionForPane(reported, [reported, { ...peer, agent_session: reported.agent_session ?? null }], ["/bin/devin"])).toThrow(ConversationUnavailable);
-    expect(() => devinSessionForPane(pane, [pane], ["/bin/devin", "--", "--resume", "one"])).toThrow(ConversationUnavailable);
-    expect(() => devinSessionForPane(pane, [pane], ["/bin/devin", "--resume"])).toThrow(ConversationUnavailable);
-  });
-  it("recognizes only Devin as the executable, not another argument", () => {
-    expect(isDevinProcess(["/usr/bin/devin"])).toBeTrue();
-    expect(isDevinProcess(["C:\\tools\\devin.exe"])).toBeTrue();
-    expect(isDevinProcess(["node", "/tmp/devin"])).toBeFalse();
-    expect(isDevinProcess(["sh", "-c", "devin --resume one"])).toBeFalse();
-    expect(isDevinProcess(["/usr/bin/not-devin"])).toBeFalse();
-  });
-  it.skipIf(process.platform !== "linux")("reads a fresh Devin session from its live proof and rejects a session switch during the read", async () => {
-    const root = mkdtempSync(join(tmpdir(), "herdr-devin-fresh-"));
-    const dbPath = join(root, "sessions.db");
-    const cwd = "/synthetic/work";
-    const pane = { pane_id: "pane-fresh", cwd, foreground_cwd: cwd, agent: "devin" } as HerdrPane;
-    let calls = 0;
-    let switchDuringRead = false;
-    const proof = spyOn(devinSession, "devinLockProof").mockImplementation((pid, path) => {
-      expect(pid).toBe(2147483647);
-      expect(path).toBe(dbPath);
-      const session = switchDuringRead && calls >= 2 ? "two" : "one";
-      calls++;
-      return { session, binding: JSON.stringify([pid, session]) };
-    });
-    try {
-      const db = new Database(dbPath);
-      try {
-        db.exec("CREATE TABLE sessions(id TEXT, working_directory TEXT, main_chain_id INTEGER, hidden INTEGER, model TEXT); CREATE TABLE message_nodes(session_id TEXT,node_id INTEGER,parent_node_id INTEGER,chat_message TEXT,created_at INTEGER); CREATE TABLE tool_call_state(session_id TEXT,tool_call_id TEXT,tool_call_json TEXT,tool_call_update_json TEXT)");
-        const insertSession = db.query("INSERT INTO sessions VALUES (?, ?, 2, 0, NULL)");
-        const insertNode = db.query("INSERT INTO message_nodes VALUES (?, ?, ?, ?, ?)");
-        for (const session of ["one", "two"]) {
-          insertSession.run(session, cwd);
-          insertNode.run(session, 1, null, JSON.stringify({ role: "user", content: `${session} synthetic question` }), 1700000000);
-          insertNode.run(session, 2, 1, JSON.stringify({ role: "assistant", content: `${session} synthetic answer` }), 1700000001);
-        }
-      } finally { db.close(); }
-      mockedPanes = [pane];
-      mockedProcesses = [{ argv: ["/usr/local/bin/devin"] }];
-      const answer = await paneConversation(pane.pane_id, undefined, {}, dbPath);
-      expect(answer.source).toBe("devin-transcript");
-      expect(answer.turns.map((turn) => ({ role: turn.role, parts: turn.parts }))).toEqual([
-        { role: "user", parts: [{ kind: "text", text: "one synthetic question" }] },
-        { role: "assistant", parts: [{ kind: "text", text: "one synthetic answer" }] },
-      ]);
-      expect(calls).toBe(4);
-      calls = 0;
-      switchDuringRead = true;
-      await expect(paneConversation(pane.pane_id, undefined, {}, dbPath)).rejects.toMatchObject({ name: "ConversationUnavailable", message: "no_session_id" });
-      expect(calls).toBe(4);
-    } finally {
-      proof.mockRestore();
-      forgetTranscriptState();
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-  it.skipIf(process.platform !== "linux")("keeps an explicitly named Devin session as chat when its lock cannot be read, and refuses one a read lock contradicts", async () => {
-    const root = mkdtempSync(join(tmpdir(), "herdr-devin-explicit-"));
-    const dbPath = join(root, "sessions.db");
-    const cwd = "/synthetic/work";
-    let live: string | null = null;
-    const proof = spyOn(devinSession, "devinLockProof").mockImplementation((pid) => {
-      if (live === "ambiguous") throw new ConversationUnavailable("no_session_id");
-      if (live === null) throw new devinSession.DevinLockMissing();
-      return { session: live, binding: JSON.stringify([pid, live]) };
-    });
-    try {
-      const db = new Database(dbPath);
-      try {
-        db.exec("CREATE TABLE sessions(id TEXT, working_directory TEXT, main_chain_id INTEGER, hidden INTEGER, model TEXT); CREATE TABLE message_nodes(session_id TEXT,node_id INTEGER,parent_node_id INTEGER,chat_message TEXT,created_at INTEGER); CREATE TABLE tool_call_state(session_id TEXT,tool_call_id TEXT,tool_call_json TEXT,tool_call_update_json TEXT)");
-        const insertSession = db.query("INSERT INTO sessions VALUES (?, ?, 2, 0, NULL)");
-        const insertNode = db.query("INSERT INTO message_nodes VALUES (?, ?, ?, ?, ?)");
-        for (const session of ["one", "two"]) {
-          insertSession.run(session, cwd);
-          insertNode.run(session, 1, null, JSON.stringify({ role: "user", content: `${session} synthetic question` }), 1700000000);
-          insertNode.run(session, 2, 1, JSON.stringify({ role: "assistant", content: `${session} synthetic answer` }), 1700000001);
-        }
-      } finally { db.close(); }
-      const firstText = async (paneId: string) => (await paneConversation(paneId, undefined, {}, dbPath)).turns[0]?.parts[0];
-      const resumed = { pane_id: "pane-resumed", cwd, foreground_cwd: cwd, agent: "devin" } as HerdrPane;
-      mockedPanes = [resumed];
-      mockedProcesses = [{ argv: ["/usr/local/bin/devin", "--resume=one"] }];
-      expect(await firstText(resumed.pane_id)).toEqual({ kind: "text", text: "one synthetic question" });
-      const reported = { ...resumed, pane_id: "pane-reported", agent_session: { agent: "devin", kind: "id", value: "two" } } as HerdrPane;
-      mockedPanes = [reported];
-      mockedProcesses = [{ argv: ["/usr/local/bin/devin"] }];
-      expect(await firstText(reported.pane_id)).toEqual({ kind: "text", text: "two synthetic question" });
-      live = "two";
-      mockedPanes = [resumed];
-      mockedProcesses = [{ argv: ["/usr/local/bin/devin", "--resume=one"] }];
-      await expect(paneConversation(resumed.pane_id, undefined, {}, dbPath)).rejects.toMatchObject({ name: "ConversationUnavailable", message: "no_session_id" });
-      live = "ambiguous";
-      await expect(paneConversation(resumed.pane_id, undefined, {}, dbPath)).rejects.toMatchObject({ name: "ConversationUnavailable", message: "no_session_id" });
-    } finally {
-      proof.mockRestore();
-      mockedPanes = [];
-      mockedProcesses = [];
-      forgetTranscriptState();
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-  it("reads through paneConversation only with live executable and explicit session evidence", async () => {
-    const root = mkdtempSync(join(tmpdir(), "herdr-devin-pane-"));
-    const dbPath = join(root, "sessions.db");
-    const cwd = "/synthetic/work";
-    const pane = { pane_id: "pane-a", cwd, foreground_cwd: cwd, agent: "devin", agent_session: { agent: "devin", kind: "id", value: "one" } } as HerdrPane;
-    try {
-      const db = new Database(dbPath);
-      try {
-        db.exec("CREATE TABLE sessions(id TEXT, working_directory TEXT, main_chain_id INTEGER, hidden INTEGER, model TEXT); CREATE TABLE message_nodes(session_id TEXT,node_id INTEGER,parent_node_id INTEGER,chat_message TEXT,created_at INTEGER); CREATE TABLE tool_call_state(session_id TEXT,tool_call_id TEXT,tool_call_json TEXT,tool_call_update_json TEXT)");
-        db.query("INSERT INTO sessions VALUES ('one', ?, 2, 0, 'synthetic-model')").run(cwd);
-        db.query("INSERT INTO message_nodes VALUES ('one', 1, NULL, ?, 1700000000)").run(JSON.stringify({ role: "user", content: "synthetic question" }));
-        db.query("INSERT INTO message_nodes VALUES ('one', 2, 1, ?, 1700000001)").run(JSON.stringify({ role: "assistant", content: "synthetic answer" }));
-      } finally { db.close(); }
-      mockedPanes = [pane];
-      mockedProcesses = [{ argv: ["/usr/local/bin/devin"] }];
-      const answer = await paneConversation(pane.pane_id, undefined, {}, dbPath);
-      expect(answer.source).toBe("devin-transcript");
-      expect(answer.turns.map((turn) => turn.parts[0])).toEqual([
-        { kind: "text", text: "synthetic question" }, { kind: "text", text: "synthetic answer" },
-      ]);
-      mockedProcesses = [{ argv: ["/usr/bin/vim", "/usr/local/bin/devin"] }];
-      await expect(paneConversation(pane.pane_id, undefined, {}, dbPath)).rejects.toThrow(ConversationUnavailable);
-      mockedProcesses = [{ argv: ["/usr/local/bin/devin"] }];
-      mockedPanes = [{ ...pane, agent_session: null }];
-      await expect(paneConversation(pane.pane_id, undefined, {}, dbPath)).rejects.toMatchObject({ name: "ConversationUnavailable", message: "no_session_id" });
-      mockedProcesses = [{ argv: ["/usr/local/bin/devin", "--resume=one"] }];
-      expect((await paneConversation(pane.pane_id, undefined, {}, dbPath)).turns).toEqual(answer.turns);
-      let snapshots = 0;
-      using _snapshot = spyOn(herdr, "sessionSnapshot").mockImplementation(async () => ({
-        panes: [snapshots++ === 0 ? pane : { ...pane, agent_session: { agent: "devin", kind: "id", value: "two" } }],
-      } as SessionSnapshot));
-      await expect(paneConversation(pane.pane_id, undefined, {}, dbPath)).rejects.toThrow(ConversationUnavailable);
-    } finally {
-      mockedPanes = [];
-      mockedProcesses = [];
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-  it("does not render Devin for a shell with a stale Devin session report", async () => {
-    const pane = { pane_id: "pane-shell", cwd: "/synthetic/work", agent_session: { agent: "devin", kind: "id", value: "one" } } as HerdrPane;
-    mockedPanes = [pane];
-    mockedProcesses = [{ argv: ["/usr/local/bin/devin"] }];
-    try {
-      await expect(paneConversation(pane.pane_id, undefined, {}, "/missing/sessions.db")).rejects.toThrow(ConversationUnavailable);
-    } finally {
-      mockedPanes = [];
-      mockedProcesses = [];
-    }
-  });
-  it("rejects a herdr socket change during process discovery", async () => {
-    const saved = process.env.HERDR_SOCKET;
-    const pane = { pane_id: "pane-a", cwd: "/synthetic/work", agent: "devin", agent_session: { agent: "devin", kind: "id", value: "one" } } as HerdrPane;
-    const rpc = spyOn(herdr, "herdrRpc").mockImplementation(async () => {
-      process.env.HERDR_SOCKET = "/synthetic/foreign.sock";
-      return { process_info: { foreground_processes: [{ pid: 2147483647, argv: ["devin"] }] } } as never;
-    });
-    try {
-      process.env.HERDR_SOCKET = "/synthetic/first.sock";
-      await expect(paneTranscript(pane.pane_id, undefined, { panes: [pane] } as SessionSnapshot)).rejects.toThrow(ConversationUnavailable);
-    } finally {
-      rpc.mockRestore();
-      if (saved === undefined) delete process.env.HERDR_SOCKET; else process.env.HERDR_SOCKET = saved;
-    }
-  });
-  it("falls back when the explicit store is inaccessible or malformed", async () => {
-    const root = mkdtempSync(join(tmpdir(), "herdr-devin-unavailable-"));
-    const cwd = "/synthetic/work";
-    const pane = { pane_id: "pane-a", cwd, agent: "devin", agent_session: { agent: "devin", kind: "id", value: "one" } } as HerdrPane;
-    mockedPanes = [pane];
-    mockedProcesses = [{ argv: ["/usr/local/bin/devin"] }];
-    try {
-      await expect(paneConversation(pane.pane_id, undefined, {}, join(root, "missing.db"))).rejects.toThrow(ConversationUnavailable);
-      const dbPath = join(root, "malformed.db");
-      const db = new Database(dbPath);
-      try { db.exec("CREATE TABLE sessions(id TEXT)"); } finally { db.close(); }
-      await expect(paneConversation(pane.pane_id, undefined, {}, dbPath)).rejects.toThrow(ConversationUnavailable);
-
-      const oversizedPath = join(root, "oversized.db");
-      const oversized = new Database(oversizedPath);
-      try {
-        oversized.exec("CREATE TABLE sessions(id TEXT, working_directory TEXT, main_chain_id INTEGER, hidden INTEGER, model TEXT); CREATE TABLE message_nodes(session_id TEXT,node_id INTEGER,parent_node_id INTEGER,chat_message TEXT,created_at INTEGER); CREATE TABLE tool_call_state(session_id TEXT,tool_call_id TEXT,tool_call_json TEXT,tool_call_update_json TEXT); CREATE INDEX node_identity ON message_nodes(session_id, node_id); BEGIN");
-        oversized.query("INSERT INTO sessions VALUES ('one', ?, 5001, 0, NULL)").run(cwd);
-        const insert = oversized.query("INSERT INTO message_nodes VALUES ('one', ?, ?, '{\"role\":\"user\",\"content\":\"synthetic\"}', 1700000000)");
-        for (let index = 1; index <= 5001; index++) insert.run(index, index === 1 ? null : index - 1);
-        oversized.exec("COMMIT");
-      } finally { oversized.close(); }
-      await expect(paneConversation(pane.pane_id, undefined, {}, oversizedPath)).rejects.toThrow(ConversationUnavailable);
-    } finally {
-      mockedPanes = [];
-      mockedProcesses = [];
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-  it("reads an omo that runs in a pane herdr still labels devin", async () => {
-    const pane = { pane_id: "pane-a", cwd: "/synthetic/work", agent: "devin" } as HerdrPane;
-    const session = spyOn(omo, "omoSessionForPane").mockImplementation(async () => ({ path: null, pending: "synthetic-id" }));
-    mockedPanes = [pane];
-    mockedProcesses = [{ argv: ["node", "/home/u/.nvm/versions/node/v24.18.0/bin/omo"] }];
-    try {
-      expect(await paneConversation(pane.pane_id, undefined, {}, "/missing/sessions.db")).toMatchObject({ source: "omo-transcript", turns: [], history_id: "unwritten:synthetic-id" });
-    } finally {
-      session.mockRestore();
-      mockedPanes = [];
-      mockedProcesses = [];
-    }
-  });
-  it("forgets a pane's Devin history cache on pane teardown and test-suite reset", async () => {
-    const root = mkdtempSync(join(tmpdir(), "herdr-devin-reset-"));
-    const dbPath = join(root, "sessions.db");
-    const cwd = "/synthetic/work";
-    const pane = { pane_id: "pane-a", cwd, agent: "devin", agent_session: { agent: "devin", kind: "id", value: "one" } } as HerdrPane;
-    const db = new Database(dbPath);
-    try {
-      db.exec("PRAGMA synchronous = OFF");
-      db.exec("CREATE TABLE sessions(id TEXT, working_directory TEXT, main_chain_id INTEGER, hidden INTEGER, model TEXT); CREATE TABLE message_nodes(session_id TEXT,node_id INTEGER,parent_node_id INTEGER,chat_message TEXT,created_at INTEGER); CREATE TABLE tool_call_state(session_id TEXT,tool_call_id TEXT,tool_call_json TEXT,tool_call_update_json TEXT)");
-      db.query("INSERT INTO sessions VALUES ('one', ?, 120, 0, NULL)").run(cwd);
-      const insert = db.query("INSERT INTO message_nodes VALUES ('one', ?, ?, ?, 1700000000)");
-      db.transaction(() => {
-        for (let node = 1; node <= 120; node++) insert.run(node, node === 1 ? null : node - 1, JSON.stringify({ role: "user", content: `synthetic ${node}` }));
-      })();
-      mockedPanes = [pane];
-      mockedProcesses = [{ argv: ["/usr/local/bin/devin", "--resume", "one"] }];
-      const read = () => paneConversation(pane.pane_id, undefined, {}, dbPath);
-      const initial = await read();
-      expect(typeof initial.cursor).toBe("string");
-      expect((await read()).history_id).toBe(initial.history_id);
-      expect((await paneConversation(pane.pane_id, undefined, { before: initial.cursor! }, dbPath)).turns.length).toBe(20);
-      forgetPaneTranscriptState(pane.pane_id);
-      const paneReset = await read();
-      expect(paneReset.history_id).not.toBe(initial.history_id);
-      await expect(paneConversation(pane.pane_id, undefined, { before: initial.cursor! }, dbPath)).rejects.toThrow(DevinHistoryChanged);
-      forgetTranscriptState();
-      const testReset = await read();
-      expect(testReset.history_id).not.toBe(paneReset.history_id);
-      await expect(paneConversation(pane.pane_id, undefined, { before: paneReset.cursor! }, dbPath)).rejects.toThrow(DevinHistoryChanged);
-    } finally {
-      db.close();
-      mockedPanes = [];
-      mockedProcesses = [];
-      rmSync(root, { recursive: true, force: true });
-    }
-  }, 15_000); // Seven awaited pane reads, including three complete ancestry/cache builds.
+  }
 });
 
 const lines = [
@@ -1625,44 +1341,9 @@ describe("omp session store", () => {
   });
 });
 
-describe("gjc sessions", () => {
+describe("omp session records", () => {
   const roots: string[] = [];
   afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
-  const session = (dir: string, name: string, cwd: string, mtime: string) => {
-    mkdirSync(dir, { recursive: true });
-    const path = join(dir, name);
-    writeFileSync(path, `${JSON.stringify({ type: "session", version: 5, cwd })}\n`);
-    utimesSync(path, new Date(mtime), new Date(mtime));
-    return path;
-  };
-
-  it("does not infer a session from cwd, even if there is only one file", async () => {
-    const home = mkdtempSync(join(tmpdir(), "herdr-gjc-")); roots.push(home);
-    const dir = join(home, ".gjc", "agent", "sessions", "v2-abc");
-    session(dir, "only.jsonl", "/home/u/project", "2026-09-20T00:00:00.000Z");
-    writeFileSync(join(dir, ".gjc-managed-session-scope.v2.json"), JSON.stringify({ canonicalPath: "/home/u/project" }));
-    expect(await gjcRuntime.gjcTranscriptForPane("w9999:p9999", "/home/u/project", home)).toBeNull();
-  });
-
-  it("carries each tool call's own id, so a rewind that calls the same tool again is no continuation", () => {
-    const home = mkdtempSync(join(tmpdir(), "herdr-gjc-ids-")); roots.push(home);
-    const path = join(home, "session.jsonl");
-    const line = (timestamp: string, message: Record<string, unknown>) => JSON.stringify({ type: "message", timestamp, message });
-    const read = (id: string, at: string, file: string, text: string[] = []) => line(at, { role: "assistant", stopReason: "toolUse", content: [
-      ...text.map((words) => ({ type: "text", text: words })), { type: "toolCall", id, name: "read", arguments: { path: file } },
-    ] });
-    const opening = [
-      line("2026-10-25T00:00:00.000Z", { role: "user", content: [{ type: "text", text: "Read the files." }] }),
-      read("c1", "2026-10-25T00:00:01.000Z", "apps/web/src/alpha.ts", ["Reading."]),
-    ];
-    const page = (records: string[]) => { writeFileSync(path, `${records.join("\n")}\n`); forgetTranscriptState(); return transcriptPage("gjc-transcript", path); };
-    try {
-      const shown = page([...opening, read("c2", "2026-10-25T00:00:02.000Z", "apps/web/src/beta.ts")]);
-      expect(shown.turns.at(-1)!.parts.flatMap((part) => part.kind === "tool" ? [part.call_id] : [])).toEqual(["c1", "c2"]);
-      expect(continuesHistory(shown, page([...opening, read("c2", "2026-10-25T00:00:02.000Z", "apps/web/src/beta.ts")]))).toBe(true);
-      expect(continuesHistory(shown, page([...opening, read("c3", "2026-10-25T00:00:05.000Z", "apps/web/src/beta.ts")]))).toBe(false);
-    } finally { forgetTranscriptState(); }
-  });
 
   it("shows a failed request's error instead of an empty answer", () => {
     const text = [
@@ -1710,18 +1391,18 @@ describe("gjc sessions", () => {
       irc("irc:relay", "[IRC `you` → `0-WindowsPaths`]\n\nI will handle it.", { observationId: "relay-1", from: "you", to: "0-WindowsPaths", body: "I will handle it.", kind: "reply" }),
       JSON.stringify({ type: "message", timestamp: "2026-10-01T00:00:02.000Z", message: { role: "assistant", content: [{ type: "text", text: "I will handle it." }] } }),
     ].join("\n");
-    const home = mkdtempSync(join(tmpdir(), "herdr-gjc-irc-")); roots.push(home);
+    const home = mkdtempSync(join(tmpdir(), "herdr-omp-irc-")); roots.push(home);
     const path = join(home, "session.jsonl");
     writeFileSync(path, `${text}\n`);
     try {
-      expect(transcriptPage("gjc-transcript", path).turns).toEqual([
+      expect(transcriptPage("omp-transcript", path).turns).toEqual([
         { role: "user", ts: "2026-10-01T00:00:00.000Z", parts: [{ kind: "text", text: quoted }] },
         { role: "assistant", ts: "2026-10-01T00:00:02.000Z", end_ts: "2026-10-01T00:00:02.000Z", parts: [{ kind: "text", text: "I will handle it." }] },
       ]);
     } finally { forgetTranscriptState(); }
   });
 
-  it("hides IRC deliveries a gjc build older than their attribution wrote (#1541)", () => {
+  it("hides IRC deliveries that carry no attribution (#1541)", () => {
     const delivery = (customType: string, content: string) => JSON.stringify({ type: "custom_message", customType, display: true, content });
     const text = [
       JSON.stringify({ type: "message", timestamp: "2026-10-01T00:00:00.000Z", message: { role: "user", content: [{ type: "text", text: "coordinate with the other pane" }] } }),
@@ -1760,7 +1441,7 @@ describe("gjc sessions", () => {
     ]);
   });
 
-  it("ends a turn at a background result gjc delivers, so the answer before it stays the answer", () => {
+  it("ends a turn at a background result omp delivers, so the answer before it stays the answer", () => {
     const assistant = (ts: string, text: string) => JSON.stringify({ type: "message", timestamp: ts, message: { role: "assistant", content: [{ type: "text", text }] } });
     const text = [
       JSON.stringify({ type: "message", timestamp: "2026-10-01T00:00:00.000Z", message: { role: "user", content: [{ type: "text", text: "run it in the background" }] } }),
@@ -2116,7 +1797,7 @@ describe("transcript pages", () => {
     // non-OmO sources ignore even a tool call with the same name and id; OmO without a matching ask also preserves verbatim
     const nonOmoLines = tree([user("first prompt"), ask, user(literal), user(twoBlocks), user(headerOnly)]);
     const omoLines = tree([user("first prompt"), user(literal), user(twoBlocks), user(headerOnly)]);
-    for (const source of ["pi-transcript", "omp-transcript", "gjc-transcript", "cmd-transcript", "omo-transcript"] as const) {
+    for (const source of ["pi-transcript", "omp-transcript", "omo-transcript"] as const) {
       const path = join(root, `${source}.jsonl`);
       writeFileSync(path, source === "omo-transcript" ? omoLines : nonOmoLines);
       const newest = transcriptPage(source, path, { prompts: 1 });
@@ -2934,13 +2615,6 @@ describe("a cut tool output and the whole of it", () => {
     const codex = join(dir, "codex.jsonl");
     writeFileSync(codex, JSON.stringify({ type: "response_item", payload: { type: "function_call_output", call_id: "call_x", output: long } }));
     expect(transcriptToolOutput("codex-transcript", codex, "call_x")).toBe(long);
-    const kimi = join(dir, "kimi.jsonl");
-    writeFileSync(kimi, [
-      { type: "context.append_loop_event", event: { type: "tool.call", toolCallId: "tool_long", name: "Bash", args: { command: "big" } } },
-      { type: "context.append_loop_event", event: { type: "tool.result", toolCallId: "tool_long", result: { output: long } } },
-    ].map((entry) => JSON.stringify(entry)).join("\n"));
-    expect(transcriptToolOutput("kimi-transcript", kimi, "tool_long")).toBe(long);
-    expect(transcriptToolOutput("kimi-transcript", kimi, "tool_none")).toBeNull();
   }));
 
   it("returns the exact OMO output budget across decoded chunks and content blocks", () => withTempDir("herdr-omo-output-", (dir) => {
@@ -3149,19 +2823,19 @@ it.skipIf(!linksRefused)("never digests a transcript reached through a link, so 
 describe("a page read that settles its transcript's revision off the event loop", () => {
   let root: string;
   let path: string;
-  const pane = { pane_id: "cmd-settle", agent: "cmd", agent_status: "idle", cwd: "" } as HerdrPane;
+  const pane = { pane_id: "pi-settle", agent: "pi", agent_status: "idle", cwd: "" } as HerdrPane;
   const restores: { mockRestore(): void }[] = [];
   let snapshots: { mock: { calls: unknown[] } };
   const message = (id: string, parentId: string | null, content: string) => JSON.stringify({ type: "message", id, parentId, message: { role: "user", content } }) + "\n";
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "herdr-settle-"));
     path = join(root, "session.jsonl");
-    writeFileSync(path, JSON.stringify({ type: "session", id: "cmd-settle", version: 3 }) + "\n" + message("u1", null, "hello"));
+    writeFileSync(path, JSON.stringify({ type: "session", id: "pi-settle", version: 3 }) + "\n" + message("u1", null, "hello"));
     pane.cwd = root;
     const snapshot = spyOn(herdr, "sessionSnapshot").mockResolvedValue({ panes: [pane], agents: [pane] } as unknown as SessionSnapshot);
     snapshots = snapshot;
     restores.push(
-      spyOn(cmd, "cmdTranscriptPath").mockResolvedValue({ path }),
+      spyOn(pi, "piTranscriptPath").mockResolvedValue({ path, agentDir: null, identity: "fixture-file" }),
       snapshot,
       spyOn(herdr, "herdrRpc").mockResolvedValue({ process_info: { foreground_processes: [] } } as never),
     );
@@ -3216,18 +2890,18 @@ describe("a page read that settles its transcript's revision off the event loop"
     const read = paneConversation(pane.pane_id);
     await stat.holding;
     forgetPaneTranscriptState(pane.pane_id);
-    for (let other = 0; other < count; other++) forgetPaneTranscriptState(`cmd-closed-${other}`);
+    for (let other = 0; other < count; other++) forgetPaneTranscriptState(`pi-closed-${other}`);
     stat.release();
     await expect(read).rejects.toMatchObject({ name: "ConversationUnavailable", message: "no_session_id" });
   });
 
   it.each(["observed", "unobserved"])("refuses a pane rebound while its transcript settled (%s)", async (change) => {
     const other = join(root, "other.jsonl");
-    writeFileSync(other, JSON.stringify({ type: "session", id: "cmd-other", version: 3 }) + "\n" + message("o1", null, "elsewhere"));
+    writeFileSync(other, JSON.stringify({ type: "session", id: "pi-other", version: 3 }) + "\n" + message("o1", null, "elsewhere"));
     const stat = holdFirstStat();
     const read = paneConversation(pane.pane_id);
     await stat.holding;
-    restores.push(spyOn(cmd, "cmdTranscriptPath").mockResolvedValue({ path: other }));
+    restores.push(spyOn(pi, "piTranscriptPath").mockResolvedValue({ path: other, agentDir: null, identity: "other-file" }));
     if (change === "observed") expect((await paneTranscript(pane.pane_id)).path).toBe(other);
     stat.release();
     await expect(read).rejects.toMatchObject({ name: "ConversationUnavailable", message: "no_session_id" });
@@ -3290,7 +2964,7 @@ describe("a page read that settles its transcript's revision off the event loop"
 
   it("never answers the old history for a transcript rewritten in place and grown that keeps growing through every settle", async () => {
     const base = await paneConversation(pane.pane_id);
-    writeFileSync(path, JSON.stringify({ type: "session", id: "cmd-settle", version: 3 }) + "\n" + message("u1", null, "HELLO, rewritten"));
+    writeFileSync(path, JSON.stringify({ type: "session", id: "pi-settle", version: 3 }) + "\n" + message("u1", null, "HELLO, rewritten"));
     const growth = growOnEverySettle();
     await expect(paneConversation(pane.pane_id)).rejects.toBeInstanceOf(ConversationReadPending);
     expect(growth.writes()).toBe(3);
@@ -3309,7 +2983,7 @@ describe("a page read that settles its transcript's revision off the event loop"
     expect(growth.writes()).toBe(15);
     growth.stop();
     expect((await paneConversation(pane.pane_id)).history_id).toBe(history);
-    writeFileSync(path, JSON.stringify({ type: "session", id: "cmd-settle", version: 3 }) + "\n" + message("u1", null, "HELLO, rewritten") + "x".repeat(4096) + "\n");
+    writeFileSync(path, JSON.stringify({ type: "session", id: "pi-settle", version: 3 }) + "\n" + message("u1", null, "HELLO, rewritten") + "x".repeat(4096) + "\n");
     expect((await paneConversation(pane.pane_id)).history_id).not.toBe(history);
   });
 
@@ -3320,10 +2994,10 @@ describe("a page read that settles its transcript's revision off the event loop"
     mkdirSync(project);
     mkdirSync(elsewhere);
     path = join(project, "session.jsonl");
-    writeFileSync(path, JSON.stringify({ type: "session", id: "cmd-settle", version: 3 }) + "\n" + message("u1", null, "hello"));
-    writeFileSync(join(elsewhere, "session.jsonl"), JSON.stringify({ type: "session", id: "cmd-foreign", version: 3 }) + "\n" + message("f1", null, "another agent's secret"));
+    writeFileSync(path, JSON.stringify({ type: "session", id: "pi-settle", version: 3 }) + "\n" + message("u1", null, "hello"));
+    writeFileSync(join(elsewhere, "session.jsonl"), JSON.stringify({ type: "session", id: "pi-foreign", version: 3 }) + "\n" + message("f1", null, "another agent's secret"));
     const foreign = fs.statSync(join(elsewhere, "session.jsonl")).ino;
-    restores.push(spyOn(cmd, "cmdTranscriptPath").mockResolvedValue({ path }));
+    restores.push(spyOn(pi, "piTranscriptPath").mockResolvedValue({ path, agentDir: null, identity: "fixture-file" }));
     const base = await paneConversation(pane.pane_id);
     // the first call off the event loop for the path after the pane's transcript was authorized swaps
     // the folder for another agent's; the page read's own stat puts it back
@@ -3375,9 +3049,9 @@ describe("a page read that settles its transcript's revision off the event loop"
     mkdirSync(project);
     mkdirSync(elsewhere);
     path = join(project, "session.jsonl");
-    writeFileSync(path, JSON.stringify({ type: "session", id: "cmd-ownses", version: 3 }) + "\n" + message("u1", null, "the pane's own words"));
-    writeFileSync(join(elsewhere, "session.jsonl"), JSON.stringify({ type: "session", id: "cmd-foreig", version: 3 }) + "\n" + message("u1", null, "PI FOREIGN SECRET..."));
-    restores.push(spyOn(cmd, "cmdTranscriptPath").mockResolvedValue({ path }));
+    writeFileSync(path, JSON.stringify({ type: "session", id: "pi-ownses", version: 3 }) + "\n" + message("u1", null, "the pane's own words"));
+    writeFileSync(join(elsewhere, "session.jsonl"), JSON.stringify({ type: "session", id: "pi-foreig", version: 3 }) + "\n" + message("u1", null, "PI FOREIGN SECRET..."));
+    restores.push(spyOn(pi, "piTranscriptPath").mockResolvedValue({ path, agentDir: null, identity: "fixture-file" }));
     // no page of it is cached: every synchronous open of the path is made with the other agent's folder swapped in, put back
     // right after: the identity checks around the page read see only the pane's own
     let swaps = 0;
@@ -3424,13 +3098,13 @@ describe("a page read that settles its transcript's revision off the event loop"
     path = join(root, "project", "session.jsonl");
     writeFileSync(path, own);
     writeFileSync(join(root, "elsewhere", "session.jsonl"), foreign);
-    restores.push(spyOn(cmd, "cmdTranscriptPath").mockResolvedValue({ path }));
+    restores.push(spyOn(pi, "piTranscriptPath").mockResolvedValue({ path, agentDir: null, identity: "fixture-file" }));
   };
 
   it("answers nothing from another agent's branch index that a folder swap puts at the path for an open after the verified one", async () => {
     folders(
-      JSON.stringify({ type: "session", id: "cmd-ownses", version: 3 }) + "\n" + message("u1", null, "own words ".repeat(30)),
-      JSON.stringify({ type: "session", id: "cmd-foreig", version: 3 }) + "\n"
+      JSON.stringify({ type: "session", id: "pi-ownses", version: 3 }) + "\n" + message("u1", null, "own words ".repeat(30)),
+      JSON.stringify({ type: "session", id: "pi-foreig", version: 3 }) + "\n"
         + JSON.stringify({ type: "branch_summary", id: "s1", parentId: null, summary: "PI FOREIGN SECRET" }) + "\n" + message("u2", "s1", "hi"),
     );
     const counts = swapOpens((open) => open > 0);
@@ -3441,7 +3115,7 @@ describe("a page read that settles its transcript's revision off the event loop"
   });
 
   it.skipIf(process.platform !== "linux")("is pending, never waits, where a folder swap puts a FIFO at the path for an open after the verified one", async () => {
-    folders(JSON.stringify({ type: "session", id: "cmd-ownses", version: 3 }) + "\n" + message("u1", null, "own words"), "");
+    folders(JSON.stringify({ type: "session", id: "pi-ownses", version: 3 }) + "\n" + message("u1", null, "own words"), "");
     // the other folder holds a FIFO no one writes: a blocking open of it never returns
     rmSync(join(root, "elsewhere", "session.jsonl"));
     execFileSync("mkfifo", [join(root, "elsewhere", "session.jsonl")]);
@@ -3453,7 +3127,7 @@ describe("a page read that settles its transcript's revision off the event loop"
   it("answers no tool output from another agent's transcript that a folder swap puts at the path around the lookup's opens", async () => {
     const result = (id: string, text: string) => JSON.stringify({ type: "session", id, version: 3 }) + "\n"
       + JSON.stringify({ type: "message", id: "a1", parentId: null, message: { role: "toolResult", toolCallId: "call_1", content: [{ type: "text", text }] } }) + "\n";
-    folders(result("cmd-ownses", "the pane's own output"), result("cmd-foreig", "PI FOREIGN SECRET...."));
+    folders(result("pi-ownses", "the pane's own output"), result("pi-foreig", "PI FOREIGN SECRET...."));
     expect(await toolOutput(pane.pane_id, "call_1")).toBe("the pane's own output");
     const counts = swapOpens(() => true);
     expect(await toolOutput(pane.pane_id, "call_1")).toBeNull();
@@ -3466,13 +3140,13 @@ describe("a page read that settles its transcript's revision off the event loop"
     path = join(project, "session.jsonl");
     const elsewhere = join(root, "elsewhere");
     const foreign = join(project, "other-session.jsonl");
-    writeFileSync(path, JSON.stringify({ type: "session", id: "cmd-settle", version: 3 }) + "\n" + message("u1", null, "hello"));
+    writeFileSync(path, JSON.stringify({ type: "session", id: "pi-settle", version: 3 }) + "\n" + message("u1", null, "hello"));
     if (replacement === "swapped folder") {
       mkdirSync(elsewhere);
-      writeFileSync(join(elsewhere, "session.jsonl"), JSON.stringify({ type: "session", id: "cmd-foreign", version: 3 }) + "\n" + message("f1", null, "another agent's secret"));
+      writeFileSync(join(elsewhere, "session.jsonl"), JSON.stringify({ type: "session", id: "pi-foreign", version: 3 }) + "\n" + message("f1", null, "another agent's secret"));
     }
-    if (replacement === "foreign") writeFileSync(foreign, JSON.stringify({ type: "session", id: "cmd-foreign", version: 3 }) + "\n" + message("f1", null, "another session's secret"));
-    restores.push(spyOn(cmd, "cmdTranscriptPath").mockResolvedValue({ path }));
+    if (replacement === "foreign") writeFileSync(foreign, JSON.stringify({ type: "session", id: "pi-foreign", version: 3 }) + "\n" + message("f1", null, "another session's secret"));
+    restores.push(spyOn(pi, "piTranscriptPath").mockResolvedValue({ path, agentDir: null, identity: "fixture-file" }));
     await paneConversation(pane.pane_id);
     let renames = 0;
     const { open } = fsp;
@@ -3489,7 +3163,7 @@ describe("a page read that settles its transcript's revision off the event loop"
         }
         if (replacement === "foreign") return renameSync(foreign, path);
         const next = join(project, "session.jsonl.tmp");
-        writeFileSync(next, JSON.stringify({ type: "session", id: "cmd-settle", version: 3 }) + "\n" + message("u1", null, "hello") + message("u2", "u1", "rewritten"));
+        writeFileSync(next, JSON.stringify({ type: "session", id: "pi-settle", version: 3 }) + "\n" + message("u1", null, "hello") + message("u2", "u1", "rewritten"));
         renameSync(next, path);
       }) as typeof handle.close;
       return handle;
@@ -3640,7 +3314,7 @@ describe("a page read that settles its transcript's revision off the event loop"
     fs.renameSync(path, target);
     symlinkSync(target, path);
     const base = await paneConversation(pane.pane_id);
-    writeFileSync(target, JSON.stringify({ type: "session", id: "cmd-settle", version: 3 }) + "\n" + message("u1", null, "HELLO, rewritten"));
+    writeFileSync(target, JSON.stringify({ type: "session", id: "pi-settle", version: 3 }) + "\n" + message("u1", null, "HELLO, rewritten"));
     expect((await paneConversation(pane.pane_id)).history_id).not.toBe(base.history_id);
   });
 
@@ -3660,11 +3334,11 @@ it("lets the event loop run while a page read digests a touched transcript", asy
   const root = mkdtempSync(join(tmpdir(), "herdr-touch-async-"));
   const path = join(root, "session.jsonl");
   writeFileSync(path, [
-    { type: "session", id: "cmd-session", version: 3 },
+    { type: "session", id: "pi-session", version: 3 },
     { type: "message", id: "u1", parentId: null, message: { role: "user", content: "hello" } },
   ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
-  const pane = { pane_id: "cmd-touch", agent: "cmd", agent_status: "idle", cwd: root } as HerdrPane;
-  const resolution = spyOn(cmd, "cmdTranscriptPath").mockResolvedValue({ path });
+  const pane = { pane_id: "pi-touch", agent: "pi", agent_status: "idle", cwd: root } as HerdrPane;
+  const resolution = spyOn(pi, "piTranscriptPath").mockResolvedValue({ path, agentDir: null, identity: "fixture-file" });
   const snapshot = spyOn(herdr, "sessionSnapshot").mockResolvedValue({ panes: [pane], agents: [pane] } as unknown as SessionSnapshot);
   const rpc = spyOn(herdr, "herdrRpc").mockResolvedValue({ process_info: { foreground_processes: [] } } as never);
   const realOpen = fsp.open;
@@ -4723,7 +4397,7 @@ describe("a model drawn only in the history above the live screen", () => {
   });
   afterEach(() => {
     for (const mock of mocks.splice(0)) mock.mockRestore();
-    for (const agent of ["claude", "codex", "gjc"]) launchedAgents.forget(`screen-history-${agent}`);
+    for (const agent of ["claude", "codex", "pi"]) launchedAgents.forget(`screen-history-${agent}`);
     forgetTranscriptState();
     for (const [name, value] of Object.entries(homes)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
     rmSync(root, { recursive: true, force: true });
@@ -4787,7 +4461,7 @@ describe("a model drawn only in the history above the live screen", () => {
     const screens = [
       { agent: "claude", frame: " \u2590\u259b\u2588\u2588\u2588\u259c\u258c   Claude Code v2.1.296\n\u259d\u259c\u2588\u2588\u2588\u2588\u2588\u259b\u2598  Haiku 5.5 \u00b7 Claude Max\n\u276f Try a task\n", model: "claude-haiku-5-5", effort: null },
       { agent: "codex", frame: codex, model: "gpt-6.1-sol", effort: "low" },
-      { agent: "gjc", frame: " \u2b22 opus-5.5 \u00b7 \u25c9 xhigh \u00b7 1.5% / main / project\n\u2502 > Type your message... \u2502\n", model: "claude-opus-5-5", effort: "xhigh" },
+      { agent: "pi", frame: "~/project (main)\n0.0%/262k (auto)          pi-fixture-model \u2022 xhigh\n", model: "pi-fixture-model", effort: "xhigh" },
     ];
     for (const { agent, frame, model, effort } of screens) {
       const cases: [[number, number] | null, { model: string | null; reasoning_effort: string | null }][] = [

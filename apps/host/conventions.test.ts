@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
 import { join, posix } from "node:path";
 import * as ts from "typescript/ast";
@@ -7,7 +7,7 @@ import { parseSourceFile } from "../../scripts/ts-api.ts";
 
 // The top-level folders, by role (scripts/ratchets/roots.json), each named by its home: a move of a folder changes
 // roots.json and nothing here. A file of a role with several folders is found with within().
-const { host, hc, web, shared, scripts, site, telemetry, integrations, tui, native, relay, crates } = HOME;
+const { host, hc, web, shared, scripts, site, telemetry, integrations, native, crates } = HOME;
 /** herdr-core's socket transport, in whichever folder of hc holds it. */
 const SOCKET_TRANSPORT = within(hc, "socket-transport.ts");
 /** `path` in each folder of `role` that has it: the plugin's launcher stays in scripts/ for the installs that start it there. */
@@ -16,9 +16,27 @@ const everywhere = (role: string, path: string): string[] => folders(role).map((
 /** The server's code: the host's own files (the integrations nested in it are a role of their own), hc's and the CLI's entry. */
 const serverCode = (): string[] => [...ofRoles([host, hc], "**/*.{ts,mjs,js}"), within(scripts, "main.ts")].sort().filter((file) => !/\.test\.ts$|\.fake\.ts$/.test(file));
 
+// Several rules scan the same source. Key by the text, since the self-checks also
+// give the same path different contents. Scans that blank strings still run separately.
+const uncommented = new Map<string, string>();
+afterAll(() => { uncommented.clear(); });
+function codeOf(text: string): string {
+  let code = uncommented.get(text);
+  if (code === undefined) {
+    code = stripComments(text);
+    uncommented.set(text, code);
+  }
+  return code;
+}
+
+// Stripping comments only replaces characters with whitespace. A rule that needs
+// one unbroken word can skip that work if the original source never contained it.
+const needs = (word: string, pattern: RegExp) => Object.assign(pattern, { word });
+
 /** Every match of `pattern` in `text` with its comments removed. */
 function matchesIn(file: string, text: string, pattern: RegExp): { file: string; at: string; index: number; code: string }[] {
-  const code = stripComments(text);
+  if ("word" in pattern && typeof pattern.word === "string" && !text.includes(pattern.word)) return [];
+  const code = codeOf(text);
   return [...code.matchAll(new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`))].map((match) => {
     const line = lineOf(code, match.index);
     return { file, index: match.index, code, at: `${file}:${line}: ${code.split("\n")[line - 1]!.trim().slice(0, 160)}` };
@@ -41,21 +59,21 @@ function scan(files: readonly string[], source: (file: string) => string, patter
 /** The files of `offenders` (each `file:line: text`), once each, in order. */
 const filesOf = (offenders: readonly string[]): string[] => [...new Set(offenders.map((offender) => offender.slice(0, offender.indexOf(":"))))];
 
-const SEND_NOTIFICATION = /\bsendNotification\b/;
-const FAKE_IMPORT = /(?:from|import)\s*\(?\s*["'][^"']*account-service-fake(?:\.ts)?["']/;
+const SEND_NOTIFICATION = needs("sendNotification", /\bsendNotification\b/);
+const FAKE_IMPORT = needs("account-service-fake", /(?:from|import)\s*\(?\s*["'][^"']*account-service-fake(?:\.ts)?["']/);
 const RAW_JSON = /\bResponse\.json\s*\(|new Response\s*\(\s*JSON\.stringify/;
 const HERDR_RPC = /\bherdrRpc\b/;
 const SUBSCRIBE = /\bsubscribeEvents\b/;
-const RAW_SUBSCRIBE = /["']events\.subscribe["']/;
+const RAW_SUBSCRIBE = needs("events.subscribe", /["']events\.subscribe["']/);
 const FOCUS_SEND = /["']pane\.focus["']/;
 const FOCUS_CALL = /\bpaneFocus\s*\(/;
 
 describe("PTY sidecar boundary", () => {
   // node-pty panics Bun (oven-sh/bun#18546); terminals run on the Rust PTY host instead
-  const LOAD = /\bfrom\s*["'](?:@lydell\/)?node-pty[^"']*["']|\bimport\s*\(?\s*["'](?:@lydell\/)?node-pty[^"']*["']|\b(?:require|createRequire\s*\([^()]*(?:\([^()]*\))?[^()]*\))\s*\(\s*["'](?:@lydell\/)?node-pty[^"']*["']/;
+  const LOAD = needs("node-pty", /\bfrom\s*["'](?:@lydell\/)?node-pty[^"']*["']|\bimport\s*\(?\s*["'](?:@lydell\/)?node-pty[^"']*["']|\b(?:require|createRequire\s*\([^()]*(?:\([^()]*\))?[^()]*\))\s*\(\s*["'](?:@lydell\/)?node-pty[^"']*["']/);
 
   // every folder that runs under Bun, by role, so a move of the host, the hc package or the plugin keeps them scanned
-  const scanned = (): string[] => [...under([host, hc, web, shared, scripts, site, telemetry, tui], "**/*.{ts,tsx,mjs,cjs,js}"), `${posix.dirname(web)}/vite.config.ts`]
+  const scanned = (): string[] => [...under([host, hc, web, shared, scripts, site, telemetry], "**/*.{ts,tsx,mjs,cjs,js}"), `${posix.dirname(web)}/vite.config.ts`]
     .filter((file) => file !== `${host}/conventions.test.ts`);
 
   it("reads the PTY host's code and the plugin wherever they sit", () => {
@@ -225,8 +243,8 @@ function unixConnects(file: string, code: string): { file: string; at: string; b
 }
 
 describe("herdr-core's socket transport", () => {
-  // The terminal screen reaches herdr-core through this file so that no core is ever started (hc
-  // connect starts one when none runs). A PATH stand-in sees only a spawn by name; this rule also
+  // herdr-core is reached through this file so that no core is ever started (hc connect starts one
+  // when none runs). A PATH stand-in sees only a spawn by name; this rule also
   // sees one by absolute path, and every file the transport imports, however deep.
   const ENTRY = SOCKET_TRANSPORT;
   const RUNS_HC_OR_HERDR = new Set([`${host}/herdr-core/hc-connect.ts`, `${host}/herdr-core/discovery.ts`, `${host}/herdr/client.ts`]);
@@ -244,7 +262,7 @@ describe("herdr-core's socket transport", () => {
   function processStarts(entry: string, source: (path: string) => string | undefined): string[] {
     const { reached, offenders } = importClosure(entry, source, (path) => !RUNS_HC_OR_HERDR.has(path));
     const starts = reached.filter((file) => /\.(?:ts|tsx|mjs|js)$/.test(file)).flatMap((file) => {
-      const code = stripComments(source(file) ?? "");
+      const code = codeOf(source(file) ?? "");
       // `Bun` inside a string counts too: a template literal's `${...}` is code
       const offsets = [...code.matchAll(PROCESS_START), ...code.matchAll(OTHER_BUN)].map((match) => match.index + match[0].search(/\S/));
       return [...new Set(offsets.map((at) => lineOf(code, at)))].sort((a, b) => a - b).map((line) => `${file}:${line}: ${code.split("\n")[line - 1]!.trim().slice(0, 160)}`);
@@ -283,7 +301,6 @@ describe("herdr socket", () => {
     [SOCKET_TRANSPORT]: "herdr-core's socket, not herdr's: a line that never starts a core, for a client that must not",
   };
   const NET_CONNECT_ALLOWED: Record<string, string> = {
-    [`${host}/ssh-askpass.ts`]: "the SSH askpass helper's own private socket, not herdr's",
     [`${host}/approvals/relay.ts`]: "an agent's approval hook reaching the approval hub's own socket or pipe, not herdr's",
     [`${host}/approvals/extension.ts`]: "the generated pi, omp and omo extension reaching the approval hub's own socket or pipe for live stream deltas, not herdr's",
     [`${host}/platform/presence.ts`]: "a liveness probe of herdr-core's presence (or a previous version's adapter) before startup: sends no request",
@@ -294,7 +311,7 @@ describe("herdr socket", () => {
   };
 
   it(`opens herdr's socket only in ${host}/herdr/legacy/socket.ts`, () => {
-    const uses = serverCode().flatMap((file) => unixConnects(file, stripComments(read(file))));
+    const uses = serverCode().flatMap((file) => unixConnects(file, codeOf(read(file))));
     expect(uses.map((use) => use.file)).toContain(`${host}/herdr/legacy/socket.ts`);
     fail(uses.filter((use) => !(use.file in (use.bun ? UNIX_CONNECT_ALLOWED : NET_CONNECT_ALLOWED))).map((use) => use.at),
       `Call herdr through the typed wrappers in ${host}/herdr/client.ts: one connection per call, never a pooled or second client. A unix socket that is not herdr's gets an entry with its reason in UNIX_CONNECT_ALLOWED (Bun.connect) or NET_CONNECT_ALLOWED (node:net) in ${host}/conventions.test.ts. A TCP connection (\`{ host, port }\`) is not flagged.`);
@@ -377,7 +394,7 @@ describe("herdr socket", () => {
   const rpcOutsideHerdr = (files: readonly string[], source: (file: string) => string) =>
     scan(files, source, HERDR_RPC, (file) => file.startsWith(`${host}/herdr/`)).offenders;
   // packages/hc/core.fake.ts is the tests' stand-in for hc, answering the method as hc does
-  // packages/hc/event-stream.ts opens that hc stream for the adapter (and the terminal screen)
+  // packages/hc/event-stream.ts opens that hc stream for the adapter
   const HC_STREAM_TYPES = [`${host}/herdr-core/core-wire.ts`, ...["event-stream.ts", "hc-api.generated.ts", "connection.ts", "core.fake.ts"].map((name) => within(hc, name)), `${scripts}/hc-types.ts`, `${host}/herdr-core/pin-label.ts`, `${host}/herdr-core/machine-scope.ts`];
   // subscribeEvents, and its two ways to the runtime: herdr's socket, and a runtime served in this process
   const SENT_BY_SUBSCRIBE_EVENTS = [`${host}/herdr/client.ts`, `${host}/herdr/legacy/socket.ts`, `${host}/herdr/wire.ts`];
@@ -417,7 +434,6 @@ describe("runtime gates", () => {
     [`${host}/services/machines/runtime-move.ts`]: "the move goes from herdr to herdr-core",
     [`${host}/services/machines/runtime-move-journal.ts`]: "the move goes from herdr to herdr-core: its journal settles by the runtime it came back to",
     [`${host}/services/machines/runtime-move-service.ts`]: "the move goes from herdr to herdr-core",
-    [`${host}/services/machines/prepare-run.ts`]: "a remote PC's own Ovis is taken by the runtime its identity names",
     [`${host}/agents/claude/transcript-claude.ts`]: "the name of hc's program in an attach client's argv",
     [`${host}/core/agent-controller.ts`]: "herdr itself starts two agent kinds without a manifest",
     [`${host}/services/updates/herdr-update.ts`]: "`herdr update` updates herdr, no other runtime",
@@ -488,35 +504,6 @@ describe("conversations told by their text", () => {
   });
 });
 
-describe("remote PC bundle boundary", () => {
-  // scripts/build-remote-bundle.ts ships server/, shared/ and apps/host/integrations/ but not apps/web/src/ or relay/: code
-  // there that imports either loads from a checkout, where every check runs, and not on a remote PC (#2220)
-  // every import that climbs out of its folder; leavesBundle then decides by role whether it leaves the bundle
-  const SRC_IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*)["']((?:\.\.\/)+[^"']+)["']/;
-  const outsideBundle = [...folders(web), ...folders(relay)];
-  const leavesBundle = (file: string, spec: string) => {
-    const path = posix.normalize(posix.join(posix.dirname(file), spec));
-    return outsideBundle.some((folder) => path === folder || path.startsWith(`${folder}/`));
-  };
-
-  it(`never imports ${web}/ or ${relay}/ from code the remote bundle carries`, () => {
-    const shipped = [...serverCode(), ...under([shared, integrations], "**/*.{ts,mjs,js}").filter((file) => !file.endsWith(".test.ts"))];
-    fail(matches(shipped, SRC_IMPORT).filter((found) => leavesBundle(found.file, SRC_IMPORT.exec(found.code.slice(found.index))![1]!)).map((found) => found.at),
-      `The remote PC bundle (${scripts}/build-remote-bundle.ts) carries ${host}/, ${shared}/ and ${integrations}/, not ${web}/ or ${relay}/: move what this code needs into ${shared}/, as ${within(shared, "markdown.ts")} was.`);
-  });
-
-  it(`knows an import of ${web}/ from a mention`, () => {
-    expect(SRC_IMPORT.test(`import { parseInline } from "../${web}/lib/markdown.ts";`)).toBe(true);
-    expect(SRC_IMPORT.test("import { a } from \"./markdown.ts\";")).toBe(false);
-    // from the integrations' folder, wherever it sits, to the browser code is out of the bundle; to the shared code is not
-    expect(leavesBundle(`${integrations}/pi-ask.ts`, posix.relative(integrations, `${web}/lib/markdown.ts`))).toBe(true);
-    expect(leavesBundle(`${integrations}/pi-ask.ts`, posix.relative(integrations, `${shared}/markdown.ts`))).toBe(false);
-    // the specifier from the host's relay/ folder to the top-level relay/, however deep the host sits
-    expect(leavesBundle(`${host}/relay/routes.ts`, posix.relative(`${host}/relay`, `${relay}/pair-room.ts`))).toBe(true);
-    expect(leavesBundle(`${host}/account/mailbox.ts`, posix.relative(`${host}/account`, `${host}/relay/identity.ts`))).toBe(false);
-  });
-});
-
 describe("server entries", () => {
   // The compiled binary (scripts/build-server.ts) has no .ts files: a child started by a source file's
   // path works only from a checkout.
@@ -533,7 +520,7 @@ describe("server entries", () => {
 
   it("starts the server's own entries only through entryCommand", () => {
     // a *.test-helpers.ts is test support, as a test is: it runs from a checkout, never in the compiled binary
-    const { offenders, stale } = startsByPath([...serverCode(), ...everywhere(scripts, "plugin.ts"), ...everywhere(scripts, "plugin-tui.ts")].filter((file) => file !== `${host}/platform/entries.ts` && !file.endsWith(".test-helpers.ts")), read);
+    const { offenders, stale } = startsByPath([...serverCode(), ...everywhere(scripts, "plugin.ts")].filter((file) => file !== `${host}/platform/entries.ts` && !file.endsWith(".test-helpers.ts")), read);
     fail(offenders,
       `Start the server's own code with entryCommand(name) from ${host}/platform/entries.ts (add the entry to ENTRIES), never with process.execPath and a .ts path: the compiled binary has no such file.`);
     fail(stale, `These files no longer start a file by path: remove them from ALLOWED in ${host}/conventions.test.ts.`);
@@ -558,8 +545,8 @@ describe(`${host}/core/`, () => {
     .filter(({ target }) => target.startsWith(`${host}/core/`) && target !== `${host}/core/index.ts`).map(({ line, specifier }) => `${file}:${line}: ${specifier}`);
 
   it(`is imported from outside only through ${host}/core/index.ts`, () => {
-    // every folder the server is imported from, by role, so a move of tui, telemetry or the integrations keeps them scanned
-    const outside = [...new Set(under([host, hc, web, shared, scripts, site, telemetry, integrations, tui], "**/*.{ts,tsx,mjs,js}"))]
+    // every folder the server is imported from, by role, so a move of telemetry or the integrations keeps them scanned
+    const outside = [...new Set(under([host, hc, web, shared, scripts, site, telemetry, integrations], "**/*.{ts,tsx,mjs,js}"))]
       .filter((file) => !file.startsWith(`${host}/core/`) && !isTestCode(file));
     fail(outside.flatMap((file) => {
       const code = read(file);
@@ -576,7 +563,6 @@ describe("process.env writes", () => {
   // A write changes what every later read in the process sees: only these starts and the modules they run first make one.
   const WRITERS: Record<string, string> = {
     [`${host}/index.ts`]: "the server's start: points HERDR_SOCKET at no socket for a machine without herdr, and keeps the window's secret from what it starts",
-    [`${host}/remote-entry.ts`]: "a remote PC's start: sets OVIS_REMOTE, HOME on Windows, PATH to the bundle's bin, and HERDR_SOCKET to the chosen session",
     [`${host}/supervisor.ts`]: "the supervisor's start: keeps OVIS_TS_LAUNCHER from the update chain it starts",
     [`${host}/platform/launcher-channel.ts`]: "imported first by the server: keeps the Rust launcher's channel and token from what it starts",
     [`${host}/services/machines/machine-profile.ts`]: "picks the herdr socket a machine serves (HERDR_SOCKET) while the server starts",
@@ -847,7 +833,7 @@ describe("a sink decides its write only once the write gate admitted it", () => 
     [`${host}/core/server-core.ts`]: ["claudeBoxReads", "freeClaudeBox", "freeAgentInput", "inputEmpty"],
     [`${host}/core/input.ts`]: ["paneRead"],
     [`${host}/core/agent-controller.ts`]: ["claudeRewindOpen", "paneProcessInfo"],
-    [`${host}/agents/shell-agents.ts`]: ["plainPosixShell", "paneShell"],
+    [`${host}/agents/shell-agents.ts`]: ["paneShell"],
     [`${host}/services/usage/usage-login.ts`]: ["paneShell"],
     [`${host}/panes/agent-catalog-install.ts`]: ["shellOf"],
   };
@@ -919,7 +905,7 @@ describe("herdr update", () => {
 
   it("builds a HerdrUpdater for the real herdr only in the server's own start", () => {
     const code = ofRoles([host, hc, web, shared, scripts], "**/*.{ts,tsx,mjs,js}").filter((file) => file !== REAL && file !== `${host}/conventions.test.ts`);
-    const builds = matches(code, /new HerdrUpdater\(/).filter((build) => !STAND_IN.test(build.code.slice(build.index, build.index + 400)));
+    const builds = matches(code, needs("HerdrUpdater", /new HerdrUpdater\(/)).filter((build) => !STAND_IN.test(build.code.slice(build.index, build.index + 400)));
     fail(builds.map((build) => build.at),
       `A test never runs the real \`herdr update\`: it would update the herdr of whoever runs the tests. Give the updater a stand-in, \`new HerdrUpdater({ bin: <a script the test wrote> })\`, as ${host}/services/updates/herdr-update.test.ts does. Only ${host}/index.ts builds one for the real herdr.`);
   });
@@ -935,7 +921,6 @@ describe("test servers", () => {
   const FROM_INDEX = new RegExp(`import\\s*\\{[^}]*\\bcreateServer\\b[^}]*\\}\\s*from\\s*["'](?:\\.\\.?/)+(?:${host.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/)?index\\.ts["']`);
   const CALL = /(?<![.\w$])createServer\(/g;
   const OWN: Record<string, { calls: number; why: string }> = {
-    [`${host}/agents/copilot/copilot.contract.test.ts`]: { calls: 1, why: "node's net.createServer, inside the text of the stand-in Copilot script" },
     [`${host}/device-access.contract.test.ts`]: { calls: 1, why: "the default state folder, under an XDG_CONFIG_HOME the test made" },
     [`${host}/ipv6-loopback.contract.test.ts`]: { calls: 1, why: "a port the test took itself, to see the start fail" },
   };
@@ -958,7 +943,9 @@ describe("test servers", () => {
     return own;
   }
 
-  function serverCalls(file: string, code: string): { at: string; isolated: boolean }[] {
+  function serverCalls(file: string, text: string): { at: string; isolated: boolean }[] {
+    if (!text.includes("createServer")) return [];
+    const code = codeOf(text);
     if (!FROM_INDEX.test(code)) return [];
     return [...code.matchAll(CALL)].map((match) => {
       const open = match.index + match[0].length - 1;
@@ -977,7 +964,7 @@ describe("test servers", () => {
   }
 
   const openServers = (files: readonly string[], source: (file: string) => string) => {
-    const open = files.flatMap((file) => serverCalls(file, stripComments(source(file))).filter((call) => !call.isolated).map((call) => ({ file, at: call.at })));
+    const open = files.flatMap((file) => serverCalls(file, source(file)).filter((call) => !call.isolated).map((call) => ({ file, at: call.at })));
     const counts = new Map<string, number>();
     for (const call of open) counts.set(call.file, (counts.get(call.file) ?? 0) + 1);
     return {
@@ -1030,16 +1017,16 @@ describe("message writers carry the unified target guard", () => {
   });
 
   it("enforces targetGuard across every InputController write sink and covers all session-bound agents in target-guard.ts", () => {
-    const controller = stripComments(read(CONTROLLER));
+    const controller = codeOf(read(CONTROLLER));
     for (const sink of ["sendText", "sendKeys", "promptAgent"]) {
       const body = controller.slice(controller.indexOf(`${sink}(`), controller.indexOf(`${sink}(`) + 450);
       expect([sink, /\bguardWrite\s*\(/.test(body) && /\bconfirmWrite\s*\(/.test(body)]).toEqual([sink, true]);
     }
-    const ledger = stripComments(read(LEDGER));
+    const ledger = codeOf(read(LEDGER));
     const liveReq = ledger.slice(ledger.indexOf("liveRequest("), ledger.indexOf("liveRequest(") + 300);
     expect(/\btargetGuard\?\.stillCurrent\b/.test(liveReq)).toBe(true);
 
-    const guard = stripComments(read(TARGET_GUARD));
+    const guard = codeOf(read(TARGET_GUARD));
     for (const invariant of ["confirmCodexMessage", "servedSelection", "verifyLiveOmoOwner", "omoSessionOf", "windowsShellIdle", "agySelection", "agyVisit", "claudeWriteTarget", "stillInFront", "piConflict", "checkPiTarget"]) {
       expect([invariant, guard.includes(invariant)]).toEqual([invariant, true]);
     }

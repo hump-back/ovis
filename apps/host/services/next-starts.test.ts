@@ -1,0 +1,52 @@
+import { expect, it } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AGENTS } from "../../../next/agents/index.ts";
+import { argvOf, asking } from "../../../next/server/work.ts";
+import { AGENT_PERMISSIONS, CLAUDE_EFFORTS, CLAUDE_LAUNCH_MODES, CODEX_EFFORTS, CODEX_LAUNCH_MODES, launchModeArgs, PERMISSION_ON } from "../../../packages/protocol/launch-rules.ts";
+import { ALLOW_LABEL, DENY_LABEL } from "../approvals/extension.ts";
+import { ALLOW_SESSION_LABEL } from "../approvals/pi.ts";
+
+const agent = (id: string) => AGENTS.find((one) => one.id === id)!;
+
+it("starts each agent of the new screens with the words that today's settings stand for", () => {
+  const modes = (id: string): readonly string[] => {
+    const known = AGENT_PERMISSIONS[id];
+    return id === "claude" ? CLAUDE_LAUNCH_MODES : id === "codex" ? CODEX_LAUNCH_MODES : !known ? [] : known.kind === "switch" ? [PERMISSION_ON] : known.modes;
+  };
+  const words = (id: string, mode: string) => launchModeArgs(id, id === "claude" ? { claudeLaunchMode: mode } : id === "codex" ? { codexLaunchMode: mode } : { agentPermissions: { [id]: mode } });
+  for (const { id, permissions = {} } of AGENTS) expect([id, permissions]).toEqual([id, Object.fromEntries(modes(id).flatMap((mode) => words(id, mode).length > 0 ? [[mode, words(id, mode)]] : []))]);
+  expect([Object.keys(agent("claude").efforts!), Object.keys(agent("codex").efforts!)]).toEqual([[...CLAUDE_EFFORTS], [...CODEX_EFFORTS]]);
+});
+
+it("puts what was chosen before the conversation, and takes no word it does not know", () => {
+  expect(argvOf({ agent: "claude", permission: "plan", model: "opus[1m]", effort: "high" })).toEqual(["claude", "--permission-mode", "plan", "--effort", "high", "--model", "opus[1m]"]);
+  expect(argvOf({ agent: "codex", permission: "readOnly", resume: "a2" })).toEqual(["codex", "--sandbox", "read-only", "--ask-for-approval", "on-request", "resume", "a2"]);
+  for (const start of [{ permission: "fullAccess" }, { effort: "ultra" }, { permission: "constructor" }]) expect(() => argvOf({ agent: "claude", ...start })).toThrow("cannot be started with");
+});
+
+it("has Pi ask before each command as today's does, unless the setting says not to", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "next starts-")), pi = { agent: "pi", resume: "a2" }, yes = () => true, no = () => false;
+  try {
+    expect(argvOf(pi, asking(folder, no))).toEqual(["pi", "--session", "a2"]);
+    expect(() => argvOf(pi, asking(null, yes))).toThrow("no place");
+    expect(argvOf({ agent: "codex" }, asking(folder, yes))).toEqual(["codex"]);
+    const [program, load, path, ...rest] = argvOf(pi, asking(folder, yes));
+    expect([program, load, rest]).toEqual(["pi", "-e", ["--session", "a2"]]);
+
+    type Call = (event: object, ctx: object) => Promise<object | undefined>;
+    let call!: Call, said: string | undefined;
+    const asked: unknown[] = [];
+    (await import(path!) as { default(pi: object): void }).default({ on: (name: string, does: Call) => { if (name === "tool_call") call = does; } });
+    const runs = async (answer?: string, toolName = "bash", mode = "tui") => { said = answer; return await call({ toolName, input: { command: "ls" } }, { mode, ui: { select: async (...words: unknown[]) => { asked.push(words.slice(0, 2)); return said; } } }); };
+    const declined = { block: true, reason: "The user declined this command." };
+    // Escape is no answer
+    expect([await runs(ALLOW_LABEL), await runs(DENY_LABEL), await runs()]).toEqual([undefined, declined, declined]);
+    expect(asked).toEqual(Array(3).fill(["Permission required: bash\n\nCommand: $ ls", [ALLOW_LABEL, ALLOW_SESSION_LABEL, DENY_LABEL]]));
+    // reading a file needs no leave, and nobody could give it without the terminal
+    expect([await runs(DENY_LABEL, "read"), await runs(DENY_LABEL, "bash", "print"), await runs(DENY_LABEL, "powershell")]).toEqual([undefined, undefined, declined]);
+    expect([await runs(ALLOW_SESSION_LABEL), await runs(DENY_LABEL)]).toEqual([undefined, undefined]);
+    expect(asked.length).toBe(5);
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});

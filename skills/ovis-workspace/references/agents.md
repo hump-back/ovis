@@ -73,7 +73,8 @@ Cancel button, only for a person who turned on **Settings → Chat → Show dele
 | `delegation_key_reused` | That key was another task's. Use a new key for a new task. |
 | `delegation_closed` | Your pane closed while the task was being made: nothing was sent. |
 | `delegation_remote_unsupported` | The target runs on another PC: delegate on the PC you run on (leave out `machineId`). |
-| `pending_target_changed` | The pane shows another conversation than the one you listed. List the sessions again. |
+| `pending_target_changed` | Nothing was typed: Ovis could not prove that the pane shows the conversation you listed. List the sessions again. With the same conversation there, send it once more under a new key. With another one, it is not the pane you meant. |
+| `session_target_unsupported` | Nothing was typed, and a second try ends the same way: Ovis cannot send to that conversation, as to any Codex on Herdr. Tell the person. |
 | `delegation_waiting` | The target shows a prompt. Delegate once it is answered. |
 | `delegation_not_delegator` | Only the pane that delegated a task (`by`), or the person (in Chat, with **Show delegated tasks** on), cancels it. |
 

@@ -4,18 +4,18 @@ import { Check, Copy, ExternalLink as ExternalLinkIcon, Globe, Info, LoaderCircl
 import type { HealthAuth, PairingCode, RemoteAccess } from "../../../../packages/protocol/protocol.ts";
 import type { SecurityFacts } from "../lib/useAccess.ts";
 import { fetchDevices, fetchRemoteAccess, startPairing } from "../lib/api.ts";
-import { STORE_PAGES } from "../lib/appShell.ts";
+import { STORE_PAGES } from "../../../../next/bridge/lib/appShell.ts";
 import { useT, type Translate } from "../lib/i18n.ts";
 import { pairThisBrowser, UnconfirmedPairing } from "../lib/pairing.ts";
-import { isLoopbackHost, phonePlan } from "../lib/phone.ts";
+import { isLoopbackHost, phonePlan, thisDeviceKind } from "../../../../next/bridge/lib/phone.ts";
 import { useSettings } from "../lib/settings.ts";
 import { useMediaQuery } from "../lib/useMediaQuery.ts";
 import { isPhoneDevice, pairedSince, phoneBoxMode, phoneBoxStays, phoneWay, relayOnlyPc, relayStep, type PhoneBoxOpening } from "../lib/setupGuideFlow.ts";
 import { failureText, inRelayShell, useRelay, type RelayState } from "../lib/useRelay.ts";
 import { userErrorMessage, userFailure } from "../lib/userError.ts";
 import { QrCode } from "./QrCode.tsx";
-import { copyText } from "../lib/clipboard.ts";
-import { ExternalLink } from "../lib/externalLink.ts";
+import { copyText } from "../../../../next/bridge/lib/clipboard.ts";
+import { ExternalLink } from "../../../../next/bridge/lib/externalLink.ts";
 import { RelayPairing, statusText } from "./RelayPanel.tsx";
 import { RelayOnlyWarning } from "./RelayOnlyWarning.tsx";
 import { cn } from "./ui/cn.ts";
@@ -31,6 +31,9 @@ const PATH_HEAD_CLS = "setup-path-head flex items-center gap-[var(--space-2)] te
 const PATH_NUM_CLS = "setup-path-num inline-grid flex-none place-items-center w-5 h-5 rounded-pill bg-accent-tint text-accent text-meta";
 
 const PAIRING_POLL_MS = 3000;
+
+/** the guide is open on a phone: a code on its screen is for another device's camera */
+export const onPhone = (): boolean => thisDeviceKind() === "phone";
 
 let pairedHere = false;
 
@@ -147,7 +150,7 @@ function RelayBox({ relay, auth, closesGate, opensAll, relayOnly, onPaired, onPh
           </div>
         </>
       )}
-      {step === "online" && (tight ? <TightRelayQr onPhonePaired={onPhonePaired} /> : <RelayQr onPhonePaired={onPhonePaired} />)}
+      {step === "online" && (tight && !onPhone() ? <TightRelayQr onPhonePaired={onPhonePaired} /> : <RelayQr onPhonePaired={onPhonePaired} />)}
       <RelayOnlyWarning opensAll={opensAll} relayOnly={relayOnly} />
       {pairedSelf && <span className={PAIRED_CLS} role="status"><Check aria-hidden="true" />{t("This browser is connected first.")}</span>}
       {/* a failed start's reason shows once, in its own line, when the relay says it did not start; any other failure (a retry's own pairing) shows here */}
@@ -188,7 +191,7 @@ function RelayQr({ onPhonePaired }: { onPhonePaired: (name: string) => void }) {
       <button type="button" className="setup-link" onClick={() => { setPaired(null); setRound((count) => count + 1); }}>{t("New code")}</button>
     </p>
   );
-  return <RelayPairing key={round} />;
+  return <RelayPairing key={round} phone={onPhone()} />;
 }
 
 /**
@@ -342,7 +345,7 @@ function QrPanel({ value, label, address, scanLine, children }: { value: string;
     <div className="setup-qr-panel flex items-start gap-[var(--space-4)] max-[640px]:flex-wrap [&>.qr]:flex-none">
       <QrCode value={value} label={label} size={168} />
       <div className="setup-qr-panel-text flex flex-[1_1_12em] flex-col gap-[var(--space-2)] min-w-0 text-text-dim text-sm [&_strong]:text-text-strong [&_strong]:font-mono [&_strong]:tracking-[var(--tracking-code)]">
-        <p className="setup-qr-scan m-0 text-text text-md">{scanLine ?? t("Scan with your phone's camera.")}</p>
+        <p className="setup-qr-scan m-0 text-text text-md">{scanLine ?? t(onPhone() ? "Scan it with the camera of the other device." : "Scan with your phone's camera.")}</p>
         <div className={QR_ADDRESS_CLS}>
           <code>{address}</code>
           <button type="button" className="icon-button" aria-label={t("Copy address")} title={t("Copy address")} onClick={() => void copyText(address).then(setCopied)}><Copy aria-hidden="true" /></button>
@@ -380,14 +383,17 @@ function StoreBadges({ shown, onShow }: { shown: Store | null; onShow: (store: S
   const t = useT();
   const { settings } = useSettings();
   const language = settings.language === "system" ? navigator.language : settings.language;
+  const look = "setup-store inline-flex p-[2px] border border-transparent rounded-md bg-transparent cursor-pointer";
   return (
     <div className="setup-stores flex items-center gap-[var(--space-2)]">
-      {(["app-store", "google-play"] as const).map((store) => (
-        <button key={store} type="button" className="setup-store inline-flex p-[2px] border border-transparent rounded-md bg-transparent cursor-pointer aria-pressed:border-accent aria-pressed:shadow-[0_0_0_var(--hairline)_var(--accent)]" aria-pressed={shown === store} onClick={() => onShow(store)}>
-          {/* Google's badge artwork carries its own clear space: drawn taller, its badge matches the App Store's */}
-          <img className={store === "google-play" ? "block w-auto h-[46px] -my-[7px]" : "block w-auto h-8"} src={badgeSrc(store, language)} alt={store === "app-store" ? t("Download on the App Store") : t("Get it on Google Play")} width={STORES[store].width} height={STORES[store].height} />
-        </button>
-      ))}
+      {(["app-store", "google-play"] as const).map((store) => {
+        // Google's badge artwork carries its own clear space: drawn taller, its badge matches the App Store's
+        const badge = <img className={store === "google-play" ? "block w-auto h-[46px] -my-[7px]" : "block w-auto h-8"} src={badgeSrc(store, language)} alt={store === "app-store" ? t("Download on the App Store") : t("Get it on Google Play")} width={STORES[store].width} height={STORES[store].height} />;
+        // the phone that gets the app opens its store: a code on its own screen is nothing it can scan
+        return onPhone()
+          ? <ExternalLink key={store} kind="link" className={look} href={STORES[store].url}>{badge}</ExternalLink>
+          : <button key={store} type="button" className={cn(look, "aria-pressed:border-accent aria-pressed:shadow-[0_0_0_var(--hairline)_var(--accent)]")} aria-pressed={shown === store} onClick={() => onShow(store)}>{badge}</button>;
+      })}
     </div>
   );
 }
@@ -522,7 +528,7 @@ export function PhonePanel(props: MethodProps) {
           {store === null && <p className={`${MUTED_CLS} setup-path-hint`}>{facts.find((fact) => fact.id === method)!.when}</p>}
         </li>
         <li className="flex flex-col gap-[var(--space-2)]">
-          <span className={PATH_HEAD_CLS}><span className={PATH_NUM_CLS} aria-hidden="true">3</span>{t("Scan with your phone")}</span>
+          <span className={PATH_HEAD_CLS}><span className={PATH_NUM_CLS} aria-hidden="true">3</span>{t(onPhone() ? "On the other device" : "Scan with your phone")}</span>
           <div id="setup-path-panel" className="setup-method-area pt-[var(--space-1)] [&>.setup-muted]:m-0 [&>.setup-note]:m-0" ref={area}>
             {store !== null && <StoreQr store={store} />}
             {/* a way once opened stays mounted while hidden: going back to it asks for no new code (one only on New code) */}

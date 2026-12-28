@@ -5,12 +5,12 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFile
 import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright-core";
 import { startBunRelay } from "../apps/relay/bun.ts";
-import { fileInfo, fileResponse, pagePolicy } from "../apps/host/services/files/file-view.ts";
+import { fileInfo, fileResponse } from "../apps/host/services/files/file-view.ts";
 import { herdrRpc, sessionSnapshot, workspaceClose } from "../apps/host/herdr/client.ts";
 import { opencodeImage } from "../apps/host/agents/opencode/opencode.ts";
 import { decodeOffer, encodeOffer } from "../packages/mux/relay-offer.ts";
 import { relayResourcePath } from "../packages/mux/relay-mux.ts";
-import { host as webHost } from "../apps/web/src/lib/host.ts";
+import { host as webHost } from "../next/bridge/lib/host.ts";
 import { userMessageImages } from "../apps/web/src/lib/chatImages.ts";
 import { readerHref } from "../apps/web/src/lib/fileReader.ts";
 import { FIRST_LOAD_TIMEOUT_MS, gotoFirstLoad } from "./browser-page.ts";
@@ -19,6 +19,7 @@ import { loadPagesSite, pagesResponse } from "./pages-static.ts";
 import { relayBrowserSocket, relayServerTree } from "./relay-browser-bridge.ts";
 import type { RelayServerTree } from "./relay-browser-bridge.ts";
 import { startRelayMediaOpenCode } from "./relay-media-opencode.ts";
+import { shellPolicies } from "./shell-build.ts";
 
 export async function relayMediaQa(tree: RelayServerTree): Promise<void> {
   const { createServer, RelayService } = tree;
@@ -683,7 +684,7 @@ export async function relayMediaQa(tree: RelayServerTree): Promise<void> {
       }
       workerMode = "current";
       const policy = await fetch(`${origin}/s/${first.id}/~render`);
-      assert.equal(policy.headers.get("content-security-policy"), pagePolicy(null));
+      assert.equal(policy.headers.get("content-security-policy"), shellPolicies().render);
       keep("video", log.filter((line) => line.startsWith("video")).join("\n"));
       keep("isolation", log.filter((line) => /isolation|mutation/.test(line)).join("\n"));
       keep("two-PC", JSON.stringify({ log, requests }, null, 2));

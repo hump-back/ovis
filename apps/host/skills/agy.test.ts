@@ -4,6 +4,7 @@ import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { paneCommands } from "../panes/command-catalog.ts";
 import { commandSendFrom } from "../panes/command-sends.ts";
+import { commandOutcome } from "../panes/outcome.ts";
 import type { CommandForm, HerdrPane } from "../../../packages/protocol/protocol.ts";
 import { source } from "./agy.ts";
 
@@ -77,13 +78,13 @@ it("offers only bundled skills loaded by the CLI", () => {
   expect(commands.filter(({ source }) => source === "skill").map(({ name }) => name)).toEqual([]);
 });
 
-it("lists the Chat-usable 1.5.30 builtins and omits terminal-only screens and retired names", () => {
+it("lists the Chat-usable builtins of agy 1.5.30 and 1.6.2 and omits terminal-only screens and retired names", () => {
   const commands = paneCommands("agy", null, temp());
-  expect(source.pin).toBe("1.5.30");
+  expect(source.pin).toEqual(["1.5.30", "1.6.2"]);
   expect(commands.map(({ name }) => name).sort()).toEqual([
     "add-dir", "agy-customizations", "antigravity-guide", "boost", "branch", "browser",
     "btw", "clear", "compact", "copy", "effort", "exit", "fork", "goal", "grill-me",
-    "learn", "model", "new", "open", "plan", "plugin", "plugins", "quit", "remote-control", "rename", "resume",
+    "learn", "model", "new", "open", "plan", "plugin", "quit", "remote-control", "rename", "resume",
     "schedule", "skills", "statusline", "swarm", "teamwork", "title",
   ].sort());
   expect(commands.every(({ source }) => source === "builtin")).toBeTrue();
@@ -102,7 +103,7 @@ it("gives each builtin its typed forms, with no bare form where a bare send open
     expect(forms.get(name)).toEqual(other);
   }
   const subs = (...names: string[]): CommandForm[] => names.map((sub) => ({ match: { sub }, interaction: "unknown" }));
-  for (const name of ["plugin", "plugins"]) expect(forms.get(name)).toEqual(subs("install", "uninstall", "enable", "disable", "list"));
+  expect(forms.get("plugin")).toEqual(subs("install", "uninstall", "enable", "disable", "list"));
   expect(forms.get("skills")).toEqual(subs("reload"));
   expect(forms.get("statusline")).toEqual(subs("on", "off", "enable", "disable", "reset"));
 });
@@ -121,13 +122,33 @@ it("lists only the bundled skills loaded by Antigravity CLI", () => {
   expect(commands.filter(({ source, origin }) => source === "skill" && origin === "bundled").map(({ name }) => name)).toEqual([]);
 });
 
-it("marks a bare send of a command that opens a TUI panel terminal-required, and its argument form not", () => {
-  const commands = paneCommands("agy", null, temp());
+/** the form a typed line was matched to, and what Chat says of it right after the send */
+function sent(text: string) {
   const pane = { pane_id: "p", terminal_id: "p", workspace_id: "w", tab_id: "t", agent: "agy", agent_status: "idle", focused: false, revision: 0 } as HerdrPane;
-  for (const text of ["/model", "/skills", "/effort", "/plugin", "/btw"]) expect(commandSendFrom(pane, "agy", commands, text)?.terminalRequired).toBeTrue();
-  for (const text of ["/model gemini-flash summarize this", "/skills reload", "/plan", "/plan add a cache", "/compact"]) {
-    expect(commandSendFrom(pane, "agy", commands, text)?.terminalRequired).toBeUndefined();
-  }
+  const send = commandSendFrom(pane, "agy", paneCommands("agy", null, temp()), text);
+  return send && { command: send.invocations[0]?.name, form: send.form?.match ?? null, state: commandOutcome("p", send, { now: send.at }).state };
+}
+
+it.each([
+  ["/model", "model"], ["/skills", "skills"], ["/effort", "effort"], ["/plugin", "plugin"], ["/btw", "btw"], ["/swarm", "swarm"],
+])("marks a bare %s, which opens a TUI panel or waits for its argument, terminal-required", (text, command) => {
+  expect(sent(text)).toEqual({ command, form: null, state: "terminal-required" });
+});
+
+it.each([
+  ["/model gemini-flash summarize this", "model", "other"], ["/skills reload", "skills", { sub: "reload" }], ["/plan", "plan", "bare"],
+  ["/plan add a cache", "plan", "other"], ["/compact", "compact", "bare"],
+] as const)("sends %s as the command it is, with no terminal needed", (text, command, form) => {
+  expect(sent(text)).toEqual({ command, form, state: "accepted" });
+});
+
+// each typed into agy 1.6.2: none of them starts a swarm
+it.each(["/swarm board", "  /swarm   board ", "/swarm Board", "/swarm board --channel general", "/swarm board games"])("offers the terminal for %j, the full-screen live board", (text) => {
+  expect(sent(text)).toEqual({ command: "swarm", form: "other", state: "terminal-required" });
+});
+
+it.each(["/swarm do work", "/swarm boards for the club", "/swarm draw the board"])("sends %j to a swarm as its task", (text) => {
+  expect(sent(text)).toEqual({ command: "swarm", form: "other", state: "accepted" });
 });
 
 it("lists a skill reached through a symlinked alias root once, identified by its real file", () => {

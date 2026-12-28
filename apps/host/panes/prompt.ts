@@ -3,7 +3,6 @@ import type { PanePromptResponse, PromptAnswer } from "../../../packages/protoco
 import { paneRead, paneScrollInfo } from "../herdr/client.ts";
 import { badRequest, jsonResponse, setRequestRoute } from "../platform/http.ts";
 import { errorResponse } from "../herdr/worded-errors.ts";
-import { cmdCard, cmdPending } from "../approvals/cmd-card.ts";
 import { parsedByPublicPrompt } from "../dialogs/shared.ts";
 import { SUGGESTION_READ_MS, claudeInputDraft, claudeRestoredDraft, viewportShowsLive } from "../agents/claude/claude-input.ts";
 import { agentDriver } from "../agents/agent-driver.ts";
@@ -38,8 +37,6 @@ export async function handlePromptRequest(request: Request, url: URL, options: P
       if (request.method !== "GET") return badRequest("method_not_allowed", "GET is required.");
       const paneId = url.searchParams.get("pane_id")?.trim();
       if (!paneId) return badRequest("missing_pane_id", "pane_id is required.");
-      const cmd = cmdPending(options.approvals, paneId);
-      if (cmd) return jsonResponse({ prompt: cmdCard(cmd), suggestion: null, restored: null } satisfies PanePromptResponse);
       const readSendId = chatSent.get(paneId)?.commands.at(-1)?.id;
       const read = await readPrompt(paneId, options.codexHome, options.openCodeStateDir, options.openCodeState, request.signal);
       if (read.stale) return promptChanged();
@@ -48,11 +45,11 @@ export async function handlePromptRequest(request: Request, url: URL, options: P
       // reaches this PC with its own credential: it only ever narrows the answer
       const watching = options.readOnly || url.searchParams.get("plan") === "0";
       const prompt = watching ? read.prompt : await withPlanFile(read.prompt, options.claudeTranscript?.(paneId));
-      // no menu up: what the agent suggests typing next (Claude, and gjc and omp with their
+      // no menu up: what the agent suggests typing next (Claude, and omp with its
       // suggestions turned on), for the composer's placeholder, and the chat's own last message where
       // Claude put it back into the box on a cancel. Only a nicety: it is read only while the agent
       // waits for the next prompt (a working agent shows none), and a failed or slow read of it (a
-      // herdr without ansi reads, a busy one) leaves the prompt answer as it is, on time. gjc's and
+      // herdr without ansi reads, a busy one) leaves the prompt answer as it is, on time.
       // omp's box is read only at the bottom of the screen: a viewport scrolled into the history
       // could end in an older frame of it. The snapshot's scroll is from before the read, so for a
       // suggestion found there, where the viewport is gets asked again (another device may have
@@ -60,9 +57,7 @@ export async function handlePromptRequest(request: Request, url: URL, options: P
       // answer in time proves nothing, and offers none.
       const parseSuggestion = agentDriver(agent).prompt?.suggestion ?? null;
       const scrolled = agent !== "claude" && (read.pane.scroll?.offset_from_bottom ?? 0) > 0;
-      // herdr-core (hc) does not know gjc, so a gjc pane there has no status: its box is read all the same, as
-      // gjc draws its suggestion only in the empty box after a turn, never while it works (release QA 8a)
-      const resting = isAgentAtRest(status) || (agent === "gjc" && status === "unknown");
+      const resting = isAgentAtRest(status);
       const box = prompt === null && parseSuggestion !== null && !scrolled && resting
         ? await paneRead({ paneId, source: "visible", format: "ansi", timeoutMs: SUGGESTION_READ_MS })
           .then((read) => read.text, () => null)

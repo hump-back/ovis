@@ -4,5 +4,8 @@
     <string name="ovis_push_relay" translatable="false">https://push.ovis.sh</string>
     <string name="ovis_push_channel">Agent alerts</string>
     <!-- what a push shows when it cannot be decrypted, as the relay's fallback for iOS -->
-    <string name="ovis_push_fallback">herdr needs you</string>
+    <string name="ovis_push_fallback">Ovis needs you</string>
+    <!-- FCM gave the phone another token (OvisMessagingService.onNewToken) -->
+    <string name="ovis_push_moved">Open your PCs once in Ovis</string>
+    <string name="ovis_push_moved_body">This phone got a new address for alerts. Each PC sends its alerts here again once you open it.</string>
 </resources>

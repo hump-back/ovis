@@ -1,6 +1,7 @@
 import { afterEach, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { quietPort } from "../../../scripts/quiet-port.ts";
 import { readSavedRuntime, type SavedRuntime } from "./runtime-file.ts";
 
 /**
@@ -24,7 +25,7 @@ function pc() {
   const home = join(dir, "home");
   for (const folder of [bin, home, join(dir, "run")]) mkdirSync(folder, { recursive: true, mode: 0o700 });
   symlinkSync(process.execPath, join(bin, "bun"));
-  const port = 20_000 + Math.floor(Math.random() * 40_000);
+  const port = quietPort();
   const env: Record<string, string> = {
     PATH: bin, HOME: home, SHELL: "/bin/sh", LANG: "C.UTF-8", XDG_CONFIG_HOME: join(home, ".config"), XDG_STATE_HOME: join(home, ".local", "state"),
     XDG_RUNTIME_DIR: join(dir, "run"), OVIS_HC_BIN: join(bin, "hc"), HOST: "127.0.0.1", PORT: String(port), OVIS_FIRST_RUNTIME: "herdr-core",

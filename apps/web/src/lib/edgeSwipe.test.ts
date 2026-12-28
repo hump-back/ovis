@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { finalStep, HERDR_MOUSE_SCROLL_LINES, wheelSteps } from "./wheelSteps.ts";
+import { finalStep, HERDR_MOUSE_SCROLL_LINES, wheelSteps } from "../../../../packages/terminal/wheelSteps.ts";
 import { stubGlobals, withGlobals } from "./test-helpers.ts";
-import { layoutScroll } from "./layoutScroll.ts";
+import { layoutScroll } from "../../../../packages/terminal/layoutScroll.ts";
 import { claimTouchStroke, TOUCH_STROKE_CLAIMED } from "./touchClaim.ts";
 import { cancelDrawerSwipeSettle, drawerSettleMs, drawerSettles, EDGE_PX, FLING_SPEED, SWIPE_PX, swipeVerdict, watchDrawerSwipe as watchDrawerSwipeListener } from "./edgeSwipe.ts";
 

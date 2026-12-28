@@ -10,7 +10,7 @@
  *    `word-break: keep-all`, `::-webkit-scrollbar*`, `::selection`) and `@keyframes composer-send-spin`.
  *  - Cross-wave legacy-layer compatibility rules targeting Wave 3E / Wave 4B-1 / ReplyComments
  *    children (`.bg-tasks-*`, `.agent-mark`, `.composer-model-info`, `.composer-model-switch`,
- *    `.side-questions`, `.composer-notices`, `.composer-quick.reply-comments`, `.voice-pill`).
+ *    `.side-questions`, `.composer-notices`, `.composer-quick.reply-comments`).
  */
 
 .composer,
@@ -100,10 +100,6 @@
   display: flex;
   gap: var(--space-2);
   margin-bottom: var(--space-2);
-}
-
-.composer > .voice-pill[data-align="start"] {
-  left: calc(var(--space-4) + max(0px, (100% - 2 * var(--space-4) - var(--chat-w)) / 2));
 }
 
 .composer-status .composer-model-info { display: contents; }

@@ -1,0 +1,32 @@
+{
+ "question": {
+  "text": "Rewind",
+  "about": "Restore to the point before you sent this message:\n\nhello there\n(3s ago)\n\nThe conversation goes back to before this message.\nThe code will be unchanged.",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Restore conversation",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Summarize from here",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "Summarize up to here",
+    "detail": null
+   },
+   {
+    "id": "4",
+    "label": "Never mind",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

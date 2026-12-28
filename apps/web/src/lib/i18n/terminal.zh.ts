@@ -142,6 +142,7 @@ export const TERMINAL_ZH: Record<string, string> = {
   "Hide keyboard": "隐藏键盘",
   "{key}, locked": "{key}，已锁定",
   "Recover unsent text": "恢复未发送的文本",
+  "Your unsent text was moved to Recover unsent text: open this pane's menu to get it back.": "未发送的文本已移到“恢复未发送的文本”。可从此窗格的菜单取回。",
   "Codex selected this: Shift+drag copies or quotes it here": "Codex 已选择：按住 Shift 拖动可在此复制或引用",
   "Codex selected this: Option+drag copies or quotes it here": "Codex 已选择：按住 Option 拖动可在此复制或引用",
   "Pane {index} of {count}": "第 {index} 个窗格，共 {count} 个",
@@ -160,4 +161,5 @@ export const TERMINAL_ZH: Record<string, string> = {
   "Selection end": "选择终点",
   "Copy terminal text to this device?": "将终端文本复制到此设备？",
   "Update this PC to send comments on a reply. Your message and comments stayed here.": "请更新这台电脑以发送对回复的评论。消息和评论仍保留在这里。",
+  "Reconnect": "重新连接",
 };

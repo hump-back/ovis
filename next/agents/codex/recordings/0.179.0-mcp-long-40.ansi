@@ -1,0 +1,40 @@
+  [0m[38;2;99;168;248m>_ [0m[1mOpenAI Codex[0m[2m (v0.179.0)[0m
+     [0m[2m~/shop[0m
+ 
+[0m[38;2;238;238;238m[48;2;68;68;68m                                        [0m
+[0m[1m[2m[38;2;238;238;238m[48;2;68;68;68m› [0m[38;2;238;238;238m[48;2;68;68;68mSend the report                       [0m
+[0m[38;2;238;238;238m[48;2;68;68;68m                                        [0m
+ 
+[0m[2m    ▸ Calling shop.get_customer_account_[0m
+ 
+ 
+  [0m[2mField 1/1[0m
+  Allow the shop MCP
+  server to run tool
+  "get_customer_account_details_by_ide
+  ntifier"?
+ 
+  body: The tests pass again and here
+  is a good deal more that go...
+  copy: a
+  date: b
+ 
+  [0m[1m[7m› 1. Allow               [0m[7mRun the[0m[1m[7m    [0m
+  [0m[1m[7m                         [0m[7mtool and[0m[1m[7m   [0m
+  [0m[1m[7m                         [0m[7mcontinue[0m[1m[7m   [0m
+    2. Allow for this      [0m[2mRun the[0m
+       session             [0m[2mtool and[0m
+                           [0m[2mremember[0m
+                           [0m[2mthis choice[0m
+                           [0m[2mfor this[0m
+                           [0m[2msession[0m
+    3. Always allow        [0m[2mRun the[0m
+                           [0m[2mtool and[0m
+                           [0m[2mremember[0m
+                           [0m[2mthis choice[0m
+                           [0m[2mfor future[0m
+                           [0m[2mtool calls[0m
+    4. Cancel              [0m[2mCancel this[0m
+                           [0m[2mtool call[0m
+  [0m[1menter[0m to submit[0m[2m | [0m[1mesc [0mto cancel
+ 

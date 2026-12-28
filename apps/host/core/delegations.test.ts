@@ -473,6 +473,19 @@ describe("delegation book", () => {
     expect(book.changed(new AbortController().signal)).not.toBe(false);
   });
 
+  it("ends no task by a rest told over a card that waits for its person, and ends it by the rest after it", async () => {
+    const { book, env, make, deliver, status } = harness();
+    const { delegation } = make("codex-a", "claude-b", "k1");
+    await deliver(delegation.id, "claude-b");
+    status("claude-b", "working");
+    env.waiting.add("claude-b");
+    status("claude-b", "done");
+    expect(book.get(delegation.id)).toMatchObject({ state: "working", waiting: true });
+    env.waiting.delete("claude-b");
+    status("claude-b", "done");
+    expect([book.get(delegation.id)?.state, book.ending(delegation.id)]).toEqual(["unknown", "finished"]);
+  });
+
   describe("a worker whose process ended", () => {
     it("ends the task of an agent killed in its open pane, as herdr-core tells it: the pane reads unknown, and nothing else comes", async () => {
       const { env, status, pass, working, state } = harness();

@@ -1,32 +1,24 @@
 import { ownerAccess } from "../services/access/access.ts";
 import { badRequest, jsonResponse, setRequestRoute } from "../platform/http.ts";
 import { errorResponse } from "../herdr/worded-errors.ts";
-import { DEFAULT_PORT } from "../../../packages/protocol/protocol.ts";
-import { remoteAccess } from "../services/access/tailscale.ts";
 import { handleUpdateRequest, updateRequestAllowed } from "../services/updates/update-api.ts";
 import { handleHerdrUpdateRequest } from "../services/updates/herdr-update.ts";
 import { RUNTIME_MOVE_PATH } from "../services/machines/runtime-move.ts";
 import type { StopRefusal } from "../services/machines/runtime-move-service.ts";
-import { NO_ROUTE, tailscaleCli, type RouteAnswer, type RouteRequest } from "./route-request.ts";
+import { NO_ROUTE, type RouteAnswer, type RouteRequest } from "./route-request.ts";
 
 /** Updating this PC's Ovis and herdr. */
 export function updateRoutes(route: RouteRequest): RouteAnswer | Promise<RouteAnswer> {
-  const { request, pathname, ctx, access, bridgeAuthorized, bridgeUpdatePath } = route;
+  const { request, pathname, ctx, access } = route;
   const { options } = ctx.services;
   // installing an update on this PC (Ovis or herdr; a check installs too where OVIS_AUTO_UPDATE=1) is the owner's, as changing its PCs is (machine-api.ts): from any device
-  // he signed in or paired himself. The connection server's bridge token asks its own install by revision (bridgeUpdatePath)
-  if (request.method === "POST" && (pathname === "/api/updates/install" || pathname === "/api/updates/cancel" || pathname === "/api/updates/check" || pathname === "/api/herdr/update") && !ownerAccess(access) && !(bridgeAuthorized && bridgeUpdatePath)) {
+  // he signed in or paired himself
+  if (request.method === "POST" && (pathname === "/api/updates/install" || pathname === "/api/updates/cancel" || pathname === "/api/updates/check" || pathname === "/api/herdr/update") && !ownerAccess(access)) {
     setRequestRoute(pathname);
     return jsonResponse({ error: { code: "forbidden", message: "Only the owner's own signed-in or paired devices can update this PC, from this app's own page." } }, 403);
   }
   if (pathname === "/api/updates" || pathname.startsWith("/api/updates/")) {
-    // the bridge token cannot read /api/access: where this server answers comes with its update status (#2191)
-    const where = bridgeAuthorized ? async () => {
-      const port = ctx.port ?? DEFAULT_PORT;
-      const serving = await remoteAccess(port, undefined, tailscaleCli(ctx)).then((access) => access.tailscale.serving_url, () => null);
-      return { port, serving_url: serving };
-    } : undefined;
-    return handleUpdateRequest(request, pathname, options.updates, where);
+    return handleUpdateRequest(request, pathname, options.updates);
   }
   if (pathname === "/api/herdr/update") { setRequestRoute(pathname); return handleHerdrUpdateRequest(request, options.herdrUpdate); }
   return NO_ROUTE;
@@ -34,15 +26,15 @@ export function updateRoutes(route: RouteRequest): RouteAnswer | Promise<RouteAn
 
 /** Switching this PC's runtime, and the move to herdr-core. */
 export function runtimeRoutes(route: RouteRequest): RouteAnswer | Promise<RouteAnswer> {
-  const { request, pathname, ctx, access, bridgeAuthorized } = route;
+  const { request, pathname, ctx, access } = route;
   const { options } = ctx.services;
   if (pathname === "/api/runtime") return (async () => {
     setRequestRoute(pathname);
     if (request.method !== "POST") return badRequest("method_not_allowed", "use POST");
     if (!updateRequestAllowed(request)) return jsonResponse({ error: { code: "forbidden", message: "a runtime switch must come from this app's own page" } }, 403);
-    // only a driving owner, never a watching device, a stranger on an open install or a Portal visitor
+    // only a driving owner, never a watching device or a stranger on an open install
     // (the move's own boundary, moveDriver below)
-    if (!(access.level === "full" && access.role === "drive" && access.via !== "open" && access.via !== "portal")) return jsonResponse({ error: { code: "forbidden", message: "only a device that drives this PC can switch its runtime" } }, 403);
+    if (!(access.level === "full" && access.role === "drive" && access.via !== "open")) return jsonResponse({ error: { code: "forbidden", message: "only a device that drives this PC can switch its runtime" } }, 403);
     if (!options.runtimeService) return jsonResponse({ error: { code: "runtime_locked", message: "this server cannot switch its runtime" } }, 409);
     let body: unknown;
     try { body = await request.json(); } catch { return badRequest("invalid_json", "send { \"runtime\": \"herdr\" | \"herdr-core\" }"); }
@@ -51,10 +43,8 @@ export function runtimeRoutes(route: RouteRequest): RouteAnswer | Promise<RouteA
     return answer.ok ? jsonResponse({ accepted: true }, 202) : jsonResponse({ error: { code: answer.code, message: answer.message } }, answer.status);
   })();
 
-  // who may move this PC's runtime: a driving owner, or the connection server holding the bridge token,
-  // which already drives every pane here. A Portal visitor never, whatever its role. A relay device that
-  // drives may: a connection server reaches a PC added through the relay as one
-  const moveDriver = bridgeAuthorized || access.level === "full" && access.role === "drive" && access.via !== "open" && access.via !== "portal";
+  // who may move this PC's runtime: a driving owner. A relay device that drives may
+  const moveDriver = access.level === "full" && access.role === "drive" && access.via !== "open";
 
   const requireMovePost = (driverMsg: string, pageMsg: string): NonNullable<typeof ctx.services.runtimeMove> | Response => {
     if (!moveDriver) return jsonResponse({ error: { code: "forbidden", message: driverMsg } }, 403);
@@ -192,7 +182,7 @@ export function runtimeRoutes(route: RouteRequest): RouteAnswer | Promise<RouteA
       if (refused === "locked") return jsonResponse({ error: { code: "already_moving", message: "Another Ovis on this PC is moving this herdr session already: its own page, or a connection server reaching it. Wait for that move to end; a holder that stopped lets go on its own." } }, 409);
       // why the lock cannot be taken here, in MoveLockUnsafe's own words (none names a path)
       if (typeof refused === "object") return jsonResponse({ error: { code: "move_lock_unsafe", message: refused.lock_unsafe } }, 409);
-      return jsonResponse({ error: { code: refused, message: refused === "plan_changed" ? "the panes changed since the plan was shown: look again" : refused === "already_moving" ? "a move is already waiting or running" : refused === "runtime_switching" ? "the server is switching its runtime: try again once it is back" : refused === "previous_move_running" ? "an earlier move's terminals still run on herdr-core: end them first, so nothing is built there twice" : refused === "previous_move_unknown" ? "herdr-core could not be asked whether an earlier move's terminals still run there: try again once it answers" : refused === "core_served" ? "another Ovis already serves herdr-core on this PC: close it, or open that one, then move" : refused === "core_not_held" ? "this server holds no herdr-core to bring herdr's work into: restart the app" : "no move to herdr-core is offered here" } }, 409);
+      return jsonResponse({ error: { code: refused, message: refused === "plan_changed" ? "the panes changed since the plan was shown: look again" : refused === "already_moving" ? "a move is already waiting or running" : refused === "runtime_switching" ? "the server is switching its runtime: try again once it is back" : refused === "previous_move_running" ? "an earlier move's terminals still run on herdr-core: end them first, so nothing is built there twice" : refused === "previous_move_unknown" ? "herdr-core could not be asked whether an earlier move's terminals still run there: try again once it answers" : refused === "core_served" ? "another Ovis already serves herdr-core on this PC: close it, or open that one, then move" : "no move to herdr-core is offered here" } }, 409);
     } catch (error) {
       return errorResponse(error);
     }
@@ -230,6 +220,5 @@ function stopRefusalText(refused: StopRefusal): string {
     case "own_group_unknown": return "Ovis cannot tell its own process group here, so it ends nothing";
     case "not_tried": return "send Ctrl+C first, and force only once it has had a few seconds";
     case "not_local": return "this PC does not show that command in front of its shell, so Ovis does not signal it";
-    case "read_only": return "bringing herdr's work into the app ends nothing in herdr: end it there";
   }
 }

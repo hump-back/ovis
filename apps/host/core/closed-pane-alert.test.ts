@@ -12,7 +12,7 @@ beforeAll(async () => { device = await startFakePushService(); });
 afterAll(() => device.stop());
 beforeEach(() => { device.received.length = 0; });
 
-const pane = { pane_id: "w1:p1", workspace_id: "w1", tab_id: "w1:t1", terminal_id: "term_1", agent: "gemini", agent_status: "working" } as HerdrPane;
+const pane = { pane_id: "w1:p1", workspace_id: "w1", tab_id: "w1:t1", terminal_id: "term_1", agent: "cline", agent_status: "working" } as HerdrPane;
 const moved = { ...pane, pane_id: "w2:p1", workspace_id: "w2", tab_id: "w2:t1" } as HerdrPane;
 const bodies: Record<"blocked" | "done", string> = { blocked: "waiting for your input", done: "work finished" };
 
@@ -24,7 +24,7 @@ it.each(["client", "alert timer"])("cancels a queued finish when the %s first ob
   h.herdrSays(pane);
   handlers.onBaseline([pane]);
   await h.snapshot();
-  handlers.onStatus(pane.pane_id, "done", "gemini");
+  handlers.onStatus(pane.pane_id, "done", "cline");
   identity = "new";
   const replacement = { ...pane, terminal_title: "replacement title", agent_status: "idle" };
   h.herdrSays(replacement);
@@ -91,7 +91,7 @@ it("does not cancel a tracked agent's question when the move describes its provi
   handlers.onBaseline([pane]);
   await h.snapshot();
   await h.status.push.onStatus(pane.pane_id, "blocked");
-  const tracks = spyOn(h.status.gjc, "tracks").mockImplementation((id) => id === pane.pane_id);
+  const tracks = spyOn(h.status.omo, "tracks").mockImplementation((id) => id === pane.pane_id);
   try { handlers.onPaneMoved(pane.pane_id, moved.pane_id, "working"); }
   finally { tracks.mockRestore(); }
   handlers.onBaseline([moved]);
@@ -134,7 +134,7 @@ describe.each(["blocked", "done"] as const)("a %s alert still waiting when its p
     h.herdrSays(pane);
     handlers.onBaseline([pane]);
     await h.snapshot();
-    handlers.onStatus(pane.pane_id, status, "gemini");
+    handlers.onStatus(pane.pane_id, status, "cline");
     away();
     await h.status.push.settled();
     expect(device.received.map((push) => ({ pane: push.payload.pane_id, body: push.payload.body })))
@@ -147,11 +147,11 @@ it.each([["blocked", "calls off", []], ["done", "keeps", [bodies.done]]] as cons
   const h = hub(undefined, undefined, undefined, undefined, { short: 1000, long: 1000, longTurn: 0 });
   (h.status.push.onStatus as Mock<typeof h.status.push.onStatus>).mockRestore();
   h.status.push.subscribe(device.subscription);
-  const selected = (value: string) => ({ ...pane, agent_session: { agent: "gemini", kind: "id", source: "hook", value } });
+  const selected = (value: string) => ({ ...pane, agent_session: { agent: "cline", kind: "id", source: "hook", value } });
   h.herdrSays(selected("first"));
   handlers.onBaseline([selected("first")]);
   await h.snapshot();
-  handlers.onStatus(pane.pane_id, status, "gemini");
+  handlers.onStatus(pane.pane_id, status, "cline");
   h.herdrSays(selected("next"));
   await h.snapshot();
   await h.status.push.settled();

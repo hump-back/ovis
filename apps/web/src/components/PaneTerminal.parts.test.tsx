@@ -11,7 +11,9 @@ import { SettingsProvider, TERMINAL_DOUBLE_TAP_PASTE_STORAGE_KEY } from "../lib/
 import type { TerminalPeek } from "../lib/terminalPeek.ts";
 import { otherPcId } from "../lib/relay/otherPcs.ts";
 import { withPausedPc } from "../lib/relay/pausedPc.fixture.ts";
-import { getTransport, setTransport } from "../lib/transport.ts";
+import { paneStorageId } from "../../../../packages/protocol/machines.ts";
+import { paneLifetimes } from "../lib/paneLifetime.ts";
+import { getTransport, setTransport } from "../../../../next/bridge/lib/transport.ts";
 import { EMPTY_DRAFT } from "../lib/draft.ts";
 import { PaneFindContext } from "./PaneCanvas.tsx";
 import { PagePcs } from "./PagePcs.tsx";
@@ -106,26 +108,6 @@ describe("PaneTerminal parts (characterisation)", () => {
     await act(async () => { await Promise.resolve(); });
   };
   const text = (selector: string) => [...page.container.querySelectorAll(selector)].map((node) => node.textContent ?? "");
-  const waitForText = async (selector: string, expected: string): Promise<void> => {
-    if (text(selector).includes(expected)) return;
-    await new Promise<void>((resolve, reject) => {
-      let observer: MutationObserver;
-      const timer = setTimeout(() => {
-        observer.disconnect();
-        reject(new Error(`Timed out waiting for ${expected} in ${selector}`));
-      }, 4_000);
-      const finish = () => {
-        clearTimeout(timer);
-        observer.disconnect();
-        resolve();
-      };
-      observer = new MutationObserver(() => {
-        if (!text(selector).includes(expected)) return;
-        finish();
-      });
-      observer.observe(page.container, { childList: true, subtree: true, characterData: true });
-    });
-  };
 
   it("draws the empty and the restore-error placeholders without a pane", async () => {
     await draw(pane({ paneId: null }));
@@ -170,26 +152,6 @@ describe("PaneTerminal parts (characterisation)", () => {
       socket.emit("message", { data: JSON.stringify({ type: "pty-exit", pane_id: "p1", code: 0 }) });
     });
     expect(page.container.querySelectorAll(".composer-text").length).toBe(0);
-  });
-
-  it("offers namespaced skills for a Gemini transcript even when herdr reports no agent", async () => {
-    const before = getTransport();
-    setTransport({ ...before, fetch: async (input) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (url.includes("pane/conversation?")) return Response.json({ source: "gemini-transcript", turns: [] });
-      if (url.includes("pane/model?")) return Response.json({ error: { code: "no_model_control" } }, { status: 404 });
-      if (url.includes("pane/commands?")) return Response.json({ commands: [
-        { name: "superpowers:brainstorming", source: "skill", origin: "plugin", description: "Brainstorm ideas" },
-      ] });
-      return Response.json({ prompt: null });
-    } });
-    try {
-      await draw(pane({ paneId: "unlabeled-gemini", view: "chat" }));
-      const box = page.one<HTMLTextAreaElement>("textarea.composer-text");
-      await page.type(box, "/superpowers:");
-      await waitForText(".composer-menu .menu-item-main", "/superpowers:brainstorming");
-      expect(text(".composer-menu .menu-item-main")).toEqual(["/superpowers:brainstorming"]);
-    } finally { setTransport(before); }
   });
 
   it("counts the key bar class on the shared terminal host across split panes", async () => {
@@ -281,6 +243,28 @@ describe("PaneTerminal parts (characterisation)", () => {
     sendDraft: () => {}, discardDraft: () => {}, secretActive: false,
     peek: null, autoPeek: null, clipboardNote: null, selectionRow: null,
   };
+
+  it("says in Chat and in the terminal alike where a replaced herdr's unsent text went, in whatever pane is shown, until that is dismissed", async () => {
+    const pc = "banner-pc";
+    const roster = (lifetime: string) => [{ id: pc, snapshot: { herdr_lifetime: lifetime, panes: [] } }] as unknown as Parameters<typeof paneLifetimes.observe>[0];
+    const banners = (props: Partial<PaneTerminalBannersProps> = {}) => draw(<MachineContext value={pc}><PaneTerminalBanners {...base} {...props} /></MachineContext>);
+    const told = () => text(".terminal-banner").filter((words) => words.includes("Recover unsent text"));
+    paneLifetimes.observe(roster("banner-a"));
+    paneLifetimes.paneStorage.setItem(`ovis:composer-draft:${paneStorageId(pc, "p1")}`, "half a message");
+    await banners();
+    expect(told()).toEqual([]);
+    await act(async () => { paneLifetimes.observe(roster("banner-b")); });
+    expect(told()).toHaveLength(1);
+    // the pane's ID went with the herdr that is gone: the pane shown in its place says it
+    await banners({ paneId: "p2" });
+    expect(told()).toHaveLength(1);
+    await banners({ paneId: "p2", shown: false });
+    expect(told()).toEqual([]);
+    await banners({ chatView: true, noticesDocked: true });
+    expect(told()).toHaveLength(1);
+    await act(async () => { page.container.querySelector<HTMLButtonElement>(".terminal-banner button")!.click(); });
+    expect(told()).toEqual([]);
+  });
 
   it("does not say it is reconnecting in a window that lost its place at the PC, but keeps what is held", async () => {
     const before = getTransport();
@@ -384,7 +368,7 @@ describe("PaneTerminal parts (characterisation)", () => {
   });
 
   it("defines compact terminal padding, crisp underline/kerning rules, modern cursor styles, and frosted glass overlays in CSS", () => {
-    const paneTerminalCss = readFileSync(new URL("./PaneTerminal.css", import.meta.url), "utf8");
+    const paneTerminalCss = ["../../../../packages/terminal/terminal.css", "./PaneTerminal.css"].map((file) => readFileSync(new URL(file, import.meta.url), "utf8")).join("\n");
     const stylesCss = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
 
     expect(stylesCss).toMatch(/body\s*\{[^}]*-moz-osx-font-smoothing:\s*grayscale;/);

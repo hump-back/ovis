@@ -11,9 +11,10 @@ import type { CommandAnswer } from "../agents/codex/codex-command.ts";
 import type { CodexCommand } from "../agents/common/command-driver.ts";
 import { HerdrError } from "../herdr/client.ts";
 import { sessionBinding } from "../../../packages/protocol/live-session.ts";
+import { noteCodexChat } from "../panes/codex-chat-shown.ts";
 import { createSubmitText } from "./composer.ts";
 
-const FIXTURES = join(import.meta.dir, "../../web/src/lib/fixtures-input-rows");
+const FIXTURES = join(import.meta.dir, "../fixtures/input-rows");
 const recorded = (path: string): string => readFileSync(join(FIXTURES, path), "utf8");
 
 let root: string;
@@ -330,7 +331,7 @@ it.each([
   ["pi", ["pi"], "pi/draft-typed-119.ansi"],
   ["codex", ["codex"], "codex-0.167.0/composer-ultra-draft-100.ansi"],
   ["codex", ["codex"], "codex/mention-closed-120.ansi"],
-  ...["gjc", "muse", "qwen", "cline", "dsh-tui", "letta", "maki", "kimi", "gemini", "kilo", "opencode", "omp"].map((agent): [string, string[], string] => [agent, [agent], `${agent}/draft-typed-119.ansi`]),
+  ...["qwen", "cline", "dsh-tui", "letta", "maki", "kilo", "opencode", "omp"].map((agent): [string, string[], string] => [agent, [agent], `${agent}/draft-typed-119.ansi`]),
   ["opencode", ["opencode"], "opencode/draft-session-typed-119.ansi"],
   ["opencode", ["opencode"], "opencode/draft-session-typed-120.ansi"],
   ["omp", ["omp"], "omp/draft-lines-119.ansi"],
@@ -347,7 +348,7 @@ it.each([
   // pi's autocomplete pushes its box up past the footer: the box is not made out, so the send goes as before
   ["pi", ["pi"], "pi/draft-slash-119.ansi"],
   ["codex", ["codex"], "codex-0.167.0/composer-ultra-empty-100.ansi"],
-  ...["gjc", "muse", "qwen", "cline", "dsh-tui", "letta", "maki", "kimi", "gemini", "kilo", "opencode", "omp"].map((agent): [string, string[], string] => [agent, [agent], `${agent}/draft-empty-119.ansi`]),
+  ...["qwen", "cline", "dsh-tui", "letta", "maki", "kilo", "opencode", "omp"].map((agent): [string, string[], string] => [agent, [agent], `${agent}/draft-empty-119.ansi`]),
   ["opencode", ["opencode"], "opencode/draft-session-empty-119.ansi"],
   // omp 18.8.7's framed editor was recorded only empty: its box reports no typed cells, so it is sent to as before
   ["omp", ["omp"], "omp/settings-idle-119.ansi"],
@@ -369,6 +370,54 @@ it("judges Codex's own screens and its composer on the same last read: a dialog 
   expect(prompted()).toBeFalse();
 });
 
+it("sends to Codex's side chat only what was written in it, and to the main one only what was written there", async () => {
+  pane = { agent: "codex", argv: ["codex"] };
+  const layouts = readFileSync(join(import.meta.dir, "../fixtures/codex-side-chat-layouts-0.179.0.txt"), "utf8").split(/^## /m);
+  const layout = (name: string) => layouts.find((section) => section.startsWith(`${name}\n`))!.slice(name.length + 1).trimEnd();
+  const inFront = { side: ["herdr-core, 90 columns: side", "herdr-core, 160 columns: side at work"].map(layout), main: [layout("herdr-core, 90 columns: main")] };
+  try {
+    for (const shown of ["main", "side"] as const) for (const front of ["main", "side"] as const) for (const screen of inFront[front]) {
+      noteCodexChat("w:p1", "t1", shown);
+      screens = { visible: screen }; calls = [];
+      if (shown === front) { await submit(); expect(prompted()).toBeTrue(); }
+      else { expect(await refused()).toMatchObject({ code: "pending_target_changed", check: "codex-other-chat-in-front" }); expect(prompted()).toBeFalse(); }
+    }
+    // Chat showed neither, or another terminal's: sent to the one in front, as before
+    for (const note of [() => noteCodexChat("w:p1", "t1", null), () => noteCodexChat("w:p1", "t0", "main")]) {
+      note(); calls = []; screens = { visible: inFront.side[0]! };
+      await submit();
+      expect(prompted()).toBeTrue();
+    }
+  } finally { noteCodexChat("w:p1", "t1", null); }
+});
+
+it("keeps the Codex chat a message came from, though Chat goes over to the other one while the send waits", async () => {
+  pane = { agent: "codex", argv: ["codex"] };
+  const layouts = readFileSync(join(import.meta.dir, "../fixtures/codex-side-chat-layouts-0.179.0.txt"), "utf8").split(/^## /m), name = "herdr-core, 90 columns: side";
+  screens.visible = layouts.find((section) => section.startsWith(`${name}\n`))!.slice(name.length + 1).trimEnd();
+  noteCodexChat("w:p1", "t1", "main");
+  try {
+    const sent = createSubmitText({
+      options: { submitDelayMs: 0 }, lastTyped: new Map([["w:p1", Date.now()]]), attachments: new Map(), terminalAttach: async () => false,
+      SUBMIT_DEADLINE_MS: 20_000, TYPED_SETTLE_MS: 50, DRAFT_CLEAR_WAIT_MS: 0, DRAFT_CLEAR_POLL_MS: 0, SUBMIT_DELAY_MS: 0,
+    })("w:p1", "for main", "for main", Date.now(), false);
+    noteCodexChat("w:p1", "t1", "side");
+    await expect(sent).rejects.toMatchObject({ code: "pending_target_changed", check: "codex-other-chat-in-front" });
+    expect(prompted()).toBeFalse();
+  } finally { noteCodexChat("w:p1", "t1", null); }
+});
+
+it("does not send to a side chat of a narrow pane though the read has a row more above it", async () => {
+  pane = { agent: "codex", argv: ["codex"] };
+  const layouts = readFileSync(join(import.meta.dir, "../fixtures/codex-side-chat-layouts-0.179.0.txt"), "utf8").split(/^## /m), name = "herdr-core, 50 columns: side";
+  screens.visible = `a row above\n${layouts.find((section) => section.startsWith(`${name}\n`))!.slice(name.length + 1).trimEnd()}`;
+  noteCodexChat("w:p1", "t1", "main");
+  try {
+    expect(await refused()).toMatchObject({ code: "pending_target_changed" });
+    expect(prompted()).toBeFalse();
+  } finally { noteCodexChat("w:p1", "t1", null); }
+});
+
 it("takes no colours from a viewport that is not the live screen: a draft shown there, over an empty live composer, is no draft", async () => {
   pane = { agent: "codex", argv: ["codex"] };
   screens.visible = recorded("codex-0.167.0/composer-ultra-draft-100.ansi");
@@ -387,9 +436,9 @@ it("reads again when text is typed between the viewport's read and the live one,
   expect(prompted()).toBeFalse();
 });
 
-it("takes the viewport for the live screen when the live read only holds a row more above it, as Gemini's does", async () => {
-  pane = { agent: "gemini", argv: ["gemini"] };
-  screens.visible = recorded("gemini/draft-typed-119.ansi");
+it("takes the viewport for the live screen when the live read only holds a row more above it", async () => {
+  pane = { agent: "qwen", argv: ["qwen"] };
+  screens.visible = recorded("qwen/draft-typed-119.ansi");
   screens.live = `a row above the viewport\n${stripVTControlCharacters(screens.visible)}`;
   expect((await refused()).code).toBe("input_draft");
   expect(prompted()).toBeFalse();

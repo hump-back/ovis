@@ -1,4 +1,4 @@
-/* Kept minimal in @layer legacy so KeyBarEditor.css (.key-bar-editor-phone, .key chips/ghost) and KeyBarEditor.tsx mic override cleanly. */
+/* Kept minimal in @layer legacy so KeyBarEditor.css (.key-bar-editor-phone, .key chips/ghost) overrides cleanly. */
 .key-bar {
   display: none;
 }
@@ -59,29 +59,6 @@
   .key:hover {
     background: var(--bg-hover);
   }
-}
-
-.key-bar-mic {
-  display: flex;
-}
-
-.key-bar-mic .voice-mic-wrap {
-  display: flex;
-  flex: 1 1 auto;
-}
-
-.key-bar-mic .voice-mic {
-  width: 100%;
-  height: var(--touch-target);
-  background: var(--bg-panel);
-  color: var(--text);
-}
-
-.key-bar:not(.is-floating) .key-bar-mic .voice-mic {
-  min-width: var(--touch-target);
-  height: var(--key-h);
-  border-color: var(--border);
-  border-radius: var(--radius-sm);
 }
 
 @media (prefers-reduced-motion: reduce) {

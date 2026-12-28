@@ -1,13 +1,13 @@
 import { markTyped } from "./ws.ts";
-import { clipboardKey, hasModifiers, physicalKey, terminalChord, twoSetChord, navigationSequence, controlCode, keyFromData, altOtherKeySequence, ctrlEnterSequence, mirroredCtrlEnterKey, NO_STICKY_MODIFIERS } from "./keys.ts";
+import { clipboardKey, hasModifiers, physicalKey, terminalChord, twoSetChord, navigationSequence, controlCode, keyFromData, altOtherKeySequence, ctrlEnterSequence, mirroredCtrlEnterKey, NO_STICKY_MODIFIERS } from "../../../../packages/terminal/keys.ts";
 import { EMPTY_DRAFT, applyToDraft, draftIsEmpty } from "./draft.ts";
 import { AttachmentTooLargeError, assertAttachable } from "./api.ts";
 import { paneStorageId } from "../../../../packages/protocol/machines.ts";
 import { isAppShortcut } from "./shortcuts.ts";
-import { keepDeleteRepeatText, keyboardNeedsText, restoreDeleteRepeatCaret } from "./deleteRepeat.ts";
-import { terminalScreen } from "./terminalScreen.ts";
-import { bracketTextForPaste } from "./terminalInput/clipboard.ts";
-import { beforeCursor, echoed, noteTyped } from "./sentHistory.ts";
+import { keepDeleteRepeatText, keyboardNeedsText, restoreDeleteRepeatCaret } from "../../../../packages/terminal/deleteRepeat.ts";
+import { terminalScreen } from "../../../../packages/terminal/terminalScreen.ts";
+import { bracketTextForPaste } from "../../../../packages/terminal/terminalInput/clipboard.ts";
+import { beforeCursor, echoed, noteTyped } from "../../../../packages/terminal/sentHistory.ts";
 import { plainError, CONTROL_CHARACTER } from "./paneTerminalShared.ts";
 import type { TerminalMount, Disposable, Typed } from "./terminalMountContext.ts";
 

@@ -26,15 +26,13 @@ export interface RouteRequest extends Pick<PermissionManager, "access" | "ownWin
   readonly relayPeer: DeviceMatch | undefined;
   readonly target: HostTarget;
   readonly permissions: PermissionManager;
-  readonly bridgeAuthorized: boolean;
-  readonly bridgeUpdatePath: boolean;
   readonly loopback: boolean;
   readonly forwarded: boolean;
   readonly funnel: boolean;
   readonly requestHost: string | null;
   readonly client: string | null;
   readonly pairedDevice: DeviceMatch | null;
-  readonly requestIngress: (portalShape: boolean) => ObservedIngress;
+  readonly requestIngress: () => ObservedIngress;
   readonly joinViewer: JoinViewer;
   readonly tailscaleControl: boolean;
   readonly authenticated: boolean;
@@ -46,7 +44,7 @@ export interface RouteRequest extends Pick<PermissionManager, "access" | "ownWin
 
 /** Whether the caller may still drive this PC now: its device not revoked nor made watch only, the LAN gate not closed. */
 export function stillDrives({ permissions, ctx }: RouteRequest): boolean {
-  const grant = permissions.terminalGrant(false);
+  const grant = permissions.terminalGrant();
   if (grant.readOnly) return false;
   if (grant.deviceId !== undefined && !ctx.services.devices.canDrive(grant.deviceId)) return false;
   return !(grant.open === true && ctx.services.devices.gated);

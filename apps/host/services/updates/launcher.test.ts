@@ -69,13 +69,6 @@ console.log(process.env.TEST_PLAN);
 interface Run { dir: string; state: string; source: string; port: number; events: string; launcher: Bun.Subprocess<"ignore", "pipe", "pipe">; env: Record<string, string> }
 const runs: Run[] = [];
 
-async function freePort(): Promise<number> {
-  const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-  const port = probe.port!;
-  await probe.stop(true);
-  return port;
-}
-
 function seen(run: Run): Seen[] {
   try { return readFileSync(run.events, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Seen); }
   catch { return []; }
@@ -119,6 +112,28 @@ function binaryRelease(home: string, name: string): string {
   return release;
 }
 
+const givenPorts = new Set<number>();
+
+/** A free loopback port below Linux's ephemeral range so another test's port 0 does not take it before the launcher binds. */
+function freePort(): number {
+  let first = 32_768;
+  try {
+    const read = Number(readFileSync("/proc/sys/net/ipv4/ip_local_port_range", "utf8").trim().split(/\s+/)[0]);
+    if (Number.isInteger(read) && read >= 21_000 && read <= 65_535) first = read;
+  } catch { /* non-Linux */ }
+  const from = 20_000, span = first - from;
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const port = from + Math.floor(Math.random() * span);
+    if (givenPorts.has(port)) continue;
+    try {
+      Bun.listen({ hostname: "127.0.0.1", port, socket: { data() {} } }).stop(true);
+      givenPorts.add(port);
+      return port;
+    } catch {}
+  }
+  throw new Error(`no free port in ${from}..${first - 1}`);
+}
+
 async function launch({ saved, env: extra = {}, binary }: { saved?: (state: string) => string; env?: Record<string, string>; binary?: boolean } = {}): Promise<Run> {
   // the real path: a server reports its folder as the OS does (macOS's /var is /private/var)
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "ovis-launcher-")));
@@ -126,7 +141,7 @@ async function launch({ saved, env: extra = {}, binary }: { saved?: (state: stri
   const source = join(dir, "source");
   mkdirSync(state, { recursive: true });
   mkdirSync(source, { recursive: true });
-  const port = await freePort();
+  const port = freePort();
   const events = join(dir, "events.jsonl");
   writeFileSync(join(dir, "server.ts"), SERVER);
   writeFileSync(join(dir, "plan.ts"), PLAN);

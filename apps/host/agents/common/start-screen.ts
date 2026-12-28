@@ -22,13 +22,16 @@ function lastMatch(lines: string[], pattern: RegExp): RegExpExecArray | null {
   return null;
 }
 
-/** `▝▜██████▀  Haiku 5.5 · Claude Max`, the line under `Claude Code v…`. */
+/**
+ * `▝▜██████▀  Haiku 5.5 · Claude Max`, the line under `Claude Code v…`. It names the effort only where one was picked
+ * (`Opus 5.6 with high effort · Claude Max`), and Claude redraws it as `/model` and `/effort` change either (2.1.354).
+ */
 function claudeScreen(lines: string[]): Screen {
   const title = lastMatch(lines, /Claude Code v\d/u);
   if (!title) return NOTHING;
-  const named = new RegExp(`(?:^|\\s)(${CLAUDE_FAMILY}) (${VERSION})(?:\\.(0|${VERSION}))? · `, "iu").exec(lines[lines.indexOf(title.input) + 1] ?? "");
+  const named = new RegExp(`(?:^|\\s)(${CLAUDE_FAMILY}) (${VERSION})(?:\\.(0|${VERSION}))?(?: with (${EFFORT}) effort)? · `, "iu").exec(lines[lines.lastIndexOf(title.input) + 1] ?? "");
   if (!named) return NOTHING;
-  return { model: `claude-${named[1]!.toLowerCase()}-${named[2]}${named[3] === undefined ? "" : `-${named[3]}`}`, reasoning_effort: null };
+  return { model: `claude-${named[1]!.toLowerCase()}-${named[2]}${named[3] === undefined ? "" : `-${named[3]}`}`, reasoning_effort: named[4] ?? null };
 }
 
 /** A prompt line of Codex's: one sent (`›`), or its composer, which it marks `»` at Ultra reasoning effort (0.164 on, its `prompt_glyph`). */
@@ -236,6 +239,16 @@ function agyPastedDraft(rows: string[], pasted: string): boolean {
 }
 
 /**
+ * Whether Agy has cleared its start screen and not drawn it again yet, as it does for a new width: nothing at all, or only
+ * the footer of its input at rest without the box that stands right above it (1.6.2: 7 ms and 166 ms). Its own lists
+ * (/model, /help, /config, ?) take that footer away.
+ */
+export function agyStartScreenCleared(screen: string): boolean {
+  const rows = screen.split("\n").filter((line) => line.trim() !== "");
+  return rows.length === 0 || (/^\s*\? for shortcuts(?:\s|$)/u.test(rows.at(-1)!) && !AGY_RULE.test(rows.at(-2) ?? ""));
+}
+
+/**
  * Whether an Agy screen is its start screen with nothing said in it yet: under the last session
  * header, its banner and optional startup warning, then the composer (`>` between two full-width
  * rules) and its `? for shortcuts` footer, with no prompt, command, answer, or panel above or
@@ -301,15 +314,6 @@ export function opencodeStartScreenUnused(screen: string): boolean {
   let end = composer;
   while (lines[end]?.startsWith("┃")) end++;
   return /^╹▀+$/u.test(lines[end] ?? "") && !lines.slice(end + 1).some((line) => OPENCODE_FRAME.test(line));
-}
-
-/** ` ⬢ opus-5.5 · ◉ xhigh · 1.5% / …`, the status line over the composer. */
-function gjcScreen(lines: string[]): Screen {
-  const found = lastMatch(lines, new RegExp(`⬢ (\\S+) · ◉ (${EFFORT})(?: |$)`, "u"));
-  if (!found) return NOTHING;
-  const claude = new RegExp(`^(${CLAUDE_FAMILY})-(${VERSION})(?:\\.(0|${VERSION}))?$`, "u").exec(found[1]!);
-  const model = claude ? `claude-${claude[1]}-${claude[2]}${claude[3] === undefined ? "" : `-${claude[3]}`}` : found[1]!;
-  return { model, reasoning_effort: found[2]! };
 }
 
 /**
@@ -423,7 +427,6 @@ const SCREENS: Partial<Record<ConversationResponse["source"], (lines: string[]) 
   "agy-transcript": agyScreen,
   "claude-transcript": claudeScreen,
   "codex-transcript": codexScreen,
-  "gjc-transcript": gjcScreen,
   "pi-transcript": piScreen,
 };
 

@@ -10,7 +10,9 @@ import { agentRoster } from "./agentRoster.ts";
 import { loadSeen, receiveSeen, saveSeen, seenKey, SEEN_LIMIT } from "./seenFinishes.ts";
 import type { SeenFinish, SeenPresentation } from "../../../../packages/protocol/seen.ts";
 import { conversationFinishEvidence } from "./panePresentation.ts";
+import { RosterStore } from "./rosterStore.ts";
 import { shareSeen } from "./api.ts";
+import { PAGE_USE } from "./presence.ts";
 
 const fixture: Machine[] = JSON.parse(JSON.stringify(machinesFixture.machines));
 function roster(finishes: Record<string, number>, statuses: Record<string, AgentStatus> = {}, epoch: string | undefined = "server-a"): Machine[] {
@@ -72,13 +74,13 @@ describe("sidebar finish acknowledgement through React effects", () => {
     });
   }
 
-  async function open(machines: Machine[], selected: string | null = null, covered = false, share?: (finish: SeenFinish, presented?: SeenPresentation) => Promise<void>) {
+  async function open(machines: Machine[], selected: string | null = null, covered = false, share?: (finish: SeenFinish, presented?: SeenPresentation) => Promise<void>, pageUse?: Parameters<typeof useSidebarActivityState>[5], untold?: Map<string, SeenFinish>) {
     let activity: SidebarActivity | undefined;
     let current = machines;
     let renders = 0;
     function Probe({ machines, selected, covered }: { machines: Machine[]; selected: string | null; covered: boolean }) {
       renders++;
-      activity = useSidebarActivityState(machines, "local", selected, covered ? coveredView : loading.current ? loadingView : frontView, share);
+      activity = useSidebarActivityState(machines, "local", selected, covered ? coveredView : loading.current ? loadingView : frontView, share, pageUse, untold);
       return null;
     }
     const key = nextProbe++;
@@ -544,6 +546,72 @@ describe("sidebar finish acknowledgement through React effects", () => {
     expect(attempts).toBe(1);
   });
 
+  describe("a finish its PC was not told of before the page locked (#6607)", () => {
+    const failed = (status: number) => Object.assign(new Error("not told"), { status });
+    /** a list that is gone while the page is locked and comes back with it, and what stays between the two */
+    function lockable(answer: () => Promise<void>) {
+      jest.useFakeTimers();
+      const told: { pane: string; id: number; how: SeenPresentation | undefined }[] = [];
+      const untold = new Map<string, SeenFinish>();
+      const shows = (machines: Machine[], selected: string | null) =>
+        open(machines, selected, false, (finish, how) => { told.push({ pane: finish.pane, id: finish.id, how }); return answer(); }, undefined, untold);
+      return { told, untold, shows };
+    }
+    const pass = (ms: number) => act(async () => { jest.advanceTimersByTime(ms); });
+
+    it("is told once the page is unlocked, with another pane in front, and nothing is sent while it is locked", async () => {
+      let up = false;
+      const { told, untold, shows } = lockable(async () => { if (!up) throw failed(502); });
+      const before = await shows(roster({ a: 7, b: 1 }, { b: "idle" }), "a");
+      expect(told).toEqual([{ pane: "a", id: 7, how: "new" }]);
+      await before.unmount();
+      up = true;
+      await pass(60_000);
+      expect(told).toHaveLength(1);
+      await shows(roster({ a: 7, b: 1 }, { b: "idle" }), "b");
+      await pass(1_000);
+      expect(told.slice(1)).toEqual([{ pane: "a", id: 7, how: "held" }]);
+      await pass(60_000);
+      expect([told.length, untold.size]).toEqual([2, 0]);
+    });
+
+    it("stays kept through a second lock before its PC's roster is back", async () => {
+      let up = false;
+      const { told, shows } = lockable(async () => { if (!up) throw failed(502); });
+      await (await shows(roster({ a: 7 }), "a")).unmount();
+      await (await shows([], null)).unmount();
+      up = true;
+      await shows(roster({ a: 7 }), null);
+      await pass(1_000);
+      expect(told.slice(1)).toEqual([{ pane: "a", id: 7, how: "held" }]);
+    });
+
+    for (const [answer, settle, again] of [
+      ["is taken", (reply: PromiseWithResolvers<void>) => reply.resolve(), 0],
+      ["is refused for good", (reply: PromiseWithResolvers<void>) => reply.reject(failed(403)), 0],
+      ["fails", (reply: PromiseWithResolvers<void>) => reply.reject(failed(401)), 1],
+    ] as const) {
+      it(`under way as the page locks is sent ${again === 0 ? "no more" : "again"} when it ${answer} meanwhile`, async () => {
+        const reply = Promise.withResolvers<void>();
+        let first = true;
+        const { told, shows } = lockable(() => { if (!first) return Promise.resolve(); first = false; return reply.promise; });
+        await (await shows(roster({ a: 7 }), "a")).unmount();
+        await act(async () => { settle(reply); });
+        await shows(roster({ a: 7 }), null);
+        await pass(60_000);
+        expect(told).toHaveLength(1 + again);
+      });
+    }
+
+    it("is dropped when its PC's server started anew meanwhile", async () => {
+      const { told, untold, shows } = lockable(async () => { throw failed(502); });
+      await (await shows(roster({ a: 7 }), "a")).unmount();
+      await shows(roster({ a: 7 }, {}, "server-b"), null);
+      await pass(60_000);
+      expect([told.length, untold.size]).toEqual([1, 0]);
+    });
+  });
+
   it("says whether a shared finish's pane just came into view, and tells a held finish again when the pane is shown again", async () => {
     const told: [number, string | undefined][] = [];
     const share = async (finish: SeenFinish, presented?: SeenPresentation) => { told.push([finish.id, presented]); };
@@ -566,6 +634,78 @@ describe("sidebar finish acknowledgement through React effects", () => {
     await client.update(roster({ a: 4, b: 6 }), "b", true);
     await client.update(roster({ a: 4, b: 6 }), "b");
     expect(told).toEqual([[1, "new"], [2, "held"], [2, "new"], [3, "held"], [4, "held"], [5, "new"], [6, "new"]]);
+  });
+
+  /** A page with a hand to use it: `use` is a key or a pointer in it. */
+  function person(inUse: boolean) {
+    let heard: (() => void) | null = null;
+    const at = { inUse, page: { inUse: () => at.inUse, onUse: (listener: () => void) => { heard = listener; return () => { heard = null; }; } },
+      use: () => act(async () => { at.inUse = true; heard!(); }) };
+    return at;
+  }
+
+  it("tells a finish that came while its pane was in front as a look once somebody uses the page, once, though herdr-core says idle by then", async () => {
+    const told: [number, string | undefined][] = [];
+    const share = async (finish: SeenFinish, presented?: SeenPresentation) => { told.push([finish.id, presented]); };
+    const somebody = person(true);
+    const client = await open(roster({ a: 1 }), "a", false, share, somebody.page);
+    await client.update(roster({ a: 2 }), "a");
+    await client.update(roster({ a: 2 }, { a: "idle" }), "a");
+    expect(told).toEqual([[1, "new"], [2, "held"]]);
+    await somebody.use();
+    await somebody.use();
+    expect(told).toEqual([[1, "new"], [2, "held"], [2, "new"]]);
+    await client.update(roster({ a: 3 }), "a");
+    expect(told.slice(3)).toEqual([[3, "held"]]);
+  });
+
+  it("does not take a pane that comes into view on a page with nobody there for a look, until somebody uses the page", async () => {
+    const told: [number, string | undefined][] = [];
+    const share = async (finish: SeenFinish, presented?: SeenPresentation) => { told.push([finish.id, presented]); };
+    page.window.document.hasFocus = () => true;
+    await open(roster({ a: 1 }), "a", false, share, PAGE_USE);
+    expect(told).toEqual([[1, "held"]]);
+    await act(async () => { page.window.document.body.dispatchEvent(new page.window.Event("keydown", { bubbles: true })); });
+    expect(told).toEqual([[1, "held"], [1, "new"]]);
+  });
+
+  it("does not take a key or a pointer for a look at a pane that is covered, or no longer in front", async () => {
+    const told: [string, number, string | undefined][] = [];
+    const share = async (finish: SeenFinish, presented?: SeenPresentation) => { told.push([finish.pane, finish.id, presented]); };
+    const somebody = person(true);
+    const client = await open(roster({ a: 1, b: 1 }, { b: "working" }), "a", false, share, somebody.page);
+    await client.update(roster({ a: 2, b: 1 }, { b: "working" }), "a");
+    await client.update(roster({ a: 2, b: 1 }, { b: "working" }), "a", true);
+    await somebody.use();
+    await client.update(roster({ a: 2, b: 1 }, { b: "working" }), "b");
+    await somebody.use();
+    expect(told).toEqual([["a", 1, "new"], ["a", 2, "held"]]);
+  });
+
+  it("asks a server that is away once for each word it took, not at each pointer move", async () => {
+    jest.useFakeTimers();
+    const told: [number, string | undefined][] = [];
+    let away = false;
+    const share = async (finish: SeenFinish, presented?: SeenPresentation) => {
+      told.push([finish.id, presented]);
+      if (away) throw Object.assign(new Error("restart"), { status: 503 });
+    };
+    const warn = console.warn;
+    console.warn = () => undefined;
+    try {
+      const somebody = person(true);
+      const client = await open(roster({ a: 1 }), "a", false, share, somebody.page);
+      await client.update(roster({ a: 2 }), "a");
+      away = true;
+      for (let move = 0; move < 5; move += 1) await somebody.use();
+      expect(told).toEqual([[1, "new"], [2, "held"], [2, "new"]]);
+      away = false;
+      await act(async () => { jest.advanceTimersByTime(1_000); });
+      await somebody.use();
+      expect(told.slice(3)).toEqual([[2, "held"], [2, "new"]]);
+    } finally {
+      console.warn = warn;
+    }
   });
 
   it("tells a return made while a held share is in flight as a look right away, once", async () => {
@@ -861,6 +1001,15 @@ describe("sidebar finish acknowledgement through React effects", () => {
     expect(loadSeen("local", "server-a")).toEqual({});
     await client.update(roster({ a: 1 }));
     expect(client.status("a")).toBe("done");
+  });
+
+  it("marks the finish of an agent whose question card waits, which its Chat shows", async () => {
+    const store = new RosterStore();
+    store.setMachines(roster({ a: 1 }));
+    store.setAsking("local", new Set(["a"]));
+    const client = await open(store.roster, "a");
+    expect(client.status("a")).toBe("blocked");
+    expect(loadSeen("local", "server-a")).toEqual({ a: 1 });
   });
 
   it("does not cache a retired epoch's scope again while it retires", async () => {

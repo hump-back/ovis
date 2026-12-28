@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HcError } from "../../../packages/hc/connection.ts";
 import { FakeHcCore } from "../../../packages/hc/core.fake.ts";
-import { workspaceCreate } from "../herdr/client.ts";
+import { herdrRpc, type WorkspaceCreateResult } from "../herdr/client.ts";
 import { coreConnection, type RuntimeAgents, startRuntime } from "./runtime.ts";
 
 /**
@@ -14,6 +14,9 @@ import { coreConnection, type RuntimeAgents, startRuntime } from "./runtime.ts";
 const noAgents: RuntimeAgents = { adapter: { opencodeTitled: () => [], opencodeRoots: () => [] }, resumeReports: () => null };
 const noLogin = async () => ({});
 const saved = Object.fromEntries(["OVIS_RUNTIME", "HC_SOCKET", "HERDR_SOCKET", "OVIS_HC_ENV"].map((name) => [name, process.env[name]]));
+
+/** the limit of a test that holds something back while real servers start */
+const HELD_TEST_MS = 60_000;
 
 const undo: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -130,7 +133,9 @@ it.skipIf(process.platform === "win32")("keeps the next server out until an adap
   core.heard = (method, params) => {
     if (method === "machine.exec" && Array.isArray(params["argv"]) && params["argv"][0] === "/usr/bin/env") reading.resolve();
   };
-  const creating = workspaceCreate({ cwd: dir, label: "held" }, adapter.socketPath);
+  // As long as the test may take: the call is held until the second server below has started and been refused, which on
+  // a busy machine can outlast a call's usual 10 s (#7645).
+  const creating = herdrRpc<WorkspaceCreateResult>("workspace.create", { cwd: dir, label: "held", focus: false }, adapter.socketPath, HELD_TEST_MS);
   await reading.promise;
   const stopping = adapter.stop();
   const env = { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: home, TMPDIR: dir, HC_SOCKET: socket, OVIS_HC_BIN: bin };
@@ -144,7 +149,7 @@ it.skipIf(process.platform === "win32")("keeps the next server out until an adap
   await expect(line.call("server.status", {})).rejects.toBeInstanceOf(HcError);
   expect(core.log.slice(heard).filter((entry) => entry.what === "call")).toEqual([]);
   expect((await serverOn(env, join(dir, "third"))).origin).not.toBeNull();
-}, 60_000);
+}, HELD_TEST_MS);
 
 it.skipIf(process.platform === "win32")("keeps the next server out while the one that holds the core is still stopping, and lets it in once that one is done", async () => {
   const { dir, bin } = place();
@@ -188,4 +193,4 @@ it.skipIf(process.platform === "win32")("keeps the next server out while the one
   unfinished.resolve();
   await stopping;
   expect((await next("third")).origin).not.toBeNull();
-}, 60_000);
+}, HELD_TEST_MS);

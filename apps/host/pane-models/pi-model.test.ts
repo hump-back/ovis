@@ -176,6 +176,7 @@ describe("pi model control", () => {
       ["not_offered", "pi no longer offers this model"],
       ["unknown_model", "pi does not know this model"],
       ["unsupported_effort", "pi's current model does not offer this thinking level"],
+      ["wrong_session", "The agent in this pane changed: pick again from its list"],
       ["something_new", "pi refused the change"],
     ]) {
       error = code!;

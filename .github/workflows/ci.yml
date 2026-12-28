@@ -6,13 +6,13 @@ on:
   push:
     branches: [main]
   # a merge queue's run of the queued change on top of main: the checks branch protection requires report on it. It
-  # validates in full like a Release run (Detect changes skips nothing outside a pull request; the ratchets, which the
-  # pull request's own run compared, have no base here)
+  # validates in full like a Release run, but for a change to the new Ovis (next/) alone, which leaves the old one's
+  # tests to the daily run (Detect changes' filter, full-ci.yml)
   merge_group:
   workflow_dispatch:
   # hosted_only (pages.yml's validation and the Release's, through release-validate.yml): every job GitHub-hosted and no
   # Actions cache restored, since every job of the caller's run can write the artifacts it publishes
-  # (scripts/privileged-jobs-workflow.test.ts).
+  # (scripts/privileged-jobs-workflow.test.ts). full-ci.yml's daily run passes it to keep off our own machines.
   workflow_call:
     inputs:
       hosted_only:
@@ -42,11 +42,15 @@ jobs:
     permissions:
       contents: read
       actions: read
-      # the merge queue group's pull requests, for covered (scripts/ci-queue-covered.ts)
+      # the merge queue group's pull requests, for covered (scripts/ci-queue-covered.ts), and whether the queue let one go, for queue
       pull-requests: read
     outputs:
       code: ${{ steps.filter.outputs.code }}
       browser: ${{ steps.filter.outputs.browser }}
+      browser_scripts: ${{ steps.related.outputs.scripts }}
+      browser_parts: ${{ steps.related.outputs.parts }}
+      integration: ${{ steps.filter.outputs.integration || steps.queue.outputs.integration }}
+      next_only: ${{ steps.filter.outputs.next_only }}
       installer: ${{ steps.filter.outputs.installer }}
       draft: ${{ steps.filter.outputs.draft }}
       server: ${{ steps.filter.outputs.server }}
@@ -143,6 +147,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           PR_DRAFT: ${{ github.event.pull_request.draft }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           REPOSITORY: ${{ github.repository }}
@@ -155,6 +160,17 @@ jobs:
           # the commit a merge queue run passed (above): nothing runs again
           if [ -n "$COVERED" ]; then
             printf '%s\n' code=false browser=false server=false >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # A change to the new Ovis (next/) alone leaves the old one's own tests to full-ci.yml, which runs everything on
+          # main once a day (next_only): in the merge queue the Browser regression jobs and the integration tests, there and
+          # on the pull request's own run the jobs that read nothing of next/, the models, and the unit tests that read
+          # nothing of it (scripts/ci-next-tests.ts). What such a change can break in the old one still runs: the host
+          # starts with it and answers under /v1 (Fast checks' apps/host/routes/next-routes.test.ts), and on a real
+          # herdr and hc it does what it promises and what the old Ovis does (herdr-core live contract). Main's push run
+          # takes a queue run for its own only by the same script (scripts/ci-queue-covered.ts).
+          if [ "$EVENT_NAME" = merge_group ] && bash scripts/ci-next-only.sh "$QUEUE_BASE" HEAD; then
+            printf '%s\n' code=true browser=false integration=false next_only=true >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # Only a pull request may skip the heavy jobs as docs-only. Every other event validates in
@@ -177,6 +193,7 @@ jobs:
             echo "browser=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          if bash scripts/ci-next-only.sh "$BASE_SHA" HEAD; then printf '%s\n' integration=false next_only=true >> "$GITHUB_OUTPUT"; fi
           if grep -q '^apps/host/fixtures/' <<< "$CHANGED" || grep -qvE '^docs/|\.(md|txt)$|^LICENSE$|^\.github/ISSUE_TEMPLATE/' <<< "$CHANGED"; then
             echo "code=true" >> "$GITHUB_OUTPUT"
           else
@@ -184,8 +201,7 @@ jobs:
             echo "Only documentation changes detected, skipping heavy tests"
           fi
           # Only a pull request may skip the Browser regression jobs, and only when none of its paths can
-          # reach them (scripts/ci-browser-reach.sh, which keeps them for any path it does not name); one that
-          # changed the server alone runs them without the demo-only scripts (browser=live).
+          # reach them (scripts/ci-browser-reach.sh, which keeps them for any path it does not name).
           printf '%s\n' "$CHANGED" | bash scripts/ci-browser-reach.sh >> "$GITHUB_OUTPUT"
           # A pull request that changes the Windows installer, or what it runs and checks it with, runs it for real in
           # Native Windows install at its head (installer: that commit); the Windows install workflow runs the published
@@ -196,6 +212,52 @@ jobs:
           # Only a pull request may skip herdr-core live contract, Rust PTY host and Native macOS session identity, and
           # only when it changes nothing but the client (scripts/ci-server-reach.sh); unset, as in every other event, they run.
           printf '%s\n' "$CHANGED" | bash scripts/ci-server-reach.sh >> "$GITHUB_OUTPUT"
+      # Bun for the next step: a pull request alone says server, and only one that reaches the browser jobs needs it
+      - if: steps.filter.outputs.server != '' && steps.filter.outputs.browser == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: ./.github/actions/setup-ci
+        with:
+          cache: none
+      # CI's own run of a pull request leaves the integration tests to the merge queue, and the browser scripts its change
+      # does not relate to (related, below). Where this step says nothing (any other event, a workflow that calls this
+      # one, a failure here) they all run: so the merge queue runs them for every change before it merges, but for one of
+      # next/ alone (filter, above).
+      - id: queue
+        name: Ask whether the merge queue has let the pull request go
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          NUMBER: ${{ steps.pull.outputs.number }}
+          REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] || [ "$GITHUB_WORKFLOW" != CI ]; then exit 0; fi
+          # What failed in the merge queue did not run here, or passed: once the queue has let a pull request go, its own
+          # runs take every test too, so that the fix is seen before it queues again (for next/ alone, those the queue takes).
+          # Whatever the reason: a person may take one out for a check that fails, and few runs come after a removal.
+          # Counted by its nodes, as totalCount is that of the events of every kind.
+          removals=$(gh api graphql -f owner="${REPOSITORY%/*}" -f name="${REPOSITORY#*/}" -F number="$NUMBER" --jq '.data.repository.pullRequest.timelineItems.nodes | length' -f query='
+            query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+              timelineItems(itemTypes: REMOVED_FROM_MERGE_QUEUE_EVENT, first: 1) { nodes { __typename } }
+            } } }')
+          if [ "$removals" != 0 ]; then echo "The merge queue has let #$NUMBER go before: the integration tests and every browser script run"; exit 0; fi
+          echo "integration=false" >> "$GITHUB_OUTPUT"
+      # The browser scripts such a run takes: those its change relates to, in as many parts as their time fills
+      # (scripts/ci-browser-select.ts). Where this step says nothing every script runs.
+      - id: related
+        name: Choose the browser scripts the change relates to
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          BROWSER: ${{ steps.filter.outputs.browser }}
+          INTEGRATION: ${{ steps.queue.outputs.integration }}
+        run: |
+          if [ "$INTEGRATION" != false ] || [ "$BROWSER" != true ]; then exit 0; fi
+          # the change is this run's merge commit against the base it was made on
+          git rev-parse -q --verify 'HEAD^2' > /dev/null
+          changed=$(git diff --no-renames --name-only 'HEAD^1' HEAD)
+          bun scripts/ci-browser-select.ts <<< "$changed" >> "$GITHUB_OUTPUT"
   windows-install:
     name: Native Windows install
     needs: changes
@@ -276,7 +338,9 @@ jobs:
   macos-session:
     name: Native macOS session identity
     needs: changes
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false'
+    # its tests open nothing of next/, nor do those of Rust PTY host and Hook kill tests. Native Windows install stays for
+    # such a change: its `bun run build` builds next/client on Windows, as an install there does
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false' && needs.changes.outputs.next_only != 'true'
     runs-on: macos-15
     timeout-minutes: 5
     env:
@@ -296,7 +360,7 @@ jobs:
           exit 0
       - run: bun install --frozen-lockfile
         if: needs.changes.outputs.draft != 'true'
-      - run: bun ./scripts/ci-parallel-test.ts --workers 4 ./apps/host/agents/claude/claude-store.test.ts ./apps/host/platform/process-start.test.ts ./apps/host/platform/darwin-process.test.ts ./apps/host/herdr-core/core-lock.test.ts ./apps/host/herdr-host/herdr-discovery.test.ts ./apps/host/remote-entry.test.ts ./apps/host/agents/grok/grok.test.ts ./apps/host/agents/omp/omp-images.test.ts ./scripts/install-herdr-core.test.ts ./scripts/install-herdr-service.test.ts
+      - run: bun ./scripts/ci-parallel-test.ts --workers 4 ./apps/host/agents/claude/claude-store.test.ts ./apps/host/platform/process-start.test.ts ./apps/host/platform/darwin-process.test.ts ./apps/host/herdr-core/core-lock.test.ts ./apps/host/herdr-host/herdr-discovery.test.ts ./apps/host/agents/grok/grok.test.ts ./apps/host/agents/omp/omp-images.test.ts ./scripts/install-herdr-core.test.ts ./scripts/install-herdr-service.test.ts
         if: needs.changes.outputs.draft != 'true'
       # A runner's job-started.sh (scripts/self-hosted-runner/README.md "Security model") under macOS's bash and
       # jq: the job it allows, alone. Its refusals may kill and run only isolated, never on this host: in the Linux
@@ -308,7 +372,7 @@ jobs:
     # Builds the host and runs the same checks on it as on Node.
     name: Rust PTY host
     needs: changes
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false' && needs.changes.outputs.next_only != 'true'
     runs-on: ${{ inputs.hosted_only && 'ubuntu-24.04' || github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || fromJSON(needs.changes.outputs.linux) }}
     timeout-minutes: 10
     env:
@@ -367,7 +431,7 @@ jobs:
         if: needs.changes.outputs.draft != 'true'
         run: bun test ./apps/host/pty/session.test.ts
   herdr-core-live:
-    # Test the hc shipped by the installers and desktop app. Keep the job name stable across
+    # Test the hc shipped by the installers. Keep the job name stable across
     # upgrades so scripts/release-ci-reuse.ts can identify it without a second version list.
     name: herdr-core live contract
     needs: changes
@@ -431,44 +495,36 @@ jobs:
           # OVIS_TEST_HC_BIN is named in this job, or it skips in CI without a word (the hc-live-files guard test)
           files=(
             ./apps/host/routes/saved-launch-mode.contract.test.ts
-            ./apps/tui/testing/with-core-signals.live.test.ts
-            ./apps/tui/testing/with-core-live.contract.test.ts
-            ./apps/desktop/linux/before-remove.live.test.ts
             ./packages/hc/core.fake.live.test.ts
-            ./apps/tui/loop.live.test.ts
-            ./apps/tui/fidelity.live.test.ts
-            ./apps/tui/entry.contract.test.ts
-            ./apps/cli/plugin-tui.contract.test.ts
             ./apps/host/herdr-core/core-lock.live.test.ts
             ./apps/host/herdr-core/attach-session.contract.test.ts
-            ./apps/desktop/src/coreSession.live.test.ts
             ./apps/host/herdr-core/live.test.ts
             ./apps/host/agents/resume-report.live.test.ts
             ./apps/host/herdr-core/terminal-env.contract.test.ts
-            ./apps/tui/coexist.live.test.ts
-            ./apps/tui/view/mouse.live.test.ts
             ./apps/host/herdr-core/runtime-owner.contract.test.ts
-            ./apps/desktop/src/children.contract.test.ts
-            ./apps/tui/core/pane.live.test.ts
-            ./apps/tui/display.live.test.ts
             ./packages/hc/socket-transport.live.test.ts
-            ./apps/tui/core/link.live.test.ts
-            ./apps/tui/core/layout.live.test.ts
+            ./next/server/runtime.contract.test.ts
+            ./next/server/terminal.contract.test.ts
+            ./next/server/talk.contract.test.ts
+            ./next/server/terminals.contract.test.ts
+            ./next/server/layout.contract.test.ts
           )
-          # these read herdr's session as well: the test herdr's own isolated session (the test-herdr preload), never the browser scripts'
+          # these read herdr's session as well: each an isolated test herdr of its own (the test-herdr preload), as one closes
+          # every workspace it did not find there, never the browser scripts'
           herdr_files=(
             ./apps/host/services/machines/runtime-move-service.contract.test.ts
+            ./scripts/compare/compare.contract.test.ts
           )
           export OVIS_TEST_HC_BIN="$RUNNER_TEMP/hc/$HC_VERSION/herdr-core"
           "$OVIS_TEST_HC_BIN" --version | grep -Fx "hc $HC_VERSION"
-          # Run files in parallel (each spawns its own isolated hc socket/folder) and herdr_files concurrently on its
+          # Run files in parallel (each spawns its own isolated hc socket/folder) and herdr_files concurrently, each on an
           # isolated herdr session; every file still runs, prints its log & time, and failed files are named at the end.
           logs="$RUNNER_TEMP/hc-logs-$HC_VERSION"
           rm -rf "$logs" && mkdir -p "$logs"
           run_one() {
             local idx="$1" mode="$2" file="$3" started=$SECONDS status=0
             if [ "$mode" = herdr ]; then
-              HERDR_TEST_MODE=integration HERDR_TEST_SESSION=ovis-hc-live bun test "$file" >"$logs/$idx.log" 2>&1 || status=$?
+              HERDR_TEST_MODE=integration HERDR_TEST_SESSION="ovis-hc-live-$idx" bun test "$file" >"$logs/$idx.log" 2>&1 || status=$?
             else
               bun test "$file" >"$logs/$idx.log" 2>&1 || status=$?
             fi
@@ -522,17 +578,20 @@ jobs:
     if: needs.changes.outputs.covered == ''
     runs-on: ${{ inputs.hosted_only && 'ubuntu-24.04' || github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || fromJSON(needs.changes.outputs.linux) }}
     # scripts/release-ci-reuse.ts looks up each part by name (CI_JOBS).
-    # release-validate.yml's hosted copy is this job step for step, and may read no other matrix or strategy value.
+    # release-validate.yml's hosted copy is this job step for step, and may read no matrix or strategy value but the part
+    # and whether it is the first.
     # Each part says it passed under its own shard's output (passed_1 for 1/3), and CI verdict needs all three, so a part
     # that failed, was cancelled or never ran (one dropped from the matrix) leaves its output empty and the verdict no
+    # A change to next/ alone takes one part, next, which says so under passed_next (Detect changes' next_only)
     outputs:
       passed_1: ${{ steps.passed.outputs.passed_1 }}
       passed_2: ${{ steps.passed.outputs.passed_2 }}
       passed_3: ${{ steps.passed.outputs.passed_3 }}
+      passed_next: ${{ steps.passed.outputs.passed_next }}
     strategy:
       fail-fast: false
       matrix:
-        shard: ['1/3', '2/3', '3/3']
+        shard: ${{ fromJSON(needs.changes.outputs.next_only == 'true' && '["next"]' || '["1/3", "2/3", "3/3"]') }}
     timeout-minutes: 15
     env:
       CHECK_DIR: ${{ github.workspace }}/.ci
@@ -578,7 +637,7 @@ jobs:
           git cat-file -e 'c482ad601132ebb80c0013f9d9063d474eac96c1^{commit}'
           git cat-file -e 'acab7685663bebc0ce2e93c75b4e3c4048d9f0bb^{commit}'
       - name: Pinned actionlint
-        if: matrix.shard == '1/3'
+        if: strategy.job-index == 0
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bun ./scripts/actionlint-asset.ts
@@ -586,11 +645,11 @@ jobs:
         env:
           RATCHET_BASE: ${{ steps.baseline.outputs.RATCHET_BASE }}
       - name: Release guards
-        if: matrix.shard == '1/3'
+        if: strategy.job-index == 0
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          git fetch --no-tags --depth=1 origin '+refs/tags/v*:refs/tags/v*' '+refs/tags/remote-v*:refs/tags/remote-v*'
+          git fetch --no-tags --depth=1 origin '+refs/tags/v*:refs/tags/v*'
           if [ -n "$BASE_SHA" ]; then git fetch --no-tags --depth=1 origin "$BASE_SHA" || true; fi
           bun scripts/release-guards.ts --base "$BASE_SHA"
       - id: passed
@@ -606,7 +665,6 @@ jobs:
           path: |
             .ci/report.json
             .ci/**/*.log
-            .ci/queue-flakes/*.json
             .ci/browser-evidence/**/*.png
             .ci/browser-evidence/**/*.json
             .ci/browser-evidence/**/*.zip
@@ -615,7 +673,8 @@ jobs:
   integration:
     name: Integration tests (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    # not in CI's own run of a pull request, until the merge queue has let it go (Detect changes' queue)
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.integration != 'false'
     runs-on: ${{ inputs.hosted_only && 'ubuntu-24.04' || github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || fromJSON(needs.changes.outputs.linux) }}
     # Each part takes its share of the files by their seconds in scripts/ci-test-timings.json (scripts/ci-tests.ts's
     # INTEGRATION_SHARD); in three parts each ran 430 to 500 s on GitHub's machines and decided how long a run took.
@@ -678,7 +737,6 @@ jobs:
           path: |
             .ci/report.json
             .ci/**/*.log
-            .ci/queue-flakes/*.json
             .ci/config/herdr/sessions/*/test-server.log
           include-hidden-files: true
           if-no-files-found: ignore
@@ -741,7 +799,6 @@ jobs:
           path: |
             .ci/report.json
             .ci/browser-logs/**
-            .ci/queue-flakes/*.json
             .ci/browser-evidence/**/*.png
             .ci/browser-evidence/**/*.json
             .ci/browser-evidence/**/*.zip
@@ -750,12 +807,13 @@ jobs:
   browser-other:
     name: Browser regression (other scripts${{ strategy.job-total > 1 && format(' {0}/{1}', matrix.shard, strategy.job-total) || '' }})
     needs: changes
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.browser != 'false'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.browser != 'false' && needs.changes.outputs.browser_parts != '[]'
     runs-on: ${{ inputs.hosted_only && 'ubuntu-24.04' || github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || fromJSON(needs.changes.outputs.linux) }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        # every script in nine parts, or a pull request's own in as many as they fill (Detect changes' related)
+        shard: ${{ fromJSON(needs.changes.outputs.browser_parts || '[1, 2, 3, 4, 5, 6, 7, 8, 9]') }}
     # a wait for a slot counts against it
     timeout-minutes: 50
     env:
@@ -807,15 +865,13 @@ jobs:
         if: needs.changes.outputs.draft != 'true'
         env:
           BROWSER_BUILD_SHELL: '1'
+          # empty: every one
+          BROWSER_SCRIPTS: ${{ needs.changes.outputs.browser_scripts }}
           BROWSER_EXCLUDE: scripts/ui-regression.ts,scripts/ui-queue-regression.ts,scripts/ui-uploads-regression.ts
           BROWSER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
           # a hosted runner (4 CPUs) starved at three: all workers went silent together for 14 to 29 s and every failure
           # fell inside those windows (run 48573212176); self-hosted runners keep their own count (CHECK_HOST_BROWSER_WORKERS)
           BROWSER_WORKERS: ${{ runner.environment == 'self-hosted' && '6' || '2' }}
-          # a pull request that changed the server alone (scripts/ci-browser-reach.sh): the scripts that check the
-          # static demo alone and load no file of the server are left out (scripts/ci-browser-parallel.ts); in ci.yml's
-          # own runs only, so no workflow that calls it from a pull request leaves any out
-          BROWSER_LIVE_ONLY: ${{ github.workflow == 'CI' && needs.changes.outputs.browser == 'live' }}
           # the lane builds the client, the demo and the hosted shell side by side, each only when one of its scripts
           # reads it and for them alone: no quality 11 on the entry chunk (scripts/compressed-assets.ts)
           OVIS_BUILD_COMPRESSION: fast
@@ -830,7 +886,6 @@ jobs:
           path: |
             .ci/report.json
             .ci/browser-logs/**
-            .ci/queue-flakes/*.json
           include-hidden-files: true
           if-no-files-found: ignore
       - name: Preserve browser logs and evidence
@@ -841,7 +896,6 @@ jobs:
           path: |
             .ci/report.json
             .ci/browser-logs/**
-            .ci/queue-flakes/*.json
             .ci/browser-evidence/**/*.png
             .ci/browser-evidence/**/*.json
             .ci/browser-evidence/**/*.zip
@@ -858,6 +912,8 @@ jobs:
         env:
           CODE: ${{ needs.changes.outputs.code }}
           BROWSER: ${{ needs.changes.outputs.browser }}
+          BROWSER_PARTS: ${{ needs.changes.outputs.browser_parts }}
+          INTEGRATION: ${{ needs.changes.outputs.integration }}
           DRAFT: ${{ needs.changes.outputs.draft }}
           INTEGRATION_RESULT: ${{ needs.integration.result }}
           BROWSER_MAIN_RESULT: ${{ needs.browser-main.result }}
@@ -873,31 +929,35 @@ jobs:
             echo "::error::Draft PR: integration and browser tests did not run. Mark the PR ready for review to run them."
             exit 1
           fi
-          if [ "$INTEGRATION_RESULT" != "success" ]; then
-            echo "Integration tests failed"
+          # A pull request's own run leaves the integration tests to the merge queue, and the merge queue's run of a change
+          # to next/ alone to the daily one (Detect changes): only a skip counts then, never a job that failed or was cancelled.
+          if [ "$INTEGRATION_RESULT" != "$([ "$INTEGRATION" = "false" ] && echo skipped || echo success)" ]; then
+            echo "Integration tests failed: they ended as $INTEGRATION_RESULT"
             exit 1
           fi
+          if [ "$INTEGRATION" = "false" ]; then echo "Integration tests skipped: the merge queue runs them, or for a change to next/ alone the daily run"; fi
           # A change that cannot reach the browser jobs skipped them (Detect changes): only a skip counts
-          # then, never a job that failed or was cancelled. A change to the server alone (browser=live) ran
-          # them without the demo-only scripts, so they must pass as on any other change.
+          # then, never a job that failed or was cancelled.
           if [ "$BROWSER" = "false" ]; then
             if [ "$BROWSER_MAIN_RESULT" != "skipped" ] || [ "$BROWSER_OTHER_RESULT" != "skipped" ]; then
               echo "Browser regression was to be skipped and ended as $BROWSER_MAIN_RESULT and $BROWSER_OTHER_RESULT"
               exit 1
             fi
-            echo "Integration tests passed; Browser regression skipped: the change cannot reach it"
+            echo "Browser regression skipped: the change cannot reach it"
             exit 0
           fi
           if [ "$BROWSER_MAIN_RESULT" != "success" ]; then
             echo "Browser regression (ui-regression) failed"
             exit 1
           fi
-          if [ "$BROWSER_OTHER_RESULT" != "success" ]; then
-            echo "Browser regression (other scripts) failed"
+          # none of the other scripts relates to a pull request's change (browser_parts=[]): their job was skipped, and
+          # again only a skip counts
+          if [ "$BROWSER_OTHER_RESULT" != "$([ "$BROWSER_PARTS" = "[]" ] && echo skipped || echo success)" ]; then
+            echo "Browser regression (other scripts) failed: it ended as $BROWSER_OTHER_RESULT"
             exit 1
           fi
           echo "All tests passed"
-  # job-started.sh's refusals and its one signal, tested on every run: the isolated tests of
+  # job-started.sh's refusals and its one signal, tested on every run but for next/ alone: the isolated tests of
   # scripts/self-hosted-runner.test.ts (what it refuses, the signal to a proven worker, the block, its end) in one
   # throwaway container built here from scripts/self-hosted-runner/hook-test.Dockerfile, which is not the runner image. On
   # GitHub's machines, written literally: no repository variable moves it. CI verdict needs it.
@@ -905,8 +965,9 @@ jobs:
     # the check's name, as branch protection and the merge tool match it: never renamed
     name: Hook kill tests (container)
     needs: changes
-    # not again for a push to main whose commit a merge queue run passed (Detect changes' covered)
-    if: needs.changes.outputs.covered == ''
+    # not again for a push to main whose commit a merge queue run passed (Detect changes' covered), nor for a change to
+    # next/ alone (next_only)
+    if: needs.changes.outputs.covered == '' && needs.changes.outputs.next_only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -952,7 +1013,7 @@ jobs:
           echo "the container's own result: status 0, 0 fail;10 pass;"
   # The one required check: every job the old required checks covered, and the pull request's current title. It fails on
   # a needed job that failed or was cancelled, and on one skipped unless Detect changes skipped it (Native Windows install
-  # when no code changed; Integration and browser decides its own skips).
+  # when no code changed, Hook kill tests when next/ alone did; Integration and browser decides its own skips).
   verdict:
     name: CI verdict
     needs: [changes, fast, integration-browser, windows-install, hook-kill-tests]
@@ -968,8 +1029,9 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
           FAST_RESULT: ${{ needs.fast.result }}
+          NEXT_ONLY: ${{ needs.changes.outputs.next_only }}
           # every part's own output: one missing (a part that failed, was cancelled or never ran) is a no
-          FAST_PARTS: ${{ needs.fast.outputs.passed_1 == 'true' && needs.fast.outputs.passed_2 == 'true' && needs.fast.outputs.passed_3 == 'true' }}
+          FAST_PARTS: ${{ needs.changes.outputs.next_only == 'true' && needs.fast.outputs.passed_next == 'true' || needs.fast.outputs.passed_1 == 'true' && needs.fast.outputs.passed_2 == 'true' && needs.fast.outputs.passed_3 == 'true' }}
           INTEGRATION_BROWSER_RESULT: ${{ needs.integration-browser.result }}
           WINDOWS_RESULT: ${{ needs.windows-install.result }}
           HOOK_RESULT: ${{ needs.hook-kill-tests.result }}
@@ -984,13 +1046,16 @@ jobs:
           [ "$CHANGES_RESULT" = success ] || failed="$failed Detect changes ($CHANGES_RESULT);"
           { [ "$FAST_RESULT" = success ] && [ "$FAST_PARTS" = true ]; } || failed="$failed Fast checks ($FAST_RESULT, every part said it passed: ${FAST_PARTS:-false});"
           [ "$INTEGRATION_BROWSER_RESULT" = success ] || failed="$failed Integration and browser ($INTEGRATION_BROWSER_RESULT);"
-          [ "$HOOK_RESULT" = success ] || failed="$failed Hook kill tests ($HOOK_RESULT);"
+          # skipped only where Detect changes skipped it: next/ alone changed
+          if [ "$HOOK_RESULT" != "$([ "$NEXT_ONLY" = true ] && echo skipped || echo success)" ]; then
+            failed="$failed Hook kill tests ($HOOK_RESULT, next/ alone changed: ${NEXT_ONLY:-false});"
+          fi
           # skipped only where Detect changes skipped it: no code changed
           if [ "$WINDOWS_RESULT" != success ] && ! { [ "$WINDOWS_RESULT" = skipped ] && [ "$CODE" = false ]; }; then
             failed="$failed Native Windows install ($WINDOWS_RESULT, code changed: $CODE);"
           fi
           if [ -n "$failed" ]; then echo "::error title=CI verdict::not passed:$failed"; exit 1; fi
-          echo "Detect changes, Fast checks, Integration and browser, Native Windows install and Hook kill tests passed (or skipped where no code changed)"
+          echo "Detect changes, Fast checks, Integration and browser, Native Windows install and Hook kill tests passed (or skipped where nothing they check changed)"
       # the title and description: a pull request's run reads them from its event's payload (the script does, no API call;
       # an edit reruns pr-title.yml), a rerun of it and a merge queue run as they are now, so one edited after the pull
       # request's CI still counts there (a push or a manual run has no pull request)

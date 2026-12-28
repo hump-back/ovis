@@ -162,7 +162,7 @@
             "cwd": "/tmp/herdr-demo/infra",
             "foreground_cwd": "/tmp/herdr-demo/infra",
             "label": "Why did the backup fail?",
-            "agent": "gjc",
+            "agent": "omo",
             "terminal_title": "exec env -i HOME=/tmp/herdr-demo/infra TERM=xterm-256color PATH=$PATH bash  ",
             "terminal_title_stripped": "exec env -i HOME=/tmp/herdr-demo/infra TERM=xterm-256color PATH=$PATH bash",
             "agent_status": "idle",
@@ -373,7 +373,7 @@
           },
           {
             "terminal_id": "term_65c5f08201c362e",
-            "agent": "gjc",
+            "agent": "omo",
             "terminal_title": "exec env -i HOME=/tmp/herdr-demo/infra TERM=xterm-256color PATH=$PATH bash  ",
             "terminal_title_stripped": "exec env -i HOME=/tmp/herdr-demo/infra TERM=xterm-256color PATH=$PATH bash",
             "agent_status": "idle",

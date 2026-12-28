@@ -1,8 +1,5 @@
 import { isAgentAtRest } from "../../../../packages/protocol/agent-status.ts";
-import { lstatSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { herdrConfigPath } from "../../../../packages/hc/config-file.ts";
-import { userHome } from "../../../../packages/protocol/user-home.ts";
+import { statSync } from "node:fs";
 import type { PaneInfo, PaneLayoutSnapshot, PaneProcessInfo, SessionSnapshot } from "../../../../packages/protocol/runtime-api.ts";
 import type { HerdrRuntimeFacts, RuntimeName } from "../../../../packages/protocol/machines.ts";
 import type { MoveNode, MovePane, MovePlan, MoveReadiness, MoveUnavailable, MoveVerdict, MoveWorkspace } from "../../../../packages/protocol/runtime-move.ts";
@@ -10,11 +7,10 @@ import type { SessionHistoryAgent } from "../../../../packages/protocol/session-
 import { isSessionHistoryAgent, listSessions, type SessionHistoryOptions } from "../../panes/session-history.ts";
 
 export const RUNTIME_MOVE_PATH = "/api/runtime/move";
-export const RUNTIME_MOVE_ROUTE = /^\/api\/runtime\/move(?:\/(?:stop|stop-all|install|end-previous|reopen))?$/;
 
 export const EXIT_COMMANDS: Readonly<Record<string, string>> = {
   claude: "/exit", codex: "/quit", opencode: "/exit", pi: "/quit", omo: "/quit", omp: "/exit",
-  gjc: "/exit", cmd: "/quit", hermes: "/quit", grok: "/exit", agy: "/exit",
+  hermes: "/quit", grok: "/exit", agy: "/exit",
 };
 
 /**
@@ -171,32 +167,6 @@ export function moveUnavailable(serving: RuntimeName, facts: HerdrRuntimeFacts |
   // the Herdr app arranges a core it runs in a document of its own, which Ovis never writes
   if (facts.app_installed) return "herdr_app";
   return null;
-}
-
-/**
- * Why the desktop app's import is not offered: no herdr socket on this PC, Windows, where the wait's End reaches
- * Unix process groups and the move's lock refuses (runtime-move-lock.ts), or a socket file that is itself a link: an
- * Ovis serving herdr by that name takes the move lock in the link's folder (moveLockPath), the import in the real one, so
- * the two would not exclude each other. A linked folder on the way is fine: both resolve it alike.
- */
-export function importUnavailable(herdrSocket: string | null, platform: NodeJS.Platform = process.platform): MoveUnavailable | null {
-  if (platform === "win32") return "runtime_locked";
-  if (herdrSocket === null) return "no_herdr_tui";
-  try { return lstatSync(herdrSocket).isSymbolicLink() ? "herdr_socket_link" : null; } catch { return null; }
-}
-
-/**
- * herdr's own socket on this PC, for the desktop app's import: in herdr's config folder as herdr resolves it, else
- * ~/.config/herdr, the folders runtimeTraces (runtime-choice.ts) reads a running TUI from. Never HERDR_SOCKET, which in
- * the desktop app's server names its own herdr-core adapter. Only a socket counts: a plain file is no herdr.
- */
-export function herdrImportSocket(env: Record<string, string | undefined> = process.env, platform: NodeJS.Platform = process.platform): string | null {
-  if (platform === "win32") return null;
-  const home = userHome(env, platform);
-  const dirs = [dirname(herdrConfigPath({ ...env, HERDR_CONFIG_PATH: undefined }, platform, home)), join(home, ".config", "herdr")];
-  return dirs.map((dir) => join(dir, "herdr.sock")).find((path) => {
-    try { return statSync(path).isSocket(); } catch { return false; }
-  }) ?? null;
 }
 
 export function storeResume(stores: SessionHistoryOptions): MoveFacts["findResume"] {

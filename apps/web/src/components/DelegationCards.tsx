@@ -14,10 +14,11 @@ import { useMachineId } from "../lib/machineContext.tsx";
 import type { MachineSession } from "../lib/machineSession.ts";
 import { useMachineSessions } from "../lib/machineSessionContext.tsx";
 import { paneTabPanelLabel } from "../lib/paneRegion.ts";
-import { PaneOpenContext } from "../lib/paneSubmitContext.ts";
+import { PaneOpenContext, PaneShownContext } from "../lib/paneSubmitContext.ts";
 import { useRosterStore, type RosterStore } from "../lib/rosterStore.ts";
 import { paneStatus } from "../lib/status.ts";
 import { agentPaneName } from "../lib/tabName.ts";
+import { tally, usageCounters, useShownCount } from "../lib/usageCounters.ts";
 import { AgentMark } from "./AgentMark.tsx";
 import { CHAT_OUTCOME_ACTION_CLS } from "./chatClasses.ts";
 import { UiBadge, type BadgeTone } from "./ui/Badge.tsx";
@@ -338,7 +339,7 @@ function TaskRow({ shown: { task, now, rank, name }, outgoing, report, onReport,
  * Two tasks or more: one line that counts them and names who needs the person, and the rows once it is opened. It
  * comes opened when a report is being read in it (`reading`).
  */
-function TaskList({ tasks, outgoing, reading, children }: { tasks: readonly Shown[]; outgoing: boolean; reading: boolean; children: ReactNode }) {
+function TaskList({ tasks, outgoing, reading, onUse, children }: { tasks: readonly Shown[]; outgoing: boolean; reading: boolean; onUse: () => void; children: ReactNode }) {
   const t = useT();
   const [open, setOpen] = useState(reading);
   const listId = useId();
@@ -352,7 +353,7 @@ function TaskList({ tasks, outgoing, reading, children }: { tasks: readonly Show
     count(FINISHED) > 0 && t("{n} finished", { n: count(FINISHED) }),
   ].filter((text) => text !== false);
   return <>
-    <button type="button" aria-expanded={open} aria-controls={open ? listId : undefined} onClick={() => setOpen(!open)}
+    <button type="button" aria-expanded={open} aria-controls={open ? listId : undefined} onClick={() => { onUse(); setOpen(!open); }}
       className={`chat-delegations-line flex w-full min-w-0 items-center gap-[var(--space-2)] min-h-[var(--control-h)] [@media(pointer:coarse)]:min-h-[var(--touch-target)] px-[var(--space-3)] py-[var(--space-1)] border-0 bg-transparent text-left text-sm text-text-dim cursor-pointer hover-fine:hover:bg-hover ${ROW_FOCUS_CLS}`}>
       <Forward aria-hidden="true" className={`flex-none size-4 ${outgoing ? "" : "-scale-x-100"}`} />
       <span className="flex flex-1 min-w-0 flex-wrap items-center gap-x-[var(--space-2)] gap-y-[var(--space-half)]">
@@ -370,6 +371,12 @@ function TaskList({ tasks, outgoing, reading, children }: { tasks: readonly Show
     {/* its height cuts a row through, so a longer list is seen to go on */}
     {open && <ul id={listId} className="chat-delegations-list m-0 p-0 list-none max-h-[min(40dvh,calc(var(--row-h)*5.3))] overflow-x-hidden overflow-y-auto divide-y divide-border-hairline border-t [border-top-width:var(--hairline)] border-border-hairline">{children}</ul>}
   </>;
+}
+
+/** says once a day that a card was drawn in a pane on screen: only in the document while one is */
+function CountShown({ machineId }: { machineId: string }): null {
+  useShownCount("delegated_tasks", useContext(PaneShownContext), machineId);
+  return null;
 }
 
 /**
@@ -415,15 +422,17 @@ export function DelegationCards({ paneId, interactive, endedTurn = null }: { pan
   const local = interactive && machineId === LOCAL_MACHINE;
   const groups = [true, false].map((outgoing) => ({ outgoing, tasks: shown.filter(({ task }) => (task.from === paneId) === outgoing) })).filter(({ tasks }) => tasks.length > 0);
   if (groups.length === 0) return null;
+  const used = (): void => tally(() => usageCounters.paneUse("delegated_tasks", machineId));
   return <UiFrame className="chat-delegations @container w-full my-[var(--space-1)]" role="group" aria-label={t("Delegated tasks")}>
+    <CountShown machineId={machineId} />
     {groups.map(({ outgoing, tasks }) => {
       const Task = tasks.length === 1 ? LoneTask : TaskRow;
       const items = tasks.map((one) => <Task key={one.task.id} shown={one} outgoing={outgoing} report={reports.get(one.task.id)}
-        onReport={local && one.task.task_id ? () => toggle(one.task) : undefined}
-        onOpen={openPane ? () => openPane(machineId, outgoing ? one.task.to : one.task.from) : undefined}
-        onCancel={local && !DELEGATION_ENDED.has(one.task.state) ? () => cancel(one.task) : undefined} />);
+        onReport={local && one.task.task_id ? () => { used(); toggle(one.task); } : undefined}
+        onOpen={openPane ? () => { used(); openPane(machineId, outgoing ? one.task.to : one.task.from); } : undefined}
+        onCancel={local && !DELEGATION_ENDED.has(one.task.state) ? () => { used(); cancel(one.task); } : undefined} />);
       return <UiFramePanel key={outgoing ? "handed" : "given"} className="overflow-hidden">
-        {tasks.length === 1 ? items : <TaskList tasks={tasks} outgoing={outgoing} reading={tasks.some(({ task }) => isRead(reports.get(task.id)))}>{items}</TaskList>}
+        {tasks.length === 1 ? items : <TaskList tasks={tasks} outgoing={outgoing} reading={tasks.some(({ task }) => isRead(reports.get(task.id)))} onUse={used}>{items}</TaskList>}
       </UiFramePanel>;
     })}
     {failed && <p className="m-0 px-[var(--space-2)] py-[var(--space-1)] text-sm text-status-blocked" role="alert">{failed}</p>}

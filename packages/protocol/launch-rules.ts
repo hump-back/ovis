@@ -70,18 +70,17 @@ export function firstMessageFault(value: unknown, agent: unknown): string | null
 /**
  * The flag that adds an MCP server to an agent's launch: a client names no MCP command. Codex's `-c mcp_servers…` is refused below. Their `mcp` subcommands, which add a server to the agent's own settings, are refused too.
  */
-const MCP_FLAGS: Readonly<Record<string, string>> = { claude: "--mcp-config", copilot: "--additional-mcp-config" };
+const MCP_FLAGS: Readonly<Record<string, string>> = { claude: "--mcp-config" };
 /**
  * Where an agent's own `mcp` subcommand could be read, which adds a server to its settings: Codex reads everything after
- * `--` as its prompt, while Claude Code's and Copilot's parsers may still take a subcommand there, and a launch from the
- * dialogs gives them nothing after it. The word as the value of a flag the dialogs send is no command.
+ * `--` as its prompt, while Claude Code's parser may still take a subcommand there, and a launch from the dialogs gives it
+ * nothing after it. The word as the value of a flag the dialogs send is no command.
  */
-const MCP_COMMAND_AFTER_END: Readonly<Record<string, boolean>> = { claude: true, copilot: true, codex: false };
+const MCP_COMMAND_AFTER_END: Readonly<Record<string, boolean>> = { claude: true, codex: false };
 /** each agent's own: Claude Code's `-c` is `--continue`, which takes no value, so a word after it may be a subcommand */
 const VALUE_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
   claude: new Set(["--model", "--effort", "--permission-mode", "--settings"]),
   codex: new Set(["--model", "-m", "--config", "-c"]),
-  copilot: new Set(["--model"]),
 };
 function runsMcpCommand(kind: string, args: readonly string[], options: readonly string[]): boolean {
   const after = MCP_COMMAND_AFTER_END[kind];
@@ -184,28 +183,20 @@ const CODEX_MODE_ARGS: Readonly<Record<CodexLaunchMode, readonly string[]>> = {
 /**
  * The permission flag each other agent's own command line takes, read from its `--help` in an isolated HOME on
  * 2026-11-29 (the version beside each). `switch`: one setting that skips asking; `modes`: the values of one flag, with
- * the one that skips asking (Settings → Permissions' "Skip confirmations for every agent"). Kiro takes its flag on
- * `chat` only (the top level refuses it), and herdr types `kiro-cli` for the kind kiro (apps/host/herdr-core/core-wire-parts.ts),
- * so its words lead the launch. Ovis only adds these to the command line; no agent's own settings file is written.
+ * the one that skips asking (Settings → Permissions' "Skip confirmations for every agent"). Ovis only
+ * adds these to the command line; no agent's own settings file is written.
  */
 export type AgentPermission =
   | { readonly kind: "switch"; readonly args: readonly string[] }
   | { readonly kind: "modes"; readonly flag: string; readonly modes: readonly string[]; readonly skip: string };
 export const AGENT_PERMISSIONS: Readonly<Record<string, AgentPermission>> = {
-  copilot: { kind: "switch", args: ["--allow-all"] }, // 1.0.109
   opencode: { kind: "switch", args: ["--auto"] }, // 2.2.2
-  devin: { kind: "modes", flag: "--permission-mode", modes: ["auto", "accept-edits", "smart", "dangerous"], skip: "dangerous" }, // 3000.12.43
   grok: { kind: "modes", flag: "--permission-mode", modes: ["default", "acceptEdits", "auto", "dontAsk", "bypassPermissions", "plan"], skip: "bypassPermissions" }, // 1.0.92
   agy: { kind: "switch", args: ["--dangerously-skip-permissions"] }, // 1.5.20
-  kiro: { kind: "switch", args: ["chat", "--trust-all-tools"] }, // 3.6.2
   omp: { kind: "modes", flag: "--approval-mode", modes: ["always-ask", "always-ask-cached", "write", "yolo"], skip: "yolo" }, // 18.14.0
   omo: { kind: "modes", flag: "--permission-preset", modes: ["ask", "read-only", "auto", "accept-edits", "workspace", "full-access"], skip: "full-access" }, // 5.1.86
-  cmd: { kind: "modes", flag: "--permission-mode", modes: ["default", "plan", "accept-edits", "dont-ask", "yolo"], skip: "yolo" }, // 1.88.2
-  muse: { kind: "modes", flag: "--approval-mode", modes: ["untrusted", "on-request", "never"], skip: "never" }, // 1.4.25
   droid: { kind: "modes", flag: "--auto", modes: ["low", "medium", "high"], skip: "high" }, // 1.9.0
-  gemini: { kind: "modes", flag: "--approval-mode", modes: ["default", "auto_edit", "yolo", "plan"], skip: "yolo" }, // 0.71.1
   qwen: { kind: "modes", flag: "--approval-mode", modes: ["plan", "default", "auto-edit", "auto", "yolo"], skip: "yolo" }, // 0.28.4
-  kimi: { kind: "switch", args: ["--auto"] }, // 2.8.1: Never Ask mode
 };
 /** a switch that is on */
 export const PERMISSION_ON = "on";

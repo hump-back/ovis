@@ -103,21 +103,21 @@ it("diagnoses fallback and recovery without changing the conversation or 304 res
   const lines: string[] = [];
   using _warn = spyOn(console, "warn").mockImplementation((line: unknown) => { lines.push(String(line)); });
   using _read = spyOn(conversation, "paneConversation").mockRejectedValueOnce(
-    new conversation.ConversationUnavailable("no_session_path", undefined, "copilot_process_lookup_failed"),
+    new conversation.ConversationUnavailable("no_recognized_transcript", undefined, "agent_cwd_missing"),
   ).mockResolvedValue({
-    source: "copilot-transcript", turns: [], metadata: { model: null, reasoning_effort: null },
+    source: "codex-transcript", turns: [], metadata: { model: null, reasoning_effort: null },
     cursor: null, history_id: "private-history", version: "fixture",
   });
   const ask = (headers?: HeadersInit) => requestIdContext.run({ id, route: "unmatched" }, () =>
     handlePaneRequest(new Request(url, { headers: headers ?? {} }), url, "/api/pane/conversation", {}, agents));
   const fallback = (await ask())!;
   expect(fallback.status).toBe(200);
-  expect(await fallback.json()).toEqual({ source: "scrollback", turns: [] });
+  expect(await fallback.json()).toEqual({ source: "scrollback", turns: [], unavailable: "no_folder" });
   const recovered = (await ask({ "if-none-match": 'W/"fixture"' }))!;
   expect(recovered.status).toBe(304);
   expect(recovered.headers.get("etag")).toBe('W/"fixture"');
   const records = lines.map((line) => JSON.parse(line));
-  expect(records[0]).toMatchObject({ event: "conversation.failed", operation: "conversation.copilot_process_lookup_failed", request_id: id });
+  expect(records[0]).toMatchObject({ event: "conversation.failed", operation: "conversation.agent_cwd_missing", request_id: id });
   expect(records[1]).toMatchObject({ event: "conversation.recovered", episode_id: records[0].episode_id, request_id: id });
   expect(lines.join("\n")).not.toContain(pane);
   expect(lines.join("\n")).not.toContain("private-history");
@@ -205,33 +205,6 @@ it("prefers the first omp report when it arrives during a screen read", async ()
   } finally { release.resolve(); read.mockRestore(); scroll.mockRestore(); screen.mockRestore(); }
 });
 
-it("asks a chat showing a history to wait only when Copilot's rejection may be waited out", async () => {
-  const pane = crypto.randomUUID();
-  const ask = async (diagnostic: NonNullable<conversation.ConversationUnavailable["diagnostic"]>, history: boolean) => {
-    const url = new URL(`http://x/api/pane/conversation?pane_id=${pane}${history ? "&history_id=shown" : ""}`);
-    using _read = spyOn(conversation, "paneConversation").mockRejectedValue(new conversation.ConversationUnavailable("no_session_path", undefined, diagnostic));
-    return await (await handlePaneRequest(new Request(url), url, "/api/pane/conversation", {}, agents))!.json();
-  };
-  using _warn = spyOn(console, "warn").mockImplementation(() => {});
-  expect(await ask("copilot_log_truncated", true)).toEqual({ source: "scrollback", turns: [], recovery: "waiting" });
-  expect(await ask("copilot_log_truncated", false)).toEqual({ source: "scrollback", turns: [] });
-  expect(await ask("copilot_session_unregistered", true)).toEqual({ source: "scrollback", turns: [] });
-  expect(await ask("copilot_api_rpc_timeout", true)).toEqual({ source: "scrollback", turns: [], recovery: "waiting" });
-  expect(await ask("copilot_api_unsupported_protocol", true)).toEqual({ source: "scrollback", turns: [] });
-  expect(await ask("copilot_api_no_foreground", true)).toEqual({ source: "scrollback", turns: [] });
-  expect(await ask("copilot_api_foreground_changed", true)).toEqual({ source: "scrollback", turns: [] });
-});
-
-it("passes on what the user could change for a Copilot pane to be read, beside a wait", async () => {
-  const pane = crypto.randomUUID();
-  const url = new URL(`http://x/api/pane/conversation?pane_id=${pane}&history_id=shown`);
-  using _read = spyOn(conversation, "paneConversation").mockRejectedValue(
-    new conversation.ConversationUnavailable("no_session_path", undefined, "copilot_log_truncated", "copilot_ui_server"));
-  using _warn = spyOn(console, "warn").mockImplementation(() => {});
-  expect(await (await handlePaneRequest(new Request(url), url, "/api/pane/conversation", {}, agents))!.json())
-    .toEqual({ source: "scrollback", turns: [], recovery: "waiting", hint: "copilot_ui_server" });
-});
-
 it("says why a conversation could not be read, in the few words the chat can explain", async () => {
   const pane = crypto.randomUUID();
   const ask = async (error: conversation.ConversationUnavailable) => {
@@ -250,15 +223,11 @@ it("says why a conversation could not be read, in the few words the chat can exp
   expect(await ask(new Unavailable("no_recognized_transcript"))).toEqual({ source: "scrollback", turns: [] });
   panes[pane] = { agent: "droid", process: [] };
   expect(await ask(new Unavailable("no_recognized_transcript"))).toEqual({ source: "scrollback", turns: [], unavailable: "no_reader" });
-  for (const agent of ["devin", "gemini"]) {
+  for (const agent of ["agy", "hermes"]) {
     panes[pane] = { agent, process: [] };
     expect(await ask(new Unavailable("no_recognized_transcript"))).toEqual({ source: "scrollback", turns: [] });
   }
-  panes[pane] = { agent: "copilot", process: [] };
-  expect(await ask(new Unavailable("transcript_missing"))).toEqual({ source: "scrollback", turns: [] });
-  expect(await ask(new Unavailable("no_session_id"))).toEqual({ source: "scrollback", turns: [] });
   delete panes[pane];
-  expect(await ask(new Unavailable("no_session_path", undefined, "copilot_log_truncated"))).toEqual({ source: "scrollback", turns: [] });
   expect(await ask(new Unavailable("pane_not_found"))).toEqual({ source: "scrollback", turns: [] });
   expect(await ask(new Unavailable("dsh_transcript_unavailable"))).toEqual({ source: "scrollback", turns: [] });
 });
@@ -305,7 +274,7 @@ it("does not report a plain shell's scrollback view as a conversation failure", 
 });
 
 it("still reports an agent pane herdr gives no folder, and does not count it as a recovery", async () => {
-  panes["w:nocwd"] = { agent: "copilot", cwd: "", process: [] };
+  panes["w:nocwd"] = { agent: "cline", cwd: "", process: [] };
   const url = new URL("http://x/api/pane/conversation?pane_id=w:nocwd");
   const lines: string[] = [];
   using _warn = spyOn(console, "warn").mockImplementation((line: unknown) => { lines.push(String(line)); });
@@ -315,15 +284,15 @@ it("still reports an agent pane herdr gives no folder, and does not count it as 
   expect(records).toEqual([expect.objectContaining({ event: "conversation.failed", operation: "conversation.agent_cwd_missing" })]);
 });
 
-it("offers Gemini commands for an unlabeled Node launch and drops them when the shell returns", async () => {
-  const pane = "w:gemini";
+it("offers OmO commands for an unlabeled Node launch and drops them when the shell returns", async () => {
+  const pane = "w:omo";
   const names = async (argv: string[]) => {
     panes[pane] = { process: [{ pid: 2147483645, argv, cwd: root }] };
     const url = new URL(`http://x/api/pane/commands?pane_id=${pane}`);
     const response = await handlePaneRequest(new Request(url), url, url.pathname, {}, agents);
     return ((await response!.json()) as { commands: { name: string }[] }).commands.map((command) => command.name);
   };
-  expect(await names(["node", "/usr/local/bin/gemini", "-m", "gemini-2.5-flash"])).toContain("compress");
+  expect(await names(["node", "/usr/local/bin/omo"])).toContain("quit");
   expect(await names(["/bin/bash"])).toEqual([]);
 });
 

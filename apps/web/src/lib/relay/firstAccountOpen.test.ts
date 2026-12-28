@@ -6,6 +6,7 @@ import { isValidElement, type ReactNode } from "react";
 import { startBunRelay } from "../../../../relay/bun.ts";
 import { unitHerdrOnly } from "../../../../../scripts/test-herdr.ts";
 import { ACCOUNT, pressInto } from "../../../../host/account/listed-pc.test-helpers.ts";
+import { loadRelayIdentity } from "../../../../host/relay/identity.ts";
 import { RelayService } from "../../../../host/relay/service.ts";
 import { RelaySession } from "../../../../host/relay/session.ts";
 import { bounded, deferred, relayFixture, TestClock } from "../../../../host/relay/test-helpers.ts";
@@ -17,9 +18,9 @@ import { RelayShell, type RelayShellProps } from "../../components/RelayShell.ts
 import { beginSignIn } from "../../../../../packages/account/signin.ts";
 import { memoryAccountStore } from "../../../../../packages/account/store.ts";
 import { openPage } from "../page.fixture.ts";
-import { nativeTransport, setTransport } from "../transport.ts";
+import { nativeTransport, setTransport } from "../../../../../next/bridge/lib/transport.ts";
 import { mountRelayShell, type RelayShellMount } from "./shell.tsx";
-import { openRelayTransport, type RelayTransport } from "./transport.ts";
+import { openRelayTransport, type RelayTransport } from "../../../../../next/bridge/lib/relay/transport.ts";
 import { noDevices } from "./accountController.methods.test-helpers.ts";
 
 const SERVICE = "https://account.test";
@@ -79,7 +80,7 @@ test("the first account-key open reaches a listed PC before its first periodic m
   closes.push(() => pc.close(), () => pcLink.shutdown());
   const { devices } = pc.app.context.services;
   devices.useClock(clock);
-  const { server_id: serverId } = pcLink.ensureIdentity();
+  const { server_id: serverId } = loadRelayIdentity(stateDir);
   await pressInto(service, pc.app.context.services);
   const [listed] = service.pcs(ACCOUNT);
   if (listed === undefined) throw new Error("The account did not list the PC");

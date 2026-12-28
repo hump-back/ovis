@@ -5,7 +5,7 @@ import { errorResponse } from "../../herdr/worded-errors.ts";
 import { readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-import { type Context, EMPTY_TREE_OIDS, type GitRun, MAX_REFNAME_BYTES, OID, RepoDiffError, type RepoDiffOptions, checkRevision, contextOf, repositoryOf, resolveRevision, runGit } from "./repo-diff.ts";
+import { type Context, EMPTY_TREE_OIDS, type GitRun, MAX_REFNAME_BYTES, OID, RepoDiffError, type RepoDiffOptions, checkRevision, contextOf, repoRefusal, repositoryOf, resolveRevision, runGit } from "./repo-diff.ts";
 import { fastGitInfo, gitRefsStamp, type FastGitInfo } from "./git-fast.ts";
 
 /**
@@ -332,7 +332,8 @@ export async function repoLogResponse(kind: "log" | "branches" | "show", cwd: st
   try {
     const body = kind === "log" ? await repoLog(cwd, params, options) : kind === "branches" ? await repoBranches(cwd, options) : await repoCommit(cwd, params, options);
     return jsonResponse(body, 200, { "cache-control": "private, no-store" });
-  } catch (error) {
+  } catch (caught) {
+    const error = await repoRefusal(caught, cwd);
     if (error instanceof RepoDiffError) return jsonResponse({ error: { code: error.code, message: error.message } }, error.status);
     return errorResponse(error);
   }

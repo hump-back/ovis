@@ -6,12 +6,13 @@ import "./KeyBar.css";
 
 import { cn } from "./ui/cn.ts";
 import { MENU_SEPARATOR_CLS, menuItemClasses } from "./ui/menuClasses.ts";
-import type { KeyBarKey, StickyModifiers } from "../lib/keys.ts";
-import { CLEAR_LINE_KEY, KEY_BAR_SHOWN_QUERY, keyBarItemId, keyBarItemLabel, keyBarStepItems, type KeyBarControl, type KeyBarItem, type KeyBarKeyItem, type KeyBarPanel, type KeyBarTextItem } from "../lib/keyBar.ts";
-import { createKeyRepeat, isRepeatableKeyBarItem, type KeyRepeat } from "../lib/keyRepeat.ts";
-import { keyboardUp } from "../lib/keyboard.ts";
-import { keyboardControl } from "../lib/keyboardControl.ts";
+import type { KeyBarKey, StickyModifiers } from "../../../../packages/terminal/keys.ts";
+import { CLEAR_LINE_KEY, KEY_BAR_SHOWN_QUERY, keyBarItemId, keyBarItemLabel, keyBarStepItems, type KeyBarControl, type KeyBarItem, type KeyBarKeyItem, type KeyBarPanel, type KeyBarTextItem } from "../../../../packages/terminal/keyBar.ts";
+import { createKeyRepeat, isRepeatableKeyBarItem, type KeyRepeat } from "../../../../packages/terminal/keyRepeat.ts";
+import { keyboardUp } from "../../../../packages/terminal/keyboard.ts";
+import { keyboardControl } from "../../../../packages/terminal/keyboardControl.ts";
 import { useT } from "../lib/i18n.ts";
+import { isOwnKey } from "../../../../packages/terminal/keyBarEdit.ts";
 import { useMediaQuery } from "../lib/useMediaQuery.ts";
 
 export type { KeyBarKey };
@@ -47,12 +48,12 @@ export interface KeyBarProps {
   onClearHistory?: () => void;
   /** a text key of the person's own: its text typed in, and Enter after it when it says so */
   onText?: (item: KeyBarTextItem) => void;
+  /** a key was pressed or held, once however often it repeated; `own` when the person made it */
+  onUse?: (own: boolean) => void;
   /** a short vibration on each key's touch, where the device has one (Android) */
   haptics?: boolean;
   /** the Lean layout's bar, or a Custom bar drawn in its style: a rounded row floating over the keyboard */
   floating?: boolean;
-  /** the mic, pinned beside the Send key at the right end; absent where dictation is off */
-  mic?: ReactNode;
   /** sends Enter while typing goes straight to the terminal; absent while the input line has its own Send */
   onSend?: () => void;
   /** when true (default), a Send key placed at the end of `items` pins to the right end outside the scroller; the editor sets this false so Send can be picked and dragged inside the row */
@@ -126,6 +127,8 @@ interface KeyProps {
   floating?: boolean;
   className?: string | undefined;
   onPress: (repeat: boolean) => void;
+  /** once for each press, a tap or a hold with all its repeats */
+  onUse?: (() => void) | undefined;
   onHoldEnd?: (() => void) | undefined;
   repeatable?: boolean;
   holdScope?: string | undefined;
@@ -140,19 +143,24 @@ const KEY_ARMED_BASE_CLASS =
 const KEY_ROW_BASE_CLASS =
   "key-bar-row [--keybar-fade:var(--space-6)] [--keybar-fade-start:0px] [--keybar-fade-end:0px] flex flex-auto items-center min-w-0 overflow-x-auto overflow-y-hidden overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden touch-pan-x data-[overflow-start]:[--keybar-fade-start:var(--keybar-fade)] data-[overflow-end]:[--keybar-fade-end:var(--keybar-fade)] [&:is([data-overflow-start],[data-overflow-end])]:[mask-image:linear-gradient(to_right,transparent,currentColor_var(--keybar-fade-start),currentColor_calc(100%-var(--keybar-fade-end)),transparent)]";
 
-function Key({ dataKey, label, pressed, latch, expanded, floating = false, className, onPress, onHoldEnd, children, disabled, refused, command, holdsKeyboard, repeatable, holdScope }: KeyProps) {
+function Key({ dataKey, label, pressed, latch, expanded, floating = false, className, onPress, onUse, onHoldEnd, children, disabled, refused, command, holdsKeyboard, repeatable, holdScope }: KeyProps) {
   const haptics = useContext(HapticsContext);
   const onPressRef = useRef(onPress);
   onPressRef.current = onPress;
+  const onUseRef = useRef(onUse);
+  onUseRef.current = onUse;
   const onHoldEndRef = useRef(onHoldEnd);
   onHoldEndRef.current = onHoldEnd;
   const disabledRef = useRef(disabled);
   disabledRef.current = disabled;
-  const pointerRef = useRef({ id: null as number | null, pendingClick: false, cancelClick: false });
+  const pointerRef = useRef({ id: null as number | null, pendingClick: false, cancelClick: false, used: false });
   const repeatRef = useRef<KeyRepeat | null>(null);
   if (repeatable && repeatRef.current === null) {
     repeatRef.current = createKeyRepeat(() => {
-      if (!disabledRef.current) onPressRef.current(true);
+      if (disabledRef.current) return;
+      if (!pointerRef.current.used) onUseRef.current?.();
+      pointerRef.current.used = true;
+      onPressRef.current(true);
     });
   }
 
@@ -224,6 +232,7 @@ function Key({ dataKey, label, pressed, latch, expanded, floating = false, class
         pointer.id = event.pointerId;
         pointer.pendingClick = true;
         pointer.cancelClick = false;
+        pointer.used = false;
         repeatRef.current?.press(event.clientX, event.clientY);
         // Capture keeps release/move visible outside the key; browser panning can still cancel it.
         try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
@@ -251,6 +260,7 @@ function Key({ dataKey, label, pressed, latch, expanded, floating = false, class
         if (keyboardHold !== null) window.setTimeout(releaseKeyboardHold, 0);
         if (refused) return;
         if (!repeatable) {
+          onUse?.();
           onPress(false);
           return;
         }
@@ -259,7 +269,9 @@ function Key({ dataKey, label, pressed, latch, expanded, floating = false, class
         const cancelled = pointer.cancelClick;
         pointer.pendingClick = false;
         pointer.cancelClick = false;
-        if (allowed && !cancelled && !disabled) onPress(false);
+        if (!allowed || cancelled || disabled) return;
+        onUse?.();
+        onPress(false);
       }}
     >
       {children}
@@ -450,7 +462,7 @@ function PanelMenuItem({ dataKey, label, disabled, className, onPress, children 
  * them. Hence role="group", not toolbar: a toolbar promises arrow-key navigation between items,
  * which these skip.
  */
-export function KeyBar({ onKey, onKeyHoldEnd, modifiers, lockedModifiers, onToggleModifier, items, directTyping, onToggleDirect, directDisabled, onPaste, pasteDisabled, onRead, onToggleKeyboard, keyboardOwner = "", keyboardDisabled, keyboardRefused, onAttach, disabled, holdScope, replies = [], onReply, history = [], onRecall, onClearHistory, onText, haptics = false, floating = false, mic, onSend, pinTrailingSend = true, active = true, onPanelTop }: KeyBarProps) {
+export function KeyBar({ onKey, onKeyHoldEnd, modifiers, lockedModifiers, onToggleModifier, items, directTyping, onToggleDirect, directDisabled, onPaste, pasteDisabled, onRead, onToggleKeyboard, keyboardOwner = "", keyboardDisabled, keyboardRefused, onAttach, disabled, holdScope, replies = [], onReply, history = [], onRecall, onClearHistory, onText, onUse, haptics = false, floating = false, onSend, pinTrailingSend = true, active = true, onPanelTop }: KeyBarProps) {
   const t = useT();
   const [panel, setPanel] = useState<KeyBarPanel | null>(null);
   const closePanel = useCallback(() => setPanel(null), []);
@@ -511,7 +523,7 @@ export function KeyBar({ onKey, onKeyHoldEnd, modifiers, lockedModifiers, onTogg
       return () => io.disconnect();
     }
     let frame = 0;
-    // the row scrolls under a finger; the pinned keyboard control, mic and Send key beside it never do
+    // the row scrolls under a finger; the pinned keyboard control and Send key beside it never do
     const measure = (): void => {
       frame = 0;
       const hidden = row.scrollWidth - row.clientWidth;
@@ -538,6 +550,7 @@ export function KeyBar({ onKey, onKeyHoldEnd, modifiers, lockedModifiers, onTogg
   const rowKeyClass = floating ? "flex-[1_0_var(--touch-target)] px-0" : undefined;
   const rowLabelKeyClass = floating ? "flex-[1_0_var(--touch-target)] px-[var(--space-2)]" : undefined;
   const pinnedKeyClass = floating ? "flex-none w-[var(--touch-target)] px-0" : undefined;
+  const used = (item: KeyBarItem) => () => onUse?.(isOwnKey(item));
   const renderKey = (item: KeyBarKeyItem) => {
     const arrow = ARROWS.find((candidate) => candidate.key === item.key);
     const spoken = spokenKey(item);
@@ -545,7 +558,7 @@ export function KeyBar({ onKey, onKeyHoldEnd, modifiers, lockedModifiers, onTogg
       ? t("Press {key}", { key: [item.modifiers.ctrl && "Ctrl", item.modifiers.alt && "Alt", item.modifiers.shift && "Shift", spoken].filter(Boolean).join("+") })
       : spoken === keyBarItemLabel(item) ? undefined : spoken;
     const named = item.label === undefined ? label : `${item.label}, ${label ?? spoken}`;
-    return <Key key={keyBarItemId(item)} disabled={disabled} holdsKeyboard floating={floating} className={item.label !== undefined ? rowLabelKeyClass : rowKeyClass} dataKey={item.modifiers === undefined && item.label === undefined ? item.key : keyBarItemId(item)} label={named} onPress={(repeat) => onKey(item, repeat)}
+    return <Key key={keyBarItemId(item)} disabled={disabled} holdsKeyboard floating={floating} className={item.label !== undefined ? rowLabelKeyClass : rowKeyClass} dataKey={item.modifiers === undefined && item.label === undefined ? item.key : keyBarItemId(item)} label={named} onUse={used(item)} onPress={(repeat) => onKey(item, repeat)}
       onHoldEnd={item.modifiers === undefined ? onKeyHoldEnd : undefined} repeatable={isRepeatableKeyBarItem(item)} holdScope={holdScope}>
       {item.label !== undefined ? <span className={KEY_LABEL_CLASS}>{item.label}</span>
         : arrow && item.modifiers === undefined ? <Chevron direction={arrow.direction} /> : keyBarItemLabel(item)}
@@ -553,7 +566,7 @@ export function KeyBar({ onKey, onKeyHoldEnd, modifiers, lockedModifiers, onTogg
   };
   const renderText = (item: KeyBarTextItem) =>
     <Key key={keyBarItemId(item)} disabled={disabled || onText === undefined} holdsKeyboard floating={floating} className={rowLabelKeyClass} dataKey={keyBarItemId(item)}
-      label={[item.label, item.enter ? t("Send {text}", { text: item.text }) : t("Type {text}", { text: item.text })].filter(Boolean).join(", ")} onPress={() => onText?.(item)}>
+      label={[item.label, item.enter ? t("Send {text}", { text: item.text }) : t("Type {text}", { text: item.text })].filter(Boolean).join(", ")} onUse={used(item)} onPress={() => onText?.(item)}>
       <span className={KEY_LABEL_CLASS}>{keyBarItemLabel(item)}</span>
     </Key>;
   const renderModifier = (modifier: keyof StickyModifiers) => {
@@ -577,7 +590,7 @@ export function KeyBar({ onKey, onKeyHoldEnd, modifiers, lockedModifiers, onTogg
   const renderSteps = (item: Extract<KeyBarItem, { type: "steps" }>) => {
     const keys = keyBarItemLabel({ type: "steps", steps: item.steps });
     return <Key key={keyBarItemId(item)} disabled={disabled} holdsKeyboard floating={floating} className={item.label !== undefined ? rowLabelKeyClass : rowKeyClass} dataKey={keyBarItemId(item)} label={item.label === undefined ? t("Press {key}", { key: keys }) : `${item.label}, ${t("Press {key}", { key: keys })}`}
-      onPress={() => { for (const step of keyBarStepItems(item.steps)) onKey(step, false); }}>
+      onUse={used(item)} onPress={() => { for (const step of keyBarStepItems(item.steps)) onKey(step, false); }}>
       {item.label === undefined ? keys : <span className={KEY_LABEL_CLASS}>{item.label}</span>}
     </Key>;
   };
@@ -622,16 +635,15 @@ export function KeyBar({ onKey, onKeyHoldEnd, modifiers, lockedModifiers, onTogg
     : item.type === "steps" ? renderSteps(item)
     : item.type === "text" ? renderText(item)
     : renderKey(item);
-  // keyboard control pinned at the left end; mic (and Send while it is the bar's last key) pinned at
-  // the right end, outside the row that scrolls: always one thumb away, and the mic's recording pill is never clipped
+  // keyboard control pinned at the left end; Send, while it is the bar's last key, pinned at
+  // the right end, outside the row that scrolls: always one thumb away
   const pinnedStart = onToggleKeyboard && <div className={cn("key-bar-pinned key-bar-pinned-start flex flex-none items-center", floating ? "gap-[var(--space-half)]" : "gap-[var(--space-1)]")}>
     <Key disabled={keyboardDisabled} refused={keyboardRefused} command floating={floating} className={pinnedKeyClass} dataKey="keyboard" label={t(keyboard.direction === "hide" ? "Hide keyboard" : "Show keyboard")} pressed={keyboard.direction === "hide"} onPress={onToggleKeyboard}>
       {keyboard.direction === "hide" ? <KeyboardOff aria-hidden="true" /> : <Keyboard aria-hidden="true" />}
     </Key>
   </div>;
-  const pinnedEnd = (mic || trailingSendPinned) && <div className={cn("key-bar-pinned key-bar-pinned-end flex flex-none items-center", floating ? "gap-[var(--space-half)] [&_.key-bar-mic]:flex-none [&_.key-bar-mic]:w-[var(--touch-target)]" : "gap-[var(--space-1)]")}>
-    {mic}
-    {trailingSendPinned && renderSend(pinnedKeyClass)}
+  const pinnedEnd = trailingSendPinned && <div className={cn("key-bar-pinned key-bar-pinned-end flex flex-none items-center", floating ? "gap-[var(--space-half)]" : "gap-[var(--space-1)]")}>
+    {renderSend(pinnedKeyClass)}
   </div>;
   const bar = barRef.current;
   return (

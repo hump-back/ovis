@@ -1,0 +1,27 @@
+{
+ "question": {
+  "text": "Do you want to allow Claude to fetch this content?",
+  "about": "Fetch\nClaude wants to fetch content from example.com\n\nurl: https://example.com/pricing\nprompt: List the plans and their prices",
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Yes, and don't ask again for example.com",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "No, and tell Claude what to do differently",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

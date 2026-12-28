@@ -31,6 +31,13 @@ const desktop = { width: 1280, height: 800 };
 const phone = { width: 390, height: 844 };
 const MOUSE_REPORT = /^\x1b\[[<M]/;
 
+async function freezeClock(page: Page): Promise<void> {
+  const at = await page.evaluate(() => Date.now());
+  await page.clock.setFixedTime(at);
+  await page.clock.pauseAt(at);
+  await page.clock.setSystemTime(at);
+}
+
 async function until(check: () => boolean | Promise<boolean>, label: string): Promise<void> {
   const deadline = Date.now() + 15_000;
   while (!(await check())) {
@@ -81,17 +88,20 @@ const textOf = (sent: Sent[], paneId: string): string => sent.filter((message) =
   .map((message) => message.text ?? (message.keys ?? []).join("")).join("");
 const screenOf = (page: Page, paneId: string) => page.locator(`[data-layout-pane=${JSON.stringify(paneId)}] .xterm-screen`);
 
-async function choose(page: Page, first: string, item: Case, sent: Sent[]): Promise<void> {
+async function choose(page: Page, first: string, item: Case, sent: Sent[], beforeAction?: () => Promise<void>): Promise<void> {
   if (item.way === "sheet") {
     if (item.touch) await page.locator(".app-header .header-tabs-sheet").tap(); else await page.locator(".app-header .header-tabs-sheet").click();
     sent.length = 0;
     const entry = page.locator(".row-sheet-item", { hasText: "New terminal" });
+    await entry.waitFor();
+    await beforeAction?.();
     if (item.touch) await entry.tap(); else await entry.click();
     return;
   }
   await screenOf(page, first).click();
   if (item.way === "plus") {
     sent.length = 0;
+    await beforeAction?.();
     await page.locator(".tab-strip-add").click();
     return;
   }
@@ -100,6 +110,7 @@ async function choose(page: Page, first: string, item: Case, sent: Sent[]): Prom
   const dialog = page.getByRole("dialog", { name: /^New tab/ });
   await dialog.waitFor();
   sent.length = 0;
+  await beforeAction?.();
   await dialog.getByRole("button", { name: "Start", exact: true }).click();
 }
 
@@ -117,14 +128,20 @@ async function typeAhead(browser: Browser, origin: string, item: Case): Promise<
     page.on("pageerror", (error) => errors.push(error.message));
     const { sent, ready, heard } = await watch(page);
     let held: Route | null = null;
-    if (item.holdCreate) await page.route("**/api/**tab/create", (route) => { held = route; });
+    if (item.holdCreate) {
+      // Freeze the page clock while this test intentionally holds /api/tab/create and types over
+      // Playwright IPC, so test-side keystroke latency cannot trip RESUME_INPUT_WAIT_MS (5 s).
+      await page.clock.install();
+      await page.route("**/api/**tab/create", (route) => { held = route; });
+    }
     await gotoFirstLoad(page, `${origin}/?pane=${encodeURIComponent(first)}`, { waitFor: ".conn-live" });
     await until(() => ready.has(first), "the first terminal accepts input");
-    await choose(page, first, item, sent);
+    await choose(page, first, item, sent, item.holdCreate ? () => freezeClock(page) : undefined);
     await item.type(page);
     if (item.holdCreate) {
       await until(() => held !== null, "the page asked herdr for the tab");
       await held!.continue();
+      await page.clock.resume();
     }
     let second: string | undefined;
     await until(async () => (second = (await sessionSnapshot()).panes.find((pane) => pane.workspace_id === workspaceId && pane.pane_id !== first)?.pane_id) !== undefined, "herdr has the new tab");
@@ -240,15 +257,17 @@ async function composingAcrossHandOver(browser: Browser, origin: string): Promis
     page.on("pageerror", (error) => errors.push(error.message));
     const { sent, ready } = await watch(page);
     let held: Route | null = null;
+    await page.clock.install();
     await page.route("**/api/**tab/create", (route) => { held = route; });
     await gotoFirstLoad(page, `${origin}/?pane=${encodeURIComponent(first)}`, { waitFor: ".conn-live" });
     await until(() => ready.has(first), "the first terminal accepts input");
-    await choose(page, first, { name: "ime", way: "plus", viewport: desktop, type: async () => {}, ran: null }, sent);
+    await choose(page, first, { name: "ime", way: "plus", viewport: desktop, type: async () => {}, ran: null }, sent, () => freezeClock(page));
     await page.keyboard.type("echo ");
     const cdp = await context.newCDPSession(page);
     await cdp.send("Input.imeSetComposition", { text: "하", selectionStart: 1, selectionEnd: 1 });
     await until(() => held !== null, "the page asked herdr for the tab");
     await held!.continue();
+    await page.clock.resume();
     let second: string | undefined;
     await until(async () => (second = (await sessionSnapshot()).panes.find((pane) => pane.workspace_id === workspaceId && pane.pane_id !== first)?.pane_id) !== undefined, "herdr has the new tab");
     await until(() => ready.has(second!), "the new terminal accepts input");
@@ -280,6 +299,7 @@ async function ownedPage(browser: Browser, origin: string, label: string, receip
   page.on("pageerror", (error) => errors.push(error.message));
   const { sent, ready } = await watch(page);
   const held: Route[] = [];
+  await page.clock.install();
   await page.route("**/api/**tab/create", (route) => { held.push(route); });
   if (receipts) await page.routeWebSocket(/\/ws(?:\?|$)/, (socket) => {
     receipts.socket = socket;
@@ -308,6 +328,7 @@ async function twoCatches(browser: Browser, origin: string): Promise<void> {
   try {
     await screenOf(page, first).click();
     sent.length = 0;
+    await freezeClock(page);
     await page.locator(".tab-strip-add").click();
     await page.keyboard.type("echo ahead-one");
     await page.locator(".tab-strip-add").click();
@@ -315,6 +336,7 @@ async function twoCatches(browser: Browser, origin: string): Promise<void> {
     await page.keyboard.press("Enter");
     await until(() => held.length === 2, "the page asked herdr for both tabs");
     await held[1]!.continue();
+    await page.clock.resume();
     let second: string | undefined;
     await until(async () => (second = await added([])) !== undefined, "herdr has the second tab");
     await until(() => ready.has(second!), "the second tab accepts input");
@@ -343,6 +365,7 @@ async function secretAfterComposition(browser: Browser, origin: string): Promise
   try {
     await screenOf(page, first).click();
     sent.length = 0;
+    await freezeClock(page);
     await page.locator(".tab-strip-add").click();
     await page.keyboard.type("read -s -p 'Password:' pw");
     await page.keyboard.press("Enter");
@@ -350,6 +373,7 @@ async function secretAfterComposition(browser: Browser, origin: string): Promise
     await cdp.send("Input.imeSetComposition", { text: "하", selectionStart: 1, selectionEnd: 1 });
     await until(() => held.length === 1, "the page asked herdr for the tab");
     await held[0]!.continue();
+    await page.clock.resume();
     let second: string | undefined;
     await until(async () => (second = await added([])) !== undefined, "herdr has the new tab");
     await until(() => ready.has(second!), "the new tab accepts input");

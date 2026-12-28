@@ -6,10 +6,9 @@ import { heldStateFolderPath, type StateFolderHold } from "./state-folder.ts";
 /**
  * A socket at herdr-core's address (herdr-core/pipe.ts adapterAddress) that accepts a connection and closes it at once,
  * reading and writing nothing: no protocol is spoken there. herdr-core is answered in this process (herdr/wire.ts);
- * the socket stays for what reads the address from outside: an SSH peer that checks a socket is there (`test -S`, its
- * dev:ino as the bridge's socket_id, services/machines/machines.ts) and a server of the previous version, whose start
- * probes the address (on Windows, binds the same pipe) and refuses while something holds it. One owner per state folder
- * is the folder's lock (herdr-core/runtime.ts); this keeps the older servers, which take no lock, out.
+ * the socket stays for a server of the previous version, whose start probes the address (on Windows, binds the same
+ * pipe) and refuses while something holds it. One owner per state folder is the folder's lock (herdr-core/runtime.ts);
+ * this keeps the older servers, which take no lock, out.
  */
 export interface Presence {
   readonly path: string;

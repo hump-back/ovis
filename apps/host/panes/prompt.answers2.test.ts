@@ -16,7 +16,7 @@ import { ANSI_RE, type TypedEditorAnswer } from "../dialogs/shared.ts";
 
 import { claudeBackgroundApproval, labels, omoPendingFixture, omoTaskRows, withOmoExtensionTail, claudeEffort, claudeFruitQuestion, CODEX_MODELS, CODEX_OPENS, CODEX_PICKS, codexLevels, codexList } from "./prompt.fixture.ts";
 
-import { answer, card, dismiss, expectAnswer, withCard, withPane, omoWidget, omoFormScreen, omoTypingScreen, omoCall, heldScreen, menu, RESUME, gjcSelector, moving, gjcCustomScreen, previewQuestion, editorCases, dialog, ALLOW, OMP, TARGETS, input, withOmo, pastSettle, type Pane } from "./prompt.answers.fixture.ts";
+import { answer, card, dismiss, expectAnswer, withCard, withPane, omoWidget, omoFormScreen, omoTypingScreen, omoCall, heldScreen, menu, RESUME, moving, previewQuestion, editorCases, dialog, ALLOW, OMP, TARGETS, input, withOmo, pastSettle, type Pane } from "./prompt.answers.fixture.ts";
 
 describe("an answer and the menu it was made for (2/4)", () => {
   test("a newer read of the same Claude approval does not interrupt an answer", async () => {
@@ -173,32 +173,6 @@ describe("an answer and the menu it was made for (2/4)", () => {
     });
   });
 
-  test.each(["editor stays open", "editor closes during the look", "editor shows the paste a read late"])("GJC submits a pasted draft only if the %s", async (state) => {
-    await withPane("gjc", "blocked", gjcCustomScreen(), async (pane) => {
-      let at = 0;
-      let opened = false;
-      let shown: string | undefined;
-      pane.onSent = (sent) => {
-        if (sent === "down") at++;
-        if (sent === "enter") opened = true;
-        const draft = sent.startsWith("text:") ? sent.slice(5).replace("\u001b[200~", "").replace("\u001b[201~", "") : "";
-        // GJC redraws a paste a moment after its write (#3999 keeps the bounded wait for it)
-        if (draft && state === "editor shows the paste a read late") { shown = draft; pane.screen = gjcCustomScreen(at, ""); return; }
-        pane.screen = gjcCustomScreen(at, opened ? draft : null);
-      };
-      let reads = 0;
-      pane.onRead = () => { if (shown !== undefined && ++reads === 3) { pane.screen = gjcCustomScreen(at, shown); shown = undefined; } };
-      const prompt = (await card())!;
-      expect(prompt.custom_option_index).toBe(1);
-      const closes = state === "editor closes during the look";
-      const text = "text:\u001b[200~/scope 읽기 전용\u001b[201~";
-      const beforeKey = async () => { if (closes && pane.sent.at(-1) === text) pane.screen = "Ready\n\n❯ unsent draft"; };
-      expect(await answer(prompt.id, { custom_text: "/scope 읽기 전용" }, { beforeKey })).toEqual(closes
-        ? { status: 409, code: "prompt_changed", answerTyped: true } : { status: 200, code: undefined });
-      expect(pane.sent).toEqual(["down", "enter", text, ...(closes ? [] : ["enter"])]);
-    });
-  });
-
   // Antigravity tells its own question blocked (OSC 7501), so herdr can say blocked before the dialog is drawn, and a
   // read can land on a frame that holds only its tail: neither is answered by the generic keys card, which would show
   // first and give way to the question's own card a read later
@@ -221,44 +195,6 @@ describe("an answer and the menu it was made for (2/4)", () => {
       expect(shown.options.map((option) => option.label)).toEqual(["(Recommended) Staging", "Production"]);
     });
   }));
-
-  test("does not submit a GJC custom draft after its editor closes or the draft changes", async () => {
-    // Soft wrapping can put the space between words at the row boundary.
-    for (const next of ["Ready\n\n❯ ", gjcCustomScreen(1, "Changed locally"), gjcCustomScreen(1, "Original\nchanged"), gjcCustomScreen(1, "Original  draft"), gjcCustomScreen(1, "Original")]) {
-      await withPane("gjc", "blocked", gjcCustomScreen(), async (pane) => {
-        pane.onSent = (sent) => {
-          if (sent === "down") pane.screen = gjcCustomScreen(1);
-          else if (sent === "enter") pane.screen = gjcCustomScreen(1, "");
-          else if (sent.startsWith("text:")) pane.screen = next;
-        };
-        expect(await answer((await card())!.id, { custom_text: "Original draft" })).toEqual({ status: 409, code: "prompt_changed", answerTyped: true });
-        expect(pane.sent).toEqual(["down", "enter", "text:\u001b[200~Original draft\u001b[201~"]);
-      });
-    }
-  });
-
-  test("does not resume GJC text delivery after seeing its editor dismissed once", async () => {
-    await withPane("gjc", "blocked", gjcCustomScreen(), async (pane) => {
-      let editorReads = 0;
-      pane.onSent = (sent) => {
-        if (sent === "down") pane.screen = gjcCustomScreen(1);
-        if (sent === "enter") pane.onRead = () => {
-          editorReads++;
-          pane.screen = editorReads === 1 ? "Ready\n\n❯ " : gjcCustomScreen(1, "");
-        };
-      };
-      expect(await answer((await card())!.id, { custom_text: "Do not replay" })).toEqual({ status: 409, code: "prompt_changed" });
-      expect(pane.sent).toEqual(["down", "enter"]);
-      expect(editorReads).toBe(1);
-    });
-  });
-
-  test("does not confirm a changed GJC selector after moving its cursor", async () => {
-    await withCard("gjc", "blocked", gjcSelector(), async (pane, prompt) => {
-      pane.onSent = (sent) => { if (sent === "down") pane.screen = gjcSelector(1, ["Resume", "Delete"]); };
-      await expectAnswer(pane, prompt.id, { option_index: 1 }, 409, ["down"]);
-    });
-  });
 
   test("moves to the row and confirms it while the menu stays the card's", async () => {
     await withPane("codex", "blocked", menu(RESUME), async (pane) => {

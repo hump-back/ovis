@@ -1,0 +1,25 @@
+{
+ "question": {
+  "text": "Which part first?",
+  "about": null,
+  "place": "2/2",
+  "many": false,
+  "write": true,
+  "prose": true,
+  "back": "left",
+  "options": [
+   {
+    "id": "1",
+    "label": "Cart",
+    "detail": "Add and take out."
+   },
+   {
+    "id": "2",
+    "label": "Checkout",
+    "detail": "Pay."
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

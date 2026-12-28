@@ -188,19 +188,57 @@ public class PushStoreTest {
         assertEquals(0, prefs.commits);
     }
 
-    @Test public void findsThePcAnEndpointWasMadeFor() throws org.json.JSONException {
-        org.json.JSONObject all = new org.json.JSONObject()
-            .put("http://desktop.lan:7317", new org.json.JSONObject().put("endpoint", "https://push.ovis.sh/v1/push/a").put("token", "t").put("vapidKey", "k"))
-            .put("https://app.ovis.sh", new org.json.JSONObject().put("endpoint", "https://push.ovis.sh/v1/push/b"));
-        assertEquals("http://desktop.lan:7317", PushStore.originOf(all, "https://push.ovis.sh/v1/push/a"));
-        assertEquals("https://app.ovis.sh", PushStore.originOf(all, "https://push.ovis.sh/v1/push/b"));
-        assertNull(PushStore.originOf(all, "https://push.ovis.sh/v1/push/c"));
-        assertNull(PushStore.originOf(all, null));
+    @Test public void keepsWhatAnAppFromBeforeTheSlotsKept() throws org.json.JSONException {
+        MemoryPreferences prefs = new MemoryPreferences();
+        prefs.values.put("endpoints", "{\"https://app.ovis.sh\":{\"endpoint\":\"https://push.ovis.sh/v1/push/b\",\"token\":\"t\",\"vapidKey\":\"k\"}}");
+        assertEquals("https://push.ovis.sh/v1/push/b", PushStore.slots(prefs).of("k", "https://app.ovis.sh").endpoint);
+        // read only: the first save writes the slots and drops the old form
+        assertEquals(0, prefs.commits);
+        String scope = "https://app.ovis.sh/s/0123456789abcdef0123456789abcdef/";
+        PushStore.saveSlot(prefs, scope, "https://push.ovis.sh/v1/push/c", "t", "k2", 7, true);
+        assertNull(prefs.values.get("endpoints"));
+        assertEquals("https://push.ovis.sh/v1/push/b", PushStore.slots(prefs).of("k", "https://app.ovis.sh").endpoint);
+        assertEquals("https://push.ovis.sh/v1/push/c", PushStore.slots(prefs).at(scope).endpoint);
+        PushStore.forget(prefs, scope);
+        assertNull(PushStore.slots(prefs).at(scope));
+        assertEquals("https://push.ovis.sh/v1/push/b", PushStore.slots(prefs).of("k", "https://app.ovis.sh").endpoint);
+    }
+
+    @Test public void anotherTokenLeavesEveryPcsEndpointDeadUntilThatPcIsOpened() throws org.json.JSONException {
+        MemoryPreferences prefs = new MemoryPreferences();
+        PushStore.saveToken(prefs, "first");
+        assertFalse(PushStore.anyDead(prefs));
+        PushStore.saveSlot(prefs, "http://a.lan", "https://push.ovis.sh/v1/push/a", "first", "ka", 1, true);
+        PushStore.saveSlot(prefs, "http://b.lan", "https://push.ovis.sh/v1/push/b", "first", "kb", 1, true);
+        assertFalse(PushStore.anyDead(prefs));
+        PushStore.saveToken(prefs, "second");
+        assertTrue(PushStore.dead(prefs, PushStore.slots(prefs).at("http://a.lan")));
+        PushStore.saveSlot(prefs, "http://a.lan", "https://push.ovis.sh/v1/push/a2", "second", "ka", 2, true);
+        assertFalse(PushStore.dead(prefs, PushStore.slots(prefs).at("http://a.lan")));
+        assertTrue(PushStore.anyDead(prefs));
+        PushStore.saveSlot(prefs, "http://b.lan", "https://push.ovis.sh/v1/push/b2", "second", "kb", 2, true);
+        assertFalse(PushStore.anyDead(prefs));
+    }
+
+    @Test public void anEndpointMadeForTheTokenBeforeIsDeadFromTheStart() throws org.json.JSONException {
+        MemoryPreferences prefs = new MemoryPreferences();
+        PushStore.saveToken(prefs, "first");
+        // the page's registration waited at the relay as FCM gave the second
+        PushStore.saveToken(prefs, "second");
+        PushStore.saveSlot(prefs, "http://a.lan", "https://push.ovis.sh/v1/push/a", "first", "ka", 1, true);
+        assertTrue(PushStore.dead(prefs, PushStore.slots(prefs).at("http://a.lan")));
+        assertTrue(PushStore.anyDead(prefs));
+        // asked for before the second came, the first is not taken for the newer one
+        PushStore.learnToken(prefs, "first", "first");
+        assertTrue(PushStore.anyDead(prefs));
+        // no other token came since: what FCM answers counts
+        PushStore.learnToken(prefs, "second", "first");
+        assertFalse(PushStore.anyDead(prefs));
     }
 
     @Test public void keepsTheAccountsDoorbellApartFromEveryPc() throws org.json.JSONException {
         MemoryPreferences prefs = new MemoryPreferences();
-        prefs.values.put("endpoints", "{\"https://app.ovis.sh\":{\"endpoint\":\"https://push.ovis.sh/v1/push/b\"}}");
+        prefs.values.put("endpoints", "{\"https://app.ovis.sh\":{\"endpoint\":\"https://push.ovis.sh/v1/push/b\",\"vapidKey\":\"kb\"}}");
         assertNull(PushStore.accountEndpoint(prefs));
         PushStore.saveAccountEndpoint(prefs, "https://push.ovis.sh/v1/push/account", "t", "k");
         PushStore.Endpoint saved = PushStore.accountEndpoint(prefs);
@@ -208,10 +246,10 @@ public class PushStoreTest {
         assertEquals("t", saved.token);
         assertEquals("k", saved.vapidKey);
         // no PC's endpoint: an alert's tap never names it, and it goes without touching theirs
-        assertNull(PushStore.originOf(new org.json.JSONObject(prefs.values.get("endpoints")), saved.endpoint));
+        assertNull(PushStore.slots(prefs).sender(saved.endpoint));
         PushStore.forgetAccount(prefs);
         assertNull(PushStore.accountEndpoint(prefs));
-        assertEquals("https://app.ovis.sh", PushStore.originOf(new org.json.JSONObject(prefs.values.get("endpoints")), "https://push.ovis.sh/v1/push/b"));
+        assertEquals("https://app.ovis.sh", PushStore.slots(prefs).sender("https://push.ovis.sh/v1/push/b").pages.get(0));
         prefs.values.put("account_endpoint", "{damaged");
         assertNull(PushStore.accountEndpoint(prefs));
     }

@@ -10,7 +10,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import type { Machine } from "../../../../packages/protocol/machines.ts";
 import type { HerdrPane } from "../../../../packages/protocol/protocol.ts";
-import { copyText } from "../lib/clipboard.ts";
+import { copyText } from "../../../../next/bridge/lib/clipboard.ts";
 import { useT } from "../lib/i18n.ts";
 import { useNow } from "../lib/liveClock.ts";
 import { paneLifetimes, type UnsentText } from "../lib/paneLifetime.ts";
@@ -91,6 +91,7 @@ export function UnsentTextDialog({ machines, target, canRecover, onRecover, onCl
                       <span>{pcName(item)}</span>
                       <span>{item.pane_title ?? item.pane_id}</span>
                       <span>{item.kind === "message" ? t("Message box") : item.kind === "line" ? t("Terminal line") : item.kind === "held" ? t("Held input") : t("Held message")}</span>
+                      {item.unsure && <span className="unsent-unsure text-notice">{t("May have arrived already")}</span>}
                       <time dateTime={new Date(item.at).toISOString()} title={exactWhen(item.at)}>{relativeWhen(item.at)}</time>
                     </p>
                     <pre className={cn("unsent-text m-0 max-h-[10lh] overflow-auto rounded-md bg-surface-well px-3 py-2 text-sm leading-[var(--lh-base)] whitespace-pre-wrap text-text [overflow-wrap:anywhere]", item.kind === "line" ? "font-mono" : "font-sans", isDiscarded && "opacity-60")} data-kind={item.kind}>{item.text}</pre>

@@ -11,7 +11,8 @@
  * A tab opened once stays mounted while another is in front, so coming back to it finds its place; one never in front
  * since the page loaded reads nothing. A file tab asks the PC about its file again when the window comes back or the
  * PC reconnects, and reads it again only when the answer turned (a file gone, refused, or back): a file that merely
- * changed waits for Reload, so reading is not thrown back to the top.
+ * changed waits for Reload, so reading is not thrown back to the top. A file whose request was lost is asked about by
+ * itself until the PC answers.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Ellipsis, FileDiff, Globe, X } from "lucide-react";
@@ -88,6 +89,10 @@ function PageTab({ reloads, children }: { reloads: number; children: ReactNode }
   return <WebPanelTabContext.Provider value={place}>{children}</WebPanelTabContext.Provider>;
 }
 
+/** how long a file the PC could not be reached for waits for its next question, doubled each time */
+const LOST_ASK_MS = 2_000;
+const LOST_ASK_MAX_MS = 30_000;
+
 interface FileTabProps { pane: HerdrPane; tab: DocTab; doc: FileDocument; shown: boolean; editable: boolean; reachable: boolean; revision: number; onReload: () => void; onClose: () => void; onCloseAll: () => void; onOpenFile: (path: string) => void; onPopup: (path: string) => void }
 
 function FileTab({ pane, tab, doc, shown, editable, reachable, revision, onReload, onClose, onCloseAll, onOpenFile, onPopup }: FileTabProps) {
@@ -97,6 +102,8 @@ function FileTab({ pane, tab, doc, shown, editable, reachable, revision, onReloa
   const answer = useRef<string | null>(null);
   const reload = useRef(onReload);
   reload.current = onReload;
+  // the PC stays connected when one request is lost, so nothing else says that the file can be read again
+  const lost = useRef<{ asked: number; at: number; again: () => void }>({ asked: 0, at: 0, again: () => {} });
   const cut = useRef(false);
   if (!reachable) cut.current = true;
   const path = fileLineTarget(doc.path).path;
@@ -104,32 +111,48 @@ function FileTab({ pane, tab, doc, shown, editable, reachable, revision, onReloa
     if (!shown || !reachable) return;
     let live = true;
     let asking = false;
+    let timer: number | undefined;
+    const again = (): void => {
+      window.clearTimeout(timer);
+      if (answer.current !== "offline") return;
+      const loss = lost.current, now = Date.now();
+      // a loss long after the last one is another one
+      if (now - loss.at > 2 * LOST_ASK_MAX_MS) loss.asked = 0;
+      loss.at = now;
+      // Check again may have brought the file back meanwhile
+      timer = window.setTimeout(() => { if (answer.current === "offline") ask(); }, Math.min(LOST_ASK_MAX_MS, LOST_ASK_MS * 2 ** loss.asked++));
+    };
     const ask = (): void => {
       if (asking || document.visibilityState !== "visible") return;
       asking = true;
       void fetchFileInfo(path, pane.pane_id).then(() => "read", (reason: unknown) => fileFailure(reason)).then((next) => {
         asking = false;
         // nothing said yet: the viewer is still opening, and shows what it finds itself
-        if (!live || answer.current === null || next === answer.current) return;
+        if (!live || answer.current === null) return;
+        if (next === answer.current) return again();
         answer.current = next;
         reload.current();
       });
     };
+    lost.current.again = again;
     window.addEventListener("focus", ask);
     document.addEventListener("visibilitychange", ask);
     if (cut.current) {
       cut.current = false;
+      lost.current.asked = 0;
       ask();
-    }
+    } else again();
     return () => {
       live = false;
+      window.clearTimeout(timer);
+      lost.current.again = () => {};
       window.removeEventListener("focus", ask);
       document.removeEventListener("visibilitychange", ask);
     };
   }, [shown, reachable, fetchFileInfo, path, pane.pane_id]);
   return <FileViewer pane path={doc.path} paneId={pane.pane_id} onClose={onClose} onOpen={onOpenFile} keyboardActive={shown} editable={editable} revision={revision} onReload={onReload} onCloseAll={onCloseAll}
     onLocated={(found) => { answer.current = "read"; docPanels.located(machineId, pane, tab.id, found); }}
-    onFailure={(failure) => { answer.current = failure; }}
+    onFailure={(failure) => { answer.current = failure; lost.current.again(); }}
     onKind={(kind) => { if (kind === "folder") { onClose(); onPopup(doc.path); } }} />;
 }
 
@@ -151,6 +174,20 @@ function DiffTab({ pane, doc, shown, watching, reachable, machineName, revision,
   const block = noteBlock({ paneId: pane.pane_id, pane: doc.origin === undefined ? pane : undefined, terminal: doc.terminal, watching, observing: observing === "watching", mounted: observing !== "unknown", reachable, readOnly });
   return <RepoDiffViewer pane target={target} onClose={onClose} onOpenFile={onOpenFile} keyboardActive={shown} revision={revision}
     note={{ machine: machineName, blocked: block === null ? null : noteBlockWord(t, block), origin: doc.origin }} />;
+}
+
+/**
+ * The second press of a double-click on a list's row lands in the document that has just opened under the pointer. It
+ * selects no word there and presses nothing: the double-click was for the row. The first press that repeats none ends it.
+ */
+function dropRepeatedPress(): void {
+  const ended = new AbortController();
+  const drop = (event: MouseEvent): void => {
+    if (event.detail < 2) { if (event.type === "mousedown") ended.abort(); return; }
+    event.preventDefault();
+    if (event.type === "click") event.stopPropagation();
+  };
+  for (const type of ["mousedown", "click"] as const) window.addEventListener(type, drop, { capture: true, signal: ended.signal });
 }
 
 const NO_TABS: readonly DocTab[] = [];
@@ -214,6 +251,7 @@ export function DocPanel({ pane, panel, list: openList = null, shown, editable, 
     if (press !== null && tabs.length > 0) closeList(press.keyed);
   }, [panel]);
   const openListed = (keyed: boolean, open: () => void): void => {
+    if (!keyed) dropRepeatedPress();
     const before = docPanels.snapshot();
     pressed.current = { keyed };
     open();
@@ -296,7 +334,7 @@ export function DocPanel({ pane, panel, list: openList = null, shown, editable, 
       {tabs.map((tab) => (
         <UiTabsPanel key={tab.id} value={tab.id} keepMounted className="doc-panel-view flex-auto min-w-0 min-h-0 flex flex-col [&[hidden]]:hidden">
           {opened.has(tab.id) && tab.doc.kind === "web" && <PageTab reloads={revisions.get(tab.id) ?? 0}>
-            {renderPage?.(tab.doc, () => closeTab(tab.id), shown && tab.id === front) ?? <BrowserPanelNotice address={nameOf(tab, machineId)} pc={machineName} failure="browser_wrong_pc" onRetry={() => reload(tab.id)} />}
+            {renderPage?.(tab.doc, () => closeTab(tab.id), shown && tab.id === front) ?? <BrowserPanelNotice address={nameOf(tab, machineId)} pc={machineName} failure="browser_not_web" onRetry={() => reload(tab.id)} />}
           </PageTab>}
           {opened.has(tab.id) && tab.doc.kind !== "web" && <LazySurface mode="pane" onClose={() => closeTab(tab.id)} resetKey={tab.id}>
             {tab.doc.kind === "file"

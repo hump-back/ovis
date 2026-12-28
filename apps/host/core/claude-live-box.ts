@@ -136,9 +136,23 @@ async function claudePlainRead(paneId: string, reads: string[]): Promise<string>
  * not within the viewport's rows from the bottom, is an older one, and the record is read.
  */
 async function refuseClaudeDialog(paneId: string, screen: string): Promise<void> {
-  if (await claudeBoxLive(paneId, screen)) return;
-  const waiting = await claudeProcesses(paneId).then((processes) => claudeForegroundWaiting(processes), () => null);
+  const waiting = await claudeDialogOver(paneId, screen);
   if (waiting !== null) throw new ClaudeDialogRefusal(`Claude Code is waiting in the terminal (${waiting}); answer or close it there, then send`);
+}
+
+/** What Claude's PID record says it waits on while `screen` shows no input box. Null: a box, no such word, or no record. */
+async function claudeDialogOver(paneId: string, screen: string): Promise<string | null> {
+  if (await claudeBoxLive(paneId, screen)) return null;
+  return claudeProcesses(paneId).then((processes) => claudeForegroundWaiting(processes), () => null);
+}
+
+/**
+ * Whether Claude's screen now shows a dialog a send would be refused for (ClaudeDialogRefusal). herdr calls the one a new
+ * Claude opens with, as its offer to make auto mode the default, idle. A screen that cannot be read shows none.
+ */
+export async function claudeDialogOpen(paneId: string): Promise<boolean> {
+  const screen = await paneRead({ paneId, source: "detection", format: "text" }).catch(() => null);
+  return screen !== null && await claudeDialogOver(paneId, screen.text) !== null;
 }
 
 /** Whether `screen` shows Claude's input box within the viewport's rows from the bottom (refuseClaudeDialog). */

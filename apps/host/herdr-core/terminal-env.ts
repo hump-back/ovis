@@ -76,7 +76,7 @@ function homeFolder(home: string | undefined): string {
 /**
  * The `ovis` command that reaches this server, for a person or an agent in one of its terminals (`ovis status`), without it being added to the user's own PATH or profile (applied to forCore's merge). OVIS_CLI names it in
  * full: a shell profile that sets PATH afresh drops a folder given on it (seen on macOS and Linux), and `"$OVIS_CLI"`
- * reaches it then. The desktop app's own (OVIS_TERMINAL_COMMAND_DIR, apps/desktop/src/terminalCommand.ts) goes
+ * reaches it then. One a server is given (OVIS_TERMINAL_COMMAND_DIR, scripts/native-matrix-host.ts) goes
  * first on the PATH: another `ovis` there (install.sh's) runs another server, which knows none of these terminals.
  * install.sh's (~/.local/bin/ovis, its mark on its second line; any server on a PC with one names it, as `ovis` on the
  * PATH did) goes last, where the PATH lacks its folder, so the user's other programs there do not then come before the
@@ -102,8 +102,8 @@ const TERMINAL_COMMAND_CACHE_MAX = 16;
 const terminalCommandCache = new Map<string, { stamp: string; value: TerminalCommandEntry }>();
 
 function terminalCommand(base: SourceEnv): TerminalCommandEntry {
-  const app = base["OVIS_TERMINAL_COMMAND_DIR"];
-  if (app && isAbsolute(app)) return { folder: app, name: process.platform === "win32" ? "ovis.cmd" : "ovis", first: true };
+  const given = base["OVIS_TERMINAL_COMMAND_DIR"];
+  if (given && isAbsolute(given)) return { folder: given, name: process.platform === "win32" ? "ovis.cmd" : "ovis", first: true };
   const home = base["HOME"];
   if (!home || process.platform === "win32") return null;
   const folder = join(home, ".local", "bin");

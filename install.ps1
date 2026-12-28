@@ -773,8 +773,8 @@ function Get-HerdrStartPlace {
 }
 # herdr in this account's signed-in desktop session, out of this process's tree and of any job it is in (an SSH session
 # ends its processes with it, and an agent's tool may end what its command started): a task of this account's, with its
-# ordinary rights and its interactive token (no password kept), runs the launcher once and is removed, as Ovis's SSH setup
-# starts herdr (apps/host/herdr-host/windows-herdr-start.ts); removing it leaves what it started running. 'started', 'refused' (Task
+# ordinary rights and its interactive token (no password kept), runs the launcher once and is removed, as Ovis itself
+# starts herdr-core (apps/host/herdr-host/windows-herdr-start.ts); removing it leaves what it started running. 'started', 'refused' (Task
 # Scheduler did not take or start it, so nothing ran) or 'silent' (herdr did not answer).
 function Start-HerdrInDesktop([string]$Herdr) {
     try { Write-HerdrLauncher $Herdr }
@@ -812,8 +812,8 @@ function Start-HerdrHere([string]$Herdr) {
     Start-Process -FilePath $Herdr -ArgumentList 'server' -WindowStyle Hidden -WorkingDirectory $HOME
     Wait-Herdr
 }
-# -Headless, with nobody of this account signed in: herdr through WMI, outside the session's job, in no desktop, as Ovis's
-# SSH setup starts it on a "Start without Windows sign-in" (apps/host/herdr-host/windows-herdr-start.ts), with this run's environment
+# -Headless, with nobody of this account signed in: herdr through WMI, outside the session's job, in no desktop, with this
+# run's environment
 function Start-HerdrHeadless([string]$Herdr) { Start-Headless "`"$Herdr`" server" 'herdr' { Wait-Herdr } }
 function Start-Headless([string]$CommandLine, [string]$What, [scriptblock]$Ready) {
     $environment = [string[]]@(Get-ChildItem Env: | Where-Object { $_.Name -notmatch '[=\r\n\0]' -and "$($_.Value)" -notmatch '[\r\n\0]' } | ForEach-Object { "$($_.Name)=$($_.Value)" })

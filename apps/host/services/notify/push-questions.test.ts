@@ -3,12 +3,13 @@
  * remote PC's link was lost, herdr's events had a gap. Delivery itself is push.test.ts's, the book's rules are
  * formal/question-book.tla.ts's, and the hub's part is apps/host/core/status-questions.test.ts's.
  */
-import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from "bun:test";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import webpush from "web-push";
 
-import type { AgentStatus, HerdrPane } from "../../../../packages/protocol/protocol.ts";
+import type { AgentStatus, HerdrPane, PushPayload } from "../../../../packages/protocol/protocol.ts";
 import { handClock, watchPushes } from "./alert-clock.fake.ts";
 import type { PushServiceOptions, SeedOptions } from "./push-payload.ts";
 import { createPushService } from "./push.ts";
@@ -381,12 +382,16 @@ function random(seed: number): () => number {
 }
 const nextTurn = setImmediate;
 const settle = async (): Promise<void> => { for (let i = 0; i < 3; i++) await new Promise<void>((resolve) => { nextTurn(resolve); }); };
-interface Truth { status: AgentStatus; terminal: string; changes: number; told: number; mutedSince: boolean; failed: boolean; finish: "none" | "heard" | "unheard" | "told" }
+/** `heard`: its changes as of the last one heard: an alert that goes out while nobody listens is of the question asked by then */
+interface Truth { status: AgentStatus; terminal: string; changes: number; heard: number; told: number; mutedSince: boolean; failed: boolean; finish: "none" | "heard" | "unheard" | "told" }
 
-async function history(seed: number, machineId: "local" | "srv", dir: string): Promise<{ fault: string | null; askings: number }> {
+/** Whether its push service takes an alert. One that is refused is not sent again. */
+interface Phone { takes: (sent: PushPayload) => boolean }
+
+async function history(seed: number, machineId: "local" | "srv", dir: string, phone: Phone): Promise<{ fault: string | null; askings: number }> {
   const r = random(seed);
   const pick = <T,>(list: readonly T[]): T => list[Math.floor(r() * list.length)]!;
-  const panes = new Map<string, Truth>(["p1", "p2", "p3"].map((id) => [id, { status: "idle", terminal: id, changes: 0, told: 0, mutedSince: false, failed: false, finish: "none" }]));
+  const panes = new Map<string, Truth>(["p1", "p2", "p3"].map((id) => [id, { status: "idle", terminal: id, changes: 0, heard: 0, told: 0, mutedSince: false, failed: false, finish: "none" }]));
   const muted = new Set<string>();
   const log: string[] = [];
   const faults = new Set<string>();
@@ -394,32 +399,31 @@ async function history(seed: number, machineId: "local" | "srv", dir: string): P
   const serve = (): Push => {
     const mine = ++run;
     return createPushService({
-      stateDir: dir, now: () => clock, inUse: () => inUse,
+      loopbackHttp: true, stateDir: dir, now: () => clock, inUse: () => inUse,
       // a server that ended tells nothing more
       muted: (_machine, id) => mine !== run || muted.has(id),
-      webhook: {
-        prefs: () => ({ input: true, done: "always" }), wants: (kind) => kind !== "error", generation: () => 0, destination: () => "hook",
-        send: ({ pane_id: id, kind, delivered }) => {
-          log.push(`${clock / 1000}s ALERT ${id} ${kind}`);
-          const p = panes.get(id!);
-          if (!p) { if (listening) faults.add(`${kind} for a pane that is gone`); return; }
-          if (kind === "input") {
-            if (p.status !== "blocked" && listening) faults.add("told after its answer");
-            if (r() < 0.2) { log.push("  which does not arrive"); p.failed = true; return; }
-            p.told++;
-            delivered?.();
-            if (p.told > 1) faults.add("asked once, told twice");
-          } else if (kind === "done") {
-            if (p.finish !== "heard") faults.add(`a finish told that was ${p.finish}`);
-            p.finish = "told";
-          }
-        },
-      },
     });
+  };
+  phone.takes = ({ pane_id: id, kind }) => {
+    log.push(`${clock / 1000}s ALERT ${id} ${kind}`);
+    const p = panes.get(id!);
+    if (!p) { if (listening) faults.add(`${kind} for a pane that is gone`); return true; }
+    if (kind === "input") {
+      if (p.status !== "blocked" && listening) faults.add("told after its answer");
+      if (r() < 0.2) { log.push("  which does not arrive"); p.failed = true; return false; }
+      if (p.heard !== p.changes) return true;
+      p.told++;
+      if (p.told > 1) faults.add("asked once, told twice");
+    } else if (kind === "done") {
+      if (p.finish !== "heard") faults.add(`a finish told that was ${p.finish}`);
+      p.finish = "told";
+    }
+    return true;
   };
   const rows = (): HerdrPane[] => [...panes].map(([id, { status, terminal }]) => pane(id, status, terminal));
   const known = (): Marks => new Map([...panes].filter(([, { status }]) => status === "blocked").map(([id, { changes }]) => [id, { run: "run", at: changes }]));
   const hear = (push: Push, lost: boolean): void => {
+    for (const p of panes.values()) p.heard = p.changes;
     if (machineId === "local") roster(push, rows(), known(), lost);
     else remoteRoster(push, rows(), { unheard: lost, marks: known() });
   };
@@ -433,6 +437,7 @@ async function history(seed: number, machineId: "local" | "srv", dir: string): P
     if (listening) p.finish = next === "done" ? "heard" : "none";
     else if (p.finish !== "heard") p.finish = next === "done" ? "unheard" : "none";
     p.status = next;
+    if (listening) p.heard = p.changes;
     if (listening) await push.onStatus(id, next, machineId);
   };
   let push = serve();
@@ -477,18 +482,36 @@ async function history(seed: number, machineId: "local" | "srv", dir: string): P
     log.push(`${clock / 1000}s end`);
     await advance(330);
     for (const p of panes.values()) if (p.status === "blocked" && p.told === 0 && !p.mutedSince && !p.failed) faults.add("asks and was never told");
-  } finally { jest.useRealTimers(); }
+  } finally { run++; jest.useRealTimers(); }
   return { fault: faults.size ? `seed ${seed} (${machineId}): ${[...faults].join("; ")}\n  ${log.join("\n  ")}` : null, askings };
 }
 
 it.each(["local", "srv"] as const)("tells each question once in any history, whoever listened (%s)", async (machineId) => {
+  // each history begins from a copy of one phone's registration: registering it anew would flush its files to the disk every time
+  const registered = join(stateDir, "registered");
+  const first = start({ stateDir: registered });
+  first.publicKey();
+  first.subscribe(fake.subscription, { input: true, done: "always", error: false });
+  // the push service answers at once and reads the alert as it is: the clock the histories move waits for no socket and no cipher
+  const phone: Phone = { takes: () => true };
+  const request = spyOn(webpush, "generateRequestDetails").mockImplementation(({ endpoint }, payload) => ({ endpoint, method: "POST", headers: {}, body: Buffer.from(payload as string) }) as never);
+  const answer = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (url: RequestInfo | URL, init?: RequestInit) => {
+    // an alert that a test before this one left waiting goes to that one's phone
+    const taken = url === fake.subscription.endpoint && phone.takes(JSON.parse(new TextDecoder().decode(init!.body as Uint8Array<ArrayBuffer>)) as PushPayload);
+    return new Response(null, { status: taken ? 201 : 400 });
+  }, { preconnect: globalThis.fetch.preconnect }));
+  // each alert that is refused is logged
+  const logged = spyOn(console, "error").mockImplementation(() => {});
   let askings = 0;
-  for (let seed = 1; seed <= 500; seed++) {
-    const dir = join(stateDir, String(seed));
-    const run = await history(seed, machineId, dir);
-    askings += run.askings;
-    expect(run.fault).toBeNull();
-    if (existsSync(dir)) rmSync(dir, { recursive: true });
-  }
+  try {
+    for (let seed = 1; seed <= 500; seed++) {
+      const dir = join(stateDir, String(seed));
+      cpSync(registered, dir, { recursive: true });
+      const run = await history(seed, machineId, dir, phone);
+      askings += run.askings;
+      expect(run.fault).toBeNull();
+      rmSync(dir, { recursive: true });
+    }
+  } finally { request.mockRestore(); answer.mockRestore(); logged.mockRestore(); }
   expect(askings).toBeGreaterThan(500);
 }, 60_000);

@@ -6,24 +6,12 @@ import { SkillIgnore } from "../agents/common/skill-ignore.ts";
 import { userHome } from "../../../packages/protocol/user-home.ts";
 import type { CommandForm, SlashCommand } from "../../../packages/protocol/protocol.ts";
 
-export const BARE_NONE: CommandForm[] = [{ match: "bare", interaction: "none" }];
-
 export const formMap = (names: readonly string[], form: CommandForm[]): Record<string, CommandForm[]> =>
   Object.fromEntries(names.map((name) => [name, form]));
-
-export const stringList = (value: unknown, nonEmpty = false): string[] =>
-  Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && (!nonEmpty || item !== "")) : [];
-
-export const expandHome = (path: string, home: string): string =>
-  path === "~" ? home : path.startsWith("~/") ? join(home, path.slice(2)) : path;
 
 export const isDirectory = (path: string): boolean => {
   try { return statSync(path).isDirectory(); } catch { return false; }
 };
-
-export function readJsoncObject(path: string, bounded = false): Record<string, unknown> {
-  try { return plainObject(parseJsonc(bounded ? readConfigText(path) : readFileSync(path, "utf8"))); } catch { return {}; }
-}
 
 export interface WalkRules {
   readonly depth: "one" | "recursive";
@@ -31,7 +19,6 @@ export interface WalkRules {
   readonly ignoreFiles: boolean;
   readonly requireDescription: boolean;
   readonly skipNames?: ((name: string) => boolean) | undefined;
-  readonly uniqueFolders?: boolean;
   readonly budget?: WalkBudget;
 }
 export interface WalkBudget {
@@ -190,7 +177,6 @@ export function* walkSkillSteps(root: string, rules: WalkRules): Generator<Walke
   if (budget.folders <= 0 || budget.entries <= 0 || budget.reads <= 0) return;
   const ignore = new SkillIgnore();
   const ancestors = new Set<string>();
-  const visited = rules.uniqueFolders ? new Set<string>() : null;
   const load = (path: string): WalkedSkill | null => {
     const fields = readFrontmatter(path, budget) ?? {};
     if (rules.requireDescription && (typeof fields.description !== "string" || !fields.description.trim())) return null;
@@ -239,7 +225,7 @@ export function* walkSkillSteps(root: string, rules: WalkRules): Generator<Walke
     budget.folders -= 1;
     let canonical: string;
     try { canonical = realpathSync(directory); } catch { return; }
-    if (ancestors.has(canonical) || visited?.has(canonical)) return;
+    if (ancestors.has(canonical)) return;
     ancestors.add(canonical);
     try {
       const prefix = relative(root, directory).split(sep).join("/");
@@ -261,14 +247,11 @@ export function* walkSkillSteps(root: string, rules: WalkRules): Generator<Walke
       if (entries.some((entry) => entry.name === "SKILL.md") && !ignore.ignores(relative(root, declared).split(sep).join("/"))) {
         try {
           if (statSync(declared).isFile()) {
-            const skill = load(declared);
-            if (rules.requireDescription && skill && typeof skill.fields.name === "string" && skill.fields.name) visited?.add(canonical);
-            yield skill;
+            yield load(declared);
             return;
           }
         } catch {}
       }
-      visited?.add(canonical);
       for (const entry of entries) {
         if (budget.reads <= 0) break;
         if (entry.name.startsWith(".") || entry.name === "node_modules" || rules.skipNames?.(entry.name)) continue;
@@ -318,12 +301,9 @@ export function customCommands(root: string, source: SlashCommand["source"], bud
   return result;
 }
 
-/** `sortByName` matches Node's UTF-8-byte-sorted readdir, with the same depth-first traversal. */
-export function* customCommandSteps(root: string, source: SlashCommand["source"], budget = createWalkBudget(), include?: (fields: Readonly<Record<string, unknown>>) => boolean, sortByName = false): Generator<SlashCommand | null> {
+export function* customCommandSteps(root: string, source: SlashCommand["source"], budget = createWalkBudget(), include?: (fields: Readonly<Record<string, unknown>>) => boolean): Generator<SlashCommand | null> {
   if (budget.folders <= 0 || budget.entries <= 0 || budget.reads <= 0) return;
-  // A linked folder is followed wherever it points, outside `root` too, on purpose: Command Code's own
-  // loader does the same (1.84.0 loadCommandsFromDirectory stats each entry and has no root check), so
-  // it runs those commands, and its menu lists what it runs.
+  // A linked folder is followed wherever it points, outside `root` too, on purpose.
   const ancestors = new Set<string>();
   function* visit(directory: string): Generator<SlashCommand | null> {
     yield null;
@@ -340,8 +320,6 @@ export function* customCommandSteps(root: string, source: SlashCommand["source"]
         if (error instanceof Error && "code" in error && error.code === "ENOTDIR") return;
         throw error;
       }
-      if (sortByName) found = found.map((entry) => ({ entry, bytes: Buffer.from(entry.name) }))
-        .sort((left, right) => Buffer.compare(left.bytes, right.bytes)).map(({ entry }) => entry);
       const entries = found.slice(0, budget.entries);
       budget.entries -= found.length;
       for (let index = 0; index < entries.length; index++) yield null;

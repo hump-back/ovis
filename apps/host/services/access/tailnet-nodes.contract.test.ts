@@ -79,6 +79,9 @@ describe("owner decision #13: a device removed on the PC stays out over Tailscal
     // a different node of the owner gets in as today, but is no own window: it neither reads nor answers the card
     expect(await pc.auth(over("100.64.0.10"))).toMatchObject({ authenticated: true, via: "tailscale" });
     expect((await pc.nodes(over("100.64.0.10"))).status).toBe(403);
+    // the new screens tell of it in the same window alone
+    const told = async (headers: Record<string, string> = {}) => ((await (await fetch(`${pc.base}/v1/notices`, { headers })).json()) as { waits?: unknown }).waits;
+    expect([await told(), await told(over("100.64.0.10"))]).toEqual([{ id: "nPhone1CNTRL", name: "pixel" }, undefined]);
     const fromTablet = await pc.post("/api/devices/tailnet-nodes/answer", { id: "nPhone1CNTRL", decision: "allow" }, over("100.64.0.10"));
     expect([fromTablet.status, ((await fromTablet.json()) as { error: { code: string } }).error.code]).toEqual([403, "local_required"]);
     expect(await pc.auth(over("100.64.0.9"))).toMatchObject({ authenticated: false, reason: "tailnet_blocked" });
@@ -195,6 +198,27 @@ describe("the tailnet node list", () => {
     expect(allowed).toEqual([]);
     expect((await answer({ ownWindow: true, locked: false })).status).toBe(200);
     expect(allowed).toEqual(["nPhone1CNTRL"]);
+  });
+
+  it("takes an answer for the ask that the card showed alone, and one of an earlier page, which names none, as before", async () => {
+    let at = Date.parse("2026-12-28T00:00:00Z");
+    const nodes = new TailnetNodes(stateDir("ask"), null, () => at), allowed: string[] = [];
+    const rows = { noteTailnetNode() {}, tailnetRowsOf: () => [], keepOutTailnetNodes: () => [], allowTailnetNode: (id: string) => { allowed.push(id); nodes.allow(id); } };
+    const answer = async (body: object) => { const said = await handleTailnetNodeRequest(new Request("http://127.0.0.1/api/devices/tailnet-nodes/answer", { method: "POST", headers: guard, body: JSON.stringify({ id: "nPhone1CNTRL", ...body }) }), "/api/devices/tailnet-nodes/answer", { nodes, rows, ownWindow: true, locked: false }); return said.status; };
+    const asks = (): string => { nodes.ask({ id: "nPhone1CNTRL", hostname: "pixel", login: OWNER }); return nodes.prompt()!.asked_at; };
+    nodes.block([{ id: "nPhone1CNTRL", hostname: "pixel" }]);
+    const first = asks();
+    nodes.settle("nPhone1CNTRL");
+    at += 1_000;
+    const second = asks();
+    for (const asked_at of [first, null, 1]) expect(await answer({ decision: "allow", asked_at })).toBe(404);
+    expect(await answer({ decision: "decline", asked_at: first })).toBe(404);
+    expect([allowed, nodes.prompt()?.asked_at]).toEqual([[], second]);
+    expect(await answer({ decision: "allow", asked_at: second })).toBe(200);
+    nodes.block([{ id: "nPhone1CNTRL", hostname: "pixel" }]);
+    asks();
+    expect(await answer({ decision: "allow" })).toBe(200);
+    expect(allowed).toEqual(["nPhone1CNTRL", "nPhone1CNTRL"]);
   });
 
   it("asks about one node at a time", () => {

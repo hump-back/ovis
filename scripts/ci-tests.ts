@@ -7,17 +7,18 @@
  * files share this runner's group.
  *
  * In a merge queue run, a file that failed (or printed no result) runs once more, alone, after every file has run: one
- * that passes then is a flake, recorded and not failed (scripts/queue-flakes.ts). Anywhere else a failed file fails the
+ * that passes then is a flake and does not fail the run (scripts/queue-flakes.ts). Anywhere else a failed file fails the
  * run. A unit run without `sh` runs every file in one bun process, and none again.
  */
 import { randomUUID } from "node:crypto";
 import { availableParallelism } from "node:os";
 import { probeRustHost, RUST_HOST_FIX, rustSidecarPath } from "../apps/host/pty/host.ts";
 import { readTestTimings, suiteTestFiles, testFiles, testQueue } from "./ci-test-timings.ts";
+import { nextTests } from "./ci-next-tests.ts";
 import { install, PTY_HOST } from "./pty-sidecar.ts";
 import { retryAlone, type FileRun } from "./queue-flakes.ts";
 import { refuseHeavyHere } from "./no-heavy-here.ts";
-import { reportResources, resourceClock, type Resources } from "./runner-resources.ts";
+import { reportResources, resourceClock } from "./runner-resources.ts";
 import { collectOutput, endLeftovers, fileExit, leftoverReport, RUN_TOKEN } from "./test-leftovers.ts";
 import { attributeBatchFailure, planUnitBatches, unitBatchSize } from "./unit-batch.ts";
 
@@ -28,12 +29,15 @@ const kind: "unit" | "integration" = suite;
 // from the runner's start, its setup included: what the tests ran under (scripts/runner-resources.ts)
 const clock = resourceClock();
 const timings = readTestTimings();
-// CI splits each suite into parts by the files' seconds: INTEGRATION_SHARD, UNIT_SHARD ("k/n"). The part is this
+// CI splits each suite into parts by the files' seconds: INTEGRATION_SHARD, UNIT_SHARD ("k/n", or "next"). The part is this
 // runner's alone: a test that starts check.ts or this script again must not inherit it
 const shard = process.env[suite === "integration" ? "INTEGRATION_SHARD" : "UNIT_SHARD"]?.trim();
 delete process.env["INTEGRATION_SHARD"];
 delete process.env["UNIT_SHARD"];
-const selected = suiteTestFiles(testFiles(process.cwd()), suite, { timings, shard });
+// "next": the one part of a change to next/ alone (ci.yml's Detect changes)
+const onlyNext = suite === "unit" && shard === "next";
+const files = suiteTestFiles(testFiles(process.cwd()), suite, { timings, shard: onlyNext ? undefined : shard });
+const selected = onlyNext ? nextTests(files) : files;
 if (!selected.length) throw new Error(`No ${suite} tests found`);
 const herdr = process.env["OVIS_HERDR_BIN"] || "herdr";
 if (suite === "integration" && !Bun.which(herdr)) {
@@ -53,7 +57,7 @@ if (process.platform !== "win32" && !probeRustHost(rustSidecarPath()).ok) {
 console.log(`${suite}: ${selected.length} test files`);
 
 const totals = { pass: 0, fail: 0, skip: 0 };
-const failures: { file: string; output: string; resources: Resources }[] = [];
+const failures: { file: string; output: string }[] = [];
 const unread: string[] = [];
 const startedAt = Date.now();
 
@@ -75,11 +79,11 @@ function addTotals(output: string): boolean {
 function tally(file: string, { code, output }: FileRun): void {
   const readable = addTotals(output);
   if (!readable) unread.push(file);
-  if (code !== 0 || !readable) failures.push({ file, output, resources: clock.since() });
+  if (code !== 0 || !readable) failures.push({ file, output });
 }
 
 async function finish(summary: string, rerun: (file: string) => Promise<FileRun>): Promise<number> {
-  const { failed } = await retryAlone(kind, failures, rerun);
+  const failed = await retryAlone(kind, failures, rerun);
   console.log(`\n${summary}`);
   reportResources(kind, clock.since());
   for (const file of failed) console.log(`${unread.includes(file) ? "NO RESULT" : "FAILED"} ${file}`);
@@ -222,8 +226,7 @@ if (suite === "unit") {
     if (attributed !== null) {
       console.log(`\n--- batch:${batch.length} (${label}, ${result.elapsed}s, exit ${result.code})\n${result.output.trimEnd()}`);
       addTotals(result.output);
-      const resources = clock.since();
-      for (const [file, section] of attributed) failures.push({ file, output: section, resources });
+      for (const [file, section] of attributed) failures.push({ file, output: section });
       return;
     }
     // Leftovers, crashes, or ambiguous output fall back to solo runs for exact attribution.

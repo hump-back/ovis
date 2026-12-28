@@ -15,7 +15,7 @@
   "apps/host/core/terminal-process.ts#MAX_REPLAY_BYTES": "171527411a7edde06912dfb9c1884902acd9e3536023b4c4108443dcaa9f411f",
   "apps/host/core/terminal-process.ts#paneGrid": "5e7e4d0d68cb16e05bea0030d97eba93e0774bce68353484e1f0ec9c2f21d366",
   "apps/host/core/terminal-process.ts#terminalInfoFor": "681867dc56348f1c2d039b8ebd4e4a60927c2d9008a5ea2f69b76e0b274ede39",
-  "apps/host/core/terminal-process.ts#spawnAttachment": "93391fef62c3f26ba97e46fcd2b9b42a16fe887c2f4e69a2f936090395d25d6f",
+  "apps/host/core/terminal-process.ts#spawnAttachment": "e1f1fc1d3208c067570bd630d66ab62126bbc2e1ab445780893159fe0c132bb6",
   "apps/host/core/attach-batch.ts#AttachBatch": "3894a587bb1b0a1a1c4519dcc14b7f00905588d9e49e3f58b4bd47e7a4403211",
   "apps/host/herdr-core/attach-session.ts#ASK_DISPLAY": "85bfe37a4c62f5b01c4d4edd673192f26c1ea3782e0506ea50d844db174148c7",
   "apps/host/herdr-core/attach-session.ts#FOCUS_ON": "73e6160f9177bf8c10a520df4e2f0b4f9bde7cf4d588e52c5c191018ed992f8f",

@@ -19,7 +19,6 @@ export const RELAY_JA: Record<string, string> = {
   "On|pc state": "オン",
   "Seen recently|pc state": "最近接続あり",
   "Update needed|pc state": "更新が必要",
-  "Waiting for your approval|pc state": "承認待ち",
   "Forget {name}": "{name} を削除",
   "Forget|this phone's PC": "削除",
   "This is the PC in use now. Forget it?": "いま使っているPCです。削除しますか？",
@@ -193,4 +192,9 @@ export const RELAY_JA: Record<string, string> = {
   "{name} is ready to open on this device.": "このデバイスで {name} を開く準備ができました。",
   "Approve this device on {pc}'s screen": "{pc} の画面でこのデバイスを承認してください",
   "The PC shows the same code.": "PC にも同じコードが表示されます。",
+  "Add by address": "アドレスで追加",
+  "The relay answered, but the PC did not.": "リレーには届きましたが、PC が応答しませんでした。",
+  "Your account was deleted.": "アカウントを削除しました。",
+  "Cancel your subscription first, then delete the account.": "先にサブスクリプションを解約してから、アカウントを削除してください。",
+  "Open PC": "PC を開く",
 };

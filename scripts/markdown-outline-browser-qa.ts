@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { Page } from "playwright-core";
 import { contentSecurityPolicy } from "../apps/host/routes/static.ts";
+import { waitForFirstLoad } from "./browser-page.ts";
 import { withViteFixtureBrowser } from "./fixture-browser-harness.ts";
 import { sheetsSettled } from "./sheets-settled.ts";
 
@@ -76,7 +77,7 @@ await withViteFixtureBrowser({
     storage: { "ovis:markdown-outline": JSON.stringify(outline) },
     timeoutMs: 10_000, checkErrors: true,
   }, async ({ page }) => {
-    await page.locator(".file-viewer-markdown > h3").nth(ENTRIES - 1).waitFor();
+    await waitForFirstLoad(page.locator(".file-viewer-markdown > h3").nth(ENTRIES - 1));
     await page.locator(".markdown-mermaid svg").waitFor();
     // in the narrower tab the image starts too far down to be fetched before it is scrolled near
     if (!pane) await page.locator(".image-slot.is-failed").waitFor();

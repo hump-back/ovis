@@ -65,14 +65,14 @@ describe("buildSnapshot", () => {
     const layout = { spaces: [{ id: "s1", name: "api", tabs: [
       { id: "s1t1", name: "Claude Code", root: block("t1") },
       { id: "s1t2", name: "", root: block("t2") },
-      { id: "s1t3", name: "copilot", root: block("t3") },
+      { id: "s1t3", name: "droid", root: block("t3") },
       { id: "s1t4", name: "Oh-My-Pi", root: block("t4") },
       { id: "s1t5", name: "Codex", root: block("t5") },
       { id: "s1t6", name: "fix login", root: block("t6") },
       { id: "s1t7", name: "Claude Code", root: block("t7") },
     ] }] };
     const snapshot = buildSnapshot([
-      agent("t1", "claude-code"), agent("t2", "claude-code"), agent("t3", "copilot"), agent("t4", "omp"),
+      agent("t1", "claude-code"), agent("t2", "claude-code"), agent("t3", "droid"), agent("t4", "omp"),
       agent("t5", "claude-code"), agent("t6", "claude-code"), terminal("t7"),
     ], layout, "0.1.14");
     expect(snapshot.tabs.map((t) => t.label)).toEqual(["1", "2", "3", "4", "Codex", "fix login", "Claude Code"]);
@@ -205,16 +205,15 @@ describe("buildSnapshot", () => {
     expect(snapshot.agents.map((a) => [a.pane_id, a.agent])).toEqual([["t1", "claude"], ["t2", "codex"], ["t3", "omp"], ["t5", "claude"], ["t6", "agy"]]);
   });
 
-  // hc 0.1.17 records on old-desktop, 2026-11-08: Letta Code and Devin send no OSC 7501, Grok Build reports `grok-build`
+  // hc 0.1.17 records on old-desktop, 2026-11-08: Letta Code sends no OSC 7501, Grok Build reports `grok-build`
   it("names an agent that reports nothing from the process in front, and Grok Build as herdr's grok", () => {
     const snapshot = buildSnapshot([
       terminal("t1", { argv: ["bash"], status: null, foreground: { pid: 11, name: "node", argv: ["node", "/home/u/npm/node_modules/.bin/letta", "--backend", "local"] } }),
-      terminal("t2", { argv: ["bash"], foreground: { pid: 21, name: "devin", argv: ["devin"] } }),
       terminal("t3", { argv: ["bash"], status: { app: "grok-build", state: "blocked", kind: "auth" }, foreground: { pid: 31, name: "grok", argv: ["grok"] } }),
       terminal("t4", { argv: ["bash"], foreground: { pid: 41, name: "bash", argv: ["bash"] } }),
     ], { spaces: [] }, "0.1.17");
-    expect(snapshot.panes.map((p) => [p.pane_id, p.agent, p.agent_status])).toEqual([["t1", "letta", "unknown"], ["t2", "devin", "unknown"], ["t3", "grok", "blocked"], ["t4", null, "unknown"]]);
-    expect(snapshot.agents.map((a) => [a.pane_id, a.agent])).toEqual([["t1", "letta"], ["t2", "devin"], ["t3", "grok"]]);
+    expect(snapshot.panes.map((p) => [p.pane_id, p.agent, p.agent_status])).toEqual([["t1", "letta", "unknown"], ["t3", "grok", "blocked"], ["t4", null, "unknown"]]);
+    expect(snapshot.agents.map((a) => [a.pane_id, a.agent])).toEqual([["t1", "letta"], ["t3", "grok"]]);
   });
 
   // hc names no platform, and a terminal may be another machine's (machine-scope.ts) (#3319)
@@ -229,12 +228,10 @@ describe("buildSnapshot", () => {
   it("names another machine's process in front by that machine's platform, and nothing a platform decides when its folder tells none", () => {
     const front = (argv: string[], cwd?: string) => ({ status: null, foreground: { pid: 11, name: argv[0]!, argv, ...(cwd === undefined ? {} : { cwd }) } });
     expect(agentOf({ cwd: "C:\\Users\\u", ...front(["C:\\Users\\u\\letta.cmd"]) }, "elsewhere")).toBe("letta");
-    expect(agentOf({ cwd: "/home/u", ...front(["/home/u/.local/bin/cmd"]) }, "elsewhere")).toBe("cmd");
     expect(agentOf({ cwd: "C:\\Users\\u", ...front(["C:\\Windows\\System32\\cmd.exe"]) }, "elsewhere")).toBeNull();
     expect(agentOf({ cwd: "", ...front(["letta.cmd"], "C:\\Users\\u") }, "elsewhere")).toBe("letta");
-    for (const argv of [["cmd"], ["letta.cmd"]]) expect(agentOf({ cwd: "", ...front(argv) }, "elsewhere")).toBeNull();
+    expect(agentOf({ cwd: "", ...front(["letta.cmd"]) }, "elsewhere")).toBeNull();
     expect(agentOf(front(["claude"]), "elsewhere")).toBe("claude");
-    expect(agentOf({ cwd: "C:\\Users\\u", ...front(["cmd"]) }, "linux")).toBe("cmd");
   });
 
   // hc tells a terminal's own pid and the pid in front of it, never a process start (#3319 review)

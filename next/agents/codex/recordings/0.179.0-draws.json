@@ -1,0 +1,36 @@
+{
+ "entries": [
+  {
+   "id": "496.0",
+   "type": "user",
+   "at": 1798134643016,
+   "text": "steps [[[\"draws\",{}]],\"drawn\"]",
+   "files": []
+  },
+  {
+   "id": "1291.0",
+   "type": "text",
+   "at": 1798134643034,
+   "text": "",
+   "update": true,
+   "pictures": 1
+  },
+  {
+   "id": "1801.0",
+   "type": "text",
+   "at": 1798134643050,
+   "text": "Here is the till."
+  }
+ ],
+ "shown": [
+  "steps [[[\"draws\",{}]],\"drawn\"]",
+  "Here is the till."
+ ],
+ "before": null,
+ "after": "2876",
+ "runs": {
+  "plans": false,
+  "over": true
+ },
+ "over": true
+}

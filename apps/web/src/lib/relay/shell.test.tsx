@@ -6,7 +6,7 @@ import { CHECK_PCS, recentStarts } from "./pcSweepBudget.ts";
 import { createPcSweep } from "./pcSweepOpen.ts";
 import { seedOpenCaches } from "./openCaches.fixture.ts";
 import { dropKeptPcFacts, forgetOpenFailure, keepFinding, keepOpenFailure, keptFinding, keptOpenFailure } from "./keptPcFacts.ts";
-import { issueLaunch, shellRoute, setShellRoute } from "./shellRoute.ts";
+import { issueLaunch, shellRoute, setShellRoute } from "../../../../../next/bridge/lib/relay/shellRoute.ts";
 import { afterEach, beforeEach, describe, expect, it, jest, setSystemTime, spyOn } from "bun:test";
 import * as enrollment from "./enrollOwned.ts";
 import { act, type ReactElement } from "react";
@@ -26,13 +26,13 @@ import { usePagePcWorking } from "../../components/PagePcs.tsx";
 import { shellAccountActions } from "../account/hostedSignIn.ts";
 import { beginSignIn } from "../../../../../packages/account/signin.ts";
 import { memoryAccountStore, newKey, type AccountStore } from "../../../../../packages/account/store.ts";
-import { getTransport, nativeTransport, setTransport } from "../transport.ts";
-import type { RelayDevice, ShellDeviceStore } from "./device.ts";
+import { getTransport, nativeTransport, setTransport } from "../../../../../next/bridge/lib/transport.ts";
+import type { RelayDevice, ShellDeviceStore } from "../../../../../next/bridge/lib/relay/device.ts";
 import { ACCOUNT_READ_WAIT_MS, mountRelayShell, type RelayShellMount } from "./shell.tsx";
 import { ACCOUNT_STEPS_WAIT_MS } from "./shellConnect.ts";
-import { openRelayTransport, RelayTransport, type RelayTransportOptions } from "./transport.ts";
-import { RelayAdmissionTimeoutError, RelayPcOfflineError, RelayUnreachableError, SecurityOfferChangedError } from "./channel.ts";
-import { readRemovals } from "./removedPcs.ts";
+import { openRelayTransport, RelayTransport, type RelayTransportOptions } from "../../../../../next/bridge/lib/relay/transport.ts";
+import { RelayAdmissionTimeoutError, RelayPcOfflineError, RelayUnreachableError, SecurityOfferChangedError } from "../../../../../next/bridge/lib/relay/channel.ts";
+import { readRemovals } from "../../../../../next/bridge/lib/relay/removedPcs.ts";
 import { decodeFrame, FrameType, MuxProtocolError, RELAY_PROTOCOL } from "../../../../../packages/mux/relay-mux.ts";
 import { GLOBAL_RELAY } from "../../../../../packages/protocol/relay-regions.ts";
 import { RelayStub } from "./relayRace.fixture.ts";
@@ -118,6 +118,8 @@ describe("the hosted shell's front page", () => {
     last().onPair();
     await until(() => reading, "revocation lookup");
     last().onCancel();
+    await drain();
+    expect(last().state.kind).toBe("empty");
     const count = rendered.length;
     held.resolve(undefined);
     await drain();
@@ -424,9 +426,10 @@ describe("the hosted shell's front page", () => {
       await until(() => reads === 2, "the press's read");
       expect(last().state).toEqual({ kind: "confirm", offer, account: "checking", pressed: "unlisted" });
       last().onCancel();
-      expect(paths).toEqual(["/"]);
+      await until(() => last().state.kind === "empty", "Your PCs");
       held.resolve(Response.json({ pcs: [] }));
       await drain();
+      expect(paths).toEqual([]);
       expect(attempts).toBe(0);
       expect(rendered.map((element) => shellProps(element).state.kind)).not.toContain("connecting");
     });
@@ -1099,7 +1102,7 @@ describe("the hosted shell's front page", () => {
       await browser.accountStore.set("last_pc", b);
       const went: string[] = [];
       let ring = true;
-      // the phone app, its ring tapped (src/lib/account/doorbell.ts); its notifications are off, so it puts no doorbell
+      // the phone app, its ring tapped (next/bridge/lib/account/doorbell.ts); its notifications are off, so it puts no doorbell
       Object.defineProperty(globalThis, "Capacitor", { configurable: true, value: {
         isNativePlatform: () => true, getPlatform: () => "android",
         PluginHeaders: [{ name: "OvisPush", methods: ["checkPermissions", "subscribeAccount", "unsubscribeAccount", "takeRing"].map((name) => ({ name })) }],
@@ -1737,9 +1740,10 @@ describe("the hosted shell's front page", () => {
       expect(last().state).toMatchObject({ kind: "connecting", waiting: true, hold: { reason: "catching_up" } });
       expect(opens).toBe(1);
       last().onCancel();
+      await until(() => last().state.kind === "list", "Your PCs");
       jest.advanceTimersByTime(30_000);
       await drain();
-      expect(went).toEqual(["/"]);
+      expect(went).toEqual([]);
       expect(opens).toBe(1);
       expect(await store.get(server_id)).toMatchObject({ device_id: "paired", private_key: saved.private_key });
     });
@@ -2509,6 +2513,7 @@ describe("the hosted shell's front page", () => {
     last().onPair();
     await began.promise;
     last().onCancel();
+    await drain();
     const count = rendered.length;
     result.resolve(opened);
     await until(() => closed, "the cancelled transport to close");

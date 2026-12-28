@@ -10,7 +10,7 @@ import { usePhoneSheetBack } from "../lib/sheetHistory.ts";
 import { useT } from "../lib/i18n.ts";
 import { userErrorMessage, type UserError } from "../lib/userError.ts";
 import type { TerminalSearchState } from "./TerminalViewportTools.tsx";
-import type { GhosttyTerminal } from "../lib/ghostty/terminal.ts";
+import type { GhosttyTerminal } from "../../../../packages/terminal/ghostty/terminal.ts";
 import { Button } from "./ui/Button.tsx";
 
 interface FindBarProps {

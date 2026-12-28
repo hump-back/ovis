@@ -1,6 +1,6 @@
 /**
  * The receiver of herdr web ui's anonymous install and update counts and daily active messages
- * (server/telemetry.ts). A Cloudflare Worker over two D1 tables: /v1/events fills `events`, and
+ * (server/telemetry.ts). A Cloudflare Worker over four D1 tables: /v1/events fills `events`, and
  * /v1/active fills `active`, one row per install and UTC day, which a later message that day
  * replaces (the harness kinds and the day's usage may grow). It never reads the visitor's address or any header
  * beyond the content type; of where a request came from it keeps the country Cloudflare names
@@ -8,10 +8,13 @@
  * (install, event, version) once, so a replayed event counts once. It stores only the app's
  * validated, allowlisted settings snapshot. /v1/counts fills `counts`, one row per install and
  * finished UTC day, kept as first received: the bucket of each fixed counter used that day, per
- * width, with the names it does not know dropped. Deploy: telemetry/README.md.
+ * width of today's client and of the new one and for what ran without a page, with the names it does not know dropped. /v1/settings fills `setting_states`, one row per install, replaced
+ * by each later day's: which settings were changed and whether they stayed so, from a fixed list of names and
+ * words with any other dropped. Deploy: telemetry/README.md.
  */
 
 import { ACTIVE_LATE_DAYS, COUNTS_LATE_DAYS, telemetryHarnesses, telemetrySettings, telemetryUsage, telemetryWidthCounts, type TelemetryHarness, type TelemetryRuntime, type TelemetrySettings, type TelemetryUsage, type TelemetryWidthCounts } from "../../packages/protocol/telemetry.ts";
+import { MAX_SETTINGS_BYTES, telemetrySettingsSide, type TelemetrySettingsSide } from "../../packages/protocol/telemetry-settings.ts";
 
 /** the part of Cloudflare's D1 binding this Worker uses */
 interface D1Statement { bind(...values: unknown[]): { run(): Promise<unknown> } }
@@ -143,9 +146,19 @@ export interface StoredCounts {
   version: string;
   narrow: TelemetryWidthCounts | null;
   wide: TelemetryWidthCounts | null;
+  /** what ran without a page, from senders since it was added; null from older ones, which counted fewer features too */
+  host: TelemetryWidthCounts | null;
+  /** the new client's, null where it was not opened; from older senders always, as they did not count it */
+  next_narrow: TelemetryWidthCounts | null;
+  next_wide: TelemetryWidthCounts | null;
 }
 
 const COUNTS_KEYS = ["event", "day", "install_id", "version", "narrow", "wide"];
+const NEXT_KEYS = ["next_narrow", "next_wide"];
+/** a newer sender adds `host` and the new client's sides; an older one keeps sending the keys above alone, and of the day an install was updated only what is known goes */
+const COUNTS_KEY_SETS = [COUNTS_KEYS, [...COUNTS_KEYS, "host"], [...COUNTS_KEYS, "host", ...NEXT_KEYS], [...COUNTS_KEYS, ...NEXT_KEYS]];
+/** the names in all five sides, with room for more of them */
+const MAX_COUNTS_BYTES = 32 * 1024;
 
 /**
  * A valid UTC date YYYY-MM-DD within [today - `late` days, today] at `now`, else null; with `ended`, today
@@ -171,7 +184,8 @@ export function readCounts(body: unknown, now: Date): StoredCounts | null {
   if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
   const value = body as Record<string, unknown>;
   const keys = Object.keys(value);
-  if (keys.length !== COUNTS_KEYS.length || COUNTS_KEYS.some((key) => !Object.prototype.hasOwnProperty.call(value, key))) return null;
+  const expected = COUNTS_KEY_SETS.find((set) => set.length === keys.length && set.every((key) => Object.prototype.hasOwnProperty.call(value, key)));
+  if (!expected) return null;
   if (value["event"] !== "counts") return null;
   const day = recentDay(value["day"], now, COUNTS_LATE_DAYS, true);
   if (day === null) return null;
@@ -181,12 +195,47 @@ export function readCounts(body: unknown, now: Date): StoredCounts | null {
   const width = (raw: unknown): TelemetryWidthCounts | null | undefined => raw === null ? null : telemetryWidthCounts(raw) ?? undefined;
   const narrow = width(value["narrow"]);
   const wide = width(value["wide"]);
-  if (narrow === undefined || wide === undefined) return null;
-  return { day, install_id, version, narrow, wide };
+  const host = expected.includes("host") ? telemetryWidthCounts(value["host"]) : null;
+  const [next_narrow, next_wide] = expected.includes("next_narrow") ? [width(value["next_narrow"]), width(value["next_wide"])] : [null, null];
+  if (narrow === undefined || wide === undefined || next_narrow === undefined || next_wide === undefined || (expected.includes("host") && host === null)) return null;
+  return { day, install_id, version, narrow, wide, host, next_narrow, next_wide };
 }
 
-/** the body as text, or null as soon as it passes MAX_BODY_BYTES (without waiting for the rest) */
-async function readBody(request: Request): Promise<string | null> {
+export interface StoredSettings {
+  /** the UTC day whose end the settings stood at */
+  day: string;
+  install_id: string;
+  version: string;
+  phone: TelemetrySettingsSide | null;
+  computer: TelemetrySettingsSide | null;
+}
+
+const SETTINGS_KEYS = ["event", "day", "install_id", "version", "phone", "computer"];
+
+/**
+ * The settings message as it is stored, or null when the body is not one or names a day outside [today - COUNTS_LATE_DAYS,
+ * today), as for the counts. Within a kind of device, a setting, state or word it does not know is dropped and the rest kept.
+ */
+export function readSettingsUse(body: unknown, now: Date): StoredSettings | null {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
+  const value = body as Record<string, unknown>;
+  const keys = Object.keys(value);
+  if (keys.length !== SETTINGS_KEYS.length || SETTINGS_KEYS.some((key) => !Object.prototype.hasOwnProperty.call(value, key))) return null;
+  if (value["event"] !== "settings") return null;
+  const day = recentDay(value["day"], now, COUNTS_LATE_DAYS, true);
+  if (day === null) return null;
+  const { install_id, version } = value;
+  if (typeof install_id !== "string" || !UUID.test(install_id)) return null;
+  if (typeof version !== "string" || !VERSION.test(version)) return null;
+  const side = (raw: unknown): TelemetrySettingsSide | null | undefined => raw === null ? null : telemetrySettingsSide(raw) ?? undefined;
+  const phone = side(value["phone"]);
+  const computer = side(value["computer"]);
+  if (phone === undefined || computer === undefined || (phone === null && computer === null)) return null;
+  return { day, install_id, version, phone, computer };
+}
+
+/** the body as text, or null as soon as it passes `limit` (without waiting for the rest) */
+async function readBody(request: Request, limit: number): Promise<string | null> {
   if (!request.body) return "";
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -195,7 +244,7 @@ async function readBody(request: Request): Promise<string | null> {
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > MAX_BODY_BYTES) { void reader.cancel().catch(() => undefined); return null; }
+    if (size > limit) { void reader.cancel().catch(() => undefined); return null; }
     chunks.push(value);
   }
   const bytes = new Uint8Array(size);
@@ -205,18 +254,18 @@ async function readBody(request: Request): Promise<string | null> {
 }
 
 /** the parsed JSON body of a POST, or the response refusing it */
-async function readJson(request: Request): Promise<{ body: unknown } | Response> {
+async function readJson(request: Request, limit: number): Promise<{ body: unknown } | Response> {
   if (request.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
   if (!request.headers.get("content-type")?.startsWith("application/json")) return new Response(null, { status: 415 });
-  const text = await readBody(request);
+  const text = await readBody(request, limit);
   if (text === null) return new Response(null, { status: 413 });
   try { return { body: JSON.parse(text) as unknown }; } catch { return new Response(null, { status: 400 }); }
 }
 
 export async function handle(request: Request, env: Env, now = new Date()): Promise<Response> {
   const url = new URL(request.url);
-  if (url.pathname !== "/v1/events" && url.pathname !== "/v1/active" && url.pathname !== "/v1/counts") return new Response(null, { status: 404 });
-  const parsed = await readJson(request);
+  if (url.pathname !== "/v1/events" && url.pathname !== "/v1/active" && url.pathname !== "/v1/counts" && url.pathname !== "/v1/settings") return new Response(null, { status: 404 });
+  const parsed = await readJson(request, url.pathname === "/v1/settings" ? MAX_SETTINGS_BYTES : url.pathname === "/v1/counts" ? MAX_COUNTS_BYTES : MAX_BODY_BYTES);
   if (parsed instanceof Response) return parsed;
   const { body } = parsed;
   if (url.pathname === "/v1/counts") {
@@ -226,8 +275,18 @@ export async function handle(request: Request, env: Env, now = new Date()): Prom
     // the day's active row has it
     const json = (side: TelemetryWidthCounts | null) => side === null ? null : JSON.stringify(side);
     await env.DB.prepare(
-      "INSERT OR IGNORE INTO counts (day, install_id, version, narrow, wide) VALUES (?, ?, ?, ?, ?)",
-    ).bind(counts.day, counts.install_id, counts.version, json(counts.narrow), json(counts.wide)).run();
+      "INSERT OR IGNORE INTO counts (day, install_id, version, narrow, wide, host, next_narrow, next_wide) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    ).bind(counts.day, counts.install_id, counts.version, json(counts.narrow), json(counts.wide), json(counts.host), json(counts.next_narrow), json(counts.next_wide)).run();
+    return new Response(null, { status: 204 });
+  }
+  if (url.pathname === "/v1/settings") {
+    const settings = readSettingsUse(body, now);
+    if (!settings) return new Response(null, { status: 400 });
+    const json = (side: TelemetrySettingsSide | null) => side === null ? null : JSON.stringify(side);
+    await env.DB.prepare(
+      // one row per install: where its settings stand now. A message of an earlier day that arrives late changes nothing
+      "INSERT INTO setting_states (install_id, day, version, phone, computer) VALUES (?, ?, ?, ?, ?) ON CONFLICT (install_id) DO UPDATE SET day = excluded.day, version = excluded.version, phone = excluded.phone, computer = excluded.computer WHERE excluded.day >= setting_states.day",
+    ).bind(settings.install_id, settings.day, settings.version, json(settings.phone), json(settings.computer)).run();
     return new Response(null, { status: 204 });
   }
   if (url.pathname === "/v1/active") {

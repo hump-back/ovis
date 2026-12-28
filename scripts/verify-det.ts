@@ -30,6 +30,7 @@ const WORKSPACE_PACKAGE_ROOTS: Readonly<Record<string, string>> = {
   "@ovis/mux": "packages/mux",
   "@ovis/protocol": "packages/protocol",
   "@ovis/sdk": "packages/sdk",
+  "@ovis/terminal": "packages/terminal",
 };
 
 const PILLAR_MATCHERS: Readonly<Record<DetPillar, RegExp>> = {
@@ -38,7 +39,7 @@ const PILLAR_MATCHERS: Readonly<Record<DetPillar, RegExp>> = {
   invariants:
     /^apps\/host\/(?:core\/(?:pending|composer|outcome-delivery|agent-input|session-manager|agent-controller)|services\/access\/|terminal\/(?:input-|typing-lease))/,
   contracts: /^(?:packages\/(?:protocol|sdk)\/|apps\/cli\/mcp-server)/,
-  wasm: /^(?:packages\/ghostty-wasm\/|apps\/web\/src\/lib\/ghostty\/)/,
+  wasm: /^(?:packages\/ghostty-wasm\/|packages\/terminal\/ghostty\/)/,
 };
 
 export interface DetSelectionOptions {

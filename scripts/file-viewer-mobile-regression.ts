@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { withBrowser, withBrowserPage } from "./browser-page.ts";
+import { FIRST_LOAD_TIMEOUT_MS, gotoFirstLoad, withBrowser, withBrowserPage } from "./browser-page.ts";
 import { buildFixtureCss } from "./fixture-css.ts";
 import { sheetsSettled } from "./sheets-settled.ts";
 
@@ -114,11 +114,11 @@ async function checkLayout(): Promise<void> {
           for (const image of ["tall", "wide"]) {
             const label = `${scenario.name}/${image}`;
             const limit = "appHeight" in scenario ? scenario.appHeight! : scenario.height;
-            await page.goto(`${origin}/?safe=${scenario.safe}&image=${image}&height=${"appHeight" in scenario ? scenario.appHeight : ""}`);
+            await gotoFirstLoad(page, `${origin}/?safe=${scenario.safe}&image=${image}&height=${"appHeight" in scenario ? scenario.appHeight : ""}`);
             await page.waitForFunction(() => {
               const img = document.querySelector<HTMLImageElement>(".file-viewer-media");
               return img?.complete && img.naturalWidth > 0;
-            });
+            }, undefined, image === "tall" ? { timeout: FIRST_LOAD_TIMEOUT_MS } : undefined);
             // a phone's viewer rises into place (styles.css): measure where it comes to rest
             await sheetsSettled(page);
             const geometry = await page.evaluate(() => {
@@ -199,8 +199,7 @@ async function checkLayout(): Promise<void> {
         assert.equal(new URL(await image.getAttribute("src") ?? "", page.url()).href, updated.href, "unchanged metadata keeps the same image identity");
         console.log("PASS same-path image overwrite: reopening uses the latest revision, unchanged metadata keeps its URL");
       });
-      await withBrowserPage(browser, { url: `${origin}/?kind=text`, phone: true, timeoutMs: 10_000, checkErrors: true }, async ({ page }) => {
-        await page.locator(".file-viewer-text").waitFor();
+      await withBrowserPage(browser, { url: `${origin}/?kind=text`, phone: true, timeoutMs: 10_000, waitForLive: ".file-viewer-text", checkErrors: true }, async ({ page }) => {
         await page.getByRole("button", { name: "Copy file", exact: true }).waitFor();
         // Main's sheet entrance moves every header element; compare their settled positions.
         await sheetsSettled(page);

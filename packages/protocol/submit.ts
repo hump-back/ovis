@@ -23,8 +23,8 @@ export const CODEX_TARGET_REFUSALS = {
 
 export const NATIVE_QUEUE_KEYS = {
   claude: ["Enter"], agy: ["Enter"], grok: ["Enter"],
-  codex: ["Tab"], gemini: ["Tab"], hermes: ["Tab"],
-  pi: ["alt+enter"], omp: ["ctrl+q"], copilot: ["ctrl+q"],
+  codex: ["Tab"], hermes: ["Tab"],
+  pi: ["alt+enter"], omp: ["ctrl+q"],
   opencode: ["ctrl+x", "Enter"],
 } as const;
 export type QueueAgent = keyof typeof NATIVE_QUEUE_KEYS;
@@ -34,8 +34,8 @@ export function isQueueAgent(agent: unknown): agent is QueueAgent {
 }
 
 /** These CLIs can show a running turn while herdr still reports idle. */
-export function checkQueueEditor(agent: string | null): agent is "copilot" | "omp" | "hermes" {
-  return agent === "copilot" || agent === "omp" || agent === "hermes";
+export function checkQueueEditor(agent: string | null): agent is "omp" | "hermes" {
+  return agent === "omp" || agent === "hermes";
 }
 
 /** Tab can accept an autocomplete candidate. Slash and shell commands can run immediately. */

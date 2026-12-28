@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { shellAccountActions, type FreshSignIn } from "../lib/account/hostedSignIn.ts";
-import { ACCOUNT_PCS_CHANGED_EVENT } from "../lib/account/myPcs.ts";
+import { ACCOUNT_PCS_CHANGED_EVENT } from "../../../../next/bridge/lib/account/myPcs.ts";
 import { forgetSeenPc } from "../lib/account/seenPcs.ts";
 import type { AccountService } from "../../../../packages/account/service.ts";
 import { AccountServiceError, listingChanged } from "../../../../packages/account/service-wire.ts";
 import type { AccountSession } from "../../../../packages/account/store.ts";
 import { currentLocale, useT } from "../lib/i18n.ts";
 import { availableFrom } from "../lib/account/methodSettling.ts";
-import { ExternalLink } from "../lib/externalLink.ts";
+import { ExternalLink } from "../../../../next/bridge/lib/externalLink.ts";
 import { useSignInAgainHere } from "./useSignInAgainHere.ts";
 
 /** PCR-1: the account service removes a PC only for this device's own sign-in made in the last ten minutes. */
@@ -35,7 +35,7 @@ type Asked = {
 /**
  * A PC's removal from the account. `remove` removes it as `session` and then tells `removed`; when the service wants a
  * fresh own sign-in first it resolves false, and `prompt` says so with Sign in again. That press signs in again in place
- * (the desktop app, the PC's own window, the phone app) and removes the same PC with the fresh sign-in: the removal was
+ * (the PC's own window, the phone app) and removes the same PC with the fresh sign-in: the removal was
  * already asked for. Where the page signs in only by leaving (the hosted app in a browser), Sign in again leaves, and the
  * PC is removed by a press after the return. A removal naming the listing its card showed (`listingId`, account#67) that
  * the service refuses as `listing_changed` removed nothing and is no failure: it resolves false and the account's PCs are

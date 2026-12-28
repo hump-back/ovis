@@ -28,10 +28,10 @@ export function useReachedPcs(): ReadonlySet<string> {
   return useSyncExternalStore(subscribe, () => reached);
 }
 
-const NOTHING_READ: PcLinksRead = { byPc: new Map(), connectedDevices: new Set(), deviceDays: new Map() };
+const NOTHING_READ: PcLinksRead = { deviceDays: new Map() };
 let read: PcLinksRead = NOTHING_READ;
 
-/** The page's one read of every On PC's answer (PagePcs' reader), which the map draws its satellites and dots from. */
+/** The page's one read of every On PC's answer (PagePcs' reader). */
 export function reportRead(next: PcLinksRead | null): void {
   const value = next ?? NOTHING_READ;
   if (value === read) return;

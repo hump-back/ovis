@@ -7,7 +7,7 @@ import { PaneLenses } from "./paneLens.ts";
 import { paneLifetimes } from "./paneLifetime.ts";
 import { clearViewStorageCache, readStoredView, writeStoredView } from "./viewStorageCache.ts";
 import type { PaneView } from "./actions.ts";
-import { notificationViewForPane, type NotificationTarget } from "./notificationTarget.ts";
+import { notificationViewForPane, type NotificationTarget } from "../../../../next/bridge/lib/notificationTarget.ts";
 import type { TerminalPeek } from "./terminalPeek.ts";
 import { HISTORY_PROMPTS } from "./settings.ts";
 import type { Settings } from "./settings-model.ts";
@@ -96,7 +96,15 @@ export function usePaneLens({ settings, selectedPaneId, selectedMachineId, selec
     setLens({ key: lensKey, view });
     if (terminalPeek !== null) setTerminalPeek(null);
   }
-  if (notificationView !== null && !(notificationView === "chat" && selectedPane !== null && selectedAgent === null)) view = notificationView;
+  // the link or the alert whose view this pane has been drawn in: its chat stays while the pane reads no agent (one read
+  // can miss it, as while Codex starts a turn), as a chat picked by hand does (#755). A link to a shell opens its terminal,
+  // and so does the shell of another terminal that was given the pane's ID
+  const followed = useRef<{ target: NotificationTarget | null; terminalId: string } | null>(null);
+  if (notificationView !== null && (notificationView !== "chat" || selectedPane === null || selectedAgent !== null
+    || (followed.current?.target === notificationViewTarget && followed.current.terminalId === selectedPane.terminal_id))) {
+    view = notificationView;
+    if (selectedPane !== null) followed.current = { target: notificationViewTarget, terminalId: selectedPane.terminal_id };
+  }
   const pressDepsRef = useRef({ lenses, viewPicks, attachOn, collieAt });
   pressDepsRef.current = { lenses, viewPicks, attachOn, collieAt };
   const pressPane = useCallback((machineId: string, paneId: string): void => {
@@ -108,7 +116,7 @@ export function usePaneLens({ settings, selectedPaneId, selectedMachineId, selec
   return { lenses, view, pressPane };
 }
 
-export function usePaneViewPicks({ setViewPicks, setNotificationViewTarget, setTerminalPeek, setLens, setAutoSelected, selectedPaneId, selectedMachineId, view, agentOf, counters = usageCounters }: {
+export function usePaneViewPicks({ setViewPicks, setNotificationViewTarget, setTerminalPeek, setLens, setAutoSelected, selectedPaneId, selectedMachineId, view, agentOf, onPicked, counters = usageCounters }: {
   setViewPicks: Dispatch<SetStateAction<ReadonlyMap<string, PaneView>>>;
   setNotificationViewTarget: Dispatch<SetStateAction<NotificationTarget | null>>;
   setTerminalPeek: Dispatch<SetStateAction<TerminalPeek | null>>;
@@ -118,14 +126,18 @@ export function usePaneViewPicks({ setViewPicks, setNotificationViewTarget, setT
   selectedMachineId: string;
   view: PaneView;
   agentOf: (machineId: string, paneId: string) => string | null | undefined;
+  onPicked?: (machineId: string, paneId: string) => void;
   counters?: Pick<UsageCounters, "viewSwitch">;
 }) {
   const agentOfRef = useRef(agentOf);
   agentOfRef.current = agentOf;
+  const onPickedRef = useRef(onPicked);
+  onPickedRef.current = onPicked;
   const remember = useCallback((machineId: string, paneId: string, next: PaneView) => {
     const key = lensOwner(machineId, paneId);
     setViewPicks((current) => current.get(key) === next ? current : new Map(current).set(key, next));
     writeStoredView(machineId, paneId, next);
+    onPickedRef.current?.(machineId, paneId);
   }, []);
 
   const pickView = useCallback((machineId: string, paneId: string, next: PaneView, source: TelemetryViewSource | null) => {

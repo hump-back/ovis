@@ -48,7 +48,7 @@ it("draws the card of its own pane, answers with the rev it showed, and closes t
   const { registry, tell } = fakeSessions();
   const posted: { url: string; body: unknown }[] = [];
   const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
-    posted.push({ url: String(input instanceof Request ? input.url : input), body: JSON.parse(typeof init?.body === "string" ? init.body : "null") });
+    if (init?.method === "POST") posted.push({ url: String(input instanceof Request ? input.url : input), body: JSON.parse(typeof init?.body === "string" ? init.body : "null") });
     return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
   }) as typeof fetch);
   try {

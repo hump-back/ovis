@@ -8,10 +8,13 @@ import type { Machine } from "../../../../packages/protocol/machines.ts";
 import type { AgentStatus, SessionSnapshot } from "../../../../packages/protocol/protocol.ts";
 import { CompletionTracker } from "../../panes/completion.ts";
 import { jsonResponse } from "../../platform/http.ts";
+import { handClock } from "../notify/alert-clock.fake.ts";
+import type { PushService } from "../notify/push-payload.ts";
+import { startFakePushService } from "../notify/push.fake.ts";
 import { createPushService } from "../notify/push.ts";
 import { MachineManager } from "./machines.ts";
 
-type Runtime = { machine: Machine; endpoint?: { url: string; token: string } | undefined; ssh?: { close(): void } | undefined };
+type Runtime = { machine: Machine; endpoint?: { url: string; token: string } | undefined };
 type Drive = { machines: Map<string, Runtime>; runtime(machine: Machine): Runtime; observe(runtime: Runtime): Promise<void>; refresh(runtime: Runtime): Promise<void>; disconnect(runtime: Runtime): void };
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
@@ -26,38 +29,55 @@ async function remotePc() {
     panes: open ? [row()] : [], agents: open ? [{ ...row(), state_change_seq: changes }] : [] });
   const bridge = Bun.serve<undefined>({
     port: 0, hostname: "127.0.0.1",
-    fetch: (request, server) => new URL(request.url).pathname === "/ws" ? server.upgrade(request) ? undefined : new Response(null, { status: 400 }) : jsonResponse({ snapshot: session() }),
+    fetch(request, server) {
+      const { pathname } = new URL(request.url);
+      if (pathname === "/ws") return server.upgrade(request) ? undefined : new Response(null, { status: 400 });
+      return pathname === "/api/session" ? jsonResponse({ snapshot: session() }) : new Response(null, { status: 404 });
+    },
     websocket: { open(next) { socket = next; opened.resolve(); }, message() {} },
   });
   const root = mkdtempSync(join(tmpdir(), "ovis-machine-questions-"));
-  const told: string[] = [];
-  const push = createPushService({ stateDir: join(root, "push"), timing: { short: 30, long: 30, longTurn: 0 }, webhook: {
-    prefs: () => ({ input: true, done: "always" }), wants: () => true, generation: () => 0, destination: () => "hook",
-    send: ({ kind, pane_id, delivered }) => { told.push(`${kind} ${pane_id}`); delivered?.(); },
-  } });
+  const phone = await startFakePushService();
+  // an alert's wait ends only in quiet(): on the real clock a busy machine let it end before the pane's next change came
+  const clock = handClock();
+  const service = createPushService({ stateDir: join(root, "push"), clock, timing: { short: 30, long: 30, longTurn: 0 }, loopbackHttp: true });
+  service.subscribe(phone.subscription, { input: true, done: "always" });
+  let rosterRead = (_panes: readonly { pane_id: string; agent_status: AgentStatus }[]): void => {};
+  const push: PushService = { ...service, seed: (panes, machineId, name, serverId, options) => {
+    service.seed(panes, machineId, name, serverId, options);
+    if (machineId === "remote" && options?.reconcileDeferrals) rosterRead(panes);
+  } };
   const manager = new MachineManager(join(root, "state"), push, new CompletionTracker(null), async () => ({ ...session(), panes: [], agents: [] }));
-  cleanups.push(() => rmSync(root, { recursive: true, force: true }), () => bridge.stop(true), () => manager.stop());
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }), () => phone.stop(), () => bridge.stop(true), () => manager.stop());
   const drive = manager as unknown as Drive;
-  const runtime = drive.runtime({ id: "remote", name: "Fixture PC", kind: "ssh", enabled: true, state: "connecting", error: null, snapshot: null });
+  const runtime = drive.runtime({ id: "remote", name: "Fixture PC", kind: "address", address: "https://pc.example", enabled: true, state: "connecting", error: null, snapshot: null, herdr: { version: "fixture", protocol: 22 } });
   drive.machines.set("remote", runtime);
+  /** Until the alerts have read a settled roster that shows the PC as it is now: a refresh asked for while another one runs returns at once. */
+  const read = async (): Promise<void> => {
+    const shown = Promise.withResolvers<void>();
+    const rows = (panes: Parameters<typeof rosterRead>[0]) => panes.map((pane) => `${pane.pane_id} ${pane.agent_status}`).join();
+    rosterRead = (panes) => { if (rows(panes) === rows(session().panes)) shown.resolve(); };
+    await drive.refresh(runtime);
+    await shown.promise;
+  };
   const link = async (): Promise<void> => {
     runtime.endpoint = { url: `http://127.0.0.1:${bridge.port}`, token: "fixture-token" };
-    runtime.ssh = { close() {} };
     opened = Promise.withResolvers<void>();
     await drive.observe(runtime);
     await opened.promise;
-    await drive.refresh(runtime);
+    await read();
   };
   const frame = async (type: string, fields: Record<string, unknown>): Promise<void> => {
     const heard = new Promise<void>((resolve) => { const stop = manager.subscribe((event) => { if (event.type === "machine-message" && event.message.type === type) { stop(); resolve(); } }); });
     socket!.send(JSON.stringify({ type, ...fields }));
     await heard;
-    await drive.refresh(runtime);
+    await read();
   };
   const says = async (next: AgentStatus, heard = true): Promise<void> => { status = next; changes++; if (heard) await frame("pane-status", { pane_id: id, agent_status: next }); };
   await link();
   return {
-    told, says, link, drop: () => { drive.disconnect(runtime); },
+    told: () => phone.received.map(({ payload }) => `${payload.kind} ${payload.pane_id}`),
+    says, link, drop: () => { drive.disconnect(runtime); },
     moves: async (to: string, heard = true): Promise<void> => { const from = id; id = to; if (heard) await frame("pane-moved", { from, to }); },
     /** a pane it had not named yet is in a roster on the socket as waiting, and its finish comes before any other roster */
     finishesAfterRoster: async (next: string): Promise<void> => {
@@ -65,8 +85,8 @@ async function remotePc() {
       socket!.send(JSON.stringify({ type: "snapshot", snapshot: session() }));
       await says("done");
     },
-    closes: async (): Promise<void> => { open = false; await drive.refresh(runtime); },
-    quiet: (): Promise<void> => push.settled(),
+    closes: async (): Promise<void> => { open = false; await read(); },
+    quiet: async (): Promise<void> => { await clock.to(clock.now() + 30); await push.settled(); },
   };
 }
 
@@ -75,13 +95,13 @@ it("tells a question asked while the link was down once it is back, and once", a
   pc.drop();
   await pc.says("blocked", false);
   await pc.quiet();
-  expect(pc.told).toEqual([]);
+  expect(pc.told()).toEqual([]);
   await pc.link();
   await pc.quiet();
   pc.drop();
   await pc.link();
   await pc.quiet();
-  expect(pc.told).toEqual(["input w1:p1"]);
+  expect(pc.told()).toEqual(["input w1:p1"]);
 });
 
 it("tells the next question where the answer went by with the link down", async () => {
@@ -93,7 +113,7 @@ it("tells the next question where the answer went by with the link down", async 
   await pc.says("blocked", false);
   await pc.link();
   await pc.quiet();
-  expect(pc.told).toEqual(["input w1:p1", "input w1:p1"]);
+  expect(pc.told()).toEqual(["input w1:p1", "input w1:p1"]);
 });
 
 it("tells a question under the ID its pane moved to inside the wait, and never one of a pane that closed", async () => {
@@ -101,17 +121,17 @@ it("tells a question under the ID its pane moved to inside the wait, and never o
   await pc.says("blocked");
   await pc.moves("w2:p1");
   await pc.quiet();
-  expect(pc.told).toEqual(["input w2:p1"]);
+  expect(pc.told()).toEqual(["input w2:p1"]);
   await pc.says("working");
   await pc.says("blocked");
   await pc.closes();
   await pc.quiet();
-  expect(pc.told).toEqual(["input w2:p1"]);
+  expect(pc.told()).toEqual(["input w2:p1"]);
 });
 
 it("tells the finish of a pane that only the socket's own roster had shown waiting", async () => {
   const pc = await remotePc();
   await pc.finishesAfterRoster("w3:p1");
   await pc.quiet();
-  expect(pc.told).toEqual(["done w3:p1"]);
+  expect(pc.told()).toEqual(["done w3:p1"]);
 });

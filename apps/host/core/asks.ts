@@ -28,6 +28,8 @@ export interface AskRoster { readonly lifetime: string | undefined; readonly pan
 export interface AskPorts {
   send(order: { readonly id: string; readonly paneId: string; readonly text: string; readonly binding: string; readonly grant: unknown }): Sending;
   publish(asks: readonly Ask[]): void;
+  /** A question of this pane began to wait for the person, or stopped (askWaits). Not told of one that waited before a restart. */
+  waits(paneId: string, waiting: boolean): void;
   now(): number;
   newId(): string;
   /** One-way: what the book keeps of a conversation, a runtime, a key and a request. */
@@ -63,6 +65,8 @@ export class AskBook {
   private rows: Row[] | undefined;
   private settling: Promise<void> | undefined;
   private unsettled = false;
+  /** the questions that wait for the person, as `ports.waits` was told */
+  private readonly waiting = new Set<string>();
 
   constructor(private readonly ports: AskPorts) {}
 
@@ -72,6 +76,7 @@ export class AskBook {
       const stored = this.ports.stored();
       if (stored !== undefined && (!Array.isArray(stored) || !stored.every(isRow))) throw new Error("Unreadable ask journal");
       this.rows = (stored ?? []) as Row[];
+      for (const { ask } of this.rows) if (askWaits(ask)) this.waiting.add(ask.id);
       // an answer the last host was sending may have been typed: never sent again
       for (const row of this.rows) if (row.ask.state === "sending") {
         this.patch(row, { state: "unknown", reason: "host_restarted" });
@@ -100,7 +105,14 @@ export class AskBook {
   }
 
   private publish(): void {
-    this.ports.publish(this.list());
+    const asks = this.list();
+    this.ports.publish(asks);
+    for (const ask of asks) {
+      const waits = askWaits(ask);
+      if (waits === this.waiting.has(ask.id)) continue;
+      if (waits) this.waiting.add(ask.id); else this.waiting.delete(ask.id);
+      this.ports.waits(ask.from, waits);
+    }
   }
 
   /** Records the change before anything acts on it or hears of it. A failed write leaves the ask as it was. */
@@ -134,6 +146,8 @@ export class AskBook {
   }
 
   get(id: string): Ask { return this.row(id).ask; }
+  /** Whether a question of this terminal waits for the person. */
+  waitsIn(terminal: string): boolean { return this.load().some(row => row.terminal === terminal && askWaits(row.ask)); }
   /** The pane the asking terminal is in now; undefined when this roster does not have it. */
   paneOf(id: string, roster: AskRoster): string | undefined {
     const { lifetime, terminal } = this.row(id);

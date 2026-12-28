@@ -152,7 +152,7 @@ describe("the report the usage hook hands on", () => {
 describe("an account signed in on two PCs", () => {
   let page: Page;
   let hook: ReturnType<typeof useUsage> | null;
-  let answer: { percent: number; readAt: number; serverTime: number; recorded?: UsageRecorded; readOn?: string; windows?: { kind: "session"; scope: null; used_percent: number; resets_at: null; starts_at: null }[] };
+  let answer: { percent: number; readAt: number; serverTime: number; recorded?: UsageRecorded; windows?: { kind: "session"; scope: null; used_percent: number; resets_at: null; starts_at: null }[] };
   let answered: Set<() => void>;
 
   beforeEach(() => {
@@ -163,7 +163,7 @@ describe("an account signed in on two PCs", () => {
     answered = new Set();
     spyOn(globalThis, "fetch").mockImplementation(Object.assign(async () => { try { return Response.json({
       server_time: new Date(answer.serverTime).toISOString(),
-      providers: [{ id: "claude", key: "claude:acct-1", account: "me@example.com", plan: "max", problem: null, checked_at: new Date(answer.readAt).toISOString(), ...(answer.recorded ? { recorded: answer.recorded } : {}), ...(answer.readOn ? { read_on: answer.readOn } : {}),
+      providers: [{ id: "claude", key: "claude:acct-1", account: "me@example.com", plan: "max", problem: null, checked_at: new Date(answer.readAt).toISOString(), ...(answer.recorded ? { recorded: answer.recorded } : {}),
         windows: answer.windows ?? [{ kind: "session", scope: null, used_percent: answer.percent, resets_at: null, starts_at: null }] }],
     } satisfies UsageReport); } finally { for (const listener of [...answered]) listener(); } }, { preconnect: globalThis.fetch.preconnect }));
   });
@@ -227,18 +227,9 @@ describe("an account signed in on two PCs", () => {
     expect([usage?.windows[0]?.used_percent, usage?.readOn?.pc, usage?.recorded]).toEqual([82, "Desk", undefined]);
   });
 
-  it("surfaces server-synced read_on even when the page has no relay server_id (pc === null), and updates live on storage events", async () => {
+  it("updates live on storage events", async () => {
     const now = Date.now();
-    setUsagePc(null);
-    answer = { percent: 64, readAt: now - 2 * MINUTE, serverTime: now, readOn: "Workstation" };
-    function Probe() { hook = useUsage(true); return null; }
-    const heard = new Promise<void>((resolve) => { const done = () => { answered.delete(done); resolve(); }; answered.add(done); });
-    await page.render(createElement(Probe, { key: ++opened }));
-    await act(async () => { await heard; });
-    const first = hook?.report?.providers[0] as ShownUsage | undefined;
-    expect([first?.windows[0]?.used_percent, first?.readOn?.pc]).toEqual([64, "Workstation"]);
-
-    // switching to a known PC and simulating another browser tab updating localStorage updates immediately via storage event
+    // simulating another browser tab updating localStorage updates immediately via storage event
     answer = { percent: 25, readAt: now - 10 * MINUTE, serverTime: now };
     await openOn({ id: "pc-b", name: "Laptop" });
     expect(shown()).toEqual([25, undefined]);
@@ -330,12 +321,12 @@ describe("useUsage remote source PC", () => {
           return Response.json({ error: { code: "machine_offline", message: "This PC is disconnected" } }, { status: 503 });
         }
         queueMicrotask(() => resolved?.());
-        // Source clock is 1 hour ahead: sharedReport(pc=null) should still normalize checkedAtOnDevice & readOn
+        // Source clock is 1 hour ahead: sharedReport(pc=null) should still normalize checkedAtOnDevice
         return Response.json({
           server_time: new Date(now + 60 * MINUTE).toISOString(),
           providers: [
             { id: "antigravity", key: "antigravity@remote", account: null, plan: null, problem: null, checked_at: new Date(now + 59 * MINUTE).toISOString(), windows: [{ kind: "week", scope: null, used_percent: 61, resets_at: null, starts_at: null }] },
-            { id: "claude", key: "claude:acct-1", account: "remote@example.com", plan: "max", problem: null, read_on: "Workstation", checked_at: new Date(now + 58 * MINUTE).toISOString(), windows: [{ kind: "session", scope: null, used_percent: 33, resets_at: null, starts_at: null }] },
+            { id: "claude", key: "claude:acct-1", account: "remote@example.com", plan: "max", problem: null, checked_at: new Date(now + 58 * MINUTE).toISOString(), windows: [{ kind: "session", scope: null, used_percent: 33, resets_at: null, starts_at: null }] },
           ],
         } satisfies UsageReport);
       }
@@ -358,9 +349,8 @@ describe("useUsage remote source PC", () => {
     await act(async () => { await done; });
     expect(hook?.sourceStatus).toEqual({ kind: "remote", machineId: "home-server", name: "Home Server" });
     expect(hook?.report?.providers.map((p) => [p.id, p.windows[0]?.used_percent])).toEqual([["antigravity", 61], ["claude", 33]]);
-    // Remote report keeps peer readOn provenance and device-clock normalization without merging localStorage
+    // Remote report is put on the device's clock without merging localStorage
     const remoteClaude = hook?.report?.providers[1] as ShownUsage | undefined;
-    expect(remoteClaude?.readOn?.pc).toBe("Workstation");
     expect(Math.abs((remoteClaude?.checkedAtOnDevice ?? 0) - (now - 2 * MINUTE))).toBeLessThan(2000);
     // localStorage must NOT have been overwritten with remote's 33% reading
     expect(JSON.parse(page.window.localStorage.getItem("ovis.usage.readings")!)["claude:acct-1"].usage.windows[0].used_percent).toBe(99);
@@ -416,7 +406,7 @@ describe("useUsage remote source PC", () => {
     setUsageMachines([
       { id: "local", name: "MacBook", kind: "local", server_id: localSid, state: "connected" },
       { id: `account-${serverSid}`, name: "Home Server", kind: "relay", relay: { server_id: serverSid }, state: "connected" },
-      { id: "winvm", name: "WinVM", kind: "ssh", state: "disconnected" },
+      { id: "winvm", name: "WinVM", kind: "address", state: "disconnected" },
       { id: "hc-child", name: "HC Child", kind: "hc", state: "connected" },
     ]);
 
@@ -431,8 +421,8 @@ describe("useUsage remote source PC", () => {
     expect(matchesUsageSource("", `account-${serverSid}`)).toBe(false);
 
     // Offline duplicate roster alias resolves via its server_id to the connected alias
-    const resolvedAlias = resolveUsageSource("ssh-home-offline", { id: localSid, name: "MacBook" }, [
-      { id: "ssh-home-offline", name: "Home Server", kind: "ssh", server_id: serverSid, state: "disconnected" },
+    const resolvedAlias = resolveUsageSource("home-offline", { id: localSid, name: "MacBook" }, [
+      { id: "home-offline", name: "Home Server", kind: "address", server_id: serverSid, state: "disconnected" },
       { id: `account-${serverSid}`, name: "Home Server", kind: "relay", relay: { server_id: serverSid }, state: "connected" },
     ]);
     expect(resolvedAlias).toMatchObject({ mode: "remote", machineId: `account-${serverSid}`, canonicalId: serverSid, offline: false });
@@ -498,7 +488,7 @@ describe("useUsage remote source PC", () => {
   it("isolates shared local fetch cancellation, preserves newer local reports over slow All PCs remotes, and reports failed local reads in All PCs skipped", async () => {
     const now = Date.now();
     setUsagePc({ id: "mac-local", name: "MacBook" });
-    setUsageMachines([{ id: "home-server", name: "Home Server", kind: "ssh", state: "connected" }]);
+    setUsageMachines([{ id: "home-server", name: "Home Server", kind: "address", state: "connected" }]);
 
     const localFirst = Promise.withResolvers<Response>();
     const remoteReady = Promise.withResolvers<void>();

@@ -51,7 +51,7 @@ export interface Sending {
 }
 
 export interface DelegationPorts {
-  /** the pane shows a card that waits for its person (an approval or a question) */
+  /** the pane shows a card that waits for its person (an approval or a question), or a web page does that its agent handed over */
   waiting(paneId: string): boolean;
   /**
    * Sends `text` to `paneId` through the existing guarded Chat send, bound to `binding`, under `id` as its command key,
@@ -390,11 +390,13 @@ export class DelegationBook {
 
   /**
    * Ends a running task whose agent names no turn once its target rests. That turn is over, and nothing says how: it
-   * stays `unknown`, `finished` only as its ending. A rest on the turn's own background work ends nothing, nor does that
-   * of a worker whose process ended: Herdr 1 reads a killed Claude done before it reads its pane unknown.
+   * stays `unknown`, `finished` only as its ending. A rest on the turn's own background work ends nothing, nor does one
+   * over a card that waits for its person, nor that of a worker whose process ended: Herdr 1 reads a killed Claude done
+   * before it reads its pane unknown.
    */
   private rested(entry: Entry): boolean {
     if (!entry.untracked || entry.background || entry.delegation.state !== "working" || !isAgentAtRest(entry.status)) return false;
+    if (this.ports.waiting(entry.delegation.to)) return false;
     if (entry.gone !== undefined || entry.restarted !== undefined || this.ports.running(entry.pin) === false) return false;
     this.update(entry, { state: "unknown" }, false, "finished");
     return true;

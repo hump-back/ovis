@@ -539,7 +539,6 @@ process.stdin.on("data", (chunk) => {
         await Bun.sleep(50);
       }
       await browserCatalog();
-      const completed = typedSince(before);
       const { snapshot } = await (await fetch(url("/api/session/passive", {}, nativePane))).json() as { snapshot: SessionSnapshot };
       const pane = snapshot.panes.find(item => item.pane_id === nativePane);
       const target = pane && sessionBinding(pane, snapshot.herdr_lifetime);
@@ -551,7 +550,7 @@ process.stdin.on("data", (chunk) => {
       await herdrRpc("pane.report_agent", { pane_id: nativePane, source: "herdr:opencode", agent: "opencode", agent_session_id: NATIVE_SESSION, state: "idle" });
       const delivered = await frame((message) => message.type === "pending-messages" && Array.isArray(message.removed) && message.removed.length > 0);
       expect(JSON.stringify(delivered.removed)).not.toContain("error");
-      expect(await completed).toBe("@effect\t\u001b[200~apply it\u001b[201~\r");
+      expect(await typedSince(before)).toBe("@effect\t\u001b[200~apply it\u001b[201~\r");
     } finally { ws.close(); }
   });
   it("pastes a queued agent-only message whole when the pane is ready, its @effect left as text", async () => {
@@ -563,12 +562,11 @@ process.stdin.on("data", (chunk) => {
       await reportState("working");
       await untilStatus("working");
       await browserCatalog();
-      const completed = typedSince(before);
       ws.send(JSON.stringify({ type: "submit", id: 5, pane_id: nativePane, text: "@effect apply it", payload: "@effect apply it", delivery: "queue", agent_only: true }));
       expect(await frame((message) => message.type === "submit-result" && message.id === 5)).toMatchObject({ ok: true, pending: { state: "queued" } });
       await reportState("idle");
       await frame((message) => message.type === "pending-messages" && Array.isArray(message.removed) && message.removed.length > 0);
-      expect(await completed).toBe("\u001b[200~@effect apply it\u001b[201~\r");
+      expect(await typedSince(before)).toBe("\u001b[200~@effect apply it\u001b[201~\r");
     } finally { ws.close(); }
   });
   it("pastes an agent-only message queued while the pane is ready at once, its @effect left as text", async () => {
@@ -585,10 +583,9 @@ process.stdin.on("data", (chunk) => {
       // after an earlier turn herdr reads an idle report as done: either is a pane at rest
       await untilStatus("idle", "done");
       await browserCatalog();
-      const completed = typedSince(before);
       ws.send(JSON.stringify({ type: "submit", id: 6, pane_id: nativePane, text: "@effect apply it", payload: "@effect apply it", delivery: "queue", agent_only: true }));
       expect(await frame((message) => message.type === "submit-result" && message.id === 6)).toMatchObject({ ok: true });
-      expect(await completed).toBe("\u001b[200~@effect apply it\u001b[201~\r");
+      expect(await typedSince(before)).toBe("\u001b[200~@effect apply it\u001b[201~\r");
     } finally { ws.close(); }
   });
   async function socket() {
@@ -702,6 +699,7 @@ process.stdin.on("data", (chunk) => {
 
   const outcomesAt = async (port: number, pane: string): Promise<CommandOutcome[]> =>
     ((await (await fetch(`http://127.0.0.1:${port}/api/pane/prompt?pane_id=${encodeURIComponent(pane)}`)).json()) as { outcomes?: CommandOutcome[] }).outcomes ?? [];
+  // its five seconds are for the Enter alone: ask once the send is known to be out, not before a queue's wait
   const typedSince = (before: number): Promise<string> => new Promise((resolve, reject) => {
     const timeout = setTimeout(() => {
       typedWaiters.delete(check);

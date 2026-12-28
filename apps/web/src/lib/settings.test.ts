@@ -3,24 +3,24 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseThemeBlocks, parseThemeValue, resolveEntry, ThemeValueError } from "./themeCss.ts";
-import { LIGHT_ANSI_ROLES } from "./themeRoles.ts";
+import { LIGHT_ANSI_ROLES } from "../../../../packages/terminal/themes/themeRoles.ts";
 import baseline from "./themes.legacy-baseline.json";
 import { DEFAULT_THEME, ROLES, SHADOW_GEOMETRY, SUPPORTED_ENTRIES, THEME_IDS, themeColor as tableThemeColor } from "./themes.ts";
 import { DEFAULT_ID } from "../../../../scripts/generate-themes.ts";
 import { FONT_FAMILY_MAX_CHARS } from "./fontFamily.ts";
-import { DEFAULT_KEY_BAR_ITEMS, KEY_BAR_FULL_ITEMS, KEY_BAR_LEAN_ITEMS, migrateKeyBarItems , type KeyBarItem } from "./keyBar.ts";
+import { DEFAULT_KEY_BAR_ITEMS, KEY_BAR_FULL_ITEMS, KEY_BAR_LEAN_ITEMS, migrateKeyBarItems , type KeyBarItem } from "../../../../packages/terminal/keyBar.ts";
 import { SHARED_SETTING_KEYS } from "../../../../packages/protocol/preferences.ts";
 import { TELEMETRY_SETTINGS_KEYS, TELEMETRY_THEME_SIDE_KEYS, telemetrySettings } from "../../../../packages/protocol/telemetry.ts";
 import { NOTICE_VERSION } from "../../../../packages/protocol/telemetry-notice.ts";
-import { SETTING_SCOPE, telemetrySettingsSnapshot, alertPrefs, CHAT_LANE_MAX_REM, CHAT_LANE_MIN, chatFontSize, chatLaneLength, quickReplyButtons, terminalScrollbackBytes, terminalTheme, forgetPaneViews, wantsVoiceInput } from "./settings.ts";
-import { CHAT_WIDTHS, DEFAULT_SETTINGS, DICTATION_LANGUAGES, VOICE_BUTTONS, VOICE_ENGINES, WORKING_STYLES, type Settings } from "./settings-model.ts";
+import { SETTING_SCOPE, telemetrySettingsSnapshot, alertPrefs, CHAT_LANE_MAX_REM, CHAT_LANE_MIN, chatFontSize, chatLaneLength, quickReplyButtons, terminalScrollbackBytes, terminalTheme, forgetPaneViews } from "./settings.ts";
+import { CHAT_WIDTHS, DEFAULT_SETTINGS, WORKING_STYLES, type Settings } from "./settings-model.ts";
 import { CHAT_FONT_MAX, CHAT_FONT_MIN, clampTerminalLineHeight, QUICK_REPLIES_MAX, QUICK_REPLY_MAX_CHARS, sanitizeSettings, TERMINAL_LINE_HEIGHT_MAX, TERMINAL_LINE_HEIGHT_MIN, TERMINAL_LINE_HEIGHT_STEP } from "./settings-sanitize.ts";
 import { applyToDocument, KEY_BAR_REVISION_STORAGE_KEY, KEY_BAR_STORAGE_KEY, loadSettings, MOBILE_TERMINAL_QUERY, pcLoadOn, saveBootRows, saveSettings, secretFieldOn, TERMINAL_DISPLAY_MODE_STORAGE_KEY, TERMINAL_FONT_SIZE_STORAGE_KEY, TERMINAL_LINE_HEIGHT_STORAGE_KEY, TERMINAL_SECRET_FIELD_STORAGE_KEY, terminalFontSize, terminalKeepsWidth, terminalLineHeightSetting, terminalWrapsWide, WORKING_STYLE_STORAGE_KEY } from "./settings.ts";
-import { customRow, NO_CUSTOM_THEMES, readThemeFile, withTheme } from "./customThemes.ts";
+import { customRow, NO_CUSTOM_THEMES, readThemeFile, withTheme } from "../../../../packages/terminal/themes/customThemes.ts";
 import { CUSTOM_ROWS_STORAGE_KEY, CUSTOM_THEMES_STORAGE_KEY } from "./themeBoot.ts";
 import { sanitizeSettings as oldSanitizeSettings, saveSettings as oldSaveSettings } from "./settings.legacy-fixture.ts";
 import { themeFor } from "./themeFor.ts";
-import { RENDERER_KEY } from "./ghostty/rendererPick.ts";
+import { RENDERER_KEY } from "../../../../packages/terminal/ghostty/rendererPick.ts";
 import { readStoredAppearance, storedAppearance } from "./themeBoot.ts";
 import { tabPinKey } from "./tabPins.ts";
 
@@ -73,24 +73,6 @@ describe("settings saved across app versions", () => {
     }
     saveSettings(sanitizeSettings({ darkTheme: "tokyo-night" }));
     expect(readOld().palette).toBe("amber");
-  });
-
-  it("turns the mic off only where no choice of it was saved", () => {
-    expect(loadSettings().voiceInput).toBe("off");
-    putOld({ terminalFontSize: 18 });
-    expect(loadSettings().voiceInput).toBe("off");
-    for (const voiceInput of ["auto", "on", "off"] as const) {
-      putOld({ voiceInput });
-      expect(loadSettings().voiceInput).toBe(voiceInput);
-    }
-    putOld({ voiceInput: false });
-    expect(loadSettings().voiceInput).toBe("auto");
-    putOld({ voiceInput: true });
-    expect(loadSettings().voiceInput).toBe("on");
-    // an earlier version saved its whole record, its default Auto included, on any change
-    records.clear();
-    oldSaveSettings({ ...oldSanitizeSettings({}), terminalFontSize: 18 });
-    expect(loadSettings().voiceInput).toBe("auto");
   });
 
   it("keeps panel keys, key sequences, a kept custom bar and the person's own keys through an older tab's whole-record save", () => {
@@ -316,7 +298,6 @@ describe("settings saved across app versions", () => {
     ["agentGroups", "ovis:agent-groups", false, true],
     ["agentGroupSort", "ovis:agent-group-sort", "wait", "name"],
     ["agentSort", "ovis:agent-sort", { by: "order", reverse: false }, { by: "name", reverse: true }],
-    ["voiceEngine", "ovis:voice-engine", "auto", "browser"],
     ["composerArtifacts", "ovis:composer-artifacts", false, true],
     ["composerPasteSend", "ovis:composer-paste-send", false, true],
     ["composerAttachLongPaste", "ovis:composer-attach-long-paste", true, false],
@@ -407,17 +388,6 @@ describe("settings saved across app versions", () => {
     expect(sanitizeSettings({ terminalSecretField: "on" }).terminalSecretField).toBeNull();
     records.set(TERMINAL_SECRET_FIELD_STORAGE_KEY, "\"true\"");
     expect(loadSettings().terminalSecretField).toBeNull();
-  });
-
-  it("keeps Latin American Spanish after an old tab saves an unrelated preference", () => {
-    putOld({ voiceLanguage: "es-ES" });
-    expect(loadSettings().voiceLanguage).toBe("es-ES");
-    const olderTab = readOld();
-    saveSettings({ ...loadSettings(), voiceLanguage: "es-419" });
-    oldSaveSettings({ ...olderTab, terminalFontSize: 18 });
-    expect(loadSettings()).toMatchObject({ voiceLanguage: "es-419", terminalFontSize: 18 });
-    saveSettings({ ...loadSettings(), voiceLanguage: "auto" });
-    expect(loadSettings().voiceLanguage).toBe("auto");
   });
 
   it("keeps the file text size in its own key, out of an old tab's whole-record save", () => {
@@ -656,8 +626,6 @@ it("keeps only supported choices and falls back to each setting's default", () =
     ["agentMarks", "color", ["mono"], ["Mono", "off"]],
     ["phoneTabs", "row", ["header"], ["sheet"]],
     ["keyBarCustomStyle", "full", ["lean"], ["custom"]],
-    ["voiceEngine", "auto", VOICE_ENGINES, ["openai", "Browser"]],
-    ["voiceLanguage", "auto", DICTATION_LANGUAGES, ["hu", "hu-hu", "xx-XX", "auto "]],
     ["language", "system", ["ko", "ja", "zh", "en"], ["tr"]],
     ["usageCount", "left", ["used"], ["half"]],
     ["usageGlance", "session", ["week"], ["nearest"]],
@@ -676,10 +644,9 @@ it("keeps only supported choices and falls back to each setting's default", () =
     for (const value of [null, true, 1, "", ...invalid]) expect(sanitizeSettings({ [key]: value })[key], key).toBe(fallback);
   }
   expect(SETTING_SCOPE).toMatchObject({
-    terminalRenderer: "device", predictiveEcho: "device", keyBarCustomStyle: "device", voiceEngine: "device",
+    terminalRenderer: "device", predictiveEcho: "device", keyBarCustomStyle: "device",
     workingStyle: "device", markdownStyle: "shared", usageSort: "shared",
   });
-  expect(sanitizeSettings({ voiceLanguage: "es-419" }).voiceLanguage).toBe("es-419");
 });
 
 it("ignores retired settings and reports their fixed values", () => {
@@ -722,11 +689,6 @@ it("keeps a terminal's scrollback at one of the offered sizes, and gives a new t
 });
 
 describe("telemetry settings snapshot", () => {
-  it("does not send the new dictation locale to older PCs and collectors", () => {
-    const snapshot = telemetrySettingsSnapshot(sanitizeSettings({ voiceLanguage: "es-419" }));
-    expect(telemetrySettings(snapshot)?.voiceLanguage).toBe("auto");
-  });
-
   it("reports current enum, boolean and bounded scalar values", () => {
     const choices = {
       terminalInputMode: "direct",
@@ -747,8 +709,6 @@ describe("telemetry settings snapshot", () => {
       usageCount: "left",
       usageGlance: "session",
       defaultView: "chat",
-      voiceInput: "on",
-      voiceLanguage: "ko-KR",
       wrapCode: true,
       paletteLight: "catppuccin",
       paletteDark: "amber",
@@ -758,7 +718,7 @@ describe("telemetry settings snapshot", () => {
       diffStyle: "split",
     } as const;
     const snapshot = telemetrySettingsSnapshot(sanitizeSettings({ ...choices }));
-    expect(NOTICE_VERSION).toBe(6);
+    expect(NOTICE_VERSION).toBe(7);
     expect(snapshot).toMatchObject({ ...choices, markdownWidth: "readable" });
     expect(telemetrySettings(snapshot)).toEqual(snapshot);
     expect(telemetrySettingsSnapshot(DEFAULT_SETTINGS)).toMatchObject({
@@ -1141,32 +1101,6 @@ describe("quick replies", () => {
   });
 });
 
-describe("microphone button", () => {
-  it("is off until chosen, and reads a record from before it had three places", () => {
-    expect(DEFAULT_SETTINGS.voiceInput).toBe("off");
-    expect(sanitizeSettings({}).voiceInput).toBe("off");
-    for (const voiceInput of VOICE_BUTTONS) expect(sanitizeSettings({ voiceInput }).voiceInput).toBe(voiceInput);
-    expect(sanitizeSettings({ voiceInput: true }).voiceInput).toBe("on");
-    expect(sanitizeSettings({ voiceInput: false }).voiceInput).toBe("auto");
-    for (const voiceInput of [null, 1, "yes", "ON"]) expect(sanitizeSettings({ voiceInput }).voiceInput).toBe("off");
-  });
-
-  it("is asked for in the chat off a phone on auto, everywhere when on and nowhere when off", () => {
-    for (const mode of ["chat", "terminal"] as const) for (const phone of [false, true]) expect(wantsVoiceInput(sanitizeSettings({}).voiceInput, mode, phone)).toBe(false);
-    expect(wantsVoiceInput(sanitizeSettings({ voiceInput: "auto" }).voiceInput, "chat", false)).toBe(true);
-    expect(wantsVoiceInput(sanitizeSettings({ voiceInput: false }).voiceInput, "chat", false)).toBe(true);
-    expect(wantsVoiceInput("auto", "chat", false)).toBe(true);
-    expect(wantsVoiceInput("auto", "chat", true)).toBe(false);
-    expect(wantsVoiceInput("auto", "terminal", false)).toBe(false);
-    for (const mode of ["chat", "terminal"] as const) {
-      for (const phone of [false, true]) {
-        expect(wantsVoiceInput("on", mode, phone)).toBe(true);
-        expect(wantsVoiceInput("off", mode, phone)).toBe(false);
-      }
-    }
-  });
-});
-
 it("shares usage sources and bounds the custom order and hidden list", () => {
   expect(SETTING_SCOPE.usageSource).toBe("shared");
   expect(DEFAULT_SETTINGS.usageSource).toBe("*");
@@ -1360,7 +1294,7 @@ describe("palette", () => {
 it("sanitizes input modes and shortcut overrides without accepting arbitrary commands", () => {
   expect(sanitizeSettings({ terminalInputMode: "bad" }).terminalInputMode).toBe("auto");
   expect(sanitizeSettings({ terminalInputMode: "line" }).terminalInputMode).toBe("line");
-  expect(sanitizeSettings({ shortcutOverrides: { palette: "p", settings: null, voice: "x", unknown: "x", "next-pane": "rm -rf" } }).shortcutOverrides).toEqual({ palette: "p", settings: null });
+  expect(sanitizeSettings({ shortcutOverrides: { palette: "p", settings: null, unknown: "x", "next-pane": "rm -rf" } }).shortcutOverrides).toEqual({ palette: "p", settings: null });
 });
 
 it("resets Theme to the theme a fresh device starts on, so Reset never shows on a fresh device or turns a light OS dark", () => {
@@ -1423,8 +1357,8 @@ it("rejects invalid agent launch modes, model IDs and effort values", () => {
 
 it("keeps each agent's permission only where its launch takes it, and none by default", () => {
   expect(DEFAULT_SETTINGS.agentPermissions).toEqual({});
-  expect(sanitizeSettings({ agentPermissions: { copilot: "on", devin: "smart", grok: "yolo", gjc: "on", omo: 1, kiro: "off" } }).agentPermissions).toEqual({ copilot: "on", devin: "smart" });
-  expect(sanitizeSettings({ agentPermissions: ["copilot"] }).agentPermissions).toEqual({});
+  expect(sanitizeSettings({ agentPermissions: { opencode: "on", qwen: "plan", grok: "yolo", cursor: "on", omo: 1, agy: "off" } }).agentPermissions).toEqual({ opencode: "on", qwen: "plan" });
+  expect(sanitizeSettings({ agentPermissions: ["opencode"] }).agentPermissions).toEqual({});
   expect(sanitizeSettings({}).agentPermissions).toEqual({});
 });
 

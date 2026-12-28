@@ -2,10 +2,11 @@
  * Git clone, issue/PR URL inspection, and cross-workspace open PR overview on this PC.
  * Uses only the PC's existing git, gh, and glab sign-ins: Ovis never stores or proxies forge tokens.
  */
-import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 
+import { hasGit } from "../../../../packages/hc/git.ts";
 import { gitEnvironment } from "../../../../packages/hc/worktrees.ts";
 import type {
   GitResolveResponse,
@@ -16,6 +17,8 @@ import type {
   WorkspaceCloneResponse,
 } from "../../../../packages/protocol/pull-request.ts";
 import { expandedPath } from "./directories.ts";
+import { folderToTrust, NOT_TRUSTED } from "./git-refusal.ts";
+import { httpUrl } from "./pull-request.ts";
 import type { SessionPullRequestRef } from "./session-prs.ts";
 
 export class GitStartError extends Error {
@@ -86,6 +89,12 @@ async function readCapped(stream: ReadableStream<Uint8Array>, maxBytes: number):
     }
   }
   return Buffer.concat(chunks).toString("utf8");
+}
+
+const NO_GIT = { code: "git_unavailable", message: "git is not installed on this PC." };
+/** Without git nothing can be cloned or begun at an address, and a failed start of it would tell nobody why. */
+function needsGit(): void {
+  if (!hasGit()) throw new GitStartError(NO_GIT.code, NO_GIT.message, 409);
 }
 
 async function runCmd(argv: string[], cwd: string, deadlineMs: number): Promise<{ code: number; stdout: string; stderr: string; timedOut: boolean }> {
@@ -327,6 +336,7 @@ export async function resolveGitTarget(input: string, workspaces: readonly OpenW
   if (parsed === null) {
     throw new GitStartError("invalid_git_target", "Enter owner/repo or a valid GitHub, GitLab, or Git URL.", 400);
   }
+  needsGit();
 
   // Match against already-open workspaces on this PC (prefer main checkout over linked worktree)
   const sortedWs = [...workspaces].sort((a, b) => Number(a.is_linked_worktree) - Number(b.is_linked_worktree));
@@ -476,14 +486,36 @@ function isValidCloneUrl(url: string): boolean {
   }
 }
 
+/** Why git cloned nothing: its first line only says that it began. */
+export function cloneRefusal(stderr: string): GitStartError {
+  const said = stderr.split("\n").map((line) => line.trim()).filter((line) => line !== "" && !line.startsWith("Cloning into ")), why = said.find((line) => line.startsWith("fatal: ")) ?? said[0] ?? "git clone failed";
+  // a forge answers the same for a repository that is not there and for one that this sign-in may not read
+  const denied = /could not read Username|Authentication failed|repository (?:'.*' )?not found|Permission denied \(|returned error: 40[134]/i.test(stderr);
+  return new GitStartError(denied ? "clone_denied" : "clone_failed", denied ? `There is no such repository, or git on this PC may not read it. (${why})` : why, 422);
+}
+
+/** The folders a clone runs into now, by what they are however they were called. */
+const cloning = new Set<string>();
+function calledReally(path: string): string {
+  try { return realpathSync.native(path); }
+  catch { const above = dirname(path); return above === path ? path : join(calledReally(above), basename(path)); }
+}
+
+const isWithin = (folder: string, path: string): boolean => path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
+
 export async function cloneRepository(req: WorkspaceCloneRequest): Promise<WorkspaceCloneResponse> {
   const httpsUrl = req.clone_url.trim();
   const sshUrl = typeof req.ssh_url === "string" && req.ssh_url.trim() ? req.ssh_url.trim() : null;
   if (!isValidCloneUrl(httpsUrl)) throw new GitStartError("invalid_clone_url", "Only HTTPS or SSH git repository URLs are allowed.", 400);
   if (sshUrl && !isValidCloneUrl(sshUrl)) throw new GitStartError("invalid_clone_url", "Invalid SSH clone URL.", 400);
+  needsGit();
 
   const absTarget = expandedPath(req.target_dir.trim(), "chosen");
   if (!absTarget) throw new GitStartError("invalid_target_dir", "Choose a valid destination folder on this PC.", 400);
+
+  const key = calledReally(absTarget);
+  // also in one that is being filled, or around it: git empties the folder of a clone that fails, with all that lies in it
+  if ([...cloning].some((one) => one === key || isWithin(one, key) || isWithin(key, one))) throw new GitStartError("clone_running", "A clone into that folder, or one in it or around it, is running already.", 409);
 
   // If destination already exists: allow reusing ONLY if it's already a checkout of the same remote!
   if (existsSync(absTarget)) {
@@ -504,30 +536,36 @@ export async function cloneRepository(req: WorkspaceCloneRequest): Promise<Works
     catch { throw new GitStartError("invalid_target_dir", "Could not create the parent folder for this clone.", 400); }
   }
 
-  // Try SSH first if provided; automatically fall back to HTTPS on SSH auth / host key failure (t3code pattern)
-  if (sshUrl) {
-    const sshRes = await runCmd(["git", "clone", "--", sshUrl, absTarget], parent, CLONE_DEADLINE_MS);
-    if (!sshRes.timedOut && sshRes.code === 0) {
-      return { path: absTarget, cloned_via: "ssh" };
+  // the folder is made here, in one step: whoever comes second finds it there, and only what this attempt made is taken away
+  let made: number;
+  try { mkdirSync(absTarget); made = statSync(absTarget).ino; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new GitStartError("target_exists", "Something was put at that destination path just now.", 409);
+    throw new GitStartError("invalid_target_dir", "This PC may not make a folder there.", 400);
+  }
+  const takeAway = (): void => { try { if (statSync(absTarget).ino === made) rmSync(absTarget, { recursive: true, force: true }); } catch {} };
+  /** Git empties it where a clone fails, but not where only its files could not be written, and then takes it for none that is empty. */
+  const empty = (): void => { if (statSync(absTarget).ino === made) for (const name of readdirSync(absTarget)) rmSync(join(absTarget, name), { recursive: true, force: true }); };
+  cloning.add(key);
+  let done = false;
+  try {
+    // Try SSH first if provided; automatically fall back to HTTPS on SSH auth / host key failure (t3code pattern). git
+    // empties the folder of a clone that failed, and leaves it, as it did not make it
+    if (sshUrl) {
+      const sshRes = await runCmd(["git", "clone", "--", sshUrl, absTarget], parent, CLONE_DEADLINE_MS);
+      done = !sshRes.timedOut && sshRes.code === 0;
+      if (done) return { path: absTarget, cloned_via: "ssh" };
+      empty();
     }
-    try { if (existsSync(absTarget)) rmSync(absTarget, { recursive: true, force: true }); } catch {}
-    const authFail = /permission denied|publickey|host key verification failed|could not read from remote/i.test(sshRes.stderr);
-    if (!authFail && !sshRes.timedOut) {
-      // Still try HTTPS once as a safe fallback for public repos without SSH setup
-    }
+    const httpsRes = await runCmd(["git", "clone", "--", httpsUrl, absTarget], parent, CLONE_DEADLINE_MS);
+    if (httpsRes.timedOut) throw new GitStartError("clone_timeout", "git clone timed out before finishing.", 504);
+    if (httpsRes.code !== 0) throw cloneRefusal(httpsRes.stderr);
+    done = true;
+    return { path: absTarget, cloned_via: "https" };
+  } finally {
+    if (!done) takeAway();
+    cloning.delete(key);
   }
-
-  const httpsRes = await runCmd(["git", "clone", "--", httpsUrl, absTarget], parent, CLONE_DEADLINE_MS);
-  if (httpsRes.timedOut) {
-    try { if (existsSync(absTarget)) rmSync(absTarget, { recursive: true, force: true }); } catch {}
-    throw new GitStartError("clone_timeout", "git clone timed out before finishing.", 504);
-  }
-  if (httpsRes.code !== 0) {
-    try { if (existsSync(absTarget)) rmSync(absTarget, { recursive: true, force: true }); } catch {}
-    const firstLine = httpsRes.stderr.split("\n").find((l) => l.trim().length > 0) ?? "git clone failed";
-    throw new GitStartError("clone_failed", firstLine, 422);
-  }
-  return { path: absTarget, cloned_via: "https" };
 }
 
 /** Fetches a PR/MR head ref (`refs/pull/<n>/head`) into FETCH_HEAD so a worktree can start from it. */
@@ -610,7 +648,7 @@ function mapGhPrRow(repo: string, repo_name: string, row: Record<string, unknown
     host: "github" as const,
     number: num,
     title: typeof row.title === "string" ? row.title : `#${num}`,
-    url: typeof row.url === "string" ? row.url : `https://github.com/${repo}/pull/${num}`,
+    url: httpUrl(row.url) ?? `https://github.com/${repo}/pull/${num}`,
     head_ref: typeof row.headRefName === "string" ? row.headRefName : "",
     base_ref: typeof row.baseRefName === "string" ? row.baseRefName : "main",
     state,
@@ -622,24 +660,21 @@ function mapGhPrRow(repo: string, repo_name: string, row: Record<string, unknown
   };
 }
 
-export async function listOpenPullRequests(workspaces: readonly OpenWorkspaceContext[], refresh = false): Promise<PullRequestsOverviewResponse> {
-  const gh = Bun.which("gh");
-  if (!gh) {
-    return {
-      items: [],
-      repos_checked: 0,
-      cli_warning: { code: "gh_missing", message: "GitHub CLI (gh) is not installed on this PC." },
-    };
-  }
-
+export async function listOpenPullRequests(workspaces: readonly OpenWorkspaceContext[], refresh = false, gh: string | null = Bun.which("gh")): Promise<PullRequestsOverviewResponse> {
+  const nothing = (code: string, message: string): PullRequestsOverviewResponse => ({ items: [], repos_checked: 0, cli_warning: { code, message } });
+  const withoutGh = nothing("gh_missing", "GitHub CLI (gh) is not installed on this PC.");
+  if (!hasGit()) return nothing(NO_GIT.code, NO_GIT.message);
   // Group open workspaces by GitHub repo and collect current branch per workspace
   const repoMainWs = new Map<string, { repo: string; repo_name: string; workspace_id: string }>();
   const branchToWs = new Map<string, { repo: string; repo_name: string; branch: string; workspace_id: string; pane_id: string | null }>();
 
+  let refusedFolder: string | null = null;
   for (const ws of workspaces) {
     if (!ws.cwd || !existsSync(ws.cwd)) continue;
     const key = await gitRemoteOrigin(ws.cwd);
+    if (key === null && refusedFolder === null) refusedFolder = await folderToTrust(ws.cwd);
     if (!key || !key.startsWith("github.com/")) continue;
+    if (gh === null) return withoutGh;
     const repo = key.slice("github.com/".length);
     const repoName = repo.split("/").pop() ?? repo;
     if (!repoMainWs.has(repo) || !ws.is_linked_worktree) {
@@ -656,8 +691,10 @@ export async function listOpenPullRequests(workspaces: readonly OpenWorkspaceCon
 
   const hasSessionPrs = workspaces.some((ws) => (ws.session_prs?.length ?? 0) > 0);
   if (repoMainWs.size === 0 && !hasSessionPrs) {
-    return { items: [], repos_checked: 0, cli_warning: null };
+    if (refusedFolder === null) return { items: [], repos_checked: 0, cli_warning: null };
+    return nothing(NOT_TRUSTED.code, `${NOT_TRUSTED.message} (${toHomeRelative(refusedFolder)}). To trust it, run git config --global --add safe.directory with its path on this PC.`);
   }
+  if (gh === null) return withoutGh;
 
   const now = Date.now();
   const itemsByKey = new Map<string, PullRequestOverviewItem>();

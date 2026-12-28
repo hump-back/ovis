@@ -1,7 +1,20 @@
 /**
- * Paid checks of the native task SDK (docs/live-agent-matrix.md). Without --live nothing starts and no host is contacted.
- * The default is the task matrix (native-matrix.ts). `handoffs` runs the caller-to-worker pairs in this file on a dedicated
- * test PC: that run stops on the first failure and leaves the disposable workspaces for inspection.
+ * Paid checks of the native task SDK. Without --live nothing starts and no host is contacted. Exit 1 means a cell or a
+ * pair failed, was unproven or was skipped, exit 2 wrong arguments. Exit 0 does not mean that every cell ran: those of
+ * a missing or signed-out agent are `unsupported`, so read the rows and the summary too.
+ *
+ * The default is the task matrix (native-matrix.ts), on a disposable host it starts itself. Its test PC needs:
+ * - each agent signed in: a key that is only in the shell reaches no worker, and what a worker does stays in that
+ *   account's usual history;
+ * - OVIS_MATRIX_FOLDER, an empty folder each agent already trusts, else one that asks about new folders stops there;
+ * - the Ovis workspace skill, and leave to run `ovis sdk call` unasked, else a cell ends as `waiting_for_person`;
+ * - for Codex, OVIS_CODEX_SHELL=1, herdr-core and a version in the `sdk` range of packages/protocol/agents/codex.json:
+ *   Ovis cannot confirm the conversation of another one, so none of its cells can pass;
+ * - for Pi, `bun scripts/install-pi-integration.ts` and --attended, since it asks before each command.
+ *
+ * `handoffs` runs the caller-to-worker pairs in this file on a dedicated test PC, against the loopback host that
+ * OVIS_MATRIX_URL names (OVIS_MATRIX_TOKEN when it asks for one), which starts with no terminals and no tasks. That run
+ * stops on the first failure and leaves the disposable workspaces for inspection.
  */
 import { closeSync, constants, fstatSync, mkdtempSync, openSync, readSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -1,4 +1,4 @@
-/** The herdr plugin and SSH setup require the same release. A running daemon can be older than the CLI. */
+/** The release the herdr plugin requires. A running daemon can be older than the CLI. */
 export const MIN_HERDR_VERSION = "0.9.3";
 
 /** Only a version from the CLI's own line can appear in a check report. */

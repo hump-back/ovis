@@ -249,19 +249,16 @@ describe("a dismissed relay notice before the announced date", () => {
 describe("relayNoticeOf", () => {
   const relay: RelayStatus = { ...baseRelay, phase: "error", pass: { state: "limit", relay: null, enforce_at: null, refused: true } };
 
-  it("shows nothing to a watch-only or Portal session", () => {
+  it("shows nothing to a watch-only session", () => {
     expect(relayNoticeOf({ auth: { required: false, authenticated: true, via: "device", role: "drive" }, relay })).toEqual({ kind: "pc-limit", enforceAt: null });
     expect(relayNoticeOf({ auth: { required: false, authenticated: true, via: "device", role: "watch" }, relay })).toBeNull();
-    expect(relayNoticeOf({ auth: { required: false, authenticated: true, via: "portal", role: "drive" }, relay })).toBeNull();
   });
 
-  it("shows nothing to a relay driver or a Portal visitor signed in with the token or a device", () => {
-    const portal = { token_configured: true, pairing_gate: "closed", bind_scope: "loopback", observed_ingress: "portal", public_exposure: "unknown" } as const;
+  it("shows nothing to a relay driver, or to a device that came in through the relay", () => {
+    const relayed = { token_configured: true, pairing_gate: "closed", bind_scope: "loopback", observed_ingress: "relay", public_exposure: "unknown" } as const;
     expect(relayNoticeOf({ auth: { required: false, authenticated: true, via: "local", role: "drive" }, relay })).toEqual({ kind: "pc-limit", enforceAt: null });
     expect(relayNoticeOf({ auth: { required: false, authenticated: true, via: "relay", role: "drive" }, relay })).toBeNull();
-    expect(relayNoticeOf({ auth: { required: false, authenticated: true, via: "token", role: "drive" }, relay, security: portal })).toBeNull();
-    expect(relayNoticeOf({ auth: { required: false, authenticated: true, via: "device", role: "drive" }, relay, security: portal })).toBeNull();
-    expect(relayNoticeOf({ auth: { required: false, authenticated: true, via: "device", role: "drive" }, relay, security: { ...portal, observed_ingress: "relay" } })).toBeNull();
+    expect(relayNoticeOf({ auth: { required: false, authenticated: true, via: "device", role: "drive" }, relay, security: relayed })).toBeNull();
   });
 
   it("shows nothing to a visitor let in by an open server, and still shows where the answer names no way in", () => {

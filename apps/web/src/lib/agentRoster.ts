@@ -18,16 +18,15 @@ export interface AgentRosterOptions {
   /** Activity the other way: an agent that needs you still first, then the oldest change first */
   reverse?: boolean;
   seqs(machineId: string): ReadonlyMap<string, number>;
-  /** the change time Activity orders several PCs' rows by (lib/sidebarActivity.tsx keeps a held row's); absent, the pane's own */
+  /** the time Activity orders several PCs' rows by (lib/sidebarActivity.tsx: when the state began, a held row's where its work did); absent, the pane's own */
   changedAt?: ((machineId: string, pane: SidebarAgent["pane"]) => number | undefined) | undefined;
   pinned: readonly string[];
 }
 
 /**
  * Agent rows as the list draws them: pinned first, then herdr's order or Activity. With agents on
- * more than one PC, Activity orders them across PCs by the hub's change times
- * (HerdrPane.changed_at, or the time `changedAt` keeps for a row held at work), never by two PCs' own counters, which
- * count from origins of their own;
+ * more than one PC, Activity orders them across PCs by time (`changedAt`; without it, the hub's HerdrPane.changed_at),
+ * never by two PCs' own counters, which count from origins of their own;
  * rows with no time yet keep their PC's Activity order after the dated ones, and helpers stay
  * right under their agent.
  */

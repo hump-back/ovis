@@ -11,7 +11,7 @@ const left = [
   { pane_id: "c", agent: "opencode", why: "herdr_core_copy_ended" },
   { pane_id: "d", agent: "pi", why: "herdr_core_unknown" },
   { pane_id: "e", agent: "omp", why: "unchecked" },
-  { pane_id: "f", agent: "gjc", why: "reopened" },
+  { pane_id: "f", agent: "omo", why: "reopened" },
   { pane_id: "g", agent: "hermes", why: "reopen_unconfirmed" },
 ];
 const interrupted: MovePlanResponse = { available: true, plan, status: { state: "interrupted", reason: "core_taken", left, reopen: { move: "m1", panes: ["b"] } } };
@@ -40,7 +40,7 @@ test("shows an interrupted move's confirmed, unchecked and unconfirmed agents an
   answer = interrupted;
   await openResult("Move…");
   expect({ reopenable: group("reopenable"), ended: group("ended"), running: group("running"), unknown: group("unknown"), reopened: group("reopened") })
-    .toEqual({ reopenable: ["Claude Code"], ended: ["OpenCode"], running: ["Codex"], unknown: ["pi", "Oh My Pi"], reopened: ["Gajae Code"] });
+    .toEqual({ reopenable: ["Claude Code"], ended: ["OpenCode"], running: ["Codex"], unknown: ["pi", "Oh My Pi"], reopened: ["OmO"] });
   expect(button("Reopen 1 agent in herdr")).not.toBeNull();
   expect(group("unconfirmed")).toEqual(["Hermes"]);
   expect(group("other")).toEqual([]);

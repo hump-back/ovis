@@ -6,8 +6,8 @@ import { normalize, posix } from "node:path";
 import { aclReader, trustRefusal } from "../herdr-core/discovery.ts";
 import { harmlessGroups } from "../platform/harmless-groups.ts";
 import { herdrAcceptsConnection } from "../herdr/client.ts";
-import type { FoundHerdrSession } from "../../../packages/protocol/machines.ts";
 
+export interface FoundHerdrSession { socket_path: string; session?: string; label: string }
 export interface HerdrDiscoveryHost {
   home: string;
   xdg?: string | undefined;
@@ -237,9 +237,9 @@ export function heldHerdrSocketStatus(path: string, place: HerdrSocketPlace): "u
 }
 
 /**
- * discoverHerdrSessions for the machine profile: a candidate whose walk from `/` refuses its folder is never
+ * The herdr sessions running on this PC, for the machine profile: a candidate whose walk from `/` refuses its folder is never
  * connected to and is not a session found, so one safe session beside an unsafe one is the one found. The rest,
- * this account's socket under its herdr folders and answering, is chosenHerdrSocketStatus's, as discovery's.
+ * this account's socket under its herdr folders and answering, is chosenHerdrSocketStatus's.
  * `refused`: the walk's reason for the first candidate it dropped (null: it dropped none), for the owner when no
  * session is found.
  */
@@ -259,27 +259,6 @@ export async function discoverPinnableHerdrSessions(host: HerdrDiscoveryHost = c
   };
 }
 
-export async function discoverHerdrSessions(host: HerdrDiscoveryHost = currentHost()): Promise<FoundHerdrSession[]> {
-  const scope = await discoveryScope(host);
-  const results = await Promise.all([...scope.paths].map(async (path): Promise<FoundHerdrSession | null> => {
-    if (await chosenHerdrSocketStatus(path, host, scope) !== "usable") return null;
-    const session = sessionOf(path, scope.dirs);
-    return { socket_path: path, ...(session ? { session } : {}), label: session ?? "Default session" };
-  }));
-  return results.filter((result): result is FoundHerdrSession => result !== null);
-}
-
 export function validHerdrSocket(value: unknown): value is string {
   return typeof value === "string" && value.length <= 4096 && value.startsWith("/") && value.endsWith("/herdr.sock") && !/[\0\r\n]/.test(value);
-}
-
-/** `home`: the listing PC's home, whose throwaway folders (throwawayPath) are left out too. */
-export function parseFoundHerdrSessions(value: unknown, home?: string): FoundHerdrSession[] {
-  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_CANDIDATES) throw new Error("The PC returned an invalid list of herdr sessions");
-  return value.map((row: unknown) => {
-    if (typeof row !== "object" || row === null || !("socket_path" in row) || !validHerdrSocket(row.socket_path)
-      || !("label" in row) || typeof row.label !== "string" || row.label.length > 256
-      || "session" in row && (typeof row.session !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(row.session))) throw new Error("The PC returned an invalid herdr session");
-    return { socket_path: row.socket_path, label: row.label, ...("session" in row && typeof row.session === "string" ? { session: row.session } : {}) };
-  }).filter((row) => { const session = row.session ?? sessionOf(row.socket_path); return !(session && testHerdrSession(session)) && !(home && throwawayPath(row.socket_path, home)); });
 }

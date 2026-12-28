@@ -3,7 +3,7 @@
  * of the active pane tells it at each change (useTerminalMount.ts onPredictionStatus).
  */
 import { useSyncExternalStore } from "react";
-import type { PredictStatus } from "./terminalInput/predict.ts";
+import type { PredictStatus } from "../../../../packages/terminal/terminalInput/predict.ts";
 
 let current: PredictStatus | null = null;
 const listeners = new Set<() => void>();

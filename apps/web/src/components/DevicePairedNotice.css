@@ -1,4 +1,4 @@
-/* Shared with UnconfirmedPcNotices.tsx, DesktopAppHint.tsx, and notice-prompt-geometry-regression.ts. */
+/* Shared with UnconfirmedPcNotices.tsx and notice-prompt-geometry-regression.ts. */
 .update-notice.is-paired > svg {
   flex: 0 0 auto;
   width: var(--icon-size);

@@ -1,5 +1,4 @@
 {
-  "apps/desktop/src/connectScreen.test.ts": 3,
   "scripts/check.test.ts": 1,
   "scripts/keyboard-viewport-regression.ts": 1,
   "apps/cli/plugin-link.test.ts": 2,
@@ -34,9 +33,9 @@
   "apps/web/src/components/UnconfirmedPcNotices.test.tsx": 1,
   "apps/web/src/lib/connectionTrace.test.ts": 16,
   "apps/web/src/lib/conversationFetch.test.ts": 2,
-  "apps/web/src/lib/notifications.test.ts": 1,
+  "next/bridge/lib/notifications.test.ts": 1,
   "apps/web/src/lib/relay/accountController.renew.test.ts": 1,
-  "apps/web/src/lib/relay/directSocket.test.ts": 16,
+  "next/bridge/lib/relay/directSocket.test.ts": 16,
   "apps/web/src/lib/relay/shellFirstLink.test.tsx": 1,
   "apps/web/src/lib/workspaceOrder.test.ts": 7,
   "apps/web/src/pwa.test.ts": 1

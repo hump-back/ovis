@@ -25,42 +25,29 @@ async function seen(release: FakeRelease, at: string): Promise<string> {
   return output.trimEnd();
 }
 
-const feed = (share: number, url = "Ovis.exe"): string => `${JSON.stringify({ version: "1.2.3", files: [{ url, sha512: "x" }], stagingPercentage: share }, null, 2)}\n`;
-const FEEDS = ["latest-linux.yml", "latest-mac.yml", "latest.yml"];
 const HOSTS = ["ovis-pty-sidecar-linux-x64", "ovis-pty-sidecar-linux-arm64", "ovis-pty-sidecar-darwin-universal"];
 const each = (names: string[], bytes: (name: string) => string): Record<string, string> => Object.fromEntries(names.map((name) => [name, bytes(name)]));
 const sums = (files: Record<string, string>): string => Object.entries(files).map(([name, bytes]) => `${sha256(Buffer.from(bytes))}  ${name}`).join("\n");
 
 /** One upload to a published release: the step that makes it, the folder and files it takes, and the release as the check before saw it. */
-interface Upload { step: Step; folder: string; files: Record<string, string>; before: Record<string, string>; env?: Record<string, string> }
+interface Upload { step: Step; folder: string; files: Record<string, string>; before: Record<string, string>; env?: Record<string, string>; digests?: boolean }
+const DOCS = ["ovis-server.json", "ovis-server.json.sig", "ovis-launcher-server.json", "ovis-launcher-server.json.sig"];
 const hostSet = { ...each(HOSTS, (name) => `new ${name}`), "SHA256SUMS": "new sums", "ovis-pty-sidecar.json": "new manifest" };
 const UPLOADS: Record<string, Upload> = {
   "release.yml's hosted shell": {
     step: step("release.yml", "shell-attach", "Attach the shell tarball and its SHA-256 to the release"), folder: "shell", before: { "ovis-server.json": "server" },
     files: { "dist-shell.tar.gz": "new shell", "dist-shell.tar.gz.sha256": "new sum" }, env: { EXPECTED_SHA256: sha256(Buffer.from("new shell")) },
   },
-  "desktop.yml's first desktop files": {
-    step: step("desktop.yml", "attach", "Attach the desktop app to the release"), folder: "release", before: { "ovis-server.json": "server" },
-    files: { "Ovis-linux-x64.deb": "new deb", "Ovis-win-x64.exe": "new exe", ...each(FEEDS, () => feed(25)) },
-  },
-  "desktop.yml's rebuilt desktop files": {
-    step: step("desktop.yml", "attach", "Attach the desktop app to the release"), folder: "release", before: { "Ovis-win-x64.exe": "old exe", "latest.yml": "old feed" },
-    files: { "Ovis-linux-x64.deb": "new deb", "Ovis-win-x64.exe": "new exe", ...each(["latest-mac.yml", "latest.yml"], () => feed(25)) },
-  },
-  "desktop-rollout.yml's feeds": {
-    step: step("desktop-rollout.yml", "attach", "Replace the release's update feeds"), folder: "feeds", before: { "Ovis-win-x64.exe": "exe", ...each(FEEDS, () => feed(25)) },
-    files: each(FEEDS, () => feed(100)), env: { BEFORE: "25" },
-  },
   "pty-sidecar-attach.yml's Rust PTY host": {
     step: step("pty-sidecar-attach.yml", "attach", "Attach the Rust PTY host to the release"), folder: "pty-sidecar-attach", before: { "ovis-pty-sidecar-linux-x64": "old host", SHA256SUMS: "old sums" },
-    files: hostSet, env: { SUMS: sums(hostSet), RELEASE_DOCS: ["ovis-server.json", "ovis-server.json.sig", "ovis-launcher-server.json", "ovis-launcher-server.json.sig"].map((name) => `absent  ${name}`).join("\n") },
+    files: hostSet, env: { SUMS: sums(hostSet), RELEASE_DOCS: DOCS.map((name) => `absent  ${name}`).join("\n") },
   },
 };
 
 /** Runs `upload`'s step against a release as the check before saw it; `arrange` changes the release between that check and the step. */
 async function run<T>(upload: Upload, arrange: (release: FakeRelease) => void, then: (at: { release: FakeRelease; code: number; output: string; again: () => Promise<{ code: number; output: string }> }) => T | Promise<T>): Promise<T> {
   return await withTempDir("rar-", async (at) => {
-    const release = new FakeRelease(TAG, upload.before);
+    const release = new FakeRelease(TAG, upload.before, upload.digests);
     try {
       mkdirSync(join(at, upload.folder));
       for (const [name, bytes] of Object.entries(upload.files)) writeFileSync(join(at, upload.folder, name), bytes);
@@ -135,6 +122,35 @@ describe.each(Object.entries(UPLOADS))("%s", (_, upload) => {
     })));
   });
 
+  test("are finished by a rerun where GitHub names no digest, by the bytes, and never over another run's file", async () => {
+    const plain = { ...upload, digests: false };
+    const name = Object.keys(upload.files).at(-1)!;
+    const count = await requests(plain);
+    await Promise.all(range(count).flatMap((at) => [false, true].map((replaced) => run(plain, (release) => { release.dies = at; }, async ({ release, again }) => {
+      const whole = Object.entries(release.held()).filter(([file, bytes]) => upload.files[file] === bytes).map(([file]) => release.assets.get(file)!.id);
+      if (replaced) release.put(name, "another run's");
+      const { code: rerun, output } = await again();
+      expect(rerun === 0, `stopped at request ${at}: ${output}`).toBe(!replaced);
+      if (replaced) expect(release.held()[name]).toBe("another run's");
+      else {
+        expect(release.held()).toEqual(all);
+        expect(release.deleted.filter(({ id }) => whole.includes(id))).toEqual([]);
+      }
+    }))));
+  });
+
+  test("stop when a file GitHub names no digest for cannot be read, also in a step without pipefail", async () => {
+    const name = Object.keys(upload.files)[0]!;
+    const plain = { ...upload, digests: false, before: { ...upload.before, [name]: "old" }, step: { ...upload.step, run: `set +o pipefail\n${upload.step.run!}` } };
+    await run(plain, (release) => {
+      release.between = () => { if (release.calls.at(-1)!.includes("application/octet-stream")) release.dies = 0; };
+    }, ({ release, code, output }) => {
+      expect(code).not.toBe(0);
+      expect(output).toContain(`could not read ${TAG}'s ${name}`);
+      expect(release.held()).toEqual(plain.before);
+    });
+  });
+
   test("stop when the release cannot be read", async () => {
     await run(upload, (release) => { release.dies = 0; }, ({ release, code }) => {
       expect(code).not.toBe(0);
@@ -161,48 +177,12 @@ describe("the check before the upload", () => {
     });
   });
 
-  test("desktop-rollout.yml reads the files before it downloads the feeds it changes, so a feed replaced in between stops the upload", async () => {
-    const plan = step("desktop-rollout.yml", "plan", "Work out the release's share").run!;
-    for (const replaced of [false, true]) {
-      await withTempDir("rar-", async (at) => {
-        const release = new FakeRelease(TAG, each(FEEDS, () => feed(25)));
-        try {
-          release.between = () => { if (replaced && release.calls.at(-1)!.startsWith("release download")) release.put("latest-mac.yml", feed(25, "Other.exe")); };
-          writeFileSync(join(at, "output"), "");
-          const planned = await runScript(plan, root, { ...env(release, at), RUNNER_TEMP: at, HOME: at, PERCENT: "100", TAG, GITHUB_OUTPUT: join(at, "output"), GITHUB_STEP_SUMMARY: join(at, "summary") });
-          expect(planned.code, planned.output).toBe(0);
-          release.between = undefined;
-          const output = readFileSync(join(at, "output"), "utf8");
-          const RELEASE_FILES = /^files<<EOF_FILES\n([\s\S]*?)\nEOF_FILES$/m.exec(output)![1]!;
-          expect(output).toContain("\nchanged=true\n");
-          const attached = await runScript(UPLOADS["desktop-rollout.yml's feeds"]!.step.run!, at, { ...env(release, at), BEFORE: /^before=(.*)$/m.exec(output)![1]!, RELEASE_FILES });
-          expect(attached.code === 0, attached.output).toBe(!replaced);
-          expect(release.held()["latest.yml"]).toBe(feed(replaced ? 25 : 100));
-        } finally { release.stop(); }
-      });
-    }
-  });
-
-  test("desktop.yml's hands its list to attach through feed's output", async () => {
-    await withTempDir("rar-", async (at) => {
-      const release = new FakeRelease(TAG, { "Ovis-win-x64.exe": "old exe" });
-      try {
-        writeFileSync(join(at, "output"), "");
-        const read = await runScript(step("desktop.yml", "feed", "Read the release's files").run!, at, { ...env(release, at), GITHUB_OUTPUT: join(at, "output") });
-        expect(read.code, read.output).toBe(0);
-        expect(readFileSync(join(at, "output"), "utf8")).toBe(`files<<EOF_FILES\n${await seen(release, at)}\nEOF_FILES\n`);
-      } finally { release.stop(); }
-    });
-  });
-
-  test("reaches the upload of each workflow through a read-only job's output", () => {
-    for (const [file, reader, id] of [["desktop.yml", "feed", "release"], ["desktop-rollout.yml", "plan", "share"], ["pty-sidecar-attach.yml", "prepare", "stage"]] as const) {
-      const { jobs, permissions } = load(file);
-      expect([file, jobs[reader]!.outputs?.["release_files"]]).toEqual([file, `\${{ steps.${id}.outputs.files }}`]);
-      expect(jobs[reader]!.steps!.some((candidate) => candidate.id === id)).toBe(true);
-      expect(jobs[reader]!.permissions ?? permissions).toEqual({ contents: "read" });
-      expect(jobs["attach"]!.steps!.at(-1)!.env?.["RELEASE_FILES"]).toBe(`\${{ needs.${reader}.outputs.release_files }}`);
-    }
+  test("reaches the PTY host's upload through a read-only job's output", () => {
+    const { jobs, permissions } = load("pty-sidecar-attach.yml");
+    expect(jobs["prepare"]!.outputs?.["release_files"]).toBe("${{ steps.stage.outputs.files }}");
+    expect(jobs["prepare"]!.steps!.some((candidate) => candidate.id === "stage")).toBe(true);
+    expect(jobs["prepare"]!.permissions ?? permissions).toEqual({ contents: "read" });
+    expect(jobs["attach"]!.steps!.at(-1)!.env?.["RELEASE_FILES"]).toBe("${{ needs.prepare.outputs.release_files }}");
   });
 });
 
@@ -212,6 +192,43 @@ test("an upload cut off by a job that stopped is not another run's, but only for
     expect(code).not.toBe(0);
     expect((await again()).code).toBe(0);
     expect(release.held()).toEqual({ ...upload.before, ...upload.files });
+  });
+});
+
+describe.each([["names their digests", true], ["names no digest", false]] as const)("the signing documents the PTY host was checked against, where GitHub %s", (_, digests) => {
+  const host = UPLOADS["pty-sidecar-attach.yml's Rust PTY host"]!;
+  const docs = each(DOCS, (name) => `signed ${name}`);
+  const signed: Upload = { ...host, digests, before: { ...host.before, ...docs }, env: { ...host.env, RELEASE_DOCS: sums(docs) } };
+  const reads = (calls: string[]): boolean => calls.some((call) => call.includes("/releases/tags/"));
+
+  test("stop the upload when one changed before the last time the release is read", async () => {
+    const count = await requests(signed);
+    const changes: [string, Upload, (release: FakeRelease, name: string) => void][] = [
+      ["replaced", signed, (release, name) => { release.put(name, "another run's"); }],
+      ["removed", signed, (release, name) => { release.assets.delete(name); }],
+      ["added", { ...host, digests }, (release, name) => { release.put(name, "another run's"); }],
+    ];
+    const seenBefore = await Promise.all(changes.flatMap(([what, upload, change]) => DOCS.flatMap((name) => range(count).map((at) => {
+      let calls = Infinity;
+      return run(upload, (release) => {
+        release.between = (request) => { if (request === at) { calls = release.calls.length - 1; change(release, name); } };
+      }, ({ release, code, output }) => {
+        if (!reads(release.calls.slice(calls))) return false;
+        expect(code, `${name} ${what} at request ${at}: ${release.calls.join(" | ")}`).not.toBe(0);
+        expect(output).toContain(name);
+        expect(release.deleted).toEqual([]);
+        expect(release.calls.filter((call) => call.startsWith("release upload"))).toEqual([]);
+        return true;
+      });
+    }))));
+    expect(seenBefore).toContain(true);
+  });
+
+  test("do not stop it when one was put there again with the same bytes", async () => {
+    await run(signed, (release) => { for (const [name, bytes] of Object.entries(docs)) release.put(name, bytes); }, ({ release, code, output }) => {
+      expect(code, output).toBe(0);
+      expect(release.held()).toEqual({ ...signed.before, ...signed.files });
+    });
   });
 });
 
@@ -231,14 +248,14 @@ describe("every workflow", () => {
         (holders[name] ??= []).push(at);
       }
     }
-    const attach = ["desktop-rollout.yml attach", "desktop.yml attach", "pty-sidecar-attach.yml attach", "release.yml shell-attach"];
+    const attach = ["pty-sidecar-attach.yml attach", "release.yml shell-attach"];
     expect(holders["release_upload"]).toEqual(attach);
-    expect(holders["release_files"]!.sort()).toEqual([...attach, "desktop.yml feed", "pty-sidecar-attach.yml prepare"].sort());
+    expect(holders["release_files"]!.sort()).toEqual([...attach, "pty-sidecar-attach.yml prepare"].sort());
   });
 
-  test("uploads to a published release through them alone, but the beta channels, which replace their files on purpose", () => {
+  test("uploads to a published release through them alone, but the beta prereleases, which replace their files on purpose", () => {
     expect([...new Set(scripts.filter(({ run }) => /\bgh release upload\b|--clobber\b/.test(without(run))).map(({ at }) => at))])
-      .toEqual(["beta.yml host-publish", "beta.yml desktop-publish", "beta.yml android-publish"]);
+      .toEqual(["beta.yml host-publish", "beta.yml android-publish"]);
     expect(without(SHARED).replace(/^#.*$/gm, "")).not.toContain("gh ");
   });
 });

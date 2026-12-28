@@ -6,6 +6,7 @@ import { describe, expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { AccountRow, AccountRowSource } from "../../account/account-devices.ts";
 import { deviceStoreRows } from "../../account/device-store-rows.ts";
 import { PcAccountState } from "../../account/pc-binding.ts";
 import { TestClock } from "../../../../packages/protocol/time.test-helpers.ts";
@@ -166,11 +167,64 @@ describe("revoke on a PC with account state", () => {
     expect(onDisk(dir, labels)).toBe("A1,A2,B,C");
     expect(store.failsClosed).toBe(true);
     expect(store.revokeAllError).toContain("A removal could not be written");
-    // a later removal that lands opens the PC again only once the failed rows' own removal is written
+    // out, but still listed: a second try is what ends this
+    expect(store.list(null).map(row => row.label)).toEqual(["B", "C", "A1", "A2"]);
+    expect([store.has(ids.get("A1")!), store.sessionRow(ids.get("A1")!)]).toEqual([false, null]);
+    log.splice(0);
+    expect(() => store.revoke(ids.get("A1")!)).toThrow("planted write failure, devices.json");
+    expect([log, store.failsClosed]).toEqual([["fail devices.json"], true]);
     fail.clear();
     log.splice(0);
-    expect(store.revoke(ids.get("C")!)).toBe(true);
-    expect(store.failsClosed).toBe(true);
+    expect(store.revoke(ids.get("A1")!)).toBe(true);
+    expect(log).toEqual(["write devices.json", "removed A1 by pc key KA disk B,C", "removed A2 by pc key KA disk B,C"]);
+    expect([store.failsClosed, store.revokeAllError]).toEqual([false, null]);
+    expect(store.list(null).map(row => row.label)).toEqual(["B", "C"]);
+    expect(store.revoke(ids.get("A1")!)).toBe(false);
+  });
+
+  it("the next list that lands holds no row of a failed removal, whichever device it was written for", async () => {
+    for (const finish of ["another", "all"] as const) {
+      const { rows, keyNames } = await standardRows();
+      const { store, log, ids, dir, labels, fail } = world(rows, { pc: true }, keyNames);
+      fail.add("devices.json");
+      expect(() => store.revoke(ids.get("A1")!)).toThrow("planted write failure, devices.json");
+      expect(() => store.revoke(ids.get("C")!)).toThrow("planted write failure, devices.json");
+      fail.clear();
+      log.splice(0);
+      if (finish === "another") expect(store.revoke(ids.get("B")!)).toBe(true);
+      else store.revokeAll();
+      expect(onDisk(dir, labels)).toBe("none");
+      expect([store.failsClosed, store.revokeAllError, store.list(null)]).toEqual([false, null, []]);
+      expect(new Set(log.filter(line => line.startsWith("removed ")).map(line => line.split(" ")[1]))).toEqual(new Set(["A1", "A2", "B", "C"]));
+    }
+  });
+
+  it("a removal of an account row alone that devices.json did not take can be tried again", async () => {
+    const dir = folder();
+    const pc = PcAccountState.open(dir);
+    pc.migrate("acct_1", false);
+    const k = await relayKey();
+    const listed = { id: "d0d0d0d0d0d0d0d0", key: k, no: 1, label: "Listed", origin: { from: "remote", how: "list", by: null, admit_no: 1, at: "2026-11-01T00:00:00.000Z" },
+      confirmed_at: "2026-11-01T00:00:00.000Z", last_signin_day: null, state: "live", hold_until: null } as AccountRow;
+    let held: AccountRow[] = [listed];
+    const source: Partial<AccountRowSource> = {
+      blocked: () => null, missing: () => false, account: () => "acct_1", rows: () => held, row: id => held.find(row => row.id === id) ?? null,
+      standing: id => held.some(row => row.id === id),
+      rowsByKey: key => held.filter(row => row.key === key), removeRows: removed => { held = held.filter(row => !removed.includes(row.id)); },
+    };
+    const store = new DeviceStore(dir, null, null, { pc, joinedRows: source as AccountRowSource });
+    const fail = new Set(["devices.json"]);
+    recordWrites({ fail });
+    const [before] = store.listAccountJoined(null, true);
+    expect(before).toMatchObject({ id: listed.id, label: "Listed", through_account: true, account_device_key: k });
+    expect(() => store.revoke(listed.id)).toThrow("planted write failure, devices.json");
+    // its row is gone from the account's list: it is still shown, or nobody could press Remove again
+    expect([store.failsClosed, store.has(listed.id), store.listAccountJoined(null, true)]).toEqual([true, false, [before!]]);
+    expect(store.listAccountJoined(null)[0]).not.toHaveProperty("account_device_key");
+    fail.clear();
+    expect(store.revoke(listed.id)).toBe(true);
+    expect([store.failsClosed, store.listAccountJoined(null, true)]).toEqual([false, []]);
+    expect(store.revoke(listed.id)).toBe(false);
   });
 });
 

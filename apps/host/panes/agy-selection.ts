@@ -71,10 +71,11 @@ export async function agyFirstTask(pane: HerdrPane, lifetime: string, binding: s
   return request;
 }
 
-/** Private generation for pane writes and card IDs. Not a session-addressable transport. */
-export async function agySelection(paneId: string, pasted?: string): Promise<string | null> {
+/** Private generation for pane writes and card IDs. Not a session-addressable transport. `seen` is given the screen an Agy without a conversation was judged by, and the process in front before that screen was read. */
+export async function agySelection(paneId: string, pasted?: string, seen?: (screen: string, process: string | undefined) => void): Promise<string | null> {
   const pane = { agent: "agy", pane_id: paneId };
-  const store = await resolveAgyStore(pane);
+  let process: string | undefined;
+  const store = await resolveAgyStore(pane, name => { process = name; });
   const visit = agyVisit(paneId);
   if (store) {
     const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false, bigint: true });
@@ -101,6 +102,7 @@ export async function agySelection(paneId: string, pasted?: string): Promise<str
   // A proven unused process may accept its first message, but never inherit a queued
   // message or answer from a conversation whose lock just disappeared.
   const screen = await paneRead({ paneId, source: "detection", format: "text" });
+  seen?.(screen.text, process);
   const fresh = await agyFreshSession(pane, screen.text, pasted);
   return fresh && visit === agyVisit(paneId) ? `${fresh}:${visit}` : null;
 }

@@ -1,0 +1,23 @@
+{
+  "target": "apps/host/services/access/device-revocations.ts",
+  "mutants": [
+    {
+      "name": "a-failed-revoke-is-forgotten",
+      "before": "this.state.unsavedRemovals.push({ gone, ids, by, joined: shown });",
+      "after": "",
+      "breaks": "aFailedRevokeCanBeTriedAgain"
+    },
+    {
+      "name": "a-second-press-writes-nothing",
+      "before": "    this.core.save();\n    this.listLanded();",
+      "after": "    this.listLanded();",
+      "breaks": "theListAndTheRevokesAgree"
+    },
+    {
+      "name": "a-second-press-leaves-the-pc-closed",
+      "before": "for (const { ids } of landed) for (const id of ids) this.state.failedRows.delete(id);",
+      "after": "",
+      "breaks": "aFailedRevokeCanBeTriedAgain"
+    }
+  ]
+}

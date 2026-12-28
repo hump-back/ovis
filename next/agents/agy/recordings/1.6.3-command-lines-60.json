@@ -1,0 +1,33 @@
+{
+ "question": {
+  "text": "Run this command?",
+  "about": "cat > many.txt <<'EOF'\n1\n2\n3",
+  "cut": true,
+  "many": false,
+  "write": false,
+  "options": [
+   {
+    "id": "1",
+    "label": "Yes, run command",
+    "detail": null
+   },
+   {
+    "id": "2",
+    "label": "Yes, and always allow in this conversation for commands that start with 'cat > many.txt <<'EOF' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 ...'",
+    "detail": null
+   },
+   {
+    "id": "3",
+    "label": "Yes, and always allow for commands that start with 'cat > many.txt <<'EOF' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 ...' (Persist to settings.json)",
+    "detail": null
+   },
+   {
+    "id": "4",
+    "label": "No, cancel",
+    "detail": null
+   }
+  ]
+ },
+ "input": null,
+ "suggestion": null
+}

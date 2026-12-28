@@ -1,7 +1,6 @@
 /**
  * The core model: what hc's snapshot and events say of a core's terminals and agents, as change
- * records. The herdr-core adapter turns them into herdr's frames; the terminal screen reads the same
- * records, so both clients show a terminal's state by one rule.
+ * records. The herdr-core adapter turns them into herdr's frames.
  */
 
 import { isAgentAtRest } from "../protocol/agent-status.ts";

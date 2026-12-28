@@ -8,13 +8,6 @@
 
 const TRIPLE = /^(\d+)\.(\d+)\.(\d+)$/;
 
-/**
- * A whole semver version with an optional leading v: no leading zeros, at most 9 digits a part (so
- * each is a safe integer), dot-separated pre-release identifiers that are neither empty nor
- * zero-led numbers, and build identifiers that are not empty.
- */
-const STRICT_SEMVER = /^v?(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})(-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
-
 const OVIS_VERSION = /^(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$/;
 
 function safePart(text: string): number | null {
@@ -50,24 +43,6 @@ export function compareReleaseTriples(a: string, b: string): -1 | 0 | 1 | null {
 /** Whether `version` is `minimum` or later as strict `major.minor.patch` triples. */
 export function tripleAtLeast(version: string, minimum: string): boolean {
   const order = compareReleaseTriples(version, minimum);
-  return order !== null && order >= 0;
-}
-
-/**
- * Orders two whole SemVer 2.0.0 versions (optional leading `v`) using Bun.semver.order;
- * null if either is malformed (leading zeros, trailing junk, huge core parts, invalid pre-release/build).
- */
-export function compareStrictSemver(a: string, b: string): -1 | 0 | 1 | null {
-  if (!STRICT_SEMVER.test(a) || !STRICT_SEMVER.test(b)) return null;
-  return safeOrder(a, b);
-}
-
-/**
- * Whether `version` is the release `minimum` or later by strict semver: a pre-release comes before
- * its release, build metadata counts for nothing, and anything malformed is too old.
- */
-export function semverAtLeast(version: string, minimum: string): boolean {
-  const order = compareStrictSemver(version, minimum);
   return order !== null && order >= 0;
 }
 

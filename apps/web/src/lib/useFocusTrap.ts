@@ -110,7 +110,7 @@ export function tabTarget(stops: readonly HTMLElement[], active: Element | null,
 }
 
 /**
- * A native modal (`showModal()`, as Add PC opens) the surface is not part of. It never joins
+ * A native modal (`showModal()`) the surface is not part of. It never joins
  * `openTraps`, but the browser puts it in the top layer and makes the rest of the page inert, so
  * while it is open it owns Tab, Escape and the focus, and every trap and overlay beneath stands down.
  */

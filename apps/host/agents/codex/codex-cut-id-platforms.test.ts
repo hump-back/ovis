@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { HerdrPane } from "../../../../packages/protocol/protocol.ts";
 import * as darwin from "../../platform/darwin-process.ts";
 import type { ProcessRow } from "../../platform/windows-processes.ts";
+import * as lockedFiles from "../../platform/windows-locked-files.ts";
 import * as restartManager from "../../platform/windows-restart-manager.ts";
 import * as processes from "../common/agent-processes.ts";
 import { loadedCodexView } from "./codex-display-store.ts";
@@ -189,13 +190,14 @@ describe("on Windows", () => {
     writeFileSync(socket, "");
     commandLines = new Map([[TUI, "codex.exe"], [DAEMON, String.raw`"\\?\C:\Users\me\.codex\packages\app-server-daemon\releases\0.179.0-x86_64-pc-windows-msvc\bin\codex.exe" app-server --listen unix:// --analytics-default-enabled --managed-daemon`], [OTHER, "codex.exe app-server"]]);
     const filetime = (pid: number) => BigInt(births.get(pid)! + 11_644_473_600_000) * 10_000n;
-    const users = spyOn(restartManager, "windowsFileUsers").mockImplementation(paths => {
+    const users = spyOn(restartManager, "windowsFileUsersAsync").mockImplementation(async paths => {
       looks++;
       return locks.filter(({ id }) => paths.includes(lockFile(id))).map(({ pid }) => ({ pid, started: filetime(pid) }));
     });
+    const locked = spyOn(lockedFiles, "windowsLockedFilesAsync").mockImplementation(async () => locks.map(({ id }) => ({ name: `${id}.lock`, changed: 1 })));
     const table = spyOn(processes, "recentProcessTable").mockImplementation(async () => [...commandLines].map(([pid, commandLine]): ProcessRow =>
       ({ pid, parent: 1, path: "C:\\codex\\codex.exe", commandLine, started: births.get(pid)! })));
-    restore.unshift(() => { users.mockRestore(); table.mockRestore(); });
+    restore.unshift(() => { users.mockRestore(); locked.mockRestore(); table.mockRestore(); });
     pretend("win32");
   });
 

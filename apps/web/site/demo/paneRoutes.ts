@@ -72,8 +72,8 @@ const demoRepoContext = (paneId: string, query: URLSearchParams) => {
   return { root, branch };
 };
 const AGENT_TRANSCRIPT_SOURCES: Record<string, string> = {
-  claude: "claude-transcript", codex: "codex-transcript", gjc: "gjc-transcript", omo: "omo-transcript",
-  pi: "pi-transcript", cmd: "cmd-transcript", devin: "devin-transcript", hermes: "hermes-transcript",
+  claude: "claude-transcript", codex: "codex-transcript", omo: "omo-transcript",
+  pi: "pi-transcript", hermes: "hermes-transcript",
 };
 
 export const PLUGINS: PluginActions[] = [

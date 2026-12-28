@@ -4,7 +4,7 @@ import type { Machine } from "../../../../packages/protocol/machines.ts";
 import { type AccountProvider, type AccountSession } from "../../../../packages/account/store.ts";
 import { pcAccountStatus, type PcAccountStatus } from "../lib/account/join.ts";
 import { cancelPcMove, MOVE_STATUS_MS, moveFromGoneAccount, moveThisPc, pcMoveStatus } from "../lib/account/movePc.ts";
-import { apiFetch } from "../lib/host.ts";
+import { apiFetch } from "../../../../next/bridge/lib/host.ts";
 import { useT } from "../lib/i18n.ts";
 import { failureText, type RelayState } from "../lib/useRelay.ts";
 import type { AccountMoveAnswer, AccountMoveStatus } from "../../../../packages/protocol/protocol.ts";
@@ -55,10 +55,10 @@ async function moveByItself(into: string): Promise<AccountMoveAnswer | null> {
  * behind a press for a PC in no account, and for a PC that is in one a QR code that opens this PC's page in the Ovis
  * app, which signs in to that account and joins it there (no code, key or token in it).
  */
-export function RelayTab({ relay, closesGate, signedIn, accountId = null, provider = null, joinBySignIn, account, phone, active = true, onPairingHeld, onRevokedAll, machines = [], onConnectMachine, pcAddFromAccount, onAccountSetup, addsOverSsh = false, pairShared }: {
+export function RelayTab({ relay, closesGate, signedIn, accountId = null, provider = null, joinBySignIn, account, phone, active = true, onPairingHeld, onRevokedAll, machines = [], onConnectMachine, pcAddFromAccount, onAccountSetup, ownWindow = false, pairShared }: {
   pcAddFromAccount?: PcAccountStatus["pcAddFromAccount"]; onAccountSetup?: (() => void) | undefined;
-  /** this PC's own window, signed in to the account this PC is in (ConnectPhoneDialog `addsOverSsh`): the top pairs from here too (AccountQr `pairHere`) */
-  addsOverSsh?: boolean;
+  /** this PC's own window, signed in to the account this PC is in (ConnectPhoneDialog `ownWindow`): the top pairs from here too (AccountQr `pairHere`) */
+  ownWindow?: boolean;
   /** the dialog's one six-digit code, which that top's Pair with a code shares */
   pairShared?: MutableRefObject<SharedCode>;
   relay: RelayState; closesGate: boolean; signedIn: boolean; joinBySignIn: boolean; account: RelayAccount | null; phone: boolean;
@@ -237,7 +237,7 @@ export function RelayTab({ relay, closesGate, signedIn, accountId = null, provid
   const qr = (ownSwitch: boolean) => (
     <AccountQr relay={relay} phone={phone} active={active} signedIn={signedIn} accountId={mine} provider={provider} serverId={machines.find((machine) => machine.kind === "local")?.server_id ?? null}
       pcAccount={pcIn} onPcAccount={setPcAccount} onPcStatus={onPcStatus} onPairingHeld={onPairingHeld} onRevokedAll={onRevokedAll}
-      first={bare} pairHere={addsOverSsh} {...(pairShared === undefined ? {} : { pairShared })} relayControls={ownSwitch ? <>{relaySwitch}{switchFailure}{startFailure}</> : null} />
+      first={bare} pairHere={ownWindow} {...(pairShared === undefined ? {} : { pairShared })} relayControls={ownSwitch ? <>{relaySwitch}{switchFailure}{startFailure}</> : null} />
   );
   // the moving line stands until this tab has read the journal for that move, and then while a move no press began is under way
   const moving = goneMove !== null && (goneLooked !== goneMove || (!pressed && (moveTo !== null || settling !== null)));

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { openPage, type Page } from "../lib/page.fixture.ts";
-import * as clipboard from "../lib/clipboard.ts";
+import * as clipboard from "../../../../next/bridge/lib/clipboard.ts";
 import * as diff from "../lib/diff.ts";
 
 import type { ConversationPart, ConversationTurn } from "../../../../packages/protocol/protocol.ts";
@@ -208,7 +208,7 @@ describe("the folds Settings → Chat starts a turn with", () => {
     });
   });
 
-  const agents = ["codex", "claude", "copilot", "muse", "qwen", "another-agent"];
+  const agents = ["codex", "claude", "qwen", "another-agent"];
   it.each(agents)("shows %s updates between command groups during and after a turn", (agent) => {
     const parts = [commentary("Checking **inputs**."), tool("ls"), tool("pwd"), commentary("Testing next."), tool("bun test")];
     const running = render(parts, { live: true }, "assistant", { agent });
@@ -247,7 +247,7 @@ describe("the folds Settings → Chat starts a turn with", () => {
 
   it("keeps ordinary text between commands visible even when updates are folded", () => {
     const parts = [tool("ls"), text("Save the current folder."), tool("pwd"), { ...text("Done."), phase: "final_answer" as const }];
-    const html = render(parts, { live: false }, "assistant", { agent: "gemini", foldWork: true, foldUpdates: true });
+    const html = render(parts, { live: false }, "assistant", { agent: "qwen", foldWork: true, foldUpdates: true });
     expect(expanded(html)).toEqual([false, false]);
     expect(html).toContain("Save the current folder.");
     expect(html).toContain("Done.");

@@ -9,7 +9,8 @@ import { ApiError, routeMissing } from "@ovis/sdk/host";
 import { formatChatTimestamp } from "../lib/chatTimestamp.ts";
 import { currentLocale, useT } from "../lib/i18n.ts";
 import { useLocalDay } from "../lib/localDay.ts";
-import { useMachineApi } from "../lib/machineContext.tsx";
+import { useMachineApi, useMachineId } from "../lib/machineContext.tsx";
+import { tally, usageCounters } from "../lib/usageCounters.ts";
 import { focusInOtherModal, nativeModalOver } from "../lib/useFocusTrap.ts";
 import { CodexHistoryButton } from "./ChatFallback.tsx";
 import { AgentMark } from "./AgentMark.tsx";
@@ -48,6 +49,8 @@ export function ConversationSearch({ paneId, agent, historyId, title = null, onC
   const t = useT();
   const today = useLocalDay();
   const { searchPaneConversation } = useMachineApi();
+  const machineId = useMachineId();
+  const counted = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState<Search | null>(null);
@@ -87,6 +90,8 @@ export function ConversationSearch({ paneId, agent, historyId, title = null, onC
         for (;;) {
           const answer = await searchPaneConversation(paneId, words, { before, historyId: history, signal: controller.signal });
           if (controller.signal.aborted) return;
+          // once for each time it is opened, however often the words change
+          if (!counted.current) { counted.current = true; tally(() => usageCounters.paneUse("conversation_search", machineId)); }
           matches.push(...answer.matches);
           history = answer.history_id ?? history;
           const state = matches.length > MAX_RESULTS || (matches.length === MAX_RESULTS && answer.cursor !== null) ? "capped" : answer.cursor === null ? "done" : "searching";
@@ -101,7 +106,7 @@ export function ConversationSearch({ paneId, agent, historyId, title = null, onC
       }
     })(), TYPING_MS);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [query, paneId, historyId, retry, searchPaneConversation]);
+  }, [query, paneId, historyId, retry, searchPaneConversation, machineId]);
 
   const matches = search?.matches ?? [];
   const pick = (index: number): void => {

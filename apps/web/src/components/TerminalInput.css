@@ -40,16 +40,8 @@
   background: var(--bg-panel);
 }
 
-.terminal-input.has-voice {
-  grid-template-columns: minmax(0, 1fr) auto auto;
-}
-
 .terminal-input.has-key-controls {
   grid-template-columns: minmax(min(8rem, 40%), 1fr) minmax(0, auto);
-}
-
-.terminal-input.has-key-controls.has-voice {
-  grid-template-columns: minmax(min(8rem, 40%), 1fr) auto minmax(0, auto);
 }
 
 .terminal-input.has-key-controls .terminal-input-actions {
@@ -65,20 +57,6 @@
   color: var(--text-dim);
   font-size: var(--fs-meta);
   line-height: var(--lh-tight);
-}
-
-.terminal-input-mic {
-  grid-row: 2;
-}
-
-.terminal-input-mic .voice-mic {
-  width: var(--touch-target);
-  height: var(--touch-target);
-}
-
-.terminal-input-mic .voice-mic:not([aria-pressed="true"]) {
-  border-color: var(--border);
-  background: var(--bg-elevated);
 }
 
 .terminal-input-text {

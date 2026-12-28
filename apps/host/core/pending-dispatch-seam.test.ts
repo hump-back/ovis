@@ -10,6 +10,7 @@ import * as prompt from "../panes/command-sends.ts";
 import * as processStart from "../platform/process-start.ts";
 import * as served from "../runtime/capabilities.ts";
 import { connectionData } from "./connections.ts";
+import { noteCodexChat } from "../panes/codex-chat-shown.ts";
 import * as composer from "./composer.ts";
 import { claudeInputReady } from "./claude-live-box.ts";
 import { createPendingDelivery } from "./pending.ts";
@@ -131,6 +132,24 @@ it("names the check when Claude's session in front is not the one the queued mes
   await d.until("rows held:pending_target_changed");
   expect(faults.mock.results.map((result) => result.value)).toContainEqual(expect.objectContaining({ code: "pending_target_changed", check: "claude-foreground-stamp" }));
   expect(d.trace.filter((line) => line.startsWith("text"))).toEqual([]);
+});
+
+it("holds a message queued in Codex's main chat while the side chat has the keys at the rest", async () => {
+  const layouts = readFileSync(new URL("../fixtures/codex-side-chat-layouts-0.179.0.txt", import.meta.url), "utf8").split(/^## /m);
+  const layout = (name: string) => layouts.find((section) => section.startsWith(`${name}\n`))!.slice(name.length + 1).trimEnd();
+  const knobs = { agent: "codex", status: "working" as const, screen: layout("herdr-core, 90 columns: main") };
+  noteCodexChat("p", "p", "main");
+  try {
+    const d = pane(knobs);
+    await d.queue("later");
+    await d.until("submit-result ok");
+    // the person pressed ctrl+/ meanwhile, and Chat went with them
+    knobs.screen = layout("herdr-core, 90 columns: side");
+    noteCodexChat("p", "p", "side");
+    d.rests();
+    await d.until("rows held:pending_target_changed");
+    expect(d.trace.filter((line) => line.startsWith("text"))).toEqual([]);
+  } finally { noteCodexChat("p", "p", null); }
 });
 
 it("queues a message for an agent at work and types it at the agent's rest", async () => {

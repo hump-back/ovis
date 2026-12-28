@@ -22,11 +22,4 @@ export const MOVE_SUGGESTION_JA: Record<string, string> = {
   "To go back, switch to herdr in Settings → Runtime. That changes which engine Ovis shows: it does not move terminals back or reopen the agents the move closed.": "元に戻すには、設定 → ランタイムで herdr に切り替えてください。切り替わるのは Ovis が表示するエンジンだけで、ターミナルを戻したり、移動で閉じたエージェントを開き直したりはしません。",
   "Move to herdr-core": "herdr-core に移す",
 
-  "herdr on this PC has work open. Bring its workspaces, terminals and agents into the app?": "この PC の herdr に開いている作業があります。ワークスペース、ターミナル、エージェントをアプリに取り込みますか？",
-  "Bring in…|move suggestion": "取り込む…",
-  "Bring herdr's work into the app?": "herdr の作業をアプリに取り込みますか？",
-  "Agents at work and running commands in herdr: the import waits for them.": "herdr で作業中のエージェントと実行中のコマンド：終わるまで待ってから取り込みます。",
-  "Close each agent in herdr yourself once it is done: the import then goes on and reopens its conversation in the app.": "エージェントは作業が終わったら herdr で手動で閉じてください。取り込みが続き、アプリで同じ会話を開き直します。",
-  "herdr keeps running as it is: its shells stay open there, and nothing switches. Agents you close in herdr for the import stay closed there.": "herdr はそのまま動き続けます。シェルも開いたまま残り、何も切り替わりません。取り込みのために herdr で閉じたエージェントは、herdr では閉じたままです。",
-  "Bring it in": "取り込む",
 };

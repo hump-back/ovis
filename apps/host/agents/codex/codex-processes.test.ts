@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import { appendFileSync, closeSync, mkdirSync, mkdtempSync, openSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { codexOpenRollout, codexTranscriptPath } from "./codex.ts";
 import { codexDisplayProcess, codexDisplayRollout } from "./codex-display.ts";
 import { watchCodexResume } from "./codex-resume-hint.ts";
@@ -18,6 +18,7 @@ import * as processStart from "../../platform/process-start.ts";
 import { processStartedAt } from "../../platform/process-start.ts";
 import * as kiro from "./kiro-terminal.ts";
 import * as tmux from "./tmux-terminal.ts";
+import * as lockedFiles from "../../platform/windows-locked-files.ts";
 import * as restartManager from "../../platform/windows-restart-manager.ts";
 import * as windows from "../../platform/windows-processes.ts";
 import * as herdr from "../../herdr/client.ts";
@@ -27,6 +28,7 @@ import { paneTranscript } from "../../panes/transcript-paths.ts";
 import { heldThreadIds, limitCodexHistoryForTests } from "./codex-held-threads.ts";
 import { codexProcessesOf, ownServerRollout, windowsShellCodex } from "./codex-processes.ts";
 import { withoutOtherCodexStores } from "./codex-thread-owners.ts";
+import * as unixPeer from "../../platform/unix-peer.ts";
 import { ODD_NAME, procFiles } from "../../platform/linux-process.fake.ts";
 import { asCodexTitle } from "./codex-titles.ts";
 import type { SessionSnapshot } from "../../../../packages/protocol/protocol.ts";
@@ -37,6 +39,8 @@ let root: string;
 let home: string;
 let path: string;
 let screen: string;
+/** What the pane's next reads show, one each, before `screen`. */
+let screenReads: string[];
 let peerScreens: Map<string, string | Error>;
 let foreground: { pid: number; name?: string; argv?: string[] }[];
 let foregrounds: Map<string, { pid: number; name?: string; argv?: string[] }[]>;
@@ -89,6 +93,7 @@ beforeEach(() => {
   db.query("INSERT INTO threads VALUES (?, ?, ?, 0, NULL, 1, 1, 'cli')").run(thread, path, root);
   db.close();
   screen = "";
+  screenReads = [];
   title = null;
   unlabelled = false;
   agentFolders = {};
@@ -136,7 +141,7 @@ beforeEach(() => {
         const result = request.method === "pane.get" ? { pane: { pane_id: root, cwd: root, ...(title === null ? {} : { terminal_title: title, terminal_title_stripped: title }), ...(reportedSession === null ? {} : { agent_session: reportedSession }) } }
           : request.method === "agent.get" ? { agent: { ...agentFolders, ...(title === null ? {} : { terminal_title: title, terminal_title_stripped: title }), ...(reportedSession === null ? {} : { agent_session: reportedSession }) } }
           : request.method === "pane.process_info" ? (own === null ? {} : { process_info: { ...(shellPid === undefined || request.params?.pane_id !== root ? {} : { shell_pid: shellPid }), foreground_processes: own ?? foregrounds.get(request.params?.pane_id ?? "") ?? foreground } })
-          : request.method === "pane.read" ? { read: { text: peerScreen ?? screen } }
+          : request.method === "pane.read" ? { read: { text: peerScreen ?? screenReads.shift() ?? screen } }
           : request.method === "session.snapshot" ? { snapshot: { panes: [{ pane_id: root, workspace_id: root, tab_id: root, terminal_id: root, agent: "codex", agent_status: "working", cwd: root, focused: false, revision: 0 }], workspaces: [], tabs: [], layouts: [], agents: [] } }
           : null;
         if (result === null) throw new Error(`unexpected RPC ${request.method}`);
@@ -230,7 +235,7 @@ it.skipIf(process.platform !== "linux").each(["caller", "lookup"])(
       processReads = [previous, previous];
       await expect(paneTranscript(root, undefined, labelledSnapshot())).rejects.toMatchObject({ message: "no_session_path" });
     } else {
-      const read = () => paneTranscript(root, undefined, labelledSnapshot(), undefined, undefined, undefined, undefined, undefined, { pane_id: root, foreground_processes: previous });
+      const read = () => paneTranscript(root, undefined, labelledSnapshot(), undefined, undefined, undefined, { pane_id: root, foreground_processes: previous });
       await expect(read()).rejects.toMatchObject({ message: "no_session_path" });
       foreground = previous;
       expect(await read()).toMatchObject({ source: "codex-transcript", path });
@@ -270,7 +275,7 @@ it("reads no conversation when the read that decides the Kiro guard fails and a 
   const known = { shell_pid: 2147483647, foreground_processes: [{ pid: 2147483647, argv: ["zsh (kiro-cli-term)"] }] };
   using _nested = spyOn(kiro, "kiroCodexProcess").mockResolvedValue(nestedCodex());
   using _mac = asOnMac();
-  await expect(paneTranscript(root, home, labelledSnapshot(), undefined, undefined, undefined, undefined, undefined, known as never)).rejects.toMatchObject({ message: "no_session_path" });
+  await expect(paneTranscript(root, home, labelledSnapshot(), undefined, undefined, undefined, known as never)).rejects.toMatchObject({ message: "no_session_path" });
 });
 
 it("asks again when herdr answers the lookup's own read without process facts, and resolves the nested Codex then", async () => {
@@ -290,7 +295,7 @@ it("keeps the Kiro guard when the pane became a Kiro wrapper after an earlier re
   using _nested = spyOn(kiro, "kiroCodexProcess").mockResolvedValue(nestedCodex());
   using _mac = asOnMac();
   const known = { foreground_processes: [{ pid: 2147483646, argv: ["codex"] }] };
-  await expect(paneTranscript(root, home, labelledSnapshot(), undefined, undefined, undefined, undefined, undefined, known as never)).rejects.toMatchObject({ message: "no_session_path" });
+  await expect(paneTranscript(root, home, labelledSnapshot(), undefined, undefined, undefined, known as never)).rejects.toMatchObject({ message: "no_session_path" });
 });
 
 it("reads an unlabelled pane only when the Kiro foreground check proves its nested Codex", async () => {
@@ -640,6 +645,17 @@ it("resolves Windows codex descendants under shell_pid when foreground_processes
   expect(nonWindowsTableCalls).toBe(0);
 });
 
+it("leaves the app servers of the shell's Codex out of its Codex processes", async () => {
+  const rows: ProcessRow[] = [
+    { pid: 1001, parent: 500, path: "pwsh.exe", commandLine: "pwsh.exe", started: 100 },
+    { pid: 1004, parent: 1001, path: "C:\\npm\\codex.exe", commandLine: "C:\\npm\\codex.exe", started: 130 },
+    { pid: 1005, parent: 1004, path: "C:\\codex\\bin\\codex.exe", commandLine: "codex.exe app-server --listen unix:// --managed-daemon", started: 140 },
+    { pid: 1006, parent: 1004, path: "C:\\codex\\bin\\codex.exe", commandLine: "codex.exe app-server daemon pid-update-loop", started: 141 },
+  ];
+  using _birth = spyOn(windows, "windowsProcessStarted").mockImplementation(pid => rows.find(row => row.pid === pid)?.started);
+  expect((await windowsShellCodex(1001, async () => rows))?.map((entry) => entry.pid)).toEqual([1004]);
+});
+
 it("adds the native Codex an npm launcher runs when herdr names the launcher alone on Windows", async () => {
   const launcher = { pid: 1003, name: "node.exe", argv: ["C:\\nodejs\\node.exe", "C:\\npm/node_modules/@openai/codex/bin/codex.js"] };
   const native = { pid: 1004, parent: 1003, path: "C:\\npm\\codex.exe", commandLine: "C:\\npm\\codex.exe resume x", started: 130 };
@@ -687,7 +703,7 @@ it.each([
     spyOn(herdr, "paneRead").mockResolvedValue({ ...pane, text: "", format: "text", source: "recent", truncated: false }),
     spyOn(windows, "tryWindowsProcessTable").mockResolvedValue(rows),
     spyOn(windows, "windowsProcessStarted").mockImplementation(pid => starts.get(pid)),
-    spyOn(restartManager, "windowsFileUsers").mockImplementation(paths => paths.some(file => file.endsWith(held.slice(home.length)) || file.endsWith("state_5.sqlite"))
+    spyOn(restartManager, "windowsFileUsersAsync").mockImplementation(async paths => paths.some(file => file.endsWith(held.slice(home.length)) || file.endsWith("state_5.sqlite"))
       ? [{ pid: 1004, started: BigInt(holderStart + 11_644_473_600_000) * 10_000n }] : []),
   ];
   const platform = process.platform;
@@ -729,7 +745,7 @@ it.each([
   using _info = spyOn(herdr, "paneProcessInfo").mockResolvedValue({ pane_id: root, foreground_processes: [launcher] });
   using _table = spyOn(windows, "tryWindowsProcessTable").mockResolvedValue(rows);
   using _birth = spyOn(windows, "windowsProcessStarted").mockImplementation(pid => rows.find(row => row.pid === pid)?.started);
-  using _users = spyOn(restartManager, "windowsFileUsers").mockReturnValue([{ pid: 1004, started: 11_644_473_600_130n * 10_000n }]);
+  using _users = spyOn(restartManager, "windowsFileUsersAsync").mockResolvedValue([{ pid: 1004, started: 11_644_473_600_130n * 10_000n }]);
   const platform = process.platform;
   Object.defineProperty(process, "platform", { value: "win32" });
   windows.forgetWindowsProcessTable();
@@ -759,7 +775,8 @@ it.each(["display", "history"])("withholds a Windows %s page when the writer PID
   using _read = spyOn(herdr, "paneRead").mockResolvedValue({ ...pane, text, format: "text", source: "detection", truncated: false });
   using _table = spyOn(windows, "tryWindowsProcessTable").mockImplementation(async () => [{ ...writer }]);
   using _birth = spyOn(windows, "windowsProcessStarted").mockImplementation(pid => pid === writer.pid ? writer.started : 90);
-  using _users = spyOn(restartManager, "windowsFileUsers").mockImplementation(paths => {
+  using _locks = spyOn(lockedFiles, "windowsLockedFilesAsync").mockResolvedValue([{ name: `${thread}.lock`, changed: 1 }]);
+  using _users = spyOn(restartManager, "windowsFileUsersAsync").mockImplementation(async paths => {
     const owner = paths.some(file => file.endsWith("state_5.sqlite")) ? { pid: tui.pid, started: 90 } : writer;
     return [{ pid: owner.pid, started: BigInt(owner.started + 11_644_473_600_000) * 10_000n }];
   });
@@ -861,7 +878,7 @@ it.each([
     spyOn(herdr, "agentGet").mockResolvedValue({ pane_id: root, agent: "codex", cwd: root } as Awaited<ReturnType<typeof herdr.agentGet>>),
     spyOn(herdr, "paneProcessInfo").mockImplementation(async () => ({ pane_id: root, foreground_processes: [replaced && reads++ > 0 ? next : codex] }) as Awaited<ReturnType<typeof herdr.paneProcessInfo>>),
     spyOn(herdr, "paneRead").mockResolvedValue({ text: "" } as Awaited<ReturnType<typeof herdr.paneRead>>),
-    spyOn(restartManager, "windowsFileUsers").mockImplementation((paths) => paths.some((file) => file.endsWith(held.slice(home.length))) ? [{ pid: codex.pid, started: 1n }] : []),
+    spyOn(restartManager, "windowsFileUsersAsync").mockImplementation(async (paths) => paths.some((file) => file.endsWith(held.slice(home.length))) ? [{ pid: codex.pid, started: 1n }] : []),
   ];
   const platform = process.platform;
   Object.defineProperty(process, "platform", { value: "win32" });
@@ -1609,6 +1626,31 @@ describe("a Codex TUI on the app server its own launcher started (codex --remote
     screen = "› Ask Codex to do anything";
   });
 
+  const theirs = "The backup was late because the disk of the second machine was full, so the copy waited for the clean-up at four.";
+  const atRest = (asked: string, reply: string) => `› ${asked}\n\n• ${reply}\n\n  Worked for 4s • 3:35 PM\n\n› Ask Codex to do anything\n\n  gpt-5.4 default · ${root}`;
+  /** A message as Codex 0.179 records it: a completed item of its turn, and what the model gets. */
+  const message = (role: "user" | "assistant", text: string, turn: number) => [
+    { type: "event_msg", payload: { type: "item_completed", turn_id: `${turn}`, item: { type: role === "user" ? "UserMessage" : "AgentMessage", content: [{ type: "text", text }] } } },
+    { type: "response_item", payload: { type: "message", role, content: [{ type: role === "user" ? "input_text" : "output_text", text }] } },
+  ];
+  /** Writes another conversation of this folder; a question without an answer is still being worked on, or was interrupted. */
+  const shareWith = (turns: readonly { asked: string; progress?: string; answer?: string; interrupted?: boolean }[], { id = other, folder = root, file = join(home, "sessions", "2026", "11", "27", `rollout-2026-11-27T03-50-34-${id}.jsonl`), ...header }: { id?: string; folder?: string; file?: string; history_base?: object } = {}) => {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, [
+      { type: "session_meta", payload: { id, cwd: folder, source: "cli", ...header } },
+      ...turns.flatMap(({ asked, progress, answer: reply, interrupted }, at) => [
+        { type: "event_msg", payload: { type: "task_started", turn_id: `${at}` } }, ...message("user", asked, at),
+        ...progress === undefined ? [] : message("assistant", progress, at),
+        ...interrupted ? [{ type: "event_msg", payload: { type: "turn_aborted", turn_id: `${at}`, reason: "interrupted" } }] : [],
+        ...reply === undefined ? [] : [...message("assistant", reply, at), { type: "event_msg", payload: { type: "task_complete", turn_id: `${at}`, last_agent_message: reply } }],
+      ]),
+    ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+    if (id !== served) addThread(id, file, folder, 3);
+    else editThreads("UPDATE threads SET cwd = ? WHERE id = ?", folder, id);
+    return file;
+  };
+  const finished = (folder = root) => shareWith([{ asked: "Say it again", answer: shown }], { id: served, folder, file: rollout });
+
   launchIt("reads the one conversation the server beside it holds, with no screen evidence", async () => {
     await besideOwnServer(socket, `unix://${socket}`, [rollout, lock(served)], [lock(served)]);
     expect(await resolveHow()).toEqual({ path: rollout, how: "held" });
@@ -1702,9 +1744,22 @@ describe("a Codex TUI on the app server its own launcher started (codex --remote
 
     launchIt(`declines a remote resume when another client shares the external ${transport} server (#4805)`, async () => {
       await besideOwnServer(socket, endpoint(), [rollout, lock(served)], [lock(served)], { externalResume: served, second: true });
-      expect(await resolve()).toBeNull();
-      screen = `› Say it again\n\n• ${shown}\n\n› Ask Codex to do anything`;
-      expect(await resolve()).toBeNull();
+      for (const nothingSaid of [screen, "• Ran pwd\n  └ /project\n\n› Ask Codex to do anything"]) {
+        screen = nothingSaid;
+        expect(await resolve(), "the id it was started with proves nothing there").toBeNull();
+      }
+    });
+
+    launchIt(`shows what is on the screen of a TUI that shares the ${transport} server, not what it was started with (#7305)`, async () => {
+      finished();
+      const peer = shareWith([{ asked: "Why was the backup late?", answer: theirs }]);
+      await besideOwnServer(socket, endpoint(), [rollout, peer, lock(served), lock(other)], [lock(served), lock(other)], { externalResume: served, second: true });
+      screen = atRest("Say it again", shown);
+      expect(await resolveHow()).toEqual({ path: rollout, how: "inferred" });
+      screen = atRest("Why was the backup late?", theirs);
+      expect(await resolveHow()).toEqual({ path: peer, how: "inferred" });
+      screen = "› Ask Codex to do anything";
+      expect(await resolve(), "nothing said on the screen, as after /new").toBeNull();
     });
 
     launchIt(`drops the launch id when an external ${transport} server also holds a new thread (#4805)`, async () => {
@@ -1713,6 +1768,140 @@ describe("a Codex TUI on the app server its own launcher started (codex --remote
       expect(await resolve()).toBeNull();
     });
   }
+
+  describe("shared with other TUIs (#7305)", () => {
+    beforeEach(() => { finished(); });
+    const both = (peer: string, options: Parameters<typeof besideOwnServer>[4] = {}) =>
+      besideOwnServer(socket, `unix://${socket}`, [rollout, peer, lock(served), lock(other)], [lock(served), lock(other)], { externalResume: served, second: true, ...options });
+
+    launchIt("takes none while two of its conversations read the same on the screen", async () => {
+      await both(shareWith([{ asked: "Say it again", answer: shown }]));
+      screen = atRest("Say it again", shown);
+      expect(await resolve()).toBeNull();
+    });
+
+    // since Codex 0.177 a TUI that a runtime gave a resume token to hides its open files, so its connection cannot be read
+    launchIt("goes by the screen for a TUI whose connection cannot be read, alone on the server too", async () => {
+      const tui = await both(shareWith([{ asked: "Why was the backup late?", answer: theirs }]), { second: false });
+      const targets = unixPeer.descriptorTargets;
+      using _hidden = spyOn(unixPeer, "descriptorTargets").mockImplementation((pid) => pid === tui ? null : targets(pid));
+      expect(await resolve()).toBeNull();
+      screen = atRest("Say it again", shown);
+      expect(await resolveHow()).toEqual({ path: rollout, how: "inferred" });
+    });
+
+    // one that was interrupted keeps on its screen what no record holds, after later turns too
+    for (const interrupted of [false, true]) launchIt(`tells a TUI at rest from one ${interrupted ? "interrupted" : "at work"} by its question, and takes none without it`, async () => {
+      await both(shareWith([{ asked: "Why was the backup late?", answer: theirs }, { asked: "And the one before?", interrupted }]));
+      screen = atRest("Say it again", shown);
+      expect(await resolveHow()).toEqual({ path: rollout, how: "inferred" });
+      screen = `• ${shown}\n\n› Ask Codex to do anything`;
+      expect(await resolve(), "the one at work may show an answer it has not written yet").toBeNull();
+    });
+
+    // such a server gives every conversation its own folder, whichever folder a TUI was started in
+    for (const second of [true, false]) launchIt(`goes by the screen in another folder than the server's too, ${second ? "shared" : "alone, its connection unreadable"}`, async () => {
+      const folder = join(root, "server");
+      finished(folder);
+      const peer = shareWith([{ asked: "Why was the backup late?", answer: theirs }], { folder });
+      const tui = await (second ? both(peer) : besideOwnServer(socket, `unix://${socket}`, [rollout, lock(served)], [lock(served)], { externalResume: served }));
+      const targets = unixPeer.descriptorTargets;
+      using _hidden = spyOn(unixPeer, "descriptorTargets").mockImplementation((pid) => !second && pid === tui ? null : targets(pid));
+      screen = atRest("Say it again", shown);
+      expect(await resolveHow()).toEqual({ path: rollout, how: "inferred" });
+      screen = atRest("Why was the backup late?", theirs);
+      expect(await resolveHow()).toEqual(second ? { path: peer, how: "inferred" } : null);
+      screen = "› Ask Codex to do anything";
+      expect(await resolve()).toBeNull();
+    });
+
+    launchIt("tells a tab at rest from one at work on the server Codex shares by default as well", async () => {
+      await loaded(served, other);
+      foreground = [{ pid: 2147483647, argv: ["codex"] }];
+      shareWith([{ asked: "Why was the backup late?", answer: theirs }, { asked: "And the one before?" }]);
+      screen = atRest("Say it again", shown);
+      expect(await resolveHow()).toEqual({ path: rollout, how: "inferred" });
+      screen = `• ${shown}\n\n› Ask Codex to do anything`;
+      expect(await resolve()).toBeNull();
+    });
+
+    for (const interrupted of [false, true]) launchIt(`tells a tab at rest from one ${interrupted ? "interrupted" : "at work"} in another folder than the server's by its question alone`, async () => {
+      const folder = join(root, "server");
+      finished(folder);
+      const working = (asked: string) => shareWith([{ asked: "Why was the backup late?", answer: theirs }, { asked, interrupted }], { folder });
+      await both(working("And the one before?"));
+      screen = atRest("Say it again", shown);
+      expect(await resolveHow()).toEqual({ path: rollout, how: "inferred" });
+      screen = `• ${shown}\n\n› Ask Codex to do anything`;
+      expect(await resolve(), "its question is not in view").toBeNull();
+      editThreads("DELETE FROM threads WHERE id = ?", other);
+      working("Say it again");
+      screen = atRest("Say it again", shown);
+      expect(await resolve(), "the one at work was asked the same").toBeNull();
+    });
+
+    launchIt("tells a tab with progress messages above its answer, at rest and still at work, from one interrupted", async () => {
+      const progress = "First I look at which of the two jobs started, and compare that with the hours the import ran on the last three nights.";
+      const own = (answer?: string) => shareWith([{ asked: "Say it again", progress, ...answer === undefined ? {} : { answer } }], { id: served, file: rollout });
+      const peer = shareWith([{ asked: "Why was the backup late?", answer: theirs }, { asked: "And the one before?", interrupted: true }]);
+      own(shown);
+      await both(peer);
+      const ran = `› Say it again\n\n• ${progress}\n\n• Ran cat nightly.log\n  └ started 02:00\n\n`;
+      screen = `${ran}• ${shown}\n\n  Worked for 4s • 3:35 PM\n\n› Ask Codex to do anything`;
+      expect(await resolveHow()).toEqual({ path: rollout, how: "inferred" });
+      own();
+      screen = `${ran}• The screen still shows\n\n• Working (4s • esc to interrupt)\n\n› Ask Codex to do anything`;
+      expect(await resolveHow(), "an answer that is not written yet below a message that is").toEqual({ path: rollout, how: "inferred" });
+      screen = screen.slice(screen.indexOf("• "));
+      expect(await resolve(), "its question is not in view").toBeNull();
+    });
+
+    // Codex keeps a fork loaded for a while after its tab is closed; what it took over is in the file of the first one
+    for (const [what, asked] of [["tells a TUI at rest from a fork at work", "Why was the backup late?"], ["takes none while a fork at work took over the same question", "Say it again"]] as const) launchIt(what, async () => {
+      const before = shareWith([{ asked, answer: theirs }], { id: "01a21931-27d9-7fe2-a119-2c0d822e4810" });
+      await both(shareWith([{ asked: "And the one before?" }], { history_base: { thread_id: "01a21931-27d9-7fe2-a119-2c0d822e4810", end_ordinal_exclusive: 7, end_byte_offset: statSync(before).size } }));
+      screen = atRest("Say it again", shown);
+      expect(await resolve()).toBe(asked === "Say it again" ? null : rollout);
+    });
+
+    // Codex draws a link's label without its address, so only the rendered answer is compared
+    for (const interrupted of [undefined, false, true]) launchIt(`tells ${interrupted === undefined ? "an answer with a link beside a tab at rest" : `no answer with a link while another tab is ${interrupted ? "interrupted" : "at work"}`}`, async () => {
+      const says = (link: string) => `The backup waited on ${link} because the archive disk of the secondary backup server stayed completely full until four in the morning.`;
+      shareWith([{ asked: "Why was the backup late?", answer: says("[the second machine](https://example.com/disk)") }], { id: served, file: rollout });
+      await both(shareWith([{ asked: "Say it again", answer: shown }, ...interrupted === undefined ? [] : [{ asked: "Summarize the incident", interrupted }]]));
+      const drawn = says("the second machine");
+      screen = `› ${interrupted === undefined ? "Why was the backup late?" : "Summarize the incident"}\n\n• ${drawn}\n\n› Ask Codex to do anything`;
+      expect(await resolve(), "the other tab may stream the same words").toBe(interrupted === undefined ? rollout : null);
+    });
+
+    for (const how of ["resume <thread>", "no thread"]) launchIt(`forgets what a tab started with ${how} showed once it shows nothing`, async () => {
+      await besideOwnServer(socket, `unix://${socket}`, [rollout, lock(served)], [lock(served)], { externalResume: served, second: true });
+      if (how === "no thread") foreground = foreground.map((process) => ({ ...process, argv: process.argv!.filter((arg) => arg !== "resume" && arg !== served) }));
+      screen = atRest("Say it again", shown);
+      expect(await resolveHow()).toEqual({ path: rollout, how: "inferred" });
+      screen = "› Ask Codex to do anything";
+      expect(await resolve(), "after /new, before the server has loaded the new thread").toBeNull();
+      if (how !== "no thread") expect(await codexOpenRollout(root, root, home)).toBeNull();
+    });
+
+    launchIt("follows a resume into another folder with the plans and receipts of the tab too", async () => {
+      const peer = shareWith([{ asked: "Why was the backup late?", answer: theirs }], { folder: join(root, "other") });
+      await both(peer);
+      screen = atRest("Say it again", shown);
+      expect(await resolveHow()).toEqual({ path: rollout, how: "inferred" });
+      screen = atRest("Why was the backup late?", theirs);
+      expect(await resolveHow()).toEqual({ path: peer, how: "inferred" });
+      expect(await codexOpenRollout(root, root, home)).not.toBe(rollout);
+    });
+
+    launchIt("takes none, not even by the screen, from a server that names the TUI's socket but listens elsewhere", async () => {
+      mkdirSync(join(root, "s"), { recursive: true });
+      writeFileSync(socket, "");
+      await both(shareWith([{ asked: "Why was the backup late?", answer: theirs }]), { bound: `unix://${join(root, "o", "codex.sock")}` });
+      screen = atRest("Say it again", shown);
+      expect(await resolve()).toBeNull();
+    });
+  });
 
   launchIt("reads a direct Codex pane's connected child app server", async () => {
     await besideOwnServer(socket, `unix://${socket}`, [rollout, lock(served)], [lock(served)], { child: true });
@@ -5149,6 +5338,56 @@ describe("a Codex pane keeps its conversation beside a second Codex that only st
     expect(await resolve()).toBeNull();
   });
 
+  describe("while Codex works, redrawing its clocks every second (#5524)", () => {
+    const working = (clock: string, age: string, reply = answer, draft = "Ask Codex to do anything"): string =>
+      [...header, `› ${longPrompt}`, "", "", `• ${reply}`, "", `• Working (${clock} • esc to interrupt)`, "• Queued follow-up inputs",
+        `  ? 2 questions · ${age}`, "    shift+← to answer", "", `› ${draft}`, ...composer.slice(4)].join("\n");
+    const ran = (text: string, clock: string): string => text.replace(`› ${longPrompt}`, `• Ran the tests\n  └ passed (${clock} • esc to interrupt)\n\n› ${longPrompt}`);
+    const unfinished = (reply: string) => turn("t1", longPrompt, reply).slice(0, 3);
+
+    it("finds the pane's conversation when only the clocks moved while it was looked up", async () => {
+      foreground = live;
+      writeRollout(path, thread, unfinished(answer));
+      startSecondCodex();
+      const got: (string | null)[] = [];
+      for (const [before, after] of [["59s", "1m 0s"], ["1m 0s", "1m 1s"]] as const) {
+        screenReads = [working(before, "1s"), working(after, "2s")];
+        got.push(await resolve());
+        expect(screenReads).toEqual([]);
+      }
+      expect(got).toEqual([path, path]);
+    });
+
+    for (const [name, after] of [
+      ["a clock of something Codex ran", ran(working("2s", "2s"), "2s")],
+      ["the draft", working("2s", "2s", answer, "hello there")],
+      ["the number of questions", working("2s", "2s").replace("2 questions", "3 questions")],
+      ["the work Codex is at", working("2s", "2s").replace("Working", "Compacting context")],
+    ] as const) {
+      it(`answers nothing when ${name} changed as well`, async () => {
+        foreground = live;
+        writeRollout(path, thread, unfinished(answer));
+        startSecondCodex();
+        const before = working("1s", "1s");
+        screenReads = [name === "a clock of something Codex ran" ? ran(before, "1s") : before, after];
+        expect(await resolve()).toBeNull();
+        expect(screenReads).toEqual([]);
+      });
+    }
+
+    it("keeps the conversation the pane was bound on once its answer is out of the rollout's end, a clock later", async () => {
+      foreground = live;
+      writeRollout(path, thread, unfinished(answer));
+      screen = working("1s", "1s");
+      const got = [await resolve()];
+      appendFileSync(path, lines([{ type: "response_item", payload: { type: "function_call_output", call_id: "c1", output: "x".repeat(1200 * 1024) } }]));
+      got.push(await resolve());
+      screen = working("2s", "2s");
+      got.push(await resolve());
+      expect(got).toEqual([path, path, path]);
+    });
+  });
+
   it("answers nothing for an unlabelled pane on its last turn alone, beside an unlabelled peer", async () => {
     unlabelled = true;
     foreground = live;
@@ -5216,6 +5455,19 @@ describe("a Codex pane keeps its conversation beside a second Codex that only st
     elsewhereThread(started, []);
     await loaded(started);
     screen = finished(longPrompt, renderedShown, "7:05 PM");
+    expect(await resolve()).toBe(path);
+  });
+
+  heldIt("keeps the pane's own of two loaded here under its Worked for row, with another loaded in another folder", async () => {
+    foreground = [{ pid: 2147483644, argv: ["/usr/bin/codex"] }];
+    writeRollout(path, thread, turn("t1", longPrompt, answer));
+    startSecondCodex(turn("t9", "Something else", "An answer of its own that no other conversation gave, long enough to be told apart from every one of them."), -5);
+    const elsewhere = "01a16b22-7e1f-7072-8897-d5e46a0d5f7e";
+    elsewhereThread(elsewhere, turn("x1", "Another thing", "Unrelated."));
+    await loaded(thread);
+    await loaded(secondThread);
+    await loaded(elsewhere);
+    screen = finished(longPrompt, answer, "7:05 PM");
     expect(await resolve()).toBe(path);
   });
 

@@ -161,6 +161,13 @@ describe("the composer's model switch", () => {
     expect(all(".composer-model-efforts").length).toBe(0);
   });
 
+  it("draws the reasoning column before the model in force is known", async () => {
+    agent = { ...agent, current: { model: null, effort: null } };
+    await open();
+    expect(names(efforts())).toEqual(["low", "high"]);
+    expect(checks(efforts())).toEqual([["low", "false"], ["high", "false"]]);
+  });
+
   it("starts each model's row with the mark of the pane's agent, which is read on none of them, and no level's row", async () => {
     await open(undefined, "codex");
     expect(models().map((row) => row.querySelectorAll('[aria-hidden="true"] .agent-mark.codex').length)).toEqual([1, 1]);

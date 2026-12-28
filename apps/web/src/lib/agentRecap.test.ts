@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { testTerminal } from "./ghostty/testTerminal.test-support.ts";
 import { parseAgentRecap } from "./agentRecap.ts";
 
 const prompt = [
@@ -114,12 +113,10 @@ const rule = "─".repeat(55);
 
 const claudeComposer = [rule, "❯", rule, "  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents"];
 const qwenComposer = [rule, "> finish the report", rule, "  ➜ demo · qwen", "  Auto mode (shift + tab to cycle)"];
-const museComposer = [rule, "❯", rule, "  gpt-6-luna · ~/demo · Auto-review"];
 
 describe.each([
   { agent: "claude", label: "※ recap: ", continuation: "  ", composer: claudeComposer },
   { agent: "qwen", label: "※\uFE0E recap: ", continuation: "  ", composer: qwenComposer },
-  { agent: "muse", label: "◆ Recap: ", continuation: "         ", composer: museComposer },
 ])("$agent's live recap", ({ agent, label, continuation, composer }) => {
   const recap = label + "The report is ready.";
   const footer = ["", ...composer];
@@ -149,20 +146,6 @@ describe.each([
     expect(parse([recap, ...footer], 1, 1, agent)).toBeNull();
     expect(parse(["", recap, ...footer], 1, 0, agent)).toBeNull();
   });
-});
-
-test("Muse uses a bold diamond for regular replies and a plain one for recaps", async () => {
-  const terminal = await testTerminal({ cols: 80, rows: 10 });
-  try {
-    for (const marker of ["\u001b[1m◆ \u001b[22m", "◆ "]) {
-      const frame = [marker + "Recap: Sent the report.", "", ...museComposer].join("\r\n");
-      await new Promise<void>((resolve) => terminal.write("\u001b[2J\u001b[H" + frame, resolve));
-      expect(parseAgentRecap("muse", terminal.buffer.active, terminal.rows))
-        .toEqual(marker === "◆ " ? { summary: "Sent the report." } : null);
-    }
-  } finally {
-    terminal.dispose();
-  }
 });
 
 describe("Claude's explicit /recap", () => {
@@ -213,7 +196,7 @@ describe("Oh My Pi's live recap", () => {
 });
 
 test("ignores otherwise valid recaps in unsupported agents", () => {
-  for (const agent of [null, "gemini", "toString"]) {
+  for (const agent of [null, "pi", "toString"]) {
     expect(parse(["※ recap: The report is ready.", "", ...claudeComposer], 0, 0, agent)).toBeNull();
   }
 });

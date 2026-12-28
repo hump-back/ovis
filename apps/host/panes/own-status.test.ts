@@ -21,13 +21,13 @@ function reader(agent: string, wraps: boolean, found: string[], read: string[], 
 
 describe("the agents that tell their own status, asked together", () => {
   it("names the agent that runs another's program in a pane, the first of them, and none for one herdr names as itself", () => {
-    const own = ownStatuses([reader("omo", true, ["a", "both"], []), reader("gjc", true, ["b", "both"], []), reader("letta", false, ["c"], ["c"])]);
+    const own = ownStatuses([reader("omo", true, ["a", "both"], []), reader("other", true, ["b", "both"], []), reader("letta", false, ["c"], ["c"])]);
     expect(own.wrapper("a")?.agent).toBe("omo");
-    expect(own.wrapper("b")?.agent).toBe("gjc");
+    expect(own.wrapper("b")?.agent).toBe("other");
     expect(own.wrapper("both")?.agent).toBe("omo");
     expect(own.wrapper("c")).toBeNull();
     expect(["a", "b", "both", "c", "none"].map((paneId) => own.wraps(paneId))).toEqual([true, true, true, false, false]);
-    expect(own.wrapper("b")?.status.backgroundOf("b")).toBe(3);
+    expect(own.wrapper("b")?.status.backgroundOf("b")).toBe(5);
   });
 
   it("says a pane's status is read from a record only once one of them reads it, not when it is only found", () => {
@@ -37,12 +37,12 @@ describe("the agents that tell their own status, asked together", () => {
 
   it("gives a snapshot to each in their order, and tells each of a pane that ended and of the start", () => {
     const log: string[] = [];
-    const own = ownStatuses([reader("omo", true, ["a"], ["a"], log), reader("gjc", true, ["a", "b", "d"], [], log), reader("letta", false, ["d"], [], log)]);
-    // the later reader names a pane two found: what `letta.apply(gjc.apply(omo.apply(snapshot)))` gave
+    const own = ownStatuses([reader("omo", true, ["a"], ["a"], log), reader("other", true, ["a", "b", "d"], [], log), reader("letta", false, ["d"], [], log)]);
+    // the later reader names a pane two found: what `letta.apply(other.apply(omo.apply(snapshot)))` gave
     const applied = own.apply({ panes: [pane("a", "claude"), pane("b", "codex"), pane("c", "claude"), pane("d", "letta")] });
-    expect(applied.panes.map((entry) => [entry.agent, entry.agent_status])).toEqual([["gjc", "idle"], ["gjc", "working"], ["claude", "working"], ["letta", "working"]]);
+    expect(applied.panes.map((entry) => [entry.agent, entry.agent_status])).toEqual([["other", "idle"], ["other", "working"], ["claude", "working"], ["letta", "working"]]);
     own.start();
     own.ended("a");
-    expect(log).toEqual(["omo start", "gjc start", "letta start", "omo ended a", "gjc ended a", "letta ended a"]);
+    expect(log).toEqual(["omo start", "other start", "letta start", "omo ended a", "other ended a", "letta ended a"]);
   });
 });

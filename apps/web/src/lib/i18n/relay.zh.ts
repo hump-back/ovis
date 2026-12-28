@@ -19,7 +19,6 @@ export const RELAY_ZH: Record<string, string> = {
   "On|pc state": "已开启",
   "Seen recently|pc state": "最近在线",
   "Update needed|pc state": "需要更新",
-  "Waiting for your approval|pc state": "等待你的批准",
   "Forget {name}": "移除 {name}",
   "Forget|this phone's PC": "移除",
   "This is the PC in use now. Forget it?": "这是正在使用的电脑。要移除吗？",
@@ -193,4 +192,9 @@ export const RELAY_ZH: Record<string, string> = {
   "{name} is ready to open on this device.": "此设备已准备好打开 {name}。",
   "Approve this device on {pc}'s screen": "请在 {pc} 的屏幕上批准此设备",
   "The PC shows the same code.": "PC 上会显示相同的代码。",
+  "Add by address": "按地址添加",
+  "The relay answered, but the PC did not.": "已连到中继，但 PC 没有应答。",
+  "Your account was deleted.": "账户已删除。",
+  "Cancel your subscription first, then delete the account.": "请先取消订阅，再删除账户。",
+  "Open PC": "打开 PC",
 };

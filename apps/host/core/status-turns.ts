@@ -7,7 +7,7 @@ import type { TurnEvent } from "../approvals/hub.ts";
 /** Only a known legacy "unknown" may be a rest. Never use this for input admission. */
 export const possibleRest = (status: AgentStatus): boolean => isAgentAtRest(status) || status === "unknown";
 
-type Stop = { kind: "claude" | "copilot"; path: string; id: string; size: number };
+type Stop = { path: string; id: string; size: number };
 type Failure = { observed: number; agent: "claude" | "codex"; thread?: string; rested: boolean; notified: boolean };
 type CodexTurn = { prompt: string | null; thread: string | undefined; failed: boolean; afterFailure: boolean };
 const PROMPT_MEMORY = 16;
@@ -22,7 +22,6 @@ export class PaneTurn {
   heard: AgentStatus | undefined;
   restedOnTranscript = false;
   stopped: Stop | undefined;
-  copilotPrompted = false;
   failure: Failure | undefined;
   codex: CodexTurn | undefined;
   claudeFailed = false;
@@ -40,7 +39,7 @@ export class PaneTurn {
   /** A snapshot can precede a hook. Only a live event ends pending prompts. */
   hear(agent: string | null | undefined, status: AgentStatus, event: boolean): void {
     if (agent !== "claude" || status !== "working") this.restedOnTranscript = false;
-    if (this.stopped && (agent !== this.stopped.kind || status !== "working" || event)) this.stopped = undefined;
+    if (this.stopped && (agent !== "claude" || status !== "working" || event)) this.stopped = undefined;
     if (agent !== "claude") {
       this.open = [];
       this.dropped.clear();
@@ -54,9 +53,7 @@ export class PaneTurn {
       else if (open.length) this.lateFailure = open.at(-1);
       if (open.length) this.dropped = remember(this.dropped, open);
     }
-    // Copilot keeps the prompt through a permission question.
-    if (agent !== "copilot" || (event && possibleRest(status))) this.copilotPrompted = false;
-    this.heard = agent === "claude" || agent === "copilot" ? status : undefined;
+    this.heard = agent === "claude" ? status : undefined;
   }
 
   report(agent: string | null, status: AgentStatus, read = Infinity): void {
@@ -158,8 +155,7 @@ function answeredAfterStop(mark: Stop): boolean {
   const end = bytes.lastIndexOf(10, length - 1) + 1;
   if (!end) return length === WENT_ON_READ;
   mark.size += end;
-  const answer = mark.kind === "claude" ? "assistant" : "assistant.turn_start";
   return bytes.toString("utf8", 0, end).split("\n").some(line => {
-    try { return (JSON.parse(line) as { type?: unknown }).type === answer; } catch { return false; }
+    try { return (JSON.parse(line) as { type?: unknown }).type === "assistant"; } catch { return false; }
   });
 }

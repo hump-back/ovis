@@ -24,11 +24,11 @@ import { paneConversation } from "../panes/conversation.ts";
 import { selectedPane as paneGet } from "../agents/claude/claude-selection.ts";
 import { ovisWriter, type Writer, admitted, inputController } from "../terminal/input-ledger.ts";
 import { samePaneSession } from "../../../packages/protocol/live-session.ts";
-import type { ConversationTurn, HerdrPane } from "../../../packages/protocol/protocol.ts";
-import { offersChange, type PaneModelSelection } from "../../../packages/protocol/pane-model.ts";
+import type { ConversationMetadata, ConversationTurn, HerdrPane } from "../../../packages/protocol/protocol.ts";
+import { offersChange } from "../../../packages/protocol/pane-model.ts";
 import { agyModelControl, agyModelList } from "./agy-model.ts";
 import { claudeModelControl, claudeModelList } from "./claude-model.ts";
-import type { TypedModelSources } from "./typed-model.ts";
+import type { ReportedSelection, TypedModelSources } from "./typed-model.ts";
 import { CHOICE_LOST, ModelChangeFailed, type ModelControl } from "../agents/common/model-control.ts";
 import { omoModelControl } from "./omo-model.ts";
 import { piModelControl } from "./pi-model.ts";
@@ -76,7 +76,7 @@ type ConfirmModelSwitch = (paneId: string, label: string, card: string | null) =
  * What a typed control reads of its pane each time: what the agent reports, the process it reports for where the
  * terminal's own pid does not tell it apart, and the conversation it shows (null: none yet).
  */
-interface Look extends PaneModelSelection {
+interface Look extends ReportedSelection {
   process: string | null;
   conversation: string | null;
   /** whether that tells which session a line typed now would reach; until it does, nothing is typed */
@@ -174,14 +174,29 @@ function claudeRefusal(turns: readonly ConversationTurn[]): { id: string; text: 
   return null;
 }
 
+/**
+ * What a Claude reports: what its transcript names. One that has answered nothing yet has none, or one of its own
+ * commands alone, which need not name both, and the header on its live screen may. The header's effort counts only with
+ * the model beside it, and what it gives is marked as seen: only the transcript proves a change.
+ */
+async function claudeReports(paneId: string, written: boolean, metadata: ConversationMetadata): Promise<ReportedSelection> {
+  const { model, reasoning_effort: effort } = written ? metadata : { model: null, reasoning_effort: null };
+  if (metadata.context || (model !== null && effort !== null)) return { model, effort };
+  const { text } = await paneRead({ paneId, source: "detection", format: "text" }).catch(() => ({ text: "" }));
+  const header = startScreenMetadata("claude-transcript", text);
+  if (header.model === null || (model !== null && model !== header.model)) return { model, effort };
+  return { model: header.model, effort: effort ?? header.reasoning_effort, seen: { model: model === null, effort: effort === null } };
+}
+
 const claudeTerminalControl = (pane: HerdrPane, confirm: ConfirmModelSwitch | undefined): Promise<ModelControl | null> => typedTerminalControl(pane, {
   agent: "claude",
   // Claude writes its transcript with the first line it runs, `/model` included. `holds` keeps the pane on this session.
   notBegun: conversation => pane.agent_session?.kind === "id" && conversation === `unwritten:${pane.agent_session.value}`,
   look: async () => {
     const { metadata, history_id, turns } = await paneConversation(pane.pane_id, undefined, { prompts: 1 });
-    const identified = !history_id.startsWith("unwritten:") || (pane.agent_session?.kind === "id" && history_id === `unwritten:${pane.agent_session.value}`);
-    return { model: metadata.model, effort: metadata.reasoning_effort, process: null, conversation: history_id, identified, refusal: claudeRefusal(turns) };
+    const written = !history_id.startsWith("unwritten:");
+    const identified = written || (pane.agent_session?.kind === "id" && history_id === `unwritten:${pane.agent_session.value}`);
+    return { ...await claudeReports(pane.pane_id, written, metadata), process: null, conversation: history_id, identified, refusal: claudeRefusal(turns) };
   },
   control: ({ shows, ...sources }) => claudeModelControl({
     ...sources, offered: () => claudeModelList(),

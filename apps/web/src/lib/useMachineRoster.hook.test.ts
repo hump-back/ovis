@@ -1,19 +1,19 @@
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn, type Mock } from "bun:test";
 import { act, createElement, useCallback, useRef, useState } from "react";
-import { MACHINE_ACTIONS_QUERY, type Machine, type MachineEvent } from "../../../../packages/protocol/machines.ts";
+import type { Machine, MachineEvent } from "../../../../packages/protocol/machines.ts";
 import { browserPanels } from "./browserPanels.ts";
 import { observePaneSessions, paneSessionEvents } from "./liveSessions.ts";
 import type { MachineEventSocket } from "./machineEventStream.ts";
 import type { MachineSessionRegistry } from "./machineSession.ts";
 import { openPage, type Page } from "./page.fixture.ts";
 import type { ServerMessage } from "../../../../packages/protocol/protocol.ts";
-import { CarrierDownError, getTransport, setTransport, type EventSourceLike } from "./transport.ts";
+import { CarrierDownError, getTransport, setTransport, type EventSourceLike } from "../../../../next/bridge/lib/transport.ts";
 import { recentDirectories } from "./recent-directories.ts";
 import { sameData, useRecentFolderMemory, useRosterEvents, useRosterLoader } from "./useMachineRoster.ts";
 import { expandMachineEvent, UNASKED_ROSTER_WIRE, wireMachineEvent } from "../../../../packages/protocol/compact-agents.ts";
 
-const ROSTER_READ = `/api/machines?compact_agents=1&${MACHINE_ACTIONS_QUERY}`;
-const FULL_READ = `/api/machines?${MACHINE_ACTIONS_QUERY}`;
+const ROSTER_READ = "/api/machines?compact_agents=1";
+const FULL_READ = "/api/machines";
 
 const local = (state: Machine["state"] = "connected"): Machine => ({ id: "local", name: "This PC", kind: "local", enabled: true, state, error: null, snapshot: null });
 const noop = () => {};
@@ -43,6 +43,7 @@ describe("roster and health polling beside the event stream", () => {
     onDisconnect(listener: () => void) { disconnectListeners.add(listener); return () => { disconnectListeners.delete(listener); }; },
   };
   let eventSocket: MachineEventSocket;
+  let clock: Mock<typeof Date.now>;
   let afterTabCreate: ReturnType<typeof useRosterLoader>["afterTabCreate"];
   const machineSessions = { get: () => ({ socket: eventSocket }), closeAll: noop } as unknown as MachineSessionRegistry;
   let healthUp: boolean;
@@ -84,6 +85,8 @@ describe("roster and health polling beside the event stream", () => {
     page = openPage();
     locked = false; visibility = "visible"; now = 0; next = 1; timers = new Map(); reads = [];
     socketEvents = false; socketListeners = new Set(); disconnectListeners = new Set(); healthUp = true; readState = "connected"; carrierUp = true; errorShown = null; carrierLost = null; saids = [];
+    const started = Date.now();
+    clock = spyOn(Date, "now").mockImplementation(() => started + now);
     eventSocket = socket; machineCommits = 0; paneStatusCalls = 0;
     Object.defineProperty(page.window.navigator, "languages", { configurable: true, value: ["en"] });
     Object.defineProperties(page.window, {
@@ -105,6 +108,7 @@ describe("roster and health polling beside the event stream", () => {
   });
   afterEach(async () => {
     try { await page.close(); } finally {
+      clock.mockRestore();
       // The simulated PC is gone, including any session changes still waiting for its next roster.
       observePaneSessions([{ id: "local", snapshot: { panes: [] } }], paneSessionEvents());
       setTransport(transport);
@@ -270,7 +274,7 @@ describe("roster and health polling beside the event stream", () => {
   });
 
   it("shows the full read's snapshot for a PC whose compact ones cannot be read, while such events come every 100 ms for 5 s", async () => {
-    const remote = (version: string): Machine => ({ id: "remote", name: "Away", kind: "ssh", enabled: true, state: "connected", error: null,
+    const remote = (version: string): Machine => ({ id: "remote", name: "Away", kind: "address", enabled: true, state: "connected", error: null,
       snapshot: { version, protocol: 22, workspaces: [], tabs: [], layouts: [], panes: [], agents: [] } });
     const fullReads: { promise: Promise<void>; resolve: () => void }[] = [];
     setTransport({ ...transport, openEventSource: () => source, async fetch(input) {
@@ -301,7 +305,7 @@ describe("roster and health polling beside the event stream", () => {
   });
 
   function recoveryFixture() {
-    const remote = (version: string, status: "idle" | "working" = "idle") => ({ id: "remote", name: "Away", kind: "ssh", enabled: true, state: "connected", error: null,
+    const remote = (version: string, status: "idle" | "working" = "idle") => ({ id: "remote", name: "Away", kind: "address", enabled: true, state: "connected", error: null,
       snapshot: { version, protocol: 22, workspaces: [], tabs: [], layouts: [], agents: [],
         panes: [{ pane_id: "r1", terminal_id: "t1", workspace_id: "w", tab_id: "w:t", focused: false, revision: 1, agent_status: status }] } }) as Machine;
     const fullReads: { promise: Promise<void>; resolve: () => void }[] = [];
@@ -388,7 +392,7 @@ describe("roster and health polling beside the event stream", () => {
     await stream("opened");
     await advance(10_000);
     expect(counts()).toEqual([2, 2, 2]);
-    await stream([{ ...local(), id: "remote", kind: "ssh" }]);
+    await stream([{ ...local(), id: "remote", kind: "address" }]);
     await advance(5_000);
     expect(counts()).toEqual([3, 3, 3]);
   });

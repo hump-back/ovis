@@ -88,7 +88,7 @@ beforeEach(() => {
       return { pane_id: name, shell_pid: shell, foreground_processes: [pc.front ? { pid: AGY, name: "agy.exe", argv: ["agy.exe"] } : { pid: shell, name: "pwsh.exe", argv: ["pwsh.exe", "-NoExit"] }] };
     }),
     spyOn(processes, "recentProcessTable").mockImplementation(async () => pc.rows),
-    spyOn(restartManager, "windowsFileUsers").mockImplementation((paths) => {
+    spyOn(restartManager, "windowsFileUsersAsync").mockImplementation(async (paths) => {
       pc.asked.push([...paths]);
       pc.onAsk();
       if (pc.silent) return null;

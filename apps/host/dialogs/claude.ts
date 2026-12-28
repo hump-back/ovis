@@ -1,56 +1,22 @@
 import type { DialogReader } from "./registry.ts";
 import { pickerPlan } from "./interaction-plan.ts";
 import { parseClaudeModelSwitch } from "./claude-model-switch.ts";
+import { asks, CLAUDE_DIALOG_RULE_RE, CLAUDE_MORE_LINES_RE, claudeKeys, claudeKeysOver, type ClaudeKeys, confirms, keepsToSession, lastClaudeKeys, leaves, slides } from "./claude-keys.ts";
 import { type InteractivePromptAnswer, type InteractivePromptStep } from "../../../packages/protocol/protocol.ts";
 import { displayWidth } from "../../../packages/protocol/secret-prompt.ts";
 import { piActiveTab } from "./pi-ask-tabs.ts";
-import { ANSI_RE, onePerPass, type CardWords, KEY, NUMBERED_OPTION_RE, type NumberedRow, type ParsedPrompt, type TypedEditorAnswer, SELECTED_RE, SOLID_RULE_RE, cleanLine, editorRowsMatch, englishOf, findLastIndex, finishPrompt, own, isDivider, joinWrapped, keySteps, listNames, listRows, menuRows, navigationKeys, nearestQuestion, normalizeText, parseNumberedRows, screenWidth, sequentialRows, sliderKeys, wrapped } from "./shared.ts";
+import { ANSI_RE, onePerPass, type CardWords, KEY, NUMBERED_OPTION_RE, type NumberedRow, type ParsedPrompt, type TypedEditorAnswer, SELECTED_RE, SOLID_RULE_RE, cleanLine, editorRowsMatch, englishOf, findLastIndex, finishPrompt, own, reviewOptions, isDivider, joinWrapped, keySteps, listNames, listRows, menuRows, navigationKeys, nearestQuestion, normalizeText, parseNumberedRows, screenWidth, sequentialRows, sliderKeys, wrapped } from "./shared.ts";
 
 // several questions navigate between tabs: "Tab/Arrow keys to navigate"
 export const CLAUDE_ASK_HINT_RE = /enter to select.*(?:↑\/↓|tab\/arrow keys) to navigate.*esc to cancel/i;
-
-// Narrow 2.1.340 panels drop the arrows. Other menus share the remaining hint, so require the Ask header.
-export const CLAUDE_ASK_KEYS_RE = /^(?:↑\/↓ to navigate · )?(?:←\/→ to switch · )?(?:enter to (?:select|submit|confirm)|space to toggle)(?: · ctrl\+g to edit in \S+)? · esc to cancel$/i;
 
 // question tabs, whole (`←  ☒ Route  ☐ Author  ✔ Submit  →`) or cut off by a narrow pane
 const CLAUDE_TABS_RE = /^←\s+[☐☒☑✔]/;
 
 const CLAUDE_ASK_HEAD_RE = /^Ask(?: · (\S.*)|\s{2,}(\S.*))$/;
 
-// Claude Code's unnumbered menus (the folder-trust check on a new folder, among others):
-// plain rows, `❯` on the selected one, under this hint
-export const CLAUDE_CONFIRM_HINT_RE = /enter to confirm.*esc to (?:cancel|exit|go back)/i;
-
 /** Claude Code took invisible characters out of a message and holds it in its input (2.1.294) */
 const CLAUDE_HELD_HINT_RE = /^Removed (\d+) invisible characters?\s*·\s*review and press \S+ to send$/i;
-
-// Claude Code's `/effort` slider (2.1.294), the same two keys in other words: Enter saves the level
-// as the default for new sessions, `s` keeps it to this session
-export const CLAUDE_EFFORT_HINT_RE = /←\/→ to adjust\s*·\s*enter to confirm\s*·\s*s for this session only\s*·\s*esc to cancel/i;
-
-// The slider by its keys alone, for the guard that keeps the fallback card and pending input off
-// it: a hint cut inside a word, or drawn without `s`, is still a slider whose Enter saves a default
-const guardRe = (parts: string[]): RegExp => new RegExp(parts
-  .map((part) => [...part.replace(/\s+/g, "")].map((char) => char.replace(/[/.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s*")).join(".*"), "i");
-
-export const CLAUDE_EFFORT_GUARD_RE = guardRe(["←/→ to adjust · Enter to confirm", "Esc to cancel"]);
-
-// Claude Code's `/model` list, by the two keys it takes a pick with: Enter saves it as the default
-// for new sessions, `s` keeps it to this session. Read with spaces optional, as the slider's, for a
-// hint a narrow pane cut inside a word (#542)
-const CLAUDE_MODEL_GUARD_RE = guardRe(["Enter to set as default", "s to use this session only", "Esc to cancel"]);
-
-/** lines a hint is read over at most: a phone-width pane wraps the model list's over seven (#542) */
-const CLAUDE_HINT_LINES = 16;
-
-function compactLines(lines: string[]): string {
-  return lines.map(cleanLine).filter((line) => !isDivider(line)).join("").replace(/\s+/g, "");
-}
-
-function hintAt(lines: string[], index: number, re: RegExp, end = index + CLAUDE_HINT_LINES): boolean {
-  if (!cleanLine(lines[index] ?? "") || isDivider(cleanLine(lines[index]!))) return false;
-  return re.exec(compactLines(lines.slice(index, end)))?.index === 0;
-}
 
 /**
  * A question whose options carry a preview (AskUserQuestion's `preview`): the selected option's
@@ -249,7 +215,7 @@ export function sameClaudeAsk(initial: ParsedPrompt, shown: ParsedPrompt | null,
 function parseClaudeQuestion(screen: string): ParsedPrompt | null {
   const colored = screen.split(/\r?\n/);
   const raw = Bun.stripANSI(screen).split(/\r?\n/);
-  const hintIndex = findLastIndex(raw, (_, index) => CLAUDE_ASK_HINT_RE.test(wrapped(raw, index)) || CLAUDE_ASK_KEYS_RE.test(cleanLine(raw[index]!)));
+  const hintIndex = Math.max(findLastIndex(raw, (_, index) => CLAUDE_ASK_HINT_RE.test(wrapped(raw, index))), lastClaudeKeys(raw, asks)?.start ?? -1);
   if (hintIndex < 0) return null;
   const ask = claudeAskHead(raw, hintIndex);
   if (ask === null && !CLAUDE_ASK_HINT_RE.test(wrapped(raw, hintIndex))) return null;
@@ -557,7 +523,7 @@ function claudeTabStepsAt(bar: { tabs: { label: string; answered: boolean }[] },
 
 // A single question has an Ask · label. Multiple questions have space-separated tabs ending in Submit.
 function claudeAskHead(lines: string[], beforeIndex: number): { index: number; chip: string | null; bar: { index: number; whole: boolean; tabs: { label: string; answered: boolean }[] } | null } | null {
-  const rule = findLastIndex(lines.slice(Math.max(0, beforeIndex - 60), beforeIndex), (line) => SOLID_RULE_RE.test(cleanLine(line)));
+  const rule = findLastIndex(lines.slice(Math.max(0, beforeIndex - 60), beforeIndex), (line) => SOLID_RULE_RE.test(cleanLine(line)) || CLAUDE_DIALOG_RULE_RE.test(line.trimEnd()));
   if (rule < 0) return null;
   const from = Math.max(0, beforeIndex - 60) + rule + 1;
   const index = lines.findIndex((line, at) => at >= from && cleanLine(line) !== "");
@@ -683,7 +649,7 @@ function parseClaudeSubmit(screen: string): ParsedPrompt | null {
     // a menu, not a question: a typed pick submits every answer at once, so it waits for Confirm
     kind: "menu", title: own("Review your answers"), question: asked ? cleanLine(lines[questionIndex]!) : own("Submit your answers?"), body: body || null,
     ...(answers ? { answers } : {}),
-    options: rows.map((row) => ({ label: row.label, description: null })), multi_select: false, custom_option_index: null,
+    options: reviewOptions(rows), multi_select: false, custom_option_index: null,
     ...(nav ? { steps: nav.steps, can_step_back: true } : {}),
   }, {
     responder: "claude-submit", menuLabels: rows.map((row) => row.label), selectedIndex: rows.findIndex((row) => row.selected),
@@ -699,16 +665,16 @@ export function claudeAskPending(screen: string): boolean {
 
 export function claudeAskWaits(screen: string): boolean {
   const lines = Bun.stripANSI(screen).split(/\r?\n/);
-  const hint = findLastIndex(lines, (line) => CLAUDE_ASK_KEYS_RE.test(cleanLine(line)));
-  if (hint < 0 || !claudeAskHead(lines, hint)) return false;
-  const tail = lines.slice(hint).map(cleanLine).filter(line => line && !isDivider(line));
+  const keys = lastClaudeKeys(lines, asks);
+  if (!keys || !claudeAskHead(lines, keys.start)) return false;
+  const tail = lines.slice(keys.end).map(cleanLine).filter(line => line && !isDivider(line));
   return withoutClaudeTasks(tail, (_, end) => end === 1).length === 1;
 }
 
 // The review lists answers in tab order. Long answers wrap before the next tab's label.
 function parseClaudeAskSubmit(screen: string, lines: string[]): ParsedPrompt | null {
-  const hintIndex = findLastIndex(lines, (line) => CLAUDE_ASK_KEYS_RE.test(cleanLine(line)));
-  if (hintIndex < 0) return null;
+  const hintIndex = lastClaudeKeys(lines, asks)?.start;
+  if (hintIndex === undefined) return null;
   const head = claudeAskHead(lines, hintIndex);
   const bar = head?.bar;
   if (!head || !bar || !bar.whole) return null;
@@ -729,7 +695,7 @@ function parseClaudeAskSubmit(screen: string, lines: string[]): ParsedPrompt | n
   return finishPrompt("claude", {
     // a menu, not a question: a typed pick submits every answer at once, so it waits for Confirm
     kind: "menu", title: own("Review your answers"), question: own("Submit your answers?"), body: null, answers,
-    options: rows.map((row) => ({ label: row.label, description: null })), multi_select: false, custom_option_index: null,
+    options: reviewOptions(rows), multi_select: false, custom_option_index: null,
     ...(nav ? { steps: nav.steps, can_step_back: true } : {}),
   }, {
     claudeAsk: { editor: null, submit: null, tabbed: true },
@@ -739,16 +705,33 @@ function parseClaudeAskSubmit(screen: string, lines: string[]): ParsedPrompt | n
   });
 }
 
+/** An approval's question, `Do you want to create a.ts?`, with the lines a narrow pane wraps it on, and the last of them. */
+function approvalQuestion(lines: string[], index: number): { text: string; end: number } | null {
+  if (!/^Do you want to \S/i.test(cleanLine(lines[index]!))) return null;
+  let text = "";
+  for (let end = index; end < Math.min(lines.length, index + 4); end += 1) {
+    const line = cleanLine(lines[end]!);
+    if (!line || isDivider(line) || NUMBERED_OPTION_RE.test(line)) return null;
+    text = normalizeText(`${text} ${line}`);
+    if (text.endsWith("?")) return { text, end };
+  }
+  return null;
+}
+
 function parseClaudeApproval(screen: string): ParsedPrompt | null {
   const lines = Bun.stripANSI(screen).split(/\r?\n/);
-  const planIndex = findLastIndex(lines, (_, index) => /Claude has written up a plan and is ready to execute\. Would you like to proceed\?/i.test(wrapped(lines, index)));
-  if (planIndex >= 0) {
+  const questionIndex = findLastIndex(lines, (_, index) => approvalQuestion(lines, index) !== null);
+  // 2.1.353 asks a plan's question in four words, without `Claude has written up a plan and is ready to execute.` before them
+  const writtenIndex = findLastIndex(lines, (_, index) => /Claude has written up a plan and is ready to execute\. Would you like to proceed\?/i.test(wrapped(lines, index)));
+  const bareIndex = findLastIndex(lines, (_, index) => /^Would you like to proceed\?(?: |$)/i.test(wrapped(lines, index, 2)));
+  const planIndex = writtenIndex >= 0 && bareIndex - writtenIndex <= 3 ? writtenIndex : bareIndex;
+  if (planIndex > questionIndex) {
     const rows = parseNumberedRows(lines, planIndex + 1, lines.length);
     if (!sequentialRows(rows) || rows.length < 3 || rows.filter((row) => row.selected).length !== 1) return null;
     const customIndex = rows.findIndex((row) => /^Tell Claude what to change$/i.test(row.label));
     const bodyStart = Math.max(0, findLastIndex(lines.slice(0, planIndex), (line) => /Ready to code\?/i.test(cleanLine(line))));
     const plan = (rows: NumberedRow[], customIndex: number) => finishPrompt("claude", {
-      kind: "plan", title: own("Ready to code?"), question: cleanLine(lines[planIndex]!),
+      kind: "plan", title: own("Ready to code?"), question: planIndex === writtenIndex ? cleanLine(lines[planIndex]!) : "Would you like to proceed?",
       body: lines.slice(bodyStart, planIndex).map(cleanLine).filter((line) => !isDivider(line)).join("\n") || null,
       options: rows.map((row) => ({ label: row.label, description: null })), multi_select: false,
       custom_option_index: customIndex >= 0 ? customIndex : null,
@@ -767,28 +750,34 @@ function parseClaudeApproval(screen: string): ParsedPrompt | null {
   const requiredIndex = findLastIndex(lines, (line) => /This command requires approval/i.test(cleanLine(line)));
   const dangerousRmIndex = findLastIndex(lines, (line) => /^Dangerous rm operation\b/i.test(cleanLine(line)));
   const markerIndex = Math.max(requiredIndex, dangerousRmIndex);
-  const questionIndex = findLastIndex(lines, (line) => /^Do you want to .+\?$/i.test(cleanLine(line)));
   if (questionIndex < 0) return null;
+  const asked = approvalQuestion(lines, questionIndex)!;
   // a marker with a later tool call or panel rule under it is an earlier asking's: it names
   // neither this panel's title nor its action
   const approvalIndex = markerIndex >= 0 && lines.slice(markerIndex + 1, questionIndex)
     .some((line) => SOLID_RULE_RE.test(cleanLine(line)) || isCallRow(line)) ? -1 : markerIndex;
   // options end at the key hint: a line under the last one is then only its wrapped label
-  const hintIndex = findLastIndex(lines, (_, index) => /esc to cancel/i.test(wrapped(lines, index)));
+  const hintIndex = lastClaudeKeys(lines, leaves)?.start ?? -1;
   const rowsEnd = hintIndex > questionIndex ? hintIndex : lines.length;
   const numbered = parseNumberedRows(lines, questionIndex + 1, rowsEnd);
-  // unnumbered rows are a held approval only under the safety check's own words in this panel,
-  // read across the rows a narrow pane wraps them on, never from above the panel's rule
+  // unnumbered rows are a held approval only under the safety check's own words in this panel (2.1.353 has
+  // others where the check cannot run: `…, so this one needs your approval`), read across the rows a narrow pane
+  // wraps them on (each behind a bar), never from above the panel's rule
   const panelTop = findLastIndex(lines.slice(0, questionIndex), (line) => SOLID_RULE_RE.test(cleanLine(line)) || isDivider(cleanLine(line)));
   const held = numbered.length === 0 && !isBoxedRow(lines[questionIndex]!)
-    && lines.slice(Math.max(0, panelTop + 1, questionIndex - 12), questionIndex).map((line) => isBoxedRow(line) ? "" : cleanLine(line))
-      .join("\n").split(/\n\s*\n/).some((paragraph) => /automatic safety check flagged this action/i.test(paragraph.replace(/\s+/g, " ")));
-  const rows = held ? heldApprovalRows(lines, questionIndex + 1, rowsEnd) : numbered;
+    && lines.slice(Math.max(0, panelTop + 1, questionIndex - 12), questionIndex).map((line) => cleanLine(line).replace(/^│\s+/u, ""))
+      .join("\n").split(/\n\s*\n/).some((paragraph) => /automatic safety check flagged this action|\bso this one needs your approval$/i.test(normalizeText(paragraph)));
+  const rows = held ? heldApprovalRows(lines, asked.end + 1, rowsEnd) : numbered;
   if (!sequentialRows(rows) || rows.length < 2 || rows.filter((row) => row.selected).length !== 1) return null;
+  // the answers stand right under the question: rows under anything else are another dialog's
+  if (lines.slice(asked.end + 1, rows[0]!.lineIndex).some((line) => cleanLine(line))) return null;
   // a hint of its own under the last row and over the last hint, whole or wrapped by a narrow
   // pane: the panel was answered, and what ends the screen now is another prompt ("Password:"
   // over a bare "Esc to cancel"); an option's own words may name the keys
-  if (/esc to\s+cancel/i.test(lines.slice(rows.at(-1)!.lineIndex + 1, hintIndex).map(cleanLine).join(" "))) return null;
+  const under = lines.slice(rows.at(-1)!.lineIndex + 1, rowsEnd);
+  if (/esc to\s+cancel/i.test(under.map(cleanLine).join(" "))) return null;
+  // nor may anything of Claude's stand between them, such as its input box: those hints are not this panel's
+  if (hintIndex > questionIndex && under.some((line) => isDivider(line) || /^[❯●⏺⎿]/.test(cleanLine(line)))) return null;
   let title: CardWords;
   let body: string;
   let bashCommand: string | null | undefined;
@@ -820,7 +809,9 @@ function parseClaudeApproval(screen: string): ParsedPrompt | null {
     // Claude's own text opens with ● too ("● Results table follows:"): a call is a tool name and "("
     // (an MCP call reads "● server - tool (MCP)(…)")
     const callIndex = findLastIndex(lines.slice(0, questionIndex), (line) => /^●\s+[\w.:-]+(?:\s[\w.:-]+)*(?:\s\(MCP\))?\(/.test(cleanLine(line)));
-    const rules = lines.slice(0, questionIndex).flatMap((line, index) => index > callIndex && SOLID_RULE_RE.test(cleanLine(line)) ? [index] : []);
+    // and under an answered dialog's keys, which may still stand between the two
+    const from = Math.max(callIndex, hintIndex < 0 ? -1 : claudeKeysOver(lines, hintIndex)?.end ?? -1);
+    const rules = lines.slice(0, questionIndex).flatMap((line, index) => index > from && SOLID_RULE_RE.test(cleanLine(line)) ? [index] : []);
     const ruleIndex = callIndex >= 0 ? rules[0] ?? -1 : rules.at(-1) ?? -1;
     // a long command pushes the panel's rule and tool name off the top of the screen: the
     // numbered rows and Claude's own key hint under them, with what is left of the panel above
@@ -829,7 +820,7 @@ function parseClaudeApproval(screen: string): ParsedPrompt | null {
     // only the panel's own few lines (never Claude's or the user's text) between it and the question
     const above = lines.slice(0, questionIndex).map((line) => Bun.stripANSI(line).trim());
     const dashIndex = findLastIndex(above, (line) => isDivider(line));
-    const scrolled = ruleIndex < 0 && callIndex < 0 && hintIndex > questionIndex && /^esc to cancel\b/i.test(cleanLine(lines[hintIndex]!))
+    const scrolled = ruleIndex < 0 && callIndex < 0 && hintIndex > questionIndex
       && dashIndex >= 1 && questionIndex - dashIndex <= 8 && /^╌{8,}$/.test(above[dashIndex]!) && /^│\s/.test(above[dashIndex - 1]!)
       && above.slice(dashIndex + 1).every((line) => !/^[●⏺❯>›]/.test(line));
     if (!scrolled && (ruleIndex < 0 || questionIndex - ruleIndex > 60)) return null;
@@ -852,11 +843,11 @@ function parseClaudeApproval(screen: string): ParsedPrompt | null {
     else if (panel[0] === "Fetch" || panel[0] === "Tool use") bashCommand = dashedCommand(lines, ruleIndex, questionIndex);
   }
   return finishPrompt("claude", {
-    kind: "approval", title, question: cleanLine(lines[questionIndex]!),
+    kind: "approval", title, question: asked.text,
     body: body || null,
     // an approval's options have no descriptions: lines under one are its label wrapped by a narrow pane
-    options: rows.map((row, index) => ({ label: normalizeText([row.label, ...lines.slice(row.lineIndex + 1, rows[index + 1]?.lineIndex ?? (hintIndex > questionIndex ? hintIndex : lines.length))
-      .map(cleanLine).filter((line) => line && !isDivider(line))].join(" ")), description: null })),
+    options: rows.map((row, index) => ({ label: normalizeText([row.label, ...lines.slice(row.lineIndex + 1, rows[index + 1]?.lineIndex ?? rowsEnd)
+      .map(cleanLine).filter((line) => line && !isDivider(line) && !CLAUDE_MORE_LINES_RE.test(line))].join(" ")), description: null })),
     multi_select: false, custom_option_index: null,
   }, {
     responder: "claude-approval", menuLabels: rows.map((row) => row.label), selectedIndex: rows.findIndex((row) => row.selected),
@@ -992,6 +983,9 @@ function parseClaudeHeld(screen: string, sent: string | null, working: boolean):
 /** the status row as recorded: `running 25s · 0 tokens` (a longer run adds units, a count may carry a separator or k/M) */
 const CLAUDE_GOAL_STATUS_RE = /^running \d+[dhms](?: \d+[dhms])* · \d[\d,.]*[kKmM]? tokens$/;
 
+/** the dialog's hints, whole: its one key, and before it maybe the command that clears the goal */
+const CLAUDE_GOAL_CLOSE_RE = /^(\/goal clear to stop (?:this goal )?early(?: ·)? )?esc to (?:dismiss|close)$/i;
+
 function parseClaudeGoal(screen: string): ParsedPrompt | null {
   const lines = Bun.stripANSI(screen).split(/\r?\n/);
   const rule = findLastIndex(lines, (line) => cleanLine(line).startsWith("▔"));
@@ -1001,15 +995,17 @@ function parseClaudeGoal(screen: string): ParsedPrompt | null {
     if (line === "") { if (blocks.at(-1)!.length > 0) blocks.push([]); } else blocks.at(-1)!.push(line);
   }
   if (blocks.at(-1)!.length === 0) blocks.pop();
-  if (blocks.length !== 3) return null;
-  const [head, middle, hint] = blocks as [string[], string[], string[]];
-  const hinted = normalizeText(hint.join(" "));
+  // how to clear a goal stands before the keys, on their own line since 2.1.353: `/goal clear to stop this goal early`
+  const hinted = normalizeText(blocks.slice(2).flat().join(" "));
+  const closes = CLAUDE_GOAL_CLOSE_RE.exec(hinted);
+  if (blocks.length < 3 || blocks.length > 4 || !closes) return null;
+  const [head, middle] = blocks as [string[], string[]];
   if (head.length === 1 && head[0] === "Goal") {
-    if (normalizeText(middle.join(" ")) !== "No goal set /goal <condition> to set one" || hinted !== "Esc to dismiss") return null;
+    if (normalizeText(middle.join(" ")) !== "No goal set /goal <condition> to set one" || closes[1] !== undefined) return null;
     return goalCard(own("Goal"), own("No goal set"), null);
   }
-  if (head.length === 2 && head[0] === "◎ Goal active" && CLAUDE_GOAL_STATUS_RE.test(head[1]!) && /^Goal:\s*\S/.test(middle[0]!)
-    && hinted === "/goal clear to stop early · Esc to dismiss") {
+  if (head.length === 2 && /^(?:◎ )?Goal active$/.test(head[0]!) && CLAUDE_GOAL_STATUS_RE.test(head[1]!) && /^Goal:\s*\S/.test(middle[0]!)
+    && closes[1] !== undefined) {
     return goalCard(own("Goal active"), joinWrapped(middle, screenWidth(lines), /^Goal:\s*/), head[1]!);
   }
   return null;
@@ -1078,8 +1074,8 @@ export function removedInvisible(sent: string, shown: string): number {
  */
 function parseClaudeConfirm(screen: string): ParsedPrompt | null {
   const lines = Bun.stripANSI(screen).split(/\r?\n/);
-  const hintIndex = findLastIndex(lines, (_, index) => CLAUDE_CONFIRM_HINT_RE.test(wrapped(lines, index)));
-  if (hintIndex < 0) return null;
+  const hintIndex = lastClaudeKeys(lines, confirms)?.start;
+  if (hintIndex === undefined) return null;
   let end = hintIndex - 1;
   while (end >= 0 && !cleanLine(lines[end]!)) end -= 1;
   let start = end;
@@ -1114,7 +1110,12 @@ function parseClaudeConfirm(screen: string): ParsedPrompt | null {
   if (rows.some((row) => !row.label || NUMBERED_OPTION_RE.test(row.label))) return null;
   let top = start - 1;
   while (top >= 0 && !isDivider(lines[top]!) && start - top <= 30) top -= 1;
-  const panel = lines.slice(top + 1, start).map(cleanLine).filter(Boolean);
+  const drawn = lines.slice(top + 1, start).map(cleanLine);
+  const panel = drawn.filter(Boolean);
+  // a question for a title, `Make auto mode your default permission mode?`, that a narrow pane wrapped
+  const first = drawn.findIndex(Boolean);
+  const paragraph = drawn.slice(first, drawn.indexOf("", first) < 0 ? undefined : drawn.indexOf("", first));
+  if (paragraph.length > 1 && paragraph.findIndex((line) => /[?:]$/.test(line)) === paragraph.length - 1) panel.splice(0, paragraph.length, paragraph.join(" "));
   const title = panel[0]?.replace(/:$/, "") ?? own("Choose an option");
   const prose = normalizeText(panel.slice(1).join(" "));
   const asked = /(?:^|[.:!]\s+)([^.:!?]*\?)/.exec(prose)?.[1]?.trim();
@@ -1166,35 +1167,23 @@ const CLAUDE_MODEL_MORE_RE = /^…\s*\+(\d+) models?$/;
 const CLAUDE_MODEL_UNDER_LINES = 3;
 
 /**
- * Whether Claude Code's model list holds the end of the screen, by its hint alone: also a list
- * parseClaudeModel could not read (a name the pane cut in two). Such a list gets no fallback card
- * while herdr happens to report the pane blocked: that card offers Enter, and Enter on this list
- * saves the row under the cursor as the default for every new session. `hint`: the effort slider's
- * instead, whose Enter saves a default the same way.
+ * Whether Claude Code's model list or effort slider holds the end of the screen, by its hints alone: also one
+ * no reader could read (a name the pane cut in two). Such a list gets no fallback card while herdr happens to
+ * report the pane blocked: that card offers Enter, and Enter on this list saves the row under the cursor as the
+ * default for every new session. Hints that ended above later output are an answered list's, and hold nothing.
  */
-export function claudeModelListWaits(screen: string, hint: RegExp = CLAUDE_MODEL_GUARD_RE): boolean {
-  const visible = Bun.stripANSI(screen).split(/\r?\n/).map(cleanLine).filter((line) => line && !isDivider(line));
-  // The hint is read with its spaces taken out over as many lines as a narrow pane wraps it to,
-  // also inside a word. The shortest run of lines holding it must begin with it, so the same
-  // words quoted in Claude's output (`\u23fa Example: Enter to set\u2026`) are no list, and run into
-  // the line it ends at, as in promptTailIsActive: a hint that ended above later output is an
-  // answered list's, and holds nothing
-  const ends = (lines: string[], end: number): boolean => {
-    for (let from = end - 1; from >= Math.max(0, end - CLAUDE_HINT_LINES); from -= 1) {
-      if (hint.test(compactLines(lines.slice(from, end)))) return hintAt(lines, from, hint, end) && !hint.test(compactLines(lines.slice(from, end - 1)));
-    }
-    return false;
-  };
-  // Claude's own footer under the open list (the session's rule, its task list) is no later
-  // output, and it sits under a wrapped hint as under a whole one
-  const shown = withoutClaudeTasks(visible, ends);
-  return ends(shown, shown.length);
+export function claudeListWaits(screen: string, list: (keys: ClaudeKeys) => boolean = (keys) => keepsToSession(keys) || slides(keys)): boolean {
+  const lines = Bun.stripANSI(screen).split(/\r?\n/).map(cleanLine);
+  // Claude's own footer under the open list (the session's rule, its task list) is no later output
+  const shown = withoutClaudeTasks(lines.filter((line) => line && !isDivider(line)));
+  const keys = claudeKeys(shown);
+  return keys !== null && list(keys);
 }
 
 function parseClaudeModel(screen: string): ParsedPrompt | null {
   const lines = Bun.stripANSI(screen).split(/\r?\n/).map((line) => line.trimEnd());
-  const hintIndex = findLastIndex(lines, (_, index) => hintAt(lines, index, CLAUDE_MODEL_GUARD_RE));
-  if (hintIndex < 0) return null;
+  const hintIndex = lastClaudeKeys(lines, (keys) => keepsToSession(keys) && !slides(keys))?.start;
+  if (hintIndex === undefined) return null;
   const { rows, below, last, unread } = listRows(lines, hintIndex, CLAUDE_MODEL_ROW_RE, CLAUDE_MODEL_MORE_RE);
   const under = lines.slice(last + 1, hintIndex).filter((line) => line.trim() !== "").length;
   const selectedIndex = rows.findIndex((row) => row.cursor);
@@ -1316,8 +1305,8 @@ function claudeUltracodeSwitch(lines: string[], labelsIndex: number, hintIndex: 
 
 function parseClaudeEffort(screen: string): ParsedPrompt | null {
   const lines = Bun.stripANSI(screen).split(/\r?\n/).map((line) => line.trimEnd());
-  const hintIndex = findLastIndex(lines, (_, index) => CLAUDE_EFFORT_HINT_RE.test(wrapped(lines, index)));
-  if (hintIndex < 0) return null;
+  const hintIndex = lastClaudeKeys(lines, (keys) => slides(keys) && keepsToSession(keys))?.start;
+  if (hintIndex === undefined) return null;
   // the names: the nearest line of them above the hint right under the ▲ track, which passes over
   // what lies between them (Claude's Ultracode line, a level's description, the switch a narrow
   // pane draws under the slider). Names cut or wrapped by a narrow pane are not read: a line of
@@ -1392,7 +1381,9 @@ const LABELED_RULE_RE = /^─{3,}\s.*─$/;
 
 const CLAUDE_HINT_TAIL_RE = /\besc to (?:cancel|exit|go back)\b/i;
 
-export function withoutClaudeTasks(shown: string[], hintEnds: (lines: string[], end: number) => boolean = (lines, end) => CLAUDE_HINT_TAIL_RE.test(lines[end - 1] ?? "")): string[] {
+const hintsEnd = (lines: string[], end: number): boolean => leaves(claudeKeys(lines, end - 1)) || CLAUDE_HINT_TAIL_RE.test(lines[end - 1] ?? "");
+
+export function withoutClaudeTasks(shown: string[], hintEnds: (lines: string[], end: number) => boolean = hintsEnd): string[] {
   let end = shown.length;
   const head = findLastIndex(shown, (line) => CLAUDE_TASKS_HEAD_RE.test(line));
   if (head >= 0) {

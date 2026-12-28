@@ -1,0 +1,5 @@
+/* a logo or a badge as wide or as high as its file says, once it is a picture and not the link to one */
+.sized { display: inline-block; max-width: 100%; vertical-align: middle; }
+.sized:has(img) { width: var(--w, auto); }
+.sized img { height: var(--h, auto); }
+.meant > :is(p, ul, ol, dl, div, pre, details, blockquote, figure):not(:first-child) { margin-top: .75rem; }

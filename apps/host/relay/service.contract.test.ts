@@ -9,9 +9,9 @@ import { importPublicKey, openClientSecureChannel } from "../../../packages/mux/
 import type { Transport } from "../../../packages/mux/relay-e2ee.ts";
 import { decodeOffer } from "../../../packages/mux/relay-offer.ts";
 import { fetchMachines } from "../../web/src/lib/api.ts";
-import { openRelayChannel } from "../../web/src/lib/relay/channel.ts";
-import { openRelayTransport } from "../../web/src/lib/relay/transport.ts";
-import { nativeTransport, setTransport } from "../../web/src/lib/transport.ts";
+import { openRelayChannel } from "../../../next/bridge/lib/relay/channel.ts";
+import { openRelayTransport } from "../../../next/bridge/lib/relay/transport.ts";
+import { nativeTransport, setTransport } from "../../../next/bridge/lib/transport.ts";
 import type { RelayDevice, RelayDeviceStore } from "../../../packages/mux/relay-device.ts";
 import type { RelayOffer } from "../../../packages/mux/relay-offer.ts";
 import { MuxEngine } from "../../../packages/mux/relay-mux-engine.ts";
@@ -1470,7 +1470,7 @@ it("machine profile refuses its closed controls to a device through the relay wi
   const f = await machineFixture();
   await f.start();
   const peer = await client(f, await f.offer());
-  for (const target of ["/api/herdr/update", "/api/runtime/move", "/api/portal/start", "/api/machines", "/api/fleet/enable", "/api/bridge"]) {
+  for (const target of ["/api/herdr/update", "/api/runtime/move", "/api/machines", "/api/fleet/enable"]) {
     const response = await peer.http(target, { method: "POST", headers: [["x-herdr-update", "1"]] });
     expect([target, response.status, (await response.json() as { error: { code: string } }).error.code]).toEqual([target, 409, "machine_profile"]);
   }

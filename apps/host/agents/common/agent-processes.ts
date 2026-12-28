@@ -17,7 +17,7 @@ let processTable: { at: number; rows: Promise<ProcessRow[]> } | null = null;
 /**
  * The Windows process table, read at most once per PROCESS_TABLE_MS. The chat polls a pane
  * every 2 s and each read starts a PowerShell (about 1.3 s on a real PC), so the polls of a
- * few seconds share one; a gjc that left its pane can still count as running for that long.
+ * few seconds share one; an agent that left its pane can still count as running for that long.
  */
 export function recentProcessTable(read: () => Promise<ProcessRow[]> = windowsProcessTable, now = Date.now()): Promise<ProcessRow[]> {
   if (read === windowsProcessTable) {
@@ -29,9 +29,4 @@ export function recentProcessTable(read: () => Promise<ProcessRow[]> = windowsPr
   // an empty table is a read that failed: the next poll asks again
   void entry.rows.then((rows) => { if (rows.length === 0 && processTable === entry) processTable = null; });
   return entry.rows;
-}
-
-/** Forgets the shared snapshot, so the next read asks again. */
-export function forgetProcessTable(): void {
-  processTable = null;
 }

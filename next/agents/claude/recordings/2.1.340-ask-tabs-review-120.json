@@ -1,0 +1,19 @@
+{
+ "question": {
+  "text": "Submit these answers?",
+  "sends": true,
+  "many": false,
+  "write": false,
+  "about": "Checks:  Lint, docs\nBranch:  main",
+  "options": [
+   {
+    "id": "1",
+    "label": "Submit answers",
+    "detail": null
+   }
+  ],
+  "back": "left"
+ },
+ "input": null,
+ "suggestion": null
+}

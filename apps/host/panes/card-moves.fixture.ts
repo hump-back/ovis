@@ -75,9 +75,9 @@ export const MOVES: CardMove[] = [
       .replace("> Yes, I trust this folder\n  No, exit", `${mark(at, 0, ">")} Yes, I trust this folder\n${mark(at, 1, ">")} No, exit`),
   },
   {
-    name: "Devin's folder trust at rest: Cancel (exit)", agent: "devin", status: "idle", rows: 2, choice: { option_index: 1 }, sent: ["down", "enter"],
-    draw: (at) => readFileSync(join(import.meta.dir, "../fixtures/devin-3000.12.43-trust.txt"), "utf8")
-      .replace(" ❭ 1 Yes, trust\n   2 No, exit", ` ${mark(at, 0, "❭")} 1 Yes, trust\n ${mark(at, 1, "❭")} 2 No, exit`),
+    name: "Antigravity's folder trust at rest: Cancel (exit)", agent: "agy", status: "idle", rows: 2, choice: { option_index: 1 }, sent: ["down", "enter"],
+    draw: (at) => readFileSync(join(import.meta.dir, "../fixtures/agy-1.5.6-trust.txt"), "utf8")
+      .replace("> Yes, I trust this folder\n  No, exit", `${mark(at, 0, ">")} Yes, I trust this folder\n${mark(at, 1, ">")} No, exit`),
   },
   {
     name: "pi's confirmation: No", agent: "pi", status: "idle", rows: 2, choice: { option_index: 1 }, sent: ["down", "enter"],

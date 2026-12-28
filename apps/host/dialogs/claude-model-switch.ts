@@ -1,9 +1,9 @@
+import { claudeKeys, confirms } from "./claude-keys.ts";
 import { cleanLine, findLastIndex, finishPrompt, normalizeText, parseNumberedRows, sequentialRows, type ParsedPrompt } from "./shared.ts";
 
 const TITLE = "Switch model?";
 const COST = "Your next response will be slower and use more tokens";
 const CACHE = /^This conversation is cached for the current model\. Switching to (.+) means the full history gets re-read\.$/;
-const HINT = "Enter to confirm · Esc to cancel";
 
 /**
  * Claude 2.1.330's numbered confirmation after /model in a conversation with history. `withoutFooter` takes off what
@@ -13,8 +13,9 @@ export function parseClaudeModelSwitch(screen: string, withoutFooter: (lines: st
   const lines = withoutFooter(Bun.stripANSI(screen).split(/\r?\n/).map(cleanLine).filter(Boolean));
   const head = findLastIndex(lines, (line) => line === TITLE);
   if (head < 1 || !/^▔{3,}/.test(lines[head - 1] ?? "")) return null;
-  const hint = lines.findIndex((line, index) => index > head && line.startsWith("Enter to confirm"));
-  if (hint < 0 || normalizeText(lines.slice(hint).join(" ")) !== HINT) return null;
+  const keys = claudeKeys(lines);
+  if (!confirms(keys) || keys.start <= head) return null;
+  const hint = keys.start;
   const rows = parseNumberedRows(lines, head + 1, hint);
   const [yes, no] = rows;
   if (!yes || !no || rows.length !== 2 || !sequentialRows(rows) || yes.selected === no.selected || yes.checked || no.checked) return null;

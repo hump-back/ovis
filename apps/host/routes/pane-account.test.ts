@@ -5,19 +5,17 @@ import { join } from "node:path";
 import type { ConversationResponse, UsageReport } from "../../../packages/protocol/protocol.ts";
 import { createServer } from "../index.ts";
 import { forgetAuthAttempts } from "../services/access/auth.ts";
-import { PortalService } from "../services/access/portal.ts";
 import { UsageService } from "../services/usage/usage.ts";
 import type { UsageContext, UsageProvider } from "../services/usage/usage-read.ts";
 
 const OWNER = "the-owner-token-of-this-test";
-const BRIDGE = "the-bridge-token-of-this-test";
 const PANE = "claude:uuid-pane";
 const OTHER = "claude:uuid-other";
 
 let stateDir: string;
 let server: ReturnType<typeof createServer>;
 let base: string;
-let callers: Record<"owner" | "watching device" | "guest" | "another PC", Record<string, string>>;
+let callers: Record<"owner" | "watching device" | "another PC", Record<string, string>>;
 
 const plan = (): UsageProvider => ({
   id: "claude",
@@ -32,21 +30,20 @@ const context: UsageContext = {
 beforeEach(() => {
   forgetAuthAttempts();
   stateDir = mkdtempSync(join(tmpdir(), "ovis-account-"));
-  const portal = new PortalService({ stateDir });
-  spyOn(portal, "vouches").mockImplementation((proof) => proof === "proven");
-  spyOn(portal, "roleFor").mockReturnValue("watch");
-  server = createServer({ port: 0, hostname: "127.0.0.1", stateDir, token: OWNER, bridgeToken: BRIDGE, machines: false, sidecar: false, portal, usage: new UsageService(context, [plan()]) });
+  server = createServer({ port: 0, hostname: "127.0.0.1", stateDir, token: OWNER, machines: false, sidecar: false, usage: new UsageService(context, [plan()]) });
   base = `http://127.0.0.1:${server.port}`;
   spyOn(server.context.services.core.agents, "conversation").mockImplementation(async () => ({
     source: "claude-transcript", turns: [], metadata: { model: "m", reasoning_effort: null }, cursor: null, history_id: "h", version: "v1", usage_key: PANE,
   }));
   const { devices } = server.context.services;
   const watch = devices.pair(devices.startPairing().code, "Watch", "watch")!.token;
+  // its first request makes the first device a paired one; a code redeemed before that would go with the open gate
+  devices.match(watch);
+  const pc = devices.pair(devices.startPairing().code, "Another PC", "drive")!.token;
   callers = {
     owner: { authorization: `Bearer ${OWNER}` },
     "watching device": { cookie: `ovis_device=${encodeURIComponent(watch)}` },
-    guest: { "x-portal-proof": "proven", "x-portal-user": "alice", "x-portal-auth": "credential", "x-forwarded-proto": "https", "x-forwarded-for": "203.0.113.9" },
-    "another PC": { authorization: `Bearer ${BRIDGE}` },
+    "another PC": { authorization: `Device ${pc}` },
   };
 });
 
@@ -71,8 +68,8 @@ async function told(): Promise<Record<string, string | undefined>> {
   }
   return found;
 }
-const everyone = (key: string | undefined) => ({ owner: key, "watching device": key, guest: key, "another PC": key });
-/** The account keys each caller reads from the usage list open to it: another PC has `usage/shared` alone */
+const everyone = (key: string | undefined) => ({ owner: key, "watching device": key, "another PC": key });
+/** The account keys each caller reads from the usage list it reads: another PC passes on `usage/shared` alone */
 async function listed(): Promise<Record<string, string[]>> {
   const found: Record<string, string[]> = {};
   for (const [name, headers] of Object.entries(callers)) {

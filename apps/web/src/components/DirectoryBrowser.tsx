@@ -7,7 +7,7 @@ import { frameClasses, UiFramePanel } from "./ui/Frame.tsx";
 
 import type { DirectoryListing } from "../../../../packages/protocol/protocol.ts";
 import { ApiError } from "@ovis/sdk/host";
-import { formatBytes } from "../lib/bridgeProgress.ts";
+import { formatBytes } from "../lib/formatBytes.ts";
 import { useMachineApi, useMachineId } from "../lib/machineContext.tsx";
 import { useT } from "../lib/i18n.ts";
 import { resolveWorkspaceRoot, workspaceRelativePath } from "../lib/workspacePath.ts";

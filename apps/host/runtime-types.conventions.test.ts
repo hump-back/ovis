@@ -8,7 +8,7 @@ import { getTsApi, parseSourceFile } from "../../scripts/ts-api.ts";
 import { workspaceImports } from "../../scripts/workspace-imports.ts";
 
 /**
- * The types Ovis hands the browser, the terminal screen and herdr-core are its own (packages/protocol/runtime-api.ts),
+ * The types Ovis hands the browser and herdr-core are its own (packages/protocol/runtime-api.ts),
  * not legacy herdr's: herdr's, generated from its schema, are in LEGACY_TYPES, which only legacy herdr's folder imports
  * (its compat test holds the two equal). No export of the protocol package resolves to a declaration there, however
  * re-exported, and nothing outside that folder imports the file, test code (scripts/source-scan.ts isTestCode) aside.

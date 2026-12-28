@@ -1,47 +1,32 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, readSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { BRIDGE_PROTOCOL, REMOTE_BUNDLE_VERSION, type BridgeIdentity } from "../../../../packages/protocol/machines.ts";
-import { HerdrError, herdrSocketPath, ping } from "../../herdr/client.ts";
+import { herdrSocketPath } from "../../herdr/client.ts";
 import { OwnerGuardUnavailable, withOwnerGuard } from "../../platform/owner-guard.ts";
 import { claimStateFolder, type StateFolderHold, StateFolderRefusal } from "../../platform/state-folder.ts";
 import { writePrivateBytes } from "../../platform/private-state.ts";
-import { HomeUnsafe, RegistryUnsafe, ToolMissing } from "./machine-setup.ts";
-import { posixBridgesChecked, refuseUnsafe, windowsBridgesChecked } from "./remote-host.ts";
+import { HomeUnsafe, posixBridgesChecked, refuseUnsafe, RegistryUnsafe, ToolMissing, windowsBridgesChecked } from "./registry-checks.ts";
 import { newOwnerRecord, ownerGone, probeProcess, type ProcessBirth } from "../../platform/process-owner.ts";
 import type { Socket } from "bun";
 import { MAX_IMAGE_BODY_BYTES } from "../files/paste.ts";
-import { attachableIdentity, sidecarAvailable } from "../../herdr/terminal-select.ts";
 
 /**
- * `generation` and `birth` identify the registering process beyond its PID; older bridges wrote neither.
- * `port` is on 127.0.0.1, the only address the app's SSH tunnel goes to (`loopbackRelay`).
+ * This server's registration, which the phone apps' own SSH and `ovis` on this PC find its port by.
+ * `generation` and `birth` identify the registering process beyond its PID; older servers wrote neither.
+ * `port` is on 127.0.0.1, the only address the phone's SSH tunnel goes to (`loopbackRelay`).
  */
-/**
- * `recover_socket`: the owner-only recovery socket of a PC's own Ovis (apps/host/account/recovery.ts), named only by an
- * independent server: another PC of its user reaches it over SSH to add it to an account (docs/account.md, "Adding a PC
- * over SSH"). Older servers and bridges this app started name none.
- */
-/**
- * `bridge_key` and `channel_port`: the protected channel (bridge-channel.ts) this bridge answers on the PC's 127.0.0.1, and
- * the public half of its key, base64. A bridge registered before it names neither: a PC's bridge slot pinned to the
- * channel refuses it and sends it no token, and an unpinned one this app cannot update is reached as before, with its
- * token (bridge-proof.ts bridgeTransport).
- */
-export interface BridgeDescriptor { managed_remote?: boolean; port: number; token: string; pid: number; generation?: string; birth?: ProcessBirth; socket_path: string; bridge_protocol: number; bundle_version: string; recover_socket?: string; bridge_key?: string; channel_port?: number;
-  /** set by the app, never by a bridge: read from the folder older releases used (remote-host.ts legacyDescriptors) */
-  legacy?: true }
+export interface BridgeDescriptor { port: number; pid: number; generation?: string; birth?: ProcessBirth; socket_path: string }
 /**
  * The bridges' folder, ~/.ovis/bridges: this app's own, which the bridge creates for its account alone
- * (ensureBridgeRegistry), so the app holds it and every folder above it up to the home folder to one strict rule
- * (remote-host.ts). The folder older releases used is legacyRegistry().
+ * (ensureBridgeRegistry), so whoever reads it holds it and every folder above it up to the home folder to one strict rule
+ * (registry-checks.ts). The folder older releases used is legacyRegistry().
  */
 export function bridgeRegistry(): string { return join(homedir(), ".ovis", "bridges"); }
 /**
- * The folder older releases register bridges in, still written in full (writeLegacyRegistration) and read by this app
- * only as its fallback. On Windows, Ovis's state migration leaves a junction at it (to `.config\\ovis`), and a process
+ * The folder older releases register bridges in, still written in full (writeLegacyRegistration) for the phone
+ * apps that read it. On Windows, Ovis's state migration leaves a junction at it (to `.config\\ovis`), and a process
  * an SSH session started may not traverse it ("untrusted mount point"): the junction's target is used, read without
  * going through it (#3633).
  */
@@ -117,11 +102,11 @@ export function systemTools(root = "/", lstat: Lstat = lstatSync): string {
 export interface CheckedRegistry { readonly folders: readonly { readonly path: string; readonly id: string }[] }
 
 /**
- * Makes the bridges' folder (`<home>/.ovis/bridges`) this account's alone by the very check the app reads it with, run on
- * this PC before anything is created or written there (remote-host.ts posixBridgesChecked, windowsBridgesChecked): the
+ * Makes the bridges' folder (`<home>/.ovis/bridges`) this account's alone by the very check the phones read it with, run on
+ * this PC before anything is created or written there (registry-checks.ts posixBridgesChecked, windowsBridgesChecked): the
  * home folder, ~/.ovis and the bridges folder each this account's (or root's), no link, nothing another account may
- * change them through (mode, ACL, an NFSv4 mount); only a missing folder made (0700; on Windows the bridges folder gets
- * exactly the owner-only DACL, replacing any other entry). Throws the app's own refusal (HomeUnsafe, RegistryUnsafe, or
+ * change them through (mode, macOS ACL); only a missing folder made (0700; on Windows the bridges folder gets
+ * exactly the owner-only DACL, replacing any other entry). Throws that check's refusal (HomeUnsafe, RegistryUnsafe, or
  * ToolMissing when the check could not find a command it runs) otherwise. Returns what it checked, so every write is
  * bound to it (stillChecked): on POSIX the device and inode the check itself read; on Windows those read right after it
  * (the check leaves no other account a right to change them). `tools`, the PATH of the POSIX check (systemTools), stands
@@ -158,19 +143,20 @@ export function ensureBridgeRegistry(dir = bridgeRegistry(), tools?: string): Ch
   if (!windows) for (const { path, id } of checked.folders.slice(1)) {
     const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     try {
-      const stats = fstatSync(fd, { bigint: true });
-      if (`${stats.dev.toString()}:${stats.ino.toString()}` !== id) throw new RegistryUnsafe(path);
+      if (idOf(fstatSync(fd, { bigint: true })) !== id) throw new RegistryUnsafe(path);
       fchmodSync(fd, 0o700);
     } finally { closeSync(fd); }
   }
   return checked;
 }
 
+/** A path's device and inode as stat(1) prints them: unsigned, where a bigint stat gives an NFS inode past 2^63 as negative (#4089). */
+const idOf = (stats: { dev: bigint; ino: bigint }): string => `${BigInt.asUintN(64, stats.dev)}:${BigInt.asUintN(64, stats.ino)}`;
 /** A folder's device and inode, as the check prints them; a link is refused. */
 function identity(path: string): string {
   const stats = lstatSync(path, { bigint: true });
   if (stats.isSymbolicLink()) throw new RegistryUnsafe(path);
-  return `${stats.dev.toString()}:${stats.ino.toString()}`;
+  return idOf(stats);
 }
 
 /** Throws (RegistryUnsafe, naming it) when a folder checked by ensureBridgeRegistry is no longer the one it checked. */
@@ -186,7 +172,7 @@ export function stillChecked(checked: CheckedRegistry): void {
  * Sets the protected DACL of this account, SYSTEM and Administrators (full control, inherited by what is put in the folder)
  * on $env:OVIS_BRIDGES, replacing every entry it had and the inheritance from above, then prints owner-only only when it
  * reads back exactly that. One line: the writer's check carries it as a quoted literal (psQuote takes no line break), and
- * runs it with that check's ACL helpers (remote-host.ts Get-OvisAcl, Set-OvisAcl), .NET alone, no module.
+ * runs it with that check's ACL helpers (registry-checks.ts Get-OvisAcl, Set-OvisAcl), .NET alone, no module.
  */
 const WINDOWS_OWNER_ONLY = [
   "$ErrorActionPreference = 'Stop'",
@@ -233,7 +219,7 @@ function ownFolder(folder: string, create: boolean): void {
 /**
  * This socket's entry in the folder older releases used, as this bridge registers: a live one is an older bridge still
  * serving this socket, which this bridge runs beside (it registers in its own folder, on a port of its own) and leaves
- * alone, entry and process: the app never stops a process it knows only from that folder, which anyone the account trusts
+ * alone, entry and process: nothing stops a process known only from that folder, which anyone the account trusts
  * less than itself could have planted. A stale one is replaced by this bridge's own (writeLegacyRegistration). Other
  * sockets' entries there belong to other bridges and stay where they are: one moved into the strict folder would pass
  * checks it was never written under.
@@ -249,8 +235,7 @@ function migrateLegacyRegistrations(legacyPath: string): "live" | "replaceable" 
 interface LegacyHold { readonly path: string; release(): void; at(): string | null }
 
 /**
- * The hold the entry for older apps is written and removed under (registerBridge, for the local server and the SSH bridge
- * alike): the lease every server takes on a state folder (claimStateFolder, #6423) on the install's legacy state folder,
+ * The hold the entry for older apps is written and removed under (registerBridge): the lease every server takes on a state folder (claimStateFolder, #6423) on the install's legacy state folder,
  * kept until close() has removed that entry, so no Ovis serving herdr-core takes the folder while it is there. None is
  * taken when the caller gives a lease it holds for its life on that very folder (ownHold: serve()'s own, or herdr-core's
  * hold), which already keeps such an Ovis out; a path naming the same folder proves no hold. Null when the path or the
@@ -302,8 +287,8 @@ function letGo(hold: LegacyHold | null): void {
 }
 
 /**
- * The same registration in the folder older releases read, in full and as they wrote it (0600), so an older app keeps
- * reaching this bridge; this app reads it only as its fallback (remote-host.ts). Its removal is #6362. A live bridge's
+ * The same registration in the folder older releases read, in full and as they wrote it (0600), so an older phone
+ * app keeps reaching this server. Its removal is #6362. A live bridge's
  * entry there is never overwritten; a failure is logged and leaves the bridge registered where this app reads it.
  * Whether it was published: one written stays so (and is removed with the registration), whatever its guard's release did.
  */
@@ -328,24 +313,11 @@ function writeLegacyRegistration(legacy: LegacyHold, body: string): boolean {
   }
   return published;
 }
-export async function bridgeIdentity(sidecar = sidecarAvailable()): Promise<BridgeIdentity> {
-  const socket = socketPath();
-  let stat;
-  try { stat = statSync(socket); } catch (error) {
-    // A herdr that is not running leaves no socket (on Windows, no marker). Said by code and
-    // without the path: the server that asked shows this to whoever is adding the PC.
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new HerdrError("socket_missing", "herdr's socket is missing; herdr is not running for this session");
-    throw error;
-  }
-  const info = attachableIdentity(await ping(), sidecar);
-  return { pid: process.pid, managed_remote: process.env["OVIS_REMOTE"] === "1", bridge_protocol: BRIDGE_PROTOCOL, bundle_version: REMOTE_BUNDLE_VERSION, socket_path: socket, socket_id: `${stat.dev}:${stat.ino}`, herdr: info };
-}
 /**
  * Whether the bridge a descriptor names still runs: a PID now held by a process of another birth
  * does not count. Outside Windows neither does a PID this user may not signal (EPERM), whatever
  * birth was recorded: every bridge in this user's registry runs as this user, so that is someone
- * else's process. The app's own check (`kill -0`, remote-host.ts) takes it for gone too and starts
- * a bridge, which must not then find the old one live. On Windows a logon session of this same user
+ * else's process. On Windows a logon session of this same user
  * may refuse the probe, so there only the birth decides.
  */
 export function descriptorLive(descriptor: Pick<BridgeDescriptor, "pid" | "birth">): boolean {
@@ -354,7 +326,7 @@ export function descriptorLive(descriptor: Pick<BridgeDescriptor, "pid" | "birth
   return !ownerGone(descriptor);
 }
 
-/** The most a registration is read of, as the app reads one on a PC (remote-host.ts): one larger is none. */
+/** The most a registration is read of, as the phones read one: one larger is none. */
 const ENTRY_MAX = 16 * 1024;
 /**
  * A registration as this bridge reads it, in ~/.ovis/bridges and in the folder older releases used alike: opened once, no
@@ -401,13 +373,13 @@ function writeRegistration(path: string, body: string): void {
   writePrivateBytes(path, Buffer.from(body, "utf8"));
 }
 
-export function registerBridge(port: number, token = randomBytes(32).toString("hex"), options: { path?: string; registry?: string; legacyPath?: string; stateHold?: StateFolderHold; sampled?(): void; recoverSocket?: string; channel?: { port: number; key: string } } = {}): { token: string; registered: boolean; close(): void } {
+export function registerBridge(port: number, options: { path?: string; registry?: string; legacyPath?: string; stateHold?: StateFolderHold; sampled?(): void } = {}): { registered: boolean; close(): void } {
   const path = options.path ?? join(options.registry ?? bridgeRegistry(), basename(descriptorPath()));
   // the entry older apps read, beside this app's: by default where this app registers, never for a path a caller chose alone;
   // its path is looked up under its hold (holdLegacyFolder), where a failed lookup skips that entry alone
   const legacyFrom = options.legacyPath !== undefined ? () => options.legacyPath! : options.path || options.registry ? undefined : () => legacyDescriptorPath();
-  const unregistered = { token, registered: false, close() {} };
-  // a bridges folder the app would refuse is never written: this server runs unregistered, and says why
+  const unregistered = { registered: false, close() {} };
+  // a bridges folder the check refuses is never written: this server runs unregistered, and says why
   const refused = (error: unknown): typeof unregistered => {
     if (!(error instanceof RegistryUnsafe || error instanceof HomeUnsafe || error instanceof ToolMissing)) throw error;
     console.error(`This bridge was not registered: ${error.message}`);
@@ -416,7 +388,7 @@ export function registerBridge(port: number, token = randomBytes(32).toString("h
   let checked: CheckedRegistry | undefined;
   if (options.path) mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   else try { checked = ensureBridgeRegistry(dirname(path)); } catch (error) { return refused(error); }
-  // Registration never overwrites a live bridge. Its credential remains reusable.
+  // Registration never overwrites a live bridge.
   const seen = readDescriptor(path);
   if (liveIn(seen)) return unregistered;
   // the legacy state folder held from here until close() removed the entry for older apps (holdLegacyFolder); every
@@ -436,7 +408,7 @@ export function registerBridge(port: number, token = randomBytes(32).toString("h
     // Bound by that check, not by a handle: the guard's lock (withOwnerGuard), the registration's temporary file and its
     // rename (writePrivateBytes), and close()'s removal of the registration and its lock each open their path by name
     // again, so a folder swapped in the moment after stillChecked would take them. That window is accepted on one premise,
-    // the one the read already makes (remote-host.ts, the comment on the strict read: "above it is trusted, as OpenSSH's
+    // the one the read already makes (registry-checks.ts, the comment on the strict read: "above it is trusted, as OpenSSH's
     // own path check stops there"): no other account can change the path above the home folder. The check does not prove that (a folder above it another
     // account may write to, or a Windows profile's parent granting delete-child, would let that account rename the home
     // folder). Within that premise, once the check passed, the home folder, ~/.ovis and the bridges folder are this
@@ -448,8 +420,7 @@ export function registerBridge(port: number, token = randomBytes(32).toString("h
     const registered = withOwnerGuard(path, () => {
       const now = readDescriptor(path);
       if (now?.id !== seen?.id || now?.text !== seen?.text || liveIn(now)) return false;
-      const managed = process.env["OVIS_REMOTE"] === "1";
-      body = JSON.stringify({ managed_remote: managed, port, token, pid: process.pid, generation: record.generation, ...(record.birth ? { birth: record.birth } : {}), socket_path: socketPath(), bridge_protocol: BRIDGE_PROTOCOL, bundle_version: REMOTE_BUNDLE_VERSION, ...(!managed && options.recoverSocket ? { recover_socket: options.recoverSocket } : {}), ...(options.channel ? { bridge_key: options.channel.key, channel_port: options.channel.port } : {}) } satisfies BridgeDescriptor);
+      body = JSON.stringify({ port, pid: process.pid, generation: record.generation, ...(record.birth ? { birth: record.birth } : {}), socket_path: socketPath() } satisfies BridgeDescriptor);
       if (checked) stillChecked(checked);
       writeRegistration(path, body);
       return true;
@@ -469,7 +440,6 @@ export function registerBridge(port: number, token = randomBytes(32).toString("h
     if (!legacyKept) letGo(legacy);
   }
   return {
-    token,
     registered: true,
     close() {
       // this bridge's own entries, each named where it is now: the entry for older apps through the folder held (at),
@@ -501,7 +471,7 @@ export function registerBridge(port: number, token = randomBytes(32).toString("h
  * The address a loopback relay passes connections to for a server bound to `hostname`, or null when
  * it needs none (127.0.0.1 or a wildcard already answers on 127.0.0.1; 127.0.0.2 does not) or gets
  * none: a host name is not relayed, since by the next connection it may resolve to another machine
- * and take the bridge token there. Such a server gets the app's message to set HOST=127.0.0.1.
+ * and take what is sent there. Such a server is reached over SSH only with HOST=127.0.0.1.
  */
 export function relayTarget(hostname: string): string | null {
   const name = hostname.trim().toLowerCase().replace(/^\[(.*)\]$/, "$1");
@@ -544,7 +514,7 @@ function endAfterQueue(socket: Socket<Relayed> | undefined): void {
 
 /**
  * A port on 127.0.0.1 that passes each connection on to `target:port` (#1960), `target` an IP address (`relayTarget`). An Ovis whose HOST
- * is another address does not answer on the PC's loopback, where the app's SSH tunnel always goes:
+ * is another address does not answer on the PC's loopback, where the phone's SSH tunnel always goes:
  * it registers this port as its bridge instead. The tunnel then never reaches past the PC's loopback,
  * whatever a descriptor says, and a request through it still arrives from that address, not loopback.
  *

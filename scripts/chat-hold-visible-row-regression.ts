@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
 import { appContext } from "./app-context.ts";
+import { gotoFirstLoad } from "./browser-page.ts";
 import { chromePath } from "./chrome-path.ts";
 import type {} from "./chat-hold-visible-row-fixture.tsx";
 
@@ -48,8 +49,7 @@ try {
   browser = await chromium.launch({ executablePath: chromePath(), headless: true, args: ["--no-sandbox"] });
   const page = await (await appContext(browser, { viewport: { width: 800, height: 1000 } })).newPage();
   page.setDefaultTimeout(15_000);
-  await page.goto(`http://127.0.0.1:${server.port}/`);
-  await page.waitForSelector('[data-row="row-199"]');
+  await gotoFirstLoad(page, `http://127.0.0.1:${server.port}/`, { waitFor: '[data-row="row-199"]' });
   await page.waitForFunction(() => {
     const node = document.querySelector<HTMLElement>(".hold-qa-scroller")!;
     return node.scrollTop > 0 && node.scrollHeight - node.clientHeight - node.scrollTop <= 1;

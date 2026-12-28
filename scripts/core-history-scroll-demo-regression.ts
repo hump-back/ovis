@@ -657,9 +657,22 @@ await withDemoBrowser({ tempPrefix: "herdr-core-history-demo-", afterTransport: 
       assert.deepEqual(await reads(), ["read"]);
       const row = await page.locator(".pane-frame.is-current .ghostty-row", { hasText: "HIST-300" }).boundingBox();
       assert.ok(row);
-      await page.touchscreen.tap(row.x + 10, row.y + row.height / 2);
+      const tapY = row.y + row.height / 2;
+      await page.touchscreen.tap(row.x + 10, tapY);
       assert.deepEqual(await reads(), ["read"], "a single terminal tap does not paste");
-      await page.touchscreen.tap(row.x + 10, row.y + row.height / 2);
+      // double-tap past DOUBLE_TAP_SLOP_PX (24px) from the single tap, with explicit CDP touch timestamps so an
+      // intervening IPC round-trip or runner stall cannot push the two taps outside DOUBLE_TAP_GAP_MS (300ms)
+      const doubleTapX = row.x + Math.min(60, row.width - 10);
+      const cdp = await context.newCDPSession(page);
+      const t = Date.now() / 1000;
+      const point = [{ x: doubleTapX, y: tapY, id: 1 }];
+      await Promise.all([
+        cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: point, timestamp: t }),
+        cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [], timestamp: t + 0.02 }),
+        cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: point, timestamp: t + 0.08 }),
+        cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [], timestamp: t + 0.10 }),
+      ]);
+      await cdp.detach();
       assert.deepEqual(await reads(), ["read", "read"], "the completed double-tap reads once");
       console.log("PASS only Paste and the completed terminal double-tap reach the native clipboard reader");
     } finally {

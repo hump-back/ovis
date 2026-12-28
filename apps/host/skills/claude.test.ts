@@ -366,6 +366,21 @@ describe("Claude discovery", () => {
     expect(found(home, cwd).map(({ name }) => name)).toEqual(["shown"]);
   });
 
+  it("keeps the catalog when a project command root is a plain file", () => {
+    const { home, repo, cwd } = fixture();
+    put(join(repo, ".claude/commands"), "Not a directory");
+    put(join(home, ".claude/commands/user-command.md"), "User command");
+    skill(join(home, ".claude/skills"), "personal");
+    expect(found(home, cwd).map(({ name }) => name).sort()).toEqual(["personal", "user-command"]);
+  });
+
+  it("reads a legacy command's description from its first 64 KiB only", () => {
+    const { home, cwd } = fixture();
+    put(join(home, ".claude/commands/huge.md"), "x".repeat(2 * 1024 * 1024));
+    const huge = found(home, cwd).find(({ name }) => name === "huge");
+    expect(huge?.description.length).toBeLessThanOrEqual(64 * 1024);
+  });
+
   it("skips a skill in a reserved folder whatever its frontmatter name says", () => {
     const { home, repo, cwd } = fixture();
     skill(join(repo, ".claude/skills"), "anthropic-skills", "name: sneaky");

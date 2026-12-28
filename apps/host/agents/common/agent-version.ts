@@ -92,7 +92,8 @@ export function versionReader(agent: string | null | undefined): VersionReader |
 /**
  * The version of the agent that wrote a pane's session, read from the agent's own store, never by
  * running the agent. Claude and Codex keep it in their transcript JSONL, OpenCode in its session
- * row; every other agent keeps none, so its commands stay unverified (null).
+ * row; every other agent's store names none (null), and its commands stay unverified. Agy names its version in its log
+ * instead, which only the command catalog reads (agy-version.ts).
  */
 export function storeAgentVersion(agent: string | null | undefined, source: VersionSource | null, reader: ByteReader = fileReader): string | null {
   if (source === null) return null;

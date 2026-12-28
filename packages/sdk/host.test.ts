@@ -44,8 +44,6 @@ describe("one host over an injected transport", () => {
     expect(await client.machines.fetchMachines()).toMatchObject([full]);
     const urls = calls.map(call => new URL(call.path, "http://localhost"));
     expect(urls.map(url => url.searchParams.get("compact_agents"))).toEqual(["1", "1", null]);
-    expect(urls[1]!.searchParams.get("actions")).toBeTruthy();
-    expect(urls[2]!.searchParams.get("actions")).toEqual(urls[1]!.searchParams.get("actions"));
   });
 
   it("keeps host clients, translations and machine IDs separate", async () => {

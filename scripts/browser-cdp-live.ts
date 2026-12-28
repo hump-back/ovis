@@ -1,10 +1,14 @@
 // An agent drives a real site (https://example.com/ unless B4_SITE names another) with Playwright's connectOverCDP, at
 // the DevTools Protocol address its control names, on a stack of this run's own: the page runs in the host's agent
 // browser and the app's panel shows it. The agent navigates, reads the title and the first link, and clicks it, and
-// browser.state follows it there. The person takes the page over in the panel: the agent's clicks, keys, navigations
-// and scripts fail with browser_control_paused while its reads still answer, and it drives again once the page is
-// handed back. A wrong key is refused, no cookie is read, no other page opens and the view keeps its size; a PDF of the
-// page prints; closing the browser in Playwright leaves the control, and ending the control closes the connection.
+// browser.state follows it there. The person takes the page over in the panel: every command of the agent's fails with
+// browser_control_paused, reads too, and so does a new connection, and a page it was still waiting for does not come;
+// once the page is handed back the connection closes, and the agent connects anew and drives again. A wrong key is
+// refused, no cookie is read, no other page opens and the view keeps its size; a window that the page opens to sign in
+// (sign-in-sites.ts) comes to it as a popup; it answers what a form asks (form-site.ts), and what a window of that asks as it
+// begins, which a second tool hears too, and one that is open as the person takes the page over is theirs to answer; a window
+// that a tool closes before it runs leaves the page going; a PDF of the page prints; closing the browser in Playwright leaves
+// the control, and ending the control closes the connection.
 //
 //   bun scripts/check.ts run --build bun scripts/browser-cdp-live.ts
 //
@@ -17,6 +21,8 @@ import { withBrowser } from "./browser-page.ts";
 import { chromePath } from "./chrome-path.ts";
 import { repo } from "./bench/machine.ts";
 import { withScene } from "./bench/speed-scene.ts";
+import { formSite } from "./form-site.ts";
+import { signInSites } from "./sign-in-sites.ts";
 
 const SITE = new URL(process.env["B4_SITE"] ?? "https://example.com/").href;
 
@@ -36,9 +42,49 @@ async function check(name: string, run: () => Promise<string | void>): Promise<v
 /** what a call failed with, or `ok` */
 const failure = async (run: Promise<unknown>): Promise<string> => run.then(() => "ok", (error: unknown) => error instanceof Error ? error.message : String(error));
 
+/** A tool of few words, for which each window waits until it is ready there. */
+async function plainTool({ url, headers }: { readonly url: string; readonly headers: Readonly<Record<string, string>> }) {
+  interface Said { id?: number; method?: string; sessionId?: string; params?: { sessionId?: string; targetInfo?: { targetId: string } } }
+  const socket = new WebSocket(url, { headers } as unknown as string[]), said: Said[] = [];
+  socket.addEventListener("message", ({ data }) => { said.push(JSON.parse(String(data)) as Said); });
+  await new Promise<void>((resolve, reject) => {
+    socket.addEventListener("open", () => resolve(), { once: true });
+    socket.addEventListener("error", () => reject(new Error("the connection was refused")), { once: true });
+  });
+  /** the last that it was told of the kind, which it waits for */
+  const hears = async (is: (one: Said) => boolean): Promise<Said> => {
+    for (let tries = 0; tries < 500 && !said.some(is); tries++) await Bun.sleep(10);
+    const one = said.findLast(is);
+    assert.ok(one, "the tool heard nothing of it for 5 s");
+    return one;
+  };
+  let next = 0;
+  const call = (method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<Said> => {
+    const id = ++next;
+    socket.send(JSON.stringify({ id, method, params, ...(sessionId === undefined ? {} : { sessionId }) }));
+    return hears((one) => one.id === id);
+  };
+  await call("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+  said.length = 0;
+  const window = async () => (await hears(({ method }) => method === "Target.attachedToTarget")).params!;
+  return { call, hears, window, forgets: () => { said.length = 0; }, close: () => socket.close() };
+}
+
 process.env["OVIS_CHROME_PATH"] ||= chromePath();
 // the test boxes are containers, where Chrome's sandbox cannot start (headless-page.ts)
 process.env["OVIS_BROWSER_NO_SANDBOX"] ||= "1";
+
+// a page of this PC that never answers: `asked` once the agent's browser wants it, `dropped` once it no longer does
+const asked = Promise.withResolvers<void>();
+const dropped = Promise.withResolvers<void>();
+const never = Bun.serve({
+  hostname: "127.0.0.1", port: 0, idleTimeout: 0,
+  fetch(request): Promise<Response> {
+    request.signal.addEventListener("abort", () => dropped.resolve(), { once: true });
+    asked.resolve();
+    return new Promise(() => undefined);
+  },
+});
 
 const report = await withBrowser(undefined, (browser) => withScene({ browser, tree: repo, label: "b4-cdp-live", renderer: "dom", runs: 1 }, async (scene) => {
   if ("reason" in scene) throw new Error(scene.reason);
@@ -53,6 +99,13 @@ const report = await withBrowser(undefined, (browser) => withScene({ browser, tr
     for (let tries = 0; tries < 100 && (await frame.getAttribute("src")) === before; tries++) await Bun.sleep(100);
     assert.notEqual(await frame.getAttribute("src"), before, "the panel drew no new frame in 10 s");
   };
+
+  /** resolves once the tool's connection has closed, which it must within 10 s */
+  const disconnected = (tool: Browser): Promise<void> => new Promise((resolve, reject) => {
+    if (!tool.isConnected()) return resolve();
+    tool.on("disconnected", () => resolve());
+    setTimeout(() => reject(new Error("still connected after 10 s")), 10_000);
+  });
 
   const opened = await sdk.browser.open(paneA, SITE);
   const panelId = opened.panel.id;
@@ -117,42 +170,63 @@ const report = await withBrowser(undefined, (browser) => withScene({ browser, tr
     return `"${title}", first link "${text}" (${href}), clicked to ${site.url()}, which browser.state names`;
   });
 
-  await check("the person takes the page over in the panel: the agent's clicks, keys, navigations and scripts fail with browser_control_paused, and its reads still answer", async () => {
+  await check("the person takes the page over in the panel: every command of the agent's fails with browser_control_paused, reads and a new connection too", async () => {
     assert.ok(site !== null);
     await site.goto(SITE, { waitUntil: "load" });
+    // the size the page has anyway, set by the agent's own session: it ends as the person takes the page
+    await site.setViewportSize({ width: 1_280, height: 800 });
+    const session = await site.context().newCDPSession(site);
+    const underWay = failure(site.goto(never.url.href));
+    await asked.promise;
     const box = await frame.boundingBox();
     assert.ok(box !== null);
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
     await page.getByText("You have this page. The agent waits.").waitFor();
-    assert.equal((await sdk.browser.controlState(panelId)).control?.holder, "person");
-    await shot("b4-person-holds.png");
-    const asked = performance.now();
+    const { control: told } = await sdk.browser.controlState(panelId);
+    assert.deepEqual([told?.holder, told?.url, told?.title], ["person", "", ""], "browser.state says who holds the page alone");
+    await Promise.race([dropped.promise, Bun.sleep(5_000).then(() => { throw new Error("the page the agent waited for is still on its way"); })]);
+    const from = performance.now();
     const refused = {
+      "a page under way": await underWay,
       click: await failure(site.mouse.click(10, 10)),
       key: await failure(site.keyboard.press("Tab")),
       navigate: await failure(site.goto(`${SITE}?b4=paused`)),
       script: await failure(site.evaluate(() => document.title)),
       // a locator's action stops at once, rather than trying again until its timeout
       locator: await failure(site.locator("a").first().click({ timeout: 8_000 })),
+      text: await failure(site.locator("body").innerText({ timeout: 8_000 })),
+      screenshot: await failure(site.screenshot({ timeout: 8_000 })),
+      "raw input": await failure(session.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 10, y: 10, button: "left", clickCount: 1 })),
+      "raw screenshot": await failure(session.send("Page.captureScreenshot", { format: "png" })),
+      "raw document": await failure(session.send("DOM.getDocument", { depth: 1 })),
+      "new session": await failure(site.context().newCDPSession(site)),
+      "new connection": await failure(connect()),
     };
-    const took = performance.now() - asked;
+    const took = performance.now() - from;
     for (const [what, said] of Object.entries(refused)) assert.match(said, /browser_control_paused/, `${what}: ${said}`);
     assert.ok(took < 8_000, `the refusals took ${Math.round(took)} ms`);
-    const session = await site.context().newCDPSession(site);
-    const raw = await failure(session.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 10, y: 10, button: "left", clickCount: 1 }));
-    assert.match(raw, /browser_control_paused/);
-    const screenshot = await session.send("Page.captureScreenshot", { format: "png" });
-    assert.ok(screenshot.data.length > 1_000, "a screenshot of the page");
-    const { root } = await session.send("DOM.getDocument", { depth: 1 });
-    assert.ok(root.nodeId > 0);
-    assert.equal(new URL(site.url()).href, SITE, "nothing moved the page");
+    // the person's Tab marks the first link, so the panel draws the page anew: at its whole height, though the session that set it is gone
+    const before = await frame.getAttribute("src");
+    await page.keyboard.press("Tab");
+    await redrawn(before);
+    const drawn = (): Promise<number[]> => frame.evaluate((image) => [(image as HTMLImageElement).naturalWidth, (image as HTMLImageElement).naturalHeight]);
+    for (let tries = 0; tries < 50 && (await drawn())[1] !== 800; tries++) await Bun.sleep(100);
+    assert.deepEqual(await drawn(), [1_280, 800], "the size of the page the panel draws");
+    await shot("b4-person-holds.png");
+    return `${Object.keys(refused).length} ways refused in ${Math.round(took)} ms: ${refused["new connection"].split("\n")[0]}`;
+  });
+
+  await check("handed back, the agent's connection closes, and it connects anew and drives again", async () => {
+    assert.ok(agent !== null);
+    const closed = disconnected(agent);
     // the page goes back to the agent with the button, or on its own once the person has left it alone long enough
     if ((await sdk.browser.controlState(panelId)).control?.holder === "person") await page.getByRole("button", { name: "Let the agent continue" }).click();
     await page.getByText("An agent is using this page").first().waitFor();
+    await closed;
+    ({ agent, site } = await connect());
+    assert.equal(new URL(site.url()).href, SITE, "nothing of the agent's moved the page");
     await site.goto(SITE, { waitUntil: "load" });
     assert.equal(await site.evaluate(() => document.title !== ""), true);
-    await session.detach();
-    return refused.click.split("\n")[0];
   });
 
   await check("it reads no cookie, sends no file and opens no other page", async () => {
@@ -165,8 +239,110 @@ const report = await withBrowser(undefined, (browser) => withScene({ browser, tr
     assert.match(await failure(session.send("Fetch.enable")), /wasn't found/);
     await session.detach();
     assert.equal(site.context().pages().length, 1);
-    // the panel draws the page, and maps the person's clicks, at 1280x800: no other size
+    // no window shows the page: it is 1280x800, and no other size is a tool's to set
     assert.match(await failure(site.setViewportSize({ width: 800, height: 600 })), /1280x800/);
+  });
+
+  const sites = signInSites();
+  await check("a window that the page opens is a popup to it, which it signs in with, and the page behind gets no input meanwhile", async () => {
+    assert.ok(site !== null && agent !== null);
+    await site.goto(sites.shop);
+    const closed: string[] = [];
+    const [popup] = await Promise.all([site.waitForEvent("popup"), site.click("#leads")]);
+    popup.on("close", () => closed.push("popup"));
+    assert.equal(await popup.opener(), site);
+    await popup.locator("#name").fill("Kim");
+    assert.ok(popup.url().startsWith(sites.accounts));
+    // one that connects by now finds both
+    const other = await chromium.connectOverCDP(cdp!.url, { headers: { ...cdp!.headers } });
+    assert.deepEqual(other.contexts()[0]!.pages().map((page) => new URL(page.url()).origin), [sites.shop, sites.accounts]);
+    await other.close();
+    assert.match(await failure(site.mouse.click(100, 130)), /stands in front of this one/);
+    assert.match(await failure(site.goto(SITE)), /stands in front of this one/);
+    assert.equal(await site.locator("#who").innerText(), "Nobody is signed in");
+    assert.match(await failure(popup.context().cookies()), /reads no cookie/);
+    assert.equal((await popup.screenshot()).subarray(1, 4).toString(), "PNG");
+    assert.deepEqual([(await sdk.browser.controlState(panelId)).control?.window, new URL((await sdk.browser.controlState(panelId)).control!.url).origin], [true, sites.accounts]);
+    await popup.locator("#password").fill("hunter2");
+    await Promise.all([popup.waitForEvent("close"), popup.locator("#go").click()]);
+    await site.getByText("Kim is signed in").waitFor();
+    assert.deepEqual([sites.signed, closed, site.context().pages().length], [[{ name: "Kim", told: sites.shop }], ["popup"], 1]);
+    // it knows them by now, and closes by itself; and one is closed from here
+    await Promise.all([site.waitForEvent("popup"), site.click("#tells")]);
+    await site.waitForFunction(() => document.title === "Shop, and its window is closed");
+    assert.deepEqual(sites.signed[1], { name: "Kim", told: sites.accounts });
+    sites.forget();
+    const [again] = await Promise.all([site.waitForEvent("popup"), site.click("#leads")]);
+    await again.close();
+    assert.equal((await sdk.browser.controlState(panelId)).control?.window, false);
+    await site.click("#who");
+    await site.goto(SITE, { waitUntil: "load" });
+  });
+
+  const form = formSite();
+  await check("it answers a dialog of the page itself, and one that is open as the person takes the page over stays for them", async () => {
+    assert.ok(site !== null && agent !== null);
+    await site.goto(form.url);
+    const heard: string[] = [], says = site.locator("#says"), pays = site.locator("#pays"), dialog = page.locator(".browser-control-dialog");
+    site.once("dialog", (one) => { heard.push(`${one.type()} ${one.message().split("\n")[0]}`); void one.accept(); });
+    await pays.click();
+    assert.deepEqual([heard, await says.innerText()], [["confirm 30,000원을 결제할까요?"], "Paid"]);
+    // this one it leaves open
+    const opened = site.waitForEvent("dialog"), pressed = failure(pays.click());
+    await opened;
+    await dialog.getByText("30,000원을 결제할까요?").waitFor();
+    assert.match(await failure(connect()), /browser_dialog_open/);
+    const closed = disconnected(agent);
+    await dialog.getByRole("button", { name: "OK" }).click();
+    await page.getByText("You have this page. The agent waits.").waitFor();
+    await dialog.waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "Let the agent continue" }).click();
+    await closed;
+    await pressed;
+    ({ agent, site } = await connect());
+    assert.equal(await site.locator("#says").innerText(), "Paid");
+  });
+
+  await check("it hears what a window asks before anything else, whether a link or a script opened that, or the agent finds it in browser.state", async () => {
+    assert.ok(site !== null);
+    const its = site;
+    for (const [opens, held] of [[() => its.click("#terms"), true], [() => its.click("#terms", { modifiers: ["ControlOrMeta"] }), false], [() => its.evaluate(() => { void open("/terms"); }), true]] as const) {
+      const came = its.context().waitForEvent("page"), asked = its.context().waitForEvent("dialog", { timeout: held ? 30_000 : 3_000 }), opened = failure(opens());
+      const dialog = await asked.catch((error: unknown) => { if (held) throw error; return null; });
+      if (dialog) {
+        assert.equal(`${dialog.type()} ${dialog.message()}`, "confirm 약관에 동의할까요?");
+        await dialog.accept();
+      } else {
+        // Chrome lets go of one that is opened with Ctrl: now and then its page asks before the tool is ready there, and the agent answers it by itself
+        const missed = (await sdk.browser.controlState(panelId)).control?.dialog;
+        assert.equal(`${missed?.kind} ${missed?.says}`, "confirm 약관에 동의할까요?");
+        await driver.answerDialog(missed!.id, true);
+      }
+      const terms = await came;
+      await terms.getByText("Agreed", { exact: true }).waitFor();
+      await terms.close();
+      assert.equal(await opened, "ok");
+    }
+  });
+
+  await check("a window waits until a second tool is ready there too, and one that this closes before it runs leaves the page going", async () => {
+    assert.ok(site !== null && cdp !== null);
+    const its = site, second = await plainTool(cdp), closes = async () => { await second.call("Target.closeTarget", { targetId: (await second.window()).targetInfo!.targetId }); second.forgets(); };
+    let asks = false;
+    const asked = its.context().waitForEvent("dialog").finally(() => { asks = true; }), opened = failure(its.click("#terms")), { sessionId } = await second.window();
+    // Playwright is ready long before that
+    for (const till = Date.now() + 1_000; Date.now() < till; await Bun.sleep(20)) assert.ok(!asks, "the window ran before the second tool was ready there");
+    for (const method of ["Page.enable", "Runtime.runIfWaitingForDebugger"]) await second.call(method, {}, sessionId);
+    await second.hears((one) => one.method === "Page.javascriptDialogOpening" && one.sessionId === sessionId);
+    await (await asked).accept();
+    assert.equal(await opened, "ok");
+    await closes();
+    const opens = failure(its.evaluate(() => { void open("/terms"); }));
+    await closes();
+    await its.getByRole("heading", { name: "Order" }).click({ timeout: 5_000 });
+    assert.equal(await opens, "ok");
+    second.close();
+    await its.goto(SITE, { waitUntil: "load" });
   });
 
   await check("it prints the page to a PDF, through the stream its own printToPDF was given", async () => {
@@ -184,19 +360,21 @@ const report = await withBrowser(undefined, (browser) => withScene({ browser, tr
     assert.equal(new URL(site.url()).host, new URL(SITE).host);
   });
 
-  await check("ending the control closes the connection, and the panel stays for the person", async () => {
+  await check("ending the control closes the connection, and the page and panel stay open for the person", async () => {
     assert.ok(agent !== null);
-    const connected = agent;
-    const gone = new Promise<void>((resolve) => connected.on("disconnected", () => resolve()));
+    const closed = disconnected(agent);
     await driver.end();
-    const late = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("still connected 10 s after the control ended")), 10_000));
-    await Promise.race([gone, late]);
-    assert.equal(connected.isConnected(), false);
+    await closed;
+    assert.equal(agent.isConnected(), false);
     assert.ok((await sdk.browser.list()).some((panel) => panel.id === panelId), "the panel stays");
-    assert.equal((await sdk.browser.controlState(panelId)).control, null);
+    assert.notEqual((await sdk.browser.controlState(panelId)).control, null, "the page stays open");
+    await assert.rejects(driver.read(), { code: "browser_control_ended" });
+    await sdk.browser.close(panelId);
   });
 
+  await Promise.all([sites.stop(), form.stop()]);
   return { site: SITE, checks };
 }));
+await never.stop(true);
 console.log(JSON.stringify(report, null, 2));
 process.exit(report.checks.every((one) => one.ok) ? 0 : 1);

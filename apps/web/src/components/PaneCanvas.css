@@ -282,7 +282,7 @@
 @media (prefers-reduced-motion: reduce) {
   .pane-frame, .pane-frame-head, .pane-frame-zoom, .pane-frame-close, .pane-frame[data-move-side]::after, .pane-divider::before { transition: none; }
 }
-@media (max-width: 768px), (max-height: 500px) {
+@media (max-width: 768px), (pointer: coarse) and (max-width: 979px) and (max-height: 500px) {
   .pane-frame { border: 0; }
 }
 @media (pointer: coarse) {

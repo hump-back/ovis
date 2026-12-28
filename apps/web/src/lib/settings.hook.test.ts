@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { act, createElement, memo, StrictMode } from "react";
 import { openPage, type Page } from "./page.fixture.ts";
-import { COMPOSER_ARTIFACTS_STORAGE_KEY, ENTER_SENDS_STORAGE_KEY, enterSendsOn, FOLD_UPDATES_STORAGE_KEY, FOLD_WORK_STORAGE_KEY, KEY_BAR_CUSTOM_STYLE_STORAGE_KEY, KEY_BAR_OWN_STORAGE_KEY, KEY_BAR_REVISION_STORAGE_KEY, KEY_BAR_STORAGE_KEY, PHONE_TABS_STORAGE_KEY, SettingsProvider, SHOW_DELEGATED_TASKS_STORAGE_KEY, SIDEBAR_LIST_SWITCH_STORAGE_KEY, SIDEBAR_LISTS_STORAGE_KEY, TERMINAL_FONT_SIZE_STORAGE_KEY, terminalFontSize, useSettings, VOICE_ENGINE_STORAGE_KEY } from "./settings.ts";
+import { COMPOSER_ARTIFACTS_STORAGE_KEY, ENTER_SENDS_STORAGE_KEY, enterSendsOn, FOLD_UPDATES_STORAGE_KEY, FOLD_WORK_STORAGE_KEY, KEY_BAR_CUSTOM_STYLE_STORAGE_KEY, KEY_BAR_OWN_STORAGE_KEY, KEY_BAR_REVISION_STORAGE_KEY, KEY_BAR_STORAGE_KEY, PHONE_TABS_STORAGE_KEY, SettingsProvider, SHOW_DELEGATED_TASKS_STORAGE_KEY, SIDEBAR_LIST_SWITCH_STORAGE_KEY, SIDEBAR_LISTS_STORAGE_KEY, TERMINAL_FONT_SIZE_STORAGE_KEY, terminalFontSize, useSettings } from "./settings.ts";
 import { shallowEqual, useResolvedLanguage, useSettingsSelector, useSettingsStore } from "./settingsSelectors.ts";
 import { useLocale, useT } from "./i18n.ts";
 import { DEFAULT_SETTINGS, type Settings } from "./settings-model.ts";
 import { SETTINGS_STORAGE_KEY } from "./themeBoot.ts";
-import { RENDERER_KEY, settingsRenderer } from "./ghostty/rendererPick.ts";
+import { RENDERER_KEY, settingsRenderer } from "../../../../packages/terminal/ghostty/rendererPick.ts";
 
 describe("settings across tabs", () => {
   let page: Page;
@@ -100,7 +100,6 @@ describe("settings across tabs", () => {
   it.each([
     ["terminalRenderer", RENDERER_KEY, "auto", "dom"],
     ["enterSends", ENTER_SENDS_STORAGE_KEY, null, false],
-    ["voiceEngine", VOICE_ENGINE_STORAGE_KEY, "auto", "browser"],
     ["phoneTabs", PHONE_TABS_STORAGE_KEY, "row", "header"],
     ["showDelegatedTasks", SHOW_DELEGATED_TASKS_STORAGE_KEY, false, true],
     ["keyBarCustomStyle", KEY_BAR_CUSTOM_STYLE_STORAGE_KEY, "full", "lean"],

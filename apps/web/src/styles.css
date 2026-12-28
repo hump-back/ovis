@@ -1,8 +1,7 @@
 /*
  * Shell layout + shared primitives for Ovis.
  *
- * Every color, size and space is a :root token; DESIGN.md is the human-readable
- * mirror of this block and the two must not drift. Dark is the default theme and
+ * Every color, size and space is a :root token. Dark is the default theme and
  * `[data-theme="light"]` overrides the color group only (apps/web/src/lib/settings.ts sets
  * the attribute); `[data-density="compact"]` overrides the type scale and row
  * heights. The base blocks are the amber palette, the default and the look before
@@ -10,8 +9,8 @@
  * charcoal and catppuccin palettes. These theme blocks are the single source of
  * theme colors: `bun run generate:themes` (scripts/generate-themes.ts) reads them
  * and writes apps/web/src/lib/themes.generated.ts (xterm's --term-* colors and the panel
- * color), DESIGN.md's amber table, index.html's theme-color and the web manifest's
- * colors. Edit a color here and regenerate; never edit those copies.
+ * color), index.html's theme-color and the web manifest's colors. Edit a color here
+ * and regenerate; never edit those copies.
  * Component-scoped rules live beside their component (Sidebar.css,
  * PaneTerminal.css, ...); this file owns the app shell, the header and the
  * primitives (.icon-button, .btn, .modal, .field, .input, .select)
@@ -64,7 +63,7 @@
   /* a note that the view is partial (a file cut short, code left plain): warning yellow */
   --notice: #e8c55c;
   /* the quiet surface under a row or banner that needs the user: --notice mixed over --bg-panel, 12% in dark and
-     6% in light, rounded once to an opaque colour so --notice stays 4.5:1 text on it (DESIGN.md, Notice tint) */
+     6% in light, rounded once to an opaque colour so --notice stays 4.5:1 text on it */
   --notice-tint: #312b1c;
 
   /* overlays */
@@ -370,7 +369,6 @@
   --outline-w: 240px;
   --file-panel-min-w: 320px;
   --qr-size: 132px;
-  --voice-wave-h: 20px;
   --kbd-h: 18px;
   --btn-submit-min-w: 88px;
   --ring-inset-offset: -2px;
@@ -2109,8 +2107,8 @@ button {
   }
 }
 
-/* The macOS desktop window (hiddenInset) and retired Ovis for Mac wrapper fold the title bar away
-   and mark the traffic lights' corner as an iPad window's (the rules below): the wide header takes
+/* The retired Ovis for Mac wrapper folds the title bar away
+   and marks the traffic lights' corner as an iPad window's (the rules below): the wide header takes
    the bar's height, drags the window, and leaves room for the lights' right edge. The narrow one
    keeps its own height, which its 44px buttons need. */
 :root[data-mac-title-bar] {
@@ -2564,11 +2562,6 @@ button {
     min-height: var(--touch-target);
     height: var(--touch-target);
   }
-
-  .machine-dialog summary {
-    min-height: var(--touch-target);
-    align-content: center;
-  }
 }
 
 @media (max-width: 480px) {
@@ -2584,7 +2577,9 @@ button {
   }
 }
 
-@media (max-width: 768px), (max-height: 500px) {
+/* No room for a frame: a narrow window, or a phone on its side, the widest of which is under 980px. A short touch window
+   of a tablet under that width looks the same to CSS and goes with the phones; a wider one keeps its frames. */
+@media (max-width: 768px), (pointer: coarse) and (max-width: 979px) and (max-height: 500px) {
   :root {
     --pane-gutter: 0px;
     --pane-card-radius: 0px;

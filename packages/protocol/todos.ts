@@ -11,8 +11,7 @@ const EMPTY_ANSWER = /^(?:Todo list is empty\.|Todo list cleared\.)/m;
 
 /**
  * The whole list from a `todo` answer, when it has one:
- *   `  Phase:` then `    - [X] item`, `    - [ ] item (in progress)`, `    - [ ] item (dropped)` (omp, omo)
- *   or `    ✓ item`, `    → item`, `    ○ item` (gjc).
+ *   `  Phase:` then `    - [X] item`, `    - [ ] item (in progress)`, `    - [ ] item (dropped)` (omp, omo).
  * Null when the answer has no list, or was cut before its end.
  */
 export function parseTodoAnswer(output: string): TodoItem[] | null {
@@ -35,12 +34,6 @@ export function parseTodoAnswer(output: string): TodoItem[] | null {
         note = suffix[2];
       }
       items.push(note === undefined ? { label, phase, status } : { label, phase, status, note });
-      continue;
-    }
-    const glyph = /^ {4}([✓→○✗⊘!]) (.+)$/.exec(line);
-    if (glyph) {
-      const mark = glyph[1];
-      items.push({ label: glyph[2]!, phase, status: mark === "✓" ? "completed" : mark === "→" ? "in_progress" : mark === "○" ? "pending" : mark === "!" ? "blocked" : "dropped" });
     }
   }
   if (items.length === 0) return null;

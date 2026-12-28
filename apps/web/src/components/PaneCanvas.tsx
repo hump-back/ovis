@@ -24,7 +24,7 @@ import { rosterPanes } from "../lib/dagPane.ts";
 import { useT } from "../lib/i18n.ts";
 import { terminalWrapsWide } from "../lib/settings.ts";
 import { shallowEqual, useSettingsSelector, useSettingsStore } from "../lib/settingsSelectors.ts";
-import { MIRROR_WRAP_QUERY, wideGridKey, wideGrids } from "../lib/terminalFold.ts";
+import { MIRROR_WRAP_QUERY, wideGridKey, wideGrids } from "../../../../packages/terminal/terminalFold.ts";
 import { userErrorMessage, type UserError } from "../lib/userError.ts";
 import { paneMoveNotice } from "../lib/useLayoutNotice.ts";
 import { useMediaQuery } from "../lib/useMediaQuery.ts";
