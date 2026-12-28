@@ -92,3 +92,16 @@ it("tells what was called by way of another tool, and which service failed", asy
   row("tool", JSON.stringify({ results: [{ index: 0, error: { code: "TOOL_ERROR" } }] }), "b");
   expect((await records.read(record))!.entries).toMatchObject([{ name: "terminal", summary: "make", ok: true }, { name: "terminal", summary: "pwd", ok: false }]);
 });
+
+it("shows the native purpose of a Hermes code call and otherwise shows its first line", async () => {
+  row("user", "Check the fixture");
+  const code = "\nprint('hello')\nprint('again')";
+  for (const [id, summary] of [["a", "Read the fixture"], ["b", "  "]]) {
+    row("assistant", "", null, JSON.stringify([{ id, function: { name: "execute_code", arguments: JSON.stringify({ code, summary }) } }]));
+    row("tool", "done", id);
+  }
+  const tools = (await records.read(record))?.entries.filter((entry) => entry.type === "tool") ?? [];
+  expect(tools).toMatchObject([{ summary: "Read the fixture", says: true }, { summary: "print('hello')" }]);
+  expect(tools[1]?.says).toBeUndefined();
+  expect(await records.detail(record, tools[0]!.id)).toMatchObject({ given: { code, summary: "Read the fixture" }, answer: "done" });
+});

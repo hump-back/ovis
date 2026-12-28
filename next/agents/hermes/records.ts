@@ -34,8 +34,9 @@ const editedBy = ({ no_change, files_modified: all, files_created: created = [],
 };
 
 /** What a row says to a person. One of a shape that is not known says nothing, and keeps nobody from reading the others. */
-const tell = (row: Json): Told[] => { try { return saidBy(row); } catch { return []; } };
-function saidBy(row: Json): Told[] {
+const tell = (row: Json): Told[] => tellRow(row, true);
+const tellRow = (row: Json, display: boolean): Told[] => { try { return saidBy(row, display); } catch { return []; } };
+function saidBy(row: Json, display: boolean): Told[] {
   const at = Math.round(row["timestamp"] * 1000), text = String(row["content"] ?? "").trim();
   if (row["display_kind"] === "hidden") return [];
   if (row["_compressed_summary"]) return [{ type: "note", at, text, of: "summary" }];
@@ -51,7 +52,11 @@ function saidBy(row: Json): Told[] {
           // a tool that is loaded only when it is called, called by way of another
           const calls = name === "tool_call" ? inputOf(input["calls"] ?? {}) : null, [inner, ...more] = (Array.isArray(calls) ? calls : []) as Json[];
           const made = inner && more.length === 0 ? { name: String(inner["name"]), input: inputOf(inner["arguments"] ?? {}) } : { name, input };
-          return { type: "call", at, call: call["id"], ...made, ...EDITS.test(made.name) && { edits: [made.input["path"]] } };
+          const { code, summary } = made.input;
+          const inputForDisplay = display && made.name === "execute_code" && typeof code === "string"
+            ? { ...made.input, command: code, description: typeof summary === "string" && summary.trim() ? summary : made.input["description"] }
+            : made.input;
+          return { type: "call", at, call: call["id"], ...made, input: inputForDisplay, ...EDITS.test(made.name) && { edits: [made.input["path"]] } };
         }),
         ...called?.length ? [] : [{ type: "over" as const }],
       ];
@@ -119,7 +124,7 @@ export const records: Records = {
     }
   })),
   detail: (record, entry) => Promise.resolve(conversation(record, (rows) => {
-    const [at, index] = entry.split(".").map(Number) as [number, number], call = rows(at, at + 1, 1).flatMap(({ value }) => tell(value))[index];
+    const [at, index] = entry.split(".").map(Number) as [number, number], call = rows(at, at + 1, 1).flatMap(({ value }) => tellRow(value, false))[index];
     if (call?.type !== "call") return null;
     const answer = rows(at, END, -1).flatMap(({ value }) => value["role"] === "tool" && value["tool_call_id"] === call.call ? tell(value) : [])[0];
     return { given: call.input, answer: answer?.type === "answer" ? answer.text : null };
