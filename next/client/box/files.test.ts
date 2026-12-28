@@ -5,7 +5,7 @@ import type { PcView } from "../pc.ts";
 // it belongs to a browser: what it reads of one while it loads
 Object.assign(globalThis, { matchMedia: globalThis.matchMedia ?? (() => ({ matches: false })) });
 Object.defineProperty(navigator, "language", { value: "en", configurable: true });
-const { addressOf, fixed, folderOf, linkToFile, nameOf, placed, wholePath, withoutPart } = await import("./files.ts"), { read } = await import("./read.ts");
+const { addressOf, alike, fixed, folderOf, isIn, linkToFile, nameOf, placed, wholePath, withoutPart } = await import("./files.ts"), { read } = await import("./read.ts");
 
 const asked = spyOn(globalThis, "fetch");
 afterEach(() => { asked.mockReset(); });
@@ -27,12 +27,12 @@ it("tells the folder of a file, also of one that stands at the root", () => {
 
 it("shows the chat whatever a file in it is called", () => {
   const pc = { address: "" } as PcView;
-  expect(addressOf(pc, "p", "a/bad\uD800.ts")).toBe(`/next/pane/p/file/${encodeURIComponent("a/bad\uFFFD.ts")};${encodeURIComponent("a/bad\uFFFD.ts")}`);
+  expect(addressOf(pc, "p", "a/bad\uD800.ts")).toBe(`/pane/p/file/${encodeURIComponent("a/bad\uFFFD.ts")};${encodeURIComponent("a/bad\uFFFD.ts")}`);
   // how it wrote a name goes along, where it may have left out folders, and stays there once the pane's own is known
-  expect([addressOf(pc, "p", "b.ts:3", "/x/docs"), addressOf(pc, "p", "/x/b.ts:3", "/x/docs")]).toEqual(["/next/pane/p/file/%2Fx%2Fdocs%2Fb.ts%3A3;b.ts", "/next/pane/p/file/%2Fx%2Fb.ts%3A3"]);
+  expect([addressOf(pc, "p", "b.ts:3", "/x/docs"), addressOf(pc, "p", "/x/b.ts:3", "/x/docs")]).toEqual(["/pane/p/file/%2Fx%2Fdocs%2Fb.ts%3A3;b.ts", "/pane/p/file/%2Fx%2Fb.ts%3A3"]);
   expect([fixed({ folder: "/x" } as Pane, "file/b.ts%3A3;b.ts"), fixed({ folder: "/x" } as Pane, "file/b.ts"), fixed({ folder: "/x" } as Pane, "web/a%3Bb")]).toEqual(["file/%2Fx%2Fb.ts%3A3;b.ts", "file/%2Fx%2Fb.ts", "web/a%3Bb"]);
   // up from the folder of the text, not from the pane's
-  expect(addressOf(pc, "p", "..", "/x/docs")).toBe("/next/pane/p/file/%2Fx%2Fdocs%2F..;..");
+  expect(addressOf(pc, "p", "..", "/x/docs")).toBe("/pane/p/file/%2Fx%2Fdocs%2F..;..");
   expect(placed(decodeURIComponent(linkToFile(pc, "p", "report:12").split("/").at(-1)!)).path).toBe("report:12");
   expect(nameOf(`${"/".repeat(100_000)}a.ts`)).toBe("a.ts");
 });
@@ -42,7 +42,7 @@ it("lets nobody edit a text whose lines end in more than one way, as saving it w
     asked.mockResolvedValueOnce(new Response(text, { headers: { "content-type": "text/plain; charset=utf-8", etag: '"1"', allow: "GET, PUT" } }));
     return read("", "p", "a.txt");
   };
-  expect(await opened("\ufeffone\r\ntwo\r\n")).toEqual({ kind: "text", text: "\ufeffone\ntwo\n", tag: '"1"', ends: "\r\n", editable: true });
+  expect(await opened("\ufeffone\r\ntwo\r\n")).toEqual({ kind: "text", text: "\ufeffone\ntwo\n", tag: '"1"', size: 13, ends: "\r\n", editable: true });
   expect(await opened("one\r\ntwo\n")).toMatchObject({ editable: false });
   expect(await opened("one\rtwo")).toMatchObject({ editable: false });
 });
@@ -54,7 +54,7 @@ describe("a long text", () => {
   it("is asked for by its beginning, which ends with a whole line and says how much it is of", async () => {
     refused();
     answers("one\ntwo\nthr", { "content-range": `bytes 0-10/${3 * MOST}` }, 206);
-    expect(await read("", "p", "a.log")).toEqual({ kind: "text", text: "one\ntwo\n", tag: '"1"', ends: "\n", editable: false, of: [8, 3 * MOST] });
+    expect(await read("", "p", "a.log")).toEqual({ kind: "text", text: "one\ntwo\n", tag: '"1"', size: 3 * MOST, ends: "\n", editable: false, of: [8, 3 * MOST] });
     expect(asked.mock.calls.map(([, init]) => (init!.headers as Record<string, string>)["range"])).toEqual([undefined, `bytes=0-${MOST - 1}`]);
   });
 
@@ -117,4 +117,15 @@ it("reads the letters the PC names, without the mark before them, and none again
   expect(await read("", "p", "a.txt", { before: old })).toBe(old);
   moved();
   expect(await read("", "p", "a.txt")).toMatchObject({ kind: "none", why: "moved" });
+});
+
+it("a path of Windows is the same with either slash, and on Linux a backslash is a letter of a name", () => {
+  expect(["C:\\shop\\a.ts", "C:/shop//a.ts", "\\\\nas\\shop\\a.ts", "//nas/shop/a.ts"].map(alike)).toEqual(["C:/shop/a.ts", "C:/shop/a.ts", "/nas/shop/a.ts", "/nas/shop/a.ts"]);
+  expect([alike("/shop/a\\b.ts"), alike("/shop//a/b.ts")]).toEqual(["/shop/a\\b.ts", "/shop/a/b.ts"]);
+});
+
+it("knows the folder that a file is in, however Windows or a person writes the way there", () => {
+  const within = ([folder, path]: readonly [string, string]): boolean => isIn(folder, path);
+  expect(([["/srv/shop", "/srv/shop/a.md"], ["/srv/shop/", "/srv/shop"], ["/", "/a.md"], ["C:\\Repo", "c:/repo/docs\\a.md"], ["/home/me/shop", "~/shop/a.md"], ["C:\\Users\\Me\\Shop", "~/shop/a.md"], ["/root", "~/a.md"], ["C:\\Users\\me\\repo", "~\\repo\\a.md"], ["\\\\wsl$\\Ubuntu\\srv", "//WSL$/ubuntu/srv/a.md"], ["/srv/shop", "/srv/shop/docs/../src/./a.ts"], ["/srv", "/srv/shop/../../srv/a.md"], ["C:\\Repo", "C:\\repo\\docs\\..\\a.md"], ["/", "/../a.md"]] as const).map(within)).toEqual(Array(13).fill(true));
+  expect(([["/srv/shop", "/srv/shopping/a.md"], ["", "/a.md"], ["/srv/Shop", "/srv/shop/a.md"], ["/home/me/shop", "~/other/a.md"], ["C:\\repo", "D:\\repo\\a.md"], ["/srv/shop/docs", "/srv/shop/docs/../src/a.ts"], ["C:\\repo\\docs", "C:\\repo\\docs\\..\\a.md"], ["/home/me/shop", "~/../shop/a.md"]] as const).map(within)).toEqual(Array(8).fill(false));
 });

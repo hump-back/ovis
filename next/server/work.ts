@@ -47,16 +47,20 @@ export async function change(runtime: Runtime, wanted: Change, turns: Turns, acc
   // a worktree's folder is known only by now
   const folder = async (): Promise<string | undefined> => "folder" in wanted ? wanted.folder : (await runtime.read()).workspaces.find(({ panes }) => panes.includes(pane!))?.folder;
   // what somebody else types there already comes after it, and not into the same line
-  if (pane && path) await turns.take(pane, () => begin(runtime, pane, (shell) => `${typed(shell, path, rest)}${start ? told(shell, start, tells) : ""}`, folder, access));
+  if (pane && path) await turns.take(pane, () => begin(runtime, pane, (shell) => `${typed(shell, path, rest)}${start ? told(shell, path, start, tells) : ""}`, folder, access));
   return pane;
 }
 
-/** For the first message of a new agent: `place` is a folder of this Ovis alone, where it waits for the shell, and `went` is told whether it stands on the agent's command line. */
-interface Tells { place: string | null; went: (request: string, went: boolean) => void }
+/** The first message of a new agent. */
+export type First = NonNullable<Start["first"]>;
+/** For it: `place` is a folder of this Ovis alone, where it waits for the shell, and `went` is told what comes of it: it stands on the agent's command line, it is to be sent `later`, once the agent has its line, or this one takes none. */
+export interface Tells { place: string | null; went: (first: First, how: "told" | "later" | "refused") => void }
 /** Its shell reads it within a moment. What is older was read, or never will be. */
 const READ_MS = 60_000;
 /** So much one word of a command line has room for on every system. */
 const MOST_BYTES = 100_000;
+/** All of a command there has at most 32,767 characters. */
+const MOST_ON_WINDOWS = 30_000;
 
 /** Takes away what waits there no more. Nothing else fails where that cannot be done. */
 function sweep(place: string): void {
@@ -75,23 +79,29 @@ export function sweepFirsts(place: string): void {
  * The first message as the last words of the command. It is not typed itself: a shell would read some of its signs, and each
  * of its lines as a command. It is read from a file, by the shells that are known to hand it on as it is.
  */
-function told(shell: string, { agent, resume, first }: Start, tells: Tells | undefined): string {
+export function told(shell: string, program: string, { agent, resume, first }: Start, tells: Tells | undefined): string {
   const before = resume === undefined ? agentOf(agent)?.first : undefined;
   if (!first || !tells) return "";
+  if (!before) { tells.went(first, "refused"); return ""; }
   // an agent would take what begins with a hyphen for an option, with an @ for a file, and a single word, as "logout", for a command of its own
   const text = first.text.trimEnd().replace(/^(?=[-@]|[^\s/]\S*$)/, " "), path = tells.place && join(tells.place, first.request), fish = /^fish\b/i.test(shell);
-  if (!before || !path || Buffer.byteLength(text) > MOST_BYTES || !(fish || /^(?:ba|z|da|a|k|mk)?sh$/i.test(shell))) { tells.went(first.request, false); return ""; }
+  // a batch file, as npm makes them, cuts a message at the end of its first line and reads its % and &
+  const power = /^(?:pwsh|powershell)\b/i.test(shell) && !/\.(?:cmd|bat|ps1)$/i.test(program), kept = /^powershell\b/i.test(shell) ? escaped(text) : text;
+  const fits = Buffer.byteLength(text) <= MOST_BYTES && (process.platform !== "win32" || kept.length <= MOST_ON_WINDOWS);
+  if (!path || !fits || !(fish || power || /^(?:ba|z|da|a|k|mk)?sh$/i.test(shell))) { tells.went(first, "later"); return ""; }
   mkdirSync(tells.place!, { recursive: true, mode: 0o700 });
   sweep(tells.place!);
-  writePrivate(path, text);
+  writePrivate(path, kept);
   setTimeout(() => rmSync(path, { force: true }), READ_MS).unref();
-  tells.went(first.request, true);
+  tells.went(first, "told");
   // `command`: many have another program under the name of cat
-  const read = `command cat '${path.replaceAll("'", fish ? "\\'" : "'\\''")}'`;
-  return ` ${[...before, fish ? `(${read} | string collect)` : `"$(${read})"`].join(" ")}`;
+  const read = power ? `Get-Content -Raw -Encoding UTF8 -LiteralPath '${path.replaceAll("'", "''")}'` : `command cat '${path.replaceAll("'", fish ? "\\'" : "'\\''")}'`;
+  return ` ${[...before, power ? `(${read})` : fish ? `(${read} | string collect)` : `"$(${read})"`].join(" ")}`;
 }
+/** Windows PowerShell puts a word with a blank into quotes, and leaves those that are in it as they are: the program would lose them, and what stands behind them. */
+const escaped = (text: string): string => (/\s/.test(text) ? text.replace(/\\+$/, "$&$&") : text).replace(/(\\*)"/g, '$1$1\\"');
 
-async function begin(runtime: Runtime, pane: string, command: (shell: string) => string, goes: () => Promise<string | undefined>, access: AbortSignal): Promise<void> {
+export async function begin(runtime: Runtime, pane: string, command: (shell: string) => string, goes: () => Promise<string | undefined>, access: AbortSignal): Promise<void> {
   let typing = false;
   try {
     const wanted = await goes();
@@ -170,16 +180,16 @@ function typed(shell: string, path: string, rest: readonly string[]): string {
 
 let known: { at: number; places: Promise<Map<string, string>> } | null = null;
 
-/** By its name, where each agent's program is: the whole path, as a repository may have a program of the same name where the person's shell looks first. Looked for again after a minute. */
-function places(): Promise<Map<string, string>> {
-  if (!known || Date.now() - known.at > 60_000) known = { at: Date.now(), places: find() };
+/** By its name, where each agent's program is: the whole path, as a repository may have a program of the same name where the person's shell looks first. Looked for again after a minute, or sooner for whoever went to install one. */
+function places(fresh = false): Promise<Map<string, string>> {
+  if (!known || Date.now() - known.at > (fresh ? 3_000 : 60_000)) known = { at: Date.now(), places: find() };
   return known.places;
 }
 
 /** The agents that can be started here. Which ones another machine has is not known. */
-export async function installed(runtime: Runtime): Promise<Agents> {
+export async function installed(runtime: Runtime, fresh = false): Promise<Agents> {
   if (runtime.elsewhere) return { agents: [] };
-  const here = await places();
+  const here = await places(fresh);
   return { takes: true, agents: AGENTS.filter((agent) => agent.start && here.has(agent.start({})[0]!)).map(({ id, name, permissions, efforts, models, first }) => ({ id, name, ...permissions && { permissions: Object.keys(permissions) }, ...efforts && { efforts: Object.keys(efforts) }, ...models && { models: true as const }, ...first && { first: true as const } })) };
 }
 
@@ -224,7 +234,7 @@ const MOST = 50;
 const real = async (path: string): Promise<string> => process.platform === "win32" ? resolve(path).toLowerCase() : await realpath(path).catch(() => path);
 
 /** The earlier conversations of a folder, the newest first, each with its record. */
-async function earlier(folder: string): Promise<(Conversations["conversations"][number] & { record: string })[]> {
+async function earlier(folder: string): Promise<(Conversations["conversations"][number] & { record: string; home: string })[]> {
   const asked = folder.replace(/^~(?=[\\/]|$)/, homedir()), here = await real(asked);
   return (await Promise.all(AGENTS.flatMap(({ id, name, records, ...agent }) => agent.start && records ? [(async () => {
     const all = await (async () => await records.of({ folder: process.platform === "win32" ? asked : here, processes: [], session: null, past: true }))().catch(() => []);
@@ -233,7 +243,7 @@ async function earlier(folder: string): Promise<(Conversations["conversations"][
       const about = await (async () => { const said = await records.about(record); return said && (await Promise.all([said.folder, ...said.others ?? []].map(real))).includes(here) ? said : null; })().catch(() => null);
       if (!about) return [];
       const { data } = Conversation.safeParse({ ...about, title: besideFiles(about.title, about.folder) || about.title, agent: { id, name }, pane: null });
-      return data ? [{ ...data, record }] : [];
+      return data ? [{ ...data, record, home: about.folder }] : [];
     }));
   })()] : []))).flat(2).sort((a, b) => b.at - a.at).slice(0, MOST);
 }
@@ -255,6 +265,12 @@ export async function conversations(runtime: Runtime, chats: Chats, folder: stri
     const { chat } = await chats.find(id).catch(() => ({ chat: null }));
     if (chat) open.set(await real(chat.record), id);
   }));
+  // one after the other: each is read whole
+  const firsts: (string | undefined)[] = [];
+  for (const { agent, record, home, title } of found) {
+    const words = await agentOf(agent.id)?.records?.first?.(record).catch(() => null), first = words && (besideFiles(words, home) || words);
+    firsts.push(first && first !== title ? first : undefined);
+  }
   // two homes may share their conversations by a link
-  return { conversations: await Promise.all(found.map(async ({ record, ...conversation }) => ({ ...conversation, pane: open.get(await real(record)) ?? null }))) };
+  return { conversations: await Promise.all(found.map(async ({ record, home: _home, ...conversation }, at) => ({ ...conversation, first: firsts[at], pane: open.get(await real(record)) ?? null }))) };
 }

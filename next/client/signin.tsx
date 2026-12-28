@@ -1,9 +1,8 @@
-import { Dialog } from "@base-ui/react/dialog";
-import { Check, Copy, ExternalLink, SquareTerminal, X } from "lucide-react";
+import { Drawer } from "@base-ui/react/drawer";
+import { Check, Copy, ExternalLink, SquareTerminal } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import * as z from "zod/mini";
 import { serviceOf } from "./allowance.ts";
-import { handy, useBack } from "./back.ts";
 import { copy } from "./copy.ts";
 import { go } from "./go.ts";
 import { within } from "./outbox.ts";
@@ -11,6 +10,7 @@ import { TOOL } from "./parts.tsx";
 import { inWords } from "./refused.ts";
 import { fetch, HOME, ownAddress } from "./way.ts";
 import { t } from "./limits-words.ts";
+import { Window } from "./window.tsx";
 
 // The old host runs the program's own sign-in, where no terminal shows it, and ties it to this browser by a cookie
 // (apps/host/services/usage/usage-login.ts). It is asked at its own address: it has nothing in /v1.
@@ -47,9 +47,12 @@ async function end(login: string): Promise<boolean> {
 /** The sign-ins that nobody could end, by whose they are: the next one to the same account ends them first. The host ends them after half an hour. */
 const left = new Map<string, string>();
 
-/** Signs the program on this PC in again to `account`, whose page may be on any device. To close it ends it. */
-export function SignIn({ agent, account, done, close }: { agent: string; account: string; done: () => void; close: () => void }) {
-  const name = agent === "claude" ? "Claude Code" : serviceOf(agent);
+/** To an account the PC lists, by its key, or to a new one, by the name its place gets. */
+export type Whose = { readonly account: string } | { readonly name: string };
+
+/** Signs the program on this PC in, and the page for it may be on any device. To close it ends it. */
+export function SignIn({ agent, whose, done, close }: { agent: string; whose: Whose; done: () => void; close: () => void }) {
+  const name = agent === "claude" ? "Claude Code" : serviceOf(agent), to = JSON.stringify([agent, whose]);
   /** The one that runs, until it is known to be over; whether it is still looked at; and whether this window is gone. */
   const run = useRef({ login: null as string | null, followed: true, closed: false }).current;
   const [step, setStep] = useState<z.infer<typeof Step> | null>(null), [failed, setFailed] = useState<string | null>(null), [moving, setMoving] = useState(false);
@@ -62,13 +65,13 @@ export function SignIn({ agent, account, done, close }: { agent: string; account
       run.followed = false;
       const { login } = run;
       if (!login) return;
-      if (await end(login)) run.login = null; else left.set(account, login);
+      if (await end(login)) run.login = null; else left.set(to, login);
     };
     const follow = async (): Promise<void> => {
-      const before = left.get(account);
-      if (before) { if (!await end(before)) throw new Error(t.signInLost); left.delete(account); }
+      const before = left.get(to);
+      if (before) { if (!await end(before)) throw new Error(t.signInLost); left.delete(to); }
       if (!run.followed) return;
-      const { login_id: id } = z.object({ login_id: z.string() }).parse(await ask("", { provider: agent, account, follow: true }));
+      const { login_id: id } = z.object({ login_id: z.string() }).parse(await ask("", { provider: agent, ...whose, follow: true }));
       run.login = id;
       if (!run.followed) return stop();
       for (let misses = 0, until = Date.now() + LONGEST_MS; run.followed;) {
@@ -110,27 +113,27 @@ export function SignIn({ agent, account, done, close }: { agent: string; account
       if (run.login && !await end(run.login)) throw new Refused(t.signInLost, 0, "");
       run.login = null;
       if (run.closed) return;
-      const { pane_id: pane } = z.object({ pane_id: z.string() }).parse(await ask("", { provider: agent, account }));
+      const { pane_id: pane } = z.object({ pane_id: z.string() }).parse(await ask("", { provider: agent, ...whose }));
       if (run.closed) return;
       close();
       go(`${HOME}${ownAddress()}/pane/${encodeURIComponent(pane)}/terminal`);
     } catch (error) { setMoving(false); setFailed(error instanceof Refused ? error.message : t.signInFailed); }
   };
   const send = async (field: HTMLInputElement): Promise<void> => {
+    const { value } = field;
+    // nothing keeps it, also where it is not known whether it came
+    field.value = "";
     setSending(true);
     setWrong(null);
     try {
       Object.assign(code.current, { taken: false, looks: 0 });
-      await ask("/code", { login: run.login, code: field.value.trim() });
+      await ask("/code", { login: run.login, code: value.trim() });
       code.current.sent = true;
       setSent(true);
     } catch (error) { setWrong(error instanceof Refused ? error.message : t.codeFailed); }
-    // nothing keeps it, also where it is not known whether it came
-    field.value = "";
     setSending(false);
   };
 
-  useBack(close, handy());
   const over = failed !== null || step?.ended === true, main = "flex min-h-8.5 items-center gap-2 self-start rounded-md bg-primary px-4 font-medium text-on-primary disabled:opacity-50 touch:min-h-11";
   const body = (): ReactNode => {
     if (moving) return <p>{t.signInStarts}</p>;
@@ -153,20 +156,10 @@ export function SignIn({ agent, account, done, close }: { agent: string; account
     </>;
   };
   return (
-    <Dialog.Root open onOpenChange={(open) => { if (!open) close(); }}>
-      <Dialog.Portal>
-        <Dialog.Backdrop className="fixed inset-0 z-20 bg-scrim" />
-        <Dialog.Viewport className="fixed inset-0 z-20 flex items-center justify-center p-3">
-          <Dialog.Popup className="flex max-h-full w-110 min-w-0 flex-col overflow-hidden rounded-lg border border-hair-strong bg-panel text-sm text-text shadow-menu outline-none">
-            <header className="flex flex-none items-center justify-between border-b border-hair py-2 pr-2 pl-4"><Dialog.Title className="font-semibold text-strong">{t.signInTo(name)}</Dialog.Title>
-              <Dialog.Close className={`${TOOL} text-dim`} aria-label={t.close}><X size={18} /></Dialog.Close></header>
-            <div className="flex min-h-0 flex-col gap-3.5 overflow-y-auto p-4" aria-live="polite">{body()}</div>
-            {!moving && (over || step) && <footer className="flex flex-none items-center justify-end gap-2 border-t border-hair p-3">
-              {!step?.ended && <button type="button" className="flex min-h-8.5 items-center gap-2 rounded-md px-3 text-dim hover:bg-hover touch:min-h-11" onClick={() => void inTerminal()}><SquareTerminal size={16} />{t.inTerminal}</button>}
-              {over && <Dialog.Close className={main}>{t.finish}</Dialog.Close>}</footer>}
-          </Dialog.Popup>
-        </Dialog.Viewport>
-      </Dialog.Portal>
-    </Dialog.Root>
+    <Window title={t.signInTo(name)} onClose={close} foot={!moving && (over || step) && <>
+      {!step?.ended && <button type="button" className="flex min-h-8.5 items-center gap-2 rounded-md px-3 text-dim hover:bg-hover touch:min-h-11" onClick={() => void inTerminal()}><SquareTerminal size={16} />{t.inTerminal}</button>}
+      {over && <Drawer.Close className={main}>{t.finish}</Drawer.Close>}</>}>
+      <div className="flex min-h-0 flex-col gap-3.5 overflow-y-auto overscroll-contain border-t border-hair px-5 py-4" aria-live="polite">{body()}</div>
+    </Window>
   );
 }

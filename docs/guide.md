@@ -4,6 +4,29 @@
 
 Install, connect and use Ovis on your desktop and phone.
 
+## The new screens in 0.6
+
+Open the same PC address, bookmark or home screen icon as before. A new install starts with
+**New work** and **Install an agent** in the list. On a PC you can also choose **Connect your phone**:
+it shows a QR code where this PC has an address that a phone can open or its relay is on (in a
+browser on another device that is not paired yet, choose **Get a pairing code** first). Where it has
+neither, it offers to [turn on the Ovis relay](#through-the-ovis-relay), and **Use Tailscale or Wi-Fi
+instead** leads through the steps for Tailscale.
+If you updated from 0.5.19 in an open tab, finish typing and choose **Reload app** when the update
+is ready. Other tabs keep their current page until you reload them.
+
+Bookmarks, alerts and addresses that begin with `/next` lead to the same place as before. Message
+drafts, terminal input lines, settings and the alert subscription carry over at the same address. A
+message that was still queued in 0.5.19 stays there so it cannot be sent twice. If a built-in theme is
+unavailable, the new screens use Codex and keep your earlier choice.
+
+The screens of 0.5.19 are no longer part of Ovis. A saved link to one of them opens the same thing in the new
+screens: a pane, a file, a form for new work or a settings page. Another PC in your list that still runs 0.5.19
+has **Update Ovis**, and a way to its own page. At [app.ovis.sh](https://app.ovis.sh) and in the phone apps such
+a PC opens in the screens of 0.5.19 until you update it.
+
+The screenshots below show the screens of 0.5.19.
+
 ## A look around
 
 <table>
@@ -327,7 +350,7 @@ Only providers with a sign-in, or with another tool's record of one (below), are
 
 A phone reaches the app on this PC in one of two ways. The **Ovis relay** needs nothing set up on your network: turn it on and scan a QR code, signing in on the PC and the phone first where it asks for that. **Tailscale** keeps everything inside your own network, with an HTTPS address for this PC. Either way the app installs on the phone's home screen and gets push alerts. With the relay on, the iPhone and Android apps also connect straight to this PC on the same Wi-Fi or over Tailscale, and use the relay only when neither answers ([Which way the app connects](#which-way-the-app-connects)).
 
-On an iPhone or iPad the app needs iOS 16 or later (Safari 16 or later on a Mac), and push alerts need iOS 16.4 or later.
+On an iPhone or iPad the app needs iOS 16.4 or later (Safari 16.4 or later on a Mac).
 
 **The iPhone and Android apps open on three tabs: Ovis relay, Tailscale and SSH.** **Ovis relay** holds the sign-in, one button for each sign-in the account service offers (GitHub, Google, Apple). There is nothing to create first: the first sign-in makes your account ([Through an account](#through-an-account)). **Tailscale** takes the PC's Tailscale address and offers **Scan a QR code** (the one on the PC's screen) where the app can scan. **SSH** takes `user@host` for the app's own SSH setup, and **Add by address** a PC's `https://` address.
 
@@ -888,7 +911,7 @@ The same message counts Ovis's features, by the same kind of fixed names and ran
 - shown (the same list as above): the ones that show by themselves or only when there is something for them, such as an alert inside the open app, an agent's recap, a pull request's badge, the minimap, the status bar, a project's icon, pinned and locked agents, panes beside each other, or the notice about stopped agents;
 - `host`: what was done on this PC without a page, by agents, programs and the server itself, also on a day nobody opened the app: calls through `ovis sdk call`, another SDK program or an MCP tool (never the program's name or what it asked), tasks started, handed over and reported between agents, questions agents asked with a card, jobs they ran on another PC, pages agents opened and drove in the browser, connections over the home network's HTTPS and those of devices that may only watch, and the messages of yours that waited in Ovis's queue and how each ended (sent, withdrawn, stuck, or never known).
 
-While the new Ovis screens stand beside the old ones, what is used on them is counted separately, in `next_narrow` and `next_wide`, by names from the same list. There, `_by_button` and `_by_header` also cover the same action taken from a menu (only Files has a `_by_menu` of its own), and a message, a stop or a change of model is counted once it has arrived. Switching between the two is counted as well, on the screens you arrive at: `to_next` (in `next_narrow` or `next_wide`) when the new screens open in a tab that last showed the old ones, and `to_today` (in `narrow` or `wide`) the other way round, which includes opening Settings from the new screens. Neither says why, or where in the app you were.
+While the new Ovis screens stand beside the old ones, what is used on them is counted separately, in `next_narrow` and `next_wide`, by names from the same list. There, `_by_button` and `_by_header` also cover the same action taken from a menu (only Files has a `_by_menu` of its own), and a message, a stop or a change of model is counted once it has arrived. Switching between the two is counted as well, on the screens you arrive at: `to_next` (in `next_narrow` or `next_wide`) when the new screens open in a tab that last showed the old ones, and `to_today` (in `narrow` or `wide`) the other way round. Neither says why, or where in the app you were.
 
 None of these say which agent, program, pane, project, repository or address it was, nor when.
 
@@ -900,7 +923,7 @@ The settings message says which settings were changed, and whether each was only
 - `opened`: on how many days the app was opened on such a device since then: fewer than 3, 3 to 6, or 7 or more;
 - `list`: which list of settings that version of the app counts, a number.
 
-The settings counted are listed in [`packages/protocol/telemetry-settings.ts`](../packages/protocol/telemetry-settings.ts), the few that are not, each with its reason, in [`apps/web/src/lib/settingsCounting.ts`](../apps/web/src/lib/settingsCounting.ts). To tell these states apart, the Ovis server keeps a small record on this PC, beside the random ID: for each browser or phone, under a random key that device makes for it, the settings it changed and the number of days they were used. That key, the number of devices and the exact numbers of days are never sent, and neither is the day or time of a change.
+The settings counted are listed in [`packages/protocol/telemetry-settings.ts`](../packages/protocol/telemetry-settings.ts). To tell these states apart, the Ovis server keeps a small record on this PC, beside the random ID: for each browser or phone, under a random key that device makes for it, the settings it changed and the number of days they were used. That key, the number of devices and the exact numbers of days are never sent, and neither is the day or time of a change.
 
 The `settings` snapshot is the last one a browser reported to this server, not a list of devices or a complete picture of a person. Before a browser reports, `settings` is `null`. The receiver ([`apps/telemetry/`](../apps/telemetry/README.md)) keeps the event fields, the day and the country the message came from (two letters, such as `KR`, worked out by its host from the connection), and never stores your IP address or anything finer than the country. The random install ID and settings can link events from an installation; they do not guarantee anonymity.
 

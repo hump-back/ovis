@@ -82,7 +82,7 @@ export function Twigs({ twigs, given, menuOf, fold, head, isPinned }: {
     // the row of a worktree stands for its terminals too
     const isHere = (id: string): boolean => given.chosen === `${agent.pc.address}|${id}`, lit = isHere(agent.pane.id) || (worktree?.panes.some(isHere) === true && !seen.some(({ pane }) => isHere(pane.id)));
     return <><AgentRow {...{ rows, step, lit }} place={agent} of="twig" faint folds={helpers.length > 0 ? { open, turn: () => fold(agent, !open) } : undefined}
-      behind={[worktree && nameOf(worktree), worktree && branchNote(worktree), agent.pane.topic]} {...worktree && { menu: menuOf(worktree) }}>{isPinned(agent) && pin}{worktree?.pulls && <PullMark pulls={worktree.pulls} small />}</AgentRow>{helpersAt(step === 1 ? 2 : 3, seen)}</>;
+      behind={[worktree && nameOf(worktree), worktree && branchNote(worktree), agent.pane.topic]} {...worktree && { menu: menuOf(worktree) }}>{isPinned(agent) && pin}{worktree?.pulls && <PullMark pulls={worktree.pulls} of={agent.pc.watch ? undefined : `${agent.pc.address}|${worktree.id}`} small />}</AgentRow>{helpersAt(step === 1 ? 2 : 3, seen)}</>;
   };
   return <ul>{twigs.map((twig) => {
     const { workspace, families } = twig, one = workspace && !twig.several && families[0];
@@ -94,4 +94,4 @@ export function Twigs({ twigs, given, menuOf, fold, head, isPinned }: {
 /** Whoever waits for somebody, where no list of the agents says so: a press lists them, and leads to one. */
 export const Waits = ({ places }: { places: readonly Place[] }) => places.length === 0 ? null : <More label={t.needYou(places.length)} align="end" look="grid h-7 min-w-7 flex-none place-items-center rounded-sm hover:bg-hover aria-expanded:bg-hover touch:size-11"
   trigger={<b className="min-w-4 rounded-full bg-blocked px-1 text-center text-xs/4 font-semibold text-bg">{places.length}</b>}
-  choices={places.map(({ pc, workspace, pane }, i) => ({ icon: () => <Mark agent={pane.agent} size={16} tint="text-text" />, label: pane.title, hint: nameOf(workspace), href: linkTo(pc, pane.id), ...i === 0 && { part: t.groups.blocked } }))} />;
+  choices={places.map(({ pc, workspace, pane }, i) => ({ id: `${pc.address}|${pane.id}`, icon: () => <Mark agent={pane.agent} size={16} tint="text-text" />, label: pane.title, hint: nameOf(workspace), href: linkTo(pc, pane.id), ...i === 0 && { part: t.groups.blocked } }))} />;

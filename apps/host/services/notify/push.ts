@@ -52,7 +52,7 @@ export function createPushService(options: PushServiceOptions): PushService {
   /** The own name of the window each seeded pane is in, by pane key: what an alert adds to the pane's name (withWindowName). */
   const windows = new Map<string, string>();
   // the workspace a pane was last seen in: an alert names it, so the tap of an ended pane can open
-  // its workspace (apps/web/src/lib/deepLink.ts resolveLink) once herdr has dropped the pane
+  // its workspace (next/bridge/lib/deepLink.ts resolveLink) once herdr has dropped the pane
   const workspaces = new Map<string, string>();
   const terminals = new Map<string, string>();
   // what a blocked pane last said it waits for (herdr-core's agent_kind), for a PC whose pane is not looked up
@@ -715,12 +715,12 @@ export function createPushService(options: PushServiceOptions): PushService {
       const message = statusMessage(pane.paneId, title, status, kind);
       const alert: PushPayload = { ...message, ...where(pane.key, machineId), tag: paneNotificationTag(pane.paneId, machineId) };
       const urgency = pushUrgency(kind);
-      const answering = answer === null ? [] : live.filter(({ device_id: id, endpoint }) => (options.canAnswer?.(id) ?? true) && (!answer.ofMore || typeof id === "string" && RELAY_ENDPOINT_PATH.test(new URL(endpoint).pathname) && options.answersAlone?.(id) === true));
+      const answering = answer === null ? [] : live.filter((subscription) => options.canAnswer?.(subscription.device_id) ?? true);
       let got = false;
       const taken = (by: PushSubscriptionRecord): void => { got = true; told(deviceName(by)); options.onAlertDelivered?.(); };
       const left = (await Promise.all([
         // the buttons go with what they answer: a bare "Yes" under "waiting for your input" says nothing of what it allows
-        broadcast({ ...alert, ...(answer === null ? {} : { body: answer.body, prompt_id: answer.promptId, actions: answer.actions, allows: answer.allows }) }, urgency, answering, taken),
+        broadcast({ ...alert, ...(answer === null ? {} : { body: answer.body, prompt_id: answer.promptId, actions: answer.actions }) }, urgency, answering, taken),
         broadcast(alert, urgency, live.filter((subscription) => !answering.includes(subscription)), taken),
       ])).flat();
       // nobody has it yet: should the pane turn to another conversation, this was not told there (`toldQuestion`)
@@ -812,6 +812,11 @@ export function createPushService(options: PushServiceOptions): PushService {
     },
 
     retired: isRetired,
+
+    ofAnother(endpoint, owner) {
+      const held = store().get(endpoint)?.device_id;
+      return held !== undefined && held !== owner;
+    },
 
     async sendTest(endpoint) {
       const subscription = store().get(endpoint);

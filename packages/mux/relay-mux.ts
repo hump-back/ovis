@@ -23,7 +23,7 @@ export const MAX_RELAY_HINTS = 4;
 export const KEY_PROOF_FEATURE = "key-proof-1";
 /**
  * Raise it only in a PR that makes the shell need a newer server API, with a changelog line. A
- * server below it gets the update screen (apps/web/src/lib/relay/skew.ts).
+ * server below it gets the update screen (next/bridge/lib/relay/skew.ts).
  */
 export const MIN_SERVER_VERSION = "0.4.21";
 export const MAX_FRAME_BYTES = 16384;
@@ -357,10 +357,6 @@ function carrierIn(text: string, subnets: readonly Subnet[]): boolean {
 /** Exactly `ws://<Tailscale IPv4>:<port>`: an address in 100.64.0.0/10, a port written out, nothing else. */
 export function isTailnetCarrier(text: string): boolean {
   return carrierIn(text, TAILNET_IPV4);
-}
-
-export function isTailnetAddress(address: string): boolean {
-  return isTailnetCarrier(`ws://${address}:1`);
 }
 
 /**

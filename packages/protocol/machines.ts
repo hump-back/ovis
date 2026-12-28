@@ -10,10 +10,8 @@ export const drivenHere = (pc: Pick<Machine, "view_only">): boolean => pc.view_o
 export const BRIDGE_PROTOCOL = 1;
 export interface PaneTarget { machine_id: string; pane_id: string }
 export type MachineState = "connecting" | "connected" | "reconnecting" | "disconnected" | "error";
-/** What the code begins with that a PC shows for another PC: POST /api/machines/address takes it as the `address`, with no `code` beside it. */
-export const PC_CODE = "ovis-pc:";
 /** Why POST /api/machines/address added no PC, answered as `address_pc_<failure>`: the app words each one. */
-export const ADDRESS_PC_FAILURES = ["address", "target", "code", "wrong_code", "waiting", "unreachable", "not_ovis", "added", "self", "no_answer", "no_way"] as const;
+export const ADDRESS_PC_FAILURES = ["address", "target", "code", "wrong_code", "waiting", "unreachable", "not_ovis", "added", "self"] as const;
 export type AddressPcFailure = typeof ADDRESS_PC_FAILURES[number];
 /** A PC this server is paired with as one of its devices (relay, address): it runs its own Ovis, which it is revoked on. */
 export function pairedPc(machine: Pick<Machine, "kind">): boolean { return machine.kind === "relay" || machine.kind === "address"; }
@@ -112,20 +110,10 @@ export interface PcUpdateOffer {
   revision?: string | null;
 }
 /**
- * POST /api/machines/:id/update: the update started; its steps show on the PC's `updating`. This and update-all are
+ * POST /api/machines/:id/update: the update started; its steps show on the PC's `updating`. This is
  * this PC's owner's only (403 `forbidden` otherwise), and need the `X-Herdr-Update: 1` header.
  */
 export interface PcUpdateStarted { job_id: string }
-/**
- * POST /api/machines/update-all: every PC with an update it can take. `started`: running now, side by
- * side; `queued`: past as many as run at once, showing `updating.queued` until their turn; `skipped`: an update is offered but cannot run, with why. Up-to-date PCs are
- * not listed.
- */
-export interface PcUpdateAll {
-  started: { machine_id: string; job_id: string }[];
-  queued: string[];
-  skipped: { machine_id: string; reason: string }[];
-}
 /**
  * Where another PC stands on the move to herdr-core. `serving: "herdr"` with `offered` is the "not moved
  * yet" badge. `offered`: the move can start there, or herdr-core can be installed there first (`reason`
@@ -253,12 +241,10 @@ export interface HerdrCoreFacts {
 }
 /** `ovis`: the PC's own Ovis updates itself */
 export interface MachineUpdate {
-  /** what cancels it: DELETE /api/machines/:id/update; empty while `queued` */
+  /** what cancels it: DELETE /api/machines/:id/update */
   job_id: string;
   step: string;
   ovis?: boolean;
-  /** waiting for the updates before it to finish */
-  queued?: boolean;
 }
 /** GET /api/machines/settings */
 export interface MachineSettings {

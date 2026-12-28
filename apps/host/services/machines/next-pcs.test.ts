@@ -1,9 +1,9 @@
-import { afterEach, expect, it } from "bun:test";
+import { afterEach, expect, it, spyOn } from "bun:test";
 import { createHash } from "node:crypto";
 import { createServer, type Socket } from "node:net";
 import { authenticatedWebSocket } from "../../platform/remote-websocket.ts";
 import { openAddressPcForward } from "./address-pc.ts";
-import { passOnSocket } from "./next-pcs.ts";
+import { passOn, passOnSocket } from "./next-pcs.ts";
 
 const cleanup: (() => unknown)[] = [];
 afterEach(() => { for (const close of cleanup.splice(0).reverse()) close(); });
@@ -15,13 +15,13 @@ const MIB = 1024 * 1024;
 
 /** Another PC at the end of a line, which takes nothing that is sent to it before it `reads`, and lets in who comes only where it `answers`, or once it `opens`. */
 async function pc(answers = true) {
-  let line: Socket | undefined, bytes = 0, gone = false, opens = (): void => undefined;
+  let line: Socket | undefined, bytes = 0, gone = false, isOpen = false, opens = (): void => undefined;
   const server = createServer((socket) => {
     line = socket.on("error", () => undefined).on("close", () => { gone = true; });
     socket.once("data", (head) => {
       socket.pause();
       const key = /sec-websocket-key: (.+)\r\n/i.exec(String(head))?.[1], accept = createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
-      opens = () => void socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+      opens = () => { isOpen = true; socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`); };
       if (answers && key) opens();
       socket.on("data", (part) => { bytes += part.length; }).pause();
     });
@@ -31,7 +31,8 @@ async function pc(answers = true) {
   return {
     url: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
     reads: () => void line?.resume(), bytes: () => bytes, gone: () => gone, opens: () => opens(),
-    says: (word: string) => void line?.write(Buffer.concat([Buffer.from([0x81, word.length]), Buffer.from(word)])),
+    // a word before the answer to its question would break the line
+    says: (word: string) => { if (isOpen) line?.write(Buffer.concat([Buffer.from([0x81, word.length]), Buffer.from(word)])); },
   };
 }
 /** The line to it, straight or as to one that was added by its address, and what its viewer here is told. */
@@ -70,6 +71,28 @@ for (const answers of [false, true]) it(`gives up a PC that takes nothing${answe
   await until(() => { stuck.reads(); return stuck.gone(); });
   expect(stuck.gone()).toBe(true);
   expect(stuck.bytes()).toBeLessThan(12 * MIB);
+});
+
+it("lets the answer to a side question take longer than any other answer of a PC", async () => {
+  let says = (): void => undefined;
+  const there = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response(new ReadableStream({ start(answer) {
+    answer.enqueue(" ");
+    says = () => { answer.enqueue('{"answer":"Yes"}'); answer.close(); };
+  } })) }), limit = new AbortController(), limited = spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+  cleanup.push(() => there.stop(true), () => limited.mockRestore());
+  const machines = { endpoint: () => ({ url: there.url.origin, token: "fictional-token" }), kindOf: () => "hc", stateOf: () => "connected", retryNow: () => undefined } satisfies Parameters<typeof passOn>[0];
+  const ask = async (what: string) => {
+    const answer = await passOn(machines, "b", `/v1/panes/p/${what}`, new Request("http://pc/", { method: "POST", body: "{}" }), false), reader = answer.body!.getReader();
+    // the first of the blanks that go ahead of it is here
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe(" ");
+    return { says, rest: reader.read() };
+  };
+  const aside = await ask("aside"), other = await ask("message");
+  const cut = other.rest.then(() => "goes on", (error: unknown) => error instanceof Error ? error.message : error);
+  limit.abort(new DOMException("too long", "TimeoutError"));
+  expect(await cut).toBe("too long");
+  aside.says();
+  expect(new TextDecoder().decode((await aside.rest).value)).toBe('{"answer":"Yes"}');
 });
 
 it("counts what keeping a message costs too, however small it is", async () => {

@@ -264,7 +264,7 @@ export async function handleWorkspaceRequest(request: Request, url: URL, pathnam
       };
       const body = pathname.endsWith("/log")
         ? await pullRequestLog(cwd, url.searchParams.get("job_id") ?? "", url.searchParams.get("host") ?? "github.com", prOptions)
-        : await pullRequestView(cwd, prOptions);
+        : await pullRequestView(cwd, { ...prOptions, refresh: url.searchParams.get("refresh") === "1" });
       return jsonResponse(body, 200, { "cache-control": "private, no-store" });
     } catch (error) {
       if (error instanceof PullRequestError) return jsonResponse({ error: { code: error.code, message: error.message } }, error.status);
@@ -486,6 +486,7 @@ export async function handleWorkspaceRequest(request: Request, url: URL, pathnam
         return badRequest("invalid_expected_git_id", "expected_git_id must be a non-empty string");
       }
       const confirmed = { ...(expected_checkout === undefined ? {} : { expected_checkout }), ...(expected_git_id === undefined ? {} : { expected_git_id }) };
+      await sessions.mayEnd({ workspaceId: payload.workspace_id, group: false });
       const removed = await worktreeRemove(payload.workspace_id, payload.force === true, undefined, Object.keys(confirmed).length === 0 ? undefined : confirmed);
       broadcastAll({ type: "session-changed" });
       return jsonResponse({ ok: true, path: removed.path, forced: removed.forced });

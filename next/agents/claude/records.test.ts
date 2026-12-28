@@ -1,6 +1,7 @@
-import { afterAll, expect, it } from "bun:test";
+import { afterAll, expect, it, spyOn } from "bun:test";
 import { createHash } from "node:crypto";
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Json } from "../jsonl.ts";
@@ -57,7 +58,7 @@ it("shows the files that Claude handed over among its words, and none that did n
   const hands = (id: string, input: unknown, ok = true): Json[] => [line({ type: "assistant", cwd: "/shop", message: { content: [{ type: "tool_use", id, name: "SendUserFile", input }] } }), user([{ type: "tool_result", tool_use_id: id, content: "", ...!ok && { is_error: true } }])];
   writeFileSync(file, [...hands("t1", { files: ["out/new page.png", "/tmp/100% #1 [__a__].pdf"], caption: " Both of them " }), ...hands("t2", { files: ["gone.png"] }, false), ...hands("t3", { files: 3 }), ...hands("t4", null)].map((value) => `${JSON.stringify(value)}\n`).join(""));
   expect((await records.read(file))!.entries).toMatchObject([
-    { type: "tool", name: "SendUserFile", ok: true }, { type: "text", update: true, text: "Both of them\n\n![new page.png](</shop/out/new page.png>)\n\n[100% #1 \\[\\_\\_a\\_\\_\\].pdf](</tmp/100%25 %231 [__a__].pdf>)" },
+    { type: "tool", name: "SendUserFile", ok: true }, { type: "text", update: true, text: `Both of them\n\n![new page.png](<${process.platform === "win32" ? "%5Cshop%5Cout%5C" : "/shop/out/"}new page.png>)\n\n[100% #1 \\[\\_\\_a\\_\\_\\].pdf](</tmp/100%25 %231 [__a__].pdf>)` },
     { type: "tool", ok: false }, { type: "tool", ok: true }, { type: "tool", ok: true },
   ]);
 });
@@ -107,6 +108,16 @@ it.each([
   expect(await shown(...lines())).toEqual({ notes: [card], background: undefined });
 });
 
+it("shows the report of a subagent once, also to somebody who had read of it before it was there", async () => {
+  const file = join(folder, `${crypto.randomUUID()}.jsonl`), write = (value: Json): void => appendFileSync(file, `${JSON.stringify(value)}\n`), notes = async (): Promise<object[]> => (await records.read(file))!.entries.filter(({ type }) => type === "note").map((entry) => ({ ...entry, id: undefined, at: undefined }));
+  const as = (value: Json, name: string): Json => JSON.parse(JSON.stringify(value).replaceAll("a1", name));
+  write(user("go", { promptSource: "typed", permissionMode: "default" }));
+  write(as(user(pointer), "late"));
+  expect(await notes()).toEqual([{ ...card, text: "" }]);
+  write(as(handback(), "late"));
+  expect(await notes()).toEqual([card]);
+});
+
 it("leaves the first line of a report set in as it was", async () => {
   const code = "    const x = 1;\n\nThat is all.", origin = { kind: "peer", senderTaskId: "a1", body: `[Subagent hand-back] The text below is its report.\n${code.replace(/^/gm, "  ")}` };
   expect((await shown(user(notice('Agent "Look" finished', `\n${code}\n`)))).notes).toMatchObject([{ text: code }]);
@@ -132,9 +143,9 @@ it("takes a task for ended by its notice, whatever its report quotes", async () 
 });
 
 it("says how full its memory is only by the size Claude Code told for this conversation and this model", async () => {
-  const home = process.env["HOME"], project = join(folder, "projects", "p"), kept = join(folder, ".herdr", "statusline-context"), session = crypto.randomUUID(), file = join(project, `${session}.jsonl`);
+  const HOME = process.platform === "win32" ? "USERPROFILE" : "HOME", home = process.env[HOME], project = join(folder, "projects", "p"), kept = join(folder, ".herdr", "statusline-context"), session = crypto.randomUUID(), file = join(project, `${session}.jsonl`);
   for (const place of [project, kept]) mkdirSync(place, { recursive: true });
-  process.env["HOME"] = folder;
+  process.env[HOME] = folder;
   try {
     const answer = (model: string, input: number): Json => line({ type: "assistant", message: { model, content: [{ type: "text", text: "ok" }], usage: { input_tokens: 2, cache_creation_input_tokens: 1_000, cache_read_input_tokens: input, output_tokens: 900 } } });
     let after = "0", known = {};
@@ -160,7 +171,7 @@ it("says how full its memory is only by the size Claude Code told for this conve
     expect(await read(line({ type: "user", message: { role: "user", content: "<local-command-stdout>Set model to `claude-opus-5-6` and saved as your default for new sessions</local-command-stdout>" } }))).toMatchObject({ model: { id: "claude-opus-5-6" }, context: null });
     // after it was shortened nobody knows until the next answer
     expect(await read(answer("claude-opus-5-6", 50_000), line({ type: "system", subtype: "compact_boundary", content: "Conversation compacted" }))).toMatchObject({ context: null });
-  } finally { process.env["HOME"] = home; }
+  } finally { process.env[HOME] = home; }
 });
 
 it("tells the words of a team's agents without what frames them, in the chat of the one that leads it too", async () => {
@@ -183,6 +194,12 @@ it("tells the words of a team's agents without what frames them, in the chat of 
     // somebody's own message is theirs, whatever they pasted into it
     ["user", pasted],
   ]);
+});
+
+it("does not tell for an answer what Claude Code puts in the place of one that never came", async () => {
+  const file = join(folder, `${crypto.randomUUID()}.jsonl`), says = (model: string): Json => line({ type: "assistant", message: { model, stop_reason: "stop_sequence", content: [{ type: "text", text: "No response requested." }] } });
+  writeFileSync(file, [user("go"), says("<synthetic>"), user("say that nothing is asked"), says("claude-opus-5-6")].map((value) => `${JSON.stringify(value)}\n`).join(""));
+  expect((await records.read(file))!.entries.map((entry) => [entry.type, "text" in entry && entry.text])).toEqual([["user", "go"], ["user", "say that nothing is asked"], ["text", "No response requested."]]);
 });
 
 it("tells a limit from any other error, and when it is over", async () => {
@@ -229,6 +246,13 @@ it("knows which of a person's words Claude has not read yet, and which tools hav
   expect(await left(out("two"), taken)).toEqual([]);
 });
 
+it("tells how much shorter a conversation became, where its record says it", async () => {
+  const boundary = (more: Json): Json => line({ type: "system", subtype: "compact_boundary", content: "Conversation compacted", compactMetadata: { trigger: "auto", ...more } }), summary = (uuid: string): Json => user("The gist", { uuid, isCompactSummary: true });
+  expect((await shown(boundary({ preTokens: 371_576, postTokens: 18_093, preservedSegment: { anchorUuid: "s1" } }), user("between", { isMeta: true }), summary("s1"), boundary({ preTokens: 160_000 }), summary("s2"))).notes)
+    .toMatchObject([{ of: "summary", tokens: { before: 371_576, after: 18_093 } }, { of: "summary" }]);
+  expect((await shown(summary("s3"))).notes[0]).not.toHaveProperty("tokens");
+});
+
 it("takes the word that there is no such command for what the command printed", async () => {
   expect((await shown(line({ type: "system", subtype: "informational", content: "Unknown command: /cmpt. Did you mean /copy?" }))).notes).toMatchObject([{ of: "output" }]);
 });
@@ -250,4 +274,67 @@ it("knows that a turn is over, and that another one began of which nothing is to
   expect(await over(says("thinking", { thinking: "" }))).toBeUndefined();
   // somebody stopped it
   expect(await over(user("[Request interrupted by user]"))).toBe(true);
+});
+
+it("tells what Claude wrote for whoever comes back, without how that is turned off, and for how long it worked", async () => {
+  const file = join(folder, `${crypto.randomUUID()}.jsonl`), at = (seconds: number): string => new Date(Date.UTC(2026, 11, 28) + seconds * 1_000).toISOString();
+  const asks = (seconds: number): Json => user("go", { timestamp: at(seconds), promptSource: "typed", permissionMode: "default" }), answers = (seconds: number): Json => line({ type: "assistant", timestamp: at(seconds), message: { stop_reason: "end_turn", content: [{ type: "text", text: "Done." }] } });
+  writeFileSync(file, [asks(0), answers(18), line({ type: "system", subtype: "away_summary", timestamp: at(900), content: "It is done. Next: push it. (turn off recaps in /config)" }), asks(2_000), answers(2_060)].map((value) => `${JSON.stringify(value)}\n`).join(""));
+  expect((await records.read(file))!.entries.filter(({ type }) => type === "note")).toMatchObject([{ of: "recap", text: "It is done. Next: push it." }]);
+  const { worked, whole } = await records.work!(file, true);
+  expect({ worked, whole }).toEqual({ worked: 78_000, whole: true });
+  // nobody works while a person is asked
+  const other = join(folder, `${crypto.randomUUID()}.jsonl`), asked = line({ type: "assistant", timestamp: at(10), message: { content: [{ type: "tool_use", id: "q", name: "AskUserQuestion", input: {} }, { type: "tool_use", id: "r", name: "Read", input: {} }] } });
+  writeFileSync(other, [asks(0), asked, answers(3_610), line({ type: "assistant", timestamp: at(3_620), message: { stop_reason: "end_turn", content: [{ type: "text", text: "All of it." }] } })].map((value) => `${JSON.stringify(value)}\n`).join(""));
+  expect((await records.work!(other, true)).worked).toBeLessThan(21_000);
+  // and it goes on with their answer
+  const told = join(folder, `${crypto.randomUUID()}.jsonl`);
+  writeFileSync(told, [asks(0), asked, line({ type: "user", timestamp: at(20), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "q", content: "Red" }] } }), answers(80)].map((value) => `${JSON.stringify(value)}\n`).join(""));
+  expect((await records.work!(told, true)).worked).toBeWithin(69_000, 72_000);
+  // also where what was called beside it is written down a moment later
+  const beside = join(folder, `${crypto.randomUUID()}.jsonl`), calls = (seconds: number, id: string, name: string): Json => line({ type: "assistant", timestamp: at(seconds), message: { content: [{ type: "tool_use", id, name, input: {} }] } });
+  writeFileSync(beside, [asks(0), calls(10, "q", "AskUserQuestion"), calls(11, "r", "Read"), line({ type: "user", timestamp: at(3_600), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "q", content: "Red" }] } }), answers(3_660)].map((value) => `${JSON.stringify(value)}\n`).join(""));
+  expect((await records.work!(beside, true)).worked).toBeWithin(69_000, 72_000);
+  // of two that are asked together the wait lasts until both are answered
+  const two = join(folder, `${crypto.randomUUID()}.jsonl`), says = (seconds: number, id: string): Json => line({ type: "user", timestamp: at(seconds), message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "Red" }] } });
+  writeFileSync(two, [asks(0), calls(10, "q", "AskUserQuestion"), calls(10, "r", "AskUserQuestion"), says(1_800, "q"), says(3_600, "r"), answers(3_660)].map((value) => `${JSON.stringify(value)}\n`).join(""));
+  expect((await records.work!(two, true)).worked).toBeWithin(69_000, 72_000);
+});
+
+it("counts no pause as work, between commands that Claude answers itself, before the next message or after a turn that was cut off", async () => {
+  const at = (seconds: number): string => new Date(Date.UTC(2026, 11, 28, 2) + seconds * 1_000).toISOString(), says = (seconds: number, stop: string | null, text: string): Json => line({ type: "assistant", timestamp: at(seconds), message: { stop_reason: stop, content: [{ type: "text", text }] } });
+  const asks = (seconds: number): Json => user("go", { timestamp: at(seconds), promptSource: "typed", permissionMode: "default" }), effort = (seconds: number): Json[] => ["<command-name>/effort</command-name>\n<command-args>medium</command-args>", "<local-command-stdout>Set effort level to medium</local-command-stdout>"].map((text) => user(text, { timestamp: at(seconds) }));
+  const worked = async (...lines: Json[]): Promise<number> => { const file = join(folder, `${crypto.randomUUID()}.jsonl`); writeFileSync(file, lines.map((value) => `${JSON.stringify(value)}\n`).join("")); return (await records.work!(file, true)).worked; };
+  const turn = [asks(0), says(14, "end_turn", "Done.")], commands = [1_161, 1_170, 3_390, 11_580].flatMap(effort);
+  expect(await worked(...turn, ...commands)).toBe(14_000);
+  expect(await worked(...turn, ...commands, asks(20_000), says(20_005, "end_turn", "Done."))).toBe(19_000);
+  // one on the way of a turn takes nothing of that away
+  expect(await worked(asks(0), says(5, null, "First."), ...effort(8), says(20, "end_turn", "Done."))).toBe(20_000);
+  // the program went in the midst of its turn
+  expect(await worked(asks(0), says(5, null, "First."), ...effort(9_000), ...effort(9_900), asks(10_000), says(10_002, "end_turn", "Done."))).toBe(7_000);
+});
+
+it("reads what a conversation is called once while its record stands as it did, and anew once it has more or was written anew", async () => {
+  const file = join(folder, "called.jsonl"), asText = (...lines: Json[]): string => lines.map((one) => `${JSON.stringify(one)}\n`).join("");
+  /** What it is called, and whether anything was read to tell. */
+  const asked = async (): Promise<[string | undefined, boolean]> => {
+    await using handle = await open(file);
+    using spy = spyOn(Object.getPrototypeOf(handle) as { read(bytes: Buffer, offset: number, size: number, at: number): Promise<unknown> }, "read");
+    return [(await records.about(file))?.title, spy.mock.calls.length > 0];
+  };
+  const said = (words: string): string => asText({ ...user(words, { cwd: "/shop", sessionId: "called" }), uuid: "first", parentUuid: null }, { type: "assistant", uuid: "second", parentUuid: "first", sessionId: "called", message: { role: "assistant", content: [{ type: "text", text: "x".repeat(300_000) }] } });
+  writeFileSync(file, said("Build the till"));
+  // written long ago by its own time, and looked at three seconds after it was put there
+  utimesSync(file, 1_000, 1_000);
+  using clock = spyOn(Date, "now").mockReturnValue(Math.ceil(statSync(file).ctimeMs) + 3_000);
+  expect([await asked(), await asked()]).toEqual([["Build the till", true], ["Build the till", false]]);
+  // written anew in place, as long as it was
+  writeFileSync(file, said("Build the tilt"));
+  utimesSync(file, 2_000, 2_000);
+  clock.mockReturnValue(Math.ceil(statSync(file).ctimeMs) + 3_000);
+  expect([await asked(), await asked()]).toEqual([["Build the tilt", true], ["Build the tilt", false]]);
+  appendFileSync(file, asText({ type: "custom-title", customTitle: "The till", sessionId: "called" }));
+  // looked at a second after it changed: its times might not tell the next change, so it is read each time
+  clock.mockReturnValue(Math.ceil(statSync(file).ctimeMs) + 1_000);
+  expect([await asked(), await asked()]).toEqual([["The till", true], ["The till", true]]);
 });

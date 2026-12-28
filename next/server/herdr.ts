@@ -15,7 +15,7 @@ import type { Grid } from "./terminal.ts";
 
 const text = z.nullish(z.string());
 /** The conversation, where the agent has a hook that tells herdr. */
-const Session = z.nullish(z.object({ value: z.string() }));
+const Session = z.nullish(z.object({ value: z.string(), agent: text, source: text, kind: text }));
 
 /** What is read of herdr's `session.snapshot`; it says a lot more. */
 const Snapshot = z.object({
@@ -47,8 +47,9 @@ const Info = z.object({
 });
 const Agent = z.object({ pane_id: z.string(), terminal_id: z.string(), agent: text, agent_status: z.catch(Status, "unknown"), state_change_seq: z._default(z.number(), 0) });
 const Agents = z.object({ agents: z.array(Agent) }), OneAgent = z.object({ agent: Agent });
+/** It leaves the processes out of a terminal that has just been opened, as on Windows, until its shell runs. */
 const Processes = z.object({
-  process_info: z.object({ shell_pid: z.nullish(z.number()), foreground_process_group_id: z.nullish(z.number()), foreground_processes: z.array(z.object({ pid: z.number(), argv: z.nullish(z.array(z.string())) })) }),
+  process_info: z.object({ shell_pid: z.nullish(z.number()), foreground_process_group_id: z.nullish(z.number()), foreground_processes: z._default(z.array(z.object({ pid: z.number(), argv: z.nullish(z.array(z.string())) })), []) }),
 });
 const Layout = z.object({ layout: z.object({ focused_pane_id: z.string(), area: z.object({ width: z.number(), height: z.number() }), zoomed: z.boolean(), panes: z.array(z.object({ pane_id: z.string(), rect: z.looseObject({ width: z.number(), height: z.number() }) })) }) });
 const Made = z.object({ pane_id: z.string(), terminal_id: z.string() });
@@ -99,8 +100,8 @@ export function herdr(socket: string, command: readonly string[] = [process.env[
   const ids = new PaneIds(moved), ends = new Ends(finished);
   let last: Promise<unknown> = Promise.resolve();
   /** One after the other, 1 ms each: of calls that come together herdr lets some wait for its next look, 100 ms later. */
-  const ask = (method: string, params?: object, access?: AbortSignal): Promise<unknown> => {
-    const answer = last.then(() => { access?.throwIfAborted(); return askOne(socket, method, params && ids.asked(params)); });
+  const ask = (method: string, params?: object, access?: AbortSignal, still?: () => void): Promise<unknown> => {
+    const answer = last.then(() => { access?.throwIfAborted(); return askOne(socket, method, params && ids.asked(params), undefined, still); });
     last = answer.catch(() => {});
     return answer;
   };
@@ -131,14 +132,17 @@ export function herdr(socket: string, command: readonly string[] = [process.env[
     }
   };
   const places = new Homes();
+  /** So many changes have herdr's own focus for a moment. */
+  let borrows = 0;
   const layout = async (pane_id: string) => Layout.parse(await ask("pane.layout", { pane_id })).layout;
   return {
     kind: "herdr",
+    ...windows && { console: true },
     async read() {
-      const { version, workspaces, tabs, layouts, panes, agents, focused_pane_id: front } = await snapshot();
+      const lent = borrows > 0, { version, workspaces, tabs, layouts, panes, agents, focused_pane_id: front } = await snapshot();
       const ended = ends.of(agents.map(({ pane_id: pane, terminal_id: terminal, state_change_seq: change, agent_status: status, completion_seq }) => ({ pane, terminal, change, status, completed: typeof completion_seq === "number" })), front);
       return {
-        version,
+        version, front: lent || borrows > 0 ? undefined : front || undefined,
         marks: new Map(agents.map((agent) => [agent.pane_id, markOf(agent, ended.get(agent.pane_id))])),
         workspaces: workspaces.map(({ workspace_id: id, label, active_tab_id, worktree }) => {
           const own = panes.filter((pane) => pane.workspace_id === id);
@@ -161,7 +165,7 @@ export function herdr(socket: string, command: readonly string[] = [process.env[
           const agent = pane.agent ? agentNamed(await named(pane.pane_id, pane.agent)) : null;
           const own = ids.own(pane.pane_id), folder = pane.foreground_cwd || pane.cwd || "", runs = agents.find(({ pane_id }) => pane_id === pane.pane_id);
           return {
-            kind: "pane", id: pane.pane_id, ...own !== pane.pane_id ? { own } : {}, agent, status: ended.has(pane.pane_id) ? "done" : pane.agent_status, folder,
+            kind: "pane", id: pane.pane_id, ...own !== pane.pane_id ? { own } : {}, term: pane.terminal_id, agent, status: ended.has(pane.pane_id) ? "done" : pane.agent_status, folder,
             given: pane.label || null, ...pane.label ? { named: true as const } : {}, titled: pane.title || pane.terminal_title || null, terminal: `${runs?.terminal_id}.${runs?.agent_session?.value}`,
             ...agent && pane.scroll?.max_offset_from_bottom === 0 ? { whole: true } : {}, ...pane.restore_error ? { unrestored: pane.restore_error } : {},
           };
@@ -182,13 +186,15 @@ export function herdr(socket: string, command: readonly string[] = [process.env[
     },
     // asked for its colours, herdr leaves a program's wheel alone: for the bare text it turns the wheel of an idle agent, in front of whoever looks
     history: async (pane, lines) => Bun.stripANSI(await text(pane, { source: "recent_unwrapped", format: "ansi", strip_ansi: false, lines })),
-    async type(pane_id, input, access) {
-      if ("key" in input) await ask("pane.send_keys", { pane_id, keys: [input.key] }, access);
-      else await ask("pane.send_text", { pane_id, text: "command" in input ? `${input.command}\r` : pasted(input.text) }, access);
+    async type(pane_id, input, access, still) {
+      if ("key" in input) await ask("pane.send_keys", { pane_id, keys: [input.key] }, access, still);
+      else await ask("pane.send_text", { pane_id, text: "command" in input ? `${input.command}\r` : pasted(input.text) }, access, still);
     },
     async running(pane) {
       const [{ foreground_cwd, cwd, agent_session }, { running }] = await Promise.all([info(pane), processes(pane)]);
-      return { folder: foreground_cwd || cwd || "", session: agent_session?.value ?? null, processes: running };
+      const report = agent_session?.agent && agent_session.source && agent_session.kind
+        ? { agent: agent_session.agent, source: agent_session.source, kind: agent_session.kind, value: agent_session.value } : undefined;
+      return { folder: foreground_cwd || cwd || "", session: agent_session?.value ?? null, processes: running, ...report && { report } };
     },
     async open(pane_id, wanted, take) {
       const [{ terminal_id: terminal }, shell] = await Promise.all([info(pane_id), windows ? null : processes(pane_id).then(({ shell }) => shell)]);
@@ -258,8 +264,12 @@ export function herdr(socket: string, command: readonly string[] = [process.env[
         if (id === undefined) throw new Error("It was made, but is not among the panes");
         return id;
       };
-      /** Does what takes herdr's own focus to the tabs of `panes`, and gives that back, unless it went with the first of them or somebody took it elsewhere. */
+      /** Does what takes herdr's own focus to the tabs of `panes`, and gives that back, unless it went with the first of them or somebody took it elsewhere. Until then nobody is told where that is. */
       const still = async (panes: [string, ...string[]], work: (...tabs: Layouts) => Promise<void>): Promise<void> => {
+        borrows++;
+        try { await borrowed(panes, work); } finally { borrows--; }
+      };
+      const borrowed = async (panes: [string, ...string[]], work: (...tabs: Layouts) => Promise<void>): Promise<void> => {
         const { layouts, focused_pane_id: front } = await snapshot(), tabs = panes.map((pane) => layouts.find((tab) => tab.panes.some(({ pane_id }) => pane_id === pane)));
         if (!tabs.every((tab) => tab !== undefined)) throw new Error("There is no such pane any more");
         try { await work(...tabs); } finally {

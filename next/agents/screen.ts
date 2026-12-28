@@ -10,6 +10,16 @@ export const turnOn = (works: RegExp, stopped: RegExp, open?: (screen: Screen) =
   return { seconds: seconds === undefined ? null : (Number(hours) * 60 + Number(minutes)) * 60 + Number(seconds), stops: lines.filter((line) => stopped.test(line)).length, ...open && { open: open(screen) } };
 };
 
+/**
+ * `Agent.steady` of one that says in a line like `works` that it works, behind a sign that turns and with `(1m 5s · ↓ 9 tokens)`
+ * at its end: without the sign, the time and the number of tokens. All else of the line stays, as its words may be about
+ * anything: "✻ Reviewing PR #12…".
+ */
+export const steadyOn = (works: RegExp): NonNullable<Agent["steady"]> => (screen) => {
+  const lines = linesOf(screen), at = lines.findLastIndex((line) => works.test(line)), line = lines[at];
+  return line === undefined ? screen : lines.with(at, line.replace(/^\S+/, "").replace(/\([^()]*\)$/, (end) => end.replace(/(?:\d+h )?(?:\d+m )?\d+s\b|\d[\d.]*k?(?= tokens\b)/g, ""))).join("\n");
+};
+
 /** Whether a line like `words` stands on it, as `Agent.compacts` of one that says so in a line of its own. */
 export const says = (words: RegExp) => (screen: Screen): boolean => linesOf(screen).some((line) => words.test(line));
 
@@ -148,11 +158,11 @@ export function dedented(lines: readonly string[]): string {
 /** `color`, and `back` behind it, as the terminal was told them; empty for its own. */
 export interface Cell { char: string; bold: boolean; dim: boolean; italic: boolean; inverse: boolean; color: string; back: string }
 
-/** How many tabs stand in a row, and how many before the one that is shown, which only its colours tell, or else that it is bold; null where none is. */
-export function tabsIn(row: readonly Cell[]): { before: number; all: number } | null {
+/** How many tabs stand in a row, how many before the one that is shown, and its name, which only its colours tell, or else that it is bold; null where none is. */
+export function tabsIn(row: readonly Cell[]): { before: number; all: number; name: string } | null {
   const own = row.findIndex(({ inverse, back }) => inverse || back !== row[0]!.back), shown = own < 0 ? row.findIndex(({ bold }) => bold) : own;
-  const count = (cells: readonly Cell[]): number => cells.map(({ char }) => char).join("").split(/ {2,}/).filter((name) => name.trim()).length;
-  return shown < 0 ? null : { before: count(row.slice(0, shown)), all: count(row) };
+  const names = (cells: readonly Cell[]): string[] => cells.map(({ char }) => char).join("").split(/ {2,}/).flatMap((name) => name.trim() || []), before = names(row.slice(0, shown)).length, all = names(row);
+  return shown < 0 ? null : { before, all: all.length, name: all[before] ?? "" };
 }
 
 /** Which of `all` questions the one at `at` is, from 1 on. One alone has no place, nor has what stands behind the last. */

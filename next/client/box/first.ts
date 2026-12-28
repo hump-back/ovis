@@ -28,6 +28,26 @@ export const nameOf = (path: string): string => bare(path).split(/[\\/]/).at(-1)
 /** The same for each way to write a path from this pane. */
 export const wholePath = (pane: Pane, path: string): string => WHOLE.test(path) ? path : `${pane.folder}/${path.replace(/^(?:\.\/)+/, "")}`;
 
+/** One path of Windows is written in many ways: with either slash, and in small or large letters. */
+const isWindows = (path: string): boolean => /^(?:[a-z]:|\\\\|~\\)/i.test(path);
+/** Without the steps that lead nowhere or back out again, as a link in a document has them: `docs/../src`. */
+const straight = (path: string): string => {
+  const parts: string[] = [];
+  for (const [i, part] of path.split("/").entries()) {
+    if (part === ".") continue;
+    // above the root there is nothing, and above the person's own folder nobody knows here what is
+    if (part === ".." && parts.length > 0 && parts.at(-1) !== ".." && parts.at(-1) !== "~") { if (parts.length > 1 || parts[0] !== "") parts.pop(); } else if (part || i === 0) parts.push(part);
+  }
+  return parts.join("/") || "/";
+};
+/** A way to write a path that all of them have in common, and of one in the person's own folder from there on, as far as its place tells that. */
+const common = (path: string, windows: boolean): string => straight(windows ? path.replace(/\\/g, "/").toLowerCase() : path).replace(/^(?:\/(?:home|Users)\/[^/]+|\/root|[a-z]:\/users\/[^/]+)(?=\/|$)/, "~");
+/** Whether `path` is in this `folder`, or is that itself. */
+export function isIn(folder: string, path: string): boolean {
+  const windows = isWindows(folder) || isWindows(path);
+  return folder !== "" && `${common(path, windows)}/`.startsWith(`${common(folder, windows).replace(/\/$/, "")}/`);
+}
+
 /** The end of a box's address, as it leads to the same file from any pane and after a `cd`. */
 export function fixed(pane: Pane, at: string): string {
   const [, path, named] = /^file\/([^;]*)(.*)$/.exec(at) ?? [];
@@ -37,7 +57,16 @@ export function fixed(pane: Pane, at: string): string {
 export const refusalOf = async (answer: Response): Promise<Partial<Failure["error"]>> => ((await answer.json().catch(() => null)) as Failure | null)?.error ?? {};
 export const whyOf = async (answer: Response): Promise<string> => (await refusalOf(answer)).code ?? "failed";
 
-export async function changesOf(pc: string, pane: string, branch: boolean, signal: AbortSignal): Promise<Changes | { why: string }> {
-  const answer = await fetch(`${pc}/v1/panes/${encodeURIComponent(pane)}/changes${branch ? "?of=branch" : ""}`, { signal });
-  return answer.ok ? await answer.json() as Changes : { why: await whyOf(answer) };
+/** Why a request to a PC had no answer: with a connection it was this one alone that got lost. */
+export const lostBy = (pc: PcView, error?: unknown): "connection" | "failed" => pc.connection === "live" && (error as Error | undefined)?.message !== "connection" ? "failed" : "connection";
+/** The same as it is told later: that the connection is gone may be known only after the request has failed. `why` is empty where nobody knows more. */
+export const lostNow = (pc: PcView, why: string): string => (why === "" || why === "failed") && pc.connection !== "live" ? "connection" : why;
+
+/** `of`: what is compared, as the address says it; empty for the files with the last commit. */
+export async function changesOf(pc: string, pane: string, of: string, signal: AbortSignal): Promise<Changes | { why: string }> {
+  const answer = await fetch(`${pc}/v1/panes/${encodeURIComponent(pane)}/changes${of && `?${of}`}`, { signal });
+  if (!answer.ok) return { why: await whyOf(answer) };
+  const changes = await answer.json() as Changes;
+  // an older PC knows nothing of these, and answers with the files as they are
+  return /^of=(?:staged|commits)/.test(of) && changes.to === undefined ? { why: "older" } : changes;
 }

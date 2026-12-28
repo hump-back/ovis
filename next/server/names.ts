@@ -9,8 +9,8 @@ import { type Found, folderName, isShells } from "./runtime.ts";
  */
 const PATH = String.raw`(?:[\\/]|~[\\/]|[A-Za-z]:[\\/])`, SENT = String.raw`[\\/]\.ovis[\\/]\S+`;
 const attached = (folder: string): RegExp => new RegExp(String.raw`(?<=^|\s)(?:(?:Image \d+: )?(?:@?${RegExp.escape(folder)}${SENT}|@${PATH}(?:(?!\s@?${PATH}).)*?${SENT}|@?${PATH}\S*${SENT}|@${PATH}\S*|@"${PATH}[^"]*(?:"|$))|Image \d+: ${PATH}\S*)(?:\s+|$)`, "g");
-/** What a message says beside its files; "" where it has only those. */
-export const besideFiles = (text: string, folder: string): string => text.replace(attached(folder), "").trim();
+/** What a message says beside its files; "" where it has only those, or the labels of its pictures. */
+export const besideFiles = (text: string, folder: string): string => text.replace(attached(folder), "").trim().replace(/^(?:\[Image #\d+\]\s*)+$/, "");
 
 /**
  * What panes are called: what a person called one, or the tab of an agent, before what the agent calls its conversation,
@@ -31,7 +31,7 @@ export class Names {
     this.#topics = topics;
     const bare = new Map<string, string>();
     this.bare = bare;
-    return found.map(({ given, titled: _titled, terminal, ...pane }) => {
+    return found.map(({ given, titled: _titled, terminal, made: _made, ...pane }) => {
       const topic = topics.get(pane.id)?.topic, tab = tabs.find(({ shape }) => panesIn(shape).includes(pane.id));
       // beside an agent a terminal is not what its tab was named for
       const byTab = tab && (pane.agent || "pane" in tab.shape) ? tab.name : null;

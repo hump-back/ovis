@@ -57,8 +57,8 @@ export async function passOn(machines: Pick<MachineManager, "endpoint" | "kindOf
   }
   const headers = pick(request.headers, ASKED);
   headers.set("authorization", `Bearer ${there.token}`);
-  // a stream of events and a file go on as long as somebody reads them
-  const lasts = request.method === "GET" && /^\/v1\/(?:events|files|panes\/[^/]+\/writing)(?:\?|$)/.test(path);
+  // a stream of events and a file go on as long as somebody reads them, and a side question has a longer limit of its own there (next/server/aside.ts)
+  const lasts = (request.method === "GET" ? /^\/v1\/(?:events|files|panes\/[^/]+\/writing)(?:\?|$)/ : /^\/v1\/panes\/[^/]+\/aside$/).test(path);
   const access = new AbortController(), over = until?.(() => access.abort()) ?? (() => {});
   try {
     const answer = await fetch(there.url + path, {

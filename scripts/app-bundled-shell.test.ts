@@ -6,7 +6,7 @@ import { dirname, join, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { appShell, carried, indexAssets, packShell, provenanceOf, releaseTag, SHELL_ASSETS, shellSource, unpackRelease } from "../apps/mobile/scripts/bundled-shell.ts";
 import { writeNativeOrigin } from "../apps/mobile/scripts/hosted-origin.ts";
-import { FILES_CACHE as CLIENT_FILES_CACHE } from "../apps/web/src/lib/shellMode.ts";
+import { FILES_CACHE as CLIENT_FILES_CACHE } from "../next/bridge/lib/shellMode.ts";
 import { RENDER_PATH } from "../packages/protocol/render-host.ts";
 import { shellPoliciesOf } from "../packages/protocol/web-policy.ts";
 import { SHELL_META, shellHeaders, shellPolicies } from "./shell-build.ts";
@@ -89,21 +89,6 @@ describe("packing a dist-shell into the app", () => {
       expect(shell).toEqual(["assets/index-0123456789.js", "build.json", "icons/icon-192.png", "index.html", "manifest.webmanifest", "render.html", "sw.js"]);
       expect(packed.files).toBe(7);
       expect(JSON.parse(readFileSync(join(assets, "shell-policy.json"), "utf8"))).toEqual(shellPolicies());
-    } finally {
-      rmSync(from, { recursive: true, force: true });
-      rmSync(assets, { recursive: true, force: true });
-    }
-  });
-
-  it("lets the page ask 127.0.0.1 only in an app that has the way to a PC from any network, and lets no script come from there", () => {
-    const from = distShell(), assets = mkdtempSync(join(tmpdir(), "app-shell-assets-"));
-    try {
-      packShell(from, assets, { source: "checkout" }, { floor: 0, door: true });
-      const policies = JSON.parse(readFileSync(join(assets, "shell-policy.json"), "utf8")) as ReturnType<typeof shellPolicies>;
-      expect(policies.render).toBe(shellPolicies().render);
-      const with127 = policies.page.split(";").filter((directive) => directive.includes("127.0.0.1")).map((directive) => directive.trim().split(" ")[0]!);
-      expect(with127.sort()).toEqual(["connect-src", "frame-src", "img-src", "media-src"]);
-      expect(policies.page.replaceAll(/ (?:http|ws):\/\/127\.0\.0\.1:\*/g, "")).toBe(shellPolicies().page);
     } finally {
       rmSync(from, { recursive: true, force: true });
       rmSync(assets, { recursive: true, force: true });

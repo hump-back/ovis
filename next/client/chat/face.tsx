@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { t as notices } from "../card-words.ts";
 import { Broken } from "../broken.tsx";
 import { type Back, Composer } from "../composer.tsx";
-import type { Pane } from "../../protocol/v1.ts";
-import type { Draft } from "../drafts.ts";
+import { isCollie, type Pane } from "../../protocol/v1-first.ts";
+import { type Draft, isSame } from "../drafts.ts";
 import { isCovered } from "../back.ts";
 import { go, led } from "../go.ts";
+import { asDraft, joined, outgoing } from "../labels.ts";
 import { Held } from "../held.tsx";
 import { useModel } from "../model.tsx";
 import { brought, useViewEnds } from "../view.ts";
+import { discard, held, hold, isFree, KEPT, read as readHeld, subscribe as subscribeHeld, takeOut } from "../holds.ts";
+import { isAnother, runOf } from "../run.ts";
+import { requestFor } from "./left-open.ts";
 import { act as ask, answerTo, isOpen, isTrouble, openedIn, type Sent, uuid } from "../outbox.ts";
 import { later } from "../later.ts";
 import { isOn, linkTo, questionIn, workspacesOf } from "../pcs.ts";
@@ -17,7 +22,7 @@ import { t } from "./words.ts";
 import { look } from "../writing.ts";
 import { Aloud } from "./aloud.ts";
 import { answerOf, Card } from "./card.tsx";
-import { ChatBox, type Shown } from "./chat.tsx";
+import { ChatBox, type Shown, useOfPc } from "./chat.tsx";
 import { type Acts, RowView } from "./entries.tsx";
 import { Limits } from "./notes.tsx";
 import { Reaches } from "./reaches.tsx";
@@ -27,6 +32,7 @@ import { hasEnded, isUnwritten, rowsOf } from "./rows.ts";
 import { isLeft } from "./scroll.ts";
 
 const useOpened = later(() => import("./opened.tsx"));
+const useHands = later(() => import("./hands.tsx"));
 /** So long after they sent a command nobody expects any more to be led anywhere for it. */
 const LEADS_MS = 5_000;
 /** So much later at most a PC sees that a turn is over. One that says after that that the agent works is right. */
@@ -44,16 +50,16 @@ function useBriefly(is: boolean, ms: number): boolean {
 }
 
 /** The chat of a pane, with the question that waits and the box a message is written in. */
-export function Chat({ pc, pane, outbox, drafts, front, behind, covered, offer }: FaceProps) {
+export function Chat({ pc, pane, outbox, drafts, front, behind, covered, offer, ends }: FaceProps) {
   const { address } = pc, connected = pc.connection === "live", draftKey = `${address}|${pane.id}`;
   const reader = useMemo(() => new ChatReader(address, pane.id, undefined, (conversation) => isLeft(`${draftKey}|${conversation}`)), [address, pane.id]);
   const isShown = useShown(), seen = !behind && !covered, place = workspacesOf(pc).find(({ panes }) => panes.includes(pane.id));
   useEffect(() => seen ? look(address, pane.id, reader.hear) : undefined, [address, pane.id, reader, seen]);
   const conversation = useSyncExternalStore(reader.subscribe, () => reader.view()?.conversation);
-  const known = isOn(pc);
+  const known = isOn(pc), ofPc = useOfPc(pc);
   useEffect(() => { if (!known) reader.cut(); }, [reader, known]);
   // at first, with each connection, and whenever the PC says that there is more
-  useEffect(() => { if (connected) void reader.read(); }, [reader, connected, pane.chat, pane.status]);
+  useEffect(() => { if (connected) void reader.news(); }, [reader, connected, pane.chat, pane.status]);
   const all = useSyncExternalStore(outbox.subscribe, outbox.items);
   const sent = useMemo(() => all.filter((item) => item.address === address && item.pane === pane.id), [all, address, pane.id]);
   // once its record says that the turn is over, nothing here says any more that it works
@@ -62,12 +68,19 @@ export function Chat({ pc, pane, outbox, drafts, front, behind, covered, offer }
   const asks = questionIn(pc, pane.id), model = useModel(address, pane, reader, asks?.id);
   // what its program asks about a change made here its PC answers itself
   const question = asks && model.asks(asks.id) ? undefined : asks;
-  const terminal = useMemo(() => <a className="text-accent" href={linkTo(pc, pane.id, "terminal")} data-replace {...use(...viewed("terminal", "pane", pane.agent))}>{t.seeTerminal}</a>, [pc.address, pane.id, pane.agent?.id]);
+  const terminal = useMemo(() => isCollie(pane.id) ? null : <a className="text-accent" href={linkTo(pc, pane.id, "terminal")} data-replace {...use(...viewed("terminal", "pane", pane.agent))}>{t.seeTerminal}</a>, [pc.address, pane.id, pane.agent?.id]);
   // to go on, or to try again, is nothing to say to who has not begun
   const unsaid = useSyncExternalStore(reader.subscribe, () => reader.view()?.entries.length === 0);
   const chat = useRef<Shown>(null);
+  /** A message goes with the run it is written in: in the next one the pane may be another agent's. */
+  const run = runOf(pc), ofRun = useCallback((what: Sent["what"]): Sent["what"] => what.kind === "message" ? { ...what, run } : what, [run]);
   /** Whoever says something wants to see it there, and what comes of it, also from further up. */
-  const send = useCallback((what: Sent["what"]): Promise<void> => { if (what.kind === "message") chat.current?.toEnd(); return outbox.send(address, pane.id, what); }, [outbox, address, pane.id]);
+  const send = useCallback((what: Sent["what"], request?: string): Promise<void> => { if (what.kind === "message") chat.current?.toEnd(); return outbox.send(address, pane.id, ofRun(what), request); }, [outbox, address, pane.id, ofRun]);
+  const kept = useSyncExternalStore(subscribeHeld, held);
+  /** What is held for it, as the chat shows what did not go. */
+  const waiting = useMemo(() => [...kept.values()].filter((one) => one.address === address && one.pane === pane.id).sort((a, b) => a.made - b.made)
+    .map(({ request, made, what, run: of }): Sent => ({ request, address, pane: pane.id, made, what, state: "expired", settled: made, waits: isAnother(pc, of) ? "before" : "now" })), [kept, address, pane.id, run]);
+  const shows = useMemo(() => waiting.length > 0 ? [...sent, ...waiting] : sent, [sent, waiting]);
   const act = useMemo((): Acts => ({
     terminal,
     now: pc.watch ? null : async () => {
@@ -75,15 +88,39 @@ export function Chat({ pc, pane, outbox, drafts, front, behind, covered, offer }
       if (receipt) await reader.read();
       return receipt;
     },
-    forget: ({ request }) => outbox.forget(request),
+    forget: ({ request, waits }) => { if (waits) void discard(request); else outbox.forget(request); },
     recorded: (sent, entry) => outbox.recorded(sent, entry),
-    again: pc.watch ? null : ({ request, what, draft, state }) => {
-      outbox.forget(request);
+    again: pc.watch ? null : ({ request, what, draft, state, waits }) => {
+      const goes = (to: Sent["what"]): void => {
+        if (waits) {
+          // until its PC is there nobody can say whether that terminal is still the same
+          if (!connected) return setLacks(t.connection.lost);
+          chat.current?.toEnd();
+          return void outbox.release(KEPT + request, isFree, address, pane.id, ofRun(to)).then(readHeld);
+        }
+        outbox.forget(request);
+        void send(to);
+      };
+      // one that was held for another conversation is not said in this one: its PC refuses it, and says why
+      if (waits && what.kind === "message") return goes({ ...what, files: what.files.map((file) => ({ ...file, path: undefined })), begun: undefined, ...(what.conversation === null || reader.end().conversation === what.conversation) && reader.view() && reader.end() });
       // an answer goes with what it answers: by now the agent may think of something else
-      void send(what.kind === "message" ? { ...what, files: state === "expired" ? what.files.map(({ name, file }) => ({ name, file })) : what.files, begun: undefined, ...reader.view() && reader.end(), over: draft ?? what.over } : { kind: "message", text: `${[what.question.prose && what.question.about, what.question.text].filter(Boolean).join("\n").replace(/^/gm, "> ")}\n\n${answerOf(what)}`, files: [], ...reader.end() });
+      goes(what.kind === "message" ? { ...what, files: state === "expired" ? what.files.map((file) => ({ ...file, path: undefined })) : what.files, begun: undefined, ...reader.view() && reader.end(), over: draft ?? what.over } : { kind: "message", text: `${[what.question.prose && what.question.about, what.question.text].filter(Boolean).join("\n").replace(/^/gm, "> ")}\n\n${answerOf(what)}`, files: [], ...reader.end() });
     },
-    edit: ({ request, what }) => { outbox.forget(request); if (what.kind === "message") drafts.add(draftKey, { text: what.text, files: what.files.map(({ file }) => file) }); },
-  }), [terminal, outbox, send, drafts, reader, address, pane.id, draftKey, pc.watch]);
+    edit: ({ request, what, waits }) => {
+      const comes = (it: Sent["what"]): void => { if (it.kind === "message") drafts.add(draftKey, asDraft(it)); };
+      if (waits) return void takeOut(request, async (it) => {
+        const before = drafts.of(draftKey);
+        comes(it);
+        const added = drafts.of(draftKey);
+        if (await drafts.saved() !== false) return true;
+        // it stays held, and is not in the box as well, unless somebody went on there
+        if (isSame(drafts.of(draftKey), added)) drafts.put(draftKey, before);
+        return false;
+      });
+      outbox.forget(request);
+      comes(what);
+    },
+  }), [terminal, outbox, send, ofRun, drafts, reader, address, pane.id, draftKey, pc.watch, connected]);
   // of a press and what comes of it nothing may be told twice
   const busy = question !== undefined || (now.status === "working" && !now.background) || sent.some((one) => one.what.kind === "message" && (isOpen(one) || (one.state === "delivered" && one.entry === undefined && !one.opened && !isUnwritten(one))));
   const { program, look: lookAt } = model, limits = useMemo(() => ({ reader, live: connected, ways: pc.watch ? null : {
@@ -102,14 +139,23 @@ export function Chat({ pc, pane, outbox, drafts, front, behind, covered, offer }
   // into the box, with their files where they were sent from here, before what was begun since; and out of the chat, whose record does not have them
   const returned = (messages: Back): void => {
     const all = messages.map(({ request, text }): Draft => {
-      const what = outbox.items().find((item) => item.request === request)?.what;
+      const { what, why, noEnter } = outbox.items().find((item) => item.request === request) ?? {};
       outbox.forget(request);
-      return what?.kind === "message" ? { text: what.text, files: what.files.map(({ file }) => file) } : { text, files: [] };
+      if (why) setLacks(t.why[why]);
+      if (noEnter) setLacks(notices.messageUnclear);
+      return what?.kind === "message" ? asDraft(what) : { text, files: [] };
     });
     all.push(drafts.of(draftKey));
-    drafts.put(draftKey, { text: all.map(({ text }) => text).filter(Boolean).join("\n"), files: all.flatMap(({ files }) => files) });
+    drafts.put(draftKey, all.reduce((before, next) => joined(before, next)));
   };
-  const opened = useOpened((pane.handed ?? pane.page) !== undefined);
+  // A late receipt can belong to a different conversation or a previous run with the same pane id.
+  const [lacks, setLacks] = useState<string | null>(null), lost = sent.some((one) => one.what.kind === "message" && isOpen(one)) ? [] : sent.flatMap(({ request, what, state, why, noEnter }) => {
+    if (what.kind !== "message") return [];
+    const refused = state === "refused" && (why === "not_installed" || why === "signed_out" || why === "linked" || (what.begun && (why === "conversation" || why === "no_agent")));
+    const stopped = state === "unclear" && noEnter && connected && what.run === run && what.conversation === conversation;
+    return refused || stopped ? [{ request, text: what.text }] : [];
+  });
+  const opened = useOpened((pane.handed ?? pane.page) !== undefined), hands = useHands((pane.hands ?? []).length > 0);
   const last = question && answerTo(sent, address, question), taken = last?.state === "delivered" ? last.request : undefined;
   // one that was taken before the question came up: somebody has come back to it since
   const [came, setCame] = useState({ question: question?.id, past: taken });
@@ -119,20 +165,26 @@ export function Chat({ pc, pane, outbox, drafts, front, behind, covered, offer }
     if (!question) return;
     // of the keys pressed into one dialog only the last one is worth a word
     if (question.screen && answered) outbox.forget(answered.request);
-    void send({ kind: "answer", question, options, text });
+    void send({ kind: "answer", question, options, text, conversation: conversation ?? undefined });
   };
   return (
     <Reaches pc={pc} pane={pane}>
       <Aloud reader={reader} address={address} pane={pane} question={question} sent={sent} here={front} live={connected} />
       {/* one can still answer and write, and sees what did not go */}
-      <Held of={conversation} instead={(again, error) => <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-safe-4 pb-2"><Broken again={again} error={error} />{rowsOf([], sent.filter((one) => isOpen(one) || isTrouble(one)), { resting: false, thinking: false }).map((row) => <RowView key={row.id} row={row} reader={reader} act={act} />)}</div>}><Limits.Provider value={limits}><ChatBox ref={chat} reader={reader} pc={pc} pane={now} sent={sent} carded={question?.id} act={act} drafts={pc.watch || !pane.agent ? null : drafts} draftKey={draftKey} front={front} inSight={seen} offer={offer} /></Limits.Provider></Held>
+      <Held of={conversation} instead={(again, error) => <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-safe-4 pb-2"><Broken again={again} error={error} />{rowsOf([], shows.filter((one) => isOpen(one) || isTrouble(one) || one.waits), { resting: false, thinking: false }).map((row) => <RowView key={row.id} row={row} reader={reader} act={act} />)}</div>}><Limits.Provider value={limits}><ChatBox ref={chat} reader={reader} pc={ofPc} pane={now} sent={shows} carded={question?.id} act={act} drafts={pc.watch || !pane.agent ? null : drafts} draftKey={draftKey} front={front} inSight={seen} offer={offer} ends={ends} /></Limits.Provider></Held>
       {question && <Card key={question.id} address={address} question={question} behind={behind} sent={answered} drafts={drafts} answer={answer} watch={pc.watch} terminal={terminal} />}
+      {hands && pane.hands && pane.hands.length > 0 && <hands.Hands pc={pc} hands={pane.hands} asks={question !== undefined} behind={behind} outbox={outbox} drafts={drafts} />}
       {opened && pane.agent && (pane.handed ? <opened.Handed pc={pc} pane={pane} /> : pane.page && <opened.Opened key={pane.page.at} pc={pc} pane={pane.id} page={pane.page} />)}
       {pc.watch && <p className="flex-none px-safe-4 pt-1 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] text-center text-sm text-dim">{t.onlyWatches}</p>}
       {/* a dialog that only the terminal can answer leaves nothing to write */}
       {!pc.watch && pane.agent && (!question || question.write || question.options.length > 0) && <Composer address={address} pane={now} front={front} seen={seen} live={connected} earlier={place && (() => import("../new.tsx").then(({ earlierOf }) => earlierOf(pc, place, pane)).catch(() => null))} unsaid={unsaid} drafts={drafts} draftKey={draftKey} model={model} asked={question && { question, answered, answer }} conversation={() => reader.end().conversation}
-        returned={returned}
-        send={(text, files) => send({ kind: "message", text, files: files.map((file) => ({ name: file.name, file })), ...reader.end() })} />}
+        lacks={lacks} lost={lost} returned={returned}
+        holds={() => { const end = reader.end(); return (text, files, pictures) => { chat.current?.toEnd(); return hold({ request: uuid(), address, pane: pane.id, made: Date.now(), run, what: { kind: "message", text, files: outgoing({ files, pictures }), ...end } }); }; }}
+        send={(text, files, pictures, mark) => {
+          const all = outgoing({ files, pictures });
+          setLacks(null);
+          return send({ kind: "message", text, files: all, ...reader.end() }, mark === undefined ? undefined : requestFor(mark, text, all.map(({ file }) => file)));
+        }} />}
     </Reaches>
   );
 }

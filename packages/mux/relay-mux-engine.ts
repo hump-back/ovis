@@ -92,10 +92,13 @@ function contentLength(headers: HeaderList): bigint | undefined {
 function isSse(headers: HeaderList): boolean {
   return headers.some(([name, value]) => name === "content-type" && value.split(";")[0]?.trim().toLowerCase() === "text/event-stream");
 }
-function classify(request: HttpRequest | WsRequest): "interactive" | "bulk" {
-  const path = request.target.split("?")[0];
-  return path?.startsWith("/ws") || ("method" in request && request.method === "GET" && path === "/api/machines/events")
-    ? "interactive" : "bulk";
+/** A PC served through another PC has one /pc/<id> prefix. Only terminals also get the reserved queue space. */
+function classify(request: HttpRequest | WsRequest): "terminal" | "events" | "bulk" {
+  const path = request.target.split("?", 1)[0]!;
+  const events = /^(?:\/pc\/[^/]+)?\/v1\/events$/.test(path);
+  if ("method" in request) return request.method === "GET" && (events || path === "/api/machines/events") ? "events" : "bulk";
+  if (events) return "events";
+  return path === "/ws" || /^(?:\/pc\/[^/]+)?\/v1\/panes\/[^/]+\/terminal$/.test(path) ? "terminal" : "bulk";
 }
 
 interface Entry {
@@ -182,8 +185,9 @@ abstract class MuxStream {
 
   constructor(readonly engine: MuxEngine, readonly request: HttpRequest | WsRequest) {
     this.generation = engine.generation;
-    this.traffic = classify(request);
-    this.terminal = request.target.split("?")[0]?.startsWith("/ws") ?? false;
+    const kind = classify(request);
+    this.traffic = kind === "bulk" ? "bulk" : "interactive";
+    this.terminal = kind === "terminal";
   }
   get live(): boolean {
     return !this.cancelled && !this.retired && this.engine.generation === this.generation && this.engine.active;
@@ -621,7 +625,7 @@ export class MuxEngine {
   private controlQueued = 0;
   private reserved = 0;
   private urgentBurst = 0;
-  private cycle = 0;
+  private interactiveWire = 0;
   private readonly cursor = { interactive: 0, bulk: 0 };
   private sending = false;
   private scheduled = false;
@@ -759,7 +763,7 @@ export class MuxEngine {
   }
   private admit(stream: MuxStream, metadata: number): boolean {
     const ws = stream instanceof WsStream;
-    const sse = stream instanceof HttpStream && stream.request.method === "GET" && stream.request.target.split("?")[0] === "/api/machines/events";
+    const sse = stream instanceof HttpStream && stream.traffic === "interactive";
     const reservation = ws ? LIMITS_V1.ws_window_bytes : LIMITS_V1.http_window_bytes;
     if (this.streams.size >= this.limits.max_streams
       || ws && [...this.streams].filter((s) => s instanceof WsStream).length >= this.limits.max_ws_streams
@@ -778,8 +782,7 @@ export class MuxEngine {
   private touch(stream: MuxStream): void {
     if (!(stream instanceof HttpStream) || stream.sse || !stream.live) return;
     stream.routeTimer?.();
-    const timeout = this.options.requestTimeoutMs?.(stream.request)
-      ?? (stream.request.target.split("?")[0] === "/api/machines/events" ? 0 : 60_000);
+    const timeout = this.options.requestTimeoutMs?.(stream.request) ?? 60_000;
     if (timeout > 0) stream.routeTimer = this.timer(() => this.reset(stream, "upstream_lost"), timeout);
   }
   admitSse(stream: HttpStream): boolean {
@@ -846,12 +849,15 @@ export class MuxEngine {
     this.scheduled = true;
     void Promise.resolve().then(() => { this.scheduled = false; return this.pump(); });
   }
+  private fitsBulk(entry: Entry): boolean {
+    return this.bulkFlight + entry.wire <= MUX_FLIGHT.bulk;
+  }
   private fits(entry: Entry): boolean {
     if (entry.traffic === "control") return this.controlFlight + entry.wire <= MUX_FLIGHT.control;
     return this.ordinaryFlight + entry.wire <= MUX_FLIGHT.ordinary
-      && (entry.traffic !== "bulk" || this.bulkFlight + entry.wire <= MUX_FLIGHT.bulk);
+      && (entry.traffic !== "bulk" || this.fitsBulk(entry));
   }
-  private eligible(stream: MuxStream, entry: Entry): boolean {
+  private ready(stream: MuxStream, entry: Entry): boolean {
     if (stream instanceof HttpStream && this.options.role === "client"
       && entry.type !== FrameType.HTTP_OPEN && !stream.accepted && !stream.stopped) return false;
     if (stream instanceof WsStream && entry.type === FrameType.WS_DATA && !stream.accepted) return false;
@@ -871,19 +877,28 @@ export class MuxEngine {
         return false;
       }
     }
-    return this.fits(entry);
+    return true;
   }
   private ordinary(): Entry | undefined {
-    const preferred = this.cycle === 4 ? "bulk" : "interactive";
+    // Four full frames' worth on the wire, not four keystrokes, buy a turn for a file.
+    const turn = 4 * MAX_FRAME_BYTES;
+    const preferred = this.interactiveWire >= turn ? "bulk" : "interactive";
     for (const traffic of [preferred, preferred === "bulk" ? "interactive" : "bulk"] as const) {
       const streams = [...this.streams].filter((stream) => stream.traffic === traffic && stream.live);
       for (let i = 0; i < streams.length; i++) {
         const index = (this.cursor[traffic] + i) % streams.length;
         const stream = streams[index];
         const entry = stream?.queue[0];
-        if (stream && entry && entry.traffic !== "control" && this.eligible(stream, entry)) {
+        if (stream && entry && entry.traffic !== "control" && this.ready(stream, entry)) {
+          if (!this.fits(entry)) {
+            // On a bulk turn save the shared room this frame still needs. Otherwise small terminal
+            // frames can spend every receipt before a full file frame fits. A full bulk window of
+            // its own must never take the interactive reserve away.
+            if (preferred === "bulk" && traffic === "bulk" && this.fitsBulk(entry)) return undefined;
+            continue;
+          }
           this.cursor[traffic] = (index + 1) % streams.length;
-          this.cycle = (this.cycle + 1) % 5;
+          this.interactiveWire = traffic === "bulk" ? Math.max(0, this.interactiveWire - 4 * entry.wire) : Math.min(turn, this.interactiveWire + entry.wire);
           stream.queue.shift();
           this.releaseEntry(entry);
           return entry;
@@ -892,35 +907,41 @@ export class MuxEngine {
     }
     return undefined;
   }
-  private select(): Entry | undefined {
+  private control(): Entry | undefined {
     const urgentIndex = this.urgent.findIndex((entry) => this.fits(entry));
     const urgent = this.urgent[urgentIndex];
     const closing = [...this.streams].find((s) => s.queue[0]?.traffic === "control" && this.fits(s.queue[0]));
     const receipt = this.receivedFrames > this.receiptSent;
-    if (this.urgentBurst < 8 || ![...this.streams].some((s) => s.queue[0] && s.queue[0].traffic !== "control" && this.eligible(s, s.queue[0]))) {
-      if (receipt) {
-        this.receiptSent = this.receivedFrames;
+    if (receipt) {
+      this.receiptSent = this.receivedFrames;
+      this.urgentBurst++;
+      return this.entry({ type: FrameType.RECEIVED, flags: 0, stream_id: 0, payload: this.receiptSent }, "control");
+    }
+    if (urgent && this.fits(urgent)) {
+      this.urgent.splice(urgentIndex, 1);
+      this.controlQueued -= urgent.bytes.length;
+      this.urgentBurst++;
+      return urgent;
+    }
+    if (closing) {
+      const entry = closing.queue.shift();
+      if (entry) {
+        this.releaseEntry(entry);
         this.urgentBurst++;
-        return this.entry({ type: FrameType.RECEIVED, flags: 0, stream_id: 0, payload: this.receiptSent }, "control");
+        return entry;
       }
-      if (urgent && this.fits(urgent)) {
-        this.urgent.splice(urgentIndex, 1);
-        this.controlQueued -= urgent.bytes.length;
-        this.urgentBurst++;
-        return urgent;
-      }
-      if (closing) {
-        const entry = closing.queue.shift();
-        if (entry) {
-          this.releaseEntry(entry);
-          this.urgentBurst++;
-          return entry;
-        }
-      }
+    }
+    return undefined;
+  }
+  private select(): Entry | undefined {
+    if (this.urgentBurst < 8) {
+      const first = this.control();
+      if (first) return first;
     }
     const ordinary = this.ordinary();
     if (ordinary) this.urgentBurst = 0;
-    return ordinary;
+    // Data may be waiting for room. Receipts and control frames still get through then.
+    return ordinary ?? (this.urgentBurst >= 8 ? this.control() : undefined);
   }
   private async pump(): Promise<void> {
     if (this.sending || this.state === "closed") return;

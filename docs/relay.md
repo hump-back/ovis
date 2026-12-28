@@ -217,7 +217,7 @@ What keeps that in check:
   any of the traffic, which goes to the relay. What a page shows is in the fragment too: the file a
   tab of its own or a raw file opens, the workspace, pane and file the app's address names, the pane
   a tapped alert opens (`/s/<server_id>/#read=…`, `#ws=…&pane=…&file=…`; a PC's own server keeps
-  them in the query, [`apps/web/src/lib/pageQuery.ts`](../apps/web/src/lib/pageQuery.ts)). An address from an older
+  them in the address itself). An address from an older
   build with them in the query still reaches the host with that page's load (in its request, and as
   the referrer of the files the page loads before the app starts); the app then moves them into
   the fragment, for that entry and any older one Back lands on. A PC's file the app shows is
@@ -230,8 +230,7 @@ app it kept and fetches `app.ovis.sh`'s in the background for the next open
 ([`apps/web/public/sw.js`](../apps/web/public/sw.js)), so a reopen doesn't wait on the host. A new release, a fix
 included, therefore reaches a phone on the open after the one that fetched it. A copy kept more
 than a day ago is not opened first: the host is asked, the copy is used only when it doesn't
-answer. A PC newer than the app reloads the page once onto the host's copy at once (`reloadPage` in
-[`apps/web/src/lib/relay/updateFlow.ts`](../apps/web/src/lib/relay/updateFlow.ts)).
+answer. A PC newer than the app says so on the first page.
 
 To take `app.ovis.sh` out of the picture, [host the app yourself](guide.md#running-your-own-relay).
 
@@ -250,10 +249,10 @@ characters), which the phone lists the PC under, and optionally ranked `direct` 
 (Tailscale first, then private RFC 1918 LAN addresses; never `169.254.*` link-local addresses)
 ([`packages/mux/relay-offer.ts`](../packages/mux/relay-offer.ts)). It sits in the link's fragment, which
 browsers never send to a server, and the app takes it off the address bar before anything else runs
-([`apps/web/src/lib/relay/boot.ts`](../apps/web/src/lib/relay/boot.ts)). Since a PC's `server_id` is worked out from
+([`next/bridge/first.ts`](../next/bridge/first.ts)). Since a PC's `server_id` is worked out from
 its public key, a link whose key doesn't give its `server_id` can't be that PC's: the app refuses it
 every time it's opened or pasted, before any connection, and saves or removes no key
-(`forgedOffer` in [`apps/web/src/lib/relay/shellState.ts`](../apps/web/src/lib/relay/shellState.ts)). The code is the same kind the Devices group
+(`forgedOffer` in [`next/bridge/lib/relay/shellState.ts`](../next/bridge/lib/relay/shellState.ts)). The code is the same kind the Devices group
 shows: six digits, good for ten minutes, spent after five wrong tries. The PC makes at most 10
 pairing codes in 10 minutes, and after 20 failed relay pairings in 10 minutes it takes none for the
 next 10: a pairing tried then ends with `auth_failed`, and the phone shows **That pairing code no
@@ -563,11 +562,19 @@ it, and the identity reset is refused.
    while the page is hidden waits at least 1 second, and showing the page connects at once. A
    sleep/wake clock-jump detector ([`packages/mux/relay-wake.ts`](../packages/mux/relay-wake.ts)) also closes
    half-open channels and cancels backoff on OS resume so reconnects start immediately without
-   waiting for a keepalive timeout. After an
-   attempt that waited its whole time at the relays for a PC that is away, a page on screen asks again
+   waiting for a keepalive timeout.
+
+   While the new screens are visible, the page checks for unacknowledged frames every 1.5 seconds.
+   If any are outstanding, or the connection has been quiet for twelve seconds, it asks the PC for a
+   PONG. This automatic check allows three seconds for a reply, even on a connection that answered
+   quickly while idle. Each sign of progress gives the PC more time. A recently opened connection
+   that goes silent gets the usual short pause before another try. **Check again** probes a connection
+   that still looks open first, and redials if it hears nothing within one to three seconds.
+
+   After an attempt that waited its whole time at the relays for a PC that is away, a page on screen asks again
    after 1 second; a hidden one, and one a relay turned away because too many wait there, keep their
    growing wait. A resume waits by the same rule
-   ([`apps/web/src/lib/relay/transport.ts`](../apps/web/src/lib/relay/transport.ts)).
+   ([`next/bridge/lib/relay/transport.ts`](../next/bridge/lib/relay/transport.ts)).
 3. **Handshake.** The phone and the PC run the Noise NK handshake over those sockets, with the PC's
    public key from the QR code.
 4. **Admission.** Inside the encrypted channel they speak Ovis Mux v1. The phone sends `HELLO`
@@ -584,7 +591,7 @@ it, and the identity reset is refused.
    on the PC, with at most four for one device key. A fifth session for that device closes one with
    `resource_exhausted`: first one the PC holds for a resume, then the oldest by sign-in order, not by the order their sockets opened.
    Every window of a browser is the same device, so a fifth window takes the place of another
-   ([`apps/web/src/lib/relay/pcPlace.ts`](../apps/web/src/lib/relay/pcPlace.ts)). A window in the background
+   ([`next/bridge/lib/relay/pcPlace.ts`](../next/bridge/lib/relay/pcPlace.ts)). A window in the background
    that lost its place waits until it is shown. A window on screen comes back by itself after 1 to 3 seconds, at most
    once in two minutes: it takes the place of the next one, until that is a window in the background. Hidden before it is back,
    it waits as well.
@@ -829,7 +836,7 @@ scope, `/s/<server_id>/~/api/…`, which that PC's service worker answers
   and `X-Frame-Options: SAMEORIGIN`.
 - **Without it.** Where no service worker that speaks this protocol controls the page, the app
   fetches the whole file through the relay and shows a `blob:` copy of at most 64 MiB
-  (`RELAY_BLOB_LIMIT` in `apps/web/src/lib/relay/resources.ts`). Text, source and Markdown files don't take this
+  (`RELAY_BLOB_LIMIT` in `next/bridge/lib/relay/resources.ts`). Text, source and Markdown files don't take this
   path: the viewer reads them through the mux and shows them as usual. Of the rest, only pictures,
   videos, sounds and PDFs open in place this way. Any other raw file, SVG pictures included, comes down as a download, since a
   `blob:` copy would run with the app's own address. For a larger file the viewer says "Too large
@@ -841,7 +848,7 @@ scope, `/s/<server_id>/~/api/…`, which that PC's service worker answers
   alone. Until you press **Run scripts** above the page, the host draws it in a frame of its own
   that allows no script (`sandbox=""`), so nothing in the page runs; after the press it writes the
   page into its own document. A tab beside a pane remembers the press for that file in this browser
-  until **Stop scripts** (`apps/web/src/lib/pageScripts.ts`). The host's Content-Security-Policy is the PC's policy for rendered
+  until **Stop scripts** ([`next/client/box/page.tsx`](../next/client/box/page.tsx)). The host's Content-Security-Policy is the PC's policy for rendered
   pages (`pagePolicy(null)`), so the page's inline scripts run once you asked for them, while the
   sandbox's opaque origin keeps it away from the app, its device keys and the relay connection.
   The new screens have their pages drawn by a second script in that same document, always in a frame inside it and
@@ -875,15 +882,19 @@ A phone has one connection to the PC, so the mux shares it out:
   These values are set in [`packages/mux/relay-mux.ts`](../packages/mux/relay-mux.ts) and
   [`packages/mux/relay-mux-engine.ts`](../packages/mux/relay-mux-engine.ts).
 - **Scheduling.** Control frames go first, at most 8 in a row while data waits. Interactive streams
-  (WebSockets such as the terminal's `/ws`, and the PC list's event stream) and bulk streams
-  (everything else) then take turns, four interactive frames to one bulk, round robin within each.
+  (terminal sockets at `/ws` or `/v1/panes/<pane>/terminal`, and GET event streams at
+  `/api/machines/events` or `/v1/events`, also over a socket for the latter, including the `/v1` paths behind `/pc/<id>`) and bulk streams
+  (everything else) then take turns, round robin within each class. After four times the wire size
+  of a bulk frame in interactive traffic, one ready bulk frame gets a turn. Receipts make
+  room for that frame before smaller interactive frames spend the shared flight budget. A full
+  bulk budget, a stream waiting for credit or a file that has nothing ready never holds up a terminal.
 - **Queues.** A sender queues at most 4 MiB, and at most 3 MiB of that for streams other than
   terminals, so terminal output always has room.
 - **Waiting requests.** When every stream slot is taken, the app's HTTP requests wait their turn in
   order, at most 64 of them, each for up to 30 seconds. A request past either limit fails with an
   error rather than hanging, and so does one cancelled while it waits. When the connection drops,
   every waiting request fails; none is sent again over the next connection, so a `POST` never runs
-  twice ([`apps/web/src/lib/relay/transport.ts`](../apps/web/src/lib/relay/transport.ts)).
+  twice ([`next/bridge/lib/relay/transport.ts`](../next/bridge/lib/relay/transport.ts)).
 
 One limit can't be designed away: all of a phone's streams share its one connection. When that
 connection stalls (a slow mobile network, an app sent to the background), all of that phone's
@@ -983,8 +994,8 @@ the phone's own codes are in the table above. The relay service's own close code
 [apps/relay/README.md](../apps/relay/README.md#limits-and-close-codes).
 
 What the app on the phone shows when a connection doesn't come up, for the commonest cases
-([`apps/web/src/lib/relay/shellState.ts`](../apps/web/src/lib/relay/shellState.ts); every screen's title and words are in
-`apps/web/src/components/relayFailureText.ts` and `apps/web/src/components/RelayShellScreens.tsx`):
+([`next/bridge/lib/relay/shellState.ts`](../next/bridge/lib/relay/shellState.ts); every screen's title and words are in
+[`next/client/first.tsx`](../next/client/first.tsx) and [`next/client/away.tsx`](../next/client/away.tsx)):
 
 | Screen | When |
 | --- | --- |
@@ -1328,6 +1339,7 @@ plugin; a browser stays on the relay.
 | [`packages/crypto/resume-keys.ts`](../packages/crypto/resume-keys.ts) | resume secrets, keys and the ratchet |
 | [`packages/mux/relay-resume.ts`](../packages/mux/relay-resume.ts) | resume on both ends: the frame buffer, the counts, the parked engine and the phone's attempts |
 | [`apps/host/relay/resume-table.ts`](../apps/host/relay/resume-table.ts) | the PC's resume table: candidates, the window's deadline and the gate; [`resume.ts`](../apps/host/relay/resume.ts) gives it the real cryptography |
-| [`apps/web/src/lib/relay/`](../apps/web/src/lib/relay) | the hosted app: channel, device key, transport, file loading and screens |
+| [`next/bridge/lib/relay/`](../next/bridge/lib/relay) | the browser's end: channel, device key, transport and file loading |
+| [`next/bridge/`](../next/bridge) | the hosted app: its first page, its account and its way to each PC |
 | [`apps/web/public/sw.js`](../apps/web/public/sw.js) | the service worker; in the hosted app it also answers file addresses through the relay |
 | [`scripts/shell-build.ts`](../scripts/shell-build.ts) | the hosted app's build (`bun run build:shell`, into `dist-shell/`) |

@@ -8,7 +8,7 @@ export const IMMUTABLE_CACHE = "public, max-age=31536000, immutable";
 export const REVALIDATE = "no-cache";
 
 /**
- * The hosted shell's mark that this browser held a pairing or a sign-in (apps/web/src/lib/relay/keptStorage.ts), set by the host
+ * The hosted shell's mark that this browser held a pairing or a sign-in (next/bridge/lib/relay/keptStorage.ts), set by the host
  * on `KEPT_PATH`: a browser clearing the page's storage keeps the cookies a server set. 400 days, Chrome's longest.
  */
 export const KEPT_PATH = "/kept";
@@ -218,12 +218,4 @@ export function shellPoliciesOf(headers: string): { page: string; render: string
     throw new Error(`the dist-shell's _headers gives ${RENDER_PATH} no policy of its own`);
   }
   return { page: page[0], render: render[0] };
-}
-
-/** `page`, the policy of a shell that an app carries, where the app also carries the way to a PC from any network: it hands the page what a PC has on 127.0.0.1 (next/connection/phone/door.go). */
-export function withDoor(page: string): string {
-  return page.split(";").map((directive) => {
-    const name = directive.trim().split(" ")[0]!;
-    return name === "connect-src" ? `${directive} http://127.0.0.1:* ws://127.0.0.1:*` : ["img-src", "media-src", "frame-src"].includes(name) ? `${directive} http://127.0.0.1:*` : directive;
-  }).join(";");
 }

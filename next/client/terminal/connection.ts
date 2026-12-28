@@ -8,8 +8,8 @@ export const same = (a: Grid | null, b: Grid | null): boolean => a?.columns === 
 
 /** Where what the PC tells is shown. Each says when that is done. */
 export interface Screen {
-  /** A whole screen in place of the one before, in one step. `whose`: the terminal has this size because it is wanted here, or by another program, which alone can change it. */
-  show(grid: Grid, whose: "yours" | "theirs" | null, bytes: Uint8Array): Promise<void>;
+  /** A whole screen in place of the one before, in one step. `whose`: the terminal has this size because it is wanted here, or by another program, which alone can change it. `kept`: only its size is new, and the lines above it stay. */
+  show(grid: Grid, whose: "yours" | "theirs" | null, bytes: Uint8Array, kept: boolean): Promise<void>;
   print(bytes: Uint8Array): Promise<void>;
   /** The terminal was asked for another size: what its program draws next is all of its screen. */
   resized(): void;
@@ -30,10 +30,12 @@ export interface Line {
   types: boolean;
   /** What shows is what the terminal shows now: after a lost connection what was missed comes a moment later. */
   caught: boolean;
+  /** Input still waiting for the PC to count it. Never copy its contents into a notice. */
+  confirming: boolean;
 }
 
-/** The `n`th thing that was typed. `went`: it was sent on this connection, and may have arrived. `blind`: the terminal asked for a password by the time the line was back, and this may be it. */
-interface Typed { n: number; bytes: Uint8Array<ArrayBuffer>; at: number; secret: boolean; went: boolean; blind?: boolean }
+/** The `n`th thing that was typed. `went`: it was sent on this connection, and may have arrived. `blind`: the terminal asked for a password by the time the line was back, and this may be it. `unsafe`: it was typed or went out behind an Enter of a shell before a loss was said, or as the screen asked for what it hides, and may be one too. */
+interface Typed { n: number; bytes: Uint8Array<ArrayBuffer>; at: number; secret: boolean; went: boolean; blind?: boolean; unsafe?: boolean; /** No agent ran there as it was typed. */ shell?: boolean }
 
 /** After a gap this short, what was typed in it still means what it did, and goes out by itself, but for an Enter: that sets to work what nobody has looked at since. */
 const SAME_MOMENT_MS = 10_000;
@@ -52,6 +54,10 @@ const TOLD_MS = 5_000;
 /** An agent that gets an Enter in one go with a text takes it for one more line of that: so far apart it knows it for one. */
 const APART_MS = 150;
 const RETRY_MS = [0, 500, 1_000, 2_000, 4_000];
+/** What is over sooner is said to nobody: a PC that is busy answers late for a moment, and what stands there stays as it is. */
+export const SAY_MS = 3_000;
+/** So long the line that somebody comes back to is asked before a new one is opened: one that is dead answers never. */
+const BACK_MS = 1_000;
 /** Somebody looks at this page, and at no other window. A page that is shown again has its focus a moment after that. */
 export const isHere = (): boolean => !document.hidden && document.hasFocus();
 /** Somebody who comes to it. */
@@ -69,7 +75,8 @@ export class TerminalConnection {
   #socket: WebSocket | null = null;
   /** The PC has said its first word on this connection: what it is told before that would come out of turn. */
   #greeted = false;
-  #line: Line = { state: "opening", since: Date.now(), held: null, secret: false, unsure: null, types: true, caught: false };
+  #console = false;
+  #line: Line = { state: "opening", since: Date.now(), held: null, secret: false, unsure: null, types: true, caught: false, confirming: false };
   #changed = new Set<() => void>();
   #closed = false;
 
@@ -113,10 +120,13 @@ export class TerminalConnection {
   /** Reads what the PC has packed on this connection. */
   #unpack = (bytes: Uint8Array): Uint8Array => bytes;
   /** A screen that is on its way. */
-  #whole: { grid: Grid; whose: "yours" | "theirs" | null; parts: Uint8Array[] } | null = null;
+  #whole: { grid: Grid; whose: "yours" | "theirs" | null; kept: boolean; parts: Uint8Array[] } | null = null;
 
   /** Bytes the PC has said to have typed, and what came after them. */
   #typed = 0;
+  #confirming: ReturnType<typeof setTimeout> | undefined;
+  /** An Enter went out: what it began may ask for a password, and nothing tells for certain that it does not. */
+  #entered = false;
   #typing: Typed[] = [];
   /** What the person is asked about, in the order in which it was typed. */
   #held: Typed[] = [];
@@ -127,6 +137,8 @@ export class TerminalConnection {
   /** One word at a time is timed: when it went out, and how many bytes its answer counts at least. */
   #asked: { at: number; bytes: number } | undefined;
   #takes: number | undefined;
+  /** Whether somebody else looks at the terminal; undefined until the PC has said so on this connection. */
+  #company: boolean | undefined;
   /** The size of the last whole screen, which this viewer has made (`yours`) or somebody else. */
   #has: { grid: Grid; yours: boolean } | undefined;
 
@@ -137,6 +149,7 @@ export class TerminalConnection {
   #told: { wish: number; grid: Grid };
   #tries = 0;
   #retry: ReturnType<typeof setTimeout> | undefined;
+  #returning: ReturnType<typeof setTimeout> | undefined;
   #take = false;
   #hidden = 0;
   /** The PC was told that nobody is here. */
@@ -162,6 +175,10 @@ export class TerminalConnection {
   readonly line = (): Line => this.#line;
   /** How long a word to the PC and back takes, in milliseconds; undefined until one has. */
   readonly roundTrip = (): number | undefined => this.#takes;
+  /** Whether what is typed goes to the program at once, and nobody else types there as far as the PC knows. */
+  /** It is a console of Windows, which has a word of its own for Ctrl+Enter (packages/terminal/keys.ts). Until the PC has said so on this connection nobody knows: it may run something else by now. */
+  readonly isConsole = (): boolean => this.#greeted && this.#console;
+  readonly byItself = (): boolean => this.#goes() && !this.#held.length && this.#line.types && this.#company === false;
   readonly subscribe = (changed: () => void): (() => void) => {
     this.#changed.add(changed);
     return () => { this.#changed.delete(changed); };
@@ -173,7 +190,7 @@ export class TerminalConnection {
     const { state, types } = this.#line, goes = this.#goes(), mouse = isMouse(bytes), stops = this.#stops(bytes), ends = stops && this.#isThere();
     // there is nobody to type it to, and the screen says so; and where the mouse was is worth nothing later
     if (this.#closed || !bytes.length || !types || state === "exited" || state === "gone" || state === "taken" || state === "ended" || (mouse && !goes)) return false;
-    const typed: Typed = { n: ++this.#count, bytes, at: Date.now(), secret, went: false };
+    const typed: Typed = { n: ++this.#count, bytes, at: Date.now(), secret, went: false, shell: !this.pane.hasAgent(), unsafe: state === "live" && this.#mayBeSecret() };
     // whoever stops what runs there decides again on what was still to go in, as to an agent one line goes after the other
     if (ends) {
       this.#held = inOrder(this.#typing.filter(({ went }) => !went), this.#held);
@@ -203,6 +220,10 @@ export class TerminalConnection {
   /** A PC that has said nothing for so long may be gone, and what stands here be from long ago: nothing goes to it before it has said another word. */
   #doubt(): void {
     if (this.#slept() || !this.#isThere() || Date.now() - this.fresh <= SAME_MOMENT_MS) return;
+    this.#asksFirst();
+  }
+  /** Nothing goes to the PC before it has said that it is there. */
+  #asksFirst(): void {
     this.#stood = this.#came;
     this.#missed = "answer";
     this.#late = false;
@@ -225,7 +246,8 @@ export class TerminalConnection {
    */
   #decide = (): void => {
     clearTimeout(this.#deciding);
-    if (this.#line.state !== "live") return;
+    // on a line that is not greeted yet that waits for the greeting
+    if (this.#line.state !== "live" || !this.#greeted) return;
     const { caught } = this.#line, same = caught && this.#stood === this.#came, hasAgent = this.pane.hasAgent(), asks = !same && this.pane.hides(), stops = ({ bytes }: Typed): boolean => this.#stops(bytes);
     // it may be the password that a shell asks for by now
     if (caught && asks && !hasAgent) for (const one of [...this.#typing, ...this.#held]) one.blind = true;
@@ -253,8 +275,12 @@ export class TerminalConnection {
       this.#decide();
     }, next.length ? this.#apart - performance.now() : 100);
     for (const typed of goes) this.#send(typed);
-    if (isOpen) return;
+    if (isOpen) {
+      if (stays.length) this.#waitForInput();
+      return;
+    }
     this.#held = inOrder(stays, this.#held);
+    if (!this.#typing.length) this.#stopConfirming();
     this.#show(this.#waiting());
   };
 
@@ -322,28 +348,71 @@ export class TerminalConnection {
     this.#connect();
   }
 
-  /** Says what is typed here and not there, as a text to write on. Without an agent only up to an Enter: a password may stand behind that. */
-  close(): string {
-    const { state } = this.#line, all = inOrder(state === "live" ? this.#typing.filter(({ went }) => !went) : this.#typing, this.#held), left = this.pane.hasAgent() ? all : atEnter(all)[0];
+  /**
+   * Says what is typed here and not there, as a text to write on. Without an agent only up to an Enter: a password may stand
+   * behind that. `unsure` hears later of what had gone out where the PC never says that it arrived, as the line may have been dead already: null where
+   * something had, but nothing that is no password for certain.
+   */
+  close(unsure?: (text: string | null) => void): string {
+    const { state } = this.#line, isLive = state === "live", hasAgent = this.pane.hasAgent(), socket = this.#socket, keys = this.#typing.filter(({ bytes }) => !isMouse(bytes)), went = keys.filter((one) => one.went);
+    const said = (typed: readonly Typed[]): readonly Typed[] => hasAgent && !typed.some(({ shell }) => shell) ? typed : atEnter(typed)[0], isPlain = ({ secret, blind }: Typed): boolean => !secret && blind !== true;
+    /** What went out and was not told of as arrived, with what was written on behind it. */
+    const tell = (left: readonly Typed[]): void => {
+      if (!unsure || left.length === 0) return;
+      // whatever stands behind what may be a password may be the rest of it
+      const safe = said(left), n = safe.findIndex((one) => !isPlain(one) || one.unsafe === true), kept = n < 0 ? safe : safe.slice(0, n), text = asText(kept.map(({ bytes }) => bytes));
+      if (text.trim()) unsure(text);
+      const rest = LATIN1.decode(joined(left.map(({ bytes }) => bytes))).slice(kept.reduce((sum, { bytes }) => sum + bytes.length, 0));
+      if (rest.replace(ENTER, (all: string, enter?: string) => enter === undefined ? all : "").trim() || (!text.trim() && rest)) unsure(null);
+    };
     this.#closed = true;
     clearInterval(this.#asking);
     window.removeEventListener("online", this.#back);
     document.removeEventListener("visibilitychange", this.#look);
     for (const comes of COMES) window.removeEventListener(comes, this.#front);
-    for (const timer of [this.#retry, this.#quiet, this.#telling, this.#deciding]) clearTimeout(timer);
-    this.#socket?.close(1000);
-    return asText(left.flatMap(({ bytes, secret, blind }) => secret || blind ? [] : [bytes]));
+    for (const timer of [this.#retry, this.#returning, this.#quiet, this.#telling, this.#deciding, this.#confirming]) clearTimeout(timer);
+    // on a line that is known to be gone all of it is one text again; on one that seems to be there the PC may still tell
+    const lost = !isLive && went.length > 0 && (state === "lost" || state === "opening"), all = lost ? [] : inOrder(isLive ? keys.filter((one) => !one.went) : keys, this.#held);
+    this.#typing = went;
+    if (isLive && unsure && socket && went.length > 0) this.#hearsOn(socket, () => { tell(this.#typing); });
+    else socket?.close(1000);
+    if (lost) tell(inOrder(keys, this.#held));
+    // where the line was greeted anew, what had gone out before stands as not sent again, and may be a password still
+    const back = said(all), n = back.findIndex((one) => one.unsafe === true);
+    if (n >= 0 && (isLive || state === "lost" || state === "opening")) unsure?.(null);
+    return asText((n < 0 ? back : back.slice(0, n)).filter(isPlain).map(({ bytes }) => bytes));
+  }
+  /** Nothing goes out any more and nothing is shown: until the PC has said that all arrived or that the terminal has ended, or is gone, or was quiet for too long. */
+  #hearsOn(socket: WebSocket, over: () => void): void {
+    const ends = (): void => {
+      clearTimeout(waits);
+      socket.onmessage = socket.onclose = null;
+      socket.close(1000);
+      over();
+    }, waits = setTimeout(ends, QUIET_MS);
+    socket.onclose = ends;
+    socket.onmessage = ({ data }: MessageEvent<string | ArrayBuffer>) => {
+      const word = typeof data === "string" ? TerminalWord.safeParse(JSON.parse(data)).data : undefined;
+      // to one that has ended nothing can arrive, and no line was lost
+      if (word?.type === "end") this.#typing = [];
+      if (word?.type === "typed") this.#hasTyped(word.bytes);
+      // one that took the place of a silent line says with its greeting what came over that, and more will not
+      if (word?.type === "here") { this.#hasTyped(word.typed ?? 0); return ends(); }
+      if (this.#typing.length === 0) ends();
+    };
   }
 
-  #connect(): void {
+  /** `unsaid`: the one before has not answered yet, and that it is lost is not known. */
+  #connect(unsaid = false): void {
     clearTimeout(this.#retry);
+    clearTimeout(this.#returning);
     this.#heard();
     // a new one takes its place: until that is greeted there is none
-    this.#cut();
+    if (unsaid) this.#blind(); else this.#cut();
     const { columns, rows } = this.grid;
     this.#behind = !isHere();
     const asked = {
-      viewer: this.#viewer, columns: String(columns), rows: String(rows), history: String(this.history), wish: String(this.#wish), packed: "1", ...this.#fit ? { fit: this.#fit } : {}, ...this.#behind ? { behind: "1" as const } : {},
+      viewer: this.#viewer, columns: String(columns), rows: String(rows), history: String(this.history), wish: String(this.#wish), packed: "1", company: "1", ...this.#fit ? { fit: this.#fit } : {}, ...this.#behind ? { behind: "1" as const } : {},
       ...this.#mark === undefined ? {} : { mark: this.#mark }, ...this.#blank ? {} : { seen: String(this.#came) }, ...this.#take ? { take: "1" as const } : {},
     } satisfies TerminalQuery;
     const socket = openSocket(`${this.url}?${new URLSearchParams(asked)}`), before = this.#socket;
@@ -359,12 +428,21 @@ export class TerminalConnection {
     socket.onclose = () => this.#lost(socket);
   }
 
+  /** What was typed while the line was asked has gone nowhere, and is seen once that is lost. What went before it may be there. */
+  #tellLeft(): void {
+    const left = inOrder(this.#typing.filter(({ went }) => !went), this.#held);
+    this.#show({ held: this.#words(left), secret: left.some(({ secret, blind }) => secret || blind === true) });
+  }
   /** What waits from here on was typed on what showed last. */
-  #cut(): void {
+  #blind(): void { this.#meant = false; this.#stood = -1; }
+  #cut(since = Date.now()): void {
     if (this.#line.state !== "live") return;
-    this.#meant = false;
-    this.#stood = -1;
-    this.#show({ state: "lost", since: Date.now() });
+    this.#blind();
+    clearTimeout(this.#confirming);
+    this.#confirming = undefined;
+    const asked = !this.#line.caught;
+    this.#show({ state: "lost", since, confirming: false });
+    if (asked) this.#tellLeft();
   }
   #lost(socket: WebSocket): void {
     if (this.#socket !== socket) return;
@@ -389,7 +467,19 @@ export class TerminalConnection {
   };
   #look = (): void => {
     if (document.hidden) { this.#hidden = Date.now(); return; }
-    if (Date.now() - this.#hidden > AWAY_MS || this.#line.state !== "live") this.#back();
+    if (Date.now() - this.#hidden <= AWAY_MS && this.#line.state === "live") return;
+    if (!this.#isThere()) return this.#back();
+    // it is mostly well, and is asked: only where it says nothing a new one is opened, and only where that says nothing either it is lost
+    const since = Date.now(), waits = (): boolean => this.#line.state === "live" && !this.#line.caught;
+    this.#asksFirst();
+    clearTimeout(this.#returning);
+    this.#returning = setTimeout(() => {
+      if (!waits()) return;
+      this.#connect(true);
+      this.#returning = setTimeout(() => {
+        if (waits() && !this.#greeted) this.#cut(since);
+      }, SAY_MS - BACK_MS);
+    }, BACK_MS);
   };
 
   #hear(data: string | ArrayBuffer): void {
@@ -413,23 +503,30 @@ export class TerminalConnection {
       // in the middle of a whole screen all of it has come once that is there
       if (this.#missed === "answer") if (this.#whole) this.#missed = "screen"; else this.#catch();
     }
+    if (word?.type === "company") {
+      this.#company = word.is;
+      this.#turned();
+    }
     if (word?.type === "screen") {
       // it takes the place of one that was not whole yet, whose frames need not be shown any more
       if (this.#whole) this.#shown += this.#whole.parts.length + 1;
       this.#came++;
       this.#has = { grid: { columns: word.columns, rows: word.rows }, yours: word.yours === true };
-      this.#whole = { grid: word, whose: word.yours ? "yours" : word.theirs ? "theirs" : null, parts: [] };
+      this.#whole = { grid: word, whose: word.yours ? "yours" : word.theirs ? "theirs" : null, kept: word.kept === true, parts: [] };
     }
     if (word?.type === "shown" && this.#whole) {
-      const { grid, whose, parts } = this.#whole;
+      const { grid, whose, kept, parts } = this.#whole;
       this.#whole = null;
       // the word that opened it and this one are shown with it
       this.#came++;
-      this.#account(this.screen.show(grid, whose, joined(parts)), parts.length + 2, 0);
+      this.#account(this.screen.show(grid, whose, joined(parts), kept), parts.length + 2, 0);
       // where the PC goes on, more of what was missed may come behind it
       if (this.#missed === "screen") this.#catch();
     }
-    if (word?.type === "end") this.#show({ state: word.why, since: Date.now() });
+    if (word?.type === "end") {
+      this.#stopConfirming();
+      this.#show({ state: word.why, since: Date.now() });
+    }
   }
 
   #print(bytes: Uint8Array): void {
@@ -484,10 +581,12 @@ export class TerminalConnection {
     this.#say({ type: "seen", frames: this.#shown + (this.#whole ? this.#whole.parts.length + 1 : 0) });
   }
 
-  #here({ mark, typed, goes_on, types, packed }: Extract<TerminalWord, { type: "here" }>): void {
+  #here({ mark, typed, goes_on, types, packed, console: windows }: Extract<TerminalWord, { type: "here" }>): void {
     this.#heard();
     this.#unpack = packed ? unpacker() : (bytes) => bytes;
     this.#greeted = true;
+    this.#console = windows === true;
+    this.#company = undefined;
     this.#take = this.#blank = false;
     this.#mark = mark;
     this.#missed = goes_on ? "answer" : "screen";
@@ -520,17 +619,42 @@ export class TerminalConnection {
 
   #hasTyped(bytes: number): void {
     let more = bytes - this.#typed;
-    this.#typed = Math.max(this.#typed, bytes);
+    if (more <= 0) return;
+    this.#typed = bytes;
     while (more > 0 && this.#typing.length) {
       const first = this.#typing[0]!;
       if (first.bytes.length > more) { this.#typing[0] = { ...first, bytes: first.bytes.subarray(more) }; break; }
       more -= first.bytes.length;
       this.#typing.shift();
     }
+    // A receipt, not another key, starts the wait afresh. A reply that counted no new bytes did not help.
+    this.#stopConfirming();
+    if (this.#typing.some((part) => !isMouse(part.bytes))) this.#waitForInput();
   }
 
+  #stopConfirming(): void {
+    clearTimeout(this.#confirming);
+    this.#confirming = undefined;
+    if (this.#line.confirming) this.#show({ confirming: false });
+  }
+
+  /** A receipt or the PC's list may be the missing answer. Do not show what the person typed. */
+  #waitForInput(): void {
+    if (this.#closed || this.#line.confirming || this.#confirming !== undefined) return;
+    this.#confirming = setTimeout(() => {
+      this.#confirming = undefined;
+      if (this.#line.state === "live" && this.#typing.some((part) => !isMouse(part.bytes))) this.#show({ confirming: true });
+    }, SAY_MS);
+  }
+
+  /** Whether what is typed now may answer something that asks for a password, though nobody can say so. */
+  #mayBeSecret(): boolean { return (this.#entered && !this.pane.hasAgent()) || this.pane.hides(); }
   #send(typed: Typed): void {
     typed.went = true;
+    // as it is now: an agent that comes later makes no password a message
+    typed.unsafe ||= this.#mayBeSecret();
+    if (atEnter([typed])[1].length > 0) this.#entered = true;
+    if (!isMouse(typed.bytes)) this.#waitForInput();
     this.#socket?.send(typed.bytes);
     this.#timed();
     this.#listen();
@@ -576,7 +700,7 @@ export class TerminalConnection {
   #words(all: readonly Typed[]): string | null {
     if (!all.length) return null;
     const [first, after] = this.pane.hasAgent() ? [all, []] : atEnter(all), words = ({ bytes, secret }: Typed): string => secret ? "•".repeat(bytes.length) : inWords(bytes), dots = (one: Typed): string => words(one).replace(/[^⏎]/gu, "•");
-    return [...first.map((one) => one.blind ? dots(one) : words(one)), ...after.map(dots)].join("");
+    return [...first.map((one) => one.blind || one.unsafe ? dots(one) : words(one)), ...after.map(dots)].join("");
   }
 
   #show(line: Partial<Line>): void {
@@ -584,12 +708,14 @@ export class TerminalConnection {
     if (Object.entries(line).every(([name, value]) => this.#line[name as keyof Line] === value)) return;
     if (line.held !== undefined && this.#line.held === null) this.#seen = Date.now();
     this.#line = { ...this.#line, ...line };
-    for (const changed of this.#changed) changed();
+    this.#turned();
   }
+  /** Who follows the line looks at it anew. */
+  #turned(): void { for (const changed of this.#changed) changed(); }
 }
 
-/** An Enter, also with other keys held; within a paste that the program takes as one there is none. */
-const ENTER = new RegExp(`${"\x1b"}\\[200~.*?${"\x1b"}\\[201~|(${"\x1b"}?[\r\n]|${"\x1b"}(?:OM|\\[13(?:;[\\d:]+)?u|\\[27;\\d+;13~))`, "gs");
+/** An Enter, also with other keys held, and as a console of Windows has it (herdr-input.ts, WINDOWS_CTRL_ENTER); within a paste that the program takes as one there is none. */
+const ENTER = new RegExp(`${"\x1b"}\\[200~.*?${"\x1b"}\\[201~|(${"\x1b"}?[\r\n]|${"\x1b"}(?:OM|\\[13(?:;[\\d:]+)?u|\\[27;\\d+;13~|\\[13(?:;\\d+){5}_(?:${"\x1b"}\\[13(?:;\\d+){5}_)?))`, "gs");
 const PLAIN = new RegExp(`^(?:[\r\n]|${"\x1b"}(?:OM|\\[13u))+$`);
 /** A letter for each byte. */
 const LATIN1 = new TextDecoder("latin1");

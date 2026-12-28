@@ -3,8 +3,9 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import type { Pane, Runs } from "../protocol/v1.ts";
 import type { ChatReader } from "./chat/reader.ts";
 import { later } from "./later.ts";
-import { act, stops, uuid } from "./outbox.ts";
+import { act, stopOf, uuid } from "./outbox.ts";
 import { Mark } from "./parts.tsx";
+import { settingsVersion } from "./settings.ts";
 import { shows } from "./used.ts";
 import { t } from "./chat/words.ts";
 
@@ -41,7 +42,13 @@ const STAYS_MS = 2_000;
 export function useModel(address: string, pane: Pane, reader: ChatReader, waits: string | undefined): ModelControl {
   const view = useSyncExternalStore(reader.subscribe, reader.view), known = useSyncExternalStore(reader.subscribe, () => reader.view() !== null || reader.failed()), at = `${address}/v1/panes/${encodeURIComponent(pane.id)}/model`;
   const [now, setNow] = useState<{ of: string; part: Part; waited: string | undefined; told?: true } | null>(null), [failed, setFailed] = useState<{ of: string; why: string } | null>(null), [open, setOpen] = useState<Part | null>(null);
-  const look = useCallback((part: Part | null) => { setOpen(part); if (!part) setFailed(null); }, []);
+  /** The conversation it was opened over, from the first look until the next one from the box: what is picked is meant for that, and it closes before it is sent. */
+  const over = useRef<{ conversation: string | undefined; open: boolean } | null>(null);
+  const look = useCallback((part: Part | null) => {
+    setOpen(part);
+    if (!part) { setFailed(null); if (over.current) over.current.open = false; }
+    else if (!over.current?.open) over.current = { conversation: reader.end().conversation ?? undefined, open: true };
+  }, [reader]);
   const program = view?.program ?? null, asked = useRef(waits);
   useEffect(() => { asked.current = waits; });
   const latest = useRef(0);
@@ -49,12 +56,13 @@ export function useModel(address: string, pane: Pane, reader: ChatReader, waits:
     if (!program) return;
     const mine = ++latest.current;
     setFailed(null);
+    const conversation = over.current ? over.current.conversation : reader.end().conversation ?? undefined;
     setNow({ of: program, part: "model" in to ? "model" : "effort", waited: asked.current });
-    const receipt = await act(at, { request: uuid(), program, stop: await stops.get(`${address}|${pane.id}`), ...to }).catch(() => ({ result: "unclear" as const }));
+    const receipt = await act(at, { request: uuid(), program, conversation, stop: await stopOf(`${address}|${pane.id}`), ...to }).catch(() => ({ result: "unclear" as const }));
     setNow((now) => now?.of === program ? { ...now, told: true } : now);
     // what it runs now is told with the chat
     if (receipt?.result === "delivered") await reader.read();
-    else if (mine === latest.current) setFailed({ of: program, why: !receipt ? t.connection.lost : receipt.result === "refused" ? t.notChanged[receipt.why] : t.changeUnclear });
+    else if (mine === latest.current) setFailed({ of: program, why: !receipt ? t.connection.lost : receipt.result === "refused" ? t.notChanged[receipt.why === "not_installed" || receipt.why === "signed_out" || receipt.why === "linked" || receipt.why === "command" ? "failed" : receipt.why] : t.changeUnclear });
     setNow((now) => now?.of === program ? null : now);
   }, [at, program, reader]);
   // what was changed in the program before says nothing about this one
@@ -88,9 +96,14 @@ export function ModelPill({ control, pane }: { control: ModelControl; pane: Pane
     return () => clearTimeout(timer);
   }, [changing]);
   // no more ground than words: what a wrapped line leaves free behind its last word is not the pill's
-  const words = useRef<HTMLSpanElement>(null);
+  const words = useRef<HTMLSpanElement>(null), fitted = useRef<{ to: readonly unknown[]; end: () => void }>(undefined);
   useLayoutEffect(() => {
-    const line = words.current, pill = line?.parentElement!.parentElement;
+    const line = words.current, pill = line?.parentElement!.parentElement, before = pill?.previousElementSibling;
+    // to measure it lays the page out: only for other words, for letters that may be of another size or font by now, or beside another one
+    const to = [line, pill, before, pill?.className, pill?.childElementCount, line?.parentElement!.childElementCount, line && JSON.stringify([...line.children].map((one) => [one.getAttribute("class"), one.textContent])), settingsVersion(), document.fonts.size];
+    if (fitted.current?.to.every((one, at) => one === to[at])) return;
+    fitted.current?.end();
+    fitted.current = undefined;
     if (!line || !pill) return;
     const fit = (): void => {
       line.style.maxWidth = "";
@@ -100,11 +113,12 @@ export function ModelPill({ control, pane }: { control: ModelControl; pane: Pane
     fit();
     // its own size changes as others come, and the free room before it as they go
     const observer = new ResizeObserver(fit);
-    for (const one of [pill, pill.previousElementSibling, pill.parentElement]) if (one) observer.observe(one);
+    for (const one of [pill, before, pill.parentElement]) if (one) observer.observe(one);
     // a font that comes late makes the words wider
     document.fonts.addEventListener("loadingdone", fit);
-    return () => { observer.disconnect(); document.fonts.removeEventListener("loadingdone", fit); };
+    fitted.current = { to, end: () => { observer.disconnect(); document.fonts.removeEventListener("loadingdone", fit); } };
   });
+  useLayoutEffect(() => () => { fitted.current?.end(); fitted.current = undefined; }, []);
   const ring = useRing(plans === true || !!context), stands = ring && (plans || context) && <ring.Standing plans={plans} context={context} />;
   if (!model && !effort && !program) return stands ? <span className={PILL}>{stands}</span> : null;
   const pill = `${PILL} ${stands ? plans ? "min-w-20 @max-[16rem]:min-w-15" : "min-w-15" : "min-w-9.5"}`;
