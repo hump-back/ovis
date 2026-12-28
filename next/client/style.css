@@ -76,6 +76,9 @@ body {
   /* a Mac draws letters bolder without it, and a terminal's on a canvas are made to match these (packages/terminal/ghostty/webgl/atlas.ts) */
   -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
 }
+/* Korean breaks between words; Japanese and Chinese write none, and would break at a comma alone. A browser that knows Japanese phrases keeps those whole */
+html:is(:lang(ja), :lang(zh)) body { word-break: normal; line-break: strict; }
+html:lang(ja) body { word-break: auto-phrase; }
 /* what opens over the page, a menu or a sheet, stands after it and lies over all that is in it */
 #root { height: 100%; height: var(--height, 100dvh); isolation: isolate; }
 button { touch-action: manipulation; cursor: pointer; }
@@ -87,10 +90,15 @@ button { touch-action: manipulation; cursor: pointer; }
 code, pre { font-family: --theme(--font-mono); font-variant-ligatures: none; }
 /* a finger that rests on a row asks for its menu, and marks or drags nothing */
 [data-menu]:not([data-menu^="pane:"]) { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; -webkit-user-drag: none; }
+/* the page has a menu of its own for these (link-menu.tsx) */
+[data-links] .says a[href] { -webkit-touch-callout: none; }
 /* weighs nothing, so that a class can take it away */
 :where(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* a workspace that is drawn to another place in the list, where it still stands (screens/lift.ts) */
 li[data-drawn] { opacity: .4; }
+/* where what a mouse draws would go: into a workspace of the list, or beside the pane */
+[data-menu^="workspace:"][data-onto] { background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); }
+[data-pane][data-onto]::after { content: ""; position: absolute; inset: 0 0 0 50%; z-index: 20; border: 2px solid var(--accent); border-radius: 6px; background: var(--accent-soft); pointer-events: none; }
 /* quieter than the browser's own blue, and the words in it stay as strong as they were */
 ::selection { background: color-mix(in srgb, var(--accent) 28%, transparent); color: var(--strong); }
 ::placeholder { color: var(--dim); opacity: 1; }
@@ -119,6 +127,15 @@ textarea::placeholder { transform: translateZ(0); }
 @media (forced-colors: active) { .shines::after { display: none; } }
 /* a face of a pane that the other one covers */
 .invisible *, .invisible ::after { animation-play-state: paused; }
+
+/* Whoever has a web page: the light at its edge stands still, and goes over it once as the page goes to another one. */
+.agent-edge { --tone: var(--working); border: 1px solid var(--tone); box-shadow: inset 0 0 18px -8px var(--tone); }
+/* one band, and a light one, so that the page under it does not go dark */
+.agent-sweep { --tone: var(--working); background: linear-gradient(100deg, transparent 34%, color-mix(in oklab, var(--tone) 55%, white) 50%, transparent 66%); }
+.agent-edge[data-to="person"], .agent-sweep[data-to="person"] { --tone: var(--blocked); }
+.agent-sweep[data-to="done"] { --tone: var(--done); }
+/* a ring of glass: the page under it is seen through its edge alone */
+.agent-glass { -webkit-mask: radial-gradient(closest-side, transparent 62%, #000 66%); mask: radial-gradient(closest-side, transparent 62%, #000 66%); box-shadow: inset 0 0 0 1.5px rgb(255 255 255 / .9), inset 0 0 0 2.5px rgb(0 0 0 / .45), inset 0 6px 9px -4px #fff, inset 0 -7px 10px -5px rgb(0 0 0 / .5); }
 
 /* the note on top is black in every theme, as it was */
 .note { --bg: #000; --text: #f5f5f7; --strong: #fff; --dim: rgb(245 245 247 / .66); --raised: rgb(255 255 255 / .12); --hover: rgb(255 255 255 / .12); --key: rgb(255 255 255 / .12); --blocked: #ff8a80; --done: #9fd47a; --primary: #f5f5f7; --on-primary: #000; box-shadow: 0 0 0 1px rgb(255 255 255 / .1), 0 12px 32px rgb(0 0 0 / .35); animation: note .3s cubic-bezier(.2, .9, .3, 1); }

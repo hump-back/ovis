@@ -3,17 +3,19 @@
 // it over, writes Korean in it with an input method, copies and pastes, and gives it back. It hands the page to them with
 // a reason and waits, wherever they are and also once its turn is over, until they have done it: they also sign in there with
 // another site (sign-in-sites.ts), in the window that this opens, end a word where they began it as another one comes, paste a
-// password over one that has closed as their connection was lost, and answer what a form asks (form-site.ts). They open a site
-// themselves, and find a page again that they had when its terminal was closed. browser-page-live.ts has the line between the
-// two.
+// password over one that has closed as their connection was lost, answer what a form asks, give it their files, also where a
+// window comes in front of the field that wants them, and save one of its own (form-site.ts). They open a site themselves,
+// and find a page again that they had when its terminal was closed. browser-page-live.ts has the line between the two.
 // Then it times what they feel: from a key to the picture that shows it.
 //
 //   bun scripts/check.ts run --build bun scripts/browser-panel-live.ts
 //
 // Prints one JSON report; exits 1 when a check fails. UI_EVIDENCE_DIR keeps pictures of the screen.
 import assert from "node:assert/strict";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "playwright-core";
+import type { BrowserInput, BrowserWord } from "../next/protocol/v1.ts";
 import { createOvisClient } from "../packages/sdk/index.ts";
 import { appContext } from "./app-context.ts";
 import { withLiveStack } from "./bench/live-stack.ts";
@@ -51,8 +53,9 @@ process.env["OVIS_BROWSER_NO_SANDBOX"] ||= "1";
 
 interface Heard { n: number; type: string; id: string; page: string; text?: string; at?: [number, number]; trusted?: boolean; room?: [number, number, number] }
 let heard: Heard[] = [];
-/** Until then the window of `/opens` stays open. */
+/** Until then the window of `/opens` stays open, and `/before` where it is. */
 let ends = Promise.withResolvers<void>();
+const goes = Promise.withResolvers<void>();
 const FORM = String.raw`<!doctype html><meta charset="utf-8"><title>지원서</title><style>
   body { margin: 0; font: 16px "Noto Sans KR", sans-serif; background: #f4f6fb; color: #1c2430; } body > * { position: absolute; left: 20px; box-sizing: border-box; margin: 0; }
   input, textarea { font: inherit; border: 1px solid #cfd5de; border-radius: 8px; padding: 0 12px; background: #fff; }
@@ -73,6 +76,7 @@ const FORM = String.raw`<!doctype html><meta charset="utf-8"><title>지원서</t
     const looks = setInterval(() => { if (one.closed) { clearInterval(looks); tell("closed", ""); } }, 20);
   });
   if (location.pathname === "/window") fetch("/ends").then(() => close(), () => {});
+  if (location.pathname === "/before") fetch("/goes").then(() => { location.href = "/after"; }, () => {});
   // each key turns the corner white or black
   addEventListener("keydown", () => { count.dataset.on ^= 1; count.style.background = count.dataset.on === "1" ? "#fff" : "#000"; tell("corner", "", { text: count.dataset.on }); });
   tell("here", "", { text: location.href, room: [innerWidth, innerHeight, devicePixelRatio] });
@@ -83,6 +87,7 @@ const site = Bun.serve({
     const { pathname } = new URL(request.url);
     if (pathname === "/heard") { heard.push(await request.json() as Heard); return new Response(); }
     if (pathname === "/ends") { await ends.promise; return new Response(); }
+    if (pathname === "/goes") { await goes.promise; return new Response(); }
     return new Response(pathname === "/second" ? "<title>Second</title><p>second" : FORM, { headers: { "content-type": "text/html; charset=utf-8" } });
   },
 });
@@ -157,10 +162,40 @@ function follows(origin: string, panel: string): { ended(): boolean; says: Promi
 const report = await withBrowser(undefined, (browser) => withLiveStack("panel", async (hub) => {
   const context = await appContext(browser, { ...SCREEN, permissions: ["clipboard-read", "clipboard-write"] }), page = await context.newPage(), faults: string[] = [];
   page.on("pageerror", (error) => faults.push(String(error)));
+  // from the first listener on its browser leaves the picking of a file to this script, some time after: a key pressed at once was too early
+  page.on("filechooser", () => undefined);
   const paneOf = async (label: string): Promise<string> => (await hub.post<{ pane_id: string }>("/api/workspace/create", { cwd: hub.home, label, agent: null })).pane_id;
-  const pane = await paneOf("apply"), other = await paneOf("other"), screenOf = (pane: string): string => `${hub.origin}/next/pane/${encodeURIComponent(pane)}/web/-`;
+  const pane = await paneOf("apply"), other = await paneOf("other"), screenOf = (pane: string): string => `${hub.origin}/pane/${encodeURIComponent(pane)}/web/-`;
   const sdk = createOvisClient({ url: hub.origin });
   let driver!: Awaited<ReturnType<typeof sdk.browser.control>>["driver"], id = "", asked = 0;
+  /**
+   * What the last picture is of that they have before them: the `document` that the PC had named as it sent that. And `there`: what a
+   * picture is of that shows the page which the PC has by now, once there is one; null without a page.
+   */
+  let seen: string | undefined, there: string | null | undefined;
+  page.on("websocket", (socket) => {
+    if (!socket.url().includes("/browser?")) return;
+    let named: string | undefined;
+    there = null;
+    const pictures: (string | undefined)[] = [], read = <Word>(payload: string | Buffer): Word => JSON.parse(String(payload)) as Word;
+    socket.on("framereceived", ({ payload }) => {
+      if (typeof payload !== "string") return void pictures.push(named);
+      const word = read<BrowserWord>(payload);
+      if (word.type !== "page") return;
+      named = word.page?.document;
+      there = word.page && (word.page.pictured === undefined ? named : undefined);
+    });
+    socket.on("framesent", ({ payload }) => { const word = read<BrowserInput>(payload); if (word.type === "seen") seen = pictures[word.frames - 1]; });
+  });
+  /** By that another page comes, and they see it: what somebody presses on the picture of the one before does nothing. */
+  const comes = async (by: () => Promise<unknown>): Promise<void> => {
+    const sees = async (): Promise<boolean> => !!seen && seen === there && await sharp(page);
+    // the one that is there may have come only now: its picture is not the next one's
+    if (there !== null) await until("a picture of the page", sees);
+    const before = seen;
+    await by();
+    await until("a picture of the next page", async () => seen !== before && await sees());
+  };
 
   await check("the page an agent works in shows beside its pane, as sharp as the screen, with who has it", async () => {
     // a program in the pane says of itself that it is an agent, and at work until a key ends its turn
@@ -229,12 +264,15 @@ const report = await withBrowser(undefined, (browser) => withLiveStack("panel", 
     await page.keyboard.press("Control+x");
     await until("it is cut", async () => last("value")?.text === "" && await page.evaluate(() => navigator.clipboard.readText()) === "첫 줄\n둘째 줄");
   });
+  /** They have the mouse there, and see by its shape that the page has it there too. */
+  const points = async (x: number, y: number, is: "pointer" | "text" | "default"): Promise<void> => {
+    await page.mouse.move(...await on(page, x, y));
+    await until(is, async () => await picture(page).evaluate((canvas) => getComputedStyle(canvas).cursor) === is);
+  };
   await check("the mouse has the shape of what is under it", async () => {
-    const shape = (): Promise<string> => picture(page).evaluate((canvas) => getComputedStyle(canvas).cursor);
-    for (const [x, y, is] of [[30, 280, "pointer"], [100, 60, "text"], [500, 500, "default"]] as const) {
-      await page.mouse.move(...await on(page, x, y));
-      await until(is, async () => await shape() === is);
-    }
+    await points(30, 280, "pointer");
+    await points(100, 60, "text");
+    await points(500, 500, "default");
   });
   const echo: number[] = [];
   await check("a key shows in the picture at once", async () => {
@@ -273,7 +311,7 @@ const report = await withBrowser(undefined, (browser) => withLiveStack("panel", 
   });
   await check("a page that the agent hands over waits for the person who is at another pane, also once its turn is over", async () => {
     const terminal = sdk.terminals.get(pane), group = page.locator(".agents h3", { hasText: /^응답 필요\s*1$/ }), note = page.getByRole("region", { name: "다른 패널의 소식" }), done = page.locator(".agents h3", { hasText: /^완료/ });
-    await page.goto(`${hub.origin}/next/pane/${encodeURIComponent(other)}`);
+    await page.goto(`${hub.origin}/pane/${encodeURIComponent(other)}`);
     await page.locator(".agents h3", { hasText: /^작업 중\s*1$/ }).waitFor();
     const from = performance.now();
     await driver.handOver("확인하고 지원하기를 눌러 주세요");
@@ -337,7 +375,8 @@ const report = await withBrowser(undefined, (browser) => withLiveStack("panel", 
     // it leads back to the shop, which is told, and is gone by itself
     await page.getByRole("heading", { name: "Shop" }).waitFor();
     await until("the shop knows who they are", () => sites.signed.length === 1);
-    assert.deepEqual([sites.signed[0], await windows()], [{ name: "Kim", told: sites.shop }, 0]);
+    assert.deepEqual(sites.signed[0], { name: "Kim", told: sites.shop });
+    await until("its window is gone", async () => await windows() === 0);
     await until("a picture of the page", () => sharp(page));
     await saveEvidence(page, evidence, "live-signed-in.png");
     await button(page, "다 했어요").click();
@@ -370,7 +409,7 @@ const report = await withBrowser(undefined, (browser) => withLiveStack("panel", 
   /** They write in a page, which opens a window as they do. */
   const writes = async () => {
     const method = await context.newCDPSession(page), composes = (text: string) => method.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
-    await driver.navigate(at("/opens"));
+    await comes(() => driver.navigate(at("/opens")));
     await button(page, "넘겨받기").click();
     await page.getByText("내가 쓰고 있어요").waitFor();
     await sees("/opens");
@@ -423,11 +462,38 @@ const report = await withBrowser(undefined, (browser) => withLiveStack("panel", 
     ends = Promise.withResolvers();
     await button(page, "돌려주기").click();
     await button(page, "넘겨받기").waitFor();
-    await driver.navigate(at("/"));
+    await comes(() => driver.navigate(at("/")));
+  });
+  await check("a press on the picture of a page does nothing in the one that has come in its place, and what they type goes on there", async () => {
+    const press = async (): Promise<void> => page.mouse.click(...await on(page, 100, 330)), pressed = (): string[] => told("click").map((one) => `${one.id} ${one.page}`);
+    await comes(() => driver.navigate(at("/before")));
+    await button(page, "넘겨받기").click();
+    await page.getByText("내가 쓰고 있어요").waitFor();
+    await sees("/before");
+    heard = [];
+    await press();
+    await until("the press", () => pressed().length === 1);
+    // the next page is there at once, and its picture a while later
+    await line.held(true);
+    goes.resolve();
+    await until("the next page", () => last("here")?.page === "/after");
+    await press();
+    await page.keyboard.press("a");
+    await until("the key", () => last("corner")?.page === "/after");
+    assert.deepEqual(told("mousedown").map((one) => one.page), ["/before"]);
+    await line.held(false);
+    // that key has turned its corner white
+    await until("its picture", () => picture(page).evaluate((canvas) => (canvas as HTMLCanvasElement).getContext("2d")!.getImageData(6, 6, 1, 1).data[0]! > 127));
+    await press();
+    await until("the press there", () => pressed().length === 2);
+    assert.deepEqual(pressed(), ["go /before", "go /after"]);
+    await button(page, "돌려주기").click();
+    await button(page, "넘겨받기").waitFor();
+    await comes(() => driver.navigate(at("/")));
   });
   const form = formSite(), asks = page.getByRole("alertdialog"), said = async (): Promise<string> => /^(?:Nothing yet|Paid|Not paid|For .*)$/m.exec((await driver.read()).text)?.[0] ?? "";
   await check("what a form asks is told to its agent with the press, shows as the page's words, and is answered by the person who takes it over", async () => {
-    await driver.navigate(form.url);
+    await comes(() => driver.navigate(form.url));
     const pressed = await driver.click("#pays");
     assert.ok(pressed.kind === "done" && pressed.dialog?.kind === "confirm" && pressed.dialog.says.startsWith("30,000원을 결제할까요?"), JSON.stringify(pressed));
     await assert.rejects(driver.read(), { code: "browser_dialog_open" });
@@ -466,10 +532,14 @@ const report = await withBrowser(undefined, (browser) => withLiveStack("panel", 
     await button(page, "머무르기").click();
     await asks.waitFor({ state: "detached" });
     await until("it stays", async () => await address.inputValue() === form.url.replace(/^http:\/\/|\/$/g, ""));
-    await goes(form.url);
-    await button(page, "나가기").click();
-    await asks.waitFor({ state: "detached" });
-    await until("it is empty again", async () => (await page.getByRole("heading", { name: "Order" }).count()) === 1 && await sharp(page));
+    const before = form.loads;
+    await comes(async () => {
+      await goes(form.url);
+      await button(page, "나가기").click();
+      await asks.waitFor({ state: "detached" });
+    });
+    // Chrome closes an alert by itself that opens before the page is there whole
+    await until("it is empty again", () => form.loads > before);
     await page.mouse.click(...await on(page, 100, 230));
     for (const n of [1, 2, 3]) {
       await asks.getByText(`Hello ${n}`, { exact: true }).waitFor();
@@ -481,10 +551,10 @@ const report = await withBrowser(undefined, (browser) => withLiveStack("panel", 
     assert.equal(await asks.count(), 0);
     await button(page, "돌려주기").click();
     await button(page, "넘겨받기").waitFor();
-    await driver.navigate(at("/"));
+    await comes(() => driver.navigate(at("/")));
   });
   await check("what a list, a date and a colour open stands over their place in the page, and it gets what the person chooses there, by keys and by the mouse", async () => {
-    await driver.navigate(form.url);
+    await comes(() => driver.navigate(form.url));
     await button(page, "넘겨받기").click();
     await page.getByText("내가 쓰고 있어요").waitFor();
     await until("a picture of its size", () => sharp(page));
@@ -525,22 +595,33 @@ const report = await withBrowser(undefined, (browser) => withLiveStack("panel", 
     await field.waitFor({ state: "detached" });
     await page.mouse.click(...await on(page, 100, 430));
     await field.fill("#2f6f4e");
-    await page.mouse.click(...await on(page, 100, 90));
+    // the first one closes the palette of this browser
+    await until("the field is closed", async () => { await page.keyboard.press("Escape"); return await field.count() === 0; });
+    // the page hears the next key, and no palette that is open still where nobody sees it
+    await page.keyboard.press("F2");
+    await says("where 인천", "where 부산", "day 2026-12-31", "tint #2f6f4e", "F2");
+    await page.keyboard.press("Space");
+    await field.waitFor();
+    await page.mouse.click(...await on(page, 50, 36));
     await field.waitFor({ state: "detached" });
-    await page.mouse.click(...await on(page, 100, 480));
+    // they are not as quick as this script: some milliseconds after a press beside it, Chrome now and then gives one in a frame of another site to the page around that
+    await points(50, 36, "text");
+    await points(100, 480, "default");
+    await page.mouse.down();
+    await page.mouse.up();
     await list.waitFor();
     await under(500);
     await option("오후").click();
-    await says("where 인천", "where 부산", "day 2026-12-31", "tint #2f6f4e", "beside 오후");
+    await says("where 인천", "where 부산", "day 2026-12-31", "tint #2f6f4e", "F2", "beside 오후");
     await until("it shows them", () => sharp(page));
     await saveEvidence(page, evidence, "live-chosen.png");
     await button(page, "돌려주기").click();
     await button(page, "넘겨받기").waitFor();
-    await driver.navigate(at("/"));
+    await comes(() => driver.navigate(at("/")));
     return `the list was there ${took} ms after the press`;
   });
   await check("a list of which they can choose several is in the picture as Chrome draws it, whether it opens or stands open, and they use it there: none of ours comes over it", async () => {
-    await driver.navigate(form.url);
+    await comes(() => driver.navigate(form.url));
     await button(page, "넘겨받기").click();
     await page.getByText("내가 쓰고 있어요").waitFor();
     await until("a picture of its size", () => sharp(page));
@@ -575,7 +656,111 @@ const report = await withBrowser(undefined, (browser) => withLiveStack("panel", 
     await says("days 화요일");
     await button(page, "돌려주기").click();
     await button(page, "넘겨받기").waitFor();
-    await driver.navigate(at("/"));
+    await comes(() => driver.navigate(at("/")));
+  });
+  const lent = (): string[] => { const folder = join(hub.stateDir, "next-page-files"); return existsSync(folder) ? readdirSync(folder).flatMap((server) => readdirSync(join(folder, server))) : []; };
+  await check("a file that a form wants is picked by the person whom its agent asks for that, on their device or of the PC, and the page reads it", async () => {
+    const card = (site: string): Locator => page.getByRole("dialog", { name: new URL(site).host }), wants = card(form.url), before = form.said.length, row = (card: Locator): Locator => card.getByRole("option", { name: /이력서\.pdf/ });
+    const says = async (...all: string[]): Promise<void> => { await until(all.join(), () => form.said.length >= before + all.length).catch(() => undefined); assert.deepEqual(form.said.slice(before), all); };
+    await Bun.write(join(hub.home, "서류", "이력서.pdf"), "on the PC");
+    await comes(() => driver.navigate(form.url));
+    const pressed = await driver.click("#cv");
+    assert.ok(pressed.kind === "done" && pressed.file?.takes === ".pdf" && pressed.file.many, JSON.stringify(pressed));
+    await driver.handOver("이력서를 골라 주세요");
+    await button(page, "이 기기에서…").waitFor();
+    await until("a picture of its size", () => sharp(page));
+    await saveEvidence(page, evidence, "live-file.png");
+    // the keyboard is there, as it was in the page
+    const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.keyboard.press("Enter")]);
+    assert.equal(chooser.isMultiple(), true);
+    await chooser.setFiles(["이력서 (최종).pdf", "표.pdf"].map((name) => ({ name, mimeType: "application/pdf", buffer: Buffer.from("on my laptop") })));
+    await says("cv 이력서 (최종).pdf says on my laptop, 표.pdf says on my laptop");
+    await wants.waitFor({ state: "detached" });
+    assert.equal(lent().length, 2);
+    const given = ["cv 이력서 (최종).pdf says on my laptop, 표.pdf says on my laptop", "cv 이력서.pdf says on the PC", "no cv", "beside 이력서.pdf says on the PC"];
+    await page.mouse.click(...await on(page, 60, 580));
+    await wants.getByRole("combobox").fill("이력서");
+    await row(wants).waitFor();
+    await saveEvidence(page, evidence, "live-file-pc.png");
+    await page.keyboard.press("Enter");
+    await says(...given.slice(0, 2));
+    await wants.waitFor({ state: "detached" });
+    await page.mouse.click(...await on(page, 60, 580));
+    await wants.waitFor();
+    await page.keyboard.press("Escape");
+    await says(...given.slice(0, 3));
+    // the page hears of it before they do: a press meanwhile is one beside the card
+    await wants.waitFor({ state: "detached" });
+    // in a frame of another site, whose name it has
+    const framed = card(form.url.replace("127.0.0.1", "localhost"));
+    await page.mouse.click(...await on(page, 60, 530));
+    await framed.getByRole("combobox").fill("이력서");
+    await row(framed).click();
+    await says(...given);
+    await framed.waitFor({ state: "detached" });
+    await button(page, "다 했어요").click();
+    await button(page, "넘겨받기").waitFor();
+    assert.match((await driver.read({ selector: "#says" })).text, /beside 이력서\.pdf/);
+    await comes(() => driver.navigate(at("/")));
+    await until("nothing waits there any more", async () => await page.locator(".agents h3", { hasText: /^응답 필요/ }).count() === 0);
+  });
+  await check("a file on its way gets to the field that they chose it for, though a window comes in front meanwhile and asks something", async () => {
+    const card = page.getByRole("dialog", { name: new URL(form.url).host }), before = form.said.length, held = Promise.withResolvers<void>(), pieces = "**/browser/pieces?*";
+    await comes(() => driver.navigate(`${form.url}#hurries`));
+    await button(page, "넘겨받기").click();
+    await page.getByText("내가 쓰고 있어요").waitFor();
+    await until("a picture of its size", () => sharp(page));
+    await page.route(pieces, async (route) => { await held.promise; await route.continue(); });
+    await page.mouse.click(...await on(page, 60, 580));
+    await card.locator("input[type=file]").setInputFiles({ name: "이력서.pdf", mimeType: "application/pdf", buffer: Buffer.from("on my laptop") });
+    await card.getByText("올리는 중").waitFor();
+    // one thing at a time: the question first
+    await asks.getByText("약관에 동의할까요?").waitFor();
+    assert.deepEqual([await windows(), await card.count()], [1, 0]);
+    const given = page.waitForRequest((request) => request.url().includes("/browser/pieces?") && request.url().includes("at="));
+    held.resolve();
+    await (await (await given).response())!.finished();
+    await button(page, "확인").click();
+    await until("the page has read it", () => form.said.length > before);
+    assert.deepEqual(form.said.slice(before), ["cv 이력서.pdf says on my laptop"]);
+    await card.waitFor({ state: "detached" });
+    await page.unroute(pieces);
+    await page.getByRole("heading", { name: "Terms" }).waitFor();
+    await button(page, "창 닫기").click();
+    await page.getByRole("heading", { name: "Order" }).waitFor();
+    await button(page, "돌려주기").click();
+    await button(page, "넘겨받기").waitFor();
+    await comes(() => driver.navigate(at("/")));
+  });
+  await check("a file that the page saves lands in the PC's folder for downloads, under its own name and beside those that are there, and the person is told so in one line", async () => {
+    const folder = join(hub.home, "Downloads"), address = page.getByRole("textbox", { name: "주소", exact: true }), read = page.locator(".box").getByRole("button", { name: "닫기", exact: true }).last();
+    const saved = async (name: string): Promise<void> => {
+      await page.getByText(new RegExp(`^${RegExp.escape(name)} 파일을 .+의 ~/Downloads에 저장했어요$`)).waitFor();
+      assert.equal(await Bun.file(join(folder, name)).text(), "30,000원");
+    };
+    await comes(() => driver.navigate(form.url));
+    // the agent hears where to look, and the person what came of it
+    await assert.rejects(driver.navigate(`${form.url}receipt`), { code: "browser_leads_to_file" });
+    await saved("영수증 12_27.pdf");
+    assert.ok((await driver.read()).url.startsWith(form.url));
+    await button(page, "넘겨받기").click();
+    await page.getByText("내가 쓰고 있어요").waitFor();
+    await until("a picture of its size", () => sharp(page));
+    // the window that this opens is gone again by itself
+    await page.mouse.click(...await on(page, 60, 625));
+    await saved("영수증 12_27 (1).pdf");
+    await saveEvidence(page, evidence, "live-saved.png");
+    await until("its window is gone", async () => await windows() === 0);
+    await read.click();
+    await page.getByText(/저장했어요$/).waitFor({ state: "detached" });
+    await address.fill(`${form.url}receipt`);
+    await page.keyboard.press("Enter");
+    await saved("영수증 12_27 (2).pdf");
+    await until("the page is where it was", async () => await address.inputValue() === form.url.replace(/^http:\/\/|\/$/g, ""));
+    assert.deepEqual(readdirSync(folder).sort(), ["영수증 12_27 (1).pdf", "영수증 12_27 (2).pdf", "영수증 12_27.pdf"]);
+    await button(page, "돌려주기").click();
+    await button(page, "넘겨받기").waitFor();
+    await comes(() => driver.navigate(at("/")));
   });
   await check("the person opens a site themselves, goes back and on, and it ends with its box", async () => {
     await page.goto(screenOf(other));
@@ -583,10 +768,11 @@ const report = await withBrowser(undefined, (browser) => withLiveStack("panel", 
     await saveEvidence(page, evidence, "live-empty.png");
     const address = page.getByRole("textbox", { name: "주소", exact: true });
     heard = [];
-    await address.fill(elsewhere);
-    await page.keyboard.press("Enter");
-    await page.getByRole("heading", { name: "지원서" }).waitFor();
-    await until("a picture of its size", () => sharp(page));
+    await comes(async () => {
+      await address.fill(elsewhere);
+      await page.keyboard.press("Enter");
+      await page.getByRole("heading", { name: "지원서" }).waitFor();
+    });
     await page.mouse.click(...await on(page, 30, 280));
     await page.getByRole("heading", { name: "Second" }).waitFor();
     assert.equal(await address.inputValue(), `localhost.:${site.port}/second`);
@@ -607,7 +793,7 @@ const report = await withBrowser(undefined, (browser) => withLiveStack("panel", 
     await page.getByText("내가 쓰고 있어요").waitFor();
     await sdk.terminals.get(pane).close();
     const second = await (await appContext(browser, SCREEN)).newPage();
-    await second.goto(`${hub.origin}/next/pane/${encodeURIComponent(other)}`);
+    await second.goto(`${hub.origin}/pane/${encodeURIComponent(other)}`);
     await second.getByRole("link", { name: "지원서" }).click();
     await second.getByText("이 페이지를 연 터미널은 닫혔어요").waitFor();
     await until("a picture of its size", () => sharp(second));
@@ -616,6 +802,8 @@ const report = await withBrowser(undefined, (browser) => withLiveStack("panel", 
     await second.getByText("닫힌 페이지예요.").waitFor();
     assert.deepEqual(await sdk.browser.list(), []);
     await second.context().close();
+    // nor is anything of their own device kept here for it
+    await until("their files are gone with it", () => lent().length === 0);
   });
   await check("no script of the client failed", async () => assert.deepEqual(faults, []));
   await context.close();

@@ -1,29 +1,48 @@
-import { afterEach, beforeEach, expect, it, jest } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test";
 import type { OtherPcCandidate, OtherPcTransport } from "./lib/relay/otherPc.ts";
 import { RelayPcOfflineError, RelayRefusedError, RelayUnreachableError } from "./lib/relay/channel.ts";
 import { CarrierDownError } from "./lib/transport.ts";
-import { PhonePc, PhonePcs } from "./pcs.ts";
+import { reloadPage } from "./lib/relay/fits.ts";
+import { loadedAnew, PhonePc, PhonePcs } from "./pcs.ts";
 import { Shown } from "./shown.ts";
 import { holdBack, LateSocket } from "./socket.ts";
-import { OtherWay } from "./tunnel.ts";
 
 /** A PC over a transport whose connection the test takes away and gives back. */
 function reached(answer: (target: string) => Response, version = "0.6.0") {
   let looks: (() => void)[] = [], tolds = 0;
-  const asked: string[] = [];
+  const asked: string[] = [], waiters: { count: number; resolve: () => void }[] = [];
+  const notify = (): void => { for (const waiter of waiters.splice(0)) if (looks.length >= waiter.count) waiter.resolve(); else waiters.push(waiter); };
   const transport = {
-    route: "relay" as "relay" | undefined, server: { version },
-    onRouteChange: (look: () => void) => { looks.push(look); return () => { looks = looks.filter((one) => one !== look); }; },
+    route: "relay" as "relay" | undefined, server: { version, relayProtocol: 1 } as { version: string; relayProtocol: number; minSupportedClient?: string },
+    onRouteChange: (look: () => void) => { looks.push(look); notify(); return () => { looks = looks.filter((one) => one !== look); }; },
     fetch: async (target: string) => { if (!transport.route) throw new CarrierDownError(); asked.push(target); return answer(target); },
     openSocket: (target: string) => { asked.push(target); return Object.assign(new EventTarget(), { send: () => {} }); },
     close: () => {},
   };
   const pc = new PhonePc({ server_id: "a".repeat(32) } as OtherPcCandidate, () => { tolds += 1; }, () => async () => transport as unknown as OtherPcTransport);
-  return { pc, asked, waits: () => looks.length, told: () => tolds, route: (route: "relay" | undefined) => { transport.route = route; for (const look of looks) look(); } };
+  const waitFor = (count: number): Promise<void> => looks.length >= count ? Promise.resolve() : new Promise((resolve) => waiters.push({ count, resolve }));
+  return { pc, asked, updates: (server: typeof transport.server) => { transport.server = server; }, waits: () => looks.length, waitFor, told: () => tolds, route: (route: "relay" | undefined) => { transport.route = route; for (const look of looks) look(); } };
 }
-/** All that waits for nothing but its turn has gone on. */
-const turn = (): Promise<void> => new Promise((done) => { setImmediate(done); });
 const stream = (): Response => new Response("data: {}\n\n", { headers: { "content-type": "text/event-stream" } });
+const online = async (pc: PhonePc): Promise<void> => {
+  const deadline = Date.now() + 2_000;
+  while ((await pc.fetch("/v1/events")).status !== 200) {
+    if (Date.now() > deadline) throw new Error("the PC did not come online");
+    await Bun.sleep(25);
+  }
+};
+
+it("checks even a carrier that still looks open, and retries a disconnected one", async () => {
+  const calls: string[] = [];
+  const transport = { route: "relay" as "relay" | undefined, close() {}, probeCarrier() { calls.push("probe"); }, reconnectNow() { calls.push("retry"); } };
+  const pc = new PhonePc({ server_id: "a".repeat(32) } as OtherPcCandidate, () => {}, () => async () => transport as unknown as OtherPcTransport);
+  await pc.connected();
+  pc.again();
+  transport.route = undefined;
+  pc.again();
+  expect(calls).toEqual(["probe", "retry"]);
+  pc.close();
+});
 
 it("lets what only listens wait for the connection, and says of all else at once that the PC has not heard of it", async () => {
   const { pc, asked, route } = reached(stream);
@@ -37,35 +56,12 @@ it("lets what only listens wait for the connection, and says of all else at once
   expect(asked).toEqual(["/v1/events"]);
 });
 
-it("asks on at once over the other way where the first was left for it, and not where the PC was lost", async () => {
-  const asked: string[] = [];
-  let lose: (error: Error) => void = () => {};
-  // each is listened to once as it is opened, and once more by who waits for it
-  let left = 2, waited = Promise.withResolvers<void>();
-  const way = (name: string, route?: "relay") => ({ route, server: { version: "0.6.0" }, onRouteChange: () => { if (--left === 0) waited.resolve(); return () => {}; }, fetch: async () => { asked.push(name); return stream(); }, close: () => {} }) as unknown as OtherPcTransport;
-  const opened = [way("first"), way("second", "relay"), way("third")];
-  const pc = new PhonePc({ server_id: "a".repeat(32) } as OtherPcCandidate, () => {}, () => async (_, __, fatal) => { lose = fatal; return opened.shift()!; });
-  await pc.connected();
-  const events = pc.fetch("/v1/events");
-  await waited.promise;
-  [left, waited] = [4, Promise.withResolvers()];
-  lose(new OtherWay());
-  expect((await events).status).toBe(200);
-  expect(asked).toEqual(["second"]);
-  lose(new OtherWay());
-  const more = pc.fetch("/v1/events");
-  await waited.promise;
-  lose(new RelayPcOfflineError());
-  expect((await more).status).toBe(503);
-  expect(asked).toEqual(["second"]);
-});
-
 it("opens a socket once the connection is back, and closes one to a PC that is off", async () => {
-  const { pc, asked, waits, route } = reached(stream), later = (open: Promise<WebSocket>): Promise<string> => new Promise((resolve) => { const socket = new LateSocket(() => open); socket.onopen = () => { resolve("open"); }; socket.onclose = () => { resolve("closed"); }; });
+  const { pc, asked, waitFor, route } = reached(stream), later = (open: Promise<WebSocket>): Promise<string> => new Promise((resolve) => { const socket = new LateSocket(() => open); socket.onopen = () => { resolve("open"); }; socket.onclose = () => { resolve("closed"); }; });
   await pc.connected();
   route(undefined);
   const opened = pc.openSocket("/v1/panes/p1/terminal"), told = later(opened);
-  while (!waits()) await turn();
+  await waitFor(1);
   expect(asked).toEqual([]);
   route("relay");
   (await opened).dispatchEvent(new Event("open"));
@@ -73,12 +69,49 @@ it("opens a socket once the connection is back, and closes one to a PC that is o
   expect(await later(new PhonePc({ server_id: "a".repeat(32) } as OtherPcCandidate, () => {}, () => async () => { throw new CarrierDownError(); }).openSocket("/v1/panes/p1/terminal"))).toBe("closed");
 });
 
+it("shares one open even with a reader called back by the relay, and ignores a past open after a restart", async () => {
+  const attempts: { fail: (error: Error) => void; away: (yes: boolean) => void }[] = [];
+  const again = Promise.withResolvers<OtherPcTransport>();
+  const transport = { route: "relay", server: { version: "0.6.0", relayProtocol: 1 }, fetch: async () => stream(), close() {} } as unknown as OtherPcTransport;
+  let looking: Promise<OtherPcTransport | null> | undefined;
+  const pc = new PhonePc({ server_id: "a".repeat(32) } as OtherPcCandidate, () => {}, (away) => async (_, __, fail) => {
+    attempts.push({ fail, away });
+    if (attempts.length === 1) {
+      away(true);
+      return await again.promise;
+    }
+    return transport;
+  }, () => { if (attempts.length === 1 && !looking) looking = pc.connected(); });
+  expect((await pc.fetch("/v1/events")).status).toBe(503);
+  expect(await looking).toBeNull();
+  expect(attempts.length).toBe(1);
+  const reopened = pc.connected();
+  again.resolve(transport);
+  await reopened;
+  attempts[0]!.fail(new RelayPcOfflineError());
+  pc.again();
+  await Promise.all([pc.connected(), pc.connected()]);
+  attempts[0]!.away(true);
+  attempts[0]!.fail(new RelayUnreachableError(1006));
+  expect(pc.cause).toBeUndefined();
+  expect((await pc.fetch("/v1/events")).status).toBe(200);
+  expect(attempts.length).toBe(2);
+  pc.close();
+});
+
 it("says at once that the PC is off once the relay says so, and answers when it has come", async () => {
   const transport = Promise.withResolvers<OtherPcTransport>();
-  const pc = new PhonePc({ server_id: "a".repeat(32) } as OtherPcCandidate, () => {}, (away) => async () => { away(true); return await transport.promise; });
+  let opens = 0;
+  const pc = new PhonePc({ server_id: "a".repeat(32) } as OtherPcCandidate, () => {}, (away) => async () => {
+    opens += 1;
+    if (opens === 1) { away(true); return await transport.promise; }
+    away(false);
+    return await transport.promise;
+  });
   expect((await pc.fetch("/v1/events")).status).toBe(503);
-  transport.resolve({ route: "relay", server: { version: "0.6.0" }, fetch: async () => stream() } as unknown as OtherPcTransport);
-  while ((await pc.fetch("/v1/events")).status !== 200) await turn();
+  transport.resolve({ route: "relay", server: { version: "0.6.0", relayProtocol: 1 }, fetch: async () => stream() } as unknown as OtherPcTransport);
+  pc.again();
+  await online(pc);
 });
 
 it("knows an Ovis from before the new screens, by its version or by the page it answers with", async () => {
@@ -92,11 +125,11 @@ it("knows an Ovis from before the new screens, by its version or by the page it 
 });
 
 it("tells who waits for the connection once there will be none, and opens nothing after it was closed", async () => {
-  const { pc, asked, waits, route } = reached(stream);
+  const { pc, asked, waitFor, route } = reached(stream);
   await pc.connected();
   route(undefined);
   const events = pc.fetch("/v1/events"), socket = pc.openSocket("/v1/panes/p1/terminal").then(() => "open", () => "none");
-  while (waits() < 2) await turn();
+  await waitFor(2);
   pc.close();
   expect([(await events).status, await socket]).toEqual([503, "none"]);
   expect((await pc.fetch("/v1/events")).status).toBe(503);
@@ -120,7 +153,7 @@ it("stays closed once it was, whatever becomes of the socket behind it", async (
 
 it("says why the PC is not reached as far as that is known, and tries it at once for who asks", async () => {
   let fails: Error | null = new RelayUnreachableError(1006), opens = 0, asked = 0, looks: (() => void)[] = [];
-  const causes: unknown[] = [], transport = { route: "relay" as "relay" | undefined, unreached: undefined as "pc" | "relay" | "places" | undefined, server: { version: "0.6.0" }, onRouteChange: (look: () => void) => { looks.push(look); return () => { looks = looks.filter((one) => one !== look); }; }, reconnectNow: () => { asked += 1; }, fetch: async () => stream(), close: () => {} };
+  const causes: unknown[] = [], transport = { route: "relay" as "relay" | undefined, unreached: undefined as "pc" | "relay" | "places" | undefined, server: { version: "0.6.0", relayProtocol: 1 }, onRouteChange: (look: () => void) => { looks.push(look); return () => { looks = looks.filter((one) => one !== look); }; }, reconnectNow: () => { asked += 1; }, fetch: async () => stream(), close: () => {} };
   const pc: PhonePc = new PhonePc({ server_id: "a".repeat(32) } as OtherPcCandidate, () => {}, () => async () => { opens += 1; if (fails) throw fails; return transport as unknown as OtherPcTransport; }, () => { causes.push(pc.cause); });
   expect([(await pc.fetch("/v1/events")).status, pc.cause]).toEqual([503, "relay"]);
   // it is not tried anew before its time, but for who asks
@@ -142,6 +175,26 @@ it("says why the PC is not reached as far as that is known, and tries it at once
   expect(causes).toEqual(["relay", "other", "pc", undefined, undefined, "places"]);
   pc.again();
   expect(asked).toBe(1);
+});
+
+it("keeps a visible page's retry at AGAIN_MS while its PC is offline", async () => {
+  jest.useFakeTimers();
+  try {
+    let opens = 0;
+    const pc = new PhonePc({ server_id: "a".repeat(32) } as OtherPcCandidate, () => {}, () => async () => {
+      opens += 1;
+      throw new RelayPcOfflineError();
+    });
+    const offline = async (): Promise<number> => (await pc.fetch("/v1/events")).status;
+    expect([await offline(), opens]).toEqual([503, 1]);
+    jest.advanceTimersByTime(1_499);
+    expect([await offline(), opens]).toEqual([503, 1]);
+    jest.advanceTimersByTime(1);
+    expect([await offline(), opens]).toEqual([503, 2]);
+    jest.advanceTimersByTime(1_500);
+    expect([await offline(), opens]).toEqual([503, 3]);
+    pc.close();
+  } finally { jest.useRealTimers(); }
 });
 
 it("says that nobody is there for the PC as soon as the relay does, while it is still waited for", async () => {
@@ -275,4 +328,153 @@ it("holds to the sign-in that came last, whichever is read or answered last, and
   await turns();
   expect((await pcs.find(OTHER))?.candidate.browser?.signInId).toBe("i2");
   expect(shown.list().map(({ name }) => name)).toEqual(["", "Attic"]);
+});
+
+it("keeps nothing of a sign-in beside the list of the account's PCs, and has a sign-in without a key register one", async () => {
+  jest.useFakeTimers();
+  const session = { account: "me", sign_in_id: "i1", access_token: "secret-a", refresh_token: "secret-r" };
+  let registers = 0;
+  const pcs = new PhonePcs(new Shown(ME), () => {}, { devices: { list: async () => [] }, accounts: { get: (async () => session) as never }, account: () => ({ list: async () => ({ account: "me", browserSignInId: null, signInAgain: session, pcs: [] }) as never }), registers: async () => { registers += 1; } });
+  await pcs.find(OTHER);
+  const kept = localStorage.getItem("ovis:next-account-pcs")!;
+  expect(JSON.parse(kept)).toMatchObject({ account: "me", pcs: [], browserSignInId: null });
+  expect([kept.includes("secret"), registers > 0]).toEqual([false, true]);
+});
+
+it("takes out at its start what an earlier version kept of a sign-in, and leaves the list, whoever is signed in by then", () => {
+  const list = { account: "me", pcs: [{ server_id: OTHER, name: "Studio" }], browserSignInId: null };
+  localStorage.setItem("ovis:next-account-pcs", JSON.stringify({ ...list, signInAgain: { access_token: "secret-a", refresh_token: "secret-r" } }));
+  new Shown(null);
+  expect(JSON.parse(localStorage.getItem("ovis:next-account-pcs")!)).toEqual(list);
+  localStorage.removeItem("ovis:next-account-pcs");
+  new Shown(null);
+  expect(localStorage.getItem("ovis:next-account-pcs")).toBeNull();
+});
+
+it("asks the account anew once a PC came to it or left it on this page", async () => {
+  jest.useFakeTimers();
+  const session = { account: "me", sign_in_id: "i1" }, join = { relay: "wss://relay.test", server_public_key: "k" };
+  let listed = [{ server_id: OTHER, name: "Studio", joined: true, accountOpen: true, join }];
+  const shown = new Shown(ME), pcs = new PhonePcs(shown, () => {}, { devices: { list: async () => [] }, accounts: { get: (async () => session) as never }, account: () => ({ list: async () => ({ account: "me", browserSignInId: "i1", pcs: listed }) as never }) });
+  await pcs.find(OTHER);
+  expect(shown.list().length).toBe(2);
+  listed = [];
+  window.dispatchEvent(new Event("ovis:account-pcs-changed"));
+  for (let i = 0; i < 200 && shown.list().length > 1; i += 1) await Promise.resolve();
+  expect(shown.list().length).toBe(1);
+});
+
+it("takes no list that was asked for before a later one that is there already", async () => {
+  jest.useFakeTimers();
+  const session = { account: "me", sign_in_id: "i1" }, join = { relay: "wss://relay.test", server_public_key: "k" }, asks: PromiseWithResolvers<never>[] = [];
+  const listing = (...pcs: object[]): never => ({ account: "me", browserSignInId: "i1", pcs }) as never, turns = async (): Promise<void> => { for (let i = 0; i < 100; i += 1) await Promise.resolve(); };
+  const shown = new Shown(ME), pcs = new PhonePcs(shown, () => {}, { devices: { list: async () => [] }, accounts: { get: (async () => session) as never }, account: () => ({ list: () => { const one = Promise.withResolvers<never>(); asks.push(one); return one.promise; } }) });
+  void pcs.find(OTHER);
+  await turns();
+  window.dispatchEvent(new Event("ovis:account-pcs-changed"));
+  asks.at(-1)!.resolve(listing());
+  await turns();
+  asks[0]!.resolve(listing({ server_id: OTHER, name: "Studio", joined: true, accountOpen: true, join }));
+  await turns();
+  expect([asks.length, shown.list().length]).toEqual([2, 1]);
+});
+
+it("keeps no older answer over the one that another window has kept since", async () => {
+  jest.useFakeTimers();
+  const session = { account: "me", sign_in_id: "i1" }, late = Promise.withResolvers<never>(), listing = (...names: string[]): never => ({ account: "me", browserSignInId: "i1", pcs: names.map((name) => ({ server_id: OTHER, name })) }) as never;
+  const open = (list: () => Promise<never>): PhonePcs => new PhonePcs(new Shown(ME), () => {}, { devices: { list: async () => [] }, accounts: { get: (async () => session) as never }, account: () => ({ list }) });
+  const slow = open(() => late.promise).find("c".repeat(32));
+  for (let i = 0; i < 50; i += 1) await Promise.resolve();
+  jest.advanceTimersByTime(500);
+  await open(async () => listing()).find("c".repeat(32));
+  late.resolve(listing("Studio"));
+  await slow;
+  expect(JSON.parse(localStorage.getItem("ovis:next-account-pcs")!)).toMatchObject({ pcs: [] });
+});
+
+describe("a PC and a client of two versions", () => {
+  const all = globalThis as { __APP_VERSION__?: string; __ovisAppShell?: unknown };
+  beforeEach(() => { all.__APP_VERSION__ = "0.6.0"; });
+  afterEach(() => { delete all.__APP_VERSION__; delete all.__ovisAppShell; });
+  const meets = async (server: object) => {
+    const said = { told: 0, closed: 0, leaves: [] as string[] };
+    const pc = new PhonePc({ server_id: "a".repeat(32) } as OtherPcCandidate, () => { said.told += 1; }, () => async () => ({ route: "relay", server: { version: "0.6.0", relayProtocol: 1, ...server }, fetch: async () => stream(), close: () => { said.closed += 1; } }) as unknown as OtherPcTransport,
+      undefined, (version) => { said.leaves.push(version); return version === "0.7.0"; });
+    return { pc, said, status: (await pc.fetch("/v1/events")).status };
+  };
+
+  it("tells an app that the PC takes no more, which is not the PC's fault, and holds no page of app.ovis.sh to that", async () => {
+    const newer = { version: "0.8.0", minSupportedClient: "0.6.1" };
+    expect((await meets(newer)).status).toBe(200);
+    all.__ovisAppShell = { bundled: true, platform: "ios" };
+    const { pc, said, status } = await meets(newer);
+    expect({ status, why: pc.why, cause: pc.cause, ...said }).toEqual({ status: 503, why: "app-older", cause: "other", told: 1, closed: 1, leaves: [] });
+    expect((await meets({ ...newer, minSupportedClient: "0.6.0" })).status).toBe(200);
+  });
+
+  it("asks a PC again that was updated while its connection was down", async () => {
+    all.__ovisAppShell = { bundled: true, platform: "ios" };
+    const { pc, updates, route, told, asked } = reached(stream);
+    expect((await pc.fetch("/v1/events")).status).toBe(200);
+    route(undefined);
+    updates({ version: "0.8.0", relayProtocol: 1, minSupportedClient: "0.6.1" });
+    expect([pc.why, told()]).toEqual([undefined, 0]);
+    route("relay");
+    expect([pc.why, told()]).toEqual(["app-older", 1]);
+    await Promise.resolve();
+    expect((await pc.fetch("/v1/panes/p1/message", { method: "POST" })).status).toBe(503);
+    expect(asked).toEqual(["/v1/events"]);
+  });
+
+  it("goes no further with a PC of another relay protocol, and knows which of the two is the old one", async () => {
+    for (const [version, why, status] of [["0.7.0", "app-older", 503], ["0.5.0", "pc-older", 409], ["0.6.0", "needs-update", 409]] as const) {
+      const met = await meets({ version, relayProtocol: 2 });
+      expect([met.pc.why, met.status, met.said.told, met.said.closed]).toEqual([why, status, 1, 1]);
+    }
+  });
+
+  it("leaves for the page of now before anything is sent to a PC that is newer, and asks for it once", async () => {
+    const left = await meets({ version: "0.7.0" });
+    expect([left.status, left.said.closed, left.said.leaves, left.said.told]).toEqual([503, 1, ["0.7.0"], 0]);
+    left.pc.again();
+    expect((await left.pc.fetch("/v1/events")).status).toBe(200);
+    expect(left.said.leaves).toEqual(["0.7.0"]);
+    // the app has no newer page to go for
+    all.__ovisAppShell = { bundled: true, platform: "android" };
+    expect((await meets({ version: "0.7.0" })).said.leaves).toEqual([]);
+  });
+
+  it("loads the page anew once for each version of a PC in a tab, and not where that cannot be written down", () => {
+    const had = Object.getOwnPropertyDescriptor(globalThis, "window"), kept = new Map<string, string>(), loads: (string | null)[] = [], load = async (id: string | null) => { loads.push(id); };
+    const tab = (sessionStorage: object): void => { Object.defineProperty(globalThis, "window", { configurable: true, value: { sessionStorage } }); };
+    try {
+      tab({ getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => { kept.set(key, value); } });
+      const goes = (version: string): boolean => loadedAnew("pc", version, () => false, load);
+      expect([goes("0.7.0"), goes("0.7.0"), goes("0.7.1")]).toEqual([true, false, true]);
+      tab({ getItem: () => null, setItem: () => { throw new Error("private"); } });
+      expect(goes("0.8.0")).toBe(false);
+      expect(loads).toEqual(["pc", "pc"]);
+    } finally { if (had) Object.defineProperty(globalThis, "window", had); else Reflect.deleteProperty(globalThis, "window"); }
+  });
+
+  it("stays where somebody began to type while the page of now was being got", async () => {
+    const names = ["window", "navigator", "caches"] as const, had = names.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+    let loads = 0, typed = false, got = Promise.withResolvers<void>();
+    const give = (name: string, value: object): void => { Object.defineProperty(globalThis, name, { configurable: true, value }); };
+    try {
+      give("window", { location: { reload: () => { loads += 1; } } });
+      give("navigator", { serviceWorker: { getRegistration: async () => ({ update: () => got.promise }) } });
+      give("caches", { open: async () => ({ put: async () => {} }) });
+      const stays = reloadPage("pc", () => typed);
+      typed = true;
+      got.resolve();
+      await stays;
+      expect(loads).toBe(0);
+      [typed, got] = [false, Promise.withResolvers<void>()];
+      const goes = reloadPage("pc", () => typed);
+      got.resolve();
+      await goes;
+      expect(loads).toBe(1);
+    } finally { for (const [name, was] of had) if (was) Object.defineProperty(globalThis, name, was); else Reflect.deleteProperty(globalThis, name); }
+  });
 });

@@ -3,10 +3,11 @@ import { join } from "node:path";
 import { Event, type Pane } from "../protocol/v1.ts";
 import { arrange, stateOf } from "./core.ts";
 import { appLayout as layoutOf, ownLayout } from "./core-layout.ts";
+import { Chats } from "./chats.ts";
 import { createNext, type Host } from "./index.ts";
 import { List } from "./list.ts";
 import { Pulls } from "./pulls.ts";
-import type { Rests } from "./rests.ts";
+import { Rests } from "./rests.ts";
 import { type Found, Homes, type Reading, type Runtime, type State } from "./runtime.ts";
 
 const reading: Reading = {
@@ -39,6 +40,56 @@ it("keeps the list while the runtime does not answer, and says so", async () => 
   await list.refresh();
   expect(events[4]).toMatchObject({ put: [{ kind: "pc", problem: null }, { kind: "workspace", panes: [] }], gone: ["pane:p"] });
   end();
+});
+
+it("tells of a pane that ended by itself for a minute, whether the runtime's list or the host said first that it is over, and of no other one", async () => {
+  try {
+    const at = 1_790_000_000_000, two: Reading = { ...reading, panes: [reading.panes[0]!, { ...reading.panes[0]!, id: "q", own: "w2:q", term: "t2", agent: null, given: "Logs" }] }, now: { reading: Reading | null } = { reading: two };
+    setSystemTime(at);
+    const list = new List(fake(now), "desk", 1_000, undefined, undefined, undefined, null, (pane) => pane === "p" ? { quiet: true, finish: "held" } : {});
+    const ended = (): unknown => (list.all() as Event & { type: "all" }).entities.flatMap((entity) => entity.kind === "pc" ? [entity.ended?.map(({ id, at, title, agent, quiet, finish }) => [id, at, title, agent?.id, quiet, finish])] : [])[0];
+    await list.refresh();
+    list.ended("p");
+    now.reading = { ...two, panes: [two.panes[1]!] };
+    await list.refresh();
+    expect(ended()).toEqual([["p", at, "Fix", "claude", true, "held"]]);
+    // the list had it first, and the host calls it as herdr does since it went to another workspace; of one that nobody knew there is nothing to tell
+    now.reading = { ...two, panes: [] };
+    setSystemTime(at + 30_000);
+    await list.refresh();
+    setSystemTime(at + 31_000);
+    for (const pane of ["w2:q", "q", "none"]) list.ended(pane);
+    // the host may say it once more
+    setSystemTime(at + 32_000);
+    list.ended("w2:q");
+    await list.refresh();
+    expect(ended()).toEqual([["p", at, "Fix", "claude", true, "held"], ["q", at + 31_000, "Logs", undefined, undefined, undefined]]);
+    setSystemTime(at + 62_000);
+    await list.refresh();
+    expect(ended()).toEqual([["q", at + 31_000, "Logs", undefined, undefined, undefined]]);
+    setSystemTime(at + 95_000);
+    await list.refresh();
+    expect(ended()).toBeUndefined();
+  } finally { setSystemTime(); }
+});
+
+it("asks how its agents are while it still looks for the chat that is open, and not only after that", async () => {
+  const { promise: asked, resolve } = Promise.withResolvers<void>();
+  using _rests = spyOn(Rests.prototype, "of").mockImplementation(async (panes) => { resolve(); return [...panes]; });
+  // it is found only once they were asked: one after the other this would never end
+  using _marks = spyOn(Chats.prototype, "marks").mockImplementation(async () => { await asked; return new Map([["p", "chat"]]); });
+  const list = new List(fake({ reading }), "desk");
+  await list.refresh();
+  expect(list.all()).toMatchObject({ entities: expect.arrayContaining([expect.objectContaining({ kind: "pane", id: "p", chat: "chat" })]) });
+});
+
+it("takes a chat that was opened for no change of what its agent does, where its record tells its turns", async () => {
+  const seen: (string | undefined)[] = [];
+  using _rests = spyOn(Rests.prototype, "of").mockImplementation(async (panes, marks) => { seen.push(marks.get("p")); return [...panes]; });
+  using _marks = spyOn(Chats.prototype, "marks").mockResolvedValue(new Map());
+  using _selection = spyOn(Chats.prototype, "selection").mockReturnValue("c1");
+  for (const id of ["omo", "claude"]) await new List(fake({ reading: { ...reading, panes: [{ ...reading.panes[0]!, agent: { id, name: id } }] } }), "desk").refresh();
+  expect(seen).toEqual(["1", "1 c1"]);
 });
 
 it("asks for no pull requests where somebody turned them off", async () => {

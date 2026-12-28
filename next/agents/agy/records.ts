@@ -53,12 +53,12 @@ function helpersIn(home: string, id?: string): Set<string> {
   } catch { return new Set(); }
 }
 
-/** The conversation this pane's process holds open: a path, "" for unwritten, undefined when unknown. */
-async function ownRecord(running: Running, _records?: readonly string[], fresh = false): Promise<string | undefined> {
+/** The conversation this pane's process holds open: a path, `begun` for unwritten, undefined when unknown. */
+async function ownRecord(running: Running, _records?: readonly string[], fresh = false): Promise<string | { begun: string } | null | undefined> {
   const found = await ownedLock(running, homeDir(), fresh);
-  if (!found) return undefined;
+  if (!found) return found;
   if (helpersIn(found.root, found.session).size > 0) return undefined;
-  if (!found.exists) return "";
+  if (!found.exists) return { begun: found.path };
   return await isIgnored(found.path) ? undefined : found.path;
 }
 
@@ -173,8 +173,24 @@ const inputOf = ({ CommandLine, Path, toolSummary, ...rest }: Json): Json => ({
   ...CommandLine === undefined ? {} : { command: CommandLine }, ...Path === undefined ? {} : { path: Path }, ...toolSummary === undefined ? {} : { description: toolSummary }, ...rest,
 });
 
+/** A tool can outlive the reply. A cancellation or refused permission can also end it without another planner step. */
+function activity(line: Json): Told[] {
+  const { type, status, error, tool_calls, content } = line, at = Date.parse(line["created_at"]) || null;
+  if (type === "ERROR_MESSAGE") return [{ type: "activity", working: false, failed: true, at }];
+  if (type === "USER_INPUT") return [{ type: "activity", working: true, at }];
+  if (type === "SYSTEM_MESSAGE" && line["source"] === "SYSTEM" && /\[Message\]\s+(?:timestamp=\S+\s+)?sender=\S+/.test(content)) return [{ type: "activity", working: true, wake: true, at }];
+  if (type === "CHECKPOINT") return [{ type: "activity", source: "checkpoint", working: false, at }];
+  if (type !== "GENERIC" && type !== "PLANNER_RESPONSE") return [];
+  if (status === "CANCELED" || (status === "ERROR" && /: user denied permission\b/.test(error))) return [{ type: "activity", working: false, at }];
+  if (type === "PLANNER_RESPONSE") {
+    if (status === "ERROR") return [{ type: "activity", working: false, failed: true, at }];
+    if (status === "DONE") return [{ type: "activity", working: !!tool_calls?.length, at }];
+  }
+  return [];
+}
+
 const kept = jsonlRecords({
-  of, tell, about, steers: true,
+  of, tell: (line) => [...tell(line), ...activity(line)], about, steers: true,
   // going back to an earlier message counts on from its step
   place: (line) => ({ id: String(line["step_index"]), parent: line["step_index"] > 0 ? String(line["step_index"] - 1) : null, prompt: line["type"] === "USER_INPUT" }),
 });

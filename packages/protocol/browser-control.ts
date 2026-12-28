@@ -9,7 +9,7 @@
  *   shows the panel. The panel shows that browser's page while the control lasts, a site that refuses to be framed
  *   included.
  * - `profile`: `agent`, the agent browser's own profile, one per PC in Ovis's state folder: what an agent signs in to
- *   stays signed in for the next control. `fresh`: an empty profile asked for at the start, gone with the control.
+ *   stays signed in for the next control. `fresh`: an empty profile asked for at the start, gone with the page.
  *   Neither the viewer's cookies and sign-ins nor the PC user's own browser profile are used, and the agent never
  *   reaches another tab: one control is one page, with the windows that it opens.
  * - `window`: such a window stands in front of the page, the newest of those that are open. It is what the panel shows and
@@ -17,13 +17,16 @@
  *   of them closes it.
  * - `dialog`: a script of the page has opened one (`alert`, `confirm`, `prompt`), or the page asks whether it may be left. It
  *   stands still until whoever has it answers: an agent is told so (`browser_dialog_open`) rather than kept waiting.
+ * - `file`: a field of the page asks for one. An agent gives none: it hands the page over, or goes on, and the field gets none.
  * - `agent`: the pane that started it. Only the key that start returned drives it (the server keeps its sha256).
  * - `holder`: who has the page now. `person` from the moment the person uses the page in the panel until they hand it
  *   back or leave it alone for `PERSON_HOLD_MS`, or from the moment they take it, or the agent hands it over with a
  *   reason, until they hand it back, however long that is. Meanwhile the agent can neither act on the page nor learn
  *   what is on it: its actions, reads and screenshots are refused (`browser_control_paused`), the ones under way
  *   included, and none is queued for later.
- * The control ends with that pane, with the panel, or when the agent ends it. One agent drives a page at a time.
+ * The control ends with that pane, with the panel, or when the agent ends it. One agent drives a page at a time. A page whose
+ * agent has ended its control stays open for the person, and the record of it, with nobody who drives it: the same conversation
+ * goes on there with its next start, any other agent gets a new page at the panel's address.
  *
  * Who may do what:
  * - The agent's side (start, act, hand-over, end) is answered only for a caller on this PC: its own loopback, not forwarded,
@@ -96,7 +99,7 @@ export interface ControlAgent {
   terminal_id?: string;
 }
 
-/** What was last done to the page, and by whom: the panel says it. Typed text is never repeated, only its length. */
+/** What was last done to the page, and by whom: the panel says it. Typed text is never repeated, only its length; and of a secret field, or one that nobody could ask about, neither that nor which it was. */
 export interface ControlAction {
   by: ControlHolder;
   kind: "navigate" | "read" | "click" | "type" | "press" | "scroll" | "screenshot" | "close-window" | "answer-dialog" | "take-over" | "hand-over" | "hand-back";
@@ -122,6 +125,20 @@ export interface PageDialog {
   value?: string;
 }
 
+/** A file that a field of the page asks for, or of a window of it. The page goes on meanwhile. */
+export interface PageFile {
+  /** another one each time */
+  id: string;
+  /** the site that asks, as with a dialog */
+  from: string;
+  /** the kinds that the field takes, as its `accept` names them; absent where that is any */
+  takes?: string;
+  /** it takes several */
+  many?: true;
+  /** it wants a whole folder */
+  folder?: true;
+}
+
 export interface BrowserControl {
   panel_id: string;
   machine_id: string;
@@ -134,6 +151,8 @@ export interface BrowserControl {
   window?: boolean;
   /** the dialog that is open; absent where none is, and to an agent while a person holds the page */
   dialog?: PageDialog;
+  /** the file that a field asks for, the first of several; absent as a dialog is */
+  file?: PageFile;
   holder: ControlHolder;
   /**
    * while the person uses it: when the page goes back to the agent unless they act again (server clock, ms); absent for
@@ -228,8 +247,8 @@ export type ActionResult =
   | { kind: "read"; page: PageRead }
   /** `window` where it is of a window in front of the page, or led there */
   | { kind: "screenshot"; mime: "image/png"; data: string; window?: true }
-  /** `dialog`: one is open, mostly for what was done just then */
-  | { kind: "done"; url: string; title: string; window?: true; dialog?: PageDialog };
+  /** `dialog`: one is open, mostly for what was done just then, as `file` is asked for */
+  | { kind: "done"; url: string; title: string; window?: true; dialog?: PageDialog; file?: PageFile };
 
 /** The person's input in the panel, as on a page of CONTROL_VIEWPORT. */
 export type PersonInput =

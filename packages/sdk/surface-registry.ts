@@ -838,7 +838,7 @@ const SURFACE_SPECS = [
     name: "browser.close",
     category: "browser",
     access: "write",
-    description: "Let go of a browser panel for one tab, or close it for every tab. Refused while the person holds its page (browser_control_paused).",
+    description: "Close a browser panel and its page (or let go of it for one tab). Refused while the person holds its page (browser_control_paused).",
     schema: z.strictObject({
       panelId: PANEL_ID,
       tabId: NON_EMPTY.optional(),
@@ -848,7 +848,7 @@ const SURFACE_SPECS = [
     name: "browser.control",
     category: "browser",
     access: "write",
-    description: "Start driving a browser panel's page as the agent in paneId (a pane of this PC), from this PC, in the agent browser's own profile (sign-ins kept) or, with fresh, an empty one gone with the control. Returns the control, its key, cdp: the page's DevTools Protocol address on this PC's loopback, for Playwright's connectOverCDP with the key in the header cdp.header, and handOver: what stays the person's to do on this PC.",
+    description: "Start driving a browser panel's page as the agent in paneId (a pane of this PC), from this PC, in the agent browser's own profile (sign-ins kept) or, with fresh, an empty one gone with the page. It opens a new page at the panel's address, or goes on in the one that the person left to you or that you left with browser.end in this conversation. Returns the control, its key, cdp: the page's DevTools Protocol address on this PC's loopback, for Playwright's connectOverCDP with the key in the header cdp.header, and handOver: what stays the person's to do on this PC.",
     schema: z.strictObject({
       panelId: PANEL_ID,
       paneId: NON_EMPTY,
@@ -890,7 +890,7 @@ const SURFACE_SPECS = [
     name: "browser.click",
     category: "browser",
     access: "write",
-    description: "Click an element of the controlled page by selector, or a point { x, y } of it as the latest browser.screenshot shows it.",
+    description: "Click an element of the controlled page by selector, or a point { x, y } of it as the latest browser.screenshot shows it. Where the answer has file, the page asks for one: only the person can give it, after browser.hand_over.",
     schema: z.strictObject({
       ...BROWSER_DRIVER_FIELDS,
       selector: NON_EMPTY.optional(),
@@ -961,7 +961,7 @@ const SURFACE_SPECS = [
     name: "browser.hand_over",
     category: "browser",
     access: "write",
-    description: "Give the controlled page to the person for what is theirs to do: a sign-in, a code, a password, the last press that pays, sends an application, posts or deletes. They are told on their devices. You can neither act on the page nor read it until they give it back: then wait with the shell command `ovis sdk follow PANEL_ID`, or browser.state with after.",
+    description: "Give the controlled page to the person for what is theirs to do: a sign-in, a code, a password, a file that the page asks for, the last press that pays, sends an application, posts or deletes. They are told on their devices. You can neither act on the page nor read it until they give it back: then wait with the shell command `ovis sdk follow PANEL_ID`, or browser.state with after.",
     schema: z.strictObject({
       ...BROWSER_DRIVER_FIELDS,
       reason: NON_EMPTY.max(MAX_REASON).meta({ description: "What the person is to do, in their language: one line of plain text, without an address. Their alerts show it." }),
@@ -971,7 +971,7 @@ const SURFACE_SPECS = [
     name: "browser.end",
     category: "browser",
     access: "write",
-    description: "End the control of the page. The panel stays open.",
+    description: "Give up control of the page, which stays open in its panel for the person. Your next browser.control of it in this conversation goes on there as you left it; with fresh, then or now, for any other agent, and where Ovis cannot tell the conversation, it opens a new page. browser.close closes the page and its panel.",
     schema: BROWSER_DRIVER_SCHEMA,
   },
 ] as const satisfies readonly SurfaceEntrySpec[];

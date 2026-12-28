@@ -79,7 +79,7 @@ it("calls for a question after ten seconds with a yes and a no, once, and takes 
   await pass(4);
   const call = { kind: "call" as const, language: "en" as const, tag: "p", mark: expect.any(String), pane: "p", title: "Fix the shop", text: "Do you want to proceed?\nbun test", question: "q1", buttons: [{ option: "0", label: "Yes" }, { option: "2", label: "No" }] };
   expect(phone).toEqual([call]);
-  expect(newer).toEqual([{ ...call, language: "ja" }]);
+  expect(newer).toEqual([{ ...call, language: "ja", buttons: [{ option: "0", label: "はい" }, { option: "2", label: "いいえ" }] }]);
   expect(safari).toMatchObject([{ buttons: [{ label: "예" }, { label: "아니요" }] }]);
   // the same question has another id after a new start of Ovis, and is not told again
   await start(pane("blocked"), question({ id: "q2" }));
@@ -446,4 +446,98 @@ it("keeps the devices it can read where one has a wish of a newer version", asyn
   expect(await file()).toMatchObject([{ endpoint: device.endpoint, wishes: { finished: "off" }, tone: "low" }, { endpoint: "https://push.example/other", wishes: { finished: "at night" } }]);
   expect(push.subscribe({ ...device, endpoint: "https://push.example/other" }, null)).toBe("taken");
   expect((await file()).map(({ endpoint }) => endpoint)).toEqual([device.endpoint, "https://push.example/other"]);
+});
+
+it("calls once when a turn leaves a watch, and still calls for a failure on a wake", async () => {
+  const ovis = await start(pane("working")), phone = await subscribe(ovis, "phone", { wishes: { questions: true, finished: "always", failed: true, workers: true } });
+  put(pane("done", { backgroundCount: 2 }));
+  await pass(1);
+  expect(phone).toHaveLength(1);
+  put(pane("working"));
+  put(pane("done", { continued: true, backgroundCount: 1 }));
+  await pass(70);
+  expect(phone).toHaveLength(1);
+  put(pane("working"));
+  put(pane("done", { continued: true, failed: true }));
+  await pass(12);
+  expect(phone).toHaveLength(2);
+});
+
+it("tells the good end of what stopped on an error that nobody wanted to hear of, though the one before was told", async () => {
+  const ovis = await start(pane("working")), phone = await subscribe(ovis, "phone", { wishes: { questions: true, finished: "always", failed: false } });
+  put(pane("done", { backgroundCount: 1 }));
+  await pass(2);
+  expect(phone).toHaveLength(1);
+  // an error on the way of that one leaves it told
+  for (const continued of [{ continued: true as const }, {}]) {
+    put(pane("working"));
+    put(pane("done", { ...continued, failed: true, backgroundCount: 1 }));
+    await pass(12);
+    put(pane("working"));
+    put(pane("done", { continued: true, backgroundCount: 1 }));
+    await pass(70);
+    expect(phone).toHaveLength("continued" in continued ? 1 : 2);
+  }
+});
+
+it("tells the end of what somebody asked for beside a watch also where nobody saw it begin, seconds after the one before", async () => {
+  const ovis = await start(pane("working")), phone = await subscribe(ovis, "phone", { wishes: { questions: true, finished: "always", failed: true } }), at = Date.now();
+  put(pane("done", { since: at, backgroundCount: 1 }));
+  await pass(2);
+  put(pane("done", { since: at + 2_000, backgroundCount: 1 }));
+  await pass(2);
+  expect(phone).toHaveLength(2);
+  // one job less, and an end of the watch's own, are no such
+  put(pane("done", { since: at + 2_000, backgroundCount: 2 }));
+  put(pane("done", { since: at + 4_000, continued: true, backgroundCount: 1 }));
+  await pass(12);
+  expect(phone).toHaveLength(2);
+});
+
+it("sends one finish once to each device though the push service takes its time while a watch wakes and ends, and again only where it was refused", async () => {
+  const ovis = await start(pane("working")), wishes = { questions: true, finished: "always" as const, failed: true };
+  for (const name of ["one", "two"]) await subscribe(ovis, name, { wishes });
+  const sent: string[] = [], answers: ((status: number) => void)[] = [];
+  service.mockImplementation(((to: string) => { sent.push(to.slice(-3)); return new Promise<Response>((answer) => { answers.push((status) => { answer(new Response(null, { status })); }); }); }) as unknown as typeof fetch);
+  const wakes = async (): Promise<void> => { put(pane("working")); await pass(1); put(pane("done", { continued: true, backgroundCount: 1 })); await pass(6); };
+  put(pane("done", { backgroundCount: 1 }));
+  await pass(2);
+  await wakes();
+  expect(sent).toEqual(["one", "two"]);
+  answers[0]!(400);
+  answers[1]!(201);
+  await pass(1);
+  await wakes();
+  expect(sent).toEqual(["one", "two", "one"]);
+  answers[2]!(201);
+  await pass(1);
+  await wakes();
+  expect(sent).toEqual(["one", "two", "one"]);
+});
+
+it("tells each device the first finish it wants, including a long wake after a short turn", async () => {
+  const ovis = await start(pane("working")), long = await subscribe(ovis, "long"), always = await subscribe(ovis, "always", { wishes: { questions: true, finished: "always", failed: true } });
+  await pass(20);
+  put(pane("done", { backgroundCount: 1 }));
+  await pass(2);
+  expect([always.length, long.length]).toEqual([1, 0]);
+  for (let i = 0; i < 2; i++) {
+    put(pane("working"));
+    await pass(70);
+    put(pane("done", { continued: true, backgroundCount: 1 }));
+    await pass(2);
+    expect([always.length, long.length]).toEqual([1, 1]);
+  }
+  put(pane("working"));
+  await pass(70);
+  put(pane("done", { backgroundCount: 1 }));
+  await pass(2);
+  expect([always.length, long.length]).toEqual([2, 2]);
+});
+
+it("does not push a pre-existing finish found after a slow first list", async () => {
+  const ovis = await start(pane("working")), phone = await subscribe(ovis, "phone", { wishes: { questions: true, finished: "always", failed: true } });
+  put(pane("done", { previous: true, backgroundCount: 1 }));
+  await pass(70);
+  expect(phone).toEqual([]);
 });

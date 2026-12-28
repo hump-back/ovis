@@ -2,6 +2,7 @@ import { FIRST } from "../protocol/first.ts";
 import type { Drafts } from "./drafts.ts";
 import { inWords } from "./earlier.ts";
 import { inTime, STORE_MS } from "./kept.ts";
+import { asDraft, withNames } from "./labels.ts";
 import { toEarlier } from "./linked.ts";
 import { isOpen, type Outbox, PASTED, within } from "./outbox.ts";
 import { soon } from "./soon.ts";
@@ -9,8 +10,8 @@ import { say } from "./spoken.tsx";
 import { askPage, screenAt } from "./way.ts";
 import { language } from "./words.ts";
 
-const CLOSED = { en: "The terminal of this link is closed. This is another one of its workspace.", ko: "이 링크의 터미널은 닫혔어요. 같은 워크스페이스의 다른 터미널이에요." }[language];
-const WORKSPACE_CLOSED = { en: "This workspace is not open any more.", ko: "이 워크스페이스는 이제 없어요." }[language];
+const CLOSED = { en: "The terminal of this link is closed. This is another one of its workspace.", ja: "このリンクのターミナルは閉じています。同じワークスペースの別のターミナルです。", zh: "此链接的终端已关闭。这是同一工作区中的另一个终端。", ko: "이 링크의 터미널은 닫혔어요. 같은 워크스페이스의 다른 터미널이에요." }[language];
+const WORKSPACE_CLOSED = { en: "This workspace is not open any more.", ja: "このワークスペースはもう開いていません。", zh: "此工作区已关闭。", ko: "이 워크스페이스는 이제 없어요." }[language];
 /** So long it stays, or until somebody presses it. */
 const CLOSED_MS = 8_000;
 let endLast = (): void => {};
@@ -28,9 +29,10 @@ export function tellClosed(workspace: boolean): void {
   const timer = setInterval(() => { if (Date.now() > over || screenAt(location.href) !== at) end(); }, 250);
   line.addEventListener("click", end);
   // inside #root before Note so a note lies over this passive hint (both on main and with #8196's z-order); wait for React's first commit so createRoot does not clear it
-  if (root === document.body || root.firstElementChild) root.prepend(line);
+  const drawn = (): boolean => root.querySelector(":scope > :not(.boot)") !== null;
+  if (root === document.body || drawn()) root.prepend(line);
   else {
-    watch = new MutationObserver(() => { if (!gone && root.firstElementChild) { watch?.disconnect(); root.prepend(line); } });
+    watch = new MutationObserver(() => { if (!gone && drawn()) { watch?.disconnect(); root.prepend(line); } });
     watch.observe(root, { childList: true });
   }
   say(text);
@@ -38,14 +40,15 @@ export function tellClosed(workspace: boolean): void {
 
 /** More than this its message box does not send. */
 const MOST = 20_000;
-/** Somebody went back to an Ovis of before. It does not know what still waits here: that stands in the message box of its pane there, and is never sent by itself. */
-export async function leave(outbox: Outbox, drafts: Drafts): Promise<void> {
+/** So long the page of the PC may take. */
+const PAGE_MS = 10_000;
+/** Somebody went back to an Ovis of before. It does not know what still waits here: that stands in the message box of its pane there, and is never sent by itself. False, with nothing done, where the PC still hands out these screens, or nobody can tell which, as behind a proxy that keeps /v1 back: loaded again they would lead here again, without an end. */
+export async function leave(outbox: Outbox, drafts: Drafts): Promise<boolean> {
   drafts.leaves = true;
-  // A pre-switch page would keep today=1 in the address through the next update. A PC still serving the new
-  // default (for example behind a proxy that blocked /v1) needs it to prevent a redirect loop.
-  const rolledBack = askPage("/", within(1_500)).then(async (page) =>
+  const isEarlier = await askPage("/", within(PAGE_MS)).then(async (page) =>
     page.ok && page.headers.get("content-type")?.includes("text/html") === true && !(await page.text()).includes(`name="${FIRST}"`),
   ).catch(() => false);
+  if (!isEarlier) return drafts.leaves = false;
   // what the screens have still to write down as they go
   await new Promise((resolve) => { setTimeout(resolve, 100); });
   const hand = async (): Promise<void> => {
@@ -54,10 +57,10 @@ export async function leave(outbox: Outbox, drafts: Drafts): Promise<void> {
       for (const { request, address, pane, what } of outbox.items().filter(isOpen)) {
         if (outbox.isLoose(request) !== loose) continue;
         // that box cannot have files: they wait in the one of these screens, and their names say so there. A long paste is text again, where that box takes it
-        const box = `${address}|${pane}`, files = what.kind === "message" ? what.files.map(({ file }) => file) : [], words = await inWords({ text: what.text ?? "", files });
+        const box = `${address}|${pane}`, files = what.kind === "message" ? what.files.map(({ file }) => file) : [], draft = asDraft({ text: what.text ?? "", files: what.kind === "message" ? what.files : [] }), words = await inWords(draft);
         await outbox.take(request, () => {
           if (over) return false;
-          const fits = drafts.of(box).text.length + words.length < MOST, text = fits ? words : [what.text, ...files.map(({ name }) => `[${name}]`)].filter(Boolean).join("\n\n");
+          const fits = drafts.of(box).text.length + words.length < MOST, text = fits ? words : [withNames(draft.text, draft.pictures), ...draft.files.map(({ name }) => `[${name}]`)].filter(Boolean).join("\n\n");
           if (text) drafts.add(box, { text, files: fits ? files.filter(({ name }) => !PASTED.test(name)) : files });
           return true;
         });
@@ -74,5 +77,6 @@ export async function leave(outbox: Outbox, drafts: Drafts): Promise<void> {
   };
   // one window does it for all: two would write over each other in the box of one pane
   await ("locks" in navigator ? navigator.locks.request("ovis-leave", hand) : hand());
-  toEarlier(undefined, await rolledBack);
+  toEarlier();
+  return true;
 }

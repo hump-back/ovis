@@ -59,6 +59,8 @@ type CoreOptions = Parameters<typeof createTerminalRegistry>[0]["options"] & Con
     attachHeldRetryMs?: number;
     /** has the new screens of this Ovis let go of a pane they hold: whether they did (next/server/terminals.ts) */
     giveWay?: (paneId: string) => Promise<boolean>;
+    /** why these are not to be ended, as one of them is locked (next/server/locks.ts) */
+    refusesEnd?: ConstructorParameters<typeof SessionManager>[1];
     /** what the pane's agent asks its person to do in a web page that it handed over, for as long as it waits for that (browser-control.ts `askedBy`) */
     handedOver?: (paneId: string) => string | undefined;
     attachRelookupForMs?: number;
@@ -83,7 +85,7 @@ export function createCore({ options, shellAgents, devices, preferences, usage, 
   DRAFT_CLEAR_POLL_MS: number;
 }) {
   const sidecar = typeof options.sidecar === "function" ? options.sidecar() : options.sidecar ?? (options.terminalAttach === undefined ? sidecarAvailable() : options.terminalAttach !== false);
-  const sessions = new SessionManager(options.herdrIdentity);
+  const sessions = new SessionManager(options.herdrIdentity, options.refusesEnd);
   const agents = new AgentController(options, sessions, shellAgents, () => preferences.get().settings);
   const { terminalAttach, terminalAttachKnown } = sessions.attachSupport(options.terminalAttach, sidecar);
   const retryFor = options.attachRetryForMs ?? ATTACH_RETRY_FOR_MS;
@@ -183,13 +185,14 @@ export function createCore({ options, shellAgents, devices, preferences, usage, 
     },
   });
   pendingFrames.tasks.watch((receipt, key) => delegations.receipt(receipt, key));
+  const endings = new Set<(pane: string) => void>();
   const status = createStatusHub({ options, sessions, devices, preferences, clients, present, pending, drainPending, holdPendingPane, usage, usageLogin, collies,
     // a journal that cannot be read must not cost an alert
     asking: (terminal) => { try { return asks.waitsIn(terminal); } catch { return false; } },
     handedOver: options.handedOver,
     // the messages first: the old ID's terminal closing holds what it still leases
     paneMoved: (from, to) => { movePendingPane(from, to); paneMoved(from, to); },
-    observed: (message) => { delegations.observe(message); asks.observe(message); workers.observe(message); started.observe(message); },
+    observed: (message) => { if (message.type === "pane-exited") for (const hear of endings) hear(message.pane_id); delegations.observe(message); asks.observe(message); workers.observe(message); started.observe(message); },
     paneGone: (paneId) => { delegations.paneGone(paneId); void asks.settle(); workers.left(paneId); started.gone(paneId); }, workers });
   // the hub's one herdr lifetime: a pane ID the herdr before used names no pane of the next one
   sessions.lifetime.onReplace(() => { watchedOpenCode = new OpenCodePromptState(); watchedOmp = new Map(); promptWatch.replaced(); delegations.runtimeReplaced(); asks.runtimeReplaced(); workers.clear(); started.clear(); });
@@ -252,7 +255,7 @@ export function createCore({ options, shellAgents, devices, preferences, usage, 
 
   return {
     readPaneServices: () => { sessions.lifetime.observe(); return status; },
-    sessions, agents, delegations, workers, started, asks, nativeTasks, jobs, collies, sidecar, serialize, settleAfterTyping, personTyped, push, finishRead, inUse, usedTill, lostAt, logPushError, clientSnapshot, passiveSnapshot, machines, broadcastAll, collector, websocket, contextOf, planOf, countVisit, queueFirstMessage, askFirstMessage, hookTurn, handedChanged,
+    sessions, agents, delegations, workers, started, asks, nativeTasks, jobs, collies, sidecar, serialize, settleAfterTyping, personTyped, push, finishRead, inUse, usedTill, lostAt, onEnded: (hear: (pane: string) => void): void => { endings.add(hear); }, logPushError, clientSnapshot, passiveSnapshot, machines, broadcastAll, collector, websocket, contextOf, planOf, countVisit, queueFirstMessage, askFirstMessage, hookTurn, handedChanged,
     /**
      * Readies an agent's input box before typing a command (such as Claude Code's `/model` switch).
      */

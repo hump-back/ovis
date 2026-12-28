@@ -45,7 +45,7 @@ const fromHere = ({ ctx, loopback, forwarded }: RouteRequest): boolean => loopba
 /**
  * Whether a request may be an agent's, which is told nothing of a page a person holds and does not close it under them:
  * one that names an SDK caller, or one from this PC that no window sent. A window's read carries no Origin, but the
- * app's client numbers each of its requests (apps/web/src/lib/api-request-id.ts).
+ * app's client numbers each of its requests (next/bridge/lib/api-request-id.ts).
  */
 const agentCaller = (route: RouteRequest): boolean =>
   fromSdkCaller(route.request.headers) || (fromHere(route) && !personCaller(route) && !route.request.headers.has("x-request-id"));
@@ -78,7 +78,7 @@ async function control(route: RouteRequest, controls: BrowserControls, id: strin
       const watches = permissions.readOnly || url.searchParams.has("watches") || (bare && !agent && !request.headers.has("x-request-id"));
       const state = await controls.state(id, seq, request.signal, agent || watches);
       if (watches || bare) state.frame = null;
-      if (watches) delete state.control?.dialog;
+      if (watches) for (const its of ["dialog", "file"] as const) delete state.control?.[its];
       return jsonResponse(state satisfies ControlState, 200, NO_STORE);
     }
     if (method === "POST") {

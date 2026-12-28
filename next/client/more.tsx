@@ -1,5 +1,5 @@
 import { Check } from "lucide-react";
-import { type ComponentType, type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type ComponentType, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { later } from "./later.ts";
 import { TOOL, useNarrow } from "./parts.tsx";
 import { t } from "./words.ts";
@@ -23,10 +23,10 @@ export const apart = (choices: readonly Choice[]): Choice[] => choices.map((choi
 /** A button with a list of things to do: a menu at the button with a mouse, a sheet from below on a phone. */
 export const More = (props: MoreProps) => useNarrow() ? <OnPhone {...props} /> : <OnPc {...props} />;
 
-interface MoreProps { label: string; head?: string | undefined; /** None: they are still to come. */ choices: readonly Choice[]; trigger: ReactNode; /** How the button looks, where it is not a tool among others. */ look?: string; /** With which side of the button the menu lines up. */ align?: "start" | "end" | undefined }
+interface MoreProps { label: string; head?: ReactNode; /** None: they are still to come. */ choices: readonly Choice[]; trigger: ReactNode; /** How the button looks, where it is not a tool among others. */ look?: string; /** With which side of the button the menu lines up. */ align?: "start" | "end" | undefined }
 
 export const row = "flex w-full items-center rounded-md px-2 text-left text-text outline-none";
-export const inside = ({ icon: Icon, label, hint, sign, on, keys, ends }: Choice): ReactNode => <><Icon size={18} className={`flex-none wide:size-4 ${ends ? "text-blocked wide:text-dim" : "text-dim"}`} /><span className={`min-w-0 flex-1 truncate ${ends ? "text-blocked" : ""}`}>{label}</span>{sign}{hint && <small className="ml-3 max-w-1/2 flex-none truncate text-xs text-dim">{hint}</small>}{keys && <kbd className="ml-4 font-sans text-xs text-dim max-wide:hidden">{keys}</kbd>}{on !== undefined && <span className="ml-1 grid w-4 flex-none place-items-center">{on && <Check size={14} className="text-accent" role="img" aria-label={t.chosen} />}</span>}</>;
+export const inside = ({ icon: Icon, label, hint, sign, on, keys, ends }: Choice): ReactNode => <><Icon size={18} className={`flex-none wide:size-4 ${ends ? "text-blocked" : "text-dim"}`} /><span className={`min-w-0 flex-1 max-wide:line-clamp-3 max-wide:leading-tight max-wide:wrap-break-word wide:truncate ${ends ? "text-blocked" : ""}`}>{label}</span>{sign}{hint && <small className="ml-3 max-w-1/2 flex-none truncate text-xs text-dim">{hint}</small>}{keys && <kbd className="ml-4 font-sans text-xs text-dim max-wide:hidden">{keys}</kbd>}{on !== undefined && <span className="ml-1 grid w-4 flex-none place-items-center">{on && <Check size={14} className="text-accent" role="img" aria-label={t.chosen} />}</span>}</>;
 
 /** Whether somebody presses what tells `press` of it, for `most` at the longest. So long it is not drawn anew: a press that ends on another button is none. */
 export function usePressed(most = 3_000): [pressed: boolean, press: (event: PointerEvent) => void] {
@@ -58,12 +58,24 @@ export function useEarly({ label, trigger, look = TOOL }: MoreProps) {
   return { tapped, held: pressed && !tapped, button: <button type="button" className={look} aria-label={label} title={label}>{trigger}</button>, early: <button type="button" className={look} aria-label={label} title={label} aria-busy={tapped} onPointerDown={press} onClick={() => setTapped(true)}>{trigger}</button> };
 }
 
+/** How many buttons keep a press until their menu is here. */
+let keeping = 0;
+const heard = new Set<() => void>(), keep = (by: 1 | -1): void => { keeping += by; for (const tell of heard) tell(); };
+const hear = (tell: () => void): (() => void) => { heard.add(tell); return () => { heard.delete(tell); }; };
+/** Whether a button keeps a press, or its menu is open: another one in its place would lose that. */
+export const useKept = (): boolean => useSyncExternalStore(hear, () => keeping > 0);
+export function useKeeps(keeps: boolean): void { useLayoutEffect(() => { if (!keeps) return; keep(1); return () => { keep(-1); }; }, [keeps]); }
+/** A press is kept until its menu is here, which goes on with that while it is open, or could not be had. */
+const waitsFor = ({ held, tapped }: { held: boolean; tapped: boolean }, { choices }: MoreProps, isHere: boolean, isLost: boolean): boolean => choices.length > 0 && (held || (tapped && !isHere && !isLost));
+
 function OnPhone(props: MoreProps) {
-  const sheet = useSheet(), { label, head, choices } = props, { tapped, held, button, early } = useEarly(props);
+  const sheet = useSheet(), { label, head, choices } = props, press = useEarly(props), { tapped, held, button, early } = press;
+  useKeeps(waitsFor(press, props, sheet !== null, useSheet.useFailed()));
   return sheet && choices.length > 0 && !held ? <sheet.PhoneMenu {...{ label, head, button, choices, row, inside, tapped }} /> : early;
 }
 
 function OnPc(props: MoreProps) {
-  const menu = useMenu(), { choices, align, head } = props, { tapped, held, button, early } = useEarly(props);
+  const menu = useMenu(), { choices, align, head } = props, press = useEarly(props), { tapped, held, button, early } = press;
+  useKeeps(waitsFor(press, props, menu !== null, useMenu.useFailed()));
   return menu && choices.length > 0 && !held ? <menu.PcMenu {...{ button, choices, row, inside, tapped, align, head }} /> : early;
 }

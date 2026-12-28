@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, expect, it, jest } from "bun:test";
 import type { BrowserInput, BrowserWord } from "../../protocol/v1.ts";
-import { BrowserLine, type Page } from "./browser-line.ts";
+import { type Ask, BrowserLine, type Page } from "./browser-line.ts";
 
 /** What the PC does with a new connection: greets it, lets it stand, or does not take it. */
 let does: "greets" | "waits" | "refuses", sockets: Socket[], drawn: string[], /** The pictures that take no room any more. */ closed: string[], reads: (() => void)[] | null, line: BrowserLine, stop: (() => void) | null;
@@ -60,8 +60,7 @@ it("sends an address that was asked for before the PC was there once it is, and 
   does = "waits";
   stop = line.start({ width: 600, height: 700, sharpness: 2 }, () => {});
   line.ask({ type: "open", url: "https://example.com/" });
-  line.ask({ type: "reload" });
-  expect(line.say({ type: "text", text: "late" })).toBe(false);
+  expect([line.ask({ type: "files", file: "3", files: ["/shop/cv.pdf"] }), line.say({ type: "text", text: "late" })]).toEqual([false, false]);
   expect(await line.copied()).toBeNull();
   line.size({ width: 500, height: 700, sharpness: 2 });
   last().says({ type: "page", uses: true, page: null });
@@ -71,8 +70,90 @@ it("sends an address that was asked for before the PC was there once it is, and 
   expect(last().heard.length).toBe(2);
 });
 
+it("knows what the agent has done there: each act as it is by now, and on the next connection only what is told on that", async () => {
+  const click = { n: 7, at: 1, kind: "click", name: "Go" } as const, over = { ...click, ends: "done" } as const, read = { n: 8, at: 2, kind: "read" } as const, acts = () => line.now().acts;
+  last().says({ type: "acts", acts: [click] });
+  last().says({ type: "act", act: over });
+  last().says({ type: "act", act: read });
+  expect(acts()).toEqual([over, read]);
+  last().cut();
+  await after(1_000);
+  expect(acts()).toEqual([]);
+  last().says({ type: "acts", acts: [read] });
+  last().says({ type: "page", uses: true, page: null });
+  expect(acts()).toEqual([]);
+});
+
+it("gives a field its files once there is a connection, and once more on the next one, for as long as it asks for them and the PC has not said what became of these", async () => {
+  const says = (file?: string): void => last().says({ type: "page", uses: true, page: { ...PAGE, ...file && { file: { id: file, from: "jobs.example.com" } } } }), files = (file: string): Ask => ({ type: "files", file, files: ["/lent/cv.pdf"] });
+  /** what is said on the next connection, on which that one asks, once `meanwhile` is done without any */
+  const next = async (file: string, meanwhile?: () => void): Promise<BrowserInput[]> => { last().cut(); meanwhile?.(); await after(4_000); says(file); return last().heard; };
+  does = "waits";
+  says("1");
+  line.ask(files("1"));
+  expect([await next("1"), await next("1")]).toEqual([[files("1")], [files("1")]]);
+  // it has them
+  says();
+  says("2");
+  expect(await next("2")).toEqual([]);
+  // it got none, and somebody picks others
+  line.ask(files("2"));
+  last().says({ type: "failed", why: "file" });
+  expect(await next("2")).toEqual([]);
+  expect(await next("2", () => { line.ask(files("2")); })).toEqual([files("2")]);
+  // another one asks by then
+  expect([await next("3"), await next("2")]).toEqual([[], []]);
+});
+
+it("tells that a field got none of the files it was given for as long as that one asks, and nothing of it once another one does", async () => {
+  const says = (file?: string): void => last().says({ type: "page", uses: true, page: { ...PAGE, ...file && { file: { id: file, from: "jobs.example.com" } } } }), files = (file: string): Ask => ({ type: "files", file, files: [`/lent/${file}.pdf`] });
+  const fails = (file?: string): void => last().says({ type: "failed", why: "file", ...file && { file } }), failed = () => line.now().failed;
+  // it asks no more while it is given them, and does again once it got none, whichever of the two is heard first
+  for (const heard of [[(): void => says("1"), (): void => fails("1")], [(): void => fails("1"), (): void => says("1")]]) {
+    says("1");
+    line.ask(files("1"));
+    says();
+    for (const hears of heard) hears();
+    expect(failed()).toBe("file");
+  }
+  // told, and then another one asks
+  says("2");
+  expect(failed()).toBeNull();
+  // told only then
+  line.ask(files("2"));
+  says("3");
+  fails("2");
+  expect(failed()).toBeNull();
+  // told once that one was given its own, which go out once more all the same where the connection is lost
+  line.ask(files("3"));
+  fails("2");
+  expect(failed()).toBeNull();
+  last().cut();
+  does = "waits";
+  await after(4_000);
+  says("3");
+  expect(last().heard).toEqual([files("3")]);
+  // and once that has them
+  says();
+  fails("2");
+  expect(failed()).toBeNull();
+  // an older PC does not say which it was: it is taken for the one that was given files last
+  says("4");
+  line.ask(files("4"));
+  says("5");
+  fails();
+  expect(failed()).toBeNull();
+  line.ask(files("5"));
+  fails();
+  expect(failed()).toBe("file");
+  // that the page does not answer is no matter of a field
+  last().says({ type: "failed", why: "stuck" });
+  says("6");
+  expect(failed()).toBe("stuck");
+});
+
 it("names where the page was sent until it has left, or rests there after all, and no longer than the connection that this went out on", async () => {
-  const to = "https://example.com/next", opens = (): void => line.ask({ type: "open", url: to }), says = (page: Partial<Page>): void => last().says({ type: "page", uses: true, page: { ...PAGE, ...page } });
+  const to = "https://example.com/next", opens = (): boolean => line.ask({ type: "open", url: to }), says = (page: Partial<Page>): void => last().says({ type: "page", uses: true, page: { ...PAGE, ...page } });
   opens();
   says({ loading: true });
   expect(line.now().sent).toBe(to);
@@ -201,6 +282,16 @@ it("draws the newest picture, passes over those that came while one was read, an
   expect([drawn.length, closed.at(-1)]).toEqual([4, "last"]);
 });
 
+it("tells of each picture once it is drawn, also of one of the same page", async () => {
+  const told: string[] = [], over = line.watch(() => { told.push(drawn.at(-1)!); });
+  for (const name of ["one", "scrolled"]) { last().shows(name); await until(() => drawn.at(-1) === name); }
+  await until(() => told.length === 2);
+  over();
+  last().shows("more");
+  await until(() => drawn.at(-1) === "more");
+  expect(told).toEqual(["one", "scrolled"]);
+});
+
 it("shows nothing any more of what a window stands in front of that has drawn nothing yet", async () => {
   last().shows("page");
   await until(() => line.now().drawn !== null);
@@ -246,6 +337,13 @@ it("says whose picture is drawn, and not of what the last one is that came, nor 
   await shows(PAGE, "again");
   await draws();
   expect(line.seen()).toEqual({ front: "page" });
+  // another page has come there, which nobody sees yet
+  await shows({ ...PAGE, document: "first" }, "first");
+  await draws();
+  await shows({ ...PAGE, document: "next" }, "next");
+  expect(line.seen()).toEqual({ front: "page", document: "first" });
+  await draws();
+  expect(line.seen()).toEqual({ front: "page", document: "next" });
   // an older PC names nothing, and is told nothing of that
   await shows({ ...PAGE, front: undefined }, "older");
   await draws();

@@ -2,6 +2,7 @@ import type { Handed, Way } from "../client/way.ts";
 import type { Pc } from "../protocol/v1.ts";
 import type { PhonePcs } from "./pcs.ts";
 import { ITSELF, looks, says, Shown, until } from "./shown.ts";
+import { alertSwitch } from "./switch.ts";
 import type { reach } from "./way.ts";
 
 /**
@@ -11,6 +12,14 @@ import type { reach } from "./way.ts";
  */
 const shown = new Shown(null);
 const warn = (error: unknown): void => { console.warn("Ovis: the PCs of this browser were not looked for", error); }, failed = (error: unknown): void => { console.warn("Ovis: the app did not do its part", error); };
+
+// a sign-in comes back to a tab of its own (returned.ts), which does nothing else (next/client/arrival.ts). Its code is taken out of the address first
+const returns = location.pathname === "/callback";
+if (returns) {
+  const { search } = location;
+  history.replaceState(null, "", location.pathname);
+  import("./returned.ts").then(({ giveBack }) => { giveBack(search); }).catch((error: unknown) => { console.error("Ovis: the sign-in was not handed on", error); });
+}
 
 /** The page's PC and those it passes on to, their server ids by what it calls them; `known` once it has said it, now or on the last visit, or is silent. */
 let passedOn: ReadonlyMap<string, string> = new Map(), said!: () => void;
@@ -41,7 +50,7 @@ const bring = async (): Promise<NonNullable<typeof far>> => {
 const inApp = (globalThis as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.() === true, onHome = (navigator as { standalone?: boolean }).standalone === true, linksSave = !inApp && !onHome;
 if (onHome) import("./safari.ts").then(({ linksToSafari }) => { linksToSafari(); }).catch(failed);
 const app = inApp ? import("./app.ts") : undefined;
-app?.then(({ lookAfterAlerts, useAppsClipboard }) => { useAppsClipboard(); lookAfterAlerts(); }).catch(failed);
+app?.then(({ lookAfterAlerts, startsAnew, useAppsClipboard }) => { startsAnew(); useAppsClipboard(); lookAfterAlerts(); }).catch(failed);
 
 const isItself = (url: string): boolean => ITSELF.test(url);
 /** As one that is refused: whoever opened it tries again. */
@@ -55,16 +64,18 @@ async function seek(): Promise<void> {
   if (far || document.hidden) return;
   if (shown.list().length > 1 || await (await import("./reaches.ts")).reachesAny()) await bring();
 }
-// one of last time is asked for at once, and brings it; to look for others comes after what somebody came to see
-setTimeout(() => { seek().catch(warn); }, 1_000);
-// somebody signs in on today's page, and comes back
-document.addEventListener("visibilitychange", () => { seek().catch(warn); });
+if (!returns) {
+  // one of last time is asked for at once, and brings it; to look for others comes after what somebody came to see
+  setTimeout(() => { seek().catch(warn); }, 1_000);
+  // somebody signs in on today's page, and comes back
+  document.addEventListener("visibilitychange", () => { seek().catch(warn); });
+}
 
 // a way that somebody handed in before goes first
 (globalThis as { ovisWay?: Handed }).ovisWay ??= (near) => ({
   ...near,
   pcs: shown,
-  ...app ? { shows: (now) => { shows(now); app.then(({ appHears }) => { appHears(now); }).catch(failed); }, troubled: async () => (await app).troubledHere(), choosePc: () => { app.then(({ chooseAnotherPc }) => chooseAnotherPc()).catch(failed); } } : { shows },
+  ...app ? { shows: (now) => { shows(now); app.then(({ appHears }) => { appHears(now); }).catch(failed); }, troubled: async () => (await app).troubledHere(), alerts: alertSwitch(true, async () => (await app).pcHere(), async () => (await app).stayAnew()), choosePc: () => { app.then(({ chooseAnotherPc }) => chooseAnotherPc()).catch(failed); } } : { shows },
   fetch: async (url, init = {}) => {
     if (!isItself(url)) return await near.fetch(url, init);
     if (!far && !looks(init)) return says(503, "machine_offline");
@@ -82,7 +93,9 @@ document.addEventListener("visibilitychange", () => { seek().catch(warn); });
   },
   // where nobody is signed in and no pairing is kept, nothing is loaded to ask
   joins: async () => await (await import("./reaches.ts")).reachesAny() ? await (await import("./joins.ts")).joins() : [],
-  ended: async () => await (await import("./reaches.ts")).ended(),
+  signedInAs: async () => await (await import("./joins.ts")).signedInAs(),
+  ended: async () => { const { ended, hearOthers } = await import("./reaches.ts"); hearOthers(); return ended(); },
+  accountPage: async () => await (await import("./account.ts")).account(async (act) => { await (await pcs)?.each(act); }),
   // today's Ovis keeps such a PC under a name of its own (shown.ts)
   today: (pc = "", ...pane) => near.today(isItself(`${pc}/`) ? pc.replace("/pc/", "/pc/shell-pc-") : pc, ...pane),
 });

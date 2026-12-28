@@ -20,7 +20,7 @@ const MENDED_MS = 10_000;
 const MOST_LINES = 4, MOST_TEXT = 300;
 
 /** What a pane calls for: `mark` stays the same as long as it is the same thing, also when Ovis was started anew meanwhile. */
-interface Call { mark: string; /** `question`: somebody is waited for, by the `question` on its screen or in a page that its agent handed over. */ kind: "question" | "finished" | "failed"; pane: Pane; question?: Question; due: number; to: string[]; /** Those of them whose push service took it: only this outlives Ovis, for what was on its way ends with it. */ has: string[]; /** It worked long enough that somebody has gone away. */ long: boolean; /** The agent that gave it the work has finished too, which was told. */ told: boolean; /** It was there as its PC was first heard. */ first: boolean; /** Whom the earlier screens had told of it. */ passed: string[] }
+interface Call { mark: string; /** `question`: somebody is waited for, by the `question` on its screen or in a page that its agent handed over. */ kind: "question" | "finished" | "failed"; pane: Pane; question?: Question; due: number; to: string[]; /** Those of them whose push service took it: only this outlives Ovis, for what was on its way ends with it. */ has: string[]; /** It worked long enough that somebody has gone away. */ long: boolean; /** The agent that gave it the work has finished too, which was told. */ told: boolean; /** It was there as its PC was first heard. */ first: boolean; /** Whom the earlier screens had told of it. */ passed: string[]; pending: string[] }
 
 /** A PC whose panes may call: this one, whose `id` is null, or another one of its list. */
 export interface Source extends Omit<OtherPc, "id"> { id: string | null; listen(listener: (event: Event) => void): (() => void) | Promise<() => void> }
@@ -36,6 +36,10 @@ class Caller {
   readonly calls = new Map<string, Call>();
   /** By pane, since when it works, and which end of work nobody needs to hear of: it was there before. */
   readonly #working = new Map<string, number>();
+  /** Endpoints that actually received a finish for this request. A short turn may reach only some. */
+  readonly #delivered = new Map<string, string[]>();
+  /** Endpoints whose previous send is still in flight for this pane. */
+  readonly #pending = new Map<string, string[]>();
   /** When its first list was here. Until then nothing is new. */
   begun = Infinity;
   /** It says nothing now: what it called for last can neither be looked at nor answered. */
@@ -69,6 +73,7 @@ class Caller {
     for (const [id, pane] of this.#panes) this.#look(pane, asking.get(id), now);
     for (const [id, call] of this.calls) if (!this.#panes.has(id)) this.#end(call);
     for (const id of this.#working.keys()) if (!this.#panes.has(id)) this.#working.delete(id);
+    for (const id of this.#delivered.keys()) if (!this.#panes.has(id)) { this.#delivered.delete(id); this.#pending.delete(id); }
     this.begun = Math.min(this.begun, now);
   };
 
@@ -92,9 +97,11 @@ class Caller {
     else this.#working.delete(id);
     // while the screen is read the question may be missing for a moment: the pane says that it still waits, and not for a page alone
     if (status === "blocked" && !question && before?.question && !onlyForPage(pane)) return;
-    const ended = status === "done" ? pane.failed ? "failed" : "finished" : null;
+    const ended = status === "done" && !pane.previous ? pane.failed ? "failed" : "finished" : null;
     const kind = question || handed ? "question" : ended, mark = question ? markOf(question) : handed ? `page ${handed.at}` : ended;
-    if (before && before.mark === mark && (kind === "question" || (pane.since ?? 0) - (before.pane.since ?? 0) < MENDED_MS)) {
+    // beside a watch each end keeps its time: a later one is of what somebody asked for since, though nobody saw it begin
+    const isNext = ended !== null && !!before?.pane.backgroundCount && !pane.continued && (pane.since ?? 0) > (before.pane.since ?? Infinity);
+    if (before && !isNext && before.mark === mark && (kind === "question" || (pane.since ?? 0) - (before.pane.since ?? 0) < MENDED_MS)) {
       // who wants to hear of it again hears of what comes from now on
       if (before.pane.quiet && !pane.quiet) before.due = Infinity;
       Object.assign(before, { pane, question, told: before.told || pane.finish === "told" });
@@ -104,7 +111,12 @@ class Caller {
     if (!kind || !mark) return;
     // a finish that stood there already when Ovis was started is old news; a question is not
     const worked = kind === "finished" && began !== undefined ? now - began : 0, old = kind !== "question" && now < this.begun;
-    this.calls.set(id, { mark, kind, pane, ...question ? { question } : {}, due: old ? Infinity : now + (kind === "finished" ? LONG_MS : SHORT_MS), to: [], has: [], long: worked >= LONG_MS, told: pane.finish === "told", first: now < this.begun, passed: [] });
+    // nothing was told of what somebody asked for since: its own end may come only out of a watch
+    if (kind === "failed" && !pane.continued) for (const all of [this.#delivered, this.#pending]) all.delete(id);
+    const has = kind === "finished" && pane.continued ? this.#delivered.get(id) ?? [] : [];
+    const pending = kind === "finished" && pane.continued ? this.#pending.get(id) ?? [] : [];
+    if (kind === "finished") { this.#delivered.set(id, has); this.#pending.set(id, pending); }
+    this.calls.set(id, { mark, kind, pane, ...question ? { question } : {}, due: old ? Infinity : now + (kind === "finished" ? LONG_MS : SHORT_MS), to: [], has, pending, long: worked >= LONG_MS, told: pane.finish === "told", first: now < this.begun, passed: [] });
   }
 }
 
@@ -206,13 +218,17 @@ export class Alerts {
       // between two tries it may have been answered, muted, or no more wished for
       const alertFor = ({ wishes, language, answers, pages }: Listener): Alert | null => caller.calls.get(call.pane.id) === call && !call.pane.quiet && wants(wishes) ? alertOf(of, call, { language, answers: answers && !caller.watch, pages: pages === true }, since) : null;
       for (const device of devices) {
-        const due = call.due - (call.kind === "finished" && device.wishes.finished === "always" ? LONG_MS - SHORT_MS : 0);
+        // A watch can wake the agent before the usual delay elapses. Tell the original finish on this tick.
+        const due = call.kind !== "finished" ? call.due : call.due - (call.pane.backgroundCount ? LONG_MS : device.wishes.finished === "always" ? LONG_MS - SHORT_MS : 0);
         // what was over before it subscribed is no news to it
         const { endpoint, since: joined } = device, asks = call.kind === "question";
-        if (call.to.includes(endpoint) || call.passed.includes(endpoint) || !wants(device.wishes) || now < due || (!asks && due < joined)) continue;
+        if (call.to.includes(endpoint) || call.has.includes(endpoint) || call.pending.includes(endpoint) || call.passed.includes(endpoint) || !wants(device.wishes) || now < due || (!asks && due < joined)) continue;
         if (asks && (call.first || call.due - SHORT_MS < joined) && this.before?.told(endpoint, todays(call.pane), of.id)) { call.passed.push(endpoint); continue; }
         call.to.push(endpoint);
+        call.pending.push(endpoint);
         void this.push.send(endpoint, alertFor, call.kind !== "finished").then((taken) => {
+          const pendingAt = call.pending.indexOf(endpoint);
+          if (pendingAt >= 0) call.pending.splice(pendingAt, 1);
           if (taken) call.has.push(endpoint);
           if (taken && asks && caller.calls.get(call.pane.id) === call && this.#callers.get(of.id ?? "")?.caller === caller) this.#keep();
           if (taken && asks) this.before?.tell(endpoint, todays(call.pane), of.id);
@@ -257,11 +273,13 @@ const markOf = ({ text, about, options }: Question): string => new Bun.CryptoHas
 
 const WORDS = {
   en: { finished: "Finished.", failed: "Stopped on an error", question: "Waits for an answer", yes: "Yes", no: "No", computer: "You can do this at a computer." },
+  ja: { finished: "完了しました。", failed: "エラーで停止しました", question: "回答を待っています", yes: "はい", no: "いいえ", computer: "コンピューターで操作できます。" },
+  zh: { finished: "已完成。", failed: "因错误停止", question: "正在等待回答", yes: "是", no: "否", computer: "可以在电脑上完成此操作。" },
   ko: { finished: "다 끝났어요.", failed: "오류로 멈췄어요", question: "답을 기다려요", yes: "예", no: "아니요", computer: "컴퓨터에서 할 수 있어요." },
 };
 
 function alertOf(of: Source, { kind, mark, pane, question }: Call, { language, answers, pages }: { language: string; answers: boolean; pages: boolean }, since: number | undefined): Alert {
-  const words = language === "ko" ? WORDS.ko : WORDS.en, title = [...of.id === null ? [] : [of.name], pane.title || pane.agent?.name || "Ovis"].join(" · ");
+  const words = language === "ko" ? WORDS.ko : language === "ja" ? WORDS.ja : language === "zh" ? WORDS.zh : WORDS.en, title = [...of.id === null ? [] : [of.name], pane.title || pane.agent?.name || "Ovis"].join(" · ");
   const base = { language, tag: tagOf(of, pane), mark, ...of.id !== null && { pc: of.id }, pane: pane.id, title: short(title, 200), since };
   if (!question && pane.handed) return { kind: "call", ...base, text: `“${pane.handed.reason}”${answers && !pages ? `\n${words.computer}` : ""}`, ...answers && pages && { page: true } };
   if (!question) return { kind: "call", ...base, text: short(pane.said ?? (words[kind]), MOST_TEXT) };

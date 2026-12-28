@@ -11,23 +11,6 @@ export { binaryName };
 
 const sha256 = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 
-/**
- * The program that opens a PC from any network (next/connection), packed, for apps/host/routes/tunnel.ts to unpack.
- * It needs Go. None for Windows, where the server does not start it.
- */
-export async function buildTunnel(platform: ServerPlatform, dir: string): Promise<string[]> {
-  const [system, processor] = platform.split("-") as [string, string], program = join(dir, "ovis-tunnel");
-  if (system === "windows") return [];
-  const build = Bun.spawn([join(root, "next/connection/build.sh"), program], { env: { ...process.env, GOOS: system, GOARCH: processor === "x64" ? "amd64" : processor }, stdin: "ignore", stdout: "inherit", stderr: "inherit" });
-  if (await build.exited !== 0) throw new Error(`next/connection/build.sh for ${platform} exited with ${build.exitCode}`);
-  writeFileSync(`${program}.gz`, Bun.gzipSync(readFileSync(program), { level: 9 }));
-  rmSync(program);
-  return [`${program}.gz`];
-}
-
-/** Whether a built server has that program in it: where Bun keeps a file that a server carries. */
-export const carriesTunnel = (binary: string): boolean => readFileSync(binary).includes("/$bunfs/root/ovis-tunnel-");
-
 /** Link SQLite into the Linux x64 helper, so the installed server works without a system SQLite library for it. */
 export async function buildAgyReader(dir: string): Promise<string> {
   const compiler = Bun.which(process.env.CC || "cc");
@@ -43,10 +26,10 @@ export async function buildAgyReader(dir: string): Promise<string> {
   return packed;
 }
 
-export async function buildServerBinary(platform: ServerPlatform, outfile: string, carried: string[] = [], release = false): Promise<void> {
+export async function buildServerBinary(platform: ServerPlatform, outfile: string, release = false): Promise<void> {
   if (platform !== "linux-x64" || process.platform !== "linux" || process.arch !== "x64") {
     if (release && platform === "linux-x64") throw new Error("Build the Linux x64 release on a Linux x64 host to include ovis-agy-reader");
-    return buildBinary(platform, outfile, undefined, carried);
+    return buildBinary(platform, outfile);
   }
   const staging = mkdtempSync(join(dirname(resolve(root, outfile)), ".agy-reader-"));
   try {
@@ -56,7 +39,7 @@ export async function buildServerBinary(platform: ServerPlatform, outfile: strin
       if (release) throw error;
       console.warn(`${error instanceof Error ? error.message : String(error)} Using the existing snapshot reader.`);
     }
-    await buildBinary(platform, outfile, undefined, reader ? [...carried, reader] : carried);
+    await buildBinary(platform, outfile, undefined, reader ? [reader] : []);
   } finally { rmSync(staging, { recursive: true, force: true }); }
 }
 
@@ -65,9 +48,9 @@ export async function buildServerBinary(platform: ServerPlatform, outfile: strin
  * source maps. The source is not published with it, but anyone who unpacks the file can read that code.
  * `--format=esm` because the entries await at top level, which bytecode allows only in an ES module. It reads no
  * bunfig.toml or .env from the folder it runs in: an agent runs `ovis-server approval-hook` in the project, where a
- * model may write files, and a preload there could answer for the hook. `carried`: files that it has in itself (Bun.embeddedFiles).
+ * model may write files, and a preload there could answer for the hook.
  */
-export async function buildBinary(platform: ServerPlatform, outfile: string, entry = "apps/cli/main.ts", carried: string[] = []): Promise<void> {
+export async function buildBinary(platform: ServerPlatform, outfile: string, entry = "apps/cli/main.ts", carried: readonly string[] = []): Promise<void> {
   const statusline = Object.fromEntries(["apps/host/agents/claude/statusline-context.ts", "apps/host/agents/claude/statusline-capture.ts"].map((file) => [basename(file), readFileSync(join(root, file), "utf8")]));
   const build = Bun.spawn([
     process.execPath, "build", "--compile", "--minify", "--bytecode", "--format=esm", `--target=bun-${platform}`,

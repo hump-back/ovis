@@ -1,4 +1,4 @@
-import { type AlertDevice, BrowserInput, type Notices, type Way, WayKey } from "../../../next/protocol/v1.ts";
+import { type AlertDevice, BrowserInput, type Notices } from "../../../next/protocol/v1.ts";
 import { isDone, type Wired } from "../../../next/server/terminals.ts";
 import { BROWSER_REFUSALS } from "../../../packages/protocol/browser-panel.ts";
 import { type AlertPrefs, isAlertLanguage } from "../../../packages/protocol/notify-policy.ts";
@@ -17,7 +17,6 @@ import { relayNoticeFromStatus, type RelayNoticeKind } from "../../../packages/p
 import { personCaller } from "./browser-routes.ts";
 import { waitingJoins } from "./machine-pairing-events.ts";
 import { NO_ROUTE, type RouteAnswer, type RouteRequest } from "./route-request.ts";
-import { TUNNEL } from "./tunnel.ts";
 
 /** Who has no device of their own here: let in because nothing on this PC is locked. */
 const OPEN = "open";
@@ -47,18 +46,18 @@ export function nextRoutes(route: RouteRequest): RouteAnswer | Promise<RouteAnsw
     : machines && line ? passOnSocket(machines, pc, path + url.search, permissions.readOnly) : null;
   // nor does another page draw a file of another PC, which cannot see who asks
   if ((relay || pc !== null) && !sameOrigin(request)) return failure(403, "invalid_origin", "Another page asks for this");
-  // an agent of this PC would see there what a person does in the page they took from it: one that forges a window's request is not told apart
-  if ((relay && line === "browser" || path === "/v1/pages") && !personCaller(route, { device: pc === null })) return failure(403, "browser_control_person_only", BROWSER_REFUSALS.browser_control_person_only.message);
+  // an agent of this PC would see there what a person does in the page they took from it, or give it a file: one that forges a window's request is not told apart
+  if ((relay && line === "browser" || path === "/v1/pages" || GIVES.test(path)) && !personCaller(route, { device: pc === null })) return failure(403, "browser_control_person_only", BROWSER_REFUSALS.browser_control_person_only.message);
   const wired = relay && actor && pane ? heard(relay, line === "browser", ctx.services.auditLog.frames(actor), { pane_id: decoded(pane), ...pc === null ? {} : { machine_id: pc } }, url.searchParams.has("take"), permissions.readOnly || url.searchParams.has("watches")) : relay;
   if (wired && ctx.upgrade(request, { data: connectionData({ relay: wired, ...permissions.terminalGrant() }) })) return undefined;
   ctx.timeout(request, 60);
   if (pc !== null) {
     // a device of this PC is called by this PC, about every PC of the list: another one does not know whom to stop calling, who is here, nor what it counts
-    if (path === "/v1/alerts" || path === "/v1/here" || path === "/v1/look" || path === "/v1/mute" || path === "/v1/pin" || path === "/v1/counts" || path === "/v1/alerts/opened" || path === "/v1/notices" || path === "/v1/way" || !machines) return failure(404, "not_found", "Only this PC itself has that");
+    // /v1/way: one that still runs a build with keep/tailcat-line would let this PC in there by a key that whoever asks has brought
+    if (path === "/v1/way" || path === "/v1/alerts" || path === "/v1/here" || path === "/v1/look" || path === "/v1/mute" || path === "/v1/pin" || path === "/v1/counts" || path === "/v1/alerts/opened" || path === "/v1/notices" || !machines) return failure(404, "not_found", "Only this PC itself has that");
     return passOn(machines, pc, path + url.search, request, permissions.readOnly, until);
   }
   if (path === "/v1/notices" && request.method === "GET") return jsonResponse(notices(route), 200, { "cache-control": "no-store" });
-  if (path === "/v1/way") return way(route);
   if (path === "/v1/counts") {
     const way = requestIngress();
     cameBy(request, way === "direct" ? loopback ? "local" : "lan" : way);
@@ -93,29 +92,11 @@ export function relayKeepsOut(status: RelayStatus, now = Date.now()): NonNullabl
   return Number.isNaN(from) ? { why: "other" } : { why: "sign_in", from };
 }
 
-/** The way to this PC from any network, told only to a paired device, which alone can go it. */
-async function way({ request, ctx: { services: { tunnel }, peer }, access }: RouteRequest): Promise<Response> {
-  const device = access.level === "full" ? access.device : undefined;
-  if (!tunnel || !device || (request.method !== "GET" && request.method !== "POST")) return failure(404, "not_found", "This PC has no such way");
-  if (request.method === "POST") {
-    // whoever named a key while pairing has not shown yet that it is theirs, and a tunnel does not lead to the next one
-    if (peer.kind === "relay" && (peer.key === "" || peer.sessionId === TUNNEL)) return failure(403, "sign_in", "Come with this device's own key first");
-    const given = WayKey.safeParse(await request.json().catch(() => null));
-    if (!given.success) return failure(400, "bad_request", "This is no key");
-    switch (tunnel.bind(given.data.key, device.id)) {
-      case null: return failure(403, "sign_in", "This device is not let in just now");
-      case "taken": return failure(409, "taken", "Another device has this key");
-      case "gone": return failure(410, "gone", "This key was another device's: bring a new one");
-      case "many": return failure(429, "too_many", "This device has brought too many keys: pair it anew");
-      case "bound":
-    }
-  }
-  return jsonResponse({ addresses: tunnel.addresses() } satisfies Way, 200, { "cache-control": "no-store" });
-}
-
 const failure = (status: number, code: string, message: string): Response => jsonResponse({ error: { code, message } }, status);
 /** Whose terminal a socket is of, or whose web page. */
 const LINE = /^\/v1\/panes\/([^/]+)\/(terminal|browser)$/;
+/** Where a file goes that somebody gives a web page. */
+const GIVES = /^\/v1\/panes\/[^/]+\/browser\/pieces$/;
 
 /** What somebody does with a web page by this message, as the log of remote actions calls it. */
 function pageDone(message: string | Uint8Array): PageFrame["type"] | undefined {
@@ -123,11 +104,11 @@ function pageDone(message: string | Uint8Array): PageFrame["type"] | undefined {
   try { said = typeof message === "string" && JSON.parse(message); } catch { return undefined; }
   const word = BrowserInput.safeParse(said).data;
   switch (word?.type) {
-    case undefined: case "size": case "seen": case "there": case "wheel": return undefined;
+    case undefined: case "size": case "seen": case "there": case "read": case "wheel": return undefined;
     case "open": case "take": case "give": case "close": return `browser-${word.type}`;
     // a mouse on its way over it is no action, as on a terminal
     case "pointer": return word.do === "move" ? undefined : "browser-input";
-    case "back": case "forward": case "reload": case "close_window": case "answer": case "pick": case "key": case "text": case "composing": case "copy": return "browser-input";
+    case "back": case "forward": case "reload": case "close_window": case "answer": case "pick": case "files": case "key": case "text": case "composing": case "copy": return "browser-input";
   }
 }
 

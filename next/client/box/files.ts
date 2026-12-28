@@ -12,16 +12,17 @@ export const SIGNS: Partial<Record<Changes["files"][number]["what"], [letter: st
   new: ["U", "text-done"], added: ["A", "text-done"], renamed: ["R", "text-dim"], deleted: ["D", "text-blocked"], conflict: ["!", "text-blocked"],
 };
 
-const from = (folder: string, named: string): string => folder && !WHOLE.test(named) ? `${folder.replace(/[\\/]$/, "")}/${named}` : named;
+/** `named` from this folder on, unless it begins somewhere itself. */
+export const inFolder = (folder: string, named: string): string => folder && !WHOLE.test(named) ? `${folder.replace(/[\\/]$/, "")}/${named}` : named;
 /** The address of the box for what a text of the pane names: a page the PC serves, or a file from `folder`. An agent leaves out folders, so behind a `;` stands how it wrote a name that begins nowhere. */
-export function addressOf(pc: PcView, pane: string, named: string, folder = ""): string {
-  const path = from(folder, named);
-  return linkTo(pc, pane, isLocalPage(named) ? `web/${encodeURIComponent(named)}` : `file/${part(/^\.{1,2}$/.test(path) ? `./${path}` : path)}${WHOLE.test(named) ? "" : `;${part(placed(named).path)}`}`);
+export function addressOf(pc: PcView, pane: string, named: string, folder = "", linkFor = (at: string): string => linkTo(pc, pane, at)): string {
+  const path = inFolder(folder, named);
+  return isLocalPage(named) ? linkTo(pc, pane, `web/${encodeURIComponent(named)}`) : linkFor(`file/${part(/^\.{1,2}$/.test(path) ? `./${path}` : path)}${WHOLE.test(named) ? "" : `;${part(placed(named).path)}`}`);
 }
 
 /** Where the picture is that a text of the pane shows, from `folder`, or below the pane's as with a file; null where its name is none of a picture. */
 export const pictureOf = (pc: string, pane: string, named: string, folder = ""): string | null =>
-  PICTURE.test(named) ? urlOf(pc, pane, from(folder, named), { meant: "", ...!WHOLE.test(named) && { named } }) : null;
+  PICTURE.test(named) ? urlOf(pc, pane, inFolder(folder, named), { meant: "", ...!WHOLE.test(named) && { named } }) : null;
 
 /** The file a link leads to, without the heading in it. What stays: a line, `a.ts#L12`, and names with the sign in them, `C#/a.md` and `notes#1.md`. */
 export function withoutPart(link: string): string {
@@ -51,7 +52,7 @@ export const about = (pane: Pane, path: string, size?: number): { place: string;
 export const shortOf = (pane: Pane, path: string): string => { const folder = placeIn(pane, path); return `${folder}${folder && !/[\\/]$/.test(folder) ? "/" : ""}${nameOf(path)}`; };
 
 /** Without a `pane` the path has to begin somewhere. */
-export const urlOf = (pc: string, pane: string | null, path: string, more: Record<string, string> = {}): string => `${pc}/v1/files?${new URLSearchParams({ path, ...pane === null ? {} : { pane }, ...more })}`;
+export const urlOf = (pc: string, pane: string | null, path: string, more: Record<string, string> = {}): string => `${pc}/v1/files?${new URLSearchParams({ path, ...pane ? { pane } : {}, ...more })}`;
 
 /** Saves `text` over the one with `tag`, and answers the new tag, or why not. */
 export async function save(pc: string, pane: string, path: string, text: string, tag: string): Promise<{ tag: string } | { why: string }> {
@@ -72,12 +73,12 @@ export async function namedIn(pc: string, pane: string, folder: string, words: s
   return answer.ok ? (await answer.json() as NamedFiles).files : await whyOf(answer);
 }
 
-/** The Markdown below `folder`, by the paths from there; `more`: there are others. An older PC gives the best hundred that have these letters in their names. */
-export async function documentsIn(pc: string, pane: string, folder: string, plain: boolean, signal: AbortSignal): Promise<{ files: readonly string[]; more: boolean } | string> {
+/** The Markdown below `folder`, by the paths from there, the one that was written last first, with the time of each; `more`: there are others. An older PC gives the best hundred that have these letters in their names, and no times. */
+export async function documentsIn(pc: string, pane: string, folder: string, plain: boolean, signal: AbortSignal): Promise<{ files: readonly string[]; more: boolean; changed: ReadonlyMap<string, number> } | string> {
   const answer = await fetch(`${pc}/v1/panes/${encodeURIComponent(pane)}/files?${new URLSearchParams({ named: ".md", documents: "", below: folder, most: "100", ...plain && { plain: "" } })}`, { signal });
   if (!answer.ok) return await whyOf(answer);
-  const { files, more = files.length >= MOST_NAMED } = await answer.json() as NamedFiles;
-  return { files: files.filter((path) => /\.(?:md|markdown|mdx)$/i.test(path)).sort(), more };
+  const { files, more = files.length >= MOST_NAMED, changed } = await answer.json() as NamedFiles, documents = files.filter((path) => /\.(?:md|markdown|mdx)$/i.test(path));
+  return { files: changed ? documents : documents.sort(), more, changed: new Map(changed?.map((at, i) => [files[i]!, at])) };
 }
 
 export async function patchOf(pc: string, pane: string, { from, to }: Pick<Changes, "from" | "to">, { path, was }: Changes["files"][number], signal: AbortSignal): Promise<string> {

@@ -18,7 +18,7 @@ const MOST_TEXT = 8 * 1024 * 1024;
 const MOST_ENTRIES = 2_000;
 const PART = 256 * 1024;
 /** Opened by its own address a file would be a page of this origin, which could do all that the person can: it gets none, and no script. */
-const ONLY_READ = { "cache-control": "no-store", "x-content-type-options": "nosniff", "cross-origin-resource-policy": "same-origin", "content-security-policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'" };
+export const ONLY_READ = { "cache-control": "no-store", "x-content-type-options": "nosniff", "cross-origin-resource-policy": "same-origin", "content-security-policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'" };
 /** So many ways one path may be written, and so many files are told that a name may mean. */
 const MOST_WAYS = 10, MOST_MEANT = 10;
 
@@ -91,6 +91,13 @@ export class Files {
       streams = true;
       return new Response(stream(file, from, to, until), init);
     } finally { if (!streams) await file.close(); }
+  }
+
+  /** Where the file at `path` stands, for a program that reads it as the person has asked it to: none that `read` would not give. */
+  async handed(path: string, folder: string): Promise<string> {
+    const real = await this.reach(path, folder);
+    await (await this.#open(real, constants.O_RDONLY)).close();
+    return real;
   }
 
   /** The page at `path`, as `read` gives a file and as a text too, with what it shows from its own folder put into it: nothing that `read` would not give, and nothing that only a link leads to. */

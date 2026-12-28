@@ -1,28 +1,33 @@
 // a page that a PC has served begins without it
-import "../../apps/web/src/lib/builtins.ts";
+import "./lib/builtins.ts";
+import { indexedAccountService } from "../../packages/account/service.ts";
 import { SignedOutError } from "../../packages/account/service-wire.ts";
 import { ACCOUNT_SESSION_EVENT, indexedAccountStore, watchAccountWrites } from "../../packages/account/store.ts";
 import { type AccountListing, signedInAccount } from "./lib/account/accountListing.ts";
 import { browserCandidates, browserPcOpen } from "./lib/account/browserPcOpen.ts";
+import { ACCOUNT_PCS_CHANGED_EVENT } from "./lib/account/myPcs.ts";
 import { indexedDeviceStore, SAVED_PCS_CHANGED_EVENT, watchSavedDeviceWrites } from "./lib/relay/device.ts";
-import { LISTED } from "../../apps/web/src/lib/nextKept.ts";
-import { stillReady } from "../../apps/web/src/lib/nextShell.ts";
+import { LISTED } from "./lib/nextKept.ts";
+import { stillReady } from "./lib/nextShell.ts";
 import { nativeDirectSocket, nativeDirectTailnet } from "./lib/relay/directSocket.ts";
+import { fits } from "./lib/relay/fits.ts";
 import type { OpenOtherPc, OtherPcCandidate, OtherPcTransport } from "./lib/relay/otherPc.ts";
 import { PC_RECHECK_MS } from "./lib/relay/pcHub.ts";
 import { pcRefusal } from "./lib/relay/pcRefusals.ts";
 import { asEventStream } from "./lib/relay/relayStreams.ts";
+import { keyAgain, SIGN_IN_KEY_REGISTERED_EVENT } from "./lib/account/signInKey.ts";
 import { readRemovals, subscribeRemovals } from "./lib/relay/removedPcs.ts";
 import { revokeResourceUrl } from "./lib/relay/resources.ts";
-import { RelayUnreachableError } from "./lib/relay/channel.ts";
+import { RelayPcOfflineError, RelayUnreachableError, SecurityOfferChangedError } from "./lib/relay/channel.ts";
 import { failureOf } from "./lib/relay/shellState.ts";
-import { openRelayTransport } from "./lib/relay/transport.ts";
+import { compareVersions, parseVersion } from "./lib/relay/skew.ts";
+import { openRelayTransport, type RelayTransport } from "./lib/relay/transport.ts";
+import { thisDeviceLabel } from "./lib/phone.ts";
 import { CarrierDownError } from "./lib/transport.ts";
 import type { Reached } from "../client/way.ts";
 import { ready, sleep } from "./ready.ts";
 import { kept, remember, says, type Shown, until } from "./shown.ts";
 import { holdBack } from "./socket.ts";
-import { isBefore, onlyTunnels, type Opens, OtherWay, withTunnel } from "./tunnel.ts";
 
 /** After an open that failed, and longer after each one more: until then who asks hears at once that the PC is away. Whoever looks at the page again asks anew. */
 const AGAIN_MS = 1_500, LONGEST_MS = 60_000;
@@ -30,15 +35,20 @@ const AGAIN_MS = 1_500, LONGEST_MS = 60_000;
 const SOON_MS = 100, TRIES = 5;
 /** So long a PC that this device does not know is looked for in the account, whose service may be slow; and so soon this device's records are read again after they could not be. */
 const ACCOUNT_MS = 10_000, RECORDS_MS = 5_000;
+/** The last release without the new screens. What is built from main says it is this one too, so it is asked. */
+const WITHOUT = parseVersion("0.5.19")!;
+
+export { loadedAnew } from "./lib/relay/fits.ts";
 
 type Why = ReturnType<typeof failureOf>;
 /** One of the two is too old for the other, and this device is not let in, or not before somebody has said so. All else is a PC that is not there. */
-const OLD: ReadonlySet<Why> = new Set<Why>(["pc-older", "app-older", "needs-update"]), SHUT: ReadonlySet<Why> = new Set<Why>(["revoked", "identity-changed", "offer-changed", "account-refused", "not-in-account", "not-added-yet"]);
+const OLD: ReadonlySet<Why> = new Set<Why>(["pc-older", "needs-update"]), SHUT: ReadonlySet<Why> = new Set<Why>(["revoked", "identity-changed", "offer-changed", "account-refused", "not-in-account", "not-added-yet"]);
 /** In what way a PC that is not there is not there, as the new client reads it (next/client/pc.ts). */
 function answerFor(error: unknown): Response {
   if (error instanceof SignedOutError) return says(401, "signed_out");
   const why = failureOf(error, { code: false, paired: true });
   if (OLD.has(why)) return says(409, "pc_update_required");
+  // this app is what is too old there, and not that PC: the first page says so ("app-older")
   return SHUT.has(why) ? says(401, "signed_out") : says(503, "machine_offline");
 }
 
@@ -47,11 +57,12 @@ const openedWith = ({ relay, browser, saved }: OtherPcCandidate, open: boolean):
   browser && [browser.account, browser.signInId, browser.serverPublicKey, relay], saved && [saved.deviceId, saved.publicSpki, saved.serverPublicKey, open || saved.relay],
 ]);
 
+type Opens = (away: (yes: boolean) => void) => OpenOtherPc;
 /** As today's shell opens the PCs beside the page's own: by the account where it lists the PC, else by the pairing, and in an app also without the relay. `away` hears what the relay says of the PC long before the wait for it is over. */
-const opens: Opens = withTunnel((away) => browserPcOpen(undefined, (offer, options) => {
+const opens: Opens = (away) => browserPcOpen(undefined, (offer, options) => {
   const direct = nativeDirectSocket();
-  return openRelayTransport(offer, { ...options, onAssigned: (online) => { away(online === false); }, ...direct ? { directSocket: direct, directTailnet: nativeDirectTailnet() } : {} });
-}));
+  return openRelayTransport(offer, { ...options, watchSilence: true, onAssigned: (online) => { away(online === false); }, ...direct ? { directSocket: direct, directTailnet: nativeDirectTailnet() } : {} });
+});
 
 /** One PC this device reaches by itself. Its connection is opened by the first request, and then held by the transport. */
 export class PhonePc {
@@ -64,12 +75,13 @@ export class PhonePc {
   readonly #closed = new AbortController();
   /** Who waits for its connection, told once there is none to wait for any more. */
   readonly #waits = new Set<() => void>();
-  readonly #open: OpenOtherPc;
+  // All callbacks from an open, including a refusal after a successful login, belong to its turn.
+  #turn = 0;
+  #unlisten: (() => void) | undefined;
+  #met = false;
 
-  /** `told` hears of a PC that only today's screens can open: its Ovis is from before the new ones, or it does not let this device in. `because` hears whenever there is another cause why it is not reached, and whenever it is reached another way. */
-  constructor(readonly candidate: OtherPcCandidate, private readonly told: () => void, open = opens, readonly because: () => void = () => {}) {
-    this.#open = open((yes) => { this.#nobody = yes; if (yes) { this.#away.resolve(); this.because(); } });
-  }
+  /** `told` hears of a PC that only today's screens can open: its Ovis is from before the new ones, or it does not let this device in. `because` hears whenever there is another cause why it is not reached, and whenever it is reached another way. `leaves`, asked as a PC newer than this page is reached for the first time, says whether the page goes for one of now. */
+  constructor(readonly candidate: OtherPcCandidate, private readonly told: () => void, private readonly open = opens, readonly because: () => void = () => {}, private readonly leaves: (version: string) => boolean = () => false) {}
 
   /** Its transport, once it was reached; null where it cannot be. */
   async connected(): Promise<OtherPcTransport | null> { const transport = await this.#up(); return transport instanceof Response ? null : transport; }
@@ -89,6 +101,9 @@ export class PhonePc {
     transport?.close();
   }
   #gone(): void {
+    ++this.#turn;
+    this.#unlisten?.();
+    this.#unlisten = undefined;
     this.#transport = undefined;
     for (const look of [...this.#waits]) look();
   }
@@ -104,13 +119,21 @@ export class PhonePc {
     return why === "pc-offline" || why === "pc-unresponsive" ? "pc" : "other";
   }
 
+  /** Why the last try failed, in all that is known of it; undefined while none has. */
+  get why(): Why | undefined { return this.#failed && failureOf(this.#failed.error, { code: false, paired: true }); }
+
+  /** On which way what the two agree on for their security was changed, where that is why the last try ended. */
+  get blocked(): "relay" | "network" | undefined { const error = pcRefusal(this.candidate.server_id) ?? this.#failed?.error; return error instanceof SecurityOfferChangedError ? error.path : undefined; }
+
   /** What it sends goes through a relay just now, and not straight to this device. */
   get relayed(): boolean { return this.#transport?.route === "relay"; }
 
   /** Somebody does not want to wait for the next try. */
   again(): void {
     this.#soon();
-    if (this.#transport?.route === undefined) this.#transport?.reconnectNow?.();
+    const transport = this.#transport;
+    if (transport?.route === undefined) transport?.reconnectNow?.();
+    else void transport.probeCarrier?.();
   }
   #soon(): void { if (this.#failed) this.#failed = { ...this.#failed, until: 0, pause: AGAIN_MS }; }
 
@@ -129,27 +152,45 @@ export class PhonePc {
     const refused = pcRefusal(this.candidate.server_id);
     if (refused) { this.told(); return answerFor(refused); }
     if (!this.#opening && this.#failed && Date.now() < this.#failed.until) return answerFor(this.#failed.error);
-    const lost = (error: unknown): void => {
-      if (this.#closed.signal.aborted) return;
-      const pause = Math.min(this.#failed ? this.#failed.pause * 2 : AGAIN_MS, LONGEST_MS);
-      this.#failed = error instanceof OtherWay ? undefined : { error, until: Date.now() + pause, pause };
-      this.#nobody = false;
-      this.#gone();
-      this.because();
-      if (answerFor(error).status !== 503) this.told();
-    };
     if (!this.#opening) {
-      this.#away = Promise.withResolvers();
-      this.#opening = this.#open(this.candidate.server_id, this.#closed.signal, lost, this.candidate)
-        .then((opened) => {
-          if (this.#closed.signal.aborted) { opened.close(); throw new CarrierDownError(); }
-          this.#failed = undefined;
-          this.#nobody = false;
-          this.#transport = opened;
-          opened.onRouteChange?.(this.because);
+      const turn = ++this.#turn;
+      const current = (): boolean => !this.#closed.signal.aborted && turn === this.#turn;
+      const away = this.#away = Promise.withResolvers<void>();
+      const lost = (error: unknown): void => {
+        if (!current()) return;
+        const pause = error instanceof RelayPcOfflineError ? AGAIN_MS : Math.min(this.#failed ? this.#failed.pause * 2 : AGAIN_MS, LONGEST_MS);
+        this.#failed = { error, until: Date.now() + pause, pause };
+        this.#nobody = false;
+        this.#gone();
+        this.because();
+        if (answerFor(error).status !== 503 || this.why === "app-older") this.told();
+      };
+      // Publish the one promise before the opener can call back into this PC.
+      this.#opening = Promise.resolve().then(() => {
+        this.#closed.signal.throwIfAborted();
+        const connect: OpenOtherPc = this.open((yes) => {
+          if (!current() || this.#transport) return;
+          this.#nobody = yes;
+          if (yes) { away.resolve(); this.because(); }
+        });
+        return connect(this.candidate.server_id, this.#closed.signal, lost, this.candidate);
+      }).then((opened) => {
+        if (!current()) { opened.close(); throw new CarrierDownError(); }
+        const { server } = opened as Partial<RelayTransport>, isFirst = !this.#met;
+        this.#met = true;
+        // whom it does not go together with is not reached, for that cause
+        try { if (server && fits(server) === "newer" && isFirst && this.leaves(server.version)) throw new CarrierDownError(); } catch (error) { opened.close(); lost(error); throw error; }
+        this.#failed = undefined;
+        this.#nobody = false;
+        this.#transport = opened;
+        this.#unlisten = opened.onRouteChange?.(() => {
+          // the PC may have been updated while its connection was down. What tells of it is still at work on the new one
+          try { if (server && opened.route) fits((opened as RelayTransport).server!); } catch (error) { lost(error); queueMicrotask(() => { opened.close(); }); return; }
           this.because();
-          return opened;
-        }, (error: unknown) => { lost(error); throw error; })
+        });
+        this.because();
+        return opened;
+      }, (error: unknown) => { lost(error); throw error; })
         .finally(() => { this.#opening = undefined; });
       // whoever asked for it may be gone when it fails
       this.#opening.catch(() => {});
@@ -171,12 +212,10 @@ export class PhonePc {
       const transport = this.#transport ?? await ready(this.#up(signal), init);
       if (transport instanceof Response) return transport;
       try {
-        if (listens && !await this.#carrier(transport, signal)) {
-          // over to another way: that one is asked at once, or whoever listens rests first though it stands
-          if (this.#closed.signal.aborted || this.#failed || --tries === 0) return says(503, "machine_offline");
-          continue;
-        }
-        if (isBefore(transport)) return this.#tooOld();
+        if (listens && !await this.#carrier(transport, signal)) return says(503, "machine_offline");
+        const version = parseVersion((transport as Partial<RelayTransport>).server?.version ?? "");
+        // the oldest of them would end the connection over a header it does not know
+        if (version && compareVersions(version, WITHOUT) < 0) return this.#tooOld();
         const answer = await transport.fetch(target, init);
         if (!listens || !answer.ok || answer.headers.get("content-type")?.startsWith("text/event-stream")) return answer;
         // an Ovis from before the new screens answers with its own page
@@ -232,8 +271,13 @@ export class PhonePc {
   }
 }
 
+/** Of what the account says only what the next start opens its PCs with: whom to sign in again comes with that sign-in's tokens, which have no place beside the page's settings. */
+/** `at`: when it was asked for. */
+interface Listed extends AccountListing { readonly at?: number }
+const toKeep = ({ account, pcs, browserSignInId = null }: AccountListing, at?: number): Listed => ({ account, pcs, browserSignInId, ...at !== undefined && { at } });
+
 /** Where this device keeps its pairings and its sign-in, and whom it asks for the account's PCs. */
-const RECORDS = { devices: indexedDeviceStore, accounts: indexedAccountStore, account: signedInAccount };
+const RECORDS = { devices: indexedDeviceStore, accounts: indexedAccountStore, account: signedInAccount, registers: () => keyAgain(indexedAccountStore, indexedAccountService, thisDeviceLabel()) };
 
 /** The PCs this device reaches by itself: those it was paired with, and those of the account somebody is signed in to. `shown` is told of them, and `told` of one that only today's screens can open, or that this device was told to forget. Those that `otherwise` names are reached by the PC that has served the page, and `look` is for when it names others. */
 export class PhonePcs {
@@ -248,9 +292,12 @@ export class PhonePcs {
   /** Of two looks at this device's records the older one may be read last, and says nothing any more then. */
   #looks = 0;
   #looked = 0;
+  /** As with these: of two answers of the account the one that was asked for first says nothing after the other. */
+  #asks = 0;
+  #answered = 0;
   #again: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(private readonly shown: Shown<string | null>, private readonly told: (serverId: string) => void, private readonly from: { devices: Pick<typeof indexedDeviceStore, "list">; accounts: Pick<typeof indexedAccountStore, "get">; account: () => Pick<ReturnType<typeof signedInAccount>, "list"> } = RECORDS, private readonly otherwise: () => ReadonlySet<string> = () => new Set()) {
+  constructor(private readonly shown: Shown<string | null>, private readonly told: (serverId: string, blocked?: PhonePc["blocked"]) => void, private readonly from: { devices: Pick<typeof indexedDeviceStore, "list">; accounts: Pick<typeof indexedAccountStore, "get">; account: () => Pick<ReturnType<typeof signedInAccount>, "list">; registers?: () => Promise<void> } = RECORDS, private readonly otherwise: () => ReadonlySet<string> = () => new Set(), private readonly leaves: (serverId: string, version: string) => boolean = () => false) {
     this.#account = from.account();
     shown.again = (serverId) => { this.#pcs.get(serverId)?.again(); };
     this.#known = this.look();
@@ -260,6 +307,8 @@ export class PhonePcs {
     // somebody signed in or out, in this window or another: the PCs of the account come or go at once
     watchAccountWrites();
     window.addEventListener(ACCOUNT_SESSION_EVENT, () => void this.look());
+    // one came to the account or left it here, or this device may only now see them: what it said last is over
+    for (const event of [ACCOUNT_PCS_CHANGED_EVENT, SIGN_IN_KEY_REGISTERED_EVENT]) window.addEventListener(event, () => void this.#ask());
     const wake = (): void => {
       if (document.hidden) return;
       for (const pc of this.#pcs.values()) pc.wake();
@@ -280,16 +329,23 @@ export class PhonePcs {
     if (!this.#pcs.has(serverId)) await (this.#sought ?? this.#seek());
     return this.#pcs.get(serverId);
   };
+  /** Does `act` with each of them, as far as it goes. */
+  async each(act: (fetch: PhonePc["fetch"]) => Promise<void>): Promise<void> { await this.#known; await Promise.allSettled([...this.#pcs.values()].map((pc) => act((target, init) => pc.fetch(target, init)))); }
   #seek(): Promise<void> { return this.#sought = Promise.race([this.#ask(), sleep(ACCOUNT_MS)]); }
 
   async #ask(): Promise<void> {
-    this.#read = Date.now();
+    const at = this.#read = Date.now(), ask = ++this.#asks;
     try {
       const listing = await this.#account.list("directory", "remote");
+      // one that was asked for before may have a PC in it that has left since
+      if (ask < this.#answered) return;
+      this.#answered = ask;
       // there is none for a sign-in that is over: another one may have its own by now
-      if (listing || this.#signIn === null) remember(LISTED, listing);
+      // and another window may have asked later than this one, and have its answer already
+      const { at: before = 0 } = kept<Listed>(LISTED) ?? {};
+      if ((listing || this.#signIn === null) && !(before > at && before <= Date.now())) remember(LISTED, listing && toKeep(listing, at));
       // just after a sign-in the account does not know this device yet: it is asked again as soon as somebody looks
-      if (listing && !listing.browserSignInId) this.#read = -Infinity;
+      if (listing && !listing.browserSignInId) { this.#read = -Infinity; this.from.registers?.().catch((error: unknown) => { console.warn("Ovis: this device's key was not registered", error instanceof Error ? error.name : ""); }); }
     } catch (error) {
       if (!(error instanceof SignedOutError)) console.warn("Ovis: the account's PCs could not be read", error instanceof Error ? error.name : error);
     }
@@ -316,11 +372,10 @@ export class PhonePcs {
     const listing = kept<AccountListing>(LISTED), account = listing && session?.account === listing.account && session.sign_in_id === listing.browserSignInId ? listing : null;
     const others = this.otherwise();
     const candidates = browserCandidates(account?.pcs ?? [], [], "", account?.account ?? "", account?.browserSignInId ?? "", readRemovals(), devices).filter(({ server_id }) => !others.has(server_id));
-    onlyTunnels(candidates);
     const were = [...this.#pcs.keys()];
     for (const [id, pc] of this.#pcs) if (!candidates.some((now) => now.server_id === id && pc.isStill(now))) { this.#pcs.delete(id); pc.close(); this.shown.because(id, undefined); }
     for (const candidate of candidates) if (!this.#pcs.has(candidate.server_id)) {
-      const pc: PhonePc = new PhonePc(candidate, () => { this.told(candidate.server_id); }, undefined, () => { if (this.#pcs.get(candidate.server_id) === pc) this.shown.because(candidate.server_id, pc.cause, pc.relayed); });
+      const pc: PhonePc = new PhonePc(candidate, () => { this.told(candidate.server_id, pc.blocked); }, undefined, () => { if (this.#pcs.get(candidate.server_id) === pc) this.shown.because(candidate.server_id, pc.cause, pc.relayed); }, (version) => this.leaves(candidate.server_id, version));
       this.#pcs.set(candidate.server_id, pc);
     }
     // by the name it was paired under, which the PC itself sent, and not by that of the account (next/bridge/lib/pcNames.ts)

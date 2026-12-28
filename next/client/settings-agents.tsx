@@ -1,6 +1,7 @@
 import { ArrowUpDown, BookOpen, Bot, Box, CalendarClock, Check, ChevronDown, Gauge, Hand, History, Lock, type LucideIcon, MessageSquare, Monitor, MousePointer2, RotateCw, ShieldOff, SignalHigh, SquareTerminal, Tags } from "lucide-react";
 import { type ComponentProps, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { UPDATE_HEADER } from "../protocol/preferences.ts";
+import type { MovePlanResponse } from "../protocol/runtime-move.ts";
 import { AGENT_PERMISSIONS, agentDisplayName, ALL_USAGE_MACHINES, CLAUDE_LAUNCH_MODES, CODEX_LAUNCH_MODES, MIN_HC_VERSION, MODEL_ALIASES, MODEL_NAME, modelCapability, PERMISSION_ON, skipPermission, SUPPORTED_AGENT_KINDS, supportedHcVersion, type AgentCatalogResponse, type AgentCatalogRow, type AgentIntegration, type AgentModelsResponse, type AgentSkillsChange, type AgentSkillsResponse, type RuntimeHealth, type RuntimeName, type StatuslineState } from "../protocol/settings-agents.ts";
 import type { Limit } from "../protocol/v1.ts";
 import { Awaited } from "./awaited.tsx";
@@ -8,11 +9,11 @@ import { copy } from "./copy.ts";
 import { agentRuns, InstallButton, InstallTile, NotInstalled, useInstalls } from "./install.tsx";
 import { later } from "./later.ts";
 import { within } from "./outbox.ts";
-import { Mark, matching, settingsLink } from "./parts.tsx";
+import { Mark, matching } from "./parts.tsx";
 import type { PcView } from "./pc.ts";
-import { pcOf } from "./pcs.ts";
+import { isOn, pcOf } from "./pcs.ts";
 import { pending, set, settings } from "./settings.ts";
-import { BTN, BTN_GHOST, Card, Choice, Fold, Found, INPUT, pcApi, Row, says, Segmented, Sought, SwitchRow, Toggle } from "./settings-parts.tsx";
+import { BTN, BTN_GHOST, Card, Choice, Fold, Found, INPUT, pcApi, Row, says, Segmented, Sought, SwitchRow, Toggle, Unreached } from "./settings-parts.tsx";
 import { GroupNames } from "./settings-groups.tsx";
 import { isHeard, sharedValue } from "./settings-sync.ts";
 import { Sure } from "./sure.tsx";
@@ -23,8 +24,9 @@ import type { AgentsSettingsWords } from "./words/settings/agents-en.ts";
 import type { SettingsWords } from "./words/settings/en.ts";
 
 export type AgentSettingsPageId = "agents" | "permissions" | "models" | "usage" | "runtime" | "experimental";
+const useMove = later(async () => ({ ...await import("./move.tsx"), say: (await import("./move-words.ts")).say }));
 const useSignIn = later(() => import("./signin.tsx")), useAccounts = later(() => import("./settings-accounts.tsx"));
-const useWords = later(async () => (language === "ko" ? await import("./words/settings/agents-ko.ts") : await import("./words/settings/agents-en.ts")).agentsWords);
+const useWords = later(async () => (language === "ko" ? await import("./words/settings/agents-ko.ts") : language === "ja" ? await import("./words/settings/agents-ja.ts") : language === "zh" ? await import("./words/settings/agents-zh.ts") : await import("./words/settings/agents-en.ts")).agentsWords);
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v), rawText = (v: unknown): string => typeof v === "string" ? v : JSON.stringify(v);
 const barePc = (id: string): string => id.replace(/^(?:account|shell-pc)-(?=[0-9a-f]{32}$)/, "");
 /** What a PC says of the models of an agent; null where it has no list of them. */
@@ -79,7 +81,7 @@ function SkillsCard({ own, watchOnly, w }: { own: PcView; watchOnly: boolean; w:
   };
   if (!status && !error) return null;
   const copies = status?.skills.flatMap((s) => s.copies) ?? [], missing = copies.some((c) => c.state === "missing"), ours = copies.some((c) => c.state === "installed");
-  return <Card>
+  return <Card group="agent-skills">
     <Row icon={BookOpen} label={w.agents.skills} help={w.agents.skillsDesc} state={status?.removed && <span className="text-notice">{w.agents.skillsRemoved}</span>} wide>
       {!watchOnly && status && <span className="flex flex-wrap gap-2">
         {(missing || status.outdated || status.removed) && <button type="button" className={BTN} disabled={busy} onClick={() => void act("install")}>{status.outdated && !status.removed ? w.agents.skillsUpdate(status.app_version) : w.agents.skillsInstall}</button>}
@@ -123,6 +125,10 @@ function AgentsPage({ pcs, own, watchOnly, w }: { pcs: readonly PcView[]; own: P
   const integrations = ints?.addr === target.address ? ints.list : [], installed = catalog?.agents.filter((a) => a.state.installed === true) ?? [], installable = catalog?.agents.filter((a) => a.state.installed === false && a.install !== null) ?? [];
   const intFor = (a: AgentCatalogRow): AgentIntegration | null => integrations.find((i) => i.target === a.id || a.detect.binaries.includes(i.command)) ?? null;
   const otherInts = integrations.filter((i) => !installed.some((a) => intFor(a)?.target === i.target) && (i.available || i.state !== "not_installed"));
+  // where none is there somebody comes to install one: the list stands open and first, and stays so as they come
+  const bare = useRef<{ of: string; is: boolean }>(undefined);
+  if (catalog && bare.current?.of !== target.address) bare.current = { of: target.address, is: installed.length === 0 };
+  const isBare = catalog !== null && bare.current?.is === true;
   const chosen = installed.find((a) => a.id === picked) ?? installed[0], limits = [...target.entities.values()].filter((e): e is Limit => e.kind === "limit"), usageOn = pending.has("showUsage") ? settings.usage : (pcOf(own)?.usage ?? settings.usage);
   const standing = (a: AgentCatalogRow) => {
     const provider = isLocal ? a.sign_in?.provider ?? null : null, accs = provider && usageOn ? limits.filter((l) => l.agent === provider) : [], probs = accs.filter((x) => x.problem !== null && x.problem !== "resting");
@@ -139,11 +145,17 @@ function AgentsPage({ pcs, own, watchOnly, w }: { pcs: readonly PcView[]; own: P
     {intg ? <div className={FACT}><IntegrationRow integration={intg} label={w.agents.sessionResume} w={w} /></div> : ints?.addr === target.address && <p>{w.agents.noResume(a.name)}</p>}
   </div>; };
   const toggle = (id: string) => setOpen((cur) => { const next = new Set(cur); if (!next.delete(id)) next.add(id); return next; });
+  const others = !watchOnly && catalog && <>
+    {installable.length > 0 && <Fold key={target.address} group="install" title={(isBare ? w.agents.installFirst : w.agents.installAnother)(installable.length)} open={isBare}>
+      <div className="grid grid-cols-2 gap-2 max-[389px]:grid-cols-1">{installable.map((a) => <Found key={a.id} text={[a.name, w.agents.install]}><InstallTile pc={target} agent={a} is={installs.of(a.id)} onInstall={() => installs.begin(a.id)} w={w} /></Found>)}</div>
+    </Fold>}
+    <NotInstalled pc={target} agents={catalog.agents} of={installs.of} w={w} />
+  </>;
   return <>
     {pcs.length > 1 && <div role="group" aria-label={w.agents.pcPicker} className="flex flex-wrap gap-2">
-      {pcs.filter((p) => !p.twin).map((p) => <button key={p.address} type="button" aria-pressed={p.address === target.address} onClick={() => setPcAddr(p.address)} className={`inline-flex min-h-8.5 items-center gap-1.5 rounded-md border px-3 text-xs touch:min-h-11 ${p.address === target.address ? "border-accent bg-accent-soft font-medium text-strong" : "border-line-strong bg-raised text-dim hover:bg-hover"}`}><Monitor size={14} aria-hidden="true" /><span>{p.name || w.runtime.thisPc}</span>{p.connection !== "live" && <span>· {w.offline}</span>}</button>)}
+      {pcs.filter((p) => !p.twin).map((p) => <button key={p.address} type="button" aria-pressed={p.address === target.address} onClick={() => setPcAddr(p.address)} className={`inline-flex min-h-8.5 items-center gap-1.5 rounded-md border px-3 text-xs touch:min-h-11 ${p.address === target.address ? "border-accent bg-accent-soft font-medium text-strong" : "border-line-strong bg-raised text-dim hover:bg-hover"}`}><Monitor size={14} aria-hidden="true" /><span>{p.name || w.runtime.thisPc}</span>{isOn(p) || <span>· {p.connection === "connecting" ? t.connection.connecting : w.offline}</span>}</button>)}
     </div>}
-    {target.connection !== "live" && <p role="status" className="rounded-lg border border-hair bg-frame px-4 py-2.5 text-xs text-dim">{w.pcOffline(target.name || w.runtime.thisPc)}</p>}
+    <Unreached pc={target} gone={w.pcOffline} itself={w.runtime.itself} />
     <div className="-mb-3 flex flex-wrap items-center justify-end gap-3">
       <button ref={checks} type="button" className={`${BTN_GHOST} min-w-30`} aria-disabled={checking || target.connection !== "live" || undefined} aria-busy={checking || undefined} onClick={() => { if (!checking && target.connection === "live") recheck(); }}><RotateCw size={14} aria-hidden="true" />{checking ? w.agents.checking : w.agents.checkAgain}</button>
     </div>
@@ -163,20 +175,18 @@ function AgentsPage({ pcs, own, watchOnly, w }: { pcs: readonly PcView[]; own: P
           {isOpen && <div className="pr-4 pb-4 pl-12.5 sheet:pl-4"><Sought.Provider value={[]}>{details(a)}</Sought.Provider></div>}
         </Found>;
       })}</Card>}
+    {isBare && others}
     {intErr && <p className="px-4 text-xs text-blocked" role="alert">{w.agents.integrationsFailed}</p>}
-    {otherInts.length > 0 && <Fold title={w.agents.otherIntegrations(otherInts.length)}><Card>{otherInts.map((i) => <IntegrationRow key={i.target} integration={i} label={i.label} w={w} />)}</Card></Fold>}
-    {isLocal ? <SkillsCard own={own} watchOnly={watchOnly} w={w} /> : <p className="px-4 text-xs text-dim">{w.agents.skillsLocalOnly(own.name || w.runtime.thisPc)}</p>}
-    {!watchOnly && installable.length > 0 && <Fold title={w.agents.installAnother(installable.length)}>
-      <div className="grid grid-cols-2 gap-2">{installable.map((a) => <Found key={a.id} text={[a.name, w.agents.install]}><InstallTile pc={target} agent={a} is={installs.of(a.id)} onInstall={() => installs.begin(a.id)} w={w} /></Found>)}</div>
-    </Fold>}
-    {!watchOnly && catalog && <NotInstalled pc={target} agents={catalog.agents} of={installs.of} w={w} />}
+    {otherInts.length > 0 && <Fold title={w.agents.otherIntegrations(otherInts.length)}><Card group="integrations">{otherInts.map((i) => <IntegrationRow key={i.target} integration={i} label={i.label} w={w} />)}</Card></Fold>}
+    {isLocal ? <SkillsCard own={own} watchOnly={watchOnly} w={w} /> : <p className="px-4 text-xs text-dim">{w.agents.skillsLocalOnly(own.name || w.runtime.itself)}</p>}
+    {!isBare && others}
     {renew?.renew && signInMod && <signInMod.SignIn agent={renew.agent} whose={{ account: renew.renew }} done={() => void fetch(`${own.address}/v1/limits`, { cache: "no-store" })} close={() => setRenew(null)} />}
   </>;
 }
 
 function PermissionsPage({ own, watchOnly, w }: { own: PcView; watchOnly: boolean; w: AgentsSettingsWords }) {
   const { catalog, failed, recheck } = useCatalog(own, watchOnly), [confirming, setConfirming] = useState(false);
-  const pcName = own.name || w.runtime.thisPc, disabled = watchOnly || own.connection !== "live";
+  const pcName = own.name || w.runtime.itself, disabled = watchOnly || own.connection !== "live";
   const rawClaude = sharedValue("claudeLaunchMode"), claudeVal = typeof rawClaude === "string" && rawClaude !== "" ? rawClaude : "default";
   const rawCodex = sharedValue("codexLaunchMode"), codexVal = typeof rawCodex === "string" && rawCodex !== "" ? rawCodex : "default";
   const rawPi = sharedValue("piApprovals"), piUnknown = rawPi !== undefined && typeof rawPi !== "boolean";
@@ -196,7 +206,7 @@ function PermissionsPage({ own, watchOnly, w }: { own: PcView; watchOnly: boolea
   const row = { help: w.scopeNewSessions(pcName) }, undo = (isOther: boolean, back: () => void) => isOther && !disabled && back;
   const pick = (label: string, value: string, options: readonly { value: string; label: string }[], onChange: (value: string) => void) => <span className="inline-flex w-44 max-w-full sheet:w-full"><Choice label={label} value={value} disabled={disabled} stretch options={options} onChange={onChange} /></span>;
   return <>
-    {own.connection !== "live" && <p role="status" className="rounded-lg border border-hair bg-frame px-4 py-2.5 text-xs text-dim">{w.pcOffline(pcName)}</p>}
+    <Unreached pc={own} gone={w.pcOffline} itself={w.runtime.itself} />
     {!watchOnly && <div className="flex justify-end"><button type="button" className={BTN_GHOST} disabled={disabled} onClick={() => setConfirming(true)}><ShieldOff size={14} aria-hidden="true" />{w.permissions.skipAll}…</button></div>}
     <Card>
       <AgentRow {...row} id="claude" name="Claude Code" wide undo={undo(claudeVal !== "default", () => set("claudeLaunchMode", "default", own))}>{pick("Claude Code", claudeVal, withUnknown(CLAUDE_LAUNCH_MODES.map((m) => ({ value: m, label: w.permissions.claude[m] ?? m })), claudeVal), (v) => set("claudeLaunchMode", v, own))}</AgentRow>
@@ -229,7 +239,7 @@ function PermissionsPage({ own, watchOnly, w }: { own: PcView; watchOnly: boolea
 }
 
 /** Model and effort under their headings, one below the other in every row. */
-const MODEL_COLUMNS = "grid w-96 max-w-full min-w-0 grid-cols-[minmax(0,1fr)_9rem] items-center gap-2 max-[954px]:w-full max-[954px]:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] max-[954px]:[&:not(:has(>:nth-child(3)))>*]:col-span-2", MODEL_NAME_OF = "-mb-1 hidden text-xs text-dim max-[954px]:block";
+const MODEL_COLUMNS = "grid w-96 max-w-full min-w-0 grid-cols-[minmax(0,1fr)_9rem] items-center gap-2 max-[954px]:w-full max-[954px]:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] max-[954px]:[&:not(:has(>:nth-child(3)))>*]:col-span-2 max-[359px]:grid-cols-1", MODEL_NAME_OF = "-mb-1 hidden text-xs text-dim max-[954px]:block";
 function ModelRow({ agent, name, own, watchOnly, disabled, rawModel, rawEffort, onSave, onReset, w }: { agent: string; name: string; own: PcView; watchOnly: boolean; disabled: boolean; rawModel: string; rawEffort: string; onSave: (patch: { model?: string; effort?: string }) => void; onReset: () => void; w: AgentsSettingsWords }) {
   const cap = modelCapability(agent), cacheKey = `${own.address}|${agent}`;
   const [probe, setProbe] = useState<Probe | undefined>(() => probed(cacheKey));
@@ -260,9 +270,9 @@ function ModelRow({ agent, name, own, watchOnly, disabled, rawModel, rawEffort, 
   /** `meant`: Enter says that it is to be this one, also where it is the first one again. Who only leaves the field has changed nothing then. */
   const commit = (meant: boolean): void => { const clean = draft?.trim(); if (!writes || clean === undefined || (clean !== "" && !MODEL_NAME.test(clean))) return; setWrites(null); if (writes.typed && (meant || clean !== writes.from) && clean !== rawModel) onSave({ model: clean }); };
   const note = invalid ? <span className="text-blocked" role="alert">{w.models.invalidModel}</span> : probe === "not_installed" ? w.models.notInstalled : probe === "signed_out" ? w.models.signedOut(name) : selected && selected.label && selected.label.toLowerCase() !== rawModel.toLowerCase() ? <span className="font-mono">{rawModel}</span> : undefined;
-  return <AgentRow id={agent} name={name} help={w.scopeNewSessions(own.name || w.runtime.thisPc)} state={note && <span className="text-dim">{note}</span>} wide undo={(rawModel !== "" || rawEffort !== "") && !disabled && (() => { setWrites(null); onReset(); })}>
+  return <AgentRow id={agent} name={name} help={w.scopeNewSessions(own.name || w.runtime.itself)} state={note && <span className="text-dim">{note}</span>} wide undo={(rawModel !== "" || rawEffort !== "") && !disabled && (() => { setWrites(null); onReset(); })}>
     <div className={MODEL_COLUMNS}>
-      <span className={MODEL_NAME_OF} aria-hidden="true">{w.models.model}</span>{hasEffort && <span className={MODEL_NAME_OF} aria-hidden="true">{w.models.effort}</span>}
+      <span className={MODEL_NAME_OF} aria-hidden="true">{w.models.model}</span>{hasEffort && <span className={`${MODEL_NAME_OF} max-[359px]:order-1`} aria-hidden="true">{w.models.effort}</span>}
       {modelChoices.length > 0 && draft === null
         ? <Choice label={`${name} · ${w.models.model}`} value={rawModel} disabled={disabled} stretch icon={Box} options={modelOpts} onChange={(v) => {
           if (v === "__custom__") { setWrites({ text: rawModel, from: rawModel, typed: false }); return; }
@@ -270,13 +280,13 @@ function ModelRow({ agent, name, own, watchOnly, disabled, rawModel, rawEffort, 
           onSave(dropEffort ? { model: v, effort: "" } : { model: v });
         }} />
         : <input className={`${INPUT} w-full`} value={draft ?? rawModel} placeholder={w.default} aria-label={`${name} · ${w.models.model}`} aria-invalid={invalid || undefined} disabled={disabled} spellCheck={false} autoCapitalize="off" autoCorrect="off" onChange={(e) => setWrites({ text: e.target.value, from: writes?.from ?? rawModel, typed: true })} onBlur={() => commit(false)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); commit(true); } if (e.key === "Escape") setWrites(null); }} />}
-      {hasEffort && <Choice label={`${name} · ${w.models.effort}`} value={rawEffort} disabled={disabled} stretch icon={SignalHigh} options={effortOpts} onChange={(v) => onSave({ effort: v })} />}
+      {hasEffort && <div className="grid min-w-0 max-[359px]:order-1"><Choice label={`${name} · ${w.models.effort}`} value={rawEffort} disabled={disabled} stretch icon={SignalHigh} options={effortOpts} onChange={(v) => onSave({ effort: v })} /></div>}
     </div>
   </AgentRow>;
 }
 
 function ModelsPage({ own, watchOnly, w }: { own: PcView; watchOnly: boolean; w: AgentsSettingsWords }) {
-  const { catalog, failed, recheck } = useCatalog(own, watchOnly), pcName = own.name || w.runtime.thisPc, disabled = watchOnly || own.connection !== "live";
+  const { catalog, failed, recheck } = useCatalog(own, watchOnly), disabled = watchOnly || own.connection !== "live";
   const rawMap = sharedValue("agentModels"), savedMap: Record<string, unknown> = isRecord(rawMap) ? rawMap : {};
   const known = [...new Set(["claude", "codex", ...(catalog?.agents.map((a) => a.id) ?? []).filter((id) => SUPPORTED_AGENT_KINDS.has(id)), ...Object.keys(savedMap)])].filter((id) => id === "claude" || id === "codex" || modelCapability(id).model || Object.hasOwn(savedMap, id));
   const readPair = (id: string) => {
@@ -291,7 +301,7 @@ function ModelsPage({ own, watchOnly, w }: { own: PcView; watchOnly: boolean; w:
     set("agentModels", copyMap, own);
   };
   return <>
-    {own.connection !== "live" && <p role="status" className="rounded-lg border border-hair bg-frame px-4 py-2.5 text-xs text-dim">{w.pcOffline(pcName)}</p>}
+    <Unreached pc={own} gone={w.pcOffline} itself={w.runtime.itself} />
     <div className="max-[954px]:[&_[data-row]]:flex-col max-[954px]:[&_[data-row]]:flex-nowrap max-[954px]:[&_[data-row]]:items-stretch"><Card>
       <div className="flex items-center justify-between gap-4 px-4 py-2 text-xs font-semibold text-dim max-[954px]:hidden" aria-hidden="true"><span>{w.models.agent}</span><span className={MODEL_COLUMNS}><span>{w.models.model}</span><span>{w.models.effort}</span></span></div>
       {known.map((id) => { const p = readPair(id); return <ModelRow key={id} agent={id} name={catalog?.agents.find((a) => a.id === id)?.name ?? agentDisplayName(id)} own={own} watchOnly={watchOnly} disabled={disabled} rawModel={p.model} rawEffort={p.effort} onSave={(patch) => savePair(id, patch)} onReset={() => savePair(id, { model: "", effort: "" })} w={w} />; })}
@@ -301,7 +311,7 @@ function ModelsPage({ own, watchOnly, w }: { own: PcView; watchOnly: boolean; w:
 }
 
 function UsagePage({ pcs, own, watchOnly, said, w }: { pcs: readonly PcView[]; own: PcView; watchOnly: boolean; said: SettingsWords; w: AgentsSettingsWords }) {
-  const accounts = useAccounts(), pcName = own.name || w.runtime.thisPc, disabled = watchOnly || own.connection !== "live", scope = w.scopeAllDevices(pcName);
+  const accounts = useAccounts(), pcName = own.name || w.runtime.itself, disabled = watchOnly || own.connection !== "live", scope = w.scopeAllDevices(pcName);
   const usageOn = pending.has("showUsage") ? settings.usage : (sharedValue("showUsage") ?? pcOf(own)?.usage ?? settings.usage) === true;
   const count = sharedValue("usageCount") === "used" ? "used" : "left", glance = sharedValue("usageGlance") === "week" ? "week" : "session";
   const rawSort = sharedValue("usageSort"), sort = rawSort === "remaining" || rawSort === "used" ? rawSort : "manual";
@@ -344,8 +354,8 @@ function UsagePage({ pcs, own, watchOnly, said, w }: { pcs: readonly PcView[]; o
   </>;
 }
 
-function RuntimePage({ pcs, own, watchOnly, on, w }: { pcs: readonly PcView[]; own: PcView; watchOnly: boolean; on: boolean; w: AgentsSettingsWords }) {
-  const pc = pcOf(own), pcName = own.name || w.runtime.thisPc, disabled = watchOnly || own.connection !== "live";
+function RuntimePage({ pcs, own, watchOnly, w }: { pcs: readonly PcView[]; own: PcView; watchOnly: boolean; w: AgentsSettingsWords }) {
+  const pc = pcOf(own), pcName = own.name || w.runtime.itself, disabled = watchOnly || own.connection !== "live";
   const [health, setHealth] = useState<RuntimeHealth | null>(null), [confirming, setConfirming] = useState<RuntimeName | null>(null), [restarting, setRestarting] = useState<RuntimeName | null>(null), [switching, setSwitching] = useState(false), [switchErr, setSwitchErr] = useState<string | null>(null);
   useEffect(() => {
     if (own.connection !== "live") return;
@@ -367,13 +377,41 @@ function RuntimePage({ pcs, own, watchOnly, on, w }: { pcs: readonly PcView[]; o
   const onCore = served === "herdr-core", target = !watchOnly ? facts?.switch_to ?? null : null, coreVer = core?.version ?? (onCore ? health?.herdr?.version ?? pc?.version ?? null : null), tuiVer = !onCore ? health?.herdr?.version ?? pc?.version ?? null : null;
   const hint = !onCore && coreVer !== null && !supportedHcVersion(coreVer) ? w.runtime.outdatedCore(MIN_HC_VERSION) : facts?.fallback === "no_herdr_core" ? w.runtime.fallbackNoCore : facts?.fallback === "herdr_core_failed" ? w.runtime.fallbackFailed : facts?.locked === "env" ? w.runtime.lockedEnv : null;
   // herdr-core's row offers to take the open terminals along, before the plain switch
-  const [move, setMove] = useState<{ available: boolean; install?: { version: string } } | null>(null), asksMove = !onCore && !watchOnly && health !== null, moves = asksMove && move !== null && (move.available || move.install !== undefined);
+  const [move, setMove] = useState<MovePlanResponse | null>(null), [showsMove, setShowsMove] = useState(false), [installs, setInstalls] = useState(false), [looked, setLooked] = useState(false), asksMove = !onCore && !watchOnly && health !== null, part = useMove(asksMove), moves = asksMove && looked && move !== null && (move.available || move.install !== undefined), isShown = useRef(false);
+  isShown.current = showsMove;
   useEffect(() => {
     if (!asksMove || own.connection !== "live") return;
     const abort = new AbortController();
-    void fetch(pcApi(own, "runtime/move"), { cache: "no-store", signal: within(REQ_MS, abort.signal) }).then(async (r) => { if (r.ok && !abort.signal.aborted) setMove(await r.json() as typeof move); }).catch(() => {});
-    return () => abort.abort();
+    let again: ReturnType<typeof setTimeout> | undefined;
+    const look = async (): Promise<void> => {
+      try {
+        const r = await fetch(pcApi(own, "runtime/move"), { cache: "no-store", signal: within(REQ_MS, abort.signal) });
+        // one from before there was a move knows nothing of it: that is an answer too
+        if (r.ok || r.status === 404) {
+          const said = r.ok ? await r.json() as MovePlanResponse : null;
+          if (abort.signal.aborted) return;
+          // the window asks by itself, and stays as it is
+          if (said || !isShown.current) setMove(said);
+          return setLooked(true);
+        }
+      } catch { /* once more, as below */ }
+      // that it could not be asked does not say that nothing can be moved
+      if (!abort.signal.aborted) again = setTimeout(() => void look(), AGAIN_MS);
+    };
+    void look();
+    // what it said counts no more from when it is away, for all that is offered in this card
+    return () => { abort.abort(); clearTimeout(again); setLooked(false); };
   }, [own.address, own.connection, asksMove]);
+  const install = async (): Promise<void> => {
+    setInstalls(true); setSwitchErr(null);
+    try { const next = await part!.install(own); setMove(next); if (next.available) setShowsMove(true); } catch (reason) { setSwitchErr(part!.whyNot(reason)); }
+    setInstalls(false);
+  };
+  const unfinished = move?.status?.state === "rolled_back" || move?.status?.state === "interrupted", earlier = move?.available ? move.previous : undefined;
+  const moveButton = !part ? <button type="button" className={BTN} disabled aria-busy="true">{w.runtime.move}</button>
+    : move && !move.available ? <button type="button" className={BTN} disabled={disabled || installs} onClick={() => void install()}>{part.say(installs ? "Installing…" : "Install and move…")}</button>
+    : earlier && !unfinished ? <button type="button" className={BTN} disabled>{part.say("Move…")}</button>
+    : <button type="button" className={BTN} disabled={disabled} onClick={() => setShowsMove(true)}>{part.say(earlier ? "See the last move…" : move?.status?.state === "waiting" ? "Waiting…" : move?.status?.state === "moving" ? "Moving…" : "Move…")}</button>;
   const doSwitch = async (to: RuntimeName): Promise<void> => {
     setSwitchErr(null); setSwitching(true);
     try {
@@ -384,16 +422,17 @@ function RuntimePage({ pcs, own, watchOnly, on, w }: { pcs: readonly PcView[]; o
   };
   const others = pcs.filter((p) => p.address !== own.address && !p.twin);
   return <>
-    {own.connection !== "live" && <p role="status" className="rounded-lg border border-hair bg-frame px-4 py-2.5 text-xs text-dim">{w.pcOffline(pcName)}</p>}
+    <Unreached pc={own} gone={w.pcOffline} itself={w.runtime.itself} />
     <Card title={pcs.length > 1 ? `${w.runtime.thisPc} · ${pcName}` : w.runtime.thisPc}>
       {restarting ? <p className="px-4 py-3 text-xs text-dim" role="status">{restarting === "herdr-core" ? w.runtime.restartingCore : w.runtime.restartingTui}</p> : <>
         {(["herdr-core", "herdr"] as const).map((rt) => {
           const parts = [rt === facts?.default_runtime ? w.default : null, rt === served ? w.runtime.inUse : null, rt === "herdr-core" ? coreVer : tuiVer].filter(Boolean).join(" · ");
           const tuiOff = rt === "herdr" && !onCore && facts?.tui.running === false;
-          return <Row key={rt} icon={rt === "herdr-core" ? Box : SquareTerminal} label={rt === "herdr" ? "herdr TUI" : rt} help={rt === "herdr-core" ? w.runtime.coreDesc : w.runtime.tuiDesc} state={tuiOff ? <span className="text-dim">{w.runtime.tuiNotRunning}</span> : moves && rt === "herdr-core" && move.install && !move.available && <span className="text-dim">{w.runtime.installAndMoveDesc(move.install.version)}</span>}>
-            {parts && <span className="text-sm text-strong tabular-nums">{parts}</span>}{moves && rt === "herdr-core" ? <a className={BTN} {...settingsLink(on, "runtime", "runtime")}>{move.available ? w.runtime.move : w.runtime.installAndMove}</a> : rt === target && <button type="button" className={BTN} disabled={disabled} onClick={() => setConfirming(rt)}>{w.runtime.useThis}</button>}
+          return <Row key={rt} icon={rt === "herdr-core" ? Box : SquareTerminal} label={rt === "herdr" ? "herdr TUI" : rt} help={rt === "herdr-core" ? w.runtime.coreDesc : w.runtime.tuiDesc} state={tuiOff ? <span className="text-dim">{w.runtime.tuiNotRunning}</span> : moves && rt === "herdr-core" && !move.available && move.install && <span className="text-dim">{w.runtime.installAndMoveDesc(move.install.version)}</span>}>
+            {parts && <span className="text-sm text-strong tabular-nums">{parts}</span>}{moves && rt === "herdr-core" ? moveButton : rt === target && (rt === "herdr-core" && asksMove && !looked ? <button type="button" className={BTN} disabled aria-busy="true">{w.runtime.move}</button> : <button type="button" className={BTN} disabled={disabled} onClick={() => setConfirming(rt)}>{w.runtime.useThis}</button>)}
           </Row>;
         })}
+        {part && looked && earlier && !showsMove && <part.Earlier own={own} previous={earlier} hears={setMove} />}
         {onCore && health?.herdr?.restore_screen && <SwitchRow icon={History} label={w.runtime.keepLastScreen} help={w.runtime.keepLastScreenDesc} usual={false} checked={sharedValue("restoreLostScreen") === true} disabled={disabled} onChange={(v) => set("restoreLostScreen", v, own)} />}
         {onCore && core?.login_env_missing && <p className="px-4 py-2.5 text-xs text-dim">{w.runtime.loginEnvMissing}</p>}
         {hint && <p className="px-4 py-2.5 text-xs text-dim">{hint}</p>}
@@ -401,36 +440,37 @@ function RuntimePage({ pcs, own, watchOnly, on, w }: { pcs: readonly PcView[]; o
       </>}
     </Card>
     {others.length > 0 && <Card title={w.runtime.otherPcs}>{others.map((p) => { const info = pcOf(p); return <Row key={p.address} icon={Monitor} label={p.name || p.address}><span className="text-sm text-dim tabular-nums">{p.connection !== "live" ? w.offline : [info?.runtime, info?.version].filter(Boolean).join(" ") || "—"}</span></Row>; })}</Card>}
+    {part && move && showsMove && <part.Move own={own} answer={move} hears={setMove} moved={() => { if (!onCore) setRestarting("herdr-core"); }} onSwitch={() => { setShowsMove(false); setConfirming("herdr-core"); }} onClose={() => setShowsMove(false)} />}
     {confirming && <Sure title={confirming === "herdr-core" ? w.runtime.switchToCoreTitle : w.runtime.switchToTuiTitle} text={`${confirming === "herdr-core" ? w.runtime.switchToCoreBody : w.runtime.switchToTuiBody}${confirming === "herdr" && facts?.tui.running === false ? ` ${w.runtime.switchTuiOff}` : ""}`} yes={w.runtime.switchAndRestart} busy={switching} act={() => void doSwitch(confirming)} onClose={() => setConfirming(null)} />}
   </>;
 }
 
 function ExperimentalPage({ own, watchOnly, said, w }: { own: PcView; watchOnly: boolean; said: SettingsWords; w: AgentsSettingsWords }) {
-  const pcName = own.name || w.runtime.thisPc, disabled = watchOnly || own.connection !== "live", e = w.experimental;
+  const pcName = own.name || w.runtime.itself, disabled = watchOnly || own.connection !== "live", e = w.experimental;
   const shared = (icon: LucideIcon, label: string, desc: string, key: string) => <SwitchRow icon={icon} label={label} help={<>{desc} {w.scopeAllDevices(pcName)}</>} usual={false} checked={sharedValue(key) === true} disabled={disabled} onChange={(v) => set(key, v, own)} />;
   return <>
-    {own.connection !== "live" && <p role="status" className="rounded-lg border border-hair bg-frame px-4 py-2.5 text-xs text-dim">{w.pcOffline(pcName)}</p>}
+    <Unreached pc={own} gone={w.pcOffline} itself={w.runtime.itself} />
     <Card>
       {shared(Tags, said.rows.namedGroups.label, said.rows.namedGroups.help, "agentNamedGroups")}
       {sharedValue("agentNamedGroups") === true && <Found text={[said.rows.namedGroups.label, said.rows.namedGroups.help]}><GroupNames own={own} disabled={disabled} w={e} /></Found>}
       {shared(Lock, e.agentLocks, e.agentLocksDesc, "agentLocks")}
       <SwitchRow icon={MousePointer2} label={said.terminal.codexDrag} help={said.help.codexDrag} usual={false} checked={terminalSettings.codexDrag} onChange={(v) => set("codexDrag", v, own)} />
     </Card>
-    <Card title={said.groups.agents}>
+    <Card group="experimental-agents" title={said.groups.agents}>
       {shared(Bot, e.opencodeParentEnds, e.opencodeParentEndsDesc, "opencodeParentEnds")}
       {shared(MessageSquare, e.ompHeldFiles, e.ompHeldFilesDesc, "ompHeldFiles")}
     </Card>
   </>;
 }
 
-export function AgentSettingsPages({ page, pcs, own, watchOnly, on, said }: { page: AgentSettingsPageId; pcs: readonly PcView[]; own: PcView; watchOnly: boolean; on: boolean; said: SettingsWords }) {
+export function AgentSettingsPages({ page, pcs, own, watchOnly, said }: { page: AgentSettingsPageId; pcs: readonly PcView[]; own: PcView; watchOnly: boolean; said: SettingsWords }) {
   const w = useWords();
   if (!w) return <p className="px-4 py-3 text-xs text-dim" role="status">…</p>;
   if (page === "agents") return <AgentsPage pcs={pcs} own={own} watchOnly={watchOnly} w={w} />;
   if (page === "permissions") return <PermissionsPage own={own} watchOnly={watchOnly} w={w} />;
   if (page === "models") return <ModelsPage own={own} watchOnly={watchOnly} w={w} />;
   if (page === "usage") return <UsagePage pcs={pcs} own={own} watchOnly={watchOnly} said={said} w={w} />;
-  if (page === "runtime") return <RuntimePage pcs={pcs} own={own} watchOnly={watchOnly} on={on} w={w} />;
+  if (page === "runtime") return <RuntimePage pcs={pcs} own={own} watchOnly={watchOnly} w={w} />;
   return <ExperimentalPage own={own} watchOnly={watchOnly} said={said} w={w} />;
 }
 

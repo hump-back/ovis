@@ -44,12 +44,12 @@ async function main(args: string[]): Promise<void> {
     mkdirSync(out, { recursive: true });
     await buildServerBinary(verb, join(out, binaryName(verb)));
   } else if (verb === "release" && rest.length === 0) {
-    const { binaryName, buildServerBinary, buildTunnel } = await artifact();
+    const { binaryName, buildServerBinary } = await artifact();
     mkdirSync(out, { recursive: true });
     for (const platform of SERVER_PLATFORMS) {
       const staging = mkdtempSync(join(out, `.${platform}-`));
       try {
-        await buildServerBinary(platform, join(staging, binaryName(platform)), await buildTunnel(platform, staging), true);
+        await buildServerBinary(platform, join(staging, binaryName(platform)), true);
         renameSync(join(staging, binaryName(platform)), join(out, releaseFile(platform)));
       } finally {
         rmSync(staging, { recursive: true, force: true });
@@ -70,9 +70,6 @@ async function main(args: string[]): Promise<void> {
     await Bun.Archive.write(archive, entries, { compress: "gzip" });
     renameSync(archive, join(out, DIST_ARCHIVE));
   } else if (verb === "manifest" && rest.length === 0) {
-    // without it a server would look well, and open no PC from any network
-    const { carriesTunnel } = await artifact(), bare = SERVER_PLATFORMS.filter((platform) => !platform.startsWith("windows") && !carriesTunnel(join(out, releaseFile(platform))));
-    if (bare.length) fail(`No ovis-tunnel in ${bare.map(releaseFile).join(", ")}: a release's server carries the program of next/connection (scripts/server-artifact.ts)`);
     const sources = sourceTrees();
     if ("error" in sources) fail(sources.error);
     const { version } = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { version: string };

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "bun:test";
+import { afterEach, beforeEach, expect, it, jest } from "bun:test";
 import { preferencesConflict } from "../protocol/preferences.ts";
 
 const store = new Map<string, string>();
@@ -75,7 +75,20 @@ const { choice, choose, glanceAt } = await import("./allowance.ts");
 
 const realFetch = globalThis.fetch;
 
+// The PC's delayed replies and the page's saves run on the same clock. Let a reply's
+// promise chain settle before advancing to the next timer, including one it starts.
+const delay = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
+const turn = () => new Promise<void>((resolve) => { setImmediate(resolve); });
+async function advance(ms: number): Promise<void> {
+  await turn();
+  for (let left = ms; left > 0; left -= 10) {
+    jest.advanceTimersByTime(Math.min(left, 10));
+    await turn();
+  }
+}
+
 beforeEach(() => {
+  jest.useFakeTimers();
   store.clear();
   styles.clear();
   pushRegistered = false;
@@ -89,10 +102,24 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  jest.useRealTimers();
   globalThis.fetch = realFetch;
 });
 
 const reqUrl = (input: RequestInfo | URL): string => typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+
+it("speaks what somebody chose, or the first of the browser's languages that Ovis has, as the earlier screens do", () => {
+  const of = (languages?: string[], language?: string): string => {
+    store.set("ovis:settings", JSON.stringify({ language }));
+    Object.defineProperty(navigator, "languages", { value: languages, configurable: true });
+    return settingsMod.speaks();
+  };
+  try {
+    expect([of(["fr-FR", "ja-JP"]), of(["fr", "zh-Hant-TW", "en"]), of(["KO-kr", "en"]), of(["en-GB", "ko"]), of(["kok-IN", "zh"])]).toEqual(["ja", "zh", "ko", "en", "zh"]);
+    expect([of(["fr-FR"]), of([]), of()]).toEqual(["en", "en", "en"]);
+    expect([of(["ja"], "zh"), of(["fr", "ja"], "en"), of(["ja"], "system"), of(["ja"], "fr")]).toEqual(["zh", "en", "ja", "ja"]);
+  } finally { store.delete("ovis:settings"); Reflect.deleteProperty(navigator, "languages"); }
+});
 
 it("set() writes exact old-client storage keys, updates live getters, applies CSS variables, and clears followHerdrFocus", () => {
   settingsMod.set("uiFontSize", 16);
@@ -133,7 +160,7 @@ it("keeps alertInput and alertDone device-only (no /api/preferences PUT, works w
   // Point 5: watch-only device can still change alertInput / alertDone and sends zero /api/preferences PUTs
   settingsMod.set("alertDone", "always", { address: "", watch: true });
   settingsMod.set("alertInput", false, { address: "", watch: true });
-  await Bun.sleep(650);
+  await advance(650);
   expect(settingsMod.alertsOf.done).toBe("always");
   expect(settingsMod.alertsOf.question).toBe(false);
   expect(puts.some((c) => c.includes("/api/preferences"))).toBe(false);
@@ -148,6 +175,29 @@ it("keeps alertInput and alertDone device-only (no /api/preferences PUT, works w
   expect(savedFilters["error"]).toBe(false);
   expect(settingsMod.alertsOf.done).toBe("off");
   expect(settingsMod.alertsOf.question).toBe(true);
+});
+
+it("keeps what two devices changed of the order and the hidden accounts of the usage", async () => {
+  let rev = 1, there: Record<string, unknown> = { usageOrder: ["a", "b", "c"], usageHidden: ["a"] };
+  const own = { address: "", watch: false }, asked: unknown[] = [];
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    if ((init?.method ?? "GET") !== "PUT") return new Response(JSON.stringify({ revision: rev, settings: there }), { status: 200 });
+    const body = JSON.parse(typeof init!.body === "string" ? init!.body : "") as { settings: Record<string, unknown>; expected_revision?: number };
+    if (rev === 1) {
+      // another device shows the first again and has a new account at the end
+      rev = 2; there = { usageOrder: ["a", "b", "c", "d"], usageHidden: [] };
+      return new Response(JSON.stringify(preferencesConflict({ revision: rev, settings: there })), { status: 409 });
+    }
+    asked.push(body.expected_revision);
+    rev++; there = { ...there, ...body.settings };
+    return new Response(JSON.stringify({ revision: rev, settings: there }), { status: 200 });
+  }) as unknown as typeof fetch;
+  settingsMod.said.byPc = { ...there };
+  settingsMod.set("usageHidden", ["a", "b"], own);
+  settingsMod.set("usageOrder", ["b", "a", "c"], own);
+  await advance(700);
+  expect(there).toMatchObject({ usageOrder: ["b", "a", "c", "d"], usageHidden: ["b"] });
+  expect(asked).toEqual([2]);
 });
 
 it("debounces rapid edits, skips pending keys in take(), and merges quickReplies on 409 revision_conflict", async () => {
@@ -187,8 +237,10 @@ it("debounces rapid edits, skips pending keys in take(), and merges quickReplies
   expect(chatMod.chatSettings.quickReplies).toEqual(["a", "b", "from-here"]);
   expect(puts.length).toBe(0);
 
-  // Wait for debounce + 409 conflict retry (Point 1)
-  await Bun.sleep(750);
+  // The save and its 409 retry begin only after the full debounce.
+  await advance(599);
+  expect(puts).toHaveLength(0);
+  await advance(1);
   expect(puts.length).toBe(2);
   expect(puts[0]!.expected_revision).toBe(1);
   expect(puts[1]!.expected_revision).toBe(2);
@@ -197,7 +249,7 @@ it("debounces rapid edits, skips pending keys in take(), and merges quickReplies
 
   // Non-list shared edits omit expected_revision
   settingsMod.set("theme", "light");
-  await Bun.sleep(700);
+  await advance(700);
   expect(puts.at(-1)!.settings["theme"]).toBe("light");
   expect(puts.at(-1)!.expected_revision).toBeUndefined();
 });
@@ -222,7 +274,7 @@ it("clears imported customThemes on the PC while keeping its themes list", async
   }) as unknown as typeof fetch;
 
   settingsMod.set("darkTheme", "amber");
-  await Bun.sleep(700);
+  await advance(700);
   expect(puts.length).toBe(1);
   expect(puts[0]!["darkTheme"]).toBe("amber");
   expect(puts[0]!["customThemes"]).toEqual({ themes: [{ id: "imp1", name: "Mine" }], dark: null, light: "imp2" });
@@ -238,7 +290,7 @@ it("rolls back local edits on 403 and exposes alert sync failure with retry", as
 
   settingsMod.set("theme", "light", { address: "", watch: false });
   expect(settingsMod.settings.theme).toBe("light");
-  await Bun.sleep(700);
+  await advance(700);
   expect(settingsMod.settings.theme).toBeNull();
   expect((syncMod as { saveStateNow?: () => { blocked: boolean; failed: string | null } }).saveStateNow?.().blocked).toBe(true);
 
@@ -259,7 +311,7 @@ it("rolls back local edits on 403 and exposes alert sync failure with retry", as
   }) as unknown as typeof fetch;
 
   settingsMod.set("alertDone", "always", { address: "", watch: true });
-  await Bun.sleep(50);
+  await advance(50);
   expect((syncMod as { saveStateNow?: () => { failed: string | null } }).saveStateNow?.().failed).not.toBeNull();
   alertFail = false;
   await syncMod.retrySave({ address: "", watch: true });
@@ -286,7 +338,7 @@ it("does not pile up chosen fonts across apply() calls and sends zero telemetry 
   expect(styles.get("--font-ui")).not.toContain("FontA");
 
   // Point 10: no telemetry requests sent
-  await Bun.sleep(50);
+  await advance(50);
   expect(telemetryCalls).toEqual([]);
 });
 
@@ -316,13 +368,13 @@ it("60e A: guards customThemes with expected_revision so a concurrent import on 
   }) as unknown as typeof fetch;
 
   syncMod.loadPreferences({ address: "", watch: false });
-  await Bun.sleep(20);
+  await advance(20);
   // Another device imports imp2 while settings are open here
   rev = 2;
   serverCustom = { themes: [{ id: "imp1", name: "One" }, { id: "imp2", name: "Two" }], dark: "imp1", light: null };
 
   settingsMod.set("darkTheme", "amber");
-  await Bun.sleep(700);
+  await advance(700);
   expect(puts[0]!.expected_revision).toBe(1);
   expect(puts.length).toBe(2);
   expect(serverCustom).toEqual({ themes: [{ id: "imp1", name: "One" }, { id: "imp2", name: "Two" }], dark: null, light: null });
@@ -349,7 +401,7 @@ it("60e B: removing or editing a quick reply added by another device after an ol
   }) as unknown as typeof fetch;
 
   syncMod.loadPreferences({ address: "", watch: false });
-  await Bun.sleep(20);
+  await advance(20);
   // Another device adds "c" and it shows here via take()
   rev = 2;
   serverReplies = ["a", "c"];
@@ -357,7 +409,7 @@ it("60e B: removing or editing a quick reply added by another device after an ol
 
   // Removing "c" here must not bring "c" back on 409
   settingsMod.set("quickReplies", ["a"]);
-  await Bun.sleep(700);
+  await advance(700);
   expect(serverReplies).toEqual(["a"]);
   expect(settingsMod.all["quickReplies"]).toEqual(["a"]);
 
@@ -366,7 +418,7 @@ it("60e B: removing or editing a quick reply added by another device after an ol
   serverReplies = ["a", "c"];
   takenMod.take({ quickReplies: ["a", "c"] });
   settingsMod.set("quickReplies", ["a", "cd"]);
-  await Bun.sleep(700);
+  await advance(700);
   expect(serverReplies).toEqual(["a", "cd"]);
   expect(settingsMod.all["quickReplies"]).toEqual(["a", "cd"]);
 });
@@ -383,7 +435,7 @@ it("goes on from what the PC has just kept when somebody types on during a save 
     serverReplies = body.settings["quickReplies"] as string[];
     const kept = answer();
     if (++puts === 1) {
-      await Bun.sleep(100);
+      await delay(100);
       // the other device is quicker than the next save from here
       rev++;
       serverReplies = [...serverReplies, "c"];
@@ -391,12 +443,12 @@ it("goes on from what the PC has just kept when somebody types on during a save 
     return kept;
   }) as unknown as typeof fetch;
   syncMod.loadPreferences({ address: "", watch: false });
-  await Bun.sleep(20);
+  await advance(20);
   takenMod.take({ quickReplies: ["a"] });
   settingsMod.set("quickReplies", ["a", "b"]);
-  await Bun.sleep(650);
+  await advance(650);
   settingsMod.set("quickReplies", ["a", "bb"]);
-  await Bun.sleep(900);
+  await advance(900);
   expect([...serverReplies].sort()).toEqual(["a", "bb", "c"]);
 });
 
@@ -430,8 +482,8 @@ it("60e D, E, F, H: times out requests, keeps alert retry alive, clears 403 bloc
     if (url.includes("/v1/alerts")) {
       if (init?.method === "PUT") {
         const n = ++alertCalls;
-        if (n === 1) { await Bun.sleep(10); alertPutCount++; return new Response(null, { status: 204 }); }
-        if (n === 2) { await Bun.sleep(30); return new Response(null, { status: 503 }); }
+        if (n === 1) { await delay(10); alertPutCount++; return new Response(null, { status: 204 }); }
+        if (n === 2) { await delay(30); return new Response(null, { status: 503 }); }
         alertPutCount++; return new Response(null, { status: 204 });
       }
       return new Response(JSON.stringify({ key: "" }), { status: 200 });
@@ -441,7 +493,7 @@ it("60e D, E, F, H: times out requests, keeps alert retry alive, clears 403 bloc
 
   settingsMod.set("alertDone", "always", { address: "", watch: true });
   settingsMod.set("alertInput", false, { address: "", watch: true });
-  await Bun.sleep(80);
+  await advance(80);
   expect(syncMod.saveStateNow().failed).not.toBeNull();
   await syncMod.retrySave({ address: "", watch: true });
   expect(alertPutCount).toBe(2);
@@ -473,7 +525,7 @@ it("60e D, E, F, H: times out requests, keeps alert retry alive, clears 403 bloc
   const syncPc = (syncMod as { syncPc?: (pc: { address: string; watch: boolean; connection: string }) => void }).syncPc;
   syncPc?.({ address: "", watch: false, connection: "live" });
   settingsMod.set("theme", "light", { address: "", watch: false });
-  await Bun.sleep(700);
+  await advance(700);
   expect(sawSignal).toBe(true);
   expect(syncMod.saveStateNow().blocked).toBe(true);
   // Permission granted back (watch flips true -> false) clears block
@@ -482,7 +534,7 @@ it("60e D, E, F, H: times out requests, keeps alert retry alive, clears 403 bloc
   syncPc?.({ address: "", watch: false, connection: "live" });
   expect(syncMod.saveStateNow().blocked).toBe(false);
   settingsMod.set("theme", "light", { address: "", watch: false });
-  await Bun.sleep(700);
+  await advance(700);
   expect(settingsMod.settings.theme).toBe("light");
 
   // H (pagehide keepalive while save in flight): edit made during in-flight PUT goes out on pagehide
@@ -501,13 +553,13 @@ it("60e D, E, F, H: times out requests, keeps alert retry alive, clears 403 bloc
   }) as unknown as typeof fetch;
 
   settingsMod.set("showThinking", true, { address: "", watch: false });
-  await Bun.sleep(650);
+  await advance(650);
   // First PUT is now in flight; edit another shared key and close page
   settingsMod.set("showQuickReplies", true, { address: "", watch: false });
   globalThis.dispatchEvent(new Event("pagehide"));
   expect(keepalivePuts.some((p) => p["showQuickReplies"] === true)).toBe(true);
   unblock();
-  await Bun.sleep(20);
+  await advance(20);
 });
 
 /** A PC that keeps what it is told and counts its revisions as the real one does. `before` answers in its place, where it answers at all. */
@@ -541,7 +593,7 @@ it("puts both themes and both brought themes back when a PC refuses two theme ch
   settingsMod.set("darkTheme", "amber", { address: "", watch: false });
   settingsMod.set("lightTheme", "charcoal", { address: "", watch: false });
   expect(settingsMod.chosen("dark")).toBe("amber");
-  await Bun.sleep(700);
+  await advance(700);
   expect(syncMod.saveStateNow().blocked).toBe(true);
   expect([settingsMod.chosen("dark"), settingsMod.chosen("light")]).toEqual(["codex", "codex"]);
   expect(kept("ovis:themes")).toEqual(themes);
@@ -553,7 +605,7 @@ it("goes back to what the PC took last, and not to what stood here before that, 
   const pc = pcWith({ quickReplies: ["a"], darkTheme: "codex" }, async (method) => {
     if (method !== "PUT") return null;
     if (++puts > 1) return refusal();
-    await Bun.sleep(150);
+    await delay(150);
     return null;
   });
   store.set("ovis:settings", JSON.stringify({ quickReplies: ["a"], darkTheme: "codex", lightTheme: "codex" }));
@@ -561,14 +613,50 @@ it("goes back to what the PC took last, and not to what stood here before that, 
   settingsMod.said.byPc = { quickReplies: ["a"], darkTheme: "codex" };
   settingsMod.set("quickReplies", ["a", "b"], { address: "", watch: false });
   settingsMod.set("darkTheme", "amber", { address: "", watch: false });
-  await Bun.sleep(650);
+  await advance(650);
   settingsMod.set("quickReplies", ["a", "bb"], { address: "", watch: false });
   settingsMod.set("darkTheme", "charcoal", { address: "", watch: false });
-  await Bun.sleep(900);
+  await advance(900);
   expect(pc.settings["quickReplies"]).toEqual(["a", "b"]);
   expect(settingsMod.all["quickReplies"]).toEqual(["a", "b"]);
   expect(kept("ovis:settings")["quickReplies"]).toEqual(["a", "b"]);
   expect(settingsMod.chosen("dark")).toBe("amber");
+});
+
+it("goes on from the replies that the PC has, though another window keeps older ones on this device", async () => {
+  const pc = pcWith({ quickReplies: ["alpha"] });
+  store.set("ovis:settings", JSON.stringify({ quickReplies: ["alpha"] }));
+  settingsMod.refresh(false);
+  settingsMod.set("quickReplies", ["hello"], { address: "", watch: false });
+  await advance(650);
+  expect(pc.settings["quickReplies"]).toEqual(["hello"]);
+  // it hears of that only later, and keeps what it was told before
+  store.set("ovis:settings", JSON.stringify({ quickReplies: ["alpha"] }));
+  globalThis.dispatchEvent(Object.assign(new Event("storage"), { key: "ovis:settings" }));
+  expect([settingsMod.all["quickReplies"], chatMod.chatSettings.quickReplies]).toEqual([["hello"], ["hello"]]);
+  settingsMod.set("quickReplies", ["hello world"]);
+  await advance(650);
+  expect(pc.settings["quickReplies"]).toEqual(["hello world"]);
+});
+
+it("goes back to the replies that another device has made meanwhile when the PC refuses those of this one", async () => {
+  let refuse!: () => void;
+  const held = new Promise<void>((go) => { refuse = go; });
+  const pc = pcWith({ quickReplies: ["alpha"] }, async (method) => { if (method !== "PUT") return null; await held; return Response.json({ error: { code: "preferences_unwritable", message: "save failed" } }, { status: 500 }); });
+  store.set("ovis:settings", JSON.stringify({ quickReplies: ["alpha"] }));
+  settingsMod.refresh(false);
+  takenMod.take({ quickReplies: ["alpha"] });
+  // the settings were open, and have what the PC answered
+  syncMod.loadPreferences({ address: "", watch: false });
+  await advance(10);
+  settingsMod.set("quickReplies", ["mine"], { address: "", watch: false });
+  await advance(650);
+  pc.settings = { quickReplies: ["alpha", "theirs"] };
+  takenMod.take({ quickReplies: ["alpha", "theirs"] });
+  expect(settingsMod.all["quickReplies"]).toEqual(["mine"]);
+  refuse();
+  await advance(50);
+  expect([settingsMod.all["quickReplies"], chatMod.chatSettings.quickReplies, syncMod.sharedValue("quickReplies"), kept("ovis:settings")["quickReplies"]]).toEqual(Array(4).fill(["alpha", "theirs"]));
 });
 
 it("keeps the reply another device added while the settings of the PC were still on their way here", async () => {
@@ -583,7 +671,7 @@ it("keeps the reply another device added while the settings of the PC were still
   pc.revision = 2;
   pc.settings = { quickReplies: ["a", "remote"] };
   release();
-  await Bun.sleep(750);
+  await advance(750);
   expect(pc.settings["quickReplies"]).toEqual(["a", "remote", "local"]);
   expect(settingsMod.all["quickReplies"]).toEqual(["a", "remote", "local"]);
 });
@@ -593,26 +681,26 @@ it("keeps the reply another device added before the first read, which only the s
   store.set("ovis:settings", JSON.stringify({ quickReplies: ["a"] }));
   settingsMod.refresh(false);
   settingsMod.set("quickReplies", ["a", "local"]);
-  await Bun.sleep(700);
+  await advance(700);
   expect(pc.settings["quickReplies"]).toEqual(["a", "remote", "local"]);
 });
 
 it("keeps the reply another device added while a setting of another kind was being saved", async () => {
   const pc = pcWith({ quickReplies: ["a"] }, async (method, { settings }) => {
-    if (method === "PUT" && "theme" in settings) await Bun.sleep(200);
+    if (method === "PUT" && "theme" in settings) await delay(200);
     return null;
   });
   store.set("ovis:settings", JSON.stringify({ quickReplies: ["a"] }));
   settingsMod.refresh(false);
   syncMod.loadPreferences({ address: "", watch: false });
-  await Bun.sleep(20);
+  await advance(20);
   settingsMod.set("theme", "light");
-  await Bun.sleep(650);
+  await advance(650);
   // the answer to that save has the reply of the other device, and this page has not shown it yet
   pc.revision = 2;
   pc.settings = { quickReplies: ["a", "remote"] };
   settingsMod.set("quickReplies", ["a", "local"]);
-  await Bun.sleep(900);
+  await advance(900);
   expect(pc.settings["quickReplies"]).toEqual(["a", "remote", "local"]);
 });
 
@@ -622,12 +710,12 @@ it("sends nothing while the PC cannot be read first, says so, and sends it with 
   store.set("ovis:settings", JSON.stringify({ quickReplies: ["a"] }));
   settingsMod.refresh(false);
   settingsMod.set("quickReplies", ["a", "local"]);
-  await Bun.sleep(700);
+  await advance(700);
   expect(pc.puts).toEqual([]);
   expect(syncMod.saveStateNow().failed).not.toBeNull();
   // closing the page now must not replace a list nobody here has read either
   globalThis.dispatchEvent(new Event("pagehide"));
-  await Bun.sleep(10);
+  await advance(10);
   expect(pc.puts).toEqual([]);
   down = false;
   pc.revision = 7;
@@ -643,22 +731,22 @@ it("sends a reply with the revision it was made from when the page is closed at 
   store.set("ovis:settings", JSON.stringify({ quickReplies: ["a"] }));
   settingsMod.refresh(false);
   syncMod.loadPreferences({ address: "", watch: false });
-  await Bun.sleep(20);
+  await advance(20);
   settingsMod.set("quickReplies", ["a", "local"]);
   globalThis.dispatchEvent(new Event("pagehide"));
-  await Bun.sleep(10);
+  await advance(10);
   expect(pc.puts).toEqual([{ settings: { quickReplies: ["a", "local"] }, expected_revision: 1 }]);
 });
 
 it("shows what the PC took also after another window had written an older value while it was being saved", async () => {
-  pcWith({}, async (method) => { if (method === "PUT") await Bun.sleep(150); return null; });
+  pcWith({}, async (method) => { if (method === "PUT") await delay(150); return null; });
   settingsMod.set("darkTheme", "amber", { address: "", watch: false });
   settingsMod.set("showThinking", true, { address: "", watch: false });
-  await Bun.sleep(650);
+  await advance(650);
   store.set("ovis:settings", JSON.stringify({ ...kept("ovis:settings"), darkTheme: "codex", showThinking: false }));
   store.set("ovis:themes", JSON.stringify({ darkTheme: "codex" }));
   globalThis.dispatchEvent(Object.assign(new Event("storage"), { key: "ovis:settings" }));
-  await Bun.sleep(250);
+  await advance(250);
   settingsMod.refresh();
   expect(settingsMod.pending.size).toBe(0);
   expect(settingsMod.all["showThinking"]).toBe(true);
@@ -692,7 +780,7 @@ it("gives a terminal the usual size again, at once and on the next page, once so
 
 it("asks a PC that cannot answer for its settings once, however often its list changes, and again after it was away", async () => {
   const pc = pcWith({}, (method) => method === "GET" ? new Response(null, { status: 503 }) : null), live = { address: "", watch: false, connection: "live" };
-  for (let i = 0; i < 20; i++) { syncMod.syncPc(live); await Bun.sleep(2); }
+  for (let i = 0; i < 20; i++) { syncMod.syncPc(live); await advance(2); }
   expect(pc.gets).toBe(1);
   syncMod.syncPc({ ...live, connection: "lost" });
   syncMod.syncPc(live);
@@ -705,12 +793,12 @@ it("never saves a permission that was not saved by itself, whatever else is chan
   let fails = true;
   const pc = pcWith({ claudeLaunchMode: "default" }, (method) => method === "PUT" && fails ? down() : null);
   syncMod.syncPc(LIVE);
-  await Bun.sleep(20);
+  await advance(20);
   settingsMod.set("claudeLaunchMode", "bypassPermissions", LIVE);
-  await Bun.sleep(700);
+  await advance(700);
   expect(syncMod.saveStateNow().failed).toBe("down");
   fails = false;
-  for (let i = 0; i < 2; i++) { syncMod.syncPc({ ...LIVE, connection: "lost" }); syncMod.syncPc(LIVE); await Bun.sleep(20); }
+  for (let i = 0; i < 2; i++) { syncMod.syncPc({ ...LIVE, connection: "lost" }); syncMod.syncPc(LIVE); await advance(20); }
   expect(pc.settings["claudeLaunchMode"]).toBe("default");
   expect([syncMod.sharedValue("claudeLaunchMode"), syncMod.saveStateNow().failed]).toEqual(["default", "down"]);
   await syncMod.retrySave(LIVE);
@@ -728,14 +816,14 @@ it("keeps a permission on this device, where its other windows and its next page
   settingsMod.set("agentPermissions", { agy: "on" }, LIVE);
   settingsMod.set("showThinking", true, LIVE);
   expect([syncMod.sharedValue("claudeLaunchMode"), syncMod.sharedValue("agentPermissions")]).toEqual(["bypassPermissions", { agy: "on" }]);
-  await Bun.sleep(700);
+  await advance(700);
   expect(kept("ovis:settings")).toMatchObject({ claudeLaunchMode: "plan", showThinking: true });
   expect("agentPermissions" in kept("ovis:settings")).toBe(false);
   // what another window keeps meanwhile takes nothing of it away here
   globalThis.dispatchEvent(Object.assign(new Event("storage"), { key: "ovis:settings" }));
   expect(syncMod.sharedValue("claudeLaunchMode")).toBe("bypassPermissions");
   answer();
-  await Bun.sleep(20);
+  await advance(20);
   expect(kept("ovis:settings")).toMatchObject({ claudeLaunchMode: "bypassPermissions", agentPermissions: { agy: "on" } });
 });
 
@@ -745,14 +833,14 @@ it("tries only what was chosen here again, and leaves what another device made s
   store.set("ovis:settings", JSON.stringify({ quickReplies: ["a"] }));
   settingsMod.refresh(false);
   syncMod.loadPreferences(LIVE);
-  await Bun.sleep(20);
+  await advance(20);
   settingsMod.set("agentPermissions", { agy: "on", grok: "plan" }, LIVE);
   settingsMod.set("quickReplies", ["a", "mine"], LIVE);
-  await Bun.sleep(700);
+  await advance(700);
   expect(syncMod.saveStateNow().failed).toBe("down");
   fails = false;
   settingsMod.set("showThinking", true, LIVE);
-  await Bun.sleep(700);
+  await advance(700);
   expect(pc.settings["showThinking"]).toBe(true);
   pc.revision++;
   pc.settings = { ...pc.settings, agentPermissions: {}, quickReplies: ["b"] };
@@ -769,10 +857,10 @@ it("shows what the PC has where it saved a change and only its answer was lost",
     return new Response(null, { status: 504 });
   });
   syncMod.loadPreferences(LIVE);
-  await Bun.sleep(20);
+  await advance(20);
   settingsMod.set("piApprovals", false, LIVE);
   settingsMod.set("agentPermissions", { agy: "on" }, LIVE);
-  await Bun.sleep(700);
+  await advance(700);
   expect([syncMod.sharedValue("piApprovals"), syncMod.sharedValue("agentPermissions")]).toEqual([false, { agy: "on" }]);
   expect(syncMod.saveStateNow()).toMatchObject({ failed: null, saving: false });
   expect(kept("ovis:settings")).toMatchObject({ piApprovals: false, agentPermissions: { agy: "on" } });
@@ -781,11 +869,11 @@ it("shows what the PC has where it saved a change and only its answer was lost",
 
 it("sends what was chosen while another change was being refused", async () => {
   let puts = 0;
-  const pc = pcWith({}, async (method) => { if (method !== "PUT" || puts++ > 0) return null; await Bun.sleep(700); return down(); });
+  const pc = pcWith({}, async (method) => { if (method !== "PUT" || puts++ > 0) return null; await delay(700); return down(); });
   settingsMod.set("claudeLaunchMode", "bypassPermissions", LIVE);
-  await Bun.sleep(620);
+  await advance(620);
   settingsMod.set("codexLaunchMode", "readOnly", LIVE);
-  await Bun.sleep(900);
+  await advance(900);
   expect(pc.settings).toEqual({ codexLaunchMode: "readOnly" });
   expect(syncMod.saveStateNow()).toMatchObject({ failed: "down", saving: false });
 });
@@ -794,7 +882,7 @@ it("gives up a save of themes that somebody brought along once where the PC cann
   store.set("ovis:custom-themes", JSON.stringify({ themes: [{ id: "imp1" }], dark: "imp1", light: null }));
   const pc = pcWith({}, () => down());
   settingsMod.set("darkTheme", "amber", LIVE);
-  await Bun.sleep(700);
+  await advance(700);
   expect([syncMod.saveStateNow().failed, pc.puts.length, settingsMod.pending.size]).toEqual(["down", 0, 0]);
   expect(pc.gets).toBeLessThan(4);
 });
@@ -805,12 +893,12 @@ it.each([["was refused", { claudeLaunchMode: "plan" }, true], ["was taken", { cl
   const pc = pcWith({ claudeLaunchMode: "default" }, (method) => method === "PUT" ? down() : null);
   settingsMod.set("claudeLaunchMode", "bypassPermissions", LIVE);
   globalThis.dispatchEvent(new Event("pagehide"));
-  await Bun.sleep(10);
+  await advance(10);
   expect(pc.puts).toHaveLength(1);
   // hours later: another device has chosen since, or the PC took it
   pc.settings = now;
   globalThis.dispatchEvent(new Event("pageshow"));
-  await Bun.sleep(700);
+  await advance(700);
   expect(pc.puts).toHaveLength(1);
   expect([syncMod.sharedValue("claudeLaunchMode"), syncMod.saveStateNow().failed !== null, settingsMod.pending.size]).toEqual([now.claudeLaunchMode, failed, 0]);
   expect(kept("ovis:settings")["claudeLaunchMode"]).not.toBe(failed ? "bypassPermissions" : "default");
@@ -839,9 +927,9 @@ it("73: rolls back failed permission/model saves so they never look saved, suppo
   }) as unknown as typeof fetch;
 
   syncMod.loadPreferences({ address: "", watch: false }, true);
-  await Bun.sleep(20);
+  await advance(20);
   settingsMod.set("claudeLaunchMode", "bypassPermissions", { address: "", watch: false });
-  await Bun.sleep(700);
+  await advance(700);
   // Failed save immediately rolled back — neither sharedValue nor localStorage looks saved
   expect(syncMod.sharedValue("claudeLaunchMode")).toBe("default");
   expect(JSON.parse(store.get("ovis:settings") ?? "{}")["claudeLaunchMode"]).toBeUndefined();
@@ -850,7 +938,7 @@ it("73: rolls back failed permission/model saves so they never look saved, suppo
   // Unrelated edit while previous permission save failed must NOT piggyback bypassPermissions
   fail = false;
   settingsMod.set("agentLocks", true, { address: "", watch: false });
-  await Bun.sleep(700);
+  await advance(700);
   expect(puts.at(-1)).toEqual({ agentLocks: true });
   expect(syncMod.sharedValue("claudeLaunchMode")).toBe("default");
 
@@ -863,7 +951,7 @@ it("73: rolls back failed permission/model saves so they never look saved, suppo
   // Discard clears a failed save and keeps confirmed value
   fail = true;
   settingsMod.set("codexLaunchMode", "fullAccess", { address: "", watch: false });
-  await Bun.sleep(700);
+  await advance(700);
   expect(syncMod.sharedValue("codexLaunchMode")).toBeUndefined();
   expect(syncMod.saveStateNow().failed).toBe("disk full");
   syncMod.discardFailed();
@@ -905,14 +993,14 @@ it("73: merges 409 conflicts on agentPermissions and agentModels while preservin
   }) as unknown as typeof fetch;
 
   syncMod.loadPreferences({ address: "", watch: false }, true);
-  await Bun.sleep(20);
+  await advance(20);
   expect(syncMod.sharedValue("claudeLaunchMode")).toBe("futureMode");
   const basePerms = syncMod.sharedValue("agentPermissions") as Record<string, unknown>;
   const baseModels = syncMod.sharedValue("agentModels") as Record<string, unknown>;
 
   settingsMod.set("agentPermissions", { ...basePerms, opencode: "on" }, { address: "", watch: false });
   settingsMod.set("agentModels", { ...baseModels, pi: { model: "pi-1", effort: "" } }, { address: "", watch: false });
-  await Bun.sleep(750);
+  await advance(750);
 
   expect(puts[0]!.expected_revision).toBe(1);
   expect(puts[1]!.expected_revision).toBe(2);
@@ -933,28 +1021,28 @@ it("73: mirrors usageSort/usageSource to legacy storage, clears local next-usage
   }) as unknown as typeof fetch;
 
   settingsMod.set("usageSort", "remaining", { address: "", watch: false });
-  await Bun.sleep(700);
+  await advance(700);
   expect(store.get("ovis:usage-sort")).toBe('"remaining"');
   expect(JSON.parse(store.get("ovis:next-usage") ?? "{}")["sort"]).toBeUndefined();
 
   fail = true;
   settingsMod.set("usageSource", "mini", { address: "", watch: false });
-  await Bun.sleep(700);
+  await advance(700);
   expect(store.get("ovis:usage-source")).toBeUndefined();
   expect(syncMod.sharedValue("usageSource")).toBeUndefined();
 });
 
 it("keeps what another device added to a map of the agents while another setting was being saved, and before the first read", async () => {
-  const pc = pcWith({ agentPermissions: { agy: "strict" } }, async (method, { settings }) => { if (method === "PUT" && "theme" in settings) await Bun.sleep(200); return null; });
+  const pc = pcWith({ agentPermissions: { agy: "strict" } }, async (method, { settings }) => { if (method === "PUT" && "theme" in settings) await delay(200); return null; });
   syncMod.loadPreferences({ address: "", watch: false }, true);
-  await Bun.sleep(20);
+  await advance(20);
   settingsMod.set("theme", "light", { address: "", watch: false });
-  await Bun.sleep(650);
+  await advance(650);
   const shown = syncMod.sharedValue("agentPermissions") as Record<string, unknown>;
   pc.revision = 2;
   pc.settings = { agentPermissions: { agy: "strict", omp: "write" } };
   settingsMod.set("agentPermissions", { ...shown, pi: "on" }, { address: "", watch: false });
-  await Bun.sleep(900);
+  await advance(900);
   expect(pc.settings["agentPermissions"]).toEqual({ agy: "strict", omp: "write", pi: "on" });
 });
 
@@ -963,7 +1051,7 @@ it("puts every choice of the limits back that this device had for itself when tw
   pcWith({}, (method) => method === "PUT" ? refusal() : null);
   settingsMod.set("usageCount", "left", { address: "", watch: false });
   settingsMod.set("usageSort", "remaining", { address: "", watch: false });
-  await Bun.sleep(700);
+  await advance(700);
   expect(kept("ovis:next-usage")).toEqual({ count: "used", sort: "used", source: "*" });
   expect(store.get("ovis:usage-sort")).toBeUndefined();
 });
@@ -982,12 +1070,12 @@ it("goes by the PC alone for what an agent may do without asking, and by this de
   keep({ claudeLaunchMode: "bypassPermissions", codexLaunchMode: "fullAccess", piApprovals: false, agentPermissions: { omp: "yolo" }, claudeLaunchModel: "opus[1m]", restoreLostScreen: false });
   const pc = pcWith({ agentPermissions: { agy: "strict" } });
   syncMod.loadPreferences(own, true);
-  await Bun.sleep(20);
+  await advance(20);
   expect(ASKED.map((key) => syncMod.sharedValue(key))).toEqual([undefined, undefined, undefined, { agy: "strict" }]);
   expect([syncMod.sharedValue("restoreLostScreen"), syncMod.sharedValue("claudeLaunchModel")]).toEqual([undefined, "opus[1m]"]);
   // what this device kept goes nowhere along with a change of another agent, and stays here for today's client
   settingsMod.set("agentPermissions", { ...syncMod.sharedValue("agentPermissions") as Record<string, unknown>, grok: "always-ask" }, own);
-  await Bun.sleep(700);
+  await advance(700);
   expect(pc.settings).toEqual({ agentPermissions: { agy: "strict", grok: "always-ask" } });
   expect(kept("ovis:settings")["claudeLaunchMode"]).toBe("bypassPermissions");
 
@@ -1010,7 +1098,7 @@ it("asks the PC whether this device may change settings again once it was refuse
   }) as unknown as typeof fetch;
   syncMod.syncPc({ ...own, connection: "live" });
   settingsMod.set("theme", "light", own);
-  await Bun.sleep(700);
+  await advance(700);
   expect(syncMod.saveStateNow().blocked).toBe(true);
   await syncMod.askAgain();
   expect([syncMod.saveStateNow().blocked, health.asked]).toEqual([true, 1]);
@@ -1018,15 +1106,15 @@ it("asks the PC whether this device may change settings again once it was refuse
   await syncMod.askAgain();
   expect([syncMod.saveStateNow().blocked, health.asked]).toEqual([false, 2]);
   // nothing that was refused is saved by itself later
-  await Bun.sleep(700);
+  await advance(700);
   expect(pc.settings).toEqual({});
   settingsMod.set("theme", "light", own);
-  await Bun.sleep(700);
+  await advance(700);
   expect(pc.settings).toEqual({ theme: "light" });
 
   why = "cross_site";
   settingsMod.set("theme", "dark", own);
-  await Bun.sleep(700);
+  await advance(700);
   expect(syncMod.saveStateNow()).toMatchObject({ blocked: false, failed: "not this way" });
   why = "";
   await syncMod.retrySave(own);
@@ -1039,10 +1127,10 @@ it("does not take back what was saved here when an answer comes that the PC gave
   pcWith({ claudeLaunchMode: "auto" }, async (method) => { if (method === "PUT" || ++gets > 1) return null; await late; return Response.json({ revision: 1, settings: { claudeLaunchMode: "auto" } }); });
   syncMod.loadPreferences(own, true);
   settingsMod.set("claudeLaunchMode", "plan", own);
-  await Bun.sleep(700);
+  await advance(700);
   expect(syncMod.sharedValue("claudeLaunchMode")).toBe("plan");
   answer();
-  await Bun.sleep(20);
+  await advance(20);
   expect(syncMod.sharedValue("claudeLaunchMode")).toBe("plan");
 });
 
@@ -1051,11 +1139,11 @@ it("has the limits beside the list go by what the PC says of them, but for what 
   settingsMod.refresh(false);
   pcWith({ usageCount: "used", usageGlance: "week", usageSort: "remaining", usageSource: "mini" });
   syncMod.loadPreferences({ address: "", watch: false }, true);
-  await Bun.sleep(20);
+  await advance(20);
   expect([choice(), glanceAt()]).toEqual([{ count: "used", sort: "remaining", source: "mini" }, "week"]);
   choose({ sort: "used" });
   syncMod.loadPreferences({ address: "", watch: false }, true);
-  await Bun.sleep(20);
+  await advance(20);
   expect(choice()).toEqual({ count: "used", sort: "used", source: "mini" });
 });
 
@@ -1065,19 +1153,19 @@ it("keeps a map that is being saved once more whole when something else of it is
   const pc = pcWith({ agentPermissions: { agy: "strict" } }, async (method) => {
     if (method !== "PUT") return null;
     if (++puts === 1) return Response.json({ error: { message: "down" } }, { status: 500 });
-    if (puts === 2) await Bun.sleep(200);
+    if (puts === 2) await delay(200);
     return null;
   }), of = (): Record<string, unknown> => syncMod.sharedValue("agentPermissions") as Record<string, unknown>;
   syncMod.loadPreferences(own, true);
-  await Bun.sleep(20);
+  await advance(20);
   settingsMod.set("agentPermissions", { ...of(), pi: "on" }, own);
-  await Bun.sleep(700);
+  await advance(700);
   expect(syncMod.saveStateNow().failed).toBe("down");
   const again = syncMod.retrySave(own);
-  await Bun.sleep(50);
+  await advance(50);
   settingsMod.set("agentPermissions", { ...of(), omp: "write" }, own);
+  await advance(900);
   await again;
-  await Bun.sleep(900);
   expect(pc.settings["agentPermissions"]).toEqual({ agy: "strict", pi: "on", omp: "write" });
 });
 
@@ -1107,15 +1195,15 @@ it("brings a theme along to those another device brought meanwhile, and keeps it
   const mine = await themeOf("Mine"), theirs = await themeOf("Theirs", "#201010");
   const pc = pcWith({ customThemes: { themes: [], dark: null, light: null } });
   syncMod.loadPreferences(LIVE);
-  await Bun.sleep(20);
+  await advance(20);
   pc.revision = 2;
   pc.settings = { customThemes: { themes: [theirs], dark: theirs.id, light: null } };
   syncMod.editThemes(brought.bring(mine), LIVE);
-  await Bun.sleep(20);
+  await advance(20);
   // here at once, as far as this device knows them
   expect(kept("ovis:custom-themes")).toEqual({ themes: [mine], dark: mine.id, light: null });
   expect(kept("ovis:custom-theme-rows")).toMatchObject({ dark: { id: `custom:${mine.id}`, mode: "dark" } });
-  await Bun.sleep(700);
+  await advance(700);
   expect(pc.puts.map(({ expected_revision }) => expected_revision)).toEqual([1, 2]);
   const both = { themes: [theirs, mine], dark: mine.id, light: null };
   expect(pc.settings["customThemes"]).toEqual(both);
@@ -1129,17 +1217,17 @@ it("shows the themes the PC has where it did not take one, until somebody tries 
   const pc = pcWith({ customThemes: there }, (method) => method === "PUT" && fails ? down() : null);
   store.set("ovis:custom-themes", JSON.stringify(there));
   syncMod.loadPreferences(LIVE);
-  await Bun.sleep(20);
+  await advance(20);
   syncMod.editThemes(brought.bring(mine), LIVE);
-  await Bun.sleep(20);
+  await advance(20);
   expect(kept("ovis:custom-themes")["dark"]).toBe(mine.id);
-  await Bun.sleep(700);
+  await advance(700);
   expect([syncMod.saveStateNow().failed, settingsMod.pending.size]).toEqual(["down", 0]);
   expect(kept("ovis:custom-themes")).toEqual(there);
   expect(syncMod.themesNow()).toEqual(there);
   fails = false;
   await syncMod.retrySave(LIVE);
-  await Bun.sleep(20);
+  await advance(20);
   expect(pc.settings["customThemes"]).toEqual({ themes: [before, mine], dark: mine.id, light: null });
   expect(kept("ovis:custom-themes")["dark"]).toBe(mine.id);
   expect(syncMod.saveStateNow().failed).toBeNull();
@@ -1149,15 +1237,15 @@ it("goes by the last that was chosen for a side, one of ours or a brought one, a
   const one = await themeOf("One"), other = await themeOf("Other", "#201010"), there = { themes: [one, other], dark: null, light: null };
   const pc = pcWith({ customThemes: there });
   syncMod.loadPreferences(LIVE);
-  await Bun.sleep(20);
+  await advance(20);
   const [first, second] = brought.ownThemes(there);
   syncMod.editThemes(first!.choose("dark"), LIVE);
   settingsMod.set("darkTheme", "amber", LIVE);
   syncMod.editThemes(second!.choose("dark"), LIVE);
-  await Bun.sleep(720);
+  await advance(720);
   expect(pc.settings).toMatchObject({ darkTheme: "amber", customThemes: { ...there, dark: other.id } });
   syncMod.editThemes(second!.away, LIVE);
-  await Bun.sleep(720);
+  await advance(720);
   expect(pc.settings["customThemes"]).toEqual({ themes: [one], dark: null, light: null });
   expect(kept("ovis:custom-themes")).toEqual({ themes: [one], dark: null, light: null });
   expect(store.has("ovis:custom-theme-rows")).toBe(false);
@@ -1166,11 +1254,11 @@ it("goes by the last that was chosen for a side, one of ours or a brought one, a
 it("fetches a theme the PC tells of that this device has never had, once", async () => {
   const theme = await themeOf("Brought"), custom = { themes: [theme], dark: theme.id, light: null }, pc = pcWith({ customThemes: custom });
   takenMod.take(told(custom));
-  await Bun.sleep(30);
+  await advance(30);
   expect(kept("ovis:custom-themes")).toEqual(custom);
   expect(kept("ovis:custom-theme-rows")).toMatchObject({ dark: { id: `custom:${theme.id}` } });
   takenMod.take(told(custom));
-  await Bun.sleep(30);
+  await advance(30);
   expect(pc.gets).toBe(1);
 });
 
@@ -1179,21 +1267,21 @@ it("asks again for a theme after the PC did not answer, and once it was taken aw
   let fails = true;
   const pc = pcWith({ customThemes: custom }, () => fails ? down() : null);
   takenMod.take(told(custom));
-  await Bun.sleep(30);
+  await advance(30);
   expect([pc.gets, store.has("ovis:custom-theme-rows")]).toEqual([1, false]);
   fails = false;
   takenMod.take(told(custom));
-  await Bun.sleep(30);
+  await advance(30);
   expect(kept("ovis:custom-themes")).toEqual(custom);
   brought.keep(none);
   takenMod.take(told(none));
   takenMod.take(told(custom));
-  await Bun.sleep(30);
+  await advance(30);
   expect([pc.gets, kept("ovis:custom-themes")]).toEqual([3, custom]);
 });
 
 it("asks again for a theme whose answer came while something was being saved, or did not have it yet", async () => {
-  const theme = await themeOf("Brought"), custom = { themes: [theme], dark: theme.id, light: null }, plain = globalThis.setTimeout;
+  const theme = await themeOf("Brought"), custom = { themes: [theme], dark: theme.id, light: null };
   for (const why of ["being saved", "not there yet"]) {
     store.clear(); settingsMod.refresh(false);
     let early = true;
@@ -1203,17 +1291,14 @@ it("asks again for a theme whose answer came while something was being saved, or
       if (why === "being saved") { settingsMod.pending.add("customThemes"); return null; }
       return Response.json({ revision: 1, settings: { customThemes: { themes: [], dark: null, light: null } } });
     });
-    let later = (): void => {};
-    globalThis.setTimeout = ((run: () => void, ms?: number) => { if (ms !== 30_000) return plain(run, ms); later = run; return plain(() => {}, 0); }) as typeof setTimeout;
     try {
       takenMod.take(told(custom));
-      await Bun.sleep(30);
+      await advance(30);
       expect([pc.gets, store.has("ovis:custom-theme-rows")]).toEqual([1, false]);
       settingsMod.pending.clear();
-      later();
-      await Bun.sleep(30);
+      await advance(30_000);
       expect([pc.gets, kept("ovis:custom-themes")]).toEqual([2, custom]);
-    } finally { globalThis.setTimeout = plain; settingsMod.pending.clear(); }
+    } finally { settingsMod.pending.clear(); }
   }
 });
 
@@ -1224,13 +1309,13 @@ it("does not put the answer to an earlier question over a theme that was brought
   let gets = 0;
   const pc = pcWith({ customThemes: before }, async (method) => { if (method === "PUT" || ++gets > 1) return null; await late; return Response.json({ revision: 1, settings: { customThemes: before } }); });
   takenMod.take(told(before));
-  await Bun.sleep(20);
+  await advance(20);
   syncMod.editThemes(brought.bring(mine), LIVE);
-  await Bun.sleep(700);
+  await advance(700);
   const both = { themes: [theirs, mine], dark: mine.id, light: null };
   expect([pc.settings["customThemes"], settingsMod.pending.size]).toEqual([both, 0]);
   answer();
-  await Bun.sleep(30);
+  await advance(30);
   expect(kept("ovis:custom-themes")).toEqual(both);
   expect(kept("ovis:custom-theme-rows")).toMatchObject({ dark: { id: `custom:${mine.id}` } });
 });
@@ -1241,23 +1326,23 @@ it("says that a theme was refused where another device took the last room, and l
   const pc = pcWith({ customThemes: { ...full, themes: themes.slice(1) } }, (method) => method === "PUT" && fails ? down() : null), fill = (): void => { pc.revision++; pc.settings = { customThemes: full }; };
   const bringMine = (): boolean => syncMod.editThemes({ ...brought.bring(mine), refused: () => { refused++; } }, LIVE);
   syncMod.loadPreferences(LIVE);
-  await Bun.sleep(20);
+  await advance(20);
   fill();
   expect(bringMine()).toBe(true);
-  await Bun.sleep(700);
+  await advance(700);
   expect([refused, pc.settings["customThemes"], kept("ovis:custom-themes")]).toEqual([1, full, full]);
   expect([settingsMod.pending.size, syncMod.saveStateNow().failed]).toEqual([0, null]);
   // the same where it was only full by the time somebody tried it again
   pc.revision++; pc.settings = { customThemes: { ...full, themes: themes.slice(1) } };
   syncMod.loadPreferences(LIVE, true);
-  await Bun.sleep(20);
+  await advance(20);
   fails = true;
   bringMine();
-  await Bun.sleep(700);
+  await advance(700);
   expect([refused, syncMod.saveStateNow().failed]).toEqual([1, "down"]);
   fails = false; fill();
   await syncMod.retrySave(LIVE);
-  await Bun.sleep(20);
+  await advance(20);
   expect([refused, pc.settings["customThemes"], kept("ovis:custom-themes")]).toEqual([2, full, full]);
   expect([settingsMod.pending.size, syncMod.saveStateNow().failed]).toEqual([0, null]);
 });
@@ -1269,15 +1354,15 @@ it("only adds a theme that is tried again after something else was chosen, and t
     let fails = true;
     const pc = pcWith({ customThemes: none }, (method) => method === "PUT" && fails ? down() : null);
     syncMod.loadPreferences(LIVE);
-    await Bun.sleep(20);
+    await advance(20);
     syncMod.editThemes(brought.bring(mine), LIVE);
-    await Bun.sleep(700);
+    await advance(700);
     expect(syncMod.saveStateNow().failed).toBe("down");
     fails = false;
     if (since === "one of ours") settingsMod.set("darkTheme", "amber", LIVE); else syncMod.editThemes(brought.bring(other), LIVE);
-    await Bun.sleep(700);
+    await advance(700);
     await syncMod.retrySave(LIVE);
-    await Bun.sleep(20);
+    await advance(20);
     expect(pc.settings["customThemes"]).toEqual(since === "one of ours" ? { ...none, themes: [mine] } : { themes: [other, mine], dark: other.id, light: null });
   }
   expect(syncMod.editThemes(brought.bring(mine), { address: "", watch: true })).toBe(false);
@@ -1292,4 +1377,31 @@ it("says why a file brings no theme, and that there is no more room", async () =
   expect(await read("x".repeat(70_000))).toEqual(["too-large", undefined]);
   const themes = await Promise.all(Array.from({ length: 12 }, (_, i) => themeOf(`Theme ${i}`)));
   expect(await read("base00: '101418'\nbase05: 'e0e4e8'", { themes, dark: null, light: null })).toEqual(["full", 12]);
+});
+
+it("draws the signs of the Herdr app for whoever chose none, and leaves every choice as it is", () => {
+  const drawn = (kept: string | null, own: string | null = null): string => {
+    store.clear();
+    if (kept !== null) store.set("ovis:settings", kept);
+    if (own !== null) store.set("ovis:herdr-signs", own);
+    settingsMod.refresh(false);
+    settingsMod.apply();
+    return settingsMod.settings.signs;
+  };
+  // nothing was ever changed on this device, or something else in the new screens, which write down that alone
+  expect([drawn(null), drawn("{}"), drawn(JSON.stringify({ enterSends: false }))]).toEqual(["herdr", "herdr", "herdr"]);
+  // as v0.5.19 and the new screens before this keep what was chosen
+  for (const signs of ["classic", "dots", "symbols"]) expect(drawn(JSON.stringify({ statusIndicators: signs }))).toBe(signs);
+  expect(["classic", "dots"].flatMap((beside) => [JSON.stringify(beside), JSON.stringify(`earlier:${beside}`)].map((own) => drawn(JSON.stringify({ statusIndicators: beside }), own)))).toEqual(["herdr", "earlier", "herdr", "earlier"]);
+  expect([drawn("{}", '"classic"'), drawn("{}", '"earlier:classic"')]).toEqual(["herdr", "earlier"]);
+  // an earlier screen took another one since
+  expect(drawn(JSON.stringify({ statusIndicators: "symbols" }), '"classic"')).toBe("symbols");
+  // and what is chosen here stays over a reload, whatever stood there
+  for (const signs of ["classic", "herdr", "dots", "earlier", "symbols", "classic"]) {
+    settingsMod.set("statusIndicators", signs, LIVE);
+    expect(settingsMod.settings.signs).toBe(signs as never);
+    settingsMod.refresh(false);
+    settingsMod.apply();
+    expect(settingsMod.settings.signs).toBe(signs as never);
+  }
 });

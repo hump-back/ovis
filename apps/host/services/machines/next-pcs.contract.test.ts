@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Entity, Pc, Pin } from "../../../../next/protocol/v1.ts";
+import { LOCKED } from "../../../../next/server/closing.ts";
 import { until } from "../../../../next/server/live.fixture.ts";
 import { type Machine, paneStorageId } from "../../../../packages/protocol/machines.ts";
 import { closeTestWorkspaces } from "../../../../scripts/test-herdr.ts";
@@ -53,6 +54,8 @@ it("lists another PC and answers its /v1, to who may ask, until it is off", asyn
   expect(told.settings).toEqual({ codexLaunchMode: "readOnly" });
   expect((await fetch(`${a.base}/pc/nobody/v1/load`, { headers: signedIn })).status).toBe(404);
   expect([await status("/v1/alerts"), await status("/v1/here", { method: "POST" }), await status("/v1/counts", { method: "POST" }), await status("/v1/alerts/opened", { method: "POST" })]).toEqual([404, 404, 404, 404]);
+  // refused here, whatever that PC would say: an older one takes a key for a way of its own there
+  for (const method of ["GET", "POST"]) expect(await (await ask("/v1/way", { method })).json()).toEqual({ error: { code: "not_found", message: "Only this PC itself has that" } });
 
   const watcher = { authorization: `Device ${a.devices.pair(a.devices.startPairing().code, "Viewer", "watch")!.token}` };
   expect([
@@ -77,10 +80,25 @@ it("lists another PC and answers its /v1, to who may ask, until it is off", asyn
   cleanup.push(() => closeTestWorkspaces([from.workspace.workspace_id, to.workspace.workspace_id]));
   await until(async () => (await firstOf(await ask("/v1/events"))).some((entity) => entity.kind === "pane" && entity.id === pane));
   a.app.context.services.preferences.set({ settings: {}, pins: [`${id}:${pane}`, `local:${pane}`] });
-  const { move_result } = await herdrRpc<{ move_result: { pane: { pane_id: string } } }>("pane.move", { pane_id: pane, destination: { type: "new_tab", workspace_id: to.workspace.workspace_id }, focus: false });
+  const { move_result } = await herdrRpc<{ move_result: { pane: { pane_id: string; tab_id: string; workspace_id: string } } }>("pane.move", { pane_id: pane, destination: { type: "new_tab", workspace_id: to.workspace.workspace_id }, focus: false });
   // each of the two hears of it by itself
   await until(kept, ({ pins }) => !pins.some((key) => key.endsWith(`:${pane}`)));
   expect((await kept()).pins).toEqual([`${id}:${move_result.pane.pane_id}`, `local:${move_result.pane.pane_id}`]);
+
+  // it has the id here that it had before it was moved, and is locked at that PC, by whoever may do more than watch: it holds for who opens that PC by itself as well
+  const at = pane, lock = async (base: string, headers: Record<string, string>, on = true) => (await fetch(`${base}/v1/lock`, { method: "POST", headers, body: JSON.stringify({ pane: at, on }) })).status;
+  const itself = { authorization: "Bearer fictional-b-token" }, ends = async (base: string, headers: Record<string, string>) => { const answer = await fetch(`${base}/v1/layout`, { method: "POST", headers, body: JSON.stringify({ do: "close", pane: at }) }); return [answer.status, (await answer.json() as { error?: { message: string } }).error?.message]; };
+  expect([await lock(`${a.base}/pc/${id}`, watcher), await lock(`${a.base}/pc/${id}`, signedIn)]).toEqual([403, 204]);
+  expect([await ends(`${a.base}/pc/${id}`, signedIn), await ends(b.base, itself)]).toEqual([[409, LOCKED], [409, LOCKED]]);
+  const locked = async (answer: Response) => (await firstOf(answer)).flatMap((entity) => entity.kind === "pane" && entity.locked ? [entity.id] : []);
+  expect([await locked(await ask("/v1/events")), await locked(await fetch(`${b.base}/v1/events`, { headers: itself }))]).toEqual([[at], [at]]);
+  // nor is it by today's screens and the SDK, alone, with its tab or with its workspace
+  const own = move_result.pane, today = async (what: string, body: object) => { const answer = await fetch(`${b.base}/api/${what}`, { method: "POST", headers: itself, body: JSON.stringify(body) }); return [answer.status, (await answer.json() as { error?: { message: string } }).error?.message]; };
+  expect([await today("pane/close", { pane_id: own.pane_id }), await today("tab/close", { tab_id: own.tab_id }), await today("workspace/close", { workspace_id: own.workspace_id }), await today("worktree/remove", { workspace_id: own.workspace_id })]).toEqual(Array.from({ length: 4 }, () => [409, LOCKED]));
+  // one that is gone is not found, whatever is locked
+  expect((await today("pane/close", { pane_id: "w999:p999" }))[0]).toBe(404);
+  expect(await lock(b.base, itself, false)).toBe(204);
+  expect(await locked(await ask("/v1/events"))).toEqual([]);
 
   // what a phone does there stands in the log here, which knows the phone, and in the one there, which knows this PC
   const phone = { authorization: `Device ${a.devices.pair(a.devices.startPairing().code, "Phone", "drive")!.token}` };
@@ -103,6 +121,9 @@ it("lists another PC and answers its /v1, to who may ask, until it is off", asyn
   await until(() => said.length === 1 && written(a.dir).length === 3 && written(b.dir).length === 3);
   page.close();
   expect(said).toEqual([{ type: "page", uses: true, page: null }]);
+  // and a file for it, which comes there from that window too
+  const gives = (headers: Record<string, string>) => fetch(`${a.base}/pc/${id}/v1/panes/w9%3Ap9/browser/pieces?name=cv.pdf&of=of-one-file&by=w&size=3`, { method: "POST", headers }).then(async (answer) => [answer.status, await answer.json()]);
+  expect([await gives(signedIn), await gives({ ...phone, origin: a.base })]).toMatchObject([[403, { error: { code: "browser_control_person_only" } }], [200, { there: 0 }]]);
   const typed = ["ws input", "ws browser-input"];
   expect(written(a.dir)).toEqual([["Phone", "POST /pc/:id/v1/layout close", { pane: "w9:p9", pc: id }], ...typed.map((what) => ["Phone", what, { pane: "w9:p9", pc: id }])]);
   expect(written(b.dir).map(([, ...line]) => line)).toEqual([["POST /v1/layout close", { pane: "w9:p9" }], ...typed.map((what) => [what, { pane: "w9:p9" }])]);

@@ -18,6 +18,16 @@ const WORDS = {
     in: (agent: string, folder: string) => `${agent} in ${folder}`, about: (when: string) => `last seen ${when} · Starts new`, here: (agent: string, when: string) => `${agent} ran here until the restart (last seen ${when}). Restore starts it new.`,
     left: (n: number, why: string) => `Not restored: ${n}. ${why}`, unsure: "Its start did not answer. Look at the terminal before trying again.",
   },
+  ja: {
+    stopped: (n: number) => `再起動により、エージェントのセッション ${n} 件が停止しました。`, all: "すべて復元", choose: "選んで復元…", later: "後で", restore: "復元", restoring: "復元中…", list: "停止したエージェントのセッション", earlier: "以前のセッション…",
+    in: (agent: string, folder: string) => `${folder} の ${agent}`, about: (when: string) => `最終確認 ${when} · 新しく開始`, here: (agent: string, when: string) => `${agent} は再起動までここで動いていました（最終確認 ${when}）。復元すると新しく開始します。`,
+    left: (n: number, why: string) => `復元できませんでした: ${n} 件。${why}`, unsure: "開始の応答がありませんでした。もう一度試す前にターミナルを確認してください。",
+  },
+  zh: {
+    stopped: (n: number) => `重启停止了 ${n} 个 Agent 会话。`, all: "全部恢复", choose: "选择恢复…", later: "稍后", restore: "恢复", restoring: "正在恢复…", list: "已停止的 Agent 会话", earlier: "之前的会话…",
+    in: (agent: string, folder: string) => `${folder} 中的 ${agent}`, about: (when: string) => `最后看到 ${when} · 将重新开始`, here: (agent: string, when: string) => `${agent} 在重启前一直在这里运行（最后看到 ${when}）。恢复后会重新开始。`,
+    left: (n: number, why: string) => `未能恢复：${n} 个。${why}`, unsure: "启动没有响应。重试前请先查看终端。",
+  },
   ko: {
     stopped: (n: number) => `재시작으로 에이전트 세션 ${n}개가 멈췄어요.`, all: "모두 복원", choose: "골라서 복원…", later: "나중에", restore: "복원", restoring: "복원하는 중…", list: "멈춘 에이전트 세션", earlier: "이전 세션…",
     in: (agent: string, folder: string) => `${folder}의 ${agent}`, about: (when: string) => `마지막 확인 ${when} · 새로 시작`, here: (agent: string, when: string) => `${agent}: 재시작 전까지 여기서 실행 중이었어요(마지막 확인 ${when}). 복원하면 새로 시작해요.`,
@@ -85,7 +95,7 @@ function Earlier({ pc, pane }: Offer) {
 
 /** Of all PCs in one line, on top of what is open. */
 export function StoppedAll({ pcs, inList }: { pcs: readonly PcView[]; inList?: boolean | undefined }) {
-  const { offers, busy, said, forget, act } = useOffers(shownOf(pcs).flatMap(offersOf)), [choosing, setChoosing] = useState(false), many = pcs.length > 1;
+  const { offers, busy, said, forget, act } = useOffers(shownOf(pcs).flatMap(offersOf)), [choosing, setChoosing] = useState(false), /** Of this PC alone it goes without saying which. */ named = offers.some(({ pc }) => !isOwn(pc.address));
   if (offers.length === 0) return said && <Line inList={inList}><span className="min-w-0 flex-1">{said}</span><button type="button" className={TOOL} aria-label={t.dismiss} onClick={forget}><X size={16} /></button></Line>;
   return <Line inList={inList} {...offers.some(({ pc }) => isOwn(pc.address)) && { "data-own": "", ...shows("stopped_sessions") }}>
     <span className="min-w-48 flex-1">{WORDS.stopped(offers.length)}</span>
@@ -96,7 +106,7 @@ export function StoppedAll({ pcs, inList }: { pcs: readonly PcView[]; inList?: b
     </span>
     {said && <p className="basis-full text-blocked" role="alert">{said}</p>}
     {choosing && <ul className="max-h-[40vh] basis-full overflow-y-auto overscroll-contain" aria-label={WORDS.list}>{offers.map((one) => <li key={`${one.pc.address}|${one.pane}`} className="flex flex-wrap items-center gap-x-2 py-0.5">
-      <Mark agent={one.agent} /><span className="flex min-w-40 flex-1 flex-wrap items-baseline gap-x-2"><span>{many && `${one.pc.name} · `}{WORDS.in(one.agent.name, nameOf(paneOf(one.pc, one.pane)!.folder))}</span><small className="text-xs text-dim">{WORDS.about(clock(one.at))}</small></span>
+      <Mark agent={one.agent} /><span className="flex min-w-40 flex-1 flex-wrap items-baseline gap-x-2"><span>{named && `${one.pc.name} · `}{WORDS.in(one.agent.name, nameOf(paneOf(one.pc, one.pane)!.folder))}</span><small className="text-xs text-dim">{WORDS.about(clock(one.at))}</small></span>
       <Earlier {...one} /><button type="button" className={FIRST} disabled={busy} onClick={() => void act("start", [one])}>{WORDS.restore}</button>
     </li>)}</ul>}
   </Line>;

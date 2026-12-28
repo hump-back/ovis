@@ -1,8 +1,10 @@
 ### Changed
 - Ovis 0.6 opens the new screens on a PC at the same address, including from bookmarks and alerts.
-  Choose **More → Back to the earlier screens** in a pane to switch back, and **Open the new
-  screens** in the sidebar to return. The choice stays on this device. Choose **Other settings**
-  in **Settings** to open the earlier settings for one visit.
+  Addresses that begin with `/next` lead to the same place. The earlier screens are
+  gone, and a saved link to one of them opens the same thing in the new ones.
 - Message drafts, terminal input lines and alerts carry over at the same address. If the new
-  screens lack your built-in theme they show Codex and keep the original choice. Devices
-  using Japanese or Chinese still open the earlier screens first.
+  screens lack your built-in theme they show Codex and keep the original choice.
+
+### Removed
+- The new screens show no hints at the first start, and no line that says that this PC takes direct
+  connections on your network. The warning that anyone on your network can type into every pane stays.

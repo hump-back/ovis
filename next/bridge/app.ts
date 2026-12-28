@@ -1,6 +1,6 @@
-import { readClipboardContent, readClipboardText } from "../../apps/web/src/lib/clipboard.ts";
+import { readClipboardContent, readClipboardText } from "./lib/clipboard.ts";
 import { callNative, CLIPBOARD_PLUGIN, hasNativeMethod, tellAppWhichPc } from "./lib/nativeApp.ts";
-import { nextPc } from "../../apps/web/src/lib/nextShell.ts";
+import { nextPc } from "./lib/nextShell.ts";
 import { nativeTransport } from "./lib/transport.ts";
 import type { Pc } from "../protocol/v1.ts";
 import type { Shown } from "./alerts.ts";
@@ -25,6 +25,9 @@ export function useAppsClipboard(): void {
   const write = async (items: readonly ClipboardItem[]): Promise<void> => { for (const item of items) await writeText(await (await item.getType("text/plain")).text()); };
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText: readClipboardText, writeText, write, ...has("read") && { read } } });
 }
+
+/** As boot.ts: WebKit shows a page that somebody comes back to as it was left, and nothing that it waits for of the app comes any more. */
+export function startsAnew(): void { window.addEventListener("pageshow", ({ persisted }) => { if (persisted) location.reload(); }); }
 
 const warn = (error: unknown): void => { console.warn("Ovis: this device's alerts were not looked after", error); };
 /** How an alert names a PC, and where that stands on a page a PC serves itself. */
@@ -57,6 +60,9 @@ async function lookAfter(): Promise<void> {
   }
 }
 const isLive = (): boolean => latest.find(({ address }) => address === "")?.connection === "live";
+/** What somebody wishes for is otherwise now, and the PC is to know. */
+export function stayAnew(): Promise<void> { stayed = false; return lookAfter(); }
+export const pcHere = (): Promise<typeof nativeTransport> => isLive() ? Promise.resolve(nativeTransport) : Promise.reject(new Error("This PC is not reached"));
 /** Not while nobody sees the page or its PC is away: it looks anew once that is over. */
 const look = (): void => { if (settled && !document.hidden && isLive()) looking ??= lookAfter().catch(warn).finally(() => { looking = undefined; }); };
 const tidy = (): void => { if (settled) import("./alerts.ts").then(({ tidyAlerts }) => tidyAlerts(addressOf, () => latest)).catch(warn); };

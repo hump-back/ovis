@@ -38,6 +38,10 @@ export type Stopped = z.infer<typeof Stopped>;
 export const Pin = z.object({ pc: z.optional(id), kind: z.enum(["workspace", "pane"]), id, /** Told of an agent that today's Ovis lets nobody close: with the pin it would lose that too. */ locked: z.optional(z.boolean()) });
 export type Pin = z.infer<typeof Pin>;
 
+/** A pane whose program ended by itself: nobody closed it. As it was then; a plain terminal has no `agent`. */
+export const Ended = z.object({ id, /** As that of the pane. */ own: z.optional(id), at: time, title: z.string(), agent: z.nullable(z.object({ id, name: z.string() })), quiet: z.optional(z.boolean()), finish: z.optional(word(["held", "told", "long"], undefined)) });
+export type Ended = z.infer<typeof Ended>;
+
 export const Pc = z.object({
   kind: z.literal("pc"),
   name: z.string(),
@@ -62,16 +66,26 @@ export const Pc = z.object({
   stopped: z.optional(Stopped),
   /** It looks itself whether closing something cuts anything off (`Change.resting`), which an older one does not. */
   looks: z.optional(z.literal(true)),
+  /** It keeps itself which of its agents are locked (`Pane.locked`), which an older one does not. */
+  locks: z.optional(z.literal(true)),
   /** What somebody chose there for all their devices, by the names today's settings have. What nobody chose is not among it. */
   settings: z.optional(z.looseObject({})),
+  /** The pane that herdr's own window has in front. */
+  front: z.optional(id),
+  /** To let go of a mark in a terminal copies nothing, as somebody chose for herdr itself there (`copy_on_select`). */
+  only_marks: z.optional(z.literal(true)),
   /** What somebody pinned, on whichever device, in the order it stands in: of this PC, and of those behind it. */
   pins: z.optional(z.pipe(z.array(z.unknown()), z.transform((pins) => known(Pin, pins)))),
   /** The runtime's programs end with the last login of the account it runs under. `user`: that account, which has to be let linger for them to stay. */
   logout: z.optional(z.object({ user: z.nullable(z.string()) })),
   /** When its programs ended all at once last: what held them was killed, as Linux does where the memory is used up. */
   lost: z.optional(time),
+  /** The panes that ended by themselves within the last minute, the last one last. Where all ended at once only `lost` says so. */
+  ended: z.optional(z.pipe(z.array(z.unknown()), z.transform((all) => known(Ended, all)))),
   /** It shows the web pages beside its panes, and lets a person use them and open one (/v1/panes/:pane/browser), which an older one does not. */
   browses: z.optional(z.literal(true)),
+  /** Who gives no room for such a page is shown it all the same (BrowserQuery), as a phone that only looks on. */
+  glances: z.optional(z.literal(true)),
   /** The web pages that a person has though their pane, which was `pane`, is gone: each is at /v1/panes/:pane/browser by its own `id`. */
   pages: z.optional(z.array(z.object({ id, pane: id }))),
 });
@@ -134,6 +148,11 @@ export type Tab = z.infer<typeof Tab>;
  * like any other and no terminal, stands in no workspace, and nothing of it waits or is counted among what does there.
  */
 export const COLLIE = "collie";
+/** Whether that is the pane of a Collie: the first one, or one that a person has made beside it. */
+export const isCollie = (id: string): boolean => id === COLLIE || /^collie-[0-9a-f]{8}$/.test(id);
+/** What Collie does without asking the person: nothing but reading; `small` things too, which only look, or note what it is to remember; or `all`, but where keys and passwords lie. */
+export const Allows = z.enum(["ask", "small", "all"]);
+export type Allows = z.infer<typeof Allows>;
 
 export const Pane = z.object({
   kind: z.literal("pane"),
@@ -147,6 +166,12 @@ export const Pane = z.object({
   status: Status,
   /** Told with `working`: its turn has ended, and what it started in the background goes on, which wakes it when it ends. It has not finished before that. */
   background: z.optional(z.boolean()),
+  /** Jobs left running independently of the turn at the prompt. */
+  backgroundCount: z.optional(z.number()),
+  /** A watch woke it after the last finished turn, with no further message from the person. Also of a turn that an error ended. */
+  continued: z.optional(z.literal(true)),
+  /** A completion that predates the first reading, even if its record arrived later. */
+  previous: z.optional(z.literal(true)),
   /** What somebody called it or its tab, else what its agent calls the conversation, else its folder's name. */
   title: z.string(),
   /** Somebody gave the pane itself its title, which a change `name` to "" takes away again. */
@@ -168,6 +193,8 @@ export const Pane = z.object({
   suggestion: z.optional(z.string()),
   /** The person wants no alerts of it, on any device. */
   quiet: z.optional(z.boolean()),
+  /** Somebody locked its agent: this PC ends it for no device. */
+  locked: z.optional(z.literal(true)),
   /**
    * Whose its finish is, where another agent has part in it. `held`: that one gave it the work and has its report, and is
    * to finish later. `told`: it has finished too, so nobody need hear of this one. `long`: this one finishes for those it
@@ -188,6 +215,14 @@ export const Pane = z.object({
   whole: z.optional(z.boolean()),
   /** herdr 1 could not bring it back when it was started anew, and says so why: there is no terminal in it, and nobody can type there. */
   unrestored: z.optional(z.string()),
+  /** Told of Collie alone. One that only a later version knows is as if it were not told. */
+  allows: z.optional(z.object({ now: word(["ask", "small", "all"], "other"), /** So often it was chosen. */ turn: z.number() })),
+  /** Told of a Collie by an Ovis that has several: what somebody called it, what it is for and which face they gave it, each where they have. `unread`: there are others, which cannot be read now, so none can be made, changed or put away. */
+  collie: z.optional(z.object({ name: z.optional(z.string()), about: z.optional(z.string()), face: z.optional(z.string()), unread: z.optional(z.literal(true)), /** One of the others could not be begun. */ lost: z.optional(z.literal(true)) })),
+  /** The work that Collie handed on in this conversation and that is not done, the last first. `pane`: where its agent is, null while that is being opened. */
+  hands: z.optional(z.array(z.object({ id, name: z.string(), agent: id, pane: z.nullable(id) }))),
+  /** Collie's conversations before this one, the last first. `title`: the first words said there, null where nobody knows them. `at`: when it was left. */
+  earlier: z.optional(z.array(z.object({ conversation: z.string(), title: z.nullable(z.string()), at: z.number() }))),
 });
 export type Pane = z.infer<typeof Pane>;
 
@@ -222,6 +257,8 @@ export const Question = z.object({
   many: z.boolean(),
   /** An answer in one's own words is possible. */
   write: z.boolean(),
+  /** One may go on without an answer: with neither an option nor words. Where a PC does not say so, one may not. */
+  optional: z.optional(z.literal(true)),
   /** The agent asks it in words of its own, its `text` is Markdown, and no answer allows it anything. `about` is then a word on it, as which of how many it is. */
   prose: z.optional(z.literal(true)),
   /** It asks whether the agent may use this tool of its own, by its name there. The words are Ovis's, and so are the two answers, `yes` and `no`: whoever draws it has its own for them. */
@@ -350,15 +387,17 @@ const Place = z.object({ conversation: id, after: z.nullable(id) });
  *   refused    nothing of it was typed, and why: a question waits; somebody's own words stand in the line for messages; that
  *              line is not on the screen, as another view is open in the terminal; no agent runs there; the pane has gone
  *              on with another conversation; the agent works, and takes a change only at rest; Collie's program is not
- *              on this PC, nobody is signed in with it, or a file that it reads at its start is a link. `draft` are those words,
+ *              on this PC, nobody is signed in with it, or a file that it reads at its start is a link; it begins with
+ *              "!", and nobody knows that this agent would not run it as a command. `draft` are those words,
  *              where a message can take their place
- *   unclear    it was typed and nothing shows that it was taken: look at the terminal. `place` as above
+ *   unclear    it was typed and nothing shows that it was taken: look at the terminal. `place` as above.
+ *              `noEnter`: the PC stopped before the submit key. Restore the draft without retrying it.
  */
 export const Receipt = z.discriminatedUnion("result", [
   z.object({ request, result: z.literal("delivered"), back: z.optional(z.array(z.object({ request, text: z.string() }))), opened: z.optional(z.literal(true)), place: z.optional(Place) }),
   z.object({ request, result: z.literal("gone"), now: z.catch(z.nullable(Question), null) }),
-  z.object({ request, result: z.literal("refused"), why: word(["question", "draft", "no_input", "no_agent", "conversation", "working", "not_installed", "signed_out", "linked", "failed"], "failed"), draft: z.optional(z.string()) }),
-  z.object({ request, result: z.literal("unclear"), place: z.optional(Place) }),
+  z.object({ request, result: z.literal("refused"), why: word(["question", "draft", "no_input", "no_agent", "conversation", "working", "not_installed", "signed_out", "linked", "command", "failed"], "failed"), draft: z.optional(z.string()) }),
+  z.object({ request, result: z.literal("unclear"), place: z.optional(Place), noEnter: z.optional(z.literal(true)) }),
 ]);
 export type Receipt = z.infer<typeof Receipt>;
 
