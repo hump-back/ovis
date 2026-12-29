@@ -1141,3 +1141,31 @@ it("says in the chat that a /new waits, for as long as it does", () => cleared(a
   ends();
   expect((await chats.read("p")).clears).toBeUndefined();
 }), 30_000);
+
+it("submits an AGY paste in the same empty prompt below a stopped job", async () => {
+  const rule = "─".repeat(80), text = "Check the latest reply";
+  const screen = (draft: string) => [
+    rule, ">", "[1]+  Stopped    agy", "$ agy --resume example", "    ▄▀▀▄   Antigravity CLI 1.6.5",
+    "─".repeat(60), "> Earlier message", "", "  Earlier answer", rule, draft ? "> " + draft : ">", rule,
+    (draft ? "" : "? for shortcuts").padEnd(60) + "Gemini Neon · medium",
+  ].join("\n");
+  const { message, typed } = pane("agy", n => screen(n === 1 ? text : ""), n => ({ mark: n > 1 ? "2" : "1" }));
+  expect(await message(text)).toBe("delivered");
+  expect(typed).toEqual([{ text }, { key: "enter" }]);
+}, 10_000);
+
+it("does not take an AGY footer for a paste when focus moves to the task tray", async () => {
+  const rule = "─".repeat(80), idle = [rule, ">", rule, "  ● task", rule, "? for shortcuts           Gemini Neon · medium"].join("\n");
+  const focused = idle.replace("\n>\n", "\n> medium\n").replace("  ● task", "> ● task");
+  const { message, typed } = pane("agy", n => n ? focused : idle);
+  expect(await message("medium")).toBe("unclear");
+  expect(typed).toEqual([{ text: "medium" }]);
+}, 10_000);
+
+it("keeps the end-of-screen check when a long AGY paste covers the prompt", async () => {
+  const rule = "─".repeat(40), idle = [rule, ">", rule, "? for shortcuts"].join("\n");
+  const text = "Long line of words ".repeat(24) + "visible end of the message";
+  const { message, typed } = pane("agy", n => n === 1 ? text.slice(-120) : idle, n => ({ mark: n > 1 ? "2" : "1" }));
+  expect(await message(text)).toBe("delivered");
+  expect(typed).toEqual([{ text }, { key: "enter" }]);
+});

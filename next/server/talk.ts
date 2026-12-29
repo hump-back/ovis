@@ -508,7 +508,7 @@ export class Talk {
         return { result: "refused", why: this.#isAnother(given.run) ? "conversation" : "failed" };
       }
       // Enter only where these words stand in the line: in a dialog that came up meanwhile it would be an answer
-      const old = shown(before.screen, words, true), [held0, began0] = rows(before.screen, words);
+      const original = before.screen, old = shown(original, words, true), [held0, began0] = rows(original, words);
       const stands = (now: Look): boolean => {
         const holds = line(now);
         // many lines may fill the terminal, and leave nothing by which the line is known: then the screen ends with them
@@ -519,7 +519,9 @@ export class Talk {
           const [hold, begin] = rows(now.screen, words);
           return !tail(words) || (more(shown(now.screen, words), old) && (hold <= held0 || begin > began0));
         }
-        return holds === null ? tail(words) !== "" && squeezed(now.screen).endsWith(tail(words)) : held === undefined;
+        if (holds !== null) return held === undefined;
+        const pasted = held === "empty" ? agent?.pasted?.(original, now.screen, words) : undefined;
+        return pasted ?? (tail(words) !== "" && squeezed(now.screen).endsWith(tail(words)));
       };
       const wait = held === undefined ? PASTE_MS : agent?.entersAfter;
       if (wait) await Bun.sleep(wait);
