@@ -1,0 +1,93 @@
+diff --git a/apps/host/agents/claude/claude-input.ts b/apps/host/agents/claude/claude-input.ts
+index cc05d960d395b132fda38d148b2161a6de260744..4d1222e51503a11abc2bbad5c6b175682961937a 100644
+--- a/apps/host/agents/claude/claude-input.ts
++++ b/apps/host/agents/claude/claude-input.ts
+@@ -128,7 +128,7 @@ export function parseClaudeSuggestion(ansi: string): string | null {
+  * new-session tip), null when the box holds typed text or nothing. Only an ANSI read tells grey
+  * text from a message: as plain text both are `❯ words`.
+  */
+-function claudeGreyInput(ansi: string): string | null {
++export function claudeGreyInput(ansi: string): string | null {
+   const lines = ansi.split("\n").map((line) => line.replace(/\r$/, ""));
+   const plain = lines.map((line) => Bun.stripANSI(line));
+   let index = plain.length - 1;
+diff --git a/apps/host/core/claude-dialog-send.test.ts b/apps/host/core/claude-dialog-send.test.ts
+index e24d6a9e049766ed69ff85d7e758b42055301942..ecb920e1b31f64bed1b0d96ad9188bb1c169be3e 100644
+--- a/apps/host/core/claude-dialog-send.test.ts
++++ b/apps/host/core/claude-dialog-send.test.ts
+@@ -9,7 +9,7 @@ import * as client from "../herdr/client.ts";
+ import { HerdrError } from "../herdr/client.ts";
+ import * as served from "../runtime/capabilities.ts";
+ import { inputController, inputLedger, ovisWriter, typingOf } from "../terminal/input-ledger.ts";
+-import { claudeDialogOpen, freeClaudeBox, InputDraftError } from "./claude-live-box.ts";
++import { claudeBoxReads, claudeDialogOpen, freeClaudeBox, InputDraftError } from "./claude-live-box.ts";
+ import { createSubmitText, WithheldEnterError } from "./composer.ts";
+ import { holdingCore, PAINTS } from "./holding-core.fake.ts";
+ import { attachedFacts, attachedQueue } from "./pending.fake.ts";
+@@ -136,6 +136,30 @@ const typed = () => calls.filter((call) => ["agent.prompt", "pane.send_text", "p
+ const DIALOG = ["● Reading the project", "", " Add /work/other to this session's folders?", "", "   1. Yes, for this session", "   2. No"].join("\n");
+ const RULE = "─".repeat(40);
+ 
++it.skipIf(!linux).each(["grey", "typed", "changed color", "changed text", "no color"])(
++  "verifies a repaint during resize without touching the draft (%s)", async mode => {
++    record("idle");
++    const live = [" " + "x".repeat(37) + " ─", "❯ suggestion", RULE, "  footer"].join("\n");
++    const grey = live.replace("suggestion", "\x1b[2msuggestion\x1b[0m");
++    let paints = 0, reads = 0;
++    onCall = ({ method, params }) => {
++      if (method !== "pane.read") return;
++      if (params["source"] === "visible") {
++        paints++;
++        screen = paints === 1 || mode === "typed" || (mode === "changed color" && paints > 2) ? live
++          : mode === "no color" ? live.replace("suggestion", 'Try "new"') : grey;
++      } else {
++        reads++;
++        screen = reads === 1 ? live.replace(RULE, RULE + "─") : mode === "changed text" && reads > 2
++          ? live.replace("suggestion", "new draft") : mode === "no color" ? live.replace("suggestion", 'Try "new"') : live;
++      }
++    };
++    const [, colors] = await claudeBoxReads("w:p1");
++    expect(colors).toBe(mode === "grey" ? grey : null);
++    expect(typed()).toEqual([]);
++  },
++);
++
+ // On a fresh 200-column hc pane, Claude Code 2.1.354's launch line is still visible.
+ // terminal.read joins the shell's soft wrap. The watch-only ANSI paint shows both rows.
+ it.skipIf(!linux).each(["fresh", "after /model", "space", "spaces", "wide", "short before wide", "edit", "short row", "extra row", "new runtime", "changing color", "changed color"])(
+diff --git a/apps/host/core/claude-live-box.ts b/apps/host/core/claude-live-box.ts
+index 5fb528c557c8ec5d2fb2349280de5714cfa9d54a..33885ef325150e9bf466012990cbdcb9060b6401 100644
+--- a/apps/host/core/claude-live-box.ts
++++ b/apps/host/core/claude-live-box.ts
+@@ -11,7 +11,7 @@ import { capabilities } from "../runtime/capabilities.ts";
+ import { claudeProcesses } from "../agents/claude/transcript-claude.ts";
+ import { paneProcessRoots } from "../panes/transcript-paths.ts";
+ import { claudeForegroundWaiting, claudeRestoredPaste } from "../agents/claude/claude-store.ts";
+-import { claudeBoxRows, claudeClearableDraft, claudeDraftRows, claudeReaderPast, claudeReaderPrompt, claudeInputBoxContent, claudeInputDraft, foldedPlaceholder, claudeInputEmpty, claudePasteCut, claudeRestoredDraft, claudeRewindOpen, claudeSendAnywayBox, historyEndShowsLive, sameAnsiBottom, samePlainBottom, viewportShowsLive } from "../agents/claude/claude-input.ts";
++import { claudeGreyInput, claudeBoxRows, claudeClearableDraft, claudeDraftRows, claudeReaderPast, claudeReaderPrompt, claudeInputBoxContent, claudeInputDraft, foldedPlaceholder, claudeInputEmpty, claudePasteCut, claudeRestoredDraft, claudeRewindOpen, claudeSendAnywayBox, historyEndShowsLive, sameAnsiBottom, samePlainBottom, viewportShowsLive } from "../agents/claude/claude-input.ts";
+ import { heldCandidate, lastChatSubmitted } from "../panes/command-sends.ts";
+ import { parseInteractivePrompt } from "../panes/prompt-read.ts";
+ import { registry } from "../dialogs/registry.ts";
+@@ -111,7 +111,21 @@ export async function claudeBoxReads(paneId: string, reads: string[] = []): Prom
+   const boxRows = claudeBoxRows(live);
+   if (!viewportShowsLive(scrollBefore, scrollAfter, colors, before, live, boxRows)
+     && !(scrollBefore === null && scrollAfter === null && capabilities().attach === "hc"
+-      && samePlainBottom(before, live, boxRows) && hcWrappedAboveClaudeBox(colors, live, boxRows))) return [live, null];
++      && samePlainBottom(before, live, boxRows) && hcWrappedAboveClaudeBox(colors, live, boxRows))) {
++    // A resize between detection reads can change the title width. Discard the
++    // stale paint. Only recover a fresh, stable grey hint in the same live box.
++    // Never turn this extra read into permission to clear text or to press Enter.
++    if (before === live || boxRows === null || scrollBefore?.offset_from_bottom || scrollAfter?.offset_from_bottom
++      || !claudeInputBoxContent(live)?.startsWith("❯")) return [live, null];
++    const fresh = (await paneRead({ paneId, source: "visible", format: "ansi" })).text;
++    if (!claudeInputEmpty(live, fresh) || claudeGreyInput(fresh) === null) return [live, null];
++    const confirmed = await claudePlainRead(paneId, reads);
++    const scroll = await paneScrollInfo(paneId);
++    if (confirmed !== live || !viewportShowsLive(scrollAfter, scroll, fresh, live, confirmed, boxRows)
++      || !samePlainBottom(fresh, live, boxRows)) return [live, null];
++    const last = (await paneRead({ paneId, source: "visible", format: "ansi" })).text;
++    return [live, sameAnsiBottom(last, fresh, boxRows) ? fresh : null];
++  }
+   const colorsAfter = (await paneRead({ paneId, source: "visible", format: "ansi" })).text;
+   return [live, sameAnsiBottom(colorsAfter, colors, boxRows) ? colors : null];
+ }

@@ -130,3 +130,23 @@ GITHUB_OUTPUT and GITHUB_STEP_SUMMARY pointing to new files, first with
 from the fork as in patch-sync.yml. Replaying against either already-patched
 source or its implementation without test edits should not add code. Keep
 diagnostics separate when upstream replaces the behavior they measure.
+
+### Claude input checks
+
+The chat and full builds track four independent patches. `claude-input` handles
+narrow titled boxes across draft, preview and dialog detection.
+`claude-input-redraw` rechecks a stable grey suggestion after a resize.
+`claude-input-diagnostics` labels the kind of evidence without recording text.
+`claude-input-notice` describes an unconfirmed empty box in the legacy client.
+
+Replay checks the runtime hunks on the selected build base, regardless of
+PR number, commit ID or test changes. Keep missing components even when
+another has landed. Inspect any conflicts before refreshing a patch. For a
+reviewed rewrite, use the equivalent commit column in the series. The full
+run also reports coverage on official main. A removed legacy client there
+does not retire the notice from a build which still contains that client.
+
+With the unpatched legacy base available locally, run
+`bash .github/patch-stack/test-claude-input.sh` from the repository root.
+It runs prepare.sh against local Git fixtures for all 16 combinations of
+runtime changes with and without test edits, plus a conflicting fragment.

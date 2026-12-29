@@ -1,0 +1,35 @@
+diff --git a/apps/host/core/claude-dialog-send.test.ts b/apps/host/core/claude-dialog-send.test.ts
+index ecb920e1b31f64bed1b0d96ad9188bb1c169be3e..18bcdaca32064a5d32badaae8a611e0309ec99ef 100644
+--- a/apps/host/core/claude-dialog-send.test.ts
++++ b/apps/host/core/claude-dialog-send.test.ts
+@@ -131,6 +131,12 @@ const submit = (currentLifetime?: () => string) => createSubmitText({
+   options: { submitDelayMs: 0 }, lastTyped: new Map(), attachments: new Map(), terminalAttach: async () => false,
+   SUBMIT_DEADLINE_MS: 20_000, TYPED_SETTLE_MS: 0, DRAFT_CLEAR_WAIT_MS: 0, DRAFT_CLEAR_POLL_MS: 0, SUBMIT_DELAY_MS: 0,
+ });
++it("records only the kind of Claude input evidence", () => {
++  expect(new InputDraftError(null).check).toBe("claude-input-unconfirmed");
++  expect(new InputDraftError("draft").check).toBe("claude-input-typed");
++  expect(new InputDraftError(null, undefined, "! command").check).toBe("claude-input-bash");
++});
++
+ const typed = () => calls.filter((call) => ["agent.prompt", "pane.send_text", "pane.send_keys"].includes(call.method));
+ /** `/add-dir`'s confirmation in the box's place: no rule, no `❯` input, and no hint a reader takes for a menu */
+ const DIALOG = ["● Reading the project", "", " Add /work/other to this session's folders?", "", "   1. Yes, for this session", "   2. No"].join("\n");
+diff --git a/apps/host/core/claude-live-box.ts b/apps/host/core/claude-live-box.ts
+index 33885ef325150e9bf466012990cbdcb9060b6401..e0fba55fccc1bacce95092db9d2c7a412a71a182 100644
+--- a/apps/host/core/claude-live-box.ts
++++ b/apps/host/core/claude-live-box.ts
+@@ -33,7 +33,12 @@ export class InputDraftError extends HerdrError {
+   readonly draft: string | null;
+   constructor(draft: string | null, readonly identity?: PendingIdentity, readonly box: string | null = null, message = CLAUDE_INPUT_DRAFT_MESSAGE) {
+     super("input_draft", message);
+-    withCheck(this, "input-draft");
++    // Only record the kind of evidence, never the terminal's text.
++    withCheck(this, message === CLAUDE_FOLDED_DRAFT_MESSAGE ? "claude-input-folded"
++      : message !== CLAUDE_INPUT_DRAFT_MESSAGE ? "input-draft"
++      : draft !== null ? "claude-input-typed"
++      : box === null ? "claude-input-unconfirmed"
++      : box.startsWith("!") ? "claude-input-bash" : "claude-input-occupied-or-unverified");
+     this.draft = draft;
+   }
+ }

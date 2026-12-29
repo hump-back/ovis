@@ -38,3 +38,7 @@ claude-background-send local
 qwen-chat-parity local
 agy-policy-card local
 agy-resume local pr:8637
+claude-input local
+claude-input-redraw local
+claude-input-diagnostics local
+claude-input-notice local

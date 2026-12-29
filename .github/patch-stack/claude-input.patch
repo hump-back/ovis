@@ -1,0 +1,231 @@
+diff --git a/apps/host/agents/claude/claude-box.ts b/apps/host/agents/claude/claude-box.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..e86a1dc40ab0249aac7e56c0144c0e078333437a
+--- /dev/null
++++ b/apps/host/agents/claude/claude-box.ts
+@@ -0,0 +1,18 @@
++import { displayWidth } from "../../../../packages/protocol/secret-prompt.ts";
++import { SOLID_RULE_RE } from "../../dialogs/shared.ts";
++
++// Named sessions and OmO's running label can replace part of the rule.
++export const BOX_LABELED_RULE_RE = /^─{2,}\s.*─$/;
++
++/**
++ * Claude Code 2.1.358 fits the title first, leaving as few as zero leading
++ * strokes. The space before the title still occupies a cell. Only accept
++ * this weaker marker directly above the prompt and at the exact width of
++ * the solid bottom rule. Never use it as a bottom rule or inside a wrap.
++ */
++export function compactClaudeTop(lines: readonly string[], start: number, end: number): boolean {
++  const top = lines[start]!.trimEnd();
++  if (!/^─? [^\s─].* ─$/u.test(top) || !/^❯(?:\s|$)/u.test(lines[start + 1] ?? "")) return false;
++  const bottom = lines[end]!.trimEnd();
++  return SOLID_RULE_RE.test(bottom) && displayWidth(top) === bottom.length;
++}
+diff --git a/apps/host/agents/claude/claude-input.test.ts b/apps/host/agents/claude/claude-input.test.ts
+index 92eac389edc2b4c270bb5073b22de160bb47fae9..af43dc88553146e767814731f1968ba36449f027 100644
+--- a/apps/host/agents/claude/claude-input.test.ts
++++ b/apps/host/agents/claude/claude-input.test.ts
+@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
+ import { stripVTControlCharacters } from "node:util";
+ import invisible from "../../fixtures/claude-invisible-rows.json";
+ import recorded from "../../fixtures/claude-paste-rows.json";
+-import { claudeInputDraft, claudePasteEndMatches, claudePasteMatches, claudeReaderPasteMatches, claudeRestoredDraft, claudeSendAnywayMatches, parseClaudeSuggestion } from "./claude-input.ts";
++import { claudeBoxRows, claudeClearableDraft, claudeInputBoxContent, claudeInputEmpty, claudeInputDraft, claudePasteEndMatches, claudePasteMatches, claudeReaderPasteMatches, claudeRestoredDraft, claudeSendAnywayMatches, parseClaudeSuggestion } from "./claude-input.ts";
+ 
+ // Claude Code 2.1.351 as herdr reads it: typed rows start `❯` and a no-break space, continuation rows two spaces, and
+ // no row reaches past two columns inside the rule. herdr's text read drops the spaces that end a row.
+@@ -286,6 +286,38 @@ describe("a message with invisible characters", () => {
+   });
+ });
+ 
++describe("Claude Code 2.1.358 titles that fill the input rule", () => {
++  for (const [top, cols] of [[" [PL] 디자인 검증용 Ovis 입력… ─", 32], ["─ [PL] 디자인 검증용 Ovis 입력 테스트 ─", 39]] as const) {
++    const box = (body: string, title: string = top) => [title, body, "─".repeat(cols), "  footer"].join("\r\n");
++    test("reads the full-width title and distinguishes a suggestion from accepted text at " + cols, () => {
++      const ansi = box("❯ \x1b[7mT\x1b[0m\x1b[38;2;95;95;95mest\x1b[0m");
++      const live = plain(ansi);
++      expect(claudeBoxRows(live)).toBe(4);
++      expect(claudeInputEmpty(box("❯"), null)).toBe(true);
++      expect(claudeInputEmpty(live, ansi)).toBe(true);
++      expect(parseClaudeSuggestion(ansi)).toBe("Test");
++      expect(claudeInputDraft(live, null)).toBe(true);
++      expect(claudeInputDraft(live, live)).toBe(true);
++      expect(claudeClearableDraft(live, live)).toBe("Test");
++      expect(claudeInputBoxContent(box("❯ one\n  two"))).toBe("❯ one\n  two");
++      for (const body of ["! ls", "❯ [Image #1]", "❯ [Pasted text #1 +5 lines]", "❯ \n  draft"]) {
++        expect(claudeInputDraft(box(body), box(body))).toBe(true);
++        expect(claudeClearableDraft(box(body), box(body))).toBeNull();
++      }
++    });
++    test("rejects partial or indented rules and prompt-like wrapped rows at " + cols, () => {
++      for (const title of [top.slice(1), " " + top, top.replace("디", "x"), "  " + "x".repeat(cols - 4) + " ─"]) {
++        const live = box("❯", title);
++        expect(claudeBoxRows(live)).toBeNull();
++        expect(claudeInputDraft(live, live)).toBe(true);
++      }
++      expect(claudeInputEmpty(box("  ❯"), null)).toBe(false);
++      expect(claudeInputEmpty(box("❯ draft\n  " + top + "\n  ❯"), null)).toBe(false);
++      expect(claudeInputEmpty(box("❯").replace("─".repeat(cols), "  " + "─".repeat(cols)), null)).toBe(false);
++    });
++  }
++});
++
+ describe("the pasted text read back from Claude's box", () => {
+   test("matches Claude 2.1.330's narrow paste only at the exact column breaks", () => {
+     const narrow = claudePasteMatches;
+@@ -297,6 +329,7 @@ describe("the pasted text read back from Claude's box", () => {
+     const sent = [first, second, third, last].join(" ");
+     const live = [rule, "❯ " + first, "  " + second, "  " + third, "  " + last, rule, "  ⏸ manual mode on"].join("\n");
+     expect(narrow(live, sent)).toBe(true);
++    expect(narrow(live.replace(rule, " " + "a".repeat(38) + " ─"), sent)).toBe(true);
+     expect(narrow(live, sent.replace("edge ", "edge  "))).toBe(false);
+     expect(narrow(live, sent.replace("edge ", "edge\n"))).toBe(false);
+     expect(narrow(live, sent + "x")).toBe(false);
+diff --git a/apps/host/agents/claude/claude-input.ts b/apps/host/agents/claude/claude-input.ts
+index a7a4106bb438c23ffa44a82e76af13ee31b61e7a..cc05d960d395b132fda38d148b2161a6de260744 100644
+--- a/apps/host/agents/claude/claude-input.ts
++++ b/apps/host/agents/claude/claude-input.ts
+@@ -1,3 +1,4 @@
++import { compactClaudeTop, BOX_LABELED_RULE_RE } from "./claude-box.ts";
+ import { displayWidth, firstGraphemeWidth } from "../../../../packages/protocol/secret-prompt.ts";
+ import type { InteractivePrompt } from "../../../../packages/protocol/protocol.ts";
+ import { SOLID_RULE_RE, normalizeText, parsedByPublicPrompt } from "../../dialogs/shared.ts";
+@@ -137,18 +138,23 @@ function claudeGreyInput(ansi: string): string | null {
+   const top = plain[index - 1]!.trimEnd();
+   // a named session's label takes the place of rule characters: the top rule is as wide as the bottom one
+   const labeled = BOX_LABELED_RULE_RE.test(top) && displayWidth(top) >= displayWidth(plain[index + 1]!.trim());
+-  if (!labeled && !SOLID_RULE_RE.test(top.trim())) return null;
++  if (!labeled && !SOLID_RULE_RE.test(top.trim()) && !compactClaudeTop(plain, index - 1, index + 1)) return null;
+   return claudeOwnWords([lines[index]!], footerColors(lines.slice(index + 2)));
+ }
+ 
+-/**
+- * A labeled rule over an input box: Claude's named session (`──── my-session ─`), and OmO's own
+- * box while it works (`── • Running eval (7s • esc to interrupt) ───`), which herdr reports as
+- * Claude.
+- */
+-const BOX_LABELED_RULE_RE = /^─{2,}\s.*─$/;
+ const isRule = (line: string): boolean => SOLID_RULE_RE.test(line.trim()) || BOX_LABELED_RULE_RE.test(line.trim());
+ 
++function claudeBoxBounds(plain: string[]): { start: number; end: number; width: number } | null {
++  let end = plain.length - 1;
++  while (end >= 0 && !isRule(plain[end]!)) end--;
++  if (end < 0) return null;
++  const width = displayWidth(plain[end]!.trim());
++  const boxRule = (line: string): boolean => isRule(line) && !/^\s/.test(line) && displayWidth(line.trim()) >= width;
++  let start = end - 1;
++  while (start >= 0 && !boxRule(plain[start]!) && !compactClaudeTop(plain, start, end)) start--;
++  return { start, end, width };
++}
++
+ const boxRowText = (line: string) => Bun.stripANSI(line);
+ 
+ interface ClaudeBoxRows { plain: string[]; raw: string[]; below: string[]; width: number }
+@@ -167,13 +173,9 @@ function claudeInputBox(screen: string): ClaudeBoxRows | "clipped" | null {
+ function claudeBoxParts(screen: string): ClaudeBoxRows & { cut: boolean } | null {
+   const raw = screen.split("\n").map((line) => line.replace(/\r$/, ""));
+   const plain = raw.map(line => boxRowText(line).trimEnd());
+-  let end = plain.length - 1;
+-  while (end >= 0 && !isRule(plain[end]!)) end--;
+-  if (end < 0) return null;
+-  const width = displayWidth(plain[end]!.trim());
+-  const boxRule = (line: string): boolean => isRule(line) && !/^\s/.test(line) && displayWidth(line.trim()) >= width;
+-  let start = end - 1;
+-  while (start >= 0 && !boxRule(plain[start]!)) start--;
++  const bounds = claudeBoxBounds(plain);
++  if (!bounds) return null;
++  const { start, end, width } = bounds;
+   return { plain: plain.slice(start + 1, end), raw: raw.slice(start + 1, end), below: raw.slice(end + 1), width, cut: start < 0 };
+ }
+ 
+@@ -656,13 +658,8 @@ function sameBottom(colors: string[], live: string[], from?: number | null): boo
+ /** How many rows from the bottom Claude's input box starts (its top rule), or null without a whole box. */
+ export function claudeBoxRows(screen: string): number | null {
+   const plain = screenLines(screen).split("\n");
+-  let end = plain.length - 1;
+-  while (end >= 0 && !isRule(plain[end]!)) end--;
+-  if (end < 0) return null;
+-  const width = displayWidth(plain[end]!.trim());
+-  let start = end - 1;
+-  while (start >= 0 && !(isRule(plain[start]!) && !/^\s/.test(plain[start]!) && displayWidth(plain[start]!.trim()) >= width)) start--;
+-  return start < 0 ? null : plain.length - start;
++  const bounds = claudeBoxBounds(plain);
++  return !bounds || bounds.start < 0 ? null : plain.length - bounds.start;
+ }
+ 
+ const screenLines = (text: string): string => Bun.stripANSI(text)
+diff --git a/apps/host/agents/claude/claude-preview-screen.test.ts b/apps/host/agents/claude/claude-preview-screen.test.ts
+index f9e634c84eca904efbe65cd1d4b5d9c0abe254de..1fc02fda94218728a7f2729d1aad47b903ba11c0 100644
+--- a/apps/host/agents/claude/claude-preview-screen.test.ts
++++ b/apps/host/agents/claude/claude-preview-screen.test.ts
+@@ -10,6 +10,11 @@ const box = [rule, "❯", rule, footer];
+ const wide = (...rows: string[]) => [...rows, "", spinner, "", effort, ...box].join("\n");
+ 
+ describe("Claude Code reply preview", () => {
++  it("reads a reply over a session title that fills the rule", () => {
++    const screen = wide("● Test response").replace(rule, " " + "x".repeat(117) + " ─");
++    expect(claudePreviewScreen(screen)).toBe("Test response");
++  });
++
+   it("reads nothing while the fullscreen view is scrolled up, whichever pill it draws", async () => {
+     const scrolled = await Bun.file(new URL("../../fixtures/claude-preview-2.1.353-scrolled-110.txt", import.meta.url)).text();
+     expect(claudePreviewScreen(scrolled)).toBeNull();
+diff --git a/apps/host/agents/claude/claude-preview-screen.ts b/apps/host/agents/claude/claude-preview-screen.ts
+index aea8407e599e5b56583a26440ab928aa015092e6..e6c3ab3bfd0834ebe2be0b5f7210b65df8a6e44a 100644
+--- a/apps/host/agents/claude/claude-preview-screen.ts
++++ b/apps/host/agents/claude/claude-preview-screen.ts
+@@ -1,3 +1,4 @@
++import { compactClaudeTop } from "./claude-box.ts";
+ import { CONVERSATION_DELTA_MAX_BYTES, previewPrefix } from "../common/conversation-delta.ts";
+ import { findLastIndex, plainLines, SOLID_RULE_RE } from "../../dialogs/shared.ts";
+ 
+@@ -19,7 +20,8 @@ export function claudePreviewScreen(screen: string, previous?: string): string |
+   const rows = plainLines(screen, true);
+   const bottom = findLastIndex(rows, row => SOLID_RULE_RE.test(row));
+   if (bottom < 2 || !rows.slice(bottom + 1).some(row => /\besc to interrupt\b/iu.test(row))) return null;
+-  const top = findLastIndex(rows, (row, i) => i < bottom && (SOLID_RULE_RE.test(row) || /^─{2,} .+─$/u.test(row)));
++  const top = findLastIndex(rows, (row, i) => i < bottom &&
++    (SOLID_RULE_RE.test(row) || /^─{2,} .+─$/u.test(row) || compactClaudeTop(rows, i, bottom)));
+   if (top < 1 || !/^❯(?:\s|$)/u.test(rows[top + 1]!)) return null;
+ 
+   let end = above(rows, top);
+diff --git a/apps/host/dialogs/claude.ts b/apps/host/dialogs/claude.ts
+index 434648d95d50bbe9ad3d48137cd2e1414c871034..0aec29ee3239ac3df3a2f6f1309d38a75b5c0a4d 100644
+--- a/apps/host/dialogs/claude.ts
++++ b/apps/host/dialogs/claude.ts
+@@ -1,3 +1,4 @@
++import { compactClaudeTop, BOX_LABELED_RULE_RE } from "../agents/claude/claude-box.ts";
+ import type { DialogReader } from "./registry.ts";
+ import { pickerPlan } from "./interaction-plan.ts";
+ import { parseClaudeModelSwitch } from "./claude-model-switch.ts";
+@@ -941,7 +942,12 @@ function parseClaudeHeld(screen: string, sent: string | null, working: boolean):
+   // Ignore shorter or indented dividers inside a draft (e.g. "────────"); stop only at a full-width box rule.
+   const bottomWidth = displayWidth(cleanLine(lines[bottom]!));
+   let top = bottom - 1;
+-  while (top >= 0 && !(!/^\s/.test(lines[top]!) && (isDivider(lines[top]!) || /^─{2,}\s.*─$/.test(cleanLine(lines[top]!))) && displayWidth(cleanLine(lines[top]!)) >= bottomWidth)) top -= 1;
++  while (top >= 0) {
++    const row = cleanLine(lines[top]!);
++    if (!/^\s/.test(lines[top]!) && (isDivider(lines[top]!) || BOX_LABELED_RULE_RE.test(row)) && displayWidth(row) >= bottomWidth) break;
++    if (compactClaudeTop(lines, top, bottom)) break;
++    top--;
++  }
+   if (top < 0 || bottom - top > 40) return null;
+   const box = lines.slice(top + 1, bottom).map((line) => line.replace(/\s+$/, ""));
+   if (!/^\s*❯/.test(box[0] ?? "")) return null;
+diff --git a/apps/host/panes/prompt.test.ts b/apps/host/panes/prompt.test.ts
+index 0569365f715dfa85c0e0e15e4e9339563ba9f438..f6c7ee1012c9f60646a4cfb199104e0b3b08a3fd 100644
+--- a/apps/host/panes/prompt.test.ts
++++ b/apps/host/panes/prompt.test.ts
+@@ -1839,6 +1839,11 @@ ${rule}
+ ${footer}
+ `;
+ 
++  test("keeps the held message under a title as wide as the rule", () => {
++    const live = held("❯ held words").replace(rule, "─ " + "x".repeat(76) + " ─");
++    expect(parseInteractivePrompt("claude", live)?.body).toBe("held words");
++  });
++
+   test("shows the message Claude holds, with Send and Discard", () => {
+     const prompt = parseInteractivePrompt("claude", held("❯ helloworld test"))!;
+     expect(prompt).not.toBeNull();

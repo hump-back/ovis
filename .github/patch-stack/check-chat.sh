@@ -63,6 +63,10 @@ fi
 # leak between callers. These paths also exercise the upstream fallbacks.
 for suite in \
   apps/host/agents/claude/claude-preview-screen.test.ts \
+  apps/host/agents/claude/claude-input.test.ts \
+  apps/host/core/claude-{dialog-send,redraw-send,input-ready}.test.ts \
+  apps/host/panes/prompt.test.ts \
+  apps/web/src/lib/compose.test.ts \
   apps/host/agents/common/start-screen.test.ts \
   apps/host/agents/agy/agy-delivery.test.ts \
   apps/host/core/pending-agy-send-now.test.ts \

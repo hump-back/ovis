@@ -67,7 +67,8 @@ while read -r id pin equivalent extra; do
     agy-paged|host-discovery-limit|claude-process-reuse|agy-resume) chat=true ;;
     claude-shell-preview|claude-background-notice|agy-native-summary|agy-delivery-proof|pane-delivery-scope|submit-timing|\
     transcript-retention|web-cache|web-reopen|agy-model-label|agy-tab-echo|\
-    claude-work-description|codex-tool-description|hermes-code-summary|agy-task-cards|claude-background-send|qwen-chat-parity|agy-policy-card)
+    claude-work-description|codex-tool-description|hermes-code-summary|agy-task-cards|claude-background-send|qwen-chat-parity|agy-policy-card|\
+    claude-input|claude-input-redraw|claude-input-diagnostics|claude-input-notice)
       chat=true; chat_regression=true ;;
     legacy-qwen|usage-source|hermes-tool|usage-labels|agy-multi-account|dsh-host|hermes-redraw|dsh-summary|tui-model-picker|send-block-diagnostics) ;;
     *) [[ $id =~ ^[0-9]+$ ]] || exit 1 ;;
@@ -172,6 +173,24 @@ while read -r id pin equivalent extra; do
       # Match implementation hunks even if surrounding lines or test fixtures moved.
       reverse_args+=(-C1 --ignore-space-change --exclude='*.test.ts' --exclude='*/test-reader.py') ;;
   esac
+  if [[ $id == claude-input* && -z $mode ]]; then
+    # The legacy client can be pinned behind main. Never skip a required
+    # backport on that tree just because the newer official tree has it.
+    if [[ ! -f $temp/official ]]; then
+      GIT_INDEX_FILE="$temp/official" git read-tree "$official"
+    fi
+    if [[ $id == claude-input-notice ]] && ! git cat-file -e "$official:apps/web/src/lib/compose.ts" 2>/dev/null; then
+      coverage=legacy_client_absent
+    elif GIT_INDEX_FILE="$temp/official" git apply --cached --check --reverse "${runtime_match[@]}" "$patch" 2>/dev/null; then
+      coverage=present
+    elif GIT_INDEX_FILE="$temp/official" git apply --cached --check "${runtime_match[@]}" "$patch" 2>/dev/null; then
+      coverage=missing
+    else
+      coverage=review
+    fi
+    echo "${id//-/_}_official=$coverage" >> "$GITHUB_OUTPUT"
+    echo "- $id on official main — $coverage" >> "$GITHUB_STEP_SUMMARY"
+  fi
   if [[ $chat_regression == true ]]; then
     reverse_args+=("${runtime_match[@]}")
     # A reviewed upstream implementation covers grouped tool activity but misses
