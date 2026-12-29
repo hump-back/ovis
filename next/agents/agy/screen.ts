@@ -166,8 +166,11 @@ export function pasted(before: Screen, screen: Screen, words: string): boolean |
   const footer = (lines: string[]) => lines.join("\n").trimEnd();
   const under = footer(prior.slice(at.end)).replace(/\n\? for shortcuts(?= )/, hint => "\n" + " ".repeat(hint.length - 1));
   if (footer(frame.slice(prompt.end)) !== under) return false;
-  const draft = frame.slice(1, prompt.end).join("\n");
-  return words.trim() !== "" && draft === "> " + words.trimEnd();
+  // AGY aligns continuation rows under the text after "> ". A separator
+  // in the message is still a continuation row, not an editor boundary.
+  const rows = words.trimEnd().split(/\r?\n/);
+  return words.trim() !== "" && prompt.end === rows.length + 1 &&
+    rows.every((row, i) => frame[i + 1] === ((i ? "  " : "> ") + row).trimEnd());
 }
 
 export function input(screen: Screen): "empty" | "draft" | null {

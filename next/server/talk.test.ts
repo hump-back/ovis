@@ -1169,3 +1169,14 @@ it("keeps the end-of-screen check when a long AGY paste covers the prompt", asyn
   expect(await message(text)).toBe("delivered");
   expect(typed).toEqual([{ text }, { key: "enter" }]);
 });
+
+it("submits a multiline AGY paste containing a separator below a stopped prompt exactly once", async () => {
+  const rule = "─".repeat(80), bar = "─".repeat(12), text = ["Check", bar, "Done"].join("\n");
+  const screen = (filled: boolean) => [
+    rule, ">", "Stopped", rule, ...(filled ? ["> Check", "  " + bar, "  Done"] : [">"]), rule,
+    (filled ? "" : "? for shortcuts").padEnd(60) + "Gemini Neon · medium",
+  ].join("\n");
+  const { message, typed } = pane("agy", n => screen(n === 1), n => ({ mark: n > 1 ? "2" : "1" }));
+  expect(await message(text)).toBe("delivered");
+  expect(typed).toEqual([{ text }, { key: "enter" }]);
+});

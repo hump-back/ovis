@@ -113,3 +113,19 @@ it("recognizes a paste only at the previously empty AGY prompt with the same sur
   ]) expect(pasted(idle, other, words)).toBe(false);
   expect(pasted(idle, "a long message\n" + words, words)).toBeUndefined();
 });
+
+it("checks the indentation of every AGY continuation row without accepting edits or a new divider", () => {
+  const rule = "─".repeat(80), bar = "─".repeat(12);
+  const frame = (rows: string[]) => [
+    rule, ">", "Stopped", rule, ...rows, rule,
+    (rows.length === 1 ? "? for shortcuts" : "").padEnd(60) + "Gemini Neon · medium",
+  ].join("\n");
+  const idle = frame([">"]), words = ["Check", bar, "", "  끝"].join("\n");
+  const ready = frame(["> Check", "  " + bar, "", "    끝"]);
+  expect(pasted(idle, ready, words)).toBe(true);
+  expect(pasted(idle, ready, words.replaceAll("\n", "\r\n"))).toBe(true);
+  for (const changed of [
+    ready.replace("    끝", "  끝"), ready.replace("  " + bar, rule), ready.replace(bar + "\n\n", bar + "\n"),
+    ready.replace("    끝", ">   끝"), ready.replace("    끝", "    끝!"), ready.replace("    끝", "    끝\n  more"),
+  ]) expect(pasted(idle, changed, words)).toBe(false);
+});
