@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, expect, it, spyOn } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync } from "node:fs";
 import * as os from "node:os";
 import { join } from "node:path";
 import { limits as codex } from "../agents/codex/limits.ts";
@@ -32,7 +32,7 @@ async function read(limits: Limits): Promise<string[]> {
   return (await limits.whole()).map(({ id, windows, problem }) => [id, ...windows.map(({ span, of, used }) => [span, of, used].filter((part) => part !== null).join(" ")), ...problem ? [problem] : []].join(", ")).sort();
 }
 
-beforeAll(() => { mkdirSync(state); process.env["HOME"] = process.env["USERPROFILE"] = home; for (const name of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "GH_CONFIG_DIR", "OPENCODE_DB", "OPENCODE_API_KEY", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "ANTIGRAVITY_APP_DATA_DIR"]) delete process.env[name]; });
+beforeAll(() => { mkdirSync(state); process.env["HOME"] = process.env["USERPROFILE"] = home; for (const name of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "GH_CONFIG_DIR", "OPENCODE_DB", "OPENCODE_API_KEY", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "ANTIGRAVITY_APP_DATA_DIR", "OVIS_AGY_PROFILE_DIRS"]) delete process.env[name]; });
 afterEach(() => { asked = []; later = 0; rmSync(join(state, "next-limits.json"), { force: true }); });
 afterAll(() => { for (const spy of [maker, now]) spy.mockRestore(); Object.assign(process.env, kept); rmSync(home, { recursive: true }); });
 
@@ -892,4 +892,34 @@ there("surfaces hub_signed_out even when the hub still carries a fresh quota not
   }];
   expect(await read(limits)).toEqual(["codex|auth@example.com|, session 0.55, week 0.1, hub_signed_out"]);
   expect(apiCalls).toBe(0);
+});
+
+it.skipIf(process.platform !== "linux")("keeps Antigravity usage in separate rows before the CLI reports either login", async () => {
+  const root = mkdtempSync(join(home, "profiles-")), bin = join(root, "bin"), prior = process.env["PATH"];
+  const data = join(root, ".gemini/antigravity-cli"), work = join(root, "work/.gemini/antigravity-cli");
+  try {
+    for (const dir of [bin, data, work]) mkdirSync(dir, { recursive: true });
+    await Bun.write(join(bin, "agy"), `#!/bin/sh
+case "$HOME" in */work) account=work; left=0.75;; *) account=personal; left=0.5;; esac
+case "$1" in
+  --version) echo 1.6.5;;
+  usage) echo '{"status":"SUCCESS","command":{"data":{"groups":[{"buckets":[{"bucketId":"gemini-5h","remainingFraction":'"$left"'}]}]}}}';;
+  login) echo "Signed in as $account@example.com (Google OAuth).";;
+esac
+`);
+    chmodSync(join(bin, "agy"), 0o755);
+    Object.assign(process.env, { PATH: bin + ":/usr/bin:/bin", ANTIGRAVITY_APP_DATA_DIR: data, OVIS_AGY_PROFILE_DIRS: work + ":" + work });
+    const hidden = new Set<string>(), limits = new Limits(state, () => hidden);
+    const rows = (await limits.whole()).filter((row) => row.agent === "agy");
+    expect(rows.sort((a, b) => a.account.localeCompare(b.account)).map((row) => [row.account, row.windows[0]?.used])).toEqual([["personal@example.com", .5], ["work@example.com", .25]]);
+    expect(new Set(rows.map((row) => row.id)).size).toBe(2);
+    expect(rows.some((row) => row.id.includes(root))).toBe(false);
+    hidden.add(placeOf("antigravity", work));
+    expect(limits.now().filter((row) => row.agent === "agy").map((row) => row.account)).toEqual(["personal@example.com"]);
+  } finally {
+    process.env["PATH"] = prior;
+    delete process.env["ANTIGRAVITY_APP_DATA_DIR"];
+    delete process.env["OVIS_AGY_PROFILE_DIRS"];
+    rmSync(root, { recursive: true });
+  }
 });

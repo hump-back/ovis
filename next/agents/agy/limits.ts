@@ -1,5 +1,5 @@
 import { realpath, stat } from "node:fs/promises";
-import { delimiter, isAbsolute, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import * as z from "zod/mini";
 import type { Limit } from "../../protocol/v1.ts";
 import type { Account, Limits } from "../agent.ts";
@@ -24,17 +24,20 @@ const folder = (): string => process.env["ANTIGRAVITY_APP_DATA_DIR"] || join(hom
 const hasOwnKey = async (dir: string): Promise<boolean> => (await readJson(join(dir, "settings.json"), z.object({ modelProvider: z.string() })))?.modelProvider === "gemini";
 
 const primary = placeOf("antigravity", "cli");
-async function profiles(): Promise<{ path: string; id: string; usual: boolean }[]> {
+async function profiles(): Promise<{ path: string; home: string | null; id: string; usual: boolean }[]> {
   const configured = (process.env["OVIS_AGY_PROFILE_DIRS"] ?? "").split(delimiter).filter(isAbsolute).slice(0, 16);
-  const dirs = await Promise.all([folder(), ...configured].map(async (path) => {
+  const dirs = await Promise.all([folder(), ...configured].map(async (path, i) => {
+    const home = i === 0 ? null : dirname(dirname(resolve(path)));
+    if (home && resolve(path) !== join(home, ".gemini", "antigravity-cli")) return null;
     const canonical = await realpath(path).catch(() => null);
-    return canonical && await stat(canonical).then((info) => info.isDirectory(), () => false) ? canonical : null;
+    return canonical && await stat(canonical).then((info) => info.isDirectory(), () => false) ? { path: canonical, home } : null;
   }));
   const seen = new Set<string>();
-  return dirs.flatMap((path, i) => {
-    if (!path || seen.has(path)) return [];
+  return dirs.flatMap((dir, i) => {
+    if (!dir || seen.has(dir.path)) return [];
+    const { path, home } = dir;
     seen.add(path);
-    return [{ path, id: i === 0 ? primary : placeOf("antigravity", path), usual: i === 0 }];
+    return [{ path, home, id: i === 0 ? primary : placeOf("antigravity", path), usual: i === 0 }];
   });
 }
 
@@ -47,7 +50,7 @@ export const limits: Limits = {
     const current = new Set(all.map(({ path }) => path));
     for (const path of misses.keys()) if (!current.has(path)) misses.delete(path);
     return (await Promise.all(all.map(async ({ path, id, usual }): Promise<Account | null> => await hasOwnKey(path) ? null : {
-      ids: usual ? [id, "antigravity:cli"] : [id], name: "Antigravity", workspace: null, here: true,
+      ids: usual ? [id, "antigravity:cli"] : [id], name: "Antigravity", workspace: usual ? null : id, here: true,
       key: () => Promise.resolve({ none: "signed_out" }),
     }))).filter((account) => account !== null);
   },
@@ -55,7 +58,9 @@ export const limits: Limits = {
   async read(_ask, account, check) {
     const profile = (await profiles()).find(({ id }) => account.ids.includes(id));
     if (!profile || await hasOwnKey(profile.path)) return null;
-    const env = { ANTIGRAVITY_APP_DATA_DIR: profile.path };
+    // The CLI can still use the login under HOME when only the data directory
+    // changes. Match the launcher for extra profiles in the standard layout.
+    const env = { ANTIGRAVITY_APP_DATA_DIR: profile.path, ...profile.home && { [process.platform === "win32" ? "USERPROFILE" : "HOME"]: profile.home } };
     const version = await run(["agy", "--version"], 2_000, { env }).then((text) => /\d+\.\d+\.\d+/.exec(text ?? "")?.[0] ?? "0.0.0"), since = (first: string): boolean => Bun.semver.order(version, first) >= 0;
     check?.();
     const text = await run(since("1.5.22") ? ["agy", "usage", "--json"] : ["agy", "--print", "/usage", "--output-format", "json", "--print-timeout", "20s"], 23_000, { env });

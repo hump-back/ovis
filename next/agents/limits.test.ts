@@ -111,20 +111,20 @@ there("Antigravity: by its own program alone, and not with a key of the API", as
 });
 
 there("Antigravity: takes the reported allowance and identity from each configured profile", async () => {
-  for (const dir of [".gemini/antigravity-cli", "work", "no-api-allowance", "bin"]) mkdirSync(join(home, dir), { recursive: true });
-  await write("no-api-allowance/settings.json", { modelProvider: "gemini" });
-  process.env["OVIS_AGY_PROFILE_DIRS"] = [join(home, "work"), join(home, "work"), join(home, "no-api-allowance")].join(":");
+  for (const dir of [".gemini/antigravity-cli", "work/.gemini/antigravity-cli", "no-api-allowance/.gemini/antigravity-cli", "bin"]) mkdirSync(join(home, dir), { recursive: true });
+  await write("no-api-allowance/.gemini/antigravity-cli/settings.json", { modelProvider: "gemini" });
+  process.env["OVIS_AGY_PROFILE_DIRS"] = [join(home, "work/.gemini/antigravity-cli"), join(home, "work/.gemini/antigravity-cli"), join(home, "no-api-allowance/.gemini/antigravity-cli"), join(home, "bin")].join(":");
   const usage = (remainingFraction: number): string => JSON.stringify({ status: "SUCCESS", command: { data: { groups: [{ buckets: [{ bucketId: "gemini-5h", remainingFraction }] }] } } });
   await write("bin/agy", `#!/bin/sh
 case "$1" in
   --version) echo 1.6.2;;
-  usage) case "$ANTIGRAVITY_APP_DATA_DIR" in */work) echo '${usage(.75)}';; *) echo '${usage(.5)}';; esac;;
-  login) case "$ANTIGRAVITY_APP_DATA_DIR" in */work) echo 'Signed in as work@example.com (Google OAuth).';; *) echo 'Signed in as personal@example.com (Google OAuth).';; esac;;
+  usage) case "$HOME" in */work) echo '${usage(.75)}';; *) echo '${usage(.5)}';; esac;;
+  login) case "$HOME" in */work) echo 'Signed in as work@example.com (Google OAuth).';; *) echo 'Signed in as personal@example.com (Google OAuth).';; esac;;
 esac
 `);
   chmodSync(join(home, "bin/agy"), 0o755);
   const accounts = await agy.accounts();
-  expect(accounts.map(({ ids }) => ids[0])).toEqual([placeOf("antigravity", "cli"), placeOf("antigravity", join(home, "work"))]);
+  expect(accounts.map(({ ids }) => ids[0])).toEqual([placeOf("antigravity", "cli"), placeOf("antigravity", join(home, "work/.gemini/antigravity-cli"))]);
   expect((await told(agy, null)).map((entry) => (entry as unknown[])[3])).toMatchObject([
     { name: "personal@example.com", windows: [{ used: .5 }] },
     { name: "work@example.com", windows: [{ used: .25 }] },
