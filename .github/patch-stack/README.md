@@ -150,3 +150,24 @@ With the unpatched legacy base available locally, run
 `bash .github/patch-stack/test-claude-input.sh` from the repository root.
 It runs prepare.sh against local Git fixtures for all 16 combinations of
 runtime changes with and without test edits, plus a conflicting fragment.
+
+### AGY Enter after resume
+
+The full and chat builds carry #8745 as `agy-enter`. The current server and
+the pinned server have different agent registrations and test fixtures.
+Replay selects the matching variant and checks its runtime hunks again in
+the combined tree. The full run also reports `agy_enter_official` separately
+from coverage on the actual build base. A squash or a maintainer's independent
+port can satisfy the check even when the submitted PR stays open.
+
+The older web client uses a separate dispatcher. `agy-enter-legacy` checks
+short, single-line pastes in an idle, previously empty AGY prompt and keeps
+the conversation and input ledger checks. First messages, working queues
+and folded input keep their existing handling. The dispatcher patch retires
+with that client or when its runtime changes are present. Review partial or
+rewritten ports before updating the series.
+
+Run `bash .github/patch-stack/test-agy-enter.sh` from the repository root
+with the two fixture revisions named in the script available locally. This
+exercises the real replay on independent commits with and without test
+changes and checks that incomplete ports stop publication.

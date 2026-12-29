@@ -42,3 +42,5 @@ claude-input local
 claude-input-redraw local
 claude-input-diagnostics local
 claude-input-notice local
+agy-enter local
+agy-enter-legacy local

@@ -9,6 +9,10 @@ agy=apps/host/agents/agy
 discovery=apps/host/agents/omo/omo-discovery.test.ts
 switch=apps/host/panes/conversation-switch-perf.test.ts
 
+# Resumed AGY with a stale prompt, task focus changes and folded pastes.
+if [[ -s $agy/agy-paste.test.ts ]]; then bun test "./$agy/agy-paste.test.ts"; fi
+bun test ./next/agents/agy/screen.test.ts ./next/server/talk.test.ts -t 'AGY (paste|footer|prompt)'
+
 # Even if upstream chose different test filenames, keep the shared regression suites.
 for suite in "$switch" "$agy/agy.test.ts" apps/host/panes/conversation.test.ts; do test -s "$suite"; done
 if [[ ${DISCOVERY_PATCH:?} == applied ]]; then test -s "$discovery"; fi

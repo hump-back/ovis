@@ -1,0 +1,194 @@
+diff --git a/next/agents/agent.ts b/next/agents/agent.ts
+index 0a9a1d29308397eaf2b38e8c47ba7cd52eaa1795..10d37cd205388fc8bdabdc7bb3287197dd01c241 100644
+--- a/next/agents/agent.ts
++++ b/next/agents/agent.ts
+@@ -72,6 +72,9 @@ export interface Agent {
+    * Ctrl+U takes out what stands before its cursor and Ctrl+K what stands behind it, a row for one or two of either.
+    */
+   written?(screen: Screen): string | null;
++  /** When the new screen alone cannot identify the input, does the change from the empty line prove this exact paste?
++   * Return false to withhold Enter, undefined to use the ordinary check for a paste that filled the terminal. */
++  pasted?(before: Screen, screen: Screen, words: string): boolean | undefined;
+   /**
+    * What its terminal shows, by the last lines of that without colours, since it has started or begun a new conversation,
+    * where nobody seems to have said anything there yet; null where somebody has, or that is not certain.
+diff --git a/next/agents/agy/agent.ts b/next/agents/agy/agent.ts
+index 31d61c354313eb4a02be044c4c958bb3bcac75cc..6b32bb07698c5f76080e0e87264b17e82badf889 100644
+--- a/next/agents/agy/agent.ts
++++ b/next/agents/agy/agent.ts
+@@ -4,7 +4,7 @@ import { commands } from "./commands.ts";
+ import { limits } from "./limits.ts";
+ import { models, runs } from "./models.ts";
+ import { records } from "./records.ts";
+-import { activity, input, press, question, unsaid, written } from "./screen.ts";
++import { activity, input, pasted, press, question, unsaid, written } from "./screen.ts";
+ 
+ export const agy: Agent = {
+   id: "agy", name: "Antigravity", reportedAs: ["antigravity"],
+@@ -12,5 +12,5 @@ export const agy: Agent = {
+   first: ["--prompt-interactive"],
+   permissions: { on: ["--dangerously-skip-permissions"] },
+   efforts: option("--effort", "low", "medium", "high", "xhigh", "max"),
+-  question, press, input, unsaid, written, activity, commands, aside, records, limits, models, runs,
++  question, press, input, pasted, unsaid, written, activity, commands, aside, records, limits, models, runs,
+ };
+diff --git a/next/agents/agy/screen.test.ts b/next/agents/agy/screen.test.ts
+index b01b798aa69a5fcf905ebb1f389bbe62ca22b534..cdedf81e99bfa9a6a82f1b831e70e592528377d9 100644
+--- a/next/agents/agy/screen.test.ts
++++ b/next/agents/agy/screen.test.ts
+@@ -1,7 +1,7 @@
+ import { expect, it } from "bun:test";
+ import { readFileSync } from "node:fs";
+ import type { Choice } from "../agent.ts";
+-import { activity, input, press, question, unsaid } from "./screen.ts";
++import { activity, input, pasted, press, question, unsaid } from "./screen.ts";
+ 
+ const recorded = (name: string): string => readFileSync(new URL(`recordings/${name}.txt`, import.meta.url), "utf8");
+ const option = (...ids: string[]): Choice => ({ options: ids, text: null });
+@@ -81,3 +81,26 @@ it("finds its line over whatever goes on under that, and what it does, and types
+   const banner = "  ▀▀ Antigravity CLI 1.6.4";
+   expect([screen(), screen("  Waiting for p… · alt+s board", rule)].map((shown) => unsaid([banner, "", ...shown.split("\n").slice(1)].join("\n")) !== null)).toEqual([true, false]);
+ });
++
++it("recognizes a paste only at the previously empty AGY prompt with the same surroundings", () => {
++  const rule = "─".repeat(80), words = "한글  test";
++  const screen = (draft: string, ...tray: string[]) => [
++    rule, ">", "[1]+ Stopped", "$ agy", rule, draft ? "> " + draft : ">", rule, ...tray,
++    (draft ? "" : "? for shortcuts").padEnd(60) + "Gemini Neon · medium",
++  ].join("\n");
++  const idle = screen(""), ready = screen(words);
++  expect(input(idle)).toBe("empty");
++  expect(input(ready)).toBeNull();
++  expect(pasted(idle, ready, words)).toBe(true);
++  expect(pasted(idle, ready.replace(words, "\x1b[37m" + words + "\x1b[0m"), words)).toBe(true);
++  expect(pasted(ready, ready, words)).toBe(false);
++  const tray = ["  ● task", rule];
++  expect(pasted(screen("", ...tray), screen(words, ...tray), words)).toBe(true);
++  for (const other of [
++    screen("한글 test"), screen(words + "!"), screen(words + "\nmore"), ready.replace("> " + words, "! " + words),
++    ready.replace("Stopped", "Changed"), ready.replace("medium", "high"), ready.replace(rule, ""),
++    screen(words, "> ● task", rule), screen(words, "Choose one", "  1. Yes", rule), screen(words, ...tray),
++    recorded("1.5.19-command-review"),
++  ]) expect(pasted(idle, other, words)).toBe(false);
++  expect(pasted(idle, "a long message\n" + words, words)).toBeUndefined();
++});
+diff --git a/next/agents/agy/screen.ts b/next/agents/agy/screen.ts
+index 938cb592eaf4153772139a58a97fdf5a36875104..84bcd6564ac66af4a1dee73fa194e75618a48e38 100644
+--- a/next/agents/agy/screen.ts
++++ b/next/agents/agy/screen.ts
+@@ -123,6 +123,7 @@ export function press(screen: Screen, { options: ids, text }: Choice): Press | n
+ /** What its empty line says of the mode it is in, in the colour of the status line under it. */
+ const MODE = /^(?:Auto|Accept-edits|Plan|Best-of-N) mode: /;
+ 
++const RULE = /^─{8,}$/;
+ const SIGN = /^[>!](?: |$)/;
+ /**
+  * Where the line stands, between two rules as wide as the pane: its first row, and the one behind its last. What goes on besides,
+@@ -130,7 +131,7 @@ const SIGN = /^[>!](?: |$)/;
+  * whatever they say. `away`: the pointer is at one of those, which then has the sign and the keys. Anything else down there lies over the line.
+  */
+ function place(lines: readonly string[]): { from: number; end: number; more: boolean; away: boolean } | null {
+-  const last = lines.findLastIndex((line) => /^─{8,}$/.test(line)), under = lines.slice(last + 1).filter(Boolean);
++  const last = lines.findLastIndex((line) => RULE.test(line)), under = lines.slice(last + 1).filter(Boolean);
+   if (last < 0 || under.length === 0 || under.length > 3 || areKeys(under[0]!, Bun.stringWidth(lines[last]!))) return null;
+   // the rule over what somebody said is a little shorter
+   const rules = lines.flatMap((line, at) => line === lines[last] ? [at] : []), parts = rules.slice(1).map((end, at) => lines.slice(rules[at]! + 1, end));
+@@ -146,6 +147,29 @@ function place(lines: readonly string[]): { from: number; end: number; more: boo
+   return null;
+ }
+ 
++/**
++ * A stopped job can leave its rule and prompt above the live one. Once the live
++ * line has words, it looks just like a pointer in a task tray. Only during a
++ * paste do we know where the empty prompt stood. Require its entire surroundings
++ * to stay put, apart from the shortcuts hint that disappears while typing.
++ */
++export function pasted(before: Screen, screen: Screen, words: string): boolean | undefined {
++  const now = linesOf(screen);
++  // A paste can fill the pane. With a rule still visible, a matching suffix
++  // could just be the model or effort in the footer.
++  if (!now.some(line => RULE.test(line))) return undefined;
++  const prior = linesOf(before), at = place(prior);
++  if (!at || at.away || at.end !== at.from + 1 || prior[at.from] !== ">") return false;
++  if (!prior.slice(0, at.from).every((line, i) => line === now[i])) return false;
++  const frame = now.slice(at.from - 1), prompt = place(frame);
++  if (!prompt || prompt.away || prompt.from !== 1 || prompt.more !== at.more) return false;
++  const footer = (lines: string[]) => lines.join("\n").trimEnd();
++  const under = footer(prior.slice(at.end)).replace(/\n\? for shortcuts(?= )/, hint => "\n" + " ".repeat(hint.length - 1));
++  if (footer(frame.slice(prompt.end)) !== under) return false;
++  const draft = frame.slice(1, prompt.end).join("\n");
++  return words.trim() !== "" && draft === "> " + words.trimEnd();
++}
++
+ export function input(screen: Screen): "empty" | "draft" | null {
+   const typed = written(screen);
+   return typed === null ? null : typed === "" ? "empty" : "draft";
+@@ -155,7 +179,7 @@ export function input(screen: Screen): "empty" | "draft" | null {
+ export function activity(screen: Screen): { working: boolean; count: number } | null {
+   const lines = linesOf(screen);
+   if (!place(lines)) return null;
+-  const hint = lines.slice(lines.findLastIndex((line) => /^─{8,}$/.test(line)) + 1).find(Boolean)?.trim() ?? "";
++  const hint = lines.slice(lines.findLastIndex((line) => RULE.test(line)) + 1).find(Boolean)?.trim() ?? "";
+   if (!/^(?:\? for shortcuts|esc to cancel|Press up to edit queued messages)\b/.test(hint)) return null;
+   return { working: !hint.startsWith("?"), count: Number(/ · (\d+) task\(s\) · \/tasks\b/.exec(hint)?.[1] ?? 0) };
+ }
+diff --git a/next/server/talk.test.ts b/next/server/talk.test.ts
+index 0b125731b47d5df4f95dde2d57334cb46173e1b0..ca211b6d6e223d9685a76ff891485d00d100ffe0 100644
+--- a/next/server/talk.test.ts
++++ b/next/server/talk.test.ts
+@@ -853,3 +853,31 @@ it("has a message wait while nobody knows which run of the runtime is there, and
+   const time = spyOn(Date, "now").mockImplementation(() => { ahead += 6_000; return began + ahead; });
+   try { expect(await walk(undefined)).toEqual([["refused", "failed"], []]); } finally { time.mockRestore(); }
+ });
++
++it("submits an AGY paste in the same empty prompt below a stopped job", async () => {
++  const rule = "─".repeat(80), text = "Check the latest reply";
++  const screen = (draft: string) => [
++    rule, ">", "[1]+  Stopped    agy", "$ agy --resume example", "    ▄▀▀▄   Antigravity CLI 1.6.5",
++    "─".repeat(60), "> Earlier message", "", "  Earlier answer", rule, draft ? "> " + draft : ">", rule,
++    (draft ? "" : "? for shortcuts").padEnd(60) + "Gemini Neon · medium",
++  ].join("\n");
++  const { message, typed } = pane("agy", n => screen(n === 1 ? text : ""), n => ({ mark: n > 1 ? "2" : "1" }));
++  expect(await message(text)).toBe("delivered");
++  expect(typed).toEqual([{ text }, { key: "enter" }]);
++}, 10_000);
++
++it("does not take an AGY footer for a paste when focus moves to the task tray", async () => {
++  const rule = "─".repeat(80), idle = [rule, ">", rule, "  ● task", rule, "? for shortcuts           Gemini Neon · medium"].join("\n");
++  const focused = idle.replace("\n>\n", "\n> medium\n").replace("  ● task", "> ● task");
++  const { message, typed } = pane("agy", n => n ? focused : idle);
++  expect(await message("medium")).toBe("unclear");
++  expect(typed).toEqual([{ text: "medium" }]);
++}, 10_000);
++
++it("keeps the end-of-screen check when a long AGY paste covers the prompt", async () => {
++  const rule = "─".repeat(40), idle = [rule, ">", rule, "? for shortcuts"].join("\n");
++  const text = "Long line of words ".repeat(24) + "visible end of the message";
++  const { message, typed } = pane("agy", n => n === 1 ? text.slice(-120) : idle, n => ({ mark: n > 1 ? "2" : "1" }));
++  expect(await message(text)).toBe("delivered");
++  expect(typed).toEqual([{ text }, { key: "enter" }]);
++});
+diff --git a/next/server/talk.ts b/next/server/talk.ts
+index ee3179538cf41599d215e7cad42af5b7d72de549..d80e979628ace4c7d835b597ce4d96b5e67a84c4 100644
+--- a/next/server/talk.ts
++++ b/next/server/talk.ts
+@@ -401,7 +401,7 @@ export class Talk {
+         return { result: "refused", why: this.#isAnother(given.run) ? "conversation" : "failed" };
+       }
+       // Enter only where these words stand in the line: in a dialog that came up meanwhile it would be an answer
+-      const old = shown(before.screen, words, true), [held0, began0] = rows(before.screen, words);
++      const original = before.screen, old = shown(original, words, true), [held0, began0] = rows(original, words);
+       const stands = (now: Look): boolean => {
+         const holds = line(now);
+         // many lines may fill the terminal, and leave nothing by which the line is known: then the screen ends with them
+@@ -412,7 +412,9 @@ export class Talk {
+           const [hold, begin] = rows(now.screen, words);
+           return !tail(words) || (more(shown(now.screen, words), old) && (hold <= held0 || begin > began0));
+         }
+-        return holds === null ? tail(words) !== "" && squeezed(now.screen).endsWith(tail(words)) : held === undefined;
++        if (holds !== null) return held === undefined;
++        const pasted = held === "empty" ? agent?.pasted?.(original, now.screen, words) : undefined;
++        return pasted ?? (tail(words) !== "" && squeezed(now.screen).endsWith(tail(words)));
+       };
+       if (held === undefined) await Bun.sleep(PASTE_MS);
+       const ready = (now: Look | null): boolean => now !== null && now.agent === agent && !now.question && !now.early && stands(now);

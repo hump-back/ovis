@@ -68,7 +68,7 @@ while read -r id pin equivalent extra; do
     claude-shell-preview|claude-background-notice|agy-native-summary|agy-delivery-proof|pane-delivery-scope|submit-timing|\
     transcript-retention|web-cache|web-reopen|agy-model-label|agy-tab-echo|\
     claude-work-description|codex-tool-description|hermes-code-summary|agy-task-cards|claude-background-send|qwen-chat-parity|agy-policy-card|\
-    claude-input|claude-input-redraw|claude-input-diagnostics|claude-input-notice)
+    agy-enter|agy-enter-legacy|claude-input|claude-input-redraw|claude-input-diagnostics|claude-input-notice)
       chat=true; chat_regression=true ;;
     legacy-qwen|usage-source|hermes-tool|usage-labels|agy-multi-account|dsh-host|hermes-redraw|dsh-summary|tui-model-picker|send-block-diagnostics) ;;
     *) [[ $id =~ ^[0-9]+$ ]] || exit 1 ;;
@@ -173,7 +173,14 @@ while read -r id pin equivalent extra; do
       # Match implementation hunks even if surrounding lines or test fixtures moved.
       reverse_args+=(-C1 --ignore-space-change --exclude='*.test.ts' --exclude='*/test-reader.py') ;;
   esac
-  if [[ $id == claude-input* && -z $mode ]]; then
+  # #8745 targets the current server. The pinned build has a different
+  # agent registration and a second, independently shipped web dispatcher.
+  # Check runtime changes, not PR numbers, merge commits or test names.
+  if [[ $id == agy-enter-legacy ]] && ! git cat-file -e :apps/web/src/components/ChatTurn.tsx 2>/dev/null; then
+    echo "agy_enter_legacy=retired" >> "$GITHUB_OUTPUT"
+    continue
+  fi
+  if [[ ( $id == claude-input* || $id == agy-enter ) && -z $mode ]]; then
     # The legacy client can be pinned behind main. Never skip a required
     # backport on that tree just because the newer official tree has it.
     if [[ ! -f $temp/official ]]; then
@@ -190,6 +197,15 @@ while read -r id pin equivalent extra; do
     fi
     echo "${id//-/_}_official=$coverage" >> "$GITHUB_OUTPUT"
     echo "- $id on official main — $coverage" >> "$GITHUB_STEP_SUMMARY"
+  fi
+  if [[ $id == agy-enter ]]; then
+    for variant in "$stack/agy-enter.patch" "$stack/agy-enter-pinned.patch"; do
+      if git apply --cached --reverse --check "${runtime_match[@]}" "$variant" 2>/dev/null ||
+         git apply --cached --check "$variant" 2>/dev/null; then
+        patch=$variant
+        break
+      fi
+    done
   fi
   if [[ $chat_regression == true ]]; then
     reverse_args+=("${runtime_match[@]}")

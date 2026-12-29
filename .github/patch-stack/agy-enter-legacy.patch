@@ -1,0 +1,105 @@
+diff --git a/apps/host/agents/agy/agy-paste.test.ts b/apps/host/agents/agy/agy-paste.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c6294ad122923b42980ebae3b8ca36b2de3f2ffa
+--- /dev/null
++++ b/apps/host/agents/agy/agy-paste.test.ts
+@@ -0,0 +1,30 @@
++import { expect, it } from "bun:test";
++import { agyPasteGuard } from "./agy-paste.ts";
++
++const rule = "─".repeat(80);
++const screen = (draft: string, tray = "") => [
++  rule, ">", "[1]+ Stopped", "$ agy", rule, draft ? "> " + draft : ">", rule,
++  ...(tray ? [tray, rule] : []), (draft ? "" : "? for shortcuts").padEnd(60) + "Gemini Neon · medium",
++].join("\n");
++
++it("anchors a resumed AGY paste at the live empty prompt", () => {
++  const words = "한글  test", ready = screen(words);
++  const matches = agyPasteGuard(screen(""), words)!;
++  expect(matches(ready)).toBe(true);
++  expect(matches(ready.replace(words, "\x1b[37m" + words + "\x1b[0m"))).toBe(true);
++  for (const other of [screen(""), screen(words + "!"), screen("한글 test"), screen(words + "\nmore"),
++    ready.replace("Stopped", "Changed"), ready.replace("medium", "high"), ready.replace(rule, ""),
++    screen(words, "> ● task"), ready + "\nConfirm?"]) expect(matches(other)).toBe(false);
++});
++
++it("refuses a tray pointer or matching AGY footer in place of the draft", () => {
++  const tray = "  ● task", matches = agyPasteGuard(screen("", tray), "medium")!;
++  expect(matches(screen("medium", tray))).toBe(true);
++  expect(matches(screen("medium", "> ● task"))).toBe(false);
++  expect(matches(screen("", tray))).toBe(false);
++});
++
++it("leaves other AGY layouts and folded pastes to existing checks", () => {
++  for (const words of ["", "x".repeat(81), "a\nb", "x\ty"]) expect(agyPasteGuard(screen(""), words)).toBeUndefined();
++  for (const before of [screen("draft"), screen("", "> ● task"), "menu"]) expect(agyPasteGuard(before, "x")).toBeUndefined();
++});
+diff --git a/apps/host/agents/agy/agy-paste.ts b/apps/host/agents/agy/agy-paste.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..6fa0793891a46b60e9530ced766c93c7bed16bd9
+--- /dev/null
++++ b/apps/host/agents/agy/agy-paste.ts
+@@ -0,0 +1,22 @@
++// A stopped job can leave another prompt above the live editor on resume.
++// Anchor a short paste to the *previously empty* row. A suffix alone could
++// be the effort in the footer, or the pointer could now be in the task tray.
++export function agyPasteGuard(before: string, words: string): ((screen: string) => boolean) | undefined {
++  const rows = (text: string) => Bun.stripANSI(text).trimEnd().split(/\r?\n/).map(line => line.trimEnd());
++  const prior = rows(before);
++  let end = prior.length - 1;
++  while (end >= 0 && !/^─{8,}$/.test(prior[end]!)) end--;
++  const rule = prior[end];
++  if (!rule || !/^\? for shortcuts(?: |$)/.test(prior[end + 1] ?? "")) return;
++  // Wrapped and folded pastes have no literal single line to compare.
++  if (!words.trim() || /[\r\n\t\x1b]/.test(words) || Bun.stringWidth(words) > rule.length - 4) return;
++  const from = prior.lastIndexOf(">", end);
++  if (from < 1 || from >= end || prior[from - 1] !== rule || prior[from + 1] !== rule) return;
++  const tray = prior.slice(from + 2, end);
++  if (end !== from + 1 && (!tray.length || !tray.every(line => /^ +[●○] /.test(line)))) return;
++  const expected = prior.slice();
++  expected[from] = "> " + words.trimEnd();
++  expected[end + 1] = expected[end + 1]!.replace(/^\? for shortcuts/, hint => " ".repeat(hint.length)).trimEnd();
++  const painted = expected.join("\n").trimEnd();
++  return screen => rows(screen).join("\n") === painted;
++}
+diff --git a/apps/host/core/pending-dispatch.ts b/apps/host/core/pending-dispatch.ts
+index 46bb9abb7378e781ec1b4df92fa9b2db5022f55f..c6251f130cc8590fa73a8aa009730e0ad1edcd68 100644
+--- a/apps/host/core/pending-dispatch.ts
++++ b/apps/host/core/pending-dispatch.ts
+@@ -10,6 +10,7 @@ import { claudeWriteTarget, localClaude } from "../agents/claude/claude-selectio
+ import { agentDriver } from "../agents/agent-driver.ts";
+ import { codexDisagrees, confirmCodexMessage } from "../agents/codex/codex-send.ts";
+ import { closeMention, type HarnessTask } from "../agents/common/command-driver.ts";
++import { agyPasteGuard } from "../agents/agy/agy-paste.ts";
+ import { agyInputEmpty } from "../agents/agy/agy-input.ts";
+ import { claudePasteDrawn, ClaudeDialogRefusal, freeClaudeBox, InputDraftError } from "./claude-live-box.ts";
+ import { closeBackslash, freeAgentInput, freeHermesInput, modelSwitchText, ompStartingUntil, pendingFault, refusedFirstWrite, untilOmpReported } from "./composer.ts";
+@@ -280,6 +281,9 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
+       const firstAgy = identity.agySelection?.startsWith("unwritten:agy:");
+       // Count from before the editor check. Only our paste may reach the pane through
+       // Enter, including while hc is acknowledging the paste's channel close.
++      const agyPaste = identity.agySelection && !firstAgy && !context.working
++        ? agyPasteGuard(context.screen, closeMention(sent)) : undefined;
++      const agyMark = agyPaste ? inputLedger.inputMark(paneId) : undefined;
+       const beforeAgyPaste = firstAgy ? inputLedger.inputMark(paneId) : undefined;
+       const lateAgyProof = interruptWorkingCodex && context.identity.agent === "agy" ? onlyAgyPasteAndEnter(paneId, inputLedger.inputMark(paneId)) : undefined;
+       const draft = firstAgy ? await agyInputEmpty(paneId, context.screen) !== true : input === "draft";
+@@ -552,7 +556,17 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
+         boxChanged = true;
+         return false;
+       };
+-      const pasteConfirm = confirm(beforeEnter.pane);
++      const selected = confirm(beforeEnter.pane);
++      const pasteConfirm = agyPaste ? async () => {
++        if (selected && !await selected()) return false;
++        const live = await paneRead({ paneId, source: "detection", format: "text" }).then(read => read.text, () => null);
++        if (live !== null && agyPaste(live) && agyMark !== undefined) {
++          boxMark = agyMark + 1;
++          return true;
++        }
++        stranded = true;
++        return false;
++      } : selected;
+       const enterConfirm = readsBox ? async () => (pasteConfirm === undefined || await pasteConfirm()) && await boxHolds() : pasteConfirm;
+       redraw.pasted();
+       const drawn = claude && claudePasteDrawn(claude, redraw, paneId, lease.cols, closeMention(sent), () => mayAskAgain(typedBefore), claudePaste);
