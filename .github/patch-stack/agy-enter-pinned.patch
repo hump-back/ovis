@@ -33,7 +33,7 @@ index 31d61c354313eb4a02be044c4c958bb3bcac75cc..6b32bb07698c5f76080e0e87264b17e8
 +  question, press, input, pasted, unsaid, written, activity, commands, aside, records, limits, models, runs,
  };
 diff --git a/next/agents/agy/screen.test.ts b/next/agents/agy/screen.test.ts
-index b01b798aa69a5fcf905ebb1f389bbe62ca22b534..cdedf81e99bfa9a6a82f1b831e70e592528377d9 100644
+index b01b798aa69a5fcf905ebb1f389bbe62ca22b534..94dff54f18d0862e5aba6e2a2e6049f3f6f8b29a 100644
 --- a/next/agents/agy/screen.test.ts
 +++ b/next/agents/agy/screen.test.ts
 @@ -1,7 +1,7 @@
@@ -45,7 +45,7 @@ index b01b798aa69a5fcf905ebb1f389bbe62ca22b534..cdedf81e99bfa9a6a82f1b831e70e592
  
  const recorded = (name: string): string => readFileSync(new URL(`recordings/${name}.txt`, import.meta.url), "utf8");
  const option = (...ids: string[]): Choice => ({ options: ids, text: null });
-@@ -81,3 +81,26 @@ it("finds its line over whatever goes on under that, and what it does, and types
+@@ -81,3 +81,42 @@ it("finds its line over whatever goes on under that, and what it does, and types
    const banner = "  ▀▀ Antigravity CLI 1.6.4";
    expect([screen(), screen("  Waiting for p… · alt+s board", rule)].map((shown) => unsaid([banner, "", ...shown.split("\n").slice(1)].join("\n")) !== null)).toEqual([true, false]);
  });
@@ -72,8 +72,24 @@ index b01b798aa69a5fcf905ebb1f389bbe62ca22b534..cdedf81e99bfa9a6a82f1b831e70e592
 +  ]) expect(pasted(idle, other, words)).toBe(false);
 +  expect(pasted(idle, "a long message\n" + words, words)).toBeUndefined();
 +});
++
++it("checks the indentation of every AGY continuation row without accepting edits or a new divider", () => {
++  const rule = "─".repeat(80), bar = "─".repeat(12);
++  const frame = (rows: string[]) => [
++    rule, ">", "Stopped", rule, ...rows, rule,
++    (rows.length === 1 ? "? for shortcuts" : "").padEnd(60) + "Gemini Neon · medium",
++  ].join("\n");
++  const idle = frame([">"]), words = ["Check", bar, "", "  끝"].join("\n");
++  const ready = frame(["> Check", "  " + bar, "", "    끝"]);
++  expect(pasted(idle, ready, words)).toBe(true);
++  expect(pasted(idle, ready, words.replaceAll("\n", "\r\n"))).toBe(true);
++  for (const changed of [
++    ready.replace("    끝", "  끝"), ready.replace("  " + bar, rule), ready.replace(bar + "\n\n", bar + "\n"),
++    ready.replace("    끝", ">   끝"), ready.replace("    끝", "    끝!"), ready.replace("    끝", "    끝\n  more"),
++  ]) expect(pasted(idle, changed, words)).toBe(false);
++});
 diff --git a/next/agents/agy/screen.ts b/next/agents/agy/screen.ts
-index 938cb592eaf4153772139a58a97fdf5a36875104..84bcd6564ac66af4a1dee73fa194e75618a48e38 100644
+index 938cb592eaf4153772139a58a97fdf5a36875104..5ebf8cd25ec01c590b60688e89227f4ca7dada3c 100644
 --- a/next/agents/agy/screen.ts
 +++ b/next/agents/agy/screen.ts
 @@ -123,6 +123,7 @@ export function press(screen: Screen, { options: ids, text }: Choice): Press | n
@@ -93,7 +109,7 @@ index 938cb592eaf4153772139a58a97fdf5a36875104..84bcd6564ac66af4a1dee73fa194e756
    if (last < 0 || under.length === 0 || under.length > 3 || areKeys(under[0]!, Bun.stringWidth(lines[last]!))) return null;
    // the rule over what somebody said is a little shorter
    const rules = lines.flatMap((line, at) => line === lines[last] ? [at] : []), parts = rules.slice(1).map((end, at) => lines.slice(rules[at]! + 1, end));
-@@ -146,6 +147,29 @@ function place(lines: readonly string[]): { from: number; end: number; more: boo
+@@ -146,6 +147,32 @@ function place(lines: readonly string[]): { from: number; end: number; more: boo
    return null;
  }
  
@@ -116,14 +132,17 @@ index 938cb592eaf4153772139a58a97fdf5a36875104..84bcd6564ac66af4a1dee73fa194e756
 +  const footer = (lines: string[]) => lines.join("\n").trimEnd();
 +  const under = footer(prior.slice(at.end)).replace(/\n\? for shortcuts(?= )/, hint => "\n" + " ".repeat(hint.length - 1));
 +  if (footer(frame.slice(prompt.end)) !== under) return false;
-+  const draft = frame.slice(1, prompt.end).join("\n");
-+  return words.trim() !== "" && draft === "> " + words.trimEnd();
++  // AGY aligns continuation rows under the text after "> ". A separator
++  // in the message is still a continuation row, not an editor boundary.
++  const rows = words.trimEnd().split(/\r?\n/);
++  return words.trim() !== "" && prompt.end === rows.length + 1 &&
++    rows.every((row, i) => frame[i + 1] === ((i ? "  " : "> ") + row).trimEnd());
 +}
 +
  export function input(screen: Screen): "empty" | "draft" | null {
    const typed = written(screen);
    return typed === null ? null : typed === "" ? "empty" : "draft";
-@@ -155,7 +179,7 @@ export function input(screen: Screen): "empty" | "draft" | null {
+@@ -155,7 +182,7 @@ export function input(screen: Screen): "empty" | "draft" | null {
  export function activity(screen: Screen): { working: boolean; count: number } | null {
    const lines = linesOf(screen);
    if (!place(lines)) return null;
@@ -133,10 +152,10 @@ index 938cb592eaf4153772139a58a97fdf5a36875104..84bcd6564ac66af4a1dee73fa194e756
    return { working: !hint.startsWith("?"), count: Number(/ · (\d+) task\(s\) · \/tasks\b/.exec(hint)?.[1] ?? 0) };
  }
 diff --git a/next/server/talk.test.ts b/next/server/talk.test.ts
-index 0b125731b47d5df4f95dde2d57334cb46173e1b0..ca211b6d6e223d9685a76ff891485d00d100ffe0 100644
+index 0b125731b47d5df4f95dde2d57334cb46173e1b0..11a80b7397bbc47d35a1dec2b7dbe94ccd136fa8 100644
 --- a/next/server/talk.test.ts
 +++ b/next/server/talk.test.ts
-@@ -853,3 +853,31 @@ it("has a message wait while nobody knows which run of the runtime is there, and
+@@ -853,3 +853,42 @@ it("has a message wait while nobody knows which run of the runtime is there, and
    const time = spyOn(Date, "now").mockImplementation(() => { ahead += 6_000; return began + ahead; });
    try { expect(await walk(undefined)).toEqual([["refused", "failed"], []]); } finally { time.mockRestore(); }
  });
@@ -165,6 +184,17 @@ index 0b125731b47d5df4f95dde2d57334cb46173e1b0..ca211b6d6e223d9685a76ff891485d00
 +  const rule = "─".repeat(40), idle = [rule, ">", rule, "? for shortcuts"].join("\n");
 +  const text = "Long line of words ".repeat(24) + "visible end of the message";
 +  const { message, typed } = pane("agy", n => n === 1 ? text.slice(-120) : idle, n => ({ mark: n > 1 ? "2" : "1" }));
++  expect(await message(text)).toBe("delivered");
++  expect(typed).toEqual([{ text }, { key: "enter" }]);
++});
++
++it("submits a multiline AGY paste containing a separator below a stopped prompt exactly once", async () => {
++  const rule = "─".repeat(80), bar = "─".repeat(12), text = ["Check", bar, "Done"].join("\n");
++  const screen = (filled: boolean) => [
++    rule, ">", "Stopped", rule, ...(filled ? ["> Check", "  " + bar, "  Done"] : [">"]), rule,
++    (filled ? "" : "? for shortcuts").padEnd(60) + "Gemini Neon · medium",
++  ].join("\n");
++  const { message, typed } = pane("agy", n => screen(n === 1), n => ({ mark: n > 1 ? "2" : "1" }));
 +  expect(await message(text)).toBe("delivered");
 +  expect(typed).toEqual([{ text }, { key: "enter" }]);
 +});

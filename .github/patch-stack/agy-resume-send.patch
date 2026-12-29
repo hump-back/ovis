@@ -1,50 +1,6 @@
-diff --git a/apps/host/agents/agy/agy-resume-fixture.py b/apps/host/agents/agy/agy-resume-fixture.py
-index 362e2d4de..0f0ae6957 100644
---- a/apps/host/agents/agy/agy-resume-fixture.py
-+++ b/apps/host/agents/agy/agy-resume-fixture.py
-@@ -8,7 +8,7 @@ import signal
- import sys
- import termios
- 
--lock_path, initial_database, other_database = sys.argv[1:]
-+lock_path, initial_database, other_database = sys.argv[1:4]
- master, slave = pty.openpty()
- controller = os.fork()
- if controller:
-@@ -42,6 +42,16 @@ os.waitpid(old, os.WUNTRACED)
- active = os.fork()
- if not active:
-     name_our_job()
-+    session = os.path.basename(lock_path).split('.')[0]
-+    log = None
-+    if len(sys.argv) > 4:
-+        folder = os.path.join(os.path.dirname(os.path.dirname(lock_path)), "log")
-+        os.makedirs(folder, exist_ok=True)
-+        log = open(os.path.join(folder, "cli-20261228_100000.log"), "w")
-+
-+    def event(source, detail):
-+        print(f"I1228 10:00:00.000001      1 {source}.go:10] {detail}", file=log, flush=True)
-+
-     with os.fdopen(control_read, 'r') as commands:
-         database = open(initial_database, 'rb')
-         os.write(ready_write, b'1')
-@@ -49,6 +59,13 @@ if not active:
-             if database:
-                 database.close()
-             choice = line.strip()
-+            if choice == "stream":
-+                event("common", "Resuming conversation " + session)
-+                event("conversation_manager", "Streaming conversation " + session)
-+                event("server", "Starting conversation update stream for " + session)
-+                event("manager", "Full redraw completed (RerenderAll) for conversation " + session + " (epoch 0, items 2) in 1ms")
-+            if choice == "switch":
-+                event("conversation_manager", "Stopping conversation stream")
-             database = None if choice == 'close' else open(other_database if choice == 'other' else initial_database, 'rb')
-             os.write(ready_write, b'1')
-         if database:
 diff --git a/apps/host/agents/agy/agy-resume-stream.ts b/apps/host/agents/agy/agy-resume-stream.ts
 new file mode 100644
-index 000000000..2195d8313
+index 0000000000000000000000000000000000000000..2195d83136eb32d28ef2e5d5900aca45eca84901
 --- /dev/null
 +++ b/apps/host/agents/agy/agy-resume-stream.ts
 @@ -0,0 +1,124 @@
@@ -173,189 +129,173 @@ index 000000000..2195d8313
 +  } catch { return null; }
 +}
 diff --git a/apps/host/agents/agy/agy-store.ts b/apps/host/agents/agy/agy-store.ts
-index e74a0dba3..c9e7f2ae9 100644
+index e74a0dba367e3490329d8c94c6148c89d8dc2df3..c9e7f2ae9c97575161806571fbed6312f9bb524d 100644
 --- a/apps/host/agents/agy/agy-store.ts
 +++ b/apps/host/agents/agy/agy-store.ts
-@@ -1,6 +1,7 @@
- /** Agy owns one presence lock for the conversation currently displayed in this process. */
- import { lstatSync, realpathSync, statSync } from "node:fs";
+@@ -3,2 +3,3 @@ import { lstatSync, realpathSync, statSync } from "node:fs";
  import { basename, dirname, join } from "node:path";
 +import { verifiedAgyResume } from "./agy-resume-stream.ts";
  import { heldPaths, LOCK, processIdentity } from "./agy-presence.ts";
- import type { HerdrPane } from "../../../../packages/protocol/protocol.ts";
- import { paneProcessInfo } from "../../herdr/client.ts";
-@@ -14,6 +15,8 @@ export interface AgyStore {
-   root: string; session: string; path: string; pid: number; started: string; ledgerIdentity?: string | null | undefined;
-   /** set only on what Windows allows to be read (AgyReading), so that never passes for a store input is bound to */
+@@ -16,2 +17,4 @@ export interface AgyStore {
    readOnly?: never;
 +  /** Foreground stream visit when a stopped sibling owns the lock. */
 +  resume?: string;
  }
- 
- /** Only paths held by the selected process are candidates; directory contents aren't evidence. */
-@@ -132,7 +135,7 @@ export function releaseAgyPane(paneId: string, visit: string | undefined): void
- export async function resolveAgyStore(pane: Pick<HerdrPane, "agent" | "pane_id">, unheld?: (process: string) => void): Promise<AgyStore | null> {
-   const id = pane.pane_id;
+@@ -134,3 +137,3 @@ export async function resolveAgyStore(pane: Pick<HerdrPane, "agent" | "pane_id">
    const before = visits.get(id);
 -  const store = await readAgyStore(pane, undefined, unheld);
 +  const store = await readAgyStore(pane, undefined, unheld, true);
    const current = visits.get(id);
-   if (current) {
-     if (store ? sameAgyStore(store, current.store) : !current.store) return store;
-@@ -154,7 +157,7 @@ export async function resolveAgyStore(pane: Pick<HerdrPane, "agent" | "pane_id">
- }
- 
+@@ -156,3 +159,3 @@ export async function resolveAgyStore(pane: Pick<HerdrPane, "agent" | "pane_id">
  /** The store the pane's Agy holds locked now, read without counting as a visit (agyVisit): for a reader outside Chat. */
 -export async function readAgyStore(pane: Pick<HerdrPane, "agent" | "pane_id">, socket?: string, unheld?: (process: string) => void): Promise<AgyStore | null> {
 +export async function readAgyStore(pane: Pick<HerdrPane, "agent" | "pane_id">, socket?: string, unheld?: (process: string) => void, chat = false): Promise<AgyStore | null> {
    if (pane.agent !== "agy" || (process.platform !== "linux" && process.platform !== "darwin")) return null;
-   try {
-     const readOwner = () => agyPaneProcess(pane.pane_id, undefined, undefined, socket);
-@@ -171,6 +174,10 @@ export async function readAgyStore(pane: Pick<HerdrPane, "agent" | "pane_id">, s
-     const paths = await heldPaths(pid);
-     const store = paths ? agyStoreFromLocks(paths) : null;
+@@ -173,2 +176,6 @@ export async function readAgyStore(pane: Pick<HerdrPane, "agent" | "pane_id">, s
      if (!store) {
 +      if (chat && paths?.length === 0) {
 +        const resumed = await verifiedAgyResume(pid, async old => agyStoreFromLocks(await heldPaths(old) ?? []));
 +        if (resumed && resumed.started === before.started && (await readOwner())?.pid === pid) return resumed;
 +      }
        unheld?.(unwrittenAgy(pane.pane_id, pid, before.started));
-       return null;
-     }
-@@ -181,7 +188,7 @@ export async function readAgyStore(pane: Pick<HerdrPane, "agent" | "pane_id">, s
- 
- const unwrittenAgy = (paneId: string, pid: number, started: string): string => `unwritten:agy:${paneId}:${pid}:${started}`;
+@@ -183,3 +190,3 @@ const unwrittenAgy = (paneId: string, pid: number, started: string): string => `
  
 -const AGY_SESSION_FLAGS = new Set(["-c", "--continue", "--conversation", "--remote-agent", "-p", "--print", "--prompt", "-i", "--prompt-interactive"]);
 +const AGY_SESSION_FLAGS = new Set(["-c", "--continue", "-r", "--resume", "--conversation", "--remote-agent", "-p", "--print", "--prompt", "-i", "--prompt-interactive"]);
  
- function agyProcessArgv(owner: { pid: number; argv?: string[] | null }): string[] | null {
-   if (Array.isArray(owner.argv) && owner.argv.length > 0) return owner.argv;
-@@ -191,7 +198,7 @@ function agyProcessArgv(owner: { pid: number; argv?: string[] | null }): string[
- 
- function agyStartedOnNoSession(owner: { pid: number; argv?: string[] | null }): boolean {
+@@ -193,3 +200,3 @@ function agyStartedOnNoSession(owner: { pid: number; argv?: string[] | null }):
    const argv = agyProcessArgv(owner);
 -  return argv !== null && !argv.slice(1).some((arg) => AGY_SESSION_FLAGS.has(arg) || /^--(?:conversation|remote-agent|prompt|prompt-interactive)=/.test(arg));
 +  return argv !== null && !argv.slice(1).some((arg) => AGY_SESSION_FLAGS.has(arg) || /^(?:-r|--(?:resume|conversation|remote-agent|prompt|prompt-interactive))=/.test(arg));
  }
- 
- /**
-@@ -260,5 +267,5 @@ export async function agyShown(pane: Pick<HerdrPane, "agent" | "pane_id">): Prom
- 
- export function sameAgyStore(a: Omit<AgyStore, "readOnly">, b: Omit<AgyStore, "readOnly"> | null): boolean {
+@@ -262,3 +269,3 @@ export function sameAgyStore(a: Omit<AgyStore, "readOnly">, b: Omit<AgyStore, "r
    return b !== null && a.pid === b.pid && a.started === b.started && a.path === b.path
 -    && a.ledgerIdentity === b.ledgerIdentity;
 +    && a.ledgerIdentity === b.ledgerIdentity && a.resume === b.resume;
  }
-diff --git a/apps/host/panes/next-held-agy.test.ts b/apps/host/panes/next-held-agy.test.ts
-index cd5e3e05c..b4a917ec9 100644
---- a/apps/host/panes/next-held-agy.test.ts
-+++ b/apps/host/panes/next-held-agy.test.ts
-@@ -2,13 +2,14 @@ import { expect, it } from "bun:test";
- import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
- import { dirname, join } from "node:path";
- import { Chats } from "../../../next/server/chats.ts";
--import type { Runtime } from "../../../next/server/runtime.ts";
+diff --git a/apps/host/panes/next-held-agy-send.test.ts b/apps/host/panes/next-held-agy-send.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..7f5dccc174e86f8bbc850c88b4974adff9f61a2a
+--- /dev/null
++++ b/apps/host/panes/next-held-agy-send.test.ts
+@@ -0,0 +1,108 @@
++import { expect, it } from "bun:test";
++import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
++import { dirname, join } from "node:path";
++import { Chats } from "../../../next/server/chats.ts";
 +import { createNext } from "../../../next/server/index.ts";
 +import type { Input, Runtime } from "../../../next/server/runtime.ts";
- import { withTempDir } from "../../../packages/protocol/fs-test-helpers.ts";
- import { proving } from "./next-held.ts";
- 
- const line = (step: number, type: string, content: string) => JSON.stringify({ step_index: step, type, status: "DONE", content }) + "\n";
- 
--it.skipIf(process.platform !== "linux")("displays the resumed AGY record without making it a send target", () =>
-+for (const mode of ["display", "resume", "wrong"] as const) it.skipIf(process.platform !== "linux")(`AGY stopped sibling: ${mode}`, () =>
-   withTempDir("next-agy-resume-", async (dir) => {
-     const root = realpathSync(dir), session = "01234567-89ab-4cde-8f01-23456789abcd";
-     const lock = join(root, "presence", session + ".lock"), path = join(root, "brain", session, ".system_generated", "logs", "transcript_full.jsonl");
-@@ -16,7 +17,8 @@ it.skipIf(process.platform !== "linux")("displays the resumed AGY record without
-     for (const entry of [lock, path, database]) mkdirSync(dirname(entry), { recursive: true });
-     for (const entry of [lock, database, other]) writeFileSync(entry, "");
-     writeFileSync(path, line(0, "USER_INPUT", "What is in the record?") + line(1, "PLANNER_RESPONSE", "The recorded answer."));
--    const child = Bun.spawn(["python3", new URL("../agents/agy/agy-resume-fixture.py", import.meta.url).pathname, lock, database, other], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
-+    const args = mode === "display" ? [] : ["--resume", mode === "resume" ? session : "11111111-1111-1111-1111-111111111111"];
++import { withTempDir } from "../../../packages/protocol/fs-test-helpers.ts";
++import { proving } from "./next-held.ts";
++
++const line = (step: number, type: string, content: string) => JSON.stringify({ step_index: step, type, status: "DONE", content }) + "\n";
++
++for (const mode of ["resume", "linked", "wrong"] as const) it.skipIf(process.platform !== "linux")(`AGY stopped sibling: ${mode}`, () =>
++  withTempDir("next-agy-resume-", async (dir) => {
++    const root = realpathSync(dir), session = "01234567-89ab-4cde-8f01-23456789abcd";
++    const lock = join(root, "presence", session + ".lock"), path = join(root, "brain", session, ".system_generated", "logs", "transcript_full.jsonl");
++    const database = join(root, "conversations", session + ".db"), other = join(dirname(database), "different.db");
++    for (const entry of [lock, path, database]) mkdirSync(dirname(entry), { recursive: true });
++    for (const entry of [lock, database, other]) writeFileSync(entry, "");
++    writeFileSync(path, line(0, "USER_INPUT", "What is in the record?") + line(1, "PLANNER_RESPONSE", "The recorded answer."));
++    const args = ["--resume", mode !== "wrong" ? session : "11111111-1111-1111-1111-111111111111"];
++    const profile = mode === "linked" ? join(root, "profile") : root;
++    if (mode === "linked") symlinkSync(root, profile);
 +    const child = Bun.spawn(["python3", new URL("../agents/agy/agy-resume-fixture.py", import.meta.url).pathname, lock, database, other, ...args], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
-     const stream = child.stdout.getReader(), decode = new TextDecoder();
-     let pending = "";
-     const next = async () => {
-@@ -38,12 +40,50 @@ it.skipIf(process.platform !== "linux")("displays the resumed AGY record without
-     process.env["ANTIGRAVITY_APP_DATA_DIR"] = root;
-     try {
-       const { active } = JSON.parse(await next()) as { active: number };
++    const stream = child.stdout.getReader(), decode = new TextDecoder();
++    let pending = "";
++    const next = async () => {
++      while (!pending.includes("\n")) {
++        const read = await stream.read();
++        if (read.done) throw new Error("The test PTY ended");
++        pending += decode.decode(read.value, { stream: true });
++      }
++      const newline = pending.indexOf("\n"), result = pending.slice(0, newline);
++      pending = pending.slice(newline + 1);
++      return result;
++    };
++    const command = async (name: string) => {
++      await child.stdin.write(name + "\n");
++      await child.stdin.flush();
++      expect(await next()).toBe("ok");
++    };
++    const home = process.env["ANTIGRAVITY_APP_DATA_DIR"];
++    process.env["ANTIGRAVITY_APP_DATA_DIR"] = profile;
++    try {
++      const { active } = JSON.parse(await next()) as { active: number };
 +      const inputs: Input[] = [];
-+      let draft = "";
++      let draft = "", mark = "1";
 +      const screen = async () => ["History", "─".repeat(52), "> " + draft, "─".repeat(52), "? for shortcuts"].join("\n");
-       const runtime = {
++      const runtime = {
 +        screen,
 +        type: async (_pane: string, input: Input) => {
 +          inputs.push(input);
-+          if ("text" in input) { draft = input.text; await command("switch"); }
++          if ("text" in input) {
++            draft = input.text;
++            if (mode === "resume") await command("switch");
++          } else if ("key" in input && input.key === "enter") {
++            draft = "";
++            mark = "2";
++          }
 +        },
-         kind: "herdr", state: async () => ({ agent: "agy", mark: "1", status: "idle" }),
--        running: async () => ({ folder: root, session: null, processes: [{ pid: active, argv: ["agy"] }] }),
++        kind: "herdr", state: async () => ({ agent: "agy", mark, status: "idle" }),
 +        running: async () => ({ folder: root, session: null, processes: [{ pid: active, argv: ["agy", ...args] }] }),
-         history: async () => "No recorded text on this terminal screen",
-       } as unknown as Runtime;
-       const baseline = new Chats(runtime), recovered = new Chats(proving(runtime));
-+      if (mode !== "display") {
-+        const readOnly = await recovered.read("p");
-+        expect(readOnly.from).toBe("record");
-+        expect(await recovered.hasLeft("p", readOnly.conversation)).toBe(true);
-+        await command("stream");
-+        const page = await recovered.read("p");
-+        if (mode === "wrong") {
-+          expect(await recovered.hasLeft("p", page.conversation)).toBe(true);
-+          return;
++        history: async () => "No recorded text on this terminal screen",
++      } as unknown as Runtime;
++      const recovered = new Chats(proving(runtime));
++      await command("stream");
++      const page = await recovered.read("p");
++      if (mode === "wrong") {
++        expect(recovered.selection("p")).toBe("");
++        const host = createNext(proving(runtime));
++        for (const conversation of [page.conversation, null, undefined, "previous"]) {
++          const response = await host.fetch(new Request("http://pc/v1/panes/p/message", { method: "POST",
++            body: JSON.stringify({ request: crypto.randomUUID(), text: "Wrong destination", files: [], conversation }),
++          }));
++          expect(await response!.json()).toMatchObject({ result: "refused", why: "conversation" });
 +        }
-+        expect(recovered.selection("p")).toBeTruthy();
-+        expect(await recovered.hasLeft("p", page.conversation)).toBe(false);
-+        expect(await recovered.hasLeft("p", readOnly.conversation)).toBe(true);
-+        await command("close");
-+        expect(await new Chats(proving(runtime)).read("p")).toMatchObject({ conversation: page.conversation, entries: page.entries });
-+        await command("other");
-+        expect(await recovered.hasLeft("p", page.conversation)).toBe(true);
-+        await command("initial");
-+        const nextHost = createNext(proving(runtime));
-+        const send = async () => (await nextHost.fetch(new Request("http://pc/v1/panes/p/message", { method: "POST",
-+          body: JSON.stringify({ request: crypto.randomUUID(), text: "Check the destination", files: [], conversation: page.conversation }),
-+        })))!.json();
-+        // The CLI switches streams after paste, while the original DB is still open.
-+        expect(await send()).toMatchObject({ result: "unclear" });
-+        expect(inputs).toEqual([{ text: "Check the destination" }]);
-+        draft = "";
-+        expect(await send()).toMatchObject({ result: "refused", why: "conversation" });
-+        expect(inputs).toHaveLength(1);
++        expect(inputs).toEqual([]);
 +        return;
 +      }
-       expect((await baseline.read("p")).from).toBe("screen");
-       const start = performance.now(), result = await recovered.read("p");
-       console.log(`Recovered AGY record in ${(performance.now() - start).toFixed(2)}ms`);
-@@ -63,6 +103,10 @@ it.skipIf(process.platform !== "linux")("displays the resumed AGY record without
-       await command("initial");
-       appendFileSync(path, line(2, "USER_INPUT", "What is new?") + line(3, "PLANNER_RESPONSE", "The newer answer."));
-       expect((await recovered.read("p", { conversation: result.conversation!, after: result.after! })).entries.at(-1)).toMatchObject({ text: "The newer answer." });
++      expect(recovered.selection("p")).toBeTruthy();
++      expect(await recovered.hasLeft("p", page.conversation)).toBe(false);
 +      await command("close");
-+      const latest = await recovered.read("p");
-+      expect(latest.entries.map(e => "text" in e && e.text)).toEqual(["What is in the record?", "The recorded answer.", "What is new?", "The newer answer."]);
-+      expect(await recovered.read("p", { conversation: result.conversation!, before: "160" })).toMatchObject({ fresh: true, entries: latest.entries });
-       await command("other");
-       expect((await recovered.read("p")).from).toBe("screen");
-       await command("close");
++      expect(await new Chats(proving(runtime)).read("p")).toMatchObject({ conversation: page.conversation, entries: page.entries });
++      await command("other");
++      expect(await recovered.hasLeft("p", page.conversation)).toBe(true);
++      await command("initial");
++      const nextHost = createNext(proving(runtime));
++      const send = async () => (await nextHost.fetch(new Request("http://pc/v1/panes/p/message", { method: "POST",
++        body: JSON.stringify({ request: crypto.randomUUID(), text: "Check the destination", files: [], conversation: page.conversation }),
++      })))!.json();
++      if (mode === "linked") {
++        expect(await send()).toMatchObject({ result: "delivered" });
++        expect(inputs).toEqual([{ text: "Check the destination" }, { key: "enter" }]);
++        return;
++      }
++      // The CLI switches streams after paste, while the original DB is still open.
++      expect(await send()).toMatchObject({ result: "unclear" });
++      expect(inputs).toEqual([{ text: "Check the destination" }]);
++      draft = "";
++      expect(await send()).toMatchObject({ result: "refused", why: "conversation" });
++      expect(inputs).toHaveLength(1);
++    } finally {
++      if (home === undefined) delete process.env["ANTIGRAVITY_APP_DATA_DIR"];
++      else process.env["ANTIGRAVITY_APP_DATA_DIR"] = home;
++      await child.stdin.write("quit\n");
++      await child.stdin.end();
++      await child.exited;
++    }
++  }), 15_000);
 diff --git a/apps/host/panes/next-held.ts b/apps/host/panes/next-held.ts
-index 3cb162420..7e14fbad1 100644
+index 7bb3684eff62e5064d7e5a40231a8d4d531eeeef..d4494b46162465517e7f0e4b8a9ffa44bcd4d8be 100644
 --- a/apps/host/panes/next-held.ts
 +++ b/apps/host/panes/next-held.ts
-@@ -11,6 +11,7 @@ import { reportedRollout } from "../agents/codex/codex-thread-owners.ts";
- import { authorizedTranscript, unwrittenSession } from "../agents/common/transcript-store.ts";
- import { agyStoreFromLocks, isAgyProcessName } from "../agents/agy/agy-store.ts";
- import { heldPaths } from "../agents/agy/agy-presence.ts";
-+import { verifiedAgyResume } from "../agents/agy/agy-resume-stream.ts";
- import { resumedAgyRecord } from "../agents/agy/agy-resume-evidence.ts";
+@@ -14,2 +14,3 @@ import { heldPaths } from "../agents/agy/agy-presence.ts";
  import { resolveGrokSession } from "../agents/grok/grok-store.ts";
++import { verifiedAgyResume } from "../agents/agy/agy-resume-stream.ts";
  import { defaultHermesHome, hermesBreadcrumbSession, hermesDbPath, hermesTerminal, isHermesProcess, processHermesHome } from "../agents/hermes/hermes.ts";
-@@ -68,6 +69,17 @@ function foreground(pane: string, { folder, processes }: Running): ProcessInfo {
- type Reader = (pane: string, running: Running, kind: Runtime["kind"], fresh: boolean) => Claim | Promise<Claim>;
- 
+@@ -69,2 +70,13 @@ type Reader = (pane: string, running: Running, kind: Runtime["kind"], fresh: boo
  const readers: Readonly<Record<string, Reader>> = {
 +  async agy(_, { processes }) {
 +    if (process.platform !== "linux") return;
@@ -369,40 +309,41 @@ index 3cb162420..7e14fbad1 100644
 +    return verified ? { path: verified.path, as: JSON.stringify([verified.path, verified.resume]) } : null;
 +  },
    omo: (_, { folder, processes }, _kind, fresh) => omoHeldRecord(folder, processes, undefined, !fresh),
-   codex: (pane, running) => rollout(foreground(pane, running)),
-   async claude(_, { folder, processes }) {
 diff --git a/next/agents/agy/records.test.ts b/next/agents/agy/records.test.ts
-index 9759ea2cf..a60f351ec 100644
+index a23159d4ee0947117770c644020400106ba15184..bcfc38ff61ead0a9a33edd22636f0fe64c9cdeea 100644
 --- a/next/agents/agy/records.test.ts
 +++ b/next/agents/agy/records.test.ts
-@@ -188,6 +188,11 @@ it.skipIf(process.platform !== "linux" && process.platform !== "darwin")("names
-   // asked anew, as before typing: on macOS an answer is kept for five seconds else
-   const own = (now: ReturnType<typeof running>) => records.own!(now, [], true);
+@@ -2,3 +2,3 @@ import { Database } from "bun:sqlite";
+ import { afterAll, expect, it } from "bun:test";
+-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
++import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+@@ -212,2 +212,15 @@ it.skipIf(process.platform !== "linux" && process.platform !== "darwin")("names
    try {
 +    if (process.platform === "linux") {
 +      const resumed = (path: string) => records.own!({ ...running(), held: async () => ({ path, as: "visit" }) }, [], true);
 +      expect(await resumed(b.path)).toEqual({ path: b.path, as: "visit" });
 +      for (const other of [side, helperLine, helperDb, foreign]) expect(await resumed(other.path)).toBeNull();
++      const profile = join(root, "alias");
++      symlinkSync(root, profile);
++      process.env["ANTIGRAVITY_APP_DATA_DIR"] = profile;
++      expect(await resumed(b.path)).toEqual({ path: b.path, as: "visit" });
++      for (const other of [side, helperLine, helperDb, foreign]) expect(await resumed(other.path)).toBeNull();
++      process.env["ANTIGRAVITY_APP_DATA_DIR"] = join(root, "missing");
++      expect(await resumed(b.path)).toBeNull();
++      process.env["ANTIGRAVITY_APP_DATA_DIR"] = root;
 +    }
      // before the first message: no open lock yet -> undefined (falls back to screen); unwritten lock -> where it will be
-     expect(await own(running())).toBeUndefined();
-     await holder.switchTo(a.lock);
 diff --git a/next/agents/agy/records.ts b/next/agents/agy/records.ts
-index b4fc08553..9beb92a49 100644
+index cb55666353ee3f58dddcfb0e2808e675abc88b64..41e2ea0cb386a8539f63c0a04e1067831154f05b 100644
 --- a/next/agents/agy/records.ts
 +++ b/next/agents/agy/records.ts
-@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
- import { readdir, stat } from "node:fs/promises";
- import { basename, join, resolve } from "node:path";
+@@ -4,3 +4,3 @@ import { basename, join, resolve } from "node:path";
  import { fileURLToPath } from "node:url";
 -import type { Records, Running } from "../agent.ts";
 +import type { Claim, Records, Running } from "../agent.ts";
  import { homedir } from "../homes.ts";
- import { type Json, jsonlRecords, type Named, planOf, type Told } from "../jsonl.ts";
- import { ownedLock } from "./presence.ts";
-@@ -54,8 +54,17 @@ function helpersIn(home: string, id?: string): Set<string> {
- }
- 
+@@ -66,4 +66,10 @@ function helpersIn(home: string, id?: string): Set<string> {
  /** The conversation this pane's process holds open: a path, `begun` for unwritten, undefined when unknown. */
 -async function ownRecord(running: Running, _records?: readonly string[], fresh = false): Promise<string | { begun: string } | null | undefined> {
 +async function ownRecord(running: Running, _records?: readonly string[], fresh = false): Promise<Claim> {
@@ -411,69 +352,29 @@ index b4fc08553..9beb92a49 100644
 +    const resumed = await running.held?.("agy", fresh);
 +    if (resumed == null) return resumed;
 +    if (typeof resumed !== "object" || !("path" in resumed)) return null;
-+    // Apply the same profile and main-conversation boundaries to a resumed visit.
-+    const home = homeDir(), session = basename(resolve(resumed.path, "../../.."));
-+    if (resumed.path !== resolve(home, "brain", session, LOG) || helpersIn(home, session).size || await isIgnored(resumed.path)) return null;
-+    return resumed;
++    return await mainAgyRecord(resumed.path) ? resumed : null;
 +  }
    if (!found) return found;
-   if (helpersIn(found.root, found.session).size > 0) return undefined;
-   if (!found.exists) return { begun: found.path };
-diff --git a/next/server/chats.ts b/next/server/chats.ts
-index 585d9bf3a..4255b680b 100644
---- a/next/server/chats.ts
-+++ b/next/server/chats.ts
-@@ -183,26 +183,41 @@ export class Chats {
-       const evidence = await this.#agyEvidence(pane);
-       const prior = this.#agyPages.get(pane);
-       if (prior && !sameAgyDisplay(prior.evidence, evidence)) this.#agyPages.delete(pane);
--      if (evidence?.closed && prior && sameAgyDisplay(prior.evidence, evidence)) {
--        if (conversation === prior.page.conversation && (after !== undefined || before !== undefined)) {
--          return { ...prior.page, entries: [], before: before ?? null, after: after ?? null, fresh: false };
-+      const previous = this.#agyPages.get(pane);
-+      const retained = (proof: AgyDisplay | null): Chat | undefined => {
-+        if (!proof?.closed || !prior || !sameAgyDisplay(prior.evidence, proof)) return;
-+        // Only an up-to-date reader may receive an empty continuation. Returning
-+        // an unchanged "before" cursor would send a reader back to the same page.
-+        if (conversation === prior.page.conversation && before === undefined && after !== undefined && after === prior.page.after) {
-+          return { ...prior.page, entries: [], before: null, after, fresh: false };
-         }
-         return prior.page;
--      }
-+      };
-+      const idle = retained(evidence);
-+      if (idle) return idle;
-       if (evidence && !evidence.closed) {
--        const display = await this.#agyDisplay(pane, (records, record, name) => page(records, record, name, { conversation, before, after }), evidence);
-+        const display = await this.#agyDisplay(pane, async (records, record, name) => {
-+          const current = await page(records, record, name, { conversation, before, after });
-+          // Keep a bounded full page, including edits to the last turn. A delta
-+          // alone cannot reconstruct it. Both reads share the pinned descriptor.
-+          const latest = current.fresh ? current : after !== undefined && (current.entries.length || current.after !== previous?.page.after)
-+            ? await page(records, record, name, {}) : undefined;
-+          return { current, latest };
-+        }, evidence);
-         if (display) {
--          const { runs, ...told } = display;
--          const result: Chat = { ...told, ...before === undefined || told.fresh ? ran(agent, terminal, runs, told.fresh) : {}, ...agent.models && found.program && { program: found.program } };
--          if (told.fresh && before === undefined) {
-+          const render = ({ runs, ...told }: typeof display.current): Chat => ({
-+            ...told, ...before === undefined || told.fresh ? ran(agent, terminal, runs, told.fresh) : {},
-+            ...agent.models && found.program && { program: found.program },
-+          });
-+          const result = render(display.current);
-+          if (display.latest && this.#agyPages.get(pane) === previous) {
-             if (this.#agyPages.size >= WATCHED && !this.#agyPages.has(pane)) this.#agyPages.delete(this.#agyPages.keys().next().value!);
--            this.#agyPages.set(pane, { evidence, page: result });
-+            this.#agyPages.set(pane, { evidence, page: display.latest === display.current ? result : render(display.latest) });
-           }
-           return result;
-         }
--        // The database may have closed while the transcript was being read.
--        const still = await this.#agyEvidence(pane);
--        if (still?.closed && prior && sameAgyDisplay(prior.evidence, still) && before === undefined && after === undefined) return prior.page;
-+        const fallback = retained(await this.#agyEvidence(pane));
-+        if (fallback) return fallback;
-       }
-     } else this.#agyPages.delete(pane);
-     if (held) {
+diff --git a/next/server/talk.ts b/next/server/talk.ts
+index 8da05ca96f7c7b481c9276f6983021355984d553..8a4aa9779a8cf33b897e088925cd377e428ca818 100644
+--- a/next/server/talk.ts
++++ b/next/server/talk.ts
+@@ -4,3 +4,3 @@ import { asWords, mayRun, whoRuns } from "../agents/index.ts";
+ import { type AllowsChange, type Answer, type ConversationChange, KEYS, type Message, type ModelChange, type Receipt, type Stop } from "../protocol/v1.ts";
+-import { type Chats, clearing } from "./chats.ts";
++import { type Chats, clearing, nameOf } from "./chats.ts";
+ import type { Begins } from "./counts.ts";
+@@ -454,2 +454,13 @@ export class Talk {
+       if (anew !== undefined) { conversation = null; before = await this.#look(pane); }
++      // A terminal-only request must not sidestep an unresolved explicit
++      // resume. Keep ordinary terminal sends and lock-owned sessions working.
++      if (conversation == null && before?.agent?.id === "agy" && process.platform === "linux" && !this.runtime.elsewhere) {
++        const running = await this.runtime.running(pane);
++        if (running.processes.some(({ argv }) => argv.slice(1).some(arg => /^(?:--conversation|--resume|-r)(?:=|$)/.test(arg)))) {
++          const own = await before.agent.records?.own?.(running, [], true);
++          if (typeof own === "string") conversation = nameOf(own);
++          else if (own && "begun" in own) conversation = nameOf(own.begun);
++          else return { result: "refused", why: "conversation" };
++        }
++      }
+       // each file on a line of its own: its path, which every agent reads, as this one takes it in by itself

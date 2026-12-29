@@ -69,8 +69,8 @@ The terminal verification job checks both patches even when an unrelated patch b
 
 Keep the following changes independent so that upstream can absorb each one separately.
 
-- `agy-resume local pr:8637` tracks [#8637](https://github.com/ovis-sh/ovis/pull/8637) through `5026e116de28c598fb68637bc46d6ceb514a7716`. The first patch recovers read-only history. The second proves the foreground stream before sending, including SQLite idle periods, and retains the latest page. No machine-specific recovery pins are included.
-- Check the actual build tree independently of the official main status. A complete runtime match skips both patches even for a squash or another PR with different tests. A display-only match applies only the second phase. Reversing both runtime phases in a scratch index verifies the result. Conflicting partial ports stop publication for review. The old client still needs its backport while pinned to a base without these changes.
+- `agy-resume local pr:8637` tracks display [#8637](https://github.com/ovis-sh/ovis/pull/8637) at `597fac4d` and delivery [#8742](https://github.com/ovis-sh/ovis/pull/8742) at `38f2aa24`. Resolve the configured root and keep linked transcripts, helpers and unrelated visits out. The Linux fixture closes spare pipe descriptors and bounds acknowledgement waits.
+- The common proof, display and send checks match executable hunks independently of the PR number, tests and changelog. Either half can land first. Report official coverage separately from the pinned source and stop on incompatible edits. The pinned variants preserve the earlier message API.
 - Run `bash .github/patch-stack/test-agy-resume.sh` with the compatible base available locally. Check both chat and full lanes, including Qwen's adjacent import and reader. The Linux tests use temporary PTYs and fixture processes.
 - `agy-paged` reads recent history through a read-only SQLite companion on native Linux x64 builds. While [#8405](https://github.com/ovis-sh/ovis/pull/8405) is pending, keep `bin/ovis-agy-reader` with the source-built server. The local patch needs a C compiler, sqlite3.h and libsqlite3.so.0.
 - The `pr:8405` entry retires the local patch once GitHub reports a merge and that merge commit is in the fetched main. It also recognizes the submitted reader and its wiring if maintainers bring the change in through another PR. The native check then verifies the reader embedded in the Linux x64 server, uses the SQLite static library to build a matching test executable, and runs the paging tests against it. Builds without the helper still use the snapshot reader.
@@ -161,7 +161,7 @@ from coverage on the actual build base. A squash or a maintainer's independent
 port can satisfy the check even when the submitted PR stays open.
 
 The older web client uses a separate dispatcher. `agy-enter-legacy` checks
-short, single-line pastes in an idle, previously empty AGY prompt and keeps
+single-line pastes and visible continuation rows under a stopped prompt, including separator text (#8745, `bb7b82dd`). It keeps
 the conversation and input ledger checks. First messages, working queues
 and folded input keep their existing handling. The dispatcher patch retires
 with that client or when its runtime changes are present. Review partial or

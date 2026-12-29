@@ -1,0 +1,249 @@
+diff --git a/apps/host/agents/agy/agy-resume-evidence.ts b/apps/host/agents/agy/agy-resume-evidence.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f335337d9e51c108451c0ba5621d83805bf33e0e
+--- /dev/null
++++ b/apps/host/agents/agy/agy-resume-evidence.ts
+@@ -0,0 +1,96 @@
++import { lstatSync, opendirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
++import { dirname, join } from "node:path";
++
++interface Process {
++  pid: number;
++  state: string;
++  parent: number;
++  group: number;
++  terminal: number;
++  foreground: number;
++  started: string;
++}
++
++export interface ResumeRecord { root: string; session: string; path: string; ledgerIdentity?: string | null | undefined }
++const limit = 128;
++
++function processOf(pid: number): Process {
++  const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
++  const fields = stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\s+/);
++  const [state, parent, group, , terminal, foreground] = fields;
++  const started = fields[19];
++  if (!state || !started || !/^\d+$/.test(started)) throw new Error("Missing kernel process identity");
++  return { pid, state, parent: Number(parent), group: Number(group), terminal: Number(terminal), foreground: Number(foreground), started };
++}
++
++const inFront = (process: Process): boolean => process.terminal !== 0 && process.parent > 1 && process.group === process.foreground
++  && !["T", "t", "Z", "X"].includes(process.state);
++const same = (one: Process, two: Process): boolean => one.pid === two.pid && one.started === two.started && one.parent === two.parent
++  && one.group === two.group && one.terminal === two.terminal && one.foreground === two.foreground;
++const stoppedBeside = (active: Process, stopped: Process): boolean => stopped.state === "T" && stopped.parent === active.parent
++  && stopped.terminal === active.terminal && stopped.group !== active.group && stopped.foreground === active.group;
++
++function databaseOf(pid: number, path: string): "open" | "closed" | "other" {
++  const directory = dirname(path), dir = opendirSync(`/proc/${pid}/fd`);
++  let found = false;
++  try {
++    let count = 0;
++    for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
++      if (++count > 4096) return "other";
++      const descriptor = join(dir.path, entry.name);
++      let file: string;
++      try { file = readlinkSync(descriptor); } catch (error) {
++        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
++        throw error;
++      }
++      if (dirname(file) !== directory || !file.endsWith(".db")) continue;
++      if (file !== path) return "other";
++      const open = statSync(descriptor, { bigint: true }), named = lstatSync(file, { bigint: true });
++      if (!named.isFile() || named.dev !== open.dev || named.ino !== open.ino || realpathSync(file) !== file) return "other";
++      found = true;
++    }
++    return found ? "open" : "closed";
++  } finally { dir.closeSync(); }
++}
++
++/** Only a live foreground job and a suspended AGY job of the very same terminal can establish this read-only claim. */
++export type ResumeEvidence = ResumeRecord & { pid: number; started: string; prior: string; closed: boolean };
++export async function resumedAgyRecord(pid: number, owned: (pid: number) => Promise<ResumeRecord | null>,
++  includeClosed = false): Promise<ResumeEvidence | null> {
++  if (process.platform !== "linux") return null;
++  try {
++    const active = processOf(pid);
++    if (!inFront(active)) return null;
++    const list = readFileSync(`/proc/${active.parent}/task/${active.parent}/children`, "utf8").trim().split(/\s+/).map(Number);
++    if (list.length > limit || !list.includes(pid)) return null;
++    let match: { old: Process; record: ResumeRecord; database: string } | undefined;
++    for (const candidate of list) {
++      if (candidate === pid || !Number.isSafeInteger(candidate) || candidate <= 1) continue;
++      let old: Process;
++      try {
++        if (!/^(?:agy|antigravity)$/.test(readFileSync(`/proc/${candidate}/comm`, "utf8").trim())) continue;
++        old = processOf(candidate);
++      } catch (error) {
++        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
++        throw error;
++      }
++      if (!stoppedBeside(active, old)) continue;
++      const record = await owned(candidate);
++      if (!record?.ledgerIdentity) continue;
++      const database = join(record.root, "conversations", `${record.session}.db`);
++      const held = databaseOf(pid, database);
++      if (held === "other" || (held === "closed" && !includeClosed)) continue;
++      if (match) return null;
++      match = { old, record, database };
++    }
++    if (!match) return null;
++    const after = processOf(pid), oldNow = processOf(match.old.pid);
++    if (!same(active, after) || !inFront(after) || !same(match.old, oldNow) || !stoppedBeside(after, oldNow)) return null;
++    const lock = await owned(oldNow.pid);
++    if (!lock || lock.path !== match.record.path || lock.ledgerIdentity !== match.record.ledgerIdentity) return null;
++    const held = databaseOf(pid, match.database);
++    if (held === "other" || (held === "closed" && !includeClosed)) return null;
++    const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
++    return { ...match.record, pid, started: `${boot}:${active.started}`, prior: `${oldNow.pid}:${oldNow.started}`, closed: held === "closed" };
++  } catch { return null; }
++}
+diff --git a/apps/host/agents/agy/agy-resume-fixture.py b/apps/host/agents/agy/agy-resume-fixture.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0f489ecd121d0904c1cff2870401cc6b215f762b
+--- /dev/null
++++ b/apps/host/agents/agy/agy-resume-fixture.py
+@@ -0,0 +1,110 @@
++"""Two jobs in a fresh Linux PTY, without running AGY or touching a live pane."""
++import ctypes
++import fcntl
++import json
++import os
++import pty
++import select
++import signal
++import sys
++import termios
++
++lock_path, initial_database, other_database = sys.argv[1:4]
++master, slave = pty.openpty()
++controller = os.fork()
++if controller:
++    os.close(master)
++    os.close(slave)
++    _, status = os.waitpid(controller, 0)
++    sys.exit(os.waitstatus_to_exitcode(status))
++
++os.setsid()
++fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
++signal.signal(signal.SIGTTOU, signal.SIG_IGN)
++ready_read, ready_write = os.pipe()
++control_read, control_write = os.pipe()
++
++
++def name_our_job():
++    os.setpgid(0, 0)
++    ctypes.CDLL(None).prctl(15, b"agy", 0, 0, 0)
++
++
++old = os.fork()
++if not old:
++    for fd in (ready_read, ready_write, control_read, control_write):
++        os.close(fd)
++    name_our_job()
++    with open(lock_path, 'rb') as lock:
++        fcntl.flock(lock, fcntl.LOCK_EX)
++        os.kill(os.getpid(), signal.SIGSTOP)
++        while True:
++            signal.pause()
++
++os.waitpid(old, os.WUNTRACED)
++active = os.fork()
++if not active:
++    os.close(ready_read)
++    os.close(control_write)
++    name_our_job()
++    session = os.path.basename(lock_path).split('.')[0]
++    log = None
++    if len(sys.argv) > 4:
++        folder = os.path.join(os.path.dirname(os.path.dirname(lock_path)), "log")
++        os.makedirs(folder, exist_ok=True)
++        log = open(os.path.join(folder, "cli-20261228_100000.log"), "w")
++
++    def event(source, detail):
++        print(f"I1228 10:00:00.000001      1 {source}.go:10] {detail}", file=log, flush=True)
++
++    with os.fdopen(control_read, 'r') as commands:
++        database = open(initial_database, 'rb')
++        os.write(ready_write, b'1')
++        for line in commands:
++            if database:
++                database.close()
++            choice = line.strip()
++            if choice == "stream":
++                event("common", "Resuming conversation " + session)
++                event("conversation_manager", "Streaming conversation " + session)
++                event("server", "Starting conversation update stream for " + session)
++                event("manager", "Full redraw completed (RerenderAll) for conversation " + session + " (epoch 0, items 2) in 1ms")
++            if choice == "switch":
++                event("conversation_manager", "Stopping conversation stream")
++            database = None if choice == 'close' else open(other_database if choice == 'other' else initial_database, 'rb')
++            os.write(ready_write, b'1')
++        if database:
++            database.close()
++    os._exit(0)
++
++
++def acknowledged():
++    if not select.select([ready_read], [], [], 5)[0]:
++        raise TimeoutError("AGY fixture did not acknowledge in time")
++    if os.read(ready_read, 1) != b'1':
++        raise RuntimeError("AGY fixture exited before acknowledgement")
++
++
++try:
++    os.close(ready_write)
++    os.close(control_read)
++    acknowledged()
++    os.tcsetpgrp(slave, active)
++    print(json.dumps({'active': active, 'old': old}), flush=True)
++    for instruction in sys.stdin:
++        command = instruction.strip()
++        if command == 'quit':
++            break
++        if command == 'resume':
++            os.kill(old, signal.SIGCONT)
++        else:
++            os.write(control_write, (command + '\n').encode())
++            acknowledged()
++        print('ok', flush=True)
++finally:
++    for pid in [active, old]:
++        try:
++            os.kill(pid, signal.SIGKILL)
++        except ProcessLookupError:
++            pass
++        os.waitpid(pid, 0)
+diff --git a/apps/host/panes/next-held.ts b/apps/host/panes/next-held.ts
+index 282fdc4aa9a5acb73f0cbda5c358ee1bede4084f..7bb3684eff62e5064d7e5a40231a8d4d531eeeef 100644
+--- a/apps/host/panes/next-held.ts
++++ b/apps/host/panes/next-held.ts
+@@ -11,2 +11,4 @@ import { reportedRollout } from "../agents/codex/codex-thread-owners.ts";
+ import { authorizedTranscript, unwrittenSession } from "../agents/common/transcript-store.ts";
++import { agyStoreFromLocks, isAgyProcessName } from "../agents/agy/agy-store.ts";
++import { heldPaths } from "../agents/agy/agy-presence.ts";
+ import { resolveGrokSession } from "../agents/grok/grok-store.ts";
+diff --git a/next/agents/agy/records.ts b/next/agents/agy/records.ts
+index 0fb8c4897cfb4b4ec979186e0499e2767466f59f..cb55666353ee3f58dddcfb0e2808e675abc88b64 100644
+--- a/next/agents/agy/records.ts
++++ b/next/agents/agy/records.ts
+@@ -1,3 +1,3 @@
+ import { Database } from "bun:sqlite";
+-import { readdir, stat } from "node:fs/promises";
++import { readdir, realpath, stat } from "node:fs/promises";
+ import { basename, join, resolve } from "node:path";
+@@ -45,2 +45,12 @@ async function isIgnored(path: string): Promise<boolean> {
+ 
++/** Recovered records must belong to this profile and to a main conversation. */
++export async function mainAgyRecord(path: string): Promise<boolean> {
++  // The lock owner's path already names the real directory. Resolve only
++  // the configured root, never a redirected transcript within it.
++  const home = await realpath(homeDir()).catch(() => null);
++  if (!home) return false;
++  const session = basename(resolve(path, "../../.."));
++  return path === resolve(home, "brain", session, LOG) && !helpersIn(home, session).size && !await isIgnored(path);
++}
++
+ /** Helper conversation IDs in Antigravity's summary database (all, or whether one `id` is a helper). */

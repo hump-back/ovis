@@ -1,5 +1,5 @@
 diff --git a/next/agents/agent.ts b/next/agents/agent.ts
-index 47a400a0..9ff4b6f8 100644
+index 47a400a059a3572d6da87aa3733a57423c7792e4..9ff4b6f84fe33cf34d8232b45f56b24f64e8580c 100644
 --- a/next/agents/agent.ts
 +++ b/next/agents/agent.ts
 @@ -78,6 +78,9 @@ export interface Agent {
@@ -13,7 +13,7 @@ index 47a400a0..9ff4b6f8 100644
     * What its terminal shows, by the last lines of that without colours, since it has started or begun a new conversation,
     * where nobody seems to have said anything there yet; null where somebody has, or that is not certain.
 diff --git a/next/agents/agy/agent.ts b/next/agents/agy/agent.ts
-index 12f95b23..8e354f49 100644
+index 12f95b2383f623a19c173c5a91954c3f3ef63623..8e354f495914055265d61324614cf3fc9f5ff28c 100644
 --- a/next/agents/agy/agent.ts
 +++ b/next/agents/agy/agent.ts
 @@ -4,7 +4,7 @@ import { commands } from "./commands.ts";
@@ -35,7 +35,7 @@ index 12f95b23..8e354f49 100644
    topic(title) {
      const own = title.replace(/^\d+ needs? you(?: · |$)/, ""), name = own.replace(/^Antigravity CLI(?: · |$)/, "");
 diff --git a/next/agents/agy/screen.test.ts b/next/agents/agy/screen.test.ts
-index 06c580b9..d16afe7f 100644
+index 06c580b998d610c462f143b3f1eecb42d8643c19..bcbce3aae67a7edc6f31f9947be763e64f69f679 100644
 --- a/next/agents/agy/screen.test.ts
 +++ b/next/agents/agy/screen.test.ts
 @@ -2,7 +2,7 @@ import { expect, it } from "bun:test";
@@ -47,7 +47,7 @@ index 06c580b9..d16afe7f 100644
  
  const recorded = (name: string): string => readFileSync(new URL(`recordings/${name}.txt`, import.meta.url), "utf8");
  const option = (...ids: string[]): Choice => ({ options: ids, text: null });
-@@ -90,3 +90,26 @@ it("reads the model alongside the queue hint and ignores a hint by itself", () =
+@@ -90,3 +90,42 @@ it("reads the model alongside the queue hint and ignores a hint by itself", () =
    expect(runs(footer("Press up to edit queued messages    Gemini Neon · high"), null)).toEqual(reading);
    expect(runs(footer("    Press up to edit queued messages"), null)).toEqual({});
  });
@@ -74,8 +74,24 @@ index 06c580b9..d16afe7f 100644
 +  ]) expect(pasted(idle, other, words)).toBe(false);
 +  expect(pasted(idle, "a long message\n" + words, words)).toBeUndefined();
 +});
++
++it("checks the indentation of every AGY continuation row without accepting edits or a new divider", () => {
++  const rule = "─".repeat(80), bar = "─".repeat(12);
++  const frame = (rows: string[]) => [
++    rule, ">", "Stopped", rule, ...rows, rule,
++    (rows.length === 1 ? "? for shortcuts" : "").padEnd(60) + "Gemini Neon · medium",
++  ].join("\n");
++  const idle = frame([">"]), words = ["Check", bar, "", "  끝"].join("\n");
++  const ready = frame(["> Check", "  " + bar, "", "    끝"]);
++  expect(pasted(idle, ready, words)).toBe(true);
++  expect(pasted(idle, ready, words.replaceAll("\n", "\r\n"))).toBe(true);
++  for (const changed of [
++    ready.replace("    끝", "  끝"), ready.replace("  " + bar, rule), ready.replace(bar + "\n\n", bar + "\n"),
++    ready.replace("    끝", ">   끝"), ready.replace("    끝", "    끝!"), ready.replace("    끝", "    끝\n  more"),
++  ]) expect(pasted(idle, changed, words)).toBe(false);
++});
 diff --git a/next/agents/agy/screen.ts b/next/agents/agy/screen.ts
-index 938cb592..84bcd656 100644
+index 938cb592eaf4153772139a58a97fdf5a36875104..5ebf8cd25ec01c590b60688e89227f4ca7dada3c 100644
 --- a/next/agents/agy/screen.ts
 +++ b/next/agents/agy/screen.ts
 @@ -123,6 +123,7 @@ export function press(screen: Screen, { options: ids, text }: Choice): Press | n
@@ -95,7 +111,7 @@ index 938cb592..84bcd656 100644
    if (last < 0 || under.length === 0 || under.length > 3 || areKeys(under[0]!, Bun.stringWidth(lines[last]!))) return null;
    // the rule over what somebody said is a little shorter
    const rules = lines.flatMap((line, at) => line === lines[last] ? [at] : []), parts = rules.slice(1).map((end, at) => lines.slice(rules[at]! + 1, end));
-@@ -146,6 +147,29 @@ function place(lines: readonly string[]): { from: number; end: number; more: boo
+@@ -146,6 +147,32 @@ function place(lines: readonly string[]): { from: number; end: number; more: boo
    return null;
  }
  
@@ -118,14 +134,17 @@ index 938cb592..84bcd656 100644
 +  const footer = (lines: string[]) => lines.join("\n").trimEnd();
 +  const under = footer(prior.slice(at.end)).replace(/\n\? for shortcuts(?= )/, hint => "\n" + " ".repeat(hint.length - 1));
 +  if (footer(frame.slice(prompt.end)) !== under) return false;
-+  const draft = frame.slice(1, prompt.end).join("\n");
-+  return words.trim() !== "" && draft === "> " + words.trimEnd();
++  // AGY aligns continuation rows under the text after "> ". A separator
++  // in the message is still a continuation row, not an editor boundary.
++  const rows = words.trimEnd().split(/\r?\n/);
++  return words.trim() !== "" && prompt.end === rows.length + 1 &&
++    rows.every((row, i) => frame[i + 1] === ((i ? "  " : "> ") + row).trimEnd());
 +}
 +
  export function input(screen: Screen): "empty" | "draft" | null {
    const typed = written(screen);
    return typed === null ? null : typed === "" ? "empty" : "draft";
-@@ -155,7 +179,7 @@ export function input(screen: Screen): "empty" | "draft" | null {
+@@ -155,7 +182,7 @@ export function input(screen: Screen): "empty" | "draft" | null {
  export function activity(screen: Screen): { working: boolean; count: number } | null {
    const lines = linesOf(screen);
    if (!place(lines)) return null;
@@ -135,10 +154,10 @@ index 938cb592..84bcd656 100644
    return { working: !hint.startsWith("?"), count: Number(/ · (\d+) task\(s\) · \/tasks\b/.exec(hint)?.[1] ?? 0) };
  }
 diff --git a/next/server/talk.test.ts b/next/server/talk.test.ts
-index c0020322..fda8bdc3 100644
+index c0020322fcfa50a3493433657b0c25304400a01b..78634c0755839e5ae29440ed505d8855b43d113b 100644
 --- a/next/server/talk.test.ts
 +++ b/next/server/talk.test.ts
-@@ -1141,3 +1141,31 @@ it("says in the chat that a /new waits, for as long as it does", () => cleared(a
+@@ -1141,3 +1141,42 @@ it("says in the chat that a /new waits, for as long as it does", () => cleared(a
    ends();
    expect((await chats.read("p")).clears).toBeUndefined();
  }), 30_000);
@@ -170,8 +189,19 @@ index c0020322..fda8bdc3 100644
 +  expect(await message(text)).toBe("delivered");
 +  expect(typed).toEqual([{ text }, { key: "enter" }]);
 +});
++
++it("submits a multiline AGY paste containing a separator below a stopped prompt exactly once", async () => {
++  const rule = "─".repeat(80), bar = "─".repeat(12), text = ["Check", bar, "Done"].join("\n");
++  const screen = (filled: boolean) => [
++    rule, ">", "Stopped", rule, ...(filled ? ["> Check", "  " + bar, "  Done"] : [">"]), rule,
++    (filled ? "" : "? for shortcuts").padEnd(60) + "Gemini Neon · medium",
++  ].join("\n");
++  const { message, typed } = pane("agy", n => screen(n === 1), n => ({ mark: n > 1 ? "2" : "1" }));
++  expect(await message(text)).toBe("delivered");
++  expect(typed).toEqual([{ text }, { key: "enter" }]);
++});
 diff --git a/next/server/talk.ts b/next/server/talk.ts
-index 8da05ca9..3b166a41 100644
+index 8da05ca96f7c7b481c9276f6983021355984d553..3b166a410cb4f3ce86bf78e62ee4b7e47363e42f 100644
 --- a/next/server/talk.ts
 +++ b/next/server/talk.ts
 @@ -508,7 +508,7 @@ export class Talk {

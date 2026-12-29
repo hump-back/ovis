@@ -1,9 +1,9 @@
 diff --git a/apps/host/agents/agy/agy-paste.test.ts b/apps/host/agents/agy/agy-paste.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..c6294ad122923b42980ebae3b8ca36b2de3f2ffa
+index 0000000000000000000000000000000000000000..f88b85175183deb519c93a536af94978bb83e481
 --- /dev/null
 +++ b/apps/host/agents/agy/agy-paste.test.ts
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,42 @@
 +import { expect, it } from "bun:test";
 +import { agyPasteGuard } from "./agy-paste.ts";
 +
@@ -31,15 +31,27 @@ index 0000000000000000000000000000000000000000..c6294ad122923b42980ebae3b8ca36b2
 +});
 +
 +it("leaves other AGY layouts and folded pastes to existing checks", () => {
-+  for (const words of ["", "x".repeat(81), "a\nb", "x\ty"]) expect(agyPasteGuard(screen(""), words)).toBeUndefined();
++  for (const words of ["", "x".repeat(81), "a\nb\nc\nd\ne\nf", "x\ty"]) expect(agyPasteGuard(screen(""), words)).toBeUndefined();
 +  for (const before of [screen("draft"), screen("", "> ● task"), "menu"]) expect(agyPasteGuard(before, "x")).toBeUndefined();
++});
++
++it("matches only the exact resumed editor rows, including a separator and blank line", () => {
++  const bar = "─".repeat(12), words = ["Check", bar, "", "  끝"].join("\n");
++  const tray = "  ● task", idle = screen("", tray), ready = screen("Check\n  " + bar + "\n\n    끝", tray);
++  const matches = agyPasteGuard(idle, words)!;
++  expect(matches(ready)).toBe(true);
++  expect(agyPasteGuard(idle, words.replaceAll("\n", "\r\n"))!(ready)).toBe(true);
++  for (const changed of [ready.replace("    끝", "  끝"), ready.replace("  " + bar, rule), ready.replace(bar + "\n\n", bar + "\n"),
++    ready.replace("    끝", ">   끝"), ready.replace("    끝", "    끝!"), ready.replace(tray, "> ● task"),
++    ready.replace("medium", "high"), ready.replace("Stopped", "Changed")]) expect(matches(changed)).toBe(false);
++  expect(agyPasteGuard(idle.replace("\n>\n", "\n"), words)).toBeUndefined();
 +});
 diff --git a/apps/host/agents/agy/agy-paste.ts b/apps/host/agents/agy/agy-paste.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..6fa0793891a46b60e9530ced766c93c7bed16bd9
+index 0000000000000000000000000000000000000000..c4909084ec257365ed43a70f1b5954d97278d8ea
 --- /dev/null
 +++ b/apps/host/agents/agy/agy-paste.ts
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,27 @@
 +// A stopped job can leave another prompt above the live editor on resume.
 +// Anchor a short paste to the *previously empty* row. A suffix alone could
 +// be the effort in the footer, or the pointer could now be in the task tray.
@@ -50,15 +62,20 @@ index 0000000000000000000000000000000000000000..6fa0793891a46b60e9530ced766c93c7
 +  while (end >= 0 && !/^─{8,}$/.test(prior[end]!)) end--;
 +  const rule = prior[end];
 +  if (!rule || !/^\? for shortcuts(?: |$)/.test(prior[end + 1] ?? "")) return;
-+  // Wrapped and folded pastes have no literal single line to compare.
-+  if (!words.trim() || /[\r\n\t\x1b]/.test(words) || Bun.stringWidth(words) > rule.length - 4) return;
++  // Wrapped or folded input has no literal frame to compare.
++  const lines = words.trimEnd().split(/\r?\n/);
++  if (!words.trim() || /[\t\x1b]|\r(?!\n)/.test(words) || lines.some(line => Bun.stringWidth(line) > rule.length - 4)) return;
 +  const from = prior.lastIndexOf(">", end);
 +  if (from < 1 || from >= end || prior[from - 1] !== rule || prior[from + 1] !== rule) return;
 +  const tray = prior.slice(from + 2, end);
 +  if (end !== from + 1 && (!tray.length || !tray.every(line => /^ +[●○] /.test(line)))) return;
 +  const expected = prior.slice();
-+  expected[from] = "> " + words.trimEnd();
++  // Extra rows apply only to the ambiguous stopped-prompt layout. Keep
++  // ordinary pastes, long messages and their existing delivery checks intact.
++  if (lines.length > 1 && (!prior.slice(0, from).includes(">") || lines.length > from)) return;
 +  expected[end + 1] = expected[end + 1]!.replace(/^\? for shortcuts/, hint => " ".repeat(hint.length)).trimEnd();
++  // AGY aligns continuations under the prompt, including separator text.
++  expected.splice(from, 1, ...lines.map((line, i) => ((i ? "  " : "> ") + line).trimEnd()));
 +  const painted = expected.join("\n").trimEnd();
 +  return screen => rows(screen).join("\n") === painted;
 +}

@@ -1,0 +1,286 @@
+diff --git a/apps/host/panes/next-held-agy.test.ts b/apps/host/panes/next-held-agy.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..df310e681ef10def81004c0a77c98f22f7b7a852
+--- /dev/null
++++ b/apps/host/panes/next-held-agy.test.ts
+@@ -0,0 +1,94 @@
++import { expect, it } from "bun:test";
++import { appendFileSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
++import { dirname, join } from "node:path";
++import { Chats, nameOf } from "../../../next/server/chats.ts";
++import type { Runtime } from "../../../next/server/runtime.ts";
++import { withTempDir } from "../../../packages/protocol/fs-test-helpers.ts";
++import { proving } from "./next-held.ts";
++
++const line = (step: number, type: string, content: string) => JSON.stringify({ step_index: step, type, status: "DONE", content }) + "\n";
++
++it.skipIf(process.platform !== "linux")("displays the resumed AGY record without making it a send target", () =>
++  withTempDir("next-agy-resume-", async (dir) => {
++    const root = realpathSync(dir), session = "01234567-89ab-4cde-8f01-23456789abcd";
++    const lock = join(root, "presence", session + ".lock"), path = join(root, "brain", session, ".system_generated", "logs", "transcript_full.jsonl");
++    const database = join(root, "conversations", session + ".db"), other = join(dirname(database), "different.db");
++    for (const entry of [lock, path, database]) mkdirSync(dirname(entry), { recursive: true });
++    for (const entry of [lock, database, other]) writeFileSync(entry, "");
++    writeFileSync(path, line(0, "USER_INPUT", "What is in the record?") + line(1, "PLANNER_RESPONSE", "The recorded answer."));
++    const child = Bun.spawn(["python3", new URL("../agents/agy/agy-resume-fixture.py", import.meta.url).pathname, lock, database, other], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
++    const stream = child.stdout.getReader(), decode = new TextDecoder();
++    let pending = "";
++    const next = async () => {
++      while (!pending.includes("\n")) {
++        const read = await stream.read();
++        if (read.done) throw new Error("The test PTY ended");
++        pending += decode.decode(read.value, { stream: true });
++      }
++      const newline = pending.indexOf("\n"), result = pending.slice(0, newline);
++      pending = pending.slice(newline + 1);
++      return result;
++    };
++    const command = async (name: string) => {
++      await child.stdin.write(name + "\n");
++      await child.stdin.flush();
++      expect(await next()).toBe("ok");
++    };
++    const home = process.env["ANTIGRAVITY_APP_DATA_DIR"];
++    process.env["ANTIGRAVITY_APP_DATA_DIR"] = root;
++    try {
++      const { active } = JSON.parse(await next()) as { active: number };
++      const runtime = {
++        kind: "herdr", state: async () => ({ agent: "agy", mark: "1", status: "idle" }),
++        running: async () => ({ folder: root, session: null, processes: [{ pid: active, argv: ["agy"] }] }),
++        history: async () => "No recorded text on this terminal screen",
++      } as unknown as Runtime;
++      const baseline = new Chats(runtime), recovered = new Chats(proving(runtime));
++      expect((await baseline.read("p")).from).toBe("screen");
++      const profile = join(root, "alias");
++      symlinkSync(root, profile);
++      process.env["ANTIGRAVITY_APP_DATA_DIR"] = profile;
++      const start = performance.now(), result = await recovered.read("p");
++      console.log(`Recovered AGY record in ${(performance.now() - start).toFixed(2)}ms`);
++      expect(result).toMatchObject({ from: "record", entries: [{ type: "user", text: "What is in the record?" }, { type: "text", text: "The recorded answer." }] });
++      expect(recovered.selection("p")).toBe("");
++      expect(result.conversation).not.toBe(nameOf(path));
++      const matched = new Chats({ ...runtime, history: async () => "What is in the record?\nThe recorded answer.", running: async () => ({ ...await runtime.running("p"), session }) });
++      expect(await matched.hasLeft("p", result.conversation)).toBe(true);
++      process.env["ANTIGRAVITY_APP_DATA_DIR"] = other;
++      expect((await new Chats(proving(runtime)).read("p")).from).toBe("screen");
++      process.env["ANTIGRAVITY_APP_DATA_DIR"] = root;
++      expect(await recovered.hasLeft("p", result.conversation)).toBe(true);
++      await command("close");
++      const idleStart = performance.now(), firstIdle = await recovered.read("p");
++      expect(firstIdle).toMatchObject({ conversation: result.conversation, entries: result.entries });
++      expect(await recovered.marks(["p"])).toEqual(new Map([["p", `held.${result.conversation}`]]));
++      await Bun.sleep(3_100);
++      expect(await recovered.read("p")).toMatchObject({ conversation: result.conversation, entries: result.entries });
++      expect(await recovered.read("p", { conversation: result.conversation!, after: result.after! })).toMatchObject({ fresh: false, entries: [] });
++      expect((await new Chats(proving(runtime)).read("p")).from).toBe("screen");
++      expect(await recovered.hasLeft("p", result.conversation)).toBe(true);
++      console.log(`Kept the same read-only page across ${(performance.now() - idleStart).toFixed(0)}ms with SQLite closed`);
++      await command("initial");
++      appendFileSync(path, line(2, "USER_INPUT", "What is new?") + line(3, "PLANNER_RESPONSE", "The newer answer."));
++      expect((await recovered.read("p", { conversation: result.conversation!, after: result.after! })).entries.at(-1)).toMatchObject({ text: "The newer answer." });
++      await command("close");
++      const latest = await recovered.read("p");
++      expect(latest.entries.map(e => "text" in e && e.text)).toEqual(["What is in the record?", "The recorded answer.", "What is new?", "The newer answer."]);
++      expect(await recovered.read("p", { conversation: result.conversation!, before: "160" })).toMatchObject({ fresh: true, entries: latest.entries });
++      await command("other");
++      expect((await recovered.read("p")).from).toBe("screen");
++      await command("close");
++      expect((await recovered.read("p")).from).toBe("screen");
++      await command("initial");
++      expect((await recovered.read("p")).from).toBe("record");
++      await command("resume");
++      expect((await recovered.read("p")).from).toBe("screen");
++    } finally {
++      if (home === undefined) delete process.env["ANTIGRAVITY_APP_DATA_DIR"];
++      else process.env["ANTIGRAVITY_APP_DATA_DIR"] = home;
++      await child.stdin.write("quit\n");
++      await child.stdin.end();
++      await child.exited;
++    }
++  }), 15_000);
+diff --git a/apps/host/panes/next-held.ts b/apps/host/panes/next-held.ts
+index d37ded5e84e4d4d5cb249fa61ce05ab8569c8587..50300467df6f1e884162411394e21ed69f160c20 100644
+--- a/apps/host/panes/next-held.ts
++++ b/apps/host/panes/next-held.ts
+@@ -7,2 +7,3 @@ import { claudeForegroundSession, defaultClaudeConfigDir, isClaudeProcess, owned
+ import { claudeProjectDir, claudeTranscriptFile, processClaudeProjectName } from "../agents/claude/claude-store.ts";
++import { resumedAgyRecord } from "../agents/agy/agy-resume-evidence.ts";
+ import { defaultCodexHome, paneProcessStore } from "../agents/codex/codex-home.ts";
+@@ -145,2 +146,20 @@ export async function heldBy(agent: string, pane: string, running: Running, kind
+ 
++/** A resumed AGY may read the same database while its former job is stopped with the presence lock. */
++async function agyDisplay(own: Runtime, pane: string) {
++  if (process.platform !== "linux" || own.elsewhere) return null;
++  const owner = async () => (await own.running(pane)).processes.filter(({ argv }) => isAgyProcessName(basename(argv[0] ?? "")));
++  const first = await owner();
++  if (first.length !== 1 || !Number.isSafeInteger(first[0]!.pid) || first[0]!.pid <= 1) return null;
++  const pid = first[0]!.pid;
++  const read = () => resumedAgyRecord(pid, async (old) => agyStoreFromLocks(await heldPaths(old) ?? []), true);
++  const before = await read();
++  if (!before) return null;
++  const current = await owner();
++  if (current.length !== 1 || current[0]!.pid !== pid) return null;
++  const after = await read();
++  return after && after.started === before.started && after.prior === before.prior && after.path === before.path
++    && after.ledgerIdentity && after.ledgerIdentity === before.ledgerIdentity
++    ? { path: after.path, identity: after.ledgerIdentity, owner: `${pid}:${after.started}:${after.prior}`, closed: before.closed || after.closed } : null;
++}
++
+ /** Make the host's process and store checks available to the reader of this pane only. */
+@@ -148,2 +167,3 @@ export const proving = (own: Runtime): Runtime => ({
+   ...own,
++  agyDisplay: (pane) => agyDisplay(own, pane),
+   async running(pane) {
+diff --git a/next/agents/agy/records.ts b/next/agents/agy/records.ts
+index 90645878ccd2aeeabd21c3aaed2dbda0d5400d9d..4443f4905076d5256cf0a0cf8d520dfa6def75d9 100644
+--- a/next/agents/agy/records.ts
++++ b/next/agents/agy/records.ts
+@@ -201,3 +201,3 @@ function activity(line: Json): Told[] {
+ 
+-const kept = jsonlRecords({
++const readRecords = (): Records => jsonlRecords({
+   of, tell: (line) => [...tell(line), ...activity(line)], about, steers: true,
+@@ -206,2 +206,6 @@ const kept = jsonlRecords({
+ });
++const kept = readRecords();
++/** A separately pinned descriptor has its own cache and is never used as the pane's resumable record. */
++export const displayRecords = readRecords;
++
+ export const records: Records = {
+diff --git a/next/server/chats.ts b/next/server/chats.ts
+index 689dd627699a81f38e547c3cb1f31d397a88cec9..3d203a3e2fae8adbf3a84f85a61aba0f601eb066 100644
+--- a/next/server/chats.ts
++++ b/next/server/chats.ts
+@@ -1,3 +1,5 @@
+-import { readFile, stat } from "node:fs/promises";
++import { constants } from "node:fs";
++import { open, readFile, stat } from "node:fs/promises";
+ import type { Agent, Claim, Picture, Records } from "../agents/agent.ts";
++import { displayRecords, mainAgyRecord } from "../agents/agy/records.ts";
+ import { agentOf } from "../agents/index.ts";
+@@ -8,3 +10,3 @@ import { belongs, holds, without } from "./belongs.ts";
+ import { besideFiles } from "./names.ts";
+-import type { Running, Runtime } from "./runtime.ts";
++import type { AgyDisplay, Running, Runtime } from "./runtime.ts";
+ import { search } from "./search.ts";
+@@ -44,2 +46,3 @@ export class Chats {
+   #pages = new Map<string, Chat>();
++  #agyPages = new Map<string, { evidence: AgyDisplay; page: Chat }>();
+   /** What agreed with a pane's terminal last and the runtime's mark at that time, and how the pane was at the last look. */
+@@ -178,2 +181,43 @@ export class Chats {
+     const { terminal, agent, unsaid, begun, held, chat: selected, ...found } = await this.find(pane), chat = found.disputed ? null : selected, end = endOf(terminal), later = this.later.get(pane);
++    if (!chat?.sure && !unsaid && agent?.id === "agy" && !agent.isBeside?.(terminal)) {
++      const evidence = await this.#agyEvidence(pane);
++      const prior = this.#agyPages.get(pane);
++      if (prior && !sameAgyDisplay(prior.evidence, evidence)) this.#agyPages.delete(pane);
++      const previous = this.#agyPages.get(pane);
++      const retained = (proof: AgyDisplay | null): Chat | undefined => {
++        if (!proof?.closed || !prior || !sameAgyDisplay(prior.evidence, proof)) return;
++        // Only an up-to-date reader may receive an empty continuation. Returning
++        // an unchanged "before" cursor would send a reader back to the same page.
++        if (conversation === prior.page.conversation && before === undefined && after !== undefined && after === prior.page.after) {
++          return { ...prior.page, entries: [], before: null, after, fresh: false };
++        }
++        return prior.page;
++      };
++      const idle = retained(evidence);
++      if (idle) return idle;
++      if (evidence && !evidence.closed) {
++        const display = await this.#agyDisplay(pane, async (records, record, name) => {
++          const current = await page(records, record, name, { conversation, before, after });
++          // Keep a bounded full page, including edits to the last turn. A delta
++          // alone cannot reconstruct it. Both reads share the pinned descriptor.
++          const latest = current.fresh ? current : after !== undefined && (current.entries.length || current.after !== previous?.page.after)
++            ? await page(records, record, name, {}) : undefined;
++          return { current, latest };
++        }, evidence);
++        if (display) {
++          const render = ({ runs, ...told }: typeof display.current): Chat => ({
++            ...told, ...before === undefined || told.fresh ? ran(agent, terminal, runs, told.fresh) : {},
++            ...agent.models && found.program && { program: found.program },
++          });
++          const result = render(display.current);
++          if (display.latest && this.#agyPages.get(pane) === previous) {
++            if (this.#agyPages.size >= WATCHED && !this.#agyPages.has(pane)) this.#agyPages.delete(this.#agyPages.keys().next().value!);
++            this.#agyPages.set(pane, { evidence, page: display.latest === display.current ? result : render(display.latest) });
++          }
++          return result;
++        }
++        const fallback = retained(await this.#agyEvidence(pane));
++        if (fallback) return fallback;
++      }
++    } else this.#agyPages.delete(pane);
+     if (held) {
+@@ -204,2 +248,22 @@ export class Chats {
+ 
++  async #agyEvidence(pane: string): Promise<AgyDisplay | null> {
++    if (process.platform !== "linux" || this.runtime.elsewhere) return null;
++    const proof = await this.runtime.agyDisplay?.(pane).catch(() => null);
++    return proof && await mainAgyRecord(proof.path).catch(() => false) ? proof : null;
++  }
++
++  /** Only display reads may use this route. The descriptor stays pinned past the final process and lock check. */
++  async #agyDisplay<T>(pane: string, read: (records: Records, record: string, name: string) => Promise<T>, evidence?: AgyDisplay): Promise<T | null> {
++    try {
++      const first = evidence ?? await this.#agyEvidence(pane);
++      if (!first || first.closed) return null;
++      await using file = await open(first.path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
++      const own = await file.stat({ bigint: true });
++      if (!own.isFile() || own.nlink !== 1n || `${own.dev}:${own.ino}` !== first.identity) return null;
++      const result = await read(displayRecords(), `/proc/self/fd/${file.fd}`, nameOf(JSON.stringify(["agy-display", first.path, first.identity, first.owner])));
++      const after = await this.#agyEvidence(pane);
++      return after && !after.closed && sameAgyDisplay(first, after) ? result : null;
++    } catch { return null; }
++  }
++
+   #watch(pane: string): void { this.#watched = [pane, ...this.#watched.filter((other) => other !== pane)].slice(0, WATCHED); }
+@@ -413,3 +477,5 @@ export class Chats {
+     const shown = await this.#shown(pane, conversation, helper);
+-    return shown && await shown.records.detail(shown.record, entry);
++    if (shown) return shown.records.detail(shown.record, entry);
++    return helper === undefined ? this.#agyDisplay(pane, (records, record, name) =>
++      conversation === name ? records.detail(record, entry) : Promise.resolve(null)) : null;
+   }
+@@ -438,8 +504,15 @@ export class Chats {
+   async marks(panes: readonly string[]): Promise<Map<string, string>> {
+-    for (const known of [this.#known, this.#still, this.#ends, this.#starts, this.#pages]) for (const pane of known.keys()) if (!panes.includes(pane)) known.delete(pane);
++    for (const known of [this.#known, this.#still, this.#ends, this.#starts, this.#pages, this.#agyPages]) for (const pane of known.keys()) if (!panes.includes(pane)) known.delete(pane);
+     const marks = await Promise.all(this.#watched.filter((pane) => panes.includes(pane)).map(async (pane) => {
+       // a pane that ends just now has none
+-      const mark = await this.find(pane).then(async ({ terminal, agent, program, begun, chat, disputed, held }) => {
++      const mark = await this.find(pane).then(async ({ terminal, agent, program, begun, unsaid, chat, disputed, held }) => {
+         // Even a motionless terminal needs an update when the grace period ends.
+         if (held && this.#pages.get(pane)?.conversation === held) return `held.${held}`;
++        if (!chat?.sure && !unsaid && agent?.id === "agy" && !agent.isBeside?.(terminal)) {
++          const evidence = await this.#agyEvidence(pane), prior = this.#agyPages.get(pane);
++          if (prior && !sameAgyDisplay(prior.evidence, evidence)) this.#agyPages.delete(pane);
++          if (evidence?.closed && prior && sameAgyDisplay(prior.evidence, evidence)) return `held.${prior.page.conversation}`;
++          const display = evidence && await this.#agyDisplay(pane, async (records, record, name) => `${name}.${await records.mark(record)}`, evidence);
++          if (display) return display;
++        } else this.#agyPages.delete(pane);
+         return chat && !disputed ? [chat.conversation, await chat.records.mark(chat.record), this.later.get(pane)?.at, agent?.staysPut?.(endOf(terminal)), agent?.readsNow?.(endOf(terminal), ["Bash"]), ...agent?.models ? [program, JSON.stringify(ran(agent, terminal))] : []].join(".") : [Bun.hash(terminal).toString(36), ...begun === undefined ? [] : [begun], ...agent?.models ? [program] : []].join(".");
+@@ -492,2 +565,5 @@ const ROLLOUT = /[/\\]sessions[/\\]\d{4}[/\\]\d\d[/\\]\d\d[/\\]rollout-\d{4}-\d\
+ /** What a conversation is called, by its record. Pi, and what is made from it, put the time of the first message before the id in its name, which nobody knows before that. */
++const sameAgyDisplay = (one: AgyDisplay, two: AgyDisplay | null): boolean =>
++  two !== null && one.path === two.path && one.identity === two.identity && one.owner === two.owner;
++
+ export const nameOf = (record: string): string => Bun.hash(record.replace(ROLLOUT, "#$1").replace(/(?<=[/\\])\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z_(?=[^/\\]+\.jsonl$)/, "\0")).toString(36);
+diff --git a/next/server/runtime.ts b/next/server/runtime.ts
+index bac6e768de079a58cf3c0e83ed2537573d9c1f5c..51a71cf79dad4af52b88aff7310a67eb333e00f5 100644
+--- a/next/server/runtime.ts
++++ b/next/server/runtime.ts
+@@ -59,2 +59,9 @@ export interface Running {
+ /** The program that owns the terminals: herdr 1 (herdr.ts) or herdr-core (core.ts). Nothing else in next/ knows which. */
++export interface AgyDisplay {
++  path: string;
++  identity: string;
++  owner: string;
++  closed: boolean;
++}
++
+ export interface Runtime {
+@@ -79,2 +86,4 @@ export interface Runtime {
+   running(pane: string): Promise<Running>;
++  /** A display-only AGY record whose old job is suspended. Never a target for input or an approval. */
++  agyDisplay?(pane: string): Promise<AgyDisplay | null>;
+   /** Opens its terminal, in the size wanted or the one it has. `take`: from whoever has it open, where the runtime gives it to one only. */

@@ -11,7 +11,7 @@ switch=apps/host/panes/conversation-switch-perf.test.ts
 
 # Resumed AGY with a stale prompt, task focus changes and folded pastes.
 if [[ -s $agy/agy-paste.test.ts ]]; then bun test "./$agy/agy-paste.test.ts"; fi
-bun test ./next/agents/agy/screen.test.ts ./next/server/talk.test.ts -t 'AGY (paste|footer|prompt)'
+bun test ./next/agents/agy/screen.test.ts ./next/server/talk.test.ts -t 'AGY (paste|footer|prompt|continuation)'
 
 # Even if upstream chose different test filenames, keep the shared regression suites.
 for suite in "$switch" "$agy/agy.test.ts" apps/host/panes/conversation.test.ts; do test -s "$suite"; done
@@ -21,9 +21,9 @@ for suite in "$agy/agy-store.test.ts" "$agy/agy-owner.test.ts" apps/host/core/ag
   test -s "$suite"
   bun test "./$suite"
 done
-if [[ -s apps/host/panes/next-held-agy.test.ts ]]; then
-  bun test ./apps/host/panes/next-held-agy.test.ts
-fi
+for suite in apps/host/panes/next-held-agy*.test.ts; do
+  if [[ -s $suite ]]; then bun test "./$suite"; fi
+done
 suites=("./$switch")
 if [[ -s $discovery ]]; then suites+=("./$discovery"); fi
 bun test "${suites[@]}"
