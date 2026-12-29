@@ -43,6 +43,12 @@ async function isIgnored(path: string): Promise<boolean> {
   return is;
 }
 
+/** Recovered records must belong to this profile and to a main conversation. */
+export async function mainAgyRecord(path: string): Promise<boolean> {
+  const home = homeDir(), session = basename(resolve(path, "../../.."));
+  return path === resolve(home, "brain", session, LOG) && !helpersIn(home, session).size && !await isIgnored(path);
+}
+
 /** Helper conversation IDs in Antigravity's summary database (all, or whether one `id` is a helper). */
 function helpersIn(home: string, id?: string): Set<string> {
   try {
@@ -190,11 +196,15 @@ function activity(line: Json): Told[] {
   return [];
 }
 
-const kept = jsonlRecords({
+const readRecords = (): Records => jsonlRecords({
   of, tell: (line) => [...tell(line), ...activity(line)], about, steers: true,
   // going back to an earlier message counts on from its step
   place: (line) => ({ id: String(line["step_index"]), parent: line["step_index"] > 0 ? String(line["step_index"] - 1) : null, prompt: line["type"] === "USER_INPUT" }),
 });
+const kept = readRecords();
+/** A separately pinned descriptor has its own cache and is never used as the pane's resumable record. */
+export const displayRecords = readRecords;
+
 export const records: Records = {
   ...kept, anywhere: true, holds: true, own: ownRecord,
   async helper(record, task) {
