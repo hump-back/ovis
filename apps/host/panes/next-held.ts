@@ -1,7 +1,7 @@
 import { basename, dirname, join } from "node:path";
 import type { Claim } from "../../../next/agents/agent.ts";
 import { selected as opencodeRecord } from "../../../next/agents/opencode/records.ts";
-import type { AgyDisplay, Running, Runtime } from "../../../next/server/runtime.ts";
+import type { Running, Runtime } from "../../../next/server/runtime.ts";
 import { userHome } from "../../../packages/protocol/user-home.ts";
 import { claudeForegroundSession, defaultClaudeConfigDir, isClaudeProcess, ownedClaudeFile, processClaudeConfigDir, SESSION_ID } from "../agents/claude/claude-sessions.ts";
 import { claudeProjectDir, claudeTranscriptFile, processClaudeProjectName } from "../agents/claude/claude-store.ts";
@@ -145,7 +145,7 @@ export async function heldBy(agent: string, pane: string, running: Running, kind
 }
 
 /** A resumed AGY may read the same database while its former job is stopped with the presence lock. */
-async function agyDisplay(own: Runtime, pane: string): Promise<AgyDisplay | null> {
+async function agyDisplay(own: Runtime, pane: string) {
   if (process.platform !== "linux" || own.elsewhere) return null;
   const owner = async () => (await own.running(pane)).processes.filter(({ argv }) => isAgyProcessName(basename(argv[0] ?? "")));
   const first = await owner();

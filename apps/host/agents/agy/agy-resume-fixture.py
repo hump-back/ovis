@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 import pty
+import select
 import signal
 import sys
 import termios
@@ -31,6 +32,8 @@ def name_our_job():
 
 old = os.fork()
 if not old:
+    for fd in (ready_read, ready_write, control_read, control_write):
+        os.close(fd)
     name_our_job()
     with open(lock_path, 'rb') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -41,6 +44,8 @@ if not old:
 os.waitpid(old, os.WUNTRACED)
 active = os.fork()
 if not active:
+    os.close(ready_read)
+    os.close(control_write)
     name_our_job()
     session = os.path.basename(lock_path).split('.')[0]
     log = None
@@ -72,8 +77,18 @@ if not active:
             database.close()
     os._exit(0)
 
+
+def acknowledged():
+    if not select.select([ready_read], [], [], 5)[0]:
+        raise TimeoutError("AGY fixture did not acknowledge in time")
+    if os.read(ready_read, 1) != b'1':
+        raise RuntimeError("AGY fixture exited before acknowledgement")
+
+
 try:
-    os.read(ready_read, 1)
+    os.close(ready_write)
+    os.close(control_read)
+    acknowledged()
     os.tcsetpgrp(slave, active)
     print(json.dumps({'active': active, 'old': old}), flush=True)
     for instruction in sys.stdin:
@@ -84,7 +99,7 @@ try:
             os.kill(old, signal.SIGCONT)
         else:
             os.write(control_write, (command + '\n').encode())
-            os.read(ready_read, 1)
+            acknowledged()
         print('ok', flush=True)
 finally:
     for pid in [active, old]:

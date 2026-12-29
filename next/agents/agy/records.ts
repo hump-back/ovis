@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { readdir, stat } from "node:fs/promises";
+import { readdir, realpath, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Records, Running } from "../agent.ts";
@@ -45,7 +45,11 @@ async function isIgnored(path: string): Promise<boolean> {
 
 /** Recovered records must belong to this profile and to a main conversation. */
 export async function mainAgyRecord(path: string): Promise<boolean> {
-  const home = homeDir(), session = basename(resolve(path, "../../.."));
+  // The lock owner's path already names the real directory. Resolve only
+  // the configured root, never a redirected transcript within it.
+  const home = await realpath(homeDir()).catch(() => null);
+  if (!home) return false;
+  const session = basename(resolve(path, "../../.."));
   return path === resolve(home, "brain", session, LOG) && !helpersIn(home, session).size && !await isIgnored(path);
 }
 

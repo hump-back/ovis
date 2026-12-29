@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Chats, nameOf } from "../../../next/server/chats.ts";
 import type { Runtime } from "../../../next/server/runtime.ts";
@@ -45,6 +45,9 @@ it.skipIf(process.platform !== "linux")("displays the resumed AGY record without
       } as unknown as Runtime;
       const baseline = new Chats(runtime), recovered = new Chats(proving(runtime));
       expect((await baseline.read("p")).from).toBe("screen");
+      const profile = join(root, "alias");
+      symlinkSync(root, profile);
+      process.env["ANTIGRAVITY_APP_DATA_DIR"] = profile;
       const start = performance.now(), result = await recovered.read("p");
       console.log(`Recovered AGY record in ${(performance.now() - start).toFixed(2)}ms`);
       expect(result).toMatchObject({ from: "record", entries: [{ type: "user", text: "What is in the record?" }, { type: "text", text: "The recorded answer." }] });
