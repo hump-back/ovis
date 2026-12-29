@@ -159,7 +159,7 @@ export function submitNote(code: string, message: string, agent?: string | null)
   // any other agent's box, refused only over text typed there (apps/host/core/composer.ts freeAgentInput); its message
   // names it also where the pane is labelled Claude Code (an OmO with its Claude SDK child)
   if (code === "input_draft" && (message === AGENT_INPUT_DRAFT_MESSAGE || (agent != null && agent !== "claude"))) return t("Not sent: the agent's input box in the terminal holds text typed there. Send or clear it there, then send this message.");
-  if (code === "input_draft") return t("Not sent: Claude Code's input box in the terminal is not empty. Send or clear it there, then send this message.");
+  if (code === "input_draft") return t("Not sent: Ovis could not confirm that Claude Code's input box is empty. Check the terminal before sending again.");
   if (code === "rewind_dialog_open") return t("Not sent: Claude Code's rewind dialog is open in the terminal. Finish or close it there (Esc), then send this message.");
   if (code === "pending_input_unsupported") return t("Update this PC to send messages in the next turn. Your draft stayed here.");
   if (code === "pending_hold_unsupported") return t("Update this PC to hold messages. Your draft stayed here.");

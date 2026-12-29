@@ -10,6 +10,11 @@ const box = [rule, "❯", rule, footer];
 const wide = (...rows: string[]) => [...rows, "", spinner, "", effort, ...box].join("\n");
 
 describe("Claude Code reply preview", () => {
+  it("reads a reply over a session title that fills the rule", () => {
+    const screen = wide("● Test response").replace(rule, " " + "x".repeat(117) + " ─");
+    expect(claudePreviewScreen(screen)).toBe("Test response");
+  });
+
   it("reads nothing while the fullscreen view is scrolled up, whichever pill it draws", async () => {
     const scrolled = await Bun.file(new URL("../../fixtures/claude-preview-2.1.353-scrolled-110.txt", import.meta.url)).text();
     expect(claudePreviewScreen(scrolled)).toBeNull();

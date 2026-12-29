@@ -9,7 +9,7 @@ import * as client from "../herdr/client.ts";
 import { HerdrError } from "../herdr/client.ts";
 import * as served from "../runtime/capabilities.ts";
 import { inputController, inputLedger, ovisWriter, typingOf } from "../terminal/input-ledger.ts";
-import { claudeDialogOpen, freeClaudeBox, InputDraftError } from "./claude-live-box.ts";
+import { claudeBoxReads, claudeDialogOpen, freeClaudeBox, InputDraftError } from "./claude-live-box.ts";
 import { createSubmitText, WithheldEnterError } from "./composer.ts";
 import { holdingCore, PAINTS } from "./holding-core.fake.ts";
 import { attachedFacts, attachedQueue } from "./pending.fake.ts";
@@ -131,10 +131,40 @@ const submit = (currentLifetime?: () => string) => createSubmitText({
   options: { submitDelayMs: 0 }, lastTyped: new Map(), attachments: new Map(), terminalAttach: async () => false,
   SUBMIT_DEADLINE_MS: 20_000, TYPED_SETTLE_MS: 0, DRAFT_CLEAR_WAIT_MS: 0, DRAFT_CLEAR_POLL_MS: 0, SUBMIT_DELAY_MS: 0,
 });
+it("records only the kind of Claude input evidence", () => {
+  expect(new InputDraftError(null).check).toBe("claude-input-unconfirmed");
+  expect(new InputDraftError("draft").check).toBe("claude-input-typed");
+  expect(new InputDraftError(null, undefined, "! command").check).toBe("claude-input-bash");
+});
+
 const typed = () => calls.filter((call) => ["agent.prompt", "pane.send_text", "pane.send_keys"].includes(call.method));
 /** `/add-dir`'s confirmation in the box's place: no rule, no `❯` input, and no hint a reader takes for a menu */
 const DIALOG = ["● Reading the project", "", " Add /work/other to this session's folders?", "", "   1. Yes, for this session", "   2. No"].join("\n");
 const RULE = "─".repeat(40);
+
+it.skipIf(!linux).each(["grey", "typed", "changed color", "changed text", "no color"])(
+  "verifies a repaint during resize without touching the draft (%s)", async mode => {
+    record("idle");
+    const live = [" " + "x".repeat(37) + " ─", "❯ suggestion", RULE, "  footer"].join("\n");
+    const grey = live.replace("suggestion", "\x1b[2msuggestion\x1b[0m");
+    let paints = 0, reads = 0;
+    onCall = ({ method, params }) => {
+      if (method !== "pane.read") return;
+      if (params["source"] === "visible") {
+        paints++;
+        screen = paints === 1 || mode === "typed" || (mode === "changed color" && paints > 2) ? live
+          : mode === "no color" ? live.replace("suggestion", 'Try "new"') : grey;
+      } else {
+        reads++;
+        screen = reads === 1 ? live.replace(RULE, RULE + "─") : mode === "changed text" && reads > 2
+          ? live.replace("suggestion", "new draft") : mode === "no color" ? live.replace("suggestion", 'Try "new"') : live;
+      }
+    };
+    const [, colors] = await claudeBoxReads("w:p1");
+    expect(colors).toBe(mode === "grey" ? grey : null);
+    expect(typed()).toEqual([]);
+  },
+);
 
 // On a fresh 200-column hc pane, Claude Code 2.1.354's launch line is still visible.
 // terminal.read joins the shell's soft wrap. The watch-only ANSI paint shows both rows.

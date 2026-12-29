@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { stripVTControlCharacters } from "node:util";
 import invisible from "../../fixtures/claude-invisible-rows.json";
 import recorded from "../../fixtures/claude-paste-rows.json";
-import { claudeInputDraft, claudePasteEndMatches, claudePasteMatches, claudeReaderPasteMatches, claudeRestoredDraft, claudeSendAnywayMatches, parseClaudeSuggestion } from "./claude-input.ts";
+import { claudeBoxRows, claudeClearableDraft, claudeInputBoxContent, claudeInputEmpty, claudeInputDraft, claudePasteEndMatches, claudePasteMatches, claudeReaderPasteMatches, claudeRestoredDraft, claudeSendAnywayMatches, parseClaudeSuggestion } from "./claude-input.ts";
 
 // Claude Code 2.1.351 as herdr reads it: typed rows start `❯` and a no-break space, continuation rows two spaces, and
 // no row reaches past two columns inside the rule. herdr's text read drops the spaces that end a row.
@@ -286,6 +286,38 @@ describe("a message with invisible characters", () => {
   });
 });
 
+describe("Claude Code 2.1.358 titles that fill the input rule", () => {
+  for (const [top, cols] of [[" [PL] 디자인 검증용 Ovis 입력… ─", 32], ["─ [PL] 디자인 검증용 Ovis 입력 테스트 ─", 39]] as const) {
+    const box = (body: string, title: string = top) => [title, body, "─".repeat(cols), "  footer"].join("\r\n");
+    test("reads the full-width title and distinguishes a suggestion from accepted text at " + cols, () => {
+      const ansi = box("❯ \x1b[7mT\x1b[0m\x1b[38;2;95;95;95mest\x1b[0m");
+      const live = plain(ansi);
+      expect(claudeBoxRows(live)).toBe(4);
+      expect(claudeInputEmpty(box("❯"), null)).toBe(true);
+      expect(claudeInputEmpty(live, ansi)).toBe(true);
+      expect(parseClaudeSuggestion(ansi)).toBe("Test");
+      expect(claudeInputDraft(live, null)).toBe(true);
+      expect(claudeInputDraft(live, live)).toBe(true);
+      expect(claudeClearableDraft(live, live)).toBe("Test");
+      expect(claudeInputBoxContent(box("❯ one\n  two"))).toBe("❯ one\n  two");
+      for (const body of ["! ls", "❯ [Image #1]", "❯ [Pasted text #1 +5 lines]", "❯ \n  draft"]) {
+        expect(claudeInputDraft(box(body), box(body))).toBe(true);
+        expect(claudeClearableDraft(box(body), box(body))).toBeNull();
+      }
+    });
+    test("rejects partial or indented rules and prompt-like wrapped rows at " + cols, () => {
+      for (const title of [top.slice(1), " " + top, top.replace("디", "x"), "  " + "x".repeat(cols - 4) + " ─"]) {
+        const live = box("❯", title);
+        expect(claudeBoxRows(live)).toBeNull();
+        expect(claudeInputDraft(live, live)).toBe(true);
+      }
+      expect(claudeInputEmpty(box("  ❯"), null)).toBe(false);
+      expect(claudeInputEmpty(box("❯ draft\n  " + top + "\n  ❯"), null)).toBe(false);
+      expect(claudeInputEmpty(box("❯").replace("─".repeat(cols), "  " + "─".repeat(cols)), null)).toBe(false);
+    });
+  }
+});
+
 describe("the pasted text read back from Claude's box", () => {
   test("matches Claude 2.1.330's narrow paste only at the exact column breaks", () => {
     const narrow = claudePasteMatches;
@@ -297,6 +329,7 @@ describe("the pasted text read back from Claude's box", () => {
     const sent = [first, second, third, last].join(" ");
     const live = [rule, "❯ " + first, "  " + second, "  " + third, "  " + last, rule, "  ⏸ manual mode on"].join("\n");
     expect(narrow(live, sent)).toBe(true);
+    expect(narrow(live.replace(rule, " " + "a".repeat(38) + " ─"), sent)).toBe(true);
     expect(narrow(live, sent.replace("edge ", "edge  "))).toBe(false);
     expect(narrow(live, sent.replace("edge ", "edge\n"))).toBe(false);
     expect(narrow(live, sent + "x")).toBe(false);

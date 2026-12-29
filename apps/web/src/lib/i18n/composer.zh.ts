@@ -93,7 +93,7 @@ export const COMPOSER_ZH: Record<string, string> = {
   "Send message": "发送消息",
   "Not sent: the agent is waiting for an answer in the terminal. Answer it first.": "未发送：Agent 正在终端中等待回答。请先回答。",
   "Not sent: this view only watches the pane.": "未发送：此视图仅用于查看窗格。",
-  "Not sent: Claude Code's input box in the terminal is not empty. Send or clear it there, then send this message.": "未发送：终端中 Claude Code 的输入框不是空的。请先在那里发送或清除，再发送这条消息。",
+  "Not sent: Ovis could not confirm that Claude Code's input box is empty. Check the terminal before sending again.": "未发送：无法确认 Claude Code 的输入框是否为空。请先检查终端再重新发送。",
   "Not sent: Hermes' input in the terminal is not empty. Send or clear it there, then send this message.": "未发送：终端中 Hermes 的输入框不是空的。请先在终端里发送或清除它，然后再发送这条消息。",
   "Not sent: the agent's input box in the terminal holds text typed there. Send or clear it there, then send this message.": "未发送：终端中代理的输入框里有已输入的文字。请先在终端里发送或清除它，然后再发送这条消息。",
   "Not sent: Claude Code's input box in the terminal holds a paste or image it folded, whose lines are not shown here, so it cannot be sent over. Send or clear it there, then send this message.": "未发送：终端中 Claude Code 的输入框里有折叠的粘贴内容或图片，其中的行不会显示在这里，因此不能覆盖发送。请先在终端里发送或清除它，然后再发送这条消息。",

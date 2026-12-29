@@ -1,3 +1,4 @@
+import { compactClaudeTop, BOX_LABELED_RULE_RE } from "./claude-box.ts";
 import { displayWidth, firstGraphemeWidth } from "../../../../packages/protocol/secret-prompt.ts";
 import type { InteractivePrompt } from "../../../../packages/protocol/protocol.ts";
 import { SOLID_RULE_RE, normalizeText, parsedByPublicPrompt } from "../../dialogs/shared.ts";
@@ -127,7 +128,7 @@ export function parseClaudeSuggestion(ansi: string): string | null {
  * new-session tip), null when the box holds typed text or nothing. Only an ANSI read tells grey
  * text from a message: as plain text both are `❯ words`.
  */
-function claudeGreyInput(ansi: string): string | null {
+export function claudeGreyInput(ansi: string): string | null {
   const lines = ansi.split("\n").map((line) => line.replace(/\r$/, ""));
   const plain = lines.map((line) => Bun.stripANSI(line));
   let index = plain.length - 1;
@@ -137,17 +138,22 @@ function claudeGreyInput(ansi: string): string | null {
   const top = plain[index - 1]!.trimEnd();
   // a named session's label takes the place of rule characters: the top rule is as wide as the bottom one
   const labeled = BOX_LABELED_RULE_RE.test(top) && displayWidth(top) >= displayWidth(plain[index + 1]!.trim());
-  if (!labeled && !SOLID_RULE_RE.test(top.trim())) return null;
+  if (!labeled && !SOLID_RULE_RE.test(top.trim()) && !compactClaudeTop(plain, index - 1, index + 1)) return null;
   return claudeOwnWords([lines[index]!], footerColors(lines.slice(index + 2)));
 }
 
-/**
- * A labeled rule over an input box: Claude's named session (`──── my-session ─`), and OmO's own
- * box while it works (`── • Running eval (7s • esc to interrupt) ───`), which herdr reports as
- * Claude.
- */
-const BOX_LABELED_RULE_RE = /^─{2,}\s.*─$/;
 const isRule = (line: string): boolean => SOLID_RULE_RE.test(line.trim()) || BOX_LABELED_RULE_RE.test(line.trim());
+
+function claudeBoxBounds(plain: string[]): { start: number; end: number; width: number } | null {
+  let end = plain.length - 1;
+  while (end >= 0 && !isRule(plain[end]!)) end--;
+  if (end < 0) return null;
+  const width = displayWidth(plain[end]!.trim());
+  const boxRule = (line: string): boolean => isRule(line) && !/^\s/.test(line) && displayWidth(line.trim()) >= width;
+  let start = end - 1;
+  while (start >= 0 && !boxRule(plain[start]!) && !compactClaudeTop(plain, start, end)) start--;
+  return { start, end, width };
+}
 
 const boxRowText = (line: string) => Bun.stripANSI(line);
 
@@ -167,13 +173,9 @@ function claudeInputBox(screen: string): ClaudeBoxRows | "clipped" | null {
 function claudeBoxParts(screen: string): ClaudeBoxRows & { cut: boolean } | null {
   const raw = screen.split("\n").map((line) => line.replace(/\r$/, ""));
   const plain = raw.map(line => boxRowText(line).trimEnd());
-  let end = plain.length - 1;
-  while (end >= 0 && !isRule(plain[end]!)) end--;
-  if (end < 0) return null;
-  const width = displayWidth(plain[end]!.trim());
-  const boxRule = (line: string): boolean => isRule(line) && !/^\s/.test(line) && displayWidth(line.trim()) >= width;
-  let start = end - 1;
-  while (start >= 0 && !boxRule(plain[start]!)) start--;
+  const bounds = claudeBoxBounds(plain);
+  if (!bounds) return null;
+  const { start, end, width } = bounds;
   return { plain: plain.slice(start + 1, end), raw: raw.slice(start + 1, end), below: raw.slice(end + 1), width, cut: start < 0 };
 }
 
@@ -656,13 +658,8 @@ function sameBottom(colors: string[], live: string[], from?: number | null): boo
 /** How many rows from the bottom Claude's input box starts (its top rule), or null without a whole box. */
 export function claudeBoxRows(screen: string): number | null {
   const plain = screenLines(screen).split("\n");
-  let end = plain.length - 1;
-  while (end >= 0 && !isRule(plain[end]!)) end--;
-  if (end < 0) return null;
-  const width = displayWidth(plain[end]!.trim());
-  let start = end - 1;
-  while (start >= 0 && !(isRule(plain[start]!) && !/^\s/.test(plain[start]!) && displayWidth(plain[start]!.trim()) >= width)) start--;
-  return start < 0 ? null : plain.length - start;
+  const bounds = claudeBoxBounds(plain);
+  return !bounds || bounds.start < 0 ? null : plain.length - bounds.start;
 }
 
 const screenLines = (text: string): string => Bun.stripANSI(text)

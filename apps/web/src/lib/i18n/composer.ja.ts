@@ -93,7 +93,7 @@ export const COMPOSER_JA: Record<string, string> = {
   "Send message": "メッセージを送信",
   "Not sent: the agent is waiting for an answer in the terminal. Answer it first.": "未送信: エージェントがターミナルで回答を待っています。先に回答してください。",
   "Not sent: this view only watches the pane.": "未送信: この画面はペインを閲覧するだけです。",
-  "Not sent: Claude Code's input box in the terminal is not empty. Send or clear it there, then send this message.": "未送信: ターミナルの Claude Code の入力欄が空ではありません。そこで送信するか消してから、このメッセージを送ってください。",
+  "Not sent: Ovis could not confirm that Claude Code's input box is empty. Check the terminal before sending again.": "未送信: Claude Code の入力欄が空かどうか確認できませんでした。再送信する前にターミナルを確認してください。",
   "Not sent: Hermes' input in the terminal is not empty. Send or clear it there, then send this message.": "未送信: ターミナルの Hermes の入力欄が空ではありません。そちらで送信するか消してから、このメッセージを送ってください。",
   "Not sent: the agent's input box in the terminal holds text typed there. Send or clear it there, then send this message.": "未送信: ターミナルのエージェントの入力欄に入力済みの文字があります。そちらで送信するか消してから、このメッセージを送ってください。",
   "Not sent: Claude Code's input box in the terminal holds a paste or image it folded, whose lines are not shown here, so it cannot be sent over. Send or clear it there, then send this message.": "未送信: ターミナルの Claude Code の入力欄に折りたたまれた貼り付けや画像があり、その行がここに表示されないため、その上から送れません。そちらで送信するか消してから、このメッセージを送ってください。",

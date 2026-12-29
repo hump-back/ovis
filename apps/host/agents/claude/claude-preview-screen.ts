@@ -1,3 +1,4 @@
+import { compactClaudeTop } from "./claude-box.ts";
 import { CONVERSATION_DELTA_MAX_BYTES, previewPrefix } from "../common/conversation-delta.ts";
 import { findLastIndex, plainLines, SOLID_RULE_RE } from "../../dialogs/shared.ts";
 
@@ -24,7 +25,8 @@ export function claudePreviewScreen(screen: string, previous?: string): string |
   const rows = plainLines(screen, true);
   const bottom = findLastIndex(rows, row => SOLID_RULE_RE.test(row));
   if (bottom < 2 || !rows.slice(bottom + 1).some(row => /\besc to interrupt\b/iu.test(row))) return null;
-  const top = findLastIndex(rows, (row, i) => i < bottom && (SOLID_RULE_RE.test(row) || /^─{2,} .+─$/u.test(row)));
+  const top = findLastIndex(rows, (row, i) => i < bottom &&
+    (SOLID_RULE_RE.test(row) || /^─{2,} .+─$/u.test(row) || compactClaudeTop(rows, i, bottom)));
   if (top < 1 || !/^❯(?:\s|$)/u.test(rows[top + 1]!)) return null;
 
   let end = above(rows, top);

@@ -11,7 +11,7 @@ import { capabilities } from "../runtime/capabilities.ts";
 import { claudeProcesses } from "../agents/claude/transcript-claude.ts";
 import { paneProcessRoots } from "../panes/transcript-paths.ts";
 import { claudeForegroundWaiting, claudeRestoredPaste } from "../agents/claude/claude-store.ts";
-import { claudeBoxRows, claudeClearableDraft, claudeDraftRows, claudeReaderPast, claudeReaderPrompt, claudeInputBoxContent, claudeInputDraft, foldedPlaceholder, claudeInputEmpty, claudePasteCut, claudeRestoredDraft, claudeRewindOpen, claudeSendAnywayBox, historyEndShowsLive, sameAnsiBottom, samePlainBottom, viewportShowsLive } from "../agents/claude/claude-input.ts";
+import { claudeGreyInput, claudeBoxRows, claudeClearableDraft, claudeDraftRows, claudeReaderPast, claudeReaderPrompt, claudeInputBoxContent, claudeInputDraft, foldedPlaceholder, claudeInputEmpty, claudePasteCut, claudeRestoredDraft, claudeRewindOpen, claudeSendAnywayBox, historyEndShowsLive, sameAnsiBottom, samePlainBottom, viewportShowsLive } from "../agents/claude/claude-input.ts";
 import { heldCandidate, lastChatSubmitted } from "../panes/command-sends.ts";
 import { parseInteractivePrompt } from "../panes/prompt-read.ts";
 import { registry } from "../dialogs/registry.ts";
@@ -33,7 +33,12 @@ export class InputDraftError extends HerdrError {
   readonly draft: string | null;
   constructor(draft: string | null, readonly identity?: PendingIdentity, readonly box: string | null = null, message = CLAUDE_INPUT_DRAFT_MESSAGE) {
     super("input_draft", message);
-    withCheck(this, "input-draft");
+    // Only record the kind of evidence, never the terminal's text.
+    withCheck(this, message === CLAUDE_FOLDED_DRAFT_MESSAGE ? "claude-input-folded"
+      : message !== CLAUDE_INPUT_DRAFT_MESSAGE ? "input-draft"
+      : draft !== null ? "claude-input-typed"
+      : box === null ? "claude-input-unconfirmed"
+      : box.startsWith("!") ? "claude-input-bash" : "claude-input-occupied-or-unverified");
     this.draft = draft;
   }
 }
@@ -111,7 +116,21 @@ export async function claudeBoxReads(paneId: string, reads: string[] = []): Prom
   const boxRows = claudeBoxRows(live);
   if (!viewportShowsLive(scrollBefore, scrollAfter, colors, before, live, boxRows)
     && !(scrollBefore === null && scrollAfter === null && capabilities().attach === "hc"
-      && samePlainBottom(before, live, boxRows) && hcWrappedAboveClaudeBox(colors, live, boxRows))) return [live, null];
+      && samePlainBottom(before, live, boxRows) && hcWrappedAboveClaudeBox(colors, live, boxRows))) {
+    // A resize between detection reads can change the title width. Discard the
+    // stale paint. Only recover a fresh, stable grey hint in the same live box.
+    // Never turn this extra read into permission to clear text or to press Enter.
+    if (before === live || boxRows === null || scrollBefore?.offset_from_bottom || scrollAfter?.offset_from_bottom
+      || !claudeInputBoxContent(live)?.startsWith("❯")) return [live, null];
+    const fresh = (await paneRead({ paneId, source: "visible", format: "ansi" })).text;
+    if (!claudeInputEmpty(live, fresh) || claudeGreyInput(fresh) === null) return [live, null];
+    const confirmed = await claudePlainRead(paneId, reads);
+    const scroll = await paneScrollInfo(paneId);
+    if (confirmed !== live || !viewportShowsLive(scrollAfter, scroll, fresh, live, confirmed, boxRows)
+      || !samePlainBottom(fresh, live, boxRows)) return [live, null];
+    const last = (await paneRead({ paneId, source: "visible", format: "ansi" })).text;
+    return [live, sameAnsiBottom(last, fresh, boxRows) ? fresh : null];
+  }
   const colorsAfter = (await paneRead({ paneId, source: "visible", format: "ansi" })).text;
   return [live, sameAnsiBottom(colorsAfter, colors, boxRows) ? colors : null];
 }

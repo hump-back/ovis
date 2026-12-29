@@ -199,7 +199,7 @@ describe("composerMessage and submitNote", () => {
 
   it("offers to clear a terminal draft only when the server named one", () => {
     expect(submitRefusal("input_draft", "x", "ㅔ")).toEqual({ note: "Not sent: Claude Code's input box in the terminal already holds “ㅔ”.", draft: "ㅔ" });
-    expect(submitRefusal("input_draft", "x")).toBe(submitNote("input_draft", "x"));
+    expect(submitRefusal("input_draft", "x")).toBe("Not sent: Ovis could not confirm that Claude Code's input box is empty. Check the terminal before sending again.");
     expect(submitRefusal("agent_blocked", "x", "ㅔ")).toBe(submitNote("agent_blocked", "x"));
   });
 

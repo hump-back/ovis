@@ -1839,6 +1839,11 @@ ${rule}
 ${footer}
 `;
 
+  test("keeps the held message under a title as wide as the rule", () => {
+    const live = held("❯ held words").replace(rule, "─ " + "x".repeat(76) + " ─");
+    expect(parseInteractivePrompt("claude", live)?.body).toBe("held words");
+  });
+
   test("shows the message Claude holds, with Send and Discard", () => {
     const prompt = parseInteractivePrompt("claude", held("❯ helloworld test"))!;
     expect(prompt).not.toBeNull();

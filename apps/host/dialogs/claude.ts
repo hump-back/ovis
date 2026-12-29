@@ -1,3 +1,4 @@
+import { compactClaudeTop, BOX_LABELED_RULE_RE } from "../agents/claude/claude-box.ts";
 import type { DialogReader } from "./registry.ts";
 import { pickerPlan } from "./interaction-plan.ts";
 import { parseClaudeModelSwitch } from "./claude-model-switch.ts";
@@ -941,7 +942,12 @@ function parseClaudeHeld(screen: string, sent: string | null, working: boolean):
   // Ignore shorter or indented dividers inside a draft (e.g. "────────"); stop only at a full-width box rule.
   const bottomWidth = displayWidth(cleanLine(lines[bottom]!));
   let top = bottom - 1;
-  while (top >= 0 && !(!/^\s/.test(lines[top]!) && (isDivider(lines[top]!) || /^─{2,}\s.*─$/.test(cleanLine(lines[top]!))) && displayWidth(cleanLine(lines[top]!)) >= bottomWidth)) top -= 1;
+  while (top >= 0) {
+    const row = cleanLine(lines[top]!);
+    if (!/^\s/.test(lines[top]!) && (isDivider(lines[top]!) || BOX_LABELED_RULE_RE.test(row)) && displayWidth(row) >= bottomWidth) break;
+    if (compactClaudeTop(lines, top, bottom)) break;
+    top--;
+  }
   if (top < 0 || bottom - top > 40) return null;
   const box = lines.slice(top + 1, bottom).map((line) => line.replace(/\s+$/, ""));
   if (!/^\s*❯/.test(box[0] ?? "")) return null;
