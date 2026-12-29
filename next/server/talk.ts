@@ -2,7 +2,7 @@ import type { Press } from "../agents/agent.ts";
 import { effortsNow } from "../protocol/models.ts";
 import { asWords, mayRun, whoRuns } from "../agents/index.ts";
 import { type AllowsChange, type Answer, type ConversationChange, KEYS, type Message, type ModelChange, type Receipt, type Stop } from "../protocol/v1.ts";
-import { type Chats, clearing } from "./chats.ts";
+import { type Chats, clearing, nameOf } from "./chats.ts";
 import type { Begins } from "./counts.ts";
 import { alike, type Look, type Questions } from "./questions.ts";
 import type { Receipts, Result } from "./receipts.ts";
@@ -452,6 +452,17 @@ export class Talk {
       if (typeof past === "object" && "result" in past) return past;
       const anew = past === "goes" ? undefined : past.into;
       if (anew !== undefined) { conversation = null; before = await this.#look(pane); }
+      // A terminal-only request must not sidestep an unresolved explicit
+      // resume. Keep ordinary terminal sends and lock-owned sessions working.
+      if (conversation == null && before?.agent?.id === "agy" && process.platform === "linux" && !this.runtime.elsewhere) {
+        const running = await this.runtime.running(pane);
+        if (running.processes.some(({ argv }) => argv.slice(1).some(arg => /^(?:--conversation|--resume|-r)(?:=|$)/.test(arg)))) {
+          const own = await before.agent.records?.own?.(running, [], true);
+          if (typeof own === "string") conversation = nameOf(own);
+          else if (own && "begun" in own) conversation = nameOf(own.begun);
+          else return { result: "refused", why: "conversation" };
+        }
+      }
       // each file on a line of its own: its path, which every agent reads, as this one takes it in by itself
       const said = (own = text.trimEnd()): string => [own, ...files.map((line) => line.replace(/^(Image \d+: )?(.*)$/s, (_, number = "", path) => number + (before?.agent?.names?.(path) ?? path)))].filter(Boolean).join("\n");
       // an agent that draws itself anew has no line for a moment

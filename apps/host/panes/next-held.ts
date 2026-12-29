@@ -9,7 +9,10 @@ import { defaultCodexHome, paneProcessStore } from "../agents/codex/codex-home.t
 import { codexProcessesOf, ownServerRollout, readHeldRollouts } from "../agents/codex/codex-processes.ts";
 import { reportedRollout } from "../agents/codex/codex-thread-owners.ts";
 import { authorizedTranscript, unwrittenSession } from "../agents/common/transcript-store.ts";
+import { agyStoreFromLocks, isAgyProcessName } from "../agents/agy/agy-store.ts";
+import { heldPaths } from "../agents/agy/agy-presence.ts";
 import { resolveGrokSession } from "../agents/grok/grok-store.ts";
+import { verifiedAgyResume } from "../agents/agy/agy-resume-stream.ts";
 import { defaultHermesHome, hermesBreadcrumbSession, hermesDbPath, hermesTerminal, isHermesProcess, processHermesHome } from "../agents/hermes/hermes.ts";
 import { omoCrowded, omoHeldRecord } from "../agents/omo/omo.ts";
 import { ompHeldOpen, ompPaneRoute, ompRouteOwns, ompRouteStore, ompRouteTranscript } from "../agents/omp/omp.ts";
@@ -65,6 +68,17 @@ function foreground(pane: string, { folder, processes }: Running): ProcessInfo {
 type Reader = (pane: string, running: Running, kind: Runtime["kind"], fresh: boolean) => Claim | Promise<Claim>;
 
 const readers: Readonly<Record<string, Reader>> = {
+  async agy(_, { processes }) {
+    if (process.platform !== "linux") return;
+    const jobs = processes.filter(({ argv }) => isAgyProcessName(basename(argv[0] ?? "")));
+    const job = jobs[0];
+    if (!job || !job.argv.slice(1).some(arg => /^(?:--conversation|--resume|-r)(?:=|$)/.test(arg))) return;
+    if (jobs.length !== 1) return null;
+    const verified = await verifiedAgyResume(job.pid, async old => agyStoreFromLocks(await heldPaths(old) ?? []));
+    // Do not let terminal text override a failed resume check. Pin each
+    // message to this visit even if the process is restarted on the same ID.
+    return verified ? { path: verified.path, as: JSON.stringify([verified.path, verified.resume]) } : null;
+  },
   omo: (_, { folder, processes }, _kind, fresh) => omoHeldRecord(folder, processes, undefined, !fresh),
   codex: (pane, running) => rollout(foreground(pane, running)),
   async claude(_, { folder, processes }) {

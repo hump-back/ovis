@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { readdir, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Records, Running } from "../agent.ts";
+import type { Claim, Records, Running } from "../agent.ts";
 import { homedir } from "../homes.ts";
 import { type Json, jsonlRecords, type Named, planOf, type Told } from "../jsonl.ts";
 import { ownedLock } from "./presence.ts";
@@ -43,6 +43,12 @@ async function isIgnored(path: string): Promise<boolean> {
   return is;
 }
 
+/** Recovered records must belong to this profile and to a main conversation. */
+export async function mainAgyRecord(path: string): Promise<boolean> {
+  const home = homeDir(), session = basename(resolve(path, "../../.."));
+  return path === resolve(home, "brain", session, LOG) && !helpersIn(home, session).size && !await isIgnored(path);
+}
+
 /** Helper conversation IDs in Antigravity's summary database (all, or whether one `id` is a helper). */
 function helpersIn(home: string, id?: string): Set<string> {
   try {
@@ -54,8 +60,14 @@ function helpersIn(home: string, id?: string): Set<string> {
 }
 
 /** The conversation this pane's process holds open: a path, `begun` for unwritten, undefined when unknown. */
-async function ownRecord(running: Running, _records?: readonly string[], fresh = false): Promise<string | { begun: string } | null | undefined> {
+async function ownRecord(running: Running, _records?: readonly string[], fresh = false): Promise<Claim> {
   const found = await ownedLock(running, homeDir(), fresh);
+  if (found === undefined && !running.past && process.platform === "linux") {
+    const resumed = await running.held?.("agy", fresh);
+    if (resumed == null) return resumed;
+    if (typeof resumed !== "object" || !("path" in resumed)) return null;
+    return await mainAgyRecord(resumed.path) ? resumed : null;
+  }
   if (!found) return found;
   if (helpersIn(found.root, found.session).size > 0) return undefined;
   if (!found.exists) return { begun: found.path };
