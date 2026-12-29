@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterAll, expect, it } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Json } from "../jsonl.ts";
@@ -214,6 +214,14 @@ it.skipIf(process.platform !== "linux" && process.platform !== "darwin")("names 
       const resumed = (path: string) => records.own!({ ...running(), held: async () => ({ path, as: "visit" }) }, [], true);
       expect(await resumed(b.path)).toEqual({ path: b.path, as: "visit" });
       for (const other of [side, helperLine, helperDb, foreign]) expect(await resumed(other.path)).toBeNull();
+      const profile = join(root, "alias");
+      symlinkSync(root, profile);
+      process.env["ANTIGRAVITY_APP_DATA_DIR"] = profile;
+      expect(await resumed(b.path)).toEqual({ path: b.path, as: "visit" });
+      for (const other of [side, helperLine, helperDb, foreign]) expect(await resumed(other.path)).toBeNull();
+      process.env["ANTIGRAVITY_APP_DATA_DIR"] = join(root, "missing");
+      expect(await resumed(b.path)).toBeNull();
+      process.env["ANTIGRAVITY_APP_DATA_DIR"] = root;
     }
     // before the first message: no open lock yet -> undefined (falls back to screen); unwritten lock -> where it will be
     expect(await own(running())).toBeUndefined();
