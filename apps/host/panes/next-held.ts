@@ -1,20 +1,20 @@
 import { basename, dirname, join } from "node:path";
 import type { Claim } from "../../../next/agents/agent.ts";
 import { selected as opencodeRecord } from "../../../next/agents/opencode/records.ts";
-import type { AgyDisplay, Running, Runtime } from "../../../next/server/runtime.ts";
+import type { Running, Runtime } from "../../../next/server/runtime.ts";
 import { qwenFileKey } from "../../../next/agents/qwen/format.ts";
 import { userHome } from "../../../packages/protocol/user-home.ts";
 import { claudeForegroundSession, defaultClaudeConfigDir, isClaudeProcess, ownedClaudeFile, processClaudeConfigDir, SESSION_ID } from "../agents/claude/claude-sessions.ts";
 import { claudeProjectDir, claudeTranscriptFile, processClaudeProjectName } from "../agents/claude/claude-store.ts";
+import { resumedAgyRecord } from "../agents/agy/agy-resume-evidence.ts";
 import { defaultCodexHome, paneProcessStore } from "../agents/codex/codex-home.ts";
 import { codexProcessesOf, ownServerRollout, readHeldRollouts } from "../agents/codex/codex-processes.ts";
 import { reportedRollout } from "../agents/codex/codex-thread-owners.ts";
 import { authorizedTranscript, unwrittenSession } from "../agents/common/transcript-store.ts";
 import { agyStoreFromLocks, isAgyProcessName } from "../agents/agy/agy-store.ts";
 import { heldPaths } from "../agents/agy/agy-presence.ts";
-import { verifiedAgyResume } from "../agents/agy/agy-resume-stream.ts";
-import { resumedAgyRecord } from "../agents/agy/agy-resume-evidence.ts";
 import { resolveGrokSession } from "../agents/grok/grok-store.ts";
+import { verifiedAgyResume } from "../agents/agy/agy-resume-stream.ts";
 import { defaultHermesHome, hermesBreadcrumbSession, hermesDbPath, hermesTerminal, isHermesProcess, processHermesHome } from "../agents/hermes/hermes.ts";
 import { omoCrowded, omoHeldRecord } from "../agents/omo/omo.ts";
 import { ompHeldOpen, ompPaneRoute, ompRouteOwns, ompRouteStore, ompRouteTranscript } from "../agents/omp/omp.ts";
@@ -166,7 +166,7 @@ export async function heldBy(agent: string, pane: string, running: Running, kind
 }
 
 /** A resumed AGY may read the same database while its former job is stopped with the presence lock. */
-async function agyDisplay(own: Runtime, pane: string): Promise<AgyDisplay | null> {
+async function agyDisplay(own: Runtime, pane: string) {
   if (process.platform !== "linux" || own.elsewhere) return null;
   const owner = async () => (await own.running(pane)).processes.filter(({ argv }) => isAgyProcessName(basename(argv[0] ?? "")));
   const first = await owner();

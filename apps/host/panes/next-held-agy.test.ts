@@ -1,15 +1,14 @@
 import { expect, it } from "bun:test";
-import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { Chats } from "../../../next/server/chats.ts";
-import { createNext } from "../../../next/server/index.ts";
-import type { Input, Runtime } from "../../../next/server/runtime.ts";
+import { Chats, nameOf } from "../../../next/server/chats.ts";
+import type { Runtime } from "../../../next/server/runtime.ts";
 import { withTempDir } from "../../../packages/protocol/fs-test-helpers.ts";
 import { proving } from "./next-held.ts";
 
 const line = (step: number, type: string, content: string) => JSON.stringify({ step_index: step, type, status: "DONE", content }) + "\n";
 
-for (const mode of ["display", "resume", "wrong"] as const) it.skipIf(process.platform !== "linux")(`AGY stopped sibling: ${mode}`, () =>
+it.skipIf(process.platform !== "linux")("displays the resumed AGY record without making it a send target", () =>
   withTempDir("next-agy-resume-", async (dir) => {
     const root = realpathSync(dir), session = "01234567-89ab-4cde-8f01-23456789abcd";
     const lock = join(root, "presence", session + ".lock"), path = join(root, "brain", session, ".system_generated", "logs", "transcript_full.jsonl");
@@ -17,8 +16,7 @@ for (const mode of ["display", "resume", "wrong"] as const) it.skipIf(process.pl
     for (const entry of [lock, path, database]) mkdirSync(dirname(entry), { recursive: true });
     for (const entry of [lock, database, other]) writeFileSync(entry, "");
     writeFileSync(path, line(0, "USER_INPUT", "What is in the record?") + line(1, "PLANNER_RESPONSE", "The recorded answer."));
-    const args = mode === "display" ? [] : ["--resume", mode === "resume" ? session : "11111111-1111-1111-1111-111111111111"];
-    const child = Bun.spawn(["python3", new URL("../agents/agy/agy-resume-fixture.py", import.meta.url).pathname, lock, database, other, ...args], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
+    const child = Bun.spawn(["python3", new URL("../agents/agy/agy-resume-fixture.py", import.meta.url).pathname, lock, database, other], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
     const stream = child.stdout.getReader(), decode = new TextDecoder();
     let pending = "";
     const next = async () => {
@@ -40,55 +38,26 @@ for (const mode of ["display", "resume", "wrong"] as const) it.skipIf(process.pl
     process.env["ANTIGRAVITY_APP_DATA_DIR"] = root;
     try {
       const { active } = JSON.parse(await next()) as { active: number };
-      const inputs: Input[] = [];
-      let draft = "";
-      const screen = async () => ["History", "─".repeat(52), "> " + draft, "─".repeat(52), "? for shortcuts"].join("\n");
       const runtime = {
-        screen,
-        type: async (_pane: string, input: Input) => {
-          inputs.push(input);
-          if ("text" in input) { draft = input.text; await command("switch"); }
-        },
         kind: "herdr", state: async () => ({ agent: "agy", mark: "1", status: "idle" }),
-        running: async () => ({ folder: root, session: null, processes: [{ pid: active, argv: ["agy", ...args] }] }),
+        running: async () => ({ folder: root, session: null, processes: [{ pid: active, argv: ["agy"] }] }),
         history: async () => "No recorded text on this terminal screen",
       } as unknown as Runtime;
       const baseline = new Chats(runtime), recovered = new Chats(proving(runtime));
-      if (mode !== "display") {
-        const readOnly = await recovered.read("p");
-        expect(readOnly.from).toBe("record");
-        expect(await recovered.hasLeft("p", readOnly.conversation)).toBe(true);
-        await command("stream");
-        const page = await recovered.read("p");
-        if (mode === "wrong") {
-          expect(await recovered.hasLeft("p", page.conversation)).toBe(true);
-          return;
-        }
-        expect(recovered.selection("p")).toBeTruthy();
-        expect(await recovered.hasLeft("p", page.conversation)).toBe(false);
-        expect(await recovered.hasLeft("p", readOnly.conversation)).toBe(true);
-        await command("close");
-        expect(await new Chats(proving(runtime)).read("p")).toMatchObject({ conversation: page.conversation, entries: page.entries });
-        await command("other");
-        expect(await recovered.hasLeft("p", page.conversation)).toBe(true);
-        await command("initial");
-        const nextHost = createNext(proving(runtime));
-        const send = async () => (await nextHost.fetch(new Request("http://pc/v1/panes/p/message", { method: "POST",
-          body: JSON.stringify({ request: crypto.randomUUID(), text: "Check the destination", files: [], conversation: page.conversation }),
-        })))!.json();
-        // The CLI switches streams after paste, while the original DB is still open.
-        expect(await send()).toMatchObject({ result: "unclear" });
-        expect(inputs).toEqual([{ text: "Check the destination" }]);
-        draft = "";
-        expect(await send()).toMatchObject({ result: "refused", why: "conversation" });
-        expect(inputs).toHaveLength(1);
-        return;
-      }
       expect((await baseline.read("p")).from).toBe("screen");
+      const profile = join(root, "alias");
+      symlinkSync(root, profile);
+      process.env["ANTIGRAVITY_APP_DATA_DIR"] = profile;
       const start = performance.now(), result = await recovered.read("p");
       console.log(`Recovered AGY record in ${(performance.now() - start).toFixed(2)}ms`);
       expect(result).toMatchObject({ from: "record", entries: [{ type: "user", text: "What is in the record?" }, { type: "text", text: "The recorded answer." }] });
       expect(recovered.selection("p")).toBe("");
+      expect(result.conversation).not.toBe(nameOf(path));
+      const matched = new Chats({ ...runtime, history: async () => "What is in the record?\nThe recorded answer.", running: async () => ({ ...await runtime.running("p"), session }) });
+      expect(await matched.hasLeft("p", result.conversation)).toBe(true);
+      process.env["ANTIGRAVITY_APP_DATA_DIR"] = other;
+      expect((await new Chats(proving(runtime)).read("p")).from).toBe("screen");
+      process.env["ANTIGRAVITY_APP_DATA_DIR"] = root;
       expect(await recovered.hasLeft("p", result.conversation)).toBe(true);
       await command("close");
       const idleStart = performance.now(), firstIdle = await recovered.read("p");

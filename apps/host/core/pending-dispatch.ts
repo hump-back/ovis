@@ -10,6 +10,7 @@ import { claudeWriteTarget, localClaude } from "../agents/claude/claude-selectio
 import { agentDriver } from "../agents/agent-driver.ts";
 import { codexDisagrees, confirmCodexMessage } from "../agents/codex/codex-send.ts";
 import { closeMention, type HarnessTask } from "../agents/common/command-driver.ts";
+import { agyPasteGuard } from "../agents/agy/agy-paste.ts";
 import { agyInputEmpty } from "../agents/agy/agy-input.ts";
 import { claudePasteDrawn, ClaudeDialogRefusal, freeClaudeBox, InputDraftError } from "./claude-live-box.ts";
 import { closeBackslash, freeAgentInput, freeHermesInput, modelSwitchText, ompStartingUntil, pendingFault, refusedFirstWrite, untilOmpReported } from "./composer.ts";
@@ -280,6 +281,9 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
       const firstAgy = identity.agySelection?.startsWith("unwritten:agy:");
       // Count from before the editor check. Only our paste may reach the pane through
       // Enter, including while hc is acknowledging the paste's channel close.
+      const agyPaste = identity.agySelection && !firstAgy && !context.working
+        ? agyPasteGuard(context.screen, closeMention(sent)) : undefined;
+      const agyMark = agyPaste ? inputLedger.inputMark(paneId) : undefined;
       const beforeAgyPaste = firstAgy ? inputLedger.inputMark(paneId) : undefined;
       const lateAgyProof = interruptWorkingCodex && context.identity.agent === "agy" ? onlyAgyPasteAndEnter(paneId, inputLedger.inputMark(paneId)) : undefined;
       const draft = firstAgy ? await agyInputEmpty(paneId, context.screen) !== true : input === "draft";
@@ -552,7 +556,17 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
         boxChanged = true;
         return false;
       };
-      const pasteConfirm = confirm(beforeEnter.pane);
+      const selected = confirm(beforeEnter.pane);
+      const pasteConfirm = agyPaste ? async () => {
+        if (selected && !await selected()) return false;
+        const live = await paneRead({ paneId, source: "detection", format: "text" }).then(read => read.text, () => null);
+        if (live !== null && agyPaste(live) && agyMark !== undefined) {
+          boxMark = agyMark + 1;
+          return true;
+        }
+        stranded = true;
+        return false;
+      } : selected;
       const enterConfirm = readsBox ? async () => (pasteConfirm === undefined || await pasteConfirm()) && await boxHolds() : pasteConfirm;
       redraw.pasted();
       const drawn = claude && claudePasteDrawn(claude, redraw, paneId, lease.cols, closeMention(sent), () => mayAskAgain(typedBefore), claudePaste);

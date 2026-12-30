@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { open, readFile, stat } from "node:fs/promises";
 import type { Agent, Claim, Picture, Records } from "../agents/agent.ts";
-import { displayRecords } from "../agents/agy/records.ts";
+import { displayRecords, mainAgyRecord } from "../agents/agy/records.ts";
 import { agentOf } from "../agents/index.ts";
 import { KNOWN, typedByCore } from "../agents/jsonl.ts";
 import type { GoesOn } from "../agents/work.ts";
@@ -247,7 +247,9 @@ export class Chats {
   }
 
   async #agyEvidence(pane: string): Promise<AgyDisplay | null> {
-    return process.platform === "linux" ? await this.runtime.agyDisplay?.(pane).catch(() => null) ?? null : null;
+    if (process.platform !== "linux" || this.runtime.elsewhere) return null;
+    const proof = await this.runtime.agyDisplay?.(pane).catch(() => null);
+    return proof && await mainAgyRecord(proof.path).catch(() => false) ? proof : null;
   }
 
   /** Only display reads may use this route. The descriptor stays pinned past the final process and lock check. */
@@ -258,7 +260,7 @@ export class Chats {
       await using file = await open(first.path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
       const own = await file.stat({ bigint: true });
       if (!own.isFile() || own.nlink !== 1n || `${own.dev}:${own.ino}` !== first.identity) return null;
-      const result = await read(displayRecords(), `/proc/self/fd/${file.fd}`, nameOf(first.path));
+      const result = await read(displayRecords(), `/proc/self/fd/${file.fd}`, nameOf(JSON.stringify(["agy-display", first.path, first.identity, first.owner])));
       const after = await this.#agyEvidence(pane);
       return after && !after.closed && sameAgyDisplay(first, after) ? result : null;
     } catch { return null; }

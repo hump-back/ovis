@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { readdir, stat } from "node:fs/promises";
+import { readdir, realpath, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Claim, Records, Running } from "../agent.ts";
@@ -43,6 +43,16 @@ async function isIgnored(path: string): Promise<boolean> {
   return is;
 }
 
+/** Recovered records must belong to this profile and to a main conversation. */
+export async function mainAgyRecord(path: string): Promise<boolean> {
+  // The lock owner's path already names the real directory. Resolve only
+  // the configured root, never a redirected transcript within it.
+  const home = await realpath(homeDir()).catch(() => null);
+  if (!home) return false;
+  const session = basename(resolve(path, "../../.."));
+  return path === resolve(home, "brain", session, LOG) && !helpersIn(home, session).size && !await isIgnored(path);
+}
+
 /** Helper conversation IDs in Antigravity's summary database (all, or whether one `id` is a helper). */
 function helpersIn(home: string, id?: string): Set<string> {
   try {
@@ -60,10 +70,7 @@ async function ownRecord(running: Running, _records?: readonly string[], fresh =
     const resumed = await running.held?.("agy", fresh);
     if (resumed == null) return resumed;
     if (typeof resumed !== "object" || !("path" in resumed)) return null;
-    // Apply the same profile and main-conversation boundaries to a resumed visit.
-    const home = homeDir(), session = basename(resolve(resumed.path, "../../.."));
-    if (resumed.path !== resolve(home, "brain", session, LOG) || helpersIn(home, session).size || await isIgnored(resumed.path)) return null;
-    return resumed;
+    return await mainAgyRecord(resumed.path) ? resumed : null;
   }
   if (!found) return found;
   if (helpersIn(found.root, found.session).size > 0) return undefined;

@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { Choice } from "../agent.ts";
-import { activity, input, press, question, unsaid } from "./screen.ts";
+import { activity, input, pasted, press, question, unsaid } from "./screen.ts";
 
 const recorded = (name: string): string => readFileSync(new URL(`recordings/${name}.txt`, import.meta.url), "utf8");
 const option = (...ids: string[]): Choice => ({ options: ids, text: null });
@@ -80,4 +80,43 @@ it("finds its line over whatever goes on under that, and what it does, and types
   // nobody asks a new conversation for a swarm
   const banner = "  ▀▀ Antigravity CLI 1.6.4";
   expect([screen(), screen("  Waiting for p… · alt+s board", rule)].map((shown) => unsaid([banner, "", ...shown.split("\n").slice(1)].join("\n")) !== null)).toEqual([true, false]);
+});
+
+it("recognizes a paste only at the previously empty AGY prompt with the same surroundings", () => {
+  const rule = "─".repeat(80), words = "한글  test";
+  const screen = (draft: string, ...tray: string[]) => [
+    rule, ">", "[1]+ Stopped", "$ agy", rule, draft ? "> " + draft : ">", rule, ...tray,
+    (draft ? "" : "? for shortcuts").padEnd(60) + "Gemini Neon · medium",
+  ].join("\n");
+  const idle = screen(""), ready = screen(words);
+  expect(input(idle)).toBe("empty");
+  expect(input(ready)).toBeNull();
+  expect(pasted(idle, ready, words)).toBe(true);
+  expect(pasted(idle, ready.replace(words, "\x1b[37m" + words + "\x1b[0m"), words)).toBe(true);
+  expect(pasted(ready, ready, words)).toBe(false);
+  const tray = ["  ● task", rule];
+  expect(pasted(screen("", ...tray), screen(words, ...tray), words)).toBe(true);
+  for (const other of [
+    screen("한글 test"), screen(words + "!"), screen(words + "\nmore"), ready.replace("> " + words, "! " + words),
+    ready.replace("Stopped", "Changed"), ready.replace("medium", "high"), ready.replace(rule, ""),
+    screen(words, "> ● task", rule), screen(words, "Choose one", "  1. Yes", rule), screen(words, ...tray),
+    recorded("1.5.19-command-review"),
+  ]) expect(pasted(idle, other, words)).toBe(false);
+  expect(pasted(idle, "a long message\n" + words, words)).toBeUndefined();
+});
+
+it("checks the indentation of every AGY continuation row without accepting edits or a new divider", () => {
+  const rule = "─".repeat(80), bar = "─".repeat(12);
+  const frame = (rows: string[]) => [
+    rule, ">", "Stopped", rule, ...rows, rule,
+    (rows.length === 1 ? "? for shortcuts" : "").padEnd(60) + "Gemini Neon · medium",
+  ].join("\n");
+  const idle = frame([">"]), words = ["Check", bar, "", "  끝"].join("\n");
+  const ready = frame(["> Check", "  " + bar, "", "    끝"]);
+  expect(pasted(idle, ready, words)).toBe(true);
+  expect(pasted(idle, ready, words.replaceAll("\n", "\r\n"))).toBe(true);
+  for (const changed of [
+    ready.replace("    끝", "  끝"), ready.replace("  " + bar, rule), ready.replace(bar + "\n\n", bar + "\n"),
+    ready.replace("    끝", ">   끝"), ready.replace("    끝", "    끝!"), ready.replace("    끝", "    끝\n  more"),
+  ]) expect(pasted(idle, changed, words)).toBe(false);
 });
